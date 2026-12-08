@@ -1,3 +1,4 @@
+import { compactModelDisplayLabel } from "../modelPresentation";
 // Result-first task reader shared by Desktop Work Pane Tasks and Mobile Reader.
 
 import { cssTint, tokenVar } from "../ui/themes/variables";
@@ -59,7 +60,7 @@ function CallResultSummaryBody({
       {verdict && (
         <Stack direction="row" spacing={0.75} alignItems="center" flexWrap="wrap">
           <Chip size="small" data-task-verdict-chip color={call.verdict === "approve" ? "success" : "warning"} variant="outlined" label={verdict} />
-          <Typography variant="caption" color="text.secondary">{callModelLabel(call)}</Typography>
+          <Typography variant="caption" color="text.secondary" title={call.configuration?.model}>{callModelLabel(call)}</Typography>
         </Stack>
       )}
       {error && !detail && <Typography variant="caption" color="error">{error}</Typography>}
@@ -106,7 +107,7 @@ function TaskReaderHeader({
 }): React.JSX.Element {
   const elapsed = taskTimeLabel(task);
   const verdict = task.call ? callVerdictLabel(task.call) : null;
-  const modelMeta = task.call ? callModelLabel(task.call) : task.subagent?.model ?? null;
+  const modelMeta = task.call ? callModelLabel(task.call) : compactModelDisplayLabel(task.subagent?.model);
   return (
     <Box data-task-reader-header sx={(theme) => ({ px: desktop ? 1.5 : 1.75, py: desktop ? 0.85 : 1, borderBottom: 1, borderColor: "divider", flexShrink: 0, display: "flex", alignItems: "center", gap: 1, minWidth: 0, ...(!desktop ? { bgcolor: cssTint(tokenVar("surface.panel"), theme.palette.mode === "dark" ? 0.8 : 0.86), backdropFilter: "blur(20px) saturate(180%)", WebkitBackdropFilter: "blur(20px) saturate(180%)", zIndex: 1 } : {}) })}>
       <Box sx={{ flex: 1, minWidth: 0 }}>
@@ -116,7 +117,7 @@ function TaskReaderHeader({
           {elapsed && <Typography variant="caption" color="text.secondary" sx={{ flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>{elapsed}</Typography>}
         </Stack>
         {(modelMeta || verdict || task.health || stopMessage) && (
-          <Typography variant="caption" noWrap sx={{ display: "block", color: stopMessage ? "warning.main" : "text.secondary" }}>
+          <Typography variant="caption" noWrap title={task.call?.configuration?.model ?? task.subagent?.model ?? undefined} sx={{ display: "block", color: stopMessage ? "warning.main" : "text.secondary" }}>
             {[verdict, modelMeta, task.health, stopMessage].filter(Boolean).join(" · ")}
           </Typography>
         )}

@@ -1,18 +1,12 @@
 import { Box, ButtonBase } from "@mui/material";
 import type { ReactNode } from "react";
-import {
-  UI_CHIP_LABEL,
-  UI_ICON,
-  UI_MOTION,
-  UI_RADIUS,
-  uiHitSlop,
-  uiSize,
-} from "../tokens/designTokens";
+import { UI_CHIP_LABEL, UI_ICON, UI_RADIUS, uiHitSlop, uiSize } from "../tokens/designTokens";
 import { OpensChevron } from "../primitives/OpensChevron";
 import { DropdownCaret } from "../primitives/DropdownCaret";
 import { Keycap } from "../primitives/Keycap";
 import type { KeyScopeKind } from "../primitives/KeyScope";
 import { useUiTokens } from "../primitives/useUiTokens";
+import { uiHoverControl, uiHoverGhost } from "../primitives/hoverStyles";
 
 export interface ChromeActionProps {
   /** Accessible name and tooltip, e.g. `Reload session runtime`. */
@@ -27,8 +21,10 @@ export interface ChromeActionProps {
   active?: boolean | undefined;
   /** Small attention dot on the icon (e.g. an update is available). */
   dot?: "accent" | "warning" | undefined;
-  /** Optional visible text — only for actions whose icon is ambiguous. */
-  text?: string | undefined;
+  /** Optional visible text or numeric facts beside the glyph. */
+  text?: ReactNode | undefined;
+  /** A repeated inline action may omit the resting frame, not its hit area. */
+  appearance?: "framed" | "ghost" | undefined;
   /** False when the action's scope (e.g. its pane) does not own focus: the keycap goes `inactive`. */
   inScope?: boolean | undefined;
   /** Where `shortcut` fires (L70); omit for the glyph-based default. */
@@ -63,6 +59,7 @@ export function ChromeAction({
   active = false,
   dot,
   text,
+  appearance = "framed",
   inScope = true,
   scope,
   tone = "neutral",
@@ -83,8 +80,11 @@ export function ChromeAction({
           }
         : active
           ? { bg: tokens.accent.softBg, border: tokens.accent.softBorder, fg: tokens.accent.fg }
-          : { bg: tokens.surface.panel, border: tokens.border.subtle, fg: tokens.text.secondary };
-  const quiet = tone === "neutral" && !active;
+          : {
+              bg: appearance === "ghost" ? "transparent" : tokens.surface.panel,
+              border: appearance === "ghost" ? "transparent" : tokens.border.subtle,
+              fg: tokens.text.secondary,
+            };
   return (
     <ButtonBase
       aria-label={`${label} (${shortcut})`}
@@ -113,22 +113,9 @@ export function ChromeAction({
         ...UI_CHIP_LABEL,
         flexShrink: 0,
         opacity: disabled ? 0.45 : 1,
-        transition: `background-color ${UI_MOTION.instant}, border-color ${UI_MOTION.instant}, color ${UI_MOTION.instant}`,
-        "&:hover": {
-          bgcolor: quiet
-            ? tokens.surface.hover
-            : tone === "primary"
-              ? tokens.accent.solidHover
-              : palette.bg,
-          borderColor: quiet
-            ? tokens.border.strong
-            : tone === "primary"
-              ? tokens.accent.solidHover
-              : tone === "danger"
-                ? tokens.tones.error.solid
-                : palette.border,
-          color: quiet ? tokens.text.primary : palette.fg,
-        },
+        ...(appearance === "ghost" && tone === "neutral"
+          ? uiHoverGhost(tokens, active)
+          : uiHoverControl(tokens, tone, active)),
       }}
     >
       <Box

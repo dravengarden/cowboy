@@ -1,3 +1,4 @@
+import { compactModelDisplayLabel } from "./modelPresentation";
 // ACP subagents in a session transcript.
 //
 // The worker folds each subagent (a child ACP session the agent announced)
@@ -269,7 +270,7 @@ function plural(value: number, one: string, many: string): string {
  *  activity. */
 export function subagentCounts(subagent: Subagent): string {
   const parts: string[] = [];
-  if (subagent.model) parts.push(subagent.model);
+  if (subagent.model) parts.push(compactModelDisplayLabel(subagent.model));
   if (subagent.toolCalls) parts.push(plural(subagent.toolCalls, "tool call", "tool calls"));
   if (subagent.messages) parts.push(plural(subagent.messages, "message", "messages"));
   if (subagent.tokens) parts.push(`${compactTokens(subagent.tokens)} tokens`);

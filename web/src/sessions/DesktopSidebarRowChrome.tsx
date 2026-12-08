@@ -1,9 +1,4 @@
-import {
-  DeleteOutlineOutlined,
-  DriveFileMoveOutlined,
-  EditNoteOutlined,
-  MoreVert,
-} from "@mui/icons-material";
+import { DeleteOutlineOutlined, EditNoteOutlined, MoreVert } from "@mui/icons-material";
 import { Box, Typography } from "@mui/material";
 import type { ReactNode } from "react";
 import { useRef } from "react";
@@ -43,7 +38,7 @@ export function DesktopRowLeading({ glyph, grip }: { glyph: ReactNode; grip: Rea
 /** Reserve the logo's slot even before the installed Provider catalog loads. */
 export function DesktopRowProviderIcon({
   session: s,
-  size = 13.5,
+  size = 15,
 }: {
   session: SessionMeta;
   size?: number;
@@ -76,8 +71,11 @@ export function DesktopRowProviderIcon({
 // primitive. Its fixed width per action lets the title reserve precisely the
 // same space before and after the group is revealed.
 const ROW_CHIP_WIDTH = 28;
+const ROW_MENU_EXTRA = 14; // room for the dropdown caret beside S
 export const sidebarActionGroupWidth = (count: number) =>
   `calc(${uiSize(ROW_CHIP_WIDTH * count)} + 2px)`;
+const sessionActionGroupWidth = (count: number, extra: number) =>
+  `calc(${uiSize(ROW_CHIP_WIDTH * count + ROW_MENU_EXTRA + extra)} + 2px)`;
 
 export function SidebarChromeGroup({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -89,8 +87,15 @@ export function SidebarChromeGroup({ label, children }: { label: string; childre
           height: uiSize(20),
           px: uiSize(1),
           gap: uiSize(1),
-          "& > span:first-of-type": { fontSize: UI_ICON.xs },
+          "& > span:first-of-type": { fontSize: UI_ICON.sm },
           "& kbd": { minWidth: uiSize(12), px: uiSize(1) },
+        },
+        "& > [data-ui-chrome-action]:has([data-ui-dropdown-caret])": {
+          width: uiSize(ROW_CHIP_WIDTH + ROW_MENU_EXTRA),
+          "& [data-ui-dropdown-caret]": {
+            ml: 0,
+            "& svg": { fontSize: UI_ICON.sm, width: UI_ICON.sm, height: UI_ICON.sm },
+          },
         },
       }}
     >
@@ -99,39 +104,37 @@ export function SidebarChromeGroup({ label, children }: { label: string; childre
   );
 }
 
-/** At narrow sidebar widths the S (Actions) menu keeps every verb reachable.
- * Add direct R/M/X actions as the text area grows. Queries are relative to
+/** At narrow sidebar widths the S (More actions) menu keeps every verb reachable.
+ * Add direct R/X actions as the text area grows. Queries are relative to
  * the row's own text area/font scale, not the window or pointer type. */
 const actionSelector = (key: string) => `& [data-ui-chrome-action][aria-label$='(${key})']`;
-const sessionActionVisibilitySx = {
+const sessionActionLayoutSx = (property: "minWidth" | "pr", extra = 0) => ({
+  [property]: `min(${sessionActionGroupWidth(1, extra)}, 100%)`,
   [actionSelector("R")]: { display: "none" },
-  [actionSelector("M")]: { display: "none" },
   [actionSelector("X")]: { display: "none" },
   "@container sidebar-row-text (min-width: calc(8.7em + 8px))": {
+    [property]: sessionActionGroupWidth(2, extra),
     [actionSelector("R")]: { display: "inline-flex" },
   },
   "@container sidebar-row-text (min-width: calc(12.5em + 8px))": {
-    [actionSelector("M")]: { display: "inline-flex" },
-  },
-  "@container sidebar-row-text (min-width: calc(15.5em + 4px))": {
+    [property]: sessionActionGroupWidth(3, extra),
     [actionSelector("X")]: { display: "inline-flex" },
   },
-};
-const sessionActionSlotSx = {
-  ...sessionActionVisibilitySx,
-  "@container sidebar-row-text (min-width: calc(8.7em + 8px))": {
-    minWidth: sidebarActionGroupWidth(2),
-    [actionSelector("R")]: { display: "inline-flex" },
-  },
-  "@container sidebar-row-text (min-width: calc(12.5em + 8px))": {
-    minWidth: sidebarActionGroupWidth(3),
-    [actionSelector("M")]: { display: "inline-flex" },
-  },
-  "@container sidebar-row-text (min-width: calc(15.5em + 4px))": {
-    minWidth: sidebarActionGroupWidth(4),
-    [actionSelector("X")]: { display: "inline-flex" },
-  },
-};
+});
+const sessionActionSlotSx = sessionActionLayoutSx("minWidth");
+// With metadata on Line 2, reserve the action lane in CSS rather than
+// mounting an empty trailing element on every resting session row.
+const sessionActionInsetSx = sessionActionLayoutSx("pr", 4);
+
+/** Keyboard S can arrive before the row's hover/focus chrome has mounted.
+ * Resolve its visible trigger when the menu measures its anchor. */
+export function desktopSessionMenuAnchor(el: HTMLElement): HTMLElement {
+  const row = el.closest<HTMLElement>("[data-desktop-item]") ?? el;
+  const trigger = row.querySelector<HTMLElement>(
+    "[data-ui-chrome-action][aria-label$='(S)'], [data-desktop-session-more]",
+  );
+  return trigger?.getClientRects().length ? trigger : row;
+}
 
 export function DesktopSidebarRowText({
   title,
@@ -171,6 +174,7 @@ export function DesktopSidebarRowText({
           gap: uiSize(4),
           minWidth: 0,
           height: uiSize(22),
+          ...(sessionCommands && !subtitle && { position: "relative", ...sessionActionInsetSx }),
         }}
       >
         <HintTooltip title={titleHint ?? title} detail={titleDetail} enterDelay={500}>
@@ -244,12 +248,12 @@ export function DesktopSidebarRowText({
               data-desktop-row-actions
               data-desktop-claims="Enter"
               sx={{
-                ml: "auto",
-                flex: "0 0 auto",
+                ...(sessionCommands
+                  ? { position: "absolute", right: 0, top: 0, bottom: 0 }
+                  : { ml: "auto", flex: "0 0 auto" }),
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "flex-end",
-                ...(sessionCommands && sessionActionVisibilitySx),
               }}
             >
               {actions}
@@ -264,20 +268,22 @@ export function DesktopSidebarRowText({
 export function DesktopSessionRowActions({
   session,
   focused,
+  menuOpen = false,
   runCommand,
 }: {
   session: SessionMeta;
   focused: boolean;
-  runCommand: (command: SessionRowCommand, row: HTMLElement) => void;
+  menuOpen?: boolean | undefined;
+  runCommand: (command: SessionRowCommand, el: HTMLElement) => void;
 }) {
   const anchor = useRef<HTMLDivElement>(null);
   const run = (command: SessionRowCommand) => () => {
     const row = anchor.current?.closest<HTMLElement>("[data-desktop-item]");
     if (!row) return;
-    // Modal focus restoration must target the persistent row, not a chrome
+    // Overlay focus restoration must target the persistent row, not a chrome
     // chip that disappears as soon as the modal takes focus.
     row.focus({ preventScroll: true });
-    runCommand(command, row);
+    runCommand(command, command === "settings" ? desktopSessionMenuAnchor(row) : row);
   };
   return (
     <Box
@@ -294,13 +300,6 @@ export function DesktopSessionRowActions({
           onClick={run("rename")}
         />
         <ChromeAction
-          label="Move to folder or tab"
-          icon={<DriveFileMoveOutlined />}
-          shortcut="M"
-          inScope={focused}
-          onClick={run("move")}
-        />
-        <ChromeAction
           label="Move to Trash"
           icon={<DeleteOutlineOutlined />}
           shortcut="X"
@@ -308,9 +307,11 @@ export function DesktopSessionRowActions({
           onClick={run("trash")}
         />
         <ChromeAction
-          label="Actions"
+          label="More actions"
           icon={<MoreVert />}
           shortcut="S"
+          active={menuOpen}
+          dropdown={menuOpen ? "open" : true}
           inScope={focused}
           onClick={run("settings")}
         />

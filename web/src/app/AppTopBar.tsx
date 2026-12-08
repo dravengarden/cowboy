@@ -8,13 +8,23 @@ import {
   KeyboardDoubleArrowRight,
   ViewSidebarOutlined,
 } from "@mui/icons-material";
-import { AppBar, Box, ButtonBase, IconButton, Stack, Toolbar, Tooltip, Typography } from "@mui/material";
+import {
+  AppBar,
+  Box,
+  ButtonBase,
+  IconButton,
+  Stack,
+  Toolbar,
+  Tooltip,
+  Typography,
+} from "@mui/material";
 import type React from "react";
 import { lazy, Suspense } from "react";
 import { flushSync } from "react-dom";
 import { SessionControls } from "../Composer";
 import { releaseMobileComposerFocus } from "../composer/mobileComposerFocus";
 import { DESKTOP_SHORTCUTS } from "../desktop/commands/workspaceShortcuts";
+import { desktopShortcutCaps } from "../desktop/commands/DesktopKeycap";
 import type { DesktopTabItem } from "../desktop/DesktopTabStrip";
 import type { useDraftLibrary } from "../documents/store";
 import type { WorkspaceDraftAction } from "../documents/WorkspaceDraft";
@@ -579,7 +589,7 @@ export function AppCockpitTopBar(props: AppCockpitTopBarProps) {
           >
             <ButtonBase
               data-ui-sidebar-toggle="true"
-              aria-label={sidebarOpen ? "Fold Sessions (␣ZS)" : "Expand Sessions (␣ZS)"}
+              aria-label={`${sidebarOpen ? "Fold" : "Expand"} Sessions (${desktopShortcutCaps(DESKTOP_SHORTCUTS.toggleSessions).join(" ")})`}
               aria-pressed={sidebarOpen}
               onMouseDown={(event) => event.preventDefault()}
               onClick={stage.toggleSidebar}
@@ -627,7 +637,7 @@ export function AppCockpitTopBar(props: AppCockpitTopBarProps) {
             <ChromeAction
               icon={<KeyboardDoubleArrowRight />}
               label="Expand Prompt"
-              shortcut="␣ZP"
+              shortcut={desktopShortcutCaps(DESKTOP_SHORTCUTS.togglePrompt).join(" ")}
               onClick={stage.revealPrompt}
             />
           )}

@@ -1,9 +1,25 @@
-import { cssTint, tokenVar } from "../../ui/themes/variables";
 import { ScrollEdges } from "@cowboy/app-shell";
 import { type ReactNode, useEffect, useReducer, useState } from "react";
-import { Box, ButtonBase, Stack, Typography } from "@mui/material";
-import { ShortcutKeycap } from "../../ShortcutKeycap";
+import { Box, ButtonBase, Portal, Stack, Typography } from "@mui/material";
 import { HintTooltip } from "../../HintTooltip";
+import { Keycap } from "../../ui/primitives/Keycap";
+import { KeyClaim } from "../../ui/primitives/KeyClaim";
+import {
+  focusLayerStore,
+  KeyLayerGate,
+  KeyScope,
+  STATUS_CLEARANCE,
+} from "../../ui/primitives/KeyScope";
+import { useUiTokens } from "../../ui/primitives/useUiTokens";
+import {
+  type CowboyUiTokens,
+  UI_RADIUS,
+  UI_TYPE,
+  UI_VIEWPORT_MARGIN_PX,
+  UI_WEIGHT,
+  uiSize,
+} from "../../ui/tokens/designTokens";
+import { DESKTOP_LEADER_FOCUS_ID, useDesktopFocusLayer } from "../desktopLayerFocusStore";
 import { useDesktopWorkspace } from "../DesktopWorkspaceController";
 import {
   type DesktopCommand,
@@ -191,12 +207,13 @@ function LeaderModalHints({
   }, []);
   const modal = topmostModal();
   const visibleHints = hints.filter((hint) => isHintActionable(hint.element, modal));
+  const tokens = useUiTokens();
   return (
     <Box
       sx={{
         display: "grid",
-        gridTemplateColumns: "repeat(auto-fill, minmax(11rem, 1fr))",
-        columnGap: 1,
+        gridTemplateColumns: `repeat(auto-fill, minmax(min(100%, ${uiSize(112)}), 1fr))`,
+        columnGap: uiSize(6),
       }}
     >
       {visibleHints.map((hint) => (
@@ -210,10 +227,10 @@ function LeaderModalHints({
               activateHint(hint.element);
             }
           }}
-          sx={entrySx(false)}
+          sx={entrySx(tokens, false)}
         >
-          <ShortcutKeycap keyLabel={hint.label} availability="active" accent />
-          <Typography variant="body2" noWrap sx={{ flex: 1, minWidth: 0, textAlign: "left" }}>
+          <Keycap keys={hint.label.toUpperCase()} state="active" size="xs" />
+          <Typography noWrap sx={entryTitleSx(tokens)}>
             {hint.name}
           </Typography>
         </ButtonBase>
@@ -225,10 +242,13 @@ function LeaderModalHints({
 function LeaderSessionsList({ onClose }: { onClose: () => void }): React.JSX.Element {
   useSessionJumpTargets();
   const sessions = currentSessionJumpTargets();
+  const tokens = useUiTokens();
   return (
-    <Stack spacing={0.25}>
+    <Stack gap={uiSize(2)}>
       {sessions.length === 0 && (
-        <Typography variant="body2" color="text.secondary" sx={{ px: 1, py: 0.5 }}>
+        <Typography
+          sx={{ fontSize: UI_TYPE.sm, color: tokens.text.muted, px: uiSize(6), py: uiSize(4) }}
+        >
           No sessions yet.
         </Typography>
       )}
@@ -247,23 +267,31 @@ function LeaderSessionsList({ onClose }: { onClose: () => void }): React.JSX.Ele
                 }),
               );
           }}
-          sx={entrySx(target.current)}
+          sx={entrySx(tokens, target.current)}
         >
-          <ShortcutKeycap keyLabel={target.label} availability="active" accent />
+          <Keycap keys={target.label.toUpperCase()} state="active" size="xs" />
           <Box sx={{ minWidth: 0, flex: 1, textAlign: "left" }}>
-            <Typography variant="body2" noWrap fontWeight={target.current ? 700 : 500}>
+            <Typography
+              noWrap
+              sx={{
+                ...entryTitleSx(tokens),
+                fontWeight: target.current ? UI_WEIGHT.strong : UI_WEIGHT.medium,
+              }}
+            >
               {target.title}
             </Typography>
             {target.detail && (
-              <Typography variant="caption" color="text.secondary" noWrap component="div">
+              <Typography
+                noWrap
+                component="div"
+                sx={{ fontSize: UI_TYPE.xs, color: tokens.text.muted }}
+              >
                 {target.detail}
               </Typography>
             )}
           </Box>
           {target.current && (
-            <Typography variant="caption" color="primary.main">
-              open
-            </Typography>
+            <Typography sx={{ fontSize: UI_TYPE.xs, color: tokens.accent.fg }}>open</Typography>
           )}
         </ButtonBase>
       ))}
@@ -300,6 +328,31 @@ function DesktopLeaderMenuContent({
   const sessionsLayer = leader.layer === "sessions";
   const modalLayer = leader.layer === "modal";
   const groupKey = leader.layer.startsWith("group:") ? leader.layer.slice("group:".length) : null;
+  const title = sessionsLayer
+    ? "Switch session"
+    : modalLayer
+      ? "This dialog"
+      : groupKey !== null
+        ? (DESKTOP_LEADER_GROUPS[groupKey] ?? "Group")
+        : "Leader";
+  const showBack = sessionsLayer || groupKey !== null;
+  // Reuse the arm-time ID from the DOM observer: painting the delayed
+  // which-key card refines that entry, it must not push a second layer.
+  useDesktopFocusLayer(
+    {
+      id: DESKTOP_LEADER_FOCUS_ID,
+      kind: "leader",
+      label: title,
+      hints: showBack
+        ? [
+            { keys: "Backspace", label: "Back" },
+            { keys: "Esc", label: "Close" },
+          ]
+        : [{ keys: "Esc", label: "Close" }],
+    },
+    true,
+  );
+  const [claimOrder] = useState(() => focusLayerStore.reserveOrder());
   const groups = computeLeaderGroups(
     registry.commands,
     leader.layer,
@@ -322,36 +375,38 @@ function DesktopLeaderMenuContent({
   }));
 
   return (
-    <DesktopLeaderMenuView
-      layer={leader.layer}
-      ariaLabel={sessionsLayer ? "Switch session" : modalLayer ? "Dialog keys" : "Leader keys"}
-      compact={sessionsLayer || modalLayer || groupKey !== null}
-      badgeLabel={
-        sessionsLayer
-          ? desktopLeaderLabel(" ")
-          : groupKey !== null
-            ? desktopLeaderLabel(groupKey)
-            : DESKTOP_LEADER_GLYPH
-      }
-      title={
-        sessionsLayer
-          ? "Switch session"
-          : modalLayer
-            ? "This dialog"
-            : groupKey !== null
-              ? (DESKTOP_LEADER_GROUPS[groupKey] ?? "Group")
-              : "Leader"
-      }
-      hintText={sessionsLayer || groupKey !== null ? "⌫ back · Esc close" : "Esc close"}
-      groups={modalLayer || sessionsLayer ? undefined : viewGroups}
-      body={
-        modalLayer ? (
-          <LeaderModalHints hints={hints} onClose={leader.close} />
-        ) : sessionsLayer ? (
-          <LeaderSessionsList onClose={leader.close} />
-        ) : undefined
-      }
-    />
+    <Portal>
+      <KeyLayerGate layerId={DESKTOP_LEADER_FOCUS_ID} live>
+        <KeyScope focused>
+          <KeyClaim keys={showBack ? ["⌫", "Esc"] : ["Esc"]} active layer layerOrder={claimOrder}>
+            <DesktopLeaderMenuView
+              layer={leader.layer}
+              ariaLabel={
+                sessionsLayer ? "Switch session" : modalLayer ? "Dialog keys" : "Leader keys"
+              }
+              compact={sessionsLayer || modalLayer || groupKey !== null}
+              badgeLabel={
+                sessionsLayer
+                  ? desktopLeaderLabel(" ")
+                  : groupKey !== null
+                    ? desktopLeaderLabel(groupKey)
+                    : DESKTOP_LEADER_GLYPH
+              }
+              title={title}
+              showBack={showBack}
+              groups={modalLayer || sessionsLayer ? undefined : viewGroups}
+              body={
+                modalLayer ? (
+                  <LeaderModalHints hints={hints} onClose={leader.close} />
+                ) : sessionsLayer ? (
+                  <LeaderSessionsList onClose={leader.close} />
+                ) : undefined
+              }
+            />
+          </KeyClaim>
+        </KeyScope>
+      </KeyLayerGate>
+    </Portal>
   );
 }
 
@@ -370,13 +425,131 @@ export interface DesktopLeaderMenuGroup {
   entries: readonly DesktopLeaderMenuEntry[];
 }
 
+function LeaderMenuHeader({
+  badgeLabel,
+  title,
+  showBack,
+}: {
+  badgeLabel: string;
+  title: string;
+  showBack: boolean;
+}) {
+  const tokens = useUiTokens();
+  return (
+    <Stack
+      direction="row"
+      alignItems="center"
+      gap={uiSize(6)}
+      sx={{
+        flexShrink: 0,
+        minWidth: 0,
+        px: uiSize(4),
+        pb: uiSize(6),
+        mb: uiSize(4),
+        borderBottom: `1px solid ${tokens.border.subtle}`,
+        whiteSpace: "nowrap",
+      }}
+    >
+      <Keycap keys={badgeLabel} state="active" size="xs" />
+      <Typography
+        noWrap
+        sx={{
+          flex: 1,
+          minWidth: 0,
+          fontSize: UI_TYPE.sm,
+          fontWeight: UI_WEIGHT.heading,
+          color: tokens.text.primary,
+          whiteSpace: "nowrap",
+          textOverflow: "ellipsis",
+        }}
+      >
+        {title}
+      </Typography>
+      <Stack direction="row" alignItems="center" gap={uiSize(6)} sx={{ flexShrink: 0 }}>
+        {showBack ? (
+          <Stack direction="row" alignItems="center" gap={uiSize(3)}>
+            <Keycap keys="⌫" size="xs" />
+            <Typography sx={{ fontSize: UI_TYPE.xs, color: tokens.text.muted }}>Back</Typography>
+          </Stack>
+        ) : null}
+        <Stack direction="row" alignItems="center" gap={uiSize(3)}>
+          <Keycap keys="Esc" size="xs" />
+          <Typography sx={{ fontSize: UI_TYPE.xs, color: tokens.text.muted }}>Close</Typography>
+        </Stack>
+      </Stack>
+    </Stack>
+  );
+}
+
+function LeaderMenuGroups({ groups }: { groups: readonly DesktopLeaderMenuGroup[] }) {
+  const tokens = useUiTokens();
+  return (
+    <Box
+      sx={{
+        display: "grid",
+        gridTemplateColumns: `repeat(auto-fill, minmax(min(100%, ${uiSize(156)}), 1fr))`,
+        columnGap: uiSize(10),
+        rowGap: uiSize(6),
+      }}
+    >
+      {groups.map((group) => (
+        <Box key={group.label} sx={{ minWidth: 0 }}>
+          <Typography
+            variant="overline"
+            noWrap
+            sx={{
+              color: group.highlight ? tokens.accent.fg : tokens.text.muted,
+              fontSize: UI_TYPE.xs,
+              fontWeight: UI_WEIGHT.overline,
+              px: uiSize(4),
+              lineHeight: 1.6,
+              display: "block",
+            }}
+          >
+            {group.label}
+          </Typography>
+          {group.entries.map((entry) => (
+            <HintTooltip
+              key={entry.key}
+              title={entry.enabled ? (entry.description ?? "") : ""}
+              placement="left"
+            >
+              <ButtonBase
+                data-leader-entry={entry.key}
+                disabled={!entry.enabled}
+                onClick={entry.onRun}
+                sx={entrySx(tokens, false)}
+              >
+                <Keycap
+                  keys={entry.keyLabel}
+                  state={entry.enabled ? "active" : "inactive"}
+                  size="xs"
+                />
+                <Typography
+                  noWrap
+                  sx={{
+                    ...entryTitleSx(tokens),
+                    color: entry.enabled ? tokens.text.primary : tokens.text.muted,
+                  }}
+                >
+                  {entry.title}
+                </Typography>
+              </ButtonBase>
+            </HintTooltip>
+          ))}
+        </Box>
+      ))}
+    </Box>
+  );
+}
+
 export function DesktopLeaderMenuView({
   layer = "root",
   ariaLabel = "Leader keys",
   compact = false,
   badgeLabel = DESKTOP_LEADER_GLYPH,
   title = "Leader",
-  hintText = "Esc close",
+  showBack = false,
   groups,
   body,
 }: {
@@ -385,10 +558,13 @@ export function DesktopLeaderMenuView({
   compact?: boolean;
   badgeLabel?: string;
   title?: string;
-  hintText?: string;
+  showBack?: boolean;
   groups?: readonly DesktopLeaderMenuGroup[] | undefined;
   body?: ReactNode | undefined;
 }): React.JSX.Element {
+  const tokens = useUiTokens();
+  const margin = `${UI_VIEWPORT_MARGIN_PX}px`;
+  const clearance = `calc(max(36px, ${STATUS_CLEARANCE}) + ${margin})`;
   return (
     <Box
       data-desktop-leader-menu={layer}
@@ -396,19 +572,20 @@ export function DesktopLeaderMenuView({
       aria-label={ariaLabel}
       sx={{
         position: "fixed",
-        right: 16,
-        bottom: 44,
+        right: margin,
+        bottom: clearance,
         zIndex: (theme) => theme.zIndex.modal + 2,
-        width: compact ? "min(26rem, calc(100vw - 32px))" : "min(72rem, calc(100vw - 32px))",
-        maxHeight: "min(50vh, 30rem)",
-        overflow: "auto",
-        p: 1.25,
-        borderRadius: 2,
-        border: 1,
-        borderColor: "divider",
-        bgcolor: cssTint(tokenVar("surface.panel"), 0.96),
-        backdropFilter: "blur(16px)",
-        boxShadow: 8,
+        width: `min(${uiSize(compact ? 320 : 780)}, calc(100vw - 2 * ${margin}))`,
+        maxHeight: `min(62dvh, calc(100dvh - ${clearance} - ${margin}))`,
+        boxSizing: "border-box",
+        display: "flex",
+        flexDirection: "column",
+        overflow: "hidden",
+        p: uiSize(6),
+        borderRadius: `${UI_RADIUS.panel}px`,
+        border: `1px solid ${tokens.border.focus}`,
+        bgcolor: tokens.surface.panel,
+        boxShadow: `0 0 0 1px color-mix(in oklch, ${tokens.border.focus} 32%, transparent), ${tokens.shadow.overlay}`,
         animation: "cowboyLeaderMenuIn 120ms ease-out",
         "@keyframes cowboyLeaderMenuIn": {
           from: { opacity: 0, transform: "translateY(6px)" },
@@ -417,82 +594,44 @@ export function DesktopLeaderMenuView({
         "@media (prefers-reduced-motion: reduce)": { animation: "none" },
       }}
     >
-      <Stack direction="row" alignItems="center" spacing={1} sx={{ mb: 1, px: 0.5 }}>
-        <ShortcutKeycap keyLabel={badgeLabel} availability="active" accent />
-        <Typography variant="subtitle2" fontWeight={750}>
-          {title}
-        </Typography>
-        <Box sx={{ flex: 1 }} />
-        <Typography variant="caption" color="text.secondary">
-          {hintText}
-        </Typography>
-      </Stack>
-      {body ?? (
-        <Box
-          sx={{
-            display: "grid",
-            gridTemplateColumns: "repeat(auto-fill, minmax(13rem, 1fr))",
-            columnGap: 2,
-            rowGap: 0.75,
-          }}
-        >
-          {(groups ?? []).map((group) => (
-            <Box key={group.label}>
-              <Typography
-                variant="overline"
-                color={group.highlight ? "primary.main" : "text.secondary"}
-                sx={{ px: 0.5, lineHeight: 1.6, display: "block" }}
-              >
-                {group.label}
-              </Typography>
-              {group.entries.map((entry) => (
-                <HintTooltip
-                  key={entry.key}
-                  title={entry.enabled ? (entry.description ?? "") : ""}
-                  placement="left"
-                >
-                  <ButtonBase
-                    data-leader-entry={entry.key}
-                    disabled={!entry.enabled}
-                    onClick={entry.onRun}
-                    sx={entrySx(false)}
-                  >
-                    <ShortcutKeycap
-                      keyLabel={entry.keyLabel}
-                      availability={entry.enabled ? "active" : "inactive"}
-                      accent={entry.enabled}
-                    />
-                    <Typography
-                      variant="body2"
-                      noWrap
-                      color={entry.enabled ? "text.primary" : "text.disabled"}
-                      sx={{ flex: 1, minWidth: 0, textAlign: "left" }}
-                    >
-                      {entry.title}
-                    </Typography>
-                  </ButtonBase>
-                </HintTooltip>
-              ))}
-            </Box>
-          ))}
-        </Box>
-      )}
-      <ScrollEdges />
+      <LeaderMenuHeader {...{ badgeLabel, title, showBack }} />
+      <Box
+        sx={{ minHeight: 0, overflowY: "auto", overflowX: "hidden", overscrollBehavior: "contain" }}
+      >
+        {body ?? <LeaderMenuGroups groups={groups ?? []} />}
+        <ScrollEdges />
+      </Box>
     </Box>
   );
 }
 
-function entrySx(current: boolean): object {
+function entryTitleSx(tokens: CowboyUiTokens) {
+  return {
+    flex: 1,
+    minWidth: 0,
+    textAlign: "left" as const,
+    fontSize: UI_TYPE.sm,
+    color: tokens.text.primary,
+  };
+}
+
+function entrySx(tokens: CowboyUiTokens, current: boolean): object {
   return {
     width: "100%",
+    minHeight: uiSize(28),
     display: "flex",
     alignItems: "center",
-    gap: 1,
-    px: 0.75,
-    py: 0.2,
-    borderRadius: 1,
+    gap: uiSize(5),
+    px: uiSize(4),
+    py: uiSize(2),
+    borderRadius: `${UI_RADIUS.inset}px`,
+    border: "1px solid transparent",
     justifyContent: "flex-start",
-    bgcolor: current ? "action.selected" : "transparent",
-    "&:hover": { bgcolor: "action.hover" },
+    bgcolor: current ? tokens.surface.selected : "transparent",
+    "&:hover": { bgcolor: current ? tokens.surface.selected : tokens.surface.hover },
+    "&:focus-visible": {
+      borderColor: tokens.border.focusItem,
+      bgcolor: tokens.accent.softBg,
+    },
   };
 }

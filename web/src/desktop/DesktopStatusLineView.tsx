@@ -11,6 +11,9 @@ import { useDesktopLeaderOptional } from "./commands/leaderContext";
 import { QuotaStrip, type QuotaAccountReading } from "../ui/workbench/QuotaStrip";
 import {
   ChromeAction,
+  Keycap,
+  KeyLayerGate,
+  KeyScope,
   LoadingMark,
   UI_FONT_FAMILY,
   UI_ICON,
@@ -27,6 +30,12 @@ import type { SyncPhase } from "../syncStatus";
 import { DesktopKeycap, DesktopShortcut, desktopShortcutCaps } from "./commands/DesktopKeycap";
 import type { ShortcutAvailability } from "./commands/shortcutAvailability";
 import { DESKTOP_SHORTCUTS } from "./commands/workspaceShortcuts";
+import { SPATIAL_HINT_LAYER_ID } from "./commands/spatialHintJump";
+import {
+  DESKTOP_STATUS_LINE_HEIGHT,
+  type DesktopFocusLayerEntry,
+  desktopStatusLineZIndex,
+} from "./desktopLayerFocusStore";
 
 export interface StatusLineHint {
   keys: string;
@@ -88,18 +97,20 @@ export function StatusLineSegment({
 export function StatusLineHints({
   hints,
   allHighPriority,
+  layerId,
 }: {
   hints: readonly StatusLineHint[];
   allHighPriority: boolean;
+  layerId?: string | undefined;
 }): React.JSX.Element | null {
   const tokens = useUiTokens();
   if (hints.length === 0) return null;
-  return (
+  const content = (
     <Stack
       direction="row"
       gap={uiSize(10)}
       alignItems="center"
-      aria-label="Focused region shortcuts"
+      aria-label={layerId ? "Focused layer shortcuts" : "Focused region shortcuts"}
       data-shortcut-reference
       sx={{
         minWidth: 0,
@@ -109,7 +120,7 @@ export function StatusLineHints({
         scrollbarWidth: "none",
         maxWidth: "100%",
         color: tokens.text.muted,
-        "@media (max-width: 640px)": { display: "none" },
+        ...(layerId ? {} : { "@media (max-width: 640px)": { display: "none" } }),
       }}
     >
       <Box
@@ -143,19 +154,39 @@ export function StatusLineHints({
                   }
             }
           >
-            <DesktopShortcut
-              shortcut={hint.keys}
-              compact
-              quiet
-              availability={hint.availability ?? "available"}
-            />
-            <Box component="span" sx={{ fontSize: UI_TYPE.xs, lineHeight: 1, whiteSpace: "nowrap" }}>
+            {layerId ? (
+              <Keycap
+                keys={desktopShortcutCaps(hint.keys).join(" ")}
+                size="xs"
+                state={hint.availability ?? "available"}
+              />
+            ) : (
+              <DesktopShortcut
+                shortcut={hint.keys}
+                compact
+                quiet
+                availability={hint.availability ?? "available"}
+              />
+            )}
+            <Box
+              component="span"
+              sx={{ fontSize: UI_TYPE.xs, lineHeight: 1, whiteSpace: "nowrap" }}
+            >
               {hint.label}
             </Box>
           </Stack>
         );
       })}
     </Stack>
+  );
+  // These are a projection of the top layer, not keys owned by the
+  // underlying workspace. Trailing commands remain in workspace scope.
+  return layerId ? (
+    <KeyLayerGate layerId={layerId} live reference>
+      <KeyScope focused>{content}</KeyScope>
+    </KeyLayerGate>
+  ) : (
+    content
   );
 }
 
@@ -172,9 +203,11 @@ export interface StatusLineStageReading {
 export interface DesktopStatusLineViewProps {
   quota?: readonly QuotaAccountReading[];
   quotaLoading?: boolean;
-  onOpenUsage?: () => void;
+  onOpenUsage?: (() => void) | undefined;
   fenced?: boolean | undefined;
   onReload?: (() => void) | undefined;
+  focusLayer?: DesktopFocusLayerEntry | undefined;
+  countPrefix?: string;
   modeLabel: string;
   /** Legacy embedding prop; the badge's tone is derived from modeLabel. */
   modeColor?: string;
@@ -252,7 +285,13 @@ function StatusLineStageSegments({ reading }: { reading: StatusLineStageReading 
   );
 }
 
-function StatusLineAnswer({ attention }: { attention: StatusLineStageReading["attention"] }) {
+function StatusLineAnswer({
+  attention,
+  covered,
+}: {
+  attention: StatusLineStageReading["attention"];
+  covered: boolean;
+}) {
   if (attention.count === 0) return null;
   // The sync and leader instruments stay at the right edge. Quota can use
   // the room for Answer until there is actually something to answer.
@@ -264,6 +303,7 @@ function StatusLineAnswer({ attention }: { attention: StatusLineStageReading["at
           label={`Answer ${attention.targetLabel ?? "waiting request"} (${attention.count} waiting)`}
           text="Answer"
           shortcut="␣A"
+          disabled={covered}
           onClick={attention.onAnswer}
         />
       ) : (
@@ -388,7 +428,8 @@ function StatusLineSyncSlot({
 
 function StatusLineCommands({
   onOpenCommands,
-}: Pick<DesktopStatusLineViewProps, "onOpenCommands">) {
+  focusLayer,
+}: Pick<DesktopStatusLineViewProps, "onOpenCommands" | "focusLayer">) {
   const leader = useDesktopLeaderOptional();
   const commands = desktopShortcutCaps(DESKTOP_SHORTCUTS.commands).join(" ");
   const shortcuts = desktopShortcutCaps(DESKTOP_SHORTCUTS.shortcuts).join(" ");
@@ -398,7 +439,7 @@ function StatusLineCommands({
       icon={<KeyboardOutlined />}
       shortcut="␣"
       active={leader?.armed}
-      disabled={!leader && !onOpenCommands}
+      disabled={(!!focusLayer && focusLayer.kind !== "leader") || (!leader && !onOpenCommands)}
       onClick={leader ? () => leader.open() : () => onOpenCommands?.()}
     />
   );
@@ -444,7 +485,8 @@ function StatusLinePane({
   paneLabel,
   hints,
   allHighPriority,
-}: Pick<DesktopStatusLineViewProps, "paneLabel" | "hints" | "allHighPriority">) {
+  focusLayer,
+}: Pick<DesktopStatusLineViewProps, "paneLabel" | "hints" | "allHighPriority" | "focusLayer">) {
   // Also surface residual region shortcuts on hover so they stay discoverable
   // when the center hint slot yields to 0px on tight windows.
   const ordered = allHighPriority
@@ -454,7 +496,7 @@ function StatusLinePane({
         ...hints.filter((hint) => hint.priority !== "high"),
       ];
   const title = [
-    "Focused workspace pane",
+    focusLayer ? `Focused ${focusLayer.kind}` : "Focused workspace pane",
     ...ordered.map((hint) => `${hint.label}: ${desktopShortcutCaps(hint.keys).join(" → ")}`),
   ].join("\n");
   return (
@@ -474,6 +516,7 @@ function StatusLinePane({
 
 function StatusLineContext({
   paneLabel,
+  focusLayer,
   hints,
   allHighPriority,
   stageReading,
@@ -485,6 +528,7 @@ function StatusLineContext({
 }: Pick<
   DesktopStatusLineViewProps,
   | "paneLabel"
+  | "focusLayer"
   | "hints"
   | "allHighPriority"
   | "stageReading"
@@ -503,12 +547,13 @@ function StatusLineContext({
     >
       <StatusLinePane
         paneLabel={paneLabel}
+        focusLayer={focusLayer}
         hints={hints}
         allHighPriority={allHighPriority ?? false}
       />
-      {stageReading && <StatusLineStageSegments reading={stageReading} />}
+      {!focusLayer && stageReading && <StatusLineStageSegments reading={stageReading} />}
       {regionSegment && <StatusLineSegment label={regionSegment} tooltip={regionTooltip} mono />}
-      {bufferBadge && (
+      {!focusLayer && bufferBadge && (
         <StatusLineSegment
           label={bufferBadge.label}
           color={bufferBadge.color}
@@ -516,7 +561,7 @@ function StatusLineContext({
           mono
         />
       )}
-      {imeBadge && (
+      {!focusLayer && imeBadge && (
         <StatusLineSegment
           label={imeBadge.label}
           color={imeBadge.color}
@@ -524,7 +569,7 @@ function StatusLineContext({
           mono
         />
       )}
-      {macro && (
+      {!focusLayer && macro && (
         <StatusLineSegment
           label={
             <Stack direction="row" gap={uiSize(5)} alignItems="center">
@@ -558,16 +603,32 @@ function StatusLineContext({
 /** Single-line Desktop bottom status bar. Context and quota may yield
  * detail in tight widths; the fixed sync slot never reflows its neighbors. */
 export function DesktopStatusLineView(props: DesktopStatusLineViewProps): React.JSX.Element {
+  const spatialHint = props.focusLayer?.id === SPATIAL_HINT_LAYER_ID;
+  const typed = spatialHint
+    ? props.focusLayer?.subLabel
+    : props.focusLayer
+      ? ""
+      : props.countPrefix;
   return (
     <Box
       component="footer"
       data-desktop-status-line
+      data-desktop-status-kind={props.focusLayer?.kind ?? "pane"}
+      data-desktop-hint-mode={spatialHint ? "true" : undefined}
       aria-label="Desktop status line"
-      sx={{ order: 2, position: "relative", zIndex: 2, minWidth: 0 }}
+      sx={{
+        order: 2,
+        position: "relative",
+        // Some MUI Popovers and confirmation hosts sit at snackbar + 1.
+        // Keep this opaque bar above them without covering the work area.
+        zIndex: (theme) => desktopStatusLineZIndex(theme.zIndex.snackbar),
+        bgcolor: tokenVar("surface.canvas"),
+        minWidth: 0,
+      }}
     >
       <ChromeBar
         edge="bottom"
-        height={28}
+        height={DESKTOP_STATUS_LINE_HEIGHT}
         yieldSide="trailing"
         sx={{
           overflowX: "auto",
@@ -583,10 +644,27 @@ export function DesktopStatusLineView(props: DesktopStatusLineViewProps): React.
             minWidth: 0,
             overflow: "visible",
           },
+          // Layer keys take priority over the covered workspace telemetry.
+          ...(props.focusLayer
+            ? { "& > :nth-child(2):not(:last-child)": { flex: "1 1 auto" } }
+            : {}),
         }}
         leading={
           <>
             <StatusLineModeBadge {...props} />
+            <Box
+              component="span"
+              data-desktop-showcmd
+              sx={{
+                width: "4ch",
+                flexShrink: 0,
+                fontFamily: UI_FONT_FAMILY.mono,
+                fontSize: UI_TYPE.sm,
+                color: "text.primary",
+              }}
+            >
+              {typed ? `${typed}_` : ""}
+            </Box>
             <StatusLineContext {...props} />
           </>
         }
@@ -607,14 +685,25 @@ export function DesktopStatusLineView(props: DesktopStatusLineViewProps): React.
               <StatusLineHints
                 hints={props.hints}
                 allHighPriority={props.allHighPriority ?? false}
+                layerId={props.focusLayer?.id}
               />
             </Box>
           ) : undefined
         }
         trailing={
           <>
-            <StatusLineQuota {...props} />
-            {props.stageReading && <StatusLineAnswer attention={props.stageReading.attention} />}
+            <StatusLineQuota
+              {...props}
+              {...(props.focusLayer && props.focusLayer.kind !== "leader"
+                ? { onOpenUsage: undefined }
+                : {})}
+            />
+            {props.stageReading && (
+              <StatusLineAnswer
+                attention={props.stageReading.attention}
+                covered={!!props.focusLayer && props.focusLayer.kind !== "leader"}
+              />
+            )}
             <StatusLineSyncSlot {...props} />
             <StatusLineCommands {...props} />
           </>

@@ -1,8 +1,12 @@
 import { Box, Stack } from "@mui/material";
-import { FullscreenOutlined, KeyboardDoubleArrowLeft, Refresh } from "@mui/icons-material";
+import { KeyboardDoubleArrowLeft, Refresh } from "@mui/icons-material";
 import { ChromeAction, Notice, uiSize, useUiTokens } from "../../ui";
 import { DesktopComposer } from "../DesktopComposer";
+import { useDesktopWorkspace } from "../DesktopWorkspaceController";
+import { paneChromeOwnsFocus } from "../verticalWorkspaceRegion";
 import { useDesktopCommandActions } from "../commands/DesktopCommandProvider";
+import { DESKTOP_SHORTCUTS } from "../commands/workspaceShortcuts";
+import { desktopShortcutCaps } from "../commands/DesktopKeycap";
 import { DesktopPromptRunConfigStrip } from "../prompt/DesktopPromptRunConfigStrip";
 import { guardToolbarClick } from "../prompt/PromptChip";
 import { useDesktopStage } from "./stageContext";
@@ -26,6 +30,12 @@ function PromptEditor({ session }: { session: SessionMeta }) {
 export function DesktopStagePrompt() {
   const stage = useDesktopStage();
   const tokens = useUiTokens();
+  const workspace = useDesktopWorkspace();
+  const promptFocused = paneChromeOwnsFocus(
+    workspace.focusedPane,
+    workspace.focusedRegion,
+    "prompt",
+  );
   const { execute } = useDesktopCommandActions();
   const target = stage.prompt.bound ? stage.sessions.get(stage.prompt.bound.sessionId) : undefined;
   const show = stage.geometry.promptW > 0;
@@ -67,11 +77,6 @@ export function DesktopStagePrompt() {
             bgcolor: tokens.surface.subtle,
             minWidth: 0,
             overflowX: "auto",
-            "& [data-ui-chrome-action='neutral']": {
-              bgcolor: "transparent",
-              borderColor: "transparent",
-              "&:hover": { bgcolor: tokens.surface.hover, borderColor: "transparent" },
-            },
           }}
         >
           <DesktopPromptTargetMenu />
@@ -80,19 +85,17 @@ export function DesktopStagePrompt() {
             icon={<Refresh />}
             shortcut="␣TL"
             label="Reload focused session runtime"
+            scope="region"
+            inScope={promptFocused}
             disabled={!stage.focusedTab?.surface.sessionId}
             onClick={() => execute("topbar.reload", { anyScope: true })}
           />
           <ChromeAction
-            icon={<FullscreenOutlined />}
-            shortcut="␣WZ"
-            label="Zoom focused pane"
-            onClick={() => execute("workspace.toggleZoom", { anyScope: true })}
-          />
-          <ChromeAction
             icon={<KeyboardDoubleArrowLeft />}
-            shortcut="␣ZP"
+            shortcut={desktopShortcutCaps(DESKTOP_SHORTCUTS.togglePrompt).join(" ")}
             label="Fold Prompt"
+            scope="region"
+            inScope={promptFocused}
             onClick={stage.togglePrompt}
           />
         </Stack>

@@ -27,6 +27,7 @@ export const KANAGAWA_WAVE: ThemeDefinition = {
   name: "Kanagawa Wave",
   family: "Kanagawa",
   appearance: "dark",
+  backdropBlur: "blur(4px)",
   source: SOURCE,
   palette: {
     canvas: "#1f1f28",
@@ -82,6 +83,7 @@ export const KANAGAWA_WAVE: ThemeDefinition = {
     },
   },
   overrides: {
+    "surface.scrim": "rgba(11, 12, 26, 0.73)",
     // Upstream `ui.bg_visual` (waveBlue1).
     "selection.bg": "#223249",
   },
@@ -92,6 +94,7 @@ export const KANAGAWA_DRAGON: ThemeDefinition = {
   name: "Kanagawa Dragon",
   family: "Kanagawa",
   appearance: "dark",
+  backdropBlur: "blur(4px)",
   source: SOURCE,
   palette: {
     canvas: "#181616",
@@ -146,6 +149,7 @@ export const KANAGAWA_DRAGON: ThemeDefinition = {
     },
   },
   overrides: {
+    "surface.scrim": "rgba(12, 14, 22, 0.72)",
     // Upstream `ui.bg_visual` (waveBlue1).
     "selection.bg": "#223249",
   },
@@ -156,6 +160,7 @@ export const KANAGAWA_LOTUS: ThemeDefinition = {
   name: "Kanagawa Lotus",
   family: "Kanagawa",
   appearance: "light",
+  backdropBlur: "blur(4px)",
   source: SOURCE,
   palette: {
     canvas: "#f2ecbc",
@@ -216,6 +221,7 @@ export const KANAGAWA_LOTUS: ThemeDefinition = {
     },
   },
   overrides: {
+    "surface.scrim": "rgba(198, 214, 238, 0.62)",
     // Upstream `ui.bg_visual` (lotusViolet3).
     "selection.bg": "#c9cbd1",
   },

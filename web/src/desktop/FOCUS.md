@@ -420,6 +420,73 @@ slots, and must not be copied into an action surface as an availability claim.
   after editor-owned modes have returned to plain Normal. Confirm discard still
   uses `Mod+Enter`; `Esc` keeps editing.
 
+### N-layer focus and shortcut stack
+
+The workspace, modals, popups and leader form an arbitrarily nested stack,
+not a binary "dialog open" flag. Each new overlay registers its stable ID,
+kind, label and live hints with the shared focus-layer registry
+(`desktopLayerFocusStore.ts`; UI primitives use `KeyScope.tsx`'s same registry).
+Only the top layer owns the keyboard, including global commands. A lower
+layer keeps its state and focus position but its keycaps and claims become
+inactive. The only leader exception is the immediately underlying surface's
+reachable leader slots: they are actions of the armed leader itself, not
+permission for that surface's local keys to run.
+
+An unconsumed, fresh, plain `Esc` pops exactly the top layer, revealing the
+previous layer and its shortcuts without resetting its cursor. An IME
+candidate or a more local editing mode gets its own `Esc` first; a held or
+modified `Esc` never unwinds multiple layers. Click-away/backdrop dismissal
+also belongs to the top layer. Closing or updating a covered layer cannot
+promote it or change the live layer.
+
+The persistent Status Bar stays visible **above every scrim and popup**, even
+if Zen hides it at rest. It describes only the top layer (for example,
+`POPUP · NEW WORK TAB`, `MODAL · SETTINGS`, or the current leader group) and
+that layer's live hints. The workspace mode and hints return only when the
+stack is empty.
+
+### Focus vs selected visual law
+
+Actual keyboard focus (the transient `j/k` or arrow cursor) is a full opaque
+`1px solid border.focusItem` perimeter with `accent.softBg`. Reserve a 1px
+transparent border on every row, or paint the equivalent inset ring, so
+moving focus causes zero layout shift. A currently open, checked or selected
+row that does **not** own focus has a soft selected fill and **no focus
+border**. A checkmark may describe selection; it is not the cursor.
+
+The same distinction applies to Vim Normal cursors. While the editor actually
+owns native focus (including its non-editable command sink) and the overlay
+stack is empty, its block is solid `accent.solid` with `accent.onSolid` text.
+On blur or whenever `data-desktop-overlay-active` is non-empty, the CM6 block
+is a resting neutral ghost: 22% `text.muted` fill, a 1px 52% `text.muted`
+outline and a transparent **duplicate** glyph, at full opacity. The actual
+document character stays visible. Native Normal-mode fields use the same
+muted selection tint with legible text; native `::selection` cannot draw an
+outline and paints the actual glyph. Insert's native caret and its IME
+ownership remain unchanged.
+
+### Popup vs modal separation
+
+- A **Popup** stays on the workspace's visual plane. It never dims or blurs
+  the background; its only raised treatment is `surface.panel`, the full
+  `1px solid border.focus` perimeter with a subtle 32% one-pixel halo,
+  `UI_RADIUS.panel` (8px) and `shadow.overlay`. Covered popups release the
+  focus ring. An anchored popup measures the space above and below the
+  trigger, flips to the other side when needed, and caps its height at
+  `min(availablePx, 62dvh)`. Reserve at least 36 physical px for the bottom
+  Status Bar (more when its actual height requires it), plus a viewport
+  margin. Keep the heading stationary and scroll the rows internally with
+  `ScrollEdges`; the cursor must scroll into view on every move.
+- The which-key **Leader is a Popup**, anchored to the bottom-right usable
+  viewport, not a modal or a frosted glass layer. It has the same perimeter,
+  material, compact keycaps and bounded internal scrolling.
+- A **Modal** is a hard keyboard isolation layer and a separate visual
+  plane. Its backdrop uses the active theme's `surface.scrim` (cool, airy
+  light or deep atmospheric dark) and `surface.backdropBlur` (currently
+  `blur(4px)` across built-in themes). Both MUI Dialog and `ModalLayer` use
+  this material. The Status Bar stays above the backdrop. Invisible
+  click-away hosts of Popover/Menu never use the modal material.
+
 ### Vim motion and focus ownership
 
 Within a keyboard workbench, `J/K` moves vertically between fields or items and
@@ -435,11 +502,48 @@ not install a blanket keydown shield for Find, Open, Downloads, address-bar,
 tab, window, reload, zoom, or DevTools actions. The narrow intentional
 overrides are specified in the collision policy below.
 While an editable field owns focus, the workbench motions become inactive and
-the field/search owner may become active. `Esc` only unwinds its innermost
+the field/search owner may become active. Input-with-options fields are the
+exception: their list motions stay available via Control. `Esc` only unwinds its innermost
 editor or overlay state; it never arms workspace navigation. Returning to Prompt
 through the workspace prefix preserves Insert/Visual mode, selection, and caret.
 
-### Key ownership and input methods
+### Input-with-Options Navigation (`Ctrl+HJKL`)
+
+Every Desktop filterable input paired with a list, tree, popover or option menu
+uses the same motions as its Normal-mode `h/j/k/l`, without first leaving Insert:
+
+| Key | Action |
+| --- | --- |
+| `Ctrl+J` / `Ctrl+K` | Move to the next / previous option |
+| `Ctrl+L` | Descend, expand, advance scope or open the highlighted option |
+| `Ctrl+H` | Ascend, collapse, return to the previous scope, or clear/close at the root |
+| `Ctrl+D` / `Ctrl+U` | Move half a page down / up |
+
+Use `commands/inputPickerNavigation.ts` for physical motion identity. A focused
+picker must call both `preventDefault()` and `stopPropagation()` for these
+chords, including at the edges and when the result list is empty. Declare its
+motion claims (`data-desktop-claims`) so the capture-phase workspace router
+(`regionMotionKey`) yields before local handling. A picker is not a new
+workspace region, and it must not send the cursor to another pane.
+An exclusive floating picker is its own key scope: disable the dock's
+underlying slots, not the popup's local hint strip.
+
+Use **Control**, never Command, for these bindings. On macOS, `Cmd+H` is
+intercepted by WindowServer (Hide App), `Cmd+L` focuses the Chrome/Safari
+address bar, `Cmd+J` opens Chrome Downloads, and `Cmd+K` is Matrix's
+Insert-mode leader prefix. The same Control grammar works on macOS, Linux
+and Windows: `chromeShortcutPolicy.ts` explicitly exempts these intentional
+Vim overrides. On Windows/Linux, some of these Ctrl chords otherwise invoke
+Chrome; the focused picker consumes them as a scoped exception rather than
+introducing a new global/browser collision. No OS-reserved Command chord is
+needed. All other browser/OS chords retain their owner.
+
+The generic workbench must not import the product command router. A live
+Desktop embedding of `FuzzyPicker` supplies the `desktopInputPickerKeymap`
+port from `inputPickerNavigation.ts`; isolated Storybook scenes use the
+same Control motion table with their local native composition lifecycle.
+
+### Global IME-Safe Shortcut Architecture
 
 The send delivery picker owns a scoped command registry shared with mobile
 hardware keyboards. `Alt+Enter` opens it (v4 L73: `Mod+Enter` always sends/queues); arrows or J/K navigate,
@@ -471,6 +575,17 @@ handler reads `shortcutKey(event)` (`null` while an IME owns the key, else the
 physical key) instead of `event.key`. macOS input sources label keys on
 dialog buttons and lists `Process`/229 even with no field focused; those
 labels never disable a shortcut there.
+
+An active composition owns 100% of shortcut keys, including modified chords:
+no shortcut handler may call `preventDefault()` during composition or its
+post-commit hold. Outside active composition, Normal mode, lists, modals,
+buttons, the reader, `Ctrl+HJKL` and `Mod+*` chords always resolve shortcuts
+from physical `event.code` through `desktopKeyIntent`, `shortcutKey`,
+`workspaceCommandKey`, `regionMotionKey` or `inputPickerMotionKey`. Never
+bind a letter through raw `event.key` or reject a chrome shortcut merely
+because `keyCode === 229`. Unmodified marked text in editable fields stays
+with the input method. The separately configured Vim Insert escape mapping
+belongs to the editor, not the workspace or picker shortcut router.
 
 ### Modals
 
@@ -539,6 +654,14 @@ under the tabs names only the current mode's keys, and the tab digits light
 in Normal. Pointer activation still selects and focuses the title in one
 step. The Cancel `Esc` keycap is inactive while a text field owns `Esc`.
 
+#### Create-Session Auto-Insert & `␣I`
+
+A newly created Desktop Session immediately enters Prompt Insert mode at the
+New Prompt caret, ready to write. No extra focus or mode command is required.
+`␣I` is the primary advertised entry for writing in Prompt, returning to its
+New Prompt buffer in Insert. `␣P` focuses Prompt without changing the active
+buffer, Vim mode or caret.
+
 ### Run configuration
 
 Run configuration (`␣TR`) is a workbench, not a form: it fills the window
@@ -554,7 +677,7 @@ Context. Its panel is an exclusive region with its own keymap
 | --- | --- |
 | `J` / `K` | Next / previous field in the pane (a Provider option or the presets is one field; other controls form rows by geometry) |
 | `H` / `L` | Change the field: step a choice or the Model, a switch off / on, a disclosure closed / open; else move beside |
-| `[` / `]`, `Ctrl-H` / `Ctrl-L` | Previous / next pane (brackets wrap); each pane keeps its cursor. They also leave the session tree, which otherwise keeps its own `J/K/H/L/Enter//` |
+| `[` / `]`, `Ctrl-H` / `Ctrl-L` | Previous / next pane (brackets wrap); each pane keeps its cursor. Brackets leave the session tree; a focused picker keeps its claimed Control motions |
 | `gg` / `G` | First / last field of the pane |
 | `1`–`9` | Apply that recommended preset (of the pane holding the cursor) |
 | `A` `M` `E` `C` `F` `P` | The option with that letter (Model opens its list) |
@@ -569,6 +692,11 @@ and names the agent's value (`was Opus 5.5`); `Mod+Enter` or Apply sends the
 changes together, the model first, and waits for the agent to acknowledge
 them. With unsaved edits the first `Esc` only warns; a second discards them
 and closes. Tools and linked sessions still save as they change.
+
+The Run Configuration pane-motion router must honor `data-desktop-claims`
+before handling its own capture-phase motions. In the inline Link sessions
+tree/filter, `Ctrl+H/J/K/L` and `Ctrl+D/U` belong to the picker; use `[` /
+`]` in its Normal mode to leave the tree for another pane.
 
 **Replace or fork** (Context pane) configures the new agent in the same
 grammar: its installation, subscription and project, the target's presets
@@ -599,7 +727,8 @@ A shortcut bar describes only bindings implemented by the surface that owns
 it. Do not advertise browser defaults, reference-only examples, or a command
 handled by a layer underneath the current modal. Its groups should follow task
 order—Navigate, Page, Jump, Commit/Close—and may scroll horizontally instead of
-wrapping into a second toolbar.
+wrapping into a second toolbar. The compact `InputPickerFooter` is the
+exception: its short keycap hints wrap within the picker instead of clipping.
 
 **One chrome control family.** A key never floats apart from what it runs:
 every chrome action is a `ChromeAction` — icon and keycap inside one visible
@@ -655,7 +784,9 @@ menus. One `StatusGlyph` carries the state — a spinning mark while running,
 a coloured check / error / pause / hourglass otherwise, a tinted kind icon
 for relationships (fork, spawned worker), a target mark for the Prompt
 target (a lock when pinned) — and the word lives in the tooltip and the
-accessible name. Counts stay as a quiet number without a box. Facts in rows are glyph badges (see "Row badges").
+accessible name. Counts which summarize several states follow the numeric badge contract
+below; ordinary structural labels remain quiet. Facts in rows are glyph
+badges (see "Row badges").
 
 **Row badge rule.** List rows (pickers, menus, settings lists) render their
 badge through `RowLeadingGlyph` / `RowTrailingBadge`: exactly one leading
@@ -672,8 +803,12 @@ as an accent rule after a short hover delay, and shows its readout only
 while dragging or in Resize mode (`␣WR`).
 
 **Sidebar views.** The sidebar has no separate activity row: its section
-title *is* the view switcher (`ChoiceMenu appearance="title"`) whose click
-menu lists Workspace, Automations and Trash with digits `1`–`3`. From the
+title *is* the view switcher (`ChoiceMenu appearance="title"`). A click or
+focused Enter opens the menu listing Workspace, Automations and Trash with
+digits `1`–`3`. It is a framed panel-surface chip with a hairline and dropdown
+caret. Do not draw a
+`␣S` keycap on the title: that opens the Sessions leader group, not this
+popup. From the
 keyboard, `␣S` always opens the Sessions leader group (`␣S1`–`␣S3` switch
 views directly; `␣SS`/`␣SZ`/`␣SN`/`␣SM`/`␣SP`/`␣SU` run sidebar actions) so
 the title switcher never hijacks `␣S` away from the rest of the Sessions group.
@@ -812,7 +947,8 @@ digraph) and macOS text fields their Emacs `Ctrl-H/K`; Backspace, Enter and
 `Cmd/Option+Delete` remain. Only a pending Vim command (`d`, `f`, `r`, …)
 keeps its next key. Inside a dialog `Ctrl+H/J/K/L` equal its `H/J/K/L`
 ("Modals"). It yields to the leader, an IME composition, menus and Resize
-mode. In a Windows/Linux browser tab it claims Chrome's `Ctrl+H` History,
+mode, and to a focused Input-with-Options picker with its own motion claims.
+In a Windows/Linux browser tab it claims Chrome's `Ctrl+H` History,
 `Ctrl+J` Downloads and `Ctrl+L` address bar (`Alt+D`/`F6` still reach
 it); macOS Chrome binds none of them.
 
@@ -1115,13 +1251,17 @@ keep their own keys and never get labels.
 A mutually exclusive choice of three or more options in chrome (work-stage
 layout, density, sort order) is one `ChoiceMenu` chip, not a segmented row of
 buttons. The chip shows only the current choice (glyph and a short label), a
-caret, and the leader slot that opens it (`␣WL` for the layout). Two-way
+caret, and the leader slot that actually opens it (`␣WL` for the layout).
+Omit the slot for a pointer-opened title whose choices have direct leader
+paths instead. Two-way
 choices stay a single toggle with one slot.
 
 - **Open:** the chip's leader slot, or a click.
 - **Inside:** the list grammar below (`j/k`, `gg/G`, `l`/`Enter` apply,
-  `h`/`Esc` close); the first row is highlighted on open and the current
-  choice carries a check.
+  `h`/`Esc` close); the first row owns the focus ring on open and the current
+  choice carries a check and soft selected fill without a focus border.
+  Movement scrolls the cursor within the bounded, viewport-aware popup;
+  the heading stays visible above the rows.
 - **Stable keys:** every option owns a key drawn on its row that never
   changes: `1`–`9` for an ordered set (layouts by pane count), a mnemonic
   letter for an unordered set (Create: `S`/`D`/`F`/`B`). A command menu
@@ -1182,7 +1322,8 @@ and installed PWAs. Every registered command must pass both checked-in audits:
 - A Chrome chord may be overridden only when the Matrix action has the same
   established semantic or is a standard Vim reader motion in an exclusively
   owned context. The current browser exceptions are `Ctrl/Cmd+S` Save pending/document edits and
-  Conversation `Ctrl+D/U/F/B`; macOS additionally treats `Cmd+.` Stop
+  Conversation `Ctrl+D/U/F/B`, window motion and the scoped
+  Input-with-Options Control motions; macOS additionally treats `Cmd+.` Stop
   as a matching native-style semantic action. Additions require an explicit
   policy entry, tests, visible help, and an update to this section.
 - When Matrix has no command, do not swallow the event. Chrome Find, Open,
@@ -1272,11 +1413,13 @@ from a visible chip and never become corner badges. Keycaps are never shed.
 A keycap whose key only fires while its region has focus (bare letters,
 `Enter`, `Esc`, arrows, and the pane's own modifier chords) renders in the
 inactive (disabled) style while that region is unfocused. Only leader slots
-(`␣…`) and the declared app-global chords never dim. `FocusFrame` provides the scope; other regions
+(`␣…`) and the declared app-global chords ignore region focus within the
+live layer. `FocusFrame` provides the scope; other regions
 wrap their content in `KeyScope focused={…}`; `Keycap` applies it.
-Only the topmost modal is a focused region; everything in a modal underneath
-is inactive. Every popup or overlay marks its root `data-ui-exclusive-layer`,
-which the key routers treat as owning the keyboard.
+Only the top of the focus-layer stack is live; all covered regions and global
+slots become inactive, except the armed leader's reachable slots as specified
+above. Popup and modal roots mark their exclusive keyboard scope; the leader
+uses its central command router.
 
 ### Dropdown caret
 
@@ -1304,7 +1447,8 @@ Quota exhaustion is an inline notice across the Desktop pane; Mobile keeps its
 existing card and keyboard geometry.
 
 Only the focused region gets the subtle accent perimeter/background. The
-focused item uses the MUI selected/focus-visible treatment. Avoid simultaneous
+focused item uses the full `border.focusItem` perimeter with the soft accent
+tint; a selected-only item never takes that perimeter. Avoid simultaneous
 heavy outlines at pane, region and item levels.
 
 **No edge stripes.** No surface marks state with a coloured leading (or any
@@ -1323,29 +1467,43 @@ nested inside those surfaces use `DESKTOP_INSET_RADIUS`. Never apply the inset
 radius to a whole selectable row; changing geometry must happen in the shared
 Desktop primitive rather than in a component-local override.
 
-Session rows deliberately separate two states while Sessions owns focus, with
-fill alone: the currently open session uses an accent tint, the transient
-keyboard cursor a neutral raised fill (`surface.selected`) plus its `↵` slot,
-and when both coincide a deeper accent tint. Rows never use outlines, leading
-rails or edge stripes for state; the focused region's perimeter is the only
-outline in the sidebar.
+Session rows deliberately separate the currently open session (soft selected
+fill) from the transient keyboard cursor (full `border.focusItem` perimeter,
+soft accent fill and its `↵` slot). When the two coincide the cursor perimeter
+wins; selected-only rows never use a focus perimeter. No leading rails or
+edge stripes are used for either state.
 
-**Row badges.** Badges are coloured glyphs, never words — a core rule of
-the design language. A `MicroBadge` is a 16px tone-tinted glyph, plus a
-number only when the number is the data (`↳2` workers, `⑂1` forks, `📝3`
-notes, `✋1` approvals). Its meaning — a short title and one sentence — lives
-in the tooltip and the accessible name ("Queue paused — queued prompts will
-not send until resumed"). Colour carries severity (warning = needs you,
-accent = available action, info/neutral = context, success = live).
+**Row badges and hover.** Follow the normative
+[design-system spec](../../../docs/design-system-spec.md) §§3.8–3.9 and 4.1
+(U21/U22). A compact `MicroBadge` is 16 scaled px with 4px scaled corners,
+monospace tabular numerals and a semantic glyph: accent spinner counts
+**running only**, warning counts attention/blocking, success 6px dot counts
+live-ready, neutral `↳` / `⑂` / `+N` counts structure/history. The ring
+inherits its badge foreground. Never mix a spinner and historical total.
+Agents, linked folds and folder activity show distinct state counts in
+one aggregate metric hint; inner badges use `tooltip={false}`.
 
-Dense-list row layout: **line 1** is the title, then the meta (machine ·
-model · account, or kind · detail) on the same line in quiet small type,
-right-aligned into a column; the meta yields first (the title keeps at least
-40%), and the full text is the row tooltip. **Line 2** exists only when the
-row has facts and holds just the glyph badges, attention first (up to eight,
-then `+n`). Quiet rows are a single line. Healthy states (Ready, Idle, Doc) get no badge — the leading glyph
-carries them. Version numbers, times and states are tooltip text, never
-badge text.
+Dense Session row **Line 1** is title/identity and no-shift hover/cursor
+actions; **Line 2** exists only for facts, linked children or compact metadata.
+Keep attention-first individual facts (up to five, then `+n`; fewer
+when a child fold needs room). Working-first aggregate counts keep live
+activity ahead of dormant history. The Account / Machine route / Model
+metadata has a single read-only aggregate entity hint with full binding,
+Provider, route, workspace path and raw model ID. A quiet unbound folder
+name gets no hint unless its title actually truncates or it has additional
+identity/activity facts. A healthy individual session's Ready/Idle state is
+already in its leading glyph.
+
+The four shared hover tiers (framed control, ghost action, row/tab, badge
+cluster) are paint-only and disabled-/pointer-aware: selected tint survives
+hover and the keyboard focus ring remains exclusive. Layer T hints are
+never focus layers. **No gain, no tooltip**: no visible-text-only echoes,
+isolated metadata bubbles, nested/native duplicates or decorative spam.
+The singleton anti-storm protocol uses scoped toolbar/list/diagnostic
+delays (450/550/320ms; only toolbar-to-toolbar may hand off at 140ms within
+250ms), 60ms pointer rest (<6px), and a 400ms global cooldown after scroll,
+wheel, keys, pointerdown or focus-stack changes. Hover never claims a key,
+reflows the row, or changes Mobile touch geometry.
 
 **Sidebar activity bar.** The sidebar's views sit in one top row, VS Code
 style: icon plus leader slot only (`␣S1` Workspace first, `␣S2` Automations,

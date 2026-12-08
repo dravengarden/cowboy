@@ -238,12 +238,14 @@ async function checkSmartPromptDelivery(): Promise<string> {
     const rows = Array.from(document.querySelectorAll<HTMLElement>("[data-delivery-command]"));
     if (idle) {
       check(
-        rows.length === 2 && rows[0] === picker() && rows[0].textContent?.trim() === "Send" &&
-          rows[1]?.textContent?.includes("Send & pause") && document.activeElement === rows[0],
-        "Idle pre-highlights Send before Send & pause",
+        rows.length >= 2 && rows.length <= 3 && rows[0] === picker() &&
+          rows[0]?.dataset.deliveryCommand === "next" &&
+          rows[1]?.dataset.deliveryCommand === "pause" &&
+          document.activeElement === rows[0],
+        "Idle pre-highlights Send now before Queue & pause drain",
       );
       press("j", "KeyJ");
-      check(document.activeElement === rows[1], "j moves to Send & pause");
+      check(document.activeElement === rows[1], "j moves to Queue & pause drain");
       press("ArrowUp", "ArrowUp");
       check(document.activeElement === rows[0], "ArrowUp moves back to Send");
       if (choice === "send_and_pause") press("ArrowDown", "ArrowDown");

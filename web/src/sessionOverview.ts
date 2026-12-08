@@ -1,3 +1,4 @@
+import { compactModelDisplayLabel } from "./modelPresentation";
 import { originLabel, type SessionMeta, type Status } from "./protocol";
 import { providerName } from "./providerPresentation";
 import { contextModel, modelUsageSummary, sessionModelUsage } from "./modelUsage";
@@ -19,6 +20,7 @@ export interface SessionInfoPayload extends SessionMeta {
 export interface SessionOverviewRow {
   label: string;
   value: string;
+  title?: string;
 }
 
 export interface SessionOverviewSection {
@@ -87,9 +89,9 @@ export function sessionOverviewSections(
   const context = sessionOverviewContext(info);
   const onModel = breakdown ? contextModel(info) : null;
   const activity: SessionOverviewRow[] = [
-    { label: "Context", value: onModel && context !== "Not reported" ? `${context} · ${onModel}` : context },
+    { label: "Context", ...(onModel ? { title: onModel } : {}), value: onModel && context !== "Not reported" ? `${context} · ${compactModelDisplayLabel(onModel)}` : context },
     ...(breakdown
-      ? models.map((row) => ({ label: row.model, value: modelUsageSummary(row) }))
+      ? models.map((row) => ({ label: compactModelDisplayLabel(row.model), title: row.model, value: modelUsageSummary(row) }))
       : []),
     { label: "Events", value: info.event_count.toLocaleString("en-US") },
     { label: "Queued", value: String(info.queue_count) },

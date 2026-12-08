@@ -1,5 +1,4 @@
 import {
-  AccountCircleOutlined,
   ArticleOutlined,
   CallSplitOutlined,
   CloudOffOutlined,
@@ -17,17 +16,32 @@ import {
   SubdirectoryArrowRightOutlined,
   UpgradeOutlined,
 } from "@mui/icons-material";
-import { Box, Typography } from "@mui/material";
+import { Box, type TooltipProps } from "@mui/material";
 import type { ReactNode } from "react";
 import { HintTooltip } from "../HintTooltip";
+import { LayerTTooltip } from "../ui/tooltip/LayerTTooltip";
+import type { AccountIdentity } from "../accountIdentity";
+import { contextModel } from "../modelUsage";
+import { providerName } from "../providerPresentation";
+import { sessionExecution, sessionMachinePresentation } from "../sessionExecution";
+import { sessionDisplayDirectory } from "../sessionProject";
 import type { SessionMeta } from "../protocol";
 import { ProviderIcon } from "../ProviderIcon";
 import { sessionProviderUpdate } from "../providerUpdateOffer";
-import { LoadingMark, MicroBadgeLine, type MicroBadgeSpec } from "../ui";
-import { UI_FONT_FAMILY, UI_TYPE, uiSize } from "../ui/tokens/designTokens";
+import {
+  EntityTooltipWidget,
+  LoadingMark,
+  MicroBadgeLine,
+  type MicroBadgeSpec,
+  uiHoverBadge,
+  useUiTokens,
+} from "../ui";
+import { UI_FONT_FAMILY, UI_RADIUS, UI_TYPE, UI_WEIGHT, uiSize } from "../ui/tokens/designTokens";
 import { tokenVar } from "../ui/themes/variables";
 import type { DesktopSessionMetaPresentation } from "./desktopSessionMeta";
 import type { DesktopSessionRowFacts } from "./useDesktopSessionRowFacts";
+
+type DesktopFactBadge = MicroBadgeSpec & { accountId?: string | undefined };
 
 function updateFact(session: SessionMeta): MicroBadgeSpec | undefined {
   const offer = sessionProviderUpdate(session);
@@ -90,8 +104,8 @@ export function desktopSessionFacts(
   session: SessionMeta,
   facts: DesktopSessionRowFacts,
   handedOff: boolean,
-): MicroBadgeSpec[] {
-  const badges: MicroBadgeSpec[] = [];
+): DesktopFactBadge[] {
+  const badges: DesktopFactBadge[] = [];
   const attention = attentionFact(facts);
   if (attention) badges.push(attention);
   if (session.paused)
@@ -143,7 +157,7 @@ export function desktopSessionFacts(
           data-session-calls={facts.runningCalls}
           sx={{ display: "inline-flex" }}
         >
-          <LoadingMark size={10} decorative />
+          <LoadingMark size={10.5} decorative />
         </Box>
       ),
     });
@@ -190,7 +204,7 @@ export function desktopSessionFacts(
       id: "account",
       label: facts.account.description,
       tone: facts.account.available ? "neutral" : "warning",
-      icon: <AccountCircleOutlined data-account-badge={facts.account.id ?? "unknown"} />,
+      accountId: facts.account.id ?? "unknown",
       count: facts.account.short,
     });
   if (facts.projection === "explore")
@@ -202,6 +216,124 @@ export function desktopSessionFacts(
   return badges;
 }
 
+interface MetadataTooltipProps {
+  session: SessionMeta;
+  account: AccountIdentity;
+  model?: string | undefined;
+}
+
+/** The compact metadata is deliberately lossy. Inspect the actual immutable
+ * account binding, route, workspace and raw model ID together. */
+export function DesktopSessionMetadataTooltip({ session, account, model }: MetadataTooltipProps) {
+  const machine = sessionMachinePresentation(session);
+  const workspace = sessionDisplayDirectory(session);
+  const execution = sessionExecution(session);
+  return (
+    <EntityTooltipWidget
+      title="Session metadata"
+      rows={[
+        { label: "Account", value: account.label, tone: account.available ? undefined : "warning" },
+        ...(!account.available
+          ? [
+              { label: "Account binding", value: account.description, tone: "warning" as const },
+              ...(account.id ? [{ label: "Account ID", value: account.id, mono: true }] : []),
+            ]
+          : []),
+        {
+          label: "Provider",
+          value: providerName(
+            session.provider,
+            session.provider_version,
+            session.provider_generation_digest,
+          ),
+        },
+        {
+          label: "Machine route",
+          value: machine.label,
+          tone: machine.unavailable ? "warning" : undefined,
+        },
+        { label: "Workspace", value: workspace, mono: true },
+        ...(machine.remote && execution.state === "ready" && execution.cwd !== workspace
+          ? [{ label: "Execution directory", value: execution.cwd, mono: true }]
+          : []),
+        {
+          label: "Model",
+          value: model?.trim() || contextModel(session) || "Not reported",
+          mono: true,
+        },
+        ...(machine.unavailable
+          ? [{ label: "Environment", value: "Unavailable", tone: "warning" as const }]
+          : []),
+      ]}
+    />
+  );
+}
+
+function SessionMetadataCluster({
+  accountBadge,
+  meta,
+  identity,
+}: {
+  accountBadge?: DesktopFactBadge | undefined;
+  meta?: DesktopSessionMetaPresentation | null | undefined;
+  identity: MetadataTooltipProps;
+}) {
+  const tokens = useUiTokens();
+  return (
+    <HintTooltip
+      density="card"
+      tooltipGroup="list"
+      widget={<DesktopSessionMetadataTooltip {...identity} />}
+    >
+      <Box
+        data-desktop-session-metadata
+        sx={{
+          display: "flex",
+          alignItems: "center",
+          gap: uiSize(3),
+          minWidth: 0,
+          overflow: "hidden",
+          borderRadius: uiSize(4),
+          ...uiHoverBadge(tokens, { clickable: false }),
+        }}
+      >
+        {accountBadge && (
+          <Box
+            component="span"
+            role="note"
+            aria-label={accountBadge.label}
+            data-account-badge={accountBadge.accountId}
+            sx={textBadgeSx(accountBadge.tone === "warning")}
+          >
+            {accountBadge.count}
+          </Box>
+        )}
+        {meta && (
+          <Box
+            data-desktop-session-subtitle
+            sx={{ display: "flex", gap: uiSize(3), minWidth: 0, overflow: "hidden" }}
+          >
+            {meta.machineLabel && (
+              <Box component="span" data-desktop-machine-badge sx={textBadgeSx(meta.unavailable)}>
+                {meta.machineLabel}
+              </Box>
+            )}
+            {meta.modelLabel && (
+              <Box component="span" data-desktop-model-badge sx={textBadgeSx(false)}>
+                {meta.modelLabel}
+              </Box>
+            )}
+          </Box>
+        )}
+      </Box>
+    </HintTooltip>
+  );
+}
+
+function ListFactTooltip(props: TooltipProps) {
+  return <LayerTTooltip {...props} tooltipGroup="list" />;
+}
+
 /** The optional facts line is independent of the title and places badges,
  * child-fold controls, and compact machine+model metadata in one dense row.
  * Overflow stays inside the badge lane and never widens the Sessions list. */
@@ -209,12 +341,16 @@ export function DesktopSessionFactLine({
   badges,
   fold,
   meta,
+  identity,
 }: {
-  badges: readonly MicroBadgeSpec[];
+  badges: readonly DesktopFactBadge[];
+  identity: MetadataTooltipProps;
   fold?: ReactNode;
   meta?: DesktopSessionMetaPresentation | null | undefined;
 }) {
   if (badges.length === 0 && !fold && !meta) return null;
+  const account = badges.find((badge) => badge.id === "account");
+  const activity = badges.filter((badge) => badge.id !== "account");
   return (
     <Box
       data-desktop-row-facts
@@ -222,7 +358,7 @@ export function DesktopSessionFactLine({
         minWidth: 0,
         display: "flex",
         alignItems: "center",
-        gap: uiSize(4),
+        gap: uiSize(3),
         pl: uiSize(21),
         "& [role='note']": {
           fontFamily: UI_FONT_FAMILY.mono,
@@ -234,7 +370,7 @@ export function DesktopSessionFactLine({
         },
       }}
     >
-      {badges.length > 0 && (
+      {activity.length > 0 && (
         <Box
           sx={{
             display: "flex",
@@ -248,28 +384,32 @@ export function DesktopSessionFactLine({
             },
           }}
         >
-          <MicroBadgeLine badges={badges} max={fold ? 3 : 5} />
+          <MicroBadgeLine badges={activity} max={fold ? 3 : 5} tooltipSlot={ListFactTooltip} />
         </Box>
       )}
       {fold}
-      {meta && (
-        <Box sx={{ flex: "1 1 0", minWidth: 0, display: "flex", alignItems: "center" }}>
-          <HintTooltip title={meta.tooltipTitle} detail={meta.tooltipDetail} enterDelay={500}>
-            <Typography
-              data-desktop-session-subtitle
-              noWrap
-              sx={{
-                maxWidth: "100%",
-                fontSize: UI_TYPE.xs,
-                lineHeight: 1.25,
-                color: meta.unavailable ? tokenVar("status.warning.fg") : tokenVar("text.muted"),
-              }}
-            >
-              {meta.label}
-            </Typography>
-          </HintTooltip>
-        </Box>
+      {(account || meta) && (
+        <SessionMetadataCluster accountBadge={account} meta={meta} identity={identity} />
       )}
     </Box>
   );
+}
+
+function textBadgeSx(warning: boolean) {
+  return {
+    display: "inline-block",
+    height: uiSize(16),
+    px: uiSize(3),
+    borderRadius: `${UI_RADIUS.tail}px`,
+    bgcolor: tokenVar(warning ? "status.warning.bg" : "surface.subtle"),
+    color: tokenVar(warning ? "status.warning.fg" : "text.secondary"),
+    fontFamily: UI_FONT_FAMILY.mono,
+    fontSize: UI_TYPE.xs,
+    fontWeight: UI_WEIGHT.strong,
+    lineHeight: uiSize(16),
+    whiteSpace: "nowrap",
+    minWidth: 0,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+  } as const;
 }

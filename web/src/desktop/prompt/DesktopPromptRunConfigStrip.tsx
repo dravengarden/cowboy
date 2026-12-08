@@ -9,7 +9,7 @@ import {
 import { openSessionSettings } from "../../sessionSettingsOpen";
 import { useSessionStartStore } from "../../useSessionStartController";
 import { Keycap, OpensChevron, Text, UI_ICON, uiSize, useUiTokens } from "../../ui";
-import { compactOptionName } from "../runConfigOptions";
+import { compactOptionName, fullOptionSummary } from "../runConfigOptions";
 import { guardToolbarClick } from "./PromptChip";
 
 /** Run configuration follows the writable Prompt target, not the active work
@@ -34,7 +34,7 @@ export function DesktopPromptRunConfigStrip({ session }: { session: SessionMeta 
       data-desktop-topbar-action="config"
       data-ui-run-config-strip="bar"
       aria-label="Open session run configuration"
-      title={summary || "Run configuration"}
+      title={fullOptionSummary(options) || "Run configuration"}
       onPointerDown={(event) => {
         if (event.button === 0) event.preventDefault();
       }}

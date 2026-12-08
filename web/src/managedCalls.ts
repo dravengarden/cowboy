@@ -1,3 +1,4 @@
+import { compactModelDisplayLabel } from "./modelPresentation";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { SessionMeta } from "./protocol";
 import { providerDisplayName, useProviderLabels } from "./providerDisplayName";
@@ -189,7 +190,7 @@ export function callTitle(
 export function callModelLabel(call: Pick<ManagedCallSummary, "configuration" | "preset">): string {
   const model = call.configuration?.model;
   const effort = call.configuration?.reasoning_effort ?? call.configuration?.effort;
-  if (model) return [model, effort].filter(Boolean).join(" · ");
+  if (model) return [compactModelDisplayLabel(model), effort].filter(Boolean).join(" · ");
   return call.preset ? `Selected: ${call.preset}` : "Model not recorded";
 }
 

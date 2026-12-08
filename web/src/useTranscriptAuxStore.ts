@@ -1,3 +1,5 @@
+import { useSyncExternalStore } from "react";
+import { rt, subscribe } from "./store/state";
 import type { Envelope, SessionMeta } from "./protocol";
 import {
   peekSession,
@@ -26,7 +28,7 @@ export function useCallTranscriptSlice(sessionId: string): {
   const hydrated = useStoreSelector((snapshot) => snapshot.hydrated.has(sessionId));
   const connected = useStoreSelector((snapshot) => snapshot.connected);
   const session = useStoreSelector((snapshot) =>
-    snapshot.sessions.find((candidate) => candidate.id === sessionId),
+    snapshot.sessionsById?.get(sessionId) ?? snapshot.sessions.find((candidate) => candidate.id === sessionId),
   );
   return { timeline, hydrated, connected, session };
 }
@@ -37,7 +39,7 @@ export function useClearBranchState(sessionId: string): {
 } {
   return useStoreSelector(
     (state) => {
-      const self = state.sessions.find((entry) => entry.id === sessionId);
+      const self = state.sessionsById?.get(sessionId) ?? state.sessions.find((entry) => entry.id === sessionId);
       let children = 0;
       for (const entry of state.sessions) {
         if (entry.forked_from === sessionId || entry.continued_from === sessionId) {
@@ -54,7 +56,7 @@ export function useClearBranchState(sessionId: string): {
 }
 
 export function useSessionFromList(sessionId: string): SessionMeta | undefined {
-  return useStoreSelector((state) => state.sessions.find((entry) => entry.id === sessionId));
+  return useStoreSelector((state) => state.sessionsById?.get(sessionId) ?? state.sessions.find((entry) => entry.id === sessionId));
 }
 
 export function useHandoffStatusSlice(sessionId: string): {
@@ -98,11 +100,17 @@ export function usePreparingHandoffOperation(sessionId: string): string | undefi
   });
 }
 
-export function useForkEligible(originSessionId: string): boolean {
-  return useStoreSelector((state) => {
-    const session = state.sessions.find((entry) => entry.id === originSessionId);
+const noopSubscribe = () => () => {};
+
+export function useForkEligible(originSessionId: string | undefined, supplied?: boolean): boolean {
+  const getSnapshot = () => {
+    if (supplied !== undefined) return supplied;
+    if (!originSessionId) return false;
+    const state = rt.presentedState;
+    const session = state.sessionsById?.get(originSessionId) ?? state.sessions.find((entry) => entry.id === originSessionId);
     return Boolean(session && !session.system && session.workspace_id);
-  });
+  };
+  return useSyncExternalStore(supplied !== undefined || !originSessionId ? noopSubscribe : subscribe, getSnapshot, getSnapshot);
 }
 
 export function useSubagentTranscriptSlice(sessionId: string): {
@@ -110,7 +118,7 @@ export function useSubagentTranscriptSlice(sessionId: string): {
   connected: boolean;
 } {
   const parent = useStoreSelector((snapshot) =>
-    snapshot.sessions.find((candidate) => candidate.id === sessionId),
+    snapshot.sessionsById?.get(sessionId) ?? snapshot.sessions.find((candidate) => candidate.id === sessionId),
   );
   const connected = useStoreSelector((snapshot) => snapshot.connected);
   return { parent, connected };

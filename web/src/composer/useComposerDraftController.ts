@@ -47,6 +47,10 @@ import {
   runNativeClipboardImagePaste,
 } from "./nativeClipboardImagePaste";
 import { prepareUserPrompt } from "./slashCommandIntent";
+import {
+  clearLoadedRecoveredDraft,
+  retireLoadedRecoveredDraft,
+} from "../documents/loadRecoveredDraft";
 import { recordLastSubmittedPending } from "../desktop/promptBuffer";
 
 function newSubmissionCmid(): string {
@@ -389,6 +393,7 @@ export function useComposerDraftController(
     // Page View can intentionally unmount the composer immediately after send.
     // Persist the cleared value synchronously so a later remount cannot restore
     // the pre-send draft before React's effects get a chance to run.
+    clearLoadedRecoveredDraft(sessionId);
     setDraft(sessionId, { text: "", attachments: [] });
   };
 
@@ -406,6 +411,7 @@ export function useComposerDraftController(
       if (feedback) haptic();
       const confirmation = action(cmid);
       return confirmation.then(() => {
+        retireLoadedRecoveredDraft(sessionId);
         // The action's promise is a local durability acknowledgement, not merely
         // an optimistic render. Keep the source editor intact until it resolves.
         // If the user changed the buffer during that short transaction, preserve

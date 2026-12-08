@@ -1,13 +1,27 @@
 import { ScrollEdges } from "@cowboy/app-shell";
-import FocusTrap from "@mui/material/Unstable_TrapFocus";
-import { Search } from "@mui/icons-material";
-import { Box, InputBase, List, ListItemButton, ListItemText, Typography } from "@mui/material";
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  Box,
+  List,
+  ListItemButton,
+  ListItemText,
+  Typography,
+  Unstable_TrapFocus as FocusTrap,
+} from "@mui/material";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { desktopSize } from "../../surface/desktopSize";
-import { UI_ICON } from "../../ui/tokens/designTokens";
+import { uiSize } from "../../ui/tokens/designTokens";
+import { useUiTokens } from "../../ui/primitives/useUiTokens";
+import { InputPickerSearchBar, inputPickerRowSx } from "../../ui/workbench/InputPickerChrome";
 import { useProgressiveRows } from "../../ui/workbench/FuzzyPickerViews";
-import { Overlay, ModalLayer } from "../../ui/workbench/Overlay";
+import {
+  Overlay,
+  ModalLayer,
+  useModalCockpit,
+  type ModalCockpitFocus,
+} from "../../ui/workbench/Overlay";
+import { ModalPane, modalPaneActive } from "../modalCockpitViews";
+import { modalItemPaint } from "../modalCockpit";
+import { SegmentedTabs } from "../../SegmentedTabs";
 import {
   createPickerSearch,
   loadFrecency,
@@ -17,84 +31,139 @@ import { firstSelectablePaletteIndex, stepPaletteSelection } from "./commandPale
 import { isBrowserChord } from "./desktopKeyOwnership";
 import type { DesktopPaletteItem } from "./desktopPaletteItems";
 import { DesktopShortcut } from "./DesktopKeycap";
-import { desktopImeOwnsKey } from "./imeShortcut";
+import { desktopImeOwnsKey, shortcutKey } from "./imeShortcut";
+import {
+  consumeInputPickerKey,
+  inputPickerMotionDelta,
+  inputPickerMotionKey,
+} from "./inputPickerNavigation";
 import { useDesktopPaletteItems } from "./useDesktopPaletteItems";
 
 interface PaletteControls {
   readonly entries: readonly DesktopPaletteItem[];
   readonly query: string;
   readonly selected: number;
+  readonly listId: string;
   setQuery: (query: string) => void;
   setSelected: React.Dispatch<React.SetStateAction<number>>;
   run: (item: DesktopPaletteItem) => void;
+}
+
+function handlePaletteKeyDown(
+  event: React.KeyboardEvent<HTMLDivElement>,
+  { entries, query, selected, setQuery, setSelected, run }: PaletteControls,
+  onClose: () => void,
+): void {
+  if (event.defaultPrevented) return;
+  const native = event.nativeEvent;
+  if (desktopImeOwnsKey(native)) {
+    event.stopPropagation();
+    return;
+  }
+  const move = (delta: number) =>
+    setSelected((value) => {
+      // Skip unavailable commands on each step, including during paging.
+      for (let step = 0; step < Math.abs(delta); step++) {
+        value = stepPaletteSelection(entries, value, delta > 0 ? 1 : -1);
+      }
+      return value;
+    });
+  const activate = () => {
+    const item = entries[selected];
+    if (!event.repeat && item?.available) run(item);
+  };
+  const motion = inputPickerMotionKey(native);
+  if (!motion && isBrowserChord(native)) return;
+  const fromSearch = event.target instanceof HTMLInputElement;
+  const ctrlNav = event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
+  // Keep native macOS Ctrl+N/P as aliases of Ctrl+J/K. Browser policy leaves
+  // New Window and Print to Chrome on Windows/Linux.
+  const down = ctrlNav && (event.code === "KeyJ" || event.code === "KeyN");
+  const up = ctrlNav && (event.code === "KeyK" || event.code === "KeyP");
+  if (motion || (fromSearch && (down || up))) {
+    consumeInputPickerKey(event);
+    if (motion === "h") {
+      if (event.repeat) return;
+      if (query) setQuery("");
+      else onClose();
+    } else if (motion === "l") activate();
+    else if (down || up) move(down ? 1 : -1);
+    else if (motion) move(inputPickerMotionDelta(motion));
+    return;
+  }
+  const key = shortcutKey(native);
+  const bare = !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
+  if (bare && key === "Escape") {
+    consumeInputPickerKey(event);
+    if (!event.repeat) onClose();
+    return;
+  }
+  const inResults =
+    event.target instanceof Element && !!event.target.closest("[data-modal-pane='results']");
+  if (!fromSearch && !inResults) return;
+  if (bare && (key === "ArrowDown" || (inResults && key === "j"))) {
+    consumeInputPickerKey(event);
+    move(1);
+  } else if (bare && (key === "ArrowUp" || (inResults && key === "k"))) {
+    consumeInputPickerKey(event);
+    move(-1);
+  } else if (
+    (key === "Enter" || (inResults && bare && key === "l")) &&
+    !event.altKey &&
+    !event.shiftKey
+  ) {
+    consumeInputPickerKey(event);
+    activate();
+  } else if (inResults && bare && key === "/") {
+    consumeInputPickerKey(event);
+    event.currentTarget
+      .querySelector<HTMLInputElement>("[data-modal-pane='search'] input")
+      ?.focus();
+  }
 }
 
 function PaletteSearch({
   entries,
   query,
   selected,
+  listId,
   setQuery,
-  setSelected,
-  run,
-}: PaletteControls): React.JSX.Element {
+}: Pick<
+  PaletteControls,
+  "entries" | "query" | "selected" | "listId" | "setQuery"
+>): React.JSX.Element {
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => {
     const frame = requestAnimationFrame(() => input.current?.focus());
     return () => cancelAnimationFrame(frame);
   }, []);
   return (
-    <Box
-      sx={{
-        display: "flex",
-        alignItems: "center",
-        gap: 1,
-        borderBottom: 1,
-        borderColor: "divider",
-        px: 1.5,
-        minHeight: desktopSize(44),
-      }}
+    <ModalPane
+      pane="search"
+      label="Filter"
+      order={0}
+      entry="input"
+      entryMode="input"
+      sx={{ p: uiSize(5), flexShrink: 0 }}
     >
-      <Search aria-hidden sx={{ flexShrink: 0, color: "text.secondary", fontSize: UI_ICON.sm }} />
-      <InputBase
+      <InputPickerSearchBar
         inputRef={input}
         autoFocus
         fullWidth
         value={query}
         onChange={(event) => setQuery(event.target.value)}
-        onKeyDown={(event) => {
-          if (desktopImeOwnsKey(event.nativeEvent) || isBrowserChord(event.nativeEvent)) return;
-          const ctrlNav = event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
-          // Preserve the native macOS text-navigation aliases Ctrl+N/P, but
-          // on Windows/Linux Ctrl+N/P belong to Chrome, not the picker.
-          if (
-            event.key === "ArrowDown" ||
-            (ctrlNav && (event.code === "KeyJ" || event.code === "KeyN"))
-          ) {
-            event.preventDefault();
-            setSelected((value) => stepPaletteSelection(entries, value, 1));
-          } else if (
-            event.key === "ArrowUp" ||
-            (ctrlNav && (event.code === "KeyK" || event.code === "KeyP"))
-          ) {
-            event.preventDefault();
-            setSelected((value) => stepPaletteSelection(entries, value, -1));
-          } else if (event.key === "Enter" && !event.repeat && !event.altKey && !event.shiftKey) {
-            const item = entries[selected];
-            if (item?.available) {
-              event.preventDefault();
-              run(item);
-            }
-          }
-        }}
         placeholder="Search sessions, docs, commands and settings…"
         inputProps={{
           "aria-label": "Search",
           "data-desktop-vim": "off",
           "data-desktop-escape": "close",
+          "data-desktop-claims": "j k d u",
+          "aria-controls": listId,
+          "aria-activedescendant": entries[selected] ? `${listId}-${selected}` : undefined,
         }}
         sx={{ minWidth: 0 }}
       />
-    </Box>
+    </ModalPane>
   );
 }
 
@@ -102,9 +171,12 @@ function PaletteList({
   entries,
   query,
   selected,
+  listId,
   setSelected,
   run,
 }: PaletteControls): React.JSX.Element {
+  const tokens = useUiTokens();
+  const focused = modalPaneActive(useModalCockpit(), "results");
   const list = useRef<HTMLUListElement>(null);
   const { limit, onScroll } = useProgressiveRows(query, selected);
   const lastPointer = useRef<{ x: number; y: number } | null>(null);
@@ -114,60 +186,104 @@ function PaletteList({
       ?.scrollIntoView({ block: "nearest" });
   }, [selected, entries.length]);
   return (
-    <List
-      ref={list}
-      onScroll={onScroll}
-      dense
-      sx={{ maxHeight: "min(52vh, 460px)", overflowY: "auto", pt: 1 }}
+    <ModalPane
+      pane="results"
+      label="Results"
+      order={2}
+      entry="self"
+      id={listId}
+      role="listbox"
+      aria-label="Search results"
+      aria-activedescendant={entries[selected]?.available ? `${listId}-${selected}` : undefined}
+      sx={{ display: "flex", flexDirection: "column", overflow: "hidden", minHeight: uiSize(80) }}
     >
-      {entries.length === 0 && (
-        <Typography
-          data-palette-empty
-          variant="body2"
-          color="text.secondary"
-          sx={{ px: 1.5, py: 3, textAlign: "center" }}
-        >
-          {query.trim() ? `No items match “${query.trim()}”.` : "No items available."}
-        </Typography>
-      )}
-      {entries.slice(0, limit).map((item, index) => (
-        <ListItemButton
-          disableRipple
-          key={item.id}
-          data-palette-index={index}
-          selected={item.available && index === selected}
-          disabled={!item.available}
-          onMouseMove={(event) => {
-            if (!item.available) return;
-            const prev = lastPointer.current;
-            if (prev?.x === event.clientX && prev.y === event.clientY) return;
-            lastPointer.current = { x: event.clientX, y: event.clientY };
-            setSelected(index);
-          }}
-          onClick={() => run(item)}
-          sx={{ borderRadius: 1.5 }}
-        >
-          <ListItemText
-            primary={item.title}
-            secondary={
-              !item.available && item.kind === "command"
-                ? typeof item.command.disabledReason === "function"
-                  ? item.command.disabledReason()
-                  : (item.command.disabledReason ?? "Unavailable")
-                : (item.subtitle ?? item.category)
-            }
-          />
-          {item.kind === "command" && (item.command.shortcut || item.command.sequence) && (
-            <DesktopShortcut
-              shortcut={item.command.shortcut ?? item.command.sequence?.join(" → ") ?? ""}
-              availability={item.available ? "available" : "inactive"}
+      <List
+        ref={list}
+        onScroll={onScroll}
+        role="presentation"
+        dense
+        sx={{ maxHeight: "min(52vh, 460px)", overflowY: "auto", px: uiSize(6), py: uiSize(5) }}
+      >
+        {entries.length === 0 && (
+          <Typography
+            data-palette-empty
+            variant="body2"
+            color="text.secondary"
+            sx={{ px: 1.5, py: 3, textAlign: "center" }}
+          >
+            {query.trim() ? `No items match “${query.trim()}”.` : "No items available."}
+          </Typography>
+        )}
+        {entries.slice(0, limit).map((item, index) => (
+          <ListItemButton
+            disableRipple
+            key={item.id}
+            id={`${listId}-${index}`}
+            data-palette-index={index}
+            role="option"
+            aria-selected={item.available && index === selected}
+            tabIndex={-1}
+            data-modal-cursor={focused && index === selected && item.available ? "true" : undefined}
+            selected={item.available && index === selected}
+            disabled={!item.available}
+            onMouseMove={(event) => {
+              if (!item.available) return;
+              const prev = lastPointer.current;
+              if (prev?.x === event.clientX && prev.y === event.clientY) return;
+              lastPointer.current = { x: event.clientX, y: event.clientY };
+              setSelected(index);
+            }}
+            onClick={() => run(item)}
+            onFocus={() => setSelected(index)}
+            sx={{
+              ...inputPickerRowSx(tokens, index === selected && item.available),
+              ...modalItemPaint(
+                tokens,
+                focused && index === selected && item.available,
+                index === selected && item.available,
+              ),
+            }}
+          >
+            <ListItemText
+              primary={item.title}
+              secondary={
+                !item.available && item.kind === "command"
+                  ? typeof item.command.disabledReason === "function"
+                    ? item.command.disabledReason()
+                    : (item.command.disabledReason ?? "Unavailable")
+                  : (item.subtitle ?? item.category)
+              }
             />
-          )}
-        </ListItemButton>
-      ))}
-      <ScrollEdges />
-    </List>
+            {item.kind === "command" && (item.command.shortcut || item.command.sequence) && (
+              <DesktopShortcut
+                shortcut={item.command.shortcut ?? item.command.sequence?.join(" → ") ?? ""}
+                availability={item.available ? "available" : "inactive"}
+              />
+            )}
+          </ListItemButton>
+        ))}
+        <ScrollEdges />
+      </List>
+    </ModalPane>
   );
+}
+
+const PALETTE_SCOPES = [
+  { value: "all", label: "All" },
+  { value: "sessions", label: "Sessions" },
+  { value: "docs", label: "Docs" },
+  { value: "commands", label: "Commands" },
+  { value: "settings", label: "Settings" },
+] as const;
+
+function paletteHints(focus: ModalCockpitFocus) {
+  if (focus.pane === "scope") return [{ keys: "h/l", label: "Scope" }];
+  return [
+    { keys: focus.pane === "search" ? "⌃J/K" : "j/k", label: "Move" },
+    { keys: "⌃D/U", label: "Half page" },
+    { keys: focus.pane === "search" ? "↵" : "l/↵", label: "Run" },
+    ...(focus.pane === "results" ? [{ keys: "/", label: "Filter" }] : []),
+  ];
 }
 
 /** One global fuzzy search, including the old command-only embedding: live
@@ -184,25 +300,35 @@ export function DesktopCommandPalette({
 }): React.JSX.Element {
   const { registry, items } = useDesktopPaletteItems(!!onOpenItem);
   const [query, setQuery] = useState("");
+  const [scope, setScope] = useState<string>(initialScope);
+  useEffect(() => setScope(initialScope), [initialScope]);
   const [selected, setSelected] = useState(0);
+  const listId = useId();
   const openedAt = useRef(Date.now());
   const frecency = useMemo(() => loadFrecency(), []);
   const search = useMemo(
     () => createPickerSearch(items, { now: openedAt.current, frecency }),
     [items, frecency],
   );
+  const found = useMemo(() => search(query, scope), [search, query, scope]);
+  const activeScope = found.prefixTab ?? scope;
   const entries = useMemo(
     () =>
-      search(query, initialScope)
-        .results.map((result) => result.item.payload)
+      found.results
+        .map((result) => result.item.payload)
         .sort((a, b) => Number(b.available) - Number(a.available)),
-    [search, query, initialScope],
+    [found],
   );
   useEffect(() => {
     setSelected(firstSelectablePaletteIndex(entries));
-  }, [query, initialScope]); // Re-anchor search, not every live update.
+  }, [query, scope]); // Re-anchor search, not every live update.
   useEffect(() => {
-    if (!entries[selected]?.available) setSelected(firstSelectablePaletteIndex(entries));
+    if (
+      !entries[selected] ||
+      (!entries[selected].available && entries.some((entry) => entry.available))
+    ) {
+      setSelected(firstSelectablePaletteIndex(entries));
+    }
   }, [entries, selected]);
   const run = (item: DesktopPaletteItem): void => {
     if (!item.available || !items.includes(item)) return;
@@ -219,7 +345,13 @@ export function DesktopCommandPalette({
       onClose();
     }
   };
-  const controls = { entries, query, selected, setQuery, setSelected, run };
+  const controls = { entries, query, selected, listId, setQuery, setSelected, run };
+  const scopeLabel =
+    PALETTE_SCOPES.find((option) => option.value === activeScope)?.label ?? activeScope;
+  const changeScope = (next: string) => {
+    setScope(next);
+    if (found.prefixTab) setQuery(query.slice(1).trimStart());
+  };
   return createPortal(
     <Box
       data-desktop-palette=""
@@ -234,10 +366,38 @@ export function DesktopCommandPalette({
               subtitle="@ sessions · # docs · > commands · : settings"
               bodyPadding={false}
               onClose={onClose}
+              shortcuts={paletteHints}
+              statusDetail={`${scopeLabel} · ${entries.length} results`}
             >
-              <Box data-desktop-modal-keys="own" data-desktop-keys="own">
+              <Box
+                data-desktop-modal-keys="own"
+                data-desktop-keys="own"
+                onKeyDownCapture={(event) => handlePaletteKeyDown(event, controls, onClose)}
+                sx={{
+                  display: "flex",
+                  flexDirection: "column",
+                  minHeight: 0,
+                  gap: uiSize(6),
+                  p: uiSize(8),
+                }}
+              >
                 <PaletteSearch {...controls} />
-                <PaletteList key={initialScope} {...controls} />
+                <ModalPane
+                  pane="scope"
+                  label="Scope"
+                  order={1}
+                  entry="[aria-selected='true']"
+                  sx={{ p: uiSize(4), overflowX: "auto", flexShrink: 0 }}
+                >
+                  <SegmentedTabs
+                    value={activeScope}
+                    onChange={changeScope}
+                    aria-label="Search scope"
+                    vimKeys
+                    options={PALETTE_SCOPES}
+                  />
+                </ModalPane>
+                <PaletteList {...controls} />
               </Box>
             </Overlay>
           </Box>

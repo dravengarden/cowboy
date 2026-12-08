@@ -48,13 +48,14 @@ export const NAVIGATION: ShortcutRow[] = [
       "Move pick darkens the page and letters every folder; press one to file the focused row (else the current item) there, Esc to leave. M on a row starts it too",
   },
   {
-    keys: [DESKTOP_FOCUS_PROMPT_SHORTCUT],
-    title: "Focus Message the Agent",
-    description: "Keeps its Vim mode and caret",
+    keys: [DESKTOP_SHORTCUTS.insertPrompt],
+    title: "Write to the Agent (Insert)",
+    description: "Primary Prompt entry: start typing at the caret",
   },
   {
-    keys: [DESKTOP_SHORTCUTS.insertPrompt],
-    title: "Write to the agent: the Prompt in Insert at its caret",
+    keys: [DESKTOP_FOCUS_PROMPT_SHORTCUT],
+    title: "Focus Prompt",
+    description: "Return to Prompt keeping its Vim mode and caret",
   },
   {
     keys: [DESKTOP_SHORTCUTS.compact, DESKTOP_SHORTCUTS.clear],
@@ -114,6 +115,12 @@ export const NAVIGATION: ShortcutRow[] = [
   },
   { keys: [DESKTOP_SHORTCUTS.cycleRegion], title: "Cycle visible workspace regions" },
   {
+    keys: ["gs", DESKTOP_SHORTCUTS.spatialHintJump],
+    title: "Spatial hint jump",
+    description:
+      "Label visible controls by distance from your focus. Type a label to jump; Esc cancels. From Insert or a text field, use the platform leader (Cmd/Alt+K) then ;. A modal limits labels to its own controls.",
+  },
+  {
     keys: [
       DESKTOP_SHORTCUTS.toggleSessions,
       DESKTOP_SHORTCUTS.togglePrompt,
@@ -121,13 +128,13 @@ export const NAVIGATION: ShortcutRow[] = [
     ],
     title: "Collapse / expand Sessions, Prompt, Conversation",
     description:
-      "Each pane takes its initial inside the Fold group (␣Z). Prompt and Conversation never both collapse: hiding the last one swaps them. Jumping to a collapsed pane expands it; dragging a splitter past a pane's minimum collapses it",
+      "Each pane takes its initial inside the Window group (␣W). Prompt and Conversation never both collapse: hiding the last one swaps them. Jumping to a collapsed pane expands it; dragging a splitter past a pane's minimum collapses it",
   },
   {
     keys: [DESKTOP_SHORTCUTS.toggleZoom, DESKTOP_SHORTCUTS.expandAllPanes],
     title: "Zoom focused pane / Expand all panes",
     description:
-      "␣WZ zooms the focused work pane or restores its earlier layout; ␣ZA expands every pane",
+      "␣Z zooms the focused work pane or restores its earlier layout; ␣WA expands every pane",
   },
   {
     keys: [DESKTOP_RESIZE_SELECT_SHORTCUT],
@@ -168,7 +175,8 @@ export const NAVIGATION: ShortcutRow[] = [
   {
     keys: ["gg"],
     title: "First item",
-    description: "A pending g takes the next key: any other key cancels it and does nothing else",
+    description:
+      "gg goes to the first item; gs opens spatial hints within 600ms. Other continuations retain the current region’s grammar",
   },
   {
     keys: ["Ctrl+D/U", "Ctrl+F/B"],
@@ -287,8 +295,7 @@ export const DIRECT_ACTIONS: ShortcutRow[] = [
       desktopWorkspaceSequence(DESKTOP_DOCUMENT_KEYS.readableWidth),
     ],
     title: "On a recovered document: title, history, export, readable width",
-    description:
-      "␣R focuses the title (matching Session Rename); ␣H opens recovery history",
+    description: "␣R focuses the title (matching Session Rename); ␣H opens recovery history",
   },
 ];
 

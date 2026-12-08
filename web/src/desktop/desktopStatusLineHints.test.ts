@@ -4,11 +4,18 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
   desktopStatusLineHints,
+  desktopStatusLineLayerReading,
   desktopStatusLineRegionHints,
 } from "./DesktopStatusLine";
 import { DesktopStatusLineView } from "./DesktopStatusLineView";
 import { DESKTOP_RESIZE_HINT, DESKTOP_SHORTCUTS } from "./commands/workspaceShortcuts";
 import type { DesktopPromptStatus } from "./promptBuffer";
+import {
+  DesktopFocusLayerStore,
+  type DesktopFocusLayerEntry,
+  pushDesktopFocusLayer,
+  removeDesktopFocusLayer,
+} from "./desktopLayerFocusStore";
 
 const IDLE_PROMPT: DesktopPromptStatus = {
   kind: "new",
@@ -115,4 +122,137 @@ test("DesktopStatusLineView mounts residual hints in a yield-first center slot",
   assert.match(html, /data-ui-yield-first="true"/);
   assert.match(html, /Scroll/);
   assert.match(html, /Oldest\/latest/);
+});
+
+const BASE_HINT_OPTIONS = {
+  focusedRegion: "conversation.transcript",
+  projection: "history" as const,
+  vimEnabled: true,
+  promptStatus: IDLE_PROMPT,
+  documentMode: false,
+  hasSessionItems: true,
+  reorderable: false,
+  resizingLayout: false,
+  workspaceCommandMode: false,
+};
+const REST_SPOTLIGHT = { armed: false, typed: "" };
+const SETTINGS_LAYER: DesktopFocusLayerEntry = {
+  id: "settings",
+  kind: "modal",
+  label: "Settings",
+  subLabel: "Appearance",
+  mode: "NORMAL",
+};
+
+test("modal status replaces workspace hints and exposes its focused section and mode", () => {
+  const reading = desktopStatusLineLayerReading(SETTINGS_LAYER, REST_SPOTLIGHT);
+  assert.equal(reading?.modeLabel, "MODAL");
+  assert.equal(reading.paneLabel, "SETTINGS");
+  assert.equal(reading.regionSegment, "APPEARANCE · NORMAL");
+  assert.deepEqual(desktopStatusLineHints({ ...BASE_HINT_OPTIONS, topLayer: SETTINGS_LAYER }), [
+    { keys: "j/k", label: "Move" },
+    { keys: "⌃H/⌃L", label: "Pane" },
+    { keys: "Esc", label: "Close" },
+  ]);
+  const insert = {
+    ...SETTINGS_LAYER,
+    mode: "INSERT" as const,
+    hints: [{ keys: "Esc", label: "Normal" }],
+  };
+  assert.equal(
+    desktopStatusLineLayerReading(insert, REST_SPOTLIGHT)?.regionSegment,
+    "APPEARANCE · INSERT",
+  );
+  assert.deepEqual(
+    desktopStatusLineHints({ ...BASE_HINT_OPTIONS, topLayer: insert }),
+    insert.hints,
+  );
+});
+
+test("popup status has its own hints and takes precedence over an armed leader or resize", () => {
+  const popup: DesktopFocusLayerEntry = { id: "popup", kind: "popup", label: "New work tab" };
+  const reading = desktopStatusLineLayerReading(popup, { armed: true, typed: "W" }, "group:w");
+  assert.equal(reading?.modeLabel, "POPUP");
+  assert.equal(reading.paneLabel, "NEW WORK TAB");
+  assert.equal(reading.regionSegment, null);
+  assert.deepEqual(
+    desktopStatusLineHints({
+      ...BASE_HINT_OPTIONS,
+      resizingLayout: true,
+      workspaceCommandMode: true,
+      topLayer: popup,
+    }),
+    [
+      { keys: "j/k", label: "Move" },
+      { keys: "↵", label: "Select" },
+      { keys: "Esc", label: "Close" },
+    ],
+  );
+});
+
+test("leader status follows the current group and advertises only Back and Close", () => {
+  const leader: DesktopFocusLayerEntry = { id: "leader", kind: "leader", label: "␣" };
+  assert.equal(desktopStatusLineLayerReading(leader, { armed: true, typed: "" })?.paneLabel, "␣");
+  const reading = desktopStatusLineLayerReading(leader, { armed: true, typed: "S" }, "group:s");
+  assert.equal(reading?.modeLabel, "LEADER");
+  assert.equal(reading.paneLabel, "␣S");
+  assert.equal(reading.regionSegment, "SESSIONS");
+  assert.deepEqual(desktopStatusLineHints({ ...BASE_HINT_OPTIONS, topLayer: leader }), [
+    { keys: "Backspace", label: "Back" },
+    { keys: "Esc", label: "Close" },
+  ]);
+});
+
+test("closing a popup over Settings restores Settings, then the exact workspace hints", () => {
+  const store = new DesktopFocusLayerStore(() => undefined);
+  const customHints = [{ keys: "L", label: "Choose location" }];
+  store.push(SETTINGS_LAYER);
+  store.push({ id: "popup", kind: "popup", label: "Create", hints: customHints });
+  assert.equal(desktopStatusLineLayerReading(store.top(), REST_SPOTLIGHT)?.paneLabel, "CREATE");
+  assert.deepEqual(
+    desktopStatusLineHints({ ...BASE_HINT_OPTIONS, topLayer: store.top() }),
+    customHints,
+  );
+  store.remove("popup");
+  assert.equal(desktopStatusLineLayerReading(store.top(), REST_SPOTLIGHT)?.paneLabel, "SETTINGS");
+  store.remove(SETTINGS_LAYER.id);
+  assert.equal(desktopStatusLineLayerReading(store.top(), REST_SPOTLIGHT), undefined);
+  assert.deepEqual(
+    desktopStatusLineHints({ ...BASE_HINT_OPTIONS, topLayer: store.top() }),
+    desktopStatusLineHints(BASE_HINT_OPTIONS),
+  );
+});
+
+test("status view projects top-layer caps as live without brightening covered workspace commands", () => {
+  pushDesktopFocusLayer(SETTINGS_LAYER);
+  try {
+    const html = renderToStaticMarkup(
+      createElement(DesktopStatusLineView, {
+        focusLayer: SETTINGS_LAYER,
+        modeLabel: "MODAL",
+        modeTooltip: "Modal: Settings",
+        paneLabel: "SETTINGS",
+        regionSegment: "APPEARANCE · NORMAL",
+        hints: [
+          { keys: "j/k", label: "Move" },
+          { keys: "Esc", label: "Close" },
+        ],
+        allHighPriority: true,
+        stageReading: { layoutLabel: "GRID:DEFAULT", attention: { count: 0 } },
+        onOpenCommands: () => undefined,
+        syncLabel: "LIVE",
+        syncColor: "success.main",
+        syncTooltip: "Connected",
+        syncLive: true,
+      }),
+    );
+    assert.match(html, /data-desktop-status-kind="modal"/);
+    assert.match(html, /APPEARANCE · NORMAL/);
+    assert.doesNotMatch(html, /GRID:DEFAULT/);
+    assert.match(html, /aria-label="j\/k" data-shortcut-state="available"/);
+    assert.match(html, /aria-label="Esc" data-shortcut-state="available"/);
+    assert.match(html, /aria-label="Space " data-shortcut-state="inactive"/);
+  } finally {
+    removeDesktopFocusLayer(SETTINGS_LAYER.id);
+  }
 });

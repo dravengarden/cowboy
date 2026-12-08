@@ -1,7 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
-import { layerAbove } from "../../desktop/commands/desktopKeyOwnership";
-import { modalHandlerShouldSkip, isModalEditableTarget } from "../../desktop/commands/modalGuard";
-import { isBareEscape } from "../../ui/primitives";
+import { regionClaimsKey } from "../../desktop/commands/desktopKeyOwnership";
+import { isModalEditableTarget } from "../../desktop/commands/modalGuard";
+import { shortcutKey } from "../../desktop/commands/imeShortcut";
+import {
+  freshModalEscape,
+  modalLayerOwnsKeys,
+  modalPaneFor,
+  moveModalPaneFocus,
+  focusModalPane,
+} from "../../desktop/modalCockpit";
 import {
   matchingSettingsSections,
   nextSettingsMatch,
@@ -183,142 +190,214 @@ type SettingsKeys = {
   onClose: () => void;
 };
 
-/** One component-owned keyboard scope; it always yields to a dialog or menu above Settings. */
+function navigationPane(root: HTMLElement): HTMLElement | null {
+  return root.querySelector<HTMLElement>("[data-modal-pane='navigation']");
+}
+
+function moveSectionCursor(
+  root: HTMLElement,
+  active: HTMLElement | null,
+  direction: -1 | 1 | "first" | "last",
+): void {
+  const rows = [
+    ...(navigationPane(root)?.querySelectorAll<HTMLElement>("[data-settings-section]") ?? []),
+  ].filter(reachable);
+  const index = rows.indexOf(active!);
+  const next =
+    direction === "first"
+      ? 0
+      : direction === "last"
+        ? rows.length - 1
+        : Math.max(0, Math.min(rows.length - 1, index + direction));
+  focusRow(rows[next]);
+}
+
+type PendingSettingsCursor = "first" | "last" | "section" | "row";
+type CursorState = {
+  pendingFocus: RefObject<PendingSettingsCursor | null>;
+  pendingG: RefObject<number>;
+};
+
+function focusSection(root: HTMLElement, section: number) {
+  const row = root.querySelector<HTMLElement>(`[data-settings-section="${section + 1}"]`);
+  if (row && reachable(row)) focusRow(row);
+}
+
+function moveMatch(
+  body: HTMLElement,
+  row: HTMLElement | null,
+  direction: -1 | 1,
+  props: SettingsKeys,
+  cursor: CursorState,
+) {
+  const rows = searchRows(body);
+  const index = rows.indexOf(row!);
+  const next = rows[index + direction];
+  if (next) focusRow(next);
+  else if (index < 0) focusRow(direction === 1 ? rows[0] : rows.at(-1));
+  else {
+    const nextSection = nextSettingsMatch(
+      matchingSettingsSections(props.query, props.localOwner),
+      props.section,
+      direction,
+    );
+    if (nextSection === props.section) focusRow(direction === 1 ? rows[0] : rows.at(-1));
+    else {
+      cursor.pendingFocus.current = direction === 1 ? "first" : "last";
+      props.setSection(nextSection);
+    }
+  }
+}
+
+function leaveSettingsMode(
+  own: HTMLElement,
+  active: HTMLElement | null,
+  row: HTMLElement | null,
+  props: SettingsKeys,
+) {
+  if (active === props.search.current) {
+    props.setQuery("");
+    const nav = navigationPane(own);
+    if (nav) focusModalPane(nav);
+  } else if (isModalEditableTarget(active)) {
+    if (row && row !== active && row.matches(ROW)) focusRow(row);
+    else own.focus({ preventScroll: true });
+  } else if (props.query) props.setQuery("");
+  else if (!closeDisclosure(active)) props.onClose();
+}
+
+/** Settings has a local Normal map, but the shared cockpit navigator owns
+ *  Control motions (including from a text field). The arrow keys retain the
+ *  row's existing value and disclosure actions. */
+function settingsKey(
+  event: KeyboardEvent,
+  key: string,
+  own: HTMLElement,
+  body: HTMLElement,
+  active: HTMLElement | null,
+  props: SettingsKeys,
+  cursor: CursorState,
+): boolean {
+  const pane = modalPaneFor(own, active)?.dataset.modalPane;
+  const nav = pane === "navigation";
+  const row = currentRow(body, active);
+  const lower = key.toLowerCase();
+  const wasG = cursor.pendingG.current;
+  cursor.pendingG.current = 0;
+  if (key === "Escape") {
+    if (!freshModalEscape(event)) return false;
+    leaveSettingsMode(own, active, row, props);
+  } else if (isModalEditableTarget(active)) {
+    if (key !== "Enter" || active !== props.search.current || event.repeat) return false;
+    moveRow(body, null, "first");
+    if (document.activeElement === active) body.focus({ preventScroll: true });
+  } else if ((nav && /^[1-8]$/.test(key)) || key === "[" || key === "]") {
+    props.setQuery("");
+    const next = /^[1-8]$/.test(key)
+      ? Number(key) - 1
+      : (props.section + (key === "]" ? 1 : 7)) % 8;
+    if (next === props.section) focusSection(own, next);
+    else cursor.pendingFocus.current = nav ? "section" : "row";
+    props.setSection(next);
+  } else if (key === "/") {
+    props.search.current?.focus();
+    props.search.current?.select();
+  } else if (key === "?") props.setHelp(true);
+  else if (lower === "h" || lower === "l") {
+    return moveModalPaneFocus(own, active, lower);
+  } else if (["j", "k", "arrowdown", "arrowup", "home", "end", "g"].includes(lower)) {
+    let direction: -1 | 1 | "first" | "last";
+    if (key === "G" || lower === "end") direction = "last";
+    else if (lower === "g" || lower === "home") {
+      if (lower === "home" || (wasG && event.timeStamp - wasG < 1000)) direction = "first";
+      else {
+        if (!event.repeat) cursor.pendingG.current = event.timeStamp;
+        return true;
+      }
+    } else direction = lower === "j" || lower === "arrowdown" ? 1 : -1;
+    if (nav) moveSectionCursor(own, active, direction);
+    else moveRow(body, active, direction);
+  } else if (lower === "n" && props.query) {
+    moveMatch(body, row, event.shiftKey ? -1 : 1, props, cursor);
+  } else if (nav) {
+    // Only the focused navigation pane's digits and native activation apply.
+    // Content row mnemonics must not operate an off-pane control.
+    return false;
+  } else if ((key === "ArrowLeft" || key === "ArrowRight") && row) {
+    if (event.repeat && row.hasAttribute("data-settings-card-toggle")) return false;
+    const direction = key === "ArrowLeft" ? -1 : 1;
+    return stepValue(row, direction) || (direction === -1 && closeDisclosure(active));
+  } else if (
+    lower === "enter" &&
+    row &&
+    active === row &&
+    row.matches(`${ROW},input[type='checkbox'],[role='switch'],[role='checkbox']`)
+  ) {
+    return !event.repeat && activateRow(row);
+  } else if (lower === "u" && row) {
+    if (!event.repeat) row.querySelector<HTMLElement>("[data-settings-reset]")?.click();
+  } else if (/^[a-z]$/.test(lower) && pane === "content") {
+    const target = body.querySelector<HTMLElement>(`[data-settings-shortcut="${lower}"]`);
+    if (!target || !reachable(target)) return false;
+    focusRow(target);
+    if (!event.repeat && target.hasAttribute("data-settings-card-toggle")) target.click();
+  } else return false;
+  return true;
+}
+
+function handleSettingsKeyDown(event: KeyboardEvent, props: SettingsKeys, cursor: CursorState) {
+  const own = props.root.current;
+  const body = props.scroll.current;
+  if (
+    !own ||
+    !body ||
+    props.help ||
+    event.defaultPrevented ||
+    !modalLayerOwnsKeys(own.getAttribute("data-desktop-focus-layer"))
+  )
+    return;
+  if (event.metaKey || event.ctrlKey || event.altKey) return;
+  const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  if (!active || !own.contains(active) || active.closest("[data-desktop-focus-layer]") !== own)
+    return;
+  const key = shortcutKey(event);
+  if (!key || regionClaimsKey(event.target, key, modalPaneFor(own, active) ?? own)) return;
+  if (settingsKey(event, key, own, body, active, props, cursor)) {
+    event.preventDefault();
+    event.stopPropagation();
+  }
+}
+
 export function useSettingsKeys(props: SettingsKeys) {
   const latest = useRef(props);
   latest.current = props;
-  const pendingFocus = useRef<"first" | "last" | null>(null);
+  const pendingFocus = useRef<PendingSettingsCursor | null>(null);
   const pendingG = useRef(0);
+
+  useLayoutEffect(() => {
+    const root = props.root.current;
+    if (root && !root.contains(document.activeElement)) {
+      const nav = navigationPane(root);
+      if (nav) focusModalPane(nav);
+    }
+  }, [props.root]);
 
   useLayoutEffect(() => {
     const edge = pendingFocus.current;
     pendingFocus.current = null;
-    if (edge && props.scroll.current) {
-      const matches = searchRows(props.scroll.current);
-      focusRow(edge === "first" ? matches[0] : matches.at(-1));
-    }
-  }, [props.section, props.query, props.scroll]);
-
-  useEffect(() => {
-    function keydown(event: KeyboardEvent) {
-      const {
-        root,
-        scroll,
-        search,
-        help,
-        setHelp,
-        query,
-        setQuery,
-        section,
-        setSection,
-        localOwner,
-        onClose,
-      } = latest.current;
-      const own = root.current;
-      const body = scroll.current;
-      if (
-        !own ||
-        !body ||
-        event.defaultPrevented ||
-        // ModalLayer itself counts as a popup in the legacy guard. Permit our
-        // own layer but not any exclusive descendant or a sibling above it.
-        modalHandlerShouldSkip(event, own, { allowEditable: true, allowPopup: true }) ||
-        layerAbove(own)
-      )
-        return;
-      if (event.metaKey || event.ctrlKey || event.altKey) return;
-      const active = document.activeElement as HTMLElement | null;
-      const row = currentRow(body, active);
-      const lower = event.key.toLowerCase();
-      const wasG = pendingG.current;
-      pendingG.current = 0;
-      let handled = true;
-
-      if (lower === "escape") {
-        if (!isBareEscape(event)) return;
-        if (help) {
-          setHelp(false);
-          own.focus({ preventScroll: true });
-        } else if (active === search.current) {
-          setQuery("");
-          own.focus({ preventScroll: true });
-        } else if (isModalEditableTarget(active)) {
-          if (row && row !== active && row.matches(ROW)) focusRow(row);
-          else own.focus({ preventScroll: true });
-        } else if (query) setQuery("");
-        else if (!closeDisclosure(active)) onClose();
-      } else if (help) {
-        if (lower === "?") setHelp(false);
-        else return;
-      } else if (isModalEditableTarget(active)) {
-        if (event.key !== "Enter" || active !== search.current || event.repeat) return;
-        moveRow(body, null, "first");
-        if (document.activeElement === active) own.focus({ preventScroll: true });
-      } else if (/^[1-8]$/.test(lower) || lower === "[" || lower === "]") {
-        setQuery("");
-        const next = /^[1-8]$/.test(lower)
-          ? Number(lower) - 1
-          : (section + (lower === "]" ? 1 : 7)) % 8;
-        setSection(next);
-        own.focus({ preventScroll: true });
-      } else if (lower === "/") {
-        search.current?.focus();
-        search.current?.select();
-      } else if (lower === "?") setHelp(true);
-      else if (lower === "j" || lower === "k" || lower === "arrowdown" || lower === "arrowup") {
-        moveRow(body, active, lower === "j" || lower === "arrowdown" ? 1 : -1);
-      } else if (event.key === "G" || lower === "end") moveRow(body, active, "last");
-      else if (lower === "g" || lower === "home") {
-        if (lower === "home" || (wasG && event.timeStamp - wasG < 1000))
-          moveRow(body, active, "first");
-        else if (!event.repeat) pendingG.current = event.timeStamp;
-      } else if (lower === "n" && query) {
-        const direction = event.shiftKey ? -1 : 1;
-        const rows = searchRows(body);
-        const index = rows.indexOf(row!);
-        const next = rows[index + direction];
-        if (next) focusRow(next);
-        else if (index < 0) focusRow(direction === 1 ? rows[0] : rows.at(-1));
-        else {
-          const nextSection = nextSettingsMatch(
-            matchingSettingsSections(query, localOwner),
-            section,
-            direction,
-          );
-          if (nextSection === section) focusRow(direction === 1 ? rows[0] : rows.at(-1));
-          else {
-            pendingFocus.current = direction === 1 ? "first" : "last";
-            setSection(nextSection);
-          }
-        }
-      } else if (
-        (lower === "h" || lower === "l" || lower === "arrowleft" || lower === "arrowright") &&
-        row
-      ) {
-        if (event.repeat && row.hasAttribute("data-settings-card-toggle")) return;
-        const direction = lower === "h" || lower === "arrowleft" ? -1 : 1;
-        handled = stepValue(row, direction) || (direction === -1 && closeDisclosure(active));
-      } else if (
-        lower === "enter" &&
-        row &&
-        active === row &&
-        row.matches(`${ROW},input[type='checkbox'],[role='switch'],[role='checkbox']`)
-      ) {
-        if (!event.repeat) handled = activateRow(row);
-      } else if (lower === "u" && row) {
-        if (!event.repeat) row.querySelector<HTMLElement>("[data-settings-reset]")?.click();
-      } else if (/^[a-z]$/.test(lower)) {
-        const target = body.querySelector<HTMLElement>(`[data-settings-shortcut="${lower}"]`);
-        if (!target || !reachable(target)) return;
-        focusRow(target);
-        if (!event.repeat && target.hasAttribute("data-settings-card-toggle")) target.click();
-      } else handled = false;
-
-      if (handled) {
-        event.preventDefault();
-        event.stopPropagation();
+    if (edge === "section" && props.root.current) focusSection(props.root.current, props.section);
+    else if (props.scroll.current && edge) {
+      if (edge === "row") moveRow(props.scroll.current, null, "first");
+      else {
+        const matches = searchRows(props.scroll.current);
+        focusRow(edge === "first" ? matches[0] : matches.at(-1));
       }
     }
+  }, [props.section, props.query, props.scroll, props.root]);
+
+  useEffect(() => {
+    const keydown = (event: KeyboardEvent) =>
+      handleSettingsKeyDown(event, latest.current, { pendingFocus, pendingG });
     window.addEventListener("keydown", keydown, true);
     return () => window.removeEventListener("keydown", keydown, true);
   }, []);

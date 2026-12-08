@@ -1,3 +1,4 @@
+import { compactModelDisplayLabel } from "./modelPresentation";
 import {
   formatColdResumeAdvisory,
   formatCompactTokens,
@@ -571,7 +572,8 @@ export function buildTurnSparklineBars(turns: readonly TurnCacheFact[]): TurnSpa
     if (idleGapLabel !== "—") parts.push(`idle ${idleGapLabel}`);
     if (turn.renewed) parts.push("Renewed");
     if (turn.compacted) parts.push("Compacted");
-    if (turn.model) parts.push(turn.model);
+    const fullSummary = [...parts, turn.model].filter(Boolean).join(" · ");
+    if (turn.model) parts.push(compactModelDisplayLabel(turn.model));
     const summary = parts.join(" · ");
     return {
       seq: turn.turn_end_seq,
@@ -584,7 +586,7 @@ export function buildTurnSparklineBars(turns: readonly TurnCacheFact[]): TurnSpa
       idleGapLabel,
       model: turn.model,
       summary,
-      ariaLabel: `Turn ${summary}`,
+      ariaLabel: `Turn ${fullSummary}`,
     };
   });
 }

@@ -9,6 +9,8 @@ import {
   providerUpdateProgress,
   waitingOnBackground,
 } from "./backgroundActivity";
+import { LoadingMark } from "./ui";
+import { UI_ICON } from "./ui/tokens/designTokens";
 import { glyphSize } from "./surface/desktopSize";
 
 // Activity rings draw at the settled dot's visual weight, not the full 1rem
@@ -78,7 +80,9 @@ export function StatusDot({
   providerUpdate,
   resourceWait,
   sx,
+  desktop = false,
 }: {
+  desktop?: boolean;
   status: Status;
   awaiting?: SessionAwaiting | undefined;
   backgroundTasks?: number | undefined;
@@ -95,7 +99,10 @@ export function StatusDot({
       <Tooltip title={label}>
         <Schedule
           aria-label={label}
-          sx={[{ fontSize: glyphSize(12), color: "info.main", flexShrink: 0 }, ...extra]}
+          sx={[
+            { fontSize: desktop ? UI_ICON.sm : glyphSize(12), color: "info.main", flexShrink: 0 },
+            ...extra,
+          ]}
         />
       </Tooltip>
     );
@@ -114,7 +121,12 @@ export function StatusDot({
   const updating = backgroundProviderUpdateLabel(status, providerUpdate);
   if (!delegated && updating && providerUpdate) {
     return (
-      <ProviderUpdateRing label={updating} startedAtMs={providerUpdate.started_at_ms} sx={sx} />
+      <ProviderUpdateRing
+        label={updating}
+        startedAtMs={providerUpdate.started_at_ms}
+        sx={sx}
+        desktop={desktop}
+      />
     );
   }
   const shown: Status = delegated || waiting ? "busy" : status;
@@ -126,40 +138,60 @@ export function StatusDot({
       ? backgroundTasksLabel(backgroundTasks ?? 0)
       : statusLabel(status);
   const active = shown === "busy" || shown === "starting";
-  const indicator = active ? (
-    <CircularProgress
-      data-session-activity={shown === "busy" ? "true" : undefined}
-      data-session-starting={shown === "starting" ? "true" : undefined}
-      size={ringSize}
-      thickness={6}
-      disableShrink
-      color="inherit"
-      aria-label={label}
-      sx={[
-        {
-          flexShrink: 0,
-          mx: ringInset,
-          color: delegated && awaiting?.needs_owner ? "warning.main" : statusColor(shown),
-        },
-        ...extra,
-      ]}
-    />
-  ) : (
-    <Circle
-      aria-label={label}
-      sx={[
-        {
-          fontSize: "0.625rem",
-          // Reserve the same inline slot as the activity glyph so titles
-          // remain aligned when a session starts or finishes work.
-          width: "1rem",
-          flexShrink: 0,
-          color: statusColor(shown),
-        },
-        ...extra,
-      ]}
-    />
-  );
+  const indicator =
+    active && desktop ? (
+      <Box
+        component="span"
+        data-session-activity={shown === "busy" ? "true" : undefined}
+        data-session-starting={shown === "starting" ? "true" : undefined}
+        sx={[{ display: "inline-flex", flexShrink: 0 }, ...extra]}
+      >
+        <LoadingMark
+          size="sm"
+          tone={
+            delegated && awaiting?.needs_owner
+              ? "warning"
+              : shown === "starting"
+                ? "info"
+                : "accent"
+          }
+          label={label}
+        />
+      </Box>
+    ) : active ? (
+      <CircularProgress
+        data-session-activity={shown === "busy" ? "true" : undefined}
+        data-session-starting={shown === "starting" ? "true" : undefined}
+        size={ringSize}
+        thickness={6}
+        disableShrink
+        color="inherit"
+        aria-label={label}
+        sx={[
+          {
+            flexShrink: 0,
+            mx: ringInset,
+            color: delegated && awaiting?.needs_owner ? "warning.main" : statusColor(shown),
+          },
+          ...extra,
+        ]}
+      />
+    ) : (
+      <Circle
+        aria-label={label}
+        sx={[
+          {
+            fontSize: "0.625rem",
+            // Reserve the same inline slot as the activity glyph so titles
+            // remain aligned when a session starts or finishes work.
+            width: desktop ? UI_ICON.sm : "1rem",
+            flexShrink: 0,
+            color: statusColor(shown),
+          },
+          ...extra,
+        ]}
+      />
+    );
   return (
     <Tooltip title={label} enterDelay={300}>
       {indicator}
@@ -173,9 +205,11 @@ function ProviderUpdateRing({
   label,
   startedAtMs,
   sx,
+  desktop,
 }: {
   label: string;
   startedAtMs: number;
+  desktop: boolean;
   sx?: SxProps<Theme> | undefined;
 }): React.JSX.Element {
   const extra = Array.isArray(sx) ? sx : sx ? [sx] : [];
@@ -185,7 +219,7 @@ function ProviderUpdateRing({
     return () => clearInterval(timer);
   }, []);
   const progress = providerUpdateProgress(startedAtMs, now);
-  const size = ringSize;
+  const size = desktop ? UI_ICON.sm : ringSize;
   return (
     <Tooltip title={`${label} (~${String(progress)}%)`} enterDelay={300}>
       <Box
@@ -201,7 +235,7 @@ function ProviderUpdateRing({
             flexShrink: 0,
             width: size,
             height: size,
-            mx: ringInset,
+            mx: desktop ? 0 : ringInset,
             color: statusColor("starting"),
           },
           ...extra,

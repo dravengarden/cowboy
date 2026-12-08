@@ -1,4 +1,4 @@
-import { cssTint, tokenVar, shadeVar } from "../ui/themes/variables";
+import { cssTint, tokenVar } from "../ui/themes/variables";
 import { ScrollEdges } from "@cowboy/app-shell";
 import {
   Alert,
@@ -10,7 +10,9 @@ import {
 } from "@mui/material";
 
 import ArrowForwardRounded from "@mui/icons-material/ArrowForwardRounded";
+import LockOutlined from "@mui/icons-material/LockOutlined";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { UI_FONT_FAMILY, UI_RADIUS, UI_WEIGHT, useUiTokens } from "../ui";
 import { assessAdminPassword } from "../admin/adminPasswordPolicy.ts";
 import {
   authApi,
@@ -76,6 +78,170 @@ type PasswordLoginContext = {
 };
 
 export type LoginMethodContext = OidcLoginContext | PasswordLoginContext;
+
+function LoginPanelHeader({ shortHost }: { shortHost: string }): React.JSX.Element {
+  const tokens = useUiTokens();
+  return (
+    <Box
+      sx={{
+        px: "14px",
+        height: 34,
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "space-between",
+        bgcolor: tokens.surface.subtle,
+        borderBottom: `1px solid ${tokens.border.subtle}`,
+      }}
+    >
+      <Box sx={{ display: "inline-flex", alignItems: "center", gap: "7px", minWidth: 0 }}>
+        <Box
+          sx={{
+            width: 6,
+            height: 6,
+            borderRadius: "999px",
+            bgcolor: tokens.tones.success.fg,
+            flexShrink: 0,
+          }}
+        />
+        <Typography
+          component="span"
+          sx={{
+            fontFamily: UI_FONT_FAMILY.mono,
+            fontSize: "max(0.6875rem, 10.5px)",
+            fontWeight: UI_WEIGHT.strong,
+            letterSpacing: "0.06em",
+            color: tokens.text.muted,
+            textTransform: "uppercase",
+            whiteSpace: "nowrap",
+          }}
+        >
+          MATRIX · CONTROL PLANE
+        </Typography>
+      </Box>
+      <Typography
+        component="span"
+        sx={{
+          fontFamily: UI_FONT_FAMILY.mono,
+          fontSize: "max(0.6875rem, 10.5px)",
+          color: tokens.text.muted,
+          whiteSpace: "nowrap",
+        }}
+      >
+        {shortHost}
+      </Typography>
+    </Box>
+  );
+}
+
+function LoginBrandHeader({
+  needsCode,
+  creating,
+  hasCardeaProvider,
+}: {
+  needsCode: boolean;
+  creating: boolean;
+  hasCardeaProvider: boolean;
+}): React.JSX.Element {
+  const tokens = useUiTokens();
+  return (
+    <Box sx={{ display: "flex", alignItems: "center", gap: "11px" }}>
+      <Box
+        component="img"
+        src="/cowboy-app-icon-192-v10.png"
+        alt=""
+        width={32}
+        height={32}
+        sx={{
+          width: 32,
+          height: 32,
+          borderRadius: `${UI_RADIUS.control}px`,
+          border: `1px solid ${tokens.border.subtle}`,
+          display: "block",
+          flexShrink: 0,
+        }}
+      />
+      <Box sx={{ minWidth: 0 }}>
+        <Typography
+          component="h1"
+          sx={{
+            m: 0,
+            fontWeight: UI_WEIGHT.heading,
+            letterSpacing: "-0.02em",
+            fontSize: "max(1.0625rem, 17px)",
+            lineHeight: 1.25,
+            color: tokens.text.primary,
+          }}
+        >
+          {needsCode ? "Enter setup code" : creating ? "Create account" : "Sign in to Matrix"}
+        </Typography>
+        <Typography
+          sx={{
+            mt: "3px",
+            fontSize: "max(0.78125rem, 12.5px)",
+            lineHeight: 1.45,
+            color: tokens.text.secondary,
+          }}
+        >
+          {needsCode
+            ? "Enter the setup code from the host journal or data directory."
+            : creating
+            ? "Create the only user on this Matrix instance."
+            : hasCardeaProvider
+            ? "Verify with Cardea passkey or workspace credentials."
+            : "Verify with your workspace credentials."}
+        </Typography>
+      </Box>
+    </Box>
+  );
+}
+
+function LoginPanelFooter({
+  host,
+  hasCardeaProvider,
+}: {
+  host: string;
+  hasCardeaProvider: boolean;
+}): React.JSX.Element {
+  const tokens = useUiTokens();
+  return (
+    <Box
+      sx={{
+        px: "14px",
+        height: 32,
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "space-between",
+        gap: "8px",
+        bgcolor: tokens.surface.subtle,
+        borderTop: `1px solid ${tokens.border.subtle}`,
+        color: tokens.text.muted,
+      }}
+    >
+      <Box sx={{ display: "inline-flex", alignItems: "center", gap: "5px", minWidth: 0 }}>
+        <LockOutlined sx={{ width: 12, height: 12, fontSize: 12, flexShrink: 0 }} />
+        <Typography
+          component="span"
+          sx={{ fontSize: "max(0.6875rem, 11px)", color: "inherit", whiteSpace: "nowrap" }}
+        >
+          {hasCardeaProvider ? "Protected by Cardea" : "Protected session"}
+        </Typography>
+      </Box>
+      <Typography
+        component="span"
+        sx={{
+          fontFamily: UI_FONT_FAMILY.mono,
+          fontSize: "max(0.6875rem, 11px)",
+          color: "inherit",
+          overflow: "hidden",
+          textOverflow: "ellipsis",
+          whiteSpace: "nowrap",
+        }}
+      >
+        {host}
+      </Typography>
+    </Box>
+  );
+}
 
 export function ProductLoginPage({
   setupRequired,
@@ -266,6 +432,16 @@ export function ProductLoginPage({
     }
     : null;
 
+  const tokens = useUiTokens();
+  const hostInfo = useMemo(() => {
+    if (typeof window === "undefined") return { host: "matrix", shortHost: "matrix" };
+    const host = window.location.host || "matrix";
+    const hostname = window.location.hostname || host;
+    const shortHost = hostname.includes(".") ? (hostname.split(".")[0] || hostname) : hostname;
+    return { host, shortHost };
+  }, []);
+  const hasCardeaProvider = providers.some((provider) => provider.id === "cardea");
+
   return (
     <Box
       component="form"
@@ -286,148 +462,104 @@ export function ProductLoginPage({
         flexDirection: "column",
         alignItems: "center",
         justifyContent: "flex-start",
-        pl: "max(20px, env(safe-area-inset-left, 0px))",
-        pr: "max(20px, env(safe-area-inset-right, 0px))",
+        pl: "max(16px, env(safe-area-inset-left, 0px))",
+        pr: "max(16px, env(safe-area-inset-right, 0px))",
         pt:
-          "max(32px, var(--cowboy-system-top-clearance, env(safe-area-inset-top, 0px)))",
-        pb: "max(32px, env(safe-area-inset-bottom, 0px))",
-        bgcolor: "background.default",
-        color: "text.primary",
+          "max(24px, var(--cowboy-system-top-clearance, env(safe-area-inset-top, 0px)))",
+        pb: "max(24px, env(safe-area-inset-bottom, 0px))",
+        bgcolor: tokens.surface.canvas,
+        color: tokens.text.primary,
+        fontFamily: UI_FONT_FAMILY.ui,
+        backgroundImage: `radial-gradient(${cssTint(tokenVar("text.primary"), 0.06)} 1px, transparent 1px)`,
+        backgroundSize: "18px 18px",
       }}
     >
-      <Stack
-        spacing={3}
-        useFlexGap
+      <Box
         sx={{
           width: "100%",
-          maxWidth: 420,
+          maxWidth: 380,
           flexShrink: 0,
           my: "auto",
-          p: { xs: 2.5, sm: 4.5 },
-          bgcolor: "background.paper",
-          border: "1px solid",
-          borderColor: cssTint(tokenVar("text.primary"), 0.08),
-          borderRadius: "20px",
-          boxShadow: (theme) =>
-            `0 8px 32px ${cssTint(shadeVar(theme.palette.mode), 0.035)}`,
+          borderRadius: `${UI_RADIUS.panel}px`,
+          border: `1px solid ${tokens.border.default}`,
+          bgcolor: tokens.surface.panel,
+          boxShadow: tokens.shadow.overlay,
+          overflow: "hidden",
           // The workspace's default text scale is 65%; keep sign-in legible
           // at that scale while still honoring larger accessibility sizes.
           "& .MuiAlert-message": {
-            fontSize: "max(0.875rem, 14px)",
+            fontSize: "max(0.8125rem, 13px)",
             lineHeight: 1.5,
           },
         }}
       >
-        <Stack direction="row" spacing={1.25} sx={{ alignItems: "center" }}>
-          <Box
-            component="img"
-            src="/cowboy-app-icon-192-v10.png"
-            alt=""
-            width={36}
-            height={36}
-            sx={{
-              width: 36,
-              height: 36,
-              borderRadius: "10px",
-              display: "block",
-            }}
+        <LoginPanelHeader shortHost={hostInfo.shortHost} />
+        <Stack spacing={2.25} useFlexGap sx={{ p: { xs: "18px", sm: "20px" } }}>
+          <LoginBrandHeader
+            needsCode={needsCode}
+            creating={creating}
+            hasCardeaProvider={hasCardeaProvider}
           />
-          <Typography
-            component="p"
-            sx={{
-              fontSize: "max(1.125rem, 18px)",
-              fontWeight: 650,
-              letterSpacing: "-0.025em",
-            }}
-          >
-            Matrix
-          </Typography>
-        </Stack>
-        <Box>
-          <Typography
-            component="h1"
-            variant="h4"
-            sx={{
-              fontWeight: 650,
-              letterSpacing: "-0.035em",
-              fontSize: "max(1.75rem, 28px)",
-              lineHeight: 1.25,
-            }}
-          >
-            {needsCode
-              ? "Enter setup code"
-              : creating
-              ? "Create account"
-              : "Sign in"}
-          </Typography>
-          <Typography
-            color="text.secondary"
-            sx={{ mt: 1, fontSize: "max(0.9375rem, 14px)", lineHeight: 1.6 }}
-          >
-            {needsCode
-              ? "This instance has no user yet. Enter the setup code from the host journal or data directory."
-              : creating
-              ? "Create the only user on this Matrix instance."
-              : "Sign in to your workspace."}
-          </Typography>
-        </Box>
-        {creating && (
-          <>
-            <Alert
-              severity={passwordScore.acceptable ? "success" : "warning"}
-              aria-live="polite"
-            >
-              {passwordScore.acceptable
-                ? "Good. This password is strong enough to protect this public agent control plane."
-                : "This password protects a public agent control plane. A weak password lets anyone who reaches this origin run agents on enrolled machines."}
-            </Alert>
-            {!passwordScore.acceptable && (
-              <Alert severity="info">
-                Prefer a password generated by Google Chrome or the macOS
-                Passwords app. Those random secrets are accepted. Hand-chosen
-                passwords need 15+ characters with uppercase, lowercase, and a
-                digit.
+          {creating && (
+            <>
+              <Alert
+                severity={passwordScore.acceptable ? "success" : "warning"}
+                aria-live="polite"
+              >
+                {passwordScore.acceptable
+                  ? "Good. This password is strong enough to protect this public agent control plane."
+                  : "This password protects a public agent control plane. A weak password lets anyone who reaches this origin run agents on enrolled machines."}
+              </Alert>
+              {!passwordScore.acceptable && (
+                <Alert severity="info">
+                  Prefer a password generated by Google Chrome or the macOS
+                  Passwords app. Those random secrets are accepted. Hand-chosen
+                  passwords need 15+ characters with uppercase, lowercase, and a
+                  digit.
+                </Alert>
+              )}
+            </>
+          )}
+          {error && <Alert severity="error" role="alert">{error}</Alert>}
+          {!setupRequired && loginMethods.length > 1 && (
+            <SegmentedTabs
+              value={method}
+              options={loginMethods.map((loginMethod) => ({
+                value: loginMethod.id,
+                label: loginMethod.label,
+              }))}
+              onChange={(value) => {
+                setMethod(value);
+                setError(null);
+              }}
+              disabled={busy}
+              aria-label="Sign-in method"
+            />
+          )}
+          {loginContext?.kind === "password"
+            ? <LoginMethodFallback context={loginContext} />
+            : loginContext?.kind === "oidc" && selectedProvider
+            ? (
+              <PluginSlot
+                pluginId={selectedProvider.id}
+                slot="login.method"
+                context={loginContext}
+                placeholder={null}
+                render={() => <LoginMethodFallback context={loginContext} />}
+              >
+                <LoginMethodFallback context={loginContext} />
+              </PluginSlot>
+            )
+            : (
+              <Alert severity="warning">
+                No configured sign-in method is available.
               </Alert>
             )}
-          </>
-        )}
-        {error && <Alert severity="error" role="alert">{error}</Alert>}
-        {!setupRequired && loginMethods.length > 1 && (
-          <SegmentedTabs
-            value={method}
-            options={loginMethods.map((loginMethod) => ({
-              value: loginMethod.id,
-              label: loginMethod.label,
-            }))}
-            onChange={(value) => {
-              setMethod(value);
-              setError(null);
-            }}
-            disabled={busy}
-            aria-label="Sign-in method"
-          />
-        )}
-        {loginContext?.kind === "password"
-          ? <LoginMethodFallback context={loginContext} />
-          : loginContext?.kind === "oidc" && selectedProvider
-          ? (
-            <PluginSlot
-              pluginId={selectedProvider.id}
-              slot="login.method"
-              context={loginContext}
-              placeholder={null}
-              render={() => <LoginMethodFallback context={loginContext} />}
-            >
-              <LoginMethodFallback context={loginContext} />
-            </PluginSlot>
-          )
-          : (
-            <Alert severity="warning">
-              No configured sign-in method is available.
-            </Alert>
-          )}
-      </Stack>
-    <ScrollEdges /></Box>
+        </Stack>
+        <LoginPanelFooter host={hostInfo.host} hasCardeaProvider={hasCardeaProvider} />
+      </Box>
+      <ScrollEdges />
+    </Box>
   );
 }
 
@@ -571,19 +703,19 @@ export function LoginMethodFallback(
 
 const loginActionSx = {
   textTransform: "none" as const,
-  fontWeight: 600,
+  fontWeight: UI_WEIGHT.strong,
   letterSpacing: 0,
-  minHeight: 48,
+  minHeight: { xs: 44, sm: 40 },
   px: 1.5,
   textAlign: "center" as const,
-  borderRadius: "10px",
-  fontSize: "max(0.95rem, 15px)",
+  borderRadius: `${UI_RADIUS.control}px`,
+  fontSize: "max(0.84375rem, 13.5px)",
   "& .MuiButton-endIcon.MuiButton-icon > :nth-of-type(1)": {
-    fontSize: "1.2em",
+    fontSize: "1.15em",
   },
   "&.Mui-focusVisible": {
     outline: "2px solid",
     outlineColor: "primary.main",
-    outlineOffset: 3,
+    outlineOffset: 2,
   },
 };

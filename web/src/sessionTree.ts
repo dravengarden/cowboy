@@ -117,8 +117,10 @@ function foldedFolderActivity(sessions: readonly SessionMeta[], calls: ReadonlyS
   let live = 0;
   for (const session of sessions) {
     const bucket = childBucket(session, calls);
-    if (bucket === 0) attention++;
-    else if (bucket === 1) working++;
+    const liveAttention =
+      (session.attention?.approvals ?? 0) + (session.attention?.questions ?? 0) > 0;
+    if (bucket === 1 || liveAttention) attention++;
+    else if (bucket === 0) working++;
     else if (session.status === "running") live++;
   }
   return { working, attention, live };
@@ -175,6 +177,47 @@ export function syncedKeyList(value: unknown): readonly string[] {
     : value.filter((key): key is string => typeof key === "string");
 }
 
+function resolveSessionFoldersAndChildren(
+  sessions: readonly SessionMeta[],
+  value: SessionFoldersValue,
+  options: SessionChildFoldOptions | undefined,
+) {
+  const projects = projectFolderIndex(value);
+  const folderOf = new Map<string, string | null>();
+  const ordinarySessions: SessionMeta[] = [];
+  for (const session of sessions) {
+    // Managed child conversations belong to their parent's Calls, not the
+    // main session list; the parent links to each one.
+    if (isManagedChild(session) || isTriggerSession(session)) continue;
+    folderOf.set(session.id, effectiveSessionFolder(session, value, projects));
+    ordinarySessions.push(session);
+  }
+  const calls = options?.callApprovalSessionIds ?? new Set<string>();
+  const { parentOf, childrenByParent } = groupSessionChildren(
+    options ? ordinarySessions : [],
+    folderOf,
+    calls,
+    value.placement,
+  );
+  // Folded children inherit their surviving root parent's effective folder so
+  // cross-project spawns and parent folder moves keep folder counts/activity
+  // accurate without spilling children into outer lists.
+  for (const [childId, parentId] of parentOf) {
+    folderOf.set(childId, folderOf.get(parentId) ?? null);
+  }
+  const sessionsIn = new Map<string | null, SessionMeta[]>();
+  for (const session of ordinarySessions) {
+    const folder = folderOf.get(session.id) ?? null;
+    const list = sessionsIn.get(folder) ?? [];
+    list.push(session);
+    sessionsIn.set(folder, list);
+  }
+  const childSummaries = new Map(
+    [...childrenByParent].map(([id, folded]) => [id, summarizeSessionChildren(folded, calls)]),
+  );
+  return { folderOf, sessionsIn, calls, parentOf, childrenByParent, childSummaries };
+}
+
 /**
  * Build the visible rows. `sessions` arrives in display order — one shared
  * direction for Desktop and Mobile — and keeps that order inside each
@@ -207,25 +250,8 @@ export function buildSessionTree(
     list.sort((a, b) => a.position - b.position || a.id.localeCompare(b.id));
   }
 
-  const projects = projectFolderIndex(value);
-  const folderOf = new Map<string, string | null>();
-  const sessionsIn = new Map<string | null, SessionMeta[]>();
-  for (const session of sessions) {
-    // Managed child conversations belong to their parent's Calls, not the
-    // main session list; the parent links to each one.
-    if (isManagedChild(session) || isTriggerSession(session)) continue;
-    const folder = effectiveSessionFolder(session, value, projects);
-    folderOf.set(session.id, folder);
-    const list = sessionsIn.get(folder) ?? [];
-    list.push(session);
-    sessionsIn.set(folder, list);
-  }
-
-  const calls = options?.callApprovalSessionIds ?? new Set<string>();
-  const { parentOf, childrenByParent } = groupSessionChildren(options ? sessions : [], folderOf, calls);
-  const childSummaries = new Map([...childrenByParent].map(([id, children]) => [
-    id, summarizeSessionChildren(children, calls),
-  ]));
+  const { folderOf, sessionsIn, calls, parentOf, childrenByParent, childSummaries } =
+    resolveSessionFoldersAndChildren(sessions, value, options);
   const descendants = new Map<string, SessionMeta[]>();
   const summarize = (id: string): SessionMeta[] => {
     const found = [...(sessionsIn.get(id) ?? [])];
@@ -312,7 +338,10 @@ export function buildSessionTree(
       const { visible, hiddenCount, canCollapse } = visibleSessionChildren(folded, calls, expandedAll, options?.activeId);
       for (const session of visible) rows.push({
         kind: "session-child", session, parentId: id, relation: childRelation(session),
-        needsAttention: childBucket(session, calls) === 0, depth: depth + 1, folder: parent,
+        needsAttention:
+          childBucket(session, calls) === 1 ||
+          (session.attention?.approvals ?? 0) + (session.attention?.questions ?? 0) > 0,
+        depth: depth + 1, folder: parent,
       });
       if (hiddenCount || (expandedAll && canCollapse)) rows.push({
         kind: "session-child-overflow", parentId: id, hiddenCount, expandedAll,

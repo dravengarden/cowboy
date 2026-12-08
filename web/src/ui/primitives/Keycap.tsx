@@ -1,14 +1,7 @@
 import { useLayoutEffect, useRef } from "react";
 import { Box, type SxProps, type Theme } from "@mui/material";
-import {
-  UI_FONT_FAMILY,
-  UI_MOTION,
-  UI_RADIUS,
-  uiSize,
-  UI_TYPE,
-  UI_WEIGHT,
-} from "../tokens/designTokens";
-import { isGlobalKey, type KeyScopeKind, useKeyLayerLive, useKeyScope } from "./KeyScope";
+import { UI_FONT_FAMILY, UI_MOTION, uiSize, UI_TYPE, UI_WEIGHT } from "../tokens/designTokens";
+import { isGlobalKey, type KeyScopeKind, useKeyLayerAccess, useKeyScopeForLayer } from "./KeyScope";
 import { slotSpotlight, SPOTLIGHT_TARGETS, useLeaderSpotlight } from "./LeaderSpotlight";
 import { useKeyClaim } from "./KeyClaim";
 import { useUiTokens } from "./useUiTokens";
@@ -65,7 +58,7 @@ export function restingKeycapState({
   /** An element inside the cap's own layer owns one of its keys (see `resolveClaim`). */
   hinted: boolean;
   claimHint: boolean;
-  /** False inside a modal another modal covers: every cap there is inactive, global ones too. */
+  /** False on any covered surface: every cap there is inactive, global ones too. */
   layerLive?: boolean | undefined;
 }): KeycapState {
   if (!layerLive) return "inactive";
@@ -194,22 +187,33 @@ export function Keycap({
   sx,
 }: KeycapProps): React.JSX.Element {
   const tokens = useUiTokens();
-  // The leader spotlight (L67) overrides the resting state while armed: a
-  // reachable slot is active, anything else inactive. An explicitly inactive
-  // cap (its scope lacks focus) stays inactive.
-  const spot = slotSpotlight(keys, useLeaderSpotlight());
-  // L70: a region's own key is unusable while the region lacks focus.
-  // L74: a focused inner owner of this key (a field's Esc) disables outer caps.
-  // Both apply to `active` caps too — an armed look never outranks focus.
-  const scope = useKeyScope();
+  const capRef = useRef<HTMLElement>(null);
+  const spotlight = useLeaderSpotlight();
+  const global = isGlobalKey(keys, scopeKind);
+  const access = useKeyLayerAccess(
+    capRef,
+    spotlight.armed && global && keys.trim().startsWith("␣"),
+  );
+  // Only the leader's routed slots bypass covered-layer liveness. The
+  // top layer's own keys (and the status bar's projection of them) are
+  // not workspace spotlight targets.
+  const spot = slotSpotlight(
+    keys,
+    access === "layer" || access === "implicit" || access === "reference"
+      ? { armed: false, typed: "", hit: null }
+      : spotlight,
+  );
+  const scope = useKeyScopeForLayer(access);
   const claim = useKeyClaim(keys);
-  const layerLive = useKeyLayerLive();
   const resting = restingKeycapState({
-    layerLive,
+    layerLive: access !== "covered",
     state,
-    global: isGlobalKey(keys, scopeKind),
+    global,
     scopeFocused: scope === null ? null : scope.focused,
-    claimed: claim.claimed,
+    // The observed popup may be a sibling portal with no KeyClaim layer
+    // of its own. Foreign claims from the covered layer cannot dim it;
+    // same-layer field claims (hinted) still own their keys.
+    claimed: access !== "reference" && (access !== "implicit" || claim.hinted) && claim.claimed,
     hinted: claim.hinted,
     claimHint,
   });
@@ -219,7 +223,6 @@ export function Keycap({
       : spot.reach === "reachable"
         ? "active"
         : "inactive";
-  const capRef = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
     return capRef.current ? projectKeycapTarget(capRef.current) : undefined;
   });
@@ -248,7 +251,7 @@ export function Keycap({
           minWidth: size === "xs" ? uiSize(14) : uiSize(16),
           height: size === "xs" ? uiSize(14) : uiSize(16),
           px: size === "xs" ? uiSize(4) : uiSize(5),
-          borderRadius: `${String(UI_RADIUS.tail + 1)}px`,
+          borderRadius: uiSize(3.5),
           fontFamily: UI_FONT_FAMILY.mono,
           fontSize: size === "xs" ? UI_TYPE.xs : UI_TYPE.xs,
           fontWeight: isActive ? UI_WEIGHT.heading : UI_WEIGHT.strong,

@@ -34,7 +34,7 @@ import {
   UsageProviderSummary,
   usageSegmentWidth,
 } from "./DesktopTopBarUsage";
-import { compactOptionName } from "./runConfigOptions";
+import { compactOptionName, fullOptionSummary } from "./runConfigOptions";
 import {
   ACTION_ICON_WIDTH_PX,
   type TopBarDensity,
@@ -339,6 +339,7 @@ function TopBarConfigButton({
   status,
   dead,
   configSummary,
+  fullSummary,
   configDisabled,
   configMaxWidth,
   configOpen,
@@ -348,6 +349,7 @@ function TopBarConfigButton({
   status: Status;
   dead: boolean;
   configSummary: string;
+  fullSummary: string;
   configDisabled: boolean;
   configMaxWidth: number;
   configOpen: boolean;
@@ -359,7 +361,7 @@ function TopBarConfigButton({
       sx={{ height: DESKTOP_TOPBAR_CONTROL_SIZE, maxWidth: desktopSize(configMaxWidth) }}
     />
   ) : (
-    <Tooltip title={configSummary || "Run configuration"}>
+    <Tooltip title={fullSummary || "Run configuration"}>
       <Button
         data-desktop-item="topbar-config"
         data-desktop-focus-default
@@ -572,6 +574,7 @@ export function LegacyDesktopTopBarStrip({
         status={status}
         dead={dead}
         configSummary={configSummary}
+        fullSummary={fullOptionSummary(options)}
         configDisabled={configDisabled}
         configMaxWidth={configMaxWidth}
         configOpen={configOpen}

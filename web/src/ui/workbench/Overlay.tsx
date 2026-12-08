@@ -1,10 +1,29 @@
 import { Box, type SxProps, type Theme } from "@mui/material";
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import { UI_RADIUS, UI_VIEWPORT_MARGIN_PX, uiSize } from "../tokens/designTokens";
 import { CloseAction } from "./CloseAction";
-import { Keycap } from "../primitives/Keycap";
+import { Keycap, type KeycapState } from "../primitives/Keycap";
 import { claimKeys, KeyClaim, useModalLayer } from "../primitives/KeyClaim";
-import { isBareEscape, KeyLayerGate, KeyScope } from "../primitives/KeyScope";
+import {
+  focusLayerStore,
+  isBareEscape,
+  KeyLayerGate,
+  KeyScope,
+  ModalFocusHostContext,
+  STATUS_CLEARANCE,
+  useFocusLayer,
+  useFocusLayerObservation,
+  type FocusLayerEntry,
+} from "../primitives/KeyScope";
 import { Divider, Surface, Text } from "../primitives/layout";
 import { useUiTokens } from "../primitives/useUiTokens";
 
@@ -22,7 +41,7 @@ export interface FooterHintCap {
   readonly claimHint: boolean;
 }
 
-type FooterHint = OverlayShortcutHint & {
+type FooterHint = ModalCockpitHint & {
   /** True when the hint's `Esc` describes a field's claim (see `caps`). */
   readonly claimHint: boolean;
   /** The caps to draw: a compound mode hint (`H Esc · back`) splits so `H` stays live. */
@@ -54,7 +73,7 @@ function splitHintKeys(keys: string): string[] {
  * (`H` in `H Esc · back`) are ordinary caps and stay live.
  */
 export function overlayFooterHints(
-  shortcuts: readonly OverlayShortcutHint[],
+  shortcuts: readonly ModalCockpitHint[],
   hasClose: boolean,
 ): readonly FooterHint[] {
   return shortcuts.flatMap((hint): FooterHint[] => {
@@ -81,6 +100,250 @@ export function overlayFooterHints(
   });
 }
 
+export type ModalCockpitMode = "NORMAL" | "INPUT" | "PICKER";
+
+export interface ModalCockpitFocus {
+  readonly pane: string | null;
+  readonly paneLabel: string;
+  readonly mode: ModalCockpitMode;
+  readonly motionKeys: string;
+  readonly hasTextField: boolean;
+  readonly tabs: number;
+  /** True only while Esc belongs to a local mode rather than the dialog. */
+  readonly escapeClaim: boolean;
+}
+
+export interface ModalCockpitHint extends OverlayShortcutHint {
+  readonly state?: KeycapState | undefined;
+}
+
+export type ModalCockpitHints =
+  | readonly ModalCockpitHint[]
+  | ((focus: ModalCockpitFocus) => readonly ModalCockpitHint[]);
+
+const INITIAL_MODAL_FOCUS: ModalCockpitFocus = {
+  pane: null,
+  paneLabel: "",
+  mode: "NORMAL",
+  motionKeys: "",
+  hasTextField: false,
+  tabs: 0,
+  escapeClaim: false,
+};
+
+/** The generic UI never imports the Desktop router. The product supplies its
+ * physical/IME-aware pane navigator just as it supplies layer observation. */
+interface ModalCockpitPort {
+  observe(id: string, report: (focus: ModalCockpitFocus) => void): () => void;
+  freshEscape(event: KeyboardEvent): boolean;
+}
+
+let cockpitPort: ModalCockpitPort | undefined;
+export function installModalCockpitPort(port: ModalCockpitPort): void {
+  cockpitPort = port;
+}
+
+export interface ModalCockpitReading extends ModalCockpitFocus {
+  readonly id: string;
+  readonly label: string;
+  readonly live: boolean;
+  readonly coveredBy: FocusLayerEntry["kind"] | undefined;
+  readonly detail: string | undefined;
+  readonly hints: readonly ModalCockpitHint[];
+  readonly hasClose: boolean;
+}
+
+export const ModalCockpitContext = createContext<ModalCockpitReading | null>(null);
+export const useModalCockpit = () => useContext(ModalCockpitContext);
+
+/** A covered cockpit retains its own cursor, but never advertises live keys.
+ * A popup directly over it owns PICKER mode; a nested modal is a new cockpit. */
+export function modalCockpitReading(
+  focus: ModalCockpitFocus,
+  layers: readonly FocusLayerEntry[],
+  id: string,
+): Pick<ModalCockpitReading, "live" | "mode" | "coveredBy"> {
+  const top = layers.at(-1);
+  const live = !top || top.id === id;
+  const index = layers.findIndex((layer) => layer.id === id);
+  const picker =
+    !live && index >= 0 && layers.slice(index + 1).every((layer) => layer.kind === "popup");
+  return {
+    live,
+    mode: picker ? "PICKER" : focus.mode,
+    coveredBy: live ? undefined : top?.kind,
+  };
+}
+
+/** Shared N-layer registration and presentation for both modal shells. The
+ * DOM observer lives only as long as the open modal, not its closed host. */
+export function ModalCockpitScope({
+  id,
+  label,
+  detail,
+  hints = [],
+  hasClose = false,
+  claimEscape = false,
+  children,
+}: {
+  id: string;
+  label: string;
+  detail?: string | undefined;
+  hints?: ModalCockpitHints | undefined;
+  hasClose?: boolean | undefined;
+  claimEscape?: boolean | undefined;
+  children: ReactNode;
+}) {
+  const [focus, setFocus] = useState(INITIAL_MODAL_FOCUS);
+  const coverage = () => {
+    const { live, mode, coveredBy } = modalCockpitReading(focus, focusLayerStore.snapshot(), id);
+    return `${live}/${mode}/${coveredBy}`;
+  };
+  useSyncExternalStore(focusLayerStore.subscribe, coverage, coverage);
+  const reading = modalCockpitReading(focus, focusLayerStore.snapshot(), id);
+  const supplied = typeof hints === "function" ? hints(focus) : hints;
+  const keys: readonly ModalCockpitHint[] = [
+    ...(focus.motionKeys ? [{ keys: focus.motionKeys, label: "Pane" }] : []),
+    ...supplied,
+    ...(hasClose && !supplied.some((hint) => claimKeys(hint.keys).includes("Esc"))
+      ? [{ keys: "Esc", label: "Close" }]
+      : []),
+  ];
+  useFocusLayer(
+    {
+      id,
+      kind: "modal",
+      label,
+      subLabel: [focus.paneLabel, detail, focus.mode === "PICKER" ? "Picker" : ""]
+        .filter(Boolean)
+        .join(" · "),
+      mode: focus.mode === "INPUT" ? "INSERT" : "NORMAL",
+      hints: keys.filter((hint) => hint.state !== "inactive"),
+    },
+    true,
+  );
+  useLayoutEffect(() => cockpitPort?.observe(id, setFocus), [id]);
+  return (
+    <ModalCockpitContext.Provider
+      value={{ ...focus, ...reading, id, label, detail, hints: keys, hasClose }}
+    >
+      <KeyClaim keys={["Esc"]} active={reading.live && (focus.escapeClaim || claimEscape)}>
+        {null}
+      </KeyClaim>
+      {children}
+    </ModalCockpitContext.Provider>
+  );
+}
+
+function ModalHintItems({ items }: { items: readonly FooterHint[] }) {
+  const reading = useModalCockpit();
+  return items.map((hint) => (
+    <Box
+      key={`${hint.keys}-${hint.label}`}
+      data-desktop-shortcut-slot=""
+      data-desktop-shortcut-state={reading?.live ? (hint.state ?? "available") : "inactive"}
+      sx={{
+        display: "inline-flex",
+        alignItems: "center",
+        gap: uiSize(4),
+        flexShrink: 0,
+        whiteSpace: "nowrap",
+      }}
+    >
+      {hint.caps.map((cap) => (
+        <Keycap
+          key={cap.keys}
+          keys={cap.keys}
+          size="xs"
+          claimHint={cap.claimHint}
+          state={hint.state}
+        />
+      ))}
+      <Text role="micro" tone="muted">
+        {hint.label}
+      </Text>
+    </Box>
+  ));
+}
+
+/** The footer of a mini-cockpit is a status reading, not another key router.
+ * Header-close deduplication uses exactly the same L79 rule as Overlay. */
+export function ModalStatusStrip({ omit = [] }: { omit?: readonly string[] }) {
+  const reading = useModalCockpit();
+  const tokens = useUiTokens();
+  if (!reading) return null;
+  const hints = reading.hints.filter((hint) => !omit.includes(hint.label));
+  const items = overlayFooterHints(hints, reading.hasClose);
+  return (
+    <Box
+      component="footer"
+      data-modal-status-strip=""
+      data-desktop-shortcut-bar
+      data-shortcut-reference
+      data-modal-status-pane={reading.pane ?? ""}
+      data-modal-status-mode={reading.mode}
+      data-modal-status-layer="modal"
+      data-modal-status-live={String(reading.live)}
+      data-modal-status-covered-by={reading.coveredBy}
+      sx={{
+        display: "flex",
+        alignItems: "center",
+        gap: uiSize(6),
+        px: uiSize(10),
+        py: uiSize(5),
+        minHeight: uiSize(26),
+        flexShrink: 0,
+        minWidth: 0,
+        borderTop: `1px solid ${tokens.border.subtle}`,
+        bgcolor: tokens.surface.subtle,
+      }}
+    >
+      <Text
+        role="micro"
+        weight={680}
+        truncate
+        sx={{
+          color: reading.live ? tokens.text.primary : tokens.text.muted,
+          maxWidth: "38%",
+          flexShrink: 0,
+        }}
+      >
+        {[reading.label.toUpperCase(), reading.paneLabel].filter(Boolean).join(" · ")}
+      </Text>
+      <Text
+        role="mono"
+        tone={reading.live ? "accent" : "muted"}
+        sx={{ fontSize: "0.88em", flexShrink: 0 }}
+      >
+        {reading.mode}
+      </Text>
+      {reading.detail && (
+        <Text role="micro" tone="muted" truncate sx={{ maxWidth: "25%", flexShrink: 0 }}>
+          {reading.detail}
+        </Text>
+      )}
+      <KeyLayerGate live={reading.live}>
+        <KeyScope focused>
+          <Box
+            sx={{
+              display: "flex",
+              alignItems: "center",
+              gap: uiSize(6),
+              ml: "auto",
+              minWidth: 0,
+              overflowX: "auto",
+              overflowY: "hidden",
+              scrollbarWidth: "thin",
+            }}
+          >
+            <ModalHintItems items={items} />
+          </Box>
+        </KeyScope>
+      </KeyLayerGate>
+    </Box>
+  );
+}
+
 export interface OverlayProps {
   intent: OverlayIntent;
   surface?: "desktop" | "mobile" | undefined;
@@ -90,7 +353,9 @@ export interface OverlayProps {
   subtitle?: string | undefined;
   headerActions?: ReactNode | undefined;
   /** Unified keyboard legend bar displayed in the Desktop modal footer. */
-  shortcuts?: readonly OverlayShortcutHint[] | undefined;
+  shortcuts?: ModalCockpitHints | undefined;
+  /** Additional live scope/count shown beside the modal pane. */
+  statusDetail?: string | undefined;
   footer?: ReactNode | undefined;
   bodyPadding?: boolean | undefined;
   onClose?: (() => void) | undefined;
@@ -125,9 +390,7 @@ function OverlayHeader({
         }}
       >
         <Box sx={{ display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 }}>
-          <Text role="section">
-            {title}
-          </Text>
+          <Text role="section">{title}</Text>
           {subtitle ? (
             <Text role="caption" tone="muted">
               {subtitle}
@@ -146,11 +409,9 @@ function OverlayHeader({
 
 function OverlayFooter({
   isMobile,
-  shortcutItems,
   footer,
 }: {
   isMobile: boolean;
-  shortcutItems: readonly FooterHint[];
   footer?: ReactNode | undefined;
 }): React.JSX.Element {
   const tokens = useUiTokens();
@@ -170,23 +431,6 @@ function OverlayFooter({
           flexShrink: 0,
         }}
       >
-        {!isMobile && shortcutItems.length > 0 ? (
-          <Box sx={{ display: "flex", alignItems: "center", gap: uiSize(10), flexWrap: "wrap" }}>
-            {shortcutItems.map((hint) => (
-              <Box
-                key={`${hint.keys}-${hint.label}`}
-                sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(4) }}
-              >
-                {hint.caps.map((cap) => (
-                  <Keycap key={cap.keys} keys={cap.keys} size="xs" claimHint={cap.claimHint} />
-                ))}
-                <Text role="micro" tone="muted">
-                  {hint.label}
-                </Text>
-              </Box>
-            ))}
-          </Box>
-        ) : null}
         {footer ? (
           <Box
             sx={{
@@ -203,6 +447,44 @@ function OverlayFooter({
       </Box>
     </>
   );
+}
+
+function overlayDesktopDimensions(resolvedSize: OverlaySize) {
+  // L50: the target size follows the font scale (design px); the viewport
+  // margins do not. A modal never exceeds its layer and scrolls inside.
+  const margin = `${String(UI_VIEWPORT_MARGIN_PX * 2)}px`;
+  const desktopHeight = `calc(100vh - ${margin} - ${STATUS_CLEARANCE})`;
+  const fit = (designPx: number, axis: "vw" | "vh") =>
+    `min(${uiSize(designPx)}, ${axis === "vh" ? desktopHeight : `calc(100vw - ${margin})`})`;
+  return resolvedSize === "workspace"
+    ? {
+        width: fit(1240, "vw"),
+        height: fit(820, "vh"),
+        maxWidth: "100%",
+        maxHeight: desktopHeight,
+      }
+    : resolvedSize === "wide"
+      ? {
+          width: fit(760, "vw"),
+          maxWidth: "100%",
+          maxHeight: desktopHeight,
+        }
+      : {
+          width: fit(460, "vw"),
+          minWidth: fit(360, "vw"),
+          maxWidth: "100%",
+          maxHeight: desktopHeight,
+        };
+}
+
+function useOverlayFocusLayer(intent: OverlayIntent, isMobile: boolean) {
+  const hostId = useContext(ModalFocusHostContext);
+  const ownId = useId();
+  return {
+    layerId: hostId ?? ownId,
+    desktopLayer: !isMobile && intent !== "floating",
+    hosted: hostId !== null,
+  };
 }
 
 /**
@@ -223,6 +505,7 @@ export function Overlay({
   subtitle,
   headerActions,
   shortcuts,
+  statusDetail,
   footer,
   bodyPadding = true,
   onClose,
@@ -231,6 +514,7 @@ export function Overlay({
 }: OverlayProps): React.JSX.Element {
   const tokens = useUiTokens();
   const isMobile = surface === "mobile";
+  const { layerId, desktopLayer, hosted } = useOverlayFocusLayer(intent, isMobile);
 
   if (intent === "floating") {
     return (
@@ -256,31 +540,7 @@ export function Overlay({
   const resolvedSize: OverlaySize =
     size ?? (intent === "confirm" ? "compact" : intent === "picker" ? "wide" : "workspace");
 
-  // L50: the target size follows the font scale (design px); the viewport
-  // margins do not. A modal never exceeds its layer and scrolls inside.
-  const margin = `${String(UI_VIEWPORT_MARGIN_PX * 2)}px`;
-  const fit = (designPx: number, axis: "vw" | "vh") =>
-    `min(${uiSize(designPx)}, calc(100${axis} - ${margin}))`;
-  const desktopDimensions =
-    resolvedSize === "workspace"
-      ? {
-          width: fit(1240, "vw"),
-          height: fit(820, "vh"),
-          maxWidth: "100%",
-          maxHeight: `calc(100vh - ${margin})`,
-        }
-      : resolvedSize === "wide"
-        ? {
-            width: fit(760, "vw"),
-            maxWidth: "100%",
-            maxHeight: `calc(100vh - ${margin})`,
-          }
-        : {
-            width: fit(460, "vw"),
-            minWidth: fit(360, "vw"),
-            maxWidth: "100%",
-            maxHeight: `calc(100vh - ${margin})`,
-          };
+  const desktopDimensions = overlayDesktopDimensions(resolvedSize);
 
   const radiusStyle = isMobile
     ? intent === "confirm"
@@ -288,19 +548,11 @@ export function Overlay({
       : `${String(UI_RADIUS.sheet)}px ${String(UI_RADIUS.sheet)}px 0 0`
     : `${String(UI_RADIUS.panel)}px`;
 
-  // One live binding per key (L74/L79): footer buttons carry their own
-  // keycaps, so hints are only for keys no control shows.
-  // The header × exists only with a title (OverlayHeader), so a title-less
-  // overlay keeps its footer `Esc` hint.
-  const shortcutItems = overlayFooterHints(
-    shortcuts ?? [],
-    Boolean(title) && Boolean(onClose) && !isMobile,
-  );
-
-  return (
+  const dialog = (
     <Box
       role="dialog"
       aria-modal="true"
+      data-desktop-focus-layer={desktopLayer ? layerId : undefined}
       data-ui-exclusive-layer=""
       data-ui-overlay={intent}
       data-ui-overlay-size={isMobile ? "mobile" : resolvedSize}
@@ -356,10 +608,52 @@ export function Overlay({
         {children}
       </Box>
 
-      {footer || (!isMobile && shortcutItems.length > 0) ? (
-        <OverlayFooter isMobile={isMobile} shortcutItems={shortcutItems} footer={footer} />
-      ) : null}
+      {footer ? <OverlayFooter isMobile={isMobile} footer={footer} /> : null}
+      {desktopLayer && <ModalStatusStrip />}
     </Box>
+  );
+
+  return desktopLayer ? (
+    <OverlayFocusScope layerId={layerId} hosted={hosted}>
+      <ModalCockpitScope
+        id={layerId}
+        label={title ?? "Dialog"}
+        detail={statusDetail}
+        hints={shortcuts ?? (onClose && !title ? [{ keys: "Esc", label: "Close" }] : undefined)}
+        hasClose={Boolean(title && onClose)}
+      >
+        {dialog}
+      </ModalCockpitScope>
+    </OverlayFocusScope>
+  ) : (
+    dialog
+  );
+}
+
+function OverlayFocusScope({
+  layerId,
+  hosted,
+  children,
+}: {
+  layerId: string;
+  hosted: boolean;
+  children: ReactNode;
+}) {
+  const [order] = useState(() => focusLayerStore.reserveOrder());
+  return (
+    <ModalFocusHostContext.Provider value={null}>
+      <KeyLayerGate layerId={layerId} live>
+        <KeyScope focused>
+          {hosted ? (
+            children
+          ) : (
+            <KeyClaim keys={MODAL_KEYS} active layer layerOrder={order}>
+              {children}
+            </KeyClaim>
+          )}
+        </KeyScope>
+      </KeyLayerGate>
+    </ModalFocusHostContext.Provider>
   );
 }
 
@@ -380,15 +674,6 @@ export interface ModalLayerProps {
   zIndex?: number | undefined;
   children: ReactNode;
 }
-
-/**
- * Stacking order of modal layers: mount order, taken during render (parents
- * render before their children, so a modal and a nested modal opened in the
- * same commit stack correctly — effects would run child first). The open
- * layers themselves live in the nearest `KeyClaimRoot` (`useModalLayer`), so
- * two story cards never cover each other. The counter only has to grow.
- */
-let nextLayerOrder = 0;
 
 /** The keys a modal owns while it is open (L74): nothing behind it shows them live. */
 const MODAL_KEYS = ["Esc", "↵", "⌘↵"] as const;
@@ -416,14 +701,13 @@ export function ModalLayer({
   children,
 }: ModalLayerProps): React.JSX.Element {
   const tokens = useUiTokens();
+  const layerId = useId();
+  useFocusLayerObservation(true);
   const dismissRef = useRef(onDismiss);
   dismissRef.current = onDismiss;
   const escapeRef = useRef(closeOnEscape);
   escapeRef.current = closeOnEscape;
-  const [order] = useState(() => {
-    nextLayerOrder += 1;
-    return nextLayerOrder;
-  });
+  const [order] = useState(() => focusLayerStore.reserveOrder());
   const { isTop, isTopNow } = useModalLayer(order);
   const isTopNowRef = useRef(isTopNow);
   isTopNowRef.current = isTopNow;
@@ -431,30 +715,36 @@ export function ModalLayer({
     const onKeyDown = (event: KeyboardEvent): void => {
       // Only a plain Esc: `⌘⇧Esc` (release a captured browser) and other
       // chords pass through; a held Esc never closes a stack of modals.
-      if (!escapeRef.current || !isBareEscape(event)) return;
+      if (!escapeRef.current || !(cockpitPort?.freshEscape(event) ?? isBareEscape(event))) return;
       if (event.defaultPrevented || !isTopNowRef.current()) return;
+      const top = focusLayerStore.top();
+      if (top && top.id !== layerId) return;
       event.preventDefault();
       dismissRef.current();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [layerId]);
   // A backdrop click dismisses only when the press also started on the
   // backdrop: a text selection dragged out of the modal never closes it.
   const pressedBackdrop = useRef(false);
   return (
     <Box
       data-ui-modal-layer="true"
+      data-desktop-modal-focus-host={layerId}
       data-ui-exclusive-layer=""
       data-ui-modal-top={isTop ? "true" : "false"}
       data-ui-modal-order={order}
       onMouseDown={(event) => {
-        pressedBackdrop.current = event.target === event.currentTarget;
+        const top = focusLayerStore.top();
+        pressedBackdrop.current =
+          event.target === event.currentTarget && (!top || top.id === layerId);
       }}
       onClick={(event) => {
         const fromBackdrop = pressedBackdrop.current && event.target === event.currentTarget;
         pressedBackdrop.current = false;
-        if (fromBackdrop) onDismiss();
+        const top = focusLayerStore.top();
+        if (fromBackdrop && (!top || top.id === layerId)) onDismiss();
       }}
       sx={{
         position: "absolute",
@@ -464,6 +754,8 @@ export function ModalLayer({
         alignItems: "center",
         justifyContent: "center",
         p: `${String(UI_VIEWPORT_MARGIN_PX)}px`,
+        pb: `calc(${String(UI_VIEWPORT_MARGIN_PX)}px + ${STATUS_CLEARANCE})`,
+        boxSizing: "border-box",
         bgcolor: tokens.surface.scrim,
         overflow: "hidden",
       }}
@@ -476,17 +768,25 @@ export function ModalLayer({
           maxWidth: "100%",
           maxHeight: "100%",
           minHeight: 0,
+          // Legacy direct workbenches (Settings, Theme picker, lineage) can
+          // specify a viewport height. Their own status strip must never sit
+          // underneath the persistent Desktop status line.
+          "& > [role='dialog'], & > [role='alertdialog']": {
+            maxHeight: `calc(100vh - ${String(UI_VIEWPORT_MARGIN_PX * 2)}px - ${STATUS_CLEARANCE})`,
+          },
         }}
       >
         {/* Only the topmost modal is the focused region: a modal under a
             nested or sibling one shows no live key (L74). */}
-        <KeyLayerGate live={isTop}>
-          <KeyScope focused={isTop}>
-            <KeyClaim keys={MODAL_KEYS} active layer layerOrder={order}>
-              {children}
-            </KeyClaim>
-          </KeyScope>
-        </KeyLayerGate>
+        <ModalFocusHostContext.Provider value={layerId}>
+          <KeyLayerGate layerId={layerId} live={isTop}>
+            <KeyScope focused>
+              <KeyClaim keys={MODAL_KEYS} active layer layerOrder={order}>
+                {children}
+              </KeyClaim>
+            </KeyScope>
+          </KeyLayerGate>
+        </ModalFocusHostContext.Provider>
       </Box>
     </Box>
   );

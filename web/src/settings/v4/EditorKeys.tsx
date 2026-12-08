@@ -6,7 +6,7 @@ import {
   ReplyRounded,
 } from "@mui/icons-material";
 import { Stack } from "@mui/material";
-import { useVimSetting, setVimSetting } from "../../vimSetting";
+import { VIM_DEFAULT, useVimSetting, setVimSetting } from "../../vimSetting";
 import { useComposerSourceMode, setComposerSourceMode } from "../../composerSourceMode";
 import { useComposerDebugSetting, setComposerDebugSetting } from "../../composerDebugSetting";
 import { reportComposerDebugModeChanged } from "../../composer/composerInputDebug";
@@ -48,8 +48,8 @@ export function EditorKeys() {
           label="Vim"
           description="Modal editing in the composer"
           icon={<KeyboardOutlined />}
-          onReset={() => setVimSetting(false)}
-          modified={vim}
+          onReset={() => setVimSetting(VIM_DEFAULT)}
+          modified={vim !== VIM_DEFAULT}
         >
           <Toggle value={vim} change={setVimSetting} />
         </DesktopSettingsRow>

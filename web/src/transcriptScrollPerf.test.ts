@@ -1,0 +1,65 @@
+import { test } from "bun:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import "./store";
+import { loadOlder, loadPreviousQuestionPage } from "./store/history";
+import { rt, waitForState } from "./store/state";
+import type { Envelope } from "./protocol";
+
+const source = (file: string) => readFileSync(new URL(file, import.meta.url), "utf8");
+
+test("compaction checks use the paused presentation timeline", () => {
+  const text = source("./transcript/useTranscriptPresentation.ts");
+  for (const check of ["isCompactingTail", "isCompactionRequestTail", "isCompactionCompletionTail"]) {
+    assert.ok(text.includes(`${check}(presentedTimeline)`));
+    assert.ok(!text.includes(`${check}(timeline)`));
+  }
+});
+
+test("history pages notify canonical subscribers once with both events and cursor", async () => {
+  const original = rt.state;
+  const originalFetch = globalThis.fetch;
+  const id = "scroll-perf-history-test";
+  const event = { session_id: id, seq: 1, kind: "update", update: {
+    sessionUpdate: "user_message_chunk", content: { type: "text", text: "previous" },
+  } } as Envelope;
+  try {
+    globalThis.fetch = (async () => Response.json({
+      events: [event], next_before_seq: null, reached_start: true,
+    })) as typeof fetch;
+    for (const load of [loadOlder, loadPreviousQuestionPage]) {
+      rt.state = { ...original, pagination: new Map([[id, { beforeSeq: 2, reachedStart: false, loadingOlder: false }]]) };
+      const notifications: { loaded: boolean; reachedStart: boolean; loadingOlder: boolean }[] = [];
+      const settled = waitForState((snapshot) => {
+        const page = snapshot.pagination.get(id);
+        if (!page) return false;
+        notifications.push({
+          loaded: snapshot.timelines.get(id)?.some((entry) => entry.seq === 1) ?? false,
+          reachedStart: page.reachedStart,
+          loadingOlder: page.loadingOlder,
+        });
+        return page.reachedStart;
+      }, "atomic history completion");
+      assert.equal(await load(id), true);
+      await settled;
+      // waitForState reads twice at registration; subsequent snapshots are the
+      // actual canonical notifications (loading, then one atomic commit).
+      assert.deepEqual(notifications.slice(2), [
+        { loaded: false, reachedStart: false, loadingOlder: true },
+        { loaded: true, reachedStart: true, loadingOlder: false },
+      ]);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+    rt.state = original;
+  }
+});
+
+test("detached viewport does not observe backfill rows", () => {
+  assert.match(source("./transcript/useTranscriptHistoryPaging.ts"), /needsViewportBackfillObserver =\s*managesScrollHistory && refs\.followingLive/);
+});
+
+test("message eligibility shares indexed lookup", () => {
+  assert.match(source("./useTranscriptAuxStore.ts"), /sessionsById\?\.get\(originSessionId\)/);
+  assert.match(source("./useMessageActionsController.ts"), /return useForkEligible\(/);
+});

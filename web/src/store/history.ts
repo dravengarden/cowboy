@@ -128,6 +128,13 @@ export function dropClearedPrefix(sessionId: string, boundarySeq: number): void 
   setState({ ...rt.state, timelines, pagination });
 }
 
+function commitOlderPage(sessionId: string, data: NonNullable<Awaited<ReturnType<typeof fetchHistoryPage>>>): void {
+  const timelines = mergeEvents(rt.state.timelines, sessionId, data.events);
+  const pagination = new Map(rt.state.pagination);
+  pagination.set(sessionId, { reachedStart: data.reached_start, loadingOlder: false, beforeSeq: data.next_before_seq });
+  setState({ ...rt.state, timelines, pagination });
+}
+
 export function loadOlder(sessionId: string): Promise<boolean> {
   const epoch = transcriptEpoch.get(sessionId) ?? 0;
   const existing = inFlightLoadOlder.get(sessionId);
@@ -143,8 +150,7 @@ export function loadOlder(sessionId: string): Promise<boolean> {
       const data = await fetchHistoryPage(sessionId, beforeSeq, controller.signal);
       if ((transcriptEpoch.get(sessionId) ?? 0) !== epoch) return false;
       if (!data) { setPagination(sessionId, { ...pg, loadingOlder: false }); return false; }
-      setState({ ...rt.state, timelines: mergeEvents(rt.state.timelines, sessionId, data.events) });
-      setPagination(sessionId, { reachedStart: data.reached_start, loadingOlder: false, beforeSeq: data.next_before_seq });
+      commitOlderPage(sessionId, data);
       return data.reached_start || data.next_before_seq !== beforeSeq || data.events.length > 0;
     } catch {
       if ((transcriptEpoch.get(sessionId) ?? 0) === epoch) setPagination(sessionId, { ...pg, loadingOlder: false });
@@ -171,12 +177,7 @@ export async function loadPreviousQuestionPage(sessionId: string): Promise<boole
     setPagination(sessionId, { ...pg, loadingOlder: false });
     return false;
   }
-  setState({ ...rt.state, timelines: mergeEvents(rt.state.timelines, sessionId, data.events) });
-  setPagination(sessionId, {
-    reachedStart: data.reached_start,
-    loadingOlder: false,
-    beforeSeq: data.next_before_seq,
-  });
+  commitOlderPage(sessionId, data);
   return data.events.length > 0;
 }
 

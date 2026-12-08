@@ -29,6 +29,7 @@ export const VITESSE_DARK: ThemeDefinition = {
   name: "Vitesse Dark",
   family: "Vitesse",
   appearance: "dark",
+  backdropBlur: "blur(4px)",
   source: SOURCE,
   palette: {
     canvas: "#121212",
@@ -82,6 +83,9 @@ export const VITESSE_DARK: ThemeDefinition = {
       brightWhite: "#ffffff",
     },
   },
+  overrides: {
+    "surface.scrim": "rgba(8, 15, 23, 0.72)",
+  },
 };
 
 export const VITESSE_LIGHT: ThemeDefinition = {
@@ -89,6 +93,7 @@ export const VITESSE_LIGHT: ThemeDefinition = {
   name: "Vitesse Light",
   family: "Vitesse",
   appearance: "light",
+  backdropBlur: "blur(4px)",
   source: SOURCE,
   palette: {
     canvas: "#ffffff",
@@ -145,5 +150,8 @@ export const VITESSE_LIGHT: ThemeDefinition = {
       brightCyan: "#2993a3",
       brightWhite: "#dddddd",
     },
+  },
+  overrides: {
+    "surface.scrim": "rgba(194, 219, 242, 0.60)",
   },
 };

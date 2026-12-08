@@ -1,10 +1,11 @@
 import { uiSize, UI_ICON, UI_TYPE, UI_WEIGHT, UI_RADIUS } from "../ui/tokens/designTokens";
 import { tokenVar } from "../ui/themes/variables";
 import { Close, PushPin, TabOutlined } from "@mui/icons-material";
-import { Box, ButtonBase, Divider, ListItemText, Menu, MenuItem } from "@mui/material";
+import { Box, Divider, ListItemText, Menu, MenuItem } from "@mui/material";
 import { type ReactNode, useRef } from "react";
 import { HintTooltip } from "../HintTooltip";
 import { ShortcutKeycap } from "../ShortcutKeycap";
+import { ChromeAction } from "../ui";
 import { LeaderKeycap } from "./commands/DesktopKeycap";
 import {
   DESKTOP_TAB_GROUP,
@@ -80,36 +81,41 @@ export function TabStripActionsButton({
   disabled: boolean;
   onOpenMenu: (rect: DOMRect) => void;
 }): React.JSX.Element {
-  const hint = `Tab actions (${desktopLeaderLabel(DESKTOP_TAB_GROUP)})`;
+  const anchor = useRef<HTMLSpanElement>(null);
+  const shortcut = desktopLeaderLabel(DESKTOP_TAB_GROUP);
+  const hint = `Tab actions (${shortcut})`;
   return (
     <HintTooltip title={hint} enterDelay={350}>
-      <ButtonBase
+      <Box
+        component="span"
+        ref={anchor}
         data-desktop-tab-actions
         data-desktop-item={disabled ? undefined : "tabs-group"}
-        aria-label={hint}
-        disabled={disabled}
-        tabIndex={-1}
-        onClick={(event): void => {
-          onOpenMenu(event.currentTarget.getBoundingClientRect());
+        tabIndex={disabled ? undefined : -1}
+        onFocus={(event) => {
+          if (event.target === event.currentTarget)
+            anchor.current?.querySelector("button")?.focus({ preventScroll: true });
         }}
-        sx={{
-          display: "inline-flex",
-          alignItems: "center",
-          flexShrink: 0,
-          gap: uiSize(4),
-          height: uiSize(24),
-          px: uiSize(5),
-          borderRadius: `${UI_RADIUS.inset}px`,
-          border: `1px solid ${tokenVar("border.subtle")}`,
-          color: tokenVar("text.secondary"),
-          bgcolor: "transparent",
-          "&:hover": { bgcolor: tokenVar("element.hover") },
-          "&.Mui-disabled": { opacity: 0.45 },
+        onClick={(event) => {
+          // The labelled anchor remains the tab-strip item/automation target;
+          // the shared chip owns its actual native button.
+          if (!disabled && event.target === event.currentTarget)
+            anchor.current?.querySelector("button")?.click();
         }}
+        sx={{ display: "inline-flex", flexShrink: 0 }}
       >
-        <TabOutlined sx={{ fontSize: UI_ICON.sm }} />
-        <LeaderKeycap leaderKey={DESKTOP_TAB_GROUP} scopeAvailable={!disabled} />
-      </ButtonBase>
+        <ChromeAction
+          label="Tab actions"
+          shortcut={shortcut}
+          icon={<TabOutlined />}
+          dropdown
+          disabled={disabled}
+          nativeTitle={false}
+          onClick={() => {
+            if (anchor.current) onOpenMenu(anchor.current.getBoundingClientRect());
+          }}
+        />
+      </Box>
     </HintTooltip>
   );
 }

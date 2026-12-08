@@ -1,6 +1,10 @@
 import {
   type KeyboardEvent as ReactKeyboardEvent,
+  createContext,
+  useContext,
   useEffect,
+  useId,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -11,14 +15,15 @@ import {
   Menu,
   MenuItem,
   type PopoverActions,
-  type Theme,
 } from "@mui/material";
 import {
   AltRoute,
   ArrowForward,
   FirstPage,
   PauseCircleOutline,
+  SaveOutlined,
   SkipNext,
+  Stop,
 } from "@mui/icons-material";
 import type { DeliveryTarget } from "./currentTurnDelivery";
 import {
@@ -28,11 +33,21 @@ import {
 } from "./deliveryPolicy";
 import {
   desktopIdleDeliveryMenu,
+  desktopLifecycleRows,
+  deliveryPickerLayer,
+  type DeliveryRow,
+  type DeliveryRowId,
   handleDeliveryPickerKey,
   registerDeliveryPickerCommands,
 } from "./deliveryPickerCommands";
-import { DesktopShortcut } from "./desktop/commands/DesktopKeycap";
-import { resolveDeliveryPickerState } from "./wrapUpDelivery";
+import { DesktopShortcut, desktopShortcutCaps } from "./desktop/commands/DesktopKeycap";
+import { desktopCompositionActive } from "./desktop/commands/keyIntent";
+import {
+  DESKTOP_FOCUS_LAYER_ATTRIBUTE,
+  useDesktopFocusLayer,
+} from "./desktop/desktopLayerFocusStore";
+import { Keycap, KeyLayerGate, KeyScope, UI_RADIUS, uiSize, useUiTokens } from "./ui";
+import { resolveDeliveryPickerState, type DeliveryPickerState } from "./wrapUpDelivery";
 import { useSurfaceProfile } from "./surface/SurfaceProfile";
 
 // The worker names a cycle the agent runs on its own (for example Claude's
@@ -54,6 +69,12 @@ export interface DeliveryPickerProps {
   onSteer: (target: DeliveryTarget | undefined, nextCheckpoint?: boolean) => void;
   onSendAndPause: () => void;
   onStop: () => void;
+  /** Desktop New Prompt can park its captured buffer instead of delivering. */
+  onSaveDraft?: (() => void) | undefined;
+  /** Use the Cockpit's Draft ↔ Queue lifecycle vocabulary. */
+  desktopLifecycle?: boolean | undefined;
+  /** A pre-existing draft, not a fresh Owner-authored prompt. */
+  stagedDraft?: boolean | undefined;
   /** A message already in the Queue: it can Steer into the current turn or
    *  move to the front; "Next turn" (it is queued) and "Send & pause" do not
    *  apply. `queueCount` is then the number of messages ahead of it. */
@@ -85,8 +106,23 @@ export interface DeliveryPickerProps {
   deliveryOptions?: DeliveryOptions;
 }
 
+/** The workbench provides these capabilities at its canvas/dialog seam.
+ * Other shared picker callers (in particular Mobile) need not know about them. */
+export const DesktopPromptDeliveryContext = createContext<
+  Pick<DeliveryPickerProps, "onSaveDraft" | "desktopLifecycle" | "stagedDraft">
+>({});
+
 export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | null {
   const desktop = useSurfaceProfile().kind === "desktop";
+  const context = useContext(DesktopPromptDeliveryContext);
+  const onSaveDraft = desktop ? (props.onSaveDraft ?? context.onSaveDraft) : undefined;
+  const stagedDraft = desktop && Boolean(props.stagedDraft ?? context.stagedDraft);
+  const lifecycle =
+    desktop &&
+    (props.desktopLifecycle ?? context.desktopLifecycle ?? Boolean(onSaveDraft || stagedDraft));
+  const layerId = `delivery-picker:${useId()}`;
+  const tokens = useUiTokens();
+  const visibleRoutes = useRef(new Set<DeliveryRowId>());
   const opening = useRef(0);
   const wasOpen = useRef(false);
   const [loaded, setLoaded] = useState<{ key: string; options: DeliveryOptions } | null>(null);
@@ -102,11 +138,16 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
   const idleOpening = useRef(false);
   const open = props.anchor !== null;
   const idleReady = desktopIdleDeliveryMenu({ desktop, ...props });
+  useDesktopFocusLayer(
+    deliveryPickerLayer(layerId, lifecycle && Boolean(onSaveDraft), props.busy),
+    desktop && open,
+  );
   if (open && !wasOpen.current) {
     opening.current += 1;
     interacted.current = false;
     initializedFocus.current = false;
     idleOpening.current = idleReady;
+    visibleRoutes.current.clear();
   }
   // A busy opening must never lose a focused Steer/Queue-first row just
   // because the turn ended or the queue drained while the menu was open.
@@ -114,44 +155,12 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
   const compactIdle = idleOpening.current && idleReady;
   wasOpen.current = open;
   const openingKey = open ? `${props.sessionId}:${opening.current}` : "";
-  const fresh = Boolean(open && loaded?.key === openingKey);
-  const options = props.deliveryOptions ?? (fresh ? loaded!.options : (open ? cachedDeliveryOptions(props.sessionId) : null));
+  const fresh = Boolean((desktop && props.deliveryOptions) || (open && loaded?.key === openingKey));
+  const options =
+    props.deliveryOptions ??
+    (fresh ? loaded!.options : open ? cachedDeliveryOptions(props.sessionId) : null);
   const error = errorState?.key === openingKey ? errorState.message : null;
-  const anchorRect = useRef<DOMRect | null>(null);
-  // Keyboard dismissal and busy/idle transitions can replace the real button.
-  // Retain the last visible rect instead of letting Popover fall back to body.
-  if (props.anchor?.isConnected) {
-    const rect = props.anchor.getBoundingClientRect();
-    if (rect.width > 0 && rect.height > 0) anchorRect.current = rect;
-  }
-  const virtualAnchor = useRef({
-    nodeType: 1 as const,
-    getBoundingClientRect: (): DOMRect => anchorRect.current ?? new DOMRect(),
-  });
-  useEffect(() => {
-    if (!open || !window.visualViewport) return;
-    const viewport = window.visualViewport;
-    let frame = 0;
-    const reposition = (): void => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => {
-        if (props.anchor?.isConnected) {
-          const rect = props.anchor.getBoundingClientRect();
-          if (rect.width > 0 && rect.height > 0) anchorRect.current = rect;
-        }
-        position.current?.updatePosition();
-      });
-    };
-    // iOS can animate the visual viewport without a window resize while the
-    // software keyboard closes. Follow the send anchor without moving focus.
-    viewport.addEventListener("resize", reposition);
-    viewport.addEventListener("scroll", reposition);
-    return () => {
-      cancelAnimationFrame(frame);
-      viewport.removeEventListener("resize", reposition);
-      viewport.removeEventListener("scroll", reposition);
-    };
-  }, [open, props.anchor]);
+  const { virtualAnchor, placement } = useDeliveryAnchor(props.anchor, desktop, position);
   useEffect(() => {
     if (!open || props.deliveryOptions) return;
     let live = true;
@@ -159,31 +168,25 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
     // waits for the network to show or move.
     optionsCurrent.current = true;
     const key = openingKey;
-    void readDeliveryOptionsRetrying(props.sessionId).then((value) => {
-      if (!live) return;
-      setLoaded({ key, options: value });
-    }).catch((reason: unknown) => {
-      if (live) setErrorState({ key, message: String(reason) });
-    });
+    void readDeliveryOptionsRetrying(props.sessionId)
+      .then((value) => {
+        if (!live) return;
+        setLoaded({ key, options: value });
+      })
+      .catch((reason: unknown) => {
+        if (live) setErrorState({ key, message: String(reason) });
+      });
     return () => {
       live = false;
       optionsCurrent.current = false;
       initializedFocus.current = false;
     };
   }, [open, openingKey, props.deliveryOptions, props.sessionId]);
-  const {
-    target,
-    steer,
-    checkpoint,
-    showWrapUp,
-    wrapUp,
-    unavailable,
-    wrapUpUnavailable,
-    preferred: policyPreferred,
-  } = resolveDeliveryPickerState({
+  const policy = resolveDeliveryPickerState({
     busy: props.busy,
     paused: props.paused,
     queued: Boolean(props.queued),
+    stagedDraft,
     queueCount: props.queueCount,
     steerReady: Boolean(props.steerReady),
     wrapUpReady: Boolean(props.wrapUpReady),
@@ -196,12 +199,42 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
     error,
     options,
   });
-  const preferred =
+  const { target, steer, checkpoint, showWrapUp, wrapUp, preferred: policyPreferred } = policy;
+  if (props.busy && (steer || (!fresh && props.steerReady))) visibleRoutes.current.add("steer");
+  if (props.busy && (checkpoint || options?.controls.next_checkpoint))
+    visibleRoutes.current.add("checkpoint");
+  if (props.busy && showWrapUp) visibleRoutes.current.add("wrap_up");
+  if (props.busy) visibleRoutes.current.add("stop");
+  const lifecycleRows = lifecycle
+    ? desktopLifecycleRows({
+        compactIdle,
+        busy: props.busy,
+        paused: props.paused,
+        queued: Boolean(props.queued),
+        queuedEditor: Boolean(props.queuedEditor),
+        queueCount: props.queueCount,
+        saveDraft: Boolean(onSaveDraft),
+        contextReady: props.contextReady ?? true,
+        visibleRoutes: visibleRoutes.current,
+        policy,
+      })
+    : null;
+  const policyDefault =
     compactIdle ||
-    (props.queuedEditor && (policyPreferred === "front" && props.queueCount === 0 ||
-      !props.busy && !props.paused))
+    (props.queuedEditor &&
+      ((policyPreferred === "front" && props.queueCount === 0) || (!props.busy && !props.paused)))
       ? "next"
       : policyPreferred;
+  const preferred =
+    lifecycleRows &&
+    !lifecycleRows.some(
+      (row) =>
+        row.id === policyDefault && (!row.disabled || (!fresh && policyDefault === "wrap_up")),
+    )
+      ? (lifecycleRows.find((row) => row.id === "next" && !row.disabled)?.id ??
+        lifecycleRows.find((row) => !row.disabled && row.id !== "stop")?.id ??
+        lifecycleRows[0]?.id)
+      : policyDefault;
   const preferredRef = useRef(preferred);
   preferredRef.current = preferred;
   // The list mounts a frame after `open` (MUI portals on its own effect), and
@@ -211,29 +244,34 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
   const focusInitial = (): void => {
     const root = list.current;
     if (!root || initializedFocus.current || interacted.current) return;
-    const row = compactIdle || props.deliveryOptions || optionsCurrent.current
-      ? root.querySelector<HTMLElement>(
-        `[data-delivery-command="${preferredRef.current}"]`,
-      )
-      : null;
+    const row =
+      compactIdle || lifecycle || props.deliveryOptions || optionsCurrent.current
+        ? root.querySelector<HTMLElement>(`[data-delivery-command="${preferredRef.current}"]`)
+        : null;
     if (row) {
       initializedFocus.current = true;
       row.focus();
+      if (desktop) row.scrollIntoView({ block: "nearest" });
     } else if (!root.contains(document.activeElement)) {
       root.focus();
     }
   };
   useEffect(() => {
     if (open && (compactIdle || options)) focusInitial();
-  }, [open, options, preferred, compactIdle]);
+  }, [open, options, preferred, compactIdle, fresh]);
   // Keep a disabled row focusable after live invalidation. Activation must not
   // advance to a different action just because the original turn has ended.
   const choose = (id: string | undefined): void => {
-    if (id === "wrap_up" && wrapUp) props.onWrapUp?.(target);
+    if (desktop && desktopCompositionActive()) return;
+    if (lifecycleRows && !lifecycleRows.some((row) => row.id === id && !row.disabled)) return;
+    if (id === "save_draft") onSaveDraft?.();
+    else if (id === "stop") props.onStop();
+    else if (id === "wrap_up" && wrapUp) props.onWrapUp?.(target);
     else if (id === "steer" && steer) props.onSteer(target);
     else if (id === "checkpoint" && checkpoint) props.onSteer(target, true);
     else if (id === "next") props.onNextTurn();
-    else if (id === "front" && props.queueCount > 0) props.onQueueFront();
+    else if (id === "front" && (props.queueCount > 0 || (lifecycle && !props.queued)))
+      props.onQueueFront();
     else if (id === "pause") props.onSendAndPause();
   };
   const commands = useRef({
@@ -242,7 +280,10 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
     },
     activate: choose,
     close: props.onClose,
-    stop: props.onStop,
+    stop: () => {
+      if (props.busy || !lifecycle) props.onStop();
+    },
+    keys: { desktop, saveDraft: lifecycle && Boolean(onSaveDraft) },
   });
   commands.current = {
     interact: (): void => {
@@ -250,17 +291,31 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
     },
     activate: choose,
     close: props.onClose,
-    stop: props.onStop,
+    stop: () => {
+      if (props.busy || !lifecycle) props.onStop();
+    },
+    keys: { desktop, saveDraft: lifecycle && Boolean(onSaveDraft) },
   };
   if (!open) return null;
-  return (<Menu open action={position}
+  const menu = (
+    <Menu
+      open
+      action={position}
+      {...(desktop ? { [DESKTOP_FOCUS_LAYER_ATTRIBUTE]: layerId } : {})}
+      marginThreshold={desktop ? DELIVERY_STATUS_MARGIN : 16}
       anchorEl={virtualAnchor.current}
       onClose={props.onClose}
       disableRestoreFocus
       autoFocus={false}
       disableAutoFocusItem
-      anchorOrigin={{ vertical: "top", horizontal: "right" }}
-      transformOrigin={{ vertical: "bottom", horizontal: "right" }}
+      anchorOrigin={{
+        vertical: desktop && placement.side === "below" ? "bottom" : "top",
+        horizontal: "right",
+      }}
+      transformOrigin={{
+        vertical: desktop && placement.side === "below" ? "top" : "bottom",
+        horizontal: "right",
+      }}
       slotProps={{
         paper: {
           sx: {
@@ -287,9 +342,29 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
             // global touch rule that clears latched focus fills, which also
             // matches a touchscreen laptop (any-pointer: coarse).
             ...(desktop && {
-              "& .MuiMenuItem-root:focus": {
-                backgroundColor: (theme: Theme) =>
-                  theme.palette.action.focus + " !important",
+              maxWidth: "calc(100vw - 88px)",
+              minWidth: "min(200px, calc(100vw - 88px))",
+              maxHeight: `min(${placement.maxHeight}px, 62dvh)`,
+              overflowY: "auto",
+              border: `1px solid ${tokens.border.focus}`,
+              borderRadius: `${UI_RADIUS.panel}px`,
+              bgcolor: tokens.surface.elevated,
+              boxShadow: tokens.shadow.overlay,
+              "& .MuiMenuItem-root": {
+                minHeight: uiSize(28),
+                px: uiSize(8),
+                py: uiSize(4),
+                gap: uiSize(5),
+                fontSize: uiSize(12),
+                borderRadius: `${UI_RADIUS.control}px`,
+                border: "1px solid transparent",
+                whiteSpace: "normal",
+                "&.Mui-disabled": { color: tokens.text.muted, bgcolor: "transparent", opacity: 1 },
+                "&:focus": {
+                  backgroundColor: `${tokens.accent.softBg} !important`,
+                  borderColor: tokens.border.focusItem,
+                  outline: "none",
+                },
               },
             }),
             "& .MuiListItemText-root": { my: 0 },
@@ -306,6 +381,9 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
         },
         list: {
           sx: { p: 0.5 },
+          onPointerDown: () => {
+            if (desktop) interacted.current = true;
+          },
           ref: (element: HTMLUListElement | null): void => {
             list.current = element;
             if (element) {
@@ -318,9 +396,7 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
           "aria-label": "Choose delivery",
           "aria-busy": !compactIdle && !fresh && !error,
           disabledItemsFocusable: true,
-          onKeyDownCapture: (
-            event: ReactKeyboardEvent<HTMLUListElement>,
-          ): void => {
+          onKeyDownCapture: (event: ReactKeyboardEvent<HTMLUListElement>): void => {
             // Desktop handles this at capture in its central dispatcher;
             // mobile hardware keyboards use the same scoped registry here.
             if (event.nativeEvent.defaultPrevented) return;
@@ -331,20 +407,156 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
         },
       }}
     >
-      {!compactIdle && <PrimaryDeliveryRow
-        showWrapUp={showWrapUp}
-        wrapUp={wrapUp}
-        wrapUpUnavailable={wrapUpUnavailable}
-        steer={steer}
-        unavailable={unavailable}
-        paused={props.paused}
-        nativeCycle={Boolean(target?.turn_id.startsWith(NATIVE_CYCLE_PREFIX))}
-        onChoose={choose}
-      />}
-      {(!props.queued || props.queuedEditor) && (<MenuItem
-        data-delivery-command="next"
-        onClick={() => choose("next")}
+      {lifecycleRows
+        ? lifecycleDeliveryRows(lifecycleRows, choose)
+        : legacyDeliveryRows(props, compactIdle, policy, options, choose)}
+      {desktop && <DeliveryPickerHints />}
+    </Menu>
+  );
+  return desktop ? (
+    <KeyLayerGate layerId={layerId} live>
+      <KeyScope focused>{menu}</KeyScope>
+    </KeyLayerGate>
+  ) : (
+    menu
+  );
+}
+
+const DELIVERY_STATUS_MARGIN = 44;
+export function desktopDeliveryPlacement(
+  rect: Pick<DOMRect, "top" | "bottom"> | null,
+  height: number,
+) {
+  // MUI also clamps to this inset; a scrollable paper cannot cross the
+  // persistent Desktop Status Bar, even when an anchor sits near the edge.
+  const above = Math.max(0, (rect?.top ?? height) - DELIVERY_STATUS_MARGIN - 4);
+  const below = Math.max(0, height - (rect?.bottom ?? height) - DELIVERY_STATUS_MARGIN - 4);
+  const side = above >= below ? "above" : "below";
+  return { side, maxHeight: Math.max(1, Math.floor(side === "above" ? above : below)) } as const;
+}
+
+function useDeliveryAnchor(
+  anchor: HTMLElement | null,
+  desktop: boolean,
+  position: React.RefObject<PopoverActions | null>,
+) {
+  const open = anchor !== null;
+  const anchorRect = useRef<DOMRect | null>(null);
+  // Keyboard dismissal and busy/idle transitions can replace the real button.
+  // Retain the last visible rect instead of letting Popover fall back to body.
+  if (anchor?.isConnected) {
+    const rect = anchor.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) anchorRect.current = rect;
+  }
+  const virtualAnchor = useRef({
+    nodeType: 1 as const,
+    getBoundingClientRect: (): DOMRect => anchorRect.current ?? new DOMRect(),
+  });
+  const [placement, setPlacement] = useState(() =>
+    desktopDeliveryPlacement(anchorRect.current, globalThis.window?.innerHeight ?? 800),
+  );
+  const refreshPlacement = (): void => {
+    const next = desktopDeliveryPlacement(anchorRect.current, window.innerHeight);
+    setPlacement((prev) =>
+      prev.side === next.side && prev.maxHeight === next.maxHeight ? prev : next,
+    );
+  };
+  useLayoutEffect(() => {
+    if (desktop && open) refreshPlacement();
+  }, [desktop, open, anchor]);
+  useEffect(() => {
+    if (!open) return;
+    const viewport = window.visualViewport;
+    if (!desktop && !viewport) return;
+    let frame = 0;
+    const reposition = (): void => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        if (anchor?.isConnected) {
+          const rect = anchor.getBoundingClientRect();
+          if (rect.width > 0 && rect.height > 0) anchorRect.current = rect;
+        }
+        if (desktop) refreshPlacement();
+        position.current?.updatePosition();
+      });
+    };
+    // iOS can animate the visual viewport without a window resize while the
+    // software keyboard closes. Follow the send anchor without moving focus.
+    viewport?.addEventListener("resize", reposition);
+    viewport?.addEventListener("scroll", reposition);
+    if (desktop) window.addEventListener("resize", reposition);
+    return () => {
+      cancelAnimationFrame(frame);
+      viewport?.removeEventListener("resize", reposition);
+      viewport?.removeEventListener("scroll", reposition);
+      if (desktop) window.removeEventListener("resize", reposition);
+    };
+  }, [open, anchor, desktop]);
+  return { virtualAnchor, placement };
+}
+
+function lifecycleDeliveryRows(
+  rows: readonly DeliveryRow[],
+  onChoose: (id: DeliveryRowId) => void,
+): React.ReactNode[] {
+  const icons = {
+    steer: AltRoute,
+    wrap_up: AltRoute,
+    next: ArrowForward,
+    front: FirstPage,
+    checkpoint: SkipNext,
+    pause: PauseCircleOutline,
+    save_draft: SaveOutlined,
+    stop: Stop,
+  };
+  return rows.map((row) => {
+    const Icon = icons[row.id];
+    return (
+      <MenuItem
+        key={row.id}
+        data-delivery-command={row.id}
+        disabled={row.disabled ?? false}
+        onClick={() => onChoose(row.id)}
       >
+        <ListItemIcon>
+          <Icon {...(row.id === "front" ? { sx: { transform: "rotate(90deg)" } } : {})} />
+        </ListItemIcon>
+        <ListItemText primary={row.title} secondary={row.detail} />
+        {row.shortcut && <Keycap keys={desktopShortcutCaps(row.shortcut).join(" ")} size="xs" />}
+        {row.shortcut === "Enter" && (
+          <Keycap keys={desktopShortcutCaps("Mod+Enter").join(" ")} size="xs" />
+        )}
+        {row.id === "save_draft" && <Keycap keys="D" size="xs" />}
+      </MenuItem>
+    );
+  });
+}
+
+// Keep the Mobile rows as direct Menu children (not another focus or layout
+// wrapper). Shared callers which use the legacy vocabulary keep their policy.
+function legacyDeliveryRows(
+  props: DeliveryPickerProps,
+  compactIdle: boolean,
+  policy: DeliveryPickerState,
+  options: DeliveryOptions | null,
+  choose: (id: DeliveryRowId) => void,
+): React.ReactNode[] {
+  return [
+    !compactIdle && (
+      <PrimaryDeliveryRow
+        key="primary"
+        showWrapUp={policy.showWrapUp}
+        wrapUp={policy.wrapUp}
+        wrapUpUnavailable={policy.wrapUpUnavailable}
+        steer={policy.steer}
+        unavailable={policy.unavailable}
+        paused={props.paused}
+        nativeCycle={Boolean(policy.target?.turn_id.startsWith(NATIVE_CYCLE_PREFIX))}
+        onChoose={choose}
+      />
+    ),
+    (!props.queued || props.queuedEditor) && (
+      <MenuItem key="next" data-delivery-command="next" onClick={() => choose("next")}>
         <ListItemIcon>
           <ArrowForward />
         </ListItemIcon>
@@ -352,8 +564,11 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
           primary={compactIdle ? "Send" : "Next turn"}
           secondary={props.paused ? "Queue stays paused" : undefined}
         />
-      </MenuItem>)}
-      {!compactIdle && <MenuItem
+      </MenuItem>
+    ),
+    !compactIdle && (
+      <MenuItem
+        key="front"
         data-delivery-command="front"
         disabled={props.queueCount === 0}
         onClick={() => choose("front")}
@@ -363,49 +578,59 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
         </ListItemIcon>
         <ListItemText
           primary="Queue first"
-          secondary={props.queueCount === 0
-            ? props.queued ? "Already first" : "No queued messages"
-            : props.queued && !props.paused
-            ? "Runs when the current turn ends"
-            : props.paused
-            ? "Queue stays paused"
-            : undefined}
+          secondary={
+            props.queueCount === 0
+              ? props.queued
+                ? "Already first"
+                : "No queued messages"
+              : props.queued && !props.paused
+                ? "Runs when the current turn ends"
+                : props.paused
+                  ? "Queue stays paused"
+                  : undefined
+          }
         />
-      </MenuItem>}
-      {!compactIdle && (options?.controls.next_checkpoint ||
-        options?.policy.mode === "tool_boundary") && (
+      </MenuItem>
+    ),
+    !compactIdle &&
+      (options?.controls.next_checkpoint || options?.policy.mode === "tool_boundary") && (
         <MenuItem
+          key="checkpoint"
           data-delivery-command="checkpoint"
-          disabled={!checkpoint}
+          disabled={!policy.checkpoint}
           onClick={() => choose("checkpoint")}
         >
           <ListItemIcon>
             <SkipNext />
           </ListItemIcon>
           <ListItemText
-            primary={props.paused
-              ? "Next checkpoint · once"
-              : "Next checkpoint"}
-            secondary={!checkpoint
-              ? steer ? "Not available on this worker" : unavailable
-              : props.paused
-              ? "Queue stays paused"
-              : undefined}
+            primary={props.paused ? "Next checkpoint · once" : "Next checkpoint"}
+            secondary={
+              !policy.checkpoint
+                ? policy.steer
+                  ? "Not available on this worker"
+                  : policy.unavailable
+                : props.paused
+                  ? "Queue stays paused"
+                  : undefined
+            }
           />
         </MenuItem>
-      )}
-      {!props.queued && <MenuItem data-delivery-command="pause" onClick={() => choose("pause")}>
+      ),
+    !props.queued && (
+      <MenuItem key="pause" data-delivery-command="pause" onClick={() => choose("pause")}>
         <ListItemIcon>
           <PauseCircleOutline />
         </ListItemIcon>
         <ListItemText
           primary="Send & pause"
-          secondary={compactIdle ? "Enqueue · queue stays paused" : "Enqueue · current turn continues"}
+          secondary={
+            compactIdle ? "Enqueue · queue stays paused" : "Enqueue · current turn continues"
+          }
         />
-      </MenuItem>}
-      {desktop && <DeliveryPickerHints />}
-    </Menu>
-  );
+      </MenuItem>
+    ),
+  ];
 }
 
 function DeliveryPickerHints(): React.JSX.Element {
@@ -428,9 +653,12 @@ function DeliveryPickerHints(): React.JSX.Element {
         whiteSpace: "nowrap",
       }}
     >
-      <DesktopShortcut shortcut="J/K" quiet />Move
-      <DesktopShortcut shortcut="Enter" quiet />Send
-      <DesktopShortcut shortcut="Esc" quiet />Close
+      <DesktopShortcut shortcut="J/K" quiet />
+      Move
+      <DesktopShortcut shortcut="Enter" quiet />
+      Choose
+      <DesktopShortcut shortcut="Esc" quiet />
+      Close
     </Box>
   );
 }
@@ -443,7 +671,7 @@ function PrimaryDeliveryRow(props: {
   unavailable: string;
   paused: boolean;
   nativeCycle: boolean;
-  onChoose: (id: string) => void;
+  onChoose: (id: DeliveryRowId) => void;
 }): React.JSX.Element {
   if (props.showWrapUp) {
     return (
@@ -457,9 +685,11 @@ function PrimaryDeliveryRow(props: {
         </ListItemIcon>
         <ListItemText
           primary="Wrap up & send next"
-          secondary={props.wrapUp
-            ? "Asks agent to finish current step, then sends next"
-            : props.wrapUpUnavailable}
+          secondary={
+            props.wrapUp
+              ? "Asks agent to finish current step, then sends next"
+              : props.wrapUpUnavailable
+          }
         />
       </MenuItem>
     );
@@ -475,13 +705,15 @@ function PrimaryDeliveryRow(props: {
       </ListItemIcon>
       <ListItemText
         primary={props.paused ? "Steer once" : "Steer"}
-        secondary={!props.steer
-          ? props.unavailable
-          : props.paused
-          ? "Queue stays paused"
-          : props.nativeCycle
-          ? "Joins the agent's follow-up now"
-          : undefined}
+        secondary={
+          !props.steer
+            ? props.unavailable
+            : props.paused
+              ? "Queue stays paused"
+              : props.nativeCycle
+                ? "Joins the agent's follow-up now"
+                : undefined
+        }
       />
     </MenuItem>
   );

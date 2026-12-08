@@ -1,3 +1,4 @@
+import { createIncrementalRowObserver } from "./incrementalRowObserver";
 import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { applySubagentAuthority, useSessionAuthority } from "../backgroundTasks";
 import {
@@ -168,6 +169,101 @@ function useOptimisticTranscriptMessages(
 const DETACH_ROWS_PER_FRAME = 8;
 const RECYCLED_SPACER_LOOKAHEAD_PX = 120;
 
+function useLiveRowMeasurements(
+  sessionId: string,
+  refs: TranscriptSharedRefs,
+  state: {
+    items: RenderItem[]; mountedItems: RenderItem[]; seeded: boolean; windowLive: boolean;
+    mountedRows: number; liveMountedRows: number | null; followingLive: boolean; expandingRows: number | null;
+  },
+  mountedRowKeys: string,
+  setLiveMountedRows: React.Dispatch<React.SetStateAction<number | null>>,
+): void {
+  const { parentRef, rowHeightsRef, nativeScrollActiveRef } = refs;
+  const measurementState = useRef(state);
+  measurementState.current = state;
+  const rowObserverRef = useRef<ReturnType<typeof createIncrementalRowObserver> | null>(null);
+  const mountedHeightsRef = useRef(new Map<string, number>());
+  const scheduleMeasurementRef = useRef<(() => void) | null>(null);
+  const { items } = state;
+  const needsMeasurements = needsLiveTranscriptRowMeasurements(items.length);
+  useEffect(() => {
+    // Page View often has only a few semantic rows even when one answer is a
+    // very large Markdown document. There is nothing to recycle in that case,
+    // so do not observe or measure the giant row at all.
+    if (!needsLiveTranscriptRowMeasurements(items.length)) return undefined;
+    const root = parentRef.current;
+    if (!root || typeof ResizeObserver === "undefined") return undefined;
+    const mountedHeights = mountedHeightsRef.current;
+    let viewportHeight = 0;
+    let measurementFrame = 0;
+    const publishMountedRows = (): void => {
+      measurementFrame = 0;
+      const { items, mountedItems, seeded, windowLive, mountedRows, liveMountedRows, followingLive, expandingRows } = measurementState.current;
+      if (nativeScrollActiveRef.current || (!followingLive && expandingRows === null)) return;
+      const keys = mountedItems.map((item) => item.key);
+      const growTo = seeded && windowLive
+        ? Math.min(items.length, mountedRows + DETACH_ROWS_PER_FRAME)
+        : undefined;
+      const needed = liveTranscriptMountedRows(viewportHeight, keys, mountedHeights, growTo);
+      if (needed !== null && (liveMountedRows === null || needed > liveMountedRows)) {
+        // Keep a coverage floor through streaming so a growing row does not
+        // cause older rows to disappear and reappear as its height changes.
+        setLiveMountedRows((current) => Math.max(current ?? 0, needed));
+      }
+    };
+    const scheduleMeasurement = (): void => {
+      if (measurementFrame === 0 && (measurementState.current.followingLive || measurementState.current.expandingRows !== null)) {
+        measurementFrame = requestAnimationFrame(publishMountedRows);
+      }
+    };
+    scheduleMeasurementRef.current = scheduleMeasurement;
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const height = observedTranscriptBlockSize(entry.borderBoxSize, entry.contentRect.height);
+        if (entry.target === root) {
+          viewportHeight = height;
+          continue;
+        }
+        const key = (entry.target as HTMLElement).dataset["key"];
+        if (key) {
+          rowHeightsRef.current.set(key, height);
+          mountedHeights.set(key, height);
+        }
+      }
+      // ResizeObserver can deliver while streamed Markdown is still settling.
+      // Coalesce bookkeeping outside the observer callback so it cannot start
+      // a resize loop or compete with the current paint.
+      scheduleMeasurement();
+    });
+    observer.observe(root, { box: "border-box" });
+    const rows = createIncrementalRowObserver(observer, { box: "border-box" });
+    rowObserverRef.current = rows;
+    return () => {
+      rows.disconnect();
+      rowObserverRef.current = null;
+      scheduleMeasurementRef.current = null;
+      mountedHeights.clear();
+      if (measurementFrame !== 0) cancelAnimationFrame(measurementFrame);
+    };
+    // Text streamed into an existing row keeps the same signature and is
+    // handled asynchronously by ResizeObserver instead of re-binding here.
+  }, [needsMeasurements, sessionId]);
+  useEffect(() => {
+    const root = parentRef.current;
+    if (!root || !rowObserverRef.current) return;
+    const nodes = root.querySelectorAll<HTMLElement>("[data-key]");
+    const keys = new Set(Array.from(nodes, (node) => node.dataset["key"]));
+    for (const key of mountedHeightsRef.current.keys()) {
+      if (!keys.has(key)) mountedHeightsRef.current.delete(key);
+    }
+    rowObserverRef.current?.sync(nodes);
+  }, [mountedRowKeys, needsMeasurements, sessionId]);
+  useEffect(() => {
+    scheduleMeasurementRef.current?.();
+  }, [state.followingLive, state.expandingRows, mountedRowKeys, sessionId]);
+}
+
 function useLiveTranscriptWindow(
   sessionId: string,
   items: RenderItem[],
@@ -200,7 +296,7 @@ function useLiveTranscriptWindow(
     selectedToolKey === null &&
     locatedToolKey === null;
   const liveWindow = liveTranscriptWindow(items.length, mountedRows);
-  const mountedItems = windowLive ? items.slice(-liveWindow.mounted) : items;
+  const mountedItems = useMemo(() => windowLive ? items.slice(-liveWindow.mounted) : items, [windowLive, items, liveWindow.mounted]);
   const recycledHeight = windowLive
     ? recycledTranscriptHeight(
         items.slice(0, liveWindow.recycled).map((item) => item.key),
@@ -208,7 +304,7 @@ function useLiveTranscriptWindow(
         typicalTranscriptRowHeight(rowHeightsRef.current),
       )
     : 0;
-  const mountedRowKeys = mountedItems.map((item) => item.key).join("\u001f");
+  const mountedRowKeys = useMemo(() => mountedItems.map((item) => item.key).join("\u001f"), [mountedItems]);
   const expanding = !followingLive && windowLive && expandingRows !== null;
   useLayoutEffect(() => {
     expandRecycledRowsRef.current = (immediate): void => {
@@ -258,61 +354,7 @@ function useLiveTranscriptWindow(
     observer.observe(spacer);
     return () => observer.disconnect();
   }, [windowLive, expanding, mountedRows, drawerCatchupStep]);
-  useEffect(() => {
-    // Page View often has only a few semantic rows even when one answer is a
-    // very large Markdown document. There is nothing to recycle in that case,
-    // so do not observe or measure the giant row at all.
-    if (!needsLiveTranscriptRowMeasurements(items.length)) return undefined;
-    const root = parentRef.current;
-    if (!root || typeof ResizeObserver === "undefined") return undefined;
-    const mountedHeights = new Map<string, number>();
-    const keys = mountedItems.map((item) => item.key);
-    let viewportHeight = 0;
-    let measurementFrame = 0;
-    const publishMountedRows = (): void => {
-      measurementFrame = 0;
-      if (nativeScrollActiveRef.current) return;
-      const growTo = seeded && windowLive
-        ? Math.min(items.length, mountedRows + DETACH_ROWS_PER_FRAME)
-        : undefined;
-      const needed = liveTranscriptMountedRows(viewportHeight, keys, mountedHeights, growTo);
-      if (needed !== null && (liveMountedRows === null || needed > liveMountedRows)) {
-        // Keep a coverage floor through streaming so a growing row does not
-        // cause older rows to disappear and reappear as its height changes.
-        setLiveMountedRows((current) => Math.max(current ?? 0, needed));
-      }
-    };
-    const observer = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        const height = observedTranscriptBlockSize(entry.borderBoxSize, entry.contentRect.height);
-        if (entry.target === root) {
-          viewportHeight = height;
-          continue;
-        }
-        const key = (entry.target as HTMLElement).dataset["key"];
-        if (key) {
-          rowHeightsRef.current.set(key, height);
-          mountedHeights.set(key, height);
-        }
-      }
-      // ResizeObserver can deliver while streamed Markdown is still settling.
-      // Coalesce bookkeeping outside the observer callback so it cannot start
-      // a resize loop or compete with the current paint.
-      if (measurementFrame === 0) {
-        measurementFrame = requestAnimationFrame(publishMountedRows);
-      }
-    });
-    observer.observe(root, { box: "border-box" });
-    for (const node of root.querySelectorAll<HTMLElement>("[data-key]")) {
-      observer.observe(node, { box: "border-box" });
-    }
-    return () => {
-      observer.disconnect();
-      if (measurementFrame !== 0) cancelAnimationFrame(measurementFrame);
-    };
-    // Text streamed into an existing row keeps the same signature and is
-    // handled asynchronously by ResizeObserver instead of re-binding here.
-  }, [items.length, mountedRowKeys, sessionId, liveMountedRows, drawerCatchupStep]);
+  useLiveRowMeasurements(sessionId, refs, { items, mountedItems, seeded, windowLive, mountedRows, liveMountedRows, followingLive, expandingRows }, mountedRowKeys, setLiveMountedRows);
   return { windowLive, mountedItems, mountedRowKeys, recycledHeight };
 }
 
@@ -458,16 +500,16 @@ export function useTranscriptPresentation(input: UseTranscriptPresentationInput)
   const lastIdx = items.length - 1;
   const lastItem = lastIdx >= 0 ? items[lastIdx] : undefined;
   const lastSig = itemProgressSignature(lastItem, items.length);
-  const waitingOnHuman = hasUnresolvedPermission(items);
+  const waitingOnHuman = useMemo(() => hasUnresolvedPermission(items), [items]);
   const quietMin = useQuietMinutes(sessionId, lastSig, working, waitingOnHuman);
   const lastIsStreamingAssistant = isCurrentTurnStreamingItem(working, lastItem, timeline);
   const streamingRowKey = lastIsStreamingAssistant ? (lastItem?.key ?? null) : null;
   const previewLinksRowKey = shouldPreviewAssistantLinks(
     liveTail, busy, lastItem, presentedTimeline, timeline,
   ) ? (lastItem?.key ?? null) : null;
-  const compacting = working && isCompactingTail(timeline);
-  const showLiveCompactionRequest = working && isCompactionRequestTail(timeline);
-  const compactedAtTail = isCompactionCompletionTail(timeline);
+  const compacting = working && isCompactingTail(presentedTimeline);
+  const showLiveCompactionRequest = working && isCompactionRequestTail(presentedTimeline);
+  const compactedAtTail = isCompactionCompletionTail(presentedTimeline);
   const showTrailingDots = working && !lastIsStreamingAssistant && !compacting && !compactedAtTail;
   const { pendingMessages, optimisticMsgs, optimisticCmids } = useOptimisticTranscriptMessages(
     sessionId,

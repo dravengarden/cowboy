@@ -57,8 +57,19 @@ flex parent must also allow its text slot to shrink; do not hide an unrelated
 control just to keep a long title on one line.
 
 Borders, hairlines, radii, shadows, viewport margins and user-dragged/measured
-layout dimensions remain in CSS px. Keep Mobile's physical hit targets
+layout dimensions remain in CSS px, except compact Desktop control radii
+(see §3.3). Keep Mobile's physical hit targets
 independent of font scaling (`UI_TOUCH_TARGET`: 44px frequent / 48px primary).
+
+### 1.1 Global High-Density Model Presentation
+
+Desktop model labels are scan-first: strip redundant vendor or generation
+prefixes (for example `Gemini 4`, `Claude`, `Codex`, `Antigravity`,
+`OpenAI`, `DeepSeek`) wherever Provider identity is already established.
+Keep the distinguishing model/variant and effort visible; never collapse
+two different choices into an ambiguous label. Always retain the full raw
+model ID in the tooltip, and keep the exact ID in the configuration and
+selection model.
 
 ## 2. Functional icons and status glyphs
 
@@ -113,7 +124,7 @@ the quiet focus fill. `UI_BORDER` provides the canonical geometry:
 | `default` | `1px solid var(--cb-border-default)` (ordinary boundary) |
 | `strong` | `1px solid var(--cb-border-strong)` (raised/defined surface) |
 | `focus` | `1px solid var(--cb-border-focus)` (whole focused boundary) |
-| `focusItem` | `inset 0 0 0 1px var(--cb-border-focusItem)` as **box-shadow**, not border (no reflow) |
+| `focusItem` | `1px solid var(--cb-border-focusItem)` (reserve a transparent 1px border in every state, or use the equivalent inset box-shadow; no reflow) |
 | `dashed` | `1.5px dashed var(--cb-border-focus)` (dashed focus/target boundary) |
 
 Use the tone's own semantic border colour for a status-tinted notice. Never
@@ -181,6 +192,244 @@ Motion must not change measured chrome geometry; respect reduced motion,
 keep Mobile swipe surfaces cheap to composite and never add a second
 decorative animation to the same signal.
 
+### 3.3 Scaled Control Radius & Crisp Disabled Primary Action
+
+Scale compact Desktop chips, search fields and other small control corner
+radii with `uiSize` so they stay proportional to their text, icons and hit
+boxes as font scale changes. Panel, sheet and viewport geometry retain their
+physical radius tokens. Disabled primary actions keep the same geometry as
+enabled actions, using crisp neutral surface/border and muted text/icon
+tokens at full opacity, not a faded solid-accent button. The disabled state
+must remain recognizably unavailable without looking blurred or moving the
+workbench.
+
+### 3.4 Unified Input-with-Options Chrome
+
+Desktop filterable option surfaces use the workbench's
+`InputPickerSearchBar`, `inputPickerRowSx` and `InputPickerFooter`:
+
+- A compact search bar (32 design-px minimum height), subtle surface and
+  1px hairline, scaled 5 design-px corner radius, a leading search glyph at
+  `UI_ICON.xs`, and the focus border/panel surface when the field owns focus.
+- Compact rows use the same scaled radius. The keyboard cursor uses
+  `accent.softBg` and the full 1px `border.focusItem` perimeter; hover stays
+  crisp and neither state shifts neighboring rows. A selected-only option
+  uses a soft selected fill without the cursor perimeter. Keep actual
+  selection/checked state distinct from the cursor in multi-select trees.
+- A compact hairline footer uses `Keycap size="xs"` and muted `UI_TYPE.xs`
+  labels for the local Control motions and select/close verbs. Hints wrap
+  rather than clip and describe only wired actions; a key already on a
+  visible control is not repeated.
+
+Follow the [Input-with-Options keyboard contract](../web/src/desktop/FOCUS.md#input-with-options-navigation-ctrlhjkl)
+without changing Mobile search, keyboard or touch geometry.
+
+### 3.5 N-layer Focus & Shortcut Stack
+
+Desktop focus is an **ordered, arbitrarily nested** stack of workspace,
+modal, popup and leader scopes. The top layer owns commands and live
+keycaps; all covered scopes, including their global chords, dim to
+`inactive`. An armed leader's reachable slots on the immediately underlying
+surface are the leader's own bindings, not a second live scope. A fresh
+unconsumed `Esc` dismisses only the top transient layer (or its innermost
+editing mode), revealing the previous layer and its retained cursor.
+Use the shared focus-layer registry, gate and key claims rather than a
+component-local "is modal open" boolean.
+
+The persistent Status Bar always paints above backdrop and popup surfaces,
+including in Zen while a layer is active. Its mode, label and hints project
+the top entry only, e.g. `POPUP · NEW WORK TAB`. It never advertises a covered
+layer's commands.
+
+### 3.6 Focus vs Selected Visual Law
+
+- Keyboard focus (the `j/k` or arrow cursor): `1px solid border.focusItem`
+  plus `accent.softBg`. Use a reserved transparent hairline or the equivalent
+  inset ring; moving focus cannot change layout.
+- Selected/current only: soft selected tint, `1px solid transparent` (or
+  no painted inset ring). A check or current badge names selection, not
+  keyboard ownership.
+- Active Vim Normal block: solid `accent.solid` and `accent.onSolid`
+  glyph, only when its editor actually owns focus and no overlay is active.
+  An unfocused/covered CM6 block is a neutral ghost, using
+  `color-mix(in oklch, text.muted 22%, transparent)` fill and a 1px outline
+  at 52% of `text.muted`, opacity 1. Its duplicate glyph is transparent
+  so the original character remains crisp. Native field `::selection`
+  retains the actual glyph with the same neutral tint (it has no outline
+  support). Insert's native caret is not part of this treatment.
+
+### 3.7 Popup vs Modal Separation
+
+**Popup**: no scrim, no backdrop blur. The same visual plane is framed with
+`surface.panel`, the full `1px solid border.focus` perimeter, a
+`0 0 0 1px` halo at 32% of that colour, `UI_RADIUS.panel` (8px) and
+`shadow.overlay`. Only the live popup paints the focus perimeter. Popup
+triggers use framed chrome and a dropdown caret; show a shortcut only if
+it opens that popup. Anchored menus dynamically measure available vertical
+space, reserve at least 36 CSS px for the Status Bar (or its actual height
+if greater) **plus** a viewport margin, cap height at
+`min(availablePx, 62dvh)`, and flip above/below the anchor as needed. The
+heading stays visible; the rows scroll inside with `ScrollEdges` and the
+keyboard cursor is scrolled into view. The which-key Leader is the fixed
+bottom-right form of this same popup, with single-line header and compact
+XS keycaps. MUI Menu/Popover click-away hosts remain clear.
+
+**Modal**: a centered isolation layer, not a popup with more padding.
+Use the theme's semantic `surface.scrim` and physical
+`surface.backdropBlur` effect (`--cowboy-surface-backdrop-blur`). Every
+built-in light theme has an airy, cool-tinted translucent scrim and every
+dark theme a deep atmospheric scrim, both with 4px blur. The effect is
+defined separately from the colour contrast vocabulary and supplied through
+the active theme's CSS variables. Desktop MUI Dialog and inline modal hosts
+consume the same scrim/filter; popups never do. Mobile retains its existing
+backdrop, touch and swipe behaviour.
+
+### 3.8 Unified Tooltips — Layer T (ephemeral, never a focus plane)
+
+Every hover hint uses the same elevated material as the rest of v4:
+`surface.elevated`, `text.primary`, a crisp **1px**
+`border.default` perimeter and `shadow.overlay`. It is intentionally not
+a focused popup: no halo, backdrop, focus trap or selected-state tint.
+The compact default uses `uiSize(6)` corners, `uiSize(4)` × `uiSize(8)`
+padding, `UI_TYPE.xs` at 1.35 line height and a `uiSize(280)` maximum
+width. A rich card uses `uiSize(8)` corners, `uiSize(340)` maximum width
+and zero outer padding — its sections own their padding. Do not inherit
+MUI's general shape radius or use a different palette in dark mode.
+All shortcut labels use the v4 `Keycap` (semantic keycap background, border,
+foreground, scaled 4px radius and mono family).
+
+**Layer T** is a read-only, out-of-flow, non-focusable surface. It never
+reserves or pushes a focus layer, claims a key, moves native focus, dims
+the workspace keycaps or supplies Status Bar hints. It paints just above
+the current plane and below the persistent Status Bar. MUI Popper flips
+and prevents overflow against the viewport, with 8px top/side margins and
+at least 36 CSS px at the bottom (or the actual scaled Status Bar height
+plus 8px, if greater). Width and height are bounded by the same viewport.
+
+- `HintTooltip` preserves the existing `title`, `shortcut`, `detail`
+  and `suppressed` interface. Use `widget` and `density="card"` for
+  structured information. The default is non-interactive and
+  pointer-transparent. Real hover only; never re-enable synthetic touch
+  hover, focus or long-press on Mobile.
+- An opted-in `interactive` card may be hovered and has a short leave grace
+  to cross the gap from its anchor. It remains read-only and ephemeral:
+  interactions (including those inside the card) dismiss it. Put commands,
+  selectable/scrollable long-form details, fields and decisions in actual
+  popups or modals instead.
+
+#### Information-gain gate: no gain, no tooltip
+
+A hint must expose information not already legible at rest: hidden/truncated
+identity, an action's meaning or actual key binding, an exact metric
+breakdown, a full raw ID, route/workspace, or a diagnostic reason. Four
+anti-spam prohibitions:
+
+1. **No name-only echoes.** Do not attach an identity hint to a completely
+   visible, unbound quiet folder with no additional facts. A bound
+   project/location, real activity or an actually truncated title qualifies.
+2. **No isolated value echoes.** A bubble repeating just a printed account
+   name (`Husky`), model nickname, machine or count is not a useful hint.
+   The Sidebar Line 2 Account / Machine / Model cluster has one
+   `EntityTooltipWidget`: full account and Provider, runtime → execution
+   Machine route, workspace path, and the exact raw model ID.
+3. **No nested or duplicate hints.** A cluster's owner supplies the sole
+   tooltip; sub-badges must set `tooltip={false}`. Suppress a native title
+   when Layer T owns an action's hint. Keep individual accessible names.
+4. **No decorative hint spam.** Do not repeat a visible label/keycap without
+   a new explanation, action-specific binding, availability reason or
+   diagnostic. Do not show hints on disabled/empty content just to fill a
+   hover slot. Keep expensive detail views in their dedicated inspectors.
+
+#### Anti-tooltip-storm protocol (U22)
+
+Every Layer T hint participates in the same viewport-level coordinator
+(`tooltipStorm.ts`), with five mandatory mechanisms:
+
+1. **Aggregate triggers; zero nested tooltips.** Agents, linked-session
+   folds, folder activity and the Sidebar Line 2 metadata use exactly one
+   aggregate card per control/cluster. Numeric sub-badges are inert.
+2. **Scoped delay groups.** Declare `tooltipGroup="toolbar" | "list" |
+   "diagnostic"` when the anchor's role is not implicit. The groups own
+   timing, not MUI's global hysteresis or legacy per-call delay overrides:
+
+   | Group | Initial enter | Fast handoff |
+   |---|---:|---|
+   | Toolbar | 450ms | 140ms only from a different, visible toolbar hint exited within 250ms |
+   | List (rows, tabs, folders; ordinary card default) | 550ms | None; full delay on every item |
+   | Diagnostic | 320ms | None; cannot warm any other group |
+
+   Compact controls outside lists default to Toolbar. An aggregate toolbar
+   card explicitly opts into Toolbar. Visiting another group breaks toolbar
+   warmth.
+3. **Pointer-rest gate.** A pending hover also requires a 60ms quiet window
+   with less than 6 CSS px of accumulated pointer displacement. A fast
+   sweep through rows or along a long control cannot open a tooltip merely
+   because it passed the nominal dwell delay. No movement samples (including
+   synthetic enter-only events) do not constitute a sweep.
+4. **Global singleton.** Only one pending/visible Layer T intent exists;
+   a new admitted anchor cancels its predecessor (including a visible
+   card immediately). Leaving cancels pending intent. No focus-plane
+   registration, key claim, independent per-row timer or portal stacking.
+5. **400ms post-interaction cooldown.** Captured scroll, wheel, keydown,
+   pointerdown, blur and any focus-layer stack membership/order transition
+   immediately invalidate pending/visible hints and toolbar warmth.
+   Suppress new hover entries for 400ms from the most recent interaction.
+   A fresh entry after cooldown is required; no delayed resurrection under
+   a stationary cursor. A title/hint patch alone is not a plane transition.
+   A single shared observer records interaction even between hints; it
+   never consumes the event and is released when no eligible anchors remain.
+
+**Widget architecture.** Compose pure, props-only content under
+[`ui/tooltip/`](../web/src/ui/tooltip/index.ts), not custom tooltip
+bubbles. `TooltipCard`, `TooltipHeader`, `TooltipSection`,
+`TooltipMetaRow`, `TooltipKvList`, `TooltipMeter`, `TooltipCodeBlock`
+and `TooltipFooter` own the common grid, hairline section dividers,
+semantic tones, tabular readouts, code preview and compact hints. Choose
+one of the five standard widgets:
+
+| Widget | Use |
+|---|---|
+| `ActionTooltipWidget` | Action, keycap, optional detail and availability reason |
+| `EntityTooltipWidget` | Full folder/session/tab identity, project/route/model/account metadata and relation counts |
+| `MetricTooltipWidget` | Primary numeric readout, semantic meters, reset times and exact breakdown |
+| `StatusDiagnosticWidget` | Status, reason, node/timing and optional clamped diagnostic snippet |
+| `ShortcutGroupWidget` | Aligned action/keycap table and scope hint |
+
+The widget and primitive barrel stays independent of the app stores, HTTP
+or provider calls. Domain views project live metadata into props; do not
+hydrate a session or fetch a metric on hover. The lower Workbench quota
+strip accepts a typed presentation slot, wired to the metric widget by the
+Desktop product theme, keeping the dependency direction intact. Rich
+cards are lazily mounted inside the tooltip portal; neither card size nor
+its presence can change row/strip measurements or Mobile hit targets.
+
+### 3.9 Hover interaction principles — four tiers (U22)
+
+The normative paint hierarchy is **Rest < Hover < Selected < Keyboard Focus
+Ring < Active/Pressed**. Selection keeps its semantic tint on hover; focus
+and press remain independently distinguishable. Hover is never keyboard
+focus: it must not paint `border.focusItem`, introduce an edge stripe or
+replace the selected accent with grey. Change paint only, never border width,
+padding, measured slots, row height, or the available title width. Allocate
+a transparent hairline/close-action slot in the resting geometry when needed.
+
+Use the four pure helpers in
+[`hoverStyles.ts`](../web/src/ui/primitives/hoverStyles.ts) (exported by
+`ui/index.ts`). All use theme tokens, `UI_MOTION.instant`,
+`@media (hover: hover)` and `&:hover:not(:disabled)`. For wrapper elements
+whose native button is disabled, also omit the hover rule. Touch targets,
+gesture geometry and focus-ring ownership stay unchanged.
+
+| Tier | Where | Hover paint |
+|---|---|---|
+| `uiHoverControl(tokens, tone)` | Framed `Action` / `ChromeAction`, dropdown triggers | `surface.hover`, `border.strong`, `text.primary`; solid primary uses `accent.solidHover`; danger uses its error tint and border |
+| `uiHoverGhost(tokens)` | Inline × / row actions, chevrons, unframed pane actions | Transparent → `surface.hover`, `text.primary`, no new frame |
+| `uiHoverRow(tokens, selected)` | Rows, menus, tabs | Unselected → `surface.hover`; selected uses `element.selectedHover`, the subtly stronger selected/accent tint |
+| `uiHoverBadge(tokens, { clickable })` | Aggregate numeric/data cluster | Clickable: whole cluster tint and existing hairline highlight, pointer cursor. Inspectable-only: subtle hover fill, default cursor and no implied click |
+
+No per-component MUI `action.selected` or panel-fill substitute for hover.
+A selected/open control likewise retains its accent tint.
+
 ## 4. Canonical loading patterns
 
 Use [`web/src/ui/primitives/Loading.tsx`](../web/src/ui/primitives/Loading.tsx)
@@ -204,6 +453,42 @@ assistive technology. The caller supplies the single accessible loading
 status/busy region. No fake chat messages or interactive placeholders.
 Use the determinate `Progress` bar/ring when real progress exists;
 don't use a percentage for work with unknown duration.
+
+### 4.1 Unified numeric status & loading badges (U21)
+
+Use `MicroBadge` for compact aggregate numeric status and structural counts.
+One geometry: height `uiSize(16)`, radius `uiSize(4)` (not a full pill or
+an unscaled radius), horizontal padding `uiSize(4)`, gap `uiSize(3)`,
+`UI_FONT_FAMILY.mono`, tabular numerals, `UI_TYPE.xs`, weight 620, line-height
+1. Inner functional glyphs are `uiSize(10.5)`. Reuse the shared
+`LoadingMark` ring/stroke; within any `MicroBadge` it inherits
+`currentColor` from the badge, irrespective of the mark's standalone tone.
+
+| State | Tone | Glyph / number |
+|---|---|---|
+| Running / loading | `accent` | `LoadingMark` + **active running count only**, e.g. `[◌ 3]` |
+| Attention / blocking | `warning` | Attention glyph + actual count, e.g. `[! 5]` |
+| Ready / live idle | `success` | Solid foreground dot of `uiSize(6)` + count, e.g. `[● 1]` |
+| Structural / historical total | `neutral` | Relation marker `↳` / `⑂`, plain count or `+N`, e.g. `[↳ 72]` / `[+56]` |
+
+Never pair a running spinner with a structural or historical total. Never
+tint a structural worker/fork count blue or amber just because some children
+are active. A folded Agent trigger counts attention/failed and running
+separately and shows remaining completed history as neutral `+N` (plain N
+when idle); already-inline/pinned agents are not folded counts. A linked
+session fold shows running and attention separately from the worker and fork
+totals. Folder activity is working-first (running, attention, ready).
+Zero count categories are omitted; the aggregate metric card includes the
+exact counts/total, including zeros and the idle/dormant remainder. Individual
+healthy session rows still use their one lifecycle glyph rather than a
+redundant Ready pill.
+
+`MicroBadge` defaults to `tooltip={true}` for independent facts. Desktop
+row composition injects the Layer T presentation slot without introducing
+an upward dependency from the badge primitive. An aggregate container sets every inner badge's `tooltip={false}` and owns one
+`MetricTooltipWidget` (`toolbar` for Agents, `list` for child folds and
+folder activity), with the actual action shortcut when applicable. See
+§3.8 for Layer T's information-gain and anti-storm rules.
 
 ### Transcript: three loading stages
 

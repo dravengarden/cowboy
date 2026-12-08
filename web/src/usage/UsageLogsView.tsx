@@ -1,3 +1,4 @@
+import { compactModelDisplayLabel } from "../modelPresentation";
 import { cssTint, tokenVar } from "../ui/themes/variables";
 import { Check, ContentCopy, ExpandLess, ExpandMore, Refresh } from "@mui/icons-material";
 import {
@@ -188,7 +189,7 @@ function UsageLogRow({
     entry.agent
       ? runtimeOptions.find((option) => option.value === entry.agent)?.label ?? entry.agent
       : undefined,
-    entry.model,
+    entry.model ? compactModelDisplayLabel(entry.model) : undefined,
     entry.session_ref ? `session ${shortRef(entry.session_ref)}` : undefined,
   ].filter((value): value is string => value !== undefined);
 
@@ -239,6 +240,7 @@ function UsageLogRow({
             <Typography
               variant="caption"
               color="text.secondary"
+              title={entry.model ?? undefined}
               sx={{ display: "block", mt: 0.15, overflowWrap: "anywhere" }}
             >
               {meta.join(" · ")}

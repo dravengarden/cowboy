@@ -1,5 +1,5 @@
 import { tokenVar } from "../ui/themes/variables";
-import { UI_ICON, UI_RADIUS, uiSize } from "../ui/tokens/designTokens";
+import { type CowboyUiTokens, UI_ICON, UI_RADIUS, uiSize } from "../ui/tokens/designTokens";
 import {
   desktopTabCardSx,
   DESKTOP_TAB_MIN_WIDTH,
@@ -20,6 +20,9 @@ import {
   useState,
 } from "react";
 import { HintTooltip } from "../HintTooltip";
+import { EntityTooltipWidget } from "../ui/tooltip";
+import { SessionIdentityTooltip } from "../SessionRowTitle";
+import { useSessionById, useSessionModelOption } from "../useSessionMetaStore";
 import { DESKTOP_TOP_STRIP_HEIGHT } from "./DesktopEmbeddedControl";
 import { useTabActions, useTabCommands } from "./shell/useDesktopTabActions";
 import { LeaderKeycap } from "./commands/DesktopKeycap";
@@ -27,15 +30,22 @@ import { useDesktopLeaderOptional } from "./commands/leaderContext";
 import { useDesktopCommand } from "./commands/DesktopCommandProvider";
 import { desktopLeaderSequence } from "./commands/workspaceShortcuts";
 import { useUiScale } from "../ui/primitives/useUiScale";
+import { useUiTokens } from "../ui/primitives/useUiTokens";
+import { uiHoverGhost, uiHoverRow } from "../ui/primitives/hoverStyles";
 import {
   DESKTOP_OPEN_TAB_OVERFLOW_EVENT,
   TabStripOverflowButton,
   TabStripOverflowEdges,
 } from "./DesktopTabOverflowButton";
-import { partitionDesktopTabWorkingSet } from "./desktopTabWorkingSet";
+import {
+  type DesktopTabSlots,
+  MAX_VISIBLE_DESKTOP_TABS,
+  partitionDesktopTabWorkingSet,
+} from "./desktopTabWorkingSet";
+import { type DesktopTab as StoredDesktopTab, useDesktopTabWorkingItems } from "./workspaceTabs";
 
 const TAB_DRAG_TYPE = "application/x-cowboy-workspace-tab";
-const TAB_LIMIT = 10;
+const TAB_LIMIT = MAX_VISIBLE_DESKTOP_TABS;
 const TAB_GAP = 3;
 // Keep the overflow and group buttons outside the scrolling tab rail.
 const GROUP_RESERVE = 56;
@@ -68,14 +78,34 @@ function useVisibleTabLimit(count: number) {
 }
 
 /** A tab resolved against the live Sessions and Drafts. */
-export interface DesktopTabItem {
-  readonly key: string;
+export interface DesktopTabItem extends StoredDesktopTab {
   readonly title: string;
   readonly kind: "session" | "draft";
-  readonly pinned: boolean;
-  readonly preview: boolean;
   /** Status dot and Provider icon, or the Draft glyph. */
   readonly leading: ReactNode;
+}
+
+function useStableWorkingSet(
+  items: readonly DesktopTabItem[],
+  currentKey: string | null,
+  visits: readonly string[],
+  limit: number,
+) {
+  const workingItems = useDesktopTabWorkingItems(items);
+  const previous = useRef<DesktopTabSlots | undefined>(undefined);
+  const workingSet = useMemo(
+    () => partitionDesktopTabWorkingSet(workingItems, currentKey, visits, limit, previous.current),
+    [workingItems, currentKey, visits, limit],
+  );
+  // Only a committed strip owns the digit slots. An abandoned/concurrent
+  // render must not become the baseline for the next promotion.
+  useLayoutEffect(() => {
+    previous.current = {
+      visibleKeys: workingSet.visible.map((tab) => tab.key),
+      itemKeys: items.map((tab) => tab.key),
+    };
+  }, [workingSet.visible, items]);
+  return workingSet;
 }
 
 /**
@@ -117,10 +147,7 @@ export const DesktopTabStrip = memo(function DesktopTabStrip({
     setOverflow((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
   }, []);
   const { root, limit } = useVisibleTabLimit(items.length);
-  const workingSet = useMemo(
-    () => partitionDesktopTabWorkingSet(items, currentKey, visits, limit),
-    [items, currentKey, visits, limit],
-  );
+  const workingSet = useStableWorkingSet(items, currentKey, visits, limit);
   const live = useRef({
     items,
     visible: workingSet.visible,
@@ -355,6 +382,55 @@ function tabPointerHandlers({
     },
   };
 }
+/** Only the open tooltip subscribes to the live session model/metadata. */
+function DesktopTabTooltipContent({
+  item,
+  index,
+  digits,
+}: Pick<DesktopTabProps, "item" | "index" | "digits">) {
+  const session = useSessionById(item.key);
+  const model = useSessionModelOption(item.kind === "session" ? item.key : undefined);
+  const shortcut = index < TAB_LIMIT && digits ? `␣${index + 1}` : undefined;
+  const footer = item.pinned
+    ? "Pinned tab"
+    : item.preview
+      ? "Preview tab · double-click to keep open"
+      : "Switch to tab";
+  return session && item.kind === "session" ? (
+    <SessionIdentityTooltip session={session} model={model} shortcut={shortcut} footer={footer} />
+  ) : (
+    <EntityTooltipWidget
+      title={item.title}
+      subtitle={item.kind === "draft" ? "Draft" : "Session"}
+      leading={item.leading}
+      shortcut={shortcut}
+      footer={footer}
+    />
+  );
+}
+
+/** The shared card supplies the established geometry. Replace its legacy
+ * hover/display rules; revealing the preallocated close slot never reflows
+ * a tab title or downgrades the selected tint. */
+function tabHoverCardSx(tokens: CowboyUiTokens, pinned: boolean, selected: boolean) {
+  const {
+    "&:hover": _legacyHover,
+    "&:hover [data-desktop-tab-close], &:focus-within [data-desktop-tab-close]": _legacyClose,
+    ...base
+  } = desktopTabCardSx(pinned, selected);
+  const hover = uiHoverRow(tokens, selected);
+  return {
+    ...base,
+    bgcolor: selected ? tokens.surface.selected : "transparent",
+    ...hover,
+    "@media (hover: hover)": {
+      ...hover["@media (hover: hover)"],
+      "&:hover:not(:disabled) [data-desktop-tab-close]": { visibility: "visible" },
+    },
+    "&:focus-within [data-desktop-tab-close]": { visibility: "visible" },
+  } as const;
+}
+
 function DesktopTab({
   item,
   index,
@@ -368,12 +444,14 @@ function DesktopTab({
   setMenu,
 }: DesktopTabProps) {
   const leader = useDesktopLeaderOptional();
+  const tokens = useUiTokens();
   const leaderArmed = leader?.armed === true && leader.layer === "root";
   return (
     <HintTooltip
       title={item.title}
-      detail={item.preview ? "Preview tab · double-click to keep open" : undefined}
-      enterDelay={450}
+      density="card"
+      tooltipGroup="list"
+      widget={<DesktopTabTooltipContent item={item} index={index} digits={digits} />}
     >
       <Box
         role="tab"
@@ -382,12 +460,12 @@ function DesktopTab({
         data-desktop-tab={item.key}
         data-desktop-item={`tab:${item.key}`}
         data-desktop-current={selected ? "true" : undefined}
-        data-desktop-tab-digit={index < 10 ? String((index + 1) % 10) : undefined}
+        data-desktop-tab-digit={index < TAB_LIMIT ? String(index + 1) : undefined}
         data-desktop-tab-state={item.pinned ? "pinned" : item.preview ? "preview" : "kept"}
         draggable
         {...tabPointerHandlers({ item, selected, onOpen, actions, drop, setDrop, setMenu })}
         sx={{
-          ...desktopTabCardSx(item.pinned, selected),
+          ...tabHoverCardSx(tokens, item.pinned, selected),
           ...(drop?.key === item.key && {
             "&::after": {
               content: '""',
@@ -408,6 +486,9 @@ function DesktopTab({
             alignItems: "center",
             gap: uiSize(2.6),
             flexShrink: 0,
+            // The tab owns the identity hint; its decorative status glyph
+            // must not open a second, nested hover tooltip.
+            pointerEvents: "none",
             // The Provider or Draft glyph only: the status dot keeps
             // its own, smaller size.
             "& [data-desktop-tab-icon]": { fontSize: UI_ICON.xs },
@@ -428,9 +509,9 @@ function DesktopTab({
         >
           {item.title}
         </Box>
-        {index < 10 && (
+        {index < TAB_LIMIT && (
           <LeaderKeycap
-            leaderKey={String((index + 1) % 10)}
+            leaderKey={String(index + 1)}
             scopeAvailable={digits}
             availability={leaderArmed ? "active" : selected && digits ? "available" : "inactive"}
           />
@@ -449,7 +530,8 @@ function DesktopTab({
             }}
             onDoubleClick={(event): void => event.stopPropagation()}
             sx={{
-              display: item.pinned || selected ? "inline-flex" : "none",
+              display: "inline-flex",
+              visibility: item.pinned || selected ? "visible" : "hidden",
               alignItems: "center",
               justifyContent: "center",
               flexShrink: 0,
@@ -463,7 +545,7 @@ function DesktopTab({
               cursor: "pointer",
               // The active tab and hovered/focused tabs reveal the close action.
               opacity: item.pinned ? 0.7 : 1,
-              "&:hover": { bgcolor: "action.selected", opacity: 1 },
+              ...uiHoverGhost(tokens),
               "& .MuiSvgIcon-root": { fontSize: UI_ICON.xs },
             }}
           >

@@ -3,6 +3,7 @@ import type { ComposerEditorHandle } from "../ComposerEditor";
 import type { AvailableCommand, Status } from "../protocol";
 import type { SessionContext } from "../sessionContext";
 import type { QueuedMessage } from "../store/types";
+import { DesktopPromptDeliveryContext } from "../DeliveryPicker";
 import { DesktopWorkbenchCanvas, DesktopWorkbenchDialogs } from "./DesktopPromptWorkbenchHelpers";
 import { DesktopPromptCompanionLayout } from "./DesktopPromptCompanionRail";
 import { getLastSubmittedPending, resolveLastSubmittedRow } from "./promptBuffer";
@@ -88,12 +89,14 @@ function PendingCompanionContents({
           status={status}
           paused={paused}
           items={drafts}
+          queueCount={queue.filter((row) => !row.currentTurn).length}
           open={state.activeBuffer.kind === "new" && companion.tab === "draft"}
           activeEditId={
             state.activeBuffer.kind === "draft"
               ? (state.resolved?.row.id ?? state.activeBuffer.id)
               : null
           }
+          nextAgentContext={nextAgentContext}
           canSteer={currentTurnAvailable && !disallowSteer}
           wrapUpAvailable={wrapUpAvailable}
           contextReady={contextReady}
@@ -171,29 +174,36 @@ export function DesktopPromptWorkbench(props: DesktopPromptWorkbenchProps): Reac
         draftCount={drafts.length}
         onFocusPrompt={(): "focused" | "deferred" => handoffToNewPrompt(workspace.focusRegion)}
       >
-        <DesktopWorkbenchCanvas
-          composerPaperRef={composerPaperRef}
-          pendingRef={pendingRef}
-          activeEditorProxy={activeEditorProxy}
-          sendButtonRef={sendButtonRef}
-          sessionId={sessionId}
-          status={status}
-          handedOff={handedOff}
-          browsing={browsing}
-          overlayOpen={overlayOpen}
-          currentTurnAvailable={currentTurnAvailable}
-          commands={commands}
-          activeBuffer={state.activeBuffer}
-          bufferKey={bufferKey}
-          resolved={state.resolved}
-          setBufferMeta={state.setBufferMeta}
-          setActiveBuffer={state.setActiveBuffer}
-          closeBuffer={state.closeBuffer}
-          newPrompt={newPrompt}
-          newPromptCanvas={newPromptCanvas}
-          actions={actions}
-          onCanvasKeyDownCapture={onCanvasKeyDownCapture}
-        />
+        <DesktopPromptDeliveryContext.Provider
+          value={{
+            onSaveDraft: ctrl.saveNewPrompt,
+            stagedDraft: state.activeBuffer.kind === "draft",
+          }}
+        >
+          <DesktopWorkbenchCanvas
+            composerPaperRef={composerPaperRef}
+            pendingRef={pendingRef}
+            activeEditorProxy={activeEditorProxy}
+            sendButtonRef={sendButtonRef}
+            sessionId={sessionId}
+            status={status}
+            handedOff={handedOff}
+            browsing={browsing}
+            overlayOpen={overlayOpen}
+            currentTurnAvailable={currentTurnAvailable}
+            commands={commands}
+            activeBuffer={state.activeBuffer}
+            bufferKey={bufferKey}
+            resolved={state.resolved}
+            setBufferMeta={state.setBufferMeta}
+            setActiveBuffer={state.setActiveBuffer}
+            closeBuffer={state.closeBuffer}
+            newPrompt={newPrompt}
+            newPromptCanvas={newPromptCanvas}
+            actions={actions}
+            onCanvasKeyDownCapture={onCanvasKeyDownCapture}
+          />
+        </DesktopPromptDeliveryContext.Provider>
       </DesktopPromptCompanionLayout>
       <InlineImageActions {...images} />
       {actions.discardOpen && (
@@ -208,31 +218,41 @@ export function DesktopPromptWorkbench(props: DesktopPromptWorkbenchProps): Reac
           onCancel={actions.closeDiscard}
         />
       )}
-      <DesktopWorkbenchDialogs
-        sessionId={sessionId}
-        status={status}
-        paused={paused}
-        serverConnected={serverConnected}
-        currentTurnAvailable={currentTurnAvailable}
-        wrapUpAvailable={wrapUpAvailable}
-        contextReady={contextReady}
-        disallowSteer={disallowSteer}
-        resolvedRow={state.resolved?.row ?? null}
-        pinnedDeliverySource={actions.pinnedDeliverySource}
-        queuedAhead={
-          state.activeBuffer.kind === "queued" && state.resolved
-            ? state.resolved.index
-            : queue.length
-        }
-        activeBuffer={state.activeBuffer}
-        deliveryAnchor={actions.deliveryAnchor}
-        onCloseDelivery={closeDelivery}
-        onDeliverBuffer={deliverBuffer}
-        onStop={actions.onStop}
-        pendingSwitch={state.pendingSwitch?.buffer ?? null}
-        onCloseSwitch={() => state.setPendingSwitch(null)}
-        onConfirmSwitch={state.confirmSwitch}
-      />
+      <DesktopPromptDeliveryContext.Provider
+        value={{
+          desktopLifecycle: true,
+          stagedDraft: state.activeBuffer.kind === "draft",
+          onSaveDraft: ctrl.saveDeliveryDraft,
+        }}
+      >
+        <DesktopWorkbenchDialogs
+          sessionId={sessionId}
+          status={status}
+          paused={paused}
+          serverConnected={serverConnected}
+          currentTurnAvailable={currentTurnAvailable}
+          wrapUpAvailable={wrapUpAvailable}
+          contextReady={contextReady}
+          disallowSteer={disallowSteer}
+          resolvedRow={state.resolved?.row ?? null}
+          pinnedDeliverySource={actions.pinnedDeliverySource}
+          queuedAhead={
+            state.activeBuffer.kind === "queued" && state.resolved
+              ? queue
+                  .filter((row) => !row.currentTurn)
+                  .findIndex((row) => row.id === state.resolved?.row.id)
+              : queue.filter((row) => !row.currentTurn).length
+          }
+          activeBuffer={state.activeBuffer}
+          deliveryAnchor={actions.deliveryAnchor}
+          onCloseDelivery={closeDelivery}
+          onDeliverBuffer={deliverBuffer}
+          onStop={actions.onStop}
+          pendingSwitch={state.pendingSwitch?.buffer ?? null}
+          onCloseSwitch={() => state.setPendingSwitch(null)}
+          onConfirmSwitch={state.confirmSwitch}
+        />
+      </DesktopPromptDeliveryContext.Provider>
     </>
   );
 }

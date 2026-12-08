@@ -19,33 +19,53 @@ const VARIANT_KEY = "cowboy:font-variant";
 // selected id; the preset list + face loading live in ./fonts.
 
 // Discrete presets — a dropdown taps cleanly on touch where a slider is fiddly
-// and a number field pops the iOS keyboard (liveview's reasoning). The scale is
-// a multiplier on the inherited reading size (1 = unchanged); padding is px.
+// and a number field pops the iOS keyboard (liveview's reasoning). User-facing
+// scale is anchored at 100% = default (physical 0.65 × 16px = 10.4px root),
+// spanning 70% (extra-compact, ~45% physical) to 125% (~80% physical).
+export const FONT_SCALE_PHYSICAL_BASE = 0.65;
 export const FONT_SCALE_PRESETS: number[] = [
-  0.5,
-  0.55,
-  0.6,
-  0.65,
   0.7,
   0.75,
   0.8,
   0.85,
   0.9,
+  0.95,
   1,
+  1.05,
+  1.1,
+  1.15,
+  1.2,
+  1.25,
 ];
 export const PADDING_PRESETS: number[] = [8, 12, 16, 20, 24, 32, 48];
 // Line-height of the reading prose (paragraphs/lists). Headings + code keep
 // their own fixed leading; this drives the body text's line spacing.
 
-export const FONT_SCALE_DEFAULT = 0.65;
+export const FONT_SCALE_DEFAULT = 1;
 const LEGACY_FONT_SCALE_DEFAULTS = new Set([0.55, 1]);
-const FONT_SCALE_MIGRATION_KEY = "cowboy:font-scale-migrated-v3";
-// Default reading comfort: 8px side gutter, 1.6 line-height, 65% scale — the
-// product-chosen defaults for an unset/garbage value (a user's own picks still
-// win). Source Serif 4 is the default reading face (see fonts.ts DEFAULT_FONT_ID).
-// A one-shot migration rewrites earlier product defaults to 65%.
+const FONT_SCALE_MIGRATION_V3_KEY = "cowboy:font-scale-migrated-v3";
+const FONT_SCALE_MIGRATION_V4_KEY = "cowboy:font-scale-migrated-v4";
+// Default reading comfort: 8px side gutter, 1.6 line-height, 100% display scale
+// (0.65 physical = 10.4px root) — the product-chosen defaults for an
+// unset/garbage value (a user's own picks still win). Source Serif 4 is the
+// default reading face (see fonts.ts DEFAULT_FONT_ID).
+// A one-shot migration maps earlier physical scales (50%–100%, default 65%)
+// proportionally onto the new 70%–125% scale (100% = old 65%).
 export const PADDING_DEFAULT = 8;
 export const LINE_HEIGHT_DEFAULT = 1.6;
+
+/** Convert user-facing display scale (1 = 100% default) to physical CSS root scale (0.65 at 100%). */
+export function physicalFontScale(displayScale: number): number {
+  return Number((displayScale * FONT_SCALE_PHYSICAL_BASE).toFixed(4));
+}
+
+/** Map a legacy physical font scale (0.50–1.00, default 0.65) onto the new display scale (0.70–1.25, default 1.00). */
+export function migrateLegacyPhysicalFontScale(stored: number, v3Migrated: boolean): number {
+  if (!v3Migrated && LEGACY_FONT_SCALE_DEFAULTS.has(stored)) {
+    return FONT_SCALE_DEFAULT;
+  }
+  return nearestPreset(stored / FONT_SCALE_PHYSICAL_BASE, FONT_SCALE_PRESETS);
+}
 
 export interface ReadingSettings {
   /** Multiplier applied to the transcript's reading font size (1 = unchanged). */
@@ -87,20 +107,25 @@ function numPref(key: string, min: number, max: number, def: number) {
 function migrateLegacyDefaultFontScale(): void {
   try {
     const storage = globalThis.localStorage;
-    if (!storage || storage.getItem(FONT_SCALE_MIGRATION_KEY) === "1") return;
-    const stored = Number(storage.getItem(FONT_KEY));
-    if (LEGACY_FONT_SCALE_DEFAULTS.has(stored)) {
-      storage.setItem(FONT_KEY, String(FONT_SCALE_DEFAULT));
+    if (!storage || storage.getItem(FONT_SCALE_MIGRATION_V4_KEY) === "1") return;
+    const raw = storage.getItem(FONT_KEY);
+    if (raw !== null && raw !== "") {
+      const stored = Number(raw);
+      if (Number.isFinite(stored) && stored > 0) {
+        const v3Migrated = storage.getItem(FONT_SCALE_MIGRATION_V3_KEY) === "1";
+        storage.setItem(FONT_KEY, String(migrateLegacyPhysicalFontScale(stored, v3Migrated)));
+      }
     }
-    storage.setItem(FONT_SCALE_MIGRATION_KEY, "1");
+    storage.setItem(FONT_SCALE_MIGRATION_V3_KEY, "1");
+    storage.setItem(FONT_SCALE_MIGRATION_V4_KEY, "1");
   } catch {
     // Private mode / quota: keep the in-memory default.
   }
 }
 
 migrateLegacyDefaultFontScale();
-// 100% is the ceiling: chrome is designed for 50%–100% (default 65%).
-const fontScaleStore = numPref(FONT_KEY, 0.5, 1, FONT_SCALE_DEFAULT);
+// Chrome is designed for 70%–125% display scale (default 100% = 0.65 physical).
+const fontScaleStore = numPref(FONT_KEY, 0.7, 1.25, FONT_SCALE_DEFAULT);
 const paddingStore = numPref(PAD_KEY, 0, 96, PADDING_DEFAULT);
 // The variant store keeps the raw id but resolves unknown/missing ids to the
 // default preset on read (so the dropdown always has a valid selection).
@@ -137,11 +162,12 @@ export function setFontVariant(id: string): void {
 /** Apply concrete scale-dependent values; the nominal Transcript layout unit
  * is kept unscaled so each Markdown chunk applies its scale exactly once. */
 export function applyDocumentFontScale(root: HTMLElement, fontScale: number, lineHeight: number): void {
-  root.style.fontSize = `${String(fontScale * 100)}%`;
-  root.style.setProperty("--cowboy-font-scale", String(fontScale));
-  root.style.setProperty("--cowboy-ui-unit", `${Number((16 * fontScale).toFixed(4))}px`);
+  const physical = physicalFontScale(fontScale);
+  root.style.fontSize = `${String(Number((physical * 100).toFixed(4)))}%`;
+  root.style.setProperty("--cowboy-font-scale", String(physical));
+  root.style.setProperty("--cowboy-ui-unit", `${Number((16 * physical).toFixed(4))}px`);
   root.style.setProperty("--cowboy-reading-line-height", String(lineHeight));
-  publishTranscriptScale(root, String(fontScale));
+  publishTranscriptScale(root, String(physical));
 }
 
 /**

@@ -1,7 +1,21 @@
 import { ScrollEdges } from "@cowboy/app-shell";
 import { glyphSize } from "./surface/desktopSize";
-import { shortcutKey } from "./desktop/commands/imeShortcut";
-import { useMemo, useState } from "react";
+import { desktopImeOwnsKey, shortcutKey } from "./desktop/commands/imeShortcut";
+import {
+  consumeInputPickerKey,
+  INPUT_PICKER_CLAIMS,
+  inputPickerMotionDelta,
+  inputPickerMotionKey,
+} from "./desktop/commands/inputPickerNavigation";
+import { useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { SurfaceContext } from "./surface/SurfaceProfile";
+import { useUiTokens } from "./ui/primitives/useUiTokens";
+import { type CowboyUiTokens, uiSize } from "./ui/tokens/designTokens";
+import {
+  InputPickerFooter,
+  InputPickerSearchBar,
+  inputPickerRowSx,
+} from "./ui/workbench/InputPickerChrome";
 import {
   Box,
   Breadcrumbs,
@@ -30,40 +44,270 @@ import {
   visibleWorkspaceEntries,
   workspaceBranch,
   type WorkspaceEntry,
+  type WorkspaceBranch,
   workspaceTree,
 } from "./workspaceHierarchy";
 import { HintTooltip } from "./HintTooltip";
 import { hiddenProjectsToggleLabel } from "./hiddenProjectsToggleLabel";
 
-export function WorkspacePicker(
+type WorkspaceOption =
+  | {
+      kind: "entry";
+      key: string;
+      entry: WorkspaceEntry;
+      label: string;
+      browsePath?: string[];
+      currentParent?: boolean;
+    }
+  | { kind: "group"; key: string; branch: WorkspaceBranch }
+  | { kind: "hidden"; key: string };
+
+function workspaceOptions(
+  grouped: boolean,
+  branch: WorkspaceBranch,
+  pinned: WorkspaceEntry | undefined,
+  matches: readonly WorkspaceEntry[],
+  showHiddenToggle: boolean,
+): WorkspaceOption[] {
+  const entryOption = (
+    entry: WorkspaceEntry,
+    label = entry.label,
+    extra?: { browsePath: string[] } | { currentParent: true },
+  ): WorkspaceOption => ({ kind: "entry", key: `entry:${entry.value}`, entry, label, ...extra });
+  const options: WorkspaceOption[] = grouped
+    ? [
+        ...(pinned ? [entryOption(pinned)] : []),
+        ...branch.entries.map((entry) =>
+          entryOption(entry, branch.label || entry.label, { currentParent: true }),
+        ),
+        ...[...branch.children.values()].map(
+          (child): WorkspaceOption =>
+            child.entries.length === 1
+              ? entryOption(
+                  child.entries[0]!,
+                  child.label,
+                  child.children.size ? { browsePath: child.path } : undefined,
+                )
+              : { kind: "group", key: `group:${JSON.stringify(child.path)}`, branch: child },
+        ),
+      ]
+    : matches.map((entry) => entryOption(entry));
+  if (showHiddenToggle) options.push({ kind: "hidden", key: "hidden" });
+  return options;
+}
+
+function optionId(key: string): string {
+  return `workspace-picker-option-${encodeURIComponent(key)}`;
+}
+
+function handleWorkspaceOptionsKey(
+  event: React.KeyboardEvent,
   {
-    entries,
-    value,
-    onChange,
-    label = "Working directory",
-    defaultValue,
-    configuredDefault,
-    onDefaultChange,
-    hierarchyPreferenceKey,
-    clearable = false,
+    move,
+    activate,
+    back,
+    close,
+    focusSearch,
+    fromSearch,
+    halfPage,
   }: {
-    label?: string;
-    clearable?: boolean;
-    hierarchyPreferenceKey?: string;
-    entries: readonly WorkspaceEntry[];
-    value: string;
-    onChange: (value: string) => void;
-    defaultValue?: string | undefined;
-    configuredDefault?: string | undefined;
-    onDefaultChange?: ((value: string) => void) | undefined;
+    move: (delta: number) => void;
+    activate: () => void;
+    back: () => void;
+    close: () => void;
+    focusSearch: () => void;
+    fromSearch: boolean;
+    halfPage: () => number;
   },
-): React.JSX.Element {
+): void {
+  const native = event.nativeEvent;
+  if (desktopImeOwnsKey(native)) {
+    event.stopPropagation();
+    return;
+  }
+  const motion = inputPickerMotionKey(native);
+  if (motion) {
+    consumeInputPickerKey(event);
+    if (motion === "h") {
+      if (!event.repeat) back();
+    } else if (motion === "l") {
+      if (!event.repeat) activate();
+    } else
+      move(
+        inputPickerMotionDelta(
+          motion,
+          motion === "halfDown" || motion === "halfUp" ? halfPage() : 8,
+        ),
+      );
+    return;
+  }
+  const key = shortcutKey(native);
+  if (key === null || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+  if (key === "ArrowDown" || (!fromSearch && key === "j")) {
+    consumeInputPickerKey(event);
+    move(1);
+  } else if (key === "ArrowUp" || (!fromSearch && key === "k")) {
+    consumeInputPickerKey(event);
+    move(-1);
+  } else if (key === "Enter" || (!fromSearch && (key === "l" || key === "ArrowRight"))) {
+    consumeInputPickerKey(event);
+    if (!event.repeat) activate();
+  } else if (!fromSearch && (key === "h" || key === "ArrowLeft")) {
+    consumeInputPickerKey(event);
+    if (!event.repeat) back();
+  } else if (!fromSearch && key === "/") {
+    consumeInputPickerKey(event);
+    focusSearch();
+  } else if (key === "Escape") {
+    consumeInputPickerKey(event);
+    if (!event.repeat) close();
+  }
+}
+
+function workspaceOptionRow({
+  tokens,
+  option,
+  value,
+  label,
+  desktop,
+  active,
+  hiddenCount,
+  showHidden,
+  onFocus,
+  onActivate,
+}: {
+  tokens: CowboyUiTokens;
+  option: WorkspaceOption;
+  value: string;
+  label: string;
+  desktop: boolean;
+  active: boolean;
+  hiddenCount: number;
+  showHidden: boolean;
+  onFocus: () => void;
+  onActivate: () => void;
+}) {
+  const rowSx = desktop ? inputPickerRowSx(tokens, active) : { minHeight: 44, borderRadius: 1.5 };
+  const common = {
+    id: desktop ? optionId(option.key) : undefined,
+    onFocus: desktop ? onFocus : undefined,
+    onClick: onActivate,
+  };
+  if (option.kind === "hidden") {
+    return (
+      <MenuItem
+        key={option.key}
+        {...common}
+        aria-expanded={showHidden}
+        sx={{ gridColumn: "1 / -1", ...rowSx }}
+      >
+        {hiddenProjectsToggleLabel(hiddenCount, showHidden)}
+      </MenuItem>
+    );
+  }
+  const group = option.kind === "group";
+  const browsable = group || Boolean(option.browsePath);
+  const currentParent = !group && option.currentParent;
+  return (
+    <MenuItem
+      key={option.key}
+      {...common}
+      selected={!group && option.entry.value === value}
+      data-current-directory={currentParent || undefined}
+      onKeyDown={
+        desktop
+          ? undefined
+          : (event) => {
+              if (event.key === "ArrowRight" && browsable) {
+                event.preventDefault();
+                onActivate();
+              }
+            }
+      }
+      sx={{
+        gridColumn: "1 / -1",
+        ...rowSx,
+        gap: desktop ? uiSize(8) : 1.25,
+        whiteSpace: "normal",
+        overflowWrap: "anywhere",
+        ...(currentParent && !desktop
+          ? {
+              border: 1,
+              borderColor: "divider",
+              bgcolor: "action.hover",
+              mb: 1,
+              "&.Mui-selected": { bgcolor: "action.selected" },
+            }
+          : {}),
+      }}
+    >
+      {currentParent ? (
+        <FolderOpenOutlined fontSize="small" color="primary" />
+      ) : (
+        <FolderOutlined fontSize="small" sx={{ color: "text.secondary" }} />
+      )}
+      {group ? (
+        <Box sx={{ flex: 1, overflowWrap: "anywhere", whiteSpace: "normal" }}>
+          {option.branch.label}
+        </Box>
+      ) : (
+        <Box sx={{ flex: 1, minWidth: 0 }}>
+          <Typography component="span" sx={{ fontWeight: currentParent ? 600 : 400 }}>
+            {option.label}
+          </Typography>
+          {option.entry.hidden && (
+            <Typography variant="caption" display="block" color="text.secondary">
+              Hidden
+            </Typography>
+          )}
+          {currentParent && (
+            <Typography variant="caption" display="block" color="text.secondary">
+              {option.entry.value === ""
+                ? option.entry.help
+                : label === "Project"
+                  ? "Select this project"
+                  : "Use this directory"}
+            </Typography>
+          )}
+        </Box>
+      )}
+      {!group && option.entry.value === value && <Check fontSize="small" color="primary" />}
+      {browsable && <ChevronRight fontSize="small" sx={{ color: "text.secondary" }} />}
+    </MenuItem>
+  );
+}
+
+export function WorkspacePicker({
+  entries,
+  value,
+  onChange,
+  label = "Working directory",
+  defaultValue,
+  configuredDefault,
+  onDefaultChange,
+  hierarchyPreferenceKey,
+  clearable = false,
+}: {
+  label?: string;
+  clearable?: boolean;
+  hierarchyPreferenceKey?: string;
+  entries: readonly WorkspaceEntry[];
+  value: string;
+  onChange: (value: string) => void;
+  defaultValue?: string | undefined;
+  configuredDefault?: string | undefined;
+  onDefaultChange?: ((value: string) => void) | undefined;
+}): React.JSX.Element {
   // Project placement is shared by local and remote execution. Its display
   // preference must not inherit a flat directory picker from an older flow.
-  const preferenceKey = hierarchyPreferenceKey ??
-    (label === "Project"
-      ? "cowboy.projectHierarchy"
-      : "cowboy.workspaceHierarchy");
+  const preferenceKey =
+    hierarchyPreferenceKey ??
+    (label === "Project" ? "cowboy.projectHierarchy" : "cowboy.workspaceHierarchy");
+  const desktop = useContext(SurfaceContext)?.kind === "desktop";
+  const tokens = useUiTokens();
+  const menuRef = useRef<HTMLUListElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const [activeKey, setActiveKey] = useState<string | null>(null);
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const [path, setPath] = useState<string[]>([]);
   const [search, setSearch] = useState("");
@@ -83,120 +327,116 @@ export function WorkspacePicker(
   const branch = workspaceBranch(root, path);
   const selected = visibleEntries.find((entry) => entry.value === value);
   const hiddenCount = entries.filter((entry) => entry.hidden && entry.value !== value).length;
-  const hasGroups = visibleEntries.some((entry) =>
-    (entry.hierarchyPath?.length ?? entry.label.split("/").length) > 1
+  const hasGroups = visibleEntries.some(
+    (entry) => (entry.hierarchyPath?.length ?? entry.label.split("/").length) > 1,
   );
   const query = search.trim().toLocaleLowerCase();
   const grouped = hierarchical && hasGroups && !query;
   const matches = query
-    ? entries.filter((entry) =>
-      (entry.value === value && entry.hidden) ||
-      `${entry.label}\n${entry.help}`.toLocaleLowerCase().includes(query)
-    )
-    : visibleEntries;
-  const pinnedSelection = grouped && selected?.hidden &&
-      !branch.entries.includes(selected) &&
-      ![...branch.children.values()].some((child) =>
-        child.entries.length === 1 && child.entries[0] === selected
+    ? entries.filter(
+        (entry) =>
+          (entry.value === value && entry.hidden) ||
+          `${entry.label}\n${entry.help}`.toLocaleLowerCase().includes(query),
       )
-    ? selected
-    : undefined;
+    : visibleEntries;
+  const pinnedSelection =
+    grouped &&
+    selected?.hidden &&
+    !branch.entries.includes(selected) &&
+    ![...branch.children.values()].some(
+      (child) => child.entries.length === 1 && child.entries[0] === selected,
+    )
+      ? selected
+      : undefined;
+  const options = workspaceOptions(
+    grouped,
+    branch,
+    pinnedSelection,
+    matches,
+    !query && hiddenCount > 0,
+  );
+  const active =
+    options.find((option) => option.key === activeKey) ??
+    (!query
+      ? options.find((option) => option.kind === "entry" && option.entry.value === value)
+      : undefined) ??
+    options[0];
   const navigate = (next: string[]): void => {
     setPath(next);
-    requestAnimationFrame(() => {
-      document.querySelector<HTMLElement>(
-        "#workspace-picker-menu [role=menuitem]",
-      )?.focus();
-    });
+    setActiveKey(null);
+    // Stay in the search field for Control navigation in Insert. A pointer
+    // or a Normal-mode folder action still lands on the first child row.
+    if (!desktop || document.activeElement !== searchRef.current) {
+      requestAnimationFrame(() =>
+        menuRef.current?.querySelector<HTMLElement>("[role=menuitem]")?.focus(),
+      );
+    }
   };
+  const changeSearch = (next: string): void => {
+    setSearch(next);
+    setActiveKey(null);
+  };
+  useLayoutEffect(() => {
+    if (desktop && anchor && active) {
+      document.getElementById(optionId(active.key))?.scrollIntoView({ block: "nearest" });
+    }
+  }, [desktop, anchor, active?.key]);
   const openPicker = (element: HTMLElement): void => {
-    const selectedPath = selected?.hierarchyPath ??
-      selected?.label.split("/") ?? [];
+    const selectedPath = selected?.hierarchyPath ?? selected?.label.split("/") ?? [];
     const node = workspaceBranch(root, selectedPath);
     // A selectable parent opens itself; a leaf opens its containing directory.
     setPath(node.children.size > 0 ? node.path : node.path.slice(0, -1));
-    setSearch("");
+    changeSearch("");
     setAnchor(element);
   };
   const choose = (id: string): void => {
     onChange(id);
     setAnchor(null);
   };
-  const entryRow = (
-    entry: WorkspaceEntry,
-    rowLabel = entry.label,
-    browsePath?: string[],
-    currentParent = false,
-  ): React.JSX.Element => (
-    <MenuItem
-      key={entry.value}
-      selected={entry.value === value}
-      data-current-directory={currentParent || undefined}
-      onClick={() => {
-        if (browsePath) navigate(browsePath);
-        else choose(entry.value);
-      }}
-      onKeyDown={(event) => {
-        if (event.key === "ArrowRight" && browsePath) {
-          event.preventDefault();
-          navigate(browsePath);
-        }
-      }}
-      sx={{
-        gridColumn: "1 / -1",
-        minHeight: 44,
-        gap: 1.25,
-        borderRadius: 1.5,
-        whiteSpace: "normal",
-        overflowWrap: "anywhere",
-        ...(currentParent
-          ? {
-            border: 1,
-            borderColor: "divider",
-            bgcolor: "action.hover",
-            mb: 1,
-            "&.Mui-selected": { bgcolor: "action.selected" },
-          }
-          : {}),
-      }}
-    >
-      {currentParent
-        ? <FolderOpenOutlined fontSize="small" color="primary" />
-        : <FolderOutlined fontSize="small" sx={{ color: "text.secondary" }} />}
-      <Box sx={{ flex: 1, minWidth: 0 }}>
-        <Typography
-          component="span"
-          sx={{ fontWeight: currentParent ? 600 : 400 }}
-        >
-          {rowLabel}
-        </Typography>
-        {entry.hidden && (
-          <Typography variant="caption" display="block" color="text.secondary">
-            Hidden
-          </Typography>
-        )}
-        {currentParent && (
-          <Typography variant="caption" display="block" color="text.secondary">
-            {entry.value === ""
-              ? entry.help
-              : label === "Project"
-              ? "Select this project"
-              : "Use this directory"}
-          </Typography>
-        )}
-      </Box>
-      {entry.value === value && <Check fontSize="small" color="primary" />}
-      {browsePath && (
-        <ChevronRight fontSize="small" sx={{ color: "text.secondary" }} />
-      )}
-    </MenuItem>
-  );
+  const activate = (option: WorkspaceOption | undefined): void => {
+    if (!option) return;
+    if (option.kind === "group") navigate(option.branch.path);
+    else if (option.kind === "entry") {
+      if (option.browsePath) navigate(option.browsePath);
+      else choose(option.entry.value);
+    } else {
+      setPath([]);
+      setActiveKey(null);
+      setShowHidden(!showHidden);
+    }
+  };
+  const onOptionsKeyDown = (event: React.KeyboardEvent, fromSearch: boolean): void =>
+    handleWorkspaceOptionsKey(event, {
+      fromSearch,
+      move: (delta) => {
+        const index = active ? options.indexOf(active) : -1;
+        const next = options[Math.max(0, Math.min(options.length - 1, index + delta))];
+        if (!next) return;
+        setActiveKey(next.key);
+        if (!fromSearch) document.getElementById(optionId(next.key))?.focus();
+      },
+      activate: () => activate(active),
+      back: () => {
+        if (search) {
+          changeSearch("");
+          searchRef.current?.focus();
+        } else if (grouped && branch.path.length) navigate(branch.path.slice(0, -1));
+        else setAnchor(null);
+      },
+      close: () => setAnchor(null),
+      focusSearch: () => searchRef.current?.focus(),
+      halfPage: () => {
+        const list = menuRef.current;
+        const height = list?.querySelector<HTMLElement>("[role=menuitem]")?.offsetHeight ?? 0;
+        return list && height ? Math.max(1, Math.floor(list.clientHeight / height / 2)) : 8;
+      },
+    });
   return (
     <>
       <TextField
         label={label}
         value={selected?.label ?? ""}
-        helperText={selected?.hidden ? `${selected.help} · Hidden` : selected?.help ?? ""}
+        helperText={selected?.hidden ? `${selected.help} · Hidden` : (selected?.help ?? "")}
         slotProps={{
           input: {
             readOnly: true,
@@ -243,37 +483,20 @@ export function WorkspacePicker(
         }}
       />
       {onDefaultChange && (
-        <Stack
-          direction="row"
-          alignItems="center"
-          flexWrap="wrap"
-          sx={{ gap: 1, mt: -0.5 }}
-        >
-          <Typography
-            variant="caption"
-            color="text.secondary"
-            sx={{ mr: "auto" }}
-          >
+        <Stack direction="row" alignItems="center" flexWrap="wrap" sx={{ gap: 1, mt: -0.5 }}>
+          <Typography variant="caption" color="text.secondary" sx={{ mr: "auto" }}>
             Default:{" "}
             {entries.find((entry) => entry.value === defaultValue)?.label ??
-              (configuredDefault
-                ? "Unavailable — choose another project"
-                : "Automatic")} · this device
+              (configuredDefault ? "Unavailable — choose another project" : "Automatic")}{" "}
+            · this device
           </Typography>
           {selected && selected.value !== defaultValue && (
-            <Button
-              size="small"
-              onClick={() => onDefaultChange(selected.value)}
-            >
+            <Button size="small" onClick={() => onDefaultChange(selected.value)}>
               Use as default
             </Button>
           )}
           {configuredDefault && (
-            <Button
-              size="small"
-              color="inherit"
-              onClick={() => onDefaultChange("")}
-            >
+            <Button size="small" color="inherit" onClick={() => onDefaultChange("")}>
               Reset default
             </Button>
           )}
@@ -299,32 +522,48 @@ export function WorkspacePicker(
         }}
       >
         <Stack sx={{ p: 1.5, pb: 0.5, gap: 0.5, flexShrink: 0 }}>
-          <TextField
-            size="small"
-            label={label === "Project"
-              ? "Search projects"
-              : "Search directories"}
-            slotProps={{
-              input: {
-                startAdornment: (
-                  <InputAdornment position="start">
-                    <Search fontSize="small" />
-                  </InputAdornment>
-                ),
-              },
-            }}
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "ArrowDown") {
-                event.preventDefault();
-                document.querySelector<HTMLElement>(
-                  "#workspace-picker-menu [role=menuitem]",
-                )?.focus();
-              }
-              if (event.key === "Enter") event.stopPropagation();
-            }}
-          />
+          {desktop ? (
+            <InputPickerSearchBar
+              inputRef={searchRef}
+              autoFocus
+              value={search}
+              placeholder={label === "Project" ? "Search projects" : "Search directories"}
+              onChange={(event) => changeSearch(event.target.value)}
+              onKeyDown={(event) => onOptionsKeyDown(event, true)}
+              inputProps={{
+                "aria-label": label === "Project" ? "Search projects" : "Search directories",
+                "aria-controls": "workspace-picker-menu",
+                "aria-activedescendant": active && optionId(active.key),
+                "data-desktop-keys": "own",
+                "data-desktop-claims": INPUT_PICKER_CLAIMS,
+              }}
+            />
+          ) : (
+            <TextField
+              size="small"
+              label={label === "Project" ? "Search projects" : "Search directories"}
+              slotProps={{
+                input: {
+                  startAdornment: (
+                    <InputAdornment position="start">
+                      <Search fontSize="small" />
+                    </InputAdornment>
+                  ),
+                },
+              }}
+              value={search}
+              onChange={(event) => changeSearch(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "ArrowDown") {
+                  event.preventDefault();
+                  document
+                    .querySelector<HTMLElement>("#workspace-picker-menu [role=menuitem]")
+                    ?.focus();
+                }
+                if (event.key === "Enter") event.stopPropagation();
+              }}
+            />
+          )}
           {clearable && value && (
             <Button
               color="inherit"
@@ -337,9 +576,7 @@ export function WorkspacePicker(
           )}
           {hasGroups && (
             <FormControlLabel
-              label={label === "Project"
-                ? "Group by machine and directory"
-                : "Group by directory"}
+              label={label === "Project" ? "Group by machine and directory" : "Group by directory"}
               sx={{
                 m: 0,
                 alignSelf: "flex-start",
@@ -356,9 +593,12 @@ export function WorkspacePicker(
                   onChange={(_, checked) => {
                     setHierarchical(checked);
                     setPath([]);
+                    setActiveKey(null);
                     try {
                       localStorage.setItem(preferenceKey, String(checked));
-                    } catch { /* optional preference */ }
+                    } catch {
+                      /* optional preference */
+                    }
                   }}
                 />
               }
@@ -369,9 +609,12 @@ export function WorkspacePicker(
           )}
         </Stack>
         <MenuList
+          ref={menuRef}
           id="workspace-picker-menu"
-          autoFocusItem
+          autoFocusItem={!desktop}
           aria-label={label === "Project" ? "Projects" : "Working directories"}
+          data-desktop-keys={desktop ? "own" : undefined}
+          data-desktop-claims={desktop ? INPUT_PICKER_CLAIMS : undefined}
           sx={{
             px: 0.75,
             pb: 0.75,
@@ -379,83 +622,34 @@ export function WorkspacePicker(
             minHeight: 0,
             display: "grid",
             gridTemplateColumns: "minmax(0, 1fr)",
-            gridAutoRows: "minmax(44px, auto)",
+            gridAutoRows: desktop ? `minmax(${uiSize(32)}, auto)` : "minmax(44px, auto)",
           }}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") event.stopPropagation();
-            if (event.key === "ArrowLeft" && grouped && branch.path.length) {
-              event.preventDefault();
-              navigate(branch.path.slice(0, -1));
-            }
-          }}
-        >
-          {grouped
-            ? [
-              ...(pinnedSelection ? [entryRow(pinnedSelection)] : []),
-              ...branch.entries.map((entry) =>
-                entryRow(entry, branch.label || entry.label, undefined, true)
-              ),
-              ...[...branch.children.values()].flatMap((child) => {
-                if (child.entries.length === 1) {
-                  const hasChildren = child.children.size > 0;
-                  return [
-                    entryRow(
-                      child.entries[0]!,
-                      child.label,
-                      hasChildren ? child.path : undefined,
-                    ),
-                  ];
+          onKeyDownCapture={desktop ? (event) => onOptionsKeyDown(event, false) : undefined}
+          onKeyDown={
+            desktop
+              ? undefined
+              : (event) => {
+                  if (event.key === "Enter") event.stopPropagation();
+                  if (event.key === "ArrowLeft" && grouped && branch.path.length) {
+                    event.preventDefault();
+                    navigate(branch.path.slice(0, -1));
+                  }
                 }
-                return [
-                  <MenuItem
-                    key={`group:${JSON.stringify(child.path)}`}
-                    onClick={() => navigate(child.path)}
-                    onKeyDown={(event) => {
-                      if (event.key === "ArrowRight") {
-                        event.preventDefault();
-                        navigate(child.path);
-                      }
-                    }}
-                    sx={{
-                      gridColumn: "1 / -1",
-                      minHeight: 44,
-                      gap: 1.25,
-                      borderRadius: 1.5,
-                    }}
-                  >
-                    <FolderOutlined
-                      fontSize="small"
-                      sx={{ color: "text.secondary" }}
-                    />
-                    <Box
-                      sx={{
-                        flex: 1,
-                        overflowWrap: "anywhere",
-                        whiteSpace: "normal",
-                      }}
-                    >
-                      {child.label}
-                    </Box>
-                    <ChevronRight
-                      fontSize="small"
-                      sx={{ color: "text.secondary" }}
-                    />
-                  </MenuItem>,
-                ];
-              }),
-            ]
-            : matches.map((entry) => entryRow(entry))}
-          {!query && hiddenCount > 0 && (
-            <MenuItem
-              aria-expanded={showHidden}
-              onClick={() => {
-                setPath([]);
-                setShowHidden(!showHidden);
-              }}
-              sx={{ gridColumn: "1 / -1", minHeight: 44, borderRadius: 1.5 }}
-            >
-              {hiddenProjectsToggleLabel(hiddenCount, showHidden)}
-            </MenuItem>
+          }
+        >
+          {options.map((option) =>
+            workspaceOptionRow({
+              tokens,
+              option,
+              value,
+              label,
+              desktop,
+              active: active?.key === option.key,
+              hiddenCount,
+              showHidden,
+              onFocus: () => setActiveKey(option.key),
+              onActivate: () => activate(option),
+            }),
           )}
           <ScrollEdges />
         </MenuList>
@@ -464,14 +658,25 @@ export function WorkspacePicker(
             No directories available
           </Typography>
         )}
-        {query && matches.length === 0 &&
-          (
-            <Typography sx={{ p: 2 }} color="text.secondary">
-              {label === "Project"
-                ? "No matching projects"
-                : "No matching directories"}
-            </Typography>
-          )}
+        {query && matches.length === 0 && (
+          <Typography sx={{ p: 2 }} color="text.secondary">
+            {label === "Project" ? "No matching projects" : "No matching directories"}
+          </Typography>
+        )}
+        {desktop && (
+          <InputPickerFooter
+            hints={[
+              { keys: "⌃J/K", label: "Move" },
+              { keys: "⌃D/U", label: "Half page" },
+              {
+                keys: "⌃H",
+                label: search ? "Clear" : grouped && branch.path.length ? "Up" : "Close",
+              },
+              { keys: "⌃L/↵", label: "Open" },
+              { keys: "Esc", label: "Close" },
+            ]}
+          />
+        )}
       </Popover>
     </>
   );
@@ -488,12 +693,8 @@ function WorkspacePickerBreadcrumbs({
 }): React.JSX.Element {
   return (
     <Breadcrumbs
-      aria-label={label === "Project"
-        ? "Project path"
-        : "Directory path"}
-      separator={
-        <ChevronRight sx={{ fontSize: glyphSize(16), color: "text.secondary" }} />
-      }
+      aria-label={label === "Project" ? "Project path" : "Directory path"}
+      separator={<ChevronRight sx={{ fontSize: glyphSize(16), color: "text.secondary" }} />}
       sx={{
         px: 0.5,
         bgcolor: "action.hover",
@@ -514,31 +715,25 @@ function WorkspacePickerBreadcrumbs({
         {label === "Project" ? "All projects" : "All directories"}
       </Button>
       {path.map((part, index) =>
-        index === path.length - 1
-          ? (
-            <Typography
-              key={index}
-              aria-current="location"
-              sx={{
-                px: 1,
-                py: 1.25,
-                fontSize: "0.875rem",
-                fontWeight: 600,
-                overflowWrap: "anywhere",
-              }}
-            >
-              {part}
-            </Typography>
-          )
-          : (
-            <Button
-              key={index}
-              size="small"
-              onClick={() => navigate(path.slice(0, index + 1))}
-            >
-              {part}
-            </Button>
-          )
+        index === path.length - 1 ? (
+          <Typography
+            key={index}
+            aria-current="location"
+            sx={{
+              px: 1,
+              py: 1.25,
+              fontSize: "0.875rem",
+              fontWeight: 600,
+              overflowWrap: "anywhere",
+            }}
+          >
+            {part}
+          </Typography>
+        ) : (
+          <Button key={index} size="small" onClick={() => navigate(path.slice(0, index + 1))}>
+            {part}
+          </Button>
+        ),
       )}
     </Breadcrumbs>
   );

@@ -65,6 +65,7 @@ export const TOKYO_NIGHT_NIGHT: ThemeDefinition = {
   name: "Tokyo Night",
   family: "Tokyo Night",
   appearance: "dark",
+  backdropBlur: "blur(4px)",
   source: SOURCE,
   palette: {
     canvas: "#1a1b26",
@@ -86,6 +87,7 @@ export const TOKYO_NIGHT_NIGHT: ThemeDefinition = {
     ansi: { black: "#15161e", ...DARK_ANSI_COLOURS },
   },
   overrides: {
+    "surface.scrim": "rgba(11, 12, 30, 0.72)",
     // Upstream visual selection.
     "selection.bg": "#283457",
   },
@@ -96,6 +98,7 @@ export const TOKYO_NIGHT_STORM: ThemeDefinition = {
   name: "Tokyo Night Storm",
   family: "Tokyo Night",
   appearance: "dark",
+  backdropBlur: "blur(4px)",
   source: SOURCE,
   palette: {
     canvas: "#24283b",
@@ -117,6 +120,7 @@ export const TOKYO_NIGHT_STORM: ThemeDefinition = {
     ansi: { black: "#1d202f", ...DARK_ANSI_COLOURS },
   },
   overrides: {
+    "surface.scrim": "rgba(11, 15, 32, 0.72)",
     // Upstream visual selection.
     "selection.bg": "#2e3c64",
   },
@@ -127,6 +131,7 @@ export const TOKYO_NIGHT_DAY: ThemeDefinition = {
   name: "Tokyo Night Day",
   family: "Tokyo Night",
   appearance: "light",
+  backdropBlur: "blur(4px)",
   source: SOURCE,
   palette: {
     canvas: "#e1e2e7",
@@ -185,6 +190,7 @@ export const TOKYO_NIGHT_DAY: ThemeDefinition = {
     },
   },
   overrides: {
+    "surface.scrim": "rgba(190, 209, 245, 0.64)",
     // Upstream visual selection.
     "selection.bg": "#b7c1e3",
   },

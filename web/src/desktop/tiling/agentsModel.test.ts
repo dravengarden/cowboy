@@ -2,7 +2,14 @@ import { test } from "bun:test";
 import { strict as assert } from "node:assert";
 import type { SessionMeta } from "../../protocol";
 import type { TaskSummary } from "../../backgroundTasks";
-import { projectAgents, stepAgent, visibleAgents } from "./agentsModel";
+import {
+  agentFlyoutKeys,
+  COMPLETED_TOGGLE,
+  defaultCompletedExpanded,
+  projectAgents,
+  stepAgent,
+  visibleAgents,
+} from "./agentsModel";
 
 function session(id: string, extra: Partial<SessionMeta> = {}): SessionMeta {
   return { id, provider: "codex", cwd: "/workspace", title: id, status: "running", ...extra };
@@ -90,4 +97,69 @@ test("clear markers suppress only the observed completed result, never a resumed
   assert.deepEqual(visibleAgents(running, cleared), running);
   const revised = projectAgents("root", [], [task("native-result", { sortAt: 2 })]);
   assert.deepEqual(visibleAgents(revised, cleared), revised);
+});
+
+test("working tasks and sessions precede terminal errors, including watched sessions", () => {
+  const rows = projectAgents(
+    "root",
+    [
+      session("crashed", { parent_session_id: "root", status: "crashed" }),
+      session("interrupted", { parent_session_id: "root", status: "interrupted" }),
+      session("busy", { parent_session_id: "root", status: "busy" }),
+    ],
+    [
+      task("unseen", { attention: "failed_unseen", group: "failed" }),
+      task("failed", { group: "failed" }),
+      task("active", { group: "active" }),
+      task("approval", { group: "needs_you" }),
+      task("watch:busy", {
+        source: "watch",
+        watch: {
+          target: "busy",
+          provider: "codex",
+          startedAt: 1,
+          providerVersion: undefined,
+          providerDigest: undefined,
+        },
+        group: "failed",
+      }),
+      task("done"),
+    ],
+  );
+  assert.deepEqual(
+    rows.map(({ key, section }) => [key, section]),
+    [
+      ["task:root:approval", "needs"],
+      ["task:root:active", "running"],
+      ["session:busy", "running"],
+      ["task:root:unseen", "failed"],
+      ["task:root:failed", "failed"],
+      ["session:crashed", "failed"],
+      ["session:interrupted", "failed"],
+      ["task:root:done", "done"],
+    ],
+  );
+});
+
+test("completed history defaults closed unless selected and no live or failed work remains", () => {
+  const rows = projectAgents(
+    "root",
+    [],
+    [task("done"), task("active", { group: "active" }), task("error", { group: "failed" })],
+  );
+  const done = rows.filter((row) => row.section === "done");
+  assert.equal(defaultCompletedExpanded(rows, done[0]!.key), false);
+  assert.equal(defaultCompletedExpanded(done, null), false);
+  assert.equal(defaultCompletedExpanded(done, done[0]!.key), true);
+  assert.deepEqual(agentFlyoutKeys(rows, false), [
+    "task:root:active",
+    "task:root:error",
+    COMPLETED_TOGGLE,
+  ]);
+  assert.deepEqual(agentFlyoutKeys(rows, true), [
+    "task:root:active",
+    "task:root:error",
+    COMPLETED_TOGGLE,
+    done[0]!.key,
+  ]);
 });

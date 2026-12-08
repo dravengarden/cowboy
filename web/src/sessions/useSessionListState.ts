@@ -332,7 +332,12 @@ function useSessionListTreeAndJump({
     for (const session of displayedSessions) {
       folderOf.set(session.id, effectiveSessionFolder(session, sessionFolders, projects));
     }
-    return groupSessionChildren(displayedSessions, folderOf, callApprovalSessionIds).parentOf;
+    return groupSessionChildren(
+      displayedSessions,
+      folderOf,
+      callApprovalSessionIds,
+      sessionFolders.placement,
+    ).parentOf;
   }, [displayedSessions, sessionFolders, callApprovalSessionIds]);
   const childFold = useSessionChildFold(preliminaryParentOf, activeId);
   const detachChildSession = useCallback(

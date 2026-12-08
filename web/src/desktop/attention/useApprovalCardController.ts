@@ -1,7 +1,8 @@
 import type { FocusEvent, KeyboardEvent as ReactKeyboardEvent } from "react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { isMac } from "../../platform";
-import { desktopCompositionActive, physicalCommandKey } from "../commands/keyIntent";
+import { desktopImeOwnsKey, shortcutKey } from "../commands/imeShortcut";
+import { physicalCommandKey } from "../commands/keyIntent";
 import { isBareKey, isKeyOwnedElsewhere } from "../commands/desktopKeyOwnership";
 import { isBareEscape } from "../../ui/primitives/KeyScope";
 import type { DesktopApprovalDockChoice } from "../DesktopApprovalDockView";
@@ -171,10 +172,11 @@ export function useCompactApprovalRow(candidate: boolean, signature: string) {
 }
 
 export function courseFieldAction(event: KeyboardEvent): "back" | "send" | null {
-  if (desktopCompositionActive() || event.isComposing || event.keyCode === 229) return null;
+  if (desktopImeOwnsKey(event)) return null;
   if (isBareEscape(event)) return "back";
+  const key = shortcutKey(event);
   const modifier = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
-  return event.key === "Enter" && modifier && !event.altKey && !event.shiftKey && !event.repeat
+  return key === "Enter" && modifier && !event.altKey && !event.shiftKey && !event.repeat
     ? "send"
     : null;
 }

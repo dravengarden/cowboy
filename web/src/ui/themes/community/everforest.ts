@@ -27,6 +27,7 @@ export const EVERFOREST_DARK: ThemeDefinition = {
   name: "Everforest Dark",
   family: "Everforest",
   appearance: "dark",
+  backdropBlur: "blur(4px)",
   source: SOURCE,
   palette: {
     canvas: "#2d353b",
@@ -81,6 +82,7 @@ export const EVERFOREST_DARK: ThemeDefinition = {
     },
   },
   overrides: {
+    "surface.scrim": "rgba(15, 26, 27, 0.70)",
     // Upstream bg_dim backs the side panels.
     "surface.subtle": "#232a2e",
   },
@@ -91,6 +93,7 @@ export const EVERFOREST_LIGHT: ThemeDefinition = {
   name: "Everforest Light",
   family: "Everforest",
   appearance: "light",
+  backdropBlur: "blur(4px)",
   source: SOURCE,
   palette: {
     canvas: "#fdf6e3",
@@ -164,6 +167,7 @@ export const EVERFOREST_LIGHT: ThemeDefinition = {
     },
   },
   overrides: {
+    "surface.scrim": "rgba(197, 219, 227, 0.58)",
     // Upstream bg_dim backs the side panels.
     "surface.subtle": "#efebd4",
   },

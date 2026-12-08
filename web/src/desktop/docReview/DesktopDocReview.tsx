@@ -1,6 +1,7 @@
 import { Box, Stack, TextField } from "@mui/material";
 import { Markdown } from "../../Markdown";
 import { Action, Keycap, KeyScope, Text, useUiTokens, uiSize } from "../../ui";
+import { shortcutKey } from "../commands/imeShortcut";
 import { useDocReviewController } from "./useDocReviewController";
 
 export interface DocReviewProps {
@@ -89,11 +90,12 @@ function DocReviewBar({ c, canApprove }: { c: Controller; canApprove: boolean })
             value={c.comment}
             onChange={(e) => c.setComment(e.target.value)}
             onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing) return;
-              if (e.key === "Escape") {
+              const key = shortcutKey(e.nativeEvent);
+              if (key === null) return;
+              if (key === "Escape" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
                 e.stopPropagation();
                 c.setComment(null);
-              } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+              } else if ((e.metaKey || e.ctrlKey) && !e.altKey && key === "Enter") {
                 e.preventDefault();
                 e.stopPropagation();
                 c.save();

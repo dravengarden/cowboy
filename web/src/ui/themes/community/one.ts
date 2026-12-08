@@ -20,6 +20,7 @@ export const ONE_DARK: ThemeDefinition = {
   name: "One Dark",
   family: "One",
   appearance: "dark",
+  backdropBlur: "blur(4px)",
   source: SOURCE,
   palette: {
     canvas: "#282c33",
@@ -75,6 +76,7 @@ export const ONE_DARK: ThemeDefinition = {
     },
   },
   overrides: {
+    "surface.scrim": "rgba(10, 18, 32, 0.72)",
     // Zed's title/status bar colour frames the app chrome.
     "surface.subtle": "#3b414d",
   },
@@ -85,6 +87,7 @@ export const ONE_LIGHT: ThemeDefinition = {
   name: "One Light",
   family: "One",
   appearance: "light",
+  backdropBlur: "blur(4px)",
   source: SOURCE,
   palette: {
     canvas: "#fafafa",
@@ -142,6 +145,7 @@ export const ONE_LIGHT: ThemeDefinition = {
     },
   },
   overrides: {
+    "surface.scrim": "rgba(191, 212, 244, 0.62)",
     // Zed's title/status bar colour frames the app chrome.
     "surface.subtle": "#dcdcdd",
   },

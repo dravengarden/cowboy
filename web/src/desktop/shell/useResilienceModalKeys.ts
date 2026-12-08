@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { shortcutKey } from "../commands/imeShortcut";
 import { modalHandlerShouldSkip } from "../commands/modalGuard";
 
 export function useResilienceModalKeys(
@@ -17,13 +18,15 @@ export function useResilienceModalKeys(
         modalHandlerShouldSkip(event, ref.current)
       )
         return;
+      const key = shortcutKey(event);
+      if (key === null) return;
       const action =
         (event.metaKey || event.ctrlKey) &&
         !event.shiftKey &&
         !event.altKey &&
-        event.key === "Enter"
+        key === "Enter"
           ? confirm
-          : !event.metaKey && !event.ctrlKey && !event.altKey && event.key.toLowerCase() === "r"
+          : !event.metaKey && !event.ctrlKey && !event.altKey && key.toLowerCase() === "r"
             ? retry
             : undefined;
       if (action) {

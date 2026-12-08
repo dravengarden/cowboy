@@ -1,6 +1,6 @@
-import { Stop } from "@mui/icons-material";
-import { Box, Button, CircularProgress, Stack, Typography } from "@mui/material";
-import { memo, type ComponentProps } from "react";
+import { ScheduleOutlined, Stop } from "@mui/icons-material";
+import { Box, Button, ButtonBase, CircularProgress, Stack, Typography } from "@mui/material";
+import { memo, useMemo, type ComponentProps } from "react";
 import { useSessionSwitchFirstScreen } from "../app/useSessionSwitchMonitoring";
 import { optimisticQuestionKey } from "../explore/optimisticPages";
 import type { useBackgroundTasks, useStopStates } from "../useBackgroundTasks";
@@ -11,7 +11,11 @@ import { mobileTranscriptTailGap } from "../mobileComposerPrimitives";
 import type { Status } from "../protocol";
 import type { PendingTranscriptMessage } from "./pendingTranscriptMessage";
 import { cancelTurn, retrySessionHydration } from "./useTranscriptStoreActions";
-import { desktopSize, glyphSize } from "../surface/desktopSize";
+import { desktopSize } from "../surface/desktopSize";
+import { useSurfaceProfile } from "../surface/SurfaceProfile";
+import { Keycap, Text, UI_CHIP_LABEL, UI_ICON, uiSize, useUiTokens } from "../ui";
+import { desktopShortcutCaps } from "../desktop/commands/DesktopKeycap";
+import { DESKTOP_SHORTCUTS } from "../desktop/commands/workspaceShortcuts";
 import { TranscriptCachedCaption } from "../TranscriptCachedCaption";
 import { CompactingWidget, ItemView, OptimisticUserBubble } from "../TranscriptItems";
 import { transcriptRestoreCaption } from "../transcriptLoadingPresentation";
@@ -69,6 +73,7 @@ export interface TranscriptContentProps {
   openTool: (key: string) => void;
   background: ReturnType<typeof useBackgroundTasks>;
   taskStops: ReturnType<typeof useStopStates>;
+  forkEligible?: boolean | undefined;
   desktopForkPoints: ReadonlyMap<string, TurnForkPoint> | undefined;
   recycledHeight: number;
   paging:
@@ -85,6 +90,63 @@ export interface TranscriptContentProps {
   viewportBackfillPaused: boolean;
   onRetryScrollback: () => void;
   onContinueViewportBackfill: () => void;
+}
+
+function StalledTurnInterrupt({
+  sessionId,
+  quietMin,
+}: Pick<TranscriptContentProps, "sessionId" | "quietMin">): React.JSX.Element {
+  const tokens = useUiTokens();
+  const desktop = useSurfaceProfile().kind === "desktop";
+  return (
+    <Box sx={{ py: 0.625, display: "flex", justifyContent: "center" }}>
+      <Box
+        sx={{
+          display: "inline-flex",
+          alignItems: "center",
+          flexWrap: "wrap",
+          gap: uiSize(8),
+          px: uiSize(8),
+          py: uiSize(4),
+          borderRadius: uiSize(5),
+          bgcolor: tokens.surface.subtle,
+          border: `1px solid ${tokens.border.subtle}`,
+        }}
+      >
+        <ScheduleOutlined
+          sx={{ fontSize: UI_ICON.xs, color: tokens.tones.warning.fg, flexShrink: 0 }}
+        />
+        <Text role="caption" tone="secondary">
+          已等待 {quietMin} 分钟无响应
+        </Text>
+        <ButtonBase
+          onClick={(): void => {
+            importantHaptic();
+            cancelTurn(sessionId);
+          }}
+          sx={{
+            bgcolor: tokens.tones.error.bg,
+            color: tokens.tones.error.fg,
+            border: `1px solid ${tokens.tones.error.border}`,
+            borderRadius: uiSize(5),
+            ...(desktop ? { height: uiSize(24), px: uiSize(7) } : { minHeight: 32, px: 1.25 }),
+            gap: uiSize(4),
+            ...UI_CHIP_LABEL,
+            "&:hover": {
+              bgcolor: `color-mix(in oklch, ${tokens.tones.error.fg} 12%, ${tokens.tones.error.bg})`,
+            },
+            "&.Mui-focusVisible": { outline: `2px solid ${tokens.border.focus}` },
+          }}
+        >
+          <Stop sx={{ fontSize: UI_ICON.xs }} />
+          中断
+          {desktop && (
+            <Keycap keys={desktopShortcutCaps(DESKTOP_SHORTCUTS.stop).join(" ")} size="xs" />
+          )}
+        </ButtonBase>
+      </Box>
+    </Box>
+  );
 }
 
 function TranscriptTailSection(props: TranscriptContentProps): React.JSX.Element {
@@ -142,33 +204,7 @@ function TranscriptTailSection(props: TranscriptContentProps): React.JSX.Element
                 surface the silence + a REAL red Stop button. A silent pending
                 tool is still quiet; an unanswered permission is a human wait. */}
       {shouldShowQuietBadge(working, quietMin, waitingOnHuman) && (
-        <Box
-          sx={{
-            py: 0.625,
-            display: "flex",
-            justifyContent: "center",
-            alignItems: "center",
-            gap: 1,
-            flexWrap: "wrap",
-          }}
-        >
-          <Typography variant="caption" color="text.secondary">
-            ⏱ 已等待 {quietMin} 分钟无响应
-          </Typography>
-          <Button
-            size="small"
-            variant="contained"
-            color="error"
-            startIcon={<Stop sx={{ fontSize: glyphSize(16) }} />}
-            onClick={(): void => {
-              importantHaptic();
-              cancelTurn(sessionId);
-            }}
-            sx={{ textTransform: "none", minHeight: 28, py: 0.25 }}
-          >
-            中断
-          </Button>
-        </Box>
+        <StalledTurnInterrupt sessionId={sessionId} quietMin={quietMin} />
       )}
       {showTrailingDots && (
         <Box
@@ -236,6 +272,20 @@ function TranscriptTailSection(props: TranscriptContentProps): React.JSX.Element
 
 // Growing the detached history in batches should only render the rows those
 // batches add. In particular, keep the existing row wrappers' styles stable.
+const rowStyles = new Map<string, ReturnType<typeof makeRowSx>>();
+function makeRowSx(contain: string, located: boolean) {
+  return { py: 0.625, display: "flex", flexDirection: "column" as const, contain,
+    color: located ? "primary.main" : undefined,
+    animation: located ? `${toolLocateFlash} 1.4s ease-out` : undefined,
+    borderRadius: located ? 1 : undefined };
+}
+function rowSx({ contain }: { contain: string }, located: boolean) {
+  const key = `${contain}:${located}`;
+  let style = rowStyles.get(key);
+  if (!style) { style = makeRowSx(contain, located); rowStyles.set(key, style); }
+  return style;
+}
+
 const TranscriptRow = memo(function TranscriptRow({
   located,
   ...view
@@ -246,25 +296,60 @@ const TranscriptRow = memo(function TranscriptRow({
       data-key={item.key}
       data-streaming-row={streaming ? "true" : undefined}
       {...(desktop ? { "data-desktop-item": item.key, tabIndex: -1 } : {})}
-      sx={{
-        py: 0.625,
-        display: "flex",
-        flexDirection: "column",
-        // Growing rows and decoded images paint with the scroll flow so iOS
-        // does not reuse a stale row layer. See transcriptRowContainment.
-        contain: transcriptRowContainment(
-          Boolean(streaming) || isRunningTool(item),
-          item.kind === "message" && item.chunks.some((chunk) => chunk.type === "image"),
-          desktop,
-        ),
-        color: located ? "primary.main" : undefined,
-        animation: located ? `${toolLocateFlash} 1.4s ease-out` : undefined,
-        borderRadius: located ? 1 : undefined,
-      }}
+      sx={rowSx({ contain: transcriptRowContainment(
+        Boolean(streaming) || isRunningTool(item),
+        item.kind === "message" && item.chunks.some((chunk) => chunk.type === "image"),
+        desktop,
+      ) }, located)}
     >
       <ItemView {...view} />
     </Box>
   );
+});
+
+const TranscriptRowsList = memo(function TranscriptRowsList({
+  sessionId,
+  status,
+  provider,
+  providerVersion,
+  providerDigest,
+  desktopNavigation,
+  mountedItems,
+  streamingRowKey,
+  previewLinksRowKey,
+  locatedToolKey,
+  selectedToolKey,
+  openTool,
+  background,
+  taskStops,
+  desktopForkPoints,
+  forkEligible
+}: Pick<TranscriptContentProps, "sessionId" | "status" | "provider" | "providerVersion" | "providerDigest" | "desktopNavigation" | "mountedItems" | "streamingRowKey" | "previewLinksRowKey" | "locatedToolKey" | "selectedToolKey" | "openTool" | "background" | "taskStops" | "desktopForkPoints" | "forkEligible">): React.JSX.Element {
+  const reversedItems = useMemo(() => mountedItems.slice().reverse(), [mountedItems]);
+  return <>
+      {reversedItems
+        .map((item) => (
+          <TranscriptRow
+            key={item.key}
+            item={item}
+            streaming={item.key === streamingRowKey}
+            previewLinks={item.key === previewLinksRowKey}
+            located={locatedToolKey === item.key}
+            sessionId={sessionId}
+            status={status}
+            provider={provider}
+            providerVersion={providerVersion}
+            providerDigest={providerDigest}
+            desktop={desktopNavigation}
+            selectedToolKey={selectedToolKey}
+            onOpenTool={openTool}
+            tasks={item.kind === "subagent" || item.kind === "call" ? background : undefined}
+            stops={item.kind === "subagent" || item.kind === "call" ? taskStops : undefined}
+            forkEligible={forkEligible}
+            forkPoint={desktopForkPoints?.get(item.key)}
+          />
+        ))}
+  </>;
 });
 
 function TranscriptRowsSection(props: TranscriptContentProps): React.JSX.Element {
@@ -285,6 +370,7 @@ function TranscriptRowsSection(props: TranscriptContentProps): React.JSX.Element
     background,
     taskStops,
     desktopForkPoints,
+    forkEligible,
     recycledHeight,
     paging,
     backfillingViewport,
@@ -298,29 +384,7 @@ function TranscriptRowsSection(props: TranscriptContentProps): React.JSX.Element
   } = props;
   return (
     <>
-      {mountedItems
-        .slice()
-        .reverse()
-        .map((item) => (
-          <TranscriptRow
-            key={item.key}
-            item={item}
-            streaming={item.key === streamingRowKey}
-            previewLinks={item.key === previewLinksRowKey}
-            located={locatedToolKey === item.key}
-            sessionId={sessionId}
-            status={status}
-            provider={provider}
-            providerVersion={providerVersion}
-            providerDigest={providerDigest}
-            desktop={desktopNavigation}
-            selectedToolKey={selectedToolKey}
-            onOpenTool={openTool}
-            tasks={item.kind === "subagent" || item.kind === "call" ? background : undefined}
-            stops={item.kind === "subagent" || item.kind === "call" ? taskStops : undefined}
-            forkPoint={desktopForkPoints?.get(item.key)}
-          />
-        ))}
+      <TranscriptRowsList sessionId={sessionId} status={status} provider={provider} providerVersion={providerVersion} providerDigest={providerDigest} desktopNavigation={desktopNavigation} mountedItems={mountedItems} streamingRowKey={streamingRowKey} previewLinksRowKey={previewLinksRowKey} locatedToolKey={locatedToolKey} selectedToolKey={selectedToolKey} openTool={openTool} background={background} taskStops={taskStops} desktopForkPoints={desktopForkPoints} forkEligible={forkEligible} />
       {recycledHeight > 0 && (
         <Box
           aria-hidden
@@ -365,7 +429,10 @@ function TranscriptRowsSection(props: TranscriptContentProps): React.JSX.Element
 }
 
 export function TranscriptContent(props: TranscriptContentProps): React.JSX.Element {
-  useSessionSwitchFirstScreen(props.sessionId, !props.blockingTranscriptRestore && props.mountedItems.length > 0);
+  useSessionSwitchFirstScreen(
+    props.sessionId,
+    !props.blockingTranscriptRestore && props.mountedItems.length > 0,
+  );
   const {
     sessionId,
     status,

@@ -206,6 +206,14 @@ export function useDesktopWorkbenchController({
     onCanvasKeyDownCapture,
     bufferKey,
     onEditRow,
+    // Both save entry points converge on the same New Prompt capture; the
+    // popup version additionally verifies the opening's pinned draft.
+    saveNewPrompt:
+      state.activeBuffer.kind === "new" && newPrompt.onDeliver ? actions.handleSave : undefined,
+    saveDeliveryDraft:
+      state.activeBuffer.kind === "new" && newPrompt.onDeliver
+        ? () => delivery.deliverBuffer("save_draft")
+        : undefined,
     ...delivery,
   };
 }

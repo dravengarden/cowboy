@@ -1,3 +1,4 @@
+import { compactModelDisplayLabel } from "./modelPresentation";
 import { desktopSize } from "./surface/desktopSize";
 import { useEffect, useMemo, useState } from "react";
 import {
@@ -109,11 +110,12 @@ function AccountCacheMetricsBody({
           {data.by_model.slice(0, 4).map((entry) => (
             <Typography
               key={entry.model}
+              title={entry.model}
               variant="caption"
               color="text.secondary"
               sx={{ fontVariantNumeric: "tabular-nums" }}
             >
-              {entry.model}: {formatSharePercent(entry.totals.cached_input_share)}
+              {compactModelDisplayLabel(entry.model)}: {formatSharePercent(entry.totals.cached_input_share)}
             </Typography>
           ))}
         </Box>

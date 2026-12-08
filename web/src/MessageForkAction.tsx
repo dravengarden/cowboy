@@ -13,13 +13,15 @@ import type { TurnForkPoint } from "./turnForkPoints";
 export function MessageForkButton({
   originSessionId,
   forkPoint,
+  forkEligible: suppliedForkEligible,
   inline = false,
 }: {
   originSessionId: string;
   forkPoint: TurnForkPoint;
+  forkEligible?: boolean | undefined;
   inline?: boolean;
 }): React.JSX.Element | null {
-  const forkEligible = useForkEligible(originSessionId);
+  const forkEligible = useForkEligible(originSessionId, suppliedForkEligible);
   if (!forkEligible) return null;
 
   return (
@@ -80,11 +82,13 @@ export function MessageForkButton({
 export function MessageForkAction({
   originSessionId,
   forkPoint,
+  forkEligible: suppliedForkEligible,
 }: {
   originSessionId: string;
   forkPoint: TurnForkPoint;
+  forkEligible?: boolean | undefined;
 }): React.JSX.Element | null {
-  const forkEligible = useForkEligible(originSessionId);
+  const forkEligible = useForkEligible(originSessionId, suppliedForkEligible);
   if (!forkEligible) return null;
 
   return (
@@ -104,7 +108,7 @@ export function MessageForkAction({
         },
       }}
     >
-      <MessageForkButton originSessionId={originSessionId} forkPoint={forkPoint} />
+      <MessageForkButton originSessionId={originSessionId} forkPoint={forkPoint} forkEligible={forkEligible} />
     </Box>
   );
 }
@@ -118,6 +122,7 @@ export function MessageWithFork({
   streaming,
   desktop,
   forkPoint,
+  forkEligible: suppliedForkEligible,
   children,
 }: {
   item: Extract<RenderItem, { kind: "message" }>;
@@ -125,13 +130,14 @@ export function MessageWithFork({
   streaming: boolean;
   desktop: boolean;
   forkPoint?: TurnForkPoint | undefined;
+  forkEligible?: boolean | undefined;
   children: React.JSX.Element;
 }): React.JSX.Element {
   if (!desktop || item.role !== "assistant" || streaming || !forkPoint) return children;
   return (
     <Box className="cowboy-msg-wrap" sx={{ position: "relative", width: "100%", maxWidth: "100%" }}>
       {children}
-      <MessageForkAction originSessionId={sessionId} forkPoint={forkPoint} />
+      <MessageForkAction originSessionId={sessionId} forkPoint={forkPoint} forkEligible={suppliedForkEligible} />
     </Box>
   );
 }

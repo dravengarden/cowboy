@@ -204,9 +204,9 @@ function DesktopChildLeadingGlyph({ row }: { row: SessionChildRow }) {
         <PendingActionsOutlined
           data-session-child-glyph="attention"
           sx={{
-            fontSize: UI_ICON.xs,
-            width: UI_ICON.xs,
-            height: UI_ICON.xs,
+            fontSize: UI_ICON.sm,
+            width: UI_ICON.sm,
+            height: UI_ICON.sm,
             color: tokenVar("status.warning.fg"),
           }}
         />
@@ -214,23 +214,27 @@ function DesktopChildLeadingGlyph({ row }: { row: SessionChildRow }) {
         <CallSplitOutlined
           data-session-child-glyph="forked"
           sx={{
-            fontSize: UI_ICON.xs,
-            width: UI_ICON.xs,
-            height: UI_ICON.xs,
+            fontSize: UI_ICON.sm,
+            width: UI_ICON.sm,
+            height: UI_ICON.sm,
             color: tokenVar("status.warning.fg"),
           }}
         />
       ) : active ? (
         <Box component="span" data-session-child-glyph="task" sx={{ display: "inline-flex" }}>
-          <LoadingMark tone="info" size={10.5} label="Running worker" />
+          <LoadingMark
+            tone={s.status === "starting" ? "info" : "accent"}
+            size="sm"
+            label="Running worker"
+          />
         </Box>
       ) : (
         <SubdirectoryArrowRightOutlined
           data-session-child-glyph="task"
           sx={{
-            fontSize: UI_ICON.xs,
-            width: UI_ICON.xs,
-            height: UI_ICON.xs,
+            fontSize: UI_ICON.sm,
+            width: UI_ICON.sm,
+            height: UI_ICON.sm,
             color: tokenVar(s.status === "running" ? "status.success.fg" : "text.muted"),
           }}
         />
@@ -381,20 +385,22 @@ function ChildRowTrailingControls({
               width: uiSize(18),
               height: uiSize(18),
               padding: 0,
-              "& .MuiSvgIcon-root": { fontSize: UI_ICON.xs, width: UI_ICON.xs, height: UI_ICON.xs },
+              "& .MuiSvgIcon-root": { fontSize: UI_ICON.sm, width: UI_ICON.sm, height: UI_ICON.sm },
               flexShrink: 0,
               borderRadius: `${UI_RADIUS.tail}px`,
               color: tokenVar("text.muted"),
               "&:hover": { bgcolor: tokenVar("accent.bg"), color: tokenVar("accent.solid") },
             }}
           >
-            <OpenInNewOutlined sx={{ fontSize: UI_ICON.xs, width: UI_ICON.xs, height: UI_ICON.xs }} />
+            <OpenInNewOutlined
+              sx={{ fontSize: UI_ICON.sm, width: UI_ICON.sm, height: UI_ICON.sm }}
+            />
           </IconButton>
         </HintTooltip>
       )}
       <HintTooltip
-        title={desktop && !deleting ? "Actions" : ""}
-        detail="M move to · I rename"
+        title={desktop && !deleting ? "More actions" : ""}
+        detail={desktop ? "M move to · R rename" : "M move to · I rename"}
         shortcut="S"
         placement="left"
         enterDelay={600}
@@ -404,7 +410,10 @@ function ChildRowTrailingControls({
           disableRipple={desktop}
           className="cowboy-session-actions"
           data-desktop-claims={desktop ? "Enter" : undefined}
+          data-desktop-session-more={desktop ? "true" : undefined}
           aria-label={deleting ? `Deleting ${s.title}` : `row actions ${s.id}`}
+          aria-haspopup={desktop ? "menu" : undefined}
+          aria-expanded={desktop ? menuOpen : undefined}
           disabled={deleting}
           data-menu-open={menuOpen ? "true" : undefined}
           onPointerDown={(event): void => {
@@ -413,6 +422,11 @@ function ChildRowTrailingControls({
           onClick={(event): void => {
             event.stopPropagation();
             if (deleting) return;
+            if (desktop) {
+              event.currentTarget.closest<HTMLElement>("[data-desktop-item]")?.focus({
+                preventScroll: true,
+              });
+            }
             ctx.setMenuAnchor({ row: s, el: event.currentTarget });
           }}
           sx={{
@@ -489,6 +503,7 @@ export function SessionListChildRow({
           data-desktop-pin-active={desktop && pinned ? "true" : undefined}
           data-session-child-row={s.id}
           data-session-child-parent={row.parentId}
+          data-session-parent-id={desktop ? row.parentId : undefined}
           data-session-child-relation={row.relation}
           data-session-child-attention={row.needsAttention ? "true" : undefined}
           data-session-deleting={deleting ? "true" : undefined}
@@ -574,7 +589,7 @@ function ChildRowTitle({
       sx={{ flex: 1, minWidth: 0, ...(desktop && { gap: uiSize(4), overflow: "hidden" }) }}
     >
       {desktop ? <DesktopChildLeadingGlyph row={row} /> : <ChildLeadingGlyph row={row} />}
-      {desktop && <DesktopRowProviderIcon session={s} size={11.5} />}
+      {desktop && <DesktopRowProviderIcon session={s} size={13.5} />}
       {taskIdCue && (
         <Box
           component="span"

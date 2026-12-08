@@ -106,7 +106,30 @@ describe("ModalLayer stacking (R2-14)", () => {
     expect(isBareEscape({ ...esc, keyCode: 229 })).toBe(false);
   });
   test("every modal layer carries the exclusive-layer marker", () => {
-    const html = renderToStaticMarkup(createElement(ModalLayer, { onDismiss: () => undefined }, "x"));
+    const html = renderToStaticMarkup(
+      createElement(ModalLayer, { onDismiss: () => undefined }, "x"),
+    );
     expect(html).toContain("data-ui-exclusive-layer");
   });
+});
+
+test("Desktop Overlay always presents a modal status strip and deduplicates header Esc", async () => {
+  const { Overlay } = await import("./Overlay");
+  const props = {
+    intent: "form",
+    title: "Form",
+    onClose: () => undefined,
+    shortcuts: [
+      { keys: "J/K", label: "Move" },
+      { keys: "Esc", label: "Close" },
+    ],
+    children: "Fields",
+  } as const;
+  const desktop = renderToStaticMarkup(createElement(Overlay, props));
+  expect(desktop).toContain("data-modal-status-strip");
+  expect(desktop).toContain('data-modal-status-mode="NORMAL"');
+  expect(desktop).toContain("Move");
+  expect([...desktop.matchAll(/aria-label="Esc"/g)]).toHaveLength(1);
+  const mobile = renderToStaticMarkup(createElement(Overlay, { ...props, surface: "mobile" }));
+  expect(mobile).not.toContain("data-modal-status-strip");
 });
