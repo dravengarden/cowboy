@@ -17,12 +17,13 @@ import {
   uiSize,
   useUiTokens,
 } from "../../ui";
+import { useDesktopFocusLayer } from "../desktopLayerFocusStore";
 import { DesktopCallCleanup } from "../attention";
 import type { PaneSlotId } from "../stage/tilingStore";
 import { DESKTOP_JUMP_LABELS } from "../commands/workspaceShortcuts";
 import { useAgentsGroup } from "./agentsContext";
-import { AGENT_SECTIONS, type StageAgent } from "./agentsModel";
-import { selectInlineAgentRows } from "./inlineAgentTabs";
+import { AGENT_SECTIONS, COMPLETED_TOGGLE, type StageAgent } from "./agentsModel";
+import { selectInlineAgentRows, summarizeFoldedAgents } from "./inlineAgentTabs";
 import { activeTab, agentPinned, childKeyOf, PINNED_AGENT_PREFIX } from "./stageModel";
 import { useDesktopStage } from "./stageContext";
 import { useAgentsFlyout } from "./useAgentsFlyout";
@@ -30,6 +31,7 @@ import { useAgentsFlyout } from "./useAgentsFlyout";
 function AgentRow({
   row,
   selected,
+  focused,
   pinned,
   label,
   onClick,
@@ -37,6 +39,7 @@ function AgentRow({
 }: {
   row: StageAgent;
   selected: boolean;
+  focused: boolean;
   pinned: boolean;
   label?: string | undefined;
   onClick: () => void;
@@ -61,7 +64,8 @@ function AgentRow({
         px: uiSize(9),
         py: uiSize(3),
         borderRadius: 1,
-        bgcolor: selected ? tokens.accent.softBg : undefined,
+        border: `1px solid ${focused ? tokens.border.focusItem : "transparent"}`,
+        bgcolor: selected || focused ? tokens.accent.softBg : undefined,
         "&:hover, &:focus-visible": { bgcolor: tokens.surface.hover },
       }}
     >
@@ -83,6 +87,44 @@ function AgentRow({
   );
 }
 
+function CompletedToggle({
+  count,
+  expanded,
+  focused,
+  onFocus,
+  onClick,
+}: {
+  count: number;
+  expanded: boolean;
+  focused: boolean;
+  onFocus: () => void;
+  onClick: () => void;
+}) {
+  const tokens = useUiTokens();
+  return (
+    <ButtonBase
+      role="menuitem"
+      aria-expanded={expanded}
+      data-agent-row={COMPLETED_TOGGLE}
+      onFocus={onFocus}
+      onClick={onClick}
+      sx={{
+        width: "100%",
+        justifyContent: "flex-start",
+        px: uiSize(8),
+        py: uiSize(5),
+        borderRadius: `${UI_RADIUS.control}px`,
+        border: `1px solid ${focused ? tokens.border.focusItem : "transparent"}`,
+        bgcolor: focused ? tokens.accent.softBg : "transparent",
+      }}
+    >
+      <Text role="overline" tone="muted">
+        Completed ({count}) {expanded ? "▾" : "▸"}
+      </Text>
+    </ButtonBase>
+  );
+}
+
 function AgentsFlyout({
   paneId,
   anchor,
@@ -95,6 +137,8 @@ function AgentsFlyout({
   const stage = useDesktopStage();
   const agents = useAgentsGroup();
   const open = stage.agentsPane === paneId && anchor !== null;
+  const tokens = useUiTokens();
+  useDesktopFocusLayer({ id: `agents-flyout:${paneId}`, kind: "popup", label: "Agents" }, open);
   const cleanupRef = useRef<HTMLDivElement>(null);
   const close = () => stage.setAgentsPane(null);
   const clear = () => {
@@ -117,6 +161,7 @@ function AgentsFlyout({
     <Popover
       open={open}
       anchorEl={anchor}
+      marginThreshold={44}
       onClose={close}
       anchorOrigin={{ vertical: "bottom", horizontal: "left" }}
       slotProps={{
@@ -126,8 +171,10 @@ function AgentsFlyout({
           sx: {
             width: uiSize(420),
             maxWidth: "calc(100vw - 24px)",
-            maxHeight: "70vh",
-            overflow: "auto",
+            maxHeight: "min(calc(100dvh - 88px), 62dvh)",
+            overflowY: "auto",
+            border: `1px solid ${tokens.border.focus}`,
+            borderRadius: `${UI_RADIUS.panel}px`,
           },
         } as object,
       }}
@@ -145,24 +192,38 @@ function AgentsFlyout({
             const rows = agents.rows.filter((row) => row.section === id);
             return rows.length > 0 ? (
               <Box key={id}>
-                <Text
-                  role="overline"
-                  tone="muted"
-                  sx={{ px: uiSize(8), py: uiSize(5), display: "block" }}
-                >
-                  {title} · {rows.length}
-                </Text>
-                {rows.map((row) => (
-                  <AgentRow
-                    key={row.key}
-                    row={row}
-                    selected={ctrl.focused?.key === row.key}
-                    pinned={agentPinned(stage.state, row.key)}
-                    label={ctrl.labels ? DESKTOP_JUMP_LABELS[agents.rows.indexOf(row)] : undefined}
-                    onFocus={() => ctrl.focusRow(row)}
-                    onClick={() => agents.pick(paneId, row)}
+                {id === "done" ? (
+                  <CompletedToggle
+                    count={rows.length}
+                    expanded={ctrl.expanded}
+                    focused={ctrl.focusedKey === COMPLETED_TOGGLE}
+                    onFocus={() => ctrl.focusKey(COMPLETED_TOGGLE)}
+                    onClick={ctrl.toggleCompleted}
                   />
-                ))}
+                ) : (
+                  <Text
+                    role="overline"
+                    tone="muted"
+                    sx={{ px: uiSize(8), py: uiSize(5), display: "block" }}
+                  >
+                    {title} · {rows.length}
+                  </Text>
+                )}
+                {(id !== "done" || ctrl.expanded) &&
+                  rows.map((row) => (
+                    <AgentRow
+                      key={row.key}
+                      row={row}
+                      selected={selected === row.key}
+                      focused={ctrl.focusedKey === row.key}
+                      pinned={agentPinned(stage.state, row.key)}
+                      label={
+                        ctrl.labels ? DESKTOP_JUMP_LABELS[ctrl.visibleRows.indexOf(row)] : undefined
+                      }
+                      onFocus={() => ctrl.focusKey(row.key)}
+                      onClick={() => agents.pick(paneId, row)}
+                    />
+                  ))}
               </Box>
             ) : null;
           })}
@@ -286,7 +347,6 @@ function InlineAgentTab({
 
 export function DesktopAgentsGroup({
   paneId,
-  compact = false,
   inlineLimit = 0,
   pinnedKeys,
 }: {
@@ -310,17 +370,18 @@ export function DesktopAgentsGroup({
   });
   const viewedInline = Boolean(viewed && inline.some((row) => row.key === viewed.key));
   const open = stage.agentsPane === paneId;
-  const needs = agents.rows.some((row) => row.section === "needs" || row.section === "failed");
-  const running = agents.rows.some((row) => row.section === "running");
+  const needs = agents.rows.some(
+    (row) =>
+      !inline.includes(row) &&
+      !pinnedKeys?.has(row.key) &&
+      (row.section === "needs" || row.section === "failed"),
+  );
+  const running = agents.rows.some(
+    (row) => !inline.includes(row) && !pinnedKeys?.has(row.key) && row.section === "running",
+  );
   const active = Boolean((viewed && !viewedInline) || open);
-  const summaryText =
-    inline.length > 0
-      ? foldedCount > 0
-        ? `+${foldedCount}`
-        : undefined
-      : viewed && !compact
-        ? `${agents.rows.length} · ${viewed.title}`
-        : String(agents.rows.length);
+  const summary = summarizeFoldedAgents(agents.rows, inline, pinnedKeys ?? new Set<string>());
+  const summaryText = summary.text;
   return (
     <>
       {inline.map((row) => {
@@ -353,6 +414,7 @@ export function DesktopAgentsGroup({
             },
             "& > span:nth-of-type(2)": {
               minWidth: 0,
+              color: summary.live ? undefined : tokens.text.muted,
               maxWidth: uiSize(100),
               overflow: "hidden",
               textOverflow: "ellipsis",
@@ -365,8 +427,8 @@ export function DesktopAgentsGroup({
             inline.length > 0 && foldedCount === 0
               ? `All ${agents.rows.length} agents shown`
               : viewed && !viewedInline
-                ? `Agents · ${viewed.title}`
-                : `Agents (${agents.rows.length})`
+                ? `Agents · ${viewed.title}${summary.detail ? ` · ${summary.detail}` : ""}`
+                : `Agents · ${summary.detail || "No folded agents"}`
           }
           icon={
             <Box

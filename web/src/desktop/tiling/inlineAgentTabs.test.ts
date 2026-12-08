@@ -1,7 +1,11 @@
 import { test } from "bun:test";
 import assert from "node:assert/strict";
 import type { StageAgent } from "./agentsModel";
-import { computeInlineAgentLimit, selectInlineAgentRows } from "./inlineAgentTabs";
+import {
+  computeInlineAgentLimit,
+  selectInlineAgentRows,
+  summarizeFoldedAgents,
+} from "./inlineAgentTabs";
 
 function agent(key: string, section: StageAgent["section"]): StageAgent {
   return {
@@ -89,4 +93,24 @@ test("working rows take limited inline space before even a selected stale error"
     ["working", "approval"],
   );
   assert.equal(result.foldedCount, 3);
+});
+
+test("folded summary prioritizes live count and keeps completed history quiet", () => {
+  const history = Array.from({ length: 286 }, (_, i) => agent(`done-${i}`, "done"));
+  const rows = [
+    ...history,
+    agent("running", "running"),
+    agent("error", "failed"),
+    agent("needs", "needs"),
+  ];
+  assert.deepEqual(summarizeFoldedAgents(rows, [], new Set()), {
+    live: 3,
+    text: "3",
+    detail: "1 running · 1 needs you · 1 failed · 286 completed",
+  });
+  assert.deepEqual(summarizeFoldedAgents(rows, rows.slice(-2), new Set(["running"])), {
+    live: 0,
+    text: "286",
+    detail: "286 completed",
+  });
 });

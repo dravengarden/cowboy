@@ -68,3 +68,30 @@ export function selectInlineAgentRows({
   const inline = prioritized.slice(0, limit);
   return { inline, foldedCount: Math.max(0, unpinned.length - inline.length) };
 }
+
+export function summarizeFoldedAgents(
+  rows: readonly StageAgent[],
+  inline: readonly StageAgent[],
+  pinnedKeys: ReadonlySet<string>,
+) {
+  const inlineKeys = new Set(inline.map((row) => row.key));
+  const counts = { running: 0, needs: 0, failed: 0, done: 0 };
+  for (const row of rows) {
+    if (!inlineKeys.has(row.key) && !pinnedKeys.has(row.key)) counts[row.section]++;
+  }
+  const live = counts.running + counts.needs + counts.failed;
+  const detail = [
+    [counts.running, "running"],
+    [counts.needs, "needs you"],
+    [counts.failed, "failed"],
+    [counts.done, "completed"],
+  ]
+    .filter(([count]) => count !== 0)
+    .map(([count, label]) => `${count} ${label}`)
+    .join(" · ");
+  return {
+    live,
+    detail,
+    text: live ? String(live) : counts.done ? String(counts.done) : undefined,
+  };
+}

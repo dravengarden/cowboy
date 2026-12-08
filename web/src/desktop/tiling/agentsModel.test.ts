@@ -2,7 +2,14 @@ import { test } from "bun:test";
 import { strict as assert } from "node:assert";
 import type { SessionMeta } from "../../protocol";
 import type { TaskSummary } from "../../backgroundTasks";
-import { projectAgents, stepAgent, visibleAgents } from "./agentsModel";
+import {
+  agentFlyoutKeys,
+  COMPLETED_TOGGLE,
+  defaultCompletedExpanded,
+  projectAgents,
+  stepAgent,
+  visibleAgents,
+} from "./agentsModel";
 
 function session(id: string, extra: Partial<SessionMeta> = {}): SessionMeta {
   return { id, provider: "codex", cwd: "/workspace", title: id, status: "running", ...extra };
@@ -132,4 +139,27 @@ test("working tasks and sessions precede terminal errors, including watched sess
       ["task:root:done", "done"],
     ],
   );
+});
+
+test("completed history defaults closed unless selected and no live or failed work remains", () => {
+  const rows = projectAgents(
+    "root",
+    [],
+    [task("done"), task("active", { group: "active" }), task("error", { group: "failed" })],
+  );
+  const done = rows.filter((row) => row.section === "done");
+  assert.equal(defaultCompletedExpanded(rows, done[0]!.key), false);
+  assert.equal(defaultCompletedExpanded(done, null), false);
+  assert.equal(defaultCompletedExpanded(done, done[0]!.key), true);
+  assert.deepEqual(agentFlyoutKeys(rows, false), [
+    "task:root:active",
+    "task:root:error",
+    COMPLETED_TOGGLE,
+  ]);
+  assert.deepEqual(agentFlyoutKeys(rows, true), [
+    "task:root:active",
+    "task:root:error",
+    COMPLETED_TOGGLE,
+    done[0]!.key,
+  ]);
 });

@@ -23,7 +23,7 @@ export const AGENT_SECTIONS: readonly { id: AgentSection; title: string }[] = [
   { id: "needs", title: "Needs you" },
   { id: "running", title: "Running" },
   { id: "failed", title: "Errors" },
-  { id: "done", title: "Done" },
+  { id: "done", title: "Completed" },
 ];
 
 function taskSection(task: TaskSummary): AgentSection {
@@ -171,4 +171,19 @@ export function stepAgent(
   return rows[
     index < 0 ? (dir === 1 ? 0 : rows.length - 1) : (index + dir + rows.length) % rows.length
   ];
+}
+
+// The toggle is a focus stop, not an agent (and cannot be pinned or opened).
+export const COMPLETED_TOGGLE = "completed-toggle";
+
+export function defaultCompletedExpanded(rows: readonly StageAgent[], selected: string | null) {
+  return rows.every((row) => row.section === "done") && rows.some((row) => row.key === selected);
+}
+
+export function agentFlyoutKeys(rows: readonly StageAgent[], expanded: boolean): string[] {
+  const live = rows.filter((row) => row.section !== "done").map((row) => row.key);
+  const done = rows.filter((row) => row.section === "done");
+  return done.length
+    ? [...live, COMPLETED_TOGGLE, ...(expanded ? done.map((row) => row.key) : [])]
+    : live;
 }
