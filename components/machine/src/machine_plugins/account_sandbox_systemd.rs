@@ -338,6 +338,68 @@ fn confirm_legacy_daemon_settled(env: &LegacySandboxEnv) -> Result<String> {
     confirm_systemd_unit_inactive(env, LEGACY_DAEMON_SERVICE, false, true)
 }
 
+/// A retired systemd slice can stay active without any active child units
+/// or processes. Prove its emptiness rather than requiring it to be stopped.
+#[cfg(target_os = "linux")]
+fn confirm_legacy_slice_empty(env: &LegacySandboxEnv, base: &Path, slice: &str) -> Result<()> {
+    let show = run_systemctl_bounded(
+        env,
+        &[
+            "show",
+            "--property=Id,LoadState,ActiveState,SubState,Job,ControlGroup,TasksCurrent,SliceOf",
+            "--",
+            slice,
+        ],
+    )?;
+    let text = String::from_utf8(show.stdout).context("invalid systemctl show output")?;
+    let fields = parse_systemctl_fields(&text)?;
+    ensure!(
+        fields.get("Id") == Some(&slice),
+        "slice query identity mismatch for {slice}"
+    );
+    let load_state = *fields.get("LoadState").context("missing LoadState")?;
+    let active_state = *fields.get("ActiveState").context("missing ActiveState")?;
+    let sub_state = *fields.get("SubState").context("missing SubState")?;
+    ensure!(
+        matches!(
+            (load_state, active_state, sub_state),
+            ("loaded" | "not-found", "inactive", "dead") | ("loaded", "active", "active")
+        ),
+        "slice {slice} has unsettled state {load_state}/{active_state}/{sub_state}"
+    );
+    let job = *fields.get("Job").context("missing Job")?;
+    ensure!(job.is_empty(), "slice {slice} has queued job {job}");
+    let tasks = *fields.get("TasksCurrent").context("missing TasksCurrent")?;
+    ensure!(
+        matches!(tasks, "0" | "[not set]"),
+        "slice {slice} has nonzero or unknown TasksCurrent {tasks}"
+    );
+
+    // SliceOf is the inverse of Slice=, including loaded but inactive units.
+    // Checking the children matters even when the slice has no processes
+    // (e.g. an active exited service). Keep the strict unit check for them.
+    let children = *fields.get("SliceOf").context("missing SliceOf")?;
+    for child in children.split_whitespace() {
+        confirm_systemd_unit_inactive(env, child, false, true)?;
+    }
+    let jobs = run_systemctl_bounded(env, &["list-jobs", "--no-legend", "--plain", "--", slice])?;
+    let jobs_text = String::from_utf8(jobs.stdout).context("invalid systemctl list-jobs output")?;
+    ensure!(
+        jobs_text.trim().is_empty(),
+        "slice {slice} has pending systemd jobs"
+    );
+
+    let cgroup = *fields.get("ControlGroup").context("missing ControlGroup")?;
+    verify_cgroup_empty(env, cgroup, true)?;
+    // Even when systemd reports an empty ControlGroup, check the deterministic
+    // slice hierarchy and every descendant (R3-M1).
+    let canonical_slice_dir = base
+        .join(LEGACY_ROOT_SLICE)
+        .join(LEGACY_PARENT_SLICE)
+        .join(slice);
+    verify_cgroup_dir_empty_recursive(&canonical_slice_dir, 0)
+}
+
 /// Confirm that a single legacy `cga-*` systemd unit is inactive, has no
 /// queued jobs, and has an empty (or absent) cgroup, bracketed by the daemon fence.
 pub(super) fn confirm_cga_unit_inactive_with(env: &LegacySandboxEnv, unit: &str) -> Result<()> {
@@ -411,12 +473,7 @@ pub(super) fn confirm_legacy_account_units_and_slice_gone(
         // and every descendant cgroup under its real systemd hierarchy
         // (`cowboy.slice/cowboy-accounts.slice/cowboy-accounts-<key>.slice`, R3-M1).
         let slice = format!("{LEGACY_SLICE_PREFIX}{key}.slice");
-        let _ = confirm_systemd_unit_inactive(env, &slice, false, true)?;
-        let canonical_slice_dir = base
-            .join(LEGACY_ROOT_SLICE)
-            .join(LEGACY_PARENT_SLICE)
-            .join(&slice);
-        verify_cgroup_dir_empty_recursive(&canonical_slice_dir, 0)?;
+        confirm_legacy_slice_empty(env, base, &slice)?;
         let after = confirm_legacy_daemon_settled(env)?;
         ensure!(
             before == after,
