@@ -55,6 +55,9 @@ struct Args {
     workflow_agent_policy: Option<String>,
     #[arg(long)]
     delegation_launch: Option<String>,
+    /// Optional startup optimization, not a required launch policy.
+    #[arg(long)]
+    initial_config_preferences: Option<String>,
 }
 
 /// Ask this exact worker build whether it can read a Provider package. The
@@ -77,6 +80,20 @@ fn check_capability(name: &std::ffi::OsStr) -> anyhow::Result<()> {
         "unsupported worker capability"
     );
     Ok(())
+}
+
+fn parse_initial_config_preferences(
+    raw: &str,
+) -> Option<serde_json::Map<String, serde_json::Value>> {
+    use cowboy::runtime_wire::{
+        MAX_INITIAL_CONFIG_PREFERENCES_BYTES, initial_config_preferences_json,
+    };
+    if raw.len() > MAX_INITIAL_CONFIG_PREFERENCES_BYTES {
+        return None;
+    }
+    let preferences = serde_json::from_str(raw).ok()?;
+    initial_config_preferences_json(&preferences)?;
+    Some(preferences)
 }
 
 #[tokio::main]
@@ -162,6 +179,10 @@ async fn main() -> anyhow::Result<()> {
                 .delegation_launch
                 .map(|value| serde_json::from_str(&value))
                 .transpose()?,
+            initial_config_preferences: args
+                .initial_config_preferences
+                .as_deref()
+                .and_then(parse_initial_config_preferences),
             socket: args.socket,
             session_id: args.session_id,
             provider: args.provider,
@@ -194,6 +215,55 @@ async fn main() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn initial_config_preferences_cli_is_optional_and_bounded() {
+        let base = [
+            "cowboy-acp-worker",
+            "--socket",
+            "/tmp/broker",
+            "--session-id",
+            "test",
+            "--provider",
+            "codex",
+            "--cwd",
+            "/tmp",
+            "--generation",
+            "fixture",
+        ];
+        let ordinary = Args::try_parse_from(base).unwrap();
+        assert!(ordinary.initial_config_preferences.is_none());
+        let raw = r#"{"model":"fixture","enabled":true}"#;
+        let parsed = Args::try_parse_from(
+            base.into_iter()
+                .chain(["--initial-config-preferences", raw]),
+        )
+        .unwrap();
+        let preferences =
+            parse_initial_config_preferences(parsed.initial_config_preferences.as_deref().unwrap())
+                .unwrap();
+        assert_eq!(
+            serde_json::to_value(preferences).unwrap(),
+            serde_json::from_str::<serde_json::Value>(raw).unwrap()
+        );
+        for malformed in ["{}", "[]", "{", r#"{"mode":42}"#, r#"{"":true}"#] {
+            assert!(
+                parse_initial_config_preferences(malformed).is_none(),
+                "{malformed}"
+            );
+        }
+        let oversized = serde_json::json!({
+            "model":"x".repeat(cowboy::runtime_wire::MAX_INITIAL_CONFIG_PREFERENCES_BYTES)
+        });
+        assert!(parse_initial_config_preferences(&oversized.to_string()).is_none());
+        let too_many: serde_json::Map<String, serde_json::Value> = (0
+            ..=cowboy::runtime_wire::MAX_INITIAL_CONFIG_PREFERENCES)
+            .map(|i| (format!("option-{i}"), serde_json::json!(true)))
+            .collect();
+        assert!(
+            parse_initial_config_preferences(&serde_json::to_string(&too_many).unwrap()).is_none()
+        );
+    }
 
     #[test]
     fn delegation_launch_cli_argument_is_typed_and_optional() {

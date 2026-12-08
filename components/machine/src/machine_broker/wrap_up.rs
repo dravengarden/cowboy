@@ -1544,6 +1544,7 @@ mod tests {
                 swarm_policy: None,
                 workflow_agent_policy: None,
                 delegation_launch: None,
+                initial_config_preferences: None,
             }),
             state: WorkerState::Busy,
             agent_session_id: None,

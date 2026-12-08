@@ -583,6 +583,9 @@ pub(super) async fn set_config(
 #[derive(Default)]
 pub(super) struct Session {
     native_id: Mutex<Option<schema::SessionId>>,
+    // Consume the launch hint at the first establishment only. A transport
+    // recovery inside this worker must not undo later live config changes.
+    initial_config_preferences: Mutex<Option<serde_json::Map<String, Value>>>,
     foreground: Mutex<ForegroundRuns>,
     progress: watch::Sender<u64>,
     projection: Mutex<updates::Projection>,
@@ -621,6 +624,21 @@ struct RetainedGoal {
 }
 
 impl Session {
+    pub(super) fn new(preferences: Option<serde_json::Map<String, Value>>) -> Self {
+        Self {
+            initial_config_preferences: Mutex::new(
+                preferences.filter(|map| {
+                    crate::runtime_wire::initial_config_preferences_json(map).is_some()
+                }),
+            ),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn take_initial_config_preferences(&self) -> Option<serde_json::Map<String, Value>> {
+        self.initial_config_preferences.lock().take()
+    }
+
     pub(super) fn remember_goal_activity(&self, state: &ClientState) {
         let activity = state.activity.lock();
         *self.retained_goal.lock() = Some(RetainedGoal {

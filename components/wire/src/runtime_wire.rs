@@ -615,6 +615,40 @@ pub struct StartSession {
     /// retains the ordinary launch path for older pinned Provider packages.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delegation_launch: Option<DelegationLaunchSpec>,
+    /// Best-effort ACP startup configuration. Not a placement or launch
+    /// identity: live config changes never require replacing a worker, and
+    /// older Machines and workers can omit this optimization.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_config_preferences: Option<serde_json::Map<String, serde_json::Value>>,
+}
+
+pub const MAX_INITIAL_CONFIG_PREFERENCES: usize = 32;
+pub const MAX_INITIAL_CONFIG_PREFERENCES_BYTES: usize = 4 * 1024;
+
+/// Keep the optional launch hint small enough for a worker CLI argument.
+/// Missing, malformed or oversized hints use normal post-start config replay.
+#[must_use]
+pub fn initial_config_preferences_json(
+    preferences: &serde_json::Map<String, serde_json::Value>,
+) -> Option<String> {
+    if preferences.is_empty()
+        || preferences.len() > MAX_INITIAL_CONFIG_PREFERENCES
+        || preferences.iter().any(|(key, value)| {
+            key.is_empty()
+                || key.len() > 128
+                || match value {
+                    serde_json::Value::String(value) => {
+                        value.len() > MAX_INITIAL_CONFIG_PREFERENCES_BYTES
+                    }
+                    serde_json::Value::Bool(_) => false,
+                    _ => true,
+                }
+        })
+    {
+        return None;
+    }
+    let json = serde_json::to_string(preferences).ok()?;
+    (json.len() <= MAX_INITIAL_CONFIG_PREFERENCES_BYTES).then_some(json)
 }
 
 pub use crate::launch_policy::{

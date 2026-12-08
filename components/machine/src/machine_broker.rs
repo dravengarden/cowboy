@@ -1170,6 +1170,9 @@ impl Broker {
             }
         }
         if let Some(mut launch) = launch {
+            // Worker reports can reconstruct launch placement, but their old
+            // startup preferences cannot configure a future replacement.
+            launch.initial_config_preferences = None;
             mcp_launch::declare(&mut sessions, &mut launch, true);
         }
         drop(sessions);
@@ -2186,6 +2189,11 @@ impl Broker {
         };
         match existing {
             Some(Err(worker)) => {
+                // This was an idempotent ensure, not a launch. Retain no
+                // one-time hint that a later autonomous cutover could reuse.
+                if let Some(launch) = self.sessions.lock().get_mut(&session.session_id) {
+                    launch.initial_config_preferences = None;
+                }
                 self.send_controller(Frame::Snapshot {
                     worker: Box::new(worker),
                 });
@@ -2507,6 +2515,10 @@ impl Broker {
         let previous = self.sessions.lock().get(id).cloned();
         if let Some(mut previous) = previous {
             readmission::rebind(&mut previous, &session);
+            // Initial ACP preferences are not immutable account context.
+            previous
+                .initial_config_preferences
+                .clone_from(&session.initial_config_preferences);
             ensure!(previous == session, "readmission changed session context");
         } else {
             ensure!(
@@ -3290,43 +3302,8 @@ impl Broker {
                 command
             }
         };
-        command
-            .arg("--socket")
-            .arg(&self.args.socket)
-            .arg("--session-id")
-            .arg(&session.session_id)
-            .arg("--provider")
-            .arg(&session.provider)
-            .arg("--provider-version")
-            .arg(&session.provider_version)
-            .arg("--provider-generation-digest")
-            .arg(&session.provider_generation_digest)
-            .arg("--cwd")
-            .arg(&session.cwd)
-            .arg("--generation")
-            .arg(&session.generation);
-        self.push_launch_identity_args(&mut command, session)?;
-        if let Some(binding) = &session.execution_binding {
-            command
-                .arg("--execution-binding")
-                .arg(serde_json::to_string(binding)?);
-        }
-        if self.args.spawn_mode == SpawnMode::Direct
-            && let Some(fallback_for) = &session.fallback_for
-        {
-            command.env("COWBOY_FALLBACK_FOR", fallback_for);
-        }
-        if let Some(resume) = &session.agent_session_id {
-            command.arg("--resume").arg(resume);
-        } else if let Some(fork) = &session.native_fork {
-            command.arg("--fork-from").arg(&fork.agent_session_id);
-            if let Some(message_id) = &fork.message_id {
-                command.arg("--fork-message-id").arg(message_id);
-            }
-        }
-        if session.system {
-            command.arg("--system");
-        }
+        self.push_worker_args(&mut command, &worker_command, session)
+            .await?;
         if self.args.spawn_mode == SpawnMode::Direct {
             // If the broker runtime itself disappears, Tokio dropping the
             // reaper must not orphan a macOS worker outside our ownership.
@@ -4743,6 +4720,7 @@ mod tests {
             swarm_policy: None,
             workflow_agent_policy: None,
             delegation_launch: None,
+            initial_config_preferences: None,
         };
         let mut configuration = cowboy_provider_sdk::ConfigurationBehavior::AnthropicGatewayV1;
         assert_eq!(
@@ -4896,6 +4874,7 @@ mod tests {
                 swarm_policy: None,
                 workflow_agent_policy: None,
                 delegation_launch: None,
+                initial_config_preferences: None,
             },
         );
         broker
@@ -4985,6 +4964,7 @@ mod tests {
                 swarm_policy: None,
                 workflow_agent_policy: None,
                 delegation_launch: None,
+                initial_config_preferences: None,
             },
         );
         // An old launch is still in flight, so the reset has to wait for it.
@@ -5214,6 +5194,7 @@ mod tests {
             swarm_policy: None,
             workflow_agent_policy: None,
             delegation_launch: None,
+            initial_config_preferences: None,
         };
 
         let broker = Arc::new(broker);
@@ -5417,6 +5398,7 @@ mod tests {
                 swarm_policy: None,
                 workflow_agent_policy: None,
                 delegation_launch: None,
+                initial_config_preferences: None,
             },
         );
         let (tx, mut rx) = mpsc::unbounded_channel();
@@ -5529,6 +5511,7 @@ mod tests {
                 swarm_policy: None,
                 workflow_agent_policy: None,
                 delegation_launch: None,
+                initial_config_preferences: None,
             },
         );
         let (tx, _rx) = mpsc::unbounded_channel();
@@ -5706,6 +5689,7 @@ mod tests {
                     swarm_policy: None,
                     workflow_agent_policy: None,
                     delegation_launch: None,
+                    initial_config_preferences: None,
                 },
             );
             let (broker_end, worker_end) = UnixStream::pair().expect("worker socket pair");
@@ -5807,6 +5791,7 @@ mod tests {
             swarm_policy: None,
             workflow_agent_policy: None,
             delegation_launch: None,
+            initial_config_preferences: None,
         };
         broker.update_snapshot(
             WorkerSnapshot {
@@ -5888,6 +5873,7 @@ mod tests {
             swarm_policy: None,
             workflow_agent_policy: None,
             delegation_launch: None,
+            initial_config_preferences: None,
         };
         broker
             .sessions
@@ -7814,6 +7800,54 @@ mod tests {
     }
 
     #[test]
+    fn initial_config_preferences_do_not_fence_live_worker_adoption() {
+        let (broker, mut launch, mut rx) = reconnecting_worker_fixture();
+        let mut previous = launch.clone();
+        previous.initial_config_preferences = Some(
+            serde_json::from_value(serde_json::json!({
+                "model":"old", "reasoning_effort":"low"
+            }))
+            .unwrap(),
+        );
+        broker
+            .workers
+            .lock()
+            .get_mut(&launch.session_id)
+            .unwrap()
+            .snapshot
+            .launch = Some(previous.clone());
+        broker
+            .sessions
+            .lock()
+            .insert(launch.session_id.clone(), previous);
+        launch.initial_config_preferences = Some(
+            serde_json::from_value(serde_json::json!({
+                "model":"new", "reasoning_effort":"high"
+            }))
+            .unwrap(),
+        );
+        assert!(!broker.launch_adoption_changed(&launch));
+        let old_snapshot = broker.workers.lock()[&launch.session_id].snapshot.clone();
+        assert!(worker_launch::same_placement(
+            old_snapshot.launch.as_ref().unwrap(),
+            &launch
+        ));
+        broker
+            .sessions
+            .lock()
+            .insert(launch.session_id.clone(), launch);
+        let mut snapshot = old_snapshot;
+        snapshot.launch.as_mut().unwrap().initial_config_preferences = None;
+        assert!(broker.update_snapshot(snapshot, 1));
+        assert!(
+            broker.sessions.lock()["sess-1"]
+                .initial_config_preferences
+                .is_none()
+        );
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
     fn named_worker_snapshot_cannot_erase_or_replace_its_account() {
         for keep_declaration in [false, true] {
             for field in 0..6 {
@@ -8471,6 +8505,7 @@ mod tests {
                     swarm_policy: None,
                     workflow_agent_policy: None,
                     delegation_launch: None,
+                    initial_config_preferences: None,
                 },
             );
             broker.pin_fallback(session_id, "gen-1", "gen-2");
@@ -8544,6 +8579,7 @@ mod tests {
                 swarm_policy: None,
                 workflow_agent_policy: None,
                 delegation_launch: None,
+                initial_config_preferences: None,
             },
         );
         let (late_tx, _late_rx) = mpsc::unbounded_channel();
@@ -8638,6 +8674,7 @@ mod tests {
                 swarm_policy: None,
                 workflow_agent_policy: None,
                 delegation_launch: None,
+                initial_config_preferences: None,
             },
         );
         broker.sessions.lock().insert(
@@ -8668,6 +8705,7 @@ mod tests {
                 swarm_policy: None,
                 workflow_agent_policy: None,
                 delegation_launch: None,
+                initial_config_preferences: None,
             },
         );
         broker.pin_fallback("sess-fallback", "gen-1", "gen-2");
@@ -8787,6 +8825,7 @@ mod tests {
             swarm_policy: None,
             workflow_agent_policy: None,
             delegation_launch: None,
+            initial_config_preferences: None,
         };
         broker
             .sessions
@@ -8860,6 +8899,7 @@ mod tests {
                 swarm_policy: None,
                 workflow_agent_policy: None,
                 delegation_launch: None,
+                initial_config_preferences: None,
             })
             .await;
 
@@ -8941,6 +8981,7 @@ mod tests {
                 swarm_policy: None,
                 workflow_agent_policy: None,
                 delegation_launch: None,
+                initial_config_preferences: None,
             })
             .await;
 
@@ -9040,6 +9081,7 @@ mod tests {
                 swarm_policy: None,
                 workflow_agent_policy: None,
                 delegation_launch: None,
+                initial_config_preferences: None,
             })
             .await;
 
@@ -9120,6 +9162,7 @@ mod tests {
                 swarm_policy: None,
                 workflow_agent_policy: None,
                 delegation_launch: None,
+                initial_config_preferences: None,
             })
             .await;
 
@@ -9191,6 +9234,7 @@ mod tests {
                 swarm_policy: None,
                 workflow_agent_policy: None,
                 delegation_launch: None,
+                initial_config_preferences: None,
             },
         );
 
@@ -9268,6 +9312,7 @@ mod tests {
                 swarm_policy: None,
                 workflow_agent_policy: None,
                 delegation_launch: None,
+                initial_config_preferences: None,
             },
         );
         let (worker_tx, _worker_rx) = mpsc::unbounded_channel();
@@ -9872,6 +9917,7 @@ mod tests {
             swarm_policy: None,
             workflow_agent_policy: None,
             delegation_launch: None,
+            initial_config_preferences: None,
         };
 
         let replacement_exit = broker
@@ -10052,6 +10098,7 @@ mod tests {
                 swarm_policy: None,
                 workflow_agent_policy: None,
                 delegation_launch: None,
+                initial_config_preferences: None,
             },
         );
 
@@ -10146,6 +10193,7 @@ mod tests {
                 swarm_policy: None,
                 workflow_agent_policy: None,
                 delegation_launch: None,
+                initial_config_preferences: None,
             },
         );
         let (worker_tx, _worker_rx) = mpsc::unbounded_channel();
@@ -10303,6 +10351,7 @@ mod tests {
                 swarm_policy: None,
                 workflow_agent_policy: None,
                 delegation_launch: None,
+                initial_config_preferences: None,
             },
         );
     }
@@ -10619,6 +10668,7 @@ mod tests {
                     swarm_policy: None,
                     workflow_agent_policy: None,
                     delegation_launch: None,
+                    initial_config_preferences: None,
                 },
                 Some("gen-1".to_owned()),
             )
@@ -10682,6 +10732,7 @@ mod tests {
             swarm_policy: None,
             workflow_agent_policy: None,
             delegation_launch: None,
+            initial_config_preferences: None,
         };
 
         // A fresh launch never tries the Machine's previous generation.
@@ -10992,6 +11043,7 @@ mod tests {
             swarm_policy: None,
             workflow_agent_policy: None,
             delegation_launch: None,
+            initial_config_preferences: None,
         };
         broker
             .sessions
@@ -11309,6 +11361,7 @@ mod tests {
             swarm_policy: None,
             workflow_agent_policy: None,
             delegation_launch: None,
+            initial_config_preferences: None,
         };
         let old_launch_id = store.begin_bound_account_worker(&old_launch).unwrap();
 

@@ -419,6 +419,7 @@ impl RemoteRuntime {
             .filter_map(|worker| worker.launch.clone())
             .map(|mut session| {
                 session.adopt_only = true;
+                session.initial_config_preferences = None;
                 (session.session_id.clone(), session)
             })
             .collect();
@@ -928,6 +929,15 @@ impl RemoteRuntime {
                 .insert(session_id.clone());
             self.shared.config_sync_epochs.lock().remove(&session_id);
         }
+        // A cold launch carrying initial preferences may already apply them
+        // in its session request. Wait for the actual option snapshot rather
+        // than queueing redundant SetConfigOption RPCs ahead of it. The same
+        // startup fence and config sync still reconcile older workers/agents.
+        let defer_config_replay = session
+            .initial_config_preferences
+            .as_ref()
+            .is_some_and(|preferences| !preferences.is_empty())
+            && self.shared.config_startups.lock().contains(&session_id);
         // Recovery and reset own the replacement launch. An ordinary ensure
         // racing that command would try to adopt the old worker with the new
         // execution binding before the replacement has acknowledged readiness.
@@ -938,7 +948,9 @@ impl RemoteRuntime {
         // against a live or persisted options snapshot when one exists; a
         // truly fresh session has no snapshot yet, so its provider-authored
         // defaults are queued optimistically until ACP answers authoritatively.
-        queue_persisted_config_for_session(&self.shared, &session_id, false);
+        if !defer_config_replay {
+            queue_persisted_config_for_session(&self.shared, &session_id, false);
+        }
     }
 
     /// Revive a dormant session the client just opened. The Machine reports
@@ -1449,6 +1461,10 @@ impl RemoteRuntime {
                 .clone_from(&self.shared.desired_generation);
         }
         let session_id = session.session_id.clone();
+        let defer_config_replay = session
+            .initial_config_preferences
+            .as_ref()
+            .is_some_and(|preferences| !preferences.is_empty());
         let withdrawn = self.shared.pending.lock().cancel_unsent_hibernation(
             &session_id,
             &self.shared.sent.lock(),
@@ -1506,8 +1522,9 @@ impl RemoteRuntime {
             stop_cmd,
         );
         // Cross-version reloads must wait for the replacement's own option
-        // snapshot. Values accepted by the old release may have been removed.
-        if same_provider_release {
+        // snapshot. With a launch hint, even same-release reloading waits for
+        // that snapshot so it needn't set values the adapter already applied.
+        if same_provider_release && !defer_config_replay {
             queue_persisted_config_for_session(&self.shared, &session_id, true);
         }
         let _ = self.shared.notify.send(());
@@ -3923,6 +3940,7 @@ mod tests {
                 swarm_policy: None,
                 workflow_agent_policy: None,
                 delegation_launch: None,
+                initial_config_preferences: None,
             }),
             state: WorkerState::Busy,
             agent_session_id: Some("agent-1".to_owned()),
@@ -4476,6 +4494,163 @@ mod tests {
             commands[..prompt_index]
                 .iter()
                 .any(|command| matches!(command, CoreCommand::SetConfigOption { .. }))
+        );
+    }
+
+    #[tokio::test]
+    async fn initial_config_preferences_wait_for_native_result_before_replaying() {
+        for (model_applied, effort_applied) in [(true, true), (true, false), (false, false)] {
+            let hub = Hub::new();
+            hub.create_local_session(
+                "s".into(),
+                "codex".into(),
+                "/tmp".into(),
+                "test".into(),
+                crate::model::SessionOrigin::Web,
+                false,
+            );
+            hub.set_config_preference("s", "model".to_owned(), serde_json::json!("chosen"))
+                .unwrap();
+            hub.set_config_preference(
+                "s",
+                "reasoning_effort".to_owned(),
+                serde_json::json!("high"),
+            )
+            .unwrap();
+            let runtime = RemoteRuntime::for_test(hub.clone(), Vec::new());
+            let mut launch = snapshot("s").launch.unwrap();
+            launch.agent_session_id = None;
+            launch.initial_config_preferences =
+                hub.config_preferences("s").unwrap().as_object().cloned();
+            runtime.ensure(launch);
+            runtime.prompt(
+                "s",
+                vec![serde_json::json!({"type":"text","text":"first turn"})],
+                None,
+            );
+            let before = pending_wire_commands(&runtime).await;
+            assert!(
+                before
+                    .iter()
+                    .any(|command| matches!(command, CoreCommand::EnsureSession { .. }))
+            );
+            assert!(
+                !before.iter().any(|command| matches!(
+                    command,
+                    CoreCommand::SetConfigOption { .. } | CoreCommand::Prompt { .. }
+                )),
+                "{before:?}"
+            );
+            let mut worker = snapshot("s");
+            worker.state = WorkerState::Running;
+            worker.current_turn_id = None;
+            // No startup hint in the returned launch, including when an older
+            // Machine or worker ignored it. The actual configuration decides.
+            worker.config_options = Some(serde_json::json!([
+                {"id":"model", "currentValue": if model_applied {"chosen"} else {"default"},
+                    "options":[{"value":"default"},{"value":"chosen"}]},
+                {"id":"reasoning_effort", "currentValue": if effort_applied {"high"} else {"medium"},
+                    "options":[{"value":"medium"},{"value":"high"}]}
+            ]));
+            sync_config_for_worker(&runtime.shared, &worker);
+            let after = pending_wire_commands(&runtime).await;
+            let prompt = after
+                .iter()
+                .position(|command| matches!(command, CoreCommand::Prompt { .. }))
+                .unwrap();
+            let configs: Vec<_> = after
+                .iter()
+                .enumerate()
+                .filter_map(|(index, command)| match command {
+                    CoreCommand::SetConfigOption {
+                        config_id, value, ..
+                    } => Some((index, config_id.as_str(), value)),
+                    _ => None,
+                })
+                .collect();
+            let expected: Vec<_> = [
+                (!model_applied).then_some(("model", serde_json::json!("chosen"))),
+                (!effort_applied).then_some(("reasoning_effort", serde_json::json!("high"))),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            let actual: Vec<_> = configs
+                .iter()
+                .map(|(_, id, value)| (*id, (*value).clone()))
+                .collect();
+            assert_eq!(actual, expected);
+            assert!(configs.iter().all(|(index, ..)| *index < prompt));
+        }
+    }
+
+    #[tokio::test]
+    async fn initial_config_preferences_never_mismatch_a_live_launch_or_require_a_new_protocol() {
+        let hub = Hub::new();
+        hub.create_local_session(
+            "s".into(),
+            "codex".into(),
+            "/tmp".into(),
+            "test".into(),
+            crate::model::SessionOrigin::Web,
+            false,
+        );
+        let mut worker = snapshot("s");
+        worker.state = WorkerState::Running;
+        worker.current_turn_id = None;
+        worker.launch.as_mut().unwrap().initial_config_preferences =
+            hub.config_preferences("s").unwrap().as_object().cloned();
+        hub.set_config_preference("s", "model".into(), serde_json::json!("next-model"))
+            .unwrap();
+        let runtime = RemoteRuntime::for_test(hub.clone(), vec![worker.clone()]);
+        runtime.connect_for_test();
+        let mut launch = worker.launch.clone().unwrap();
+        launch.initial_config_preferences = None;
+        let minimum_protocol = launch.minimum_protocol();
+        launch.initial_config_preferences =
+            hub.config_preferences("s").unwrap().as_object().cloned();
+        assert_ne!(
+            launch.initial_config_preferences,
+            worker.launch.as_ref().unwrap().initial_config_preferences
+        );
+        assert_eq!(launch.minimum_protocol(), minimum_protocol);
+        runtime
+            .shared
+            .protocol
+            .store(minimum_protocol, Ordering::Release);
+        assert!(command_supported(
+            &runtime.shared,
+            &CoreCommand::EnsureSession {
+                session: launch.clone()
+            }
+        ));
+        assert!(hub.matches_runtime_snapshot_binding(&worker));
+        assert!(snapshot_satisfies_ensure(&worker, &launch));
+
+        // Changed owner preferences do not make an ordinary ensure a reset.
+        runtime.ensure_current_mcp_plan(launch);
+        assert!(
+            runtime
+                .pending_for_test()
+                .iter()
+                .all(|command| !matches!(command, CoreCommand::StopSession { .. }))
+        );
+        acknowledge_pending_ensure_from_snapshot(&runtime.shared, &worker);
+        assert!(
+            !runtime
+                .pending_for_test()
+                .iter()
+                .any(|command| matches!(command, CoreCommand::EnsureSession { .. }))
+        );
+        assert_eq!(
+            runtime.worker_snapshot("s").unwrap().worker_epoch,
+            worker.worker_epoch
+        );
+        // Adoption caches must not resurrect the launch-time preferences.
+        assert!(
+            runtime.shared.declarations.lock()["s"]
+                .initial_config_preferences
+                .is_none()
         );
     }
 
@@ -7841,6 +8016,7 @@ mod tests {
                 swarm_policy: None,
                 workflow_agent_policy: None,
                 delegation_launch: None,
+                initial_config_preferences: None,
             }),
             state: WorkerState::Running,
             agent_session_id: Some("ag-1".to_owned()),

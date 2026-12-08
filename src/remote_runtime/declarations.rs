@@ -10,6 +10,9 @@ pub(super) fn update_declaration(shared: &Shared, worker: &WorkerSnapshot) -> Op
     }
     let mut session = worker.launch.clone()?;
     session.adopt_only = true;
+    // Reports describe the running worker, not the current desired startup
+    // preferences. Recovery can reconcile against Hub preferences after open.
+    session.initial_config_preferences = None;
     // A worker never reports its session-extension switches, and the Machine
     // may fill a report from its own stale declaration. The session's current
     // ones win, as any relaunch declares them; an ordinary launch records no
@@ -74,6 +77,8 @@ pub(super) fn snapshot_satisfies_ensure(worker: &WorkerSnapshot, session: &Start
     let Some(launch) = worker.launch.as_ref() else {
         return false;
     };
+    // initial_config_preferences is deliberately absent: changing a runtime
+    // option is not a change to the worker's launch identity.
     if launch.cwd != session.cwd
         || launch.execution_binding != session.execution_binding
         || launch.mcp_plan != session.mcp_plan

@@ -1494,6 +1494,7 @@ mod crashed_drain_tests {
                 swarm_policy: None,
                 workflow_agent_policy: None,
                 delegation_launch: None,
+                initial_config_preferences: None,
             }),
             state: WorkerState::Crashed,
             agent_session_id: None,
