@@ -4,6 +4,8 @@
 use super::*;
 use std::os::fd::AsFd as _;
 
+pub(super) mod auth;
+
 pub(super) fn is_retainable_non_browser_kind(kind: cowboy_plugin_sdk::PluginKind) -> bool {
     matches!(
         kind,
@@ -179,7 +181,7 @@ fn classify_generation_kind_inner(
 /// Atomically rename `generations/name` to a fresh non-colliding tombstone
 /// inside `generations` using `RENAME_NOREPLACE` (Linux) or existence check
 /// plus retry on `EEXIST`/`ENOTEMPTY`.
-fn rename_to_unique_tombstone(generations: &Path, name: &str) -> Result<PathBuf> {
+pub(super) fn rename_to_unique_tombstone(generations: &Path, name: &str) -> Result<PathBuf> {
     let dir = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
@@ -476,112 +478,6 @@ impl MachinePluginStore {
         };
         self.retire_artifact_cache_locked();
         browsers
-    }
-
-    pub(super) fn retire_auth_generations_blocking(
-        &self,
-        provider_id: &str,
-        referenced: BTreeSet<u64>,
-        grace: Duration,
-    ) -> Result<AuthRetention> {
-        ensure!(
-            self.account_id.is_default(),
-            "credential generation retention is limited to the default account"
-        );
-        validate_plugin_id(provider_id)?;
-        self.operations.ensure_unfenced(provider_id)?;
-        let mut outcome = AuthRetention {
-            provider_id: provider_id.to_owned(),
-            ..AuthRetention::default()
-        };
-        let root = self.auth_provider_root(provider_id);
-        let runtime = root.join("runtime/generations");
-        let materialized = root.join("materialized/generations");
-        let Some(runtime_current) = read_link_name(&root.join("runtime/current"))
-            .and_then(|name| name.parse::<u64>().ok())
-            .filter(|generation| runtime.join(generation.to_string()).is_dir())
-        else {
-            return Ok(outcome);
-        };
-        let mut keep = referenced;
-        keep.insert(runtime_current);
-        keep.extend(
-            read_link_name(&root.join("materialized/current"))
-                .and_then(|name| name.parse::<u64>().ok()),
-        );
-        if let Some(envelope) = self.latest_auth_envelope(provider_id)? {
-            keep.insert(envelope.auth_generation);
-        }
-        let now = SystemTime::now();
-        let mut candidates = BTreeSet::new();
-        for directory in [&runtime, &materialized] {
-            if !directory.is_dir() {
-                continue;
-            }
-            for entry in fs::read_dir(directory)? {
-                let entry = entry?;
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if let Some(interrupted) = name.strip_prefix(RETIRED_GENERATION_PREFIX) {
-                    ensure!(
-                        interrupted.parse::<u64>().is_ok(),
-                        "invalid retired credential generation"
-                    );
-                    remove_projection::remove(&entry.path())?;
-                    continue;
-                }
-                let Ok(generation) = name.parse::<u64>() else {
-                    continue;
-                };
-                if generation == 0 || generation.to_string() != name || !entry.file_type()?.is_dir()
-                {
-                    continue;
-                }
-                let metadata = entry.metadata()?;
-                let changed_at = SystemTime::UNIX_EPOCH
-                    + Duration::from_secs(
-                        u64::try_from(std::os::unix::fs::MetadataExt::ctime(&metadata))
-                            .unwrap_or_default(),
-                    );
-                let changed = metadata.modified().unwrap_or(now).max(changed_at);
-                if now.duration_since(changed).unwrap_or_default() < grace {
-                    keep.insert(generation);
-                }
-                candidates.insert(generation);
-            }
-        }
-        // The two newest generations cover a launch admitted on the previous
-        // current generation while a refresh advanced the Machine after the
-        // Controller's snapshot.
-        keep.extend(candidates.iter().rev().take(2).copied());
-        keep.extend(live_auth_homes(&runtime));
-        for generation in candidates {
-            if keep.contains(&generation) {
-                outcome.retained.push(generation);
-                continue;
-            }
-            // Runtime first: a materialization without its runtime copy is
-            // still a valid immutable source, never the reverse.
-            for directory in [&runtime, &materialized] {
-                let path = directory.join(generation.to_string());
-                if !path.exists() {
-                    continue;
-                }
-                let tombstone = directory.join(format!("{RETIRED_GENERATION_PREFIX}{generation}"));
-                fs::rename(&path, &tombstone).with_context(|| {
-                    format!("retiring credential generation {}", path.display())
-                })?;
-                outcome.freed_bytes = outcome.freed_bytes.saturating_add(tree_bytes(&tombstone));
-                remove_projection::remove(&tombstone)
-                    .with_context(|| format!("removing {}", tombstone.display()))?;
-            }
-            outcome.retired.push(generation);
-        }
-        for directory in [&runtime, &materialized] {
-            if !outcome.retired.is_empty() && directory.is_dir() {
-                fs::File::open(directory)?.sync_all()?;
-            }
-        }
-        Ok(outcome)
     }
 }
 

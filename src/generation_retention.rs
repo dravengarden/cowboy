@@ -143,6 +143,62 @@ pub struct AuthOutcome {
     pub freed_bytes: u64,
 }
 
+/// Separate from `AUTH_ADAPTER` so a Machine built before named-account
+/// retention can continue serving the default-account request unchanged.
+pub const NAMED_ACCOUNT_AUTH_ADAPTER: &str = "provider-account-auth-generation-retention";
+
+/// The Controller's admission snapshot. A native profile below this floor
+/// can be superseded; an unknown or pending login never grants that authority.
+/// The Machine still checks its own profiles and replica before retiring any.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum NativeAuthRetention {
+    KeepAll,
+    ActiveNative { generation: u64 },
+    Portable { generation: u64 },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NamedAccountAuthRequest {
+    pub provider_id: String,
+    pub account_id: crate::provider_account::ProviderAccountId,
+    /// Unpurged Session pins, including the admission snapshot's generation.
+    pub referenced: BTreeSet<u64>,
+    pub native: NativeAuthRetention,
+}
+
+impl NamedAccountAuthRequest {
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        !self.account_id.is_default()
+            && self.referenced.len() <= MAX_REFERENCED
+            && !self.referenced.contains(&0)
+            && match self.native {
+                NativeAuthRetention::KeepAll => true,
+                NativeAuthRetention::ActiveNative { generation }
+                | NativeAuthRetention::Portable { generation } => {
+                    generation > 0 && self.referenced.contains(&generation)
+                }
+            }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NamedAccountAuthOutcome {
+    pub provider_id: String,
+    pub account_id: crate::provider_account::ProviderAccountId,
+    /// Generations in the runtime/materialized lineage.
+    pub retired: Vec<u64>,
+    pub retained: Vec<u64>,
+    /// Native profiles are a separate lineage, even where a portable
+    /// generation was allocated above the last native login.
+    pub native_retired: Vec<u64>,
+    pub native_retained: Vec<u64>,
+    pub freed_bytes: u64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -158,6 +214,35 @@ mod tests {
         assert!(!request(vec![0, 3]).is_valid());
         let too_many: Vec<u64> = (1..=u64::try_from(MAX_REFERENCED).unwrap() + 1).collect();
         assert!(!request(too_many).is_valid());
+    }
+
+    #[test]
+    fn named_auth_request_requires_a_named_scope_and_pinned_admission_floor() {
+        let mut request = NamedAccountAuthRequest {
+            provider_id: "antigravity".into(),
+            account_id: "11111111-1111-4111-8111-111111111111".parse().unwrap(),
+            referenced: BTreeSet::from([1, 8]),
+            native: NativeAuthRetention::Portable { generation: 8 },
+        };
+        assert!(request.is_valid());
+        let value = serde_json::to_value(&request).unwrap();
+        assert!(serde_json::from_value::<AuthRequest>(value.clone()).is_err());
+        let mut unknown = value.clone();
+        unknown["unexpected"] = true.into();
+        assert!(serde_json::from_value::<NamedAccountAuthRequest>(unknown).is_err());
+        assert_eq!(
+            serde_json::from_value::<NamedAccountAuthRequest>(value).unwrap(),
+            request
+        );
+        request.referenced.remove(&8);
+        assert!(!request.is_valid());
+        request.native = NativeAuthRetention::KeepAll;
+        assert!(request.is_valid());
+        request.referenced.insert(0);
+        assert!(!request.is_valid());
+        request.referenced.remove(&0);
+        request.account_id = crate::provider_account::ProviderAccountId::default();
+        assert!(!request.is_valid());
     }
 
     #[test]

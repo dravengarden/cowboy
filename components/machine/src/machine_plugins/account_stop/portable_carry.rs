@@ -137,6 +137,38 @@ fn compute_projected_inputs_digest(
 }
 
 impl MachinePluginStore {
+    /// Retention must also pin the generation of the last *completed*
+    /// reconciliation, which can precede replica-current after interruption.
+    /// An unreadable marker is not evidence that its projection is disposable.
+    pub(in super::super) fn reconciled_auth_generation(
+        &self,
+        provider_id: &str,
+    ) -> Result<Option<u64>> {
+        let root = self.auth_provider_root(provider_id).join("runtime");
+        let metadata = match super::super::native_identity::read_login_file(
+            &root,
+            RECONCILED_ENVELOPE_FILE,
+            16 * 1024,
+        ) {
+            Ok(bytes) => serde_json::from_slice::<ReconciledEnvelopeMetadata>(&bytes)?,
+            Err(error)
+                if error.chain().any(|cause| {
+                    cause
+                        .downcast_ref::<std::io::Error>()
+                        .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound)
+                }) =>
+            {
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
+        ensure!(
+            metadata.auth_generation > 0,
+            "invalid reconciled auth generation"
+        );
+        Ok(Some(metadata.auth_generation))
+    }
+
     pub(in super::super) fn reconciled_envelope_matches(
         &self,
         provider_id: &str,

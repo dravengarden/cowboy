@@ -1,6 +1,8 @@
 //! Long-running Controller tasks: the store writer, prompt dispatcher,
 //! lifecycle incidents, component convergence and generation retention.
 
+mod auth_retention;
+pub use auth_retention::retire_auth_generations;
 mod clear_settlement;
 pub use clear_settlement::CLEAR_OUTCOME_UNKNOWN;
 mod dispatch;
@@ -922,70 +924,6 @@ async fn clear_context(store: &Store, write: &StoreWrite) -> anyhow::Result<()> 
     }
 }
 
-/// Ask one Machine to retire each active Provider's credential generations
-/// that no session pins. A Machine without the adapter refuses the request;
-/// that is expected until it is upgraded and only logged at debug level.
-pub async fn retire_auth_generations(
-    state: &AppState,
-    machine: &crate::machine_protocol::MachineSummary,
-    referenced: &HashMap<(String, String), BTreeSet<u64>>,
-) {
-    let providers = machine.plugins.iter().filter(|plugin| {
-        plugin.plugin_kind == cowboy_plugin_sdk::PluginKind::AgentProvider
-            && plugin.state == crate::machine_protocol::PluginInstallationState::Active
-            && plugin.auth_generation.is_some()
-    });
-    for plugin in providers {
-        let mut pinned = referenced
-            .get(&(machine.id.clone(), plugin.plugin_id.clone()))
-            .cloned()
-            .unwrap_or_default();
-        // A session registered after the reference snapshot is admitted on
-        // the generation current in this Machine snapshot; keep it even if a
-        // refresh advances the Machine before that session launches.
-        pinned.extend(plugin.auth_generation);
-        let request = crate::generation_retention::AuthRequest {
-            provider_id: plugin.plugin_id.clone(),
-            referenced: pinned,
-        };
-        if !request.is_valid() {
-            tracing::warn!(machine = %machine.id, provider = %request.provider_id, "skipping invalid credential retention request");
-            continue;
-        }
-        let Ok(payload) = serde_json::to_value(&request) else {
-            continue;
-        };
-        match state
-            .machine_control
-            .adapter_request(
-                &machine.id,
-                crate::generation_retention::AUTH_ADAPTER,
-                payload,
-            )
-            .await
-            .and_then(|value| {
-                serde_json::from_value::<crate::generation_retention::AuthOutcome>(value)
-                    .map_err(|error| error.to_string())
-            }) {
-            Ok(outcome) if !outcome.retired.is_empty() => tracing::info!(
-                machine = %machine.id,
-                provider = %plugin.plugin_id,
-                retired = outcome.retired.len(),
-                retained = outcome.retained.len(),
-                freed_bytes = outcome.freed_bytes,
-                "retired unreferenced Provider credential generations"
-            ),
-            Ok(_) => {}
-            Err(error) => tracing::debug!(
-                machine = %machine.id,
-                provider = %plugin.plugin_id,
-                %error,
-                "Provider credential generation retention unavailable"
-            ),
-        }
-    }
-}
-
 /// Run a retention pass every `plugins.generation_retention_interval`, and an
 /// extra pass for one Device as soon as its available disk falls below the
 /// watermark it declared, at most once per `plugins.urgent_retention_cooldown`.
@@ -1281,28 +1219,7 @@ pub async fn generation_retention_pass(state: &AppState, only: Option<&str>) {
             }
         }
     }
-    // Credential generations pinned by every unpurged session row joined with
-    // the Hub (a session not yet persisted); an unreadable store skips
-    // credential retention for this pass.
-    let hub_auth = referenced_auth_generations(&state.hub.session_list());
-    let auth_referenced = match store.session_auth_generations().await {
-        Ok(stored) => {
-            let mut referenced = hub_auth;
-            for (machine_id, provider, generation) in stored {
-                if let Ok(generation) = u64::try_from(generation) {
-                    referenced
-                        .entry((machine_id, provider))
-                        .or_default()
-                        .insert(generation);
-                }
-            }
-            Some(referenced)
-        }
-        Err(error) => {
-            tracing::warn!(%error, "skipping Provider credential generation retention");
-            None
-        }
-    };
+    let auth_referenced = auth_retention::snapshot(state, store, &machines).await;
     // An unreadable uninstall ledger only skips uninstalled-Plugin cleanup.
     let unfinished_uninstalls = match store.unfinished_plugin_uninstalls().await {
         Ok(pairs) => Some(pairs),
@@ -1333,6 +1250,12 @@ pub async fn generation_retention_pass(state: &AppState, only: Option<&str>) {
             })
             .map(|plugin| (plugin.plugin_id.clone(), plugin.plugin_kind))
             .collect();
+        // Retire superseded native profiles before Plugin generations so
+        // their old executable pins can be released in the same pass.
+        if let Some(auth_referenced) = &auth_referenced {
+            auth_retention::retire_named(state, &machine, &auth_referenced.named).await;
+            retire_auth_generations(state, &machine, &auth_referenced.default).await;
+        }
         for (plugin_id, plugin_kind) in retainable {
             // Forward all known session pins for (machine, plugin_id) even if
             // the slot was reinstalled under a non-Agent kind, so soft-deleted
@@ -1342,9 +1265,6 @@ pub async fn generation_retention_pass(state: &AppState, only: Option<&str>) {
                 .cloned()
                 .unwrap_or_default();
             retire_plugin_generation(state, &machine.id, plugin_id, plugin_kind, pinned).await;
-        }
-        if let Some(auth_referenced) = &auth_referenced {
-            retire_auth_generations(state, &machine, auth_referenced).await;
         }
         if let Some(unfinished) = &unfinished_uninstalls {
             retire_uninstalled_generations(state, &machine.id, &referenced, unfinished).await;
