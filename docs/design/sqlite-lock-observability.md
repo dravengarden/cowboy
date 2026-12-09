@@ -1,6 +1,7 @@
 # SQLite lock observability (`sqlite-observe`)
 
-Status: design, phase 1 (observe only). Owner: Matrix Controller store.
+Status: design rev 2 (after design review round 1), phase 1 (observe only).
+Owner: Matrix Controller store.
 
 ## Problem
 
@@ -20,149 +21,283 @@ Hawk and OVH Machine connections were torn down, and an in-flight prompt was
 retained as a draft.
 
 The existing evidence only shows **waiters**. Nothing records which
-transaction **holds** the single SQLite write lock, for how long, or what
-each waiter queued behind. This design adds that evidence with negligible
-overhead. It deliberately changes no locking behaviour; remediation (narrower
-transactions, a single-writer queue, decoupling the Machine connection from
-runtime back-pressure) is a later phase chosen from the data.
+transaction **holds** the single SQLite write lock, for how long, what it did
+while holding it, or what each waiter queued behind. This design adds that
+evidence with negligible overhead and **no change to locking behaviour**.
+Remediation (narrower transactions, a single-writer queue, decoupling the
+Machine connection from runtime back-pressure) is a later phase chosen from
+the data.
 
 ## Goals
 
-1. Attribute write-lock **hold** time to a transaction origin.
+1. Attribute write-lock **hold** time to a transaction origin, with a
+   breakdown (statement count, SQL execution time, idle time).
 2. Measure write-lock **wait** time per waiter and name the holder it waited
    behind.
-3. Per-statement execution time grouped by SQL template.
-4. WAL growth, database/WAL size, free pages, pool size/idle.
-5. Hot-path overhead < 1 µs per statement, < 2 % on a write micro-benchmark.
-6. Retained log volume ≈ 1–2 MiB/day in steady state, hard-capped during
+3. Make pool saturation, `SQLITE_BUSY`/`SQLITE_BUSY_SNAPSHOT` failures and
+   slow read-only statements visible.
+4. Hot-path overhead < 1 µs per statement, < 2 % on a write micro-benchmark.
+5. Bounded local volume: ≤ 2 MiB/day steady state, hard daily caps during
    incidents.
-7. Standard OpenTelemetry output only, so Clio ingests and queries it without
-   a proprietary SDK.
+6. Standard OpenTelemetry data model, so Clio can read it without a
+   proprietary SDK.
 
 Non-goals: changing busy semantics, transaction scopes or pool size; logging
-bound parameter values; per-statement log records.
+bound parameter values; per-statement log records; exporting to
+VictoriaMetrics.
 
-## Mechanism
+## Crate and safety boundary
 
-A reusable crate `components/sqlite-observe` (no Matrix types) installs native
-SQLite hooks on each connection from `SqlitePoolOptions::after_connect` using
-the connection's raw handle (`lock_handle().as_raw_handle()`). An adapter for
-rusqlite connections uses the same core. Every pool that opens the main
-database (`components/store/src/store/sqlite.rs::connect`) is instrumented;
-other SQLite pools (plugin storage, logs store) may opt in later.
+A new crate `components/sqlite-observe` owns all FFI. It is the only crate
+with `#![allow(unsafe_code)]` (documented exception to the workspace
+`unsafe_code = "deny"`), pins `libsqlite3-sys` to the version sqlx already
+links (bundled), and exposes only safe APIs. Every `extern "C"` callback body
+is wrapped in `std::panic::catch_unwind`; a caught panic disables observation
+for that connection and never unwinds into SQLite.
 
-| Hook | Use |
-|---|---|
-| `sqlite3_trace_v2(SQLITE_TRACE_STMT \| SQLITE_TRACE_PROFILE \| SQLITE_TRACE_CLOSE)` | STMT: when `sqlite3_stmt_readonly()==0` and `sqlite3_get_autocommit()==0` and no hold is open on this connection, open a hold (start time, origin fingerprint). PROFILE: statement duration (ns) into the fingerprint's histogram; an autocommit write's PROFILE time is also a hold. CLOSE: free per-connection state. |
-| `sqlite3_commit_hook` / `sqlite3_rollback_hook` | Close the open hold; record hold duration under the origin fingerprint. Commit hook always returns 0 (never vetoes). |
-| `sqlite3_busy_handler` (replaces `busy_timeout(15s)`) | Count waits and wait time. Reproduces SQLite's built-in `sqliteDefaultBusyCallback` schedule exactly (delays 1,2,5,10,15,20,25,25,25,50,50,100 ms, then 100 ms, total limit 15 s) so lock behaviour is unchanged. |
-| `sqlite3_wal_hook` | WAL frames per commit. Must return `SQLITE_OK` and must not checkpoint; if a WAL hook is already used (auto-checkpoint uses it), chain to `sqlite3_wal_autocheckpoint` semantics or skip this hook — see Open questions. |
+Hooks are installed from `SqlitePoolOptions::after_connect` on the main
+database pool (`components/store/src/store/sqlite.rs::connect`) through
+`conn.lock_handle().await?.as_raw_handle()`. Other SQLite pools may opt in
+later.
 
-### Holder attribution
+### Per-connection state and lifetime
 
-A process-global "current writer" slot (`AtomicU64` connection id plus an
-`AtomicU64` fingerprint and start time, written with a seqlock or packed
-fields) is set when a hold opens and cleared when it closes. A waiter's busy
-handler reads the slot on its first retry and keeps it for its wait record,
-yielding "waited W ms behind fingerprint F held since T". Only the main
-database file shares one slot; each database path gets its own slot.
+State is `Arc<ConnState>` shared by the SQLite callbacks (raw pointer from
+`Arc::into_raw`) and a pool registry used by the snapshotter. All fields the
+snapshotter reads are atomics. Teardown:
+
+- `SQLITE_TRACE_CLOSE`: guarded by an `AtomicBool closed` (repeat close calls,
+  e.g. after an `SQLITE_BUSY` close, are no-ops). It clears every raw hook
+  installed by this crate (`sqlite3_trace_v2`, `sqlite3_busy_handler`,
+  `sqlite3_rollback_hook` → NULL; legal under SQLite's recursive
+  `db->mutex`), CAS-clears the holder slot if this connection owns it, and
+  only then drops the callbacks' `Arc` reference. Because the rollback hook is
+  cleared before `sqlite3RollbackAll` runs during close, no callback can
+  observe freed state.
+- The registry holds a `Weak<ConnState>`; the snapshotter skips dead entries.
+
+## Busy handling (behaviour-preserving)
+
+`sqlite3_busy_handler` replaces `busy_timeout(15s)`. The handler reproduces
+SQLite's `sqliteDefaultBusyCallback` exactly: the same delay table
+(1, 2, 5, 10, 15, 20, 25, 25, 25, 50, 50, 100 ms, then 100 ms) and the same
+**count-based** cumulative planned-sleep limit (`totals[count]`), not wall
+clock, so retry counts match SQLite.
+
+The timeout is a per-connection `AtomicU32` (default 15 000 ms). Because a
+custom busy handler makes `PRAGMA busy_timeout` read 0 and a later
+`PRAGMA busy_timeout = N` reinstalls SQLite's default handler, **no code may
+issue `PRAGMA busy_timeout` on an observed connection**. The one existing user,
+`components/store/src/store/managed_calls/wait_observation.rs` (save → 250 ms →
+restore), is changed to a scoped guard
+`sqlite_observe::BusyTimeoutGuard::new(&mut conn, 250ms)` that stores and
+restores the atomic. If a connection is not observed (instrumentation failed),
+the guard falls back to the current PRAGMA path. A test asserts that after the
+guard drops, the handler is still the observing handler with 15 s.
+
+The handler adds the time it actually slept to the current statement's
+`busy_wait_ns` and, on **every** retry, samples the holder slot, keeping the
+holder observed for the longest cumulative wait.
+
+## Hold/wait state machine
+
+SQLite hook order matters: `SQLITE_TRACE_STMT` fires at `OP_Init`, before
+`OP_Transaction` takes the WAL write lock; `BEGIN IMMEDIATE` only clears
+autocommit after locking; `sqlite3_commit_hook` runs before the WAL write,
+fsync (`synchronous=FULL`) and lock release. Therefore:
+
+- `TRACE_STMT` never opens a hold. It records a monotonic `Instant` start,
+  resets `busy_wait_ns`, and hashes `sqlite3_sql(stmt)` into the current
+  fingerprint.
+- `TRACE_PROFILE` (statement finished; SQLite's own ns value is ignored,
+  elapsed comes from the monotonic start), with `exec = elapsed - busy_wait`:
+  - If no hold is open and `sqlite3_txn_state(db, "main") == SQLITE_TXN_WRITE`,
+    open a hold with `start = now - exec` (lock acquired after the wait),
+    `origin = origin label or this fingerprint`, and publish the holder slot.
+    This covers `BEGIN IMMEDIATE` and the first write of a deferred
+    transaction.
+  - If a hold is open, add `stmt_count += 1`, `sql_exec_ns += exec`,
+    `last_fingerprint = fp`.
+  - If a hold is open and `sqlite3_txn_state(db, "main") != SQLITE_TXN_WRITE`
+    (the statement was `COMMIT`/`ROLLBACK`, which completes after the WAL
+    write, fsync and lock release), close the hold: `hold = now - start`,
+    record it, and CAS-clear the holder slot only if
+    `slot.conn_id == self.conn_id`.
+  - Autocommit write (no hold open, transaction state none after the
+    statement, `!sqlite3_stmt_readonly`): record `hold = exec` under its
+    fingerprint. It is not published in the holder slot (it already finished);
+    its waiters still see the longest-observed holder or "unknown/autocommit".
+  - Waits: if `busy_wait > 0`, record a wait with the longest-observed holder.
+- `rollback_hook` and `TRACE_CLOSE` are fallbacks that close an open hold.
+- `sqlite3_commit_hook` and `sqlite3_wal_hook` are not used.
+
+Idle-in-transaction time is `hold - sql_exec_ns`; a large value means the hold
+spanned Rust `.await`s or pool waits, not SQL work.
+
+### Busy failures and slow reads
+
+`TRACE_PROFILE` reads `sqlite3_extended_errcode(db)`; `SQLITE_BUSY`,
+`SQLITE_BUSY_SNAPSHOT` (deferred read→write upgrade, which bypasses the busy
+handler) and `SQLITE_BUSY_TIMEOUT` are counted per fingerprint. Any statement
+with `exec > 1 s` (including read-only `SELECT`s) produces an outlier record,
+so disabling sqlx's slow-statement log loses nothing.
+
+### Holder slot
+
+One slot per database file: three `AtomicU64` (conn id, fingerprint,
+start ns) written under a seqlock (`AtomicU64` sequence, odd while writing);
+readers retry on torn reads. Publishing happens only from the connection that
+confirmed `SQLITE_TXN_WRITE`, so at most one writer owns it.
+
+## Attribution
 
 ### Fingerprints
 
-`sqlite3_sql()` returns the template with `?N` placeholders and no bound
-values. Fingerprint = 64-bit hash of the template; summary = first ~70
-normalised characters (the same shape sqlx already prints). The hash is cached
-per prepared-statement pointer (sqlx caches prepared statements), so hashing
-happens once per statement, not per execution. An optional task-local origin
-label (`sqlite_observe::origin("provider_accounts::renewals", fut)`) overrides
-the first-write fingerprint as the hold origin when present; call sites adopt
-it incrementally.
+Fingerprint = 64-bit fast non-cryptographic hash (e.g. `rapidhash`) of
+`sqlite3_sql(stmt)` (the template with `?N` placeholders, no bound values),
+computed directly in `TRACE_STMT` (~20–50 ns for 100–300 bytes). No
+pointer-keyed cache, so no ABA misattribution when sqlx evicts or SQLite
+finalizes statements. The ~70-byte normalised summary is copied into a fixed
+`[u8; 80]` buffer in the per-connection fingerprint table the first time a
+fingerprint is seen (published with an `AtomicU8` empty/writing/ready state).
 
-### Hot path
+### Origin labels
 
-Callbacks run on sqlx's per-connection worker thread. They only read the
-monotonic clock and update per-connection, single-writer counters
-(fixed-bucket log₂ histograms in a pre-allocated table keyed by fingerprint,
-capacity 256, overflow into "other"). No allocation, no locks, no I/O in a
-callback. A Tokio task snapshots connection tables every 60 s (export every 5 min) via atomics or a
-per-connection swap buffer and merges them.
+sqlx runs SQLite on a dedicated OS thread per connection and enters the
+caller's `tracing::Span` there; Tokio task-locals do not cross. Origins
+therefore use tracing: `sqlite_observe::origin("provider_accounts::renewals",
+fut)` instruments `fut` with a span carrying the label, and a small
+`tracing_subscriber::Layer` (registered in `src/logs/capture.rs`, not subject
+to the `EnvFilter`) maintains a thread-local `&'static str` origin stack in
+`on_enter`/`on_exit`. Callbacks read the top of that stack. Phase 1 labels the
+`provider_accounts` transactions that share the
+`UPDATE provider_account_registries SET revision=revision` first write, plus
+the machine status writers.
 
-## Output (standard OTel)
+## Hot path
 
-Names follow OpenTelemetry DB semantic conventions where they exist
-(`db.system.name="sqlite"`, `db.namespace` = database file stem,
-`db.query.summary` = summary). All histograms are delta temporality.
+Callbacks do: two monotonic clock reads, one hash, `Relaxed` adds into
+pre-allocated `AtomicU64` log₂ histogram buckets in a 256-slot per-connection
+fingerprint table (overflow → slot "other"), and seqlock writes for the
+holder slot. No allocation, no locks, no I/O, no `tracing` calls. Outlier
+candidates are written into a per-connection bounded lock-free ring (64
+fixed-size entries; overwrite counted as dropped). A Tokio task every 60 s
+drains rings and `swap(0, AcqRel)`s the buckets.
 
-Every 5 min, global (no fingerprint attribute; empty histograms are skipped):
+## Output and pipeline
 
-- `sqlite.lock.wait.duration` (histogram, s)
-- `sqlite.lock.hold.duration` (histogram, s)
-- `db.client.operation.duration` (histogram, s)
-- `sqlite.wal.frames` (sum), `sqlite.busy.timeouts` (sum)
-- gauges: `sqlite.db.size`, `sqlite.wal.size`, `sqlite.freelist.pages`,
-  `db.client.connection.count{state=used|idle}`
+### Local only
 
-Every 5 min, per fingerprint, **only** for fingerprints that in the interval
-had a wait > 50 ms or a hold > 100 ms, top 20 by total hold+wait time:
-the same three histograms with `db.query.summary` and `sqlite.fingerprint`.
+The Controller's OTLP egress (`src/metrics_egress.rs`) admits only
+`cowboy.client.*`/`cowboy.wait_cache.*` and is not changed. These records are
+written **only** to the Controller's local evidence store (`src/logs`), like
+frontend performance data, and are read via `matrix logs` and
+`diagnostics.*`. Required pipeline changes:
 
-Outlier log records (`event = sqlite.lock.outlier`), emitted when a hold
-exceeds 500 ms or a wait exceeds 1 s, with holder and waiter fingerprints,
-summaries, durations, connection ids and origin labels. Token bucket: 30 per
-minute, 500 per day; drops are counted in `sqlite.outlier.dropped`.
+- `src/logs/data.rs`: an `Entry::metric` constructor for delta Histogram,
+  delta Sum and Gauge points (OTel protobuf body, same schema as client
+  aggregate rows).
+- `src/logs/capture.rs`: a direct submission API used by the snapshotter, so
+  nothing goes through the tracing `LogLayer` (which drops non-`cowboy`
+  targets and unregistered fields).
+- `matrix logs metrics` learns to aggregate OTLP histogram rows (bucket sums,
+  p50/p95 from buckets); it currently reports `duration_count=0` for
+  histogram metrics.
 
-sqlx's own slow-statement WARN (full SQL text, waiter only) is disabled for the
-instrumented pool (`log_slow_statements(LevelFilter::Off, …)`), replaced by the
-outlier records.
+### Instruments (delta temporality for all Sums and Histograms)
 
-Size budget (Matrix local log store rows ≈ 0.5–0.7 KiB per point): global
-≈ 9 points × 288 intervals/day ≈ 1.3–1.8 MiB/day; per-fingerprint points are
-emitted only during contention; outliers ≤ 500/day (≈ 0.5 MiB). Target steady
-state ≤ 2 MiB/day, incident ceiling ≈ 3 MiB/day. The Controller store keeps
-7 days / 128 MiB. In-process aggregation still runs every 60 s so a 5 min
-export loses no samples.
+Global, every 5 min, skipped when empty:
+
+- `sqlite.lock.wait.duration` (histogram, `s`)
+- `sqlite.lock.hold.duration` (histogram, `s`)
+- `db.client.operation.duration` (histogram, `s`)
+- `sqlite.busy.errors` (sum, `{error}`, attribute `sqlite.error` =
+  `busy|busy_snapshot|busy_timeout`)
+- `sqlite.outlier.dropped` (sum, `{event}`)
+- `db.client.connection.count` (gauge, `{connection}`,
+  `db.client.connection.state=used|idle`, `db.client.connection.pool.name`)
+- `db.client.connection.saturated` (sum, `s`): seconds in the interval with
+  zero idle connections, from a 1 s in-process sampler (pool `size()` and
+  `num_idle()`), plus `db.client.connection.max_used` (gauge)
+- `sqlite.db.size`, `sqlite.wal.size` (gauge, `By`, from `fs::metadata`),
+  `sqlite.freelist.pages` (gauge, `{page}`, `PRAGMA freelist_count` from the
+  snapshotter's own short read)
+
+Common attributes: `db.system.name=sqlite`, `db.namespace` (file stem).
+
+Per fingerprint, every 5 min, only fingerprints with wait > 50 ms, hold
+> 100 ms or a busy error in the interval: top **5** by hold + wait, wait and
+hold histograms only, attributes `db.query.summary`, `sqlite.fingerprint`,
+`sqlite.origin`.
+
+Outlier log records, `event = sqlite.lock.outlier`, when hold > 500 ms,
+wait > 1 s or exec > 1 s: kind, holder and waiter fingerprints, summaries and
+origins, `hold_ms`, `wait_ms`, `exec_ms`, `stmt_count`, `sql_exec_ms`,
+`idle_ms`, `last_fingerprint`, error code, connection ids.
+
+sqlx slow-statement logging is turned off for the observed pool in the same
+release that makes the outlier path live.
+
+### Volume
+
+Rows are ≈ 0.5–0.7 KiB each. Global: ≤ 13 rows × 288 intervals ≈ 1.8–2.6 MiB
+per day worst case, typically less because empty histograms are skipped.
+Hard daily caps enforced by the snapshotter, counted in
+`sqlite.outlier.dropped`: per-fingerprint rows ≤ 1 500/day (≈ 1 MiB),
+outlier records ≤ 500/day and ≤ 30/min (≈ 0.4 MiB). Worst case ≈ 4 MiB/day,
+≈ 28 MiB over the 7-day / 128 MiB store.
 
 ## Clio and Matrix integration
 
-- Records flow through the Controller's existing OTel pipeline into the local
-  log store and, when configured, to `clio serve` via OTLP. No Clio code
-  changes are required to ingest them.
-- Clio repository: document the `sqlite.*` names in `docs/otel-mapping.md` and
-  add a "SQLite contention" recipe to `docs/runbook.md`
-  (`clio query … --contains sqlite.lock.outlier`, `clio agg` by
-  `db.query.summary`). Clio still ships no client SDK.
-- Matrix: add a `sqlite` section to `diagnostics.observability_overview`
-  (top holders/waiters for the window, outlier count, dropped count) and a
-  step to the built-in `perf` skill: check SQLite lock contention before
-  attributing slow confirmations or Machine disconnects to the network.
+- Clio stays SDK-free. Its repository documents the `sqlite.*` names and the
+  local-store row shape in `docs/otel-mapping.md`, and adds a "SQLite
+  contention" recipe to `docs/runbook.md` that reads the evidence through
+  `matrix logs query/metrics` (or `clio query --file` on an export). Nothing is
+  pushed to `clio serve` in phase 1.
+- Matrix adds a `sqlite` section to `diagnostics.observability_overview`
+  (top holders by origin, top waiters, busy errors, pool saturation seconds,
+  outlier/dropped counts) and a step to the built-in `perf` skill: check
+  SQLite contention before attributing slow confirmations or Machine
+  disconnects to the network.
 
 ## Verification
 
-- Unit tests: hold opens on first write inside a transaction and closes on
-  commit and rollback; read-only transactions never open a hold; autocommit
-  writes record a hold; busy handler delay schedule and 15 s limit equal
-  SQLite's default (deterministic, fake clock); holder slot names the holder
-  for a waiter on a second connection; no bound values appear in output;
-  fingerprint table overflow goes to "other"; token bucket caps outliers.
-- Integration test: two connections, one holds `BEGIN IMMEDIATE` for 300 ms,
-  the other waits; assert one wait record naming the holder fingerprint.
-- Overhead: a 100 000-statement insert/update benchmark with and without hooks;
-  require < 2 % difference (record numbers in the PR).
-- Volume: a simulated 24 h of steady traffic stays ≤ 2 MiB in the local store.
+- FFI tests on real bundled SQLite, deterministic where timing matters:
+  - busy handler delay table and count-based limit equal SQLite's default;
+    retry count identical to `busy_timeout(15000)` for the same contention;
+  - `BusyTimeoutGuard` restores the observing handler and 15 s; a static test
+    rejects `PRAGMA busy_timeout` in store code outside the guard fallback;
+  - `BEGIN IMMEDIATE` opens a hold at the BEGIN statement; a deferred
+    transaction opens at its first write; read-only transactions never open;
+    the hold closes after COMMIT and after ROLLBACK and includes the commit;
+  - a waiter on a second connection records wait ≈ holder's remaining time
+    and names the holder; a waiter that fails with `SQLITE_BUSY` is counted
+    and never becomes a holder;
+  - `SQLITE_BUSY_SNAPSHOT` is counted;
+  - idle-in-transaction (sleep between statements) is reported as `idle_ms`;
+  - closing connections with an open transaction never touches freed state
+    (stress test closing 1 000 connections mid-transaction);
+  - an origin label propagates through sqlx's worker thread;
+  - no bound values appear in any output; caps and ring overflow are counted.
+- Overhead: 100 000-statement insert/update benchmark, hooks on vs off,
+  < 2 % (numbers in the PR).
+- Volume: simulated 24 h of steady and contended traffic stays within caps.
 - Full gate: `nix develop -c just check-compact`.
 
 ## Rollout
 
-Ship as a Controller release. Behaviour is unchanged by construction; the
-busy-handler replacement is the one semantic risk and is covered by the
-schedule test. Observe one day of production traffic, then choose phase 2.
+Controller release. Lock behaviour is unchanged by construction; the busy
+handler and the `wait_observation.rs` guard are the semantic risks and are
+covered by the tests above. If `after_connect` instrumentation fails, the
+connection keeps sqlx's normal `busy_timeout` and is counted as unobserved.
+Observe one day of production traffic, then choose phase 2.
 
-## Open questions
+## Decisions from review round 1
 
-- Whether `sqlite3_wal_hook` can be installed without displacing WAL
-  auto-checkpointing (SQLite implements auto-checkpoint through the WAL hook).
-  If it cannot be chained safely, skip the WAL hook and sample WAL file size
-  instead.
-- Whether sqlx exposes a stable way to install `trace_v2` and the busy handler
-  on its connections, or whether raw FFI through `libsqlite3-sys` is required
-  (it is already linked via bundled SQLite).
+- No `sqlite3_wal_hook` (it would displace SQLite's auto-checkpoint hook);
+  WAL size is sampled from the filesystem.
+- No `sqlite3_commit_hook`; hold close is detected via `sqlite3_txn_state`
+  after the statement completes.
+- No pointer-keyed fingerprint cache.
+- Origins propagate via tracing spans, not task-locals.
+- No VictoriaMetrics or `clio serve` egress in phase 1.
