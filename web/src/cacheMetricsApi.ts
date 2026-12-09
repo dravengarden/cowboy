@@ -161,6 +161,7 @@ export interface SessionCacheMetricsResponse {
   capabilities: CacheCapabilitiesView;
   strategy: SessionCacheStrategyView;
   idle_ms?: number | null;
+  model_idle_ms?: number | null;
   context_used?: number | null;
   context_stale?: boolean;
   active_turn?: boolean;
@@ -169,17 +170,11 @@ export interface SessionCacheMetricsResponse {
   cache_impact_policy?: OptionCacheImpactPolicy | undefined;
 }
 
-export function accountCacheMetricsUrl(
-  accountId: string,
-  window: CacheMetricsWindow,
-): string {
+export function accountCacheMetricsUrl(accountId: string, window: CacheMetricsWindow): string {
   return `/api/provider-accounts/${encodeURIComponent(accountId)}/cache-metrics?window=${encodeURIComponent(window)}`;
 }
 
-export function sessionCacheMetricsUrl(
-  sessionId: string,
-  limit = 25,
-): string {
+export function sessionCacheMetricsUrl(sessionId: string, limit = 25): string {
   return `/api/sessions/${encodeURIComponent(sessionId)}/cache-metrics?limit=${limit}`;
 }
 
@@ -207,10 +202,7 @@ export async function fetchSessionCacheMetrics(
   return (await response.json()) as SessionCacheMetricsResponse;
 }
 
-export function formatCompactTokens(
-  tokens: number | null | undefined,
-  saturated = false,
-): string {
+export function formatCompactTokens(tokens: number | null | undefined, saturated = false): string {
   if (tokens === null || tokens === undefined || !Number.isFinite(tokens) || tokens < 0) {
     return "Not reported";
   }
@@ -257,9 +249,7 @@ export function formatIdleGap(ms: number | null | undefined): string {
  * exact 2-way (`cached read` + `uncached input`) split while reporting
  * partial writes separately in MetricFacts.
  */
-export function buildDisjointCacheSegments(
-  totals: CacheMetricsTotals,
-): MetricSegment[] {
+export function buildDisjointCacheSegments(totals: CacheMetricsTotals): MetricSegment[] {
   if (
     totals.totals_saturated === true ||
     totals.observed_cache_turns <= 0 ||
@@ -312,10 +302,12 @@ export function formatStrategySummary(strategy: SessionCacheStrategyView): strin
     const label = rollover.restriction.toLowerCase().includes("native fork")
       ? "Idle renewal excluded for native fork"
       : "Idle renewal disabled by host policy";
-    parts.push(
-      rollover.enabled ? `${label} (inherited preference on)` : label,
-    );
-  } else if (rollover.enabled && rollover.idle_minutes !== null && rollover.min_context_tokens !== null) {
+    parts.push(rollover.enabled ? `${label} (inherited preference on)` : label);
+  } else if (
+    rollover.enabled &&
+    rollover.idle_minutes !== null &&
+    rollover.min_context_tokens !== null
+  ) {
     const idle =
       rollover.idle_minutes % 60 === 0
         ? `${rollover.idle_minutes / 60}h`

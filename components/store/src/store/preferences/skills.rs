@@ -288,7 +288,7 @@ impl DelegationSkillConfig {
             .all(|tier| valid_tier(tier, Purpose::Delegation, &self.explicit_only))
             && valid_slugs(&self.keep_in_planner)
             && self.quota_min_remaining_percent <= 100
-            && (1..=8).contains(&self.default_max_parallel)
+            && (1..=12).contains(&self.default_max_parallel)
             && AVAILABILITY_FALLBACKS.contains(&self.availability_fallback.as_str())
             && POST_DELIVERY_REVIEWS.contains(&self.post_delivery_review.as_str())
             && self
@@ -653,7 +653,7 @@ pub(super) mod tests {
                 "/delegation/executors/simple",
                 json!([candidate("codex", "luna", "medium")]),
             ),
-            ("/delegation/default_max_parallel", json!(9)),
+            ("/delegation/default_max_parallel", json!(13)),
             ("/delegation/availability_fallback", json!("anything")),
         ] {
             let mut input = defaults.clone();
@@ -665,6 +665,7 @@ pub(super) mod tests {
         assert!(!valid_patch(&unknown));
         assert!(!valid_patch(&json!({"owner":"other"})));
         let mut allowed = defaults;
+        allowed["delegation"]["default_max_parallel"] = json!(12);
         allowed["review"]["tiers"]["routine"] = json!([candidate("antigravity", "opus", "high")]);
         allowed["review"]["tiers"]["analysis"] = json!([
             candidate("antigravity", "sonnet", "high"),
