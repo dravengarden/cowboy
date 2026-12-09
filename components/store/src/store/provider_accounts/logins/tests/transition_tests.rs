@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 use super::*;
+use crate::store::observed_sql as sql;
 
 #[allow(clippy::too_many_lines)] // One lifecycle fixture shared by both database backends.
 pub async fn contract(store: &Store, old: &NativeCompletion, meta: &crate::model::SessionMeta) {
@@ -273,12 +274,12 @@ async fn commit_contract(
     let query = "SELECT status,agent_session_id,provider_behavior FROM sessions WHERE id=$1";
     let (status, native_id, behavior): (String, Option<String>, serde_json::Value) =
         match &store.backend {
-            StorageBackend::Postgres(db) => sqlx::query_as(query)
+            StorageBackend::Postgres(db) => sql::query_as(query)
                 .bind(&intent.request.session_id)
                 .fetch_one(&db.pool)
                 .await
                 .unwrap(),
-            StorageBackend::Sqlite(db) => sqlx::query_as(query)
+            StorageBackend::Sqlite(db) => sql::query_as(query)
                 .bind(&intent.request.session_id)
                 .fetch_one(&db.pool)
                 .await

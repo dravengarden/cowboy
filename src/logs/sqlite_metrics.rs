@@ -25,9 +25,18 @@ fn histogram(name: &str, d: &Distribution, attrs: Vec<KeyValue>, start: u64, end
     if d.count() == 0 {
         return;
     }
-    let bounds = (0..BUCKETS - 1)
-        .map(|i| ((1u64 << (i + 1)) - 1) as f64 / 1e9)
-        .collect();
+    // Merge empty finite buckets into the next nonempty bucket. OTLP
+    // permits arbitrary explicit boundaries; occupied upper bounds and
+    // the +Inf bucket are unchanged, with considerably less stored data.
+    let mut bounds = Vec::new();
+    let mut counts = Vec::new();
+    for (i, count) in d.buckets.iter().take(BUCKETS - 1).enumerate() {
+        if *count > 0 {
+            bounds.push(((1u64 << (i + 1)) - 1) as f64 / 1e9);
+            counts.push(*count);
+        }
+    }
+    counts.push(d.buckets.get(BUCKETS - 1).copied().unwrap_or_default());
     submit_local_metric(Metric {
         name: name.into(),
         unit: "s".into(),
@@ -39,7 +48,7 @@ fn histogram(name: &str, d: &Distribution, attrs: Vec<KeyValue>, start: u64, end
                 time_unix_nano: end,
                 count: d.count(),
                 sum: Some(d.sum_ns as f64 / 1e9),
-                bucket_counts: d.buckets.clone(),
+                bucket_counts: counts,
                 explicit_bounds: bounds,
                 ..Default::default()
             }],
@@ -125,31 +134,66 @@ impl Caps {
             self.minute_outliers = 0;
         }
     }
-    fn persist(&self) -> bool {
-        self.path
-            .as_ref()
-            .is_none_or(|p| super::storage::atomic_json(p, self).is_ok())
+    fn reserve(&mut self, wanted: usize, outlier: bool) -> usize {
+        if wanted == 0 {
+            return 0;
+        }
+        let path = self.path.clone();
+        // Serialize reload + reservation + atomic replacement, including across
+        // controller processes. Refuse admission on lock/storage uncertainty.
+        let _lock = if let Some(path) = &path {
+            use std::os::unix::fs::OpenOptionsExt;
+            let lock_path = path.with_extension("lock");
+            let Ok(lock) = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(lock_path)
+            else {
+                return 0;
+            };
+            if super::storage::private(&path.with_extension("lock"), false).is_err()
+                || fs2::FileExt::try_lock_exclusive(&lock).is_err()
+            {
+                return 0;
+            }
+            let mut fresh = Self::load(path.clone());
+            fresh.advance(self.minute.saturating_mul(60_000));
+            *self = fresh;
+            Some(lock)
+        } else {
+            None
+        };
+        let count = if outlier {
+            let n = wanted
+                .min(30usize.saturating_sub(self.minute_outliers))
+                .min(500usize.saturating_sub(self.outliers));
+            self.minute_outliers += n;
+            self.outliers += n;
+            n
+        } else {
+            let n = wanted.min(1500usize.saturating_sub(self.fingerprints));
+            self.fingerprints += n;
+            n
+        };
+        if count > 0
+            && path
+                .as_ref()
+                .is_none_or(|p| super::storage::atomic_json(p, self).is_ok())
+        {
+            count
+        } else {
+            0
+        }
     }
     fn reserve_outliers(&mut self, wanted: usize) -> usize {
-        let count = wanted
-            .min(30usize.saturating_sub(self.minute_outliers))
-            .min(500usize.saturating_sub(self.outliers));
-        self.minute_outliers += count;
-        self.outliers += count;
-        if count > 0 && self.persist() {
-            count
-        } else {
-            0
-        }
+        self.reserve(wanted, true)
     }
     fn reserve_fingerprints(&mut self, wanted: usize) -> usize {
-        let count = wanted.min(1500usize.saturating_sub(self.fingerprints));
-        self.fingerprints += count;
-        if count > 0 && self.persist() {
-            count
-        } else {
-            0
-        }
+        self.reserve(wanted, false)
     }
 }
 #[derive(Default)]
@@ -394,16 +438,19 @@ pub(crate) fn overview(
     let mut truncated = false;
     let mut available = false;
     let deadline = std::time::Instant::now() + Duration::from_secs(2);
-    let pages = |event: &str| -> anyhow::Result<(Vec<super::data::Entry>, bool)> {
+    let mut issues = std::collections::BTreeSet::new();
+    let mut pages = |event: &str| -> anyhow::Result<(Vec<super::data::Entry>, bool)> {
         let mut q = query(event);
         let mut items = Vec::new();
         let mut partial = false;
         loop {
             let remaining = deadline.saturating_duration_since(std::time::Instant::now());
             if remaining.is_zero() || items.len() >= 4000 {
+                issues.insert("sqlite_query_budget_exhausted".to_owned());
                 return Ok((items, true));
             }
             let page = store.query_with_deadline(&q, remaining.min(Duration::from_millis(190)))?;
+            issues.extend(page.coverage.issues);
             partial |= page.coverage.truncated && page.next_cursor.is_none();
             items.extend(page.items);
             q.after = page.next_cursor;
@@ -478,6 +525,19 @@ pub(crate) fn overview(
     truncated |= partial;
     available |= !items.is_empty();
     result.insert("outliers".into(), json!(items.len()));
+    // A pool gauge proves observation even in a quiet interval.
+    let (pool, partial) = pages("db.client.connection.count")?;
+    available |= !pool.is_empty();
+    truncated |= partial;
+    if result["dropped"].as_f64().unwrap_or_default() > 0.0 {
+        issues.insert("sqlite_outliers_dropped".into());
+    }
+    if result["unobserved"].as_f64().unwrap_or_default() > 0.0 {
+        issues.insert("sqlite_connections_unobserved".into());
+    }
+    let complete = available && !truncated && issues.is_empty();
+    result.insert("coverage_issues".into(), json!(issues));
+    result.insert("complete".into(), json!(complete));
     result.insert("available".into(), json!(available));
     result.insert("truncated".into(), json!(truncated));
     Ok(json!(result))
@@ -503,27 +563,167 @@ mod tests {
     }
 
     #[test]
-    fn sqlite_observe_daily_caps() {
-        let mut caps = Caps::default();
-        let mut export_intervals = 0usize;
-        for minute in 0..1440u64 {
-            caps.advance((minute * 60_000) as i64);
-            assert!(caps.reserve_outliers(64) <= 30);
-            if minute.is_multiple_of(5) {
-                caps.reserve_fingerprints(10);
-                export_intervals += 1;
-            }
-        }
-        assert_eq!(caps.outliers, 500);
-        assert_eq!(caps.fingerprints, 1500);
-        // Worst-case bounded rows, with the design's conservative 0.7 KiB
-        // estimate. Steady traffic has three histograms and six gauges.
-        assert_eq!(export_intervals, 288);
-        assert!((9 * export_intervals) * 700 < 2 * 1024 * 1024);
+    fn sqlite_observe_overview_reports_incomplete_quiet_evidence() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = super::super::SqliteStore::open(dir.path().join("logs"), true).unwrap();
+        let entries = super::super::capture::collect_local_entries(|| {
+            number(
+                "db.client.connection.count",
+                "{connection}",
+                1,
+                attrs("matrix"),
+                0,
+                1,
+                false,
+            )
+        });
+        let now = entries[0].observed_ms;
+        store.append(&entries, now).unwrap();
+        let result = overview(&store, now - 1000, now + 1000).unwrap();
+        assert_eq!(result["available"], true);
+        assert_eq!(result["complete"], false);
         assert!(
-            (13 * export_intervals + caps.fingerprints + caps.outliers) * 700 < 4 * 1024 * 1024
+            result["coverage_issues"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v == "requested_window_precedes_retained_evidence")
         );
-        caps.advance(86_400_000);
-        assert_eq!(caps.outliers, 0);
+    }
+    #[test]
+    fn sqlite_observe_concurrent_caps_reserve_once() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("caps.json");
+        let mut a = Caps::load(path.clone());
+        let mut b = Caps::load(path);
+        a.advance(60000);
+        b.advance(60000);
+        assert_eq!(a.reserve_outliers(30), 30);
+        assert_eq!(b.reserve_outliers(30), 0);
+        assert_eq!(b.reserve_fingerprints(1500), 1500);
+        assert_eq!(a.reserve_fingerprints(1500), 0);
+    }
+    #[test]
+    fn sqlite_observe_daily_caps() {
+        use super::super::capture::collect_local_entries;
+        for incident in [false, true] {
+            let mut caps = Caps::default();
+            let entries = collect_local_entries(|| {
+                let mut interval = Interval::default();
+                for minute in 0..1440u64 {
+                    caps.advance((minute * 60_000) as i64);
+                    let distribution = Distribution {
+                        buckets: {
+                            let mut b = vec![0; BUCKETS];
+                            b[26] = 1;
+                            b
+                        },
+                        sum_ns: 80_000_000,
+                    };
+                    let rows = (0..5)
+                        .map(|i| Row {
+                            fingerprint: i + 1,
+                            summary: "UPDATE table SET value = ?".into(),
+                            origin: "provider_accounts::renewals".into(),
+                            wait: distribution.clone(),
+                            hold: distribution.clone(),
+                            exec: distribution.clone(),
+                            interesting: incident,
+                            timed_out: u64::from(incident),
+                            ..Default::default()
+                        })
+                        .collect();
+                    let outliers = if incident {
+                        (0..64)
+                            .map(|_| sqlite_observe::Outlier {
+                                kind: "hold",
+                                connection: 1,
+                                fingerprint: 123,
+                                summary: "UPDATE table SET value = ?".into(),
+                                origin: "provider_accounts::renewals".into(),
+                                holder_connection: 2,
+                                holder_fingerprint: 222,
+                                holder_start_ns: 100,
+                                holder_summary:
+                                    "UPDATE provider_account_registries SET revision = revision"
+                                        .into(),
+                                holder_origin: "provider_accounts::renewals".into(),
+                                hold_ms: 1000.0,
+                                wait_ms: 0.0,
+                                exec_ms: 1.0,
+                                stmt_count: 3,
+                                sql_exec_ms: 1.0,
+                                idle_ms: 999.0,
+                                last_fingerprint: 444,
+                                busy_timeout: false,
+                                error_code: None,
+                            })
+                            .collect()
+                    } else {
+                        vec![]
+                    };
+                    interval.add(
+                        Snapshot {
+                            namespace: "matrix".into(),
+                            rows,
+                            outliers,
+                            busy: u64::from(incident),
+                            busy_snapshot: u64::from(incident),
+                            sample: sqlite_observe::PoolSample {
+                                used: 2,
+                                idle: 10,
+                                saturated: u64::from(incident),
+                                max_used: 2,
+                                db_bytes: Some(100000),
+                                wal_bytes: Some(10000),
+                                freelist: Some(2),
+                            },
+                            ..Default::default()
+                        },
+                        &mut caps,
+                    );
+                    if (minute + 1).is_multiple_of(5) {
+                        std::mem::take(&mut interval).export(
+                            "matrix",
+                            &mut caps,
+                            minute.saturating_sub(4) * 60_000_000_000,
+                            (minute + 1) * 60_000_000_000,
+                        );
+                    }
+                }
+            });
+            // Measure actual protobufs and bodies stored in the evidence DB,
+            // not an assumed per-row size. Append through the real store too.
+            let bytes: usize = entries
+                .iter()
+                .map(|e| e.protobuf.len() + e.body.len())
+                .sum();
+            let root = tempfile::tempdir().unwrap();
+            let dir = root.path().join("logs");
+            let store = super::super::SqliteStore::open(dir.clone(), true).unwrap();
+            for chunk in entries.chunks(256) {
+                store.append(chunk, now_ms()).unwrap();
+            }
+            let physical: u64 = std::fs::read_dir(&dir)
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .filter(|e| e.file_name().to_string_lossy().starts_with("otel-"))
+                .map(|e| e.metadata().unwrap().len())
+                .sum();
+            eprintln!(
+                "SQLite volume incident={incident}: {} rows, {bytes} serialized bytes, {physical} physical bytes",
+                entries.len()
+            );
+            assert_eq!(caps.outliers, if incident { 500 } else { 0 });
+            assert_eq!(caps.fingerprints, if incident { 1500 } else { 0 });
+            assert!(
+                bytes
+                    < if incident {
+                        4 * 1024 * 1024
+                    } else {
+                        2 * 1024 * 1024
+                    }
+            );
+        }
     }
 }

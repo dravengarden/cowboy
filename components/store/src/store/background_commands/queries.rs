@@ -1,6 +1,7 @@
 //! PostgreSQL and SQLite query implementations for `background_commands`
 //! and `background_command_notices`.
 
+use crate::store::observed_sql as sql;
 use anyhow::Result;
 
 use super::types::{
@@ -140,7 +141,7 @@ macro_rules! bg_impl {
                 &self,
                 req: AdmitBackgroundCommand,
             ) -> Result<AdmitBackgroundCommandOutcome> {
-                let mut tx = self.pool.begin_with($begin_sql).await?;
+                let mut tx = sql::begin_with(&self.pool, $begin_sql).await?;
 
                 let session_sql = concat!(
                     "SELECT id FROM sessions WHERE id = $1 AND ",
@@ -148,12 +149,12 @@ macro_rules! bg_impl {
                     " IS NULL AND trashed_at_ms IS NULL",
                     $for_share
                 );
-                let session_ok: Option<String> = sqlx::query_scalar(session_sql)
+                let session_ok: Option<String> = sql::query_scalar(session_sql)
                     .bind(&req.session_id)
                     .fetch_optional(&mut *tx)
                     .await?;
                 if session_ok.is_none() {
-                    tx.rollback().await?;
+                    sql::rollback(tx).await?;
                     return Ok(AdmitBackgroundCommandOutcome::Refused {
                         code: "session_unavailable",
                         message: "session does not exist or is deleted".to_owned(),
@@ -164,14 +165,14 @@ macro_rules! bg_impl {
                     "SELECT {BG_COLS} FROM background_commands \
                      WHERE session_id = $1 AND operation_id = $2"
                 );
-                if let Some(existing) = sqlx::query_as::<_, BgRow>(&replay_sql)
+                if let Some(existing) = sql::query_as::<_, BgRow>(&replay_sql)
                     .bind(&req.session_id)
                     .bind(&req.operation_id)
                     .fetch_optional(&mut *tx)
                     .await?
                 {
                     let record = existing.decode()?;
-                    tx.commit().await?;
+                    sql::commit(tx).await?;
                     if record.args_hash == req.args_hash {
                         return Ok(AdmitBackgroundCommandOutcome::Replayed(record));
                     }
@@ -182,7 +183,7 @@ macro_rules! bg_impl {
                     });
                 }
 
-                let clear_gen: i64 = sqlx::query_scalar(
+                let clear_gen: i64 = sql::query_scalar(
                     "SELECT generation FROM session_widget_clears WHERE session_id = $1",
                 )
                 .bind(&req.session_id)
@@ -192,7 +193,7 @@ macro_rules! bg_impl {
                 if let Some(expected) = req.expected_clear_generation
                     && expected != clear_gen
                 {
-                    tx.rollback().await?;
+                    sql::rollback(tx).await?;
                     return Ok(AdmitBackgroundCommandOutcome::Refused {
                         code: "session_cleared",
                         message: "session transcript was cleared".to_owned(),
@@ -206,7 +207,7 @@ macro_rules! bg_impl {
                 )
                 .await?
                 {
-                    tx.rollback().await?;
+                    sql::rollback(tx).await?;
                     return Ok(refusal);
                 }
 
@@ -218,12 +219,12 @@ macro_rules! bg_impl {
                 )
                 .await?
                 {
-                    tx.rollback().await?;
+                    sql::rollback(tx).await?;
                     return Ok(refusal);
                 }
 
                 let inserted = Self::insert_admitted_tx(&mut tx, &req, clear_gen).await?;
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok(AdmitBackgroundCommandOutcome::Admitted(inserted))
             }
 
@@ -245,7 +246,7 @@ macro_rules! bg_impl {
                              0, FALSE, $11, $12, $11) \
                      RETURNING {BG_COLS}"
                 );
-                sqlx::query_as::<_, BgRow>(&insert_sql)
+                sql::query_as::<_, BgRow>(&insert_sql)
                     .bind(&req.command_id)
                     .bind(&req.session_id)
                     .bind(&req.owner_user_id)
@@ -271,7 +272,7 @@ macro_rules! bg_impl {
                 if provider_account_id.is_empty() {
                     return Ok(None);
                 }
-                let locked = sqlx::query(
+                let locked = sql::query(
                     "UPDATE provider_account_registries SET revision = revision \
                      WHERE owner_user_id = $1",
                 )
@@ -284,7 +285,7 @@ macro_rules! bg_impl {
                         message: "provider account registry unavailable".to_owned(),
                     }));
                 }
-                let raw_registry: String = sqlx::query_scalar(
+                let raw_registry: String = sql::query_scalar(
                     "SELECT value FROM provider_account_registries WHERE owner_user_id = $1",
                 )
                 .bind(owner_user_id)
@@ -304,7 +305,7 @@ macro_rules! bg_impl {
                     "SELECT state FROM provider_account_controls WHERE account_id = $1",
                     $for_share
                 );
-                let ctrl_state: Option<String> = sqlx::query_scalar(ctrl_sql)
+                let ctrl_state: Option<String> = sql::query_scalar(ctrl_sql)
                     .bind(provider_account_id)
                     .fetch_optional(&mut **tx)
                     .await?;
@@ -325,7 +326,7 @@ macro_rules! bg_impl {
                 owner_user_id: &str,
                 now_ms: i64,
             ) -> Result<Option<AdmitBackgroundCommandOutcome>> {
-                let sess_active: i64 = sqlx::query_scalar(
+                let sess_active: i64 = sql::query_scalar(
                     "SELECT COUNT(*) FROM background_commands \
                      WHERE session_id = $1 AND state IN ('starting', 'running', 'stopping')",
                 )
@@ -340,7 +341,7 @@ macro_rules! bg_impl {
                         ),
                     }));
                 }
-                let owner_active: i64 = sqlx::query_scalar(
+                let owner_active: i64 = sql::query_scalar(
                     "SELECT COUNT(*) FROM background_commands \
                      WHERE owner_user_id = $1 AND state IN ('starting', 'running', 'stopping')",
                 )
@@ -356,7 +357,7 @@ macro_rules! bg_impl {
                     }));
                 }
                 let hour_ago = now_ms.saturating_sub(3_600_000);
-                let hourly: i64 = sqlx::query_scalar(
+                let hourly: i64 = sql::query_scalar(
                     "SELECT COUNT(*) FROM background_commands \
                      WHERE session_id = $1 AND created_at_ms >= $2",
                 )
@@ -390,7 +391,7 @@ macro_rules! bg_impl {
                     "(updated_at_ms + 1, $4) \
                      WHERE command_id = $1 AND state = 'starting'"
                 );
-                let res = sqlx::query(sql)
+                let res = sql::query(sql)
                     .bind(command_id)
                     .bind(started_at_ms)
                     .bind(deadline_ms)
@@ -412,7 +413,7 @@ macro_rules! bg_impl {
                      RETURNING {BG_COLS}",
                     $max_fn
                 );
-                sqlx::query_as::<_, BgRow>(&sql)
+                sql::query_as::<_, BgRow>(&sql)
                     .bind(command_id)
                     .bind(now_ms)
                     .fetch_optional(&self.pool)
@@ -425,17 +426,17 @@ macro_rules! bg_impl {
                 &self,
                 settle: SettleBackgroundCommand,
             ) -> Result<Option<BackgroundCommandRecord>> {
-                let mut tx = self.pool.begin_with($begin_sql).await?;
+                let mut tx = sql::begin_with(&self.pool, $begin_sql).await?;
                 let select_sql = format!(
                     "SELECT {BG_COLS} FROM background_commands WHERE command_id = $1{}",
                     $for_update
                 );
-                let Some(existing) = sqlx::query_as::<_, BgRow>(&select_sql)
+                let Some(existing) = sql::query_as::<_, BgRow>(&select_sql)
                     .bind(&settle.command_id)
                     .fetch_optional(&mut *tx)
                     .await?
                 else {
-                    tx.commit().await?;
+                    sql::commit(tx).await?;
                     return Ok(None);
                 };
                 let existing = existing.decode()?;
@@ -451,16 +452,16 @@ macro_rules! bg_impl {
                              RETURNING {BG_COLS}",
                             $max_fn
                         );
-                        let updated = sqlx::query_as::<_, BgRow>(&upgrade_sql)
+                        let updated = sql::query_as::<_, BgRow>(&upgrade_sql)
                             .bind(&settle.command_id)
                             .bind(settle.now_ms)
                             .fetch_one(&mut *tx)
                             .await?
                             .decode()?;
-                        tx.commit().await?;
+                        sql::commit(tx).await?;
                         return Ok(Some(updated));
                     }
-                    tx.commit().await?;
+                    sql::commit(tx).await?;
                     return Ok(Some(existing));
                 }
 
@@ -468,7 +469,7 @@ macro_rules! bg_impl {
                 if settle.enqueue_notice {
                     Self::enqueue_notice_tx(&mut tx, &updated, &settle).await?;
                 }
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok(Some(updated))
             }
 
@@ -496,7 +497,7 @@ macro_rules! bg_impl {
                      RETURNING {BG_COLS}",
                     $max_fn, $max_fn
                 );
-                sqlx::query_as::<_, BgRow>(&update_sql)
+                sql::query_as::<_, BgRow>(&update_sql)
                     .bind(&settle.command_id)
                     .bind(settle.state.as_str())
                     .bind(settle.cleanup_state.as_str())
@@ -517,7 +518,7 @@ macro_rules! bg_impl {
                 updated: &BackgroundCommandRecord,
                 settle: &SettleBackgroundCommand,
             ) -> Result<()> {
-                let current_gen: i64 = sqlx::query_scalar(
+                let current_gen: i64 = sql::query_scalar(
                     "SELECT generation FROM session_widget_clears WHERE session_id = $1",
                 )
                 .bind(&updated.session_id)
@@ -534,7 +535,7 @@ macro_rules! bg_impl {
                     settle.notice_text.as_deref().unwrap_or(""),
                     NOTICE_TEXT_MAX_BYTES,
                 );
-                sqlx::query(
+                sql::query(
                     "INSERT INTO background_command_notices \
                      (completion_id, command_id, parent_session_id, clear_generation, state, \
                       reason, notice_text, created_at_ms, updated_at_ms) \
@@ -566,7 +567,7 @@ macro_rules! bg_impl {
                     "(updated_at_ms + 1, $2) \
                      WHERE command_id = $1 AND cleanup_state <> 'confirmed'"
                 );
-                let res = sqlx::query(sql)
+                let res = sql::query(sql)
                     .bind(command_id)
                     .bind(now_ms)
                     .execute(&self.pool)
@@ -583,7 +584,7 @@ macro_rules! bg_impl {
                     "SELECT {BG_COLS} FROM background_commands \
                      WHERE session_id = $1 AND command_id = $2"
                 );
-                sqlx::query_as::<_, BgRow>(&sql)
+                sql::query_as::<_, BgRow>(&sql)
                     .bind(session_id)
                     .bind(command_id)
                     .fetch_optional(&self.pool)
@@ -599,7 +600,7 @@ macro_rules! bg_impl {
                 let sql = format!(
                     "SELECT {BG_COLS} FROM background_commands WHERE command_id = $1"
                 );
-                sqlx::query_as::<_, BgRow>(&sql)
+                sql::query_as::<_, BgRow>(&sql)
                     .bind(command_id)
                     .fetch_optional(&self.pool)
                     .await?
@@ -616,7 +617,7 @@ macro_rules! bg_impl {
                     "SELECT {BG_COLS} FROM background_commands \
                      WHERE session_id = $1 AND operation_id = $2"
                 );
-                sqlx::query_as::<_, BgRow>(&sql)
+                sql::query_as::<_, BgRow>(&sql)
                     .bind(session_id)
                     .bind(operation_id)
                     .fetch_optional(&self.pool)
@@ -637,7 +638,7 @@ macro_rules! bg_impl {
                          WHERE session_id = $1 AND state = $2 \
                          ORDER BY created_at_ms DESC, command_id DESC LIMIT $3"
                     );
-                    sqlx::query_as::<_, BgRow>(&sql)
+                    sql::query_as::<_, BgRow>(&sql)
                         .bind(session_id)
                         .bind(state.as_str())
                         .bind(limit)
@@ -649,7 +650,7 @@ macro_rules! bg_impl {
                          WHERE session_id = $1 \
                          ORDER BY created_at_ms DESC, command_id DESC LIMIT $2"
                     );
-                    sqlx::query_as::<_, BgRow>(&sql)
+                    sql::query_as::<_, BgRow>(&sql)
                         .bind(session_id)
                         .bind(limit)
                         .fetch_all(&self.pool)
@@ -669,7 +670,7 @@ macro_rules! bg_impl {
                             OR cleanup_state <> 'confirmed') \
                      ORDER BY created_at_ms ASC, command_id ASC"
                 );
-                sqlx::query_as::<_, BgRow>(&sql)
+                sql::query_as::<_, BgRow>(&sql)
                     .bind(machine_id)
                     .fetch_all(&self.pool)
                     .await?
@@ -689,7 +690,7 @@ macro_rules! bg_impl {
                             OR cleanup_state <> 'confirmed') \
                      ORDER BY created_at_ms ASC, command_id ASC"
                 );
-                sqlx::query_as::<_, BgRow>(&sql)
+                sql::query_as::<_, BgRow>(&sql)
                     .bind(session_id)
                     .fetch_all(&self.pool)
                     .await?
@@ -709,7 +710,7 @@ macro_rules! bg_impl {
                             OR cleanup_state <> 'confirmed') \
                      ORDER BY created_at_ms ASC, command_id ASC"
                 );
-                sqlx::query_as::<_, BgRow>(&sql)
+                sql::query_as::<_, BgRow>(&sql)
                     .bind(account_id)
                     .fetch_all(&self.pool)
                     .await?
@@ -721,7 +722,7 @@ macro_rules! bg_impl {
             pub(super) async fn active_or_unconfirmed_background_command_sessions(
                 &self,
             ) -> Result<Vec<String>> {
-                Ok(sqlx::query_scalar(
+                Ok(sql::query_scalar(
                     "SELECT DISTINCT session_id FROM background_commands \
                      WHERE state IN ('starting', 'running', 'stopping') \
                         OR cleanup_state <> 'confirmed'",
@@ -739,7 +740,7 @@ macro_rules! bg_impl {
                     "SELECT {NOTICE_COLS} FROM background_command_notices \
                      WHERE parent_session_id = $1 AND completion_id = $2"
                 );
-                sqlx::query_as::<_, BgNoticeRow>(&sql)
+                sql::query_as::<_, BgNoticeRow>(&sql)
                     .bind(parent_session_id)
                     .bind(completion_id)
                     .fetch_optional(&self.pool)
@@ -761,7 +762,7 @@ macro_rules! bg_impl {
                            AND (created_at_ms > $1 OR (created_at_ms = $1 AND completion_id > $2)) \
                          ORDER BY created_at_ms ASC, completion_id ASC LIMIT $3"
                     );
-                    sqlx::query_as::<_, BgNoticeRow>(&sql)
+                    sql::query_as::<_, BgNoticeRow>(&sql)
                         .bind(after_ms)
                         .bind(after_id)
                         .bind(limit)
@@ -774,7 +775,7 @@ macro_rules! bg_impl {
                             OR (state = 'unknown' AND reason IN ('worker_stopped', 'turn_unconfirmed') AND echo_seq IS NOT NULL)) \
                          ORDER BY created_at_ms ASC, completion_id ASC LIMIT $1"
                     );
-                    sqlx::query_as::<_, BgNoticeRow>(&sql)
+                    sql::query_as::<_, BgNoticeRow>(&sql)
                         .bind(limit)
                         .fetch_all(&self.pool)
                         .await?

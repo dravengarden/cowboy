@@ -6,6 +6,7 @@ use crate::plugin_operation::installation::machine_fixture;
 use crate::plugin_operation::installation::{
     InstallStagingResolutionIntent, InstallStagingResolutionPermit,
 };
+use crate::store::observed_sql as sql;
 
 fn staging_resolution_permit(
     before: &InstallOperation,
@@ -387,10 +388,10 @@ async fn invalid_receipts_fail_closed_without_rewriting_any_progress() {
         };
         match corruption {
             "missing" => {
-                sqlx::query("UPDATE plugin_install_operations SET machine_receipt = NULL, machine_receipt_sha256 = NULL").execute(&db.pool).await.unwrap();
+                sql::query("UPDATE plugin_install_operations SET machine_receipt = NULL, machine_receipt_sha256 = NULL").execute(&db.pool).await.unwrap();
             }
             "phase" => {
-                sqlx::query("UPDATE plugin_install_operations SET phase = 'prepared'")
+                sql::query("UPDATE plugin_install_operations SET phase = 'prepared'")
                     .execute(&db.pool)
                     .await
                     .unwrap();
@@ -399,7 +400,7 @@ async fn invalid_receipts_fail_closed_without_rewriting_any_progress() {
                 intent.schema = 1;
                 intent.machine_target = None;
                 let doc = serde_json::to_string(&intent).unwrap();
-                sqlx::query("UPDATE plugin_install_operations SET intent = $1, intent_sha256 = $2")
+                sql::query("UPDATE plugin_install_operations SET intent = $1, intent_sha256 = $2")
                     .bind(&doc)
                     .bind(format!("{:x}", Sha256::digest(doc.as_bytes())))
                     .execute(&db.pool)
@@ -420,7 +421,7 @@ async fn invalid_receipts_fail_closed_without_rewriting_any_progress() {
                 } else {
                     format!("{:x}", Sha256::digest(doc.as_bytes()))
                 };
-                sqlx::query("UPDATE plugin_install_operations SET machine_receipt = $1, machine_receipt_sha256 = $2").bind(doc).bind(checksum).execute(&db.pool).await.unwrap();
+                sql::query("UPDATE plugin_install_operations SET machine_receipt = $1, machine_receipt_sha256 = $2").bind(doc).bind(checksum).execute(&db.pool).await.unwrap();
             }
         }
         assert!(
@@ -434,7 +435,7 @@ async fn invalid_receipts_fail_closed_without_rewriting_any_progress() {
                 .is_err()
         );
         let problem: Option<String> =
-            sqlx::query_scalar("SELECT problem FROM plugin_install_operations")
+            sql::query_scalar("SELECT problem FROM plugin_install_operations")
                 .fetch_one(&db.pool)
                 .await
                 .unwrap();

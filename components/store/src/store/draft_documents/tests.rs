@@ -1,4 +1,5 @@
 use super::*;
+use crate::store::observed_sql as sql;
 
 fn mutation(id: &str, op: &str, expected_revision: i64, change: DraftChange) -> DraftMutation {
     DraftMutation {
@@ -720,7 +721,7 @@ async fn draft_trash_lifecycle_keeps_legacy_json_and_pre_upgrade_create_hash() {
     let StorageBackend::Sqlite(db) = &store.backend else {
         unreachable!()
     };
-    let (raw_val, raw_meta): (String, String) = sqlx::query_as(
+    let (raw_val, raw_meta): (String, String) = sql::query_as(
         "SELECT value, metadata FROM draft_documents WHERE owner_user_id = 'alice' AND id = 'd-sess'",
     )
     .fetch_one(&db.pool)
@@ -765,7 +766,7 @@ async fn draft_trash_legacy_backfill_and_tombstone_replay() {
     let StorageBackend::Sqlite(db) = &store.backend else {
         unreachable!()
     };
-    sqlx::query("DELETE FROM draft_document_trash_meta WHERE document_id = 'd-old'")
+    sql::query("DELETE FROM draft_document_trash_meta WHERE document_id = 'd-old'")
         .execute(&db.pool)
         .await
         .unwrap();
@@ -1042,7 +1043,7 @@ async fn draft_trash_purged_op_replay_restore_receipt_and_rollback_collision() {
     let raw_val = serde_json::to_string(&legacy).unwrap();
     match &store.backend {
         StorageBackend::Sqlite(db) => {
-            sqlx::query(
+            sql::query(
                 "INSERT INTO draft_documents (owner_user_id, id, value, metadata) \
                  VALUES ($1, $2, $3, $3)",
             )
@@ -1208,7 +1209,7 @@ async fn r3_tombstone_survives_absent_doc_and_offline_write_conflicts_after_roll
     let raw = serde_json::to_string(&recreated).unwrap();
     match &store.backend {
         StorageBackend::Sqlite(db) => {
-            sqlx::query(
+            sql::query(
                 "INSERT INTO draft_documents (owner_user_id, id, value, metadata) VALUES ($1, $2, $3, $3)",
             )
             .bind("alice")

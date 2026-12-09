@@ -1,4 +1,5 @@
 use super::*;
+use crate::store::observed_sql as sql;
 
 impl SqliteSessionRow {
     pub(super) fn into_meta(
@@ -88,7 +89,7 @@ impl SqliteStorage {
         if let Some(value) = usage.as_mut() {
             strip_nul(value);
         }
-        sqlx::query("UPDATE sessions SET last_usage = ?1 WHERE id = ?2")
+        sql::query("UPDATE sessions SET last_usage = ?1 WHERE id = ?2")
             .bind(usage)
             .bind(session_id)
             .execute(&self.pool)
@@ -104,7 +105,7 @@ impl SqliteStorage {
     ) -> Result<()> {
         let mut options = options.clone();
         strip_nul(&mut options);
-        sqlx::query("UPDATE sessions SET config_options = ?1, updated_at_ms = ?2 WHERE id = ?3")
+        sql::query("UPDATE sessions SET config_options = ?1, updated_at_ms = ?2 WHERE id = ?3")
             .bind(options)
             .bind(now_ms())
             .bind(session_id)
@@ -134,7 +135,7 @@ impl SqliteStorage {
         fence: Option<crate::store::session_metadata::ClearFence<'_>>,
         also: &[crate::store::session_metadata::ClearFence<'_>],
     ) -> Result<()> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = sql::begin_with(&self.pool, "BEGIN IMMEDIATE").await?;
         let now = now_ms();
         crate::store::native_conversation_purges::writers::enqueue_released_on_clear_sqlite(
             &mut tx,
@@ -149,7 +150,7 @@ impl SqliteStorage {
                 .await?;
             crate::store::turn_cache_facts::project_missing_for_session_sqlite(&mut tx, session_id)
                 .await?;
-            sqlx::query("DELETE FROM events WHERE session_id = ?1")
+            sql::query("DELETE FROM events WHERE session_id = ?1")
                 .bind(session_id)
                 .execute(&mut *tx)
                 .await
@@ -174,7 +175,7 @@ impl SqliteStorage {
                 .await?;
         }
         if fence.is_some() {
-            sqlx::query(
+            sql::query(
                 "UPDATE sessions SET agent_session_id = NULL, updated_at_ms = ?1 WHERE id = ?2",
             )
             .bind(now)
@@ -184,7 +185,7 @@ impl SqliteStorage {
             .with_context(|| format!("UPDATE SQLite session agent_session_id {session_id}"))?;
         }
         for (key, value) in fence.into_iter().chain(also.iter().copied()) {
-            sqlx::query(
+            sql::query(
                 "INSERT INTO settings(key, value, updated_at_ms) VALUES (?1, ?2, ?3) \
                  ON CONFLICT (key) DO UPDATE SET value = excluded.value, \
                  updated_at_ms = excluded.updated_at_ms",
@@ -196,7 +197,7 @@ impl SqliteStorage {
             .await
             .with_context(|| format!("UPSERT SQLite Hub setting {key}"))?;
         }
-        tx.commit()
+        sql::commit(tx)
             .await
             .context(crate::store::session_metadata::CommitUnconfirmed)?;
         Ok(())
@@ -208,7 +209,7 @@ impl SqliteStorage {
         &self,
         entries: &[crate::store::session_metadata::PreparedMetadataEntry],
     ) -> Result<()> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = sql::begin_with(&self.pool, "BEGIN IMMEDIATE").await?;
         let now = now_ms();
         for entry in entries {
             let has_status = entry.status.is_some();
@@ -227,7 +228,7 @@ impl SqliteStorage {
             let has_options = entry.config_options.is_some();
             let options = entry.config_options.as_ref();
             let (has_usage, usage) = entry.last_usage.as_update();
-            sqlx::query(
+            sql::query(
                 "UPDATE sessions                  SET status = CASE WHEN ?2 THEN ?3 ELSE status END,                      agent_session_id = CASE WHEN ?4 THEN ?5 ELSE agent_session_id END,                      config_options = CASE WHEN ?6 THEN ?7 ELSE config_options END,                      last_usage = CASE WHEN ?8 THEN ?9 ELSE last_usage END,                      updated_at_ms = CASE WHEN (?2 OR ?4 OR ?6) THEN ?10 ELSE updated_at_ms END                  WHERE id = ?1",
             )
             .bind(&entry.session_id)
@@ -246,7 +247,7 @@ impl SqliteStorage {
                 format!("UPDATE SQLite session metadata batch {}", entry.session_id)
             })?;
         }
-        tx.commit().await?;
+        sql::commit(tx).await?;
         Ok(())
     }
 }
@@ -259,7 +260,7 @@ impl SqliteStorage {
         if !crate::model::settings_keys::is_persisted_setting_key(key) {
             return Ok(None);
         }
-        sqlx::query_scalar("SELECT value FROM settings WHERE key = ?1")
+        sql::query_scalar("SELECT value FROM settings WHERE key = ?1")
             .bind(key)
             .fetch_optional(&self.pool)
             .await
@@ -281,8 +282,8 @@ impl SqliteStorage {
         meta: &SessionMeta,
         enrollment: Option<&crate::store::experiments::SessionEnrollmentInput>,
     ) -> Result<Vec<crate::store::experiments::SessionExperimentAssignmentRecord>> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let result = sqlx::query(
+        let mut tx = sql::begin_with(&self.pool, "BEGIN IMMEDIATE").await?;
+        let result = sql::query(
             "INSERT INTO sessions(id, provider, provider_version, provider_generation_digest, \
              provider_auth_generation, provider_behavior, machine_id, workspace_id, workspace_name, \
              workspace_source_path, cwd, title, origin, status, next_seq, system, owner_user_id, execution_binding, provider_account_id, created_at_ms) \
@@ -323,10 +324,10 @@ impl SqliteStorage {
             let assignments =
                 crate::store::experiments::enroll_session_in_tx_sqlite(&mut tx, meta, enrollment)
                     .await?;
-            tx.commit().await?;
+            sql::commit(tx).await?;
             return Ok(assignments);
         }
-        let existing: Option<crate::store::session_metadata::CreationIdentityRow> = sqlx::query_as(
+        let existing: Option<crate::store::session_metadata::CreationIdentityRow> = sql::query_as(
             "SELECT provider, machine_id, cwd, origin, system, owner_user_id, \
              execution_binding, provider_account_id FROM sessions WHERE id = ?1",
         )
@@ -338,7 +339,7 @@ impl SqliteStorage {
             .as_ref()
             .is_some_and(|row| crate::store::session_metadata::creation_identity_matches(meta, row))
         {
-            tx.commit().await?;
+            sql::commit(tx).await?;
             return Ok(Vec::new());
         }
         Err(anyhow::Error::new(
@@ -366,7 +367,7 @@ mod tests {
             panic!("expected SQLite backend");
         };
         let plan: Vec<(i64, i64, i64, String)> =
-            sqlx::query_as("EXPLAIN QUERY PLAN SELECT count(*) FROM events")
+            sql::query_as("EXPLAIN QUERY PLAN SELECT count(*) FROM events")
                 .fetch_all(&sqlite.pool)
                 .await?;
         assert!(
@@ -444,7 +445,7 @@ mod tests {
             panic!("expected SQLite backend");
         };
         let s2_updated_before: i64 =
-            sqlx::query_scalar("SELECT updated_at_ms FROM sessions WHERE id = 'sess-2'")
+            sql::query_scalar("SELECT updated_at_ms FROM sessions WHERE id = 'sess-2'")
                 .fetch_one(&sqlite.pool)
                 .await?;
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
@@ -476,7 +477,7 @@ mod tests {
             .await?;
 
         let s2_updated_after: i64 =
-            sqlx::query_scalar("SELECT updated_at_ms FROM sessions WHERE id = 'sess-2'")
+            sql::query_scalar("SELECT updated_at_ms FROM sessions WHERE id = 'sess-2'")
                 .fetch_one(&sqlite.pool)
                 .await?;
         assert_eq!(

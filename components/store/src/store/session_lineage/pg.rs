@@ -1,3 +1,4 @@
+use crate::store::observed_sql as sql;
 use std::collections::HashSet;
 use std::time::Duration;
 
@@ -90,7 +91,7 @@ async fn lock_lineage_ancestors_pg(
     // Lock every affected ancestor session row in ascending id order so
     // concurrent Clear or Purge on A or B cannot interleave with hop
     // materialization and leave a grandchild pointing at an empty live prefix.
-    let mut lock_ids: Vec<String> = sqlx::query_scalar(
+    let mut lock_ids: Vec<String> = sql::query_scalar(
         "SELECT parent_session_id FROM session_lineage_edges \
          WHERE child_session_id = $1 AND NOT display_detached",
     )
@@ -101,7 +102,7 @@ async fn lock_lineage_ancestors_pg(
     lock_ids.push(parent_session_id.to_owned());
     lock_ids.sort();
     lock_ids.dedup();
-    sqlx::query("SELECT id FROM sessions WHERE id = ANY($1::text[]) ORDER BY id FOR UPDATE")
+    sql::query("SELECT id FROM sessions WHERE id = ANY($1::text[]) ORDER BY id FOR UPDATE")
         .bind(&lock_ids)
         .fetch_all(&mut **tx)
         .await
@@ -111,12 +112,12 @@ async fn lock_lineage_ancestors_pg(
 
 impl PostgresStorage {
     pub(super) async fn upsert_lineage_edge(&self, edge: &LineageEdge) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = sql::begin(&self.pool).await?;
         let hop_order = i32::try_from(edge.hop_order.max(1)).unwrap_or(1);
         if hop_order == 1 && !edge.display_detached {
             lock_lineage_ancestors_pg(&mut tx, &edge.parent_session_id).await?;
         }
-        sqlx::query(
+        sql::query(
             "INSERT INTO session_lineage_edges ( \
                child_session_id, hop_order, parent_session_id, parent_is_root, owner_user_id, \
                kind, before_seq, source_title, source_provider, segment_id, display_detached, \
@@ -155,7 +156,7 @@ impl PostgresStorage {
             // Rebuild materialized deeper hops (`hop_order >= 2`) from the
             // parent's active display hops so clearing the parent later never
             // strips inherited history from this child.
-            sqlx::query(
+            sql::query(
                 "DELETE FROM session_lineage_edges WHERE child_session_id = $1 AND hop_order > 1",
             )
             .bind(&edge.child_session_id)
@@ -164,7 +165,7 @@ impl PostgresStorage {
             .context("clear prior materialized lineage hops")?;
 
             if !edge.display_detached {
-                let parent_hops: Vec<PgEdgeRow> = sqlx::query_as(&format!(
+                let parent_hops: Vec<PgEdgeRow> = sql::query_as(&format!(
                     "{EDGE_SELECT} WHERE child_session_id = $1 AND NOT display_detached \
                      ORDER BY hop_order ASC LIMIT $2"
                 ))
@@ -181,7 +182,7 @@ impl PostgresStorage {
                     if !seen.insert(inherited.parent_session_id.clone()) {
                         break;
                     }
-                    sqlx::query(
+                    sql::query(
                         "INSERT INTO session_lineage_edges ( \
                            child_session_id, hop_order, parent_session_id, parent_is_root, \
                            owner_user_id, kind, before_seq, source_title, source_provider, \
@@ -205,12 +206,12 @@ impl PostgresStorage {
                 }
             }
         }
-        tx.commit().await?;
+        sql::commit(tx).await?;
         Ok(())
     }
 
     pub(super) async fn delete_lineage_edge(&self, child_session_id: &str) -> Result<bool> {
-        let done = sqlx::query("DELETE FROM session_lineage_edges WHERE child_session_id = $1")
+        let done = sql::query("DELETE FROM session_lineage_edges WHERE child_session_id = $1")
             .bind(child_session_id)
             .execute(&self.pool)
             .await
@@ -219,7 +220,7 @@ impl PostgresStorage {
     }
 
     pub(super) async fn lineage_edge(&self, child_session_id: &str) -> Result<Option<LineageEdge>> {
-        let row = sqlx::query_as::<_, PgEdgeRow>(&format!(
+        let row = sql::query_as::<_, PgEdgeRow>(&format!(
             "{EDGE_SELECT} WHERE child_session_id = $1 AND hop_order = 1"
         ))
         .bind(child_session_id)
@@ -233,7 +234,7 @@ impl PostgresStorage {
         &self,
         child_session_id: &str,
     ) -> Result<ChildDisplayLineage> {
-        let rows = sqlx::query_as::<_, PgEdgeRow>(&format!(
+        let rows = sql::query_as::<_, PgEdgeRow>(&format!(
             "{EDGE_SELECT} WHERE child_session_id = $1 ORDER BY hop_order ASC"
         ))
         .bind(child_session_id)
@@ -253,7 +254,7 @@ impl PostgresStorage {
     }
 
     pub(super) async fn load_all_lineage_edges(&self) -> Result<Vec<LineageEdge>> {
-        let rows = sqlx::query_as::<_, PgEdgeRow>(&format!(
+        let rows = sql::query_as::<_, PgEdgeRow>(&format!(
             "{EDGE_SELECT} ORDER BY child_session_id, hop_order ASC"
         ))
         .fetch_all(&self.pool)
@@ -266,7 +267,7 @@ impl PostgresStorage {
         &self,
         parent_session_id: &str,
     ) -> Result<Vec<LineageEdge>> {
-        let rows = sqlx::query_as::<_, PgEdgeRow>(&format!(
+        let rows = sql::query_as::<_, PgEdgeRow>(&format!(
             "{EDGE_SELECT} WHERE parent_session_id = $1 AND hop_order = 1 ORDER BY created_at_ms DESC"
         ))
         .bind(parent_session_id)
@@ -280,7 +281,7 @@ impl PostgresStorage {
         &self,
         segment_id: &str,
     ) -> Result<Option<ArchivedLineageSegment>> {
-        let row = sqlx::query_as::<_, PgSegmentRow>(
+        let row = sql::query_as::<_, PgSegmentRow>(
             "SELECT segment_id, source_session_id, owner_user_id, title, provider, \
                     before_seq, reason, created_at_ms \
              FROM archived_lineage_segments WHERE segment_id = $1",
@@ -300,7 +301,7 @@ impl PostgresStorage {
         if before_seq == 0 {
             return Ok(false);
         }
-        sqlx::query_scalar::<_, bool>(
+        sql::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT 1 FROM events WHERE session_id = $1 AND seq < $2)",
         )
         .bind(session_id)
@@ -316,12 +317,12 @@ impl PostgresStorage {
         before_seq: u64,
         page_size: usize,
     ) -> Result<LineageHistoryPage> {
-        let mut tx = self.pool.begin().await?;
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        let mut tx = sql::begin(&self.pool).await?;
+        sql::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             .execute(&mut *tx)
             .await?;
         let page = read_history_page_in_tx(&mut tx, edge, before_seq, page_size).await?;
-        tx.commit().await?;
+        sql::commit(tx).await?;
         Ok(page)
     }
 
@@ -334,11 +335,11 @@ impl PostgresStorage {
         before_seq: u64,
         page_size: usize,
     ) -> Result<LineageHistoryOutcome> {
-        let mut tx = self.pool.begin().await?;
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        let mut tx = sql::begin(&self.pool).await?;
+        sql::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             .execute(&mut *tx)
             .await?;
-        let row = sqlx::query_as::<_, PgEdgeRow>(&format!(
+        let row = sql::query_as::<_, PgEdgeRow>(&format!(
             "{EDGE_SELECT} WHERE child_session_id = $1 AND parent_session_id = $2 \
              AND NOT display_detached ORDER BY hop_order ASC LIMIT 1"
         ))
@@ -363,7 +364,7 @@ impl PostgresStorage {
             });
         }
         let page = read_history_page_in_tx(&mut tx, &edge, before_seq, page_size).await?;
-        tx.commit().await?;
+        sql::commit(tx).await?;
         Ok(LineageHistoryOutcome::Page(page))
     }
 }
@@ -384,7 +385,7 @@ async fn read_history_page_in_tx(
     let before_i64 = to_i64_seq(effective_before)?;
     let limit = i64::try_from(page_size).context("lineage page size overflow")?;
     if let Some(segment_id) = edge.segment_id.as_deref() {
-        let rows: Vec<(i64, serde_json::Value)> = sqlx::query_as(
+        let rows: Vec<(i64, serde_json::Value)> = sql::query_as(
             "SELECT seq, payload FROM archived_lineage_events \
              WHERE segment_id = $1 AND seq < $2 ORDER BY seq DESC LIMIT $3",
         )
@@ -397,7 +398,7 @@ async fn read_history_page_in_tx(
         let events = decode_lineage_events(&edge.parent_session_id, rows);
         let oldest = events.first().map(|event| event.seq);
         let reached_start = match oldest {
-            Some(seq) => !sqlx::query_scalar::<_, bool>(
+            Some(seq) => !sql::query_scalar::<_, bool>(
                 "SELECT EXISTS(SELECT 1 FROM archived_lineage_events \
                  WHERE segment_id = $1 AND seq < $2)",
             )
@@ -418,7 +419,7 @@ async fn read_history_page_in_tx(
             edge_version: edge.edge_version,
         });
     }
-    let rows: Vec<(i64, serde_json::Value)> = sqlx::query_as(
+    let rows: Vec<(i64, serde_json::Value)> = sql::query_as(
         "SELECT seq, payload FROM events \
          WHERE session_id = $1 AND seq < $2 ORDER BY seq DESC LIMIT $3",
     )
@@ -431,7 +432,7 @@ async fn read_history_page_in_tx(
     let events = decode_lineage_events(&edge.parent_session_id, rows);
     let oldest = events.first().map(|event| event.seq);
     let reached_start = match oldest {
-        Some(seq) => !sqlx::query_scalar::<_, bool>(
+        Some(seq) => !sql::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT 1 FROM events WHERE session_id = $1 AND seq < $2)",
         )
         .bind(&edge.parent_session_id)
@@ -442,7 +443,7 @@ async fn read_history_page_in_tx(
         None => true,
     };
     let session_next_seq: Option<i64> =
-        sqlx::query_scalar("SELECT next_seq FROM sessions WHERE id = $1")
+        sql::query_scalar("SELECT next_seq FROM sessions WHERE id = $1")
             .bind(&edge.parent_session_id)
             .fetch_optional(&mut **tx)
             .await
@@ -470,18 +471,18 @@ pub(in crate::store) async fn seal_lineage_on_clear_pg(
     session_id: &str,
 ) -> Result<()> {
     let now_ms = Utc::now().timestamp_millis();
-    sqlx::query("SELECT id FROM sessions WHERE id = $1 FOR UPDATE")
+    sql::query("SELECT id FROM sessions WHERE id = $1 FOR UPDATE")
         .bind(session_id)
         .fetch_optional(&mut **tx)
         .await
         .with_context(|| format!("lock PG session row for lineage clear {session_id}"))?;
-    sqlx::query("DELETE FROM session_lineage_edges WHERE child_session_id = $1 AND hop_order > 1")
+    sql::query("DELETE FROM session_lineage_edges WHERE child_session_id = $1 AND hop_order > 1")
         .bind(session_id)
         .execute(&mut **tx)
         .await
         .with_context(|| format!("drop deeper display hops on clear for {session_id}"))?;
 
-    sqlx::query(
+    sql::query(
         "UPDATE session_lineage_edges \
          SET display_detached = TRUE, segment_id = NULL, edge_version = edge_version + 1 \
          WHERE child_session_id = $1 AND hop_order = 1 \
@@ -492,13 +493,13 @@ pub(in crate::store) async fn seal_lineage_on_clear_pg(
     .await
     .with_context(|| format!("detach lineage display edge on clear for {session_id}"))?;
 
-    sqlx::query("DELETE FROM session_turn_completions WHERE session_id = $1")
+    sql::query("DELETE FROM session_turn_completions WHERE session_id = $1")
         .bind(session_id)
         .execute(&mut **tx)
         .await
         .with_context(|| format!("clear turn completions for {session_id}"))?;
 
-    sqlx::query(
+    sql::query(
         "UPDATE session_duplicate_receipts \
          SET state = 'cleared', updated_at_ms = $2 \
          WHERE source_session_id = $1 \
@@ -517,7 +518,7 @@ pub(in crate::store) async fn seal_lineage_on_clear_pg(
         format!("invalidate un-edged reserved duplicates on clear for {session_id}")
     })?;
 
-    let max_before: Option<i64> = sqlx::query_scalar(
+    let max_before: Option<i64> = sql::query_scalar(
         "SELECT MAX(before_seq) FROM session_lineage_edges \
          WHERE parent_session_id = $1 AND segment_id IS NULL AND NOT display_detached \
            AND child_session_id IN (SELECT id FROM sessions)",
@@ -540,7 +541,7 @@ pub(in crate::store) async fn seal_lineage_on_delete_pg(
     session_id: &str,
 ) -> Result<()> {
     let now_ms = Utc::now().timestamp_millis();
-    sqlx::query(
+    sql::query(
         "UPDATE session_duplicate_receipts SET state = 'deleted', updated_at_ms = $2 \
          WHERE destination_session_id = $1 AND state <> 'deleted'",
     )
@@ -550,7 +551,7 @@ pub(in crate::store) async fn seal_lineage_on_delete_pg(
     .await
     .with_context(|| format!("mark deleted duplicate receipt for {session_id}"))?;
 
-    let max_before: Option<i64> = sqlx::query_scalar(
+    let max_before: Option<i64> = sql::query_scalar(
         "SELECT MAX(before_seq) FROM session_lineage_edges \
          WHERE parent_session_id = $1 AND segment_id IS NULL AND NOT display_detached \
            AND child_session_id IN (SELECT id FROM sessions WHERE id <> $1)",
@@ -572,7 +573,7 @@ async fn seal_session_prefix_pg(
     reason: &str,
     now_ms: i64,
 ) -> Result<()> {
-    let meta: Option<(String, String, String)> = sqlx::query_as(
+    let meta: Option<(String, String, String)> = sql::query_as(
         "SELECT COALESCE(owner_user_id, ''), title, provider FROM sessions WHERE id = $1",
     )
     .bind(session_id)
@@ -583,7 +584,7 @@ async fn seal_session_prefix_pg(
         return Ok(());
     };
     let segment_id = next_segment_id(session_id, now_ms, reason);
-    sqlx::query(
+    sql::query(
         "INSERT INTO archived_lineage_segments \
          (segment_id, source_session_id, owner_user_id, title, provider, before_seq, reason, created_at_ms) \
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
@@ -601,7 +602,7 @@ async fn seal_session_prefix_pg(
     .with_context(|| format!("INSERT archived_lineage_segments {segment_id}"))?;
 
     if max_before > 0 {
-        sqlx::query(
+        sql::query(
             "INSERT INTO archived_lineage_events (segment_id, seq, ts_ms, payload) \
              SELECT $1, seq, (extract(epoch FROM ts) * 1000)::bigint, payload \
              FROM events WHERE session_id = $2 AND seq < $3",
@@ -614,7 +615,7 @@ async fn seal_session_prefix_pg(
         .with_context(|| format!("copy events into archived_lineage_events {segment_id}"))?;
     }
 
-    sqlx::query(
+    sql::query(
         "UPDATE session_lineage_edges \
          SET segment_id = $1, edge_version = edge_version + 1 \
          WHERE parent_session_id = $2 AND segment_id IS NULL AND NOT display_detached \
@@ -630,7 +631,7 @@ async fn seal_session_prefix_pg(
 }
 
 async fn gc_unreferenced_segments_pg(tx: &mut Transaction<'_, Postgres>) -> Result<()> {
-    sqlx::query(
+    sql::query(
         "DELETE FROM archived_lineage_segments \
          WHERE segment_id NOT IN ( \
            SELECT segment_id FROM session_lineage_edges WHERE segment_id IS NOT NULL \
@@ -682,13 +683,13 @@ pub(in crate::store) async fn purge_deleted_pg(
 ) -> Result<u64> {
     let now_ms = Utc::now().timestamp_millis();
     let days = i32::try_from(retention_days).unwrap_or(3);
-    let mut tx = storage.pool.begin().await?;
+    let mut tx = sql::begin(&storage.pool).await?;
     let select_sql = format!(
         "SELECT id FROM sessions WHERE deleted_at IS NOT NULL \
          AND COALESCE(purge_after_at, deleted_at + make_interval(days => $1::int)) < now() \
          {PG_PURGE_GUARDS_SQL} FOR UPDATE"
     );
-    let purging: Vec<String> = sqlx::query_scalar(&select_sql)
+    let purging: Vec<String> = sql::query_scalar(&select_sql)
         .bind(days)
         .fetch_all(&mut *tx)
         .await
@@ -697,7 +698,7 @@ pub(in crate::store) async fn purge_deleted_pg(
     let to_archive: Vec<(String, i64)> = if purging.is_empty() {
         Vec::new()
     } else {
-        sqlx::query_as(
+        sql::query_as(
             "SELECT e.parent_session_id, MAX(e.before_seq) \
              FROM session_lineage_edges AS e \
              WHERE e.parent_session_id = ANY($1::text[]) \
@@ -739,7 +740,7 @@ pub(in crate::store) async fn purge_deleted_pg(
              AND COALESCE(purge_after_at, deleted_at + make_interval(days => $2::int)) < now() \
              {PG_PURGE_GUARDS_SQL} RETURNING id, owner_user_id"
         );
-        sqlx::query_as(&delete_sql)
+        sql::query_as(&delete_sql)
             .bind(&purging)
             .bind(days)
             .fetch_all(&mut *tx)
@@ -759,7 +760,7 @@ pub(in crate::store) async fn purge_deleted_pg(
     let purged_count = u64::try_from(actually_purged.len()).unwrap_or(0);
 
     if !actually_purged.is_empty() {
-        sqlx::query(
+        sql::query(
             "UPDATE session_duplicate_receipts SET state = 'deleted', updated_at_ms = $2 \
              WHERE destination_session_id = ANY($1::text[]) AND state <> 'deleted'",
         )
@@ -778,13 +779,13 @@ pub(in crate::store) async fn purge_deleted_pg(
     // Separate display reachability from auth reachability: auth-only edges
     // keep parent IDs without pinning archived transcript segments/artifacts.
     gc_lineage_edges_pg(&mut tx).await?;
-    tx.commit().await?;
+    sql::commit(tx).await?;
     prune_pg_artifacts(storage).await?;
     Ok(purged_count)
 }
 
 async fn gc_lineage_edges_pg(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> Result<()> {
-    sqlx::query(
+    sql::query(
         "UPDATE session_lineage_edges \
          SET segment_id = NULL, \
              display_detached = CASE WHEN child_session_id NOT IN (SELECT id FROM sessions) THEN TRUE ELSE display_detached END, \
@@ -796,7 +797,7 @@ async fn gc_lineage_edges_pg(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> 
     .await
     .context("detach segments from non-display-reachable lineage edges")?;
 
-    sqlx::query(
+    sql::query(
         "DELETE FROM session_lineage_edges \
          WHERE hop_order > 1 \
            AND (display_detached OR child_session_id NOT IN (SELECT id FROM sessions))",
@@ -805,7 +806,7 @@ async fn gc_lineage_edges_pg(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> 
     .await
     .context("GC unreachable deeper lineage display edges")?;
 
-    sqlx::query(
+    sql::query(
         "WITH RECURSIVE auth_reachable(id) AS ( \
            SELECT id FROM sessions \
            UNION \
@@ -826,7 +827,7 @@ async fn gc_lineage_edges_pg(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> 
 
 async fn prune_pg_artifacts(storage: &PostgresStorage) -> Result<()> {
     let mut referenced = HashSet::new();
-    let mut rows = sqlx::query(
+    let mut rows = sql::query(
         "SELECT DISTINCT value #>> ARRAY[]::text[] AS reference \
          FROM events \
          CROSS JOIN LATERAL jsonb_path_query( \

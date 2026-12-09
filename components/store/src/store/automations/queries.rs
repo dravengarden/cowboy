@@ -2,6 +2,7 @@
 //! immutable revision staging, single-use action-bound approval challenges,
 //! pause fencing, and receipt lookups (`docs/automations.md` §5).
 
+use crate::store::observed_sql as sql;
 use anyhow::{Context as _, Result, bail, ensure};
 use sqlx::Row as _;
 
@@ -292,7 +293,7 @@ macro_rules! automation_queries_impl {
                 key: &str,
                 now_ms: i64,
             ) -> Result<()> {
-                sqlx::query(
+                sql::query(
                     "INSERT INTO automation_capacity_locks (lock_key, updated_at_ms) \
                      VALUES ($1, $2) ON CONFLICT (lock_key) DO NOTHING",
                 )
@@ -304,7 +305,7 @@ macro_rules! automation_queries_impl {
                     "SELECT lock_key FROM automation_capacity_locks WHERE lock_key = $1{}",
                     $for_update
                 );
-                let _ = sqlx::query(&sql).bind(key).fetch_one(&mut **tx).await?;
+                let _ = sql::query(&sql).bind(key).fetch_one(&mut **tx).await?;
                 Ok(())
             }
 
@@ -325,7 +326,7 @@ macro_rules! automation_queries_impl {
                          ORDER BY updated_at_ms DESC"
                     )
                 };
-                let rows = sqlx::query_as::<_, AutomationRow>(&sql)
+                let rows = sql::query_as::<_, AutomationRow>(&sql)
                     .bind(owner_user_id)
                     .fetch_all(&self.pool)
                     .await
@@ -345,7 +346,7 @@ macro_rules! automation_queries_impl {
                      ORDER BY CASE WHEN id = $2 THEN 0 ELSE 1 END \
                      LIMIT 1"
                 );
-                let row = sqlx::query_as::<_, AutomationRow>(&sql)
+                let row = sql::query_as::<_, AutomationRow>(&sql)
                     .bind(owner_user_id)
                     .bind(id_or_slug)
                     .fetch_optional(&self.pool)
@@ -359,7 +360,7 @@ macro_rules! automation_queries_impl {
                 automation_id: &str,
             ) -> Result<Option<AutomationRecord>> {
                 let sql = format!("SELECT {AUTOMATION_COLS} FROM automations WHERE id = $1");
-                let row = sqlx::query_as::<_, AutomationRow>(&sql)
+                let row = sql::query_as::<_, AutomationRow>(&sql)
                     .bind(automation_id)
                     .fetch_optional(&self.pool)
                     .await?;
@@ -375,7 +376,7 @@ macro_rules! automation_queries_impl {
                     "SELECT {REVISION_COLS} FROM automation_revisions \
                      WHERE automation_id = $1 ORDER BY revision_seq DESC LIMIT $2"
                 );
-                let rows = sqlx::query_as::<_, RevisionRow>(&sql)
+                let rows = sql::query_as::<_, RevisionRow>(&sql)
                     .bind(automation_id)
                     .bind(limit.clamp(1, 200))
                     .fetch_all(&self.pool)
@@ -388,7 +389,7 @@ macro_rules! automation_queries_impl {
                 revision_id: &str,
             ) -> Result<Option<AutomationRevisionRecord>> {
                 let sql = format!("SELECT {REVISION_COLS} FROM automation_revisions WHERE id = $1");
-                let row = sqlx::query_as::<_, RevisionRow>(&sql)
+                let row = sql::query_as::<_, RevisionRow>(&sql)
                     .bind(revision_id)
                     .fetch_optional(&self.pool)
                     .await?;
@@ -400,7 +401,7 @@ macro_rules! automation_queries_impl {
                 owner_user_id: &str,
                 operation_id: &str,
             ) -> Result<Option<OperationReceiptRecord>> {
-                let row = sqlx::query_as::<_, ReceiptRow>(
+                let row = sql::query_as::<_, ReceiptRow>(
                     "SELECT owner_user_id, operation_id, action, request_hash, status, \
                             response_json, created_at_ms \
                      FROM automation_operation_receipts \
@@ -426,7 +427,7 @@ macro_rules! automation_queries_impl {
                         &input.runtime_machine_id,
                     )?;
                 }
-                let mut tx = self.pool.begin_with($begin).await?;
+                let mut tx = sql::begin_with(&self.pool, $begin).await?;
                 // Serialize all owner-wide staging counts and byte budgets before inspecting rows.
                 let owner_lock = format!("owner:stage:{}", input.owner_user_id);
                 Self::lock_key_tx(&mut tx, &owner_lock, input.now_ms).await?;
@@ -443,7 +444,7 @@ macro_rules! automation_queries_impl {
                         serde_json::from_str(&receipt.response_json)
                             .context("decoding replayed stage receipt")?;
                     parsed.replayed = true;
-                    tx.commit().await?;
+                    sql::commit(tx).await?;
                     return Ok(parsed);
                 }
 
@@ -457,7 +458,7 @@ macro_rules! automation_queries_impl {
                         let rev_sql = format!(
                             "SELECT {REVISION_COLS} FROM automation_revisions WHERE id = $1"
                         );
-                        if let Some(rev) = sqlx::query_as::<_, RevisionRow>(&rev_sql)
+                        if let Some(rev) = sql::query_as::<_, RevisionRow>(&rev_sql)
                             .bind(active_rev_id)
                             .fetch_optional(&mut *tx)
                             .await?
@@ -475,7 +476,7 @@ macro_rules! automation_queries_impl {
                 Self::enforce_revision_quotas_tx(&mut tx, &existing.id, input, stored_bytes)
                     .await?;
 
-                let next_seq: i64 = sqlx::query_scalar(
+                let next_seq: i64 = sql::query_scalar(
                     "SELECT COALESCE(MAX(revision_seq), 0) + 1 \
                      FROM automation_revisions WHERE automation_id = $1",
                 )
@@ -494,7 +495,7 @@ macro_rules! automation_queries_impl {
                 )
                 .await?;
 
-                let updated = sqlx::query(&format!(
+                let updated = sql::query(&format!(
                     "UPDATE automations \
                      SET title = $1, description = $2, pending_revision_id = $3, \
                          updated_at_ms = {}(updated_at_ms + 1, $4) \
@@ -512,7 +513,7 @@ macro_rules! automation_queries_impl {
 
                 let auto_sql =
                     format!("SELECT {AUTOMATION_COLS} FROM automations WHERE id = $1");
-                let automation = sqlx::query_as::<_, AutomationRow>(&auto_sql)
+                let automation = sql::query_as::<_, AutomationRow>(&auto_sql)
                     .bind(&existing.id)
                     .fetch_one(&mut *tx)
                     .await?
@@ -520,7 +521,7 @@ macro_rules! automation_queries_impl {
                 let rev_sql = format!(
                     "SELECT {REVISION_COLS} FROM automation_revisions WHERE id = $1"
                 );
-                let revision = sqlx::query_as::<_, RevisionRow>(&rev_sql)
+                let revision = sql::query_as::<_, RevisionRow>(&rev_sql)
                     .bind(&revision_id)
                     .fetch_one(&mut *tx)
                     .await?
@@ -543,7 +544,7 @@ macro_rules! automation_queries_impl {
                     input.now_ms,
                 )
                 .await?;
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok(result)
             }
 
@@ -567,7 +568,7 @@ macro_rules! automation_queries_impl {
                     .existing_automation_id
                     .as_deref()
                     .unwrap_or(&input.slug);
-                if let Some(row) = sqlx::query_as::<_, AutomationRow>(&lookup_sql)
+                if let Some(row) = sql::query_as::<_, AutomationRow>(&lookup_sql)
                     .bind(&input.owner_user_id)
                     .bind(key)
                     .fetch_optional(&mut **tx)
@@ -583,7 +584,7 @@ macro_rules! automation_queries_impl {
                 if input.existing_automation_id.is_some() {
                     bail!("automation_not_found");
                 }
-                let active_count: i64 = sqlx::query_scalar(
+                let active_count: i64 = sql::query_scalar(
                     "SELECT COUNT(*) FROM automations \
                      WHERE owner_user_id = $1 AND state <> 'archived'",
                 )
@@ -596,7 +597,7 @@ macro_rules! automation_queries_impl {
                     input.max_automations_per_owner
                 );
                 let id = crate::model::short_id::mint_s("auto");
-                sqlx::query(
+                sql::query(
                     "INSERT INTO automations ( \
                         id, owner_user_id, slug, title, description, state, \
                         created_at_ms, updated_at_ms \
@@ -611,7 +612,7 @@ macro_rules! automation_queries_impl {
                 .execute(&mut **tx)
                 .await?;
                 let sql = format!("SELECT {AUTOMATION_COLS} FROM automations WHERE id = $1");
-                sqlx::query_as::<_, AutomationRow>(&sql)
+                sql::query_as::<_, AutomationRow>(&sql)
                     .bind(&id)
                     .fetch_one(&mut **tx)
                     .await?
@@ -624,7 +625,7 @@ macro_rules! automation_queries_impl {
                 input: &StageRevisionInput,
                 stored_bytes: i64,
             ) -> Result<()> {
-                let pending_count: i64 = sqlx::query_scalar(
+                let pending_count: i64 = sql::query_scalar(
                     "SELECT COUNT(*) FROM automation_revisions \
                      WHERE automation_id = $1 AND approval_status = 'pending'",
                 )
@@ -636,7 +637,7 @@ macro_rules! automation_queries_impl {
                     "quota_exceeded: automation already has {pending_count} pending revisions (limit {})",
                     input.max_pending_revisions_per_automation
                 );
-                let mut owner_bytes: i64 = sqlx::query_scalar(
+                let mut owner_bytes: i64 = sql::query_scalar(
                     "SELECT CAST(COALESCE(SUM(bundle_bytes), 0) AS BIGINT) \
                      FROM automation_revisions WHERE owner_user_id = $1",
                 )
@@ -647,7 +648,7 @@ macro_rules! automation_queries_impl {
                 if owner_bytes.saturating_add(stored_bytes) > input.max_owner_bytes {
                     // Prune oldest unreferenced rejected/superseded revisions while
                     // strictly preserving active, pending, approved, and run-pinned revisions.
-                    let prunable: Vec<(String, i64)> = sqlx::query_as(
+                    let prunable: Vec<(String, i64)> = sql::query_as(
                         "SELECT r.id, r.bundle_bytes \
                          FROM automation_revisions r \
                          JOIN automations a ON a.id = r.automation_id \
@@ -667,7 +668,7 @@ macro_rules! automation_queries_impl {
                         if owner_bytes.saturating_add(stored_bytes) <= input.max_owner_bytes {
                             break;
                         }
-                        let del = sqlx::query("DELETE FROM automation_revisions WHERE id = $1")
+                        let del = sql::query("DELETE FROM automation_revisions WHERE id = $1")
                             .bind(&rev_id)
                             .execute(&mut **tx)
                             .await?;
@@ -694,7 +695,7 @@ macro_rules! automation_queries_impl {
                 input: &StageRevisionInput,
                 stored_bytes: i64,
             ) -> Result<()> {
-                sqlx::query(
+                sql::query(
                     "INSERT INTO automation_revisions ( \
                         id, automation_id, owner_user_id, revision_seq, approval_status, \
                         definition_digest, bundle_definition_digest, context_tree_digest, \
@@ -747,7 +748,7 @@ macro_rules! automation_queries_impl {
                     ChallengeKind::Intent => "aint",
                     ChallengeKind::Challenge => "achg",
                 });
-                sqlx::query(
+                sql::query(
                     "INSERT INTO automation_approval_challenges ( \
                         challenge_id, automation_id, owner_user_id, kind, action, revision_id, \
                         expected_definition_digest, expected_context_tree_digest, \
@@ -778,7 +779,7 @@ macro_rules! automation_queries_impl {
                     "SELECT {CHALLENGE_COLS} FROM automation_approval_challenges \
                      WHERE challenge_id = $1"
                 );
-                sqlx::query_as::<_, ChallengeRow>(&sql)
+                sql::query_as::<_, ChallengeRow>(&sql)
                     .bind(&challenge_id)
                     .fetch_one(&self.pool)
                     .await?
@@ -793,7 +794,7 @@ macro_rules! automation_queries_impl {
                     "SELECT {CHALLENGE_COLS} FROM automation_approval_challenges \
                      WHERE challenge_id = $1"
                 );
-                let row = sqlx::query_as::<_, ChallengeRow>(&sql)
+                let row = sql::query_as::<_, ChallengeRow>(&sql)
                     .bind(challenge_id)
                     .fetch_optional(&self.pool)
                     .await?;
@@ -805,14 +806,14 @@ macro_rules! automation_queries_impl {
                 &self,
                 input: &ConsumeChallengeInput,
             ) -> Result<AutomationRecord> {
-                let mut tx = self.pool.begin_with($begin).await?;
+                let mut tx = sql::begin_with(&self.pool, $begin).await?;
                 // Uniform lock order: lock automations row FIRST using URL target + owner.
                 let auto_sql = format!(
                     "SELECT {AUTOMATION_COLS} FROM automations \
                      WHERE id = $1 AND owner_user_id = $2{}",
                     $for_update
                 );
-                let automation = sqlx::query_as::<_, AutomationRow>(&auto_sql)
+                let automation = sql::query_as::<_, AutomationRow>(&auto_sql)
                     .bind(&input.automation_id)
                     .bind(&input.owner_user_id)
                     .fetch_optional(&mut *tx)
@@ -829,7 +830,7 @@ macro_rules! automation_queries_impl {
                      WHERE challenge_id = $1{}",
                     $for_update
                 );
-                let row = sqlx::query(&sql)
+                let row = sql::query(&sql)
                     .bind(&input.challenge_id)
                     .fetch_optional(&mut *tx)
                     .await?
@@ -897,7 +898,7 @@ macro_rules! automation_queries_impl {
                 )
                 .await?;
 
-                let consumed = sqlx::query(
+                let consumed = sql::query(
                     "UPDATE automation_approval_challenges \
                      SET state = 'consumed', consumed_at_ms = $1 \
                      WHERE challenge_id = $2 AND state = 'pending'",
@@ -908,13 +909,13 @@ macro_rules! automation_queries_impl {
                 .await?;
                 ensure!(consumed.rows_affected() == 1, "challenge_already_used");
 
-                let updated = sqlx::query_as::<_, AutomationRow>(&auto_sql)
+                let updated = sql::query_as::<_, AutomationRow>(&auto_sql)
                     .bind(&automation.id)
                     .bind(&input.owner_user_id)
                     .fetch_one(&mut *tx)
                     .await?
                     .decode()?;
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok(updated)
             }
 
@@ -961,7 +962,7 @@ macro_rules! automation_queries_impl {
                             automation.active_revision_id.is_some(),
                             "no_active_revision"
                         );
-                        let res = sqlx::query(&format!(
+                        let res = sql::query(&format!(
                             "UPDATE automations \
                              SET state = 'active', circuit_open_latched = FALSE, \
                                  consecutive_failures = 0, \
@@ -980,7 +981,7 @@ macro_rules! automation_queries_impl {
                         ensure!(res.rows_affected() == 1, "automation_state_changed");
                     }
                     ChallengeAction::Archive => {
-                        let res = sqlx::query(&format!(
+                        let res = sql::query(&format!(
                             "UPDATE automations \
                              SET state = 'archived', pause_epoch = pause_epoch + 1, \
                                  next_slot_at_ms = NULL, next_due_at_ms = NULL, \
@@ -1043,7 +1044,7 @@ macro_rules! automation_queries_impl {
                      WHERE id = $1 AND automation_id = $2{}",
                     $for_update
                 );
-                let rev = sqlx::query_as::<_, RevisionRow>(&rev_sql)
+                let rev = sql::query_as::<_, RevisionRow>(&rev_sql)
                     .bind(rev_id)
                     .bind(&automation.id)
                     .fetch_optional(&mut **tx)
@@ -1060,7 +1061,7 @@ macro_rules! automation_queries_impl {
                     "revision_digest_changed"
                 );
 
-                sqlx::query(
+                sql::query(
                     "UPDATE automation_revisions \
                      SET approval_status = 'superseded' \
                      WHERE automation_id = $1 AND id <> $2 \
@@ -1070,7 +1071,7 @@ macro_rules! automation_queries_impl {
                 .bind(rev_id)
                 .execute(&mut **tx)
                 .await?;
-                let rev_upd = sqlx::query(
+                let rev_upd = sql::query(
                     "UPDATE automation_revisions \
                      SET approval_status = 'approved', approved_by_user_id = $1, \
                          approved_at_ms = $2 \
@@ -1083,7 +1084,7 @@ macro_rules! automation_queries_impl {
                 .await?;
                 ensure!(rev_upd.rows_affected() == 1, "revision_not_pending");
 
-                let auto_upd = sqlx::query(&format!(
+                let auto_upd = sql::query(&format!(
                     "UPDATE automations \
                      SET state = 'active', circuit_open_latched = FALSE, \
                          active_revision_id = $1, pending_revision_id = NULL, \
@@ -1138,7 +1139,7 @@ macro_rules! automation_queries_impl {
                     "revision_digest_changed"
                 );
 
-                let rev_upd = sqlx::query(
+                let rev_upd = sql::query(
                     "UPDATE automation_revisions \
                      SET approval_status = 'rejected', rejected_by_user_id = $1, \
                          rejected_at_ms = $2 \
@@ -1155,7 +1156,7 @@ macro_rules! automation_queries_impl {
                 .await?;
                 ensure!(rev_upd.rows_affected() == 1, "revision_not_pending");
 
-                let auto_upd = sqlx::query(&format!(
+                let auto_upd = sql::query(&format!(
                     "UPDATE automations \
                      SET pending_revision_id = NULL, \
                          updated_at_ms = {}(updated_at_ms + 1, $1) \
@@ -1179,7 +1180,7 @@ macro_rules! automation_queries_impl {
                 now_ms: i64,
             ) -> Result<()> {
                 // Cancel non-started queued/deferred/admitted runs immediately (no live worker).
-                sqlx::query(&format!(
+                sql::query(&format!(
                     "UPDATE automation_runs \
                      SET state = 'cancelled', error_code = $1, \
                          finished_at_ms = $2, updated_at_ms = {}(updated_at_ms + 1, $2) \
@@ -1194,7 +1195,7 @@ macro_rules! automation_queries_impl {
                 .await?;
 
                 // Started runs retain their primary slot in `stopping` with a durable Machine stop fence.
-                let live_runs: Vec<(String, String)> = sqlx::query_as(&format!(
+                let live_runs: Vec<(String, String)> = sql::query_as(&format!(
                     "SELECT id, execution_machine_id FROM automation_runs \
                      WHERE automation_id = $1 \
                        AND state IN ('preflight_running', 'session_starting', 'running', 'awaiting_input') \
@@ -1205,7 +1206,7 @@ macro_rules! automation_queries_impl {
                 .fetch_all(&mut **tx)
                 .await?;
                 for (run_id, machine_id) in live_runs {
-                    sqlx::query(&format!(
+                    sql::query(&format!(
                         "UPDATE automation_runs \
                          SET state = 'stopping', stop_requested_at_ms = COALESCE(stop_requested_at_ms, $1), \
                              stop_reason = COALESCE(stop_reason, $2), \
@@ -1218,7 +1219,7 @@ macro_rules! automation_queries_impl {
                     .bind(&run_id)
                     .execute(&mut **tx)
                     .await?;
-                    sqlx::query(
+                    sql::query(
                         "INSERT INTO automation_machine_fences ( \
                             run_id, machine_id, fence_kind, state, created_at_ms, updated_at_ms \
                          ) VALUES ($1, $2, 'stop_run', 'pending', $3, $3) \
@@ -1243,13 +1244,13 @@ macro_rules! automation_queries_impl {
                 request_hash: &str,
                 now_ms: i64,
             ) -> Result<(AutomationRecord, bool)> {
-                let mut tx = self.pool.begin_with($begin).await?;
+                let mut tx = sql::begin_with(&self.pool, $begin).await?;
                 if let Some(receipt) =
                     Self::check_receipt_tx(&mut tx, owner_user_id, operation_id, request_hash)
                         .await?
                 {
                     let record: AutomationRecord = serde_json::from_str(&receipt.response_json)?;
-                    tx.commit().await?;
+                    sql::commit(tx).await?;
                     return Ok((record, true));
                 }
                 let auto_sql = format!(
@@ -1257,7 +1258,7 @@ macro_rules! automation_queries_impl {
                      WHERE owner_user_id = $1 AND id = $2{}",
                     $for_update
                 );
-                let current = sqlx::query_as::<_, AutomationRow>(&auto_sql)
+                let current = sql::query_as::<_, AutomationRow>(&auto_sql)
                     .bind(owner_user_id)
                     .bind(automation_id)
                     .fetch_optional(&mut *tx)
@@ -1277,7 +1278,7 @@ macro_rules! automation_queries_impl {
                     let rev_sql = format!(
                         "SELECT {REVISION_COLS} FROM automation_revisions WHERE id = $1"
                     );
-                    let rev = sqlx::query_as::<_, RevisionRow>(&rev_sql)
+                    let rev = sql::query_as::<_, RevisionRow>(&rev_sql)
                         .bind(rev_id)
                         .fetch_optional(&mut *tx)
                         .await?
@@ -1293,7 +1294,7 @@ macro_rules! automation_queries_impl {
                 // the browser-step-up circuit recovery gate.
                 let next_latch =
                     current.circuit_open_latched || current.state == AutomationState::CircuitOpen;
-                sqlx::query(&format!(
+                sql::query(&format!(
                     "UPDATE automations \
                      SET state = 'paused', circuit_open_latched = $1, \
                          pause_epoch = pause_epoch + 1, \
@@ -1314,7 +1315,7 @@ macro_rules! automation_queries_impl {
                     now_ms,
                 )
                 .await?;
-                let updated = sqlx::query_as::<_, AutomationRow>(&auto_sql)
+                let updated = sql::query_as::<_, AutomationRow>(&auto_sql)
                     .bind(owner_user_id)
                     .bind(automation_id)
                     .fetch_one(&mut *tx)
@@ -1332,7 +1333,7 @@ macro_rules! automation_queries_impl {
                     now_ms,
                 )
                 .await?;
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok((updated, false))
             }
 
@@ -1340,7 +1341,7 @@ macro_rules! automation_queries_impl {
                 &self,
                 input: &AdvanceScheduleNeutralInput,
             ) -> Result<bool> {
-                let res = sqlx::query(&format!(
+                let res = sql::query(&format!(
                     "UPDATE automations \
                      SET last_scheduled_slot_ms = $1, next_slot_at_ms = $2, \
                          next_due_at_ms = $3, updated_at_ms = {}(updated_at_ms + 1, $4) \
@@ -1374,7 +1375,7 @@ macro_rules! automation_queries_impl {
                        AND next_due_at_ms IS NOT NULL AND next_due_at_ms <= $1 \
                      ORDER BY next_due_at_ms ASC LIMIT $2"
                 );
-                let rows = sqlx::query_as::<_, AutomationRow>(&sql)
+                let rows = sql::query_as::<_, AutomationRow>(&sql)
                     .bind(now_ms)
                     .bind(limit.clamp(1, 200))
                     .fetch_all(&self.pool)
@@ -1389,7 +1390,7 @@ macro_rules! automation_queries_impl {
                 if !dispatch_enabled {
                     return Ok(None);
                 }
-                let has_admitted: i64 = sqlx::query_scalar(
+                let has_admitted: i64 = sql::query_scalar(
                     "SELECT COUNT(*) FROM automation_runs WHERE state = 'admitted'",
                 )
                 .fetch_one(&self.pool)
@@ -1397,14 +1398,14 @@ macro_rules! automation_queries_impl {
                 if has_admitted > 0 {
                     return Ok(Some(0));
                 }
-                let next_auto: Option<i64> = sqlx::query_scalar(
+                let next_auto: Option<i64> = sql::query_scalar(
                     "SELECT MIN(next_due_at_ms) FROM automations \
                      WHERE state = 'active' AND circuit_open_latched = FALSE \
                        AND next_due_at_ms IS NOT NULL",
                 )
                 .fetch_one(&self.pool)
                 .await?;
-                let next_defer: Option<i64> = sqlx::query_scalar(
+                let next_defer: Option<i64> = sql::query_scalar(
                     "SELECT MIN(deferred_until_ms) FROM automation_runs \
                      WHERE state IN ('deferred_quota', 'deferred_capacity') \
                        AND deferred_until_ms IS NOT NULL",
@@ -1425,7 +1426,7 @@ macro_rules! automation_queries_impl {
                 operation_id: &str,
                 request_hash: &str,
             ) -> Result<Option<OperationReceiptRecord>> {
-                let row = sqlx::query_as::<_, ReceiptRow>(
+                let row = sql::query_as::<_, ReceiptRow>(
                     "SELECT owner_user_id, operation_id, action, request_hash, status, \
                             response_json, created_at_ms \
                      FROM automation_operation_receipts \
@@ -1457,7 +1458,7 @@ macro_rules! automation_queries_impl {
                 response_json: &str,
                 now_ms: i64,
             ) -> Result<()> {
-                sqlx::query(
+                sql::query(
                     "INSERT INTO automation_operation_receipts ( \
                         owner_user_id, operation_id, action, request_hash, status, \
                         response_json, created_at_ms \

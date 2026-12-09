@@ -1,5 +1,6 @@
 //! Provider release pin reload and target-checked rollback persistence.
 
+use crate::store::observed_sql as sql;
 use anyhow::Context as _;
 
 use super::{
@@ -203,11 +204,11 @@ impl PostgresStorage {
         } else {
             None
         };
-        let mut tx = self.pool.begin().await?;
+        let mut tx = sql::begin(&self.pool).await?;
         // A named session's write applies only while the row keeps the login
         // generation the Hub admitted it with, so a committed transition is
         // never overwritten. Other fields of the input are never persisted.
-        let result = sqlx::query(
+        let result = sql::query(
             "UPDATE sessions SET provider_version = $1, provider_generation_digest = $2, provider_behavior = $3, status = $5, updated_at = now() WHERE id = $4 \
              AND ($7 OR provider_auth_generation IS NOT DISTINCT FROM $6)",
         )
@@ -221,11 +222,11 @@ impl PostgresStorage {
         .execute(&mut *tx)
         .await?;
         if result.rows_affected() != 1 && !meta.provider_account_id.is_default() {
-            let _ = tx.rollback().await;
+            let _ = sql::rollback(tx).await;
             return Ok(false);
         }
         if let Some((key, value)) = prepared_setting {
-            sqlx::query(
+            sql::query(
                 "INSERT INTO settings(key, value, updated_at) VALUES ($1, $2, now()) \
                  ON CONFLICT (key) DO UPDATE SET value = $2, updated_at = now()",
             )
@@ -235,7 +236,7 @@ impl PostgresStorage {
             .await
             .with_context(|| format!("UPSERT Hub setting {key}"))?;
         }
-        tx.commit().await?;
+        sql::commit(tx).await?;
         Ok(true)
     }
 
@@ -255,8 +256,8 @@ impl PostgresStorage {
         }
         let mut next_value = rollback_value.clone();
         strip_nul(&mut next_value);
-        let mut tx = self.pool.begin().await?;
-        let session_row: Option<(String, String)> = sqlx::query_as(
+        let mut tx = sql::begin(&self.pool).await?;
+        let session_row: Option<(String, String)> = sql::query_as(
             "SELECT COALESCE(provider_version, ''), COALESCE(provider_generation_digest, '') \
              FROM sessions WHERE id = $1 FOR UPDATE",
         )
@@ -266,16 +267,16 @@ impl PostgresStorage {
         if session_row.as_ref().is_none_or(|(ver, dig)| {
             ver != expected_target_version || dig != expected_target_digest
         }) {
-            let _ = tx.rollback().await;
+            let _ = sql::rollback(tx).await;
             return Ok(false);
         }
         let existing: Option<serde_json::Value> =
-            sqlx::query_scalar("SELECT value FROM settings WHERE key = $1 FOR UPDATE")
+            sql::query_scalar("SELECT value FROM settings WHERE key = $1 FOR UPDATE")
                 .bind(rollback_key)
                 .fetch_optional(&mut *tx)
                 .await?;
         let Some(existing) = existing else {
-            let _ = tx.rollback().await;
+            let _ = sql::rollback(tx).await;
             return Ok(false);
         };
         if !can_advance_stop_attempted_setting(
@@ -285,21 +286,21 @@ impl PostgresStorage {
             expected_target_digest,
             &next_value,
         ) {
-            let _ = tx.rollback().await;
+            let _ = sql::rollback(tx).await;
             return Ok(false);
         }
         let updated =
-            sqlx::query("UPDATE settings SET value = $2, updated_at = now() WHERE key = $1")
+            sql::query("UPDATE settings SET value = $2, updated_at = now() WHERE key = $1")
                 .bind(rollback_key)
                 .bind(&next_value)
                 .execute(&mut *tx)
                 .await
                 .with_context(|| format!("CAS UPDATE Hub setting {rollback_key}"))?;
         if updated.rows_affected() != 1 {
-            let _ = tx.rollback().await;
+            let _ = sql::rollback(tx).await;
             return Ok(false);
         }
-        tx.commit().await?;
+        sql::commit(tx).await?;
         Ok(true)
     }
 
@@ -307,7 +308,7 @@ impl PostgresStorage {
         &self,
         session_id: &str,
     ) -> Result<Option<(String, String, Option<u64>)>> {
-        let row: Option<(String, String, Option<i64>)> = sqlx::query_as(
+        let row: Option<(String, String, Option<i64>)> = sql::query_as(
             "SELECT COALESCE(provider_version, ''), COALESCE(provider_generation_digest, ''), \
              provider_auth_generation FROM sessions WHERE id = $1",
         )
@@ -328,8 +329,8 @@ impl PostgresStorage {
         session_id: &str,
         rollback_key: &str,
     ) -> Result<Option<(String, String, Option<u64>, Option<serde_json::Value>)>> {
-        let mut tx = self.pool.begin().await?;
-        let row: Option<(String, String, Option<i64>)> = sqlx::query_as(
+        let mut tx = sql::begin(&self.pool).await?;
+        let row: Option<(String, String, Option<i64>)> = sql::query_as(
             "SELECT COALESCE(provider_version, ''), COALESCE(provider_generation_digest, ''), \
              provider_auth_generation FROM sessions WHERE id = $1",
         )
@@ -337,15 +338,15 @@ impl PostgresStorage {
         .fetch_optional(&mut *tx)
         .await?;
         let Some((version, digest, auth_gen)) = row else {
-            tx.commit().await?;
+            sql::commit(tx).await?;
             return Ok(None);
         };
         let setting: Option<serde_json::Value> =
-            sqlx::query_scalar("SELECT value FROM settings WHERE key = $1")
+            sql::query_scalar("SELECT value FROM settings WHERE key = $1")
                 .bind(rollback_key)
                 .fetch_optional(&mut *tx)
                 .await?;
-        tx.commit().await?;
+        sql::commit(tx).await?;
         Ok(Some((
             version,
             digest,
@@ -364,8 +365,8 @@ impl PostgresStorage {
         // setting atomically in one transaction only when the row still belongs
         // to the same Provider/account/login generation AND still holds either
         // the attempted target release or (idempotently) the pre-reload release.
-        let mut tx = self.pool.begin().await?;
-        let result = sqlx::query(
+        let mut tx = sql::begin(&self.pool).await?;
+        let result = sql::query(
             "UPDATE sessions SET provider_version = $1, provider_generation_digest = $2, provider_behavior = $3, updated_at = now() \
              WHERE id = $4 AND provider = $5 AND provider_account_id = $6 \
              AND ($7 OR provider_auth_generation IS NOT DISTINCT FROM $8) \
@@ -387,12 +388,12 @@ impl PostgresStorage {
         let applied = result.rows_affected() == 1;
         if applied {
             let key = rollback_setting_key_for_session(&meta.id);
-            sqlx::query("DELETE FROM settings WHERE key = $1")
+            sql::query("DELETE FROM settings WHERE key = $1")
                 .bind(&key)
                 .execute(&mut *tx)
                 .await?;
         }
-        tx.commit().await?;
+        sql::commit(tx).await?;
         Ok(applied)
     }
 }
@@ -416,11 +417,11 @@ impl SqliteStorage {
             None
         };
         let now_ms = Utc::now().timestamp_millis();
-        let mut tx = self.pool.begin().await?;
+        let mut tx = sql::begin(&self.pool).await?;
         // A named session's write applies only while the row keeps the login
         // generation the Hub admitted it with, so a committed transition is
         // never overwritten. Other fields of the input are never persisted.
-        let result = sqlx::query(
+        let result = sql::query(
             "UPDATE sessions SET provider_version = ?1, provider_generation_digest = ?2, provider_behavior = ?3, status = ?6, updated_at_ms = ?4 WHERE id = ?5 \
              AND (?8 OR provider_auth_generation IS ?7)",
         )
@@ -435,11 +436,11 @@ impl SqliteStorage {
         .execute(&mut *tx)
         .await?;
         if result.rows_affected() != 1 && !meta.provider_account_id.is_default() {
-            let _ = tx.rollback().await;
+            let _ = sql::rollback(tx).await;
             return Ok(false);
         }
         if let Some((key, value)) = prepared_setting {
-            sqlx::query(
+            sql::query(
                 "INSERT INTO settings(key, value, updated_at_ms) VALUES (?1, ?2, ?3) \
                  ON CONFLICT (key) DO UPDATE SET value = excluded.value, \
                  updated_at_ms = excluded.updated_at_ms",
@@ -451,7 +452,7 @@ impl SqliteStorage {
             .await
             .with_context(|| format!("UPSERT SQLite Hub setting {key}"))?;
         }
-        tx.commit().await?;
+        sql::commit(tx).await?;
         Ok(true)
     }
 
@@ -472,8 +473,8 @@ impl SqliteStorage {
         let mut next_value = rollback_value.clone();
         strip_nul(&mut next_value);
         let now_ms = Utc::now().timestamp_millis();
-        let mut tx = self.pool.begin().await?;
-        let session_row: Option<(String, String)> = sqlx::query_as(
+        let mut tx = sql::begin(&self.pool).await?;
+        let session_row: Option<(String, String)> = sql::query_as(
             "SELECT COALESCE(provider_version, ''), COALESCE(provider_generation_digest, '') \
              FROM sessions WHERE id = ?1",
         )
@@ -483,16 +484,16 @@ impl SqliteStorage {
         if session_row.as_ref().is_none_or(|(ver, dig)| {
             ver != expected_target_version || dig != expected_target_digest
         }) {
-            let _ = tx.rollback().await;
+            let _ = sql::rollback(tx).await;
             return Ok(false);
         }
         let existing: Option<serde_json::Value> =
-            sqlx::query_scalar("SELECT value FROM settings WHERE key = ?1")
+            sql::query_scalar("SELECT value FROM settings WHERE key = ?1")
                 .bind(rollback_key)
                 .fetch_optional(&mut *tx)
                 .await?;
         let Some(existing) = existing else {
-            let _ = tx.rollback().await;
+            let _ = sql::rollback(tx).await;
             return Ok(false);
         };
         if !can_advance_stop_attempted_setting(
@@ -502,11 +503,11 @@ impl SqliteStorage {
             expected_target_digest,
             &next_value,
         ) {
-            let _ = tx.rollback().await;
+            let _ = sql::rollback(tx).await;
             return Ok(false);
         }
         let updated =
-            sqlx::query("UPDATE settings SET value = ?2, updated_at_ms = ?3 WHERE key = ?1")
+            sql::query("UPDATE settings SET value = ?2, updated_at_ms = ?3 WHERE key = ?1")
                 .bind(rollback_key)
                 .bind(&next_value)
                 .bind(now_ms)
@@ -514,10 +515,10 @@ impl SqliteStorage {
                 .await
                 .with_context(|| format!("CAS UPDATE SQLite Hub setting {rollback_key}"))?;
         if updated.rows_affected() != 1 {
-            let _ = tx.rollback().await;
+            let _ = sql::rollback(tx).await;
             return Ok(false);
         }
-        tx.commit().await?;
+        sql::commit(tx).await?;
         Ok(true)
     }
 
@@ -525,7 +526,7 @@ impl SqliteStorage {
         &self,
         session_id: &str,
     ) -> Result<Option<(String, String, Option<u64>)>> {
-        let row: Option<(String, String, Option<i64>)> = sqlx::query_as(
+        let row: Option<(String, String, Option<i64>)> = sql::query_as(
             "SELECT COALESCE(provider_version, ''), COALESCE(provider_generation_digest, ''), \
              provider_auth_generation FROM sessions WHERE id = ?1",
         )
@@ -546,8 +547,8 @@ impl SqliteStorage {
         session_id: &str,
         rollback_key: &str,
     ) -> Result<Option<(String, String, Option<u64>, Option<serde_json::Value>)>> {
-        let mut tx = self.pool.begin().await?;
-        let row: Option<(String, String, Option<i64>)> = sqlx::query_as(
+        let mut tx = sql::begin(&self.pool).await?;
+        let row: Option<(String, String, Option<i64>)> = sql::query_as(
             "SELECT COALESCE(provider_version, ''), COALESCE(provider_generation_digest, ''), \
              provider_auth_generation FROM sessions WHERE id = ?1",
         )
@@ -555,15 +556,15 @@ impl SqliteStorage {
         .fetch_optional(&mut *tx)
         .await?;
         let Some((version, digest, auth_gen)) = row else {
-            tx.commit().await?;
+            sql::commit(tx).await?;
             return Ok(None);
         };
         let setting: Option<serde_json::Value> =
-            sqlx::query_scalar("SELECT value FROM settings WHERE key = ?1")
+            sql::query_scalar("SELECT value FROM settings WHERE key = ?1")
                 .bind(rollback_key)
                 .fetch_optional(&mut *tx)
                 .await?;
-        tx.commit().await?;
+        sql::commit(tx).await?;
         Ok(Some((
             version,
             digest,
@@ -578,8 +579,8 @@ impl SqliteStorage {
         expected_target_version: &str,
         expected_target_digest: &str,
     ) -> Result<bool> {
-        let mut tx = self.pool.begin().await?;
-        let result = sqlx::query(
+        let mut tx = sql::begin(&self.pool).await?;
+        let result = sql::query(
             "UPDATE sessions SET provider_version = ?1, provider_generation_digest = ?2, provider_behavior = ?3, updated_at_ms = ?4 \
              WHERE id = ?5 AND provider = ?6 AND provider_account_id = ?7 \
              AND (?8 OR provider_auth_generation IS ?9) \
@@ -602,12 +603,12 @@ impl SqliteStorage {
         let applied = result.rows_affected() == 1;
         if applied {
             let key = rollback_setting_key_for_session(&meta.id);
-            sqlx::query("DELETE FROM settings WHERE key = ?1")
+            sql::query("DELETE FROM settings WHERE key = ?1")
                 .bind(&key)
                 .execute(&mut *tx)
                 .await?;
         }
-        tx.commit().await?;
+        sql::commit(tx).await?;
         Ok(applied)
     }
 }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::store::observed_sql as sql;
 use crate::telemetry_binding::resolution::tests::{intent as resolution_intent, permit};
 
 async fn contract(store: &Store) {
@@ -102,7 +103,7 @@ async fn reject_corrupt_audit(store: &Store, saved: &Ledger, resolution: &Change
     let sql = "UPDATE telemetry_binding_journal SET document = $1, document_sha256 = $2 WHERE slot = 'telemetry'";
     match &store.backend {
         StorageBackend::Postgres(db) => {
-            sqlx::query(sql)
+            sql::query(sql)
                 .bind(&document)
                 .bind(checksum(&document))
                 .execute(&db.pool)
@@ -110,7 +111,7 @@ async fn reject_corrupt_audit(store: &Store, saved: &Ledger, resolution: &Change
                 .unwrap();
         }
         StorageBackend::Sqlite(db) => {
-            sqlx::query(sql)
+            sql::query(sql)
                 .bind(&document)
                 .bind(checksum(&document))
                 .execute(&db.pool)
@@ -223,8 +224,8 @@ async fn sqlite_queued_resolution_cannot_renew_its_permit_after_lock_wait() {
     let StorageBackend::Sqlite(db) = &store.backend else {
         unreachable!()
     };
-    let mut tx = db.pool.begin().await.unwrap();
-    sqlx::query("UPDATE telemetry_binding_journal SET slot = slot WHERE slot = 'telemetry'")
+    let mut tx = sql::begin(&db.pool).await.unwrap();
+    sql::query("UPDATE telemetry_binding_journal SET slot = slot WHERE slot = 'telemetry'")
         .execute(&mut *tx)
         .await
         .unwrap();
@@ -240,7 +241,7 @@ async fn sqlite_queued_resolution_cannot_renew_its_permit_after_lock_wait() {
     waiting.await.unwrap();
     assert!(!task.is_finished());
     permit.expire_for_test();
-    tx.commit().await.unwrap();
+    sql::commit(tx).await.unwrap();
     assert!(
         tokio::time::timeout(std::time::Duration::from_secs(5), task)
             .await

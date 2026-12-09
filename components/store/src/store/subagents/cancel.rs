@@ -1,3 +1,4 @@
+use crate::store::observed_sql as sql;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -105,7 +106,7 @@ macro_rules! implementation {
             async fn record_subagent_turn_delivery(
                 &self, child: &str, id: &str, seq: i64, cmid: &str, epoch: &str, turn_id: &str,
             ) -> Result<()> {
-                sqlx::query(
+                sql::query(
                     "UPDATE subagent_turns
                      SET delivery_worker_epoch = $5, delivery_turn_id = $6, delivery_cmid = $4
                      WHERE subagent_id = $2 AND turn_seq = $3 AND state = 'running'
@@ -122,15 +123,15 @@ macro_rules! implementation {
             async fn request_subagent_cancel(
                 &self, parent: &str, id: &str, target: &SubagentStopTarget, operation: &str, now: i64,
             ) -> Result<Option<String>> {
-                let mut tx = self.pool.begin_with($begin).await?;
-                let active: Option<i64> = sqlx::query_scalar(concat!(
+                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let active: Option<i64> = sql::query_scalar(concat!(
                     "SELECT active_turn_seq FROM subagent_sessions WHERE parent_session_id = $1
                      AND subagent_id = $2 AND state = 'running'", $for_update
                 )).bind(parent).bind(id).fetch_optional(&mut *tx).await?;
                 if active != Some(target.turn_seq) {
                     return Ok(None);
                 }
-                let status: Option<String> = sqlx::query_scalar(
+                let status: Option<String> = sql::query_scalar(
                     "UPDATE subagent_turns
                      SET cancel_state = COALESCE(cancel_state, 'requested'),
                          cancel_operation_id = $5,
@@ -143,14 +144,14 @@ macro_rules! implementation {
                 .bind(id).bind(target.turn_seq).bind(&target.delivery_worker_epoch)
                 .bind(&target.delivery_turn_id).bind(operation).bind(now)
                 .fetch_optional(&mut *tx).await?;
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok(status)
             }
 
             async fn record_subagent_cancel_outcome(
                 &self, child: &str, command_id: &str, outcome: &str, error: Option<&str>,
             ) -> Result<()> {
-                let row: Option<(String, String, i64, String)> = sqlx::query_as(
+                let row: Option<(String, String, i64, String)> = sql::query_as(
                     "SELECT s.parent_session_id, s.subagent_id, t.turn_seq, t.cancel_operation_id
                      FROM subagent_sessions s JOIN subagent_turns t
                        ON t.subagent_id = s.subagent_id AND t.turn_seq = s.active_turn_seq
@@ -161,7 +162,7 @@ macro_rules! implementation {
                 if cancel_command_id(&parent, &id, seq, &operation) != command_id {
                     return Ok(());
                 }
-                sqlx::query(
+                sql::query(
                     "UPDATE subagent_turns SET cancel_state = $4, cancel_error = $5
                      WHERE subagent_id = $1 AND turn_seq = $2 AND cancel_operation_id = $3
                        AND state = 'running'

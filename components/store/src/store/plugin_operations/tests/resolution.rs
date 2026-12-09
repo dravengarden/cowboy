@@ -2,6 +2,7 @@ use super::*;
 use crate::plugin_operation::resolution::{
     ResolutionIntent, ResolutionPermit, can_abort_before_effects,
 };
+use crate::store::observed_sql as sql;
 
 fn resolution(operation: &Operation, id: &str) -> ResolutionIntent {
     ResolutionIntent::new(
@@ -24,26 +25,26 @@ async fn phase_abort_failure(store: &Store, enabled: bool) {
             } else {
                 "DROP TRIGGER resolution_abort_failure"
             };
-            sqlx::query(sql).execute(&db.pool).await.unwrap();
+            sql::query(sql).execute(&db.pool).await.unwrap();
         }
         StorageBackend::Postgres(db) => {
             if enabled {
-                sqlx::query(
+                sql::query(
                     "CREATE FUNCTION resolution_abort_failure_fn() RETURNS trigger AS $$ \
                     BEGIN RAISE EXCEPTION 'fixture write failure'; END; $$ LANGUAGE plpgsql",
                 )
                 .execute(&db.pool)
                 .await
                 .unwrap();
-                sqlx::query("CREATE TRIGGER resolution_abort_failure BEFORE UPDATE OF phase ON plugin_uninstall_operations \
+                sql::query("CREATE TRIGGER resolution_abort_failure BEFORE UPDATE OF phase ON plugin_uninstall_operations \
                     FOR EACH ROW WHEN (NEW.phase = 'aborted') EXECUTE FUNCTION resolution_abort_failure_fn()")
                     .execute(&db.pool).await.unwrap();
             } else {
-                sqlx::query("DROP TRIGGER resolution_abort_failure ON plugin_uninstall_operations")
+                sql::query("DROP TRIGGER resolution_abort_failure ON plugin_uninstall_operations")
                     .execute(&db.pool)
                     .await
                     .unwrap();
-                sqlx::query("DROP FUNCTION resolution_abort_failure_fn()")
+                sql::query("DROP FUNCTION resolution_abort_failure_fn()")
                     .execute(&db.pool)
                     .await
                     .unwrap();
@@ -442,7 +443,7 @@ async fn sqlite_no_effect_resolution_contract() {
     let StorageBackend::Sqlite(db) = &reopened.backend else {
         unreachable!()
     };
-    sqlx::query("UPDATE plugin_uninstall_resolutions SET intent = '{}' WHERE operation_id = ?1")
+    sql::query("UPDATE plugin_uninstall_resolutions SET intent = '{}' WHERE operation_id = ?1")
         .bind(&operation_id)
         .execute(&db.pool)
         .await
@@ -493,8 +494,8 @@ async fn sqlite_resolution_rechecks_budget_after_waiting_for_the_write_lock() {
     let StorageBackend::Sqlite(db) = &store.backend else {
         unreachable!()
     };
-    let mut tx = db.pool.begin().await.unwrap();
-    sqlx::query("UPDATE plugin_uninstall_operations SET phase = phase WHERE operation_id = ?1")
+    let mut tx = sql::begin(&db.pool).await.unwrap();
+    sql::query("UPDATE plugin_uninstall_operations SET phase = phase WHERE operation_id = ?1")
         .bind(&intent.operation_id)
         .execute(&mut *tx)
         .await
@@ -509,7 +510,7 @@ async fn sqlite_resolution_rechecks_budget_after_waiting_for_the_write_lock() {
     waiting.await.unwrap();
     assert!(!task.is_finished());
     permit.expire_for_test();
-    tx.commit().await.unwrap();
+    sql::commit(tx).await.unwrap();
     assert!(
         tokio::time::timeout(std::time::Duration::from_secs(5), task)
             .await

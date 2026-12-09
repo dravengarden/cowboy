@@ -2,6 +2,7 @@
 //! own transaction so widget writes and prompt queueings admitted before a
 //! Clear are refused cleanly afterwards.
 use super::super::{StorageBackend, Store};
+use crate::store::observed_sql as sql;
 use anyhow::Result;
 
 /// Advance the session's transcript generation in Clear's transaction.
@@ -18,7 +19,7 @@ impl Store {
         let sql = "SELECT generation FROM session_widget_clears WHERE session_id = $1";
         macro_rules! read {
             ($db:expr) => {
-                sqlx::query_as::<_, (i64,)>(sql)
+                sql::query_as::<_, (i64,)>(sql)
                     .bind(session_id)
                     .fetch_optional(&$db.pool)
                     .await?
@@ -43,15 +44,15 @@ impl Store {
         const LOCK_IF_PRESENT: &str = "INSERT INTO session_widget_clears (session_id, generation)              SELECT $1, 0 WHERE EXISTS (SELECT 1 FROM sessions WHERE id = $1)              ON CONFLICT (session_id) DO UPDATE SET generation = session_widget_clears.generation              RETURNING generation";
         macro_rules! read {
             ($db:expr, $begin:expr) => {{
-                let mut tx = $db.pool.begin().await?;
+                let mut tx = sql::begin(&$db.pool).await?;
                 if let Some(begin) = $begin {
-                    sqlx::query(begin).execute(&mut *tx).await?;
+                    sql::query(begin).execute(&mut *tx).await?;
                 }
-                let generation: Option<(i64,)> = sqlx::query_as(LOCK_IF_PRESENT)
+                let generation: Option<(i64,)> = sql::query_as(LOCK_IF_PRESENT)
                     .bind(session_id)
                     .fetch_optional(&mut *tx)
                     .await?;
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 generation.map(|(generation,)| generation)
             }};
         }

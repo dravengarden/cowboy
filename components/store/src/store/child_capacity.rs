@@ -9,6 +9,7 @@
 //! 3. Parent/Swarm/Member row locks (`sessions` / `swarms` / `swarm_members` `FOR UPDATE`)
 //! 4. Unified cap counts (`check_machine_child_caps_tx`) and state mutation.
 
+use crate::store::observed_sql as sql;
 use anyhow::Result;
 
 use crate::account_controls::AccountState;
@@ -36,7 +37,7 @@ pub async fn lock_runtime_machine_cap_pg(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     runtime_machine_id: &str,
 ) -> Result<()> {
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+    sql::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
         .bind(format!("cowboy_machine_child_cap:{runtime_machine_id}"))
         .execute(&mut **tx)
         .await?;
@@ -50,7 +51,7 @@ pub async fn lock_target_workflow_cap_pg(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     target_machine_id: &str,
 ) -> Result<()> {
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+    sql::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
         .bind(format!("cowboy_target_workflow_cap:{target_machine_id}"))
         .execute(&mut **tx)
         .await?;
@@ -72,7 +73,7 @@ pub async fn has_progressing_children_pg(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     runtime_machine_id: &str,
 ) -> Result<bool> {
-    let progressing: bool = sqlx::query_scalar(
+    let progressing: bool = sql::query_scalar(
         "SELECT EXISTS ( \
              SELECT 1 FROM subagent_sessions \
              WHERE runtime_machine_id = $1 \
@@ -101,7 +102,7 @@ pub async fn has_progressing_children_sqlite(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     runtime_machine_id: &str,
 ) -> Result<bool> {
-    let progressing: i64 = sqlx::query_scalar(
+    let progressing: i64 = sql::query_scalar(
         "SELECT ( \
              EXISTS ( \
                  SELECT 1 FROM subagent_sessions \
@@ -146,7 +147,7 @@ pub async fn check_account_active_pg(
     if provider_account_id.is_empty() {
         return Ok(true);
     }
-    let locked = sqlx::query(
+    let locked = sql::query(
         "UPDATE provider_account_registries SET revision = revision \
          WHERE owner_user_id = $1",
     )
@@ -156,12 +157,11 @@ pub async fn check_account_active_pg(
     if locked.rows_affected() != 1 {
         return Ok(false);
     }
-    let raw_registry: String = sqlx::query_scalar(
-        "SELECT value FROM provider_account_registries WHERE owner_user_id = $1",
-    )
-    .bind(owner_user_id)
-    .fetch_one(&mut **tx)
-    .await?;
+    let raw_registry: String =
+        sql::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id = $1")
+            .bind(owner_user_id)
+            .fetch_one(&mut **tx)
+            .await?;
     let registry: Registry = serde_json::from_str(&raw_registry)?;
     let active = registry
         .accounts
@@ -170,7 +170,7 @@ pub async fn check_account_active_pg(
     if !active {
         return Ok(false);
     }
-    let ctrl_state: Option<String> = sqlx::query_scalar(
+    let ctrl_state: Option<String> = sql::query_scalar(
         "SELECT state FROM provider_account_controls WHERE account_id = $1 FOR SHARE",
     )
     .bind(provider_account_id)
@@ -193,7 +193,7 @@ pub async fn check_account_active_sqlite(
     if provider_account_id.is_empty() {
         return Ok(true);
     }
-    let locked = sqlx::query(
+    let locked = sql::query(
         "UPDATE provider_account_registries SET revision = revision \
          WHERE owner_user_id = $1",
     )
@@ -203,12 +203,11 @@ pub async fn check_account_active_sqlite(
     if locked.rows_affected() != 1 {
         return Ok(false);
     }
-    let raw_registry: String = sqlx::query_scalar(
-        "SELECT value FROM provider_account_registries WHERE owner_user_id = $1",
-    )
-    .bind(owner_user_id)
-    .fetch_one(&mut **tx)
-    .await?;
+    let raw_registry: String =
+        sql::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id = $1")
+            .bind(owner_user_id)
+            .fetch_one(&mut **tx)
+            .await?;
     let registry: Registry = serde_json::from_str(&raw_registry)?;
     let active = registry
         .accounts
@@ -218,7 +217,7 @@ pub async fn check_account_active_sqlite(
         return Ok(false);
     }
     let ctrl_state: Option<String> =
-        sqlx::query_scalar("SELECT state FROM provider_account_controls WHERE account_id = $1")
+        sql::query_scalar("SELECT state FROM provider_account_controls WHERE account_id = $1")
             .bind(provider_account_id)
             .fetch_optional(&mut **tx)
             .await?;
@@ -239,21 +238,21 @@ pub async fn check_machine_child_caps_pg(
     additional_total: i64,
 ) -> Result<Option<MachineChildCapRejection>> {
     if additional_active > 0 {
-        let sub_active: i64 = sqlx::query_scalar(
+        let sub_active: i64 = sql::query_scalar(
             "SELECT COUNT(*) FROM subagent_sessions \
              WHERE runtime_machine_id = $1 AND state IN ('starting', 'running')",
         )
         .bind(runtime_machine_id)
         .fetch_one(&mut **tx)
         .await?;
-        let swarm_active: i64 = sqlx::query_scalar(
+        let swarm_active: i64 = sql::query_scalar(
             "SELECT COUNT(*) FROM swarm_members \
              WHERE runtime_machine_id = $1 AND state IN ('starting', 'working')",
         )
         .bind(runtime_machine_id)
         .fetch_one(&mut **tx)
         .await?;
-        let wf_active: i64 = sqlx::query_scalar(
+        let wf_active: i64 = sql::query_scalar(
             "SELECT COUNT(*) FROM workflow_agents \
              WHERE runtime_machine_id = $1 AND state IN ('starting', 'running')",
         )
@@ -267,7 +266,7 @@ pub async fn check_machine_child_caps_pg(
         }
     }
     if additional_total > 0 {
-        let sub_total: i64 = sqlx::query_scalar(
+        let sub_total: i64 = sql::query_scalar(
             "SELECT COUNT(*) FROM subagent_sessions \
              WHERE runtime_machine_id = $1 \
                AND NOT (state IN ('killed', 'failed') AND cleanup_state = 'confirmed')",
@@ -275,7 +274,7 @@ pub async fn check_machine_child_caps_pg(
         .bind(runtime_machine_id)
         .fetch_one(&mut **tx)
         .await?;
-        let swarm_total: i64 = sqlx::query_scalar(
+        let swarm_total: i64 = sql::query_scalar(
             "SELECT COUNT(*) FROM swarm_members \
              WHERE runtime_machine_id = $1 \
                AND NOT (state IN ('killed', 'failed') AND cleanup_state = 'confirmed')",
@@ -283,7 +282,7 @@ pub async fn check_machine_child_caps_pg(
         .bind(runtime_machine_id)
         .fetch_one(&mut **tx)
         .await?;
-        let wf_total: i64 = sqlx::query_scalar(
+        let wf_total: i64 = sql::query_scalar(
             "SELECT COUNT(*) FROM workflow_agents \
              WHERE runtime_machine_id = $1 \
                AND NOT (state IN ('killed', 'failed') AND cleanup_state = 'confirmed')",
@@ -309,21 +308,21 @@ pub async fn check_machine_child_caps_sqlite(
     additional_total: i64,
 ) -> Result<Option<MachineChildCapRejection>> {
     if additional_active > 0 {
-        let sub_active: i64 = sqlx::query_scalar(
+        let sub_active: i64 = sql::query_scalar(
             "SELECT COUNT(*) FROM subagent_sessions \
              WHERE runtime_machine_id = $1 AND state IN ('starting', 'running')",
         )
         .bind(runtime_machine_id)
         .fetch_one(&mut **tx)
         .await?;
-        let swarm_active: i64 = sqlx::query_scalar(
+        let swarm_active: i64 = sql::query_scalar(
             "SELECT COUNT(*) FROM swarm_members \
              WHERE runtime_machine_id = $1 AND state IN ('starting', 'working')",
         )
         .bind(runtime_machine_id)
         .fetch_one(&mut **tx)
         .await?;
-        let wf_active: i64 = sqlx::query_scalar(
+        let wf_active: i64 = sql::query_scalar(
             "SELECT COUNT(*) FROM workflow_agents \
              WHERE runtime_machine_id = $1 AND state IN ('starting', 'running')",
         )
@@ -337,7 +336,7 @@ pub async fn check_machine_child_caps_sqlite(
         }
     }
     if additional_total > 0 {
-        let sub_total: i64 = sqlx::query_scalar(
+        let sub_total: i64 = sql::query_scalar(
             "SELECT COUNT(*) FROM subagent_sessions \
              WHERE runtime_machine_id = $1 \
                AND NOT (state IN ('killed', 'failed') AND cleanup_state = 'confirmed')",
@@ -345,7 +344,7 @@ pub async fn check_machine_child_caps_sqlite(
         .bind(runtime_machine_id)
         .fetch_one(&mut **tx)
         .await?;
-        let swarm_total: i64 = sqlx::query_scalar(
+        let swarm_total: i64 = sql::query_scalar(
             "SELECT COUNT(*) FROM swarm_members \
              WHERE runtime_machine_id = $1 \
                AND NOT (state IN ('killed', 'failed') AND cleanup_state = 'confirmed')",
@@ -353,7 +352,7 @@ pub async fn check_machine_child_caps_sqlite(
         .bind(runtime_machine_id)
         .fetch_one(&mut **tx)
         .await?;
-        let wf_total: i64 = sqlx::query_scalar(
+        let wf_total: i64 = sql::query_scalar(
             "SELECT COUNT(*) FROM workflow_agents \
              WHERE runtime_machine_id = $1 \
                AND NOT (state IN ('killed', 'failed') AND cleanup_state = 'confirmed')",

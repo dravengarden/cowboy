@@ -2,6 +2,7 @@
 //! (docs/task-notifications.md).
 
 use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
+use crate::store::observed_sql as sql;
 use crate::task_notifications::{Category, Occurrence};
 use anyhow::{Context as _, Result};
 
@@ -217,7 +218,7 @@ macro_rules! implementation {
         impl $backend {
             async fn record_occurrence(&self, occurrence: &Occurrence, now_ms: i64) -> Result<()> {
                 let category = occurrence.category;
-                sqlx::query(INSERT_INTENT)
+                sql::query(INSERT_INTENT)
                     .bind(&occurrence.dedupe_key)
                     .bind(category.code())
                     .bind(&occurrence.destination)
@@ -233,7 +234,7 @@ macro_rules! implementation {
             }
 
             async fn due_intents(&self, now_ms: i64, limit: i64) -> Result<Vec<Intent>> {
-                let rows: Vec<IntentRow> = sqlx::query_as(
+                let rows: Vec<IntentRow> = sql::query_as(
                     "SELECT dedupe_key, owner_user_id, session_id, category, destination, marker, \
                      expires_at_ms FROM notification_intents \
                      WHERE state = 'pending' AND expanded_at_ms IS NULL AND due_at_ms <= $1 \
@@ -248,7 +249,7 @@ macro_rules! implementation {
             }
 
             async fn finish_intent(&self, dedupe_key: &str, state: &str) -> Result<()> {
-                sqlx::query("UPDATE notification_intents SET state = $1 WHERE dedupe_key = $2")
+                sql::query("UPDATE notification_intents SET state = $1 WHERE dedupe_key = $2")
                     .bind(state)
                     .bind(dedupe_key)
                     .execute(&self.pool)
@@ -263,9 +264,9 @@ macro_rules! implementation {
                 endpoints: &[String],
                 now_ms: i64,
             ) -> Result<()> {
-                let mut tx = self.pool.begin().await.context("begin audience freeze")?;
+                let mut tx = sql::begin(&self.pool).await.context("begin audience freeze")?;
                 for endpoint in endpoints {
-                    sqlx::query(
+                    sql::query(
                         "INSERT INTO notification_deliveries(dedupe_key, endpoint_sha256, next_attempt_at_ms) \
                          VALUES ($1, $2, $3) ON CONFLICT(dedupe_key, endpoint_sha256) DO NOTHING",
                     )
@@ -276,18 +277,18 @@ macro_rules! implementation {
                     .await
                     .context("INSERT notification delivery")?;
                 }
-                sqlx::query("UPDATE notification_intents SET expanded_at_ms = $1 WHERE dedupe_key = $2")
+                sql::query("UPDATE notification_intents SET expanded_at_ms = $1 WHERE dedupe_key = $2")
                     .bind(now_ms)
                     .bind(dedupe_key)
                     .execute(&mut *tx)
                     .await
                     .context("UPDATE notification intent expansion")?;
-                tx.commit().await.context("commit audience freeze")
+                sql::commit(tx).await.context("commit audience freeze")
             }
 
             async fn due_deliveries(&self, now_ms: i64, limit: i64) -> Result<Vec<Delivery>> {
                 let rows: Vec<(String, String, String, String, String, String, i64, String, i64)> =
-                    sqlx::query_as(
+                    sql::query_as(
                         "SELECT i.dedupe_key, i.owner_user_id, i.session_id, i.category, i.destination, \
                          i.marker, i.expires_at_ms, d.endpoint_sha256, d.attempts \
                          FROM notification_deliveries d \
@@ -318,7 +319,7 @@ macro_rules! implementation {
                 endpoint_sha256: &str,
                 state: &str,
             ) -> Result<()> {
-                sqlx::query(
+                sql::query(
                     "UPDATE notification_deliveries SET state = $1 \
                      WHERE dedupe_key = $2 AND endpoint_sha256 = $3",
                 )
@@ -338,7 +339,7 @@ macro_rules! implementation {
                 attempts: i64,
                 next_attempt_at_ms: i64,
             ) -> Result<()> {
-                sqlx::query(
+                sql::query(
                     "UPDATE notification_deliveries SET attempts = $1, next_attempt_at_ms = $2 \
                      WHERE dedupe_key = $3 AND endpoint_sha256 = $4",
                 )
@@ -353,7 +354,7 @@ macro_rules! implementation {
             }
 
             async fn prune_notifications(&self, created_before_ms: i64) -> Result<()> {
-                sqlx::query("DELETE FROM notification_intents WHERE created_at_ms < $1")
+                sql::query("DELETE FROM notification_intents WHERE created_at_ms < $1")
                     .bind(created_before_ms)
                     .execute(&self.pool)
                     .await
@@ -370,7 +371,7 @@ macro_rules! implementation {
                 // Advance subscription_generation whenever owner or encryption keys change so
                 // pending Automation Push v2 deliveries bound to a prior enrollment can never
                 // encrypt to replacement keys or delete a replacement subscription on late 410.
-                sqlx::query(
+                sql::query(
                     "INSERT INTO web_push_subscriptions(endpoint_sha256, endpoint, owner_user_id, \
                      enrolled_session_id, p256dh, auth, preferences, updated_at_ms, subscription_generation) \
                      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1) \
@@ -402,7 +403,7 @@ macro_rules! implementation {
             }
 
             async fn remove_web_push_subscription(&self, endpoint_sha256: &str) -> Result<()> {
-                sqlx::query("DELETE FROM web_push_subscriptions WHERE endpoint_sha256 = $1")
+                sql::query("DELETE FROM web_push_subscriptions WHERE endpoint_sha256 = $1")
                     .bind(endpoint_sha256)
                     .execute(&self.pool)
                     .await
@@ -415,7 +416,7 @@ macro_rules! implementation {
                 endpoint_sha256: &str,
                 expected_generation: i64,
             ) -> Result<bool> {
-                let res = sqlx::query(
+                let res = sql::query(
                     "DELETE FROM web_push_subscriptions \
                      WHERE endpoint_sha256 = $1 AND subscription_generation = $2",
                 )
@@ -428,7 +429,7 @@ macro_rules! implementation {
             }
 
             async fn remove_web_push_subscriptions_of_session(&self, session_id: &str) -> Result<()> {
-                sqlx::query("DELETE FROM web_push_subscriptions WHERE enrolled_session_id = $1")
+                sql::query("DELETE FROM web_push_subscriptions WHERE enrolled_session_id = $1")
                     .bind(session_id)
                     .execute(&self.pool)
                     .await
@@ -437,7 +438,7 @@ macro_rules! implementation {
             }
 
             async fn web_push_subscriptions(&self, owner: &str) -> Result<Vec<StoredSubscription>> {
-                let rows: Vec<SubscriptionRow> = sqlx::query_as(&format!(
+                let rows: Vec<SubscriptionRow> = sql::query_as(&format!(
                     "SELECT {SUBSCRIPTION_COLUMNS} FROM web_push_subscriptions WHERE owner_user_id = $1"
                 ))
                 .bind(owner)
@@ -451,7 +452,7 @@ macro_rules! implementation {
                 &self,
                 endpoint_sha256: &str,
             ) -> Result<Option<StoredSubscription>> {
-                let row: Option<SubscriptionRow> = sqlx::query_as(&format!(
+                let row: Option<SubscriptionRow> = sql::query_as(&format!(
                     "SELECT {SUBSCRIPTION_COLUMNS} FROM web_push_subscriptions WHERE endpoint_sha256 = $1"
                 ))
                 .bind(endpoint_sha256)
@@ -469,7 +470,7 @@ macro_rules! implementation {
                 marker: &str,
                 now_ms: i64,
             ) -> Result<()> {
-                sqlx::query(
+                sql::query(
                     "INSERT INTO task_acknowledgements(owner_user_id, session_id, task_key, marker, \
                      acknowledged_at_ms) VALUES ($1, $2, $3, $4, $5) \
                      ON CONFLICT(owner_user_id, session_id, task_key, marker) DO NOTHING",
@@ -492,7 +493,7 @@ macro_rules! implementation {
                 task_key: &str,
                 marker: &str,
             ) -> Result<bool> {
-                sqlx::query_scalar(
+                sql::query_scalar(
                     "SELECT EXISTS(SELECT 1 FROM task_acknowledgements WHERE owner_user_id = $1 \
                      AND session_id = $2 AND task_key = $3 AND marker = $4)",
                 )
@@ -510,7 +511,7 @@ macro_rules! implementation {
                 owner: &str,
                 session_id: &str,
             ) -> Result<Vec<(String, String)>> {
-                sqlx::query_as(
+                sql::query_as(
                     "SELECT task_key, marker FROM task_acknowledgements \
                      WHERE owner_user_id = $1 AND session_id = $2",
                 )

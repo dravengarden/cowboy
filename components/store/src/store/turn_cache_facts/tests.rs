@@ -1,3 +1,4 @@
+use crate::store::observed_sql as sql;
 use std::collections::HashMap;
 
 use serde_json::json;
@@ -714,7 +715,7 @@ async fn sqlite_pre_delete_and_startup_reconcile_preserve_unprojected_turns() {
         ("sess-501", 1_i64),
         ("sess-502", 2_i64),
     ] {
-        sqlx::query("INSERT INTO events (session_id, seq, payload, ts_ms) VALUES (?, ?, ?, ?)")
+        sql::query("INSERT INTO events (session_id, seq, payload, ts_ms) VALUES (?, ?, ?, ?)")
             .bind(sid)
             .bind(seq)
             .bind(&payload)
@@ -933,7 +934,7 @@ async fn sqlite_reused_session_id_incarnations_and_pre_clear_rollover_stay_isola
         .expect("s700-2");
     let raw = sqlx::SqlitePool::connect(&url).await.expect("raw sqlite");
     let now = chrono::Utc::now().timestamp_millis();
-    sqlx::query("UPDATE sessions SET created_at_ms = created_at_ms + 5000 WHERE id = 'sess-700'")
+    sql::query("UPDATE sessions SET created_at_ms = created_at_ms + 5000 WHERE id = 'sess-700'")
         .execute(&raw)
         .await
         .expect("bump created_at_ms");
@@ -950,14 +951,12 @@ async fn sqlite_reused_session_id_incarnations_and_pre_clear_rollover_stay_isola
         }),
     })
     .expect("ser");
-    sqlx::query(
-        "INSERT INTO events (session_id, seq, payload, ts_ms) VALUES ('sess-700', 1, ?, ?)",
-    )
-    .bind(&raw_turn1)
-    .bind(now - 2_000)
-    .execute(&raw)
-    .await
-    .expect("raw inc2 turn1");
+    sql::query("INSERT INTO events (session_id, seq, payload, ts_ms) VALUES ('sess-700', 1, ?, ?)")
+        .bind(&raw_turn1)
+        .bind(now - 2_000)
+        .execute(&raw)
+        .await
+        .expect("raw inc2 turn1");
     raw.close().await;
 
     store
@@ -1086,7 +1085,7 @@ async fn startup_reconcile_repairs_rollback_inserted_unmetered_zero_cache_writes
         let StorageBackend::Sqlite(db) = &store.backend else {
             unreachable!();
         };
-        sqlx::query(
+        sql::query(
             "INSERT INTO turn_cache_facts (session_id, session_created_at_ms, turn_end_seq, occurred_at_ms, owner_user_id, provider, provider_account_id, provider_version, provider_generation_digest, model, stop_reason, prompt_origin, idle_gap_ms, renewed, usage_observed, total_tokens, inclusive_input_tokens, output_tokens, cached_read_tokens, cache_write_tokens, other_uncached_input_tokens, reasoning_tokens) VALUES ($1, 0, $2, $3, $4, $5, $6, '1.0.0', 'gen', 'model', 'EndTurn', 'human', NULL, 0, 1, 1000, 900, 100, 500, $7, 400 - $7, 0)",
         )
         .bind(&sid)
@@ -1109,7 +1108,7 @@ async fn startup_reconcile_repairs_rollback_inserted_unmetered_zero_cache_writes
     let StorageBackend::Sqlite(db) = &store.backend else {
         unreachable!();
     };
-    let rows: Vec<(String, Option<i64>, Option<i64>)> = sqlx::query_as(
+    let rows: Vec<(String, Option<i64>, Option<i64>)> = sql::query_as(
         "SELECT session_id, cache_write_tokens, other_uncached_input_tokens
          FROM turn_cache_facts ORDER BY session_id",
     )
@@ -1508,7 +1507,7 @@ async fn sqlite_phase4c_resume_cause_attribution_and_aggregation() {
         let StorageBackend::Sqlite(db) = &store.backend else {
             unreachable!();
         };
-        sqlx::query(
+        sql::query(
             "UPDATE sessions SET provider_generation_digest = 'gen-2' WHERE id = 'sess-800'",
         )
         .execute(&db.pool)
@@ -1750,7 +1749,7 @@ async fn sqlite_phase4c_resume_cause_attribution_and_aggregation() {
         String,
         Option<String>,
         Option<String>,
-    ) = sqlx::query_as(
+    ) = sql::query_as(
         "SELECT agent_session_id, provider_generation_digest, model, resume_cause          FROM turn_cache_facts WHERE session_id = 'sess-800' AND turn_end_seq = 1",
     )
     .fetch_one(&db.pool)
@@ -1939,7 +1938,7 @@ async fn r2_f17_f18_f19_preference_switch_live_refusal_and_null_replay_safety() 
     let crate::store::StorageBackend::Sqlite(db) = &store.backend else {
         unreachable!();
     };
-    sqlx::query(
+    sql::query(
         "UPDATE turn_cache_facts SET agent_session_id = NULL, model = 'model-legacy' \
          WHERE session_id = 'sess-r2-tcf' AND turn_end_seq = 1",
     )
@@ -1984,7 +1983,7 @@ async fn r2_f17_f18_f19_preference_switch_live_refusal_and_null_replay_safety() 
         String,
         Option<String>,
         Option<String>,
-    ) = sqlx::query_as(
+    ) = sql::query_as(
         "SELECT agent_session_id, provider_generation_digest, model, resume_cause \
          FROM turn_cache_facts WHERE session_id = 'sess-r2-tcf' AND turn_end_seq = 1",
     )
@@ -2050,7 +2049,7 @@ async fn r2_f17_f18_f19_preference_switch_live_refusal_and_null_replay_safety() 
     // `turn_cache_facts` yet (e.g. unprojected historical turn before backfill)
     // must create the fact using historical (unknown) attribution, NOT stamping
     // today's current model, native thread, or generation!
-    sqlx::query(
+    sql::query(
         "DELETE FROM turn_cache_facts WHERE session_id = 'sess-r2-tcf' AND turn_end_seq = 1",
     )
     .execute(&db.pool)
@@ -2077,7 +2076,7 @@ async fn r2_f17_f18_f19_preference_switch_live_refusal_and_null_replay_safety() 
         Option<String>,
         Option<String>,
         Option<String>,
-    ) = sqlx::query_as(
+    ) = sql::query_as(
         "SELECT provider_version, provider_generation_digest, model, agent_session_id, resume_cause \
          FROM turn_cache_facts WHERE session_id = 'sess-r2-tcf' AND turn_end_seq = 1",
     )

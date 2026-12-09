@@ -1,4 +1,5 @@
 use super::*;
+use crate::store::observed_sql as sql;
 use crate::telemetry_binding::{LegacyFence, Progress, fixture, tests::applied};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -243,7 +244,7 @@ async fn sqlite_restart_retains_prepared_fence_and_corruption_fails_closed() {
     let StorageBackend::Sqlite(db) = &store.backend else {
         unreachable!()
     };
-    sqlx::query("UPDATE telemetry_binding_journal SET document = '{}' WHERE slot = 'telemetry'")
+    sql::query("UPDATE telemetry_binding_journal SET document = '{}' WHERE slot = 'telemetry'")
         .execute(&db.pool)
         .await
         .unwrap();

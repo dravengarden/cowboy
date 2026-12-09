@@ -8,7 +8,8 @@ mod hooks;
 mod origin;
 mod stats;
 mod timeout;
-pub use origin::{OriginLayer, origin, query_origin};
+pub use hooks::Outlier;
+pub use origin::{ErrorScope, OriginLayer, origin, query_origin};
 pub use stats::{BUCKETS, Distribution, Row};
 pub use timeout::BusyTimeoutGuard;
 
@@ -101,23 +102,6 @@ pub fn drain() -> Vec<Snapshot> {
         for conn in &conns {
             conn.drain(&mut snapshot);
         }
-        for outlier in &mut snapshot.outliers {
-            if let Some(key) = conns
-                .iter()
-                .find(|conn| conn.id == outlier.holder_connection)
-                .and_then(|conn| conn.key_for(outlier.holder_key_index, outlier.holder_fingerprint))
-            {
-                outlier.holder_summary = stats::label(&key.summary);
-                outlier.holder_origin = stats::label(&key.origin);
-            } else {
-                outlier.holder_origin = if outlier.holder_connection == 0 {
-                    "unknown/autocommit"
-                } else {
-                    "unknown"
-                }
-                .into();
-            }
-        }
         result.push(snapshot);
     }
     if let Some(first) = result.first_mut() {
@@ -128,8 +112,11 @@ pub fn drain() -> Vec<Snapshot> {
 }
 
 pub fn observe_error(error: &sqlx::Error) {
+    observe_error_with_timeout(error, None);
+}
+fn observe_error_with_timeout(error: &sqlx::Error, timed_out: Option<bool>) {
     match error.as_database_error().and_then(|e| e.code()).as_deref() {
-        Some("5") => {
+        Some("5") if timed_out == Some(false) => {
             BUSY.fetch_add(1, Relaxed);
         }
         Some("517") => {
@@ -148,6 +135,14 @@ pub struct PoolSample {
     pub db_bytes: Option<u64>,
     pub wal_bytes: Option<u64>,
     pub freelist: Option<u64>,
+}
+impl PoolSample {
+    fn record(&mut self, size: u32, idle: u64, max: u32) {
+        self.idle = idle;
+        self.used = u64::from(size).saturating_sub(idle);
+        self.max_used = self.max_used.max(self.used);
+        self.saturated += u64::from(idle == 0 && size >= max);
+    }
 }
 impl Observer {
     pub fn start_sampler(
@@ -169,13 +164,9 @@ impl Observer {
                     break;
                 }
                 let idle = pool.num_idle() as u64;
-                let used = u64::from(pool.size()).saturating_sub(idle);
                 {
                     let mut sample = observer.sample.lock().unwrap();
-                    sample.idle = idle;
-                    sample.used = used;
-                    sample.max_used = sample.max_used.max(used);
-                    sample.saturated += u64::from(idle == 0);
+                    sample.record(pool.size(), idle, pool.options().get_max_connections());
                 }
                 seconds += 1;
                 if seconds.is_multiple_of(300) {
@@ -205,3 +196,13 @@ impl Observer {
 
 #[cfg(test)]
 mod tests;
+
+thread_local! {static OBSERVED_WORKER:std::cell::Cell<bool>=const {std::cell::Cell::new(false)};}
+pub fn suppress_slow_log(metadata: &tracing::Metadata<'_>) -> bool {
+    metadata.target() == "sqlx::query"
+        && metadata.fields().field("slow_threshold").is_some()
+        && OBSERVED_WORKER.with(|v| v.get())
+        && std::thread::current()
+            .name()
+            .is_some_and(|n| n.starts_with("sqlx-sqlite-worker-"))
+}

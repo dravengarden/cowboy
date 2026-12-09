@@ -1,6 +1,7 @@
 //! Transactional Provider usage batch ingestion with optional durable Machine
 //! connection-epoch verification.
 
+use crate::store::observed_sql as sql;
 use anyhow::{Context, Result};
 
 use super::{
@@ -71,16 +72,14 @@ impl PostgresStorage {
         {
             anyhow::bail!("invalid provider usage batch");
         }
-        let mut transaction = self
-            .pool
-            .begin()
+        let mut transaction = sql::begin(&self.pool)
             .await
             .context("begin provider usage batch")?;
         if let Some(epoch) = connection_epoch {
             // Lock the active Machine row FOR SHARE until transaction commit so
             // concurrent revocation or reconnect cannot supersede this epoch
             // before usage rows and the producer watermark commit.
-            let current = sqlx::query_scalar::<_, i32>(
+            let current = sql::query_scalar::<_, i32>(
                 "SELECT 1 FROM machines WHERE id = $1 AND connection_epoch = $2 AND revoked_at IS NULL FOR SHARE",
             )
             .bind(machine_id)
@@ -102,7 +101,7 @@ impl PostgresStorage {
             .iter()
             .max_by_key(|event| event.occurred_at_ms)
             .context("empty provider usage batch")?;
-        sqlx::query(
+        sql::query(
             "INSERT INTO provider_usage_producers (machine_id, producer_id, provider,              account_fingerprint, agent, last_sequence, last_occurred_at) VALUES              ($1, $2, $3, $4, $5, $6, to_timestamp($7::double precision / 1000))              ON CONFLICT (machine_id, producer_id)              DO UPDATE SET provider = EXCLUDED.provider,              account_fingerprint = EXCLUDED.account_fingerprint, agent = EXCLUDED.agent,              last_sequence = GREATEST(provider_usage_producers.last_sequence,              EXCLUDED.last_sequence), last_occurred_at = GREATEST(              provider_usage_producers.last_occurred_at, EXCLUDED.last_occurred_at),              last_received_at = now()",
         )
         .bind(machine_id)
@@ -115,8 +114,7 @@ impl PostgresStorage {
         .execute(&mut *transaction)
         .await
         .context("upsert provider usage producer")?;
-        transaction
-            .commit()
+        sql::commit(transaction)
             .await
             .context("commit provider usage batch")?;
         Ok(Some(last))

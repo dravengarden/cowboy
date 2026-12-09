@@ -1,6 +1,6 @@
 use serde::Serialize;
 use std::sync::{
-    OnceLock,
+    Mutex, OnceLock,
     atomic::{AtomicBool, AtomicU64, Ordering::*},
 };
 
@@ -8,12 +8,16 @@ pub const BUCKETS: usize = 48;
 pub const SLOTS: usize = 256;
 
 pub(crate) struct Histogram {
+    seq: AtomicU64,
+    previous: Mutex<Distribution>,
     buckets: [AtomicU64; BUCKETS],
     sum: AtomicU64,
 }
 impl Default for Histogram {
     fn default() -> Self {
         Self {
+            seq: AtomicU64::new(0),
+            previous: Mutex::new(Distribution::default()),
             buckets: std::array::from_fn(|_| AtomicU64::new(0)),
             sum: AtomicU64::new(0),
         }
@@ -22,14 +26,46 @@ impl Default for Histogram {
 impl Histogram {
     pub fn add(&self, ns: u64) {
         let i = (64 - ns.leading_zeros()).saturating_sub(1) as usize;
+        // One SQLite worker writes; a bounded cumulative read never blocks it.
+        self.seq.fetch_add(1, Relaxed);
+        std::sync::atomic::fence(Release);
         self.buckets[i.min(BUCKETS - 1)].fetch_add(1, Relaxed);
         self.sum.fetch_add(ns, Relaxed);
+        self.seq.fetch_add(1, Release);
     }
-    pub fn drain(&self) -> Distribution {
-        Distribution {
-            buckets: self.buckets.iter().map(|v| v.swap(0, AcqRel)).collect(),
-            sum_ns: self.sum.swap(0, AcqRel),
+    fn try_drain(&self) -> Option<Distribution> {
+        let mut prior = self.previous.lock().unwrap();
+        for _ in 0..8 {
+            let seq = self.seq.load(Acquire);
+            if seq & 1 != 0 {
+                continue;
+            }
+            let current = Distribution {
+                buckets: self.buckets.iter().map(|v| v.load(Relaxed)).collect(),
+                sum_ns: self.sum.load(Relaxed),
+            };
+            std::sync::atomic::fence(Acquire);
+            if self.seq.load(Relaxed) != seq {
+                continue;
+            }
+            let delta = Distribution {
+                buckets: current
+                    .buckets
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| v.wrapping_sub(prior.buckets.get(i).copied().unwrap_or_default()))
+                    .collect(),
+                sum_ns: current.sum_ns.wrapping_sub(prior.sum_ns),
+            };
+            *prior = current;
+            return Some(delta);
         }
+        // Defer a contested snapshot to the next drain, without losing samples.
+        None
+    }
+    #[cfg(test)]
+    pub fn drain(&self) -> Distribution {
+        self.try_drain().unwrap_or_default()
     }
 }
 
@@ -126,6 +162,14 @@ pub struct Row {
 impl Cell {
     pub fn drain(&self) -> Row {
         let k = self.key.get().copied().unwrap_or_default();
+        let wait = self.wait.try_drain();
+        let hold = self.hold.try_drain();
+        let exec = self.exec.try_drain();
+        let interesting = if wait.is_some() && hold.is_some() && exec.is_some() {
+            self.interesting.swap(false, AcqRel)
+        } else {
+            self.interesting.load(Acquire)
+        };
         Row {
             fingerprint: k.hash,
             summary: if k.hash == 0 {
@@ -134,11 +178,38 @@ impl Cell {
                 label(&k.summary)
             },
             origin: label(&k.origin),
-            wait: self.wait.drain(),
-            hold: self.hold.drain(),
-            exec: self.exec.drain(),
+            wait: wait.unwrap_or_default(),
+            hold: hold.unwrap_or_default(),
+            exec: exec.unwrap_or_default(),
             timed_out: self.timed_out.swap(0, AcqRel),
-            interesting: self.interesting.swap(false, AcqRel),
+            interesting,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn sqlite_observe_histogram_drains_coherent_deltas() {
+        let histogram = Histogram::default();
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for _ in 0..100000 {
+                    histogram.add(137);
+                }
+                done.store(true, Release);
+            });
+            let mut count = 0;
+            while !done.load(Acquire) {
+                let d = histogram.drain();
+                assert_eq!(d.sum_ns, d.count() * 137);
+                count += d.count();
+            }
+            let d = histogram.drain();
+            assert_eq!(d.sum_ns, d.count() * 137);
+            assert_eq!(count + d.count(), 100000);
+        });
     }
 }

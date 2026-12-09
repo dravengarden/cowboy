@@ -7,6 +7,7 @@
 use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
 use crate::agent_model::Event;
 use crate::model::Envelope;
+use crate::store::observed_sql as sql;
 use crate::transcript_anchors::{
     AnchorWrite, BACKFILL_SENTINEL, CALL_PREFIX, METRICS, SUBAGENT_PREFIX, SUBAGENT_UPDATE,
     snapshot_order,
@@ -186,7 +187,7 @@ macro_rules! implementation {
     ($backend:ty, $subagent_rows_filter:literal, $begin:literal) => {
         impl $backend {
             async fn transcript_anchor(&self, session_id: &str, key: &str) -> Result<Option<u64>> {
-                let seq: Option<i64> = sqlx::query_scalar(
+                let seq: Option<i64> = sql::query_scalar(
                     "SELECT seq FROM transcript_anchors WHERE session_id = $1 AND anchor_key = $2",
                 )
                 .bind(session_id)
@@ -198,7 +199,7 @@ macro_rules! implementation {
             }
 
             async fn recent_transcript_anchors(&self, limit: usize) -> Result<Vec<AnchorWrite>> {
-                let rows: Vec<(String, String, i64)> = sqlx::query_as(
+                let rows: Vec<(String, String, i64)> = sql::query_as(
                     "SELECT session_id, anchor_key, seq FROM transcript_anchors \
                      WHERE anchor_key <> $1 ORDER BY created_at_ms DESC LIMIT $2",
                 )
@@ -218,8 +219,8 @@ macro_rules! implementation {
             async fn backfill_subagent_anchors(&self, session_id: &str) -> Result<Option<usize>> {
                 // Reads before it writes: a SQLite snapshot upgraded after another
                 // commit fails at once, whatever the busy timeout says.
-                let mut tx = self.pool.begin_with($begin).await.context("begin anchor backfill")?;
-                let done: bool = sqlx::query_scalar(
+                let mut tx = sql::begin_with(&self.pool, $begin).await.context("begin anchor backfill")?;
+                let done: bool = sql::query_scalar(
                     "SELECT EXISTS(SELECT 1 FROM transcript_anchors WHERE session_id = $1 AND anchor_key = $2)",
                 )
                 .bind(session_id)
@@ -230,14 +231,14 @@ macro_rules! implementation {
                 if done {
                     return Ok(None);
                 }
-                let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sessions WHERE id = $1)")
+                let exists: bool = sql::query_scalar("SELECT EXISTS(SELECT 1 FROM sessions WHERE id = $1)")
                     .bind(session_id)
                     .fetch_one(&mut *tx)
                     .await?;
                 if !exists {
                     return Ok(Some(0));
                 }
-                let rows: Vec<(i64, serde_json::Value)> = sqlx::query_as(concat!(
+                let rows: Vec<(i64, serde_json::Value)> = sql::query_as(concat!(
                     "SELECT seq, payload FROM events WHERE session_id = $1 AND ",
                     $subagent_rows_filter, " ORDER BY seq"
                 ))
@@ -271,7 +272,7 @@ macro_rules! implementation {
                 let created = now_ms();
                 let mut found = 0;
                 for (child, (anchor, newest, _)) in children {
-                    let inserted = sqlx::query(
+                    let inserted = sql::query(
                         "INSERT INTO transcript_anchors(session_id, anchor_key, seq, created_at_ms) \
                          VALUES ($1, $2, $3, $4) ON CONFLICT(session_id, anchor_key) DO NOTHING",
                     )
@@ -287,7 +288,7 @@ macro_rules! implementation {
                     }
                     found += 1;
                     if newest != anchor {
-                        sqlx::query(
+                        sql::query(
                             "UPDATE events SET payload = \
                              (SELECT newest.payload FROM events newest \
                               WHERE newest.session_id = $1 AND newest.seq = $2) \
@@ -301,7 +302,7 @@ macro_rules! implementation {
                         .context("UPDATE backfilled anchor row")?;
                     }
                 }
-                sqlx::query(
+                sql::query(
                     "INSERT INTO transcript_anchors(session_id, anchor_key, seq, created_at_ms) \
                      VALUES ($1, $2, 0, $3) ON CONFLICT(session_id, anchor_key) DO NOTHING",
                 )
@@ -311,7 +312,7 @@ macro_rules! implementation {
                 .execute(&mut *tx)
                 .await
                 .context("INSERT anchor backfill sentinel")?;
-                tx.commit().await.context("commit anchor backfill")?;
+                sql::commit(tx).await.context("commit anchor backfill")?;
                 Ok(Some(found))
             }
 
@@ -321,7 +322,7 @@ macro_rules! implementation {
                 after: i64,
                 limit: usize,
             ) -> Result<Vec<(String, i64, serde_json::Value)>> {
-                sqlx::query_as(
+                sql::query_as(
                     "SELECT a.anchor_key, a.seq, e.payload FROM transcript_anchors a \
                      JOIN events e ON e.session_id = a.session_id AND e.seq = a.seq \
                      WHERE a.session_id = $1 AND a.anchor_key LIKE $2 AND a.seq > $3 \
@@ -341,7 +342,7 @@ macro_rules! implementation {
                 session_id: &str,
                 key: &str,
             ) -> Result<Option<(i64, serde_json::Value)>> {
-                sqlx::query_as(
+                sql::query_as(
                     "SELECT a.seq, e.payload FROM transcript_anchors a \
                      JOIN events e ON e.session_id = a.session_id AND e.seq = a.seq \
                      WHERE a.session_id = $1 AND a.anchor_key = $2",
@@ -357,7 +358,7 @@ macro_rules! implementation {
                 &self,
                 limit: usize,
             ) -> Result<Vec<(String, String, i64, serde_json::Value)>> {
-                sqlx::query_as(
+                sql::query_as(
                     "SELECT a.session_id, a.anchor_key, a.seq, e.payload FROM transcript_anchors a \
                      JOIN events e ON e.session_id = a.session_id AND e.seq = a.seq \
                      WHERE a.anchor_key LIKE $1 ORDER BY a.created_at_ms DESC LIMIT $2",
@@ -370,7 +371,7 @@ macro_rules! implementation {
             }
 
             async fn managed_call_admission_high_water(&self) -> Result<i64> {
-                sqlx::query_scalar("SELECT COALESCE(MAX(admission_order), 0) FROM managed_agent_calls")
+                sql::query_scalar("SELECT COALESCE(MAX(admission_order), 0) FROM managed_agent_calls")
                     .fetch_one(&self.pool)
                     .await
                     .context("SELECT managed call admission high water")
@@ -381,7 +382,7 @@ macro_rules! implementation {
                 since_admission: i64,
                 limit: usize,
             ) -> Result<Vec<(String, String)>> {
-                let rows: Vec<(String, String)> = sqlx::query_as(
+                let rows: Vec<(String, String)> = sql::query_as(
                     "SELECT c.parent_session_id, c.call_id FROM managed_agent_calls c \
                      JOIN sessions s ON s.id = c.parent_session_id \
                      WHERE c.dismissed = FALSE \

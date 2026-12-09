@@ -5,6 +5,7 @@ mod wait_observation;
 use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
 use crate::managed_calls::Request;
 use crate::managed_calls::lifecycle::{Record, State};
+use crate::store::observed_sql as sql;
 use anyhow::{Result, ensure};
 pub use notice_delivery::{
     CallNoticeDelivery, DispatchClaim, LegacyAdoptionOutcome, NoticeClaimRelease,
@@ -237,7 +238,7 @@ macro_rules! implementation {
     ($backend:ty, $begin:literal, $for_share:literal) => {
         impl $backend {
             async fn review_input_source(&self, parent: &str, call: &str) -> Result<Option<Record>> {
-                let owner: Option<(String,)> = sqlx::query_as("SELECT source_call_id FROM managed_review_sources WHERE parent_session_id = $1 AND call_id = $2")
+                let owner: Option<(String,)> = sql::query_as("SELECT source_call_id FROM managed_review_sources WHERE parent_session_id = $1 AND call_id = $2")
                     .bind(parent).bind(call).fetch_optional(&self.pool).await?;
                 match owner {
                     Some((owner,)) => Ok(Some(self.managed_call(parent, &owner).await?
@@ -255,9 +256,9 @@ macro_rules! implementation {
                 // Retain failed owners too. Replacing their reservation would
                 // silently redirect existing waiters to a later retry.
                 for _ in 0..128 {
-                    sqlx::query("INSERT INTO managed_review_inputs (parent_session_id, input_identity, call_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING")
+                    sql::query("INSERT INTO managed_review_inputs (parent_session_id, input_identity, call_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING")
                         .bind(parent).bind(&identity).bind(&record.call_id).execute(&self.pool).await?;
-                    let (owner,): (String,) = sqlx::query_as("SELECT call_id FROM managed_review_inputs WHERE parent_session_id = $1 AND input_identity = $2")
+                    let (owner,): (String,) = sql::query_as("SELECT call_id FROM managed_review_inputs WHERE parent_session_id = $1 AND input_identity = $2")
                         .bind(parent).bind(&identity).fetch_one(&self.pool).await?;
                     let original = self.managed_call(parent, &owner).await?
                         .ok_or_else(|| anyhow::anyhow!("review input owner missing"))?;
@@ -266,7 +267,7 @@ macro_rules! implementation {
                         || crate::managed_calls::review::complete(&original)
                         || original.finished_at_ms.is_none_or(|finished| record.created_at_ms <= finished)
                     {
-                        sqlx::query("INSERT INTO managed_review_sources (parent_session_id, call_id, source_call_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING")
+                        sql::query("INSERT INTO managed_review_sources (parent_session_id, call_id, source_call_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING")
                             .bind(parent).bind(&record.call_id).bind(&owner).execute(&self.pool).await?;
                         return self.review_input_source(parent, &record.call_id).await?
                             .ok_or_else(|| anyhow::anyhow!("review source missing"));
@@ -279,33 +280,33 @@ macro_rules! implementation {
             }
 
             async fn managed_call_dismissed(&self, parent: &str, id: &str) -> Result<bool> {
-                let dismissed: Option<bool> = sqlx::query_scalar("SELECT dismissed FROM managed_agent_calls WHERE parent_session_id = $1 AND call_id = $2")
+                let dismissed: Option<bool> = sql::query_scalar("SELECT dismissed FROM managed_agent_calls WHERE parent_session_id = $1 AND call_id = $2")
                     .bind(parent).bind(id).fetch_optional(&self.pool).await?;
                 Ok(dismissed.unwrap_or(false))
             }
 
             async fn dismiss_managed_call(&self, parent: &str, id: &str, dismissed: bool) -> Result<bool> {
-                let result = sqlx::query("UPDATE managed_agent_calls SET dismissed = $3 WHERE parent_session_id = $1 AND call_id = $2 AND state IN ('completed', 'failed', 'cancelled')")
+                let result = sql::query("UPDATE managed_agent_calls SET dismissed = $3 WHERE parent_session_id = $1 AND call_id = $2 AND state IN ('completed', 'failed', 'cancelled')")
                     .bind(parent).bind(id).bind(dismissed).execute(&self.pool).await?;
                 Ok(result.rows_affected() == 1)
             }
             async fn managed_child(&self, parent: &str, child: &str) -> Result<Option<Record>> {
-                sqlx::query_as::<_, Row>("SELECT call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256 FROM managed_agent_calls WHERE parent_session_id = $1 AND child_session_id = $2 ORDER BY admission_order DESC LIMIT 1")
+                sql::query_as::<_, Row>("SELECT call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256 FROM managed_agent_calls WHERE parent_session_id = $1 AND child_session_id = $2 ORDER BY admission_order DESC LIMIT 1")
                     .bind(parent).bind(child).fetch_optional(&self.pool).await?
                     .map(|row| row.decode().map(|(record, _)| record)).transpose()
             }
             async fn managed_child_first(&self, parent: &str, child: &str) -> Result<Option<Record>> {
-                sqlx::query_as::<_, Row>("SELECT call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256 FROM managed_agent_calls WHERE parent_session_id = $1 AND child_session_id = $2 ORDER BY admission_order ASC LIMIT 1")
+                sql::query_as::<_, Row>("SELECT call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256 FROM managed_agent_calls WHERE parent_session_id = $1 AND child_session_id = $2 ORDER BY admission_order ASC LIMIT 1")
                     .bind(parent).bind(child).fetch_optional(&self.pool).await?
                     .map(|row| row.decode().map(|(record, _)| record)).transpose()
             }
             async fn managed_child_rounds(&self, parent: &str, child: &str) -> Result<u64> {
-                let (rounds,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM managed_agent_calls WHERE parent_session_id = $1 AND child_session_id = $2 AND state = 'completed'")
+                let (rounds,): (i64,) = sql::query_as("SELECT COUNT(*) FROM managed_agent_calls WHERE parent_session_id = $1 AND child_session_id = $2 AND state = 'completed'")
                     .bind(parent).bind(child).fetch_one(&self.pool).await?;
                 Ok(u64::try_from(rounds)?)
             }
             async fn managed_turn_reviews(&self, parent: &str, owner_turn: i64) -> Result<Vec<Record>> {
-                let rows = sqlx::query_as::<_, Row>("SELECT call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256 FROM managed_agent_calls WHERE parent_session_id = $1 AND owner_turn = $2 AND state NOT IN ('failed', 'cancelled') ORDER BY admission_order ASC")
+                let rows = sql::query_as::<_, Row>("SELECT call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256 FROM managed_agent_calls WHERE parent_session_id = $1 AND owner_turn = $2 AND state NOT IN ('failed', 'cancelled') ORDER BY admission_order ASC")
                     .bind(parent).bind(owner_turn).fetch_all(&self.pool).await?;
                 let mut reviews = Vec::new();
                 for row in rows {
@@ -317,43 +318,43 @@ macro_rules! implementation {
                 Ok(reviews)
             }
             async fn managed_call(&self, parent: &str, id: &str) -> Result<Option<Record>> {
-                sqlx::query_as::<_, Row>("SELECT call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256 FROM managed_agent_calls WHERE parent_session_id = $1 AND call_id = $2")
+                sql::query_as::<_, Row>("SELECT call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256 FROM managed_agent_calls WHERE parent_session_id = $1 AND call_id = $2")
                     .bind(parent).bind(id).fetch_optional(&self.pool).await?
                     .map(|row| row.decode().map(|(record, _)| record)).transpose()
             }
 
             async fn managed_call_input(&self, parent: &str, id: &str) -> Result<Option<Request>> {
-                sqlx::query_as::<_, Row>("SELECT call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256 FROM managed_agent_calls WHERE parent_session_id = $1 AND call_id = $2")
+                sql::query_as::<_, Row>("SELECT call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256 FROM managed_agent_calls WHERE parent_session_id = $1 AND call_id = $2")
                     .bind(parent).bind(id).fetch_optional(&self.pool).await?
                     .map(|row| row.decode().map(|(_, request)| request)).transpose()
             }
 
             async fn managed_call_request(&self, parent: &str, request: &str) -> Result<Option<Record>> {
-                sqlx::query_as::<_, Row>("SELECT call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256 FROM managed_agent_calls WHERE parent_session_id = $1 AND request_id = $2")
+                sql::query_as::<_, Row>("SELECT call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256 FROM managed_agent_calls WHERE parent_session_id = $1 AND request_id = $2")
                     .bind(parent).bind(request).fetch_optional(&self.pool).await?
                     .map(|row| row.decode().map(|(record, _)| record)).transpose()
             }
 
             async fn managed_calls(&self, parent: &str, before: Option<&str>) -> Result<Vec<Record>> {
-                sqlx::query_as::<_, Row>("SELECT call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256 FROM managed_agent_calls WHERE parent_session_id = $1 AND dismissed = FALSE AND ($2 IS NULL OR admission_order < (SELECT admission_order FROM managed_agent_calls WHERE parent_session_id = $1 AND call_id = $2)) ORDER BY admission_order DESC LIMIT 100")
+                sql::query_as::<_, Row>("SELECT call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256 FROM managed_agent_calls WHERE parent_session_id = $1 AND dismissed = FALSE AND ($2 IS NULL OR admission_order < (SELECT admission_order FROM managed_agent_calls WHERE parent_session_id = $1 AND call_id = $2)) ORDER BY admission_order DESC LIMIT 100")
                     .bind(parent).bind(before).fetch_all(&self.pool).await?
                     .into_iter().map(|row| row.decode().map(|(record, _)| record)).collect()
             }
 
             async fn managed_call_counts(&self, parent: &str) -> Result<(u64, u64)> {
-                let (active, total): (i64, i64) = sqlx::query_as("SELECT COALESCE(SUM(CASE WHEN state IN ('queued', 'starting', 'running', 'waiting_input', 'stopping') THEN 1 ELSE 0 END), 0), COUNT(*) FROM managed_agent_calls WHERE parent_session_id = $1")
+                let (active, total): (i64, i64) = sql::query_as("SELECT COALESCE(SUM(CASE WHEN state IN ('queued', 'starting', 'running', 'waiting_input', 'stopping') THEN 1 ELSE 0 END), 0), COUNT(*) FROM managed_agent_calls WHERE parent_session_id = $1")
                     .bind(parent).fetch_one(&self.pool).await?;
                 Ok((u64::try_from(active)?, u64::try_from(total)?))
             }
 
             async fn managed_call_turn_count(&self, parent: &str, owner_turn: i64) -> Result<u64> {
-                let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM managed_agent_calls WHERE parent_session_id = $1 AND owner_turn = $2")
+                let count: i64 = sql::query_scalar("SELECT COUNT(*) FROM managed_agent_calls WHERE parent_session_id = $1 AND owner_turn = $2")
                     .bind(parent).bind(owner_turn).fetch_one(&self.pool).await?;
                 Ok(u64::try_from(count)?)
             }
 
             async fn active_managed_calls(&self) -> Result<Vec<Record>> {
-                sqlx::query_as::<_, Row>("SELECT call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256 FROM managed_agent_calls WHERE state IN ('queued', 'starting', 'running', 'waiting_input', 'stopping') ORDER BY admission_order LIMIT 1000")
+                sql::query_as::<_, Row>("SELECT call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256 FROM managed_agent_calls WHERE state IN ('queued', 'starting', 'running', 'waiting_input', 'stopping') ORDER BY admission_order LIMIT 1000")
                     .fetch_all(&self.pool).await?
                     .into_iter().map(|row| row.decode().map(|(record, _)| record)).collect()
             }
@@ -369,19 +370,19 @@ macro_rules! implementation {
                     .labels
                     .get(crate::managed_calls::review::NOTIFY)
                     .is_some_and(|value| value == "parent");
-                let mut tx = self.pool.begin_with($begin).await?;
-                let state: Option<Option<i64>> = sqlx::query_scalar(concat!(
+                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let state: Option<Option<i64>> = sql::query_scalar(concat!(
                     "SELECT trashed_at_ms FROM sessions WHERE id = $1", $for_share,
                 )).bind(&record.placement.parent_session_id).fetch_optional(&mut *tx).await?;
                 ensure!(state.flatten().is_none(), "parent session is in Trash");
-                sqlx::query("INSERT INTO managed_agent_calls (call_id, parent_session_id, request_id, revision, document, document_sha256, request_document, child_session_id, state, owner_turn, request_notify_parent) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) ON CONFLICT DO NOTHING")
+                sql::query("INSERT INTO managed_agent_calls (call_id, parent_session_id, request_id, revision, document, document_sha256, request_document, child_session_id, state, owner_turn, request_notify_parent) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) ON CONFLICT DO NOTHING")
                     .bind(&record.call_id).bind(&record.placement.parent_session_id).bind(&record.request_id)
                     .bind(i64::try_from(record.revision)?).bind(&document).bind(checksum(&document))
                     .bind(&request_document).bind(&record.child_session_id).bind(record.state.code())
                     .bind(owner_turn)
                     .bind(request_notify_parent)
                     .execute(&mut *tx).await?;
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 let existing = self.managed_call_request(&record.placement.parent_session_id, &record.request_id)
                     .await?.ok_or_else(|| anyhow::anyhow!("managed call admission missing"))?;
                 ensure!(existing.request_digest == record.request_digest && existing.provider == record.provider
@@ -390,13 +391,13 @@ macro_rules! implementation {
             }
 
             async fn advance_managed_call_through(&self, previous: &Record, steps: &[Record]) -> Result<bool> {
-                let mut tx = self.pool.begin().await?;
+                let mut tx = sql::begin(&self.pool).await?;
                 let mut current = previous;
                 for next in steps {
                     let old_document = serde_json::to_string(current)?;
                     let document = serde_json::to_string(next)?;
                     let notice_finished = wait_observation::notice_finished_at(next);
-                    let result = sqlx::query("UPDATE managed_agent_calls SET revision = $1, document = $2, document_sha256 = $3, state = $8, notice_finished_at_ms = $9, notice_parent = $10, dismissed = CASE WHEN $10 THEN FALSE ELSE dismissed END WHERE call_id = $4 AND parent_session_id = $5 AND revision = $6 AND document_sha256 = $7")
+                    let result = sql::query("UPDATE managed_agent_calls SET revision = $1, document = $2, document_sha256 = $3, state = $8, notice_finished_at_ms = $9, notice_parent = $10, dismissed = CASE WHEN $10 THEN FALSE ELSE dismissed END WHERE call_id = $4 AND parent_session_id = $5 AND revision = $6 AND document_sha256 = $7")
                         .bind(i64::try_from(next.revision)?).bind(&document).bind(checksum(&document))
                         .bind(&current.call_id).bind(&current.placement.parent_session_id)
                         .bind(i64::try_from(current.revision)?).bind(checksum(&old_document))
@@ -408,7 +409,7 @@ macro_rules! implementation {
                     }
                     if let Some(finished_at) = notice_finished {
                         let completion_id = notice_delivery::completion_id_for_call(&next.call_id);
-                        sqlx::query(notice_delivery::INSERT_ENQUEUED)
+                        sql::query(notice_delivery::INSERT_ENQUEUED)
                             .bind(&completion_id)
                             .bind(&next.call_id)
                             .bind(&next.placement.parent_session_id)
@@ -419,7 +420,7 @@ macro_rules! implementation {
                     if let Some(occurrence) = call_occurrence(next) {
                         let now = chrono::Utc::now().timestamp_millis();
                         let category = occurrence.category;
-                        sqlx::query(crate::store::task_notifications::INSERT_INTENT)
+                        sql::query(crate::store::task_notifications::INSERT_INTENT)
                             .bind(&occurrence.dedupe_key).bind(category.code())
                             .bind(&occurrence.destination).bind(&occurrence.marker)
                             .bind(now.saturating_add(category.delay_ms()))
@@ -429,7 +430,7 @@ macro_rules! implementation {
                     }
                     current = next;
                 }
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok(true)
             }
         }
@@ -778,7 +779,7 @@ mod tests {
     }
 
     async fn assert_postgres_notice_backfill(db: &PostgresStorage, terminal: &Record) {
-        let mut tx = db.pool.begin().await.unwrap();
+        let mut tx = sql::begin(&db.pool).await.unwrap();
         // Shadow the production-shaped tables with an isolated pre-0086
         // fixture. Run the exact migration on a checksummed legacy document.
         sqlx::raw_sql(
@@ -791,7 +792,7 @@ mod tests {
         .unwrap();
         let document = serde_json::to_string(terminal).unwrap();
         let digest = checksum(&document);
-        sqlx::query("INSERT INTO managed_agent_calls VALUES ($1, $2, $3, $4)")
+        sql::query("INSERT INTO managed_agent_calls VALUES ($1, $2, $3, $4)")
             .bind(&terminal.call_id)
             .bind(terminal.state.code())
             .bind(&document)
@@ -805,7 +806,7 @@ mod tests {
         .execute(&mut *tx)
         .await
         .unwrap();
-        let row: (String, String, i64, bool) = sqlx::query_as(
+        let row: (String, String, i64, bool) = sql::query_as(
             "SELECT document, document_sha256, notice_finished_at_ms, notice_parent
              FROM managed_agent_calls",
         )
@@ -813,7 +814,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(row, (document, digest, 250, true));
-        tx.rollback().await.unwrap();
+        sql::rollback(tx).await.unwrap();
     }
 
     #[allow(clippy::too_many_lines)] // One durable timeline covers concurrent owners, failure and retry.

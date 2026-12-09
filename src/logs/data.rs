@@ -726,6 +726,8 @@ pub struct Series {
     pub duration_count: u64,
     pub duration_sum_ms: f64,
     pub duration_max_ms: f64,
+    #[serde(default)]
+    pub duration_min_ms: Option<f64>,
     pub p50_ms: Option<f64>,
     pub p95_ms: Option<f64>,
     /// Fixed OTel explicit histogram boundaries; counts include +Inf.

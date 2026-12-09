@@ -6,6 +6,7 @@ mod queries;
 mod tests;
 pub mod types;
 
+use crate::store::observed_sql as sql;
 use anyhow::{Result, ensure};
 
 use super::{StorageBackend, Store};
@@ -24,7 +25,7 @@ pub(in crate::store) async fn clear_on_transcript_clear_pg(
     session_id: &str,
     now_ms: i64,
 ) -> Result<()> {
-    sqlx::query(
+    sql::query(
         "UPDATE background_command_notices \
          SET state = 'consumed', reason = 'session_cleared', \
              dispatch_started_at_ms = NULL, dispatch_command_id = NULL, \
@@ -36,7 +37,7 @@ pub(in crate::store) async fn clear_on_transcript_clear_pg(
     .bind(now_ms)
     .execute(&mut **tx)
     .await?;
-    sqlx::query(
+    sql::query(
         "UPDATE background_command_notices \
          SET state = 'unknown', reason = 'transcript_cleared', \
              updated_at_ms = GREATEST(updated_at_ms + 1, $2) \
@@ -46,7 +47,7 @@ pub(in crate::store) async fn clear_on_transcript_clear_pg(
     .bind(now_ms)
     .execute(&mut **tx)
     .await?;
-    sqlx::query(
+    sql::query(
         "UPDATE background_commands \
          SET state = 'stopping', updated_at_ms = GREATEST(updated_at_ms + 1, $2) \
          WHERE session_id = $1 AND state IN ('starting', 'running')",
@@ -65,7 +66,7 @@ pub(in crate::store) async fn clear_on_transcript_clear_sqlite(
     session_id: &str,
     now_ms: i64,
 ) -> Result<()> {
-    sqlx::query(
+    sql::query(
         "UPDATE background_command_notices \
          SET state = 'consumed', reason = 'session_cleared', \
              dispatch_started_at_ms = NULL, dispatch_command_id = NULL, \
@@ -77,7 +78,7 @@ pub(in crate::store) async fn clear_on_transcript_clear_sqlite(
     .bind(now_ms)
     .execute(&mut **tx)
     .await?;
-    sqlx::query(
+    sql::query(
         "UPDATE background_command_notices \
          SET state = 'unknown', reason = 'transcript_cleared', \
              updated_at_ms = MAX(updated_at_ms + 1, ?2) \
@@ -87,7 +88,7 @@ pub(in crate::store) async fn clear_on_transcript_clear_sqlite(
     .bind(now_ms)
     .execute(&mut **tx)
     .await?;
-    sqlx::query(
+    sql::query(
         "UPDATE background_commands \
          SET state = 'stopping', updated_at_ms = MAX(updated_at_ms + 1, ?2) \
          WHERE session_id = ?1 AND state IN ('starting', 'running')",

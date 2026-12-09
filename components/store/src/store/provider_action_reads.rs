@@ -3,6 +3,7 @@
 //! its owner. The filter runs in SQL, before the row limit, so another
 //! owner's rows can never displace or reveal the caller's.
 use super::{ProviderActionLog, StorageBackend, Store};
+use crate::store::observed_sql as sql;
 use anyhow::{Context as _, Result};
 
 type Row = (
@@ -40,7 +41,7 @@ impl super::sqlite::SqliteStorage {
     /// The newest Service-lane rows only, for the Service-wide diagnostics
     /// view; named-account lanes belong to their owners' usage logs.
     pub(super) async fn service_action_logs(&self) -> Result<Vec<ProviderActionLog>> {
-        let rows: Vec<Row> = sqlx::query_as(&format!(
+        let rows: Vec<Row> = sql::query_as(&format!(
             "{COLUMNS} WHERE provider NOT LIKE 'account-%' \
              ORDER BY created_at_ms DESC, id DESC LIMIT 200"
         ))
@@ -63,7 +64,7 @@ impl Store {
         let limit = limit.clamp(1, 200);
         let rows: Vec<Row> = match &self.backend {
             StorageBackend::Postgres(db) => {
-                sqlx::query_as(&format!(
+                sql::query_as(&format!(
                     "{COLUMNS} WHERE provider NOT LIKE 'account-%' \
                      OR provider IN (SELECT jsonb_array_elements_text($1::jsonb)) \
                      ORDER BY created_at_ms DESC, id DESC LIMIT $2"
@@ -74,7 +75,7 @@ impl Store {
                 .await
             }
             StorageBackend::Sqlite(db) => {
-                sqlx::query_as(&format!(
+                sql::query_as(&format!(
                     "{COLUMNS} WHERE provider NOT LIKE 'account-%' \
                      OR provider IN (SELECT value FROM json_each(?1)) \
                      ORDER BY created_at_ms DESC, id DESC LIMIT ?2"

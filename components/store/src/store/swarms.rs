@@ -9,6 +9,7 @@ mod queries;
 mod tests;
 pub mod types;
 
+use crate::store::observed_sql as sql;
 use std::collections::BTreeMap;
 
 use anyhow::Result;
@@ -46,7 +47,7 @@ pub(in crate::store) async fn advance_delivered_seq_from_covered_pg(
         if seq <= 0 {
             continue;
         }
-        sqlx::query(
+        sql::query(
             "INSERT INTO swarm_read_cursors \
              (swarm_id, participant_id, channel, last_read_seq, delivered_seq, pending_wake_seq, updated_at_ms) \
              VALUES ($1, $2, $3, 0, $4, 0, $5) \
@@ -79,7 +80,7 @@ pub(in crate::store) async fn advance_delivered_seq_from_covered_sqlite(
         if seq <= 0 {
             continue;
         }
-        sqlx::query(
+        sql::query(
             "INSERT INTO swarm_read_cursors \
              (swarm_id, participant_id, channel, last_read_seq, delivered_seq, pending_wake_seq, updated_at_ms) \
              VALUES (?1, ?2, ?3, 0, ?4, 0, ?5) \
@@ -108,7 +109,7 @@ pub(in crate::store) async fn clear_on_transcript_clear_pg(
     session_id: &str,
     now_ms: i64,
 ) -> Result<()> {
-    let active_swarms: Vec<String> = sqlx::query_scalar(
+    let active_swarms: Vec<String> = sql::query_scalar(
         "UPDATE swarms \
          SET state = 'closing', clear_generation = clear_generation + 1, \
              updated_at_ms = GREATEST(updated_at_ms + 1, $2) \
@@ -120,7 +121,7 @@ pub(in crate::store) async fn clear_on_transcript_clear_pg(
     .fetch_all(&mut **tx)
     .await?;
     for swarm_id in &active_swarms {
-        sqlx::query(
+        sql::query(
             "UPDATE swarm_members \
              SET state = 'stopping', updated_at_ms = GREATEST(updated_at_ms + 1, $2) \
              WHERE swarm_id = $1 \
@@ -130,7 +131,7 @@ pub(in crate::store) async fn clear_on_transcript_clear_pg(
         .bind(now_ms)
         .execute(&mut **tx)
         .await?;
-        sqlx::query(
+        sql::query(
             "UPDATE swarm_tasks \
              SET status = 'pending', claimed_by_id = NULL, claimed_by_name = NULL, \
                  updated_at_ms = GREATEST(updated_at_ms + 1, $2) \
@@ -140,7 +141,7 @@ pub(in crate::store) async fn clear_on_transcript_clear_pg(
         .bind(now_ms)
         .execute(&mut **tx)
         .await?;
-        sqlx::query(
+        sql::query(
             "UPDATE swarm_notices \
              SET state = 'consumed', reason = 'session_cleared', \
                  updated_at_ms = GREATEST(updated_at_ms + 1, $2) \
@@ -151,7 +152,7 @@ pub(in crate::store) async fn clear_on_transcript_clear_pg(
         .execute(&mut **tx)
         .await?;
     }
-    sqlx::query(
+    sql::query(
         "UPDATE swarm_notices \
          SET state = 'consumed', reason = 'session_cleared', \
              updated_at_ms = GREATEST(updated_at_ms + 1, $2) \
@@ -161,7 +162,7 @@ pub(in crate::store) async fn clear_on_transcript_clear_pg(
     .bind(now_ms)
     .execute(&mut **tx)
     .await?;
-    sqlx::query(
+    sql::query(
         "UPDATE swarm_notices \
          SET state = 'unknown', reason = 'transcript_cleared', \
              updated_at_ms = GREATEST(updated_at_ms + 1, $2) \
@@ -180,7 +181,7 @@ pub(in crate::store) async fn clear_on_transcript_clear_sqlite(
     session_id: &str,
     now_ms: i64,
 ) -> Result<()> {
-    let active_swarms: Vec<String> = sqlx::query_scalar(
+    let active_swarms: Vec<String> = sql::query_scalar(
         "UPDATE swarms \
          SET state = 'closing', clear_generation = clear_generation + 1, \
              updated_at_ms = MAX(updated_at_ms + 1, ?2) \
@@ -192,7 +193,7 @@ pub(in crate::store) async fn clear_on_transcript_clear_sqlite(
     .fetch_all(&mut **tx)
     .await?;
     for swarm_id in &active_swarms {
-        sqlx::query(
+        sql::query(
             "UPDATE swarm_members \
              SET state = 'stopping', updated_at_ms = MAX(updated_at_ms + 1, ?2) \
              WHERE swarm_id = ?1 \
@@ -202,7 +203,7 @@ pub(in crate::store) async fn clear_on_transcript_clear_sqlite(
         .bind(now_ms)
         .execute(&mut **tx)
         .await?;
-        sqlx::query(
+        sql::query(
             "UPDATE swarm_tasks \
              SET status = 'pending', claimed_by_id = NULL, claimed_by_name = NULL, \
                  updated_at_ms = MAX(updated_at_ms + 1, ?2) \
@@ -212,7 +213,7 @@ pub(in crate::store) async fn clear_on_transcript_clear_sqlite(
         .bind(now_ms)
         .execute(&mut **tx)
         .await?;
-        sqlx::query(
+        sql::query(
             "UPDATE swarm_notices \
              SET state = 'consumed', reason = 'session_cleared', \
                  updated_at_ms = MAX(updated_at_ms + 1, ?2) \
@@ -223,7 +224,7 @@ pub(in crate::store) async fn clear_on_transcript_clear_sqlite(
         .execute(&mut **tx)
         .await?;
     }
-    sqlx::query(
+    sql::query(
         "UPDATE swarm_notices \
          SET state = 'consumed', reason = 'session_cleared', \
              updated_at_ms = MAX(updated_at_ms + 1, ?2) \
@@ -233,7 +234,7 @@ pub(in crate::store) async fn clear_on_transcript_clear_sqlite(
     .bind(now_ms)
     .execute(&mut **tx)
     .await?;
-    sqlx::query(
+    sql::query(
         "UPDATE swarm_notices \
          SET state = 'unknown', reason = 'transcript_cleared', \
              updated_at_ms = MAX(updated_at_ms + 1, ?2) \

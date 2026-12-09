@@ -10,6 +10,7 @@ use super::{
 };
 use crate::model::QueuedMessage;
 use crate::session_folders::{FolderOwner, SessionFolder};
+use crate::store::observed_sql as sql;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -101,36 +102,32 @@ macro_rules! update_session_pending_tx {
         let mut drafts_json = serde_json::to_value($drafts).context("serialize drafts")?;
         strip_nul(&mut queue_json);
         strip_nul(&mut drafts_json);
-        sqlx::query(
-            "UPDATE sessions SET queue = $1, drafts = $2, updated_at = now() WHERE id = $3",
-        )
-        .bind(&queue_json)
-        .bind(&drafts_json)
-        .bind($session_id)
-        .execute(&mut *$tx)
-        .await?;
+        sql::query("UPDATE sessions SET queue = $1, drafts = $2, updated_at = now() WHERE id = $3")
+            .bind(&queue_json)
+            .bind(&drafts_json)
+            .bind($session_id)
+            .execute(&mut *$tx)
+            .await?;
     }};
     ($tx:expr, $session_id:expr, $queue:expr, $drafts:expr, $now:expr, sqlite) => {{
         let mut queue_json = serde_json::to_value($queue).context("serialize queue")?;
         let mut drafts_json = serde_json::to_value($drafts).context("serialize drafts")?;
         strip_nul(&mut queue_json);
         strip_nul(&mut drafts_json);
-        sqlx::query(
-            "UPDATE sessions SET queue = ?1, drafts = ?2, updated_at_ms = ?3 WHERE id = ?4",
-        )
-        .bind(&queue_json)
-        .bind(&drafts_json)
-        .bind($now)
-        .bind($session_id)
-        .execute(&mut *$tx)
-        .await?;
+        sql::query("UPDATE sessions SET queue = ?1, drafts = ?2, updated_at_ms = ?3 WHERE id = ?4")
+            .bind(&queue_json)
+            .bind(&drafts_json)
+            .bind($now)
+            .bind($session_id)
+            .execute(&mut *$tx)
+            .await?;
     }};
 }
 
 macro_rules! upsert_folders_by_owner_tx {
     ($tx:expr, $folders_by_owner:expr, $now:expr, postgres) => {{
         for (owner_slot, folders) in $folders_by_owner {
-            let previous: HashMap<String, String> = sqlx::query_as::<_, (String, String)>(
+            let previous: HashMap<String, String> = sql::query_as::<_, (String, String)>(
                 "SELECT id, defaults_json FROM session_folders \
                  WHERE owner_user_id IS NOT DISTINCT FROM $1 FOR UPDATE",
             )
@@ -140,7 +137,7 @@ macro_rules! upsert_folders_by_owner_tx {
             .into_iter()
             .collect();
             let keep: Vec<String> = folders.iter().map(|f| f.id.clone()).collect();
-            sqlx::query(
+            sql::query(
                 "DELETE FROM session_folders \
                  WHERE owner_user_id IS NOT DISTINCT FROM $1 AND id <> ALL($2)",
             )
@@ -149,7 +146,7 @@ macro_rules! upsert_folders_by_owner_tx {
             .execute(&mut *$tx)
             .await?;
             for folder in folders {
-                sqlx::query(
+                sql::query(
                     "INSERT INTO session_folders \
                      (id, owner_user_id, name, parent_id, project, position, defaults_json, trashed_at_ms) \
                      VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
@@ -177,7 +174,7 @@ macro_rules! upsert_folders_by_owner_tx {
     }};
     ($tx:expr, $folders_by_owner:expr, $now:expr, sqlite) => {{
         for (owner_slot, folders) in $folders_by_owner {
-            let existing: HashMap<String, String> = sqlx::query_as::<_, (String, String)>(
+            let existing: HashMap<String, String> = sql::query_as::<_, (String, String)>(
                 "SELECT id, defaults_json FROM session_folders WHERE owner_user_id IS ?1",
             )
             .bind(owner_slot.as_deref())
@@ -189,13 +186,13 @@ macro_rules! upsert_folders_by_owner_tx {
                 .keys()
                 .filter(|id| !folders.iter().any(|f| &f.id == *id))
             {
-                sqlx::query("DELETE FROM session_folders WHERE id = ?1")
+                sql::query("DELETE FROM session_folders WHERE id = ?1")
                     .bind(stale)
                     .execute(&mut *$tx)
                     .await?;
             }
             for folder in folders {
-                sqlx::query(
+                sql::query(
                     "INSERT INTO session_folders \
                      (id, owner_user_id, name, parent_id, project, position, created_at_ms, updated_at_ms, defaults_json, trashed_at_ms) \
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9) \
@@ -229,7 +226,7 @@ macro_rules! update_pins_tx {
         let mut sorted_pins: Vec<_> = $pins.iter().collect();
         sorted_pins.sort_by(|left, right| left.0.cmp(&right.0));
         for (session_id, folder_id) in sorted_pins {
-            sqlx::query("UPDATE sessions SET folder_id = $1, updated_at = now() WHERE id = $2")
+            sql::query("UPDATE sessions SET folder_id = $1, updated_at = now() WHERE id = $2")
                 .bind(folder_id.as_deref())
                 .bind(session_id)
                 .execute(&mut *$tx)
@@ -240,7 +237,7 @@ macro_rules! update_pins_tx {
         let mut sorted_pins: Vec<_> = $pins.iter().collect();
         sorted_pins.sort_by(|left, right| left.0.cmp(&right.0));
         for (session_id, folder_id) in sorted_pins {
-            sqlx::query("UPDATE sessions SET folder_id = ?1, updated_at_ms = ?2 WHERE id = ?3")
+            sql::query("UPDATE sessions SET folder_id = ?1, updated_at_ms = ?2 WHERE id = ?3")
                 .bind(folder_id.as_deref())
                 .bind($now)
                 .bind(session_id)
@@ -255,7 +252,7 @@ macro_rules! reparent_folder_drafts_tx {
         let owners: Vec<String> = if let Some(owner) = $owner_scope {
             vec![owner.to_owned()]
         } else {
-            sqlx::query_scalar::<_, String>(
+            sql::query_scalar::<_, String>(
                 "SELECT DISTINCT owner_user_id FROM draft_documents ORDER BY owner_user_id",
             )
             .fetch_all(&mut *$tx)
@@ -263,14 +260,14 @@ macro_rules! reparent_folder_drafts_tx {
         };
         let mut moved = Vec::new();
         for owner in owners {
-            sqlx::query(
+            sql::query(
                 "INSERT INTO draft_document_owners (owner_user_id, revision) VALUES ($1, 1) \
                  ON CONFLICT (owner_user_id) DO UPDATE SET revision = draft_document_owners.revision + 1",
             )
             .bind(&owner)
             .execute(&mut *$tx)
             .await?;
-            let rows: Vec<(String, String)> = sqlx::query_as(
+            let rows: Vec<(String, String)> = sql::query_as(
                 "SELECT id, value FROM draft_documents WHERE owner_user_id = $1",
             )
             .bind(&owner)
@@ -289,7 +286,7 @@ macro_rules! reparent_folder_drafts_tx {
                 let mut stored_meta = stored.clone();
                 stored_meta.body.clear();
                 stored_meta.attachments.clear();
-                sqlx::query(
+                sql::query(
                     "UPDATE draft_documents SET value = $3, metadata = $4 \
                      WHERE owner_user_id = $1 AND id = $2",
                 )
@@ -317,7 +314,7 @@ macro_rules! undo_reparent_folder_drafts_tx {
         }
         let mut restored = Vec::new();
         for (owner, items) in by_owner {
-            sqlx::query(
+            sql::query(
                 "INSERT INTO draft_document_owners (owner_user_id, revision) VALUES ($1, 1) \
                  ON CONFLICT (owner_user_id) DO UPDATE SET revision = draft_document_owners.revision + 1",
             )
@@ -325,7 +322,7 @@ macro_rules! undo_reparent_folder_drafts_tx {
             .execute(&mut *$tx)
             .await?;
             for (doc_id, expected_meta_rev) in items {
-                let Some(raw) = sqlx::query_scalar::<_, String>(
+                let Some(raw) = sql::query_scalar::<_, String>(
                     "SELECT value FROM draft_documents WHERE owner_user_id = $1 AND id = $2",
                 )
                 .bind(owner)
@@ -350,7 +347,7 @@ macro_rules! undo_reparent_folder_drafts_tx {
                 let mut stored_meta = stored.clone();
                 stored_meta.body.clear();
                 stored_meta.attachments.clear();
-                sqlx::query(
+                sql::query(
                     "UPDATE draft_documents SET value = $3, metadata = $4 \
                      WHERE owner_user_id = $1 AND id = $2",
                 )
@@ -369,8 +366,8 @@ macro_rules! undo_reparent_folder_drafts_tx {
 
 macro_rules! atomic_archive_tx {
     ($db:expr, $args:expr, $now:expr, $request_hash:expr, $insert_folder_sql:literal, $dialect:ident) => {{
-        let mut tx = $db.pool.begin().await?;
-        sqlx::query(
+        let mut tx = sql::begin(&$db.pool).await?;
+        sql::query(
             "INSERT INTO draft_document_owners (owner_user_id, revision) VALUES ($1, 1) \
              ON CONFLICT (owner_user_id) DO UPDATE SET revision = draft_document_owners.revision + 1",
         )
@@ -378,7 +375,7 @@ macro_rules! atomic_archive_tx {
         .execute(&mut *tx)
         .await?;
         if let Some((purged_hash, purged_id, purged_rev)) =
-            sqlx::query_as::<_, (String, String, i64)>(
+            sql::query_as::<_, (String, String, i64)>(
                 "SELECT request_hash, document_id, purged_revision \
                  FROM draft_document_purged_ops WHERE owner_user_id = $1 AND operation_id = $2",
             )
@@ -397,7 +394,7 @@ macro_rules! atomic_archive_tx {
                 revision: purged_rev,
             });
         }
-        let previous: Option<(String, String)> = sqlx::query_as(
+        let previous: Option<(String, String)> = sql::query_as(
             "SELECT request_hash, document_id FROM draft_document_operations \
              WHERE owner_user_id = $1 AND operation_id = $2",
         )
@@ -412,7 +409,7 @@ macro_rules! atomic_archive_tx {
                 ));
             }
             if let Some((raw, mrev, ts, src)) =
-                sqlx::query_as::<_, (String, Option<i64>, Option<i64>, Option<String>)>(
+                sql::query_as::<_, (String, Option<i64>, Option<i64>, Option<String>)>(
                     "SELECT d.value, m.revision, m.trashed_at_ms, m.source_session_id \
                      FROM draft_documents d \
                      LEFT JOIN draft_document_trash_meta m \
@@ -437,13 +434,13 @@ macro_rules! atomic_archive_tx {
                     $now,
                     $dialect
                 );
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 return Ok(DraftResult::Applied(doc));
             }
             bail!("draft archive operation lost its document");
         }
         if matches!($args.mutation.change, DraftChange::Create { .. })
-            && let Some(tomb_rev) = sqlx::query_scalar::<_, i64>(
+            && let Some(tomb_rev) = sql::query_scalar::<_, i64>(
                 "SELECT revision FROM draft_document_tombstones \
                  WHERE owner_user_id = $1 AND document_id = $2",
             )
@@ -458,7 +455,7 @@ macro_rules! atomic_archive_tx {
             });
         }
         let rows: Vec<(String,)> =
-            sqlx::query_as("SELECT metadata FROM draft_documents WHERE owner_user_id = $1")
+            sql::query_as("SELECT metadata FROM draft_documents WHERE owner_user_id = $1")
                 .bind($args.owner)
                 .fetch_all(&mut *tx)
                 .await?;
@@ -472,7 +469,7 @@ macro_rules! atomic_archive_tx {
             let mut metadata = serde_json::to_value(&stored_next)?;
             metadata.as_object_mut().expect("object").remove("body");
             metadata.as_object_mut().expect("object").remove("attachments");
-            sqlx::query(
+            sql::query(
                 "INSERT INTO draft_documents (owner_user_id, id, value, metadata) \
                  VALUES ($1, $2, $3, $4) \
                  ON CONFLICT (owner_user_id, id) DO UPDATE SET \
@@ -493,7 +490,7 @@ macro_rules! atomic_archive_tx {
                 $args.opts,
                 $insert_folder_sql
             );
-            sqlx::query(
+            sql::query(
                 "INSERT INTO draft_document_operations \
                  (owner_user_id, operation_id, request_hash, document_id) \
                  VALUES ($1, $2, $3, $4)",
@@ -512,7 +509,7 @@ macro_rules! atomic_archive_tx {
                 $now,
                 $dialect
             );
-            tx.commit().await?;
+            sql::commit(tx).await?;
         }
         result
     }};
@@ -520,15 +517,15 @@ macro_rules! atomic_archive_tx {
 
 macro_rules! atomic_restore_tx {
     ($db:expr, $args:expr, $now:expr, $dialect:ident) => {{
-        let mut tx = $db.pool.begin().await?;
-        sqlx::query(
+        let mut tx = sql::begin(&$db.pool).await?;
+        sql::query(
             "INSERT INTO draft_document_owners (owner_user_id, revision) VALUES ($1, 1) \
              ON CONFLICT (owner_user_id) DO UPDATE SET revision = draft_document_owners.revision + 1",
         )
         .bind($args.owner)
         .execute(&mut *tx)
         .await?;
-        let tomb = sqlx::query_as::<
+        let tomb = sql::query_as::<
             _,
             (
                 Option<String>,
@@ -559,7 +556,7 @@ macro_rules! atomic_restore_tx {
             return Ok(AtomicRestoreOutcome::Purged);
         }
         let Some((raw, mrev, ts, src)) =
-            sqlx::query_as::<_, (String, Option<i64>, Option<i64>, Option<String>)>(
+            sql::query_as::<_, (String, Option<i64>, Option<i64>, Option<String>)>(
                 "SELECT d.value, m.revision, m.trashed_at_ms, m.source_session_id \
                  FROM draft_documents d \
                  LEFT JOIN draft_document_trash_meta m \
@@ -607,7 +604,7 @@ macro_rules! atomic_restore_tx {
             $now,
             $dialect
         );
-        tx.commit().await?;
+        sql::commit(tx).await?;
         AtomicRestoreOutcome::Committed { purged_revision }
     }};
 }
@@ -678,7 +675,7 @@ impl Store {
         let now = chrono::Utc::now().timestamp_millis();
         macro_rules! run_tx {
             ($db:expr, $dialect:ident) => {{
-                let mut tx = $db.pool.begin().await?;
+                let mut tx = sql::begin(&$db.pool).await?;
                 let moved_draft_docs =
                     reparent_folder_drafts_tx!(tx, owner_scope, folder_id, destination, now);
                 upsert_folders_by_owner_tx!(tx, folders_by_owner, now, $dialect);
@@ -702,7 +699,7 @@ impl Store {
                         })
                         .collect(),
                 };
-                sqlx::query(
+                sql::query(
                     "INSERT INTO folder_trash_only_receipts \
                      (receipt_id, owner_user_id, folder_id, trashed_at_ms, payload_json, undone_at_ms) \
                      VALUES ($1, $2, $3, $4, $5, NULL)",
@@ -714,7 +711,7 @@ impl Store {
                 .bind(serde_json::to_string(&receipt)?)
                 .execute(&mut *tx)
                 .await?;
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 AtomicFolderTrashOutcome {
                     receipt,
                     moved_draft_docs,
@@ -734,7 +731,7 @@ impl Store {
     ) -> Result<Option<(FolderTrashOnlyReceiptPayload, Option<i64>)>> {
         macro_rules! read {
             ($db:expr) => {{
-                sqlx::query_as::<_, (String, Option<i64>)>(
+                sql::query_as::<_, (String, Option<i64>)>(
                     "SELECT payload_json, undone_at_ms FROM folder_trash_only_receipts \
                      WHERE receipt_id = $1",
                 )
@@ -765,8 +762,8 @@ impl Store {
         let now = chrono::Utc::now().timestamp_millis();
         macro_rules! run_tx {
             ($db:expr, $dialect:ident) => {{
-                let mut tx = $db.pool.begin().await?;
-                let marked = sqlx::query(
+                let mut tx = sql::begin(&$db.pool).await?;
+                let marked = sql::query(
                     "UPDATE folder_trash_only_receipts SET undone_at_ms = $2 \
                      WHERE receipt_id = $1 AND folder_id = $3 AND undone_at_ms IS NULL",
                 )
@@ -787,7 +784,7 @@ impl Store {
                     &receipt.moved_drafts,
                     now
                 );
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok(Ok(restored_drafts))
             }};
         }

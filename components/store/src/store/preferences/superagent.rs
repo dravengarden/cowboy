@@ -1,5 +1,6 @@
 //! Supervision audit uses the existing durable Agent API operation ledger.
 //! There is no second task, queue, retry, or event store.
+use crate::store::observed_sql as sql;
 use crate::store::{StorageBackend, Store};
 use anyhow::Result;
 use serde_json::{Value, json};
@@ -12,9 +13,9 @@ impl Store {
     /// Project bindings only: routine MCP authorization never loads Markdown.
     pub async fn superagent_projects(&self, owner: &str) -> Result<Value> {
         let value: Option<Option<String>> = match &self.backend {
-            StorageBackend::Postgres(db) => sqlx::query_scalar("SELECT (value::jsonb #> '{values,configuration,projects}')::text FROM user_preferences WHERE owner_user_id=$1 AND scope='superagent'")
+            StorageBackend::Postgres(db) => sql::query_scalar("SELECT (value::jsonb #> '{values,configuration,projects}')::text FROM user_preferences WHERE owner_user_id=$1 AND scope='superagent'")
                 .bind(owner).fetch_optional(&db.pool).await?,
-            StorageBackend::Sqlite(db) => sqlx::query_scalar("SELECT json_extract(value, '$.values.configuration.projects') FROM user_preferences WHERE owner_user_id=$1 AND scope='superagent'")
+            StorageBackend::Sqlite(db) => sql::query_scalar("SELECT json_extract(value, '$.values.configuration.projects') FROM user_preferences WHERE owner_user_id=$1 AND scope='superagent'")
                 .bind(owner).fetch_optional(&db.pool).await?,
         };
         match value {
@@ -39,7 +40,7 @@ impl Store {
         );
         let encoded = serde_json::to_string(previous)?;
         macro_rules! retry { ($db:expr) => {
-            sqlx::query("UPDATE agent_api_operations SET result=NULL,request_hash=$5 WHERE owner_user_id=$1 AND parent_session_id=$2 AND operation_id=$3 AND result=$4")
+            sql::query("UPDATE agent_api_operations SET result=NULL,request_hash=$5 WHERE owner_user_id=$1 AND parent_session_id=$2 AND operation_id=$3 AND result=$4")
                 .bind(owner).bind(parent).bind(operation).bind(&encoded).bind(hash)
                 .execute(&$db.pool).await?.rows_affected() == 1
         }; }
@@ -51,7 +52,7 @@ impl Store {
     pub async fn superagent_owners(&self) -> Result<Vec<String>> {
         macro_rules! read {
             ($db:expr) => {
-                sqlx::query_scalar(
+                sql::query_scalar(
                     "SELECT owner_user_id FROM user_preferences WHERE scope='superagent'",
                 )
                 .fetch_all(&$db.pool)
@@ -71,7 +72,7 @@ impl Store {
         before: &(i64, String, String),
     ) -> Result<Vec<Value>> {
         macro_rules! read { ($db:expr) => {
-            sqlx::query_as::<_, (String, String, Option<String>, i64)>(
+            sql::query_as::<_, (String, String, Option<String>, i64)>(
                 "SELECT parent_session_id,operation_id,result,created_at_ms FROM agent_api_operations \
                  WHERE owner_user_id=$1 AND operation_id LIKE 'sa-%' AND (created_at_ms,operation_id,parent_session_id)<($2,$3,$4) \
                  ORDER BY created_at_ms DESC,operation_id DESC,parent_session_id DESC LIMIT 100")

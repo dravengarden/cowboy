@@ -1,6 +1,7 @@
 //! Automation Push v2 notification intents, enrollment-generation-bound
 //! deliveries, single-query eligibility + key fetch, and atomic capability/prefs.
 
+use crate::store::observed_sql as sql;
 use anyhow::{Result, ensure};
 
 use super::super::types::{
@@ -53,7 +54,7 @@ macro_rules! automation_notifications_impl {
                 now_ms: i64,
                 limit: i64,
             ) -> Result<Vec<AutomationNotificationIntentRecord>> {
-                let rows = sqlx::query_as::<_, IntentRow>(
+                let rows = sql::query_as::<_, IntentRow>(
                     "SELECT dedupe_key, owner_user_id, automation_id, run_id, category, \
                             headline, due_at_ms, expires_at_ms, state, created_at_ms \
                      FROM automation_notification_intents \
@@ -86,7 +87,7 @@ macro_rules! automation_notifications_impl {
                 dedupe_key: &str,
                 now_ms: i64,
             ) -> Result<usize> {
-                let mut tx = self.pool.begin_with($begin).await?;
+                let mut tx = sql::begin_with(&self.pool, $begin).await?;
                 let intent_sql = format!(
                     "SELECT dedupe_key, owner_user_id, automation_id, run_id, category, \
                             headline, due_at_ms, expires_at_ms, state, created_at_ms \
@@ -94,29 +95,29 @@ macro_rules! automation_notifications_impl {
                      WHERE dedupe_key = $1 AND state = 'pending'{}",
                     $for_update
                 );
-                let Some(intent) = sqlx::query_as::<_, IntentRow>(&intent_sql)
+                let Some(intent) = sql::query_as::<_, IntentRow>(&intent_sql)
                     .bind(dedupe_key)
                     .fetch_optional(&mut *tx)
                     .await?
                 else {
-                    tx.commit().await?;
+                    sql::commit(tx).await?;
                     return Ok(0);
                 };
                 if intent.expires_at_ms <= now_ms {
-                    sqlx::query(
+                    sql::query(
                         "UPDATE automation_notification_intents SET state = 'expired' \
                          WHERE dedupe_key = $1",
                     )
                     .bind(dedupe_key)
                     .execute(&mut *tx)
                     .await?;
-                    tx.commit().await?;
+                    sql::commit(tx).await?;
                     return Ok(0);
                 }
 
                 // Bind delivery to the authoritative enrollment `s.subscription_generation`
                 // and require matching capability advertisement on that exact enrollment.
-                let targets: Vec<(String, i64)> = sqlx::query_as(
+                let targets: Vec<(String, i64)> = sql::query_as(
                     "SELECT s.endpoint_sha256, s.subscription_generation \
                      FROM web_push_subscriptions s \
                      JOIN web_push_subscription_capabilities c \
@@ -141,7 +142,7 @@ macro_rules! automation_notifications_impl {
 
                 let mut inserted = 0usize;
                 for (endpoint_sha256, generation) in targets {
-                    let res = sqlx::query(
+                    let res = sql::query(
                         "INSERT INTO automation_notification_deliveries ( \
                             dedupe_key, endpoint_sha256, subscription_generation, \
                             state, attempts, next_attempt_at_ms \
@@ -158,14 +159,14 @@ macro_rules! automation_notifications_impl {
                         inserted += 1;
                     }
                 }
-                sqlx::query(
+                sql::query(
                     "UPDATE automation_notification_intents SET state = 'expanded' \
                      WHERE dedupe_key = $1",
                 )
                 .bind(dedupe_key)
                 .execute(&mut *tx)
                 .await?;
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok(inserted)
             }
 
@@ -174,7 +175,7 @@ macro_rules! automation_notifications_impl {
                 now_ms: i64,
                 limit: i64,
             ) -> Result<Vec<AutomationNotificationDeliveryRecord>> {
-                let rows = sqlx::query_as::<_, DeliveryRow>(
+                let rows = sql::query_as::<_, DeliveryRow>(
                     "SELECT d.dedupe_key, i.owner_user_id, i.automation_id, i.run_id, \
                             i.category, i.headline, i.expires_at_ms, d.endpoint_sha256, \
                             d.subscription_generation, d.attempts \
@@ -217,7 +218,7 @@ macro_rules! automation_notifications_impl {
                 category: &str,
                 now_ms: i64,
             ) -> Result<Option<EligiblePushDeliveryTarget>> {
-                let row = sqlx::query_as::<_, EligibleTargetRow>(
+                let row = sql::query_as::<_, EligibleTargetRow>(
                     "SELECT s.endpoint, s.p256dh, s.auth, s.subscription_generation \
                      FROM automation_notification_intents i \
                      JOIN automation_runs r ON r.id = i.run_id \
@@ -268,7 +269,7 @@ macro_rules! automation_notifications_impl {
                 endpoint_sha256: &str,
                 state: &str,
             ) -> Result<()> {
-                sqlx::query(
+                sql::query(
                     "UPDATE automation_notification_deliveries SET state = $1 \
                      WHERE dedupe_key = $2 AND endpoint_sha256 = $3",
                 )
@@ -287,7 +288,7 @@ macro_rules! automation_notifications_impl {
                 attempts: i64,
                 next_attempt_at_ms: i64,
             ) -> Result<()> {
-                sqlx::query(
+                sql::query(
                     "UPDATE automation_notification_deliveries \
                      SET attempts = $1, next_attempt_at_ms = $2 \
                      WHERE dedupe_key = $3 AND endpoint_sha256 = $4",
@@ -315,13 +316,13 @@ macro_rules! automation_notifications_impl {
                 failed: Option<bool>,
                 now_ms: i64,
             ) -> Result<i64> {
-                let mut tx = self.pool.begin_with($begin).await?;
+                let mut tx = sql::begin_with(&self.pool, $begin).await?;
                 let sub_sql = format!(
                     "SELECT subscription_generation FROM web_push_subscriptions \
                      WHERE endpoint_sha256 = $1 AND owner_user_id = $2{}",
                     $for_update
                 );
-                let generation: i64 = sqlx::query_scalar(&sub_sql)
+                let generation: i64 = sql::query_scalar(&sub_sql)
                     .bind(endpoint_sha256)
                     .bind(owner_user_id)
                     .fetch_optional(&mut *tx)
@@ -330,7 +331,7 @@ macro_rules! automation_notifications_impl {
 
                 if let Some(version) = advertised_max_payload_version {
                     ensure!((1..=2).contains(&version), "unsupported_push_payload_version");
-                    sqlx::query(
+                    sql::query(
                         "INSERT INTO web_push_subscription_capabilities ( \
                             endpoint_sha256, owner_user_id, subscription_generation, \
                             max_payload_version, updated_at_ms \
@@ -350,7 +351,7 @@ macro_rules! automation_notifications_impl {
                     .await?;
                 }
 
-                sqlx::query(
+                sql::query(
                     "INSERT INTO automation_notification_prefs ( \
                         endpoint_sha256, owner_user_id, completed, needs_attention, \
                         failed, updated_at_ms \
@@ -371,7 +372,7 @@ macro_rules! automation_notifications_impl {
                 .execute(&mut *tx)
                 .await?;
 
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok(generation)
             }
         }

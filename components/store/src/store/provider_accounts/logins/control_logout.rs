@@ -5,6 +5,7 @@
 //! on that generation's login receipt, which then admits no session.
 use super::native_logout::Completion;
 use super::{Receipt, Registry, Result, StorageBackend, Store};
+use crate::store::observed_sql as sql;
 use anyhow::ensure;
 
 /// One Machine's sign-in a control logout targets.
@@ -32,16 +33,10 @@ impl Store {
             "SELECT operation_id,value FROM provider_login_operations WHERE owner_user_id=$1";
         let rows: Vec<(String, String)> = match &self.backend {
             StorageBackend::Postgres(db) => {
-                sqlx::query_as(query)
-                    .bind(owner)
-                    .fetch_all(&db.pool)
-                    .await?
+                sql::query_as(query).bind(owner).fetch_all(&db.pool).await?
             }
             StorageBackend::Sqlite(db) => {
-                sqlx::query_as(query)
-                    .bind(owner)
-                    .fetch_all(&db.pool)
-                    .await?
+                sql::query_as(query).bind(owner).fetch_all(&db.pool).await?
             }
         };
         let mut newest: std::collections::BTreeMap<String, LogoutTarget> =
@@ -103,14 +98,14 @@ impl Store {
         );
         macro_rules! record {
             ($db:expr) => {{
-                let mut tx = $db.pool.begin().await?;
-                let locked = sqlite_observe::query_origin("provider_accounts::control_logout", sqlx::query(
+                let mut tx = sql::begin(&$db.pool).await?;
+                let locked = sqlite_observe::query_origin("provider_accounts::control_logout", sql::query(
                     "UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1",
                 )
                 .bind(owner)
                 .execute(&mut *tx)).await?;
                 ensure!(locked.rows_affected() == 1, "account_unavailable");
-                let value: String = sqlx::query_scalar(
+                let value: String = sql::query_scalar(
                     "SELECT value FROM provider_login_operations WHERE owner_user_id=$1 AND operation_id=$2",
                 )
                 .bind(owner)
@@ -120,7 +115,7 @@ impl Store {
                 let mut login: Receipt = serde_json::from_str(&value)?;
                 if let Some(old) = &login.native_logout {
                     ensure!(old == completion, "native_logout_conflict");
-                    tx.commit().await?;
+                    sql::commit(tx).await?;
                     return Ok(login);
                 }
                 // A completed sign-in, or a dispatched one whose completion the
@@ -147,7 +142,7 @@ impl Store {
                         && signed_in,
                     "native_logout_scope_mismatch"
                 );
-                let value: String = sqlx::query_scalar(
+                let value: String = sql::query_scalar(
                     "SELECT value FROM provider_account_registries WHERE owner_user_id=$1",
                 )
                 .bind(owner)
@@ -160,7 +155,7 @@ impl Store {
                     "account_unavailable"
                 );
                 login.native_logout = Some(completion.clone());
-                sqlx::query(
+                sql::query(
                     "UPDATE provider_login_operations SET value=$3 WHERE owner_user_id=$1 AND operation_id=$2",
                 )
                 .bind(owner)
@@ -168,7 +163,7 @@ impl Store {
                 .bind(serde_json::to_string(&login)?)
                 .execute(&mut *tx)
                 .await?;
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 login
             }};
         }

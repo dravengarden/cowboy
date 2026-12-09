@@ -164,39 +164,56 @@ impl Capture {
         source_ms: Option<i64>,
         attributes: Vec<KeyValue>,
     ) -> Entry {
-        let now = now_ms();
-        let context = self.context.read();
-        let mut attrs = vec![
-            text("cowboy.session.id", &context.session),
-            text("cowboy.execution.environment.id", &context.environment),
-        ];
-        for attribute in attributes {
-            attrs.retain(|a| a.key != attribute.key);
-            attrs.push(attribute);
-        }
-        Entry::log(
-            context.resource(&self.instance),
-            InstrumentationScope {
-                name: "cowboy.runtime".into(),
-                version: "1".into(),
-                ..Default::default()
-            },
-            LogRecord {
-                time_unix_nano: u64::try_from(source_ms.unwrap_or(now))
-                    .unwrap_or_default()
-                    .saturating_mul(1_000_000),
-                observed_time_unix_nano: now.max(0) as u64 * 1_000_000,
-                severity_number: severity,
-                event_name: name.into(),
-                body: Some(AnyValue {
-                    value: Some(any_value::Value::StringValue(name.into())),
-                }),
-                attributes: attrs,
-                ..Default::default()
-            },
-            now,
+        local_event_entry(
+            &self.context.read(),
+            &self.instance,
+            name,
+            severity,
+            source_ms,
+            attributes,
         )
     }
+}
+
+fn local_event_entry(
+    context: &Context,
+    instance: &str,
+    name: &str,
+    severity: i32,
+    source_ms: Option<i64>,
+    attributes: Vec<KeyValue>,
+) -> Entry {
+    let now = now_ms();
+    let mut attrs = vec![
+        text("cowboy.session.id", &context.session),
+        text("cowboy.execution.environment.id", &context.environment),
+    ];
+    for attribute in attributes {
+        attrs.retain(|a| a.key != attribute.key);
+        attrs.push(attribute);
+    }
+    Entry::log(
+        context.resource(instance),
+        InstrumentationScope {
+            name: "cowboy.runtime".into(),
+            version: "1".into(),
+            ..Default::default()
+        },
+        LogRecord {
+            time_unix_nano: u64::try_from(source_ms.unwrap_or(now))
+                .unwrap_or_default()
+                .saturating_mul(1_000_000),
+            observed_time_unix_nano: now.max(0) as u64 * 1_000_000,
+            severity_number: severity,
+            event_name: name.into(),
+            body: Some(AnyValue {
+                value: Some(any_value::Value::StringValue(name.into())),
+            }),
+            attributes: attrs,
+            ..Default::default()
+        },
+        now,
+    )
 }
 
 pub(super) fn wait_cache_record(
@@ -320,6 +337,10 @@ pub fn init_stderr() {
             EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| EnvFilter::new(format!("info,{EVIDENCE_ONLY}=off"))),
         );
+    #[cfg(feature = "full")]
+    let fmt = fmt.with_filter(tracing_subscriber::filter::DynFilterFn::new(|meta, _| {
+        !sqlite_observe::suppress_slow_log(meta)
+    }));
     let subscriber = tracing_subscriber::registry().with(fmt).with(LogLayer);
     #[cfg(feature = "full")]
     let subscriber = subscriber.with(sqlite_observe::OriginLayer);
@@ -1042,21 +1063,69 @@ pub fn provider_usage(event: &crate::machine_protocol::ProviderUsageEvent) {
 }
 
 #[cfg(feature = "full")]
+fn local_metric_entry(
+    context: &Context,
+    instance: &str,
+    metric: opentelemetry_proto::tonic::metrics::v1::Metric,
+) -> Entry {
+    Entry::metric(
+        context.resource(instance),
+        InstrumentationScope {
+            name: "sqlite-observe".into(),
+            ..Default::default()
+        },
+        metric,
+        now_ms(),
+    )
+}
+
+#[cfg(all(test, feature = "full"))]
+thread_local! {static TEST_LOCAL_ENTRIES:std::cell::RefCell<Option<Vec<Entry>>>=const {std::cell::RefCell::new(None)};}
+#[cfg(all(test, feature = "full"))]
+pub(super) fn collect_local_entries(f: impl FnOnce()) -> Vec<Entry> {
+    TEST_LOCAL_ENTRIES.with(|entries| {
+        assert!(entries.borrow().is_none());
+        *entries.borrow_mut() = Some(Vec::new());
+    });
+    f();
+    TEST_LOCAL_ENTRIES.with(|entries| entries.borrow_mut().take().unwrap())
+}
+#[cfg(all(test, feature = "full"))]
+fn test_local_entry(f: impl FnOnce(&Context, &str) -> Entry) -> bool {
+    TEST_LOCAL_ENTRIES.with(|entries| {
+        if let Some(entries) = entries.borrow_mut().as_mut() {
+            entries.push(f(
+                &Context::new("cowboy-controller"),
+                "0123456789abcdef0123456789abcdef",
+            ));
+            true
+        } else {
+            false
+        }
+    })
+}
+#[cfg(feature = "full")]
 pub(super) fn submit_local_metric(metric: opentelemetry_proto::tonic::metrics::v1::Metric) {
+    #[cfg(test)]
+    if test_local_entry(|context, instance| local_metric_entry(context, instance, metric.clone())) {
+        return;
+    }
     if let Some(capture) = CAPTURE.get() {
-        capture.submit(Entry::metric(
-            capture.context.read().resource(&capture.instance),
-            InstrumentationScope {
-                name: "sqlite-observe".into(),
-                ..Default::default()
-            },
+        capture.submit(local_metric_entry(
+            &capture.context.read(),
+            &capture.instance,
             metric,
-            now_ms(),
         ));
     }
 }
 #[cfg(feature = "full")]
 pub(super) fn submit_local_event(name: &str, attributes: Vec<KeyValue>) {
+    #[cfg(test)]
+    if test_local_entry(|context, instance| {
+        local_event_entry(context, instance, name, 9, None, attributes.clone())
+    }) {
+        return;
+    }
     if let Some(capture) = CAPTURE.get() {
         capture.submit(capture.entry(name, 9, attributes));
     }

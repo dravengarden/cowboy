@@ -13,6 +13,7 @@
 //! participate in the `'purging'` claim until the Machine's exact outcome is
 //! reconciled.
 
+use crate::store::observed_sql as sql;
 use anyhow::{Context as _, Result};
 use chrono::Utc;
 use sha2::Digest as _;
@@ -355,7 +356,7 @@ impl Store {
         limit: i64,
     ) -> Result<Vec<NativeConversationPurgeRecord>> {
         let rows: Vec<PurgeTuple> = match &self.backend {
-            StorageBackend::Postgres(pg) => sqlx::query_as(
+            StorageBackend::Postgres(pg) => sql::query_as(
                 "SELECT operation_id, machine_id, provider_id, account_id, source_session_id, \
                         native_conversation_id, state, attempts, last_detail, \
                         next_attempt_at_ms, created_at_ms, updated_at_ms \
@@ -371,7 +372,7 @@ impl Store {
             .fetch_all(&pg.pool)
             .await
             .context("list due PG native_conversation_purges")?,
-            StorageBackend::Sqlite(db) => sqlx::query_as(
+            StorageBackend::Sqlite(db) => sql::query_as(
                 "SELECT operation_id, machine_id, provider_id, account_id, source_session_id, \
                         native_conversation_id, state, attempts, last_detail, \
                         next_attempt_at_ms, created_at_ms, updated_at_ms \
@@ -405,7 +406,7 @@ impl Store {
     ) -> Result<NativeConversationReferenceState> {
         match &self.backend {
             StorageBackend::Postgres(pg) => {
-                let mut tx = pg.pool.begin().await?;
+                let mut tx = sql::begin(&pg.pool).await?;
                 queries::check_references_pg_tx(
                     &mut tx,
                     machine_id,
@@ -417,7 +418,7 @@ impl Store {
                 .await
             }
             StorageBackend::Sqlite(db) => {
-                let mut tx = db.pool.begin().await?;
+                let mut tx = sql::begin(&db.pool).await?;
                 queries::check_references_sqlite_tx(
                     &mut tx,
                     machine_id,
@@ -570,7 +571,7 @@ impl Store {
         // delete cannot re-enqueue the same operation_id with attempts reset
         // to zero below a still-running Machine's attempt fence.
         let rows = match &self.backend {
-            StorageBackend::Postgres(pg) => sqlx::query(
+            StorageBackend::Postgres(pg) => sql::query(
                 "DELETE FROM native_conversation_purges p \
                  WHERE p.state = 'completed' AND p.updated_at_ms <= $1 \
                    AND NOT EXISTS ( \
@@ -588,7 +589,7 @@ impl Store {
             .await
             .context("prune PG completed native_conversation_purges")?
             .rows_affected(),
-            StorageBackend::Sqlite(db) => sqlx::query(
+            StorageBackend::Sqlite(db) => sql::query(
                 "DELETE FROM native_conversation_purges \
                  WHERE state = 'completed' AND updated_at_ms <= ?1 \
                    AND NOT EXISTS ( \

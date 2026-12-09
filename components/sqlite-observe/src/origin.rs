@@ -1,5 +1,9 @@
 use std::cell::RefCell;
 use std::future::Future;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use tracing::{
     Instrument, Subscriber,
     field::{Field, Visit},
@@ -8,15 +12,85 @@ use tracing::{
 use tracing_subscriber::{Layer, layer::Context, registry::LookupSpan};
 
 thread_local! {
-    static ORIGINS: RefCell<Vec<[u8; 80]>> = const { RefCell::new(Vec::new()) };
+    static ORIGINS: RefCell<Vec<ScopeEntry>> = const { RefCell::new(Vec::new()) };
 }
 
 pub fn origin<T>(label: &'static str, future: impl Future<Output = T>) -> impl Future<Output = T> {
     future.instrument(tracing::info_span!(target: "sqlite_observe", "sqlite_origin", label))
 }
 
+#[derive(Clone)]
+struct ScopeEntry {
+    label: [u8; 80],
+    timeout: Option<Arc<AtomicBool>>,
+}
 pub(crate) fn current() -> [u8; 80] {
-    ORIGINS.with(|s| s.borrow().last().copied().unwrap_or([0; 80]))
+    ORIGINS.with(|s| s.borrow().last().map(|e| e.label).unwrap_or([0; 80]))
+}
+pub(crate) fn mark_timeout() {
+    ORIGINS.with(|s| {
+        if let Some(marker) = s.borrow().last().and_then(|e| e.timeout.as_ref()) {
+            marker.store(true, Ordering::Release);
+        }
+    });
+}
+
+/// One SQLx execution, propagated to its worker with the existing tracing span.
+/// No callback allocates or locks: the marker is obtained on span entry.
+pub struct ErrorScope {
+    span: tracing::Span,
+    timeout: Option<Arc<AtomicBool>>,
+}
+impl ErrorScope {
+    pub fn new() -> Self {
+        let span = tracing::info_span!(target:"sqlite_observe","sqlite_error_scope");
+        let timeout = {
+            let _entered = span.enter();
+            ORIGINS.with(|s| s.borrow().last().and_then(|e| e.timeout.clone()))
+        };
+        Self { span, timeout }
+    }
+    pub fn enter(&self) -> tracing::span::Entered<'_> {
+        self.span.enter()
+    }
+    pub fn observe(&self, error: &sqlx::Error) {
+        crate::observe_error_with_timeout(
+            error,
+            self.timeout.as_ref().map(|m| m.load(Ordering::Acquire)),
+        );
+    }
+    pub async fn run_chain<T, E: std::error::Error + 'static>(
+        &self,
+        future: impl Future<Output = Result<T, E>>,
+    ) -> Result<T, E> {
+        future
+            .instrument(self.span.clone())
+            .await
+            .inspect_err(|error| {
+                let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(error);
+                while let Some(err) = cause {
+                    if let Some(sql) = err.downcast_ref::<sqlx::Error>() {
+                        self.observe(sql);
+                        break;
+                    }
+                    cause = err.source();
+                }
+            })
+    }
+    pub async fn run<T>(
+        &self,
+        future: impl Future<Output = Result<T, sqlx::Error>>,
+    ) -> Result<T, sqlx::Error> {
+        future
+            .instrument(self.span.clone())
+            .await
+            .inspect_err(|e| self.observe(e))
+    }
+}
+impl Default for ErrorScope {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 struct Label([u8; 80]);
@@ -36,6 +110,11 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for OriginLayer {
         if attrs.metadata().target() == "sqlite_observe"
             && let Some(span) = ctx.span(id)
         {
+            if attrs.metadata().name() == "sqlite_error_scope" {
+                span.extensions_mut()
+                    .insert(Arc::new(AtomicBool::new(false)));
+                return;
+            }
             let mut label = Label([0; 80]);
             attrs.record(&mut label);
             span.extensions_mut().insert(label);
@@ -47,10 +126,22 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for OriginLayer {
             let label = span
                 .scope()
                 .find_map(|s| s.extensions().get::<Label>().map(|l| l.0));
+            let timeout = span
+                .scope()
+                .find_map(|s| s.extensions().get::<Arc<AtomicBool>>().cloned());
+            // Each SQLx command enters its caller's execution span. A
+            // prepare-only failure has no trace callback and must retain
+            // SQLx's own slow log, even after a previous observed statement.
+            if timeout.is_some() {
+                crate::OBSERVED_WORKER.with(|v| v.set(false));
+            }
             ORIGINS.with(|s| {
                 let mut s = s.borrow_mut();
-                let label = label.or_else(|| s.last().copied()).unwrap_or([0; 80]);
-                s.push(label);
+                let label = label
+                    .or_else(|| s.last().map(|e| e.label))
+                    .unwrap_or([0; 80]);
+                let timeout = timeout.or_else(|| s.last().and_then(|e| e.timeout.clone()));
+                s.push(ScopeEntry { label, timeout });
             });
         }
     }
@@ -65,7 +156,5 @@ pub async fn query_origin<T>(
     label: &'static str,
     future: impl Future<Output = Result<T, sqlx::Error>>,
 ) -> Result<T, sqlx::Error> {
-    origin(label, future)
-        .await
-        .inspect_err(crate::observe_error)
+    origin(label, future).await
 }

@@ -44,7 +44,6 @@ struct Local {
     hold: Option<Hold>,
 }
 pub(crate) struct ConnState {
-    pub(crate) address: usize,
     pub(crate) id: u64,
     holder: Arc<Slot>,
     retired: Weak<ArrayQueue<Arc<ConnState>>>,
@@ -86,8 +85,6 @@ pub struct Outlier {
     pub holder_connection: u64,
     pub holder_fingerprint: u64,
     pub holder_start_ns: u64,
-    #[serde(skip)]
-    pub(crate) holder_key_index: u64,
     pub holder_summary: String,
     pub holder_origin: String,
     pub hold_ms: f64,
@@ -128,6 +125,7 @@ impl ConnState {
     }
     fn disable(&self) {
         if !self.disabled.swap(true, Relaxed) {
+            crate::OBSERVED_WORKER.with(|v| v.set(false));
             self.dropped.fetch_add(1, Relaxed);
             self.holder.clear(self.id);
         }
@@ -153,6 +151,7 @@ impl ConnState {
                     fingerprint: h.key.hash,
                     start_ns: h.start,
                     key_index: h.index as u64,
+                    key: h.key,
                 },
                 hold: duration,
                 wait: 0,
@@ -180,17 +179,15 @@ impl ConnState {
                 cell.interesting.store(true, Relaxed);
             }
         }
-        if s.timed_out {
-            cell.timed_out.fetch_add(1, Relaxed);
-        }
         // SAFETY: SQLite supplies a live statement and database during PROFILE.
-        let (txn_state, readonly) = unsafe {
+        let (txn_state, readonly, autocommit) = unsafe {
             (
                 ffi::sqlite3_txn_state(ffi::sqlite3_db_handle(stmt), c"main".as_ptr()),
                 ffi::sqlite3_stmt_readonly(stmt) != 0,
+                ffi::sqlite3_get_autocommit(ffi::sqlite3_db_handle(stmt)) != 0,
             )
         };
-        let writing = txn_state == ffi::SQLITE_TXN_WRITE;
+        let writing = txn_state == ffi::SQLITE_TXN_WRITE && !autocommit;
         let mut autocommit_hold = 0;
         if local.hold.is_none() && writing {
             let start = at.saturating_sub(exec);
@@ -206,6 +203,7 @@ impl ConnState {
                 fingerprint: s.key.hash,
                 start_ns: start,
                 key_index: s.index as u64,
+                key: s.key,
             });
         }
         if let Some(h) = &mut local.hold {
@@ -214,7 +212,7 @@ impl ConnState {
             if !writing {
                 self.finish_hold(local.hold.take().unwrap(), at, s.key.hash);
             }
-        } else if txn_state == ffi::SQLITE_TXN_NONE && !readonly && !s.timed_out {
+        } else if autocommit && !readonly && !s.timed_out {
             cell.hold.add(exec);
             if exec > 100_000_000 {
                 cell.interesting.store(true, Relaxed);
@@ -242,6 +240,7 @@ impl ConnState {
             });
         }
     }
+    #[cfg(test)]
     pub(crate) fn key_for(&self, index: u64, fingerprint: u64) -> Option<Fingerprint> {
         self.cells
             .get(index as usize)?
@@ -270,9 +269,12 @@ impl ConnState {
                 holder_connection: o.holder.connection,
                 holder_fingerprint: o.holder.fingerprint,
                 holder_start_ns: o.holder.start_ns,
-                holder_key_index: o.holder.key_index,
-                holder_summary: String::new(),
-                holder_origin: String::new(),
+                holder_summary: crate::stats::label(&o.holder.key.summary),
+                holder_origin: if o.holder.connection == 0 {
+                    "unknown/autocommit".into()
+                } else {
+                    crate::stats::label(&o.holder.key.origin)
+                },
                 hold_ms: ms(o.hold),
                 wait_ms: ms(o.wait),
                 exec_ms: ms(o.exec),
@@ -313,6 +315,13 @@ unsafe extern "C" fn busy(ctx: *mut c_void, count: i32) -> i32 {
         let local = unsafe { &mut *state.local.get() };
         let s = &mut local.statement;
         if delay == 0 {
+            // Count before SQLite returns the failure to SQLx. SQLx can
+            // deliver an error before resetting its iterator/PROFILE; make
+            // the dedup marker mean a timeout was actually counted.
+            if !s.timed_out && s.active && !state.disabled.load(Relaxed) {
+                state.cells[s.index].timed_out.fetch_add(1, Relaxed);
+                crate::origin::mark_timeout();
+            }
             s.timed_out = true;
             return 0;
         }
@@ -392,6 +401,7 @@ unsafe extern "C" fn trace(mask: u32, ctx: *mut c_void, p: *mut c_void, _: *mut 
 unsafe fn trace_inner(mask: u32, ctx: *mut c_void, p: *mut c_void) -> i32 {
     let state = unsafe { &*ctx.cast::<ConnState>() };
     if mask == ffi::SQLITE_TRACE_CLOSE as u32 {
+        crate::OBSERVED_WORKER.with(|v| v.set(false));
         if !state.closed.load(Acquire) {
             let _ = catch_unwind(AssertUnwindSafe(|| {
                 let local = unsafe { &mut *state.local.get() };
@@ -408,6 +418,12 @@ unsafe fn trace_inner(mask: u32, ctx: *mut c_void, p: *mut c_void) -> i32 {
                 ffi::sqlite3_trace_v2(db, 0, None, std::ptr::null_mut());
                 ffi::sqlite3_busy_handler(db, None, std::ptr::null_mut());
                 ffi::sqlite3_rollback_hook(db, None, std::ptr::null_mut());
+                ffi::sqlite3_set_clientdata(
+                    db,
+                    c"cowboy.sqlite-observe".as_ptr(),
+                    std::ptr::null_mut(),
+                    None,
+                );
             }
             state.holder.clear(state.id);
             state.closed.store(true, Release);
@@ -426,6 +442,7 @@ unsafe fn trace_inner(mask: u32, ctx: *mut c_void, p: *mut c_void) -> i32 {
             let local = unsafe { &mut *state.local.get() };
             let stmt = p.cast::<ffi::sqlite3_stmt>();
             if mask == ffi::SQLITE_TRACE_STMT as u32 {
+                crate::OBSERVED_WORKER.with(|v| v.set(true));
                 // Trigger subprograms also emit STMT; preserve the enclosing
                 // statement rather than resetting its wait/timer.
                 if local.statement.active {
@@ -453,14 +470,44 @@ unsafe fn trace_inner(mask: u32, ctx: *mut c_void, p: *mut c_void) -> i32 {
     0
 }
 
+pub(crate) async fn connection_state(
+    conn: &mut sqlx::SqliteConnection,
+) -> Result<Option<Arc<ConnState>>, sqlx::Error> {
+    let mut handle = conn.lock_handle().await?;
+    let db = handle.as_raw_handle().as_ptr();
+    // SAFETY: the locked handle excludes close and the marker borrows
+    // the callback Arc. Take a separate strong reference before unlocking.
+    let ptr = unsafe { ffi::sqlite3_get_clientdata(db, c"cowboy.sqlite-observe".as_ptr()) }
+        .cast::<ConnState>();
+    if ptr.is_null() {
+        return Ok(None);
+    }
+    unsafe {
+        Arc::increment_strong_count(ptr);
+        Ok(Some(Arc::from_raw(ptr)))
+    }
+}
+
 pub(crate) async fn install(
     observer: &Observer,
     conn: &mut sqlx::SqliteConnection,
 ) -> Result<(), sqlx::Error> {
     let mut handle = conn.lock_handle().await?;
     let db = handle.as_raw_handle().as_ptr();
+    // The marker follows the physical SQLite handle, not the observer's
+    // lifetime. Reinstalling must never displace a live callback context.
+    let marked = unsafe { ffi::sqlite3_get_clientdata(db, c"cowboy.sqlite-observe".as_ptr()) }
+        .cast::<ConnState>();
+    if !marked.is_null() {
+        // SAFETY: the exclusive sqlite handle keeps the callback Arc live.
+        if Arc::ptr_eq(&unsafe { &*marked }.holder, &observer.holder) {
+            return Ok(());
+        }
+        return Err(sqlx::Error::Protocol(
+            "SQLite handle already belongs to another observer".into(),
+        ));
+    }
     let state = Arc::new(ConnState {
-        address: db as usize,
         id: crate::NEXT.fetch_add(1, Relaxed),
         holder: Arc::clone(&observer.holder),
         retired: Arc::downgrade(&observer.retired),
@@ -479,6 +526,13 @@ pub(crate) async fn install(
     // SAFETY: SQLx has paused its worker and guarantees exclusive raw handle
     // access. Roll back partial installation before returning an error.
     unsafe {
+        let marker = ffi::sqlite3_set_clientdata(db, c"cowboy.sqlite-observe".as_ptr(), ctx, None);
+        if marker != ffi::SQLITE_OK {
+            drop(Arc::from_raw(ctx.cast::<ConnState>()));
+            return Err(sqlx::Error::Protocol(
+                "could not mark SQLite observation context".into(),
+            ));
+        }
         let rc = ffi::sqlite3_trace_v2(
             db,
             (ffi::SQLITE_TRACE_STMT | ffi::SQLITE_TRACE_PROFILE | ffi::SQLITE_TRACE_CLOSE) as u32,
@@ -488,6 +542,12 @@ pub(crate) async fn install(
         if rc != ffi::SQLITE_OK || ffi::sqlite3_busy_handler(db, Some(busy), ctx) != ffi::SQLITE_OK
         {
             ffi::sqlite3_trace_v2(db, 0, None, std::ptr::null_mut());
+            ffi::sqlite3_set_clientdata(
+                db,
+                c"cowboy.sqlite-observe".as_ptr(),
+                std::ptr::null_mut(),
+                None,
+            );
             ffi::sqlite3_busy_timeout(db, 15000);
             drop(Arc::from_raw(ctx.cast::<ConnState>()));
             return Err(sqlx::Error::Protocol(
@@ -507,6 +567,54 @@ mod tests {
     use super::*;
     use sqlx::Connection;
 
+    #[tokio::test]
+    async fn sqlite_observe_sampled_holder_survives_retirement() {
+        let obs = Observer::new("retired".into());
+        let mut holder_conn = sqlx::SqliteConnection::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let mut waiter_conn = sqlx::SqliteConnection::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        obs.install(&mut holder_conn).await;
+        obs.install(&mut waiter_conn).await;
+        let holder_state = connection_state(&mut holder_conn).await.unwrap().unwrap();
+        let waiter_state = connection_state(&mut waiter_conn).await.unwrap().unwrap();
+        let key = Fingerprint::new(b"BEGIN IMMEDIATE", 42, {
+            let mut k = [0; 80];
+            k[..6].copy_from_slice(b"origin");
+            k
+        });
+        holder_state.holder.publish(Holder {
+            connection: holder_state.id,
+            fingerprint: key.hash,
+            start_ns: 1,
+            key_index: 0,
+            key,
+        });
+        let sampled = waiter_state.holder.read();
+        holder_conn.close().await.unwrap();
+        drop(holder_state);
+        crate::drain();
+        waiter_state.outlier(RawOutlier {
+            kind: "wait",
+            key: Fingerprint::default(),
+            holder: sampled,
+            hold: 0,
+            wait: 1,
+            exec: 0,
+            count: 1,
+            sql: 0,
+            last: 0,
+            timed_out: false,
+        });
+        let snap = crate::drain()
+            .into_iter()
+            .find(|s| s.namespace == "retired")
+            .unwrap();
+        assert_eq!(snap.outliers[0].holder_origin, "origin");
+        assert_eq!(snap.outliers[0].holder_summary, "BEGIN IMMEDIATE");
+    }
     #[tokio::test]
     async fn sqlite_observe_outlier_ring_overflow_is_counted() {
         let obs = Observer::new("ring".into());

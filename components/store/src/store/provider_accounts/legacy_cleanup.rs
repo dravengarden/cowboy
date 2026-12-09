@@ -15,6 +15,7 @@
 //! left stay: they keep its family out of the profile until a confirmed reset.
 use super::super::{StorageBackend, Store};
 use super::Registry;
+use crate::store::observed_sql as sql;
 use anyhow::{Context as _, Result};
 
 /// The rows `settle_retired_intake_registrations` settles (one retired
@@ -41,8 +42,8 @@ macro_rules! rejected_intake_registration {
 
 macro_rules! retire_rows {
     ($db:expr) => {{
-        let mut tx = $db.pool.begin().await?;
-        let owners: Vec<String> = sqlx::query_scalar(
+        let mut tx = sql::begin(&$db.pool).await?;
+        let owners: Vec<String> = sql::query_scalar(
             "SELECT owner_user_id FROM provider_browser_share_members WHERE member LIKE 'card:%' \
              UNION SELECT owner_user_id FROM provider_legacy_browsers",
         )
@@ -52,10 +53,10 @@ macro_rules! retire_rows {
             // The account writer's owner lock (`locked_replay`): a write to
             // the registry row first, so a concurrent mutation either
             // commits before this read or waits for this transaction.
-            sqlite_observe::query_origin("provider_accounts::legacy_cleanup", sqlx::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
+            sqlite_observe::query_origin("provider_accounts::legacy_cleanup", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
                 .bind(owner)
                 .execute(&mut *tx)).await?;
-            let value: Option<String> = sqlx::query_scalar(
+            let value: Option<String> = sql::query_scalar(
                 "SELECT value FROM provider_account_registries WHERE owner_user_id=$1",
             )
             .bind(owner)
@@ -68,7 +69,7 @@ macro_rules! retire_rows {
                     .revision
                     .checked_add(1)
                     .context("account registry revision exhausted")?;
-                sqlx::query(
+                sql::query(
                     "UPDATE provider_account_registries SET revision=$1,value=$2 WHERE owner_user_id=$3",
                 )
                 .bind(registry.revision)
@@ -77,7 +78,7 @@ macro_rules! retire_rows {
                 .execute(&mut *tx)
                 .await?;
             }
-            sqlx::query(
+            sql::query(
                 "UPDATE provider_browser_shares SET revision=revision+1 WHERE owner_user_id=$1 \
                  AND share_id IN (SELECT share_id FROM provider_browser_share_members \
                  WHERE owner_user_id=$1 AND member LIKE 'card:%')",
@@ -85,19 +86,19 @@ macro_rules! retire_rows {
             .bind(owner)
             .execute(&mut *tx)
             .await?;
-            sqlx::query(
+            sql::query(
                 "DELETE FROM provider_browser_share_members WHERE owner_user_id=$1 AND member LIKE 'card:%'",
             )
             .bind(owner)
             .execute(&mut *tx)
             .await?;
             // The table stays, empty, for a rolled-back Controller.
-            sqlx::query("DELETE FROM provider_legacy_browsers WHERE owner_user_id=$1")
+            sql::query("DELETE FROM provider_legacy_browsers WHERE owner_user_id=$1")
                 .bind(owner)
                 .execute(&mut *tx)
                 .await?;
         }
-        tx.commit().await?;
+        sql::commit(tx).await?;
         owners.len()
     }};
 }
@@ -129,14 +130,14 @@ impl Store {
     ) -> Result<Vec<String>> {
         macro_rules! cancel {
             ($db:expr, $lane:expr) => {async {
-                let mut tx = $db.pool.begin().await?;
-                let deleted = sqlx::query("DELETE FROM scheduled_provider_actions WHERE provider=$1")
+                let mut tx = sql::begin(&$db.pool).await?;
+                let deleted = sql::query("DELETE FROM scheduled_provider_actions WHERE provider=$1")
                     .bind($lane)
                     .execute(&mut *tx)
                     .await?
                     .rows_affected();
                 if deleted > 0 {
-                    sqlx::query(
+                    sql::query(
                         "INSERT INTO provider_action_logs (provider,action,trigger,status,phase,message,created_at_ms) \
                          VALUES ($1,'rate_limit_reset','scheduled','cancelled','timer',$2,$3)",
                     )
@@ -146,7 +147,7 @@ impl Store {
                     .execute(&mut *tx)
                     .await?;
                 }
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 anyhow::Ok(deleted > 0)
             }.await};
         }
@@ -193,10 +194,10 @@ impl Store {
     pub async fn settle_retired_intake_registrations(&self) -> Result<Vec<String>> {
         macro_rules! settle {
             ($db:expr, $updated:literal, $deleted:literal, $empty_queue:literal) => {{
-                let mut tx = $db.pool.begin().await?;
+                let mut tx = sql::begin(&$db.pool).await?;
                 let mut settled = Vec::new();
                 for provider in super::legacy_cards::retired_providers() {
-                    let ids = sqlx::query_scalar::<_, String>(concat!(
+                    let ids = sql::query_scalar::<_, String>(concat!(
                         "UPDATE sessions SET status='crashed', ",
                         $updated,
                         " WHERE ",
@@ -208,7 +209,7 @@ impl Store {
                     .await?;
                     settled.extend(ids);
                 }
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 settled
             }};
         }
@@ -235,7 +236,7 @@ impl Store {
                 let mut rows = Vec::new();
                 for provider in super::legacy_cards::retired_providers() {
                     rows.extend(
-                        sqlx::query_as::<_, (String, bool)>(concat!(
+                        sql::query_as::<_, (String, bool)>(concat!(
                             "SELECT id, CASE WHEN ",
                             rejected_intake_registration!($deleted, $empty_queue),
                             " THEN TRUE ELSE FALSE END FROM sessions WHERE provider=$1 AND ",
@@ -264,7 +265,7 @@ impl Store {
         let providers = super::legacy_cards::retired_providers();
         macro_rules! read {
             ($db:expr, $deleted:literal) => {
-                sqlx::query_as::<_, (String, String)>(concat!(
+                sql::query_as::<_, (String, String)>(concat!(
                     "SELECT id, provider FROM sessions WHERE ",
                     $deleted,
                     " IS NULL AND provider_account_id='default' \

@@ -8,6 +8,7 @@
 use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
 use crate::agent_model::Event;
 use crate::model::Envelope;
+use crate::store::observed_sql as sql;
 use anyhow::{Context as _, Result};
 
 /// User prompt rows read after the context boundary: enough to step over
@@ -69,7 +70,7 @@ macro_rules! implementation {
                 &self,
                 session_id: &str,
             ) -> Result<Option<serde_json::Value>> {
-                sqlx::query_scalar(concat!(
+                sql::query_scalar(concat!(
                     "SELECT payload FROM events ",
                     $index,
                     " WHERE session_id = $1 AND ",
@@ -87,7 +88,7 @@ macro_rules! implementation {
                 session_id: &str,
                 before: i64,
             ) -> Result<Vec<(i64, serde_json::Value)>> {
-                let boundary: Option<i64> = sqlx::query_scalar(concat!(
+                let boundary: Option<i64> = sql::query_scalar(concat!(
                     "SELECT MAX(seq) FROM events WHERE session_id = $1 AND seq < $2 AND ",
                     $update_kind,
                     " IN ('context_cleared', 'context_rolled_over')"
@@ -97,7 +98,7 @@ macro_rules! implementation {
                 .fetch_one(&self.pool)
                 .await
                 .context("SELECT newest context boundary")?;
-                sqlx::query_as(concat!(
+                sql::query_as(concat!(
                     "SELECT seq, payload FROM events WHERE session_id = $1 AND seq > $2 \
                      AND seq < $3 AND ",
                     $update_kind,

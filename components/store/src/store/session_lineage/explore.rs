@@ -6,6 +6,7 @@
 //! `archived_lineage_events` so arbitrarily long lineages keep exact ordinals,
 //! exact totals, and clean cursor pagination without loading the full prefix.
 
+use crate::store::observed_sql as sql;
 use anyhow::{Context as _, Result};
 
 use super::{LineageEdge, to_i64_seq};
@@ -335,7 +336,7 @@ impl PostgresStorage {
             Some(seg) => (PG_ARCHIVED_SUMMARIES_SQL, seg),
             None => (PG_LIVE_SUMMARIES_SQL, edge.parent_session_id.as_str()),
         };
-        let rows: Vec<(i64, String, i64, i64)> = sqlx::query_as(sql)
+        let rows: Vec<(i64, String, i64, i64)> = sql::query_as(sql)
             .bind(key)
             .bind(cutoff)
             .bind(cursor)
@@ -358,7 +359,7 @@ impl PostgresStorage {
             Some(seg) => (PG_ARCHIVED_BOUNDS_SQL, seg),
             None => (PG_LIVE_BOUNDS_SQL, edge.parent_session_id.as_str()),
         };
-        let bounds: Option<(i64, Option<i64>)> = sqlx::query_as(bounds_sql)
+        let bounds: Option<(i64, Option<i64>)> = sql::query_as(bounds_sql)
             .bind(key)
             .bind(cutoff)
             .bind(root)
@@ -370,7 +371,7 @@ impl PostgresStorage {
         };
         let bound_upper = next_root.map_or(cutoff, |n| n.min(cutoff));
         let turn_end: Option<i64> = if let Some(seg) = edge.segment_id.as_deref() {
-            sqlx::query_scalar(
+            sql::query_scalar(
                 "SELECT MIN(seq) FROM archived_lineage_events                  WHERE segment_id = $1 AND seq >= $2 AND seq < $3 AND payload->>'kind' = 'turn_end'",
             )
             .bind(seg)
@@ -380,7 +381,7 @@ impl PostgresStorage {
             .await
             .context("SELECT PG archived question turn end")?
         } else {
-            sqlx::query_scalar(
+            sql::query_scalar(
                 "SELECT MIN(seq) FROM events                  WHERE session_id = $1 AND seq >= $2 AND seq < $3 AND payload->>'kind' = 'turn_end'",
             )
             .bind(&edge.parent_session_id)
@@ -399,7 +400,7 @@ impl PostgresStorage {
             .map_or(start, |a| a.max(start));
         let mut rows: Vec<(i64, serde_json::Value)> = if let Some(seg) = edge.segment_id.as_deref()
         {
-            sqlx::query_as(
+            sql::query_as(
                 "SELECT seq, payload FROM archived_lineage_events                  WHERE segment_id = $1 AND seq >= $2 AND seq < $3                  ORDER BY seq ASC LIMIT $4",
             )
             .bind(seg)
@@ -410,7 +411,7 @@ impl PostgresStorage {
             .await
             .context("SELECT PG archived lineage question page")?
         } else {
-            sqlx::query_as(
+            sql::query_as(
                 "SELECT seq, payload FROM events                  WHERE session_id = $1 AND seq >= $2 AND seq < $3                  ORDER BY seq ASC LIMIT $4",
             )
             .bind(&edge.parent_session_id)
@@ -448,7 +449,7 @@ impl SqliteStorage {
             Some(seg) => (SQLITE_ARCHIVED_SUMMARIES_SQL, seg),
             None => (SQLITE_LIVE_SUMMARIES_SQL, edge.parent_session_id.as_str()),
         };
-        let rows: Vec<(i64, String, i64, i64)> = sqlx::query_as(sql)
+        let rows: Vec<(i64, String, i64, i64)> = sql::query_as(sql)
             .bind(key)
             .bind(cutoff)
             .bind(cursor)
@@ -471,7 +472,7 @@ impl SqliteStorage {
             Some(seg) => (SQLITE_ARCHIVED_BOUNDS_SQL, seg),
             None => (SQLITE_LIVE_BOUNDS_SQL, edge.parent_session_id.as_str()),
         };
-        let bounds: Option<(i64, Option<i64>)> = sqlx::query_as(bounds_sql)
+        let bounds: Option<(i64, Option<i64>)> = sql::query_as(bounds_sql)
             .bind(key)
             .bind(cutoff)
             .bind(root)
@@ -483,7 +484,7 @@ impl SqliteStorage {
         };
         let bound_upper = next_root.map_or(cutoff, |n| n.min(cutoff));
         let turn_end: Option<i64> = if let Some(seg) = edge.segment_id.as_deref() {
-            sqlx::query_scalar(
+            sql::query_scalar(
                 "SELECT MIN(seq) FROM archived_lineage_events                  WHERE segment_id = ?1 AND seq >= ?2 AND seq < ?3                    AND json_extract(payload, '$.kind') = 'turn_end'",
             )
             .bind(seg)
@@ -493,7 +494,7 @@ impl SqliteStorage {
             .await
             .context("SELECT SQLite archived question turn end")?
         } else {
-            sqlx::query_scalar(
+            sql::query_scalar(
                 "SELECT MIN(seq) FROM events                  WHERE session_id = ?1 AND seq >= ?2 AND seq < ?3                    AND json_extract(payload, '$.kind') = 'turn_end'",
             )
             .bind(&edge.parent_session_id)
@@ -511,7 +512,7 @@ impl SqliteStorage {
             .transpose()?
             .map_or(start, |a| a.max(start));
         let mut raw: Vec<(i64, String)> = if let Some(seg) = edge.segment_id.as_deref() {
-            sqlx::query_as(
+            sql::query_as(
                 "SELECT seq, payload FROM archived_lineage_events                  WHERE segment_id = ?1 AND seq >= ?2 AND seq < ?3                  ORDER BY seq ASC LIMIT ?4",
             )
             .bind(seg)
@@ -522,7 +523,7 @@ impl SqliteStorage {
             .await
             .context("SELECT SQLite archived lineage question page")?
         } else {
-            sqlx::query_as(
+            sql::query_as(
                 "SELECT seq, payload FROM events                  WHERE session_id = ?1 AND seq >= ?2 AND seq < ?3                  ORDER BY seq ASC LIMIT ?4",
             )
             .bind(&edge.parent_session_id)

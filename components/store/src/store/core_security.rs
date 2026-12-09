@@ -1,6 +1,7 @@
 //! Durable core namespace identity. Prepared/ready is a recoverable handoff,
 //! not a cross-database atomic transaction or permission to migrate online.
 
+use crate::store::observed_sql as sql;
 use std::path::Path;
 use std::time::Duration;
 
@@ -42,7 +43,7 @@ impl Store {
     pub async fn security_authority(&self) -> Result<Option<(Authority, Phase)>> {
         let row = query_core!(
             self,
-            sqlx::query_as::<_, (String, String)>(
+            sql::query_as::<_, (String, String)>(
                 "SELECT authority, phase FROM core_security_authority WHERE singleton = 1"
             ),
             fetch_optional
@@ -181,7 +182,7 @@ impl Store {
                 "CoreSecurity authority exceeds its budget"
             );
             let now = chrono::Utc::now().timestamp_millis();
-            query_core!(self, sqlx::query(
+            query_core!(self, sql::query(
                 "INSERT INTO core_security_authority (singleton, authority, phase, created_at_ms, updated_at_ms) \
                  VALUES (1, $1, 'prepared', $2, $2) ON CONFLICT (singleton) DO NOTHING"
             ).bind(&encoded).bind(now), execute);
@@ -218,7 +219,7 @@ impl Store {
             let encoded = serde_json::to_string(&authority)?;
             let changed = query_core!(
                 self,
-                sqlx::query(
+                sql::query(
                     "UPDATE core_security_authority SET phase = 'ready', updated_at_ms = $2 \
                  WHERE singleton = 1 AND authority = $1 AND phase = 'prepared'"
                 )
@@ -251,7 +252,7 @@ impl Store {
             );
         }
         if let StorageBackend::Postgres(db) = &self.backend {
-            let count: i64 = sqlx::query_scalar(
+            let count: i64 = sql::query_scalar(
                 "SELECT COUNT(*) FROM pg_namespace WHERE nspname LIKE 'plugin\\_%' ESCAPE '\\'",
             )
             .fetch_one(&db.pool)
@@ -275,11 +276,11 @@ impl Store {
             StorageBackend::Postgres(db) => {
                 let schema = crate::plugin_host::postgres_schema_name(id.as_str())?;
                 if create {
-                    sqlx::query(&format!("CREATE SCHEMA IF NOT EXISTS {schema}"))
+                    sql::query(&format!("CREATE SCHEMA IF NOT EXISTS {schema}"))
                         .execute(&db.pool)
                         .await?;
                 } else {
-                    let exists: bool = sqlx::query_scalar(
+                    let exists: bool = sql::query_scalar(
                         "SELECT EXISTS(SELECT 1 FROM pg_namespace WHERE nspname = $1)",
                     )
                     .bind(&schema)

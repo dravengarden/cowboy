@@ -1,3 +1,4 @@
+use crate::store::observed_sql as sql;
 use std::collections::BTreeSet;
 
 use anyhow::{Context as _, Result};
@@ -127,7 +128,7 @@ impl SessionPinnedDoc {
 // other doc writer takes only the owner lock and never locks a session row.
 // Sweeps taking multiple owner locks do so in sorted owner order.
 async fn lock_owner_pg(tx: &mut Transaction<'_, Postgres>, owner: &str) -> Result<()> {
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+    sql::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
         .bind(format!("session-pinned-docs:{owner}"))
         .execute(&mut **tx)
         .await
@@ -184,8 +185,8 @@ macro_rules! implementation {
                 now_ms: i64,
             ) -> Result<SessionPinnedDoc> {
                 let snapshot = Snapshot::prepare(content, truncated);
-                let mut tx = self.pool.begin_with($begin).await?;
-                if sqlx::query_scalar::<_, String>($live_session)
+                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                if sql::query_scalar::<_, String>($live_session)
                     .bind(session)
                     .bind(owner)
                     .fetch_optional(&mut *tx)
@@ -216,11 +217,11 @@ macro_rules! implementation {
                 if is_new && Self::referenced_bytes_tx(&mut tx, owner).await?
                     > MAX_REFERENCED_SNAPSHOT_BYTES_PER_OWNER
                 {
-                    tx.rollback().await?;
+                    sql::rollback(tx).await?;
                     return Err(PinnedDocError::SnapshotBudgetExceeded.into());
                 }
                 Self::gc_snapshots_tx(&mut tx, owner).await?;
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok(doc)
             }
 
@@ -234,7 +235,7 @@ macro_rules! implementation {
                 now_ms: i64,
             ) -> Result<SessionPinnedDoc> {
                 let snapshot = Snapshot::prepare(content, truncated);
-                let mut tx = self.pool.begin_with($begin).await?;
+                let mut tx = sql::begin_with(&self.pool, $begin).await?;
                 $lock_owner(&mut tx, owner).await?;
                 let mut doc = Self::read_doc_tx(&mut tx, owner, id).await?;
                 if doc.session_id.is_none() {
@@ -244,7 +245,7 @@ macro_rules! implementation {
                 doc.refresh(revision, &snapshot.sha256, now_ms);
                 Self::save_doc_tx(&mut tx, &doc, false).await?;
                 Self::gc_snapshots_tx(&mut tx, owner).await?;
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok(doc)
             }
 
@@ -253,7 +254,7 @@ macro_rules! implementation {
                 owner: &str,
                 session: &str,
             ) -> Result<bool> {
-                sqlx::query_scalar($deleted_session)
+                sql::query_scalar($deleted_session)
                     .bind(session)
                     .bind(owner)
                     .fetch_one(&self.pool)
@@ -267,7 +268,7 @@ macro_rules! implementation {
                 session: &str,
                 message_id: &str,
             ) -> Result<Option<i64>> {
-                sqlx::query_scalar($message_anchor)
+                sql::query_scalar($message_anchor)
                     .bind(session)
                     .bind(owner)
                     .bind(message_id)
@@ -281,7 +282,7 @@ macro_rules! implementation {
                 owner: &str,
                 id: &str,
             ) -> Result<Option<SessionPinnedDoc>> {
-                sqlx::query_as(SELECT_DOC)
+                sql::query_as(SELECT_DOC)
                     .bind(owner)
                     .bind(id)
                     .fetch_optional(&self.pool)
@@ -294,7 +295,7 @@ macro_rules! implementation {
                 owner: &str,
                 sha256: &str,
             ) -> Result<Option<SessionDocSnapshot>> {
-                sqlx::query_as(
+                sql::query_as(
                     "SELECT * FROM session_doc_snapshots WHERE owner_user_id = $1 AND sha256 = $2",
                 )
                 .bind(owner)
@@ -309,7 +310,7 @@ macro_rules! implementation {
                 owner: &str,
                 session: &str,
             ) -> Result<Vec<SessionPinnedDoc>> {
-                sqlx::query_as(
+                sql::query_as(
                     "SELECT * FROM session_pinned_docs WHERE owner_user_id = $1 AND session_id = $2 \
                       AND status = 'active' ORDER BY updated_at_ms DESC, id",
                 )
@@ -324,7 +325,7 @@ macro_rules! implementation {
                 &self,
                 owner: &str,
             ) -> Result<Vec<SessionPinnedDoc>> {
-                sqlx::query_as(
+                sql::query_as(
                     "SELECT * FROM session_pinned_docs WHERE owner_user_id = $1 AND promoted_to_sidebar \
                       ORDER BY sidebar_folder_id, updated_at_ms DESC, id",
                 )
@@ -341,7 +342,7 @@ macro_rules! implementation {
                 update: &PinnedDocPlacementUpdate,
                 now_ms: i64,
             ) -> Result<SessionPinnedDoc> {
-                let mut tx = self.pool.begin_with($begin).await?;
+                let mut tx = sql::begin_with(&self.pool, $begin).await?;
                 $lock_owner(&mut tx, owner).await?;
                 let mut doc = Self::read_doc_tx(&mut tx, owner, id).await?;
                 if doc.status == PinnedDocStatus::Unpinned
@@ -360,14 +361,14 @@ macro_rules! implementation {
                     doc.updated_at_ms = now_ms;
                     Self::save_placement_tx(&mut tx, &doc).await?;
                 }
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok(doc)
             }
 
             pub(super) async fn delete_pinned_doc(&self, owner: &str, id: &str) -> Result<bool> {
-                let mut tx = self.pool.begin_with($begin).await?;
+                let mut tx = sql::begin_with(&self.pool, $begin).await?;
                 $lock_owner(&mut tx, owner).await?;
-                let count = sqlx::query(
+                let count = sql::query(
                     "DELETE FROM session_pinned_docs WHERE owner_user_id = $1 AND id = $2",
                 )
                 .bind(owner)
@@ -376,13 +377,13 @@ macro_rules! implementation {
                 .await?
                 .rows_affected();
                 Self::gc_snapshots_tx(&mut tx, owner).await?;
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok(count != 0)
             }
 
             pub(super) async fn purge_expired_unpinned_docs(&self, cutoff: i64) -> Result<u64> {
-                let mut tx = self.pool.begin_with($begin).await?;
-                let mut owners: Vec<String> = sqlx::query_scalar(
+                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut owners: Vec<String> = sql::query_scalar(
                     "SELECT DISTINCT owner_user_id FROM session_pinned_docs \
                       WHERE status = 'unpinned' AND NOT promoted_to_sidebar AND updated_at_ms <= $1",
                 )
@@ -395,7 +396,7 @@ macro_rules! implementation {
                     $lock_owner(&mut tx, &owner).await?;
                     // Recheck the cutoff, status, and sidebar promotion after taking the owner
                     // lock: a concurrent re-pin, promotion, or refresh may have won the race.
-                    count += sqlx::query(
+                    count += sql::query(
                         "DELETE FROM session_pinned_docs WHERE owner_user_id = $1 \
                           AND status = 'unpinned' AND NOT promoted_to_sidebar AND updated_at_ms <= $2",
                     )
@@ -406,7 +407,7 @@ macro_rules! implementation {
                     .rows_affected();
                     Self::gc_snapshots_tx(&mut tx, &owner).await?;
                 }
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok(count)
             }
 
@@ -416,9 +417,9 @@ macro_rules! implementation {
                 folder: &str,
                 now_ms: i64,
             ) -> Result<u64> {
-                let mut tx = self.pool.begin_with($begin).await?;
+                let mut tx = sql::begin_with(&self.pool, $begin).await?;
                 $lock_owner(&mut tx, owner).await?;
-                let count = sqlx::query(
+                let count = sql::query(
                     "UPDATE session_pinned_docs SET sidebar_folder_id = '', updated_at_ms = $3 \
                       WHERE owner_user_id = $1 AND sidebar_folder_id = $2",
                 )
@@ -428,7 +429,7 @@ macro_rules! implementation {
                 .execute(&mut *tx)
                 .await?
                 .rows_affected();
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok(count)
             }
 
@@ -437,7 +438,7 @@ macro_rules! implementation {
                 owner: &str,
                 id: &str,
             ) -> Result<SessionPinnedDoc> {
-                sqlx::query_as(SELECT_DOC)
+                sql::query_as(SELECT_DOC)
                     .bind(owner)
                     .bind(id)
                     .fetch_optional(&mut **tx)
@@ -450,7 +451,7 @@ macro_rules! implementation {
                 owner: &str,
                 session: &str,
             ) -> Result<()> {
-                let count: i64 = sqlx::query_scalar(
+                let count: i64 = sql::query_scalar(
                     "SELECT COUNT(*) FROM session_pinned_docs WHERE owner_user_id = $1 \
                       AND session_id = $2 AND status = 'active'",
                 )
@@ -474,7 +475,7 @@ macro_rules! implementation {
                 // stored bytes. Latch truncation conservatively while either
                 // reference survives, never turning a truncated fallback
                 // into an approvable full read by deduplicating the bytes.
-                sqlx::query(
+                sql::query(
                     "INSERT INTO session_doc_snapshots \
                       (owner_user_id, sha256, content_bytes, byte_len, truncated, created_at_ms) \
                       VALUES ($1, $2, $3, $4, $5, $6) \
@@ -502,7 +503,7 @@ macro_rules! implementation {
                 doc: &SessionPinnedDoc,
                 is_new: bool,
             ) -> Result<()> {
-                let query = sqlx::query(if is_new { INSERT_DOC } else { UPDATE_DOC })
+                let query = sql::query(if is_new { INSERT_DOC } else { UPDATE_DOC })
                     .bind(&doc.id)
                     .bind(&doc.owner_user_id)
                     .bind(doc.presented_by)
@@ -544,7 +545,7 @@ macro_rules! implementation {
                 doc: &SessionPinnedDoc,
             ) -> Result<()> {
                 // This patch never writes snapshot references or the origin session.
-                let changed = sqlx::query(
+                let changed = sql::query(
                     "UPDATE session_pinned_docs SET status = $3, promoted_to_sidebar = $4, \
                      sidebar_folder_id = $5, trashed_at_ms = $6, closed_commit_sha = $7, \
                      card_id = $8, card_event_seq = $9, updated_at_ms = $10 \
@@ -571,7 +572,7 @@ macro_rules! implementation {
             }
 
             async fn referenced_bytes_tx(tx: &mut Transaction<'_, $db>, owner: &str) -> Result<i64> {
-                sqlx::query_scalar(&format!(
+                sql::query_scalar(&format!(
                     "SELECT COALESCE(SUM(byte_len), 0) FROM session_doc_snapshots \
                       WHERE owner_user_id = $1 AND {REFERENCED_SNAPSHOTS}",
                 ))
@@ -582,7 +583,7 @@ macro_rules! implementation {
             }
 
             async fn gc_snapshots_tx(tx: &mut Transaction<'_, $db>, owner: &str) -> Result<()> {
-                sqlx::query(&format!(
+                sql::query(&format!(
                     "DELETE FROM session_doc_snapshots WHERE owner_user_id = $1 \
                       AND NOT {REFERENCED_SNAPSHOTS}",
                 ))
@@ -632,7 +633,7 @@ implementation!(
 // point the session rows are locked/deleted, so no new pin can attach to them.
 macro_rules! purge_sessions {
     ($tx:ident, $purged:ident, $ids:ident, $filter:literal, $storage:ty, $lock_owner:ident, $now_ms:ident) => {{
-        let owners: Vec<String> = sqlx::query_scalar(concat!(
+        let owners: Vec<String> = sql::query_scalar(concat!(
             "SELECT DISTINCT owner_user_id FROM session_pinned_docs WHERE ",
             $filter
         ))
@@ -648,7 +649,7 @@ macro_rules! purge_sessions {
         for owner in &owners {
             $lock_owner($tx, owner).await?;
         }
-        sqlx::query(concat!(
+        sql::query(concat!(
             "DELETE FROM session_pinned_docs WHERE ",
             $filter,
             " AND NOT promoted_to_sidebar"
@@ -657,7 +658,7 @@ macro_rules! purge_sessions {
         .execute(&mut **$tx)
         .await
         .context("delete session-only pinned docs on purge")?;
-        sqlx::query(concat!(
+        sql::query(concat!(
             "UPDATE session_pinned_docs SET session_id = NULL, updated_at_ms = $2 WHERE ",
             $filter,
             " AND promoted_to_sidebar"

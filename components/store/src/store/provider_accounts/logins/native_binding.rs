@@ -1,6 +1,7 @@
 //! Bind verified native identity separately from historical completion evidence.
 //! This operation never issues a grant or authorizes a worker.
 use super::{NativeCompletion, Receipt, Registry, Result, StorageBackend, Store};
+use crate::store::observed_sql as sql;
 use crate::store::provider_accounts::Change;
 
 impl Store {
@@ -18,27 +19,27 @@ impl Store {
             .map_err(anyhow::Error::msg)?;
         anyhow::ensure!(!profile.account_id.is_default(), "native_account_required");
         macro_rules! bind { ($db:expr, $revoked:literal) => {{
-            let mut tx = $db.pool.begin().await?;
-            let locked = sqlite_observe::query_origin("provider_accounts::native_binding", sqlx::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
+            let mut tx = sql::begin(&$db.pool).await?;
+            let locked = sqlite_observe::query_origin("provider_accounts::native_binding", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
                 .bind(owner).execute(&mut *tx)).await?;
             anyhow::ensure!(locked.rows_affected() == 1, "account_unavailable");
-            let value: String = sqlx::query_scalar("SELECT value FROM provider_login_operations WHERE owner_user_id=$1 AND operation_id=$2")
+            let value: String = sql::query_scalar("SELECT value FROM provider_login_operations WHERE owner_user_id=$1 AND operation_id=$2")
                 .bind(owner).bind(operation).fetch_one(&mut *tx).await?;
             let mut receipt: Receipt = serde_json::from_str(&value)?;
             anyhow::ensure!(!receipt.cancel_requested && receipt.dispatch_rejection.is_none(), "login_not_admitted");
             anyhow::ensure!(receipt.native_completion.as_ref() == Some(completion)
                 && receipt.native_generation == Some(profile.generation), "native_completion_scope_mismatch");
-            let generation: i64 = sqlx::query_scalar("SELECT generation FROM provider_native_generations WHERE owner_user_id=$1 AND account_id=$2 AND machine_id=$3")
+            let generation: i64 = sql::query_scalar("SELECT generation FROM provider_native_generations WHERE owner_user_id=$1 AND account_id=$2 AND machine_id=$3")
                 .bind(owner).bind(profile.account_id.as_str()).bind(&completion.machine_id).fetch_one(&mut *tx).await?;
             anyhow::ensure!(u64::try_from(generation)? == profile.generation, "native_generation_superseded");
             // Same owner -> Machine lock order as grant admission and completion.
-            let machine = sqlx::query(concat!("UPDATE machines SET encryption_public_key=encryption_public_key WHERE id=$1 AND ", $revoked, " IS NULL"))
+            let machine = sql::query(concat!("UPDATE machines SET encryption_public_key=encryption_public_key WHERE id=$1 AND ", $revoked, " IS NULL"))
                 .bind(&completion.machine_id).execute(&mut *tx).await?;
             anyhow::ensure!(machine.rows_affected() == 1, "machine_unavailable");
-            let recipient: Option<String> = sqlx::query_scalar("SELECT encryption_public_key FROM machines WHERE id=$1")
+            let recipient: Option<String> = sql::query_scalar("SELECT encryption_public_key FROM machines WHERE id=$1")
                 .bind(&completion.machine_id).fetch_one(&mut *tx).await?;
             anyhow::ensure!(recipient.as_ref().is_some_and(|key| crate::digest::hex_sha256(key.as_bytes()) == completion.recipient_fingerprint), "machine_enrollment_changed");
-            let value: String = sqlx::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
+            let value: String = sql::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
                 .bind(owner).fetch_one(&mut *tx).await?;
             let mut registry: Registry = serde_json::from_str(&value)?;
             let account = registry.accounts.iter().find(|account| account.id == profile.account_id
@@ -48,20 +49,20 @@ impl Store {
                 // A matching identity from another login cannot replace it.
                 anyhow::ensure!(account.admits_binding(revision, registry.revision)
                     && account.identity_fingerprint.as_ref() == Some(&fingerprint), "native_binding_changed");
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 return Ok(registry);
             }
             anyhow::ensure!(receipt.dispatch_registry_revision.is_none_or(|original| original == expected_revision), "login_admission_revision_changed");
             anyhow::ensure!(registry.revision == expected_revision, "revision_conflict");
             registry.apply(&Change::BindIdentity { id:profile.account_id.clone(), provider_id:profile.provider_id.clone(), identity:profile.identity.clone() })
                 .map_err(anyhow::Error::msg)?;
-            sqlx::query("UPDATE provider_account_registries SET revision=$1,value=$2 WHERE owner_user_id=$3")
+            sql::query("UPDATE provider_account_registries SET revision=$1,value=$2 WHERE owner_user_id=$3")
                 .bind(registry.revision).bind(serde_json::to_string(&registry)?).bind(owner).execute(&mut *tx).await?;
             receipt.native_binding_revision = Some(registry.revision);
-            sqlx::query("UPDATE provider_login_operations SET value=$3 WHERE owner_user_id=$1 AND operation_id=$2")
+            sql::query("UPDATE provider_login_operations SET value=$3 WHERE owner_user_id=$1 AND operation_id=$2")
                 .bind(owner).bind(operation).bind(serde_json::to_string(&receipt)?).execute(&mut *tx).await?;
             let bound_gen = i64::try_from(profile.generation)?;
-            sqlx::query(
+            sql::query(
                 "INSERT INTO provider_native_login_renewals(owner_user_id, account_id, machine_id, generation, request_id, reason, observed_at_ms, active, cleared_at_ms, superseded_by_generation, finalized_generation) \
                  VALUES ($1,$2,$3,0,'','',0,0,0,$4,0) \
                  ON CONFLICT(owner_user_id, account_id, machine_id) DO UPDATE SET \
@@ -74,7 +75,7 @@ impl Store {
             .bind(bound_gen)
             .execute(&mut *tx)
             .await?;
-            tx.commit().await?;
+            sql::commit(tx).await?;
             registry
         }}; }
         Ok(match &self.backend {

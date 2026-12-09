@@ -1,6 +1,7 @@
 //! Durable completed-turn cursor index, Linked Fork reservation receipts,
 //! and atomic handoff-cancellation commits.
 
+use crate::store::observed_sql as sql;
 use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 
@@ -229,7 +230,7 @@ type SqliteReceiptRow = (
 
 impl PostgresStorage {
     pub(super) async fn upsert_turn_completion(&self, c: &TurnCompletion) -> Result<()> {
-        sqlx::query(
+        sql::query(
             "INSERT INTO session_turn_completions              (session_id, context_generation, message_id, before_seq, created_at_ms)              VALUES ($1, $2, $3, $4, $5)              ON CONFLICT (session_id, context_generation, message_id) DO UPDATE SET                before_seq = GREATEST(session_turn_completions.before_seq, EXCLUDED.before_seq),                created_at_ms = EXCLUDED.created_at_ms",
         )
         .bind(&c.session_id)
@@ -248,7 +249,7 @@ impl PostgresStorage {
         session_id: &str,
         context_generation: u64,
     ) -> Result<Option<(String, u64)>> {
-        let row: Option<(String, i64)> = sqlx::query_as(
+        let row: Option<(String, i64)> = sql::query_as(
             "SELECT message_id, before_seq FROM session_turn_completions              WHERE session_id = $1 AND context_generation = $2              ORDER BY before_seq DESC LIMIT 1",
         )
         .bind(session_id)
@@ -265,7 +266,7 @@ impl PostgresStorage {
         context_generation: u64,
         message_id: &str,
     ) -> Result<Option<u64>> {
-        let seq: Option<i64> = sqlx::query_scalar(
+        let seq: Option<i64> = sql::query_scalar(
             "SELECT before_seq FROM session_turn_completions              WHERE session_id = $1 AND context_generation = $2 AND message_id = $3",
         )
         .bind(session_id)
@@ -282,11 +283,11 @@ impl PostgresStorage {
         session_id: &str,
         message_id: &str,
     ) -> Result<Option<u64>> {
-        let mut tx = self.pool.begin().await?;
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        let mut tx = sql::begin(&self.pool).await?;
+        sql::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             .execute(&mut *tx)
             .await?;
-        let sess: Option<(String, i64)> = sqlx::query_as(
+        let sess: Option<(String, i64)> = sql::query_as(
             "SELECT status, next_seq FROM sessions WHERE id = $1 AND deleted_at IS NULL",
         )
         .bind(session_id)
@@ -296,7 +297,7 @@ impl PostgresStorage {
         let Some((status, next_seq)) = sess else {
             return Ok(None);
         };
-        let boundary_floor: Option<i64> = sqlx::query_scalar(
+        let boundary_floor: Option<i64> = sql::query_scalar(
             "SELECT MAX(seq) FROM events WHERE session_id = $1                AND payload->>'kind' = 'update'                AND payload->'update'->>'sessionUpdate' IN ('context_cleared', $2)",
         )
         .bind(session_id)
@@ -304,7 +305,7 @@ impl PostgresStorage {
         .fetch_one(&mut *tx)
         .await
         .with_context(|| format!("scan PG context boundary for {session_id}"))?;
-        let msg_seq: Option<i64> = sqlx::query_scalar(
+        let msg_seq: Option<i64> = sql::query_scalar(
             "SELECT MAX(seq) FROM events              WHERE session_id = $1                AND ($3::bigint IS NULL OR seq > $3)                AND payload->>'kind' = 'update'                AND payload->'update'->>'sessionUpdate' = 'agent_message_chunk'                AND payload->'update'->>'messageId' = $2",
         )
         .bind(session_id)
@@ -316,7 +317,7 @@ impl PostgresStorage {
         let Some(msg_seq) = msg_seq else {
             return Ok(None);
         };
-        let boundary: Option<(i64, String)> = sqlx::query_as(
+        let boundary: Option<(i64, String)> = sql::query_as(
             "SELECT seq, payload->>'kind' FROM events              WHERE session_id = $1 AND seq > $2                AND (                  payload->>'kind' = 'turn_end'                  OR (payload->>'kind' = 'update'                      AND payload->'update'->>'sessionUpdate' = 'user_message_chunk'                      AND COALESCE(payload->'update'->'_meta'->>'cowboyDelivery', '') <> 'current_turn')                )              ORDER BY seq ASC LIMIT 1",
         )
         .bind(session_id)
@@ -325,7 +326,7 @@ impl PostgresStorage {
         .await
         .with_context(|| format!("scan PG turn boundary after {session_id}:{msg_seq}"))?;
         let upper = boundary.as_ref().map(|(seq, _)| *seq);
-        let has_later_answer: bool = sqlx::query_scalar(
+        let has_later_answer: bool = sql::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM events              WHERE session_id = $1 AND seq > $2 AND ($3::bigint IS NULL OR seq < $3)                AND payload->>'kind' = 'update'                AND payload->'update'->>'sessionUpdate' = 'agent_message_chunk'                AND payload->'update'->>'messageId' IS NOT NULL                AND payload->'update'->>'messageId' <> $4)",
         )
         .bind(session_id)
@@ -335,7 +336,7 @@ impl PostgresStorage {
         .fetch_one(&mut *tx)
         .await
         .with_context(|| format!("verify PG turn-final message for {session_id}/{message_id}"))?;
-        tx.commit().await?;
+        sql::commit(tx).await?;
         if has_later_answer {
             return Ok(None);
         }
@@ -361,7 +362,7 @@ impl PostgresStorage {
         source_session_id: &str,
         operation_id: &str,
     ) -> Result<Option<DuplicateReceipt>> {
-        let row: Option<PgReceiptRow> = sqlx::query_as(
+        let row: Option<PgReceiptRow> = sql::query_as(
             "SELECT fingerprint, destination_session_id, before_seq, workspace_base,                     workspace_include_uncommitted, state, created_at_ms, updated_at_ms              FROM session_duplicate_receipts              WHERE owner_user_id = $1 AND source_session_id = $2 AND operation_id = $3",
         )
         .bind(owner_user_id)
@@ -400,7 +401,7 @@ impl PostgresStorage {
         &self,
         receipt: &DuplicateReceipt,
     ) -> Result<ReserveOutcome> {
-        let done = sqlx::query(
+        let done = sql::query(
             "INSERT INTO session_duplicate_receipts              (owner_user_id, source_session_id, operation_id, fingerprint,               destination_session_id, before_seq, workspace_base, workspace_include_uncommitted,               state, created_at_ms, updated_at_ms)              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)              ON CONFLICT (owner_user_id, source_session_id, operation_id) DO NOTHING",
         )
         .bind(&receipt.owner_user_id)
@@ -438,7 +439,7 @@ impl PostgresStorage {
         operation_id: &str,
         updated_at_ms: i64,
     ) -> Result<bool> {
-        let done = sqlx::query(
+        let done = sql::query(
             "UPDATE session_duplicate_receipts SET state = 'ready', updated_at_ms = $4              WHERE owner_user_id = $1 AND source_session_id = $2 AND operation_id = $3                AND state = 'reserved'                AND EXISTS (SELECT 1 FROM sessions WHERE id = destination_session_id AND deleted_at IS NULL)",
         )
         .bind(owner_user_id)
@@ -458,7 +459,7 @@ impl PostgresStorage {
         operation_id: &str,
         updated_at_ms: i64,
     ) -> Result<()> {
-        sqlx::query(
+        sql::query(
             "UPDATE session_duplicate_receipts SET state = 'deleted', updated_at_ms = $4              WHERE owner_user_id = $1 AND source_session_id = $2 AND operation_id = $3",
         )
         .bind(owner_user_id)
@@ -477,7 +478,7 @@ impl PostgresStorage {
         source_session_id: &str,
         operation_id: &str,
     ) -> Result<()> {
-        sqlx::query(
+        sql::query(
             "DELETE FROM session_duplicate_receipts              WHERE owner_user_id = $1 AND source_session_id = $2 AND operation_id = $3                AND state = 'reserved'",
         )
         .bind(owner_user_id)
@@ -498,8 +499,8 @@ impl PostgresStorage {
     ) -> Result<bool> {
         let expected_queue_json =
             serde_json::to_value(expected_queue).context("serialize PG expected queue")?;
-        let mut tx = self.pool.begin().await?;
-        let updated = sqlx::query(
+        let mut tx = sql::begin(&self.pool).await?;
+        let updated = sql::query(
             "UPDATE sessions SET queue = '[]'::jsonb, updated_at = now()              WHERE id = $1 AND queue = $2::jsonb",
         )
         .bind(destination_session_id)
@@ -510,10 +511,10 @@ impl PostgresStorage {
             format!("CAS clear PG queue for cancelled handoff {destination_session_id}")
         })?;
         if updated.rows_affected() != 1 {
-            tx.rollback().await?;
+            sql::rollback(tx).await?;
             return Ok(false);
         }
-        let existing_state: Option<Option<String>> = sqlx::query_scalar(
+        let existing_state: Option<Option<String>> = sql::query_scalar(
             "SELECT value->'delivery'->>'state' FROM settings WHERE key = $1 FOR UPDATE",
         )
         .bind(setting_key)
@@ -521,10 +522,10 @@ impl PostgresStorage {
         .await
         .with_context(|| format!("check PG handoff receipt {setting_key}"))?;
         if existing_state.flatten().as_deref() == Some("cancelled") {
-            tx.rollback().await?;
+            sql::rollback(tx).await?;
             return Ok(false);
         }
-        sqlx::query(
+        sql::query(
             "INSERT INTO settings (key, value, updated_at) VALUES ($1, $2, now())              ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()",
         )
         .bind(setting_key)
@@ -532,7 +533,7 @@ impl PostgresStorage {
         .execute(&mut *tx)
         .await
         .with_context(|| format!("save PG cancelled handoff receipt {setting_key}"))?;
-        sqlx::query("DELETE FROM session_lineage_edges WHERE child_session_id = $1")
+        sql::query("DELETE FROM session_lineage_edges WHERE child_session_id = $1")
             .bind(destination_session_id)
             .execute(&mut *tx)
             .await
@@ -543,17 +544,17 @@ impl PostgresStorage {
             "{}{destination_session_id}",
             crate::model::settings_keys::SESSION_CONTINUED_FROM_PREFIX
         );
-        sqlx::query("DELETE FROM settings WHERE key = $1")
+        sql::query("DELETE FROM settings WHERE key = $1")
             .bind(&continued_key)
             .execute(&mut *tx)
             .await
             .with_context(|| format!("delete PG cancelled continuation mark {continued_key}"))?;
-        tx.commit().await?;
+        sql::commit(tx).await?;
         Ok(true)
     }
 
     pub(super) async fn latest_context_clear_seq(&self, session_id: &str) -> Result<Option<u64>> {
-        let seq: Option<i64> = sqlx::query_scalar(
+        let seq: Option<i64> = sql::query_scalar(
             "SELECT MAX(seq) FROM events WHERE session_id = $1                AND payload->>'kind' = 'update'                AND payload->'update'->>'sessionUpdate' = 'context_cleared'",
         )
         .bind(session_id)
@@ -564,7 +565,7 @@ impl PostgresStorage {
     }
 
     pub(super) async fn load_reserved_duplicate_freeze_floors(&self) -> Result<Vec<(String, u64)>> {
-        let rows: Vec<(String, i64)> = sqlx::query_as(
+        let rows: Vec<(String, i64)> = sql::query_as(
             "SELECT source_session_id, before_seq FROM session_duplicate_receipts              WHERE state = 'reserved' AND before_seq > 0",
         )
         .fetch_all(&self.pool)
@@ -579,7 +580,7 @@ impl PostgresStorage {
 
 impl SqliteStorage {
     pub(super) async fn upsert_turn_completion(&self, c: &TurnCompletion) -> Result<()> {
-        sqlx::query(
+        sql::query(
             "INSERT INTO session_turn_completions              (session_id, context_generation, message_id, before_seq, created_at_ms)              VALUES (?1, ?2, ?3, ?4, ?5)              ON CONFLICT (session_id, context_generation, message_id) DO UPDATE SET                before_seq = max(session_turn_completions.before_seq, excluded.before_seq),                created_at_ms = excluded.created_at_ms",
         )
         .bind(&c.session_id)
@@ -598,7 +599,7 @@ impl SqliteStorage {
         session_id: &str,
         context_generation: u64,
     ) -> Result<Option<(String, u64)>> {
-        let row: Option<(String, i64)> = sqlx::query_as(
+        let row: Option<(String, i64)> = sql::query_as(
             "SELECT message_id, before_seq FROM session_turn_completions              WHERE session_id = ?1 AND context_generation = ?2              ORDER BY before_seq DESC LIMIT 1",
         )
         .bind(session_id)
@@ -615,7 +616,7 @@ impl SqliteStorage {
         context_generation: u64,
         message_id: &str,
     ) -> Result<Option<u64>> {
-        let seq: Option<i64> = sqlx::query_scalar(
+        let seq: Option<i64> = sql::query_scalar(
             "SELECT before_seq FROM session_turn_completions              WHERE session_id = ?1 AND context_generation = ?2 AND message_id = ?3",
         )
         .bind(session_id)
@@ -632,8 +633,8 @@ impl SqliteStorage {
         session_id: &str,
         message_id: &str,
     ) -> Result<Option<u64>> {
-        let mut tx = self.pool.begin().await?;
-        let sess: Option<(String, i64)> = sqlx::query_as(
+        let mut tx = sql::begin(&self.pool).await?;
+        let sess: Option<(String, i64)> = sql::query_as(
             "SELECT status, next_seq FROM sessions WHERE id = ?1 AND deleted_at_ms IS NULL",
         )
         .bind(session_id)
@@ -643,7 +644,7 @@ impl SqliteStorage {
         let Some((status, next_seq)) = sess else {
             return Ok(None);
         };
-        let boundary_floor: Option<i64> = sqlx::query_scalar(
+        let boundary_floor: Option<i64> = sql::query_scalar(
             "SELECT MAX(seq) FROM events WHERE session_id = ?1                AND json_extract(payload, '$.kind') = 'update'                AND json_extract(payload, '$.update.sessionUpdate') IN ('context_cleared', ?2)",
         )
         .bind(session_id)
@@ -651,7 +652,7 @@ impl SqliteStorage {
         .fetch_one(&mut *tx)
         .await
         .with_context(|| format!("scan SQLite context boundary for {session_id}"))?;
-        let msg_seq: Option<i64> = sqlx::query_scalar(
+        let msg_seq: Option<i64> = sql::query_scalar(
             "SELECT MAX(seq) FROM events              WHERE session_id = ?1                AND (?3 IS NULL OR seq > ?3)                AND json_extract(payload, '$.kind') = 'update'                AND json_extract(payload, '$.update.sessionUpdate') = 'agent_message_chunk'                AND json_extract(payload, '$.update.messageId') = ?2",
         )
         .bind(session_id)
@@ -663,7 +664,7 @@ impl SqliteStorage {
         let Some(msg_seq) = msg_seq else {
             return Ok(None);
         };
-        let boundary: Option<(i64, String)> = sqlx::query_as(
+        let boundary: Option<(i64, String)> = sql::query_as(
             "SELECT seq, json_extract(payload, '$.kind') FROM events              WHERE session_id = ?1 AND seq > ?2                AND (                  json_extract(payload, '$.kind') = 'turn_end'                  OR (json_extract(payload, '$.kind') = 'update'                      AND json_extract(payload, '$.update.sessionUpdate') = 'user_message_chunk'                      AND COALESCE(json_extract(payload, '$.update._meta.cowboyDelivery'), '') <> 'current_turn')                )              ORDER BY seq ASC LIMIT 1",
         )
         .bind(session_id)
@@ -672,7 +673,7 @@ impl SqliteStorage {
         .await
         .with_context(|| format!("scan SQLite turn boundary after {session_id}:{msg_seq}"))?;
         let upper = boundary.as_ref().map(|(seq, _)| *seq);
-        let has_later_answer: i64 = sqlx::query_scalar(
+        let has_later_answer: i64 = sql::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM events              WHERE session_id = ?1 AND seq > ?2 AND (?3 IS NULL OR seq < ?3)                AND json_extract(payload, '$.kind') = 'update'                AND json_extract(payload, '$.update.sessionUpdate') = 'agent_message_chunk'                AND json_extract(payload, '$.update.messageId') IS NOT NULL                AND json_extract(payload, '$.update.messageId') <> ?4)",
         )
         .bind(session_id)
@@ -682,7 +683,7 @@ impl SqliteStorage {
         .fetch_one(&mut *tx)
         .await
         .with_context(|| format!("verify SQLite turn-final message for {session_id}/{message_id}"))?;
-        tx.commit().await?;
+        sql::commit(tx).await?;
         if has_later_answer != 0 {
             return Ok(None);
         }
@@ -708,7 +709,7 @@ impl SqliteStorage {
         source_session_id: &str,
         operation_id: &str,
     ) -> Result<Option<DuplicateReceipt>> {
-        let row: Option<SqliteReceiptRow> = sqlx::query_as(
+        let row: Option<SqliteReceiptRow> = sql::query_as(
             "SELECT fingerprint, destination_session_id, before_seq, workspace_base,                     workspace_include_uncommitted, state, created_at_ms, updated_at_ms              FROM session_duplicate_receipts              WHERE owner_user_id = ?1 AND source_session_id = ?2 AND operation_id = ?3",
         )
         .bind(owner_user_id)
@@ -747,7 +748,7 @@ impl SqliteStorage {
         &self,
         receipt: &DuplicateReceipt,
     ) -> Result<ReserveOutcome> {
-        let done = sqlx::query(
+        let done = sql::query(
             "INSERT INTO session_duplicate_receipts              (owner_user_id, source_session_id, operation_id, fingerprint,               destination_session_id, before_seq, workspace_base, workspace_include_uncommitted,               state, created_at_ms, updated_at_ms)              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)              ON CONFLICT (owner_user_id, source_session_id, operation_id) DO NOTHING",
         )
         .bind(&receipt.owner_user_id)
@@ -785,7 +786,7 @@ impl SqliteStorage {
         operation_id: &str,
         updated_at_ms: i64,
     ) -> Result<bool> {
-        let done = sqlx::query(
+        let done = sql::query(
             "UPDATE session_duplicate_receipts SET state = 'ready', updated_at_ms = ?4              WHERE owner_user_id = ?1 AND source_session_id = ?2 AND operation_id = ?3                AND state = 'reserved'                AND EXISTS (SELECT 1 FROM sessions WHERE id = destination_session_id AND deleted_at_ms IS NULL)",
         )
         .bind(owner_user_id)
@@ -805,7 +806,7 @@ impl SqliteStorage {
         operation_id: &str,
         updated_at_ms: i64,
     ) -> Result<()> {
-        sqlx::query(
+        sql::query(
             "UPDATE session_duplicate_receipts SET state = 'deleted', updated_at_ms = ?4              WHERE owner_user_id = ?1 AND source_session_id = ?2 AND operation_id = ?3",
         )
         .bind(owner_user_id)
@@ -824,7 +825,7 @@ impl SqliteStorage {
         source_session_id: &str,
         operation_id: &str,
     ) -> Result<()> {
-        sqlx::query(
+        sql::query(
             "DELETE FROM session_duplicate_receipts              WHERE owner_user_id = ?1 AND source_session_id = ?2 AND operation_id = ?3                AND state = 'reserved'",
         )
         .bind(owner_user_id)
@@ -848,8 +849,8 @@ impl SqliteStorage {
             serde_json::to_string(expected_queue).context("serialize SQLite expected queue")?;
         let value_json =
             serde_json::to_string(setting_value).context("serialize cancelled setting")?;
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let updated = sqlx::query(
+        let mut tx = sql::begin_with(&self.pool, "BEGIN IMMEDIATE").await?;
+        let updated = sql::query(
             "UPDATE sessions SET queue = '[]', updated_at_ms = ?2 WHERE id = ?1 AND queue = ?3",
         )
         .bind(destination_session_id)
@@ -861,10 +862,10 @@ impl SqliteStorage {
             format!("CAS clear SQLite queue for cancelled handoff {destination_session_id}")
         })?;
         if updated.rows_affected() != 1 {
-            tx.rollback().await?;
+            sql::rollback(tx).await?;
             return Ok(false);
         }
-        let existing_state: Option<Option<String>> = sqlx::query_scalar(
+        let existing_state: Option<Option<String>> = sql::query_scalar(
             "SELECT json_extract(value, '$.delivery.state') FROM settings WHERE key = ?1",
         )
         .bind(setting_key)
@@ -872,10 +873,10 @@ impl SqliteStorage {
         .await
         .with_context(|| format!("check SQLite handoff receipt {setting_key}"))?;
         if existing_state.flatten().as_deref() == Some("cancelled") {
-            tx.rollback().await?;
+            sql::rollback(tx).await?;
             return Ok(false);
         }
-        sqlx::query(
+        sql::query(
             "INSERT INTO settings (key, value, updated_at_ms) VALUES (?1, ?2, ?3)              ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at_ms = excluded.updated_at_ms",
         )
         .bind(setting_key)
@@ -884,7 +885,7 @@ impl SqliteStorage {
         .execute(&mut *tx)
         .await
         .with_context(|| format!("save SQLite cancelled handoff receipt {setting_key}"))?;
-        sqlx::query("DELETE FROM session_lineage_edges WHERE child_session_id = ?1")
+        sql::query("DELETE FROM session_lineage_edges WHERE child_session_id = ?1")
             .bind(destination_session_id)
             .execute(&mut *tx)
             .await
@@ -895,19 +896,19 @@ impl SqliteStorage {
             "{}{destination_session_id}",
             crate::model::settings_keys::SESSION_CONTINUED_FROM_PREFIX
         );
-        sqlx::query("DELETE FROM settings WHERE key = ?1")
+        sql::query("DELETE FROM settings WHERE key = ?1")
             .bind(&continued_key)
             .execute(&mut *tx)
             .await
             .with_context(|| {
                 format!("delete SQLite cancelled continuation mark {continued_key}")
             })?;
-        tx.commit().await?;
+        sql::commit(tx).await?;
         Ok(true)
     }
 
     pub(super) async fn latest_context_clear_seq(&self, session_id: &str) -> Result<Option<u64>> {
-        let seq: Option<i64> = sqlx::query_scalar(
+        let seq: Option<i64> = sql::query_scalar(
             "SELECT MAX(seq) FROM events WHERE session_id = ?1                AND json_extract(payload, '$.kind') = 'update'                AND json_extract(payload, '$.update.sessionUpdate') = 'context_cleared'",
         )
         .bind(session_id)
@@ -918,7 +919,7 @@ impl SqliteStorage {
     }
 
     pub(super) async fn load_reserved_duplicate_freeze_floors(&self) -> Result<Vec<(String, u64)>> {
-        let rows: Vec<(String, i64)> = sqlx::query_as(
+        let rows: Vec<(String, i64)> = sql::query_as(
             "SELECT source_session_id, before_seq FROM session_duplicate_receipts              WHERE state = 'reserved' AND before_seq > 0",
         )
         .fetch_all(&self.pool)

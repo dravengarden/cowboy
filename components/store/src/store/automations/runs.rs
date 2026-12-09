@@ -6,6 +6,7 @@ mod settlement;
 
 pub use settlement::MarkSeenOutcome;
 
+use crate::store::observed_sql as sql;
 use anyhow::Result;
 
 use super::types::{
@@ -156,7 +157,7 @@ macro_rules! automation_run_reads_impl {
                     "SELECT {RUN_COLS} FROM automation_runs \
                      WHERE automation_id = $1 ORDER BY created_at_ms DESC LIMIT $2"
                 );
-                let rows = sqlx::query_as::<_, RunRow>(&sql)
+                let rows = sql::query_as::<_, RunRow>(&sql)
                     .bind(automation_id)
                     .bind(limit.clamp(1, 200))
                     .fetch_all(&self.pool)
@@ -169,7 +170,7 @@ macro_rules! automation_run_reads_impl {
                 run_id: &str,
             ) -> Result<Option<AutomationRunRecord>> {
                 let sql = format!("SELECT {RUN_COLS} FROM automation_runs WHERE id = $1");
-                let row = sqlx::query_as::<_, RunRow>(&sql)
+                let row = sql::query_as::<_, RunRow>(&sql)
                     .bind(run_id)
                     .fetch_optional(&self.pool)
                     .await?;
@@ -184,7 +185,7 @@ macro_rules! automation_run_reads_impl {
                     "SELECT {RUN_COLS} FROM automation_runs \
                      WHERE session_id = $1 ORDER BY created_at_ms DESC LIMIT 1"
                 );
-                let row = sqlx::query_as::<_, RunRow>(&sql)
+                let row = sql::query_as::<_, RunRow>(&sql)
                     .bind(session_id)
                     .fetch_optional(&self.pool)
                     .await?;
@@ -217,7 +218,7 @@ macro_rules! automation_run_reads_impl {
                        {seen_filter} \
                      ORDER BY COALESCE(r.finished_at_ms, r.created_at_ms) DESC LIMIT $2"
                 );
-                let rows = sqlx::query_as::<_, TriageRow>(&sql)
+                let rows = sql::query_as::<_, TriageRow>(&sql)
                     .bind(owner_user_id)
                     .bind(limit.clamp(1, 200))
                     .fetch_all(&self.pool)
@@ -245,7 +246,7 @@ macro_rules! automation_run_reads_impl {
                      WHERE state = 'admitted' \
                      ORDER BY created_at_ms ASC LIMIT $1"
                 );
-                let rows = sqlx::query_as::<_, RunRow>(&sql)
+                let rows = sql::query_as::<_, RunRow>(&sql)
                     .bind(limit.clamp(1, 200))
                     .fetch_all(&self.pool)
                     .await?;
@@ -261,7 +262,7 @@ macro_rules! automation_run_reads_impl {
                      WHERE state = 'stopping' \
                      ORDER BY updated_at_ms ASC LIMIT $1"
                 );
-                let rows = sqlx::query_as::<_, RunRow>(&sql)
+                let rows = sql::query_as::<_, RunRow>(&sql)
                     .bind(limit.clamp(1, 200))
                     .fetch_all(&self.pool)
                     .await?;
@@ -279,7 +280,7 @@ macro_rules! automation_run_reads_impl {
                        AND deferred_until_ms IS NOT NULL AND deferred_until_ms <= $1 \
                      ORDER BY deferred_until_ms ASC LIMIT $2"
                 );
-                let rows = sqlx::query_as::<_, RunRow>(&sql)
+                let rows = sql::query_as::<_, RunRow>(&sql)
                     .bind(now_ms)
                     .bind(limit.clamp(1, 200))
                     .fetch_all(&self.pool)
@@ -296,7 +297,7 @@ macro_rules! automation_run_reads_impl {
                                      'awaiting_input', 'stopping', 'settling') \
                      ORDER BY created_at_ms ASC"
                 );
-                let rows = sqlx::query_as::<_, RunRow>(&sql)
+                let rows = sql::query_as::<_, RunRow>(&sql)
                     .fetch_all(&self.pool)
                     .await?;
                 rows.into_iter().map(RunRow::decode).collect()
@@ -308,7 +309,7 @@ macro_rules! automation_run_reads_impl {
                 limit: i64,
             ) -> Result<Vec<AutomationMachineFenceRecord>> {
                 let rows = if let Some(mid) = machine_id {
-                    sqlx::query_as::<_, FenceRow>(
+                    sql::query_as::<_, FenceRow>(
                         "SELECT run_id, machine_id, fence_kind, state, created_at_ms, updated_at_ms \
                          FROM automation_machine_fences \
                          WHERE state = 'pending' AND machine_id = $1 \
@@ -319,7 +320,7 @@ macro_rules! automation_run_reads_impl {
                     .fetch_all(&self.pool)
                     .await?
                 } else {
-                    sqlx::query_as::<_, FenceRow>(
+                    sql::query_as::<_, FenceRow>(
                         "SELECT run_id, machine_id, fence_kind, state, created_at_ms, updated_at_ms \
                          FROM automation_machine_fences \
                          WHERE state = 'pending' \
@@ -347,7 +348,7 @@ macro_rules! automation_run_reads_impl {
                 run_id: &str,
                 now_ms: i64,
             ) -> Result<bool> {
-                let res = sqlx::query(&format!(
+                let res = sql::query(&format!(
                     "UPDATE automation_machine_fences \
                      SET state = 'confirmed', updated_at_ms = {}(updated_at_ms + 1, $1) \
                      WHERE run_id = $2 AND state = 'pending'",

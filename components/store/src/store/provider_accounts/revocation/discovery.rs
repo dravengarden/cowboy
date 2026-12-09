@@ -1,4 +1,5 @@
 //! Bounded recovery discovery, not authorization to perform cleanup.
+use crate::store::observed_sql as sql;
 use crate::store::provider_accounts::{Receipt, Registry};
 use crate::store::{StorageBackend, Store};
 use anyhow::Result;
@@ -57,7 +58,7 @@ impl Store {
             return Err(LookupError::AccountNotFound.into());
         }
         macro_rules! read { ($db:expr, $scope:literal, $plan:literal) => {
-            sqlx::query_as::<_, (String, String)>(concat!(
+            sql::query_as::<_, (String, String)>(concat!(
                 "SELECT operation_id,result FROM provider_account_operations WHERE owner_user_id=$1 AND ",
                 $scope, "=$2 AND ", $plan, " ORDER BY operation_id LIMIT 2"))
                 .bind(owner).bind(account.as_str()).fetch_all(&$db.pool).await?
@@ -96,7 +97,7 @@ impl Store {
     ) -> Result<Vec<crate::provider_account::ProviderAccountId>> {
         macro_rules! read {
             ($db:expr, $has_plan:literal) => {
-                sqlx::query_scalar::<_, String>(concat!(
+                sql::query_scalar::<_, String>(concat!(
                     "SELECT result FROM provider_account_operations WHERE owner_user_id=$1 AND ",
                     $has_plan
                 ))
@@ -134,7 +135,7 @@ impl Store {
         let owner = after.map_or("", |cursor| cursor.owner.as_str());
         let operation = after.map_or("", |cursor| cursor.operation.as_str());
         macro_rules! read { ($db:expr, $has_plan:literal) => {
-            sqlx::query_as::<_, (String, String, String, String)>(concat!(
+            sql::query_as::<_, (String, String, String, String)>(concat!(
                 "SELECT o.owner_user_id,o.operation_id,o.result,r.value FROM provider_account_operations o ",
                 "JOIN provider_account_registries r ON r.owner_user_id=o.owner_user_id WHERE ", $has_plan,
                 " AND (o.owner_user_id > $1 OR (o.owner_user_id=$1 AND o.operation_id > $2)) ",

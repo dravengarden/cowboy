@@ -1,3 +1,4 @@
+use crate::store::observed_sql as sql;
 use sha2::{Digest as _, Sha256};
 
 use super::*;
@@ -152,8 +153,8 @@ async fn stats(store: &Store, owner: &str) -> (i64, i64) {
     let query = "SELECT COUNT(*), COALESCE(SUM(byte_len), 0) FROM session_doc_snapshots \
                   WHERE owner_user_id = $1";
     match store.test_pool() {
-        TestPool::Postgres(pool) => sqlx::query_as(query).bind(owner).fetch_one(pool).await,
-        TestPool::Sqlite(pool) => sqlx::query_as(query).bind(owner).fetch_one(pool).await,
+        TestPool::Postgres(pool) => sql::query_as(query).bind(owner).fetch_one(pool).await,
+        TestPool::Sqlite(pool) => sql::query_as(query).bind(owner).fetch_one(pool).await,
     }
     .unwrap()
 }
@@ -167,7 +168,7 @@ async fn seed_orphan(store: &Store, owner: &str, content: &str) -> String {
                   VALUES ($1, $2, $3, $4, FALSE, $5)";
     macro_rules! insert {
         ($pool:expr) => {
-            sqlx::query(query)
+            sql::query(query)
                 .bind(owner)
                 .bind(&digest)
                 .bind(content.as_bytes())

@@ -1,5 +1,6 @@
 //! Durable session-to-spec pins, shared by all clients of a session.
 
+use crate::store::observed_sql as sql;
 use anyhow::{Context as _, Result};
 
 use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
@@ -36,7 +37,7 @@ macro_rules! implementation {
     ($backend:ty) => {
         impl $backend {
             async fn get_session_active_spec(&self, session_id: &str) -> Result<Option<String>> {
-                sqlx::query_scalar(
+                sql::query_scalar(
                     "SELECT active_spec_id FROM session_active_spec WHERE session_id = $1",
                 )
                 .bind(session_id)
@@ -52,7 +53,7 @@ macro_rules! implementation {
                 now_ms: i64,
             ) -> Result<()> {
                 match active_spec_id {
-                    Some(spec_id) => sqlx::query(
+                    Some(spec_id) => sql::query(
                         "INSERT INTO session_active_spec (session_id, active_spec_id, updated_at_ms) \
                          VALUES ($1, $2, $3) ON CONFLICT (session_id) DO UPDATE SET \
                          active_spec_id = excluded.active_spec_id, updated_at_ms = excluded.updated_at_ms",
@@ -62,7 +63,7 @@ macro_rules! implementation {
                     .bind(now_ms)
                     .execute(&self.pool)
                     .await,
-                    None => sqlx::query("DELETE FROM session_active_spec WHERE session_id = $1")
+                    None => sql::query("DELETE FROM session_active_spec WHERE session_id = $1")
                         .bind(session_id)
                         .execute(&self.pool)
                         .await,
@@ -124,12 +125,12 @@ mod tests {
         );
         let query = "SELECT updated_at_ms FROM session_active_spec WHERE session_id = $1";
         let updated_at_ms: i64 = match store.test_pool() {
-            TestPool::Postgres(pool) => sqlx::query_scalar(query)
+            TestPool::Postgres(pool) => sql::query_scalar(query)
                 .bind("sess-a")
                 .fetch_one(pool)
                 .await
                 .unwrap(),
-            TestPool::Sqlite(pool) => sqlx::query_scalar(query)
+            TestPool::Sqlite(pool) => sql::query_scalar(query)
                 .bind("sess-a")
                 .fetch_one(pool)
                 .await

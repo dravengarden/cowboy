@@ -1,6 +1,7 @@
 //! Read the watch's own turn from canonical durable events, even after its
 //! echo has left the Controller's bounded transcript.
 use super::{StorageBackend, Store};
+use crate::store::observed_sql as sql;
 use anyhow::{Context, Result};
 use serde_json::Value;
 
@@ -106,8 +107,8 @@ macro_rules! read_evidence {
             session_id: &str,
             cmid: &str,
         ) -> Result<Option<DurablePromptEvidence>> {
-            let mut tx = pool.begin_with($begin).await?;
-            let echo: Option<i64> = sqlx::query_scalar(concat!(
+            let mut tx = sql::begin_with(pool, $begin).await?;
+            let echo: Option<i64> = sql::query_scalar(concat!(
                 "SELECT MAX(seq) FROM events WHERE session_id = $1 AND ",
                 $cmid,
                 " = $2 AND ",
@@ -119,10 +120,10 @@ macro_rules! read_evidence {
             .fetch_one(&mut *tx)
             .await?;
             let Some(echo) = echo else {
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 return Ok(None);
             };
-            let boundary: Option<(i64, Value)> = sqlx::query_as(concat!(
+            let boundary: Option<(i64, Value)> = sql::query_as(concat!(
                 "SELECT seq, payload FROM events WHERE session_id = $1 AND seq > $2 AND (",
                 $kind,
                 " = 'turn_end' OR (",
@@ -147,7 +148,7 @@ macro_rules! read_evidence {
                 }
                 Some((end, payload)) => $finished(&mut tx, session_id, echo, end, &payload).await?,
             };
-            tx.commit().await?;
+            sql::commit(tx).await?;
             Ok(Some(DurablePromptEvidence {
                 echo_seq: u64::try_from(echo)?,
                 boundary,
@@ -165,7 +166,7 @@ macro_rules! read_evidence {
                 .as_str()
                 .context("missing durable prompt stop reason")?
                 .to_owned();
-            let tool_calls: i64 = sqlx::query_scalar(concat!(
+            let tool_calls: i64 = sql::query_scalar(concat!(
                 "SELECT COUNT(DISTINCT NULLIF(",
                 $tool_id,
                 ", '')) + ",
@@ -184,14 +185,14 @@ macro_rules! read_evidence {
             .fetch_one(&mut **tx)
             .await?;
             let (provider, version): (String, String) =
-                sqlx::query_as("SELECT provider, provider_version FROM sessions WHERE id = $1")
+                sql::query_as("SELECT provider, provider_version FROM sessions WHERE id = $1")
                     .bind(session_id)
                     .fetch_one(&mut **tx)
                     .await?;
             let mut answer = FinalAssistantText::new(&provider, &version);
             let mut cursor = end;
             'pages: loop {
-                let rows: Vec<(i64, Value)> = sqlx::query_as(
+                let rows: Vec<(i64, Value)> = sql::query_as(
                     "SELECT seq, payload FROM events WHERE session_id = $1 AND seq > $2 \
                      AND seq < $3 ORDER BY seq DESC LIMIT $4",
                 )
@@ -273,10 +274,10 @@ impl Store {
         // The existing PostgreSQL and SQLite retirement migrations both use
         // INTEGER (0/1), not a PostgreSQL boolean.
         match &self.backend {
-            StorageBackend::Postgres(db) => Ok(sqlx::query_scalar(
+            StorageBackend::Postgres(db) => Ok(sql::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM prompt_dispatches WHERE session_id = $1 AND cmid = $2 AND undelivered_retired = 0)",
             ).bind(session_id).bind(cmid).fetch_one(&db.pool).await?),
-            StorageBackend::Sqlite(db) => Ok(sqlx::query_scalar(
+            StorageBackend::Sqlite(db) => Ok(sql::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM prompt_dispatches WHERE session_id = ?1 AND cmid = ?2 AND undelivered_retired = 0)",
             ).bind(session_id).bind(cmid).fetch_one(&db.pool).await?),
         }

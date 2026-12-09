@@ -1,5 +1,6 @@
 use super::*;
 use crate::plugin_operation::installation::fixture;
+use crate::store::observed_sql as sql;
 
 mod machine_receipts;
 
@@ -189,7 +190,7 @@ async fn sqlite_install_journal_contract() {
     let StorageBackend::Sqlite(db) = &store.backend else {
         unreachable!()
     };
-    let synchronous: i64 = sqlx::query_scalar("PRAGMA synchronous")
+    let synchronous: i64 = sql::query_scalar("PRAGMA synchronous")
         .fetch_one(&db.pool)
         .await
         .unwrap();
@@ -272,8 +273,8 @@ async fn contended_recovery_reserves_sqlite_writer_before_snapshot() {
     let StorageBackend::Sqlite(db) = &store.backend else {
         unreachable!()
     };
-    let mut writer = db.pool.begin().await.unwrap();
-    sqlx::query("UPDATE plugin_install_operations SET phase = 'installing'")
+    let mut writer = sql::begin(&db.pool).await.unwrap();
+    sql::query("UPDATE plugin_install_operations SET phase = 'installing'")
         .execute(&mut *writer)
         .await
         .unwrap();
@@ -284,7 +285,7 @@ async fn contended_recovery_reserves_sqlite_writer_before_snapshot() {
             .await
             .is_err()
     );
-    writer.commit().await.unwrap();
+    sql::commit(writer).await.unwrap();
     assert_eq!(
         pending.await.unwrap()[0].attention_from,
         Some(InstallPhase::Installing)
@@ -311,7 +312,7 @@ async fn unknown_schema_or_corrupt_evidence_aborts_recovery_transaction() {
             _ => {
                 intent.schema = 99;
                 let document = serde_json::to_string(&intent).unwrap();
-                sqlx::query("UPDATE plugin_install_operations SET intent = $1, intent_sha256 = $2")
+                sql::query("UPDATE plugin_install_operations SET intent = $1, intent_sha256 = $2")
                     .bind(&document)
                     .bind(format!("{:x}", Sha256::digest(document.as_bytes())))
                     .execute(&db.pool)
@@ -320,13 +321,13 @@ async fn unknown_schema_or_corrupt_evidence_aborts_recovery_transaction() {
                 "SELECT 1"
             }
         };
-        sqlx::query(statement).execute(&db.pool).await.unwrap();
+        sql::query(statement).execute(&db.pool).await.unwrap();
         assert!(
             store.recover_plugin_installs("service-test").await.is_err(),
             "{corruption}"
         );
         let problem: Option<String> =
-            sqlx::query_scalar("SELECT problem FROM plugin_install_operations")
+            sql::query_scalar("SELECT problem FROM plugin_install_operations")
                 .fetch_one(&db.pool)
                 .await
                 .unwrap();

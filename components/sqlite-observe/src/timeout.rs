@@ -1,7 +1,7 @@
-use crate::{POOLS, hooks::ConnState};
+use crate::hooks::{ConnState, connection_state};
 use sqlx::{Sqlite, pool::PoolConnection};
 use std::{
-    sync::{Arc, Weak, atomic::Ordering::*},
+    sync::{Arc, atomic::Ordering::*},
     time::Duration,
 };
 
@@ -18,18 +18,7 @@ impl<'a> BusyTimeoutGuard<'a> {
         conn: &'a mut PoolConnection<Sqlite>,
         timeout: Duration,
     ) -> Result<Self, sqlx::Error> {
-        let address = conn.lock_handle().await?.as_raw_handle().as_ptr() as usize;
-        let observed = {
-            let pools = POOLS.lock().unwrap();
-            pools.iter().filter_map(Weak::upgrade).find_map(|p| {
-                p.connections
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .filter_map(Weak::upgrade)
-                    .find(|c| c.address == address && !c.closed.load(Acquire))
-            })
-        };
+        let observed = connection_state(conn).await?;
         let ms = timeout.as_millis().min(i32::MAX as u128) as u32;
         if let Some(state) = observed {
             let prior = state.timeout.swap(ms, AcqRel);

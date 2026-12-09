@@ -1,4 +1,5 @@
 use super::*;
+use crate::store::observed_sql as sql;
 #[tokio::test]
 async fn superagent_unsent_retry_is_atomic_and_candidate_pages_do_not_lose_ties() {
     let dir = tempfile::tempdir().unwrap();
@@ -26,10 +27,10 @@ async fn contract(store: &Store) {
     }}}).to_string();
     match &store.backend {
         StorageBackend::Postgres(db) => {
-            sqlx::query("INSERT INTO user_preferences(owner_user_id,scope,value) VALUES ($1,'superagent',$2)").bind("owner").bind(&broken).execute(&db.pool).await.unwrap();
+            sql::query("INSERT INTO user_preferences(owner_user_id,scope,value) VALUES ($1,'superagent',$2)").bind("owner").bind(&broken).execute(&db.pool).await.unwrap();
         }
         StorageBackend::Sqlite(db) => {
-            sqlx::query("INSERT INTO user_preferences(owner_user_id,scope,value) VALUES ($1,'superagent',$2)").bind("owner").bind(&broken).execute(&db.pool).await.unwrap();
+            sql::query("INSERT INTO user_preferences(owner_user_id,scope,value) VALUES ($1,'superagent',$2)").bind("owner").bind(&broken).execute(&db.pool).await.unwrap();
         }
     }
     assert_eq!(

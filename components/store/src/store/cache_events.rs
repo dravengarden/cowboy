@@ -8,6 +8,7 @@ pub use collector::{Capture, enqueue, run};
 pub use model::{Attempt, Binding, Delegation, UPDATE};
 
 use super::{StorageBackend, Store};
+use crate::store::observed_sql as sql;
 use anyhow::Result;
 use serde_json::Value;
 
@@ -65,9 +66,9 @@ impl Store {
         );
         macro_rules! write {
             ($pool:expr) => {{
-                let mut tx = $pool.begin().await?;
+                let mut tx = sql::begin(&$pool).await?;
                 for event in events {
-                    sqlx::query(&sql)
+                    sql::query(&sql)
                         .bind(&event.session_id)
                         .bind(&event.event_id)
                         .bind(&event.owner_user_id)
@@ -81,7 +82,7 @@ impl Store {
                         .execute(&mut *tx)
                         .await?;
                 }
-                tx.commit().await?;
+                sql::commit(tx).await?;
             }};
         }
         match &self.backend {
@@ -114,7 +115,7 @@ impl Store {
         );
         macro_rules! read {
             ($pool:expr) => {{
-                let query = sqlx::query_as(&sql).bind(owner).bind(from).bind(to);
+                let query = sql::query_as(&sql).bind(owner).bind(from).bind(to);
                 let query = if let Some(session) = session {
                     query.bind(session)
                 } else {
@@ -145,7 +146,7 @@ impl Store {
         );
         macro_rules! read {
             ($pool:expr) => {
-                sqlx::query_scalar::<_, String>(&sql)
+                sql::query_scalar::<_, String>(&sql)
                     .bind(&binding.session)
                     .bind(&binding.owner)
                     .bind(&binding.provider)
@@ -191,7 +192,7 @@ impl Store {
                    ORDER BY at_ms,event_id LIMIT 2";
         macro_rules! read {
             ($pool:expr) => {
-                sqlx::query_scalar::<_, String>(sql)
+                sql::query_scalar::<_, String>(sql)
                     .bind(&binding.session)
                     .bind(turn)
                     .bind(&binding.owner)
@@ -226,7 +227,7 @@ impl Store {
              AND native_session_id=$5 AND at_ms>$6 AND at_ms<$7 AND event_id LIKE 'aux:%' LIMIT 1";
         macro_rules! read {
             ($pool:expr) => {
-                sqlx::query_scalar::<_, i32>(sql)
+                sql::query_scalar::<_, i32>(sql)
                     .bind(&binding.session)
                     .bind(&binding.owner)
                     .bind(&binding.provider)
@@ -294,7 +295,7 @@ impl Store {
             "SELECT 1 FROM peer_watches WHERE sender=$1 AND owner=$2 AND terminal IS NULL LIMIT 1";
         macro_rules! read {
             ($pool:expr) => {
-                sqlx::query_scalar::<_, i32>(sql)
+                sql::query_scalar::<_, i32>(sql)
                     .bind(session)
                     .bind(owner)
                     .fetch_optional(&$pool)
@@ -314,7 +315,7 @@ impl Store {
                    AND state IN ('queued','starting','running','waiting_input','stopping') LIMIT 1";
         macro_rules! read {
             ($pool:expr) => {
-                sqlx::query_scalar::<_, i32>(sql)
+                sql::query_scalar::<_, i32>(sql)
                     .bind(session)
                     .fetch_optional(&$pool)
                     .await?
@@ -331,12 +332,12 @@ impl Store {
         let sql = "DELETE FROM session_cache_events WHERE at_ms < $1";
         let cutoff = now.saturating_sub(RETENTION_MS);
         let result = match &self.backend {
-            StorageBackend::Postgres(db) => sqlx::query(sql)
+            StorageBackend::Postgres(db) => sql::query(sql)
                 .bind(cutoff)
                 .execute(&db.pool)
                 .await?
                 .rows_affected(),
-            StorageBackend::Sqlite(db) => sqlx::query(sql)
+            StorageBackend::Sqlite(db) => sql::query(sql)
                 .bind(cutoff)
                 .execute(&db.pool)
                 .await?

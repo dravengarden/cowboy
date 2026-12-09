@@ -3,6 +3,7 @@
 //! coexist with writing it, while two writers never silently overwrite.
 
 use super::{StorageBackend, Store};
+use crate::store::observed_sql as sql;
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
@@ -425,7 +426,7 @@ impl Store {
         anyhow::ensure!((1..=200).contains(&limit), "invalid document page limit");
         macro_rules! read {
             ($db:expr, $deleted:literal) => {
-                sqlx::query_as::<_, (String, Option<i64>, Option<i64>, Option<String>)>(concat!(
+                sql::query_as::<_, (String, Option<i64>, Option<i64>, Option<String>)>(concat!(
                     "SELECT d.metadata, m.revision, m.trashed_at_ms, m.source_session_id \
                      FROM draft_documents d \
                      LEFT JOIN draft_document_trash_meta m \
@@ -467,7 +468,7 @@ impl Store {
     pub async fn draft_documents(&self, owner: &str) -> Result<Vec<DraftDocument>> {
         macro_rules! read {
             ($db:expr) => {
-                sqlx::query_as::<_, (String, Option<i64>, Option<i64>, Option<String>)>(
+                sql::query_as::<_, (String, Option<i64>, Option<i64>, Option<String>)>(
                     "SELECT d.metadata, m.revision, m.trashed_at_ms, m.source_session_id \
                      FROM draft_documents d \
                      LEFT JOIN draft_document_trash_meta m \
@@ -504,7 +505,7 @@ impl Store {
     pub async fn draft_document(&self, owner: &str, id: &str) -> Result<Option<DraftDocument>> {
         macro_rules! read {
             ($db:expr) => {
-                sqlx::query_as::<_, (String, Option<i64>, Option<i64>, Option<String>)>(
+                sql::query_as::<_, (String, Option<i64>, Option<i64>, Option<String>)>(
                     "SELECT d.value, m.revision, m.trashed_at_ms, m.source_session_id \
                      FROM draft_documents d \
                      LEFT JOIN draft_document_trash_meta m \
@@ -557,7 +558,7 @@ impl Store {
         revision: i64,
     ) -> Result<Option<DraftDocument>> {
         macro_rules! read { ($db:expr) => {
-            sqlx::query_scalar::<_, String>("SELECT value FROM draft_document_history WHERE owner_user_id = $1 AND document_id = $2 AND revision = $3")
+            sql::query_scalar::<_, String>("SELECT value FROM draft_document_history WHERE owner_user_id = $1 AND document_id = $2 AND revision = $3")
                 .bind(owner).bind(id).bind(revision).fetch_optional(&$db.pool).await?
         }; }
         let value = match &self.backend {
@@ -571,7 +572,7 @@ impl Store {
 
     pub async fn draft_history(&self, owner: &str, id: &str) -> Result<Vec<DraftDocument>> {
         macro_rules! read { ($db:expr) => {
-            sqlx::query_scalar::<_, String>("SELECT value FROM draft_document_history WHERE owner_user_id = $1 AND document_id = $2 ORDER BY revision DESC LIMIT $3")
+            sql::query_scalar::<_, String>("SELECT value FROM draft_document_history WHERE owner_user_id = $1 AND document_id = $2 ORDER BY revision DESC LIMIT $3")
                 .bind(owner).bind(id).bind(HISTORY_LIMIT).fetch_all(&$db.pool).await?
         }; }
         let values = match &self.backend {
@@ -617,7 +618,7 @@ impl Store {
         operation: &str,
     ) -> Result<Option<String>> {
         macro_rules! read { ($db:expr) => {
-            sqlx::query_scalar::<_,String>("SELECT document_id FROM draft_document_operations WHERE owner_user_id = $1 AND operation_id = $2")
+            sql::query_scalar::<_,String>("SELECT document_id FROM draft_document_operations WHERE owner_user_id = $1 AND operation_id = $2")
                 .bind(owner).bind(operation).fetch_optional(&$db.pool).await
         }; }
         Ok(match &self.backend {
@@ -672,10 +673,10 @@ impl Store {
             None => crate::digest::hex_sha256(&serde_json::to_vec(mutation)?),
         };
         macro_rules! write { ($db:expr, $newest_snapshot_at:expr, $insert_folder_sql:literal) => {{
-            let mut tx = $db.pool.begin().await?;
-            sqlx::query("INSERT INTO draft_document_owners (owner_user_id, revision) VALUES ($1, 1) ON CONFLICT (owner_user_id) DO UPDATE SET revision = draft_document_owners.revision + 1")
+            let mut tx = sql::begin(&$db.pool).await?;
+            sql::query("INSERT INTO draft_document_owners (owner_user_id, revision) VALUES ($1, 1) ON CONFLICT (owner_user_id) DO UPDATE SET revision = draft_document_owners.revision + 1")
                 .bind(owner).execute(&mut *tx).await?;
-            if let Some((purged_hash, purged_id, purged_rev)) = sqlx::query_as::<_, (String, String, i64)>(
+            if let Some((purged_hash, purged_id, purged_rev)) = sql::query_as::<_, (String, String, i64)>(
                 "SELECT request_hash, document_id, purged_revision FROM draft_document_purged_ops WHERE owner_user_id = $1 AND operation_id = $2",
             )
             .bind(owner).bind(&mutation.operation_id).fetch_optional(&mut *tx).await?
@@ -685,9 +686,9 @@ impl Store {
                 }
                 return Ok(DraftMutationOutcome { result: DraftResult::Purged { id: purged_id, revision: purged_rev }, imported_folder: None });
             }
-            let previous: Option<(String, String)> = sqlx::query_as("SELECT request_hash, document_id FROM draft_document_operations WHERE owner_user_id = $1 AND operation_id = $2")
+            let previous: Option<(String, String)> = sql::query_as("SELECT request_hash, document_id FROM draft_document_operations WHERE owner_user_id = $1 AND operation_id = $2")
                 .bind(owner).bind(&mutation.operation_id).fetch_optional(&mut *tx).await?;
-            let rows: Vec<(String, Option<i64>, Option<i64>, Option<String>)> = sqlx::query_as(
+            let rows: Vec<(String, Option<i64>, Option<i64>, Option<String>)> = sql::query_as(
                 "SELECT d.metadata, m.revision, m.trashed_at_ms, m.source_session_id FROM draft_documents d LEFT JOIN draft_document_trash_meta m ON m.owner_user_id = d.owner_user_id AND m.document_id = d.id WHERE d.owner_user_id = $1",
             ).bind(owner).fetch_all(&mut *tx).await?;
             let mut entries: Vec<DraftDocument> = rows.into_iter().map(|(v, mrev, ts, src)| {
@@ -695,7 +696,7 @@ impl Store {
                 if doc.deleted && mrev == Some(doc.revision) { doc.trashed_at_ms = ts; doc.source_session_id = src; }
                 Ok::<_, anyhow::Error>(doc)
             }).collect::<Result<_>>()?;
-            let target: Option<(String, Option<i64>, Option<i64>, Option<String>, Option<String>)> = sqlx::query_as(
+            let target: Option<(String, Option<i64>, Option<i64>, Option<String>, Option<String>)> = sql::query_as(
                 "SELECT d.value, m.revision, m.trashed_at_ms, m.source_session_id, m.raw_content_json FROM draft_documents d LEFT JOIN draft_document_trash_meta m ON m.owner_user_id = d.owner_user_id AND m.document_id = d.id WHERE d.owner_user_id = $1 AND d.id = $2",
             ).bind(owner).bind(&mutation.document_id).fetch_optional(&mut *tx).await?;
             let mut target_raw_content: Option<String> = None;
@@ -717,7 +718,7 @@ impl Store {
                 if let Some(document) = entries.iter().find(|d| d.id == id) {
                     return Ok(DraftMutationOutcome { result: DraftResult::Applied(document.clone()), imported_folder: None });
                 }
-                if let Some(tomb_rev) = sqlx::query_scalar::<_, i64>("SELECT revision FROM draft_document_tombstones WHERE owner_user_id = $1 AND document_id = $2")
+                if let Some(tomb_rev) = sql::query_scalar::<_, i64>("SELECT revision FROM draft_document_tombstones WHERE owner_user_id = $1 AND document_id = $2")
                     .bind(owner).bind(&id).fetch_optional(&mut *tx).await?
                 {
                     return Ok(DraftMutationOutcome { result: DraftResult::Purged { id, revision: tomb_rev }, imported_folder: None });
@@ -725,7 +726,7 @@ impl Store {
                 bail!("draft operation lost its document");
             }
             if matches!(mutation.change, DraftChange::Create { .. })
-                && let Some(tomb_rev) = sqlx::query_scalar::<_, i64>("SELECT revision FROM draft_document_tombstones WHERE owner_user_id = $1 AND document_id = $2")
+                && let Some(tomb_rev) = sql::query_scalar::<_, i64>("SELECT revision FROM draft_document_tombstones WHERE owner_user_id = $1 AND document_id = $2")
                     .bind(owner).bind(&mutation.document_id).fetch_optional(&mut *tx).await?
             {
                 return Ok(DraftMutationOutcome { result: DraftResult::Purged { id: mutation.document_id.clone(), revision: tomb_rev }, imported_folder: None });
@@ -746,7 +747,7 @@ impl Store {
             let mut mapped = mutation.clone();
             let parent = match &mut mapped.change { DraftChange::Create { parent_id, .. } | DraftChange::Move { parent_id } => Some(parent_id), _ => None };
             if let Some(Some(parent)) = parent {
-                let destination: Option<String> = sqlx::query_scalar("SELECT folder_id FROM draft_workspace_folder_imports WHERE owner_user_id=$1 AND document_id=$2").bind(owner).bind(&*parent).fetch_optional(&mut *tx).await?;
+                let destination: Option<String> = sql::query_scalar("SELECT folder_id FROM draft_workspace_folder_imports WHERE owner_user_id=$1 AND document_id=$2").bind(owner).bind(&*parent).fetch_optional(&mut *tx).await?;
                 if let Some(destination) = destination { *parent = destination; }
             }
             let (db_folder_map, effective_shared) = trash::resolve_tx_folders!(tx, owner, shared);
@@ -758,12 +759,12 @@ impl Store {
             let mut imported_folder = None;
             if let DraftResult::Applied(ref next) = result {
                 if let Some(prev) = entries.iter().find(|d| d.id == next.id && (d.body != next.body || d.attachments != next.attachments) && d.kind == DraftKind::Document) {
-                    let newest: Option<i64> = sqlx::query_scalar($newest_snapshot_at).bind(owner).bind(&next.id).fetch_optional(&mut *tx).await?;
+                    let newest: Option<i64> = sql::query_scalar($newest_snapshot_at).bind(owner).bind(&next.id).fetch_optional(&mut *tx).await?;
                     if keeps_snapshot(now, prev.updated_at_ms, newest) {
                         let stored_prev = legacy_stored(prev);
-                        sqlx::query("INSERT INTO draft_document_history (owner_user_id, document_id, revision, value) VALUES ($1, $2, $3, $4)")
+                        sql::query("INSERT INTO draft_document_history (owner_user_id, document_id, revision, value) VALUES ($1, $2, $3, $4)")
                             .bind(owner).bind(&next.id).bind(prev.revision).bind(serde_json::to_string(&stored_prev)?).execute(&mut *tx).await?;
-                        sqlx::query("DELETE FROM draft_document_history WHERE owner_user_id = $1 AND document_id = $2 AND revision NOT IN (SELECT revision FROM draft_document_history WHERE owner_user_id = $1 AND document_id = $2 ORDER BY revision DESC LIMIT $3)")
+                        sql::query("DELETE FROM draft_document_history WHERE owner_user_id = $1 AND document_id = $2 AND revision NOT IN (SELECT revision FROM draft_document_history WHERE owner_user_id = $1 AND document_id = $2 ORDER BY revision DESC LIMIT $3)")
                             .bind(owner).bind(&next.id).bind(HISTORY_LIMIT).execute(&mut *tx).await?;
                     }
                 }
@@ -771,12 +772,12 @@ impl Store {
                 let mut metadata = serde_json::to_value(&stored_next)?;
                 metadata.as_object_mut().expect("document object").remove("body");
                 metadata.as_object_mut().expect("document object").remove("attachments");
-                sqlx::query("INSERT INTO draft_documents (owner_user_id, id, value, metadata) VALUES ($1, $2, $3, $4) ON CONFLICT (owner_user_id, id) DO UPDATE SET value = excluded.value, metadata = excluded.metadata")
+                sql::query("INSERT INTO draft_documents (owner_user_id, id, value, metadata) VALUES ($1, $2, $3, $4) ON CONFLICT (owner_user_id, id) DO UPDATE SET value = excluded.value, metadata = excluded.metadata")
                     .bind(owner).bind(&next.id).bind(serde_json::to_string(&stored_next)?).bind(serde_json::to_string(&metadata)?).execute(&mut *tx).await?;
                 imported_folder = trash::sync_trash_meta_tx!(tx, owner, next, mapped.change, now, opts, $insert_folder_sql);
-                sqlx::query("INSERT INTO draft_document_operations (owner_user_id, operation_id, request_hash, document_id) VALUES ($1, $2, $3, $4)")
+                sql::query("INSERT INTO draft_document_operations (owner_user_id, operation_id, request_hash, document_id) VALUES ($1, $2, $3, $4)")
                     .bind(owner).bind(&mutation.operation_id).bind(&request_hash).bind(&next.id).execute(&mut *tx).await?;
-                tx.commit().await?;
+                sql::commit(tx).await?;
             }
             DraftMutationOutcome { result, imported_folder }
         }}; }

@@ -16,6 +16,7 @@ use super::super::{StorageBackend, Store};
 use super::browser_placements::Refusal;
 use super::{Change, Mutation, MutationResult, Receipt, Registry, label_valid};
 use crate::provider_account::ProviderAccountId;
+use crate::store::observed_sql as sql;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use sha2::Digest as _;
@@ -625,7 +626,7 @@ fn decode(
 
 macro_rules! load_shares {
     ($exec:expr, $owner:expr) => {{
-        let rows: Vec<ShareRow> = sqlx::query_as("SELECT share_id,browser_key,label,created_ms,revision,deleting_ms,pending_reset FROM provider_browser_shares WHERE owner_user_id=$1 ORDER BY created_ms,share_id")
+        let rows: Vec<ShareRow> = sql::query_as("SELECT share_id,browser_key,label,created_ms,revision,deleting_ms,pending_reset FROM provider_browser_shares WHERE owner_user_id=$1 ORDER BY created_ms,share_id")
             .bind($owner).fetch_all($exec).await?;
         rows
     }};
@@ -633,7 +634,7 @@ macro_rules! load_shares {
 
 macro_rules! load_bindings {
     ($exec:expr, $owner:expr) => {{
-        let rows: Vec<(String, String, String)> = sqlx::query_as("SELECT share_id,family,member FROM provider_browser_share_bindings WHERE owner_user_id=$1 ORDER BY share_id,family")
+        let rows: Vec<(String, String, String)> = sql::query_as("SELECT share_id,family,member FROM provider_browser_share_bindings WHERE owner_user_id=$1 ORDER BY share_id,family")
             .bind($owner).fetch_all($exec).await?;
         rows
     }};
@@ -641,14 +642,14 @@ macro_rules! load_bindings {
 
 macro_rules! write_bindings {
     ($tx:expr, $owner:expr, $shares:expr) => {{
-        sqlx::query("DELETE FROM provider_browser_share_bindings WHERE owner_user_id=$1").bind($owner).execute(&mut *$tx).await?;
+        sql::query("DELETE FROM provider_browser_share_bindings WHERE owner_user_id=$1").bind($owner).execute(&mut *$tx).await?;
         for row in &$shares.bindings {
-            sqlx::query("INSERT INTO provider_browser_share_bindings (owner_user_id,share_id,family,member) VALUES ($1,$2,$3,$4)")
+            sql::query("INSERT INTO provider_browser_share_bindings (owner_user_id,share_id,family,member) VALUES ($1,$2,$3,$4)")
                 .bind($owner).bind(&row.share_id).bind(&row.family).bind(row.member.encode()).execute(&mut *$tx).await?;
         }
         // Kept verbatim: a rewrite never forgets an identity it cannot read.
         for row in &$shares.unreadable_bindings {
-            sqlx::query("INSERT INTO provider_browser_share_bindings (owner_user_id,share_id,family,member) VALUES ($1,$2,$3,$4)")
+            sql::query("INSERT INTO provider_browser_share_bindings (owner_user_id,share_id,family,member) VALUES ($1,$2,$3,$4)")
                 .bind($owner).bind(&row.share_id).bind(&row.family).bind(&row.member).execute(&mut *$tx).await?;
         }
     }};
@@ -656,7 +657,7 @@ macro_rules! write_bindings {
 
 macro_rules! load_members {
     ($exec:expr, $owner:expr) => {{
-        let rows: Vec<(String, String, String)> = sqlx::query_as("SELECT member,share_id,family FROM provider_browser_share_members WHERE owner_user_id=$1 ORDER BY member")
+        let rows: Vec<(String, String, String)> = sql::query_as("SELECT member,share_id,family FROM provider_browser_share_members WHERE owner_user_id=$1 ORDER BY member")
             .bind($owner).fetch_all($exec).await?;
         rows
     }};
@@ -699,21 +700,21 @@ impl Store {
         }
         let hash = crate::digest::hex_sha256(&serde_json::to_vec(input)?);
         macro_rules! write { ($db:expr) => {{
-            let mut tx = $db.pool.begin().await?;
-            sqlx::query("INSERT INTO provider_account_registries (owner_user_id,revision,value) VALUES ($1,0,$2) ON CONFLICT (owner_user_id) DO UPDATE SET revision=provider_account_registries.revision")
+            let mut tx = sql::begin(&$db.pool).await?;
+            sql::query("INSERT INTO provider_account_registries (owner_user_id,revision,value) VALUES ($1,0,$2) ON CONFLICT (owner_user_id) DO UPDATE SET revision=provider_account_registries.revision")
                 .bind(owner).bind(serde_json::to_string(&Registry::default())?).execute(&mut *tx).await?;
-            let old: Option<(String,String)> = sqlx::query_as("SELECT request_hash,result FROM provider_account_operations WHERE owner_user_id=$1 AND operation_id=$2")
+            let old: Option<(String,String)> = sql::query_as("SELECT request_hash,result FROM provider_account_operations WHERE owner_user_id=$1 AND operation_id=$2")
                 .bind(owner).bind(operation).fetch_optional(&mut *tx).await?;
             if let Some((old_hash, result)) = old {
                 return Ok(if old_hash == hash { MutationResult::Applied(serde_json::from_str(&result)?) }
                     else { MutationResult::Invalid("operation_reused") });
             }
-            let value: String = sqlx::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
+            let value: String = sql::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
                 .bind(owner).fetch_one(&mut *tx).await?;
             let mut registry: Registry = serde_json::from_str(&value)?;
             if registry.revision != input.expected_revision { return Ok(MutationResult::Conflict(registry)); }
             let mut shares = decode(owner, load_shares!(&mut *tx, owner), load_members!(&mut *tx, owner), load_bindings!(&mut *tx, owner));
-            let placed: Vec<String> = sqlx::query_scalar("SELECT DISTINCT account_id FROM browser_placements WHERE owner_user_id=$1")
+            let placed: Vec<String> = sql::query_scalar("SELECT DISTINCT account_id FROM browser_placements WHERE owner_user_id=$1")
                 .bind(owner).fetch_all(&mut *tx).await?;
             let placed: BTreeSet<ProviderAccountId> = placed.into_iter().filter_map(|key| key.try_into().ok()).collect();
             let context = ShareContext { owner, registry: &registry, placed: &placed,
@@ -724,10 +725,10 @@ impl Store {
             registry.revision = match registry.revision.checked_add(1) {
                 Some(revision) => revision, None => return Ok(MutationResult::Invalid("revision_exhausted")),
             };
-            sqlx::query("DELETE FROM provider_browser_share_members WHERE owner_user_id=$1").bind(owner).execute(&mut *tx).await?;
-            sqlx::query("DELETE FROM provider_browser_shares WHERE owner_user_id=$1").bind(owner).execute(&mut *tx).await?;
+            sql::query("DELETE FROM provider_browser_share_members WHERE owner_user_id=$1").bind(owner).execute(&mut *tx).await?;
+            sql::query("DELETE FROM provider_browser_shares WHERE owner_user_id=$1").bind(owner).execute(&mut *tx).await?;
             for share in &shares.shares {
-                sqlx::query("INSERT INTO provider_browser_shares (owner_user_id,share_id,browser_key,label,created_ms,revision,deleting_ms,pending_reset) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)")
+                sql::query("INSERT INTO provider_browser_shares (owner_user_id,share_id,browser_key,label,created_ms,revision,deleting_ms,pending_reset) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)")
                     .bind(owner).bind(&share.share_id).bind(share.browser_key.as_str()).bind(&share.label)
                     .bind(share.created_ms).bind(share.revision).bind(share.deleting_ms)
                     .bind(share.pending_reset.as_ref().map(serde_json::to_string).transpose()?).execute(&mut *tx).await?;
@@ -735,16 +736,16 @@ impl Store {
             // The unique (owner, share, family) and (owner, member) keys
             // enforce the family rule here too.
             for row in &shares.members {
-                sqlx::query("INSERT INTO provider_browser_share_members (owner_user_id,member,share_id,family) VALUES ($1,$2,$3,$4)")
+                sql::query("INSERT INTO provider_browser_share_members (owner_user_id,member,share_id,family) VALUES ($1,$2,$3,$4)")
                     .bind(owner).bind(row.member.encode()).bind(&row.share_id).bind(&row.family).execute(&mut *tx).await?;
             }
             write_bindings!(tx, owner, shares);
-            sqlx::query("UPDATE provider_account_registries SET revision=$1,value=$2 WHERE owner_user_id=$3")
+            sql::query("UPDATE provider_account_registries SET revision=$1,value=$2 WHERE owner_user_id=$3")
                 .bind(registry.revision).bind(serde_json::to_string(&registry)?).bind(owner).execute(&mut *tx).await?;
             let receipt = Receipt { registry, account_id: applied.subject, browser_share_id: applied.share_id, ..Receipt::default() };
-            sqlx::query("INSERT INTO provider_account_operations (owner_user_id,operation_id,request_hash,result) VALUES ($1,$2,$3,$4)")
+            sql::query("INSERT INTO provider_account_operations (owner_user_id,operation_id,request_hash,result) VALUES ($1,$2,$3,$4)")
                 .bind(owner).bind(operation).bind(&hash).bind(serde_json::to_string(&receipt)?).execute(&mut *tx).await?;
-            tx.commit().await?;
+            sql::commit(tx).await?;
             MutationResult::Applied(receipt)
         }}; }
         Ok(match &self.backend {
@@ -768,8 +769,8 @@ impl Store {
     ) -> Result<std::result::Result<(), Refusal>> {
         let key = share_key(owner, share_id);
         macro_rules! admit { ($db:expr) => {{
-            let mut tx = $db.pool.begin().await?;
-            let locked = sqlite_observe::query_origin("provider_accounts::browser_shares", sqlx::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
+            let mut tx = sql::begin(&$db.pool).await?;
+            let locked = sqlite_observe::query_origin("provider_accounts::browser_shares", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
                 .bind(owner).execute(&mut *tx)).await?;
             if locked.rows_affected() != 1 {
                 return Ok(Err(Refusal::ShareChanged));
@@ -781,14 +782,14 @@ impl Store {
                 return Ok(Err(Refusal::ShareChanged));
             }
             // One placement per share: a concurrent first open elsewhere won.
-            let elsewhere: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM browser_placements WHERE owner_user_id=$1 AND account_id=$2 AND machine_id<>$3")
+            let elsewhere: i64 = sql::query_scalar("SELECT COUNT(*) FROM browser_placements WHERE owner_user_id=$1 AND account_id=$2 AND machine_id<>$3")
                 .bind(owner).bind(key.as_str()).bind(machine_id).fetch_one(&mut *tx).await?;
             if elsewhere > 0 {
                 return Ok(Err(Refusal::ShareElsewhere));
             }
             match member {
                 Member::Account(member) => {
-                    let value: String = sqlx::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
+                    let value: String = sql::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
                         .bind(owner).fetch_one(&mut *tx).await?;
                     let registry: Registry = serde_json::from_str(&value)?;
                     match registry.accounts.iter().find(|entry| entry.id == member.account_id) {
@@ -799,10 +800,10 @@ impl Store {
                     }
                 }
             }
-            sqlx::query("INSERT INTO browser_placements (owner_user_id,account_id,machine_id,instance_id,profile_revision,last_open_ms) VALUES ($1,$2,$3,$4,0,$5) ON CONFLICT (owner_user_id,account_id,machine_id) DO UPDATE SET instance_id=excluded.instance_id,last_open_ms=excluded.last_open_ms")
+            sql::query("INSERT INTO browser_placements (owner_user_id,account_id,machine_id,instance_id,profile_revision,last_open_ms) VALUES ($1,$2,$3,$4,0,$5) ON CONFLICT (owner_user_id,account_id,machine_id) DO UPDATE SET instance_id=excluded.instance_id,last_open_ms=excluded.last_open_ms")
                 .bind(owner).bind(key.as_str()).bind(machine_id).bind(instance_id).bind(now_ms)
                 .execute(&mut *tx).await?;
-            tx.commit().await?;
+            sql::commit(tx).await?;
         }} }
         match &self.backend {
             StorageBackend::Postgres(db) => admit!(db),
@@ -838,29 +839,29 @@ impl Store {
     ) -> Result<bool> {
         let key = share_key(owner, share_id);
         macro_rules! record { ($db:expr) => {{
-            let mut tx = $db.pool.begin().await?;
-            sqlite_observe::query_origin("provider_accounts::browser_shares", sqlx::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
+            let mut tx = sql::begin(&$db.pool).await?;
+            sqlite_observe::query_origin("provider_accounts::browser_shares", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
                 .bind(owner).execute(&mut *tx)).await?;
-            let deleting: Option<Option<i64>> = sqlx::query_scalar("SELECT deleting_ms FROM provider_browser_shares WHERE owner_user_id=$1 AND share_id=$2")
+            let deleting: Option<Option<i64>> = sql::query_scalar("SELECT deleting_ms FROM provider_browser_shares WHERE owner_user_id=$1 AND share_id=$2")
                 .bind(owner).bind(share_id).fetch_optional(&mut *tx).await?;
             let Some(Some(_)) = deleting else {
                 anyhow::ensure!(deleting.is_none(), "browser_share_not_deleting");
                 return Ok(true);
             };
             anyhow::ensure!(connection_is_current(), "machine_connection_changed");
-            sqlx::query("DELETE FROM browser_placements WHERE owner_user_id=$1 AND account_id=$2 AND machine_id=$3")
+            sql::query("DELETE FROM browser_placements WHERE owner_user_id=$1 AND account_id=$2 AND machine_id=$3")
                 .bind(owner).bind(key.as_str()).bind(machine_id).execute(&mut *tx).await?;
-            sqlx::query("DELETE FROM browser_pending_navigations WHERE owner_user_id=$1 AND browser_key=$2 AND machine_id=$3")
+            sql::query("DELETE FROM browser_pending_navigations WHERE owner_user_id=$1 AND browser_key=$2 AND machine_id=$3")
                 .bind(owner).bind(key.as_str()).bind(machine_id).execute(&mut *tx).await?;
-            let remaining: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM browser_placements WHERE owner_user_id=$1 AND account_id=$2")
+            let remaining: i64 = sql::query_scalar("SELECT COUNT(*) FROM browser_placements WHERE owner_user_id=$1 AND account_id=$2")
                 .bind(owner).bind(key.as_str()).fetch_one(&mut *tx).await?;
             if remaining == 0 {
-                sqlx::query("DELETE FROM provider_browser_shares WHERE owner_user_id=$1 AND share_id=$2")
+                sql::query("DELETE FROM provider_browser_shares WHERE owner_user_id=$1 AND share_id=$2")
                     .bind(owner).bind(share_id).execute(&mut *tx).await?;
-                sqlx::query("DELETE FROM provider_browser_share_bindings WHERE owner_user_id=$1 AND share_id=$2")
+                sql::query("DELETE FROM provider_browser_share_bindings WHERE owner_user_id=$1 AND share_id=$2")
                     .bind(owner).bind(share_id).execute(&mut *tx).await?;
             }
-            tx.commit().await?;
+            sql::commit(tx).await?;
             remaining == 0
         }} }
         Ok(match &self.backend {
@@ -875,7 +876,7 @@ impl Store {
     /// work after a Controller restart.
     pub async fn deleting_browser_shares(&self) -> Result<Vec<(String, String)>> {
         macro_rules! read { ($db:expr) => {
-            sqlx::query_as::<_, (String, String)>("SELECT owner_user_id,share_id FROM provider_browser_shares WHERE deleting_ms IS NOT NULL ORDER BY owner_user_id,share_id")
+            sql::query_as::<_, (String, String)>("SELECT owner_user_id,share_id FROM provider_browser_shares WHERE deleting_ms IS NOT NULL ORDER BY owner_user_id,share_id")
                 .fetch_all(&$db.pool).await?
         }; }
         Ok(match &self.backend {

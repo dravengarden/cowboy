@@ -900,12 +900,14 @@ fn sqlite_observe_metric_histogram_aggregation() {
         Histogram, HistogramDataPoint, Metric, metric::Data,
     };
     let (_root, store) = fixture();
+    let mut detail_id = String::new();
     for detail in [false, true] {
         let point = HistogramDataPoint {
             time_unix_nano: 1_000_000_000,
             count: 6,
             sum: Some(0.054),
             max: Some(0.02),
+            min: Some(0.0005),
             explicit_bounds: vec![0.001, 0.01, 0.025],
             bucket_counts: vec![2, 2, 2, 0],
             attributes: if detail {
@@ -933,6 +935,9 @@ fn sqlite_observe_metric_histogram_aggregation() {
             metric,
             1000,
         );
+        if detail {
+            detail_id = e.id.clone();
+        }
         store.append(&[e], 1000).unwrap();
     }
     let metrics = store.metrics(&query(0, 2000)).unwrap();
@@ -941,4 +946,31 @@ fn sqlite_observe_metric_histogram_aggregation() {
     assert!((group.duration_sum_ms - 54.0).abs() < 1e-6);
     assert_eq!(group.p50_ms, Some(10.0));
     assert_eq!(group.p95_ms, Some(25.0));
+    assert_eq!(group.duration_max_ms, 20.0);
+    assert_eq!(group.duration_min_ms, Some(0.5));
+    let mut detail_query = query(0, 2000);
+    detail_query.id = Some(detail_id);
+    let metrics = store.metrics(&detail_query).unwrap();
+    assert_eq!(
+        metrics.groups["cowboy-controller/metrics/sqlite.lock.hold.duration"].duration_count,
+        6
+    );
+    assert!(
+        metrics
+            .coverage
+            .issues
+            .contains(&"sqlite_detail_without_global".into())
+    );
+}
+
+#[test]
+fn sqlite_observe_overflow_percentile_is_unknown() {
+    let mut s = super::data::Series {
+        duration_count: 1,
+        duration_max_ms: 999999.0,
+        duration_buckets: vec![0; super::analysis::BUCKETS.len() + 1],
+        ..Default::default()
+    };
+    *s.duration_buckets.last_mut().unwrap() = 1;
+    assert_eq!(super::analysis::percentile(&s, 95), None);
 }

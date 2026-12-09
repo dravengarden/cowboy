@@ -5,6 +5,7 @@
 #![allow(dead_code)] // Named login remains gated until vault receipts and revocation are wired.
 
 use super::{Change, NativeIdentity, ProviderAccountId, Registry, StorageBackend, Store};
+use crate::store::observed_sql as sql;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
@@ -95,13 +96,13 @@ impl Store {
             "SELECT owner_user_id,operation_id FROM provider_grant_routes WHERE commitment=$1";
         Ok(match &self.backend {
             StorageBackend::Postgres(db) => {
-                sqlx::query_as(query)
+                sql::query_as(query)
                     .bind(commitment)
                     .fetch_optional(&db.pool)
                     .await?
             }
             StorageBackend::Sqlite(db) => {
-                sqlx::query_as(query)
+                sql::query_as(query)
                     .bind(commitment)
                     .fetch_optional(&db.pool)
                     .await?
@@ -138,24 +139,24 @@ impl Store {
         action: &mut (dyn FnMut(&Admission) -> Result<()> + Send),
     ) -> Result<()> {
         macro_rules! admit { ($db:expr, $revoked:literal) => {{
-            let mut tx = $db.pool.begin().await?;
-            let locked = sqlite_observe::query_origin("provider_accounts::grants", sqlx::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
+            let mut tx = sql::begin(&$db.pool).await?;
+            let locked = sqlite_observe::query_origin("provider_accounts::grants", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
                 .bind(owner).execute(&mut *tx)).await?;
             anyhow::ensure!(locked.rows_affected() == 1, "Provider account unavailable");
-            let locked = sqlx::query(concat!("UPDATE machines SET encryption_public_key=encryption_public_key WHERE id=$1 AND ", $revoked, " IS NULL"))
+            let locked = sql::query(concat!("UPDATE machines SET encryption_public_key=encryption_public_key WHERE id=$1 AND ", $revoked, " IS NULL"))
                 .bind(machine).execute(&mut *tx).await?;
             anyhow::ensure!(locked.rows_affected() == 1, "Provider grant Machine unavailable");
-            let recipient: Option<String> = sqlx::query_scalar("SELECT encryption_public_key FROM machines WHERE id=$1")
+            let recipient: Option<String> = sql::query_scalar("SELECT encryption_public_key FROM machines WHERE id=$1")
                 .bind(machine).fetch_one(&mut *tx).await?;
             let recipient = recipient.ok_or_else(|| anyhow::anyhow!("Provider grant Machine has no recipient"))?;
-            let value: String = sqlx::query_scalar("SELECT value FROM provider_account_grants WHERE owner_user_id=$1 AND operation_id=$2")
+            let value: String = sql::query_scalar("SELECT value FROM provider_account_grants WHERE owner_user_id=$1 AND operation_id=$2")
                 .bind(owner).bind(operation).fetch_one(&mut *tx).await?;
             let receipt: Receipt = serde_json::from_str(&value)?;
             anyhow::ensure!(matches!(receipt.phase, Phase::Committed { .. })
                 && receipt.machine_id == machine
                 && receipt.recipient_fingerprint == crate::digest::hex_sha256(recipient.as_bytes()),
                 "Provider grant is not committed for this enrollment");
-            let value: String = sqlx::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
+            let value: String = sql::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
                 .bind(owner).fetch_one(&mut *tx).await?;
             let registry: Registry = serde_json::from_str(&value)?;
             anyhow::ensure!(registry.revision == receipt.registry_revision
@@ -164,7 +165,7 @@ impl Store {
                     && account.identity_fingerprint.as_ref() == Some(&receipt.identity_fingerprint)),
                 "Provider grant account admission changed");
             action(&Admission { receipt, recipient })?;
-            tx.commit().await?;
+            sql::commit(tx).await?;
         }}; }
         match &self.backend {
             StorageBackend::Postgres(db) => admit!(db, "revoked_at"),
@@ -183,14 +184,14 @@ impl Store {
             "SELECT value FROM provider_account_grants WHERE owner_user_id=$1 AND operation_id=$2";
         let value: Option<String> = match &self.backend {
             StorageBackend::Postgres(db) => {
-                sqlx::query_scalar(query)
+                sql::query_scalar(query)
                     .bind(owner)
                     .bind(operation)
                     .fetch_optional(&db.pool)
                     .await?
             }
             StorageBackend::Sqlite(db) => {
-                sqlx::query_scalar(query)
+                sql::query_scalar(query)
                     .bind(owner)
                     .bind(operation)
                     .fetch_optional(&db.pool)
@@ -224,13 +225,13 @@ impl Store {
         };
         let request_hash = crate::digest::hex_sha256(&serde_json::to_vec(input)?);
         macro_rules! prepare { ($db:expr, $revoked:literal) => {{
-            let mut tx = $db.pool.begin().await?;
+            let mut tx = sql::begin(&$db.pool).await?;
             // Same owner-row lock as metadata mutation; PostgreSQL and SQLite
             // serialize disable/default/bind and promotion preparation alike.
-            let locked = sqlite_observe::query_origin("provider_accounts::grants", sqlx::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
+            let locked = sqlite_observe::query_origin("provider_accounts::grants", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
                 .bind(owner).execute(&mut *tx)).await?;
             if locked.rows_affected() != 1 { return Ok(Outcome::Rejected("account_unavailable")); }
-            let old: Option<(String, String)> = sqlx::query_as("SELECT request_hash,value FROM provider_account_grants WHERE owner_user_id=$1 AND operation_id=$2")
+            let old: Option<(String, String)> = sql::query_as("SELECT request_hash,value FROM provider_account_grants WHERE owner_user_id=$1 AND operation_id=$2")
                 .bind(owner).bind(operation).fetch_optional(&mut *tx).await?;
             if let Some((hash, value)) = old {
                 return Ok(if hash == request_hash { Outcome::Applied(serde_json::from_str(&value)?) }
@@ -238,15 +239,15 @@ impl Store {
             }
             // Lock in the same owner -> Machine order as current admission.
             // Verify enrollment before binding an immutable native identity.
-            let machine = sqlx::query(concat!("UPDATE machines SET encryption_public_key=encryption_public_key WHERE id=$1 AND ", $revoked, " IS NULL"))
+            let machine = sql::query(concat!("UPDATE machines SET encryption_public_key=encryption_public_key WHERE id=$1 AND ", $revoked, " IS NULL"))
                 .bind(&input.machine_id).execute(&mut *tx).await?;
             if machine.rows_affected() != 1 { return Ok(Outcome::Rejected("machine_unavailable")); }
-            let recipient: Option<String> = sqlx::query_scalar("SELECT encryption_public_key FROM machines WHERE id=$1")
+            let recipient: Option<String> = sql::query_scalar("SELECT encryption_public_key FROM machines WHERE id=$1")
                 .bind(&input.machine_id).fetch_one(&mut *tx).await?;
             if recipient.as_ref().is_none_or(|key| crate::digest::hex_sha256(key.as_bytes()) != input.recipient_fingerprint) {
                 return Ok(Outcome::Rejected("machine_enrollment_changed"));
             }
-            let value: String = sqlx::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
+            let value: String = sql::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
                 .bind(owner).fetch_one(&mut *tx).await?;
             let mut registry: Registry = serde_json::from_str(&value)?;
             if registry.revision != input.expected_revision { return Ok(Outcome::Rejected("revision_conflict")); }
@@ -259,11 +260,11 @@ impl Store {
                 candidate_fingerprint: input.candidate_fingerprint.clone(), identity_fingerprint: identity_fingerprint.clone(),
                 expected_generation: input.expected_generation, registry_revision: registry.revision, phase: Phase::Prepared,
             };
-            sqlx::query("UPDATE provider_account_registries SET revision=$1,value=$2 WHERE owner_user_id=$3")
+            sql::query("UPDATE provider_account_registries SET revision=$1,value=$2 WHERE owner_user_id=$3")
                 .bind(registry.revision).bind(serde_json::to_string(&registry)?).bind(owner).execute(&mut *tx).await?;
-            sqlx::query("INSERT INTO provider_account_grants (owner_user_id,operation_id,request_hash,value) VALUES ($1,$2,$3,$4)")
+            sql::query("INSERT INTO provider_account_grants (owner_user_id,operation_id,request_hash,value) VALUES ($1,$2,$3,$4)")
                 .bind(owner).bind(operation).bind(&request_hash).bind(serde_json::to_string(&receipt)?).execute(&mut *tx).await?;
-            tx.commit().await?;
+            sql::commit(tx).await?;
             Outcome::Applied(receipt)
         }}; }
         Ok(match &self.backend {
@@ -315,10 +316,10 @@ impl Store {
             return Ok(Outcome::Rejected("grant_receipt_mismatch"));
         }
         macro_rules! finish { ($db:expr) => {{
-            let mut tx = $db.pool.begin().await?;
-            sqlite_observe::query_origin("provider_accounts::grants", sqlx::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
+            let mut tx = sql::begin(&$db.pool).await?;
+            sqlite_observe::query_origin("provider_accounts::grants", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
                 .bind(owner).execute(&mut *tx)).await?;
-            let old: Option<String> = sqlx::query_scalar("SELECT value FROM provider_account_grants WHERE owner_user_id=$1 AND operation_id=$2")
+            let old: Option<String> = sql::query_scalar("SELECT value FROM provider_account_grants WHERE owner_user_id=$1 AND operation_id=$2")
                 .bind(owner).bind(&intent.operation_id).fetch_optional(&mut *tx).await?;
             let Some(old) = old else { return Ok(Outcome::Rejected("grant_not_found")); };
             let mut receipt: Receipt = serde_json::from_str(&old)?;
@@ -326,7 +327,7 @@ impl Store {
             prepared.phase = Phase::Prepared;
             if &prepared != intent { return Ok(Outcome::Rejected("grant_receipt_mismatch")); }
             if receipt.phase != Phase::Prepared { return Ok(Outcome::Applied(receipt)); }
-            let value: Option<String> = sqlx::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
+            let value: Option<String> = sql::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
                 .bind(owner).fetch_optional(&mut *tx).await?;
             let registry: Option<Registry> = value.map(|value| serde_json::from_str(&value)).transpose()?;
             let current = registry.is_some_and(|registry| registry.revision == intent.registry_revision
@@ -337,13 +338,13 @@ impl Store {
                 Some(generation) if current => Phase::Committed { generation },
                 _ => Phase::Cancelled,
             };
-            sqlx::query("UPDATE provider_account_grants SET value=$1 WHERE owner_user_id=$2 AND operation_id=$3")
+            sql::query("UPDATE provider_account_grants SET value=$1 WHERE owner_user_id=$2 AND operation_id=$3")
                 .bind(serde_json::to_string(&receipt)?).bind(owner).bind(&intent.operation_id).execute(&mut *tx).await?;
             if matches!(receipt.phase, Phase::Committed { .. }) {
-                sqlx::query("INSERT INTO provider_grant_routes (commitment,owner_user_id,operation_id) VALUES ($1,$2,$3)")
+                sql::query("INSERT INTO provider_grant_routes (commitment,owner_user_id,operation_id) VALUES ($1,$2,$3)")
                     .bind(receipt.commitment()?).bind(owner).bind(&receipt.operation_id).execute(&mut *tx).await?;
             }
-            tx.commit().await?;
+            sql::commit(tx).await?;
             Outcome::Applied(receipt)
         }}; }
         Ok(match &self.backend {

@@ -1,5 +1,6 @@
 //! The same immutable reservation contract for both supported databases.
 use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
+use crate::store::observed_sql as sql;
 use anyhow::{Result, ensure};
 use cardea_core::authorization::{Plan, Receipt};
 
@@ -76,33 +77,33 @@ macro_rules! implementation {
     ($db:ty, $revoked:literal) => {
         impl $db {
             async fn cardea_device_allowed(&self, user: &str, device: &str) -> Result<bool> {
-                Ok(sqlx::query_scalar(concat!("SELECT NOT EXISTS (SELECT 1 FROM user_devices WHERE id = $1 AND (user_id <> $2 OR ", $revoked, " IS NOT NULL))")).bind(device).bind(user).fetch_one(&self.pool).await?)
+                Ok(sql::query_scalar(concat!("SELECT NOT EXISTS (SELECT 1 FROM user_devices WHERE id = $1 AND (user_id <> $2 OR ", $revoked, " IS NOT NULL))")).bind(device).bind(user).fetch_one(&self.pool).await?)
             }
             async fn cardea_operation(&self, id: &str) -> Result<Option<CardeaOperation>> {
-                Ok(sqlx::query_as("SELECT operation_id, request_digest, plan, claim_id, state, receipt FROM cardea_operations WHERE operation_id = $1").bind(id).fetch_optional(&self.pool).await?)
+                Ok(sql::query_as("SELECT operation_id, request_digest, plan, claim_id, state, receipt FROM cardea_operations WHERE operation_id = $1").bind(id).fetch_optional(&self.pool).await?)
             }
             async fn cardea_request(&self, key: &str) -> Result<Option<CardeaOperation>> {
-                Ok(sqlx::query_as("SELECT operation_id, request_digest, plan, claim_id, state, receipt FROM cardea_operations WHERE request_key = $1").bind(key).fetch_optional(&self.pool).await?)
+                Ok(sql::query_as("SELECT operation_id, request_digest, plan, claim_id, state, receipt FROM cardea_operations WHERE request_key = $1").bind(key).fetch_optional(&self.pool).await?)
             }
             async fn prepare_cardea_operation(&self, key: &str, binding: &str, id: &str, plan: &str) -> Result<()> {
-                let mut transaction = self.pool.begin().await?;
-                let admitted = sqlx::query("UPDATE cardea_operation_capacity SET retained = retained + 1 WHERE singleton = 1 AND retained < 4096").execute(&mut *transaction).await?.rows_affected();
+                let mut transaction = sql::begin(&self.pool).await?;
+                let admitted = sql::query("UPDATE cardea_operation_capacity SET retained = retained + 1 WHERE singleton = 1 AND retained < 4096").execute(&mut *transaction).await?.rows_affected();
                 ensure!(admitted == 1, "operation capacity exhausted");
-                sqlx::query("INSERT INTO cardea_operations(operation_id, request_key, request_digest, plan, state) VALUES ($1, $2, $3, $4, 'prepared')").bind(id).bind(key).bind(binding).bind(plan).execute(&mut *transaction).await?;
-                transaction.commit().await?;
+                sql::query("INSERT INTO cardea_operations(operation_id, request_key, request_digest, plan, state) VALUES ($1, $2, $3, $4, 'prepared')").bind(id).bind(key).bind(binding).bind(plan).execute(&mut *transaction).await?;
+                sql::commit(transaction).await?;
                 Ok(())
             }
             async fn claim_cardea_operation(&self, id: &str, claim: &str) -> Result<CardeaOperation> {
-                sqlx::query("UPDATE cardea_operations SET claim_id = $1 WHERE operation_id = $2 AND claim_id IS NULL AND state = 'prepared'").bind(claim).bind(id).execute(&self.pool).await?;
+                sql::query("UPDATE cardea_operations SET claim_id = $1 WHERE operation_id = $2 AND claim_id IS NULL AND state = 'prepared'").bind(claim).bind(id).execute(&self.pool).await?;
                 let op = self.cardea_operation(id).await?.ok_or_else(|| anyhow::anyhow!("operation missing"))?;
                 ensure!(op.claim_id.as_deref() == Some(claim), "different claim owns operation");
                 Ok(op)
             }
             async fn start_cardea_operation(&self, id: &str, claim: &str) -> Result<bool> {
-                Ok(sqlx::query("UPDATE cardea_operations SET state = 'executing' WHERE operation_id = $1 AND claim_id = $2 AND state = 'prepared'").bind(id).bind(claim).execute(&self.pool).await?.rows_affected() == 1)
+                Ok(sql::query("UPDATE cardea_operations SET state = 'executing' WHERE operation_id = $1 AND claim_id = $2 AND state = 'prepared'").bind(id).bind(claim).execute(&self.pool).await?.rows_affected() == 1)
             }
             async fn record_cardea_operation(&self, id: &str, claim: &str, document: &str) -> Result<()> {
-                sqlx::query("UPDATE cardea_operations SET receipt = $1, state = 'completed' WHERE operation_id = $2 AND claim_id = $3 AND state = 'executing' AND receipt IS NULL").bind(document).bind(id).bind(claim).execute(&self.pool).await?;
+                sql::query("UPDATE cardea_operations SET receipt = $1, state = 'completed' WHERE operation_id = $2 AND claim_id = $3 AND state = 'executing' AND receipt IS NULL").bind(document).bind(id).bind(claim).execute(&self.pool).await?;
                 let saved = self.cardea_operation(id).await?.ok_or_else(|| anyhow::anyhow!("operation missing"))?;
                 ensure!(saved.receipt.as_deref() == Some(document), "receipt conflict");
                 Ok(())
@@ -254,13 +255,13 @@ mod tests {
     async fn fill_capacity(store: &Store) {
         let retained = match &store.backend {
             StorageBackend::Postgres(db) => {
-                sqlx::query_scalar::<_, i32>("SELECT retained FROM cardea_operation_capacity")
+                sql::query_scalar::<_, i32>("SELECT retained FROM cardea_operation_capacity")
                     .fetch_one(&db.pool)
                     .await
                     .unwrap()
             }
             StorageBackend::Sqlite(db) => {
-                sqlx::query_scalar::<_, i32>("SELECT retained FROM cardea_operation_capacity")
+                sql::query_scalar::<_, i32>("SELECT retained FROM cardea_operation_capacity")
                     .fetch_one(&db.pool)
                     .await
                     .unwrap()
@@ -272,13 +273,13 @@ mod tests {
         );
         match &store.backend {
             StorageBackend::Postgres(db) => {
-                sqlx::query("UPDATE cardea_operation_capacity SET retained=4096")
+                sql::query("UPDATE cardea_operation_capacity SET retained=4096")
                     .execute(&db.pool)
                     .await
                     .unwrap();
             }
             StorageBackend::Sqlite(db) => {
-                sqlx::query("UPDATE cardea_operation_capacity SET retained=4096")
+                sql::query("UPDATE cardea_operation_capacity SET retained=4096")
                     .execute(&db.pool)
                     .await
                     .unwrap();

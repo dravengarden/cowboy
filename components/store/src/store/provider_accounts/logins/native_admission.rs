@@ -3,6 +3,7 @@ use super::{NativeCompletion, Receipt, Registry, Result, StorageBackend, Store};
 use crate::store::native_conversation_purges::writers::{
     track_agent_session_id_change_pg as track_pg, track_agent_session_id_change_sqlite as track_sq,
 };
+use crate::store::observed_sql as sql;
 
 enum BindingUse<'a> {
     Latest,
@@ -199,7 +200,7 @@ fn verify_compatible_native_donor(
 macro_rules! insert_enrolled_native_session {
     ($usage:expr, $profile:expr, $tx:ident, $enroll_fn:path, $created_column:literal, $created_expr:literal) => {
         if let BindingUse::Insert(m, enrollment, enrolled_out) = $usage {
-            sqlx::query(concat!("INSERT INTO sessions(id,provider,provider_version,provider_generation_digest,provider_auth_generation,provider_behavior,machine_id,workspace_id,workspace_name,workspace_source_path,cwd,title,origin,status,next_seq,system,owner_user_id,execution_binding,provider_account_id,", $created_column, ") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,0,$15,$16,$17,$18,", $created_expr, ")"))
+            sql::query(concat!("INSERT INTO sessions(id,provider,provider_version,provider_generation_digest,provider_auth_generation,provider_behavior,machine_id,workspace_id,workspace_name,workspace_source_path,cwd,title,origin,status,next_seq,system,owner_user_id,execution_binding,provider_account_id,", $created_column, ") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,0,$15,$16,$17,$18,", $created_expr, ")"))
                 .bind(&m.id).bind(&m.provider).bind(&m.provider_version).bind(&m.provider_generation_digest)
                 .bind(i64::try_from($profile.generation)?)
                 .bind(m.provider_behavior.as_ref().map(serde_json::to_value).transpose()?)
@@ -682,57 +683,57 @@ impl Store {
             .fingerprint(&profile.provider_id)
             .map_err(anyhow::Error::msg)?;
         macro_rules! admit { ($db:expr, $revoked:literal, $track_root_release:path, $enroll_fn:path, $created_column:literal, $created_expr:literal) => {{
-            let mut tx = $db.pool.begin().await?;
-            let locked = sqlite_observe::query_origin("provider_accounts::native_admission", sqlx::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
+            let mut tx = sql::begin(&$db.pool).await?;
+            let locked = sqlite_observe::query_origin("provider_accounts::native_admission", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
                 .bind(owner).execute(&mut *tx)).await?;
             anyhow::ensure!(locked.rows_affected() == 1, "account_unavailable");
             if let BindingUse::TransitionCommit(operation, _, commit) = usage {
-                let old: Option<String> = sqlx::query_scalar("SELECT value FROM provider_session_transition_commits WHERE owner_user_id=$1 AND operation_id=$2")
+                let old: Option<String> = sql::query_scalar("SELECT value FROM provider_session_transition_commits WHERE owner_user_id=$1 AND operation_id=$2")
                     .bind(owner).bind(operation).fetch_optional(&mut *tx).await?;
                 if let Some(old) = old {
                     anyhow::ensure!(serde_json::from_str::<super::super::transitions::BindingCommit>(&old)? == *commit, "transition_commit_conflict");
                     let result = action(None).await?;
-                    tx.commit().await?;
+                    sql::commit(tx).await?;
                     return Ok(result);
                 }
             }
             if let BindingUse::Transition(operation, intent) = usage {
-                let old: Option<String> = sqlx::query_scalar("SELECT value FROM provider_session_transitions WHERE owner_user_id=$1 AND operation_id=$2")
+                let old: Option<String> = sql::query_scalar("SELECT value FROM provider_session_transitions WHERE owner_user_id=$1 AND operation_id=$2")
                     .bind(owner).bind(operation).fetch_optional(&mut *tx).await?;
                 if let Some(old) = old {
                     anyhow::ensure!(serde_json::from_str::<super::super::transitions::Intent>(&old)? == *intent, "operation_reused");
                     let result = action(None).await?;
-                    tx.commit().await?;
+                    sql::commit(tx).await?;
                     return Ok(result);
                 }
             }
-            let value: String = sqlx::query_scalar("SELECT value FROM provider_login_operations WHERE owner_user_id=$1 AND operation_id=$2")
+            let value: String = sql::query_scalar("SELECT value FROM provider_login_operations WHERE owner_user_id=$1 AND operation_id=$2")
                 .bind(owner).bind(operation).fetch_one(&mut *tx).await?;
             let receipt: Receipt = serde_json::from_str(&value)?;
             anyhow::ensure!(!receipt.cancel_requested && receipt.dispatch_rejection.is_none() && receipt.native_logout.is_none(), "login_not_admitted");
             anyhow::ensure!(receipt.native_completion.as_ref() == Some(completion)
                 && receipt.native_generation == Some(profile.generation), "native_completion_scope_mismatch");
             let revision = receipt.native_binding_revision.ok_or_else(|| anyhow::anyhow!("native_identity_not_bound"))?;
-            let generation: i64 = sqlx::query_scalar("SELECT generation FROM provider_native_generations WHERE owner_user_id=$1 AND account_id=$2 AND machine_id=$3")
+            let generation: i64 = sql::query_scalar("SELECT generation FROM provider_native_generations WHERE owner_user_id=$1 AND account_id=$2 AND machine_id=$3")
                 .bind(owner).bind(profile.account_id.as_str()).bind(&completion.machine_id).fetch_one(&mut *tx).await?;
             let latest = u64::try_from(generation)?;
             // New sessions use the effective generation: abandoned newer
             // replacements (cancelled or refused, never completed) do not
             // supersede the previous working login; pending ones still do.
-            let values: Vec<String> = sqlx::query_scalar("SELECT value FROM provider_login_operations WHERE owner_user_id=$1")
+            let values: Vec<String> = sql::query_scalar("SELECT value FROM provider_login_operations WHERE owner_user_id=$1")
                 .bind(owner).fetch_all(&mut *tx).await?;
             let receipts: Vec<Receipt> = values.iter().filter_map(|value| serde_json::from_str(value).ok()).collect();
             let effective = super::native_selection::effective_generation(&receipts, &profile.account_id, &completion.machine_id, latest);
             anyhow::ensure!(profile.generation > 0 && if matches!(usage, BindingUse::Existing(..) | BindingUse::ExistingWithDonor(..) | BindingUse::ExistingLaunch(..) | BindingUse::TransitionFinish(..)) {
                 profile.generation <= latest
             } else { profile.generation == effective }, "native_generation_superseded");
-            let machine = sqlx::query(concat!("UPDATE machines SET encryption_public_key=encryption_public_key WHERE id=$1 AND ", $revoked, " IS NULL"))
+            let machine = sql::query(concat!("UPDATE machines SET encryption_public_key=encryption_public_key WHERE id=$1 AND ", $revoked, " IS NULL"))
                 .bind(&completion.machine_id).execute(&mut *tx).await?;
             anyhow::ensure!(machine.rows_affected() == 1, "machine_unavailable");
-            let recipient: Option<String> = sqlx::query_scalar("SELECT encryption_public_key FROM machines WHERE id=$1")
+            let recipient: Option<String> = sql::query_scalar("SELECT encryption_public_key FROM machines WHERE id=$1")
                 .bind(&completion.machine_id).fetch_one(&mut *tx).await?;
             anyhow::ensure!(recipient.as_ref().is_some_and(|key| crate::digest::hex_sha256(key.as_bytes()) == completion.recipient_fingerprint), "machine_enrollment_changed");
-            let value: String = sqlx::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
+            let value: String = sql::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
                 .bind(owner).fetch_one(&mut *tx).await?;
             let registry: Registry = serde_json::from_str(&value)?;
             anyhow::ensure!(registry.accounts.iter().any(|account|
@@ -745,30 +746,30 @@ impl Store {
             if let Some((id, version, digest)) = existing_binding_target(&usage, profile) {
                 // Lock the exact persisted binding, including against concurrent
                 // deletion or edits. A Hub snapshot alone cannot authorize reuse.
-                let row = sqlx::query("UPDATE sessions SET id=id WHERE id=$1 AND owner_user_id=$2 AND provider_account_id=$3 AND machine_id=$4 AND provider=$5 AND provider_version=$6 AND provider_generation_digest=$7 AND provider_auth_generation=$8")
+                let row = sql::query("UPDATE sessions SET id=id WHERE id=$1 AND owner_user_id=$2 AND provider_account_id=$3 AND machine_id=$4 AND provider=$5 AND provider_version=$6 AND provider_generation_digest=$7 AND provider_auth_generation=$8")
                     .bind(id).bind(owner).bind(profile.account_id.as_str()).bind(&completion.machine_id)
                     .bind(&profile.provider_id).bind(version).bind(digest)
                     .bind(i64::try_from(profile.generation)?).execute(&mut *tx).await?;
                 anyhow::ensure!(row.rows_affected() == 1, "native_session_binding_changed");
             }
             if let BindingUse::TransitionFinish(transition, id) = usage {
-                let changed = sqlx::query("UPDATE provider_session_transitions SET finished=TRUE WHERE owner_user_id=$1 AND operation_id=$2 AND session_id=$3 AND EXISTS (SELECT 1 FROM provider_session_transition_commits c WHERE c.owner_user_id=$1 AND c.operation_id=$2)")
+                let changed = sql::query("UPDATE provider_session_transitions SET finished=TRUE WHERE owner_user_id=$1 AND operation_id=$2 AND session_id=$3 AND EXISTS (SELECT 1 FROM provider_session_transition_commits c WHERE c.owner_user_id=$1 AND c.operation_id=$2)")
                     .bind(owner).bind(transition).bind(id).execute(&mut *tx).await?;
                 anyhow::ensure!(changed.rows_affected() == 1, "transition_commit_missing");
             }
             if let BindingUse::Transition(operation, intent) | BindingUse::TransitionStop(operation, intent, _) | BindingUse::TransitionDispatch(operation, intent) | BindingUse::TransitionCommit(operation, intent, _) = usage {
                 let r = &intent.request;
-                let row = sqlx::query("UPDATE sessions SET id=id WHERE id=$1 AND owner_user_id=$2 AND provider_account_id=$3 AND machine_id=$4 AND provider=$5 AND provider_version=$6 AND provider_generation_digest=$7 AND provider_auth_generation=$8")
+                let row = sql::query("UPDATE sessions SET id=id WHERE id=$1 AND owner_user_id=$2 AND provider_account_id=$3 AND machine_id=$4 AND provider=$5 AND provider_version=$6 AND provider_generation_digest=$7 AND provider_auth_generation=$8")
                     .bind(&r.session_id).bind(owner).bind(r.account_id.as_str()).bind(&r.machine_id)
                     .bind(&r.provider).bind(&r.from_version).bind(&r.from_digest)
                     .bind(i64::try_from(r.from_generation)?).execute(&mut *tx).await?;
                 anyhow::ensure!(row.rows_affected() == 1, "native_session_binding_changed");
                 if matches!(usage, BindingUse::TransitionStop(..) | BindingUse::TransitionDispatch(..) | BindingUse::TransitionCommit(..)) {
-                    let current: (String, bool) = sqlx::query_as("SELECT value,finished FROM provider_session_transitions WHERE owner_user_id=$1 AND operation_id=$2")
+                    let current: (String, bool) = sql::query_as("SELECT value,finished FROM provider_session_transitions WHERE owner_user_id=$1 AND operation_id=$2")
                         .bind(owner).bind(operation).fetch_one(&mut *tx).await?;
                     anyhow::ensure!(!current.1 && serde_json::from_str::<super::super::transitions::Intent>(&current.0)? == *intent, "transition_changed");
                     if let BindingUse::TransitionCommit(_, _, commit) = usage {
-                        let stopped: Option<String> = sqlx::query_scalar("SELECT value FROM provider_session_transition_stops WHERE owner_user_id=$1 AND operation_id=$2")
+                        let stopped: Option<String> = sql::query_scalar("SELECT value FROM provider_session_transition_stops WHERE owner_user_id=$1 AND operation_id=$2")
                             .bind(owner).bind(operation).fetch_optional(&mut *tx).await?;
                         let evidence: super::super::revocation::stops::Evidence = serde_json::from_str(&stopped.ok_or_else(|| anyhow::anyhow!("transition_stop_unconfirmed"))?)?;
                         evidence.require_transition_stop(operation)?;
@@ -776,26 +777,26 @@ impl Store {
                             && evidence.machine_id == r.machine_id && evidence.recipient_fingerprint == completion.recipient_fingerprint, "transition_stop_scope_mismatch");
                         let keeps = profile.account_id == r.account_id && crate::account_controls::keeps_conversation_across_sign_ins(&r.provider);
                         if !(keeps && r.from_digest == profile.generation_digest) { $track_root_release(&mut tx, &r.session_id, None, chrono::Utc::now().timestamp_millis()).await?; }
-                        sqlx::query("UPDATE sessions SET provider_version=$1,provider_generation_digest=$2,provider_auth_generation=$3,provider_behavior=$4,agent_session_id=CASE WHEN $6 AND provider_generation_digest=$2 THEN agent_session_id ELSE NULL END,status='exited' WHERE id=$5")
+                        sql::query("UPDATE sessions SET provider_version=$1,provider_generation_digest=$2,provider_auth_generation=$3,provider_behavior=$4,agent_session_id=CASE WHEN $6 AND provider_generation_digest=$2 THEN agent_session_id ELSE NULL END,status='exited' WHERE id=$5")
                             .bind(&profile.provider_version).bind(&profile.generation_digest).bind(i64::try_from(profile.generation)?)
                             .bind(serde_json::to_value(&commit.behavior)?).bind(&r.session_id).bind(keeps).execute(&mut *tx).await?;
-                        sqlx::query("INSERT INTO provider_session_transition_commits(owner_user_id,operation_id,value) VALUES ($1,$2,$3)")
+                        sql::query("INSERT INTO provider_session_transition_commits(owner_user_id,operation_id,value) VALUES ($1,$2,$3)")
                             .bind(owner).bind(operation).bind(serde_json::to_string(commit)?).execute(&mut *tx).await?;
                     }
                     if let BindingUse::TransitionStop(_, _, evidence) = usage {
-                        let old: Option<String> = sqlx::query_scalar("SELECT value FROM provider_session_transition_stops WHERE owner_user_id=$1 AND operation_id=$2").bind(owner).bind(operation).fetch_optional(&mut *tx).await?;
+                        let old: Option<String> = sql::query_scalar("SELECT value FROM provider_session_transition_stops WHERE owner_user_id=$1 AND operation_id=$2").bind(owner).bind(operation).fetch_optional(&mut *tx).await?;
                         if let Some(old) = old { anyhow::ensure!(serde_json::from_str::<super::super::revocation::stops::Evidence>(&old)? == *evidence, "transition_stop_conflict"); }
-                        else { sqlx::query("INSERT INTO provider_session_transition_stops(owner_user_id,operation_id,value) VALUES ($1,$2,$3)").bind(owner).bind(operation).bind(serde_json::to_string(evidence)?).execute(&mut *tx).await?; }
+                        else { sql::query("INSERT INTO provider_session_transition_stops(owner_user_id,operation_id,value) VALUES ($1,$2,$3)").bind(owner).bind(operation).bind(serde_json::to_string(evidence)?).execute(&mut *tx).await?; }
                     }
                 } else {
-                    sqlx::query("INSERT INTO provider_session_transitions(owner_user_id,operation_id,session_id,value) VALUES ($1,$2,$3,$4)")
+                    sql::query("INSERT INTO provider_session_transitions(owner_user_id,operation_id,session_id,value) VALUES ($1,$2,$3,$4)")
                         .bind(owner).bind(operation).bind(&r.session_id).bind(serde_json::to_string(intent)?)
                         .execute(&mut *tx).await?;
                 }
             }
             insert_enrolled_native_session!(usage, profile, tx, $enroll_fn, $created_column, $created_expr);
             let result = action(resolved_donor).await?;
-            tx.commit().await?;
+            sql::commit(tx).await?;
             result
         }}; }
         match &self.backend {

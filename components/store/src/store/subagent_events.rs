@@ -5,6 +5,7 @@
 //! Web. Rows never enter the parent's `events` timeline.
 
 use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
+use crate::store::observed_sql as sql;
 use anyhow::{Context as _, Result};
 
 macro_rules! dispatch {
@@ -108,9 +109,7 @@ macro_rules! implementation {
                             .insert(uuid);
                     }
                 }
-                let mut tx = self
-                    .pool
-                    .begin_with($begin)
+                let mut tx = sql::begin_with(&self.pool, $begin)
                     .await
                     .context("begin subagent events")?;
                 $guard_children(&mut tx, &by_session).await?;
@@ -118,7 +117,7 @@ macro_rules! implementation {
                     // PostgreSQL JSONB refuses U+0000; tool output may hold it.
                     let mut payload = row.payload.clone();
                     super::strip_nul(&mut payload);
-                    sqlx::query(
+                    sql::query(
                         "INSERT INTO subagent_events(session_id, child_id, seq, ts_ms, worker_epoch, runtime_seq, payload) \
                          SELECT $1, $2, $3, $4, $5, $6, $7 WHERE EXISTS(SELECT 1 FROM sessions WHERE id = $1) \
                          ON CONFLICT(session_id, child_id, seq) DO UPDATE SET ts_ms = EXCLUDED.ts_ms, \
@@ -138,23 +137,21 @@ macro_rules! implementation {
                         format!("UPSERT subagent event {}/{}/{}", row.session_id, row.child_id, row.seq)
                     })?;
                 }
-                tx.commit().await.context("commit subagent events")
+                sql::commit(tx).await.context("commit subagent events")
             }
 
             async fn delete_subagent_events(&self, session_id: &str) -> Result<()> {
                 let now_ms = chrono::Utc::now().timestamp_millis();
-                let mut tx = self
-                    .pool
-                    .begin_with($begin)
+                let mut tx = sql::begin_with(&self.pool, $begin)
                     .await
                     .context("begin delete subagent events")?;
                 $rearm_delete(&mut tx, session_id, now_ms).await?;
-                sqlx::query("DELETE FROM subagent_events WHERE session_id = $1")
+                sql::query("DELETE FROM subagent_events WHERE session_id = $1")
                     .bind(session_id)
                     .execute(&mut *tx)
                     .await
                     .context("DELETE observed subagent events")?;
-                tx.commit().await.context("commit delete subagent events")
+                sql::commit(tx).await.context("commit delete subagent events")
             }
 
             async fn subagent_events_highwater(
@@ -162,7 +159,7 @@ macro_rules! implementation {
                 session_id: &str,
                 worker_epoch: &str,
             ) -> Result<Option<i64>> {
-                sqlx::query_scalar(
+                sql::query_scalar(
                     "SELECT MAX(runtime_seq) FROM subagent_events WHERE session_id = $1 AND worker_epoch = $2",
                 )
                 .bind(session_id)
@@ -177,7 +174,7 @@ macro_rules! implementation {
                 session_id: &str,
                 child_id: &str,
             ) -> Result<Option<ChildTail>> {
-                let row: Option<(i64, serde_json::Value)> = sqlx::query_as(
+                let row: Option<(i64, serde_json::Value)> = sql::query_as(
                     "SELECT seq, payload FROM subagent_events WHERE session_id = $1 AND child_id = $2 \
                      ORDER BY seq DESC LIMIT 1",
                 )
@@ -189,7 +186,7 @@ macro_rules! implementation {
                 let Some((seq, payload)) = row else {
                     return Ok(None);
                 };
-                let rows: i64 = sqlx::query_scalar(
+                let rows: i64 = sql::query_scalar(
                     "SELECT COUNT(*) FROM subagent_events WHERE session_id = $1 AND child_id = $2",
                 )
                 .bind(session_id)
@@ -210,7 +207,7 @@ macro_rules! implementation {
             ) -> Result<ObservedPage> {
                 let limit = i64::try_from(limit).unwrap_or(i64::MAX);
                 if let Some(after) = after_seq {
-                    let mut rows: Vec<(i64, i64, serde_json::Value)> = sqlx::query_as(
+                    let mut rows: Vec<(i64, i64, serde_json::Value)> = sql::query_as(
                         "SELECT seq, ts_ms, payload FROM subagent_events \
                          WHERE session_id = $1 AND child_id = $2 AND seq > $3 ORDER BY seq LIMIT $4",
                     )
@@ -225,7 +222,7 @@ macro_rules! implementation {
                     rows.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
                     return Ok(ObservedPage { rows, more_before: false, more_after });
                 }
-                let mut rows: Vec<(i64, i64, serde_json::Value)> = sqlx::query_as(
+                let mut rows: Vec<(i64, i64, serde_json::Value)> = sql::query_as(
                     "SELECT seq, ts_ms, payload FROM subagent_events \
                      WHERE session_id = $1 AND child_id = $2 AND seq < $3 ORDER BY seq DESC LIMIT $4",
                 )

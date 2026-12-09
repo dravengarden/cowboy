@@ -34,6 +34,7 @@ pub fn accumulate(groups: &mut BTreeMap<String, Series>, entry: &Entry) {
         series.duration_count += 1;
         series.duration_sum_ms += ms;
         series.duration_max_ms = series.duration_max_ms.max(ms);
+        series.duration_min_ms = Some(series.duration_min_ms.map_or(ms, |v| v.min(ms)));
         let bucket = BUCKETS
             .iter()
             .position(|upper| ms <= *upper)
@@ -59,7 +60,7 @@ pub(super) fn percentile(series: &Series, percent: u64) -> Option<f64> {
     for (i, count) in series.duration_buckets.iter().enumerate() {
         sum += count;
         if sum >= threshold {
-            return Some(BUCKETS.get(i).copied().unwrap_or(series.duration_max_ms));
+            return BUCKETS.get(i).copied();
         }
     }
     None

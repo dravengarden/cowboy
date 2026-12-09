@@ -1,5 +1,6 @@
 //! Device binding accompanies a credential; it never grants account authority.
 
+use crate::store::observed_sql as sql;
 use anyhow::Result;
 
 use super::{StorageBackend, Store};
@@ -13,7 +14,7 @@ impl Store {
     ) -> Result<Option<String>> {
         macro_rules! read {
             ($db:expr) => {
-                sqlx::query_scalar(
+                sql::query_scalar(
                     "SELECT public_key FROM browser_device_bindings \
                      WHERE cookie_name = $1 AND token_hash = $2 AND expires_at_ms > $3",
                 )
@@ -40,13 +41,13 @@ impl Store {
     ) -> Result<()> {
         macro_rules! bind {
             ($db:expr) => {{
-                let mut tx = $db.pool.begin().await?;
-                sqlx::query("DELETE FROM browser_device_bindings WHERE expires_at_ms <= $1")
+                let mut tx = sql::begin(&$db.pool).await?;
+                sql::query("DELETE FROM browser_device_bindings WHERE expires_at_ms <= $1")
                     .bind(now_ms)
                     .execute(&mut *tx)
                     .await?;
                 // A credential can never be rebound to a different device.
-                sqlx::query(
+                sql::query(
                     "INSERT INTO browser_device_bindings \
                      (cookie_name, token_hash, public_key, expires_at_ms) \
                      VALUES ($1, $2, $3, $4)",
@@ -57,7 +58,7 @@ impl Store {
                 .bind(expires_at_ms)
                 .execute(&mut *tx)
                 .await?;
-                tx.commit().await?;
+                sql::commit(tx).await?;
             }};
         }
         match &self.backend {

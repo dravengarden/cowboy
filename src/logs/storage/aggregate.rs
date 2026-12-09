@@ -29,7 +29,7 @@ fn totals_sql() -> String {
         .map(|upper| format!(",sum(duration_ms<={upper:?})"))
         .collect();
     format!(
-        "SELECT service,signal,event,count(*),sum(severity>=17),sum(severity>=13 AND severity<17),count(duration_ms),total(duration_ms),max(duration_ms){cumulative} FROM entries WHERE {FILTER} GROUP BY service,signal,event ORDER BY max(observed_ms) DESC"
+        "SELECT service,signal,event,count(*),sum(severity>=17),sum(severity>=13 AND severity<17),count(duration_ms),total(duration_ms),max(duration_ms),min(duration_ms){cumulative} FROM entries WHERE {FILTER} GROUP BY service,signal,event ORDER BY max(observed_ms) DESC"
     )
 }
 
@@ -82,16 +82,19 @@ impl SqliteStore {
         };
         coverage.issues = super::super::capture::health_issues(&self.directory, query.from_ms)?;
         let start = Instant::now();
+        let mut histograms = Histograms::default();
         let (totals, evidence) = (totals_sql(), evidence_sql());
         for segment in segments.iter().rev() {
             if start.elapsed() >= Duration::from_secs(5) {
                 coverage.truncated = true;
                 coverage.issues.push("query_budget_exhausted".into());
+                histograms.finish(groups, &mut coverage);
                 return Ok(coverage);
             }
             let db = Self::connection(&segment.path, false)?;
             query_deadline(&db, start);
             let Some(rows) = segment_totals(&db, &totals, query, &mut coverage)? else {
+                histograms.finish(groups, &mut coverage);
                 return Ok(coverage);
             };
             // Evidence rows arrive in the scan's (observed_ms, id) order, so
@@ -112,13 +115,17 @@ impl SqliteStore {
             if !needed.is_empty()
                 && !segment_evidence(&db, &evidence, query, &needed, groups, &mut coverage)?
             {
+                histograms.finish(groups, &mut coverage);
                 return Ok(coverage);
             }
             let has_metrics = rows.iter().any(|row| row.key.1 == "metrics");
             for row in rows {
                 row.add(groups, &mut coverage);
             }
-            if has_metrics && !segment_histograms(&db, query, groups, &mut coverage)? {
+            if has_metrics
+                && !segment_histograms(&db, query, groups, &mut coverage, &mut histograms)?
+            {
+                histograms.finish(groups, &mut coverage);
                 return Ok(coverage);
             }
         }
@@ -130,6 +137,7 @@ impl SqliteStore {
                 .issues
                 .push("requested_window_precedes_retained_evidence".into());
         }
+        histograms.finish(groups, &mut coverage);
         Ok(coverage)
     }
 }
@@ -140,6 +148,7 @@ struct Totals {
     counts: [u64; 4],
     sum: f64,
     max: Option<f64>,
+    min: Option<f64>,
     cumulative: Vec<u64>,
 }
 
@@ -167,6 +176,9 @@ impl Totals {
         target.duration_sum_ms += self.sum;
         if let Some(max) = self.max {
             target.duration_max_ms = target.duration_max_ms.max(max);
+        }
+        if let Some(min) = self.min {
+            target.duration_min_ms = Some(target.duration_min_ms.map_or(min, |v| v.min(min)));
         }
         let mut below = 0;
         for (index, at) in self.cumulative.iter().enumerate() {
@@ -204,7 +216,7 @@ fn segment_totals(
     let rows = statement.query_map(filter_params!(query), |r| {
         let mut cumulative = Vec::with_capacity(BUCKETS.len());
         for index in 0..BUCKETS.len() {
-            cumulative.push(count(r.get(9 + index)?));
+            cumulative.push(count(r.get(10 + index)?));
         }
         Ok(Totals {
             key: (r.get(0)?, r.get(1)?, r.get(2)?),
@@ -216,6 +228,7 @@ fn segment_totals(
             ],
             sum: r.get(7)?,
             max: r.get(8)?,
+            min: r.get(9)?,
             cumulative,
         })
     })?;
@@ -283,6 +296,84 @@ fn segment_evidence(
     Ok(true)
 }
 
+// Detail and global rows may reside in different segments, or the query
+// may select only the detail row by ID. Match the actual export interval
+// and resource identity, not merely its metric name.
+type HistKey = (String, String, String, String, u64, u64);
+#[derive(Default)]
+struct Histograms {
+    global: std::collections::HashSet<HistKey>,
+    detail: BTreeMap<HistKey, Series>,
+}
+impl Histograms {
+    fn finish(self, groups: &mut BTreeMap<String, Series>, coverage: &mut Coverage) {
+        for ((service, event, namespace, instance, start, end), detail) in self.detail {
+            if self.global.contains(&(
+                service.clone(),
+                event.clone(),
+                namespace,
+                instance,
+                start,
+                end,
+            )) {
+                continue;
+            }
+            let target = series(groups, &service, "metrics", &event);
+            target.duration_count += detail.duration_count;
+            target.duration_sum_ms += detail.duration_sum_ms;
+            target.duration_max_ms = target.duration_max_ms.max(detail.duration_max_ms);
+            if let Some(min) = detail.duration_min_ms {
+                target.duration_min_ms = Some(target.duration_min_ms.map_or(min, |v| v.min(min)));
+            }
+            for (a, b) in target
+                .duration_buckets
+                .iter_mut()
+                .zip(detail.duration_buckets)
+            {
+                *a += b;
+            }
+            let issue = "sqlite_detail_without_global".to_owned();
+            if !coverage.issues.contains(&issue) {
+                coverage.issues.push(issue);
+            }
+        }
+    }
+}
+
+fn add_histogram(
+    target: &mut Series,
+    point: opentelemetry_proto::tonic::metrics::v1::HistogramDataPoint,
+    scale: f64,
+) {
+    target.duration_count += point.count;
+    target.duration_sum_ms += point.sum.unwrap_or_default() * scale;
+    if let Some(min) = point.min.map(|v| v * scale) {
+        target.duration_min_ms = Some(target.duration_min_ms.map_or(min, |v| v.min(min)));
+    }
+    let mut max = point.max.map(|m| m * scale).unwrap_or_default();
+    for (i, n) in point
+        .bucket_counts
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| **n > 0)
+    {
+        let upper = point
+            .explicit_bounds
+            .get(i)
+            .map(|v| v * scale)
+            .unwrap_or(f64::INFINITY);
+        let bucket = BUCKETS
+            .iter()
+            .position(|b| upper <= *b)
+            .unwrap_or(BUCKETS.len());
+        target.duration_buckets[bucket] += n;
+        if point.max.is_none() && upper.is_finite() {
+            max = max.max(upper);
+        }
+    }
+    target.duration_max_ms = target.duration_max_ms.max(max);
+}
+
 // Histogram rows retain their original protobuf. Read only metric rows, not
 // the much larger log population, and honor the same segment query deadline.
 fn segment_histograms(
@@ -290,7 +381,9 @@ fn segment_histograms(
     query: &Query,
     groups: &mut BTreeMap<String, Series>,
     coverage: &mut Coverage,
+    histograms: &mut Histograms,
 ) -> Result<bool> {
+    use super::super::data::attr;
     use opentelemetry_proto::tonic::{
         collector::metrics::v1::ExportMetricsServiceRequest, metrics::v1::metric::Data,
     };
@@ -310,49 +403,43 @@ fn segment_histograms(
             return Ok(false);
         };
         let request = ExportMetricsServiceRequest::decode(bytes.as_slice())?;
-        for metric in request
-            .resource_metrics
-            .into_iter()
-            .flat_map(|r| r.scope_metrics)
-            .flat_map(|s| s.metrics)
-        {
-            if let Some(Data::Histogram(hist)) = metric.data {
+        for resource in request.resource_metrics {
+            let instance = resource
+                .resource
+                .as_ref()
+                .map(|r| attr(&r.attributes, "service.instance.id"))
+                .unwrap_or_default();
+            for metric in resource.scope_metrics.into_iter().flat_map(|s| s.metrics) {
+                let Some(Data::Histogram(hist)) = metric.data else {
+                    continue;
+                };
                 let scale = match metric.unit.as_str() {
                     "s" => 1000.0,
                     "ms" => 1.0,
                     _ => continue,
                 };
                 for point in hist.data_points {
-                    // Global SQLite distributions already include detail rows.
-                    if !super::super::data::attr(&point.attributes, "sqlite.fingerprint").is_empty()
-                    {
-                        continue;
-                    }
-                    let target = series(groups, &service, "metrics", &event);
-                    target.duration_count += point.count;
-                    target.duration_sum_ms += point.sum.unwrap_or_default() * scale;
-                    let mut max = point.max.map(|m| m * scale).unwrap_or_default();
-                    for (i, n) in point
-                        .bucket_counts
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, n)| **n > 0)
-                    {
-                        let upper = point
-                            .explicit_bounds
-                            .get(i)
-                            .map(|v| v * scale)
-                            .unwrap_or(f64::INFINITY);
-                        let bucket = BUCKETS
-                            .iter()
-                            .position(|b| upper <= *b)
-                            .unwrap_or(BUCKETS.len());
-                        target.duration_buckets[bucket] += n;
-                        if upper.is_finite() {
-                            max = max.max(upper);
+                    let key = (
+                        service.clone(),
+                        event.clone(),
+                        attr(&point.attributes, "db.namespace"),
+                        instance.clone(),
+                        point.start_time_unix_nano,
+                        point.time_unix_nano,
+                    );
+                    let detail = !attr(&point.attributes, "sqlite.fingerprint").is_empty();
+                    let target = if detail {
+                        histograms.detail.entry(key).or_insert_with(|| Series {
+                            duration_buckets: vec![0; BUCKETS.len() + 1],
+                            ..Default::default()
+                        })
+                    } else {
+                        if event.starts_with("sqlite.lock.") {
+                            histograms.global.insert(key);
                         }
-                    }
-                    target.duration_max_ms = target.duration_max_ms.max(max);
+                        series(groups, &service, "metrics", &event)
+                    };
+                    add_histogram(target, point, scale);
                 }
             }
         }

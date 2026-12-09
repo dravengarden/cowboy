@@ -1,4 +1,5 @@
 use super::*;
+use crate::store::observed_sql as sql;
 
 impl SqliteStorage {
     pub(in crate::store) async fn machine_seen(
@@ -7,7 +8,7 @@ impl SqliteStorage {
         connection_epoch: &str,
         inventory: Option<&serde_json::Value>,
     ) -> Result<bool> {
-        let result = sqlite_observe::query_origin("machines::machine_seen", sqlx::query(
+        let result = sqlite_observe::query_origin("machines::machine_seen", sql::query(
             "UPDATE machines SET status = 'online', last_seen_at_ms = ?4, \
              inventory = COALESCE(?3, inventory), reconnect_deadline_at_ms = NULL, updated_at_ms = ?4 \
              WHERE id = ?1 AND connection_epoch = ?2 AND revoked_at_ms IS NULL",
@@ -32,7 +33,7 @@ impl SqliteStorage {
         let reconnect_deadline_at_ms = timestamp.saturating_add(i64::from(grace_seconds) * 1_000);
         sqlite_observe::query_origin(
             "machines::machine_disconnected",
-            sqlx::query(
+            sql::query(
                 "UPDATE machines SET status = 'reconnecting', connection_epoch = NULL, \
              reconnect_deadline_at_ms = ?3, updated_at_ms = ?4 \
              WHERE id = ?1 AND connection_epoch = ?2 AND revoked_at_ms IS NULL",
@@ -51,7 +52,7 @@ impl SqliteStorage {
     pub(in crate::store) async fn expire_machine_reconnects(&self) -> Result<u64> {
         let result = sqlite_observe::query_origin(
             "machines::expire_machine_reconnects",
-            sqlx::query(
+            sql::query(
                 "UPDATE machines SET status = 'offline', reconnect_deadline_at_ms = NULL, \
              updated_at_ms = ?1 WHERE status = 'reconnecting' \
              AND reconnect_deadline_at_ms <= ?1 AND connection_epoch IS NULL \
@@ -77,7 +78,7 @@ impl SqliteStorage {
     ) -> Result<()> {
         let result = sqlite_observe::query_origin(
             "machines::machine_connected",
-            sqlx::query(
+            sql::query(
                 "UPDATE machines SET connection_epoch = ?2, platform = ?3, architecture = ?4, \
              connection_mode = ?5, status = 'online', inventory = ?6, last_seen_at_ms = ?7, \
              reconnect_deadline_at_ms = NULL, updated_at_ms = ?7 \
