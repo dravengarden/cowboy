@@ -339,18 +339,23 @@ bar is not a focus region; its `␣B` slot covers every tab.
 
 Filing an item is a Vim-style pick on the Sessions tree itself, not a
 dialog. `M` on a focused row, or `␣SM` from anywhere (the focused row,
-else the current Session or Draft), arms it: everything but the Sessions
-sidebar darkens, the tree shows only folders (all open) and the item being
-moved (dashed outline), and every valid destination carries a loud letter
-in key priority, home row first (`A S D F G H J K L`, then `Q W E …`,
-then `Z X C …`), in tree order; `Top level` sits in the banner. Past 26
-destinations every letter pair is two keys. The item's current folder and,
-for a folder, itself and its descendants carry none. The letter files it
-and the tree returns, revealing the item where it went; `Esc` (lit in the
-banner) leaves without moving; `Backspace` clears a half-typed pair; any
-other key is ignored, so a slip never files it somewhere unintended. A
-click on a lettered folder also files it. The pointer menus keep their
-Move to… dialog.
+else the current Session or Draft), arms it: the Sessions header becomes a
+single Move strip with the item's title and Cancel; the rest of the page
+darkens, and the tree shows folders
+(all open) and the moving item (unfilled dashed outline). `Top level` is
+the first destination row, not a separate action. Each valid folder has a
+standard keycap in its chevron slot, in tree order, home row first
+(`A S D F G H J K L`, then `Q W E …`, then `Z X C …`). Past 26 destinations
+all labels are two keys. The current folder has a muted current caption;
+it, the moving folder itself and its descendants have no letter. Activity
+badges remain visible but inert.
+
+The focus-layer Status Bar reads `MOVE` with `a–z File here`, `⌫ Clear`
+and `Esc Cancel`. A complete letter or pair files the item and restores
+the tree, revealing the item where it went; `Esc` or Cancel leaves without
+moving; `Backspace` clears a half-typed pair; other keys are ignored. Clicking
+a lettered row also files it. Move pick files into folders only; tab order
+uses `<` / `>` and drag on the tab strip. Mobile keeps the Move to… dialog.
 
 ### Rich text
 
