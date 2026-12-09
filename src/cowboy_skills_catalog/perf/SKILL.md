@@ -30,11 +30,7 @@ Use these two reads for all supported ranges and comparisons; never hand-read
 raw /var/lib/matrix/frontend-performance or ui-logs files on disk unless
 diagnosing a confirmed Controller reader bug.
 
-Check the overview's SQLite contention section before attributing delayed
-confirmations or Machine disconnects to the network. Compare holder and waiter
-origins, busy errors, pool saturation and dropped evidence. Inspect local
-`matrix logs query --event sqlite.lock.outlier` for transaction breakdowns;
-missing or incomplete observations are not evidence of zero contention.
+Before blaming slow confirmations/disconnects on network, check overview.sqlite: holders, waiters, busy, coverage.
 
 Correlate runtime faults with diagnostics.incidents and diagnostics.logs
 (query: {window:"24h",severity:"error"}). Respect access denials; unavailable
