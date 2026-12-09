@@ -518,3 +518,62 @@ fn failure_stop_reasons_are_not_positive_completion_evidence() {
         assert!(normal_turn_completion(reason), "{reason}");
     }
 }
+
+#[test]
+fn model_idle_ignores_tool_progress_and_busy_heartbeats() {
+    let hub = Hub::new();
+    hub.restore_with_workers(vec![restored_busy("model-idle")], &[]);
+    let id = "model-idle";
+    assert!(hub.session_model_idle_for(id).is_none());
+    for kind in [
+        "agent_message_chunk",
+        "agent_thought_chunk",
+        "usage_update",
+        "cowboy_cache_request_observed",
+        "turn_end",
+    ] {
+        let old = std::time::Instant::now() - std::time::Duration::from_secs(600);
+        hub.inner
+            .sessions
+            .lock()
+            .get_mut(id)
+            .unwrap()
+            .last_model_activity = Some(old);
+        for tool in ["tool_call", "tool_call_update"] {
+            hub.push(
+                id,
+                Event::Lifecycle {
+                    status: Status::Busy,
+                    detail: None,
+                },
+            );
+            hub.push(
+                id,
+                Event::Update {
+                    update: serde_json::json!({"sessionUpdate": tool}),
+                },
+            );
+        }
+        assert_eq!(
+            hub.inner
+                .sessions
+                .lock()
+                .get(id)
+                .unwrap()
+                .last_model_activity,
+            Some(old)
+        );
+        let event = if kind == "turn_end" {
+            Event::TurnEnd {
+                stop_reason: "EndTurn".into(),
+                usage: None,
+            }
+        } else {
+            Event::Update {
+                update: serde_json::json!({"sessionUpdate": kind}),
+            }
+        };
+        hub.push(id, event);
+        assert!(hub.session_model_idle_for(id).unwrap() < std::time::Duration::from_secs(5));
+    }
+}

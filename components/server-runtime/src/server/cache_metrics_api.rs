@@ -147,6 +147,8 @@ pub struct SessionCacheMetricsResponse {
     pub capabilities: CacheCapabilitiesView,
     pub strategy: SessionCacheStrategyView,
     pub idle_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_idle_ms: Option<u64>,
     pub context_used: Option<u64>,
     pub context_stale: bool,
     pub active_turn: bool,
@@ -552,6 +554,9 @@ async fn load_authorized_session_cache_metrics(
         capabilities,
         strategy,
         idle_ms,
+        model_idle_ms: hub
+            .session_model_idle_for(&meta.id)
+            .map(|idle| u64::try_from(idle.as_millis()).unwrap_or(u64::MAX)),
         context_used,
         context_stale: meta.context_usage_stale(),
         active_turn,
@@ -1217,6 +1222,12 @@ mod tests {
         });
         hub.set_agent_session_id("ag-resumed", "native-ag-1".to_owned());
         hub.set_status("ag-resumed", Status::Busy, None);
+        hub.push(
+            "ag-resumed",
+            crate::agent_model::Event::Update {
+                update: serde_json::json!({"sessionUpdate": "agent_message_chunk"}),
+            },
+        );
 
         let principal = ProductPrincipal {
             user_id: "u1".to_owned(),
@@ -1259,6 +1270,8 @@ mod tests {
             "restored resumable session with no usage is null"
         );
         assert!(resp.active_turn, "Busy session reports active_turn=true");
+        assert!(resp.model_idle_ms.is_some());
+        assert!(serde_json::to_value(&resp).unwrap()["model_idle_ms"].is_u64());
         assert!(!resp.pending_work);
         assert_eq!(
             resp.cache_impact_policy,

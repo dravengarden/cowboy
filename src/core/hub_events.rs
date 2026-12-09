@@ -356,9 +356,7 @@ impl Hub {
             let native_wait_started = subagent_child
                 .as_deref()
                 .is_some_and(|child| native_wait_start(s, &event, child, subagent_ending));
-            if counts_as_activity(&event) {
-                s.last_activity = std::time::Instant::now();
-            }
+            observe_activity(s, &event);
             if subagent_child.is_some() {
                 stamp_subagent_snapshot(&mut event, seq, subagent_ending);
             }
@@ -547,6 +545,17 @@ impl Hub {
         if attention_changed {
             self.broadcast_session(session_id);
         }
+    }
+}
+
+fn observe_activity(s: &mut Session, event: &Event) {
+    if matches!(event, Event::TurnEnd { .. })
+        || matches!(event, Event::Update { update } if matches!(update["sessionUpdate"].as_str(), Some("agent_message_chunk" | "agent_thought_chunk" | "usage_update" | "cowboy_cache_request_observed")))
+    {
+        s.last_model_activity = Some(std::time::Instant::now());
+    }
+    if counts_as_activity(event) {
+        s.last_activity = std::time::Instant::now();
     }
 }
 
