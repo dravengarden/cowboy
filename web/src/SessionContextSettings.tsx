@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { Alert, Box, Button, Stack, type SxProps, type Theme, Typography } from "@mui/material";
 import { ExpandMore, ForkRightOutlined } from "@mui/icons-material";
 import { isManagedChild } from "./managedCalls";
@@ -195,7 +195,7 @@ function contextWorkbenchSx(inlineLinks: boolean, open: boolean): SxProps<Theme>
 /** What the next prompt will read, whichever agent receives it. Like an
  *  attachment: each change applies at once and nothing runs until that prompt
  *  is sent, so there is nothing to save. A fork leaves this selection here. */
-function LinkedSessions({
+const LinkedSessions = memo(function LinkedSessions({
   session,
   context,
   draft,
@@ -267,7 +267,7 @@ function LinkedSessions({
       {error && <Alert severity="error">{error}</Alert>}
     </Stack>
   );
-}
+});
 
 /** Where the work goes: one target, then either move the work there or keep
  *  both lines live. How history travels follows from the target. */
