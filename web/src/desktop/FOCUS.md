@@ -130,7 +130,7 @@ and in a queued-message editor), and the focused one runs.
 | `␣T` + `R/U/A/N/L/T/F` | Top bar group: run config, usage, verify, Provider update (only while one is available), reload; `T` focuses the bar; `F` forks the Prompt target into a side session |
 | `␣L` `␣Q` `␣D` | Toggle/focus Plan, Queue, Drafts (`␣L`, `␣Q`, and `␣D` toggle their panel open/closed symmetrically; `␣D` exists only when recovered drafts are present) |
 | `␣V` | Show the code Review in the work pane and focus it; while Review is shown, `␣V` is the Review group (`␣VV` focuses Review) |
-| `␣G` | Open Background tasks: the subagents and calls this session started |
+| `␣G` | Reveal and unfold Background work at the transcript tail; if no dock exists, open the inspector |
 | `␣W` + `W/R` | Window group: cycle regions, Resize mode |
 | `␣W` + `N/L/T/P` | New work-pane tab, layout menu, Prompt target menu, Plan as tab |
 | `␣Z` + `S/P/C/Z/A` | Fold group: fold Sessions / Prompt / Conversation, Zoom/restore focused pane, expand all panes |
@@ -301,7 +301,11 @@ the Sessions and Drafts kept open on this device (`workspaceTabs.ts`; per
 device, never synced, absent on Mobile). It is a recessed rail: the
 selected tab has the page's own surface and an accent on top, so it reads
 as the page rising out of the rail. The top bar below keeps the session's
-title and controls. The item on screen always has a tab.
+title and controls. The item on screen always has a tab. The Session tab key is the root row
+in the Sessions tree: folded descendants live on that root's stage, never in
+the top tab strip. A detached or separately filed child owns its own tab.
+Older saved child tabs merge into their root, preserving pins. Recent visits
+and the numbered slots likewise address roots; the stage retains child focus.
 
 Like VS Code and Zed, browsing does not pile tabs up. An item opened from
 the sidebar, `␣␣`, Recent or a link takes the one *preview* tab (italic
@@ -339,18 +343,23 @@ bar is not a focus region; its `␣B` slot covers every tab.
 
 Filing an item is a Vim-style pick on the Sessions tree itself, not a
 dialog. `M` on a focused row, or `␣SM` from anywhere (the focused row,
-else the current Session or Draft), arms it: everything but the Sessions
-sidebar darkens, the tree shows only folders (all open) and the item being
-moved (dashed outline), and every valid destination carries a loud letter
-in key priority, home row first (`A S D F G H J K L`, then `Q W E …`,
-then `Z X C …`), in tree order; `Top level` sits in the banner. Past 26
-destinations every letter pair is two keys. The item's current folder and,
-for a folder, itself and its descendants carry none. The letter files it
-and the tree returns, revealing the item where it went; `Esc` (lit in the
-banner) leaves without moving; `Backspace` clears a half-typed pair; any
-other key is ignored, so a slip never files it somewhere unintended. A
-click on a lettered folder also files it. The pointer menus keep their
-Move to… dialog.
+else the current Session or Draft), arms it: the Sessions header becomes a
+single Move strip with the item's title and Cancel; the rest of the page
+darkens, and the tree shows folders
+(all open) and the moving item (unfilled dashed outline). `Top level` is
+the first destination row, not a separate action. Each valid folder has a
+standard keycap in its chevron slot, in tree order, home row first
+(`A S D F G H J K L`, then `Q W E …`, then `Z X C …`). Past 26 destinations
+all labels are two keys. The current folder has a muted current caption;
+it, the moving folder itself and its descendants have no letter. Activity
+badges remain visible but inert.
+
+The focus-layer Status Bar reads `MOVE` with `a–z File here`, `⌫ Clear`
+and `Esc Cancel`. A complete letter or pair files the item and restores
+the tree, revealing the item where it went; `Esc` or Cancel leaves without
+moving; `Backspace` clears a half-typed pair; other keys are ignored. Clicking
+a lettered row also files it. Move pick files into folders only; tab order
+uses `<` / `>` and drag on the tab strip. Mobile keeps the Move to… dialog.
 
 ### Rich text
 
@@ -706,6 +715,8 @@ Context. Its panel is an exclusive region with its own keymap
 | `gg` / `G` | First / last field of the pane |
 | `1`–`9` | Apply that recommended preset (of the pane holding the cursor) |
 | `A` `M` `E` `C` `F` `P` | The option with that letter (Model opens its list) |
+| `I` `S` `W` `T` `N` `U` | Context: Installation, Subscription, Project, Fork from, Inherit, Uncommitted changes |
+| `R` | Toggle Replace / Fork from the header |
 | `Enter` | Open a Select, toggle a switch, press a button |
 | `Mod+Enter` | Apply the Agent draft; in Replace or fork, replace (`Mod+Shift+Enter` forks) |
 | `␣` | Dialog leader: a letter on every control of every pane |
@@ -1100,8 +1111,9 @@ session state, not a global top-bar action. While Conversation is focused:
   stopped opens that row's Stop confirmation (`Mod+Enter` stops it, `Esc`
   keeps it running). The row draws the key on its Stop button only while it
   holds focus; with no task row selected the key does nothing.
-- A background-task row never expands in place: `Enter`/`l` opens the
-  Background tasks inspector at that task (docs/background-tasks.md). Inside
+- Conversational task rows open their conversation or inspector; tool-only rows
+  in the Background dock toggle one inline details/output peek with `Enter` or
+  click. Open in inspector selects the task in the shared roster. Inside
   it `j/k` and `[`/`]` move the selection (stable by task while groups
   reorder), `o` opens a Call's conversation, `Shift+L` locates the row, `x`
   opens Stop, `Esc`/`h` close it and return focus to the originating row (or
@@ -1533,6 +1545,16 @@ live Prompt Cache reading, then the paper-plane Send with its caret at the
 right. Cache shows the measured renewal window, not a promised vendor TTL;
 a Layer T card exposes the strategy, window and most recent turn, and clicking
 opens the Context inspector. There is no prompt action overflow.
+A Prompt bound to a non-Main session (including a pinned target) uses a
+warning-tinted target chip with a “not Main” caption and a named Send control.
+After choosing delivery, human sends to that target require one centered
+confirmation with both identities, message preview and delivery mode.
+Only a fresh Mod+Enter confirms the worker; M sends to Main where the
+original message can be safely redirected, and Esc returns without sending.
+Bare Enter and Space never confirm. An ended or unavailable target disables
+confirmation; an uncertain retry cannot be silently redirected. Saving a draft
+does not send and requires no destination confirmation.
+
 Send click, `Mod+Enter` and `Alt+Enter` open the same delivery picker;
 `Mod+Shift+Enter` steers directly when supported. The idle picker highlights
 Send now. Busy choices include native Steer/checkpoint or Wrap up where
@@ -1728,4 +1750,4 @@ these keys beside itself for its current mode (Normal: `J` body, `I` edit,
 `Esc` back; Insert: `Esc` normal, `↵` body). Every action is also in the
 Command Palette.
 
-The legacy `ManagedCallsDock` and `calls_dock_legacy` preference are retired; ␣G opens Tasks.
+The legacy `ManagedCallsDock` and `calls_dock_legacy` preference are retired; ␣G reveals the transcript Background dock (including from its aggregate chip); use Open all for the inspector. If the dock is absent, ␣G opens Tasks directly.

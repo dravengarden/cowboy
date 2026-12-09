@@ -1,3 +1,4 @@
+import { desktopRootKey } from "../desktopTabWorkingSet";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { usePinnedDocLibrary } from "../../pinnedDocs/library";
 import { pinnedDocId } from "../../pinnedDocs/model";
@@ -31,9 +32,9 @@ import {
   locationAvailable,
   locationItem,
   restoreStageLocation,
+  rootedStageLocation,
   revealSlot,
   sessionAvailable,
-  sessionTab,
   showWorkTab,
   stageLocation,
   stageSessionTab,
@@ -46,6 +47,7 @@ type LayoutStore = StageStore<TilingState>;
 
 export interface StageNavigationOptions {
   rootKey: string | null;
+  parents: ReadonlyMap<string, string>;
   tiling: LayoutStore;
   getLayout: (key: string) => LayoutStore;
   state: TilingState;
@@ -134,7 +136,7 @@ export function useStageNavigation(options: StageNavigationOptions) {
     const next = stageLocation(current.rootKey, state);
     if (previous && !sameItem(previous, next)) history.update((value) => pushJump(value, previous));
   }
-  function pick(key: string) {
+  function pick(key: string, forceRoute = false) {
     const current = live.current;
     const origin = capture(current);
     cancelPending();
@@ -144,7 +146,7 @@ export function useStageNavigation(options: StageNavigationOptions) {
       return;
     }
     if (origin && current.rootKey) recordDesktopVisitPosition(current.rootKey, origin);
-    current.pick(key);
+    pickStageRoute(current, key, forceRoute, manualUpdate);
   }
   function focusPane(paneId: PaneSlotId) {
     const current = live.current;
@@ -173,15 +175,18 @@ export function useStageNavigation(options: StageNavigationOptions) {
   ) => openAttentionSession(live.current, sessionId, newPane, navigateTop, focusSlot);
   async function restoreLocation(destination: JumpLocation) {
     const current = live.current;
-    if (!locationAvailable(destination, current.sessions, current.drafts, current.pinnedDocs)) return false;
-    const item = locationItem(destination)!;
+    const rooted = rootedStageLocation(destination, current.parents);
+    if (!locationAvailable(rooted, current.sessions, current.drafts, current.pinnedDocs)) return false;
+    const item = locationItem(rooted)!;
     return navigateTop(item.rootKey, () => {
+      let arrival = rooted;
       if (!standaloneStageKey(item.rootKey)) {
-        current
+        const state = current
           .getLayout(item.rootKey)
-          .update((state) => restoreStageLocation(state, destination, item.rootKey));
+          .update((state) => restoreStageLocation(state, rooted, item.rootKey, current.sessions, current.parents));
+        arrival = { ...(stageLocation(item.rootKey, state) ?? rooted), scrollTop: rooted.scrollTop };
       }
-      pendingScroll.current = { location: destination, epoch: epoch.current };
+      pendingScroll.current = { location: arrival, epoch: epoch.current };
       setRegisteredJump((n) => n + 1);
     });
   }
@@ -229,8 +234,15 @@ export function useStageNavigation(options: StageNavigationOptions) {
   const openWithSession = (sessionId: string, tab: import("../stage/tilingStore").WorkPaneTab) =>
     openSessionWithReview(live.current, sessionId, tab, navigateTop, manualUpdate, focusSlot);
   const openReviewHere = (expectedRoot: string, sessionId: string, tab: import("../stage/tilingStore").WorkPaneTab) => {
-    if (live.current.rootKey !== expectedRoot || !sessionAvailable(live.current.sessions.get(sessionId))) return;
-    manualUpdate((state) => openSessionReviewTab(state, expectedRoot, sessionId, tab));
+    const current = live.current;
+    const session = current.sessions.get(sessionId);
+    if (current.rootKey !== expectedRoot || !sessionAvailable(session)) return;
+    const owner = desktopRootKey(sessionId, current.parents);
+    if (owner !== sessionId && owner !== expectedRoot) {
+      void openWithSession(sessionId, tab).catch((error: Error) => documentNotice(error.message));
+      return;
+    }
+    manualUpdate((state) => openSessionReviewTab(state, expectedRoot, session, tab, current.parents));
     focusSlot(2);
   };
   return { navigation, pick, manualUpdate, focusPane, focusSlot, jump, cancelPending, openWithSession, openReviewHere };
@@ -277,14 +289,40 @@ async function openSessionWithReview(
   manualUpdate: (reduce: (state: TilingState) => TilingState) => void,
   focusSlot: (paneId: PaneSlotId) => void,
 ) {
-  if (!sessionAvailable(current.sessions.get(sessionId))) return false;
-  const open = (state: TilingState) => openSessionReviewTab(state, sessionId, sessionId, tab);
-  if (current.rootKey === sessionId) {
+  const session = current.sessions.get(sessionId);
+  if (!sessionAvailable(session)) return false;
+  const owner = desktopRootKey(sessionId, current.parents);
+  if (!sessionAvailable(current.sessions.get(owner))) return false;
+  const open = (state: TilingState) => openSessionReviewTab(state, owner, session, tab, current.parents);
+  if (current.rootKey === owner) {
     manualUpdate(open);
     focusSlot(2);
     return true;
   }
-  return navigateTop(sessionId, () => { current.getLayout(sessionId).update(open); });
+  return navigateTop(owner, () => { current.getLayout(owner).update(open); });
+}
+
+function pickStageRoute(
+  current: StageNavigationOptions,
+  key: string,
+  forceRoute: boolean,
+  manualUpdate: (reduce: (state: TilingState) => TilingState) => void,
+) {
+  const root = desktopRootKey(key, current.parents);
+  const child = current.sessions.get(key);
+  if (forceRoute || root === key || !child) {
+    current.pick(key);
+    return;
+  }
+  const selectChild = (state: TilingState) =>
+    uniqueVisibleSurfaces(showWorkTab(
+      state, state.focusedPaneId, stageSessionTab(state, child, root, current.parents),
+    ));
+  if (root === current.rootKey) manualUpdate(selectChild);
+  else {
+    current.getLayout(root).update(selectChild);
+    current.pick(root);
+  }
 }
 
 async function openAttentionSession(
@@ -296,7 +334,9 @@ async function openAttentionSession(
 ): Promise<boolean> {
   const session = current.sessions.get(sessionId);
   if (!sessionAvailable(session)) return false;
+  const owner = desktopRootKey(sessionId, current.parents);
   if (
+    (owner === sessionId || owner === current.rootKey) &&
     current.rootKey &&
     !standaloneStageKey(current.rootKey) &&
     !current.sessions.get(current.rootKey)?.system
@@ -310,7 +350,7 @@ async function openAttentionSession(
           showWorkTab(
             revealSlot(previous, slot),
             slot,
-            stageSessionTab(previous, session, rootKey),
+            stageSessionTab(previous, session, rootKey, current.parents),
           ),
         ),
       );
@@ -318,13 +358,13 @@ async function openAttentionSession(
       return true;
     }
   }
-  return navigateTop(sessionId, () => {
-    const store = current.getLayout(sessionId);
+  return navigateTop(owner, () => {
+    const store = current.getLayout(owner);
     store.update((state) =>
       showWorkTab(
-        initializeStage(state, sessionId),
+        initializeStage(state, owner),
         state.focusedPaneId,
-        sessionTab(sessionId, sessionId),
+        stageSessionTab(state, session, owner, current.parents),
       ),
     );
   });
@@ -341,7 +381,7 @@ function navigateJumplist(
   if (!from) return;
   cancelPending();
   const available = (candidate: JumpLocation) =>
-    locationAvailable(candidate, current.sessions, current.drafts, current.pinnedDocs);
+    locationAvailable(rootedStageLocation(candidate, current.parents), current.sessions, current.drafts, current.pinnedDocs);
   const result =
     direction === -1
       ? jumpBack(history.get(), from, available)

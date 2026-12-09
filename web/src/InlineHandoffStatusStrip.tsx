@@ -162,8 +162,8 @@ export function InlineHandoffStatusStrip({
               : `0 2px 10px ${cssTint(accent, 0.12)}, 0 1px 3px color-mix(in oklch, var(--cb-text-primary) 4%, transparent)`,
           ...(!isBlocked && {
             "&::after": bottomEdgeLoadingSx(
-              theme.palette.primary.main,
-              theme.palette.primary.light,
+              tokenVar("accent.solid"),
+              tokenVar("accent.solidHover"),
               dark,
             ),
           }),

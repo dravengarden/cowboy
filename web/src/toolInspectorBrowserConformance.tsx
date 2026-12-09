@@ -135,13 +135,13 @@ export async function verifyCollapsedShellPreviews(
       // Collapsed ToolCard replaces Done/Doing pills with a unified trailing
       // status icon slot (spinner / done check / error / warning) in fixed
       // geometry so transitions never shift text, while completed cards stay
-      // clean neutral paper and running cards keep the full-surface sheen.
+      // clean neutral paper and running cards keep the single bottom-edge sweep.
       check(scope.querySelectorAll(".MuiChip-root").length === 0, `${surface}: collapsed ToolCard should not spend row width on status pills`);
       const doingPaper = scope.querySelector<HTMLElement>('[data-preview-case="wrapped"] [data-tool-status="in_progress"]')!;
       check(doingPaper, `${surface}: missing data-tool-status=in_progress`);
       const doingAfter = getComputedStyle(doingPaper, "::after");
-      check(doingAfter.animationName !== "none", `${surface}: running ToolCard missing full-surface sheen animation`);
-      check(Number.parseFloat(doingAfter.height) > 20, `${surface}: running sheen should span full card background, not a thin bar`);
+      check(doingAfter.animationName !== "none", `${surface}: running ToolCard missing bottom-edge sweep animation`);
+      check(doingAfter.bottom === "0px" && Number.parseFloat(doingAfter.height) <= 16, `${surface}: running sweep must stay at the bottom edge`);
       const doingSpinner = doingPaper.querySelector<HTMLElement>('[data-tool-status-slot] [data-tool-status-glyph="in_progress"]');
       check(doingSpinner, `${surface}: running ToolCard missing trailing loading spinner`);
       if (surface === "mobile") {
@@ -153,7 +153,7 @@ export async function verifyCollapsedShellPreviews(
       check(doingPaper.querySelector('[role="button"]')?.getAttribute("aria-label")?.includes("Doing"), `${surface}: running ToolCard lost accessible Doing label`);
       const pendingPaper = scope.querySelector<HTMLElement>('[data-preview-case="pending"] [data-tool-status="pending"]')!;
       check(pendingPaper, `${surface}: missing data-tool-status=pending`);
-      check(getComputedStyle(pendingPaper, "::after").animationName !== "none", `${surface}: pending ToolCard missing full-surface sheen animation`);
+      check(getComputedStyle(pendingPaper, "::after").animationName !== "none", `${surface}: pending ToolCard missing bottom-edge sweep animation`);
       const pendingSpinner = pendingPaper.querySelector<HTMLElement>('[data-tool-status-slot] [data-tool-status-glyph="pending"]');
       check(pendingSpinner?.querySelector(".MuiCircularProgress-svg"), `${surface}: pending ToolCard missing trailing loading spinner`);
       check(scope.querySelector('[data-preview-case="long"] [data-tool-status-slot] [data-tool-status-glyph="failed"]'), `${surface}: failed ToolCard missing trailing alert glyph`);
@@ -176,8 +176,8 @@ export async function verifyCollapsedShellPreviews(
       check(longEl.scrollHeight > longEl.clientHeight + 2, `${surface}: long command did not clamp`);
       const iconRect = longWrap.querySelector("svg")!.getBoundingClientRect();
       const iconCenter = iconRect.top + iconRect.height / 2;
-      const firstLineCenter = longRect.top + lineHeight / 2;
-      check(Math.abs(iconCenter - firstLineCenter) < 4.5, `${surface}: leading icon drifted from first line`);
+      const titleRect = longWrap.querySelector("[data-tool-title]")!.getBoundingClientRect();
+      check(Math.abs(iconCenter - (titleRect.top + titleRect.height / 2)) < 4.5, `${surface}: leading icon drifted from the title`);
 
       const heredocEl = scope.querySelector<HTMLElement>('[data-preview-case="heredoc"] [data-shell-token="heredoc"]')!;
       check(heredocEl?.textContent?.includes("import json"), `${surface}: heredoc body missing`);
@@ -1036,3 +1036,5 @@ export async function runToolInspectorBrowserConformance(
     }
   }
 }
+
+export { mountToolDensityFixture } from "./tools/toolRowBrowserConformance";

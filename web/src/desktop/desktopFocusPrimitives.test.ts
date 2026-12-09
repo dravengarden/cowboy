@@ -477,8 +477,10 @@ test("Desktop transcript cards use the six-pixel control radius", async () => {
   expect(notice).toContain(radius);
   expect(notice).not.toContain("DESKTOP_SURFACE_RADIUS");
   expect(notice).toContain('"& > [data-cowboy-widget]": { my: 0, borderRadius: "inherit" }');
+  const toolRows = await readFile(new URL("../TranscriptItems.tsx", import.meta.url), "utf8");
+  expect(toolRows).toContain("borderRadius: grouped ? 0 : uiSize(UI_RADIUS.control)");
+  expect(toolRows).toMatch(/data-transcript-tool-run[\s\S]*?borderRadius: uiSize\(UI_RADIUS.control\)/);
   for (const [file, count] of [
-    ["../TranscriptItems.tsx", 1],
     ["../ThoughtCard.tsx", 1],
     ["../TaskRow.tsx", 2],
   ] as const) {

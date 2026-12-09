@@ -9,6 +9,7 @@ import { InAppRoot } from "./SessionFolderUi";
 import { ConfirmSheet } from "./Sheet";
 import { sessionFolderLocation } from "./sessionFolders";
 import { dayLabel, rowTitle, TrashItemDetails } from "./TrashItemDetails";
+import { sessionTrashSubject, subSessionLabel, trashedDescendantCount } from "./sessions/sessionChildGroups";
 import {
   DEFAULT_TRASH_RETENTION_DAYS,
   TRASH_RETENTION_CHOICES,
@@ -29,7 +30,7 @@ import {
 
 export { purgeTrashRow, restoreTrashRow, useTrashRetention };
 
-function trashDeleteConfirmationCopy(row: TrashRow): string {
+function trashDeleteConfirmationCopy(row: TrashRow, descendants: number): string {
   if (row.kind === "trash-folder") {
     return `The folder, its subfolders and the ${String(row.itemCount)} items inside are deleted now. This cannot be undone.`;
   }
@@ -37,12 +38,15 @@ function trashDeleteConfirmationCopy(row: TrashRow): string {
   if (row.kind === "trash-draft") {
     return "The draft and its recovery history are deleted now. This cannot be undone.";
   }
-  return "Its transcript, worktree and agent history are deleted now. This cannot be undone.";
+  return descendants > 0
+    ? `The session and its ${subSessionLabel(descendants)} are permanently deleted with their transcripts, worktrees and agent history. This cannot be undone.`
+    : "Its transcript, worktree and agent history are deleted now. This cannot be undone.";
 }
 
 function TrashItemSheetBody({
   row,
   confirming,
+  descendants,
   deadline,
   now,
   parentTrashed,
@@ -57,6 +61,7 @@ function TrashItemSheetBody({
 }: {
   row: TrashRow;
   confirming: boolean;
+  descendants: number;
   deadline: number | null;
   now: number;
   parentTrashed: boolean;
@@ -72,7 +77,7 @@ function TrashItemSheetBody({
   if (confirming) {
     return (
       <Typography variant="body2" color="text.secondary" sx={{ pb: 1 }}>
-        {trashDeleteConfirmationCopy(row)}
+        {trashDeleteConfirmationCopy(row, descendants)}
       </Typography>
     );
   }
@@ -231,13 +236,17 @@ export function TrashItemSheet({
         ),
       )
     : null;
+  const descendants = row.kind === "trash-session" ? trashedDescendantCount(row.session, tree.sessions) : 0;
+  const subject = row.kind === "trash-session"
+    ? sessionTrashSubject(row.session.title, descendants)
+    : `"${rowTitle(row)}"`;
   return (
     <InAppRoot>
       <ConfirmSheet
         portal={false}
         open
         onClose={onClose}
-        title={confirming ? `Delete "${rowTitle(row)}" permanently?` : rowTitle(row)}
+        title={confirming ? `Delete ${subject} permanently?` : rowTitle(row)}
         actions={
           <TrashItemSheetActions
             confirming={confirming}
@@ -253,6 +262,7 @@ export function TrashItemSheet({
         <TrashItemSheetBody
           row={row}
           confirming={confirming}
+          descendants={descendants}
           deadline={deadline}
           now={now}
           parentTrashed={parentTrashed}

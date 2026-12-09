@@ -1,8 +1,9 @@
+import { DeleteSweepOutlined } from "@mui/icons-material";
 import { ScrollEdges } from "@cowboy/app-shell";
 import { Box, Checkbox, FormControlLabel, Stack } from "@mui/material";
 import type { ManagedCallSummary } from "../../managedCalls";
 import { ConfirmSheet } from "../../Sheet";
-import { Action, Text, uiSize } from "../../ui";
+import { ChromeAction, Text, uiSize } from "../../ui";
 import { useDesktopCallCleanupController } from "./useDesktopCallCleanupController";
 
 export function DesktopCallCleanup({
@@ -26,9 +27,14 @@ export function DesktopCallCleanupView({
   const { selected, rows, busy } = controller;
   return (
     <Stack spacing={0.5} alignItems="flex-start">
-      <Action disabled={!controller.canOpen} onClick={controller.onOpen}>
-        Clear ended calls…
-      </Action>
+      <ChromeAction
+        label="Clear ended calls…"
+        text="Clear ended calls…"
+        icon={<DeleteSweepOutlined />}
+        opens
+        disabled={!controller.canOpen}
+        onClick={controller.onOpen}
+      />
       {controller.error && !controller.open ? (
         <Box role="alert">
           <Text role="caption" tone="error">

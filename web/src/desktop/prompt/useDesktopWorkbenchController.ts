@@ -17,6 +17,7 @@ import {
 } from "./useWorkbenchBufferState";
 import { usePromptCompanion } from "./usePromptCompanion";
 import { requestPromptStop } from "./usePromptSessionActions";
+import { desktopOverlayLayerActive } from "../desktopLayerFocusStore";
 import { usePromptImageActions } from "./usePromptImageActions";
 
 function useDeliveryRestore(
@@ -51,6 +52,7 @@ function useDeliveryRestore(
     const mark = generation.current;
     requestAnimationFrame(() => {
       if (
+        desktopOverlayLayerActive() ||
         !snap ||
         generation.current !== mark ||
         prevDeliveryAnchorRef.current ||

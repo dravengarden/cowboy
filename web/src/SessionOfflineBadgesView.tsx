@@ -27,7 +27,7 @@ export function SessionObligationBadgeView({
           gap: 0.25,
           alignItems: "center",
           flexShrink: 0,
-          color: "info.main",
+          color: "var(--cb-accent-fg)",
         }}
       >
         {/* Inline on the project line: sized by its caption, never taller.

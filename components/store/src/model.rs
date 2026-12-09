@@ -268,10 +268,19 @@ pub struct SessionMeta {
     /// setting and restored onto the projection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forked_from: Option<String>,
-    /// Sidebar projection of the existing delegation/creator settings; not
-    /// authorization ancestry or a managed-call parent.
+    /// Original sidebar relationship from delegation/creator settings; not
+    /// authorization ancestry or a managed-call parent. Presentation readers
+    /// use `sidebar_parent_id` when a hidden source has a live continuation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_session_id: Option<String>,
+    /// Presentation-only override of parent_session_id (or forked_from) for
+    /// a hidden parent continued by Replace. Never used for creator grants.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidebar_parent_id: Option<String>,
+    /// The explicit session Trash root that carried this row into Trash.
+    /// Absent for independent Trash moves and cleared on Restore.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trashed_with: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_relation: Option<SessionParentRelation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -659,6 +668,30 @@ pub fn local_machine_id() -> String {
 }
 
 impl SessionMeta {
+    /// Where a session's tools run. `machine_id` is only the runtime Machine: a
+    /// Claude runtime on OVH executes on Hawk through its binding. `None` for a
+    /// binding this Controller cannot read, which never widens authority.
+    #[must_use]
+    pub fn execution_machine(&self) -> Option<String> {
+        match &self.execution_binding {
+            Some(binding) if binding.is_colocated() => {
+                let colocated = binding.colocated()?;
+                (colocated.accepts_launch(
+                    &self.provider,
+                    &self.id,
+                    &self.provider_account_id,
+                    &self.cwd,
+                ) && colocated.pending.machine_id == self.machine_id)
+                    .then_some(colocated.pending.machine_id)
+            }
+            Some(binding) => binding
+                .decode()
+                .ok()
+                .map(|binding| binding.environment.machine_id),
+            None => Some(self.machine_id.clone()),
+        }
+    }
+
     /// Strip Controller-internal Provider behavior metadata before sending
     /// session metadata to product clients. Product clients never read this
     /// contract, while shipping it on every session inflates wire payloads.

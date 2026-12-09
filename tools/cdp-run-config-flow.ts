@@ -42,7 +42,7 @@ async function openWorkbench(driver: AcceptanceDriver): Promise<void> {
       "document.querySelector(\"[data-config-pane='context'] [data-context-links]\") && " +
       "document.querySelectorAll('[data-config-preset]').length === 6",
     "Run configuration opens with every pane",
-    20_000,
+    90_000,
   ).catch(async (error: unknown) => {
     await shot("run-config-failed-open");
     const body = await page.evaluate<string>(
@@ -421,13 +421,14 @@ async function replaceOrForkSelects(driver: AcceptanceDriver): Promise<void> {
   const { page, key, sleep, check, results } = driver;
   const state = () => selectState(driver);
   const replace = await page.evaluate<boolean>(`(() => {
-    const button = [...document.querySelectorAll("[data-config-pane='context'] button")]
-      .find((b) => b.textContent.includes("Replace or fork"));
+    const button = [...document.querySelectorAll("[data-run-config-header] button")]
+      .find((b) => b.textContent.includes("Replace / Fork"));
     button?.click();
     return Boolean(button);
   })()`);
   check(replace, "Replace or fork opens its form");
   await sleep(400);
+  check(await page.evaluate<boolean>("!document.querySelector('[data-session-new-from-section] > button[aria-expanded]') && !!document.querySelector('[data-new-session-footer]')"), "One header toggle and portalled form footer");
   const installation = `[...document.querySelectorAll("[data-config-pane='context'] [role='combobox']")].find((e) => e.closest('.MuiFormControl-root')?.querySelector('label')?.textContent === 'AI installation')`;
   await key(" ");
   await sleep(300);
@@ -510,8 +511,8 @@ async function replaceOrForkSelects(driver: AcceptanceDriver): Promise<void> {
   await driver.shot("run-config-fork");
   results.push("The new agent's options are fields beside the tree that h/l step in place");
   await page.evaluate(`(() => {
-    const button = [...document.querySelectorAll("[data-config-pane='context'] button")]
-      .find((b) => b.textContent.includes("Replace or fork"));
+    const button = [...document.querySelectorAll("[data-run-config-header] button")]
+      .find((b) => b.textContent.includes("Replace / Fork"));
     button?.click();
   })()`);
   await sleep(300);

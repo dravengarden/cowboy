@@ -279,7 +279,7 @@ function StatusLineStageSegments({ reading }: { reading: StatusLineStageReading 
           >
             <StatusSegment
               label={reading.prompt.label}
-              tone={reading.prompt.warning ? "warning" : "info"}
+              tone={reading.prompt.warning ? "warning" : "accent"}
             />
           </Box>
         </Tooltip>

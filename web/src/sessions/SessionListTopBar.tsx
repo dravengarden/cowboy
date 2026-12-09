@@ -1,6 +1,6 @@
 import { cssTint, tokenVar } from "../ui/themes/variables";
-import { Add } from "@mui/icons-material";
-import { Box, Button, ButtonBase, IconButton, Stack, Tooltip, Typography } from "@mui/material";
+import { Add, DriveFileMoveOutlined } from "@mui/icons-material";
+import { Box, Button, IconButton, Stack, Tooltip, Typography } from "@mui/material";
 import type React from "react";
 import { lazy, Suspense } from "react";
 import { createPortal } from "react-dom";
@@ -11,9 +11,12 @@ import { Kbd } from "../Kbd";
 import type { SessionMeta } from "../protocol";
 import { SessionAttentionMenu } from "../SessionAttention";
 import type { useSessionFoldControl } from "../SessionFoldControl";
-import { ShortcutKeycap } from "../ShortcutKeycap";
-import { UI_RADIUS, UI_TYPE, uiSize } from "../ui/tokens/designTokens";
-import { MovePickLabel, type MovePickSubject, SessionsSpotlight } from "./SessionListChrome";
+import { ChromeAction, Text } from "../ui";
+import { KeyLayerGate, KeyScope } from "../ui/primitives/KeyScope";
+import { DESKTOP_LEADER_FOCUS_ID, useDesktopFocusLayer } from "../desktop/desktopLayerFocusStore";
+import { useDesktopLeaderOptional } from "../desktop/commands/leaderContext";
+import { UI_BORDER, UI_ICON, UI_RADIUS, UI_TYPE, uiSize } from "../ui/tokens/designTokens";
+import { type MovePickSubject, SessionsSpotlight } from "./SessionListChrome";
 
 export const DesktopSessionShortcut = lazy(async () => {
   const module = await import("../desktop/DesktopSessionShortcut");
@@ -47,9 +50,6 @@ export interface SessionListTopBarProps {
   listRef: React.RefObject<HTMLUListElement | null>;
   movePicking: boolean;
   movePick: MovePickSubject | null;
-  movePrefix: string;
-  moveLabelOf: (folder: string | null) => string | undefined;
-  performMove: (folder: string | null) => void;
   pinned: boolean;
   fold: ReturnType<typeof useSessionFoldControl>;
   runFoldersAction: (action: string, rowKey: string | null) => void;
@@ -57,65 +57,55 @@ export interface SessionListTopBarProps {
   onPick: (id: string) => void;
 }
 
-function SessionMovePickBanner({
-  movePick,
-  movePrefix,
-  moveLabelOf,
-  performMove,
-}: {
-  movePick: MovePickSubject;
-  movePrefix: string;
-  moveLabelOf: (folder: string | null) => string | undefined;
-  performMove: (folder: string | null) => void;
-}): React.JSX.Element {
+export function SessionMovePickStrip({ movePick }: { movePick: MovePickSubject }) {
+  const leader = useDesktopLeaderOptional();
+  useDesktopFocusLayer(
+    {
+      id: DESKTOP_LEADER_FOCUS_ID,
+      kind: "leader",
+      label: "Move pick",
+      hints: [
+        { keys: "a–z", label: "File here" },
+        { keys: "⌫", label: "Clear" },
+        { keys: "Esc", label: "Cancel" },
+      ],
+    },
+    true,
+  );
   return (
-    <Box
-      role="status"
-      data-move-pick-banner
-      sx={{
-        mb: 0.75,
-        p: 1,
-        borderRadius: 1.25,
-        border: 1.5,
-        borderColor: "primary.main",
-        bgcolor: cssTint(tokenVar("accent.solid"), 0.1),
-      }}
-    >
-      <Typography variant="body2" noWrap sx={{ fontWeight: 700 }}>
-        Move “{movePick.title}” to…
-      </Typography>
-      {moveLabelOf(null) !== undefined && (
-        <ButtonBase
-          onPointerDown={(event): void => {
-            event.preventDefault();
-            performMove(null);
-          }}
+    <KeyLayerGate layerId={DESKTOP_LEADER_FOCUS_ID} live>
+      <KeyScope focused>
+        <Box
+          role="status"
+          data-move-pick-strip
           sx={{
-            mt: 0.75,
-            width: "100%",
-            justifyContent: "flex-start",
-            borderRadius: 1,
-            py: 0.25,
+            display: "flex",
+            alignItems: "center",
+            gap: uiSize(4),
+            height: uiSize(28),
+            boxSizing: "border-box",
+            px: uiSize(4),
+            minWidth: 0,
+            border: UI_BORDER.subtle,
+            borderRadius: uiSize(UI_RADIUS.control),
+            bgcolor: tokenVar("surface.panel"),
           }}
         >
-          <MovePickLabel label={moveLabelOf(null)!} typed={movePrefix} />
-          <Typography variant="body2" sx={{ fontWeight: 600 }}>
-            Top level
-          </Typography>
-        </ButtonBase>
-      )}
-      <Stack
-        direction="row"
-        alignItems="center"
-        spacing={0.75}
-        sx={{ mt: 0.75, color: "text.secondary" }}
-      >
-        <ShortcutKeycap keyLabel="Esc" availability="active" accent />
-        <Typography variant="caption">cancel</Typography>
-        <Box sx={{ flex: 1 }} />
-        <Typography variant="caption">press a folder’s letter</Typography>
-      </Stack>
-    </Box>
+          <DriveFileMoveOutlined sx={{ fontSize: UI_ICON.sm, color: tokenVar("text.muted") }} />
+          <Text truncate weight={400} sx={{ flex: 1, minWidth: 0, fontSize: UI_TYPE.base }}>
+            Move “{movePick.title}”
+          </Text>
+          <ChromeAction
+            label="Cancel"
+            text="Cancel"
+            icon={null}
+            shortcut="Esc"
+            appearance="ghost"
+            onClick={() => leader?.close()}
+          />
+        </Box>
+      </KeyScope>
+    </KeyLayerGate>
   );
 }
 
@@ -207,9 +197,6 @@ export function SessionListTopBar({
   listRef,
   movePicking,
   movePick,
-  movePrefix,
-  moveLabelOf,
-  performMove,
   pinned,
   fold,
   runFoldersAction,
@@ -224,43 +211,39 @@ export function SessionListTopBar({
           list below is what the sidebar is for. */}
       {desktopHeaderActions &&
         createPortal(
-          <Suspense fallback={null}>
-            {allowNewSession && (
-              <DesktopSidebarAction
-                data-desktop-new-session="true"
-                label="Create"
-                detail="Session or Folder · in the current directory"
-                shortcut={DESKTOP_SHORTCUTS.newSession}
-                disabled={movePicking}
-                onClick={(): void => runFoldersAction("newSession", null)}
-              >
-                <Add />
-              </DesktopSidebarAction>
-            )}
-            {fold.action && (
-              <DesktopSidebarAction
-                data-desktop-sessions-fold="true"
-                label={fold.label}
-                shortcut={DESKTOP_SHORTCUTS.sessionsFold}
-                disabled={movePicking}
-                onClick={fold.run}
-              >
-                {fold.icon}
-              </DesktopSidebarAction>
-            )}
-          </Suspense>,
+          movePicking && movePick ? (
+            <SessionMovePickStrip movePick={movePick} />
+          ) : (
+            <Suspense fallback={null}>
+              {allowNewSession && (
+                <DesktopSidebarAction
+                  data-desktop-new-session="true"
+                  label="Create"
+                  detail="Session or Folder · in the current directory"
+                  shortcut={DESKTOP_SHORTCUTS.newSession}
+                  disabled={movePicking}
+                  onClick={(): void => runFoldersAction("newSession", null)}
+                >
+                  <Add />
+                </DesktopSidebarAction>
+              )}
+              {fold.action && (
+                <DesktopSidebarAction
+                  data-desktop-sessions-fold="true"
+                  label={fold.label}
+                  shortcut={DESKTOP_SHORTCUTS.sessionsFold}
+                  disabled={movePicking}
+                  onClick={fold.run}
+                >
+                  {fold.icon}
+                </DesktopSidebarAction>
+              )}
+            </Suspense>
+          ),
           desktopHeaderActions,
         )}
-      {!mobileDrawer && (legacyControls || movePicking || pinned) && (
-        <Box sx={{ p: 1, ...(desktop && { py: 0.5 }) }}>
-          {movePicking && movePick && (
-            <SessionMovePickBanner
-              movePick={movePick}
-              movePrefix={movePrefix}
-              moveLabelOf={moveLabelOf}
-              performMove={performMove}
-            />
-          )}
+      {!mobileDrawer && (legacyControls || pinned) && (
+        <Box sx={{ p: 1, position: "relative", ...(desktop && { py: 0.5 }) }}>
           {legacyControls && (
             <Stack
               direction="row"
@@ -325,6 +308,20 @@ export function SessionListTopBar({
                 </Tooltip>
               )}
             </Stack>
+          )}
+          {desktop && legacyControls && movePicking && movePick && (
+            <Box
+              sx={{
+                position: "absolute",
+                inset: 0,
+                px: uiSize(4),
+                display: "flex",
+                alignItems: "center",
+                "& > *": { flex: 1 },
+              }}
+            >
+              <SessionMovePickStrip movePick={movePick} />
+            </Box>
           )}
           {desktop && pinned && <SessionListReorderBanner />}
         </Box>

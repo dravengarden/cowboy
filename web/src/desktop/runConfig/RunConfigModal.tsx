@@ -1,5 +1,5 @@
 import { BoltRounded, ForkRightOutlined } from "@mui/icons-material";
-import { Box, ButtonBase, Dialog, Typography } from "@mui/material";
+import { Box, Dialog, Typography } from "@mui/material";
 import { type ReactNode, type RefObject, useId } from "react";
 import { MOD_LABEL, ENTER_LABEL } from "../../platform";
 import {
@@ -35,6 +35,7 @@ interface RunConfigHeaderProps {
   cacheSummary?: string | undefined;
   cacheOpen?: boolean | undefined;
   onToggleCache?: (() => void) | undefined;
+  replaceOpen?: boolean | undefined;
   onReplace?: (() => void) | undefined;
   replaceDisabled?: boolean | undefined;
   replaceShortcutActive?: boolean | undefined;
@@ -55,6 +56,7 @@ export function RunConfigHeader({
   cacheOpen,
   onToggleCache,
   onReplace,
+  replaceOpen,
   replaceDisabled,
   replaceShortcutActive = true,
   forkOnly,
@@ -83,7 +85,7 @@ export function RunConfigHeader({
         borderBottom: `1px solid ${tokenVar("border.subtle")}`,
       }}
     >
-      <Box sx={{ flex: "1 1 220px", minWidth: 0 }}>
+      <Box sx={{ flex: `1 1 ${uiSize(220)}`, minWidth: 0 }}>
         <Typography
           id={titleId}
           noWrap
@@ -114,30 +116,10 @@ export function RunConfigHeader({
         }}
       >
         {onToggleCache && (
-          <ButtonBase
-            data-run-config-cache-summary
-            aria-label={cacheSummary ? `Prompt cache · ${cacheSummary}` : "Prompt cache"}
-            aria-expanded={cacheOpen ?? false}
-            title="Show prompt cache details and settings"
-            onClick={onToggleCache}
-            sx={{
-              gap: uiSize(4),
-              minHeight: uiSize(24),
-              px: uiSize(6),
-              borderRadius: `${UI_RADIUS.control}px`,
-              border: `1px solid ${tokenVar(cacheOpen ? "accent.border" : "border.subtle")}`,
-              bgcolor: tokenVar(cacheOpen ? "accent.bg" : "surface.panel"),
-              color: tokenVar("text.secondary"),
-              fontSize: UI_TYPE.xs,
-              textAlign: "left",
-              "&:hover": { bgcolor: tokenVar("element.hover") },
-            }}
-          >
-            <BoltRounded
-              sx={{ ...smallIcon, color: tokenVar("status.warning.fg"), flexShrink: 0 }}
-            />
-            {cacheSummary ?? "Prompt cache"}
-          </ButtonBase>
+          <ChromeAction label={cacheSummary ? `Prompt cache · ${cacheSummary}` : "Prompt cache"}
+            icon={<BoltRounded sx={{ ...smallIcon, color: tokenVar("status.warning.fg") }} />}
+            text={cacheSummary ?? "Prompt cache"} active={cacheOpen} dropdown={cacheOpen ? "open" : true}
+            popup={{ id: "run-config-cache-details", open: !!cacheOpen }} onClick={onToggleCache} />
         )}
         {onReplace && (
           <ChromeAction
@@ -145,6 +127,9 @@ export function RunConfigHeader({
             icon={<ForkRightOutlined sx={smallIcon} />}
             text={forkOnly ? "Fork" : "Replace / Fork"}
             shortcut="R"
+            active={replaceOpen}
+            dropdown={replaceOpen ? "open" : true}
+            popup={{ id: "run-config-replace-editor", open: !!replaceOpen }}
             disabled={replaceDisabled}
             inScope={replaceShortcutActive}
             onClick={onReplace}

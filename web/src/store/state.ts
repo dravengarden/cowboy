@@ -612,6 +612,10 @@ export function currentSessions(): readonly SessionMeta[] {
   return rt.state.sessions;
 }
 
+export function currentSessionFolders(): SessionFoldersValue {
+  return rt.state.sessionFolders;
+}
+
 /** Subscribe to one stable slice instead of re-rendering for every unrelated
  * store mutation. `getSnapshot` keeps the previous reference when the selected
  * value passes the supplied equality check, as required by

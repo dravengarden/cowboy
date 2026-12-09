@@ -844,7 +844,7 @@ pub async fn handle_command(
         Inbound::TrashItems {
             session_ids,
             folder_ids,
-        } => session_trash::trash(state, principal, folder_ids, session_ids).await,
+        } => session_trash::trash_as(state, principal, caller, folder_ids, session_ids).await,
         _ => {
             return handle_synchronous_command(
                 state,
@@ -934,15 +934,15 @@ fn handle_synchronous_command(
                 option_id,
             },
         ),
-        Inbound::DeleteSession { session_id } => session_trash::delete_now(state, &session_id),
+        Inbound::DeleteSession { session_id } => session_trash::delete_as(state, &session_id, caller),
         Inbound::RestoreItems {
             session_ids,
             folder_ids,
-        } => session_trash::restore(state, principal, &folder_ids, &session_ids),
+        } => session_trash::restore_as(state, principal, caller, &folder_ids, &session_ids),
         Inbound::PurgeItems {
             session_ids,
             folder_ids,
-        } => session_trash::purge(state, principal, &folder_ids, &session_ids),
+        } => session_trash::purge(state, principal, caller, &folder_ids, &session_ids),
         Inbound::RenameSession { session_id, title } => {
             // Empty title is a UI bug; reject server-side so the toast lands.
             crate::core::Hub::clean_title(&title).map(|title| {

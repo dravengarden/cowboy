@@ -217,7 +217,7 @@ export function useBrowserConfirm(
       )}
       {(confirm?.kind === "hibernate" || confirm?.kind === "restart") &&
         sharedHibernateNote(shared, confirm.kind) && (
-          <Typography variant="body2" color="secondary.main" data-shared-confirm-note>
+          <Typography variant="body2" color="var(--cb-accent-fg)" data-shared-confirm-note>
             {sharedHibernateNote(shared, confirm.kind)}
           </Typography>
         )}

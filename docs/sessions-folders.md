@@ -601,6 +601,39 @@ run (execution environment stop, then the 3-day storage purge).
   creation prompt, transcript, folder placement and failure notice survive;
   the queue cannot run in Trash. Explicit Restore suppresses cleanup from
   the same failure until a new launch attempt.
+- The ordinary sidebar relationship uses delegation planner, creator or
+  spawn ancestry, falling back to fork ancestry. When that original parent is
+  hidden (in Trash, closing, or already purged), its children fold under the
+  newest live same-owner Replace continuation, across any number of retired
+  or purged intermediates whose Replace links are recorded. A live original
+  parent always wins, and forking a source keeps its existing children with it. `SessionMeta.sidebar_parent_id` is the
+  presentation-only override; `parent_session_id`, `forked_from`, delegation
+  contracts, creator grants and actual folder placement are unchanged.
+  The Controller re-projects the relationships on hydration, continuation,
+  retirement, restore and purge, and refreshes both roots' child inputs.
+- Explicit session Trash takes its ordinary sidebar descendants (including
+  nested ones) atomically, using that same effective-parent relationship.
+  Detached groups stay separate from their former parent (their own children
+  still fold under them). Separately filed rows, other owners, managed call
+  children, orchestrated children and Trigger runs are excluded. A working descendant
+  refuses the whole move and is named in the error. Managed calls retain
+  their existing lifecycle: an active call can refuse its parent's Trash,
+  but a settled call's child is not moved into the sidebar Trash batch.
+  Replace retirement, cancelled continuation cleanup and automatic retirement
+  move only the retired session; its live children are not cascaded.
+- Each child carried by an explicit session Trash records
+  `session_trashed_with:<child>` (the batch's root ID and Trash epoch) in the same transaction
+  as its Trash state. Overlapping selections share the outermost selected
+  root. Restore of the root restores its remaining batch, including Undo.
+  Restoring a child independently clears its membership, and an independent
+  later Trash does not rejoin the batch, even at the same timestamp. A
+  mismatching epoch rejects stale membership after a rollback to a Controller
+  that did not know the key; timestamps alone never establish membership.
+  Permanent deletion of a trashed root (including retention) claims and
+  deletes its remaining members through the normal session stop lifecycle.
+  A live session whose permanent deletion bypasses Trash is still a
+  single-session deletion. A failed remote stop retains the affected session
+  for retry, as with ordinary deletion.
 - Moving a folder to Trash takes every live folder below it and every session
   filed anywhere in it, atomically, and pins each one to its folder so a
   later project rebinding cannot scatter the structure. All-or-nothing: one
@@ -648,10 +681,10 @@ who delete heavily can shorten it to 1, 3, 7 or 14 days; 365 is the maximum.
 
 | WebSocket `type` | Agent API | Effect |
 |---|---|---|
-| `trash_items {session_ids, folder_ids}` | `sessions.trash` | Move to Trash; viewers refused; an agent may not trash its own session |
+| `trash_items {session_ids, folder_ids}` | `sessions.trash` | Move to Trash; explicit session roots carry their sidebar descendants; viewers refused; an agent may not trash its own session |
 | `restore_items {session_ids, folder_ids}` | `sessions.restore` | Restore as above |
 | `purge_items {session_ids, folder_ids}` | `sessions.purge` | Delete items already in Trash now; a folder takes its trashed contents |
-| `delete_session {session_id}` | `sessions.delete` | Unchanged permanent delete, used by Trash and retention |
+| `delete_session {session_id}` | `sessions.delete` | Permanent delete; a trashed root takes its still-trashed cascade members |
 
 Retention is `preferences.update` with scope `trash`.
 
@@ -676,8 +709,12 @@ Retention is `preferences.update` with scope `trash`.
   archived session unsent draft, and **Delete permanently…** behind a second
   confirmation. The Trash kebab offers the retention picker and **Empty
   Trash…** (covering sessions, folders, and Drafts), also behind confirmation.
-- Deleting an idle session needs no confirmation: it moves to Trash at once
-  and the snackbar offers **Undo**. A working session asks first (see above).
+- Desktop always confirms session deletion; Mobile also confirms when the
+  session is working or has sidebar descendants, and otherwise keeps the
+  immediate reversible Trash action. The confirmation names the session and
+  the number of sub-sessions moving with it. A session in Trash shows its
+  remaining cascade count in the permanent-delete confirmation. **Undo**
+  restores the whole original batch via its root.
 - Deleting a folder lists every session and Draft inside, all checked. The
   primary action names the outcome ("Move to Trash", "Trash 3, keep 2").
   Unchecking an item keeps it: it moves to the folder's parent before the

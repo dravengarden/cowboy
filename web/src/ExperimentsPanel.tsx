@@ -62,7 +62,7 @@ function ExperimentListRow({
               key={arm.id}
               sx={{
                 width: `${arm.weight_bps / 100}%`,
-                bgcolor: idx === 0 ? "text.secondary" : idx === 1 ? "primary.main" : "secondary.main",
+                bgcolor: idx === 0 ? "text.secondary" : idx === 1 ? "primary.main" : "var(--cb-accent-fg)",
               }}
             />
           ))}

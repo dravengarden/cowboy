@@ -17,6 +17,8 @@ export type KeycapSurface = "default" | "onSolid";
 export interface KeycapProps {
   /** Key sequence displayed inside the machined cap, e.g. `␣V`, `⌘K`, `gt`. */
   keys: string;
+  /** Already typed characters in a scoped two-key pick. */
+  typedLength?: number | undefined;
   state?: KeycapState | undefined;
   size?: "xs" | "sm" | undefined;
   surface?: KeycapSurface | undefined;
@@ -128,6 +130,15 @@ function KeyLabel({
       </>
     );
   }
+  if (typedLength > 0 && !keys.includes("␣"))
+    return (
+      <>
+        <Box component="span" sx={{ opacity: 0.42 }}>
+          {keys.slice(0, typedLength)}
+        </Box>
+        {keys.slice(typedLength)}
+      </>
+    );
   if (!keys.includes("␣")) return <>{keys}</>;
   const parts = keys.split("␣");
   return (
@@ -179,6 +190,7 @@ export function projectKeycapTarget(cap: HTMLElement): (() => void) | undefined 
  */
 export function Keycap({
   keys,
+  typedLength = 0,
   state = "available",
   size = "sm",
   surface = "default",
@@ -287,7 +299,10 @@ export function Keycap({
         ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
       ]}
     >
-      <KeyLabel keys={keys} typedLength={spot.reach === "reachable" ? spot.typedLength : 0} />
+      <KeyLabel
+        keys={keys}
+        typedLength={spot.reach === "reachable" ? spot.typedLength : typedLength}
+      />
     </Box>
   );
 }

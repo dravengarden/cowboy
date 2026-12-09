@@ -36,7 +36,7 @@ export function CapacityMeter({
   total,
   format = (n) => n.toLocaleString(),
   detail,
-  tone = "info",
+  tone = "primary",
   totalLabel,
   emptyLabel = "Not reported",
 }: {

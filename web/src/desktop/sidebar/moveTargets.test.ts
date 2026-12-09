@@ -1,22 +1,78 @@
 import { test } from "bun:test";
 import assert from "node:assert/strict";
-import { navigatorMoveTargets } from "./moveTargets";
+import { desktopPickLabels } from "../commands/sessionJump";
+import { computeMoveTargets, movePickKeyIntent } from "../../sessions/movePickTargets";
+import { sidebarFixtureData } from "../../sessions/desktopSidebar.fixture";
+import { buildSessionTree } from "../../sessionTree";
 
-test("folders and tab gaps share a single prefix-free label pool", () => {
-  const folders = [null, ...Array.from({ length: 24 }, (_, i) => String(i))];
-  const tabs = ["a", "b"].map((key) => ({ key, pinned: false, preview: false }));
-  const targets = navigatorMoveTargets(folders, tabs, true);
-  assert.equal(targets.folderTargets.length, 25);
-  assert.equal(targets.tabTargets.length, 3);
-  assert.deepEqual(
-    targets.tabTargets.map((target) => target.before),
-    ["a", "b", null],
+test("folder labels use home-row priority and remain prefix-free past 26 destinations", () => {
+  assert.deepEqual(desktopPickLabels(3), ["a", "s", "d"]);
+  assert.equal(
+    desktopPickLabels(26).every((label) => label.length === 1),
+    true,
   );
-  assert.equal(new Set(targets.labels).size, 28);
-  for (const label of targets.labels)
+  const labels = desktopPickLabels(28);
+  assert.equal(new Set(labels).size, 28);
+  assert.deepEqual(labels.slice(0, 3), ["aa", "as", "ad"]);
+  for (const label of labels)
     assert.equal(
-      targets.labels.some((other) => other !== label && other.startsWith(label)),
+      labels.some((other) => other !== label && other.startsWith(label)),
       false,
     );
-  assert.equal(navigatorMoveTargets(folders, tabs, false).tabTargets.length, 0);
+});
+
+test("Move pick labels root and folders only, omitting the current folder and cycles", () => {
+  const { sessions, folders, draft } = sidebarFixtureData();
+  const tree = buildSessionTree(sessions, folders, new Set(), [draft]);
+  const base = {
+    movePicking: true,
+    sessionFolders: folders,
+    drafts: [draft],
+    tree,
+    listRows: tree.rows,
+  };
+  assert.deepEqual(
+    computeMoveTargets({
+      ...base,
+      movePick: { kind: "session", id: "sidebar-parent", key: "sidebar-parent", title: "Cardea" },
+    }),
+    [
+      { folder: null, label: "a" },
+      { folder: "sidebar-release", label: "s" },
+    ],
+  );
+  assert.deepEqual(
+    computeMoveTargets({
+      ...base,
+      movePick: {
+        kind: "folder",
+        id: "sidebar-cardea",
+        key: "folder:sidebar-cardea",
+        title: "Cardea",
+      },
+    }),
+    [],
+  );
+  assert.deepEqual(
+    computeMoveTargets({
+      ...base,
+      movePick: { kind: "draft", id: draft.id, key: `draft:${draft.id}`, title: draft.title },
+    }),
+    [
+      { folder: null, label: "a" },
+      { folder: "sidebar-release", label: "s" },
+    ],
+  );
+});
+
+test("a half-pair is cleared with Backspace and unrelated keys cannot file an item", () => {
+  const targets = [
+    { folder: null, label: "aa" },
+    { folder: "release", label: "as" },
+  ];
+  assert.deepEqual(movePickKeyIntent(targets, "", "A"), { kind: "pending", prefix: "a" });
+  assert.deepEqual(movePickKeyIntent(targets, "a", "q"), { kind: "pending", prefix: "a" });
+  assert.deepEqual(movePickKeyIntent(targets, "a", "Backspace"), { kind: "pending", prefix: "" });
+  assert.deepEqual(movePickKeyIntent(targets, "a", "s"), { kind: "choose", folder: "release" });
+  assert.deepEqual(movePickKeyIntent(targets, "a", "a"), { kind: "choose", folder: null });
 });

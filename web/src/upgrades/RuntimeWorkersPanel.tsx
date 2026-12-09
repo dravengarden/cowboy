@@ -115,8 +115,8 @@ function TrailingSessionCard({
           {row.from_version} → {row.to_version}
         </Text>
         <Stack direction="row" wrap gap="xs">
-          {row.when_idle && <StatusBadge label="When idle" tone="info" />}
-          {row.on_open && <StatusBadge label="On open" tone="info" />}
+          {row.when_idle && <StatusBadge label="When idle" tone="neutral" />}
+          {row.on_open && <StatusBadge label="On open" tone="neutral" />}
         </Stack>
         <CopyUpgradeButton
           target={{
@@ -148,7 +148,7 @@ function WebClientBundle({ status }: { status: WebBundleStatus }) {
       <UpgradeCard>
         <Stack direction="row" wrap gap="xs" align="center">
           <StatusBadge label={workerLabel[status.worker]} tone="neutral" />
-          {status.availableVersion && <StatusBadge label="New bundle detected" tone="info" />}
+          {status.availableVersion && <StatusBadge label="New bundle detected" tone="warning" />}
         </Stack>
         <Fact label="Loaded bundle" mono>
           {status.loadedVersion ?? "Not reported"}

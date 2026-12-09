@@ -31,7 +31,8 @@ test("native timer result shows summary, prompt, outcome and unavailable control
   assert.match(html, /Check build/);
   assert.match(html, /Not reporting \(stale\)/);
   assert.equal(html.match(/Timer finished/g)?.length, 1);
-  assert.match(html, /Observed from the native agent; live output and remote stop are unavailable here\./);
+  assert.match(html, /native · no live output/);
+  assert.doesNotMatch(html, /data-task-detail-stop/);
   assert.match(html, /Quote to Prompt/);
 });
 
@@ -40,5 +41,13 @@ test("observed summary reflects kind, freshness and stop capability", () => {
   assert.match(html, /data-task-observed-summary/);
   assert.match(html, /Background daemon/);
   assert.match(html, /Unreported/);
-  assert.doesNotMatch(html, /remote stop are unavailable/);
+  assert.match(html, /data-task-detail-stop/);
+});
+
+test("native command shows actual summary, full command and no invented output", () => {
+  const html = renderObserved({task_kind: "command", command_preview: "export PATH=/bin:$PATH\nset -euo pipefail\ncd /work\nmake test"});
+  assert.match(html, /make test/);
+  assert.match(html, /export PATH=/);
+  assert.match(html, /Task id/);
+  assert.doesNotMatch(html, /data-background-output-tail|data-task-detail-stop/);
 });

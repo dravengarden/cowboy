@@ -506,6 +506,11 @@ fn read_snapshot(
             Some(WatchView {
                 row,
                 preset: preset_for(&target),
+                provider: target.provider.clone(),
+                model: config_text(hub, &target.id, "model"),
+                reasoning: ["reasoning_effort", "effort", "thought_level"]
+                    .iter()
+                    .find_map(|id| config_text(hub, &target.id, id)),
             })
         })
         .collect();
@@ -577,6 +582,15 @@ struct WatchView {
     #[serde(flatten)]
     row: Row,
     preset: Option<String>,
+    provider: String,
+    model: Option<String>,
+    reasoning: Option<String>,
+}
+
+fn config_text(hub: &Hub, session: &str, id: &str) -> Option<String> {
+    hub.current_config_value(session, id)?
+        .as_str()
+        .map(str::to_owned)
 }
 
 fn preset_for(state: &AppState, target: &SessionMeta) -> Option<String> {
@@ -1281,6 +1295,10 @@ mod tests {
         let hub = Hub::new();
         create(&hub, "planner", "alice", None);
         create(&hub, "executor", "alice", None);
+        hub.set_config_preference("executor", "model".into(), json!("sol-6-2"))
+            .unwrap();
+        hub.set_config_preference("executor", "reasoning_effort".into(), json!("max"))
+            .unwrap();
         create(&hub, "other", "bob", None);
         create(
             &hub,
@@ -1323,6 +1341,12 @@ mod tests {
         assert_eq!(watches.len(), 1);
         assert_eq!(watches[0]["target"], "executor");
         assert_eq!(watches[0]["state"], "queued");
+        assert_eq!(
+            watches[0]["provider"],
+            hub.session_info("executor").unwrap().meta.provider
+        );
+        assert_eq!(watches[0]["model"], "sol-6-2");
+        assert_eq!(watches[0]["reasoning"], "max");
         assert_eq!(watches[0]["inputs"], json!([]));
 
         // Even an owner-role principal cannot redirect a notification into

@@ -327,17 +327,17 @@ function CodeBlock({
             fontWeight: 540,
           },
           "& .token.dsl-regex-expression": {
-            boxShadow: `inset 0 -1px ${colors.status.info.border}`,
+            boxShadow: `inset 0 -1px ${colors.accent.border}`,
           },
           "& .token.dsl-sed-expression": {
             boxShadow: `inset 0 -1px ${colors.status.warning.border}`,
           },
           "& .token.shell-origin": {
             display: "inline-block",
-            color: colors.status.info.fg,
-            backgroundColor: colors.status.info.bg,
+            color: colors.accent.fg,
+            backgroundColor: colors.accent.bg,
             border: "1px solid",
-            borderColor: colors.status.info.border,
+            borderColor: colors.accent.border,
             borderRadius: "0.34em",
             paddingInline: "0.32em",
             fontSize: "0.86em",

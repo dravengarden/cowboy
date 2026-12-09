@@ -1,6 +1,7 @@
-import { knownPinnedDoc, useSessionPinnedDocs } from "../../pinnedDocs/library";
+import { knownPinnedDoc, useSessionPinnedDocs, useSessionPinnedDocLists } from "../../pinnedDocs/library";
 import { showSessionReview } from "./usePinnedStageRoutes";
 import { pinnedReviewTab } from "./stageModel";
+import { toolOnlyTask } from "../../backgroundWorkModel";
 import {
   AddRounded,
   CodeOutlined,
@@ -9,7 +10,7 @@ import {
   GroupsOutlined,
 } from "@mui/icons-material";
 import { Box, Stack } from "@mui/material";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, type Ref } from "react";
 import {
   ChromeAction,
   ChoiceMenu,
@@ -22,6 +23,7 @@ import {
   useUiTokens,
 } from "../../ui";
 import { ProviderIcon } from "../../ProviderIcon";
+import { isManagedChild } from "../../managedCalls";
 import type { SessionMeta } from "../../protocol";
 import type { PaneSlot, WorkPaneTab } from "../stage/tilingStore";
 import {
@@ -86,10 +88,16 @@ function WorkTabPicker({ pane }: { pane: PaneSlot }) {
   const agents = useAgentsGroup();
   const root = stage.root;
   const pins = useSessionPinnedDocs(root?.id);
+  const selectedSession = activeTab(stage.state, pane.id)?.surface.sessionId;
+  const childPins = useSessionPinnedDocs(selectedSession !== root?.id ? selectedSession : undefined);
   if (!root) return null;
   const tabs: WorkPaneTab[] = [
     mainTab(root.id),
-    ...pins.docs.filter((doc) => doc.status === "active" && doc.trashed_at_ms == null).map((doc) => pinnedReviewTab(doc.id, root.id)),
+    ...[...pins.docs, ...childPins.docs].flatMap((doc) =>
+      doc.session_id && doc.status === "active" && doc.trashed_at_ms == null
+        ? [pinnedReviewTab(doc.id, doc.session_id)]
+        : [],
+    ),
     { id: "plan", surface: { kind: "plan", itemId: "plan", sessionId: root.id } },
     { id: "review", surface: { kind: "review", itemId: "code", sessionId: root.id } },
     { id: "artifacts", surface: { kind: "artifact", itemId: "workspace", sessionId: root.id } },
@@ -100,6 +108,8 @@ function WorkTabPicker({ pane }: { pane: PaneSlot }) {
         (session) =>
           sessionAvailable(session) &&
           session.id !== root.id &&
+          !stage.parents.has(session.id) &&
+          !isManagedChild(session) &&
           !agents.rows.some((agent) => agent.sessionId === session.id),
       )
       .map((session) => sessionTab(session.id, root.id)),
@@ -131,7 +141,7 @@ function WorkTabPicker({ pane }: { pane: PaneSlot }) {
       options={options}
       onChange={(id) => {
         const tab = tabs.find((candidate) => candidate.id === id);
-        if (tab?.surface.kind === "pinned_doc") showSessionReview(stage, root.id, tab);
+        if (tab?.surface.kind === "pinned_doc") showSessionReview(stage, tab.surface.sessionId ?? root.id, tab);
         else if (tab) stage.showTab(pane.id, tab);
         stage.setNewTabPane(null);
       }}
@@ -210,6 +220,7 @@ function MainWorkTab({
       <ChromeAction
         label={`Main conversation · ${root.title}`}
         icon={mark}
+        text="Main"
         shortcut="␣C"
         active={active}
         inScope={stage.state.focusedPaneId === pane.id}
@@ -222,15 +233,27 @@ function MainWorkTab({
 function OpenWorkTabs({ pane, tabs }: { pane: PaneSlot; tabs: readonly WorkPaneTab[] }) {
   const stage = useDesktopStage();
   const agents = useAgentsGroup();
-  useSessionPinnedDocs(stage.root?.id);
+  useSessionPinnedDocLists(tabs.flatMap(({ surface }) =>
+    surface.kind === "pinned_doc" && surface.sessionId ? [surface.sessionId] : [],
+  ));
   const current = activeTab(stage.state, pane.id);
-  const items: TabStripItem[] = tabs.map((tab) => ({
-    id: tab.id,
-    label: labelForTab(tab, stage, agents),
-    icon: tabIcon(tab.surface.kind),
-    closable: true,
-    pinned: tab.id.startsWith(PINNED_AGENT_PREFIX),
-  }));
+  const items: TabStripItem[] = tabs.map((tab) => {
+    const row = agents.all.find((agent) => agent.key === childKeyOf(tab));
+    return {
+      id: tab.id,
+      label: labelForTab(tab, stage, agents),
+      icon: row ? (
+        <ProviderIcon provider={row.provider ?? "unknown"} providerVersion={row.providerVersion} providerDigest={row.providerDigest} />
+      ) : tabIcon(tab.surface.kind),
+      ...(row && {
+        badge: row.section === "needs" ? "Interrupted" : row.section === "running" ? "Running" : row.section === "failed" ? "Failed" : "Done",
+        badgeTone: row.section === "needs" ? "warning" as const : row.section === "failed" ? "error" as const : row.section === "running" ? "accent" as const : "success" as const,
+        running: row.section === "running",
+      }),
+      closable: true,
+      pinned: tab.id.startsWith(PINNED_AGENT_PREFIX),
+    };
+  });
   if (!items.length) return null;
   return (
     <TabStrip
@@ -262,16 +285,31 @@ function OpenWorkTabs({ pane, tabs }: { pane: PaneSlot; tabs: readonly WorkPaneT
  * and tight split panes fold secondary window controls as a whole. */
 export function DesktopWorkTabStrip({ pane }: { pane: PaneSlot }) {
   const stage = useDesktopStage();
-  const tokens = useUiTokens();
   const { ref, width } = useWorkStripWidth(stage.geometry.scale);
+  return <WorkTabStripContent pane={pane} width={width} stripRef={ref} />;
+}
+
+/** Width-driven view, also used by the deterministic strip invariant tests. */
+export function WorkTabStripContent({ pane, width, stripRef }: {
+  pane: PaneSlot;
+  width: number;
+  stripRef?: Ref<HTMLDivElement>;
+}) {
+  const stage = useDesktopStage();
+  const tokens = useUiTokens();
   const current = activeTab(stage.state, pane.id);
   const tabs = pane.tabs.filter(
     (tab) => tab.id !== MAIN_TAB && !tab.id.startsWith(AGENT_TAB_PREFIX),
   );
+  const agents = useAgentsGroup();
+  const isToolTab = (tab: WorkPaneTab) => {
+    const task = tab.surface.kind === "tasks" && tab.surface.sessionId === agents.parentId ? agents.background.byKey.get(tab.surface.itemId) : undefined;
+    return !!task && toolOnlyTask(task);
+  };
   const pinned = stage.state.slots.flatMap((slot) =>
-    slot.tabs.filter((tab) => tab.id.startsWith(PINNED_AGENT_PREFIX)),
+    slot.tabs.filter((tab) => tab.id.startsWith(PINNED_AGENT_PREFIX) && !isToolTab(tab)),
   );
-  const unique = [...new Map([...tabs, ...pinned].map((tab) => [tab.id, tab])).values()];
+  const unique = [...new Map([...tabs.filter(tab => !isToolTab(tab)), ...pinned].map((tab) => [tab.id, tab])).values()];
   const pinnedKeys = new Set(pinned.map((tab) => tab.id.slice(PINNED_AGENT_PREFIX.length)));
   const tabFloor = unique.length > 1 ? 194 : unique.length ? 132 : 0;
   const compact = width - tabFloor < 520;
@@ -286,7 +324,7 @@ export function DesktopWorkTabStrip({ pane }: { pane: PaneSlot }) {
   if (!root) return null;
   return (
     <Stack
-      ref={ref}
+      ref={stripRef}
       data-desktop-pane-header
       data-cockpit-pane-header={pane.id}
       data-cockpit-work-tabs={pane.id}
@@ -321,8 +359,12 @@ export function DesktopWorkTabStrip({ pane }: { pane: PaneSlot }) {
         }),
       }}
     >
-      <PaneHeaderBadge pane={pane} />
-      <MainWorkTab pane={pane} root={root} active={current?.id === MAIN_TAB} />
+      <Stack direction="row" alignItems="center" gap={uiSize(compact ? 2 : 4)}
+        data-main-work-tab
+        sx={{ position: "sticky", left: 0, zIndex: 1, flexShrink: 0, bgcolor: tokens.surface.subtle }}>
+        <PaneHeaderBadge pane={pane} />
+        <MainWorkTab pane={pane} root={root} active={current?.id === MAIN_TAB} />
+      </Stack>
       {!root.system && (
         <>
           <OpenWorkTabs pane={pane} tabs={unique} />

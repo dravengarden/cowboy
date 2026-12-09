@@ -101,7 +101,7 @@ try {
   await press("s", "KeyS", 83);
   await press("m", "KeyM", 77);
   await waitFor(
-    "document.querySelector('[data-move-pick-banner]') && document.querySelector('[data-desktop-move-spotlight]') && document.querySelector('[data-move-pick-label]')",
+    "document.querySelector('[data-move-pick-strip]') && document.querySelector('[data-desktop-move-spotlight]') && document.querySelector('[data-move-pick-label]')",
     "␣SM starts Move pick",
   );
   await new Promise((resolve) => setTimeout(resolve, 250));
@@ -111,7 +111,7 @@ try {
     Uint8Array.from(atob(pick.data), (c) => c.charCodeAt(0)),
   );
   await press("Escape", "Escape", 27);
-  await waitFor("!document.querySelector('[data-move-pick-banner]')", "Esc leaves Move pick");
+  await waitFor("!document.querySelector('[data-move-pick-strip]')", "Esc leaves Move pick");
   console.log(JSON.stringify({ move_pick: "ok" }));
   // A wide viewport exposes all three regions (L82 may auto-fold the
   // Navigator at the fixture's original 1200px width).

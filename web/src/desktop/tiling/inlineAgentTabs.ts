@@ -31,7 +31,7 @@ export function computeInlineAgentLimit({
       ? 0
       : Math.min(otherTabCount * 140, Math.max(otherTabFloor, Math.floor(stripWidth * 0.52)));
   const trailingBudget = fold === "all" ? 96 : fold === "secondary" ? 132 : 168;
-  const fixedBudget = 68 /* badge + Main */ + 104 /* Agents trigger */ + trailingBudget;
+  const fixedBudget = 100 /* badge + Main label, glyph and keycap */ + 104 /* Agents trigger */ + trailingBudget;
   const available = stripWidth - fixedBudget - otherTabsBudget;
   if (available < 116) return 0;
   return Math.min(8, Math.floor(available / 122));

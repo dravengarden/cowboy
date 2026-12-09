@@ -72,7 +72,7 @@ export function OptimisticDraftRowView({
           : saving || sending
             ? cssTint(tokenVar("accent.solid"), 0.05)
             : syncing
-              ? cssTint(tokenVar("status.info.solid"), 0.06)
+              ? cssTint(tokenVar("accent.solid"), 0.06)
               : "background.paper",
         border: "1px solid",
         borderColor: failed ? tokenVar("status.error.border") : "transparent",
@@ -96,7 +96,7 @@ export function OptimisticDraftRowView({
           aria-hidden
           sx={{
             fontSize: glyphSize(16),
-            color: "info.main",
+            color: tokenVar("accent.fg"),
             mt: 0.25,
             flexShrink: 0,
             animation: `${uploadPulse} 1.4s ease-in-out infinite`,
@@ -113,7 +113,7 @@ export function OptimisticDraftRowView({
           </Typography>
         ) : null}
         {syncing && (
-          <Typography variant="caption" sx={{ color: "info.main" }}>
+          <Typography variant="caption" sx={{ color: tokenVar("accent.fg") }}>
             {connected ? "Waiting for Matrix…" : "Waiting for connection…"}
           </Typography>
         )}
