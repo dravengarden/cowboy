@@ -321,9 +321,9 @@ list and the affected paths, and give a reason for `high`.
   machine-owned build/activation commands. A clean commit may deploy before it
   is pushed; the task that deployed it retains responsibility for publication
   or a committed revert.
-- The picker also projects matching central Columbus work items. Selecting one
-  sends a resume prompt into a native Codex task; Matrix never stores item
-  lifecycle or binds it to the session.
+- The picker also projects active Vasco spec changes (`specs/changes/*`) from
+  each workspace. Selecting one sends a resume prompt into a native Codex task;
+  Matrix never stores change lifecycle or binds a change to the session.
 
 ## Frontend
 Efficiency is the core UX criterion. Follow [the core UX principles](docs/ux-principles.md):

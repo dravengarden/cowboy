@@ -64,10 +64,10 @@ impl Vasco {
                     .await?;
                 let version: Version = serde_json::from_slice(&json)
                     .map_err(|_| "Vasco version response is unavailable")?;
-                if version.api_version != 2
+                if !matches!(version.api_version, 2 | 3)
                     || !version.features.iter().any(|feature| feature == "spec-v1")
                 {
-                    return Err("Vasco does not support API v2 spec-v1");
+                    return Err("Vasco does not support API v2/v3 spec-v1");
                 }
                 Ok(version.version)
             })
@@ -286,4 +286,51 @@ fn absolute_program(name: &str) -> Option<PathBuf> {
         .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join(name))
         .find_map(|path| path.canonicalize().ok().filter(|path| path.is_file()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn version_requires_supported_api_and_spec_v1() {
+        let bun = absolute_program("bun").expect("pinned Bun must be available");
+        let temp = tempfile::tempdir().unwrap();
+        let script = temp.path().join("vasco.js");
+        let unsupported = Err("Vasco does not support API v2/v3 spec-v1");
+        for (json, expected) in [
+            (
+                r#"{"version":"v2","api_version":2,"features":["dsl-v1","spec-v1"]}"#,
+                Ok("v2"),
+            ),
+            (
+                r#"{"version":"v3","api_version":3,"features":["spec-v1"]}"#,
+                Ok("v3"),
+            ),
+            (
+                r#"{"version":"v1","api_version":1,"features":["spec-v1"]}"#,
+                unsupported,
+            ),
+            (
+                r#"{"version":"v4","api_version":4,"features":["spec-v1"]}"#,
+                unsupported,
+            ),
+            (
+                r#"{"version":"v2","api_version":2,"features":["dsl-v1"]}"#,
+                unsupported,
+            ),
+            (r#"{"version":"v3","api_version":3}"#, unsupported),
+        ] {
+            std::fs::write(
+                &script,
+                format!(
+                    "if (process.argv.slice(2).join(' ') !== 'version --format=json') process.exit(99);\nconsole.log(JSON.stringify({json}));"
+                ),
+            )
+            .unwrap();
+            let runtime = Runtime::script_from(bun.clone(), script.clone()).unwrap();
+            let vasco = Vasco::new(Some(runtime));
+            assert_eq!(vasco.version().await, expected, "{json}");
+        }
+    }
 }
