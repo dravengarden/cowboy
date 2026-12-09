@@ -6,10 +6,6 @@ import { readdirSync } from "node:fs";
 import { chmod, copyFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-  isolatedBuildEnvironment,
-  resolveRuntimeCache,
-} from "../../../components/provider-runtime/cache.ts";
 
 const root = dirname(fileURLToPath(import.meta.url));
 // Same allocator policy proven on OVH Node 24 adapters (plugins/claude-code/runtime/build.ts):
@@ -23,10 +19,9 @@ if (!base.startsWith("https://") || base.includes("latest")) {
 }
 const output = `${repository}/dist/plugins/antigravity/runtime`;
 const matrixPath = `${output}/runtime-artifacts.json`;
-const cache = await resolveRuntimeCache(repository);
 await mkdir(join(repository, "dist"), { recursive: true });
 const stage = await mkdtemp(join(repository, "dist", "antigravity-runtime-"));
-const environment = await isolatedBuildEnvironment(stage, cache);
+const { env: environment } = await resolveBuildContext(repository, stage);
 let complete = false;
 try {
   await run(
@@ -208,4 +203,26 @@ async function outputOf(command: string, args: string[]) {
 async function sha256(path: string) {
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", await readFile(path)));
   return [...digest].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function resolveBuildContext(
+  repo: string,
+  stageDir: string,
+): Promise<{ cacheRoot: string; env: Record<string, string>; npmCi: string[] }> {
+  const child = Bun.spawn({
+    cmd: [
+      process.execPath,
+      "components/provider-runtime/cache.ts",
+      "--resolve-env",
+      repo,
+      stageDir,
+    ],
+    cwd: repo,
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const text = await new Response(child.stdout).text();
+  if ((await child.exited) !== 0) throw new Error("Could not resolve provider runtime build cache");
+  return JSON.parse(text);
 }

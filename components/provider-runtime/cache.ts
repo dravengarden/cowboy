@@ -258,3 +258,13 @@ export async function withArchiveLock<T>(
     await Bun.sleep(100);
   }
 }
+
+if (import.meta.main && process.argv[2] === "--resolve-env") {
+  const [repository, stage] = process.argv.slice(3);
+  if (!repository || !stage) {
+    throw new Error("usage: cache.ts --resolve-env <repository> <stage>");
+  }
+  const cache = await resolveRuntimeCache(repository);
+  const env = await isolatedBuildEnvironment(stage, cache);
+  process.stdout.write(JSON.stringify({ cacheRoot: cache.root, env, npmCi: npmCiArgs(env) }));
+}

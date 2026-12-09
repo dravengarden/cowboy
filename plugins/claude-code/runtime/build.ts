@@ -14,11 +14,6 @@ import {
 } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-  isolatedBuildEnvironment,
-  npmCiArgs,
-  resolveRuntimeCache,
-} from "../../../components/provider-runtime/cache.ts";
 
 const root = dirname(fileURLToPath(import.meta.url));
 // One arena and a one-second dirty decay: on OVH (Node 24, a transcript-like
@@ -41,10 +36,9 @@ if (
 ) {
   throw new Error("Claude execution requires the accepted exact native version");
 }
-const cache = await resolveRuntimeCache(repository);
 await mkdir(join(repository, "dist"), { recursive: true });
 const stage = await mkdtemp(join(repository, "dist", "claude-runtime-"));
-const environment = await isolatedBuildEnvironment(stage, cache);
+const { cacheRoot, env: environment, npmCi } = await resolveBuildContext(repository, stage);
 let complete = false;
 try {
   const sourceRoot = `${stage}/source`;
@@ -54,7 +48,7 @@ try {
       "prepare",
       "claude-agent-acp",
       sourceRoot,
-      cache.root,
+      cacheRoot,
     ]),
   );
   const dependency = manifest.runtime.dependencies.find(
@@ -63,7 +57,7 @@ try {
   if (adapter.upstream.version !== dependency?.version || adapter.series.length === 0) {
     throw new Error("Matrix Claude source does not match the exact Provider pin");
   }
-  await run("npm", npmCiArgs(environment), sourceRoot);
+  await run("npm", npmCi, sourceRoot);
   await run("npm", ["run", "build"], sourceRoot);
   await run("npm", ["run", "test:run"], sourceRoot);
   await run(
@@ -349,4 +343,26 @@ async function output_of(command: string, args: string[]) {
 async function sha256(path: string) {
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", await readFile(path)));
   return [...digest].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function resolveBuildContext(
+  repo: string,
+  stageDir: string,
+): Promise<{ cacheRoot: string; env: Record<string, string>; npmCi: string[] }> {
+  const child = Bun.spawn({
+    cmd: [
+      process.execPath,
+      "components/provider-runtime/cache.ts",
+      "--resolve-env",
+      repo,
+      stageDir,
+    ],
+    cwd: repo,
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const text = await new Response(child.stdout).text();
+  if ((await child.exited) !== 0) throw new Error("Could not resolve provider runtime build cache");
+  return JSON.parse(text);
 }

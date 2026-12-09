@@ -15,11 +15,6 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-  isolatedBuildEnvironment,
-  npmCiArgs,
-  resolveRuntimeCache,
-} from "../../../components/provider-runtime/cache.ts";
 
 const root = dirname(fileURLToPath(import.meta.url));
 const pluginRoot = resolve(root, "..");
@@ -33,10 +28,9 @@ const dependency = manifest.runtime.dependencies.find(
   (value: { id: string }) => value.id === "codex-acp",
 );
 const output = `${repository}/dist/plugins/codex/runtime`;
-const cache = await resolveRuntimeCache(repository);
 await mkdir(join(repository, "dist"), { recursive: true });
 const stage = await mkdtemp(join(repository, "dist", "codex-source-"));
-const buildEnvironment = await isolatedBuildEnvironment(stage, cache);
+const { cacheRoot, env: buildEnvironment, npmCi } = await resolveBuildContext(repository, stage);
 // Upstream tests create a Codex home per case under os.tmpdir() and never
 // remove it. A short private directory keeps socket paths valid and is removed
 // with the stage.
@@ -50,11 +44,11 @@ try {
   for (const name of ["package.json", "package-lock.json"]) {
     await copyFile(`${root}/${name}`, `${glue}/${name}`);
   }
-  await run("npm", npmCiArgs(buildEnvironment), glue);
+  await run("npm", npmCi, glue);
   // The pinned upstream release plus Cowboy's delta series (third_party/codex-acp).
   const sourceRoot = `${stage}/source`;
   const prepared = Bun.spawn({
-    cmd: [process.execPath, "tools/third-party.ts", "prepare", "codex-acp", sourceRoot, cache.root],
+    cmd: [process.execPath, "tools/third-party.ts", "prepare", "codex-acp", sourceRoot, cacheRoot],
     cwd: repository,
     env: buildEnvironment,
     stdin: "ignore",
@@ -87,7 +81,7 @@ try {
       )
     ).join(""),
   );
-  await run("npm", npmCiArgs(buildEnvironment), sourceRoot);
+  await run("npm", npmCi, sourceRoot);
   await run("npm", ["run", "typecheck"], sourceRoot);
   const configuredWorkers = Number(process.env.COWBOY_CODEX_TEST_MAX_WORKERS);
   const maxWorkers =
@@ -330,4 +324,26 @@ async function run(command: string, args: string[], cwd = repository): Promise<v
     stderr: "inherit",
   }).exited;
   if (code !== 0) throw new Error(`${command} failed (${code})`);
+}
+
+async function resolveBuildContext(
+  repo: string,
+  stageDir: string,
+): Promise<{ cacheRoot: string; env: Record<string, string>; npmCi: string[] }> {
+  const child = Bun.spawn({
+    cmd: [
+      process.execPath,
+      "components/provider-runtime/cache.ts",
+      "--resolve-env",
+      repo,
+      stageDir,
+    ],
+    cwd: repo,
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const text = await new Response(child.stdout).text();
+  if ((await child.exited) !== 0) throw new Error("Could not resolve provider runtime build cache");
+  return JSON.parse(text);
 }
