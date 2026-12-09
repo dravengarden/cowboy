@@ -8,9 +8,11 @@
 
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, readdir, readFile, rename, rm } from "node:fs/promises";
+import { mkdir, readdir, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { downloadVerified, sha256 } from "../../components/provider-runtime/build-helpers.ts";
+import { resolveRuntimeCache, type RuntimeCache } from "../../components/provider-runtime/cache.ts";
 import { Command } from "./command.ts";
 
 export const REPOSITORY = resolve(import.meta.dir, "../..");
@@ -244,9 +246,7 @@ export async function checkPackage(name: string, root = REPOSITORY): Promise<str
 }
 
 export async function sha256File(path: string): Promise<string> {
-  return createHash("sha256")
-    .update(await readFile(path))
-    .digest("hex");
+  return sha256(path);
 }
 
 export async function run(
@@ -267,31 +267,32 @@ export async function run(
   return new TextDecoder().decode(output.stdout);
 }
 
-/** Download (once) and verify the pinned source archive. */
-export async function fetchArchive(upstream: Upstream, cache: string): Promise<string> {
-  await mkdir(cache, { recursive: true });
-  const archive = join(cache, `${upstream.name}-${upstream.archive_sha256}.tar.gz`);
-  if (!existsSync(archive)) {
-    const partial = `${archive}.${process.pid}.partial`;
-    await run("curl", [
-      "--fail",
-      "--silent",
-      "--show-error",
-      "--location",
-      "--output",
-      partial,
-      archiveUrl(upstream),
-    ]);
-    if ((await sha256File(partial)) !== upstream.archive_sha256) {
-      await rm(partial, { force: true });
-      throw new Error(`${upstream.name}: source archive digest mismatch`);
-    }
-    await rename(partial, archive);
-  }
-  if ((await sha256File(archive)) !== upstream.archive_sha256) {
-    throw new Error(`${upstream.name}: cached source archive digest mismatch`);
-  }
-  return archive;
+/** Use exactly the same verified, resumable, single-flight archive path as
+ * runtime components. The patched source tree is never cached. */
+export async function fetchArchive(
+  upstream: Upstream,
+  cache?: RuntimeCache | string,
+): Promise<string> {
+  const resolved =
+    typeof cache === "object"
+      ? cache
+      : await resolveRuntimeCache(
+          REPOSITORY,
+          cache === undefined
+            ? process.env
+            : {
+                ...process.env,
+                COWBOY_PROVIDER_RUNTIME_CACHE_DIR:
+                  process.env.COWBOY_PROVIDER_RUNTIME_CACHE_DIR || cache,
+              },
+        );
+  return downloadVerified(resolved, {
+    url: archiveUrl(upstream),
+    algorithm: "sha256",
+    expected: upstream.archive_sha256,
+    thirdParty: upstream.name,
+    catalogName: `${upstream.name}.tar.gz`,
+  });
 }
 
 /**
@@ -301,12 +302,12 @@ export async function fetchArchive(upstream: Upstream, cache: string): Promise<s
 export async function prepareSource(
   name: string,
   destination: string,
-  cache: string,
+  cache?: RuntimeCache | string,
   root = REPOSITORY,
 ): Promise<{ upstream: Upstream; series: Delta[] }> {
   const upstream = await readUpstream(name, root);
   const series = await readSeries(name, root);
-  const archive = await fetchArchive(upstream, cache);
+  const archive = await fetchArchive(upstream, cache ?? (await resolveRuntimeCache(root)));
   await mkdir(destination, { recursive: true });
   await run("tar", ["-xzf", archive, "--strip-components=1", "-C", destination]);
   for (const [path, digest] of Object.entries(upstream.pinned_files)) {

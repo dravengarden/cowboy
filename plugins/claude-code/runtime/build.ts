@@ -14,6 +14,11 @@ import {
 } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  isolatedBuildEnvironment,
+  npmCiArgs,
+  resolveRuntimeCache,
+} from "../../../components/provider-runtime/cache.ts";
 
 const root = dirname(fileURLToPath(import.meta.url));
 // One arena and a one-second dirty decay: on OVH (Node 24, a transcript-like
@@ -29,7 +34,6 @@ if (!base.startsWith("https://") || base.includes("latest")) {
 }
 const output = `${repository}/dist/plugins/claude-code/runtime`;
 const matrixPath = `${output}/runtime-artifacts.json`;
-const cache = `${repository}/dist/plugins/.runtime-cache`;
 const manifest = JSON.parse(await readFile(`${root}/../provider.json`, "utf8"));
 if (
   manifest.runtime.dependencies.find((item: { id: string }) => item.id === "anthropic-claude-code")
@@ -37,17 +41,10 @@ if (
 ) {
   throw new Error("Claude execution requires the accepted exact native version");
 }
-const environment: Record<string, string> = {};
-for (const name of ["PATH", "SSL_CERT_FILE", "SSL_CERT_DIR", "NIX_SSL_CERT_FILE", "TMPDIR"]) {
-  const value = process.env[name];
-  if (value !== undefined) environment[name] = value;
-}
-await mkdir(cache, { recursive: true });
-environment.npm_config_cache = join(cache, "claude-source-npm");
-const stage = await mkdtemp(join(`${repository}/dist`, "claude-runtime-"));
-environment.HOME = `${stage}/home`;
-environment.XDG_CONFIG_HOME = `${stage}/home/.config`;
-await mkdir(environment.HOME);
+const cache = await resolveRuntimeCache(repository);
+await mkdir(join(repository, "dist"), { recursive: true });
+const stage = await mkdtemp(join(repository, "dist", "claude-runtime-"));
+const environment = await isolatedBuildEnvironment(stage, cache);
 let complete = false;
 try {
   const sourceRoot = `${stage}/source`;
@@ -57,7 +54,7 @@ try {
       "prepare",
       "claude-agent-acp",
       sourceRoot,
-      cache,
+      cache.root,
     ]),
   );
   const dependency = manifest.runtime.dependencies.find(
@@ -66,11 +63,7 @@ try {
   if (adapter.upstream.version !== dependency?.version || adapter.series.length === 0) {
     throw new Error("Matrix Claude source does not match the exact Provider pin");
   }
-  await run(
-    "npm",
-    ["ci", "--prefer-offline", "--ignore-scripts", "--no-audit", "--no-fund"],
-    sourceRoot,
-  );
+  await run("npm", npmCiArgs(environment), sourceRoot);
   await run("npm", ["run", "build"], sourceRoot);
   await run("npm", ["run", "test:run"], sourceRoot);
   await run(

@@ -6,6 +6,10 @@ import { readdirSync } from "node:fs";
 import { chmod, copyFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  isolatedBuildEnvironment,
+  resolveRuntimeCache,
+} from "../../../components/provider-runtime/cache.ts";
 
 const root = dirname(fileURLToPath(import.meta.url));
 // Same allocator policy proven on OVH Node 24 adapters (plugins/claude-code/runtime/build.ts):
@@ -19,15 +23,10 @@ if (!base.startsWith("https://") || base.includes("latest")) {
 }
 const output = `${repository}/dist/plugins/antigravity/runtime`;
 const matrixPath = `${output}/runtime-artifacts.json`;
-const environment: Record<string, string> = {};
-for (const name of ["PATH", "SSL_CERT_FILE", "SSL_CERT_DIR", "NIX_SSL_CERT_FILE", "TMPDIR"]) {
-  const value = process.env[name];
-  if (value !== undefined) environment[name] = value;
-}
-const stage = await mkdtemp(join(`${repository}/dist`, "antigravity-runtime-"));
-environment.HOME = `${stage}/home`;
-environment.XDG_CONFIG_HOME = `${stage}/home/.config`;
-await mkdir(environment.HOME);
+const cache = await resolveRuntimeCache(repository);
+await mkdir(join(repository, "dist"), { recursive: true });
+const stage = await mkdtemp(join(repository, "dist", "antigravity-runtime-"));
+const environment = await isolatedBuildEnvironment(stage, cache);
 let complete = false;
 try {
   await run(

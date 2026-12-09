@@ -3,10 +3,14 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "bun:test";
+import { resolveRuntimeCache } from "../components/provider-runtime/cache.ts";
 import {
+  archiveUrl,
   checkPackage,
+  fetchArchive,
   parsePatch,
   prepareSource,
+  readUpstream,
   run,
   validateUpstream,
 } from "./lib/third-party.ts";
@@ -175,14 +179,16 @@ test("prepares the pinned source and applies the series in order at fuzz 0", asy
     const tree = join(root, "upstream", "lib-1.0.0");
     await mkdir(join(tree, "src"), { recursive: true });
     await writeFile(join(tree, "src", "a.ts"), "old\n");
-    const cache = join(root, "cache");
-    await mkdir(cache);
-    const staged = join(cache, "staged.tar.gz");
+    const cache = await resolveRuntimeCache(root, {
+      COWBOY_PROVIDER_RUNTIME_CACHE_DIR: join(root, "cache"),
+      COWBOY_PLUGIN_CATALOG_ARTIFACTS_DIR: "none",
+    });
+    const staged = join(cache.archivesDir, "staged.tar.gz");
     await run("tar", ["-czf", staged, "-C", join(root, "upstream"), "lib-1.0.0"]);
     const digest = createHash("sha256")
       .update(await readFile(staged))
       .digest("hex");
-    await run("mv", [staged, join(cache, `lib-${digest}.tar.gz`)]);
+    await run("mv", [staged, join(cache.archivesDir, `lib-${digest}.tar.gz`)]);
     const pinned = createHash("sha256").update("old\n").digest("hex");
     await writeFile(
       join(root, "third_party", "lib", "upstream.json"),
@@ -208,3 +214,131 @@ test("prepares the pinned source and applies the series in order at fuzz 0", asy
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("source archives share the retrying, digest-verified cache across processes", async () => {
+  const { root, upstream } = await fixture();
+  const bytes = Buffer.from("pinned upstream archive\n".repeat(10_000));
+  const digest = createHash("sha256").update(bytes).digest("hex");
+  let requests = 0;
+  let corrupt = false;
+  const ranges: Array<string | null> = [];
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      requests++;
+      const range = request.headers.get("range");
+      ranges.push(range);
+      if (requests === 1) return new Response("retry", { status: 503 });
+      if (corrupt) return new Response("wrong bytes");
+      if (range) {
+        const offset = Number(/^bytes=(\d+)-$/.exec(range)?.[1]);
+        return new Response(bytes.subarray(offset), {
+          status: 206,
+          headers: { "content-range": `bytes ${offset}-${bytes.length - 1}/${bytes.length}` },
+        });
+      }
+      return new Response(bytes);
+    },
+  });
+  try {
+    await writeFile(
+      join(root, "third_party", "lib", "upstream.json"),
+      JSON.stringify({ ...upstream, archive_sha256: digest }),
+    );
+    const pin = await readUpstream("lib", root);
+    const cache = await resolveRuntimeCache(root, {
+      COWBOY_PROVIDER_RUNTIME_CACHE_DIR: join(root, "cache"),
+      COWBOY_PLUGIN_CATALOG_ARTIFACTS_DIR: "none",
+    });
+    const local = join(cache.archivesDir, `lib-${digest}.tar.gz`);
+    const tools = join(root, "bin");
+    const log = join(root, "curl-args.jsonl");
+    await mkdir(tools);
+    const realCurl = Bun.which("curl");
+    assert(realCurl);
+    // Retain the production codeload URL and command-line flags for assertion,
+    // but route this test's real curl transfers to our local HTTP server.
+    await writeFile(
+      join(tools, "curl"),
+      `#!${process.execPath}
+import { appendFile } from "node:fs/promises";
+const args = process.argv.slice(2);
+await appendFile(${JSON.stringify(log)}, JSON.stringify(args) + "\\n");
+args[args.length - 1] = ${JSON.stringify(`http://127.0.0.1:${server.port}/source.tar.gz`)};
+process.exit(await Bun.spawn({cmd: [${JSON.stringify(realCurl)}, ...args], stdin: "inherit", stdout: "inherit", stderr: "inherit"}).exited);
+`,
+      { mode: 0o700 },
+    );
+    const childFetch = async () => {
+      const child = Bun.spawn({
+        cmd: [
+          process.execPath,
+          "-e",
+          `
+          import { fetchArchive } from ${JSON.stringify(join(import.meta.dir, "lib/third-party.ts"))};
+          console.log(await fetchArchive(${JSON.stringify(pin)}));
+        `,
+        ],
+        cwd: root,
+        env: {
+          ...process.env,
+          PATH: `${tools}:${process.env.PATH}`,
+          COWBOY_PROVIDER_RUNTIME_CACHE_DIR: cache.root,
+          COWBOY_PLUGIN_CATALOG_ARTIFACTS_DIR: "none",
+        },
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [stdout, stderr, code] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
+      ]);
+      return { stdout, stderr, code };
+    };
+    const first = await childFetch();
+    assertEquals(first.code, 0, first.stderr);
+    assertEquals(first.stdout.trim(), local);
+    assertEquals(requests, 2); // curl retries the 503 itself
+    assertEquals(await readFile(local), bytes);
+    assertEquals(await fetchArchive(pin, cache), local);
+    assertEquals(requests, 2);
+    const firstArgs = JSON.parse((await readFile(log, "utf8")).trim()) as string[];
+    assertEquals(firstArgs.slice(-1), [archiveUrl(pin)]);
+    assertEquals(firstArgs.slice(firstArgs.indexOf("--retry"), firstArgs.indexOf("--retry") + 5), [
+      "--retry",
+      "3",
+      "--retry-delay",
+      "2",
+      "--retry-all-errors",
+    ]);
+    assert(firstArgs.includes(`${local}.partial`));
+
+    // A corrupt cache hit must be removed, and bad HTTP bytes must not replace it.
+    await run("chmod", ["600", local]);
+    await writeFile(local, "corrupt");
+    corrupt = true;
+    const bad = await childFetch();
+    assert(bad.code !== 0);
+    assertMatch(bad.stderr, /download digest mismatch/);
+    assert(!(await Bun.file(local).exists()));
+    assert(!(await Bun.file(`${local}.partial`).exists()));
+
+    corrupt = false;
+    await writeFile(`${local}.partial`, bytes.subarray(0, 1024));
+    const resumed = await childFetch();
+    assertEquals(resumed.code, 0, resumed.stderr);
+    assertEquals(await readFile(local), bytes);
+    assertEquals(ranges, [null, null, null, "bytes=1024-"]);
+    const lastLine = (await readFile(log, "utf8")).trim().split("\n").at(-1);
+    assert(lastLine);
+    const lastArgs = JSON.parse(lastLine) as string[];
+    assertEquals(lastArgs.slice(lastArgs.indexOf("-C"), lastArgs.indexOf("-C") + 2), ["-C", "-"]);
+    assert(!(await Bun.file(`${local}.partial`).exists()));
+  } finally {
+    server.stop(true);
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30_000);

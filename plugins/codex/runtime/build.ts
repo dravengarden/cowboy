@@ -15,27 +15,16 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  isolatedBuildEnvironment,
+  npmCiArgs,
+  resolveRuntimeCache,
+} from "../../../components/provider-runtime/cache.ts";
 
 const root = dirname(fileURLToPath(import.meta.url));
 const pluginRoot = resolve(root, "..");
 const repository = resolve(root, "../../..");
 const baseUrl = (process.argv.slice(2)[0] ?? "").replace(/\/+$/, "");
-// Build and probe dependencies without inheriting the invoking Agent's private
-// arguments, credentials, homes or environment endpoint. Preserve only tools
-// and CA trust; a disposable home is assigned before package scripts run.
-const buildEnvironment: Record<string, string> = {};
-for (const key of [
-  "PATH",
-  "SSL_CERT_FILE",
-  "SSL_CERT_DIR",
-  "NIX_SSL_CERT_FILE",
-  "TMPDIR",
-  "TMP",
-  "TEMP",
-]) {
-  const value = process.env[key];
-  if (value !== undefined) buildEnvironment[key] = value;
-}
 if (!baseUrl.startsWith("https://") || baseUrl.includes("latest")) {
   throw new Error("Provider artifact base URL must be immutable HTTPS");
 }
@@ -44,12 +33,10 @@ const dependency = manifest.runtime.dependencies.find(
   (value: { id: string }) => value.id === "codex-acp",
 );
 const output = `${repository}/dist/plugins/codex/runtime`;
-const cache = `${repository}/dist/plugins/.runtime-cache`;
-await mkdir(cache, { recursive: true });
-const stage = await mkdtemp(join(cache, "codex-source-"));
-buildEnvironment.HOME = `${stage}/home`;
-buildEnvironment.XDG_CONFIG_HOME = `${stage}/home/.config`;
-await mkdir(buildEnvironment.HOME);
+const cache = await resolveRuntimeCache(repository);
+await mkdir(join(repository, "dist"), { recursive: true });
+const stage = await mkdtemp(join(repository, "dist", "codex-source-"));
+const buildEnvironment = await isolatedBuildEnvironment(stage, cache);
 // Upstream tests create a Codex home per case under os.tmpdir() and never
 // remove it. A short private directory keeps socket paths valid and is removed
 // with the stage.
@@ -63,11 +50,11 @@ try {
   for (const name of ["package.json", "package-lock.json"]) {
     await copyFile(`${root}/${name}`, `${glue}/${name}`);
   }
-  await run("npm", ["ci", "--ignore-scripts", "--no-audit", "--no-fund"], glue);
+  await run("npm", npmCiArgs(buildEnvironment), glue);
   // The pinned upstream release plus Cowboy's delta series (third_party/codex-acp).
   const sourceRoot = `${stage}/source`;
   const prepared = Bun.spawn({
-    cmd: [process.execPath, "tools/third-party.ts", "prepare", "codex-acp", sourceRoot, cache],
+    cmd: [process.execPath, "tools/third-party.ts", "prepare", "codex-acp", sourceRoot, cache.root],
     cwd: repository,
     env: buildEnvironment,
     stdin: "ignore",
@@ -100,9 +87,14 @@ try {
       )
     ).join(""),
   );
-  await run("npm", ["ci", "--ignore-scripts", "--no-audit", "--no-fund"], sourceRoot);
+  await run("npm", npmCiArgs(buildEnvironment), sourceRoot);
   await run("npm", ["run", "typecheck"], sourceRoot);
-  await run("npm", ["test"], sourceRoot);
+  const configuredWorkers = Number(process.env.COWBOY_CODEX_TEST_MAX_WORKERS);
+  const maxWorkers =
+    Number.isInteger(configuredWorkers) && configuredWorkers >= 1 && configuredWorkers <= 16
+      ? configuredWorkers
+      : 4;
+  await run("npm", ["test", "--", `--maxWorkers=${maxWorkers}`], sourceRoot);
   await run("npm", ["run", "build"], sourceRoot);
 
   // Preserve the existing component's download verification, exact Node pins,

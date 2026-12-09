@@ -8,7 +8,7 @@
 //   bun tools/third-party.ts drop <name> <delta-id>
 //   bun tools/third-party.ts upgrade <name> <tag>
 //   bun tools/third-party.ts diff <name> [--base <git-rev>]
-//   bun tools/third-party.ts prepare <name> <empty-destination> <archive-cache>
+//   bun tools/third-party.ts prepare <name> <empty-destination> [<cache-root>]
 //
 // `prepare` is the build interface: it writes the patched source tree and
 // prints {upstream, series} as JSON. Plugin builders run it as a process
@@ -20,6 +20,7 @@ import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { resolveRuntimeCache } from "../components/provider-runtime/cache.ts";
 import {
   archiveUrl,
   checkPackage,
@@ -373,10 +374,16 @@ async function recordUpgrade(name: string, work: string, state: WorkState): Prom
   try {
     const archive = join(cache, "source.tar.gz");
     await run("curl", [
+      "--disable",
       "--fail",
       "--silent",
       "--show-error",
       "--location",
+      "--retry",
+      "3",
+      "--retry-delay",
+      "2",
+      "--retry-all-errors",
       "--output",
       archive,
       archiveUrl(next),
@@ -547,13 +554,11 @@ async function check(names: string[], apply: boolean): Promise<void> {
   for (const name of names) {
     const problems = await checkPackage(name);
     if (problems.length === 0 && apply) {
-      const scratch = await mkdtemp(join(tmpdir(), "third-party-check-"));
+      const cache = await resolveRuntimeCache(REPOSITORY);
+      await mkdir(join(REPOSITORY, "dist"), { recursive: true });
+      const scratch = await mkdtemp(join(REPOSITORY, "dist", "third-party-check-"));
       try {
-        await prepareSource(
-          name,
-          join(scratch, "source"),
-          join(REPOSITORY, "dist", "plugins", ".runtime-cache"),
-        );
+        await prepareSource(name, join(scratch, "source"), cache);
       } catch (error) {
         problems.push((error as Error).message);
       } finally {
@@ -607,9 +612,13 @@ if (import.meta.main) {
       await upgrade(one(), positional[1]);
       break;
     case "prepare": {
-      if (!positional[1] || !positional[2])
-        throw new Error("prepare needs a destination and a cache");
-      console.log(JSON.stringify(await prepareSource(one(), positional[1], positional[2])));
+      if (!positional[1]) throw new Error("prepare needs a destination");
+      const cache = await resolveRuntimeCache(REPOSITORY, {
+        ...process.env,
+        COWBOY_PROVIDER_RUNTIME_CACHE_DIR:
+          process.env.COWBOY_PROVIDER_RUNTIME_CACHE_DIR || positional[2],
+      });
+      console.log(JSON.stringify(await prepareSource(one(), positional[1], cache)));
       break;
     }
     case "diff": {

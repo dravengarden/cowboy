@@ -4,12 +4,14 @@
   "type": "module",
   "exports": {
     "./build": "./build.ts",
+    "./cache": "./cache.ts",
     "./check": "./check.ts",
     "./lock.json": "./lock.json"
   },
   "files": [
     "build.ts",
     "build-helpers.ts",
+    "cache.ts",
     "check.ts",
     "owned-sources.ts",
     "execution-connection.mjs",
