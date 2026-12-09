@@ -25,7 +25,7 @@ pub const STATUS_DESCRIPTION: &str = "This Matrix session in one call: status, q
 
 pub const READ_DESCRIPTION: &str = "Read Matrix state and preferences. Pass help:'index', comma-batched help:'calls,review', or exact help:'review.start'; or code: body of async ({matrix}) => { CODE } (cowboy also works). TS/JS; <=16 calls, inline result <=16KiB, timeout_ms<=60000. Full SDK: cowboy://sdk/v1.";
 
-pub const INSTRUCTIONS: &str = "Prefer Matrix MCP for Matrix state/control; CLI is a fallback. cowboy_* are compatibility aliases for matrix_*. Batch help (help:'calls,review' or exact help:'review.start'); reuse its revision. For calls.result pass {chars:12000} to minimize pagination. matrix_status needs no program.";
+pub const INSTRUCTIONS: &str = "Prefer Matrix MCP for Matrix state/control; CLI is a fallback. cowboy_* are compatibility aliases for matrix_*. Batch help (help:'calls,review' or exact help:'review.start'); reuse its revision. For calls.result pass {chars:12000} to minimize pagination. matrix_status needs no program.\nPresent Git specs (specs/…), workspace docs and reviewable Markdown plans via docs.present (help:\"docs\").\nKeep them session-bound rather than copying into standalone Drafts.";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct LaunchProfile {

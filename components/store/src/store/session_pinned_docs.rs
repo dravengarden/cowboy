@@ -195,6 +195,31 @@ impl Store {
         content: &str,
         now_ms: i64,
     ) -> Result<SessionPinnedDoc> {
+        self.create_or_update_pinned_doc_preview(
+            owner_user_id,
+            session_id,
+            update_doc_id,
+            input,
+            content,
+            false,
+            now_ms,
+        )
+        .await
+    }
+
+    /// Same atomic writer, with explicit truncation evidence from a bounded
+    /// physical reader (which may not have the bytes beyond the snapshot cap).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_or_update_pinned_doc_preview(
+        &self,
+        owner_user_id: &str,
+        session_id: &str,
+        update_doc_id: Option<&str>,
+        input: &PinnedDocInput,
+        content: &str,
+        truncated: bool,
+        now_ms: i64,
+    ) -> Result<SessionPinnedDoc> {
         dispatch!(
             self,
             create_or_update_pinned_doc(
@@ -203,6 +228,7 @@ impl Store {
                 update_doc_id,
                 input,
                 content,
+                truncated,
                 now_ms,
             )
         )
@@ -218,10 +244,55 @@ impl Store {
         content: &str,
         now_ms: i64,
     ) -> Result<SessionPinnedDoc> {
+        self.refresh_pinned_doc_snapshot_preview(
+            owner_user_id,
+            doc_id,
+            revision,
+            content,
+            false,
+            now_ms,
+        )
+        .await
+    }
+
+    pub async fn refresh_pinned_doc_snapshot_preview(
+        &self,
+        owner_user_id: &str,
+        doc_id: &str,
+        revision: &PinnedDocRevision,
+        content: &str,
+        truncated: bool,
+        now_ms: i64,
+    ) -> Result<SessionPinnedDoc> {
         dispatch!(
             self,
-            refresh_pinned_doc_snapshot(owner_user_id, doc_id, revision, content, now_ms)
+            refresh_pinned_doc_snapshot(
+                owner_user_id,
+                doc_id,
+                revision,
+                content,
+                truncated,
+                now_ms
+            )
         )
+    }
+
+    /// The session may have left the live Hub before its durable purge
+    /// detaches sidebar pins. Prove the retained row is still owned by this
+    /// user without treating an arbitrary unknown Session as deleted.
+    pub async fn pinned_doc_origin_deleted(&self, owner: &str, session: &str) -> Result<bool> {
+        dispatch!(self, pinned_doc_origin_deleted(owner, session))
+    }
+
+    /// Find a root assistant message's first durable chunk by its native ID.
+    /// Clients without native IDs use the Session-qualified event sequence.
+    pub async fn pinned_doc_message_anchor(
+        &self,
+        owner: &str,
+        session: &str,
+        message_id: &str,
+    ) -> Result<Option<i64>> {
+        dispatch!(self, pinned_doc_message_anchor(owner, session, message_id))
     }
 
     pub async fn get_pinned_doc(

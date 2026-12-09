@@ -19,13 +19,13 @@ struct Snapshot<'a> {
 }
 
 impl<'a> Snapshot<'a> {
-    fn prepare(content: &'a str) -> Self {
+    fn prepare(content: &'a str, truncated: bool) -> Self {
         let end = content.floor_char_boundary(content.len().min(MAX_SNAPSHOT_BYTES));
         let bytes = &content.as_bytes()[..end];
         Self {
             sha256: format!("{:x}", Sha256::digest(bytes)),
             bytes,
-            truncated: end < content.len(),
+            truncated: truncated || end < content.len(),
         }
     }
 }
@@ -170,8 +170,9 @@ const REFERENCED_SNAPSHOTS: &str = "EXISTS (
 // Only transaction acquisition, owner locking and the live-session check
 // differ. In particular we never depend on a session FK cascade here.
 macro_rules! implementation {
-    ($storage:ty, $db:ty, $begin:literal, $lock_owner:ident, $live_session:literal) => {
+    ($storage:ty, $db:ty, $begin:literal, $lock_owner:ident, $live_session:literal, $message_anchor:literal, $deleted_session:literal) => {
         impl $storage {
+            #[allow(clippy::too_many_arguments)]
             pub(super) async fn create_or_update_pinned_doc(
                 &self,
                 owner: &str,
@@ -179,9 +180,10 @@ macro_rules! implementation {
                 update_doc_id: Option<&str>,
                 input: &PinnedDocInput,
                 content: &str,
+                truncated: bool,
                 now_ms: i64,
             ) -> Result<SessionPinnedDoc> {
-                let snapshot = Snapshot::prepare(content);
+                let snapshot = Snapshot::prepare(content, truncated);
                 let mut tx = self.pool.begin_with($begin).await?;
                 if sqlx::query_scalar::<_, String>($live_session)
                     .bind(session)
@@ -228,9 +230,10 @@ macro_rules! implementation {
                 id: &str,
                 revision: &PinnedDocRevision,
                 content: &str,
+                truncated: bool,
                 now_ms: i64,
             ) -> Result<SessionPinnedDoc> {
-                let snapshot = Snapshot::prepare(content);
+                let snapshot = Snapshot::prepare(content, truncated);
                 let mut tx = self.pool.begin_with($begin).await?;
                 $lock_owner(&mut tx, owner).await?;
                 let mut doc = Self::read_doc_tx(&mut tx, owner, id).await?;
@@ -243,6 +246,34 @@ macro_rules! implementation {
                 Self::gc_snapshots_tx(&mut tx, owner).await?;
                 tx.commit().await?;
                 Ok(doc)
+            }
+
+            pub(super) async fn pinned_doc_origin_deleted(
+                &self,
+                owner: &str,
+                session: &str,
+            ) -> Result<bool> {
+                sqlx::query_scalar($deleted_session)
+                    .bind(session)
+                    .bind(owner)
+                    .fetch_one(&self.pool)
+                    .await
+                    .context("authorize retained pinned doc origin")
+            }
+
+            pub(super) async fn pinned_doc_message_anchor(
+                &self,
+                owner: &str,
+                session: &str,
+                message_id: &str,
+            ) -> Result<Option<i64>> {
+                sqlx::query_scalar($message_anchor)
+                    .bind(session)
+                    .bind(owner)
+                    .bind(message_id)
+                    .fetch_optional(&self.pool)
+                    .await
+                    .context("read pinned assistant message anchor")
             }
 
             pub(super) async fn get_pinned_doc(
@@ -567,14 +598,30 @@ implementation!(
     Postgres,
     "BEGIN",
     lock_owner_pg,
-    "SELECT id FROM sessions WHERE id = $1 AND owner_user_id = $2 AND deleted_at IS NULL FOR UPDATE"
+    "SELECT id FROM sessions WHERE id = $1 AND owner_user_id = $2 AND deleted_at IS NULL FOR UPDATE",
+    "SELECT e.seq FROM events e JOIN sessions s ON s.id = e.session_id
+     WHERE s.id = $1 AND s.owner_user_id = $2 AND s.deleted_at IS NULL
+       AND e.payload->>'kind' = 'update'
+       AND e.payload->'update'->>'sessionUpdate' = 'agent_message_chunk'
+       AND e.payload->'update'->>'messageId' = $3
+       AND e.payload->'update'->'_cowboy'->'subagent' IS NULL
+     ORDER BY e.seq ASC LIMIT 1",
+    "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = $1 AND owner_user_id = $2 AND deleted_at IS NOT NULL)"
 );
 implementation!(
     SqliteStorage,
     Sqlite,
     "BEGIN IMMEDIATE",
     lock_owner_sqlite,
-    "SELECT id FROM sessions WHERE id = $1 AND owner_user_id = $2 AND deleted_at_ms IS NULL"
+    "SELECT id FROM sessions WHERE id = $1 AND owner_user_id = $2 AND deleted_at_ms IS NULL",
+    "SELECT e.seq FROM events e JOIN sessions s ON s.id = e.session_id
+     WHERE s.id = $1 AND s.owner_user_id = $2 AND s.deleted_at_ms IS NULL
+       AND json_extract(e.payload, '$.kind') = 'update'
+       AND json_extract(e.payload, '$.update.sessionUpdate') = 'agent_message_chunk'
+       AND json_extract(e.payload, '$.update.messageId') = $3
+       AND json_extract(e.payload, '$.update._cowboy.subagent') IS NULL
+     ORDER BY e.seq ASC LIMIT 1",
+    "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = $1 AND owner_user_id = $2 AND deleted_at_ms IS NOT NULL)"
 );
 
 // Only run for sessions actually removed by DELETE ... RETURNING, not the

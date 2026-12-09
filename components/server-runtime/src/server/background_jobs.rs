@@ -854,11 +854,7 @@ pub async fn apply_store_write(store: &Store, write: &StoreWrite) -> anyhow::Res
         StoreWrite::ReplaceSessionFolders {
             owner_user_id,
             folders,
-        } => {
-            store
-                .replace_session_folders(owner_user_id.as_deref(), folders)
-                .await
-        }
+        } => super::pinned_docs::folders::replace(store, owner_user_id.as_deref(), folders).await,
         StoreWrite::UpdateSessionPlacement { placements } => {
             store.update_session_placement(placements).await
         }

@@ -40,6 +40,7 @@ pub use code_reads::maintain_holdings;
 pub use code_reads::post_edit_inspect::api_machine_post_edit_inspect;
 mod command_actions;
 mod control;
+mod docs;
 mod errors;
 use errors::{ActionError, action_error, bounded, call_error, error};
 mod event_reads;
@@ -610,6 +611,11 @@ impl Host for SessionHost<'_> {
             super::managed_calls::authorize(self.state, self.connection, self.grant)
                 .map_err(str::to_owned)?;
         }
+        if matches!(op, "docs.list" | "docs.read") {
+            actions::read_parent(&self.state.hub, self.state.store.as_ref(), self.meta).await?;
+            super::managed_calls::authorize(self.state, self.connection, self.grant)
+                .map_err(str::to_owned)?;
+        }
         if op != "calls.result" {
             return Ok(());
         }
@@ -847,6 +853,7 @@ impl SessionHost<'_> {
             "widgets.list" | "widgets.read" => {
                 widgets::read(self.state, self.meta, op, args).await?
             }
+            "docs.list" | "docs.read" => docs::read(self.state, self.meta, op, args).await?,
             _ => return Ok(None),
         }))
     }
