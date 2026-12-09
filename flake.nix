@@ -24,7 +24,13 @@
     inputs.nixpkgs.follows = "nixpkgs";
   };
 
-  outputs = { self, nixpkgs, rust-overlay, crane, cowboy-workers, blitz-mcp }:
+  # Pinned Vasco SDD & workspace CLI (API v2 with spec-v1).
+  inputs.vasco = {
+    url = "github:dravengarden/vasco/6c1b4846e40c653f84e09c669d562ea9fbdbfec4";
+    inputs.nixpkgs.follows = "nixpkgs";
+  };
+
+  outputs = { self, nixpkgs, rust-overlay, crane, cowboy-workers, blitz-mcp, vasco }:
     let
       system = "x86_64-linux";
       pkgs = import nixpkgs {
@@ -37,6 +43,7 @@
         rustc = rustToolchain;
       };
       bun = import ./nix/bun.nix { inherit pkgs; };
+      vascoPkg = vasco.packages.${system}.default;
       cowboy-nodejs = import ./nix/nodejs.nix { inherit pkgs; };
       # A prebuilt jemalloc for the development shell's Cargo builds,
       # configured like tikv-jemalloc-sys's own build of the same release
@@ -1077,7 +1084,9 @@
           mkdir -p "$out/bin" "$out/etc/cowboy-release"
           ln -s ${cowboy}/bin/cowboy "$out/bin/cowboy"
           ln -s ${bun}/bin/bun "$out/bin/cowboy-plugin-js"
+          ln -s ${vascoPkg}/bin/vasco "$out/bin/vasco"
           mkdir -p "$out/libexec"
+          ln -s ${vascoPkg}/share/vasco/vasco.js "$out/libexec/vasco.js"
           ${bun}/bin/bun build ${frontend-performance-report-src}/tools/frontend-performance-report.ts \
             --target=bun --outfile="$out/libexec/frontend-performance-report.js"
           cat >"$out/bin/cowboy-frontend-performance-report" <<EOF
@@ -1552,7 +1561,7 @@
           # Ephemeral, socket-only database for the PostgreSQL contract gate.
           # This is a developer/test dependency, not a Controller runtime input.
           (lib.getBin postgresql)
-        ] ++ [ bun cowboy-nodejs cowboy-sandbox-runtime ];
+        ] ++ [ bun cowboy-nodejs cowboy-sandbox-runtime vascoPkg ];
 
         shellHook = ''
           echo "cowboy dev shell — rust + optional sccache + bun + sandbox runtime"
