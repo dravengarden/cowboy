@@ -45,8 +45,8 @@
       },
       "prompt_cache_ttl": {
         "documented_policy": "Prompt cache retention varies by model family and routing; verify against OpenAI docs on every model/CLI upgrade.",
-        "empirical_notes": "Hawk baseline (623 turns): interactive human follow-ups stay 98.8%-99.6% warm through 4h and drop to 4.1% at 4-12h; 85% of Codex uncached volume comes from single-turn managed calls. Stage 3 keeps default off while exposing a 240m (4h) canary preset in Settings and running 240m shadow candidate telemetry alongside Level 2 OTLP.",
-        "current_default_strategy": "opt_in_canary_rollover_240m_shadow"
+        "empirical_notes": "Hawk baseline (623 turns): interactive human follow-ups stay 98.8%-99.6% warm through 4h and drop to 4.1% at 4-12h; 85% of Codex uncached volume comes from single-turn managed calls. Codex now defaults to idle context renewal at 240m (4h) for contexts of at least 80k tokens, with explicit Provider or session opt-out.",
+        "current_default_strategy": "idle_context_rollover_240m"
       },
       "policy_boundaries": []
     },

@@ -113,3 +113,11 @@ test("opaque nested code is not sent for translation and math doesn't swallow pr
     ],
   );
 });
+
+test("definitions inside list containers remain document-scoped", () => {
+  const source = "- [dest]: https://example.test\n\nSee [destination][dest].";
+  const parsed = parseDocument(source);
+  assert.equal(parsed.blocks[0]?.translatable, false);
+  assert.equal(parsed.definitions[0]?.markdown, "[dest]: https://example.test");
+  assert.equal(parsed.definitions[0]?.index, 0);
+});

@@ -37,7 +37,9 @@ export function markdownWithDefinitions(
       )
     : markdown;
   const links = definitions.filter((d) => !d.footnote).map((d) => d.markdown);
-  return links.length ? `${source}\n\n${links.join("\n\n")}` : source;
+  // Prepend hidden link definitions so an unclosed fence in the block
+  // cannot absorb them as new visible code at its end.
+  return links.length ? `${links.join("\n\n")}\n\n${source}` : source;
 }
 
 export interface VerificationAnchor {

@@ -423,7 +423,15 @@ async function checkSnapshot(transport: ReturnType<typeof fixtureTransport>) {
   );
   const preview = document.querySelector<HTMLElement>('[aria-label="Artifact preview"]')!;
   preview.focus();
-  press("r");
+  await until(
+    () =>
+      document.activeElement === preview &&
+      preview.closest("[data-desktop-region]")?.getAttribute("data-desktop-focused") === "true",
+    "Artifact preview did not receive keyboard focus",
+  );
+  // Let the normal focus/registry commit land before the next real key stroke.
+  await sleep(50);
+  check(press("r"), "Raw metadata shortcut was not owned by the preview");
   await until(
     () => document.body.textContent?.includes("export default") ?? false,
     "r did not toggle raw metadata",
@@ -448,6 +456,7 @@ async function checkSnapshot(transport: ReturnType<typeof fixtureTransport>) {
     "Closed snapshot absent from index",
   );
   preview.focus();
+  await sleep(50);
   press(" ");
   press("F");
   await until(

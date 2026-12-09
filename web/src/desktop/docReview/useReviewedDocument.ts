@@ -4,12 +4,35 @@ import { hashDocument, parseDocument, type SegmentedDocument } from "./blockSegm
 import type { DocReviewProps } from "./DesktopDocReview";
 import { sameReviewSnapshot, type ReviewSnapshot } from "./reviewSnapshot";
 
+// Read-only, bounded per-device view history for D on Drafts and ordinary
+// Markdown. Never a source of approval digests, never persisted to storage.
+const previousViews = new Map<string, ReviewSnapshot>();
+const MAX_PREVIOUS_VIEWS = 12;
+
+function rememberView(key: string, snapshot: ReviewSnapshot) {
+  previousViews.delete(key);
+  // Retain text/revision only; package metadata/digest is always from the
+  // currently fetched response.
+  previousViews.set(key, { text: snapshot.text, revision: snapshot.revision });
+  while (previousViews.size > MAX_PREVIOUS_VIEWS) {
+    const oldest = previousViews.keys().next().value;
+    if (oldest === undefined) break;
+    previousViews.delete(oldest);
+  }
+}
+
 export function useReviewedDocument(props: DocReviewProps) {
-  const [pinned, setPinned] = useState<{ snapshot: ReviewSnapshot; previous?: string }>(() => ({
-    snapshot: props,
-  }));
+  const key = JSON.stringify([props.sessionId, props.docPath]);
+  const [pinned, setPinned] = useState<{ snapshot: ReviewSnapshot; previous?: string }>(() => {
+    const prior = previousViews.get(key);
+    return {
+      snapshot: props,
+      ...(prior && prior.text !== props.text ? { previous: prior.text } : {}),
+    };
+  });
   const reviewed = pinned.snapshot;
   const stale = !sameReviewSnapshot(reviewed, props);
+  useEffect(() => rememberView(key, reviewed), [key, reviewed]);
   function reload() {
     if (props.error) {
       props.onRefresh?.();
@@ -23,7 +46,13 @@ export function useReviewedDocument(props: DocReviewProps) {
 }
 
 export function useSegmentedDocument(text: string, frontmatter: boolean) {
-  const parsed = useMemo(() => parseDocument(text, frontmatter), [text, frontmatter]);
+  const parsed = useMemo(() => {
+    try {
+      return { source: parseDocument(text, frontmatter) };
+    } catch (error) {
+      return { error: String(error) };
+    }
+  }, [text, frontmatter]);
   const [result, setResult] = useState<{
     parsed: typeof parsed;
     document?: SegmentedDocument;
@@ -31,7 +60,8 @@ export function useSegmentedDocument(text: string, frontmatter: boolean) {
   }>();
   useEffect(() => {
     let active = true;
-    void hashDocument(parsed)
+    if (!parsed.source) return;
+    void hashDocument(parsed.source)
       .then((document) => {
         if (active) setResult({ parsed, document });
       })
@@ -42,6 +72,7 @@ export function useSegmentedDocument(text: string, frontmatter: boolean) {
       active = false;
     };
   }, [parsed]);
+  if (parsed.error) return { parsed, error: parsed.error, document: undefined };
   return result?.parsed === parsed ? result : undefined;
 }
 

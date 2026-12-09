@@ -16,7 +16,7 @@ interface ReadResult<T> {
 export function useArtifactRead<T>(
   key: string,
   read: (signal: AbortSignal) => Promise<T>,
-  epoch: number,
+  epoch: number | string,
 ) {
   const [result, setResult] = useState<ReadResult<T>>();
   const reader = useRef(read);
@@ -83,16 +83,19 @@ export function useArtifactPreview(
   const closed = closedPreview(index, path);
   const spec = isSpecFile(path, index);
   const result = useArtifactRead<ArtifactPreviewSnapshot>(
-    path && !closed ? JSON.stringify([sessionId, path, spec]) : "",
+    path && !closed ? JSON.stringify([sessionId, path]) : "",
     async (signal) => {
       if (!spec) return { file: await fetchArtifactFile(sessionId, path, 512 * 1024, signal) };
       const snapshot = await fetchSpecFile(sessionId, path, signal);
+      if (snapshot.path !== path) throw new Error("Spec response path changed");
       return {
         file: artifactTextSnapshot(snapshot.path, snapshot.text, snapshot.truncated),
         spec: snapshot,
       };
     },
-    epoch,
+    // Learning that a docs/ path is a configured Living Spec changes its
+    // read endpoint, not the identity of the open reviewed snapshot.
+    `${epoch}:${spec}`,
   );
   return closed ? { key: path, value: closed } : result;
 }

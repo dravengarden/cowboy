@@ -107,7 +107,10 @@ export function useDocReviewController(props: DocReviewProps) {
     translationsVerified:
       Boolean(parsed?.document) && translation.allVerified && !translation.degradedReason,
   });
-  const canApprove = !reason && comment === null && Boolean(target.target || props.onApprove);
+  const canApprove =
+    !reason &&
+    comment === null &&
+    Boolean(reviewed.spec ? target.target : target.target || props.onApprove);
   const move = (index: number, scroll = true) => {
     const next = Math.max(0, Math.min(index, blocks.length - 1));
     setCurrent(next);

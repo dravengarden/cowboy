@@ -203,6 +203,18 @@ function tableRows(text: string, node: SyntaxNode): TableSource[] {
   });
 }
 
+/** References are document-scoped even when defined inside a list or quote.
+ * Lezer positions retain the original container prefixes on continuation lines.
+ * The top-level renderer gets the definition without quote/list indentation. */
+function collectDefinitions(text: string, node: SyntaxNode, index: number): DocumentDefinition[] {
+  if (kindOf(node) === "definition") {
+    const markdown = text.slice(node.from, node.to).replace(/\r?\n[ \t]*(?:>[ \t]?)+/g, "\n");
+    const footnote = /^\s*\[\^([^\]]+)\]:/.exec(markdown)?.[1];
+    return [{ index, markdown, ...(footnote ? { footnote } : {}) }];
+  }
+  return children(node).flatMap((child) => collectDefinitions(text, child, index));
+}
+
 const encoder = new TextEncoder();
 /** A conservative, deterministic UTF-8 token estimate; not a model tokenizer. */
 export const estimatedTokens = (text: string) => Math.ceil(encoder.encode(text).length / 3);
@@ -309,7 +321,10 @@ export function parseDocument(text: string, frontmatter = true): ParsedDocument 
       sections.push(title);
     }
     // Mixed list/quote containers holding opaque descendants stay intact.
-    const translatable = !descendants(node, opaque);
+    const translatable = !descendants(
+      node,
+      (child) => opaque(child) || (child !== node && child.name === "Table"),
+    );
     const ranges =
       translatable && kind !== "table"
         ? proseRanges(text, node, from)
@@ -327,10 +342,7 @@ export function parseDocument(text: string, frontmatter = true): ParsedDocument 
         translatable,
         ...(kind === "table" ? { table: tableRows(text, node) } : {}),
       });
-      if (kind === "definition") {
-        const footnote = /^\s*\[\^([^\]]+)\]:/.exec(enMarkdown)?.[1];
-        definitions.push({ index, markdown: enMarkdown, ...(footnote ? { footnote } : {}) });
-      }
+      if (!translatable && a === from) definitions.push(...collectDefinitions(text, node, index));
     }
   }
   for (const node of children(tree.topNode)) {

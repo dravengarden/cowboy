@@ -33,7 +33,10 @@ export function CanonicalBlock({
   block: DocumentBlock;
   context: BlockRenderContext;
 }) {
-  if (["frontmatter", "html", "definition"].includes(block.kind)) {
+  if (
+    ["frontmatter", "html", "definition"].includes(block.kind) ||
+    (!block.translatable && context.definitions.some((d) => d.index === block.index))
+  ) {
     return (
       <Box
         component="pre"

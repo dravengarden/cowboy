@@ -1,11 +1,10 @@
-import { desktopCommandShortcut } from "./workspaceShortcuts";
 import type { DraftMetadata } from "../../documents/model";
 import type { SessionMeta } from "../../protocol";
 import { sessionProjectLabel } from "../../sessionProject";
 import type { FuzzyPickerItem } from "../../ui/workbench/FuzzyPicker";
 import type { DesktopVisit } from "../sessionVisits";
 import type { DesktopCommand } from "./desktopCommandHelpers";
-import { desktopLeaderLabel, DESKTOP_WORKSPACE_PREFIX } from "./workspaceShortcuts";
+import { desktopCommandShortcut, desktopLeaderLabel, DESKTOP_WORKSPACE_PREFIX } from "./workspaceShortcuts";
 
 export type DesktopPaletteItem = FuzzyPickerItem & { readonly available: boolean } & (
     | { readonly kind: "workspace"; readonly key: string }
