@@ -897,10 +897,16 @@ These boundaries are mandatory and fail closed:
   The owner accepted the account risk of these agent-started turns, including
   subagents and owner- or agent-scheduled drafts started in them: any ordinary
   session turn is an owner turn. Antigravity is still not offered to unattended
-  background jobs or Matrix's auto-continue loops. Owner-triggered idle context
-  renewal is enabled (default 120 minutes, user-configurable in Settings; it
-  emits zero background requests and renews only when an owner prompt or
-  verified owner-scheduled draft arrives after expiry). Antigravity stays
+  background jobs or Matrix's auto-continue loops. Idle context renewal is
+  enabled by default (default 60 minutes, user-configurable in Settings; owner
+  decision 2026-12-09 aligning code and policy: renews on owner prompts,
+  verified owner-scheduled drafts, and tracked completion notices arriving
+  after expiry, emitting zero background requests while unattended). Under the
+  same 2026-12-09 owner decision, low-frequency TTL measurement and bounded
+  opt-in active-wait keep-warm via the official `agy` ACP path are permitted
+  when explicit technical safety (no transcript/digest pollution, low cadence,
+  active background work only, net-positive token economics) is verified.
+  Antigravity stays
   unchecked by default in Tools call targets (never silently picked by `Auto`),
   but the owner may opt it into Tools call targets per agent kind or session.
   A rate limit parks every dispatch until it ends; the next dispatch then
@@ -931,9 +937,10 @@ These boundaries are mandatory and fail closed:
   retries until the owner acts.
 - An operational kill switch fences admission, confirms worker termination and
   runs native logout without deleting conversations or worktrees.
-- Testing uses a dedicated free-tier test account unrelated to production
-  accounts; real accounts are admitted only after its acceptance and a soak
-  period without enforcement.
+- New binary/protocol changes should be verified cleanly without triggering
+  retry storms; under the 2026-12-09 owner decision, low-frequency diagnostics
+  and bounded feature tests over the official `agy` ACP path do not require a
+  separate free-tier soak gate once the owner explicitly opts in.
 
 ### CR-0: Integrations are versioned plugins over versioned components
 

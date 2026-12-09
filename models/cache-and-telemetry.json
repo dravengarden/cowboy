@@ -67,13 +67,13 @@
       },
       "prompt_cache_ttl": {
         "documented_policy": "Implicit prompt cache retention is dynamic and not guaranteed across idle intervals.",
-        "empirical_notes": "Hawk baseline (946 turns): 96.6% cached input share, 162.9M uncached (largest uncached volume); uncached climbs steeply across 5-15m / 30-60m / 2h+ gaps. Stage 3 keeps zero automatic mutation and adds a strictly read-only cold-resume advisory in Session Cache Metrics past 30m idle and 80k+ context.",
-        "current_default_strategy": "observability_only_restricted_readonly_advisory"
+        "empirical_notes": "Hawk telemetry shows median uncached input jumping sharply past 60m idle (81k at 45-60m to 333k at 60-90m); default idle context rollover is enabled at 60m (`dcf45ddaf`) and applies to owner prompts, verified owner-scheduled drafts, and tracked completion notices.",
+        "current_default_strategy": "idle_context_rollover_60m"
       },
       "policy_boundaries": [
         "docs/requirements.md consumer-account boundary and named_only custody apply.",
-        "Automatic context rollover is disabled by host policy.",
-        "Background synthetic keepalive probes are strictly forbidden."
+        "Default idle context rollover is enabled at 60m (user-configurable).",
+        "Low-frequency official `agy` ACP TTL checks and bounded opt-in active-wait keep-warm are permitted per owner decision 2026-12-09, subject to transcript/digest safety and positive net token economics; unattended idle polling remains off."
       ]
     },
     "claude-deepseek": {
