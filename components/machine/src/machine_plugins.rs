@@ -492,6 +492,7 @@ impl MachinePluginStore {
         };
         // The journal owner is held and no login task has been admitted yet.
         store.recover_completed_auth_candidates()?;
+        store.recover_native_retirements()?;
         // Private credential copies an interrupted read or reset left behind
         // go before the Machine accepts any work.
         store.remove_private_homes()?;
@@ -1094,46 +1095,6 @@ impl MachinePluginStore {
         })
         .await
         .context("generation retention removal task failed")?
-    }
-
-    /// Retire the default account's credential generations of one Provider
-    /// that nothing can launch any more. Every Service refresh creates an
-    /// immutable `materialized/generations/<n>` and a writable
-    /// `runtime/generations/<n>` whose home also holds the Provider's native
-    /// state; a session launches and resumes on the generation it recorded.
-    /// Besides `referenced` (the Controller's pinned set joined with resident
-    /// launches), the current links, the newest replica, the two newest
-    /// generations, every generation changed within [`AUTH_GENERATION_GRACE`]
-    /// and every generation a live
-    /// process uses as its home are kept. Retirement holds the lifecycle lock
-    /// that credential application takes, and renames each directory to a
-    /// tombstone before removing it.
-    pub async fn retire_auth_generations(
-        &self,
-        provider_id: &str,
-        referenced: &BTreeSet<u64>,
-    ) -> Result<AuthRetention> {
-        self.retire_auth_generations_after(provider_id, referenced, AUTH_GENERATION_GRACE)
-            .await
-    }
-
-    async fn retire_auth_generations_after(
-        &self,
-        provider_id: &str,
-        referenced: &BTreeSet<u64>,
-        grace: Duration,
-    ) -> Result<AuthRetention> {
-        let lifecycle = self.lock_lifecycle_owned().await;
-        validate_plugin_id(provider_id)?;
-        let store = self.clone();
-        let pid = provider_id.to_owned();
-        let referenced = referenced.clone();
-        tokio::task::spawn_blocking(move || {
-            let _lifecycle = lifecycle;
-            store.retire_auth_generations_blocking(&pid, referenced, grace)
-        })
-        .await
-        .context("credential generation retention task failed")?
     }
 
     pub fn inventory(&self) -> Result<Vec<PluginInventory>> {
@@ -5132,54 +5093,6 @@ fn read_link_name(path: &Path) -> Option<String> {
 }
 
 const RETIRED_GENERATION_PREFIX: &str = ".retired-";
-
-type AuthRetention = crate::generation_retention::AuthOutcome;
-
-/// A credential generation changed this recently is never retired, covering
-/// a launch admitted against a Controller snapshot taken before it existed.
-const AUTH_GENERATION_GRACE: Duration = Duration::from_hours(24);
-
-/// Runtime credential generations a live same-user process uses as `HOME` or
-/// works inside. Unreadable processes are skipped: Workers this Machine
-/// launched are kept through the resident set the caller supplies.
-fn live_auth_homes(runtime_generations: &Path) -> BTreeSet<u64> {
-    let mut live = BTreeSet::new();
-    let Ok(processes) = fs::read_dir("/proc") else {
-        return live;
-    };
-    let generation_of = |path: &Path| {
-        path.strip_prefix(runtime_generations)
-            .ok()
-            .and_then(|relative| relative.components().next())
-            .and_then(|first| first.as_os_str().to_str())
-            .and_then(|name| name.parse::<u64>().ok())
-    };
-    for process in processes.flatten() {
-        let path = process.path();
-        if !process
-            .file_name()
-            .to_string_lossy()
-            .bytes()
-            .all(|byte| byte.is_ascii_digit())
-        {
-            continue;
-        }
-        if let Ok(cwd) = fs::read_link(path.join("cwd")) {
-            live.extend(generation_of(&cwd));
-        }
-        if let Ok(environment) = fs::read(path.join("environ")) {
-            for entry in environment.split(|byte| *byte == 0) {
-                if let Some(home) = entry.strip_prefix(b"HOME=") {
-                    let home = Path::new(
-                        <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(home),
-                    );
-                    live.extend(generation_of(home));
-                }
-            }
-        }
-    }
-    live
-}
 
 /// Generations are named by their lowercase SHA-256 digest.
 fn is_generation_name(name: &str) -> bool {

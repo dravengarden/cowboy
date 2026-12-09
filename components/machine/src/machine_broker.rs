@@ -38,6 +38,7 @@ mod crashed_drain;
 pub mod deletions;
 mod host_ipv4_only;
 pub use host_ipv4_only::{DEFAULT_HOST_IPV4_ONLY_SYSTEMCTL, HostIpv4OnlyEgressConfig};
+mod auth_generation_pins;
 mod incarnations;
 pub mod liveness;
 mod liveness_counters;
@@ -412,12 +413,14 @@ impl DurableStateView {
         Some(broker.resident_provider_generations())
     }
 
-    /// Default-account credential generations resident Sessions launched
-    /// with; credential retention keeps them whatever the Controller pins.
-    /// `None` until a broker is attached (or after it ended).
-    pub fn resident_provider_auth_generations(&self) -> Option<BTreeMap<String, BTreeSet<u64>>> {
+    /// Credential generations resident Sessions launched with for this exact
+    /// account, including native donor homes. `None` without an attached broker.
+    pub fn resident_provider_auth_generations(
+        &self,
+        account: &crate::provider_account::ProviderAccountId,
+    ) -> Option<BTreeMap<String, BTreeSet<u64>>> {
         let broker = self.0.lock().as_ref()?.upgrade()?;
-        Some(broker.resident_provider_auth_generations())
+        Some(broker.resident_provider_auth_generations(account))
     }
 }
 
@@ -1753,31 +1756,6 @@ impl Broker {
                     .entry(launch.provider.clone())
                     .or_default()
                     .insert(launch.provider_generation_digest.clone());
-            }
-        };
-        for launch in self.sessions.lock().values() {
-            keep(launch);
-        }
-        for worker in self.workers.lock().values() {
-            if let Some(launch) = worker.snapshot.launch.as_ref() {
-                keep(launch);
-            }
-        }
-        resident
-    }
-
-    /// Default-account credential generations, per Provider, that resident
-    /// Sessions were launched with (declarations and live workers alike).
-    fn resident_provider_auth_generations(&self) -> BTreeMap<String, BTreeSet<u64>> {
-        let mut resident: BTreeMap<String, BTreeSet<u64>> = BTreeMap::new();
-        let mut keep = |launch: &StartSession| {
-            if let Some(generation) = launch.provider_auth_generation
-                && launch.provider_account_id.is_default()
-            {
-                resident
-                    .entry(launch.provider.clone())
-                    .or_default()
-                    .insert(generation);
             }
         };
         for launch in self.sessions.lock().values() {
@@ -6995,6 +6973,55 @@ mod tests {
 
         drop(broker);
         assert!(view.resident_provider_generations().is_none());
+    }
+
+    #[tokio::test]
+    async fn resident_named_auth_generation_retention_pins_declarations_workers_and_donors() {
+        use crate::provider_account::ProviderAccountId;
+        let view = DurableStateView::default();
+        let account: ProviderAccountId = uuid::Uuid::new_v4().to_string().parse().unwrap();
+        let other: ProviderAccountId = uuid::Uuid::new_v4().to_string().parse().unwrap();
+        assert!(view.resident_provider_auth_generations(&account).is_none());
+        let (broker, launch, _worker_rx) = reconnecting_worker_fixture();
+        let broker = Arc::new(broker);
+        view.attach(&broker);
+        let mut declared = launch.clone();
+        declared.provider_account_id = account.clone();
+        declared.provider_auth_generation = Some(3);
+        declared.provider_credential_auth_generation = Some(5);
+        broker.sessions.lock().insert("a".into(), declared.clone());
+        declared.provider_account_id = other.clone();
+        declared.provider_auth_generation = Some(1);
+        declared.provider_credential_auth_generation = None;
+        broker.sessions.lock().insert("b".into(), declared);
+        let mut reported = launch.clone();
+        reported.provider_account_id = account.clone();
+        reported.provider_auth_generation = Some(2);
+        reported.provider_credential_auth_generation = Some(4);
+        broker
+            .workers
+            .lock()
+            .get_mut("sess-1")
+            .unwrap()
+            .snapshot
+            .launch = Some(reported);
+        assert_eq!(
+            view.resident_provider_auth_generations(&account)
+                .unwrap()
+                .get(&launch.provider),
+            Some(&BTreeSet::from([2, 3, 4, 5])),
+        );
+        assert_eq!(
+            view.resident_provider_auth_generations(&other)
+                .unwrap()
+                .get(&launch.provider),
+            Some(&BTreeSet::from([1])),
+        );
+        assert!(
+            view.resident_provider_auth_generations(&ProviderAccountId::default())
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[tokio::test]
