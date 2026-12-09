@@ -302,3 +302,18 @@ test("idle children with only passive daemons are settled, not working", () => {
     assert.equal(rows[0]?.section, section);
   }
 });
+
+
+test("Agents roster follows the server-resolved parent and preserves fork labels", () => {
+  const sessions = [
+    session("old", { trashed_at_ms: 1 }),
+    session("new", { continued_from: "old" }),
+    session("child", { parent_session_id: "old", sidebar_parent_id: "new", parent_relation: "delegation" }),
+    session("fork", { forked_from: "old", sidebar_parent_id: "new" }),
+  ];
+  assert.deepEqual(projectAgents("new", sessions, []).map((row) => [row.key, row.detail]), [
+    ["session:child", "Delegation · codex"],
+    ["session:fork", "Fork · codex"],
+  ]);
+  assert.deepEqual(projectAgents("old", sessions, []), []);
+});

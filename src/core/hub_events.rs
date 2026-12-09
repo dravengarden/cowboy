@@ -89,6 +89,8 @@ fn estimated_session_meta_bytes(meta: &SessionMeta) -> usize {
         .saturating_add(opt(&meta.continued_from))
         .saturating_add(opt(&meta.forked_from))
         .saturating_add(opt(&meta.parent_session_id))
+        .saturating_add(opt(&meta.sidebar_parent_id))
+        .saturating_add(opt(&meta.trashed_with))
         .saturating_add(opt(&meta.delegation_task_id))
         .saturating_add(opt(&meta.agent_session_id));
     if let Some(usage) = meta.usage.as_ref() {

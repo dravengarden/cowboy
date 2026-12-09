@@ -259,3 +259,11 @@ test("restoring the same reader in another exact slot does not discard its previ
   assert.equal(activeTab(state, 2), null);
   assert.deepEqual(state.slots[1]?.tabs, [sessionTab("worker", "main")]);
 });
+
+
+test("attention jumps use the resolved Replace parent, not the old fork or creator", () => {
+  const state = initializeStage(createTilingState(), "new");
+  const child = session("child", { forked_from: "old", sidebar_parent_id: "new" });
+  assert.equal(childKeyOf(stageSessionTab(state, child, "new")), "session:child");
+  assert.equal(childKeyOf(stageSessionTab(state, child, "old")), null);
+});
