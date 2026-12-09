@@ -408,7 +408,7 @@ primary phone/desktop product path.
 - [`telemetry-recovery-audit-discovery.md`](telemetry-recovery-audit-discovery.md) — Durable Machine recovery audit discovery
 - [`telemetry-resolution-surface.md`](telemetry-resolution-surface.md) — Core telemetry resolution confirmation
 - [`telemetry-service-coordination.md`](telemetry-service-coordination.md) — Service telemetry binding coordination and reader floor
-- [`telemetry-victoria-conformance.md`](telemetry-victoria-conformance.md) — Connected Victoria database conformance
+- [`telemetry-victoria-conformance.md`](telemetry-victoria-conformance.md) — Historical Victoria database conformance (retired harness)
 - [`telemetry-writer-admission.md`](telemetry-writer-admission.md) — Per-target telemetry writer admission
 - [`telemetry-writer-conformance.md`](telemetry-writer-conformance.md) — Immutable telemetry writer-policy conformance
 

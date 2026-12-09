@@ -29,7 +29,6 @@ mod product_sync;
 mod startup;
 pub(super) use admission::run as writer_admission;
 pub(super) use connected::run as connected_pair;
-pub(super) use connected::run_victoria as victoria_pair;
 pub(super) use installation::run as installation_reader;
 pub(super) use installation_connected::run as installation_connected;
 pub(super) use machine_installation::run as machine_installation_reader;

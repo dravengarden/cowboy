@@ -215,8 +215,6 @@ const zhMessages = {
     "可选的本地密码登录，复用 Controller 内置密码驱动，无额外数据表或浏览器代码。",
   "plugins.summary.google": "通过已签名的 OIDC 端点与服务端私有凭据使用 Google 账号登录。",
   "plugins.summary.apple": "通过 ES256 客户端断言与 form_post 回调使用 Apple Services ID 登录。",
-  "plugins.summary.victoria":
-    "可选通过 OTLP 导出至 VictoriaLogs、VictoriaMetrics 和 VictoriaTraces。诊断数据默认保存在自动轮转的本地文件中。",
   "auth.title": "模块化登录。已签名插件，私有凭据。",
   "auth.intro":
     "身份认证沿用与其他能力相同的已签名纯数据插件契约。插件包只声明协议元数据并选择由 Matrix 封闭托管的登录渲染器，不包含任何浏览器代码。",
@@ -230,12 +228,12 @@ const zhMessages = {
   "auth.betterAuthGuide": "Better Auth OIDC 配置指南 →",
   "telemetry.title": "默认本地记录，三种信号，一个可选插件。",
   "telemetry.default":
-    "未启用后端插件时，诊断日志、指标和链路保存在 /tmp 下的私有 JSONL 文件中：每个文件 8 MiB，最多 8 个，按大小或 UTC 日期自动轮转。这些临时文件不是会话或用量账本数据库。",
+    "诊断日志、指标和链路默认保存在私有的本地 SQLite 分段中，并提供本地 Clio 诊断。这些诊断记录不是会话或用量账本数据库。",
   "telemetry.logs": "诊断事件与错误日志",
   "telemetry.metrics": "计数器与延迟直方图",
   "telemetry.traces": "采样的客户端 → Controller → Machine → worker 链路",
   "telemetry.enable":
-    "在兼容的 Machine 上安装已签名的 Victoria 插件，在 Controller 中选择确切版本和摘要，再在 Machine 私有的 telemetry.json 中配置各信号的目的地。仅安装不会发送数据。插件使用标准 OTLP/HTTP protobuf，不会安装三个数据库服务，也不需要 OpenTelemetry Collector。",
+    "如需启用可选导出，在兼容的 Machine 上安装已签名的遥测后端插件，在 Controller 中选择确切版本和摘要，再在 Machine 私有的 telemetry.json 中配置各信号的目的地。仅安装不会发送数据。插件使用标准 OTLP/HTTP protobuf，不会安装外部服务，也不需要 OpenTelemetry Collector。",
   "telemetry.safety":
     "开启导出后仍保留本地记录。每种信号可独立关闭，远端故障不会阻塞会话。不自动导出原始 Prompt 或 Agent 输出，也不回放此前的本地文件。",
   "telemetry.guide": "安装、精确配置与送达验证 →",

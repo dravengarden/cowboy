@@ -214,7 +214,6 @@
       # components/store/build.rs and the Controller tests. Keep package payloads in the filtered
       # source so the hermetic check phase exercises the same Catalog cutover.
       plugin-host-files = [
-        (pkgs.lib.fileset.fileFilter (file: file.hasExt "json") ./examples/telemetry)
         (pkgs.lib.fileset.fileFilter (file:
           file.name == "host.json" || file.name == "plugin.json" ||
           file.name == "authentication.json"
@@ -890,11 +889,6 @@
           mkdir -p "$out"
           cp -r ${machine-src}/. "$out/"
           chmod -R u+w "$out"
-          mkdir -p "$out/examples/telemetry/victoria"
-          cp ${./examples/telemetry/victoria/plugin.json} \
-            "$out/examples/telemetry/victoria/plugin.json"
-          cp ${./examples/telemetry/victoria/telemetry.json} \
-            "$out/examples/telemetry/victoria/telemetry.json"
         '';
         cargoDeps = cowboy-cargo-deps;
         nativeBuildInputs = [ pkgs.pkg-config pkgs.python3 ];

@@ -434,7 +434,7 @@ export function UsageLogsView({
       )}
       <Typography variant="caption" color="text.disabled">
         Lists and details load on demand. PostgreSQL keeps the durable index; raw service evidence
-        remains in VictoriaLogs.
+        remains in local Clio logs.
       </Typography>
     </Stack>
   );

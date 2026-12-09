@@ -31,7 +31,7 @@ test("website catalog follows every first-party Plugin manifest", async () => {
     kind: SitePlugin["kind"];
   }> = [];
 
-  for (const source of ["plugins", "examples/authentication", "examples/telemetry"]) {
+  for (const source of ["plugins", "examples/authentication"]) {
     for (const entry of await readdir(`${ROOT}/${source}`, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
       try {
@@ -79,7 +79,6 @@ test("website catalog follows every first-party Plugin manifest", async () => {
     "password",
     "google",
     "apple",
-    "victoria",
     "github",
     "zion",
     "matrix",
@@ -121,29 +120,9 @@ test("website catalog follows every first-party Plugin manifest", async () => {
   }
 });
 
-test("website telemetry has its own category and canonical source link", async () => {
-  const plugin = (await loadSitePlugins(ROOT)).find((plugin) => plugin.id === "victoria");
-  assert(plugin, "Victoria must appear in the public catalog");
-  assertEquals(plugin.kind, "telemetry_backend", "Victoria capability");
-  assertEquals(plugin.kindLabel, "Telemetry", "Victoria category label");
-  assertEquals(plugin.sourcePath, "examples/telemetry/victoria", "canonical example source");
-  const html = renderPluginCards([plugin]);
-  assert(html.includes('data-kind="telemetry_backend"'), "telemetry filter identity");
-  assert(html.includes('data-i18n="plugins.kind.telemetry"'), "telemetry translation key");
-  assert(!html.includes('data-i18n="plugins.kind.code"'), "telemetry is not code intelligence");
-  assert(
-    html.includes(
-      'href="https://github.com/dravengarden/cowboy/tree/main/examples/telemetry/victoria"',
-    ),
-    "card links directly to its actual source",
-  );
-  assert(
-    html.includes("Opt-in OTLP export") && html.includes("rotating files by default"),
-    "external export stays opt-in and diagnostics default to local files",
-  );
-  for (const backend of ["VictoriaLogs", "VictoriaMetrics", "VictoriaTraces"]) {
-    assert(html.includes(backend), `${backend} should be explained`);
-  }
+test("website does not ship the retired telemetry example", async () => {
+  const plugins = await loadSitePlugins(ROOT);
+  assert(!plugins.some((plugin) => plugin.id === "victoria"), "retired example is absent");
 });
 
 test("website explains telemetry activation, routing, and privacy", async () => {
@@ -153,42 +132,22 @@ test("website explains telemetry activation, routing, and privacy", async () => 
   const guide = html.slice(start, html.indexOf("</aside>", start));
   for (const phrase of [
     'id="telemetry"',
-    "private JSONL files under /tmp",
-    "8 MiB per file, up to 8 files",
-    "VictoriaLogs",
-    "VictoriaMetrics",
-    "VictoriaTraces",
+    "private local SQLite segments",
+    "local Clio diagnostics",
+    "<dt>Logs</dt>",
+    "<dt>Metrics</dt>",
+    "<dt>Traces</dt>",
     "exact version and digest",
     "private telemetry.json",
     "Installation alone sends nothing",
     "standard OTLP/HTTP protobuf",
-    "does not install the three database services",
+    "does not install external services",
     "Each signal can be disabled independently",
     "older local files are not replayed",
-    "examples/telemetry/victoria/README.md",
+    "docs/telemetry-plugins.md",
   ]) {
     assert(guide.includes(phrase), `telemetry explanation must include ${phrase}`);
   }
-});
-
-test("linked Victoria guide uses the real generic installation route", async () => {
-  const guide = await readFile(`${ROOT}/examples/telemetry/victoria/README.md`, "utf8");
-  const server = await readFile(`${ROOT}/components/server-plugins/src/server/routes.rs`, "utf8");
-  assert(
-    guide.includes("POST /api/machines/{machine_id}/plugins/victoria`"),
-    "document the implemented installation route",
-  );
-  assert(
-    !guide.includes("plugins/victoria/install"),
-    "do not send an installation request to the SPA fallback",
-  );
-  assert(
-    /"\/api\/machines\/\{id\}\/plugins\/\{provider_id\}",\s*post\(api_machine_plugin_install\)/u.test(
-      server,
-    ),
-    "documentation must follow the actual Product API",
-  );
-  assert(guide.includes("returns HTTP 204"), "HTML fallback is not installation acceptance");
 });
 
 for (const failure of ["duplicate", "unknown kind"] as const) {
@@ -197,19 +156,19 @@ for (const failure of ["duplicate", "unknown kind"] as const) {
     try {
       await mkdir(`${temporary}/plugins/zed`, { recursive: true });
       await mkdir(`${temporary}/examples/authentication`, { recursive: true });
-      await mkdir(`${temporary}/examples/telemetry/victoria`, {
+      await mkdir(`${temporary}/examples/authentication/fixture`, {
         recursive: true,
       });
       const zed = JSON.parse(await readFile(`${ROOT}/plugins/zed/plugin.json`, "utf8"));
-      const victoria = JSON.parse(
-        await readFile(`${ROOT}/examples/telemetry/victoria/plugin.json`, "utf8"),
+      const fixture = JSON.parse(
+        await readFile(`${ROOT}/examples/authentication/better-auth/plugin.json`, "utf8"),
       );
-      if (failure === "duplicate") victoria.id = zed.id;
-      else victoria.kind = "future_kind";
+      if (failure === "duplicate") fixture.id = zed.id;
+      else fixture.kind = "future_kind";
       await writeFile(`${temporary}/plugins/zed/plugin.json`, JSON.stringify(zed));
       await writeFile(
-        `${temporary}/examples/telemetry/victoria/plugin.json`,
-        JSON.stringify(victoria),
+        `${temporary}/examples/authentication/fixture/plugin.json`,
+        JSON.stringify(fixture),
       );
       let rejected = false;
       try {
@@ -440,12 +399,12 @@ test("website build produces a complete self-contained Pages artifact", async ()
       "published Plugin catalog count",
     );
     assert(
-      catalog.some((plugin) => plugin.id === "victoria" && plugin.kind === "telemetry_backend"),
-      "published JSON must include Victoria as telemetry",
+      !catalog.some((plugin) => plugin.id === "victoria"),
+      "published JSON excludes the retired example",
     );
     assert(
       html.includes(`>All</span> <small>${String(catalog.length)}</small></button>`),
-      "all-filter count includes telemetry",
+      "all-filter count includes every shipped Plugin",
     );
     for (const kind of new Set(catalog.map((plugin) => plugin.kind))) {
       const count = catalog.filter((plugin) => plugin.kind === kind).length;
@@ -471,8 +430,8 @@ test("website build produces a complete self-contained Pages artifact", async ()
       "authentication must have a selectable filter",
     );
     assert(
-      html.includes('data-filter="telemetry_backend"'),
-      "telemetry must have a selectable filter",
+      !html.includes('data-filter="telemetry_backend"'),
+      "empty telemetry category does not have a filter",
     );
     assert(!/\{\{[A-Z_]+\}\}/u.test(html), "all template placeholders should resolve");
     assertEquals((html.match(/<h1[ >]/gu) ?? []).length, 1, "document h1 count");

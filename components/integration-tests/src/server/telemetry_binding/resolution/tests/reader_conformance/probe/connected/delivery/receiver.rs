@@ -173,13 +173,6 @@ impl Destination {
         Ok(state.received.clone())
     }
 
-    // Only disposable fixture payloads, bounded in memory; never serialized in a receipt.
-    pub fn requests(&self) -> Result<Vec<(Signal, Vec<u8>)>, Failure> {
-        let state = self.state.lock();
-        check(!state.invalid)?;
-        Ok(state.requests.clone())
-    }
-
     pub async fn finish(&mut self) -> Result<(), Failure> {
         if let Some(stop) = self.shutdown.take() {
             let _ = stop.send(());
