@@ -1,5 +1,5 @@
 import { startTransition } from "react";
-import { setSticky } from "../stickyStore";
+import { resetSticky, setSticky } from "../stickyStore";
 import { markTranscriptScrollActivity } from "../transcriptRenderPacing";
 import {
   captureFreezeAnchor,
@@ -15,7 +15,7 @@ import {
   type TranscriptScrollTrigger,
 } from "../transcriptScrollTelemetry";
 import { transcriptScrollSettleDecision } from "../transcriptViewport";
-import { createTranscriptViewportCheckpoint } from "../transcriptViewportStore";
+import { createTranscriptViewportCheckpoint, saveTranscriptViewport, type getTranscriptViewport } from "../transcriptViewportStore";
 import type { TranscriptSharedRefs } from "./useTranscriptSharedRefs";
 
 export interface ScrollMutableState {
@@ -315,6 +315,7 @@ export function createScrollCoreHelpers(
     interaction.refreshInputWatchdog();
     cancelDriftRepin();
     if (viewportRestoreActiveRef.current) {
+      refs.cancelViewportRestoreRef?.current();
       viewportRestoreActiveRef.current = false;
       setMaskingViewportRestore(false);
     }
@@ -370,4 +371,55 @@ export function bindScrollInteractionReset(target: EventTarget, reset: () => voi
     target.removeEventListener("blur", reset);
     target.removeEventListener("pagehide", reset);
   };
+}
+
+export interface RestoreHydration {
+  loading: boolean;
+  itemsCount: number;
+  oldestLoadedSeq: number | null;
+  backfillingViewport: boolean;
+}
+
+export interface RestoreLoopArgs {
+  sessionId: string;
+  mode: "history" | "page";
+  saved: ReturnType<typeof getTranscriptViewport>;
+  canRestore: boolean;
+  restoreOffset: boolean;
+  refs: TranscriptSharedRefs;
+  hydrationRef: React.RefObject<RestoreHydration>;
+  scrollbackFillRunRef: React.MutableRefObject<number>;
+  scrollbackFillActiveRef: React.MutableRefObject<boolean>;
+  setScrollbackLoading: React.Dispatch<React.SetStateAction<boolean>>;
+}
+
+export function finishRestorePosition(args: RestoreLoopArgs, el: HTMLElement | null, timedOut: boolean, settledAnchorTop: number | null): void {
+  const { refs, sessionId, mode, saved } = args;
+  const { stick, freezeRef, setFollowingLive } = refs;
+  if (timedOut && mode === "history") {
+    args.scrollbackFillRunRef.current += 1;
+    args.scrollbackFillActiveRef.current = false;
+    refs.scrollbackBoundaryRef.current.requested = true;
+    args.setScrollbackLoading(false);
+    stick.current = true;
+    setFollowingLive(true);
+    resetSticky(sessionId);
+    freezeRef.current.key = null;
+    if (el) pinTranscriptToLatest(el, freezeRef.current);
+    saveTranscriptViewport({
+      sessionId, mode, pageId: null, anchorKey: null, anchorOffset: 0, scrollOffset: 0, following: true,
+    });
+  } else if (settledAnchorTop !== null) {
+    freezeRef.current.top = settledAnchorTop;
+  } else if (el && args.restoreOffset && !timedOut) {
+    // Replace the stale key with the actual reading position. Late history
+    // and layout updates must preserve this row, not the vanished anchor.
+    freezeRef.current.self = false;
+    captureFreezeAnchor(el, freezeRef.current);
+    saveTranscriptViewport({
+      sessionId, mode, pageId: saved?.pageId ?? null,
+      anchorAttr: freezeRef.current.attr, anchorKey: freezeRef.current.key,
+      anchorOffset: freezeRef.current.top, scrollOffset: el.scrollTop, following: false,
+    });
+  }
 }

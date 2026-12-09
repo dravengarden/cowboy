@@ -63,6 +63,8 @@ function scrollFixture() {
   const noop = () => {};
   let focusedMessage = false;
   let requests = 0;
+  let restoreCancels = 0;
+  let masked = true;
   const writes: ScrollToOptions[] = [];
   const rect = { top: 0, left: 0, right: 500, bottom: 500, width: 500, height: 500 };
   const el = {
@@ -78,6 +80,8 @@ function scrollFixture() {
     stick: ref(false), freezeRef: ref({ key: null, self: false }),
     prependJumpGuardRef: ref(null), lastLayoutGeometryRef: ref(null),
     nativeScrollActiveRef: ref(false), viewportRestoreActiveRef: ref(false),
+    cancelViewportRestoreRef: ref(() => { restoreCancels += 1; }),
+    setMaskingViewportRestore: (value: boolean) => { masked = value; },
     sessionIdRef: ref("magnetic-test"), workingRef: ref(true),
     managesScrollHistoryRef: ref(true), renderPausedRef: ref(false),
     setRenderPausedForScroll: noop, setDrawerCatchupStep: noop, setFollowingLive: noop,
@@ -98,6 +102,7 @@ function scrollFixture() {
   const input = createInputScrollHandlers(el, refs, state, core);
   const onScroll = createOnScrollHandler(el, refs, state, core);
   return { el, refs, state, core, input, onScroll, writes, requests: () => requests,
+    restoreCancels: () => restoreCancels, masked: () => masked,
     focusMessage: () => { focusedMessage = true; } };
 }
 
@@ -172,5 +177,18 @@ test("magnetic smooth frames retain follow; genuine input cancels and cursor pre
     f.core.resetStuckInteraction();
     globalThis.matchMedia = originalMatchMedia;
     timer.mockRestore();
+  }
+});
+
+test("reader wheel input cancels the viewport watchdog before unmasking", () => {
+  const f = scrollFixture();
+  try {
+    f.refs.viewportRestoreActiveRef.current = true;
+    f.input.onWheel({ deltaY: -120, deltaX: 0, target: null } as WheelEvent);
+    assertEquals(f.restoreCancels(), 1);
+    assertEquals(f.refs.viewportRestoreActiveRef.current, false);
+    assertEquals(f.masked(), false);
+  } finally {
+    f.core.resetStuckInteraction();
   }
 });

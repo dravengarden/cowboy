@@ -5,7 +5,7 @@ import type { RenderItem } from "../derive";
 import type { Envelope } from "../protocol";
 import { useServices } from "../services";
 import { SurfaceContext } from "../surface/SurfaceProfile";
-import { useStoreSelector } from "../store";
+import { loadOlder, useStoreSelector } from "../store";
 import { shouldPaintTranscriptLifecycle } from "../transcriptLoadingPresentation";
 import { columnReverseDistanceFromLatest, pinTranscriptToLatest } from "../transcriptScrollAnchor";
 import { transcriptScrollTracker } from "../transcriptScrollTelemetry";
@@ -166,7 +166,7 @@ function createOlderPageRequester(args: {
   setScrollbackFailed: React.Dispatch<React.SetStateAction<boolean>>;
   setScrollbackLoading: React.Dispatch<React.SetStateAction<boolean>>;
   setScrollbackFillHeight: React.Dispatch<React.SetStateAction<number>>;
-}): () => void {
+}): (restoreSeek?: boolean) => void {
   const {
     refs,
     performance,
@@ -180,7 +180,7 @@ function createOlderPageRequester(args: {
     setScrollbackFillHeight,
   } = args;
   const { parentRef, managesScrollHistoryRef, sessionIdRef } = refs;
-  return () => {
+  return (restoreSeek) => {
     const el = parentRef.current;
     const paging = pagingRef.current;
     if (
@@ -192,6 +192,17 @@ function createOlderPageRequester(args: {
       paging.beforeSeq === null
     ) return;
     refs.scrollbackBoundaryRef.current.requested = true;
+    if (restoreSeek) {
+      // One cursor, one network page. The ordinary visible boundary fill
+      // chains sparse pages and replaces skeleton geometry; neither belongs
+      // in a bounded, masked anchor seek.
+      const run = ++scrollbackFillRunRef.current;
+      scrollbackFillActiveRef.current = true;
+      void loadOlder(sessionIdRef.current).finally(() => {
+        if (scrollbackFillRunRef.current === run) scrollbackFillActiveRef.current = false;
+      });
+      return;
+    }
     const run = ++scrollbackFillRunRef.current;
     scrollbackFillActiveRef.current = true;
     setScrollbackFailed(false);

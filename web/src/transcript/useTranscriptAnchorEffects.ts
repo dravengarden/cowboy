@@ -29,12 +29,17 @@ import {
   shouldMaskRestoringTranscript,
   positionTranscriptViewport,
   transcriptViewportRestoreTimedOut,
+  shouldWaitForMissingRestoreAnchor,
+  TRANSCRIPT_VIEWPORT_RESTORE_MAX_DURATION_MS,
+  TRANSCRIPT_VIEWPORT_RESTORE_WATCHDOG_MS,
+  TRANSCRIPT_VIEWPORT_RESTORE_SEEK_PAGE_LIMIT,
 } from "../transcriptViewport";
 import {
   canRestoreTranscriptViewport,
   getTranscriptViewport,
   saveTranscriptViewport,
 } from "../transcriptViewportStore";
+import { finishRestorePosition, type RestoreHydration, type RestoreLoopArgs } from "./transcriptScrollCore";
 import { checkLayoutPrepend, requestTranscriptOldest, type TranscriptSharedRefs } from "./useTranscriptSharedRefs";
 
 export function useTranscriptLocateAndReveal(args: {
@@ -165,132 +170,138 @@ export function useTranscriptLocateAndReveal(args: {
   return { locateTask, locateTool };
 }
 
-function startViewportRestoreLoop(args: {
-  sessionId: string;
-  mode: "history" | "page";
-  saved: ReturnType<typeof getTranscriptViewport>;
-  canRestore: boolean;
-  restoreOffset: boolean;
-  refs: TranscriptSharedRefs;
-  scrollbackFillRunRef: React.MutableRefObject<number>;
-  scrollbackFillActiveRef: React.MutableRefObject<boolean>;
-  setScrollbackLoading: React.Dispatch<React.SetStateAction<boolean>>;
-}): () => void {
+function createMissingAnchorSeek(args: RestoreLoopArgs, anchorKey: string | null) {
+  const { refs, hydrationRef, scrollbackFillActiveRef, mode } = args;
+  const numericKey = anchorKey?.trim() ? Number(anchorKey) : NaN;
+  const anchorSeq = Number.isSafeInteger(numericKey) ? numericKey : null;
+  const requested = new Set<number>();
+  return (elapsedMs: number): boolean => {
+    const hydration = hydrationRef.current;
+    const paging = mode === "history" ? refs.pagingRef.current : undefined;
+    const backfilling = hydration.backfillingViewport || scrollbackFillActiveRef.current;
+    const beforeSeq = paging?.beforeSeq;
+    const withinBudget = elapsedMs < TRANSCRIPT_VIEWPORT_RESTORE_MAX_DURATION_MS;
+    const couldPage = paging && !paging.reachedStart && beforeSeq != null &&
+      (anchorSeq === null || hydration.oldestLoadedSeq === null || anchorSeq < hydration.oldestLoadedSeq);
+    const seekingOlderAnchor = withinBudget && !hydration.loading && hydration.itemsCount > 0 &&
+      !!couldPage && !paging.loadingOlder && !backfilling &&
+      requested.size < TRANSCRIPT_VIEWPORT_RESTORE_SEEK_PAGE_LIMIT && !requested.has(beforeSeq);
+    if (seekingOlderAnchor) {
+      requested.add(beforeSeq);
+      refs.requestOlderPageRef.current(true);
+    }
+    // A loader may outlast the mask. At the soft deadline, settle at the
+    // available offset if hydrated, even when its network page is still pending.
+    return shouldWaitForMissingRestoreAnchor({
+      ...hydration, anchorSeq,
+      reachedStart: mode === "page" || !!paging?.reachedStart || !withinBudget,
+      loadingOlder: !!paging?.loadingOlder,
+      backfilling,
+      seekingOlderAnchor,
+    });
+  };
+}
+
+export function startViewportRestoreLoop(args: RestoreLoopArgs): () => void {
+  const { sessionId, mode, saved, canRestore, restoreOffset, refs, hydrationRef } = args;
   const {
-    sessionId,
-    mode,
-    saved,
-    canRestore,
-    restoreOffset,
-    refs,
-    scrollbackFillRunRef,
-    scrollbackFillActiveRef,
-    setScrollbackLoading,
-  } = args;
-  const {
-    parentRef,
-    stick,
-    setFollowingLive,
-    freezeRef,
-    viewportRestoreActiveRef,
-    setMaskingViewportRestore,
-    requestVisibleScrollbackBoundaryRef,
+    parentRef, stick, freezeRef, viewportRestoreActiveRef, cancelViewportRestoreRef,
+    setMaskingViewportRestore, requestVisibleScrollbackBoundaryRef,
   } = refs;
-  let raf = 0,
-    tries = 0,
-    stableFrames = 0,
-    previousHeight = -1,
-    previousTop = Number.NaN,
-    anchorFound = false;
+  let raf = 0;
+  let tries = 0;
+  let stableFrames = 0;
+  let previousHeight = -1;
+  let previousClientHeight = -1;
+  let previousTop = Number.NaN;
+  let settledAnchorTop: number | null = null;
   let awayDirection: 1 | -1 | undefined;
   const detachedViewport = restoreOffset ? saved : null;
+  const hasAnchor = detachedViewport?.anchorKey != null;
   const restoreLiveEdge = mode === "history" && stick.current && detachedViewport === null;
   const restoreStartedAt = performance.now();
+  const seekMissingAnchor = createMissingAnchorSeek(args, detachedViewport?.anchorKey ?? null);
   const oldestOffset = (el: HTMLElement, scrollHeight: number): number => {
     const range = Math.max(0, scrollHeight - el.clientHeight);
     return range === 0 ? 0 : (awayDirection ??= columnReverseAwayDirection(el)) * range;
   };
   const cachedAnchor: { row: HTMLElement | null } = { row: null };
-  const position = (): void => {
+  let watchdog: ReturnType<typeof setTimeout>;
+  const stop = (): void => {
+    cancelAnimationFrame(raf);
+    clearTimeout(watchdog);
+    cancelViewportRestoreRef.current = () => undefined;
+  };
+  cancelViewportRestoreRef.current = stop;
+  const progress = (elapsedMs: number, anchorPending: boolean) => ({
+    tries, stableFrames, liveEdge: restoreLiveEdge,
+    anchorFound: hasAnchor ? settledAnchorTop !== null : undefined,
+    anchorPending, elapsedMs,
+    maxDurationMs: restoreOffset ? TRANSCRIPT_VIEWPORT_RESTORE_MAX_DURATION_MS : TRANSCRIPT_VIEWPORT_RESTORE_WATCHDOG_MS,
+  });
+  const finish = (timedOut: boolean): void => {
+    stop();
     if (!viewportRestoreActiveRef.current) return;
     const el = parentRef.current;
-    let settledAnchorTop: number | null = null;
-    if (el) {
-      const frame = positionTranscriptViewport(el, detachedViewport, stick.current, oldestOffset, cachedAnchor);
-      settledAnchorTop = frame.settledAnchorTop;
-      anchorFound ||= settledAnchorTop !== null;
-      if (detachedViewport?.anchorKey != null) {
-        freezeRef.current = {
-          attr: detachedViewport.anchorAttr ?? "data-key",
-          key: detachedViewport.anchorKey,
-          top: detachedViewport.anchorOffset,
-          self: false,
-        };
-      }
-      const stable =
-        Math.abs(frame.scrollHeight - previousHeight) < 0.5 &&
-        Math.abs(frame.scrollTop - previousTop) < 0.5 && frame.stableOffset &&
-        (detachedViewport?.anchorKey == null || settledAnchorTop !== null);
-      stableFrames = stable ? stableFrames + 1 : 0;
-      previousHeight = frame.scrollHeight;
-      previousTop = frame.scrollTop;
-    }
-    tries += 1;
-    // Keep the skeleton until geometry settles or the bounded retry expires.
-    if (
-      shouldContinueTranscriptViewportRestore({ tries, stableFrames, liveEdge: restoreLiveEdge, anchorFound: detachedViewport?.anchorKey != null ? settledAnchorTop !== null : undefined })
-    ) {
-      raf = requestAnimationFrame(position);
-    } else {
-      const timedOut =
-        mode === "history" &&
-        transcriptViewportRestoreTimedOut({ tries, stableFrames, liveEdge: restoreLiveEdge, anchorFound: detachedViewport?.anchorKey != null ? settledAnchorTop !== null : undefined });
-      if (timedOut) {
-        // A stale/deep anchor must not expose an endless sequence of
-        // intermediate pages after the bounded restore skeleton. Fall back
-        // atomically to the live edge and retire this invalid local anchor.
-        scrollbackFillRunRef.current += 1;
-        scrollbackFillActiveRef.current = false;
-        refs.scrollbackBoundaryRef.current.requested = true;
-        setScrollbackLoading(false);
-        stick.current = true;
-        setFollowingLive(true);
-        resetSticky(sessionId);
-        freezeRef.current.key = null;
-        if (el) pinTranscriptToLatest(el, freezeRef.current);
-        saveTranscriptViewport({
-          sessionId,
-          mode: "history",
-          pageId: null,
-          anchorKey: null,
-          anchorOffset: 0,
-          scrollOffset: 0,
-          following: true,
-        });
-      } else if (settledAnchorTop !== null) {
-        // Keep late content updates anchored to the position we revealed.
-        freezeRef.current.top = settledAnchorTop;
-      }
+    try {
+      finishRestorePosition(args, el, timedOut, settledAnchorTop);
       if (el)
         transcriptScrollTracker(el).onViewportRestore(sessionId, {
-          mode,
-          savedFound: canRestore,
-          savedFollowing: saved?.following ?? false,
-          savedOffset: canRestore ? saved!.scrollOffset : null,
-          actualScrollTop: el.scrollTop,
-          anchorFound,
-          tries,
-          timedOut,
+          mode, savedFound: canRestore, savedFollowing: saved?.following ?? false,
+          savedOffset: canRestore ? saved!.scrollOffset : null, actualScrollTop: el.scrollTop,
+          anchorFound: settledAnchorTop !== null, tries, timedOut,
+          offsetFallback: hasAnchor && settledAnchorTop === null && !timedOut,
           durationMs: performance.now() - restoreStartedAt,
         });
+    } finally {
       viewportRestoreActiveRef.current = false;
       setMaskingViewportRestore(false);
       requestVisibleScrollbackBoundaryRef.current();
     }
   };
+  const hydrated = () => !hydrationRef.current.loading && hydrationRef.current.itemsCount > 0;
+  const canSettleGeometry = () => !restoreOffset || settledAnchorTop !== null || hydrated();
+  const position = (): void => {
+    if (!viewportRestoreActiveRef.current) { stop(); return; }
+    const el = parentRef.current;
+    if (el) {
+      const frame = positionTranscriptViewport(el, detachedViewport, stick.current, oldestOffset, cachedAnchor);
+      settledAnchorTop = frame.settledAnchorTop;
+      if (hasAnchor) {
+        freezeRef.current = {
+          attr: detachedViewport.anchorAttr ?? "data-key", key: detachedViewport.anchorKey,
+          top: detachedViewport.anchorOffset, self: false,
+        };
+      }
+      const stable = Math.abs(frame.scrollHeight - previousHeight) < 0.5 &&
+        Math.abs(frame.scrollTop - previousTop) < 0.5 && frame.stableOffset &&
+        el.clientHeight === previousClientHeight && canSettleGeometry();
+      stableFrames = stable ? stableFrames + 1 : 0;
+      previousHeight = frame.scrollHeight;
+      previousClientHeight = el.clientHeight;
+      previousTop = frame.scrollTop;
+    } else {
+      stableFrames = 0;
+      settledAnchorTop = null;
+    }
+    tries += 1;
+    const elapsedMs = performance.now() - restoreStartedAt;
+    const anchorPending = hasAnchor && settledAnchorTop === null && seekMissingAnchor(elapsedMs);
+    const state = progress(elapsedMs, anchorPending);
+    if (shouldContinueTranscriptViewportRestore(state)) raf = requestAnimationFrame(position);
+    else finish(transcriptViewportRestoreTimedOut(state));
+  };
+  // Independent of the frame clock: backgrounded WebKit may stop rAF entirely.
+  watchdog = setTimeout(() => {
+    const el = parentRef.current;
+    const geometryUnchanged = el && el.scrollHeight === previousHeight &&
+      el.clientHeight === previousClientHeight && Math.abs(el.scrollTop - previousTop) < 0.5;
+    finish(!geometryUnchanged || !canSettleGeometry() ||
+      transcriptViewportRestoreTimedOut(progress(TRANSCRIPT_VIEWPORT_RESTORE_WATCHDOG_MS, false)));
+  }, TRANSCRIPT_VIEWPORT_RESTORE_WATCHDOG_MS);
   raf = requestAnimationFrame(position);
   return () => {
-    cancelAnimationFrame(raf);
+    stop();
     viewportRestoreActiveRef.current = false;
     setMaskingViewportRestore(false);
   };
@@ -302,6 +313,9 @@ export function useTranscriptViewportRestore(args: {
   managesScrollHistory: boolean;
   desktopNavigation: boolean;
   items: RenderItem[];
+  loading: boolean;
+  oldestLoadedSeq: number | null;
+  backfillingViewport: boolean;
   restoreAnchorKey: string | null | undefined;
   onAnchorRestored: (() => void) | undefined;
   scrollbackFillRunRef: React.MutableRefObject<number>;
@@ -322,6 +336,10 @@ export function useTranscriptViewportRestore(args: {
     setScrollbackLoading,
     refs,
   } = args;
+  const hydrationRef = useRef<RestoreHydration>({
+    loading: args.loading, itemsCount: items.length, oldestLoadedSeq: args.oldestLoadedSeq, backfillingViewport: args.backfillingViewport,
+  });
+  hydrationRef.current = { loading: args.loading, itemsCount: items.length, oldestLoadedSeq: args.oldestLoadedSeq, backfillingViewport: args.backfillingViewport };
   const {
     parentRef,
     stick,
@@ -393,6 +411,7 @@ export function useTranscriptViewportRestore(args: {
       saved,
       canRestore,
       restoreOffset,
+      hydrationRef,
       refs,
       scrollbackFillRunRef,
       scrollbackFillActiveRef,
@@ -521,6 +540,7 @@ export function useTranscriptLiveFollowEffects(args: {
         optimisticMsgs.length,
       )
     ) {
+      refs.cancelViewportRestoreRef.current();
       viewportRestoreActiveRef.current = false;
       setMaskingViewportRestore(false);
     }
@@ -587,6 +607,7 @@ function commitExplicitScrollToBottom(
   } = refs;
   // An explicit jump-to-bottom supersedes any in-flight detached viewport
   // restore, settle timer, or direct-manipulation follow snapshot.
+  refs.cancelViewportRestoreRef.current();
   refs.viewportRestoreActiveRef.current = false;
   refs.setMaskingViewportRestore(false);
   refs.prependJumpGuardRef.current = null;

@@ -249,6 +249,11 @@ export function Transcript({
     managesScrollHistory,
     desktopNavigation,
     items: pres.items,
+    loading,
+    // The cursor marks the contiguous tail; retained plan/permission events
+    // may precede it without the intervening history being loaded.
+    oldestLoadedSeq: hist.paging?.beforeSeq ?? timeline[0]?.seq ?? null,
+    backfillingViewport: hist.backfillingViewport,
     restoreAnchorKey,
     onAnchorRestored,
     scrollbackFillRunRef: hist.scrollbackFillRunRef,

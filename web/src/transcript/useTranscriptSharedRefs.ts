@@ -56,6 +56,7 @@ function useTranscriptCoreRefs(input: TranscriptSharedRefsInput) {
   const lastLayoutGeometryRef = useRef<ScrollGeometry | null>(null);
   const nativeScrollActiveRef = useRef(false);
   const viewportRestoreActiveRef = useRef(false);
+  const cancelViewportRestoreRef = useRef<() => void>(() => undefined);
   const [maskingViewportRestore, setMaskingViewportRestore] = useState(false);
   const sessionIdRef = useRef(sessionId);
   sessionIdRef.current = sessionId;
@@ -97,6 +98,7 @@ function useTranscriptCoreRefs(input: TranscriptSharedRefsInput) {
     lastLayoutGeometryRef,
     nativeScrollActiveRef,
     viewportRestoreActiveRef,
+    cancelViewportRestoreRef,
     maskingViewportRestore,
     setMaskingViewportRestore,
     sessionIdRef,
@@ -132,7 +134,7 @@ function useTranscriptPagingAndRenderRefs() {
   >(undefined);
   const viewportBackfillAllowanceRef = useRef(VIEWPORT_BACKFILL_PAGE_LIMIT);
   const [viewportBackfillPaused, setViewportBackfillPaused] = useState(false);
-  const requestOlderPageRef = useRef<() => void>(() => undefined);
+  const requestOlderPageRef = useRef<(restoreSeek?: boolean) => void>(() => undefined);
   const requestVisibleScrollbackBoundaryRef = useRef<() => void>(() => undefined);
   const requestViewportBackfillRef = useRef<(fromResize: boolean) => void>(() => undefined);
   const pendingOldestRef = useRef<ScrollBehavior | null>(null);

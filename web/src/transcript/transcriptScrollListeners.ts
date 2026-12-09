@@ -56,6 +56,7 @@ function createDirectManipulationHandlers(
   const { clearDirectManipWatchdog, tracker, sCtx, sGeom, captureAnchor, saveViewport } = core;
   const onDirectManipulationStart = (): void => {
     if (core.cancelMagneticSettle()) core.detach("direct_manip");
+    refs.cancelViewportRestoreRef?.current();
     viewportRestoreActiveRef.current = false;
     setMaskingViewportRestore(false);
     drawerCatchupActiveRef.current = false;

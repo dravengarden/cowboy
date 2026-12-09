@@ -447,6 +447,7 @@ export class TranscriptScrollTracker {
       anchorFound: boolean;
       tries: number;
       timedOut: boolean;
+      offsetFallback?: boolean;
       durationMs: number;
     },
   ): void {
@@ -463,13 +464,16 @@ export class TranscriptScrollTracker {
       anchor_found: detail.anchorFound,
       tries: detail.tries,
       timed_out: detail.timedOut,
+      offset_fallback: detail.offsetFallback ?? false,
       duration_ms: Math.round(detail.durationMs),
     };
     if (detail.timedOut) {
       this.emitAnomaly(
         "transcript",
         "transcript.scroll.anomaly.restore_timeout",
-        "Transcript viewport restore timed out and fell back to latest",
+        detail.mode === "history"
+          ? "Transcript viewport restore timed out and fell back to latest"
+          : "Transcript page viewport restore timed out",
         fields,
         this.traceId(sessionId),
       );

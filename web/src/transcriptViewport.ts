@@ -205,35 +205,60 @@ export function transcriptRestoreTargetOffset(input: {
 }
 
 export const TRANSCRIPT_VIEWPORT_RESTORE_FRAME_LIMIT = 480;
+export const TRANSCRIPT_VIEWPORT_RESTORE_MAX_DURATION_MS = 800;
+export const TRANSCRIPT_VIEWPORT_RESTORE_WATCHDOG_MS = 1_500;
+export const TRANSCRIPT_VIEWPORT_RESTORE_SEEK_PAGE_LIMIT = 2;
 
-export function shouldContinueTranscriptViewportRestore(input: {
+interface ViewportRestoreProgress {
   tries: number;
   stableFrames: number;
   liveEdge?: boolean;
   anchorFound?: boolean | undefined;
-}): boolean {
+  anchorPending?: boolean | undefined;
+  elapsedMs?: number;
+  maxDurationMs?: number;
+}
+
+function restoreBudgetExpired(input: ViewportRestoreProgress): boolean {
+  return input.tries >= TRANSCRIPT_VIEWPORT_RESTORE_FRAME_LIMIT ||
+    (input.elapsedMs !== undefined && input.maxDurationMs !== undefined &&
+      input.elapsedMs >= input.maxDurationMs);
+}
+
+export function shouldContinueTranscriptViewportRestore(input: ViewportRestoreProgress): boolean {
+  if (restoreBudgetExpired(input)) return false;
   if (!input.liveEdge && input.anchorFound !== undefined) {
-    return (!input.anchorFound || input.stableFrames < 3) && input.tries < TRANSCRIPT_VIEWPORT_RESTORE_FRAME_LIMIT;
+    if (input.anchorFound) return input.stableFrames < 3;
+    return input.anchorPending !== false || input.tries < 4 || input.stableFrames < 3;
   }
   const minTries = input.liveEdge ? 6 : 30;
   const minStable = input.liveEdge ? 3 : 8;
-  return (input.tries < minTries || input.stableFrames < minStable) &&
-    input.tries < TRANSCRIPT_VIEWPORT_RESTORE_FRAME_LIMIT;
+  return input.tries < minTries || input.stableFrames < minStable;
 }
 
-export function transcriptViewportRestoreTimedOut(input: {
-  tries: number;
-  stableFrames: number;
-  liveEdge?: boolean;
-  anchorFound?: boolean | undefined;
-}): boolean {
+export function transcriptViewportRestoreTimedOut(input: ViewportRestoreProgress): boolean {
+  if (!restoreBudgetExpired(input)) return false;
   if (!input.liveEdge && input.anchorFound !== undefined) {
-    return input.tries >= TRANSCRIPT_VIEWPORT_RESTORE_FRAME_LIMIT &&
-      (!input.anchorFound || input.stableFrames < 3);
+    return (!input.anchorFound && input.anchorPending !== false) || input.stableFrames < 3;
   }
-  const minStable = input.liveEdge ? 3 : 8;
-  return input.tries >= TRANSCRIPT_VIEWPORT_RESTORE_FRAME_LIMIT &&
-    input.stableFrames < minStable;
+  return input.stableFrames < (input.liveEdge ? 3 : 8);
+}
+
+export function shouldWaitForMissingRestoreAnchor(input: {
+  loading: boolean;
+  itemsCount: number;
+  reachedStart: boolean;
+  loadingOlder: boolean;
+  backfilling: boolean;
+  seekingOlderAnchor: boolean;
+  anchorSeq: number | null;
+  oldestLoadedSeq: number | null;
+}): boolean {
+  if (input.loading || input.itemsCount === 0) return true;
+  if (input.reachedStart) return false;
+  if (input.anchorSeq !== null && input.oldestLoadedSeq !== null &&
+      input.anchorSeq >= input.oldestLoadedSeq) return false;
+  return input.loadingOlder || input.backfilling || input.seekingOlderAnchor;
 }
 
 export function shouldAllowTranscriptViewportBackfill(input: {
@@ -455,8 +480,8 @@ export function positionTranscriptViewport(
         savedAnchorTop: saved.anchorOffset,
       })
     : following ? 0 : oldestOffset(el, scrollHeight);
-  if (anchorTop !== null) {
-    // After a resize or tail trim, the old position of a mounted anchor
+  if (saved) {
+    // After a resize or tail trim, the saved position or mounted anchor
     // can fall beyond the scroll range. Settle at the nearest reachable pixel.
     const oldest = oldestOffset(el, scrollHeight);
     target = Math.max(Math.min(0, oldest), Math.min(target, Math.max(0, oldest)));

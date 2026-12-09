@@ -16,6 +16,8 @@ import {
   shouldAllowTranscriptViewportBackfill,
   shouldContinueScrollbackFill,
   shouldContinueTranscriptViewportRestore,
+  shouldWaitForMissingRestoreAnchor,
+  TRANSCRIPT_VIEWPORT_RESTORE_MAX_DURATION_MS,
   shouldMagnetizeTranscript,
   shouldMaskRestoringTranscript,
   shouldPrefetchVisibleScrollbackBoundary,
@@ -900,4 +902,29 @@ test("message cursor holds follow off even inside the magnetic zone", () => {
   const input = { history: true, working: true, detached: true, touching: false, fromBottom: 20, threshold: 60 };
   assertEquals(transcriptScrollSettleDecision(input), "follow");
   assertEquals(transcriptScrollSettleDecision({ ...input, followHeldOff: true }), "settle");
+});
+
+test("missing anchor with no plausible loader settles after four frames", () => {
+  const base = { anchorFound: false, anchorPending: false, stableFrames: 3, tries: 4 };
+  assertEquals(shouldContinueTranscriptViewportRestore(base), false);
+  assertEquals(shouldContinueTranscriptViewportRestore({ ...base, tries: 3 }), true);
+  assertEquals(shouldContinueTranscriptViewportRestore({ ...base, stableFrames: 2 }), true);
+  assertEquals(shouldContinueTranscriptViewportRestore({ ...base, anchorPending: true }), true);
+  const expired = { ...base, elapsedMs: TRANSCRIPT_VIEWPORT_RESTORE_MAX_DURATION_MS, maxDurationMs: TRANSCRIPT_VIEWPORT_RESTORE_MAX_DURATION_MS };
+  assertEquals(shouldContinueTranscriptViewportRestore({ ...expired, anchorPending: true }), false);
+  assertEquals(transcriptViewportRestoreTimedOut(expired), false);
+  assertEquals(transcriptViewportRestoreTimedOut({ ...expired, stableFrames: 2 }), true);
+  assertEquals(transcriptViewportRestoreTimedOut({ ...expired, anchorPending: true }), true);
+});
+
+test("only hydration or a plausible active loader can make a missing anchor appear", () => {
+  const base = { loading: false, itemsCount: 37, reachedStart: false, loadingOlder: false, backfilling: false, seekingOlderAnchor: false, anchorSeq: 20, oldestLoadedSeq: 30 };
+  assertEquals(shouldWaitForMissingRestoreAnchor(base), false);
+  assertEquals(shouldWaitForMissingRestoreAnchor({ ...base, loading: true }), true);
+  assertEquals(shouldWaitForMissingRestoreAnchor({ ...base, itemsCount: 0 }), true);
+  for (const loader of [{ loadingOlder: true }, { backfilling: true }, { seekingOlderAnchor: true }]) {
+    assertEquals(shouldWaitForMissingRestoreAnchor({ ...base, ...loader }), true);
+    assertEquals(shouldWaitForMissingRestoreAnchor({ ...base, ...loader, reachedStart: true }), false);
+    assertEquals(shouldWaitForMissingRestoreAnchor({ ...base, ...loader, anchorSeq: 30 }), false);
+  }
 });
