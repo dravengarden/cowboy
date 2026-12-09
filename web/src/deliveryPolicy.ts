@@ -23,7 +23,7 @@ export interface DeliveryOptions {
   policy: DeliveryPolicy;
 }
 
-export async function readDeliveryOptions(
+async function fetchDeliveryOptions(
   session: string,
   signal?: AbortSignal,
   attempt = 1,
@@ -42,7 +42,33 @@ export async function readDeliveryOptions(
   const options = await response.json().catch(error => { networkLoad(session, "delivery_options", started, false, { op: "read", attempt, status: response.status }); throw error; }) as DeliveryOptions;
   networkLoad(session, "delivery_options", started, true, { op: "read", attempt, status: response.status });
   optionsCache.set(session, options);
+  successfulReads.set(session, Date.now());
   return options;
+}
+
+// Only share reads with compatible cancellation ownership.
+const inFlight = new Map<string, Promise<DeliveryOptions>>();
+
+export function readDeliveryOptions(
+  session: string,
+  signal?: AbortSignal,
+  attempt = 1,
+): Promise<DeliveryOptions> {
+  if (signal) return fetchDeliveryOptions(session, signal, attempt);
+  const pending = inFlight.get(session);
+  if (pending) return pending;
+  const read = fetchDeliveryOptions(session, undefined, attempt).finally(() => {
+    if (inFlight.get(session) === read) inFlight.delete(session);
+  });
+  inFlight.set(session, read);
+  return read;
+}
+
+const successfulReads = new Map<string, number>();
+
+export function deliveryOptionsReadIsFresh(session: string, now = Date.now()): boolean {
+  const last = successfulReads.get(session);
+  return last !== undefined && now - last < 2_000;
 }
 
 /** The last options read for each session: the picker opens on them at once
@@ -55,6 +81,8 @@ export function cachedDeliveryOptions(session: string): DeliveryOptions | null {
 
 export function clearDeliveryOptionsCache(): void {
   optionsCache.clear();
+  successfulReads.clear();
+  inFlight.clear();
 }
 
 /** A transient failure (a cold connection over a remote link, a brief
@@ -104,6 +132,8 @@ export async function saveDeliveryPolicy(
     );
     // A conflict or lost acknowledgement requires a fresh authoritative read.
   } catch (error) { networkLoad(session, "delivery_options", started, false, { op: "save" }); throw error; } finally {
+    inFlight.delete(session);
+    successfulReads.delete(session);
     globalThis.dispatchEvent(new Event(changed));
   }
   networkLoad(session, "delivery_options", started, response.ok, { op: "save", status: response.status, conflict: response.status === 409 });
@@ -135,6 +165,8 @@ export async function releaseDeliveryHold(
       );
     }
   } finally {
+    inFlight.delete(session);
+    successfulReads.delete(session);
     globalThis.dispatchEvent(new Event(changed));
   }
 }
@@ -165,13 +197,16 @@ export function useDeliveryOptions(session: string, enabled = true): {
         }
       });
     };
+    const refreshOnFocus = (): void => {
+      if (!deliveryOptionsReadIsFresh(session)) refresh();
+    };
     refresh();
     globalThis.addEventListener(changed, refresh);
-    globalThis.addEventListener("focus", refresh);
+    globalThis.addEventListener("focus", refreshOnFocus);
     return () => {
       controller?.abort();
       globalThis.removeEventListener(changed, refresh);
-      globalThis.removeEventListener("focus", refresh);
+      globalThis.removeEventListener("focus", refreshOnFocus);
     };
   }, [session, enabled]);
   return value.session === session ? value : { options: null, error: null };

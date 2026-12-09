@@ -608,7 +608,7 @@ impl Supervisor {
 
     pub fn refresh_wrap_up_steering(&self, session_id: &str) {
         if let Ok(runtime) = self.runtime_for_session(session_id) {
-            runtime.refresh_wrap_up_steering();
+            runtime.refresh_session_wrap_up_steering(session_id);
         }
     }
 

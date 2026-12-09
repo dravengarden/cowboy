@@ -525,7 +525,7 @@ export function SessionListChildRow({
                   clearTimeout(ctx.hoverPrefetchTimer.current);
                   ctx.hoverPrefetchTimer.current = setTimeout(() => {
                     if (!ctx.scrollingRef.current) prefetchSessionRowTail(s.id);
-                  }, 150);
+                  }, 350);
                 }
               : undefined
           }

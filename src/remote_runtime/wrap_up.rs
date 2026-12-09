@@ -169,6 +169,59 @@ impl WrapUpState {
         }
     }
 
+    fn session_effective(&self, shared: &Shared, worker: &WorkerSnapshot) -> bool {
+        shared.hub.matches_runtime_snapshot_binding(worker)
+            && effective_wrap_up_steering(
+                resolved_provider(worker, &shared.hub).as_deref(),
+                self.cached_raw(&worker.session_id, &worker.worker_epoch)
+                    .unwrap_or(false),
+                Some(shared.machine_protocol),
+                shared.protocol.load(Ordering::Acquire),
+                self.config_enabled(),
+            )
+    }
+
+    fn recompute_session(&self, shared: &Shared, session_id: &str) {
+        let fenced = shared.projection_fence.lock();
+        if *fenced
+            || !shared.connected.load(Ordering::Acquire)
+            || shared.shutdown.load(Ordering::Acquire)
+        {
+            return;
+        }
+        // Do not acquire the global Hub projection guard on ordinary reads.
+        if shared
+            .workers
+            .lock()
+            .get(session_id)
+            .is_none_or(|worker| worker.wrap_up_steering == self.session_effective(shared, worker))
+        {
+            return;
+        }
+        let _projection = shared.hub.runtime_projection_guard();
+        // Recheck under the projection guard; binding or capability may have changed.
+        let worker = {
+            let mut workers = shared.workers.lock();
+            let Some(worker) = workers.get_mut(session_id) else {
+                return;
+            };
+            let effective = self.session_effective(shared, worker);
+            if worker.wrap_up_steering == effective {
+                return;
+            }
+            worker.wrap_up_steering = effective;
+            worker.clone()
+        };
+        if !super::foreign_session(shared, session_id)
+            && super::snapshot::admits_worker(shared, &worker)
+            && shared.hub.matches_runtime_snapshot_binding(&worker)
+        {
+            shared
+                .hub
+                .set_wrap_up_steering(session_id, worker.wrap_up_steering);
+        }
+    }
+
     pub(super) fn send_hint(
         &self,
         shared: &Shared,
@@ -301,6 +354,12 @@ impl super::RemoteRuntime {
         self.shared.wrap_up.recompute_all(&self.shared);
     }
 
+    pub fn refresh_session_wrap_up_steering(&self, session_id: &str) {
+        self.shared
+            .wrap_up
+            .recompute_session(&self.shared, session_id);
+    }
+
     pub fn send_wrap_up_hint(
         &self,
         session_id: &str,
@@ -416,6 +475,39 @@ mod tests {
             uncertain_effect: None,
             crashed_drain_active: false,
         }
+    }
+
+    #[tokio::test]
+    async fn wrap_up_single_session_refresh_publishes_only_changed_session() {
+        let hub = Hub::new();
+        for id in ["s1", "s2"] {
+            hub.create_local_session(
+                id.into(),
+                "antigravity".into(),
+                "/tmp".into(),
+                id.into(),
+                SessionOrigin::Web,
+                false,
+            );
+        }
+        let runtime = super::super::RemoteRuntime::for_test(hub.clone(), Vec::new());
+        runtime
+            .shared
+            .protocol
+            .store(WRAP_UP_STEERING_RUNTIME_PROTOCOL_VERSION, Ordering::Release);
+        runtime.shared.connected.store(true, Ordering::Release);
+        for id in ["s1", "s2"] {
+            runtime
+                .shared
+                .install_worker_with_raw_wrap_up(busy_snapshot(id, "e1", false), true);
+        }
+        runtime.refresh_session_wrap_up_steering("s1");
+        assert!(hub.session_info("s1").unwrap().meta.wrap_up_steering);
+        assert!(!hub.session_info("s2").unwrap().meta.wrap_up_steering);
+        let mut frames = hub.subscribe();
+        runtime.refresh_session_wrap_up_steering("s1");
+        assert!(frames.try_recv().is_err());
+        assert!(!runtime.shared.workers.lock()["s2"].wrap_up_steering);
     }
 
     #[tokio::test]

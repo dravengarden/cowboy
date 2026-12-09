@@ -50,6 +50,8 @@ export interface ReplicaDatabase {
 export const REPLICA_WRITE_DEBOUNCE_MS = 400;
 /** Upper bound on how long a continuously changing value can defer its write. */
 export const REPLICA_WRITE_MAX_WAIT_MS = 4_000;
+export const SESSIONS_REPLICA_WRITE_DEBOUNCE_MS = 2_500;
+export const SESSIONS_REPLICA_WRITE_MAX_WAIT_MS = 10_000;
 
 const SESSION_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
@@ -359,7 +361,10 @@ export function createReplica(
   const machinesCache = db.cache<unknown>({ kind: "service", state: "machines" });
   const sessionsWriter = createWriter<ReplicaSessions>(
     sessionsCache as ProductCache<ReplicaSessions>,
-    timing,
+    {
+      debounceMs: opts.debounceMs ?? SESSIONS_REPLICA_WRITE_DEBOUNCE_MS,
+      maxWaitMs: opts.maxWaitMs ?? SESSIONS_REPLICA_WRITE_MAX_WAIT_MS,
+    },
     active,
     onError,
   );

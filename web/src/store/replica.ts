@@ -15,7 +15,7 @@ import { type OrderList, type TitleMap } from "../sessionDerivation";
 import { EMPTY_SESSION_FOLDERS, type SessionFoldersValue, sessionFolderMutators } from "../sessionFolders";
 import { mergeEvents } from "../storeTimeline";
 import { type SyncStatus, type SyncStatusInput, deriveSyncStatus } from "../syncStatus";
-import { TRANSCRIPT_SESSION_CACHE_LIMIT } from "../transcriptSessionCache";
+import { canPrefetchTranscriptSession, TRANSCRIPT_SESSION_CACHE_LIMIT } from "../transcriptSessionCache";
 import { editorHoldsUpdate } from "../updateIdleGate";
 import { type ArgsOf, type ClientSnapshot, type LocalPersistence, type Mutators, replicatedStore, snapshotPatch } from "@cowboy/state-sync";
 import { IdbPersistenceError } from "@cowboy/state-sync-idb";
@@ -290,6 +290,7 @@ export function prefetchSessionTail(sessionId: string): void {
   if (
     !rt.liveBootstrapped || !rt.state.connected || rt.productSessionAbandoned ||
     sessionId === rt.openedSessionId || rt.state.hydrated.has(sessionId) ||
+    !canPrefetchTranscriptSession(rt.transcriptSessionCache, sessionId) ||
     !rt.state.sessions.some((session) => session.id === sessionId)
   ) return;
   prefetch.schedule([sessionId]);

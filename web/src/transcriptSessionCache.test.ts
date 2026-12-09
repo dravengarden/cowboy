@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
 import { assertEquals } from "../../tools/test-assert.ts";
 import {
+  canPrefetchTranscriptSession,
   CREATED_SESSION_LISTING_GRACE_MS,
   listedOrJustCreatedSessions,
   retainTranscriptSessionCache,
@@ -51,7 +52,7 @@ test("prefetch rounds never evict the opened transcript", () => {
   ).order;
   const hydrated = new Set<string>([opened]);
   const sessions = [{ id: opened, status: "busy" as const }];
-  for (let round = 0; round < 6; round += 1) {
+  for (let round = 0; round < TRANSCRIPT_SESSION_CACHE_LIMIT; round += 1) {
     // Each round a fresh batch turns busy, exactly as the daemon's `sessions`
     // broadcasts drive `schedulePrefetch`.
     for (let n = 0; n < 3; n += 1) {
@@ -163,4 +164,11 @@ test("every pinned session survives eviction", () => {
   );
   assertEquals(update.evicted, ["cold"]);
   assertEquals(update.order, ["opened", "peeked", "new"]);
+});
+
+test("hover admits only warm sessions once the cache is full", () => {
+  const warm = Array.from({ length: TRANSCRIPT_SESSION_CACHE_LIMIT }, (_, i) => String(i));
+  assertEquals(canPrefetchTranscriptSession(warm.slice(1), "cold"), true);
+  assertEquals(canPrefetchTranscriptSession(warm, "cold"), false);
+  assertEquals(canPrefetchTranscriptSession(warm, "0"), true);
 });

@@ -224,3 +224,30 @@ test("clear boundary stored in replica tail rejects delayed pre-Clear writes fro
   assertEquals(retired, ["a"]);
   assertEquals(await tabA.session("a").loadDelivery(), null);
 });
+
+test("default session index writes lag behind ordinary tail writes", async () => {
+  const db = memoryDatabase();
+  const replica = createReplica(db);
+  try {
+    replica.recordSessions([meta("a")]);
+    replica.session("a").scheduleTail(() => ({
+      receivedAt: 1, lastSeq: 1, reachedStart: true, events: [event(1)],
+    }));
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    assertEquals(db.data.has("session:a:tail"), true);
+    assertEquals(db.data.has("service:sessions"), false);
+    await replica.flush();
+    assertEquals(db.data.has("service:sessions"), true);
+  } finally {
+    replica.seal();
+  }
+});
+
+test("explicit index debounce overrides the slower default", async () => {
+  const db = memoryDatabase();
+  const replica = createReplica(db, { debounceMs: 1, maxWaitMs: 5 });
+  replica.recordSessions([meta("a")]);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assertEquals(db.data.has("service:sessions"), true);
+  replica.seal();
+});

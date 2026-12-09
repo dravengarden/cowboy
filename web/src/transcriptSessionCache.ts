@@ -1,4 +1,9 @@
-export const TRANSCRIPT_SESSION_CACHE_LIMIT = 6;
+export const TRANSCRIPT_SESSION_CACHE_LIMIT = 16;
+
+/** Hover is speculative: do not evict a warm tail just to fill it. */
+export function canPrefetchTranscriptSession(current: readonly string[], id: string): boolean {
+  return current.length < TRANSCRIPT_SESSION_CACHE_LIMIT || current.includes(id);
+}
 
 export interface TranscriptSessionCacheUpdate {
   order: string[];
