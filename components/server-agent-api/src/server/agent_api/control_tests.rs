@@ -257,6 +257,7 @@ fn adapter_paths_retain_the_product_route_and_permission_policy() {
         ),
         ("machines.durable_state", "/api/machines/m/durable-state"),
         ("diagnostics.log", "/api/logs/log"),
+        ("diagnostics.upgrade_overview", "/api/upgrades/overview"),
         (
             "diagnostics.observability_overview",
             "/api/observability/overview",
@@ -1669,6 +1670,11 @@ fn peer_wait_replay_keeps_legacy_operation_identity() {
 #[test]
 fn clio_diagnostics_are_read_only_query_envelope_routes() {
     for (name, path, query) in [
+        (
+            "diagnostics.upgrade_overview",
+            "/api/upgrades/overview",
+            json!({"compact":false,"status":"all","machine":"machine-one","plugin":"codex","include_operations":true,"operations_limit":25,"refresh":true}),
+        ),
         (
             "diagnostics.observability_overview",
             "/api/observability/overview",

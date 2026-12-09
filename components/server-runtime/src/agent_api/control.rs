@@ -139,6 +139,7 @@ operations! {
     "diagnostics.metrics", false, "{}; use selection to avoid full infrastructure metrics";
     "diagnostics.log", false, "{id:string}";
     "diagnostics.incidents", false, "{}";
+    "diagnostics.upgrade_overview", false, "{query?:{compact?:boolean,status?:'all'|'attention',machine?:string,plugin?:string,include_operations?:boolean,operations_limit?:integer,refresh?:boolean}}; operator-only read-only fleet drift, bounded receipt attention and caller-scoped trailing sessions. Default compact attention view <=10 KiB, 12-char digests are not install authority; read plugins.catalog for exact digests. Full view compact:false,status:all,include_operations:true; refresh rate-limited";
     "diagnostics.observability_overview", false, "{query?:{window?:'1h'|'24h'|'7d',surface?:'all'|'desktop'|'mobile',engine?:'all'|'blink'|'webkit'|'gecko'|'other',include_trends?:boolean,refresh?:boolean}}; operator-only bounded Clio aggregates, coverage and storage health; no raw page identities; refresh rate-limited";
     "diagnostics.ui_anomalies", false, "{query?:{window?:'1h'|'24h'|'7d',domain?:'transcript'|'richtext'|'draft'|'queue'|'delivery'|'network',code?:string,level?:'warning'|'error'|'critical',trace_id?:string,limit?:number}}; operator-only, own product UI evidence (admin HTTP may see across owners), limit 1..50";
     "documents.history", false, "{id:string}; metadata index; content only through history_snapshot";

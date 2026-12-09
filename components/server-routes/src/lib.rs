@@ -46,6 +46,7 @@ pub fn platform_routes(state: &AppState) -> Router<Arc<AppState>> {
             "/api/observability/overview",
             get(api_observability_overview),
         )
+        .route("/api/upgrades/overview", get(api_upgrade_overview))
         .route(
             "/api/observability/ui-anomalies",
             get(api_observability_ui_anomalies),

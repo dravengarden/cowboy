@@ -787,6 +787,11 @@ fn diagnostics_route(
             "/api/observability/incidents",
             get(web::api_observability_incidents),
         ),
+        "diagnostics.upgrade_overview" => (
+            "GET",
+            "/api/upgrades/overview",
+            get(web::api_upgrade_overview),
+        ),
         "diagnostics.observability_overview" => (
             "GET",
             "/api/observability/overview",

@@ -12,6 +12,23 @@ use crate::plugin_operation::{
 use anyhow::{Context as _, Result, ensure};
 use sha2::Digest as _;
 
+// The overview uses the same terminal set as the durable journal, not
+// a separate notion of success. Keep the bounded read and saturation count
+// on the exact same predicate.
+macro_rules! unresolved_where {
+    () => {
+        " WHERE service_id = $1 AND phase NOT IN ('completed', 'compensated', 'aborted')"
+    };
+}
+
+const UNRESOLVED_OVERVIEW_SQL: &str = concat!(
+    "SELECT * FROM plugin_uninstall_operations",
+    unresolved_where!(),
+    " ORDER BY updated_at_ms DESC, created_at_ms DESC, operation_id DESC LIMIT $2"
+);
+const RECENT_OVERVIEW_SQL: &str = "SELECT * FROM plugin_uninstall_operations WHERE service_id = $1 \
+     ORDER BY updated_at_ms DESC, created_at_ms DESC, operation_id DESC LIMIT $2";
+
 #[derive(sqlx::FromRow)]
 struct ResolutionRecord {
     operation_id: String,
@@ -136,6 +153,43 @@ impl Store {
 
     pub async fn plugin_uninstall_operation(&self, id: &str) -> Result<Option<Operation>> {
         dispatch!(self, plugin_uninstall_operation(id))
+    }
+
+    /// Newest unresolved attempts across this Service, independently of recent history.
+    pub async fn unresolved_plugin_uninstall_operations(
+        &self,
+        service: &str,
+        limit: usize,
+    ) -> Result<Vec<Operation>> {
+        dispatch!(
+            self,
+            overview_plugin_uninstall_operations(
+                service,
+                i64::try_from(limit.clamp(1, 50))?,
+                UNRESOLVED_OVERVIEW_SQL
+            )
+        )
+    }
+
+    pub async fn recent_plugin_uninstall_operations(
+        &self,
+        service: &str,
+        limit: usize,
+    ) -> Result<Vec<Operation>> {
+        dispatch!(
+            self,
+            overview_plugin_uninstall_operations(
+                service,
+                i64::try_from(limit.clamp(1, 50))?,
+                RECENT_OVERVIEW_SQL
+            )
+        )
+    }
+
+    /// Used when the bounded unresolved read is saturated, so the summary
+    /// does not silently under-count attention.
+    pub async fn unresolved_plugin_uninstall_count(&self, service: &str) -> Result<usize> {
+        dispatch!(self, unresolved_plugin_uninstall_count(service))
     }
 
     pub async fn plugin_uninstall_history(
@@ -295,6 +349,18 @@ macro_rules! implement_journal {
                     .bind(id).fetch_optional(&self.pool).await?.map(Record::decode).transpose()
             }
 
+            async fn overview_plugin_uninstall_operations(&self, service: &str, limit: i64, sql: &str) -> Result<Vec<Operation>> {
+                sqlx::query_as::<_, Record>(sql)
+                    .bind(service).bind(limit).fetch_all(&self.pool).await?
+                    .into_iter().map(Record::decode).collect()
+            }
+
+            async fn unresolved_plugin_uninstall_count(&self, service: &str) -> Result<usize> {
+                let count: i64 = sqlx::query_scalar(concat!("SELECT COUNT(*) FROM plugin_uninstall_operations", unresolved_where!()))
+                    .bind(service).fetch_one(&self.pool).await?;
+                Ok(usize::try_from(count)?)
+            }
+
             async fn plugin_uninstall_history(&self, service: &str, machine: &str, plugin: &str) -> Result<Vec<Operation>> {
                 sqlx::query_as::<_, Record>(
                     "SELECT * FROM plugin_uninstall_operations WHERE service_id = $1 AND machine_id = $2 AND plugin_id = $3 \
@@ -399,3 +465,193 @@ implement_journal!(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod overview_tests {
+    use super::*;
+
+    #[test]
+    fn upgrade_overview_terminal_sql_matches_journal() {
+        let phases = [
+            Phase::Prepared,
+            Phase::StoppingSessions,
+            Phase::Uninstalling,
+            Phase::MachineUninstalled,
+            Phase::RestoringMachine,
+            Phase::RestoringSessions,
+            Phase::Completed,
+            Phase::Compensated,
+            Phase::Aborted,
+            Phase::NeedsAttention,
+        ];
+        let expected = phases
+            .into_iter()
+            .filter(|phase| phase.terminal())
+            .map(Phase::as_str)
+            .collect::<std::collections::BTreeSet<_>>();
+        let excluded = UNRESOLVED_OVERVIEW_SQL
+            .split_once("phase NOT IN (")
+            .unwrap()
+            .1
+            .split_once(')')
+            .unwrap()
+            .0
+            .split(", ")
+            .map(|phase| phase.trim_matches('\''))
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(excluded, expected);
+    }
+
+    async fn seed_overview_operations(store: &Store) {
+        use crate::plugin_operation::fixture;
+        store.migrate().await.unwrap();
+        for index in 0..53 {
+            let mut intent = fixture(&format!("overview-{index:02}"));
+            intent.plugin_id = format!("overview-{index:02}");
+            store.begin_plugin_uninstall(&intent).await.unwrap();
+        }
+        for (id, phase) in [
+            ("overview-aborted", Phase::Aborted),
+            ("overview-completed", Phase::Completed),
+            ("overview-compensated", Phase::Compensated),
+        ] {
+            let mut intent = fixture(id);
+            intent.plugin_id = id.into();
+            store.begin_plugin_uninstall(&intent).await.unwrap();
+            if phase == Phase::Aborted {
+                store
+                    .advance_plugin_uninstall(
+                        &intent.operation_id,
+                        Phase::Prepared,
+                        phase,
+                        Some(Problem::PreconditionsChanged),
+                    )
+                    .await
+                    .unwrap();
+                continue;
+            }
+            for (from, to) in [
+                (Phase::Prepared, Phase::StoppingSessions),
+                (Phase::StoppingSessions, Phase::Uninstalling),
+                (Phase::Uninstalling, Phase::MachineUninstalled),
+            ] {
+                store
+                    .advance_plugin_uninstall(&intent.operation_id, from, to, None)
+                    .await
+                    .unwrap();
+            }
+            if phase == Phase::Completed {
+                store.commit_plugin_uninstall(&intent).await.unwrap();
+            } else {
+                for (from, to) in [
+                    (Phase::MachineUninstalled, Phase::RestoringMachine),
+                    (Phase::RestoringMachine, Phase::RestoringSessions),
+                    (Phase::RestoringSessions, Phase::Compensated),
+                ] {
+                    store
+                        .advance_plugin_uninstall(&intent.operation_id, from, to, None)
+                        .await
+                        .unwrap();
+                }
+            }
+        }
+        let mut foreign = fixture("overview-other-service");
+        foreign.service_id = "other-service".into();
+        foreign.plugin_id = "other-slot".into();
+        store.begin_plugin_uninstall(&foreign).await.unwrap();
+    }
+
+    async fn query_contract(store: &Store) {
+        seed_overview_operations(store).await;
+        store
+            .execute_for_test(
+                "UPDATE plugin_uninstall_operations SET created_at_ms=100, updated_at_ms=200",
+            )
+            .await
+            .unwrap();
+        store.execute_for_test("UPDATE plugin_uninstall_operations SET created_at_ms=110 WHERE plugin_id='overview-00'").await.unwrap();
+        store.execute_for_test("UPDATE plugin_uninstall_operations SET updated_at_ms=300 WHERE plugin_id='overview-01'").await.unwrap();
+        store.execute_for_test("UPDATE plugin_uninstall_operations SET updated_at_ms=400 WHERE phase NOT IN ('prepared')").await.unwrap();
+        let unresolved = store
+            .unresolved_plugin_uninstall_operations("service-test", usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(unresolved.len(), 50);
+        assert!(
+            unresolved
+                .iter()
+                .all(|op| !op.phase.terminal() && op.intent.service_id == "service-test")
+        );
+        assert_eq!(unresolved[0].intent.plugin_id, "overview-01");
+        assert_eq!(unresolved[1].intent.plugin_id, "overview-00");
+        assert_eq!(unresolved[2].intent.plugin_id, "overview-52");
+        assert_eq!(
+            store
+                .unresolved_plugin_uninstall_count("service-test")
+                .await
+                .unwrap(),
+            53
+        );
+        assert_eq!(
+            store
+                .unresolved_plugin_uninstall_operations("service-test", 0)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        let recent = store
+            .recent_plugin_uninstall_operations("service-test", 3)
+            .await
+            .unwrap();
+        assert_eq!(recent.len(), 3);
+        assert!(recent.iter().all(|op| op.phase.terminal()));
+        assert!(recent.iter().any(|op| op.phase == Phase::Compensated));
+        assert_eq!(
+            store
+                .recent_plugin_uninstall_operations("other-service", 50)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            store
+                .recent_plugin_uninstall_operations("service-test", 0)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            store
+                .recent_plugin_uninstall_operations("service-test", 100)
+                .await
+                .unwrap()
+                .len(),
+            50
+        );
+    }
+
+    #[tokio::test]
+    async fn sqlite_upgrade_overview_queries() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::connect("sqlite::memory:", root.path().join("artifacts"))
+            .await
+            .unwrap();
+        query_contract(&store).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated PostgreSQL fixture: just test-postgres"]
+    async fn postgres_upgrade_overview_queries() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::connect(
+            &std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated PostgreSQL fixture"),
+            root.path().join("artifacts"),
+        )
+        .await
+        .unwrap();
+        query_contract(&store).await;
+    }
+}
