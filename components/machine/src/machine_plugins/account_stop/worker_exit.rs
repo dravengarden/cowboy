@@ -1751,6 +1751,19 @@ mod tests {
             assert!(launcher.exited().unwrap());
             self.persist_worker_exit(&receipt).unwrap();
         }
+
+        #[cfg(target_os = "linux")]
+        pub(crate) fn set_worker_launcher_for_test(
+            &self,
+            session: &str,
+            launcher: crate::cgroup::ProcessOwner,
+        ) {
+            let mut receipt = self.account_worker_exit(session).unwrap().unwrap();
+            assert!(!receipt.tree_exited && receipt.systemd.is_none());
+            receipt.containment.as_mut().unwrap().owner = launcher.clone();
+            receipt.launcher = Some(launcher);
+            self.persist_worker_exit(&receipt).unwrap();
+        }
     }
 
     #[test]
