@@ -30,6 +30,51 @@ const UNRESOLVED_OVERVIEW_SQL: &str = concat!(
 const RECENT_OVERVIEW_SQL: &str = "SELECT * FROM plugin_uninstall_operations WHERE service_id = $1 \
      ORDER BY updated_at_ms DESC, created_at_ms DESC, operation_id DESC LIMIT $2";
 
+/// Read-only, bounded operation timeline selection. Unlike the attention
+/// view, paging is by immutable creation identity, never last update.
+#[derive(Debug, Clone)]
+pub struct PluginOperationPage {
+    pub machines: Option<std::collections::BTreeSet<String>>,
+    pub plugins: Option<std::collections::BTreeSet<String>>,
+    pub from_ms: i64,
+    pub to_ms: i64,
+    pub after: Option<(i64, String)>,
+    /// The other journal may contain the same immutable pair. Include that
+    /// pair only when its kind follows the cursor's kind in the merge.
+    pub include_equal: bool,
+    pub limit: usize,
+}
+
+impl PluginOperationPage {
+    pub(super) fn csv(values: Option<&std::collections::BTreeSet<String>>) -> Option<String> {
+        values.map(|values| {
+            format!(
+                ",{},",
+                values
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )
+        })
+    }
+
+    pub(super) fn sql(table: &str, contains: &str, collation: &str) -> String {
+        // All interpolated arguments are static backend/journal identifiers.
+        // Selection values are bound, including the complete CSV sets.
+        format!(
+            "SELECT * FROM {table} WHERE service_id = $1
+             AND (CAST($2 AS TEXT) IS NULL OR {contains}($2, ',' || machine_id || ',') > 0)
+             AND (CAST($3 AS TEXT) IS NULL OR {contains}($3, ',' || plugin_id || ',') > 0)
+             AND created_at_ms >= $4 AND created_at_ms <= $5
+             AND (CAST($6 AS BIGINT) IS NULL
+               OR (created_at_ms, operation_id COLLATE {collation}) < ($6, $7)
+               OR ($8 AND (created_at_ms, operation_id COLLATE {collation}) = ($6, $7)))
+             ORDER BY created_at_ms DESC, operation_id COLLATE {collation} DESC LIMIT $9"
+        )
+    }
+}
+
 #[derive(sqlx::FromRow)]
 struct ResolutionRecord {
     operation_id: String,
@@ -187,6 +232,14 @@ impl Store {
         )
     }
 
+    pub async fn page_plugin_uninstall_operations(
+        &self,
+        service: &str,
+        page: &PluginOperationPage,
+    ) -> Result<Vec<Operation>> {
+        dispatch!(self, page_plugin_uninstall_operations(service, page))
+    }
+
     /// Used when the bounded unresolved read is saturated, so the summary
     /// does not silently under-count attention.
     pub async fn unresolved_plugin_uninstall_count(&self, service: &str) -> Result<usize> {
@@ -266,7 +319,7 @@ impl Store {
 }
 
 macro_rules! implement_journal {
-    ($backend:ty, $durability:literal, $lock:literal, $delete:literal, $current:literal, $seal_delete:expr) => {
+    ($backend:ty, $durability:literal, $lock:literal, $delete:literal, $current:literal, $seal_delete:expr, $contains:literal, $collation:literal) => {
         impl $backend {
             async fn plugin_uninstall_resolution(&self, operation: &str) -> Result<Option<ResolutionReceipt>> {
                 sql::query_as::<_, ResolutionRecord>(
@@ -354,6 +407,19 @@ macro_rules! implement_journal {
                 sql::query_as::<_, Record>(sql)
                     .bind(service).bind(limit).fetch_all(&self.pool).await?
                     .into_iter().map(Record::decode).collect()
+            }
+
+            async fn page_plugin_uninstall_operations(&self, service: &str, page: &PluginOperationPage) -> Result<Vec<Operation>> {
+                let sql = PluginOperationPage::sql("plugin_uninstall_operations", $contains, $collation);
+                sql::query_as::<_, Record>(&sql)
+                    .bind(service)
+                    .bind(PluginOperationPage::csv(page.machines.as_ref()))
+                    .bind(PluginOperationPage::csv(page.plugins.as_ref()))
+                    .bind(page.from_ms).bind(page.to_ms)
+                    .bind(page.after.as_ref().map(|key| key.0))
+                    .bind(page.after.as_ref().map(|key| key.1.as_str()))
+                    .bind(page.include_equal).bind(i64::try_from(page.limit.clamp(1,51))?)
+                    .fetch_all(&self.pool).await?.into_iter().map(Record::decode).collect()
             }
 
             async fn unresolved_plugin_uninstall_count(&self, service: &str) -> Result<usize> {
@@ -446,7 +512,9 @@ implement_journal!(
     "UPDATE sessions SET deleted_at = to_timestamp($2::bigint::double precision / 1000), purge_after_at = to_timestamp($3::bigint::double precision / 1000) \
      WHERE id = $1 AND machine_id = $4 AND provider = $5 AND deleted_at IS NULL",
     "UPDATE machines SET id = id WHERE id = $1 AND connection_epoch = $2 AND revoked_at IS NULL",
-    |tx, session, _now| crate::store::session_lineage::seal_lineage_on_delete_pg(tx, session)
+    |tx, session, _now| crate::store::session_lineage::seal_lineage_on_delete_pg(tx, session),
+    "strpos",
+    r#""C""#
 );
 implement_journal!(
     SqliteStorage,
@@ -461,7 +529,9 @@ implement_journal!(
     "UPDATE machines SET id = id WHERE id = $1 AND connection_epoch = $2 AND revoked_at_ms IS NULL",
     |tx, session, now| crate::store::session_lineage::seal_lineage_on_delete_sqlite(
         tx, session, now
-    )
+    ),
+    "instr",
+    "BINARY"
 );
 
 #[cfg(test)]
@@ -631,6 +701,70 @@ mod overview_tests {
                 .unwrap()
                 .len(),
             50
+        );
+        page_contract(store, &recent[0].intent.machine_id).await;
+    }
+
+    async fn page_contract(store: &Store, machine_id: &str) {
+        // Both backends select the immutable page and exact CSV targets in
+        // SQL, BEFORE LIMIT. Newer updates cannot move an unseen operation.
+        let mut page = PluginOperationPage {
+            machines: Some(std::collections::BTreeSet::from([machine_id.to_owned()])),
+            plugins: Some(std::collections::BTreeSet::from([
+                "overview-00".into(),
+                "overview-01".into(),
+                "overview-52".into(),
+            ])),
+            from_ms: 100,
+            to_ms: 110,
+            after: None,
+            include_equal: false,
+            limit: 1,
+        };
+        let first = store
+            .page_plugin_uninstall_operations("service-test", &page)
+            .await
+            .unwrap();
+        assert_eq!(first[0].intent.plugin_id, "overview-00");
+        page.after = Some((first[0].created_at_ms, first[0].intent.operation_id.clone()));
+        let second = store
+            .page_plugin_uninstall_operations("service-test", &page)
+            .await
+            .unwrap();
+        assert_eq!(second[0].intent.plugin_id, "overview-52");
+        page.after = Some((
+            second[0].created_at_ms,
+            second[0].intent.operation_id.clone(),
+        ));
+        let third = store
+            .page_plugin_uninstall_operations("service-test", &page)
+            .await
+            .unwrap();
+        assert_eq!(third[0].intent.plugin_id, "overview-01");
+        page.after = Some((third[0].created_at_ms, third[0].intent.operation_id.clone()));
+        assert!(
+            store
+                .page_plugin_uninstall_operations("service-test", &page)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        page.after = None;
+        page.from_ms = 101;
+        page.to_ms = 109;
+        assert!(
+            store
+                .page_plugin_uninstall_operations("service-test", &page)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            store
+                .page_plugin_uninstall_operations("other-service", &page)
+                .await
+                .unwrap()
+                .is_empty()
         );
     }
 

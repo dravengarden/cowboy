@@ -2,6 +2,8 @@
 //! membership/version decisions; neither a snapshot nor an admission probe is
 //! authority to execute any of those decisions.
 
+use crate::analytical_query::{self as query, OperationKind, ResolvedUpgradeQuery};
+pub use crate::analytical_query::{StatusFilter, UpgradeQuery as OverviewQuery};
 use crate::core::{Hub, Status};
 use crate::machine_convergence::{
     DesiredComponents, FreezeRecord, Generation, MachinePlugins, PluginDesiredState,
@@ -23,74 +25,16 @@ use crate::plugin_operation::{
 use anyhow::{Result, ensure};
 use cowboy_plugin_sdk::{PluginContractInventory, PluginKind};
 use cowboy_provider_sdk::PlatformTarget;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const COMPACT_BYTES: usize = 10_240;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum StatusFilter {
-    All,
-    Attention,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct OverviewQuery {
-    pub compact: bool,
-    pub status: Option<StatusFilter>,
-    pub machine: Option<String>,
-    pub plugin: Option<String>,
-    pub include_operations: Option<bool>,
-    pub operations_limit: usize,
-    pub refresh: bool,
-}
-
-impl Default for OverviewQuery {
-    fn default() -> Self {
-        Self {
-            compact: true,
-            status: None,
-            machine: None,
-            plugin: None,
-            include_operations: None,
-            operations_limit: 25,
-            refresh: false,
-        }
-    }
-}
-
-impl OverviewQuery {
-    #[must_use]
-    pub fn include_operations(&self) -> bool {
-        self.include_operations.unwrap_or(!self.compact)
-    }
-
-    #[must_use]
-    pub fn operations_limit(&self) -> usize {
-        self.operations_limit.clamp(1, 50)
-    }
-
-    fn attention_only(&self) -> bool {
-        self.status.unwrap_or(if self.compact {
-            StatusFilter::Attention
-        } else {
-            StatusFilter::All
-        }) == StatusFilter::Attention
-    }
-
-    fn matches(&self, machine: &str, plugin: &str) -> bool {
-        self.machine.as_deref().is_none_or(|id| id == machine)
-            && self.plugin.as_deref().is_none_or(|id| id == plugin)
-    }
-}
-
 /// Only the authenticated transport constructs this scope. A product Owner
 /// is still a product principal, not an admin-cookie identity. The user ID
 /// also scopes the caller-relative operation initiator, even in local mode.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum PrincipalScope {
     Admin,
     Product {
@@ -136,13 +80,6 @@ enum Initiator {
     OtherProduct,
     Admin,
     HostOperator,
-}
-
-#[derive(Debug, Clone, Copy, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum OperationKind {
-    Install,
-    Uninstall,
 }
 
 /// Only closed problem codes, never the receipt, original intent, actor,
@@ -218,7 +155,7 @@ fn operation_rows(
     uninstalls: Vec<Operation>,
     scope: &PrincipalScope,
 ) -> Vec<OperationRow> {
-    let mut rows: Vec<_> = installs
+    installs
         .into_iter()
         .map(|op| OperationRow::install(op, scope))
         .chain(
@@ -226,15 +163,7 @@ fn operation_rows(
                 .into_iter()
                 .map(|op| OperationRow::uninstall(op, scope)),
         )
-        .collect();
-    rows.sort_by(|a, b| {
-        (b.updated_at_ms, b.created_at_ms, &b.operation_id).cmp(&(
-            a.updated_at_ms,
-            a.created_at_ms,
-            &a.operation_id,
-        ))
-    });
-    rows
+        .collect()
 }
 
 #[derive(Debug, Default)]
@@ -251,10 +180,17 @@ impl UnresolvedOperations {
         scope: &PrincipalScope,
         total: usize,
     ) -> Self {
-        Self {
-            total: total.max(installs.len() + uninstalls.len()),
-            rows: operation_rows(installs, uninstalls, scope),
-        }
+        let total = total.max(installs.len() + uninstalls.len());
+        let mut rows = operation_rows(installs, uninstalls, scope);
+        rows.sort_by(|a, b| {
+            (b.updated_at_ms, b.created_at_ms, &b.operation_id, b.kind).cmp(&(
+                a.updated_at_ms,
+                a.created_at_ms,
+                &a.operation_id,
+                a.kind,
+            ))
+        });
+        Self { total, rows }
     }
 }
 
@@ -279,6 +215,26 @@ pub enum DriftStatus {
 }
 
 impl DriftStatus {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Current => "current",
+            Self::UpdateAvailable => "update_available",
+            Self::MissingDesired => "missing_desired",
+            Self::ExtraUndesired => "extra_undesired",
+            Self::AheadOfCatalog => "ahead_of_catalog",
+            Self::DrainingLeases => "draining_leases",
+            Self::SdkIncompatible => "sdk_incompatible",
+            Self::NoAdmissionTarget => "no_admission_target",
+            Self::NoPlatformRelease => "no_platform_release",
+            Self::Unmanaged => "unmanaged",
+            Self::DigestMismatch => "digest_mismatch",
+            Self::Installing => "installing",
+            Self::Uninstalling => "uninstalling",
+            Self::Failed => "failed",
+            Self::Incompatible => "incompatible",
+        }
+    }
+
     fn blocked(self) -> bool {
         matches!(
             self,
@@ -1021,8 +977,8 @@ impl TrailingOverview {
     }
 }
 
-/// Cache only the expensive fleet snapshot and optional timeline. Operations
-/// attention and lifecycle fences are attached fresh by the handler.
+/// Cache only the expensive fleet snapshot. History, operation attention and
+/// lifecycle fences are attached fresh by the handler.
 #[derive(Debug, Clone, Default)]
 pub struct OverviewSnapshot {
     generated_at_ms: i64,
@@ -1030,6 +986,7 @@ pub struct OverviewSnapshot {
     machines: Vec<MachineRow>,
     catalog_plugins: Vec<CatalogPlugin>,
     operations: Option<Vec<OperationRow>>,
+    history_more: bool,
     trailing: Vec<TrailingSession>,
 }
 
@@ -1141,6 +1098,7 @@ impl FleetPlan {
             machines,
             catalog_plugins,
             operations: None,
+            history_more: false,
             trailing: Vec::new(),
         }
     }
@@ -1155,7 +1113,16 @@ impl OverviewSnapshot {
         limit: usize,
     ) {
         let mut rows = operation_rows(installs, uninstalls, scope);
-        rows.truncate(limit.clamp(1, 50));
+        rows.sort_by(|a, b| {
+            (b.created_at_ms, &b.operation_id, b.kind).cmp(&(
+                a.created_at_ms,
+                &a.operation_id,
+                a.kind,
+            ))
+        });
+        let limit = limit.clamp(1, 50);
+        self.history_more = rows.len() > limit;
+        rows.truncate(limit);
         self.operations = Some(rows);
     }
 
@@ -1167,7 +1134,7 @@ impl OverviewSnapshot {
     /// attention-only view cannot make a blocked fleet look healthy.
     pub fn project(
         &self,
-        query: &OverviewQuery,
+        query: &ResolvedUpgradeQuery,
         unresolved: UnresolvedOperations,
         fences: &LifecycleObservations,
     ) -> Result<serde_json::Value> {
@@ -1195,7 +1162,12 @@ impl OverviewSnapshot {
             trailing_sessions: snapshot.trailing.len(),
             drift,
         };
-        let omitted_unresolved = unresolved.total.saturating_sub(unresolved.rows.len());
+        let history_more = query.operations.is_some() && snapshot.history_more;
+        let omitted_unresolved = if query.filters.layer("operations") {
+            unresolved.total.saturating_sub(unresolved.rows.len())
+        } else {
+            0
+        };
         apply_filters(&mut snapshot, query);
         let mut view = OverviewView {
             schema: "cowboy.upgrade-overview/v1",
@@ -1203,49 +1175,74 @@ impl OverviewSnapshot {
             service: snapshot.service,
             summary,
             machines: snapshot.machines,
-            catalog_plugins: (!query.compact).then_some(snapshot.catalog_plugins),
-            operations: snapshot.operations.filter(|_| query.include_operations()),
+            catalog_plugins: (!query.compact && query.filters.layer("plugins"))
+                .then_some(snapshot.catalog_plugins),
+            operations: snapshot.operations.filter(|_| query.operations.is_some()),
             unresolved_operations: unresolved
                 .rows
                 .into_iter()
-                .filter(|row| query.matches(&row.machine_id, &row.plugin_id))
+                .filter(|row| {
+                    query.filters.layer("operations")
+                        && query.filters.matches(&row.machine_id, &row.plugin_id)
+                })
                 .collect(),
             trailing_sessions: TrailingOverview::new(snapshot.trailing),
-            truncated: omitted_unresolved > 0,
+            history_more,
+            operations_next_cursor: None,
+            resolved_query: query.echo(),
+            next_hint: None,
+            truncated: omitted_unresolved > 0 || history_more,
             omitted: Omitted {
-                operations: omitted_unresolved,
+                operations: omitted_unresolved + usize::from(history_more),
                 ..Omitted::default()
             },
         };
         if query.compact {
             view.make_compact()?;
         }
+        if view.history_more {
+            view.operations_next_cursor = query.operations.as_ref().and_then(|op| {
+                view.operations
+                    .as_ref()?
+                    .last()
+                    .map(|row| op.next_cursor(row.created_at_ms, &row.operation_id, row.kind))
+            });
+        }
+        if view.truncated {
+            view.next_hint = Some(
+                "narrow machines/plugins/layers or use compact=false; repeat history filters with operations_next_cursor",
+            );
+        }
         Ok(serde_json::to_value(view)?)
     }
 }
 
-fn apply_filters(snapshot: &mut OverviewSnapshot, query: &OverviewQuery) {
-    snapshot
-        .machines
-        .retain(|machine| query.machine.as_deref().is_none_or(|id| id == machine.id));
+fn apply_filters(snapshot: &mut OverviewSnapshot, query: &ResolvedUpgradeQuery) {
+    let filters = &query.filters;
+    snapshot.machines.retain(|machine| {
+        query::matches(&filters.machines, &machine.id)
+            && (filters.layer("fleet") || filters.layer("plugins") || filters.layer("components"))
+    });
     for machine in &mut snapshot.machines {
         machine.plugins.retain(|row| {
-            query.matches(&machine.id, &row.plugin_id)
+            filters.layer("plugins")
+                && filters.matches(&machine.id, &row.plugin_id)
+                && query::matches(&filters.drift_status, row.drift_status.as_str())
                 && (!query.attention_only() || !row.current())
         });
-        if query.attention_only() {
-            machine.components.retain(|row| row.attention);
-        }
+        machine.components.retain(|row| {
+            filters.layer("components") && (!query.attention_only() || row.attention)
+        });
     }
     snapshot
         .catalog_plugins
-        .retain(|row| query.plugin.as_deref().is_none_or(|id| id == row.plugin_id));
+        .retain(|row| query::matches(&filters.plugins, &row.plugin_id));
     if let Some(rows) = snapshot.operations.as_mut() {
-        rows.retain(|row| query.matches(&row.machine_id, &row.plugin_id));
+        rows.retain(|row| filters.matches(&row.machine_id, &row.plugin_id));
     }
     snapshot
         .trailing
-        .retain(|row| query.matches(&row.machine_id, &row.provider));
+        .retain(|row| filters.layer("sessions") && filters.matches(&row.machine_id, &row.provider));
 }
 
 #[derive(Debug, Serialize)]
@@ -1284,6 +1281,12 @@ struct OverviewView {
     operations: Option<Vec<OperationRow>>,
     unresolved_operations: Vec<OperationRow>,
     trailing_sessions: TrailingOverview,
+    resolved_query: serde_json::Value,
+    #[serde(skip)]
+    history_more: bool,
+    operations_next_cursor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_hint: Option<&'static str>,
     truncated: bool,
     omitted: Omitted,
 }
@@ -1380,11 +1383,9 @@ impl OverviewView {
     fn excess(&self) -> Result<usize> {
         let size = serde_json::to_vec(self)?.len();
         // Reserve room for the omission counts' decimal digits to grow.
-        Ok(if size > COMPACT_BYTES {
-            size - COMPACT_BYTES + 64
-        } else {
-            0
-        })
+        // Reserve the continuation and hint that are stamped after trimming.
+        let cap = COMPACT_BYTES - if self.operations.is_some() { 640 } else { 160 };
+        Ok(if size > cap { size - cap + 64 } else { 0 })
     }
 
     fn fit_budget(&mut self) -> Result<()> {
@@ -1455,7 +1456,14 @@ impl OverviewView {
         eligible: impl Fn(&OperationRow) -> bool,
     ) -> Result<()> {
         if let Some(rows) = self.operations.as_mut() {
-            trim_rows(rows, excess, &mut self.omitted.operations, &eligible)?;
+            // History has an immutable keyset frontier. Only trim a suffix:
+            // removing interior terminal receipts would skip them on page 2.
+            while *excess > 0 && rows.last().is_some_and(&eligible) {
+                let row = rows.pop().unwrap();
+                *excess = excess.saturating_sub(serde_json::to_vec(&row)?.len());
+                self.omitted.operations += 1;
+                self.history_more = true;
+            }
         }
         trim_rows(
             &mut self.unresolved_operations,
@@ -1499,6 +1507,12 @@ mod tests {
     use crate::plugin_operation::{self, installation};
     use cowboy_provider_sdk::{Architecture, OperatingSystem};
     use serde_json::json;
+
+    fn resolve(query: OverviewQuery) -> ResolvedUpgradeQuery {
+        query
+            .resolve(1_796_820_000_000, &PrincipalScope::Admin)
+            .unwrap()
+    }
 
     fn digest(byte: char) -> String {
         format!("sha256:{}", byte.to_string().repeat(64))
@@ -1836,10 +1850,10 @@ mod tests {
         let unresolved = UnresolvedOperations::new(installs, uninstalls, &scope, 4);
         let view = snapshot
             .project(
-                &OverviewQuery {
+                &resolve(OverviewQuery {
                     compact: false,
                     ..OverviewQuery::default()
-                },
+                }),
                 unresolved,
                 &LifecycleObservations::new(),
             )
@@ -1934,7 +1948,7 @@ mod tests {
         snapshot.attach_trailing(&hub, &product_scope("user-private-one"));
         let view = snapshot
             .project(
-                &OverviewQuery::default(),
+                &resolve(OverviewQuery::default()),
                 UnresolvedOperations::default(),
                 &LifecycleObservations::new(),
             )
@@ -2170,10 +2184,10 @@ mod tests {
         let (snapshot, unresolved, fences) = fleet_fixture();
         let full = snapshot
             .project(
-                &OverviewQuery {
+                &resolve(OverviewQuery {
                     compact: false,
                     ..OverviewQuery::default()
-                },
+                }),
                 UnresolvedOperations {
                     total: unresolved.total,
                     rows: unresolved.rows.clone(),
@@ -2197,7 +2211,7 @@ mod tests {
 
         // Default compact path doesn't fetch history.
         let compact = snapshot
-            .project(&OverviewQuery::default(), unresolved, &fences)
+            .project(&resolve(OverviewQuery::default()), unresolved, &fences)
             .unwrap();
         let size = serde_json::to_vec(&compact).unwrap().len();
         println!(
@@ -2275,7 +2289,9 @@ mod tests {
             plugin: Some("absent-plugin".into()),
             ..OverviewQuery::default()
         };
-        let view = snapshot.project(&query, unresolved, &fences).unwrap();
+        let view = snapshot
+            .project(&resolve(query), unresolved, &fences)
+            .unwrap();
         assert_eq!(view["machines"].as_array().unwrap().len(), 1);
         let rows = view["machines"][0]["plugins"].as_array().unwrap();
         assert_eq!(rows.len(), 1);
@@ -2301,11 +2317,11 @@ mod tests {
         }
         let view = snapshot
             .project(
-                &OverviewQuery {
+                &resolve(OverviewQuery {
                     status: Some(StatusFilter::All),
                     include_operations: Some(true),
                     ..OverviewQuery::default()
-                },
+                }),
                 unresolved,
                 &fences,
             )
@@ -2313,5 +2329,140 @@ mod tests {
         assert!(serde_json::to_vec(&view).unwrap().len() <= COMPACT_BYTES);
         assert_eq!(view["truncated"], true);
         assert!(view["omitted"]["machines"].as_u64().unwrap() > 0);
+    }
+    #[test]
+    fn analytical_upgrade_layers_and_csv_filters_keep_population_summary() {
+        let (snapshot, unresolved, fences) = fleet_fixture();
+        let query = resolve(OverviewQuery {
+            compact: false,
+            machines: Some(" hawk,ovh,hawk ".into()),
+            plugins: Some("codex,claude-code,grok".into()),
+            drift_status: Some(
+                "current,digest_mismatch,sdk_incompatible,draining_leases,update_available".into(),
+            ),
+            layers: Some("plugins".into()),
+            ..Default::default()
+        });
+        let view = snapshot.project(&query, unresolved, &fences).unwrap();
+        let machines = view["machines"].as_array().unwrap();
+        assert_eq!(machines.len(), 2);
+        for machine in machines {
+            assert!(machine["components"].as_array().unwrap().is_empty());
+            for row in machine["plugins"].as_array().unwrap() {
+                assert!(query::matches(
+                    &query.filters.plugins,
+                    row["plugin_id"].as_str().unwrap()
+                ));
+                assert!(query::matches(
+                    &query.filters.drift_status,
+                    row["drift_status"].as_str().unwrap()
+                ));
+            }
+        }
+        assert_eq!(view["summary"]["machines_total"], 4);
+        assert_eq!(view["summary"]["operations_attention"], 14);
+        assert_eq!(view["summary"]["trailing_sessions"], 20);
+        assert_eq!(view["trailing_sessions"]["total"], 0);
+        assert!(view.get("operations").is_none());
+        assert_eq!(view["unresolved_operations"], json!([]));
+        assert_eq!(
+            view["resolved_query"]["filters"]["machines"],
+            json!(["hawk", "ovh"])
+        );
+        let now = 1_796_820_000_000;
+        for raw in [
+            OverviewQuery {
+                machine: Some("hawk".into()),
+                machines: Some("ovh".into()),
+                ..Default::default()
+            },
+            OverviewQuery {
+                plugin: Some("codex".into()),
+                plugins: Some("grok".into()),
+                ..Default::default()
+            },
+            OverviewQuery {
+                layers: Some("all,plugins".into()),
+                ..Default::default()
+            },
+            OverviewQuery {
+                drift_status: Some("healthy".into()),
+                ..Default::default()
+            },
+            OverviewQuery {
+                operations_to_ms: Some(now.to_string()),
+                ..Default::default()
+            },
+            OverviewQuery {
+                operations_from_ms: Some("1".into()),
+                ..Default::default()
+            },
+        ] {
+            assert!(raw.resolve(now, &PrincipalScope::Admin).unwrap_err().len() <= 280);
+        }
+    }
+    #[test]
+    fn analytical_compact_operation_page_cursor_follows_the_retained_suffix_boundary() {
+        let scope = PrincipalScope::Admin;
+        let mut snapshot = OverviewSnapshot::default();
+        let installs = (0..50)
+            .map(|i| {
+                let mut op = install_op(
+                    &format!("compact-history-{i:02}"),
+                    Actor::Admin {
+                        account: "fixture".into(),
+                    },
+                    if i % 2 == 0 {
+                        InstallPhase::Completed
+                    } else {
+                        InstallPhase::Installing
+                    },
+                );
+                op.created_at_ms = 100 + i;
+                op.updated_at_ms = 1000 - i;
+                op
+            })
+            .collect::<Vec<_>>();
+        snapshot.attach_history(installs.clone(), vec![], &scope, 50);
+        let raw = OverviewQuery {
+            layers: Some("operations".into()),
+            operations_limit: 50,
+            ..Default::default()
+        };
+        let resolved = resolve(raw.clone());
+        let page = snapshot
+            .project(
+                &resolved,
+                UnresolvedOperations::default(),
+                &LifecycleObservations::new(),
+            )
+            .unwrap();
+        assert!(serde_json::to_vec(&page).unwrap().len() <= COMPACT_BYTES);
+        let rows = page["operations"].as_array().unwrap();
+        assert!(!rows.is_empty() && rows.len() < 50);
+        assert_eq!(page["truncated"], true);
+        assert!(page["next_hint"].is_string());
+        let mut expected = installs
+            .iter()
+            .map(|op| (op.created_at_ms, op.intent.operation_id.as_str()))
+            .collect::<Vec<_>>();
+        expected.sort_by(|a, b| b.cmp(a));
+        for (row, (at, id)) in rows.iter().zip(&expected) {
+            assert_eq!(row["created_at_ms"], *at);
+            assert_eq!(row["operation_id"], *id);
+        }
+        let cursor = page["operations_next_cursor"].as_str().unwrap();
+        let continuation = OverviewQuery {
+            operations_cursor: Some(cursor.into()),
+            ..raw
+        }
+        .resolve(1_796_820_000_100, &scope)
+        .unwrap();
+        let cursor = continuation.operations.unwrap().after.unwrap();
+        assert_eq!(
+            cursor.created_at_ms,
+            rows.last().unwrap()["created_at_ms"].as_i64().unwrap()
+        );
+        assert_eq!(cursor.operation_id, rows.last().unwrap()["operation_id"]);
     }
 }

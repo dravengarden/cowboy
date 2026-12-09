@@ -1,6 +1,7 @@
 //! Durable Service installation attempts. SQL and transition rules are shared
 //! by `PostgreSQL` and `SQLite`; an existing operation ID never grants execution.
 
+use super::plugin_operations::PluginOperationPage;
 use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
 use crate::machine_protocol::plugin_install::{InstallOutcome, InstallReceipt};
 use crate::plugin_operation::MAX_OPERATIONS;
@@ -315,6 +316,14 @@ impl Store {
         )
     }
 
+    pub async fn page_plugin_install_operations(
+        &self,
+        service: &str,
+        page: &PluginOperationPage,
+    ) -> Result<Vec<InstallOperation>> {
+        dispatch!(self, page_plugin_install_operations(service, page))
+    }
+
     /// Used when the bounded unresolved read is saturated, so the summary
     /// does not silently under-count attention.
     pub async fn unresolved_plugin_install_count(&self, service: &str) -> Result<usize> {
@@ -369,7 +378,7 @@ impl Store {
 }
 
 macro_rules! implement_journal {
-    ($backend:ty, $durability:literal, $lock:literal) => {
+    ($backend:ty, $durability:literal, $lock:literal, $contains:literal, $collation:literal) => {
         impl $backend {
             async fn plugin_install_staging_resolution(&self, operation: &str) -> Result<Option<InstallStagingResolutionReceipt>> {
                 let Some(record) = sql::query_as::<_, StagingResolutionRecord>(
@@ -467,6 +476,19 @@ macro_rules! implement_journal {
                 sql::query_as::<_, Record>(sql)
                     .bind(service).bind(limit).fetch_all(&self.pool).await?
                     .into_iter().map(Record::decode).collect()
+            }
+
+            async fn page_plugin_install_operations(&self, service: &str, page: &PluginOperationPage) -> Result<Vec<InstallOperation>> {
+                let sql = PluginOperationPage::sql("plugin_install_operations", $contains, $collation);
+                sql::query_as::<_, Record>(&sql)
+                    .bind(service)
+                    .bind(PluginOperationPage::csv(page.machines.as_ref()))
+                    .bind(PluginOperationPage::csv(page.plugins.as_ref()))
+                    .bind(page.from_ms).bind(page.to_ms)
+                    .bind(page.after.as_ref().map(|key| key.0))
+                    .bind(page.after.as_ref().map(|key| key.1.as_str()))
+                    .bind(page.include_equal).bind(i64::try_from(page.limit.clamp(1,51))?)
+                    .fetch_all(&self.pool).await?.into_iter().map(Record::decode).collect()
             }
 
             async fn unresolved_plugin_install_count(&self, service: &str) -> Result<usize> {
@@ -671,12 +693,16 @@ macro_rules! implement_journal {
 implement_journal!(
     PostgresStorage,
     "SET LOCAL synchronous_commit = on",
-    "LOCK TABLE plugin_uninstall_operations, plugin_install_operations, plugin_install_staging_resolutions IN SHARE ROW EXCLUSIVE MODE"
+    "LOCK TABLE plugin_uninstall_operations, plugin_install_operations, plugin_install_staging_resolutions IN SHARE ROW EXCLUSIVE MODE",
+    "strpos",
+    r#""C""#
 );
 implement_journal!(
     SqliteStorage,
     "SELECT 1",
-    "UPDATE plugin_install_operations SET phase = phase WHERE 0"
+    "UPDATE plugin_install_operations SET phase = phase WHERE 0",
+    "instr",
+    "BINARY"
 );
 
 #[cfg(test)]
@@ -841,6 +867,70 @@ mod overview_tests {
                 .unwrap()
                 .len(),
             50
+        );
+        page_contract(store, &recent[0].intent.machine_id).await;
+    }
+
+    async fn page_contract(store: &Store, machine_id: &str) {
+        // Both backends select the immutable page and exact CSV targets in
+        // SQL, BEFORE LIMIT. Newer updates cannot move an unseen operation.
+        let mut page = PluginOperationPage {
+            machines: Some(std::collections::BTreeSet::from([machine_id.to_owned()])),
+            plugins: Some(std::collections::BTreeSet::from([
+                "overview-00".into(),
+                "overview-01".into(),
+                "overview-52".into(),
+            ])),
+            from_ms: 100,
+            to_ms: 110,
+            after: None,
+            include_equal: false,
+            limit: 1,
+        };
+        let first = store
+            .page_plugin_install_operations("service-test", &page)
+            .await
+            .unwrap();
+        assert_eq!(first[0].intent.plugin_id, "overview-00");
+        page.after = Some((first[0].created_at_ms, first[0].intent.operation_id.clone()));
+        let second = store
+            .page_plugin_install_operations("service-test", &page)
+            .await
+            .unwrap();
+        assert_eq!(second[0].intent.plugin_id, "overview-52");
+        page.after = Some((
+            second[0].created_at_ms,
+            second[0].intent.operation_id.clone(),
+        ));
+        let third = store
+            .page_plugin_install_operations("service-test", &page)
+            .await
+            .unwrap();
+        assert_eq!(third[0].intent.plugin_id, "overview-01");
+        page.after = Some((third[0].created_at_ms, third[0].intent.operation_id.clone()));
+        assert!(
+            store
+                .page_plugin_install_operations("service-test", &page)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        page.after = None;
+        page.from_ms = 101;
+        page.to_ms = 109;
+        assert!(
+            store
+                .page_plugin_install_operations("service-test", &page)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            store
+                .page_plugin_install_operations("other-service", &page)
+                .await
+                .unwrap()
+                .is_empty()
         );
     }
 

@@ -187,6 +187,37 @@ fn no_store(mut response: Response) -> Response {
     response
 }
 
+pub(super) fn analytical_bad_request(message: &'static str) -> Response {
+    no_store(
+        (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error":message})),
+        )
+            .into_response(),
+    )
+}
+
+fn analytical_read_error(error: cowboy::observability_overview::ReadError) -> Response {
+    use cowboy::observability_overview::ReadError;
+    if let ReadError::Invalid(message) = error {
+        return analytical_bad_request(message);
+    }
+    let status = if error == ReadError::Busy {
+        StatusCode::TOO_MANY_REQUESTS
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    let mut response =
+        no_store((status, Json(serde_json::json!({"error":error.message()}))).into_response());
+    if error == ReadError::Busy {
+        response.headers_mut().insert(
+            header::RETRY_AFTER,
+            axum::http::HeaderValue::from_static("2"),
+        );
+    }
+    response
+}
+
 pub async fn api_observability_overview(
     State(state): State<Arc<AppState>>,
     authenticated: Option<Extension<AuthenticatedProductRequest>>,
@@ -202,7 +233,7 @@ pub async fn api_observability_overview(
     };
     let Query(query) = match query {
         Ok(query) => query,
-        Err(error) => return no_store(error.into_response()),
+        Err(_) => return analytical_bad_request(cowboy::analytical_query::OVERVIEW_QUERY_FIELDS),
     };
     let sources = cowboy::observability_overview::OverviewSources {
         frontend_performance_store: state.frontend_performance_store.clone(),
@@ -221,11 +252,7 @@ pub async fn api_observability_overview(
             .await
         {
             Ok(value) => Json(value).into_response(),
-            Err(_) => (
-                StatusCode::SERVICE_UNAVAILABLE,
-                "observability evidence unavailable",
-            )
-                .into_response(),
+            Err(error) => analytical_read_error(error),
         },
     )
 }
@@ -245,11 +272,8 @@ pub async fn api_observability_ui_anomalies(
     };
     let Query(query) = match query {
         Ok(query) => query,
-        Err(error) => return no_store(error.into_response()),
+        Err(_) => return analytical_bad_request(cowboy::ui_logs::UI_QUERY_FIELDS),
     };
-    if let Err(error) = query.filter().validate() {
-        return no_store((StatusCode::BAD_REQUEST, error.to_string()).into_response());
-    }
     no_store(
         match state
             .observability_cache
@@ -257,11 +281,7 @@ pub async fn api_observability_ui_anomalies(
             .await
         {
             Ok(value) => Json(value).into_response(),
-            Err(_) => (
-                StatusCode::SERVICE_UNAVAILABLE,
-                "UI anomaly evidence unavailable",
-            )
-                .into_response(),
+            Err(error) => analytical_read_error(error),
         },
     )
 }
@@ -671,4 +691,124 @@ pub async fn prometheus_metrics(
         body,
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod analytical_tests {
+    use super::*;
+    use serde_json::{Value, json};
+    use tower::ServiceExt as _;
+
+    fn req(path: &str) -> axum::http::Request<Body> {
+        axum::http::Request::builder()
+            .uri(path)
+            .extension(AuthenticatedProductRequest {
+                principal: ProductPrincipal {
+                    user_id: "observer-test".into(),
+                    username: "operator".into(),
+                    role: crate::admin::AdminRole::Operator,
+                },
+                caller: crate::prompt_origin::RequestCaller::Person,
+                cookie_session: None,
+                device_identity: None,
+                permissions: None,
+            })
+            .body(Body::empty())
+            .unwrap()
+    }
+
+    async fn body(response: Response) -> Value {
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn analytical_http_gui_preset_alias_cache_and_fixed_rejections() {
+        let mut fixture = super::super::peer_notices::tests::fixture().await;
+        // Empty but readable UI evidence makes the preset observation cacheable.
+        let writer = cowboy::ui_logs::UiLogWriter::start(
+            fixture._root.path().join("ui-evidence"),
+            Default::default(),
+        )
+        .unwrap();
+        Arc::get_mut(&mut fixture.state).unwrap().ui_logs = writer.clone();
+        let app = Router::new()
+            .route(
+                "/api/observability/overview",
+                get(api_observability_overview),
+            )
+            .route(
+                "/api/observability/ui-anomalies",
+                get(api_observability_ui_anomalies),
+            )
+            .with_state(fixture.state.clone());
+        let first = app
+            .clone()
+            .oneshot(req("/api/observability/overview?window=1d"))
+            .await
+            .unwrap();
+        assert_eq!(first.status(), StatusCode::OK);
+        let first = body(first).await;
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        let gui = app
+            .clone()
+            .oneshot(req(
+                "/api/observability/overview?window=24h&surface=all&engine=all&include_trends=true",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(gui.status(), StatusCode::OK);
+        let gui = body(gui).await;
+        assert_eq!(first["window"], "1d");
+        assert_eq!(gui["window"], "24h");
+        assert_eq!(gui["resolved_query"]["window"]["canonical"], "24h");
+        assert_eq!(gui["to_ms"], first["to_ms"], "same cached observation");
+        for (path, message) in [
+            (
+                "/api/observability/overview?window=raw-sentinel",
+                "window must be <N>(m|h|d) between 5m and 30d",
+            ),
+            (
+                "/api/observability/overview?raw_sentinel=1",
+                cowboy::analytical_query::OVERVIEW_QUERY_FIELDS,
+            ),
+            (
+                "/api/observability/ui-anomalies?window=2h&from_ms=1",
+                "pass either window (<N>(m|h|d), 5m..30d) or from_ms/to_ms, not both",
+            ),
+            (
+                "/api/observability/ui-anomalies?raw_sentinel=1",
+                cowboy::ui_logs::UI_QUERY_FIELDS,
+            ),
+        ] {
+            let response = app.clone().oneshot(req(path)).await.unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(body(response).await, json!({"error":message}));
+        }
+        // One permit-bearing custom refresh, one retryable refusal.
+        let path = "/api/observability/overview?window=2h&refresh=true";
+        let (a, b) = tokio::join!(
+            app.clone().oneshot(req(path)),
+            app.clone().oneshot(req(path))
+        );
+        let (a, b) = (a.unwrap(), b.unwrap());
+        let (ok, busy) = if a.status() == StatusCode::OK {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        assert_eq!(ok.status(), StatusCode::OK);
+        assert_eq!(busy.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(busy.headers()[header::RETRY_AFTER], "2");
+        assert_eq!(
+            body(busy).await,
+            json!({"error":cowboy::analytical_query::BUSY_ERROR})
+        );
+        writer.drain().await;
+    }
 }

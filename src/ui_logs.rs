@@ -6,6 +6,10 @@
 //! composer) never contend with critical error logs, SQLite locks, or core
 //! retention budgets. Occasional drops under backpressure are intentional.
 
+use crate::analytical_query::{
+    self as query, CURSOR_ERROR, MAX_FUTURE_SKEW_MS, ResolvedTimeRange, StringFilter,
+    TimeRangeQuery, valid_token,
+};
 use crate::observability::redact_message;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -32,7 +36,6 @@ const MAX_MSG_BYTES: usize = 256;
 const MAX_FIELD_STRING_BYTES: usize = 160;
 const SERVICE_NAME: &str = "cowboy-web-ui";
 const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(600);
-const MAX_FUTURE_SKEW_MS: i64 = 5 * 60 * 1000;
 const MAX_PAST_SKEW_MS: i64 = 7 * 86_400 * 1000;
 
 /// Retention and rotation policy matching Clio `LogFs` `policy.json`.
@@ -554,14 +557,6 @@ fn valid_code(code: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
-fn valid_token(value: &str, max_len: usize) -> bool {
-    !value.is_empty()
-        && value.len() <= max_len
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
-}
-
 fn sensitive_field_key(key: &str) -> bool {
     let lower = key.to_ascii_lowercase();
     [
@@ -701,7 +696,27 @@ pub enum UiDomain {
     Network,
 }
 
+impl UiAnomalyLevel {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Warning => "warning",
+            Self::Error => "error",
+            Self::Critical => "critical",
+        }
+    }
+}
+
 impl UiDomain {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Transcript => "transcript",
+            Self::Richtext => "richtext",
+            Self::Draft => "draft",
+            Self::Queue => "queue",
+            Self::Delivery => "delivery",
+            Self::Network => "network",
+        }
+    }
     fn from_code(code: &str) -> Option<Self> {
         if !valid_code(code) {
             return None;
@@ -718,14 +733,39 @@ impl UiDomain {
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
+pub const UI_QUERY_FIELDS: &str = "expected window or from_ms/to_ms, domain, level, code or code_prefix, surface, build, trace_id, cursor, limit";
+const CURSOR_CHARS: usize = 256;
+
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct UiAnomalyFilter {
-    pub domain: Option<UiDomain>,
+pub struct UiAnomaliesQuery {
+    pub window: Option<String>,
+    pub from_ms: Option<String>,
+    pub to_ms: Option<String>,
+    pub domain: Option<String>,
     pub code: Option<String>,
-    pub level: Option<UiAnomalyLevel>,
+    pub code_prefix: Option<String>,
+    pub level: Option<String>,
+    pub surface: Option<String>,
+    pub build: Option<String>,
     pub trace_id: Option<String>,
+    pub cursor: Option<String>,
+    pub limit: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct UiAnomalyFilter {
+    pub domain: StringFilter,
+    pub code: Option<String>,
+    pub code_prefix: Option<String>,
+    pub level: StringFilter,
+    pub surface: StringFilter,
+    pub build: StringFilter,
+    pub trace_id: Option<String>,
+    #[serde(skip)]
     pub limit: usize,
+    #[serde(skip)]
+    after: Option<AnomalyKey>,
 }
 
 impl Default for UiAnomalyFilter {
@@ -733,33 +773,204 @@ impl Default for UiAnomalyFilter {
         Self {
             domain: None,
             code: None,
+            code_prefix: None,
             level: None,
+            surface: None,
+            build: None,
             trace_id: None,
             limit: 30,
+            after: None,
         }
     }
 }
 
-impl UiAnomalyFilter {
-    pub fn validate(&self) -> Result<()> {
-        anyhow::ensure!((1..=50).contains(&self.limit), "limit must be 1..=50");
-        anyhow::ensure!(
-            self.code.as_deref().is_none_or(valid_code),
-            "invalid UI anomaly code"
-        );
-        anyhow::ensure!(
-            self.trace_id
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+struct AnomalyKey {
+    ts_ms: i64,
+    id: String,
+    line_hash: u64,
+}
+
+impl AnomalyKey {
+    fn valid(&self) -> bool {
+        // Older records without a valid server-assigned ID still have a
+        // content key. Never echo arbitrary record IDs in a cursor.
+        self.id.is_empty() || valid_record_id(&self.id, self.ts_ms)
+    }
+}
+
+fn valid_record_id(id: &str, at: i64) -> bool {
+    id.strip_prefix("ui-")
+        .and_then(|rest| rest.split_once('-'))
+        .is_some_and(|(ts, seq)| {
+            ts.parse::<i64>() == Ok(at)
+                && seq.parse::<u64>().is_ok()
+                && ts.bytes().all(|b| b.is_ascii_digit())
+                && seq.bytes().all(|b| b.is_ascii_digit())
+                && id.len() <= 44
+        })
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AnomalyCursor {
+    v: u8,
+    ts_ms: i64,
+    id: String,
+    line_hash: u64,
+    from_ms: i64,
+    to_ms: i64,
+    filter_hash: u64,
+}
+
+impl AnomalyCursor {
+    fn key(&self) -> AnomalyKey {
+        AnomalyKey {
+            ts_ms: self.ts_ms,
+            id: self.id.clone(),
+            line_hash: self.line_hash,
+        }
+    }
+}
+
+pub struct ResolvedUiAnomaliesQuery {
+    range: ResolvedTimeRange,
+    filter: UiAnomalyFilter,
+    filter_hash: u64,
+}
+
+impl ResolvedUiAnomaliesQuery {
+    pub fn range(&self) -> &ResolvedTimeRange {
+        &self.range
+    }
+    pub fn filter(&self) -> &UiAnomalyFilter {
+        &self.filter
+    }
+
+    fn next_cursor(&self, key: &AnomalyKey) -> String {
+        query::encode_cursor(&AnomalyCursor {
+            v: 1,
+            ts_ms: key.ts_ms,
+            id: key.id.clone(),
+            line_hash: key.line_hash,
+            from_ms: self.range.from_ms,
+            to_ms: self.range.to_ms,
+            filter_hash: self.filter_hash,
+        })
+    }
+}
+
+impl UiAnomaliesQuery {
+    pub fn resolve(
+        &self,
+        now: i64,
+        owner: Option<&str>,
+    ) -> Result<ResolvedUiAnomaliesQuery, &'static str> {
+        let mut filter = UiAnomalyFilter {
+            domain: query::enum_filter(
+                self.domain.as_deref(),
+                &[
+                    "transcript",
+                    "richtext",
+                    "draft",
+                    "queue",
+                    "delivery",
+                    "network",
+                ],
+                "domain must be a CSV of transcript,richtext,draft,queue,delivery,network",
+            )?,
+            level: query::enum_filter(
+                self.level.as_deref(),
+                &["warning", "error", "critical"],
+                "level must be a CSV of warning,error,critical",
+            )?,
+            surface: query::enum_filter(
+                self.surface.as_deref(),
+                &["desktop", "mobile", "tablet", "other"],
+                "surface must be a CSV of desktop,mobile,tablet,other",
+            )?,
+            build: query::token_filter(
+                self.build.as_deref(),
+                |item| valid_token(item, 64),
+                "build must be a CSV of up to 16 build tokens (1..64 characters)",
+            )?,
+            code: self.code.clone(),
+            code_prefix: self.code_prefix.clone(),
+            trace_id: self.trace_id.clone(),
+            limit: self
+                .limit
                 .as_deref()
-                .is_none_or(|value| valid_token(value, 64)),
-            "invalid UI anomaly trace_id"
-        );
+                .map(|v| v.parse::<usize>().map_err(|_| "limit must be 1..=50"))
+                .transpose()?
+                .unwrap_or(30),
+            after: None,
+        };
+        filter.validate()?;
+        let filter_hash = query::filter_hash(&("ui-anomalies/v1", owner, &filter));
+        let time = TimeRangeQuery {
+            window: self.window.as_deref(),
+            from_ms: self.from_ms.as_deref(),
+            to_ms: self.to_ms.as_deref(),
+        };
+        let range = if let Some(raw) = &self.cursor {
+            let cursor: AnomalyCursor = query::decode_cursor(raw, CURSOR_CHARS)?;
+            let key = cursor.key();
+            if cursor.v != 1
+                || cursor.filter_hash != filter_hash
+                || !key.valid()
+                || !(cursor.from_ms..=cursor.to_ms).contains(&key.ts_ms)
+            {
+                return Err(CURSOR_ERROR);
+            }
+            filter.after = Some(key);
+            time.resolve_pinned(now, cursor.from_ms, cursor.to_ms)?
+        } else {
+            time.resolve(now)?
+        };
+        Ok(ResolvedUiAnomaliesQuery {
+            range,
+            filter,
+            filter_hash,
+        })
+    }
+}
+
+impl UiAnomalyFilter {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if !(1..=50).contains(&self.limit) {
+            return Err("limit must be 1..=50");
+        }
+        if self.code.is_some() && self.code_prefix.is_some() {
+            return Err("pass either code or code_prefix, not both");
+        }
+        if !self.code.as_deref().is_none_or(valid_code) {
+            return Err("invalid UI anomaly code");
+        }
+        if !self
+            .code_prefix
+            .as_deref()
+            .is_none_or(|v| query::valid_lower_token(v, 64))
+        {
+            return Err(
+                "code_prefix must be a token of 1..64 lowercase letters, digits, dots, underscores or hyphens",
+            );
+        }
+        if !self.trace_id.as_deref().is_none_or(|v| valid_token(v, 64)) {
+            return Err("invalid UI anomaly trace_id");
+        }
         Ok(())
     }
 
     fn matches(&self, row: &UiAnomaly) -> bool {
-        self.domain.is_none_or(|domain| domain == row.domain)
-            && self.level.is_none_or(|level| level == row.level)
+        query::matches(&self.domain, row.domain.as_str())
+            && query::matches(&self.level, row.level.as_str())
+            && query::matches(&self.surface, row.surface)
+            && query::matches(&self.build, &row.build)
             && self.code.as_ref().is_none_or(|code| code == &row.code)
+            && self
+                .code_prefix
+                .as_ref()
+                .is_none_or(|prefix| row.code.starts_with(prefix))
             && self
                 .trace_id
                 .as_ref()
@@ -769,6 +980,8 @@ impl UiAnomalyFilter {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct UiAnomaly {
+    #[serde(skip)]
+    key: AnomalyKey,
     pub ts_ms: i64,
     pub level: UiAnomalyLevel,
     pub domain: UiDomain,
@@ -814,13 +1027,38 @@ impl UiAnomalyReport {
         self.issues.insert(issue);
     }
 
-    pub fn fit_response(&mut self) {
-        // A limit of 50 can still exceed MCP's byte budget on long messages.
-        // Retain newest rows first; reflect any additional response truncation.
-        while serde_json::to_vec(self).is_ok_and(|bytes| bytes.len() > RESPONSE_BYTES - 256) {
-            if self.items.pop().is_none() {
-                break;
+    /// Fit the actual response (including its resolution and continuation).
+    /// An incomplete scan has no safe global keyset frontier: tell the caller
+    /// to narrow the range rather than silently skipping unscanned records.
+    pub fn fit_response(mut self, query: &ResolvedUiAnomaliesQuery) -> Value {
+        let scan_complete = !self.truncated;
+        loop {
+            let next = (scan_complete && self.omitted_items > 0)
+                .then(|| self.items.last().map(|row| query.next_cursor(&row.key)))
+                .flatten();
+            let next_hint = if !scan_complete {
+                Some("UI anomaly scan incomplete; narrow from_ms/to_ms; do not scan raw storage")
+            } else if next.is_some() {
+                Some("repeat filters with next_cursor to continue")
+            } else {
+                None
+            };
+            let mut value = serde_json::to_value(&self).expect("closed UI projection");
+            value["schema"] = "cowboy.observability.ui-anomalies/v1".into();
+            value["window"] = serde_json::json!(query.range.window);
+            value["from_ms"] = query.range.from_ms.into();
+            value["to_ms"] = query.range.to_ms.into();
+            value["resolved_query"] = serde_json::json!({"window":query.range,"filters":query.filter,"limit":query.filter.limit});
+            value["next_cursor"] = serde_json::json!(next);
+            if let Some(hint) = next_hint {
+                value["next_hint"] = hint.into();
             }
+            if serde_json::to_vec(&value).is_ok_and(|b| b.len() <= RESPONSE_BYTES)
+                || self.items.is_empty()
+            {
+                return value;
+            }
+            self.items.pop();
             self.omitted_items += 1;
             self.issue("response_budget_exhausted");
         }
@@ -836,6 +1074,7 @@ struct UiScan<'a> {
     bytes: u64,
     lines: usize,
     codes: BTreeMap<String, UiAnomalyRollup>,
+    seen: BTreeSet<AnomalyKey>,
     report: UiAnomalyReport,
 }
 
@@ -877,10 +1116,17 @@ impl UiScan<'_> {
         if at < self.from {
             return;
         }
-        let Some(anomaly) = project_anomaly(&row, at) else {
+        let Some(anomaly) = project_anomaly(&row, at, query::content_hash(line)) else {
             return;
         };
-        if !self.filter.matches(&anomaly) {
+        if !self.filter.matches(&anomaly)
+            || self
+                .filter
+                .after
+                .as_ref()
+                .is_some_and(|after| &anomaly.key >= after)
+            || !self.seen.insert(anomaly.key.clone())
+        {
             return;
         }
         let rollup = self
@@ -897,9 +1143,7 @@ impl UiScan<'_> {
         rollup.latest_ms = rollup.latest_ms.max(at);
         rollup.level = rollup.level.max(anomaly.level);
         self.report.items.push(anomaly);
-        self.report
-            .items
-            .sort_by(|a, b| b.ts_ms.cmp(&a.ts_ms).then_with(|| a.code.cmp(&b.code)));
+        self.report.items.sort_by(|a, b| b.key.cmp(&a.key));
         if self.report.items.len() > self.filter.limit {
             self.report.items.pop();
             self.report.omitted_items += 1;
@@ -1008,7 +1252,7 @@ impl UiScan<'_> {
     }
 }
 
-fn project_anomaly(row: &Value, at: i64) -> Option<UiAnomaly> {
+fn project_anomaly(row: &Value, at: i64, line_hash: u64) -> Option<UiAnomaly> {
     let fields = &row["fields"];
     let mut code = row["code"].as_str()?;
     let domain = UiDomain::from_code(code)?;
@@ -1045,6 +1289,15 @@ fn project_anomaly(row: &Value, at: i64) -> Option<UiAnomaly> {
         .filter(|trace| valid_token(trace, 64))
         .map(str::to_owned);
     Some(UiAnomaly {
+        key: AnomalyKey {
+            ts_ms: at,
+            id: row["id"]
+                .as_str()
+                .filter(|id| valid_record_id(id, at))
+                .unwrap_or_default()
+                .into(),
+            line_hash,
+        },
         ts_ms: at,
         level,
         domain,
@@ -1126,6 +1379,43 @@ impl Read for DeadlinePipe {
     }
 }
 
+/// Clio's timestamped segment names carry min/max record timestamps.
+/// Unknown layouts retain a conservative mtime upper bound, never an
+/// invented lower bound. Sort by upper bound before stopping at older files.
+fn segment_bounds(name: &str, meta: &fs::Metadata) -> (i64, i64) {
+    let named = name
+        .strip_prefix("seg-")
+        .and_then(|rest| {
+            rest.strip_suffix(".jsonl.zst")
+                .or_else(|| rest.strip_suffix(".jsonl"))
+        })
+        .and_then(|stem| {
+            let mut parts = stem.split('-');
+            let start = parts.next()?.parse::<i64>().ok()?;
+            let end = parts.next()?.parse::<i64>().ok()?;
+            let seq = parts.next()?;
+            (start >= 0
+                && end >= start
+                && !seq.is_empty()
+                && seq.bytes().all(|b| b.is_ascii_digit())
+                && parts.next().is_none())
+            .then_some((start, end))
+        });
+    if let Some((start, end)) = named {
+        return (start.saturating_sub(MAX_PAST_SKEW_MS), end);
+    }
+    let newest = meta
+        .modified()
+        .ok()
+        .map(|mtime| {
+            chrono::DateTime::<chrono::Utc>::from(mtime)
+                .timestamp_millis()
+                .saturating_add(MAX_FUTURE_SKEW_MS)
+        })
+        .unwrap_or(i64::MAX);
+    (0, newest)
+}
+
 fn ui_inventory(dir: &Path, scan: &mut UiScan<'_>) -> Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     for (index, entry) in fs::read_dir(dir)?.enumerate() {
@@ -1150,16 +1440,17 @@ fn ui_inventory(dir: &Path, scan: &mut UiScan<'_>) -> Result<Vec<PathBuf>> {
         scan.report.bytes_used += meta.len();
         scan.report.segment_count += 1;
         scan.report.degraded_layout |= name == "active.prev.jsonl";
-        files.push((
-            name == "active.jsonl",
-            name == "active.prev.jsonl",
-            name.to_owned(),
-            entry.path(),
-        ));
+        let (oldest, newest) = segment_bounds(name, &meta);
+        if oldest <= scan.to {
+            files.push((newest, name.to_owned(), entry.path()));
+        }
     }
-    // Active and fallback first, then the timestamp-sorted Clio segment names.
     files.sort_by(|a, b| b.cmp(a));
-    Ok(files.into_iter().map(|(_, _, _, path)| path).collect())
+    Ok(files
+        .into_iter()
+        .take_while(|(newest, _, _)| *newest >= scan.from)
+        .map(|(_, _, path)| path)
+        .collect())
 }
 
 /// Owner is supplied by authenticated route policy, never from the query.
@@ -1171,7 +1462,7 @@ pub fn read_anomalies(
     owner: Option<&str>,
     filter: &UiAnomalyFilter,
 ) -> Result<UiAnomalyReport> {
-    filter.validate()?;
+    filter.validate().map_err(anyhow::Error::msg)?;
     crate::logs::storage::private(dir, true)?;
     let mut scan = UiScan {
         from,
@@ -1182,6 +1473,7 @@ pub fn read_anomalies(
         bytes: 0,
         lines: 0,
         codes: BTreeMap::new(),
+        seen: BTreeSet::new(),
         report: UiAnomalyReport::default(),
     };
     let files = ui_inventory(dir, &mut scan)?;
@@ -1268,7 +1560,7 @@ mod tests {
         let admin = read_anomalies(dir.path(), 45, 110, None, &UiAnomalyFilter::default()).unwrap();
         assert_eq!(admin.items.len(), 4);
         let filter = UiAnomalyFilter {
-            domain: Some(UiDomain::Draft),
+            domain: Some(BTreeSet::from(["draft".into()])),
             trace_id: Some("s:fixture".into()),
             limit: 1,
             ..Default::default()
@@ -1329,11 +1621,254 @@ mod tests {
             bytes: READ_BYTES - 10,
             lines: 0,
             codes: BTreeMap::new(),
+            seen: BTreeSet::new(),
             report: UiAnomalyReport::default(),
         };
         scan.read(io::repeat(b'x')).unwrap();
         assert_eq!(scan.bytes, READ_BYTES);
         assert!(scan.report.issues.contains("scan_byte_budget_exhausted"));
+    }
+
+    const NOW: i64 = 1_796_820_000_000;
+    fn anomaly_line(at: i64, index: usize, surface: &str) -> String {
+        let mut row: Value = serde_json::from_str(&fixture_record(
+            Some("mine"),
+            at,
+            "transcript.viewport_restore.anomaly.fixture_with_long_code_for_pagination",
+            "warning",
+        ))
+        .unwrap();
+        // Two different records can share a persisted ID after a restart.
+        row["id"] = format!("ui-{at}-{}", index / 2).into();
+        row["fields"]["surface"] = surface.into();
+        row["fields"]["build"] = format!("cowboy-v{}", 1 + index % 2).into();
+        row["msg"] = format!("{index:03}-{}", "long summary ".repeat(10)).into();
+        row["trace_id"] = format!("trace-{}", "x".repeat(57)).into();
+        format!("{row}\n")
+    }
+
+    #[test]
+    fn analytical_ui_anomalies_content_keyset_survives_rotation_and_byte_trimming() {
+        let dir = tempfile::tempdir().unwrap();
+        ensure_dir(dir.path()).unwrap();
+        let at = NOW - 60_000;
+        let surfaces = ["desktop", "mobile", "tablet", "other"];
+        let lines: Vec<_> = (0..100)
+            .map(|i| anomaly_line(at, i, surfaces[i % 4]))
+            .collect();
+        fs::write(dir.path().join("active.jsonl"), lines.concat()).unwrap();
+        let mut expected: Vec<_> = lines
+            .iter()
+            .map(|line| {
+                let row: Value = serde_json::from_str(line).unwrap();
+                project_anomaly(&row, at, query::content_hash(line.as_bytes())).unwrap()
+            })
+            .collect();
+        expected.sort_by(|a, b| b.key.cmp(&a.key));
+        assert!(
+            expected
+                .windows(2)
+                .any(|w| w[0].key.id == w[1].key.id && w[0].key.line_hash != w[1].key.line_hash)
+        );
+        let mut raw = UiAnomaliesQuery {
+            window: Some("2h".into()),
+            domain: Some("transcript,network".into()),
+            level: Some("error,warning".into()),
+            surface: Some("desktop,mobile,tablet,other".into()),
+            build: Some("cowboy-v1,cowboy-v2".into()),
+            code_prefix: Some("transcript.viewport_restore.".into()),
+            limit: Some("50".into()),
+            ..Default::default()
+        };
+        let mut seen = vec![];
+        let mut pages = 0;
+        loop {
+            let resolved = raw.resolve(NOW + pages * 120_000, Some("mine")).unwrap();
+            assert_eq!(
+                (resolved.range().from_ms, resolved.range().to_ms),
+                (NOW - 2 * 3_600_000, NOW)
+            );
+            let report = read_anomalies(
+                dir.path(),
+                resolved.range().from_ms,
+                resolved.range().to_ms,
+                Some("mine"),
+                resolved.filter(),
+            )
+            .unwrap();
+            let report = report.fit_response(&resolved);
+            assert!(serde_json::to_vec(&report).unwrap().len() <= RESPONSE_BYTES);
+            let items = report["items"].as_array().unwrap();
+            seen.extend(
+                items
+                    .iter()
+                    .map(|row| row["summary"].as_str().unwrap().to_owned()),
+            );
+            assert_eq!(
+                report["resolved_query"]["filters"]["surface"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                4
+            );
+            pages += 1;
+            if pages == 1 {
+                assert!(
+                    items.len() < 50,
+                    "fixture must hit byte trim before row limit"
+                );
+                assert!(
+                    report["issues"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|issue| issue == "response_budget_exhausted")
+                );
+                // Rename the segment and append a strictly newer item. The
+                // cursor does not refer to an inode, and pins the first range.
+                fs::rename(
+                    dir.path().join("active.jsonl"),
+                    dir.path().join(format!("seg-{at:016}-{at:016}-0001.jsonl")),
+                )
+                .unwrap();
+                fs::write(
+                    dir.path().join("active.jsonl"),
+                    anomaly_line(NOW + 1, 200, "mobile"),
+                )
+                .unwrap();
+            }
+            let Some(cursor) = report["next_cursor"].as_str() else {
+                assert_eq!(report["omitted_items"], 0);
+                break;
+            };
+            assert!(cursor.len() <= CURSOR_CHARS);
+            assert!(report["omitted_items"].as_u64().unwrap() > 0);
+            raw.cursor = Some(cursor.into());
+            assert_eq!(
+                raw.resolve(NOW + 900_000, Some("other")).err(),
+                Some(CURSOR_ERROR)
+            );
+            let mismatched = UiAnomaliesQuery {
+                build: Some("cowboy-v3".into()),
+                ..raw.clone()
+            };
+            assert_eq!(
+                mismatched.resolve(NOW + 900_000, Some("mine")).err(),
+                Some(CURSOR_ERROR)
+            );
+            // Equivalent CSV order/duplicates don't change the filter hash.
+            raw.surface = Some("other,tablet,mobile,desktop,desktop".into());
+            assert!(pages < 10, "page must advance");
+        }
+        assert!(pages > 2);
+        assert_eq!(
+            seen,
+            expected
+                .into_iter()
+                .map(|row| row.summary)
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn analytical_ui_anomalies_prune_segments_by_time_not_filename_order() {
+        let dir = tempfile::tempdir().unwrap();
+        ensure_dir(dir.path()).unwrap();
+        let from = NOW - 3_600_000;
+        let old = from - 1;
+        let future = NOW + MAX_PAST_SKEW_MS + 1;
+        for (start, end) in [(old, old), (future, future)] {
+            fs::write(
+                dir.path()
+                    .join(format!("seg-{start:016}-{end:016}-0001.jsonl")),
+                b"must not scan this invalid line\n",
+            )
+            .unwrap();
+        }
+        let recent = NOW - 1;
+        fs::write(
+            dir.path()
+                .join(format!("seg-{recent:016}-{recent:016}-0001.jsonl")),
+            anomaly_line(recent, 1, "tablet"),
+        )
+        .unwrap();
+        let prev = dir.path().join("active.prev.jsonl");
+        fs::write(&prev, b"must not scan this invalid line\n").unwrap();
+        File::open(&prev)
+            .unwrap()
+            .set_modified(
+                std::time::UNIX_EPOCH
+                    + Duration::from_millis((from - MAX_FUTURE_SKEW_MS - 1) as u64),
+            )
+            .unwrap();
+        let report = read_anomalies(
+            dir.path(),
+            from,
+            NOW,
+            Some("mine"),
+            &UiAnomalyFilter::default(),
+        )
+        .unwrap();
+        assert_eq!(report.segment_count, 4);
+        assert_eq!(report.items.len(), 1);
+        assert_eq!(report.items[0].surface, "tablet");
+        assert!(!report.truncated, "{:?}", report.issues);
+    }
+
+    #[test]
+    fn analytical_ui_anomalies_fixed_validation_and_no_cursor_on_incomplete_scan() {
+        for raw in [
+            UiAnomaliesQuery {
+                code: Some("draft.anomaly.fixture".into()),
+                code_prefix: Some("draft.".into()),
+                ..Default::default()
+            },
+            UiAnomaliesQuery {
+                limit: Some("51".into()),
+                ..Default::default()
+            },
+            UiAnomaliesQuery {
+                domain: Some("draft,unknown".into()),
+                ..Default::default()
+            },
+            UiAnomaliesQuery {
+                level: Some("info".into()),
+                ..Default::default()
+            },
+            UiAnomaliesQuery {
+                surface: Some("all,other".into()),
+                ..Default::default()
+            },
+            UiAnomaliesQuery {
+                cursor: Some("a".repeat(257)),
+                ..Default::default()
+            },
+        ] {
+            assert!(raw.resolve(NOW, None).err().unwrap().len() <= 280);
+        }
+        let query = UiAnomaliesQuery::default().resolve(NOW, None).unwrap();
+        let mut report = UiAnomalyReport::default();
+        let at = NOW - 60_000;
+        let line = anomaly_line(at, 1, "desktop");
+        report.items.push(
+            project_anomaly(
+                &serde_json::from_str(&line).unwrap(),
+                at,
+                query::content_hash(line.as_bytes()),
+            )
+            .unwrap(),
+        );
+        report.omitted_items = 1;
+        report.issue("scan_line_budget_exhausted");
+        let view = report.fit_response(&query);
+        assert_eq!(view["next_cursor"], Value::Null);
+        assert_eq!(view["truncated"], true);
+        assert!(
+            view["next_hint"]
+                .as_str()
+                .unwrap()
+                .contains("narrow from_ms/to_ms")
+        );
     }
 
     #[test]

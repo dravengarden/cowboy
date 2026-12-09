@@ -7,86 +7,92 @@ description: Audit, publish, converge, and roll out Matrix plugins, runtimes, an
 
 ## S1 — fleet audit first
 
-Discover Matrix MCP help on demand; reuse its revision. Start with
-`matrix.control.read("diagnostics.upgrade_overview", {})`. Expand by Machine or Plugin for exact digests and receipts.
-If unavailable on an older Controller, read machines.list, plugins.catalog,
-plugins.installations, machines.health and plugins.operations separately.
-Never infer versions, freeze state, SDK eligibility or fences from memory.
+Discover MCP help once per revision. Start with
+`matrix.control.read("diagnostics.upgrade_overview", {})`.
+Expand with `{query:{compact:false,machines:"hawk,ovh",plugins:"codex,claude-code",layers:"plugins,operations"}}`.
+Scalar CSV filters (<=16): machines, plugins, drift_status, layers
+(fleet,plugins,components,sessions,operations). Never mix singular machine/plugin
+with plural aliases. Fleet counts precede filters; drift_status selects Plugin
+rows. Read resolved_query, omissions and next_hint; absence is not proof.
+History: operations_from_ms/to_ms (epoch ms, 1m..30d; missing to_ms = now),
+include_operations:true, operations_limit 1..50. Default is retained history
+ordered by creation, not update. Repeat machine/Plugin filters with
+operations_next_cursor in operations_cursor to continue the pinned timeline.
+Keep unresolved attention separate. Retry http_429 after 2s; no raw journals.
+On older Controllers fall back to machines.list, plugins.catalog,
+plugins.installations, machines.health and plugins.operations. Never infer
+versions, freeze state, SDK eligibility or fences from memory.
 
-Classify scope: S1 read-only audit; S2 install/converge/reconcile; S3 session
-reload; S4 Provider source upgrade/publication; S5 Controller/Web rollout;
-S6 Machine host/components/worker maintenance; S7 full stack. Separate audit,
-repo editing, Catalog publication, Machine convergence and host activation
-authorization. Configuration is guidance, not admission or authorization.
+Classify: S1 audit; S2 install/converge/reconcile; S3 session reload;
+S4 Provider source/publication; S5 Controller/Web rollout; S6 Machine
+host/components/workers; S7 full stack. Audit, repo edits, publication,
+convergence and activation are separate authorizations. Config is guidance,
+not admission or authorization.
 
-## Invariants for every scenario
+## Invariants
 
-- Release identity is exact `(plugin_id, version, artifact_digest)`; installation
-  slot is `(machine_id, plugin_id)`. Pin private executable/protocol dependencies;
-  no moving tags or latest; disable dependency auto-updaters. Publishing never
-  installs. Keep core and Provider dependencies separate.
-- Dry-run first, show target selection, eligibility, blockers and dependency
-  order. Use deterministic operation IDs, retain them with the exact inputs
-  and inspect receipts on uncertainty. Never retry unknown outcomes or
-  NeedsReconcile fences under a new ID. Reconcile the original operation.
+- Exact release (plugin_id, version, artifact_digest), slot (machine_id,
+  plugin_id). Pin private executable/protocol dependencies; no moving tags
+  or latest, disable auto-updaters. Publishing never installs. Separate
+  core and Provider dependencies.
+- Dry-run first: targets, eligibility, blockers, dependency order. Keep
+  deterministic operation IDs and exact inputs; inspect receipts on uncertainty.
+  Never retry unknown outcomes or NeedsReconcile fences under a new ID.
+  Reconcile the original operation.
 - Preserve Busy workers and leases; never force-kill or bypass OperatorApproval.
   Keep worker and resident maintenance separate.
-- Service owns Provider authentication and credentials. Never perform login,
-  mutate active credentials, substitute browser credentials, copy unmanaged
-  credential stores or clone refresh lineages across Machines. Named accounts
-  require independently verified per-recipient grants; keep named-account
-  admission gates closed until acceptance passes.
-- Fail closed on absent prerequisites, missing platform, SDK incompatibility,
-  digest mismatch, authorization or unclear outcomes. Report blockers rather
-  than manufacturing acceptance. Require measured post-activation receipts.
+- Service owns Provider auth and credentials. Never log in, mutate active
+  credentials, substitute browser credentials, copy unmanaged credential
+  stores or clone refresh lineages across Machines. Named accounts require
+  independently verified per-recipient grants; keep admission closed until accepted.
+- Fail closed on missing prerequisites/platform, SDK incompatibility, digest
+  mismatch, authorization or uncertain outcomes. Report blockers; require measured activation receipts.
 
 ## S2 — converge Plugin installations
 
-Use live Catalog and Machine registry policy, respecting managed/unlisted
-policy, platform, admission target, SDK, leases and unresolved operations.
-Start with `cowboy operator converge` (dry-run by default); inspect plan and
-exact versions/digests. With authorized host delegation on the Controller
-host, run as Service owner; discover exact options with --help. Canary on
-the Controller host first, then remaining eligible registry targets.
-Use `cowboy operator converge --apply` only after checking the plan.
-For a single installation use `cowboy operator install --machine <id> --plugin <id> --version <version> --digest <digest> --operation-id <id>` or discover
-`plugins.install` in MCP control help and execute with exact release and
-Machine IDs, the same operation ID and current revision. For an empty manual
-Machine with no Provider session, use the authorized Controller-host operator
-path; do not require bootstrapping a session in the missing Provider.
+Use live Catalog and Machine registry, respecting managed/unlisted policy,
+platform, admission target, SDK, leases and unresolved operations.
+Start with `cowboy operator converge` (dry-run); inspect plan and exact
+versions/digests. With authorized host delegation, run on the Controller as
+Service owner; discover options with --help. Canary there first, then eligible
+registry targets. Use `cowboy operator converge --apply` only after checking plan.
+For one installation use `cowboy operator install --machine <id> --plugin <id> --version <version> --digest <digest> --operation-id <id>`
+or discover `plugins.install` in MCP control help; exact release/Machine IDs,
+same operation ID and current revision. For an empty manual Machine with no
+Provider session, use the authorized Controller-host operator path; do not
+require a session in the missing Provider.
 
-If a response is uncertain inspect the original operation receipt,
-`plugins.machine_receipt`, and `plugins.recovery_assessment`; use
-`cowboy operator reconcile-install` (reconcile via host Operator) for the original operation only after assessment
-allows it. Verify the installed digest/generation,
-Machine health, operation terminal receipt and admission state; authentication
-pending is not reconciliation or permission to log in. No blind retries.
+If uncertain inspect original receipt, `plugins.machine_receipt` and
+`plugins.recovery_assessment`; use `cowboy operator reconcile-install` (host
+Operator) for that operation only if assessment allows. Verify installed
+digest/generation, Machine health, terminal receipt and admission state.
+Authentication pending is not reconciliation or permission to log in.
+No blind retries.
 
 ## S3 — trailing sessions
 
 Use overview trailing sessions (live Provider update offers), then discover
-`sessions.reload_plan` for each eligible session. Check pending input, approvals,
+`sessions.reload_plan` for eligible sessions. Check pending input, approvals,
 busy state, retained executor and exact current/target Provider generation.
-Only apply an authorized plan using `sessions.reload` and its receipt.
-Use `cowboy operator session-update <session> --when-idle` (or --all
-after checking every target); exited sessions re-pin. Never use --force. Do not re-pin an unrelated executor. Verify reload/re-pin receipts,
-session readiness, generation and remaining drift. Queued reload is not completion.
+Apply only authorized plans using `sessions.reload` and its receipt. Use
+`cowboy operator session-update <session> --when-idle` (or --all after checking
+every target); exited sessions re-pin. Never --force or re-pin unrelated
+executors. Verify reload/re-pin receipts, readiness, generation, remaining
+drift; queued reload is not completion.
 
 ## S4–S7 — source and core maintenance
 
-Resolve the Matrix checkout with `harness-cli project path matrix`, fetch
-origin/main and prepare a fresh isolated worktree of origin/main (never edit
-the stable checkout). Open the single stable runbook index
-`docs/upgrades/README.md` in that worktree. Follow its scenario-specific
-runbook and repository gates. Stop if prerequisites are absent. Non-automatic and npm components use the authorized host
-`cowboy operator component reconcile` / `cowboy operator component update-npm`
-commands, not direct state changes.
+Resolve checkout with `harness-cli project path matrix`, fetch origin/main and
+prepare an isolated worktree therefrom (never edit the stable checkout).
+Read `docs/upgrades/README.md`; follow scenario runbook and gates. Non-automatic/npm components use
+authorized host `cowboy operator component reconcile` /
+`cowboy operator component update-npm`, not direct state changes.
 
-For S7, run S4 (publish Plugins and pass provider-release-coverage before
+S7 order: S4 (publish Plugins and pass provider-release-coverage before
 Controller when component releases bump), S5 (Controller before Web), S2
-(canary convergence), S6 (Machine host/components/worker maintenance), then
-S1 + S2 again for Machines previously blocked by sdk_incompatible or
-no_admission_target, then S3. Verify each layer before advancing; preserve the
-accepted worker pin unless separately authorized. Record the exact commit,
-release tuples, target IDs, receipts, health and outstanding drift; do not
-claim rollout merely from source checks, a build or accepted submission.
+(canary convergence), S6 (Machine host/components/workers), S1 + S2 again
+for previously sdk_incompatible/no_admission_target Machines, then S3.
+Verify each layer before advancing; preserve accepted worker pin unless
+separately authorized. Record exact commit, release tuples, target IDs,
+receipts, health and outstanding drift. Source checks, a build or accepted
+submission do not prove rollout.

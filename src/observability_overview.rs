@@ -1,6 +1,11 @@
 //! Content-free Clio projections for the operator HTTP and MCP read surfaces.
 //! Time windows use the local store's observation clock, like the daily Clio
 //! report. Neither the projections nor the caches are persisted.
+pub use crate::analytical_query::OverviewQuery;
+use crate::analytical_query::{
+    self as query, BUDGET_STATUSES, BUSY_ERROR, CLOSE_GRACE_MS, OverviewFilters, PresetWindow,
+    ResolvedOverviewQuery, ResolvedTimeRange,
+};
 use crate::core::Hub;
 use crate::logs::storage::{Entry, Query, SqliteStore, StoreSummary};
 use crate::observability::{Observability, redact_message};
@@ -8,7 +13,8 @@ use crate::otlp::performance_evidence::{
     CoverageCounts, DeliveryCoverage, Histogram, Labels, Point, Population, operation, parse_point,
 };
 use crate::store::Store;
-use crate::ui_logs::{self, UiAnomalyFilter, UiAnomalyLevel, UiDomain, UiLogWriter};
+pub use crate::ui_logs::UiAnomaliesQuery;
+use crate::ui_logs::{self, UiAnomalyFilter, UiLogWriter};
 use anyhow::Result;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -28,121 +34,6 @@ const HOUR_CACHE_ENTRIES: usize = 256;
 const OVERVIEW_ENTRIES: usize = 16;
 const TTL: Duration = Duration::from_secs(10);
 const REFRESH_INTERVAL: Duration = Duration::from_secs(3);
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Window {
-    #[serde(rename = "1h")]
-    Hour,
-    #[default]
-    #[serde(rename = "24h")]
-    Day,
-    #[serde(rename = "7d")]
-    Week,
-}
-
-impl Window {
-    pub fn start(self, now: i64) -> i64 {
-        now.saturating_sub(match self {
-            Self::Hour => HOUR_MS,
-            Self::Day => DAY_MS,
-            Self::Week => 7 * DAY_MS,
-        })
-        .max(0)
-    }
-
-    fn trend_width(self) -> i64 {
-        match self {
-            Self::Hour => HOUR_MS / 12,
-            Self::Day => 2 * HOUR_MS,
-            Self::Week => DAY_MS,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum SurfaceFilter {
-    #[default]
-    All,
-    Desktop,
-    Mobile,
-}
-
-#[derive(Clone, Copy, Debug, Default, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum EngineFilter {
-    #[default]
-    All,
-    Blink,
-    Webkit,
-    Gecko,
-    Other,
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct OverviewQuery {
-    pub window: Window,
-    pub surface: SurfaceFilter,
-    pub engine: EngineFilter,
-    pub include_trends: bool,
-    pub refresh: bool,
-}
-
-impl OverviewQuery {
-    fn matches(&self, labels: &Labels) -> bool {
-        let surface = match self.surface {
-            SurfaceFilter::All => None,
-            SurfaceFilter::Desktop => Some("desktop"),
-            SurfaceFilter::Mobile => Some("mobile"),
-        };
-        let engine = match self.engine {
-            EngineFilter::All => None,
-            EngineFilter::Blink => Some("blink"),
-            EngineFilter::Webkit => Some("webkit"),
-            EngineFilter::Gecko => Some("gecko"),
-            EngineFilter::Other => Some("other"),
-        };
-        surface.is_none_or(|value| labels.surface == value)
-            && engine.is_none_or(|value| labels.engine == value)
-    }
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct UiAnomaliesQuery {
-    pub window: Window,
-    pub domain: Option<UiDomain>,
-    pub code: Option<String>,
-    pub level: Option<UiAnomalyLevel>,
-    pub trace_id: Option<String>,
-    pub limit: usize,
-}
-
-impl Default for UiAnomaliesQuery {
-    fn default() -> Self {
-        Self {
-            window: Window::Day,
-            domain: None,
-            code: None,
-            level: None,
-            trace_id: None,
-            limit: 30,
-        }
-    }
-}
-
-impl UiAnomaliesQuery {
-    pub fn filter(&self) -> UiAnomalyFilter {
-        UiAnomalyFilter {
-            domain: self.domain,
-            code: self.code.clone(),
-            level: self.level,
-            trace_id: self.trace_id.clone(),
-            limit: self.limit,
-        }
-    }
-}
 
 /// Constructed only from the authenticated handler identity. Product Owners
 /// are still product principals, not admin-cookie identities.
@@ -201,24 +92,19 @@ struct Slice {
     closed: bool,
 }
 
-fn slices(window: Window, from: i64, to: i64) -> Vec<Slice> {
+fn slices(from: i64, to: i64, now_ms: i64) -> Vec<Slice> {
     let end = to.saturating_add(1); // SQL query upper edge is exclusive.
-    if window == Window::Hour {
-        return vec![Slice {
-            from,
-            to: end,
-            closed: false,
-        }];
-    }
     let mut cursor = from;
     let mut slices = Vec::new();
     while cursor < end {
-        let next = ((cursor / HOUR_MS + 1) * HOUR_MS).min(end);
+        let next = (cursor - cursor % HOUR_MS).saturating_add(HOUR_MS).min(end);
         // An hour is closed only AFTER the clock leaves it.
         slices.push(Slice {
             from: cursor,
             to: next,
-            closed: cursor % HOUR_MS == 0 && next - cursor == HOUR_MS && next <= to,
+            closed: cursor % HOUR_MS == 0
+                && next - cursor == HOUR_MS
+                && next.saturating_add(CLOSE_GRACE_MS) <= now_ms,
         });
         cursor = next;
     }
@@ -231,11 +117,12 @@ struct HourCache {
     entries: VecDeque<(i64, Arc<Evidence>)>,
     generation: Option<(String, u64, u64)>,
     last_now: i64,
+    revision: u64,
     point_count: usize,
 }
 
 impl HourCache {
-    fn prepare(&mut self, summary: &StoreSummary, now: i64) {
+    fn prepare(&mut self, summary: &StoreSummary, now: i64) -> u64 {
         let generation = (
             summary.store_id.clone(),
             summary.expired_records,
@@ -244,9 +131,17 @@ impl HourCache {
         if self.generation.as_ref() != Some(&generation) || now < self.last_now {
             self.entries.clear();
             self.point_count = 0;
+            self.revision = self.revision.wrapping_add(1);
         }
+        self.entries.retain(|(hour, _)| *hour >= now - 7 * DAY_MS);
+        self.point_count = self
+            .entries
+            .iter()
+            .map(|(_, evidence)| evidence.points.len())
+            .sum();
         self.generation = Some(generation);
         self.last_now = now;
+        self.revision
     }
     fn get(&mut self, hour: i64) -> Option<Arc<Evidence>> {
         let index = self.entries.iter().position(|(at, _)| *at == hour)?;
@@ -255,8 +150,16 @@ impl HourCache {
         self.entries.push_back(entry);
         Some(evidence)
     }
-    fn put(&mut self, hour: i64, evidence: Arc<Evidence>) {
-        if evidence.truncated || evidence.points.len() > WINDOW_POINTS {
+    fn put(&mut self, revision: u64, hour: i64, evidence: Arc<Evidence>) {
+        if revision != self.revision
+            || hour < self.last_now - 7 * DAY_MS
+            || hour.saturating_add(HOUR_MS + CLOSE_GRACE_MS) > self.last_now
+            || evidence.truncated
+            || !evidence.common_issues.is_empty()
+            || !evidence.operation_issues.is_empty()
+            || evidence.points.len() > WINDOW_POINTS
+            || self.entries.iter().any(|(at, _)| *at == hour)
+        {
             return;
         }
         while self.entries.len() >= HOUR_CACHE_ENTRIES
@@ -303,30 +206,62 @@ fn page_query(from: i64, to: i64) -> Query {
     }
 }
 
+struct ScanBudget {
+    deadline: Instant,
+    remaining_points: usize,
+}
+
+impl ScanBudget {
+    fn new() -> Self {
+        Self {
+            deadline: Instant::now() + SCAN_TIME,
+            remaining_points: WINDOW_POINTS,
+        }
+    }
+    fn exhausted(&self) -> Option<&'static str> {
+        if Instant::now() >= self.deadline {
+            Some("query_budget_exhausted")
+        } else if self.remaining_points == 0 {
+            Some("window_record_budget_exhausted")
+        } else {
+            None
+        }
+    }
+}
+
 /// Read contiguous missing slices together, at most one UTC day per scan.
-/// The cap is per operation/day, even when a day is split across cached and
-/// live slices. Partial or truncated scans cannot populate the hour cache.
-fn read_slices(store: &SqliteStore, slices: &[Slice]) -> Result<Vec<Evidence>> {
+/// Both cache hits and live pages debit the same request-wide point budget.
+fn read_slices(
+    store: &SqliteStore,
+    slices: &[Slice],
+    budget: &mut ScanBudget,
+) -> Result<Vec<Evidence>> {
     let mut evidence = vec![Evidence::default(); slices.len()];
     let mut common = Evidence::default();
     let mut query = page_query(slices.last().unwrap().from, slices[0].to);
-    let until = Instant::now() + SCAN_TIME;
     let mut counts = BTreeMap::<&str, usize>::new();
-    let mut total = 0;
     loop {
-        let remaining = until.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            common.issue("query_budget_exhausted");
+        if let Some(issue) = budget.exhausted() {
+            common.issue(issue);
             break;
         }
-        let page = store.query_with_deadline(&query, remaining)?;
+        query.limit = 128.min(budget.remaining_points);
+        let remaining = budget.deadline.saturating_duration_since(Instant::now());
+        let page = match store.query_with_deadline(&query, remaining) {
+            Ok(page) => page,
+            Err(_) if Instant::now() >= budget.deadline => {
+                common.issue("query_budget_exhausted");
+                break;
+            }
+            Err(error) => return Err(error),
+        };
         for issue in &page.coverage.issues {
             if let Some(issue) = local_issue(issue) {
                 common.issue(issue);
             }
         }
+        budget.remaining_points -= page.items.len();
         for entry in page.items {
-            total += 1;
             let Some(op) = operation(&entry.event) else {
                 continue;
             };
@@ -348,10 +283,7 @@ fn read_slices(store: &SqliteStore, slices: &[Slice]) -> Result<Vec<Evidence>> {
                 evidence[index].add(entry, op);
             }
         }
-        if common.common_issues.contains("query_budget_exhausted")
-            || (total >= 6 * OP_DAY_RECORDS && page.next_cursor.is_some())
-        {
-            common.issue("query_budget_exhausted");
+        if common.common_issues.contains("query_budget_exhausted") {
             break;
         }
         match page.next_cursor {
@@ -379,60 +311,77 @@ fn read_slices(store: &SqliteStore, slices: &[Slice]) -> Result<Vec<Evidence>> {
     Ok(evidence)
 }
 
+struct WindowEvidence {
+    results: Vec<Arc<Evidence>>,
+    pending: Vec<(i64, Arc<Evidence>)>,
+    revision: u64,
+}
+
 fn window_evidence(
-    store: &SqliteStore,
-    cache: &mut HourCache,
-    window: Window,
-    from: i64,
-    to: i64,
-) -> Result<Vec<Arc<Evidence>>> {
-    let slices = slices(window, from, to);
-    let mut results: Vec<Option<Arc<Evidence>>> = slices
-        .iter()
-        .map(|slice| slice.closed.then(|| cache.get(slice.from)).flatten())
-        .collect();
+    cache: &Mutex<HourCache>,
+    range: &ResolvedTimeRange,
+    now: i64,
+    before: &StoreSummary,
+    budget: &mut ScanBudget,
+    mut read: impl FnMut(&[Slice], &mut ScanBudget) -> Result<Vec<Evidence>>,
+) -> Result<WindowEvidence> {
+    let slices = slices(range.from_ms, range.to_ms, now);
+    let (revision, hits) = {
+        let mut cache = cache.lock();
+        let revision = cache.prepare(before, now);
+        let hits: Vec<_> = slices
+            .iter()
+            .map(|slice| slice.closed.then(|| cache.get(slice.from)).flatten())
+            .collect();
+        (revision, hits)
+    };
+    let mut results = Vec::new();
+    let mut pending = Vec::new();
     let mut index = 0;
-    let mut points = 0;
     while index < slices.len() {
-        if points >= WINDOW_POINTS {
+        let exhausted = budget.exhausted().or_else(|| {
+            hits[index]
+                .as_ref()
+                .filter(|e| e.points.len() > budget.remaining_points)
+                .map(|_| "window_record_budget_exhausted")
+        });
+        if let Some(issue) = exhausted {
             let mut incomplete = Evidence::default();
-            incomplete.issue("window_record_budget_exhausted");
-            results.truncate(index);
-            results.push(Some(Arc::new(incomplete)));
+            incomplete.issue(issue);
+            results.push(Arc::new(incomplete));
             break;
         }
-        if let Some(evidence) = &results[index] {
-            points += evidence.points.len();
+        if let Some(evidence) = &hits[index] {
+            budget.remaining_points -= evidence.points.len();
+            results.push(Arc::clone(evidence));
             index += 1;
             continue;
         }
         let mut end = index + 1;
-        // A 1h window is direct; for longer windows partial leading and active
-        // hours are always live independently of any adjacent cached hours.
         if slices[index].closed {
             while end < slices.len()
-                && results[end].is_none()
+                && hits[end].is_none()
                 && slices[end].closed
                 && slices[end].from / DAY_MS == slices[index].from / DAY_MS
             {
                 end += 1;
             }
         }
-        for (offset, evidence) in read_slices(store, &slices[index..end])?
-            .into_iter()
-            .enumerate()
-        {
-            let slot = index + offset;
+        for (offset, evidence) in read(&slices[index..end], budget)?.into_iter().enumerate() {
+            let slice = slices[index + offset];
             let evidence = Arc::new(evidence);
-            if slices[slot].closed {
-                cache.put(slices[slot].from, Arc::clone(&evidence));
+            if slice.closed && slice.from >= now - 7 * DAY_MS && !evidence.truncated {
+                pending.push((slice.from, Arc::clone(&evidence)));
             }
-            points += evidence.points.len();
-            results[slot] = Some(evidence);
+            results.push(evidence);
         }
         index = end;
     }
-    Ok(results.into_iter().flatten().collect())
+    Ok(WindowEvidence {
+        results,
+        pending,
+        revision,
+    })
 }
 
 struct Group {
@@ -440,22 +389,28 @@ struct Group {
     trend: BTreeMap<i64, Histogram>,
 }
 
+type Cohort = (&'static str, &'static str);
+fn cohort(labels: &Labels) -> Cohort {
+    (labels.surface, labels.engine)
+}
+
 #[derive(Default)]
 struct OperationRollup {
     groups: BTreeMap<Labels, Group>,
-    deliveries: BTreeMap<Population, DeliveryCoverage>,
+    deliveries: BTreeMap<(Cohort, Population), DeliveryCoverage>,
     issues: BTreeSet<String>,
+    cohort_issues: BTreeMap<Cohort, BTreeSet<String>>,
 }
 
 impl OperationRollup {
     fn add(&mut self, point: &Point, bucket: i64) {
         let labels = &point.labels;
         if let Some(delivery) = &point.delivery
-            && !self.deliveries.entry(labels.population()).or_default().add(
-                delivery,
-                labels,
-                &point.histogram,
-            )
+            && !self
+                .deliveries
+                .entry((cohort(labels), labels.population()))
+                .or_default()
+                .add(delivery, labels, &point.histogram)
         {
             return;
         }
@@ -471,7 +426,10 @@ impl OperationRollup {
             trend: BTreeMap::new(),
         });
         if !group.histogram.add(&point.histogram) {
-            self.issues.insert("incompatible_histogram".into());
+            self.cohort_issues
+                .entry(cohort(labels))
+                .or_default()
+                .insert("incompatible_histogram".into());
             return;
         }
         group
@@ -499,6 +457,19 @@ enum BudgetStatus {
     InsufficientSamples,
     Incomplete,
     Observed,
+}
+
+impl BudgetStatus {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Pass => "pass",
+            Self::Warn => "warn",
+            Self::Breach => "breach",
+            Self::InsufficientSamples => "insufficient_samples",
+            Self::Incomplete => "incomplete",
+            Self::Observed => "observed",
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -611,8 +582,7 @@ fn row_from_group(
     group: Group,
     counts: Option<&CoverageCounts>,
     complete: bool,
-    window: Window,
-    from: i64,
+    range: &ResolvedTimeRange,
 ) -> SloRow {
     let ratio = counts.and_then(CoverageCounts::ratio);
     let coverage_status =
@@ -625,13 +595,9 @@ fn row_from_group(
     let reliable = coverage_status == CoverageStatus::Valid && sample_count >= BUDGETS.min_samples;
     let percentile = |rank| reliable.then(|| group.histogram.percentile(rank)).flatten();
     let budget = budget(&labels);
-    let points = match window {
-        Window::Hour | Window::Day => 12,
-        Window::Week => 7,
-    };
-    let trend = (0..points)
+    let trend = (0..range.bucket_count())
         .map(|index| {
-            let start = from + index * window.trend_width();
+            let start = range.from_ms + index * range.bucket_ms;
             let Some(histogram) = group.trend.get(&start) else {
                 return (start, 0, None);
             };
@@ -665,71 +631,108 @@ fn row_from_group(
     }
 }
 
+#[derive(Clone)]
+struct RowSummary {
+    labels: Labels,
+    budget_status: BudgetStatus,
+    coverage_status: CoverageStatus,
+}
+
 #[derive(Default)]
 struct Performance {
     rows: Vec<SloRow>,
+    // A compact index of ALL row verdicts, before rollup and response caps.
+    // This is also how a cached view counts omissions within its own filters.
+    summaries: Vec<RowSummary>,
+    incomplete_populations: BTreeSet<Cohort>,
+    cohort_issues: BTreeMap<Cohort, BTreeSet<String>>,
     issues: BTreeSet<String>,
     truncated: bool,
-    omitted_rows: usize,
+}
+
+fn matches_pre_cap(filters: &OverviewFilters, labels: &Labels) -> bool {
+    query::matches(&filters.operation, labels.operation)
+        && query::matches(&filters.build, &labels.build)
+}
+
+fn matches_row(filters: &OverviewFilters, labels: &Labels, status: BudgetStatus) -> bool {
+    filters.population_matches(labels.surface, labels.engine)
+        && matches_pre_cap(filters, labels)
+        && query::matches(&filters.milestone, labels.milestone)
+        && query::matches(&filters.budget_status, status.as_str())
 }
 
 fn rollup_operation(
     op: OperationRollup,
     common_issues: &BTreeSet<String>,
     result: &mut Performance,
-    window: Window,
-    from: i64,
+    range: &ResolvedTimeRange,
+    pre_cap: &OverviewFilters,
 ) {
-    let mut issues = op.issues;
+    let mut cohort_issues = op.cohort_issues;
     let delivery: BTreeMap<_, _> = op
         .deliveries
         .into_iter()
-        .map(|(key, state)| {
+        .map(|((pair, key), state)| {
             let summary = state.summarize();
             if summary.is_none() {
-                issues.insert("inconsistent_delivery".into());
+                cohort_issues
+                    .entry(pair)
+                    .or_default()
+                    .insert("inconsistent_delivery".into());
+            }
+            if !summary
+                .as_ref()
+                .and_then(CoverageCounts::ratio)
+                .is_some_and(|ratio| ratio >= BUDGETS.min_delivery_ratio)
+            {
+                result.incomplete_populations.insert(pair);
             }
             (key, summary)
         })
         .collect();
     let mut groups: Vec<_> = op.groups.into_iter().collect();
     groups.sort_by(|(a, _), (b, _)| b.build_rank().cmp(&a.build_rank()).then_with(|| a.cmp(b)));
-    let original = groups.len();
     let mut builds = BTreeSet::new();
-    groups.retain(|(labels, _)| {
-        if builds.len() >= 8 && !builds.contains(&labels.build) {
-            return false;
-        }
-        builds.insert(labels.build.clone());
-        true
-    });
-    if groups.len() > 512 {
-        issues.insert("group_budget_exhausted".into());
-        result.truncated = true;
-        groups.truncate(512);
-    }
-    result.omitted_rows += original - groups.len();
-    let complete = issues.is_empty() && common_issues.is_empty();
-    result.issues.extend(issues);
+    let mut retained = 0;
     for (labels, group) in groups {
         let counts = delivery.get(&labels.population()).and_then(Option::as_ref);
-        result.rows.push(row_from_group(
-            labels, group, counts, complete, window, from,
-        ));
+        let complete = op.issues.is_empty()
+            && common_issues.is_empty()
+            && !cohort_issues.contains_key(&cohort(&labels));
+        let row = row_from_group(labels, group, counts, complete, range);
+        result.summaries.push(RowSummary {
+            labels: row.labels.clone(),
+            budget_status: row.budget_status,
+            coverage_status: row.coverage_status,
+        });
+        // Population verdicts above never use cohort filters or output caps.
+        // Explicit operation/build queries choose candidates BEFORE the caps.
+        if matches_pre_cap(pre_cap, &row.labels)
+            && pre_cap.population_matches(row.labels.surface, row.labels.engine)
+            && retained < 512
+            && (builds.len() < 8 || builds.contains(&row.labels.build))
+        {
+            builds.insert(row.labels.build.clone());
+            result.rows.push(row);
+            retained += 1;
+        }
+    }
+    result.issues.extend(op.issues);
+    for (pair, issues) in cohort_issues {
+        result.cohort_issues.entry(pair).or_default().extend(issues);
     }
 }
 
 fn aggregate(
     evidence: &[Arc<Evidence>],
-    window: Window,
-    from: i64,
-    to: i64,
+    range: &ResolvedTimeRange,
     mut common: BTreeSet<String>,
+    pre_cap: &OverviewFilters,
 ) -> Performance {
     let mut operations = BTreeMap::<&str, OperationRollup>::new();
     let mut per_day = BTreeMap::<(&str, i64), usize>::new();
     let mut result = Performance::default();
-    let mut total = 0;
     for slice in evidence {
         common.extend(slice.common_issues.clone());
         result.truncated |= slice.truncated;
@@ -741,7 +744,7 @@ fn aggregate(
                 .extend(issues.clone());
         }
         for point in &slice.points {
-            if point.at < from || point.at > to {
+            if !(range.from_ms..=range.to_ms).contains(&point.at) {
                 continue;
             }
             let op = operations.entry(point.labels.operation).or_default();
@@ -749,27 +752,17 @@ fn aggregate(
                 .entry((point.labels.operation, point.at / DAY_MS))
                 .or_default();
             *count += 1;
-            total += 1;
-            if total > WINDOW_POINTS {
-                common.insert("window_record_budget_exhausted".into());
-                result.truncated = true;
-                continue;
-            }
             if *count > OP_DAY_RECORDS {
                 op.issues.insert("operation_record_budget_exhausted".into());
                 result.truncated = true;
                 continue;
             }
-            // The right edge is inclusive. Assign an exact right-edge sample
-            // to the last bucket rather than adding an extra trend bucket.
-            let bucket = from
-                + ((point.at.min(to - 1) - from) / window.trend_width()) * window.trend_width();
-            op.add(point, bucket);
+            op.add(point, range.bucket_start(point.at));
         }
     }
     result.issues = common.clone();
     for op in operations.into_values() {
-        rollup_operation(op, &common, &mut result, window, from);
+        rollup_operation(op, &common, &mut result, range, pre_cap);
     }
     result.rows.sort_by(|a, b| {
         let priority = |row: &SloRow| match row.budget_status {
@@ -790,29 +783,46 @@ fn aggregate(
 fn read_performance(
     store: &SqliteStore,
     hours: &Mutex<HourCache>,
-    window: Window,
-    from: i64,
+    range: &ResolvedTimeRange,
     now: i64,
+    pre_cap: &OverviewFilters,
 ) -> Result<(Performance, StoreSummary)> {
-    let mut cache = hours.lock();
     let before = store.summary()?;
-    cache.prepare(&before, now);
-    let evidence = window_evidence(store, &mut cache, window, from, now)?;
+    let evidence = window_evidence(
+        hours,
+        range,
+        now,
+        &before,
+        &mut ScanBudget::new(),
+        |slices, budget| read_slices(store, slices, budget),
+    )?;
     let after = store.summary()?;
     let mut issues = BTreeSet::new();
-    if after.oldest_record_ms.is_none_or(|oldest| oldest > from) {
+    if after
+        .oldest_record_ms
+        .is_none_or(|oldest| oldest > range.from_ms)
+    {
         issues.insert("requested_window_precedes_retained_evidence".into());
     }
-    if before.store_id != after.store_id
+    let retention_changed = before.store_id != after.store_id
         || before.expired_records != after.expired_records
-        || before.capacity_evicted_segments != after.capacity_evicted_segments
+        || before.capacity_evicted_segments != after.capacity_evicted_segments;
     {
-        issues.insert("retention_changed_during_scan".into());
-        cache.prepare(&after, now);
+        let mut cache = hours.lock();
+        if retention_changed {
+            issues.insert("retention_changed_during_scan".into());
+            // Do not overwrite a newer concurrent scan's generation.
+            if cache.revision == evidence.revision {
+                cache.prepare(&after, now);
+            }
+        } else {
+            for (hour, slice) in evidence.pending {
+                cache.put(evidence.revision, hour, slice);
+            }
+        }
     }
-    drop(cache);
-    let mut performance = aggregate(&evidence, window, from, now, issues);
-    performance.truncated |= performance.issues.contains("retention_changed_during_scan");
+    let mut performance = aggregate(&evidence.results, range, issues, pre_cap);
+    performance.truncated |= retention_changed;
     Ok((performance, after))
 }
 
@@ -828,14 +838,14 @@ pub struct OverviewSources {
 }
 
 struct OverviewData {
-    window: Window,
-    from_ms: i64,
-    to_ms: i64,
+    range: ResolvedTimeRange,
     performance: Performance,
     anomaly_rollups: Vec<ui_logs::UiAnomalyRollup>,
     omitted_anomaly_rollups: usize,
     ui_coverage: Value,
     runtime_incidents: Vec<Value>,
+    runtime_incidents_truncated: bool,
+    omitted_runtime_incidents: usize,
     storage: Value,
     sqlite: Value,
     pilot: Value,
@@ -911,13 +921,14 @@ fn blocking_overview(
     sources: &OverviewSources,
     scope: &PrincipalScope,
     hours: &Mutex<HourCache>,
-    window: Window,
+    range: ResolvedTimeRange,
     now: i64,
+    pre_cap: &OverviewFilters,
 ) -> Result<OverviewData> {
-    let from = window.start(now);
+    let from = range.from_ms;
     let (performance, summary) = match &sources.frontend_performance_store {
         Some(store) => {
-            let (performance, summary) = read_performance(store, hours, window, from, now)?;
+            let (performance, summary) = read_performance(store, hours, &range, now, pre_cap)?;
             (performance, Some(summary))
         }
         None => (
@@ -940,7 +951,7 @@ fn blocking_overview(
         .filter(|dir| dir.join("store.json").is_file())
         .map(|dir| {
             SqliteStore::open(dir.clone(), false)
-                .and_then(|store| crate::logs::sqlite_metrics::overview(&store, from, now))
+                .and_then(|store| crate::logs::sqlite_metrics::overview(&store, from, range.to_ms))
         })
         .map(|value| value.unwrap_or_else(|_| json!({"available":false,"reason":"SQLite contention evidence unavailable; retry the local logs query"})))
         .unwrap_or_else(|| json!({"available":false,"reason":"Controller local logs unavailable"}));
@@ -948,7 +959,7 @@ fn blocking_overview(
         &sources.ui_logs,
         scope,
         from,
-        now,
+        range.to_ms,
         &UiAnomalyFilter::default(),
     )?;
     let health = sources.observability.health();
@@ -962,14 +973,14 @@ fn blocking_overview(
         "degraded_layout":ui.degraded_layout,"truncated":ui.truncated,"issues":ui.issues});
     let cacheable = !performance.truncated && !ui.truncated;
     Ok(OverviewData {
-        window,
-        from_ms: from,
-        to_ms: now,
+        range,
         performance,
         anomaly_rollups: ui.rollups,
         omitted_anomaly_rollups: ui.omitted_rollups,
         ui_coverage,
         runtime_incidents: Vec::new(),
+        runtime_incidents_truncated: false,
+        omitted_runtime_incidents: 0,
         storage,
         sqlite,
         pilot: json!({"enabled":sources.pilot_scope == "desktop-blink", "scope":sources.pilot_scope}),
@@ -995,17 +1006,39 @@ async fn attach_runtime(
     // Existing incident ledger is bounded. Only project content-free fields;
     // for a product account, require exact ownership of the incident session.
     // Unattributed incidents remain admin-only in this scoped read.
-    let incidents = store.runtime_incidents(200).await?;
+    let incidents = store.runtime_incidents(201).await?;
+    project_runtime_incidents(data, incidents, scope, &sources.hub);
+    Ok(())
+}
+
+fn project_runtime_incidents(
+    data: &mut OverviewData,
+    incidents: Vec<crate::store::RuntimeIncident>,
+    scope: &PrincipalScope,
+    hub: &Hub,
+) {
+    // The bounded journal read is newest-first, independent of this window.
+    // If its floor is inside or newer than the requested range, we cannot
+    // claim a complete history. Do not count unseen or other owners' rows.
+    data.runtime_incidents_truncated = incidents.len() == 201
+        && incidents
+            .last()
+            .is_some_and(|row| row.occurred_at_ms >= data.range.from_ms);
     for incident in incidents.into_iter().filter(|incident| {
-        incident.occurred_at_ms >= data.from_ms && incident.occurred_at_ms <= data.to_ms
+        (data.range.from_ms..=data.range.to_ms).contains(&incident.occurred_at_ms)
     }) {
         if scope.owner().is_some_and(|owner| {
             incident
                 .session_id
                 .as_deref()
-                .and_then(|id| sources.hub.session_info(id))
+                .and_then(|id| hub.session_info(id))
                 .is_none_or(|info| info.meta.owner_user_id.as_deref() != Some(owner))
         }) {
+            continue;
+        }
+        if data.runtime_incidents.len() == 10 {
+            data.omitted_runtime_incidents += 1;
+            data.runtime_incidents_truncated = true;
             continue;
         }
         data.runtime_incidents.push(json!({
@@ -1015,49 +1048,71 @@ async fn attach_runtime(
             "session_id":incident.session_id.as_deref().map(|v|brief(v,64)),
             "trace_id":incident.trace_id.as_deref().map(|v|brief(v,64)),
         }));
-        if data.runtime_incidents.len() == 10 {
-            break;
-        }
     }
-    Ok(())
 }
 
 impl OverviewData {
-    fn view(&self, query: &OverviewQuery) -> Value {
+    fn view(&self, query: &ResolvedOverviewQuery) -> Value {
+        let filters = &query.filters;
+        let mut issues = self.performance.issues.clone();
+        for (&(surface, engine), cohort_issues) in &self.performance.cohort_issues {
+            if filters.population_matches(surface, engine) {
+                issues.extend(cohort_issues.clone());
+            }
+        }
+        let local_query_complete = issues.is_empty() && !self.performance.truncated;
+        let mut status_counts: BTreeMap<&str, usize> =
+            BUDGET_STATUSES.iter().map(|&s| (s, 0)).collect();
+        let mut matched = 0;
+        let mut any_rows = false;
+        let mut incomplete = self
+            .performance
+            .incomplete_populations
+            .iter()
+            .any(|&(surface, engine)| filters.population_matches(surface, engine));
+        for row in &self.performance.summaries {
+            if !filters.population_matches(row.labels.surface, row.labels.engine) {
+                continue;
+            }
+            any_rows = true;
+            incomplete |= row.coverage_status != CoverageStatus::Valid;
+            *status_counts.get_mut(row.budget_status.as_str()).unwrap() += 1;
+            matched += usize::from(matches_row(filters, &row.labels, row.budget_status));
+        }
+        let coverage_status = if incomplete || (any_rows && !local_query_complete) {
+            CoverageStatus::Incomplete
+        } else if any_rows {
+            CoverageStatus::Valid
+        } else {
+            CoverageStatus::NoData
+        };
         let mut rows: Vec<_> = self
             .performance
             .rows
             .iter()
-            .filter(|row| query.matches(&row.labels))
+            .filter(|row| matches_row(filters, &row.labels, row.budget_status))
+            .take(24)
             .cloned()
             .collect();
-        let coverage_status = if rows.is_empty() {
-            CoverageStatus::NoData
-        } else if self.performance.issues.is_empty()
-            && rows
-                .iter()
-                .all(|row| row.coverage_status == CoverageStatus::Valid)
-        {
-            CoverageStatus::Valid
-        } else {
-            CoverageStatus::Incomplete
-        };
-        let omitted = rows.len().saturating_sub(24) + self.performance.omitted_rows;
-        rows.truncate(24);
+        let omitted = matched.saturating_sub(rows.len());
         if !query.include_trends {
             for row in &mut rows {
                 row.trend = None;
             }
         }
+        let range = query.range.at_bounds(self.range.from_ms, self.range.to_ms);
         let mut report = json!({
-            "schema":"cowboy.observability.overview/v1", "window":self.window,
-            "from_ms":self.from_ms, "to_ms":self.to_ms, "pilot":self.pilot, "storage":self.storage, "sqlite":self.sqlite,
-            "coverage_status":coverage_status, "local_query_complete":self.performance.issues.is_empty(),
-            "unobserved_page_tail":"unknown", "slo_rows":rows, "omitted_slo_rows":omitted,
+            "schema":"cowboy.observability.overview/v1", "window":range.window,
+            "from_ms":range.from_ms, "to_ms":range.to_ms, "pilot":self.pilot, "storage":self.storage, "sqlite":self.sqlite,
+            "resolved_query":{"window":range, "filters":filters, "include_trends":query.include_trends},
+            "coverage_status":coverage_status, "local_query_complete":local_query_complete, "status_counts":status_counts,
+            "unobserved_page_tail":"unknown", "slo_rows":rows, "matched_slo_rows":matched, "omitted_slo_rows":omitted,
+            "response_budget_exhausted":omitted > 0,
             "anomaly_rollups":self.anomaly_rollups, "omitted_anomaly_rollups":self.omitted_anomaly_rollups,
             "ui_anomalies":self.ui_coverage, "runtime_incidents":self.runtime_incidents,
-            "truncated":self.performance.truncated || self.ui_coverage["truncated"] == true,
-            "issues":self.performance.issues,
+            "runtime_incidents_truncated":self.runtime_incidents_truncated,
+            "omitted_runtime_incidents":self.omitted_runtime_incidents,
+            "truncated":self.performance.truncated, "issues":issues,
         });
         fit_overview(&mut report, query.include_trends);
         report
@@ -1066,9 +1121,15 @@ impl OverviewData {
 
 fn fit_overview(report: &mut Value, trends: bool) {
     let cap = if trends { 24 * 1024 } else { 10 * 1024 };
-    // All three arrays are priority ordered, with their least important row at
-    // the end. Preserve aggregate health and honest omission counts.
-    while serde_json::to_vec(report).is_ok_and(|bytes| bytes.len() > cap) {
+    loop {
+        if report["response_budget_exhausted"] == true
+            || report["omitted_slo_rows"].as_u64().unwrap_or(0) > 0
+        {
+            report["next_hint"] = "narrow operation/build/milestone/budget_status or from_ms/to_ms; omit trends for a smaller response".into();
+        }
+        if serde_json::to_vec(report).is_ok_and(|bytes| bytes.len() <= cap) {
+            break;
+        }
         let Some((array, omitted)) = [
             ("slo_rows", "omitted_slo_rows"),
             ("anomaly_rollups", "omitted_anomaly_rollups"),
@@ -1085,20 +1146,102 @@ fn fit_overview(report: &mut Value, trends: bool) {
         };
         report[array].as_array_mut().unwrap().pop();
         report[omitted] = (report[omitted].as_u64().unwrap_or(0) + 1).into();
-        report["truncated"] = true.into();
-        let issues = report["issues"].as_array_mut().unwrap();
-        if !issues
-            .iter()
-            .any(|issue| issue == "response_budget_exhausted")
-        {
-            issues.push("response_budget_exhausted".into());
+        report["response_budget_exhausted"] = true.into();
+        if array == "runtime_incidents" {
+            report["runtime_incidents_truncated"] = true.into();
         }
     }
 }
 
-type FlightResult = std::result::Result<Arc<OverviewData>, &'static str>;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadError {
+    Invalid(&'static str),
+    Busy,
+    Unavailable,
+}
+
+impl ReadError {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Invalid(message) => message,
+            Self::Busy => BUSY_ERROR,
+            Self::Unavailable => "observability evidence unavailable",
+        }
+    }
+}
+
+type ReadResult<T> = std::result::Result<T, ReadError>;
+type FlightResult = ReadResult<Arc<OverviewData>>;
 type Flight = watch::Receiver<Option<FlightResult>>;
-type Key = (PrincipalScope, Window);
+type Key = (PrincipalScope, PresetWindow);
+
+const ADMISSION_SCOPES: usize = 1024;
+const PERMIT_WAIT: Duration = Duration::from_secs(1);
+const BURST: Duration = Duration::from_secs(4);
+const TOKEN: Duration = Duration::from_secs(1);
+
+struct TokenBucket {
+    tokens: Duration,
+    updated: tokio::time::Instant,
+    refresh: Option<tokio::time::Instant>,
+}
+
+impl TokenBucket {
+    fn refill(&mut self, now: tokio::time::Instant) {
+        self.tokens = self
+            .tokens
+            .saturating_add(now.duration_since(self.updated))
+            .min(BURST);
+        self.updated = now;
+    }
+}
+
+#[derive(Default)]
+struct Admission {
+    buckets: Vec<(PrincipalScope, TokenBucket)>,
+}
+
+impl Admission {
+    fn take(&mut self, scope: &PrincipalScope, refresh: bool, now: tokio::time::Instant) -> bool {
+        // A fully replenished idle bucket carries no remaining rate-limit
+        // state. Never evict a depleted bucket to admit another principal.
+        self.buckets.retain(|(_, b)| {
+            b.tokens.saturating_add(now.duration_since(b.updated)) < BURST
+                || b.refresh
+                    .is_some_and(|at| now.duration_since(at) < REFRESH_INTERVAL)
+        });
+        let index = match self.buckets.iter().position(|(key, _)| key == scope) {
+            Some(index) => index,
+            None if self.buckets.len() < ADMISSION_SCOPES => {
+                self.buckets.push((
+                    scope.clone(),
+                    TokenBucket {
+                        tokens: BURST,
+                        updated: now,
+                        refresh: None,
+                    },
+                ));
+                self.buckets.len() - 1
+            }
+            None => return false,
+        };
+        let bucket = &mut self.buckets[index].1;
+        bucket.refill(now);
+        if bucket.tokens < TOKEN
+            || (refresh
+                && bucket
+                    .refresh
+                    .is_some_and(|at| now.duration_since(at) < REFRESH_INTERVAL))
+        {
+            return false;
+        }
+        bucket.tokens -= TOKEN;
+        if refresh {
+            bucket.refresh = Some(now);
+        }
+        true
+    }
+}
 
 struct CacheEntry {
     key: Key,
@@ -1113,6 +1256,7 @@ pub struct ObservabilityOverviewCache {
     // Bound independent scopes' disk readers too, not just identical requests.
     // The number of pending flights is bounded by OVERVIEW_ENTRIES.
     readers: Arc<tokio::sync::Semaphore>,
+    admission: Mutex<Admission>,
 }
 
 impl Default for ObservabilityOverviewCache {
@@ -1127,7 +1271,26 @@ impl ObservabilityOverviewCache {
             entries: Mutex::default(),
             hours: Arc::default(),
             readers: Arc::new(tokio::sync::Semaphore::new(2)),
+            admission: Mutex::default(),
         }
+    }
+
+    async fn admit(
+        &self,
+        scope: &PrincipalScope,
+        refresh: bool,
+    ) -> ReadResult<tokio::sync::OwnedSemaphorePermit> {
+        if !self
+            .admission
+            .lock()
+            .take(scope, refresh, tokio::time::Instant::now())
+        {
+            return Err(ReadError::Busy);
+        }
+        tokio::time::timeout(PERMIT_WAIT, Arc::clone(&self.readers).acquire_owned())
+            .await
+            .map_err(|_| ReadError::Busy)?
+            .map_err(|_| ReadError::Unavailable)
     }
 
     pub async fn overview(
@@ -1135,27 +1298,66 @@ impl ObservabilityOverviewCache {
         sources: OverviewSources,
         scope: PrincipalScope,
         query: OverviewQuery,
-    ) -> Result<Value> {
-        let key = (scope.clone(), query.window);
-        let window = query.window;
+    ) -> ReadResult<Value> {
+        let query = query
+            .resolve(crate::logs::now_ms())
+            .map_err(ReadError::Invalid)?;
+        let preset = query.preset();
+        let pre_cap = if preset.is_some() {
+            OverviewFilters::default()
+        } else {
+            query.filters.clone()
+        };
+        let range = query.range.clone();
         let cache = Arc::clone(self);
-        let data = self
-            .get(key, query.refresh, async move {
-                let _permit = cache.readers.acquire().await?;
-                let now = crate::logs::now_ms();
-                let blocking_sources = sources.clone();
-                let blocking_scope = scope.clone();
-                let hours = Arc::clone(&cache.hours);
-                let mut data = tokio::task::spawn_blocking(move || {
-                    blocking_overview(&blocking_sources, &blocking_scope, &hours, window, now)
-                })
-                .await??;
-                attach_runtime(&mut data, &sources, &scope).await?;
-                Ok(data)
-            })
+        let compute_scope = scope.clone();
+        let refresh = preset.is_none() && query.refresh;
+        let compute = async move {
+            cache
+                .compute(sources, compute_scope, range, pre_cap, refresh)
+                .await
+        };
+        if let Some(preset) = preset {
+            let data = self.get((scope, preset), query.refresh, compute).await?;
+            Ok(data.view(&query))
+        } else {
+            // No custom range, duration or pre-cap filter ever occupies a
+            // shared preset slot. Admission still applies to all disk reads.
+            Ok(compute.await?.view(&query))
+        }
+    }
+
+    async fn compute(
+        &self,
+        sources: OverviewSources,
+        scope: PrincipalScope,
+        range: ResolvedTimeRange,
+        pre_cap: OverviewFilters,
+        refresh: bool,
+    ) -> ReadResult<OverviewData> {
+        let permit = self.admit(&scope, refresh).await?;
+        let blocking_sources = sources.clone();
+        let blocking_scope = scope.clone();
+        let hours = Arc::clone(&self.hours);
+        let (result, _permit) = tokio::task::spawn_blocking(move || {
+            // The blocking job owns its permit even if an HTTP waiter leaves.
+            let result = blocking_overview(
+                &blocking_sources,
+                &blocking_scope,
+                &hours,
+                range,
+                crate::logs::now_ms(),
+                &pre_cap,
+            );
+            (result, permit)
+        })
+        .await
+        .map_err(|_| ReadError::Unavailable)?;
+        let mut data = result.map_err(|_| ReadError::Unavailable)?;
+        attach_runtime(&mut data, &sources, &scope)
             .await
-            .map_err(anyhow::Error::msg)?;
-        Ok(data.view(&query))
+            .map_err(|_| ReadError::Unavailable)?;
+        Ok(data)
     }
 
     pub async fn ui_anomalies(
@@ -1163,33 +1365,27 @@ impl ObservabilityOverviewCache {
         writer: UiLogWriter,
         scope: PrincipalScope,
         query: UiAnomaliesQuery,
-    ) -> Result<Value> {
-        let filter = query.filter();
-        filter.validate()?;
-        let permit = Arc::clone(&self.readers)
-            .try_acquire_owned()
-            .map_err(|_| anyhow::anyhow!("observability readers busy"))?;
-        let now = crate::logs::now_ms();
-        let from = query.window.start(now);
-        let mut report = tokio::task::spawn_blocking(move || {
+    ) -> ReadResult<Value> {
+        let query = query
+            .resolve(crate::logs::now_ms(), scope.owner())
+            .map_err(ReadError::Invalid)?;
+        let permit = self.admit(&scope, false).await?;
+        tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            read_ui(&writer, &scope, from, now, &filter)
+            let range = query.range();
+            let report = read_ui(&writer, &scope, range.from_ms, range.to_ms, query.filter())
+                .map_err(|_| ReadError::Unavailable)?;
+            Ok(report.fit_response(&query))
         })
-        .await??;
-        report.fit_response();
-        let mut value = serde_json::to_value(report)?;
-        value["schema"] = "cowboy.observability.ui-anomalies/v1".into();
-        value["window"] = json!(query.window);
-        value["from_ms"] = from.into();
-        value["to_ms"] = now.into();
-        Ok(value)
+        .await
+        .map_err(|_| ReadError::Unavailable)?
     }
 
     async fn get(
         self: &Arc<Self>,
         key: Key,
         refresh: bool,
-        compute: impl Future<Output = Result<OverviewData>> + Send + 'static,
+        compute: impl Future<Output = ReadResult<OverviewData>> + Send + 'static,
     ) -> FlightResult {
         let mut receiver = {
             let mut entries = self.entries.lock();
@@ -1199,7 +1395,7 @@ impl ObservabilityOverviewCache {
                 if entries.len() == OVERVIEW_ENTRIES {
                     let Some(index) = entries.iter().position(|entry| entry.flight.is_none())
                     else {
-                        return Err("observability readers busy");
+                        return Err(ReadError::Busy);
                     };
                     entries.remove(index);
                 }
@@ -1233,7 +1429,7 @@ impl ObservabilityOverviewCache {
                     .is_some_and(|at| at.elapsed() < REFRESH_INTERVAL)
             {
                 entries.push_back(entry);
-                return Err("observability refresh rate limited");
+                return Err(ReadError::Busy);
             } else {
                 let (sender, receiver) = watch::channel(None);
                 entry.started = Some(Instant::now());
@@ -1245,7 +1441,8 @@ impl ObservabilityOverviewCache {
                 tokio::spawn(async move {
                     let result = match tokio::spawn(compute).await {
                         Ok(Ok(data)) => Ok(Arc::new(data)),
-                        Ok(Err(_)) | Err(_) => Err("observability evidence unavailable"),
+                        Ok(Err(error)) => Err(error),
+                        Err(_) => Err(ReadError::Unavailable),
                     };
                     if let Some(entry) = cache
                         .entries
@@ -1272,7 +1469,7 @@ impl ObservabilityOverviewCache {
             receiver
                 .changed()
                 .await
-                .map_err(|_| "observability evidence unavailable")?;
+                .map_err(|_| ReadError::Unavailable)?;
         }
     }
 }
@@ -1283,6 +1480,20 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     const GOLDEN: &str = include_str!("../contracts/frontend-performance-report.fixture.json");
+
+    fn range(from: i64, to: i64) -> ResolvedTimeRange {
+        query::TimeRangeQuery {
+            from_ms: Some(&from.to_string()),
+            to_ms: Some(&to.to_string()),
+            window: None,
+        }
+        .resolve(to)
+        .unwrap()
+    }
+
+    fn resolve(raw: OverviewQuery) -> ResolvedOverviewQuery {
+        raw.resolve(fixture()["to_ms"].as_i64().unwrap()).unwrap()
+    }
 
     fn fixture() -> Value {
         serde_json::from_str(GOLDEN).unwrap()
@@ -1314,7 +1525,7 @@ mod tests {
         let points = fixture_points();
         // Assemble the same rolling slices as the disk reader, including
         // retries at a different UTC hour than their original observation.
-        let evidence: Vec<_> = slices(Window::Day, from, to)
+        let evidence: Vec<_> = slices(from, to, to)
             .iter()
             .map(|slice| {
                 Arc::new(Evidence {
@@ -1330,7 +1541,12 @@ mod tests {
         (
             from,
             to,
-            aggregate(&evidence, Window::Day, from, to, BTreeSet::new()),
+            aggregate(
+                &evidence,
+                &range(from, to),
+                BTreeSet::new(),
+                &OverviewFilters::default(),
+            ),
         )
     }
 
@@ -1438,7 +1654,14 @@ mod tests {
         entries.push(retained_fixture_entry(&rows[0], from - 1));
         store.append(&entries, now).unwrap();
         let cache = Mutex::new(HourCache::default());
-        let (first, summary) = read_performance(&store, &cache, Window::Day, from, now).unwrap();
+        let (first, summary) = read_performance(
+            &store,
+            &cache,
+            &range(from, now),
+            now,
+            &OverviewFilters::default(),
+        )
+        .unwrap();
         assert!(first.issues.is_empty(), "{:?}", first.issues);
         assert_eq!(summary.oldest_record_ms, Some(from - 1));
         let closed = cache.lock().get(2 * HOUR_MS).unwrap();
@@ -1472,8 +1695,14 @@ mod tests {
             })
             .collect();
         store.append(&new, later).unwrap();
-        let (second, _) =
-            read_performance(&store, &cache, Window::Day, from + 2_000, later).unwrap();
+        let (second, _) = read_performance(
+            &store,
+            &cache,
+            &range(from + 2_000, later),
+            later,
+            &OverviewFilters::default(),
+        )
+        .unwrap();
         assert!(second.issues.is_empty(), "{:?}", second.issues);
         assert_eq!(first_screen(&second), 42); // 42 - 16 + 16
         assert!(Arc::ptr_eq(
@@ -1504,10 +1733,10 @@ mod tests {
 
     #[test]
     fn exact_hour_boundaries_and_live_edges_at_utc_day_rollover() {
-        for window in [Window::Hour, Window::Day, Window::Week] {
-            let now = 12 * DAY_MS + 123_456;
-            let from = window.start(now);
-            let ranges = slices(window, from, now);
+        for duration in [HOUR_MS, DAY_MS, 7 * DAY_MS, 30 * DAY_MS] {
+            let now = 35 * DAY_MS + 123_456;
+            let from = now - duration;
+            let ranges = slices(from, now, now);
             assert_eq!(ranges.last().unwrap().from, from);
             assert_eq!(ranges[0].to, now + 1);
             assert!(!ranges[0].closed && !ranges.last().unwrap().closed);
@@ -1528,13 +1757,17 @@ mod tests {
                     .all(|slice| slice.from % HOUR_MS == 0 && slice.to - slice.from == HOUR_MS)
             );
         }
-        let mut cache = HourCache::default();
-        for hour in 0..300 {
-            cache.put(hour * HOUR_MS, Arc::new(Evidence::default()));
-        }
-        assert_eq!(cache.entries.len(), 256);
-        assert!(cache.get(0).is_none());
-        assert!(cache.get(299 * HOUR_MS).is_some());
+        assert_eq!(CLOSE_GRACE_MS, 10_000);
+        let hour = 40 * DAY_MS;
+        assert!(
+            !slices(
+                hour,
+                hour + HOUR_MS - 1,
+                hour + HOUR_MS + CLOSE_GRACE_MS - 1
+            )[0]
+            .closed
+        );
+        assert!(slices(hour, hour + HOUR_MS - 1, hour + HOUR_MS + CLOSE_GRACE_MS)[0].closed);
     }
 
     #[test]
@@ -1594,7 +1827,7 @@ mod tests {
     #[test]
     fn conflicting_retry_and_incomplete_window_suppress_percentiles() {
         let (_, to, _) = fixture_performance();
-        let from = Window::Day.start(to);
+        let from = to - DAY_MS;
         let mut points = fixture_points();
         let mut conflict = points
             .iter()
@@ -1608,12 +1841,11 @@ mod tests {
                 points,
                 ..Default::default()
             })],
-            Window::Day,
-            from,
-            to,
+            &range(from, to),
             BTreeSet::new(),
+            &OverviewFilters::default(),
         );
-        assert!(performance.issues.contains("inconsistent_delivery"));
+        assert!(performance.cohort_issues[&("desktop", "blink")].contains("inconsistent_delivery"));
         let slo = performance
             .rows
             .iter()
@@ -1627,14 +1859,14 @@ mod tests {
     fn cached_fixture() -> OverviewData {
         let (from, to, performance) = fixture_performance();
         OverviewData {
-            window: Window::Day,
-            from_ms: from,
-            to_ms: to,
+            range: range(from, to),
             performance,
             anomaly_rollups: vec![],
             omitted_anomaly_rollups: 0,
             ui_coverage: json!({}),
             runtime_incidents: vec![],
+            runtime_incidents_truncated: false,
+            omitted_runtime_incidents: 0,
             storage: json!({}),
             sqlite: json!({}),
             pilot: json!({}),
@@ -1645,7 +1877,7 @@ mod tests {
     #[tokio::test]
     async fn overview_cache_unfiltered_single_flight_refresh_scope_and_error_retry() {
         let cache = Arc::new(ObservabilityOverviewCache::new());
-        let key = (PrincipalScope::Product("a".into()), Window::Day);
+        let key = (PrincipalScope::Product("a".into()), PresetWindow::Day);
         let computations = Arc::new(AtomicUsize::new(0));
         let work = || {
             let computations = Arc::clone(&computations);
@@ -1662,15 +1894,15 @@ mod tests {
         let a = a.unwrap();
         assert!(Arc::ptr_eq(&a, &b.unwrap()));
         assert_eq!(computations.load(Ordering::Relaxed), 1);
-        let blink = a.view(&OverviewQuery {
-            engine: EngineFilter::Blink,
+        let blink = a.view(&resolve(OverviewQuery {
+            engine: Some("blink".into()),
             ..Default::default()
-        });
-        let webkit = a.view(&OverviewQuery {
-            engine: EngineFilter::Webkit,
+        }));
+        let webkit = a.view(&resolve(OverviewQuery {
+            engine: Some("webkit".into()),
             include_trends: true,
             ..Default::default()
-        });
+        }));
         assert_eq!(blink["slo_rows"].as_array().unwrap().len(), 5);
         assert!(blink["slo_rows"][0].get("trend").is_none());
         assert_eq!(webkit["slo_rows"].as_array().unwrap().len(), 1);
@@ -1686,12 +1918,10 @@ mod tests {
             &cache.get(key.clone(), true, work()).await.unwrap()
         ));
         assert_eq!(computations.load(Ordering::Relaxed), 2);
-        let other = (PrincipalScope::Product("b".into()), Window::Day);
+        let other = (PrincipalScope::Product("b".into()), PresetWindow::Day);
         assert!(
             cache
-                .get(other.clone(), false, async {
-                    anyhow::bail!("fixture read failure")
-                })
+                .get(other.clone(), false, async { Err(ReadError::Unavailable) })
                 .await
                 .is_err()
         );
@@ -1712,30 +1942,376 @@ mod tests {
     }
 
     #[test]
-    fn response_caps_and_query_enums_are_closed() {
-        for query in [
-            json!({"window":"30d"}),
+    fn response_caps_are_separate_from_rum_evidence_and_query_enums_are_closed() {
+        for raw in [
             json!({"surface":"tablet"}),
             json!({"engine":"unknown"}),
-            json!({"owner":"foreign"}),
+            json!({"budget_status":"healthy"}),
         ] {
-            assert!(serde_json::from_value::<OverviewQuery>(query).is_err());
+            assert!(
+                serde_json::from_value::<OverviewQuery>(raw)
+                    .unwrap()
+                    .resolve(2 * DAY_MS)
+                    .is_err()
+            );
         }
+        assert!(serde_json::from_value::<OverviewQuery>(json!({"owner":"foreign"})).is_err());
         let mut data = cached_fixture();
         let row = data.performance.rows[0].clone();
+        let summary = RowSummary {
+            labels: row.labels.clone(),
+            budget_status: row.budget_status,
+            coverage_status: row.coverage_status,
+        };
         data.performance.rows = vec![row; 100];
-        let report = data.view(&OverviewQuery::default());
+        data.performance.summaries = vec![summary; 100];
+        data.ui_coverage = json!({"truncated":true,"issues":["scan_byte_budget_exhausted"]});
+        data.runtime_incidents_truncated = true;
+        data.omitted_runtime_incidents = 5;
+        let report = data.view(&resolve(OverviewQuery::default()));
         assert!(serde_json::to_vec(&report).unwrap().len() <= 10 * 1024);
         assert!(report["slo_rows"].as_array().unwrap().len() <= 24);
         assert!(report["omitted_slo_rows"].as_u64().unwrap() >= 76);
-        assert!(serde_json::from_value::<UiAnomaliesQuery>(json!({"domain":"other"})).is_err());
-        assert!(serde_json::from_value::<UiAnomaliesQuery>(json!({"level":"info"})).is_err());
-        assert!(
-            serde_json::from_value::<UiAnomaliesQuery>(json!({"limit":51}))
-                .unwrap()
-                .filter()
-                .validate()
-                .is_err()
+        assert_eq!(report["matched_slo_rows"], 100);
+        assert_eq!(report["local_query_complete"], true);
+        assert_eq!(report["coverage_status"], "valid");
+        assert_eq!(report["response_budget_exhausted"], true);
+        assert_eq!(report["runtime_incidents_truncated"], true);
+        assert_eq!(report["ui_anomalies"]["truncated"], true);
+        assert_eq!(report["issues"], json!([]));
+        assert_eq!(report["truncated"], false);
+        assert!(report["next_hint"].is_string());
+    }
+
+    #[test]
+    fn analytical_population_counts_and_coverage_are_invariant_before_cohort_filters_and_caps() {
+        let (from, to, _) = fixture_performance();
+        let mut data = cached_fixture();
+        let mut points = Vec::new();
+        // One complete population per build; give the oldest an uncovered
+        // cohort. Filtering out its incomplete verdict must not hide it.
+        for build in 1..=10 {
+            let mut cohort = fixture_points();
+            for point in &mut cohort {
+                point.labels.build = format!("cowboy-v{build}");
+                if build == 10 && point.labels.engine == "blink" {
+                    point.delivery = None;
+                }
+            }
+            points.extend(cohort);
+        }
+        let evidence = [Arc::new(Evidence {
+            points,
+            ..Default::default()
+        })];
+        let range = range(from, to);
+        data.performance = aggregate(
+            &evidence,
+            &range,
+            BTreeSet::new(),
+            &OverviewFilters::default(),
         );
+        let all = data.view(&resolve(OverviewQuery::default()));
+        assert_eq!(all["coverage_status"], "incomplete");
+        assert_eq!(all["local_query_complete"], true);
+        assert_eq!(all["matched_slo_rows"], 60);
+        assert!(
+            !data
+                .performance
+                .rows
+                .iter()
+                .any(|row| row.labels.build == "cowboy-v1")
+        );
+        let query = resolve(OverviewQuery {
+            build: Some("cowboy-v1".into()),
+            operation: Some("session.switch".into()),
+            budget_status: Some("warn,breach".into()),
+            ..Default::default()
+        });
+        let filtered_before = data.view(&query);
+        assert!(filtered_before["slo_rows"].as_array().unwrap().is_empty());
+        data.performance = aggregate(&evidence, &range, BTreeSet::new(), &query.filters);
+        let filtered = data.view(&query);
+        assert_eq!(filtered["coverage_status"], all["coverage_status"]);
+        assert_eq!(
+            filtered["local_query_complete"],
+            all["local_query_complete"]
+        );
+        assert_eq!(filtered["status_counts"], all["status_counts"]);
+        assert_eq!(
+            filtered["matched_slo_rows"],
+            filtered_before["matched_slo_rows"]
+        );
+        let rows = filtered["slo_rows"].as_array().unwrap();
+        assert!(!rows.is_empty());
+        assert!(rows.iter().all(|row| row["build"] == "cowboy-v1"
+            && row["operation"] == "session.switch"
+            && row["coverage_status"] == "valid"));
+        assert_eq!(filtered["omitted_slo_rows"], 0);
+        assert!(query.preset().is_none());
+    }
+
+    #[tokio::test]
+    async fn analytical_preset_alias_collision_preserves_caller_window_and_shared_bounds() {
+        let cache = Arc::new(ObservabilityOverviewCache::new());
+        let alias = resolve(OverviewQuery {
+            window: Some("1d".into()),
+            ..Default::default()
+        });
+        let gui = OverviewQuery {
+            window: Some("24h".into()),
+            surface: Some("all".into()),
+            engine: Some("all".into()),
+            include_trends: true,
+            ..Default::default()
+        }
+        .resolve(alias.range.to_ms + 333)
+        .unwrap();
+        let key = (PrincipalScope::All, alias.preset().unwrap());
+        let first = cache
+            .get(key.clone(), false, async { Ok(cached_fixture()) })
+            .await
+            .unwrap();
+        assert_eq!(first.view(&alias)["window"], "1d");
+        let second = cache
+            .get((PrincipalScope::All, gui.preset().unwrap()), false, async {
+                panic!("preset alias must share observation")
+            })
+            .await
+            .unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+        let report = second.view(&gui);
+        assert_eq!(report["window"], "24h");
+        assert_eq!(report["resolved_query"]["window"]["window"], "24h");
+        assert_eq!(report["resolved_query"]["window"]["canonical"], "24h");
+        assert_eq!(report["to_ms"], first.range.to_ms);
+        assert!(
+            report["slo_rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|row| row["trend"].as_array().unwrap().len() <= 12)
+        );
+        assert_eq!(cache.entries.lock().len(), 1);
+        for raw in ["2h", "13d", "25d", "30d"] {
+            assert!(
+                resolve(OverviewQuery {
+                    window: Some(raw.into()),
+                    ..Default::default()
+                })
+                .preset()
+                .is_none()
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn analytical_admission_burst_refill_scope_and_bounded_permit_wait() {
+        let cache = ObservabilityOverviewCache::new();
+        let scope = PrincipalScope::Product("a".into());
+        for _ in 0..4 {
+            drop(cache.admit(&scope, false).await.unwrap());
+        }
+        assert_eq!(
+            cache.admit(&scope, false).await.unwrap_err(),
+            ReadError::Busy
+        );
+        drop(
+            cache
+                .admit(&PrincipalScope::Product("b".into()), false)
+                .await
+                .unwrap(),
+        );
+        tokio::time::advance(Duration::from_millis(999)).await;
+        assert_eq!(
+            cache.admit(&scope, false).await.unwrap_err(),
+            ReadError::Busy
+        );
+        tokio::time::advance(Duration::from_millis(1)).await;
+        drop(cache.admit(&scope, false).await.unwrap());
+        let held = cache.readers.clone().acquire_many_owned(2).await.unwrap();
+        let start = tokio::time::Instant::now();
+        assert_eq!(
+            cache.admit(&PrincipalScope::All, false).await.unwrap_err(),
+            ReadError::Busy
+        );
+        assert_eq!(start.elapsed(), PERMIT_WAIT);
+        let (result, ()) = tokio::join!(cache.admit(&PrincipalScope::All, false), async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            drop(held);
+        });
+        assert!(result.is_ok());
+        assert_eq!(start.elapsed(), PERMIT_WAIT + Duration::from_millis(500));
+    }
+
+    #[test]
+    fn analytical_hour_cache_io_is_unlocked_and_request_budgets_and_generation_are_shared() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteStore::open(dir.path().join("performance"), true).unwrap();
+        let summary = store.summary().unwrap();
+        let now = 40 * DAY_MS + HOUR_MS;
+        let range = range(now - 30 * DAY_MS, now);
+        let cache = Mutex::new(HourCache::default());
+        let mut calls = 0;
+        let mut scan = ScanBudget::new();
+        let first = window_evidence(
+            &cache,
+            &range,
+            now,
+            &summary,
+            &mut scan,
+            |slices, budget| {
+                assert!(
+                    cache.try_lock().is_some(),
+                    "no cache lock during SQLite I/O"
+                );
+                calls += 1;
+                assert_eq!(budget.remaining_points, WINDOW_POINTS - calls + 1);
+                budget.remaining_points -= 1;
+                Ok(vec![Evidence::default(); slices.len()])
+            },
+        )
+        .unwrap();
+        assert!(calls > 7);
+        assert!(
+            first
+                .pending
+                .iter()
+                .all(|(hour, _)| *hour >= now - 7 * DAY_MS)
+        );
+        let other = window_evidence(
+            &cache,
+            &range,
+            now,
+            &summary,
+            &mut ScanBudget::new(),
+            |slices, _| Ok(vec![Evidence::default(); slices.len()]),
+        )
+        .unwrap();
+        assert_eq!(first.revision, other.revision);
+        let mut guard = cache.lock();
+        let expected = first.pending.len();
+        for (hour, evidence) in first.pending {
+            guard.put(first.revision, hour, evidence);
+        }
+        for (hour, evidence) in other.pending {
+            guard.put(other.revision, hour, evidence);
+        }
+        assert_eq!(guard.entries.len(), expected);
+        guard.put(
+            other.revision,
+            now - 8 * DAY_MS,
+            Arc::new(Evidence::default()),
+        );
+        assert_eq!(guard.entries.len(), expected);
+        let mut changed = summary.clone();
+        changed.expired_records += 1;
+        guard.prepare(&changed, now);
+        guard.put(
+            first.revision,
+            now - 2 * HOUR_MS,
+            Arc::new(Evidence::default()),
+        );
+        assert!(guard.entries.is_empty());
+        drop(guard);
+        // Exhaust either budget during the first read. No subsequent slice
+        // or day gets a fresh allowance.
+        for points in [true, false] {
+            let mut budget = ScanBudget::new();
+            let mut calls = 0;
+            let evidence = window_evidence(
+                &cache,
+                &range,
+                now,
+                &changed,
+                &mut budget,
+                |slices, budget| {
+                    calls += 1;
+                    if points {
+                        budget.remaining_points = 0;
+                    } else {
+                        budget.deadline = Instant::now();
+                    }
+                    Ok(vec![Evidence::default(); slices.len()])
+                },
+            )
+            .unwrap();
+            assert_eq!(calls, 1);
+            assert!(evidence.results.last().unwrap().truncated);
+        }
+    }
+
+    #[test]
+    fn analytical_sqlite_slice_reads_cannot_overshoot_the_remaining_point_budget() {
+        let fixture = fixture();
+        let from = fixture["from_ms"].as_i64().unwrap();
+        let now = fixture["to_ms"].as_i64().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteStore::open(dir.path().join("performance"), true).unwrap();
+        let entries = fixture["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| retained_fixture_entry(row, row["observed_ms"].as_i64().unwrap()))
+            .collect::<Vec<_>>();
+        store.append(&entries, now).unwrap();
+        let mut budget = ScanBudget::new();
+        budget.remaining_points = 3;
+        let evidence = read_slices(&store, &slices(from, now, now), &mut budget).unwrap();
+        assert_eq!(budget.remaining_points, 0);
+        assert!(
+            evidence
+                .iter()
+                .map(|slice| slice.points.len())
+                .sum::<usize>()
+                <= 3
+        );
+        assert!(evidence.iter().all(|slice| {
+            slice
+                .common_issues
+                .contains("window_record_budget_exhausted")
+        }));
+    }
+
+    #[tokio::test]
+    async fn analytical_historical_incidents_report_the_bounded_ledger_floor_separately() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::connect("sqlite::memory:", dir.path().to_owned())
+            .await
+            .unwrap();
+        store.migrate().await.unwrap();
+        let mut data = cached_fixture();
+        for i in 0..202 {
+            let at = data.range.to_ms + i * HOUR_MS;
+            store
+                .upsert_runtime_incident(&crate::store::RuntimeIncidentWrite {
+                    id: format!("fixture-{i}"),
+                    occurred_at_ms: at,
+                    source: "controller".into(),
+                    classification: "fixture".into(),
+                    severity: "error".into(),
+                    state: "active".into(),
+                    summary: "historical incident".into(),
+                    fingerprint: format!("fixture-{i}"),
+                    session_id: None,
+                    client_id: None,
+                    machine_id: None,
+                    trace_id: None,
+                    build: None,
+                    evidence_start_ms: at,
+                    evidence_end_ms: at,
+                    detail: json!({}),
+                })
+                .await
+                .unwrap();
+        }
+        let incidents = store.runtime_incidents(201).await.unwrap();
+        assert!(incidents.last().unwrap().occurred_at_ms > data.range.to_ms);
+        project_runtime_incidents(&mut data, incidents, &PrincipalScope::All, &Hub::new());
+        let report = data.view(&resolve(OverviewQuery::default()));
+        assert_eq!(report["runtime_incidents_truncated"], true);
+        assert_eq!(report["runtime_incidents"], json!([]));
+        assert_eq!(report["local_query_complete"], true);
+        assert_eq!(report["issues"], json!([]));
     }
 }
