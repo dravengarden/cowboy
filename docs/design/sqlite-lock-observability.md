@@ -1,6 +1,6 @@
 # SQLite lock observability (`sqlite-observe`)
 
-Status: design rev 2 (after design review round 1), phase 1 (observe only).
+Status: design rev 3 (after design review rounds 1–2), phase 1 (observe only).
 Owner: Matrix Controller store.
 
 ## Problem
@@ -136,18 +136,39 @@ spanned Rust `.await`s or pool waits, not SQL work.
 
 ### Busy failures and slow reads
 
-`TRACE_PROFILE` reads `sqlite3_extended_errcode(db)`; `SQLITE_BUSY`,
-`SQLITE_BUSY_SNAPSHOT` (deferred read→write upgrade, which bypasses the busy
-handler) and `SQLITE_BUSY_TIMEOUT` are counted per fingerprint. Any statement
-with `exec > 1 s` (including read-only `SELECT`s) produces an outlier record,
-so disabling sqlx's slow-statement log loses nothing.
+`sqlite3_extended_errcode(db)` cannot be used inside `TRACE_PROFILE`: SQLite
+runs the profile callback before it transfers the statement's result into
+`db->errCode`. Instead:
+
+- The busy handler sets a per-connection `busy_timed_out` flag when it gives
+  up (returns 0). `TRACE_PROFILE` reads and clears it: it counts
+  `busy_timeout` for the statement's fingerprint and skips the autocommit-hold
+  branch, so a timed-out autocommit write never records a hold.
+- `SQLITE_BUSY` and `SQLITE_BUSY_SNAPSHOT` that bypass the busy handler
+  (deferred read→write upgrade) are counted where sqlx surfaces them: a store
+  helper `sqlite_observe::observe_error(&sqlx::Error)` maps the
+  `SqliteError` extended code (5 → `busy`, 517 → `busy_snapshot`) into the
+  same counter. It is called from the main store's error conversion path, so
+  every failed query is covered without per-call-site edits.
+
+Any statement with `exec > 1 s` (including read-only `SELECT`s) produces an
+outlier record, so disabling sqlx's slow-statement log loses nothing.
 
 ### Holder slot
 
-One slot per database file: three `AtomicU64` (conn id, fingerprint,
-start ns) written under a seqlock (`AtomicU64` sequence, odd while writing);
-readers retry on torn reads. Publishing happens only from the connection that
-confirmed `SQLITE_TXN_WRITE`, so at most one writer owns it.
+One slot per database file: an `AtomicU64 seq` plus three `AtomicU64` fields
+(conn id, fingerprint, start ns). Publish and clear can race (a previous
+holder clears after SQLite already released the lock while the next writer
+publishes), so writers are serialised on `seq` itself:
+
+- Writer (publish or clear): loop `seq.compare_exchange_weak(s, s + 1,
+  Acquire, Relaxed)` only while `s` is even (spin while odd; the critical
+  section is a few stores). Inside, publish writes all fields; clear first
+  re-checks `conn_id == self` and zeroes only if it still owns the slot. Then
+  `seq.store(s + 2, Release)`.
+- Reader (busy handler): read `seq` (Acquire), fields, `seq` again; retry if
+  odd or changed, at most 8 attempts, then record holder "unknown". Readers
+  never spin unboundedly.
 
 ## Attribution
 
@@ -273,7 +294,10 @@ outlier records ≤ 500/day and ≤ 30/min (≈ 0.4 MiB). Worst case ≈ 4 MiB/d
   - a waiter on a second connection records wait ≈ holder's remaining time
     and names the holder; a waiter that fails with `SQLITE_BUSY` is counted
     and never becomes a holder;
-  - `SQLITE_BUSY_SNAPSHOT` is counted;
+  - `SQLITE_BUSY_SNAPSHOT` (via `observe_error`) and busy timeouts (via the
+    handler flag) are counted; a timed-out autocommit write records no hold;
+  - holder slot: concurrent publish/clear stress test never yields a torn or
+    stale holder and readers give up after 8 attempts;
   - idle-in-transaction (sleep between statements) is reported as `idle_ms`;
   - closing connections with an open transaction never touches freed state
     (stress test closing 1 000 connections mid-transaction);
@@ -292,7 +316,7 @@ covered by the tests above. If `after_connect` instrumentation fails, the
 connection keeps sqlx's normal `busy_timeout` and is counted as unobserved.
 Observe one day of production traffic, then choose phase 2.
 
-## Decisions from review round 1
+## Decisions from review rounds 1–2
 
 - No `sqlite3_wal_hook` (it would displace SQLite's auto-checkpoint hook);
   WAL size is sampled from the filesystem.
@@ -301,3 +325,8 @@ Observe one day of production traffic, then choose phase 2.
 - No pointer-keyed fingerprint cache.
 - Origins propagate via tracing spans, not task-locals.
 - No VictoriaMetrics or `clio serve` egress in phase 1.
+- Busy errors are not read from `sqlite3_extended_errcode` inside the
+  profile callback; timeouts use a handler flag, other busy codes use
+  `observe_error` on sqlx errors.
+- The holder slot uses CAS-acquired writers on the seqlock sequence and
+  bounded reader retries.
