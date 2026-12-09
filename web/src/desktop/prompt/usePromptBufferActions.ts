@@ -7,6 +7,9 @@ import type { Delivery } from "../../protocol";
 import { getConfirmedQueueEditHold } from "../../queueEditingHold";
 import {
   activateDraft,
+  confirmedPending,
+  moveDraft,
+  queuedToDraft,
   currentTurnPrompt,
   notify,
   pauseQueueConfirmed,
@@ -16,7 +19,7 @@ import {
   wrapUpQueued,
   type QueuedMessage,
 } from "../../store";
-import { rt } from "../../store/state";
+import { rt, waitForState } from "../../store/state";
 import { sameQueuedContent } from "../../store/types";
 import type { DesktopPendingBufferHandle } from "../DesktopPendingBufferEditor";
 import {
@@ -25,7 +28,14 @@ import {
   type PinnedDeliverySource,
   useDesktopBufferActions,
 } from "../useDesktopBufferActions";
+import { writableSession } from "../tiling/stageModel";
 import { desktopCompositionActive } from "../commands/keyIntent";
+import {
+  destinationUnavailable,
+  deliveryCaption,
+  requestPromptDelivery,
+  usePromptDestination,
+} from "./nonMainSend";
 import type { PromptDeliveryRequest } from "./usePromptSendController";
 
 export interface V4NewPromptCallbacks extends NewPromptCallbacks {
@@ -187,6 +197,58 @@ export async function deliverDraftRow(
   return true;
 }
 
+/** Move the original row, never copy/send/delete. A queued row first becomes
+ * a durable draft. Confirm both ends of the existing move before activating
+ * it; an uncertain or changed row remains parked instead of being resent. */
+export async function retargetStagedPrompt(
+  from: string,
+  to: string,
+  kind: "queued" | "draft",
+  row: QueuedMessage,
+  mode: StagedDeliveryChoice,
+  target: DeliveryTarget | undefined,
+  checkpoint: boolean,
+): Promise<void> {
+  const matches = (item: QueuedMessage) =>
+    item.id === row.id && item.cmid === row.cmid && !item.schedule && sameQueuedContent(item, row);
+  const read = (id: string) => confirmedPending(id)?.drafts.find(matches) ?? null;
+  if (mode === "steer" || mode === "wrap_up") {
+    target = await validateStagedTurn(
+      to,
+      "draft",
+      mode,
+      target ?? (await readDeliveryOptionsRetrying(to)).target ?? undefined,
+      checkpoint,
+    );
+  }
+  const source = confirmedPending(from);
+  if (!(kind === "queued" ? source?.queue : source?.drafts)?.some(matches))
+    throw new Error("The original message changed. Review it again.");
+  if (kind === "queued") {
+    await queuedToDraft(from, row.id);
+    await waitForState(() => !!read(from), "Park queued prompt before moving");
+  }
+  if (
+    !read(from) ||
+    destinationUnavailable(
+      rt.state.sessionsById.get(to),
+      writableSession(rt.state.sessionsById.get(to)),
+    )
+  )
+    throw new Error("The destination or original message is no longer available.");
+  moveDraft(from, row.id, to);
+  await waitForState(() => !!read(to) && !read(from), "Confirm prompt moved to Main");
+  if (
+    destinationUnavailable(
+      rt.state.sessionsById.get(to),
+      writableSession(rt.state.sessionsById.get(to)),
+    )
+  )
+    throw new Error("Main is unavailable; the message is saved in Main's Drafts.");
+  if (!(await deliverDraftRow(to, () => read(to), mode, target, checkpoint)))
+    throw new Error("The moved draft changed. Review it in Main's Drafts.");
+}
+
 /** Resolve admission against the exact turn (captured before saving a
  * pending edit); do not steer or wrap up into a subsequent worker/turn. */
 export async function validateStagedTurn(
@@ -314,13 +376,9 @@ export function v4ToolbarPresentation(
   };
 }
 
-export function usePromptBufferActions(
-  args: DesktopBufferActionsArgs & { newPrompt: V4NewPromptCallbacks },
-) {
-  const base = useDesktopBufferActions(args);
-  const { activeBuffer, newPrompt, pendingRef, sendButtonRef, closingRef } = args;
-  const [picker, setPicker] = useState<PickerSource | null>(null);
-  const [discard, setDiscard] = useState<DesktopPendingBufferHandle | null>(null);
+function useBufferDelivery(args: DesktopBufferActionsArgs & { newPrompt: V4NewPromptCallbacks }) {
+  const destination = usePromptDestination();
+  const { activeBuffer, newPrompt, closingRef } = args;
   const [delivering, setDelivering] = useState(false);
   const mounted = useRef(false);
   useLayoutEffect(() => {
@@ -360,34 +418,101 @@ export function usePromptBufferActions(
     const cached = cachedDeliveryOptions(args.sessionId)?.target ?? undefined;
     // Capture payload AND the last known target before the first await. If no
     // policy has arrived yet, read once immediately rather than after saving.
-    const targetPromise =
-      mode === "steer" || mode === "wrap_up"
-        ? (target ??
-          cached ??
-          readDeliveryOptionsRetrying(args.sessionId).then(
-            (options) => options.target ?? undefined,
-          ))
-        : undefined;
-    closingRef.current = true;
-    setDelivering(true);
-    void Promise.resolve(targetPromise)
-      .then((capturedTarget) =>
-        deliverCapturedRow(args, capture, mode, capturedTarget, nextCheckpoint),
-      )
-      .then((accepted) => {
-        if (accepted && mounted.current && stillOwnsPending(args, capture)) {
-          capture.handle.discard();
-          args.onCloseBuffer();
-        }
-      })
-      .catch((error: unknown) =>
-        notify(error instanceof Error ? error.message : "Delivery failed."),
-      )
-      .finally(() => {
-        closingRef.current = false;
-        if (mounted.current) setDelivering(false);
-      });
+    const commit = () => {
+      const targetPromise =
+        mode === "steer" || mode === "wrap_up"
+          ? (target ??
+            cached ??
+            readDeliveryOptionsRetrying(args.sessionId).then(
+              (options) => options.target ?? undefined,
+            ))
+          : undefined;
+      closingRef.current = true;
+      setDelivering(true);
+      void Promise.resolve(targetPromise)
+        .then((capturedTarget) =>
+          deliverCapturedRow(args, capture, mode, capturedTarget, nextCheckpoint),
+        )
+        .then((accepted) => {
+          if (accepted && mounted.current && stillOwnsPending(args, capture)) {
+            capture.handle.discard();
+            args.onCloseBuffer();
+          }
+        })
+        .catch((error: unknown) =>
+          notify(error instanceof Error ? error.message : "Delivery failed."),
+        )
+        .finally(() => {
+          closingRef.current = false;
+          if (mounted.current) setDelivering(false);
+        });
+    };
+    const caret = capture.handle.editor()?.getSelection();
+    const mainTarget = destination
+      ? (cachedDeliveryOptions(destination.main.id)?.target ?? undefined)
+      : undefined;
+    const sendMain = (id: string) => {
+      closingRef.current = true;
+      setDelivering(true);
+      void saveCapturedRow(args, capture)
+        .then(async (row) => {
+          if (!row || !stillOwnsPending(args, capture)) return;
+          await retargetStagedPrompt(
+            args.sessionId,
+            id,
+            capture.kind,
+            {
+              ...row,
+              text: capture.text.trimEnd(),
+              attachments: capture.attachments,
+            },
+            mode,
+            mainTarget,
+            nextCheckpoint,
+          );
+          if (mounted.current && stillOwnsPending(args, capture)) {
+            capture.handle.discard();
+            args.onCloseBuffer();
+            destination?.retargetMain?.();
+          }
+        })
+        .catch((error: unknown) =>
+          notify(error instanceof Error ? error.message : "Delivery failed."),
+        )
+        .finally(() => {
+          closingRef.current = false;
+          if (mounted.current) setDelivering(false);
+        });
+    };
+    requestPromptDelivery(destination, {
+      sessionId: args.sessionId,
+      text: capture.text,
+      attachmentCount: capture.attachments.length,
+      mode:
+        capture.kind === "queued" && mode === "back"
+          ? "Keep queue position"
+          : deliveryCaption(mode, nextCheckpoint),
+      valid: () => mounted.current && !closingRef.current && stillOwnsPending(args, capture),
+      send: commit,
+      sendMain,
+      cancel: () =>
+        requestAnimationFrame(() => {
+          if (caret && stillOwnsPending(args, capture))
+            capture.handle.editor()?.focusSelection(caret);
+        }),
+    });
   };
+  return { run, delivering };
+}
+
+export function usePromptBufferActions(
+  args: DesktopBufferActionsArgs & { newPrompt: V4NewPromptCallbacks },
+) {
+  const base = useDesktopBufferActions(args);
+  const { activeBuffer, newPrompt, pendingRef, sendButtonRef, closingRef } = args;
+  const [picker, setPicker] = useState<PickerSource | null>(null);
+  const [discard, setDiscard] = useState<DesktopPendingBufferHandle | null>(null);
+  const { run, delivering } = useBufferDelivery(args);
   const handleForce = (): void => {
     if (closingRef.current || desktopCompositionActive()) return;
     if (activeBuffer.kind === "new" && (!newPrompt.sendable || newPrompt.pending)) return;

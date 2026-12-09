@@ -1,5 +1,5 @@
 import { Box, Modal } from "@mui/material";
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect, useRef } from "react";
 import { Action, KeyScope, ModalLayer, Overlay, Text, uiSize } from "../../ui";
 import { usePromptConfirmKeys, type RepeatConfirm } from "./usePromptConfirmKeys";
 
@@ -13,15 +13,31 @@ export interface PromptConfirmation {
   label: string;
   repeat?: RepeatConfirm | undefined;
   danger?: boolean | undefined;
+  disabledReason?: string | undefined;
+  focusPrimary?: boolean | undefined;
   onConfirm: () => void;
   onCancel: () => void;
-  alternative?: { label: string; run: () => void; shortcut: string } | undefined;
+  alternative?:
+    | { label: string; run: () => void; shortcut: string; disabledReason?: string | undefined }
+    | undefined;
 }
 
 /** One close affordance, no duplicate Cancel or Enter hints. Use a viewport
  * portal: the Prompt pane may be clipped, narrow or underneath another tile. */
 export function PromptConfirmModal(props: PromptConfirmation): React.JSX.Element {
-  const keys = usePromptConfirmKeys(props);
+  const primary = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!props.focusPrimary) return;
+    // The portal and Modal's own autofocus mount after the parent effect.
+    const frame = requestAnimationFrame(() => primary.current?.querySelector("button")?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [props.focusPrimary]);
+  const keys = usePromptConfirmKeys({
+    ...props,
+    onConfirm: () => {
+      if (!props.disabledReason) props.onConfirm();
+    },
+  });
   return (
     <PromptModalRoot onDismiss={props.onCancel} nodeRef={keys}>
       <Overlay
@@ -32,21 +48,27 @@ export function PromptConfirmModal(props: PromptConfirmation): React.JSX.Element
         footer={
           <>
             {props.alternative && (
-              <Action
-                variant="secondary"
-                shortcut={props.alternative.shortcut}
-                onClick={props.alternative.run}
-              >
-                {props.alternative.label}
-              </Action>
+              <Box title={props.alternative.disabledReason}>
+                <Action
+                  disabled={Boolean(props.alternative.disabledReason)}
+                  variant="secondary"
+                  shortcut={props.alternative.shortcut}
+                  onClick={props.alternative.run}
+                >
+                  {props.alternative.label}
+                </Action>
+              </Box>
             )}
-            <Action
-              variant={props.danger ? "danger" : "primary"}
-              shortcut="⌘↵"
-              onClick={props.onConfirm}
-            >
-              {props.label}
-            </Action>
+            <Box title={props.disabledReason} ref={primary}>
+              <Action
+                disabled={Boolean(props.disabledReason)}
+                variant={props.danger ? "danger" : "primary"}
+                shortcut="⌘↵"
+                onClick={props.onConfirm}
+              >
+                {props.label}
+              </Action>
+            </Box>
           </>
         }
       >
