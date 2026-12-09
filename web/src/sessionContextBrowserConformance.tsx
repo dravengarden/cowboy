@@ -1072,8 +1072,14 @@ export async function runSessionContextBrowserConformance(
         !context.next_agent && context.revision === context.applied_revision,
         `${mode}: removing a selection undoes it at once`,
       );
+      // The fixture's server has already updated, but the rendered context
+      // may still be on the previous revision. Wait for the announced cue
+      // to settle in both directions before opening a revision-bound form.
+      const linkedCue = () => container.querySelector('[data-session-context-cue="pending_links"]');
+      await until(() => !linkedCue());
       option("API decisions").click();
       await until(() => context.sources.length === 1);
+      await until(() => Boolean(linkedCue()));
       await closeChoices(desktop);
       const surfaceEvents: string[] = [];
       const recordSurface = (event: Event) => surfaceEvents.push(event.type);
