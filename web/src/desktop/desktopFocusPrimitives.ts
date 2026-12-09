@@ -110,13 +110,59 @@ export const TRANSCRIPT_INLINE_FOCUS_SURFACE_SX = {
   },
 } as const;
 
+const TRANSCRIPT_FOCUS_SURFACE = ":is([data-transcript-focus-surface], [data-transcript-message-body])";
+
+function transcriptSurfacePaintSx(active: boolean): Record<string, unknown> {
+  return {
+    ...uiFocusItemSx(true, active),
+    // Cards have a loading sweep (::after, zIndex 0) and content above it.
+    // An inset shadow on their background can disappear behind either.
+    // Move the same paint onto the card's own inward overlay above both;
+    // don't change clipping, status animation, hit testing or geometry.
+    "&[data-transcript-focus-surface]": {
+      ...uiFocusItemSx(true, false),
+      position: "relative",
+      "&::before": {
+        content: '""',
+        position: "absolute",
+        inset: 0,
+        boxSizing: "border-box",
+        borderRadius: "inherit",
+        pointerEvents: "none",
+        zIndex: 2,
+        ...uiFocusItemSx(true, active),
+      },
+    },
+  };
+}
+
+/** Reader-marked items (`data-reader-focused-message`) use the same clip-safe
+ * visual-surface paint as DOM-focused transcript rows, never boxing the padded
+ * row wrapper or painting a background wash across inter-row whitespace. */
+export function transcriptReaderCursorSx(active: boolean): Record<string, unknown> {
+  const surface = TRANSCRIPT_FOCUS_SURFACE;
+  const rowWithSurface = `&& [data-reader-focused-message="true"]:has(${surface})`;
+  return {
+    [`&& [data-reader-focused-message="true"]:not(:has(${surface}))`]: {
+      ...uiFocusItemSx(true, active),
+      borderRadius: `${UI_RADIUS.control}px`,
+    },
+    [rowWithSurface]: {
+      outline: "none",
+      boxShadow: "none",
+      bgcolor: "transparent",
+    },
+    [`${rowWithSurface} ${surface}`]: transcriptSurfacePaintSx(active),
+  };
+}
+
 function transcriptItemFocusSx() {
-  const surface = ":is([data-transcript-focus-surface], [data-transcript-message-body])";
+  const surface = TRANSCRIPT_FOCUS_SURFACE;
   const itemWithSurface = `[data-desktop-item]:has(${surface})`;
   const focusedItem = `& [data-desktop-region='conversation.transcript'][data-desktop-focused='true'] ${itemWithSurface}:is(:focus, :focus-visible)`;
   const keyboardItem = `& ${itemWithSurface}:focus-visible`;
   const activeTranscriptItem =
-    "[data-desktop-transcript-scroller] [data-desktop-item]:is(:focus, :focus-visible)";
+    "[data-desktop-transcript-scroller] [data-desktop-item]:is(:focus, :focus-visible, [data-reader-focused-message='true'])";
   return {
     // Even records without a dedicated surface must fit within the scrollport.
     [`& [data-desktop-transcript-scroller] [data-desktop-item]:not(:has(${surface})):is(:focus, :focus-visible)`]: {
@@ -130,27 +176,7 @@ function transcriptItemFocusSx() {
       boxShadow: "none",
       bgcolor: "transparent",
     },
-    [`${focusedItem} ${surface}, ${keyboardItem} ${surface}`]: {
-      ...uiFocusItemSx(true),
-      // Cards have a loading sweep (::after, zIndex 0) and content above it.
-      // An inset shadow on their background can disappear behind either.
-      // Move the same paint onto the card's own inward overlay above both;
-      // don't change clipping, status animation, hit testing or geometry.
-      "&[data-transcript-focus-surface]": {
-        ...uiFocusItemSx(true, false),
-        position: "relative",
-        "&::before": {
-          content: '""',
-          position: "absolute",
-          inset: 0,
-          boxSizing: "border-box",
-          borderRadius: "inherit",
-          pointerEvents: "none",
-          zIndex: 2,
-          ...uiFocusItemSx(true),
-        },
-      },
-    },
+    [`${focusedItem} ${surface}, ${keyboardItem} ${surface}`]: transcriptSurfacePaintSx(true),
     // Soften the outer Conversation pane perimeter while an inner transcript
     // item owns focus so a full-width assistant card never shows two competing
     // bright focus frames 8px apart.
