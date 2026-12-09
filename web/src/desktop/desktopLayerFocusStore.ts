@@ -132,11 +132,14 @@ function layerKind(element: Element): DesktopFocusLayerKind | null {
   return element.matches(".MuiModal-root, [data-ui-confirm-layer]") ? "modal" : "popup";
 }
 
-function visibleLayer(element: Element): boolean {
+export function visibleLayer(element: Element): boolean {
   // MUI marks covered dialogs aria-hidden, without closing them. Keep those
   // stack entries so exposing one restores its position rather than pushing it.
+  if (!element.isConnected) return false;
   if (element.closest("[hidden], .MuiModal-hidden, [data-ui-overlay-surface='mobile']"))
     return false;
+  const inline = (element as HTMLElement).style;
+  if (inline?.display === "none" || inline?.visibility === "hidden") return false;
   const style = getComputedStyle(element);
   return (
     style.visibility !== "hidden" &&
@@ -221,18 +224,22 @@ interface PaintSlot {
   applied?: string | undefined;
 }
 
-function restorePaintSlot(host: HTMLElement, slot: PaintSlot): void {
+type StyleWrite = (host: HTMLElement, write: () => void) => void;
+
+function restorePaintSlot(host: HTMLElement, slot: PaintSlot, write: StyleWrite): void {
   // Do not undo a concurrent application style change.
   if (slot.applied === undefined || host.style.zIndex !== slot.applied) return;
-  if (slot.original) host.style.setProperty("z-index", slot.original, slot.priority);
-  else host.style.removeProperty("z-index");
+  write(host, () => {
+    if (slot.original) host.style.setProperty("z-index", slot.original, slot.priority);
+    else host.style.removeProperty("z-index");
+  });
 }
 
 /** MUI Dialog and Popover use different z-index bands; a ChoiceMenu's
  * Popper otherwise sits behind a modal that opened it. The same stack now
  * projects paint order onto independent portal hosts as well. A host shared
  * by nested inline layers takes the highest of their stack slots. */
-function layerPaintProjection(doc: Document) {
+function layerPaintProjection(doc: Document, write: StyleWrite) {
   const saved = new Map<HTMLElement, PaintSlot>();
   const style = doc.documentElement.style;
   const previousTop = style.getPropertyValue(TOP_Z_PROPERTY);
@@ -247,7 +254,7 @@ function layerPaintProjection(doc: Document) {
     }
     for (const [host, slot] of saved) {
       if (!hosts.has(host)) {
-        restorePaintSlot(host, slot);
+        restorePaintSlot(host, slot, write);
         saved.delete(host);
       }
     }
@@ -265,23 +272,68 @@ function layerPaintProjection(doc: Document) {
     for (const host of hosts) {
       const slot = saved.get(host)!;
       const next = String(++z);
-      if (host.style.zIndex !== next) host.style.setProperty("z-index", next);
+      if (host.style.zIndex !== next) write(host, () => host.style.setProperty("z-index", next));
       slot.applied = next;
     }
     const top = hosts.size > 0 ? String(z) : previousTop;
     if (style.getPropertyValue(TOP_Z_PROPERTY) !== top) {
-      if (top) style.setProperty(TOP_Z_PROPERTY, top);
-      else style.removeProperty(TOP_Z_PROPERTY);
+      write(doc.documentElement, () => {
+        if (top) style.setProperty(TOP_Z_PROPERTY, top);
+        else style.removeProperty(TOP_Z_PROPERTY);
+      });
     }
   };
   return {
     sync,
     dispose() {
-      for (const [host, slot] of saved) restorePaintSlot(host, slot);
+      for (const [host, slot] of saved) restorePaintSlot(host, slot, write);
       if (previousTop) style.setProperty(TOP_Z_PROPERTY, previousTop);
       else style.removeProperty(TOP_Z_PROPERTY);
     },
   };
+}
+
+/** Only discard the record for a projection's own style write. Preserve
+ * queued application changes, including changes made by synchronous listeners. */
+export function projectedStyleWriter(
+  observer: Pick<MutationObserver, "takeRecords">,
+  pending: MutationRecord[],
+): StyleWrite {
+  return (host, write) => {
+    pending.push(...observer.takeRecords());
+    write();
+    let own = true;
+    for (const record of observer.takeRecords()) {
+      if (own && record.target === host && record.attributeName === "style") own = false;
+      else pending.push(record);
+    }
+  };
+}
+
+export function relevantLayerMutation(
+  doc: Document,
+  candidates: readonly Element[],
+  record: MutationRecord,
+): boolean {
+  if (record.type === "childList") {
+    return [...record.addedNodes, ...record.removedNodes].some(containsLayer);
+  }
+  const target = record.target as Element;
+  const attribute = record.attributeName;
+  if (attribute === "data-desktop-leader") return target === doc.documentElement;
+  // Root theme variables and body scroll-lock styles do not change the
+  // layer stack. Explicit hidden still needs to propagate to descendants.
+  if (
+    (target === doc.documentElement || target === doc.body) &&
+    (attribute === "class" || attribute === "style")
+  )
+    return false;
+  return (
+    target.matches(LAYER_SELECTOR + ", " + LEADER_MENU_SELECTOR) ||
+    candidates.includes(target) ||
+    ((attribute === "hidden" || attribute === "class" || attribute === "style") &&
+      candidates.some((layer) => target.contains(layer)))
+  );
 }
 
 /** One observer for Desktop, including legacy MUI menus and the router's
@@ -289,7 +341,15 @@ function layerPaintProjection(doc: Document) {
  * Ignore ordinary transcript/text mutations and observe only layer changes. */
 function observeDomLayers(doc: Document): () => void {
   let candidates: Element[] = [];
-  const paint = layerPaintProjection(doc);
+  const pending: MutationRecord[] = [];
+  const observer = new MutationObserver((records) => {
+    pending.push(...records);
+    while (pending.length) {
+      const batch = pending.splice(0);
+      if (batch.some((record) => relevantLayerMutation(doc, candidates, record))) sync();
+    }
+  });
+  const paint = layerPaintProjection(doc, projectedStyleWriter(observer, pending));
   const sync = (): void => {
     candidates = [...doc.querySelectorAll(LAYER_SELECTOR)];
     const layers = readDomLayers(doc, candidates);
@@ -297,22 +357,6 @@ function observeDomLayers(doc: Document): () => void {
     paint.sync(layers);
   };
   sync();
-  const observer = new MutationObserver((records) => {
-    if (
-      records.some((record) => {
-        if (record.type === "childList") {
-          return [...record.addedNodes, ...record.removedNodes].some(containsLayer);
-        }
-        const target = record.target as Element;
-        return (
-          record.attributeName === "data-desktop-leader" ||
-          target.matches(LAYER_SELECTOR + ", " + LEADER_MENU_SELECTOR) ||
-          candidates.some((layer) => target.contains(layer))
-        );
-      })
-    )
-      sync();
-  });
   observer.observe(doc.documentElement, {
     subtree: true,
     childList: true,
