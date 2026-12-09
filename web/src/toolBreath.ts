@@ -20,7 +20,7 @@ const breath = keyframes`
 // avoids unregistered `color-mix()` CSS vars inside keyframes so iOS WebKit
 // interpolates running -> settled without discrete flashes or double-paints.
 const SURFACE_TRANSITION =
-  "background-color 320ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 320ms cubic-bezier(0.22, 1, 0.36, 1)";
+  "background-color 320ms cubic-bezier(0.22, 1, 0.36, 1), border-color 320ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 320ms cubic-bezier(0.22, 1, 0.36, 1)";
 
 /** The card's fill, plus its breathing while `running`. */
 export function toolBreathSx(running: boolean, theme: Theme) {
@@ -60,7 +60,13 @@ function cardShadow(
     : `${primaryShadow}, ${secondaryLightShadow}`;
 }
 
-/** Borderless tonal surface and smooth running sheen for collapsed tool cards.
+export function toolAdverseTone(status: string): "error" | "warning" | undefined {
+  if (status === "failed") return "error";
+  if (status === "interrupted" || status === "cancelled") return "warning";
+  return undefined;
+}
+
+/** Tonal surface and smooth running sheen for collapsed tool cards.
  *  Completed cards remain clean neutral paper (no green fill) so a tool-heavy
  *  transcript stays airy, while the unified trailing status slot carries
  *  loading / done / error / warning glyphs without horizontal shift. */
@@ -75,7 +81,8 @@ export function toolCardStatusSx(status: string, theme: Theme): Record<string, u
     "var(--cb-border-specular)",
   );
   const baseMotion = {
-    border: "none",
+    // Reserve the perimeter in every state; the header padding accounts for it.
+    border: "1px solid transparent",
     animation: "none",
     transition: SURFACE_TRANSITION,
     "@media (prefers-reduced-motion: reduce)": {
@@ -102,37 +109,21 @@ export function toolCardStatusSx(status: string, theme: Theme): Record<string, u
         transition: "none",
         bgcolor: runningSurface,
       },
-      "&::after": bottomEdgeLoadingSx(accent, accentLight, dark, { height: 11 }),
+      "&::after": {
+        ...bottomEdgeLoadingSx(accent, accentLight, dark, { height: 11 }),
+        animationDuration: "2.6s",
+      },
     };
   }
 
-  if (status === "failed") {
-    const tone = tokenVar("status.error.solid");
+  const adverse = toolAdverseTone(status);
+  if (adverse) {
     return {
       ...baseMotion,
-      bgcolor: `color-mix(in oklch, ${fill} ${dark ? 88 : 94.5}%, ${tone})`,
-      backgroundImage: `linear-gradient(135deg, ${cssTint(tone, dark ? 0.12 : 0.065)} 0%, transparent 74%)`,
-      boxShadow: cardShadow(
-        dark,
-        dark ? `0 1px 3px ${cssTint(shadeVar(theme.palette.mode), 0.28)}` : `0 1px 4px ${cssTint(tone, 0.14)}`,
-        "0 1px 2px color-mix(in oklch, var(--cb-text-primary) 4%, transparent)",
-        "var(--cb-border-specular)",
-      ),
-    };
-  }
-
-  if (status === "interrupted" || status === "cancelled") {
-    const tone = tokenVar("status.warning.solid");
-    return {
-      ...baseMotion,
-      bgcolor: `color-mix(in oklch, ${fill} ${dark ? 89 : 94.5}%, ${tone})`,
-      backgroundImage: `linear-gradient(135deg, ${cssTint(tone, dark ? 0.12 : 0.07)} 0%, transparent 74%)`,
-      boxShadow: cardShadow(
-        dark,
-        dark ? `0 1px 3px ${cssTint(shadeVar(theme.palette.mode), 0.28)}` : `0 1px 4px ${cssTint(tone, 0.14)}`,
-        "0 1px 2px color-mix(in oklch, var(--cb-text-primary) 4%, transparent)",
-        "var(--cb-border-specular)",
-      ),
+      bgcolor: tokenVar(`status.${adverse}.bg`),
+      borderColor: tokenVar(`status.${adverse}.border`),
+      backgroundImage: "none",
+      boxShadow: neutralShadow,
     };
   }
 
