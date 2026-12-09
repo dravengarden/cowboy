@@ -5,6 +5,7 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { splashLoadingCss } from "../components/app-shell/loading";
 import { EDITOR_PLUGIN_SANDBOX_BOOT, EDITOR_PLUGIN_SANDBOX_BOOT_ID } from "./src/editorPlugins/sandboxBoot";
+import { bootAssetPaths } from "./bootAssets";
 
 const webRoot = dirname(fileURLToPath(import.meta.url));
 
@@ -129,29 +130,17 @@ export default defineConfig({
       // The service worker promotes a freshly deployed shell only after the
       // assets it needs to paint are cached (web/public/sw.js). The document
       // names its entry and static preloads, but the app surfaces are lazy
-      // chunks, so list their static closure here for both surfaces.
+      // chunks (including Desktop's nested Cockpit and recovery identities),
+      // so list their static and CSS closure here for both surfaces.
       name: "cowboy-boot-assets",
       apply: "build",
       transformIndexHtml: {
         order: "post",
         handler(html, ctx): string {
           if (!ctx.bundle || !ctx.filename.endsWith("index.html")) return html;
-          const chunks = new Map<string, readonly string[]>();
-          for (const output of Object.values(ctx.bundle)) {
-            if (output.type === "chunk") chunks.set(output.fileName, output.imports);
-          }
-          const pending = [...chunks.keys()].filter((fileName) =>
-            /(?:^|\/)(?:MobileApp|DesktopApp)-/.test(fileName)
-          );
-          const closure = new Set<string>();
-          while (pending.length > 0) {
-            const fileName = pending.pop()!;
-            if (closure.has(fileName)) continue;
-            closure.add(fileName);
-            pending.push(...(chunks.get(fileName) ?? []));
-          }
-          if (closure.size === 0) return html;
-          const list = JSON.stringify([...closure].map((fileName) => `/${fileName}`).sort());
+          const assets = bootAssetPaths(Object.values(ctx.bundle).filter((output) => output.type === "chunk"));
+          if (assets.length === 0) return html;
+          const list = JSON.stringify(assets);
           return html.replace(
             "</head>",
             `<script type="application/json" id="cowboy-boot-assets">${list}</script></head>`,

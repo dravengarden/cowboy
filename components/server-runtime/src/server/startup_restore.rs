@@ -211,14 +211,14 @@ async fn load_required_lineage_edges(
 }
 
 /// What startup persistence produced: the Hub (warmed from the database when
-/// one is configured), the store with its write-behind writer and purge
-/// sweeper, and the admission fences restored before any of them run.
+/// one is configured), the store with its write-behind writer, and the
+/// admission fences restored before any background writers run. The purge
+/// sweeper starts separately after the listener has bound.
 pub struct Persistence {
     pub hub: Hub,
     pub store: Option<Store>,
     pub health: Option<Arc<PersistenceHealth>>,
     pub writer_task: Option<tokio::task::JoinHandle<()>>,
-    pub purge_task: Option<tokio::task::JoinHandle<()>>,
     pub session_id_floor: u64,
     pub plugin_lifecycle_fences: PluginLifecycleFences,
     pub telemetry_binding_fence: crate::telemetry_binding::LegacyFence,
@@ -448,22 +448,14 @@ pub async fn open_persistence(
         tokio::spawn(async move {
             run_turn_cache_backfill(backfill_store, backfill_shutdown).await;
         });
-        // Background sweeper: hard-delete sessions soft-deleted past the
-        // retention window, reclaiming their event storage.
-        runtime_health.set_purge_sweeper(true);
-        let purge_health = Arc::clone(runtime_health);
-        let purge_store = store.clone();
-        let purge_task = tokio::spawn(async move {
-            run_purge_sweeper(purge_store).await;
-            purge_health.set_purge_sweeper(false);
-            tracing::error!("purge sweeper exited unexpectedly");
-        });
+        // Capture live cache evidence from the first dispatch. Unlike
+        // retention/GC, this collector must not wait for the startup grace.
+        crate::store::cache_events::run(store.clone());
         Ok(Persistence {
             hub,
             store: Some(store),
             health: Some(health),
             writer_task: Some(writer_task),
-            purge_task: Some(purge_task),
             session_id_floor: 1, // Legacy Supervisor constructor argument.
             plugin_lifecycle_fences,
             telemetry_binding_fence,
@@ -480,7 +472,6 @@ pub async fn open_persistence(
             store: None,
             health: None,
             writer_task: None,
-            purge_task: None,
             session_id_floor: 1,
             plugin_lifecycle_fences,
             telemetry_binding_fence,

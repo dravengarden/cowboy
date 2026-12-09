@@ -92,8 +92,9 @@ export class AppErrorBoundary extends Component<{ children: ReactNode }, State> 
     const result = await rollbackToPreviousBuild();
     if (!result.ok) {
       // No cached predecessor. Fall back to the ordinary forward recovery,
-      // which at least retries the deployed build over the network.
-      await this.recover(false);
+      // which at least retries the deployed build over the network. Release
+      // the rollback's in-flight flag before entering the recovery owner.
+      this.setState({ recovering: false }, () => void this.recover(false));
       return;
     }
     markClientReloadIntent("update_crash_rollback", result.version);

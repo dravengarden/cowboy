@@ -405,13 +405,35 @@ mod clear_order_tests;
 pub const PURGE_RETENTION_DAYS: i64 = 3;
 pub const PROVIDER_USAGE_RETENTION_DAYS: i32 = 30;
 
+/// Artifact reference scans and incremental vacuum are housekeeping, not
+/// startup admission. Give reconnecting Machines and clients a full minute
+/// from listener binding before contending for the SQLite pool/write lock.
+fn purge_sweep_interval() -> tokio::time::Interval {
+    let first = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+    tokio::time::interval_at(first, std::time::Duration::from_secs(6 * 60 * 60))
+}
+
+/// Own the sweeper for the listening server's lifetime, including its initial
+/// grace. The scheduled task is healthy while waiting; no retention deadlines
+/// or store admission fences are changed.
+pub fn spawn_purge_sweeper(
+    store: Option<&Store>,
+    health: &Arc<RuntimeHealth>,
+) -> Option<tokio::task::JoinHandle<()>> {
+    let store = store?.clone();
+    health.set_purge_sweeper(true);
+    let health = Arc::clone(health);
+    Some(tokio::spawn(async move {
+        run_purge_sweeper(store).await;
+        health.set_purge_sweeper(false);
+        tracing::error!("purge sweeper exited unexpectedly");
+    }))
+}
+
 /// Periodically hard-delete sessions soft-deleted past [`PURGE_RETENTION_DAYS`],
-/// reclaiming their event storage. `interval` fires immediately on the first
-/// tick (clears any backlog accrued while the daemon was down), then every 6h.
-/// Errors are logged, never fatal.
+/// reclaiming their event storage. Errors are logged, never fatal.
 pub async fn run_purge_sweeper(store: Store) {
-    crate::store::cache_events::run(store.clone());
-    let mut tick = tokio::time::interval(std::time::Duration::from_secs(6 * 60 * 60));
+    let mut tick = purge_sweep_interval();
     loop {
         tick.tick().await;
         match store.purge_deleted(PURGE_RETENTION_DAYS).await {
@@ -454,6 +476,28 @@ pub async fn run_purge_sweeper(store: Store) {
             Ok(n) => tracing::info!(purged = n, "swept settled native conversation purge outbox"),
             Err(e) => tracing::warn!(error = %e, "native conversation purge outbox prune failed"),
         }
+    }
+}
+
+#[cfg(test)]
+mod purge_sweep_schedule_tests {
+    use super::purge_sweep_interval;
+    use std::time::Duration;
+
+    #[tokio::test(start_paused = true)]
+    async fn purge_waits_through_startup_grace_then_runs_every_six_hours() {
+        let started = tokio::time::Instant::now();
+        let mut tick = purge_sweep_interval();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(59), tick.tick())
+                .await
+                .is_err()
+        );
+        assert_eq!(tick.tick().await - started, Duration::from_secs(60));
+        assert_eq!(
+            tick.tick().await - started,
+            Duration::from_secs(60 + 6 * 60 * 60)
+        );
     }
 }
 

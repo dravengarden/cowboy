@@ -214,13 +214,6 @@ export function DesktopApp({
   const surface = useContext(SurfaceContext);
   const pointerDesktop = useMediaQuery("(pointer: fine) and (hover: hover)");
   const settingsShellOwnsThemeHost = surface ? surface.kind === "desktop" : pointerDesktop;
-  useEffect(() => {
-    (
-      globalThis as typeof globalThis & {
-        __cowboyDesktopBootReady?: () => void;
-      }
-    ).__cowboyDesktopBootReady?.();
-  }, []);
   useEffect(() => installDesktopNativeEscapeGuard(), []);
   return (
     <DesktopWorkspaceProvider>

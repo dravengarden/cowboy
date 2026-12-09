@@ -140,7 +140,8 @@ insert is kept (minus the NULs) instead of lost.
 ## Retention
 
 Deletes are **soft** (`deleted_at` stamp), so a mis-tap is recoverable. A
-**purge sweeper** (`run_purge_sweeper()`, every 6h) hard-deletes sessions past a
+**purge sweeper** (`run_purge_sweeper()`, first sweep 60s after the HTTP/WS
+listener binds, then every 6h) hard-deletes sessions past a
 3-day retention window. `/api/metrics` exposes storage/session/RSS values plus
 persistence queue, drop, and failed-batch counters.
 

@@ -62,10 +62,20 @@ class FakeCaches {
   }
 }
 
-function basic(body: string, status = 200): Response {
-  const response = new Response(body, { status, headers: { "content-type": "text/html; charset=utf-8" } });
+function basic(body: string, status = 200, mime = "text/html; charset=utf-8"): Response {
+  return asBasic(new Response(body, { status, headers: { "content-type": mime } }));
+}
+
+function asBasic(response: Response): Response {
+  // Real fetched responses and Cache Storage clones retain their basic type.
+  const clone = response.clone.bind(response);
   Object.defineProperty(response, "type", { value: "basic" });
+  Object.defineProperty(response, "clone", { value: () => asBasic(clone()) });
   return response;
+}
+
+function script(body: string, status = 200): Response {
+  return basic(body, status, "text/javascript");
 }
 
 function shellHtml(entry: string, boot: readonly string[]): string {
@@ -180,13 +190,14 @@ test("a cached shell answers a navigation while the network is still hanging", a
 test("the deployed shell is promoted only once its boot assets are cached", async () => {
   const worker = startWorker();
   await (await worker.caches.open(SHELL)).put("/", basic("old shell"));
-  const deployed = shellHtml("/assets/main-new.js", ["/assets/MobileApp-new.js"]);
+  const deployed = shellHtml("/assets/main-new.js", ["/assets/DesktopApp-new.js", "/assets/DesktopCockpitShell-new.js"]);
   let chunkReady = false;
   worker.network = (url) => {
     if (url === "/") return Promise.resolve(basic(deployed));
-    if (url === "/assets/main-new.js") return Promise.resolve(basic("entry"));
-    if (url === "/assets/MobileApp-new.js") {
-      return Promise.resolve(chunkReady ? basic("surface") : basic("missing", 404));
+    if (url === "/assets/main-new.js") return Promise.resolve(script("entry"));
+    if (url === "/assets/DesktopApp-new.js") return Promise.resolve(script("surface"));
+    if (url === "/assets/DesktopCockpitShell-new.js") {
+      return Promise.resolve(chunkReady ? script("cockpit") : basic("temporarily unavailable", 502));
     }
     return Promise.reject(new TypeError("unexpected " + url));
   };
@@ -204,11 +215,49 @@ test("the deployed shell is promoted only once its boot assets are cached", asyn
   await second.settled();
   assertEquals(await cachedText(worker.caches, SHELL, "/"), deployed);
   assertEquals(await cachedText(worker.caches, ASSETS, "/assets/main-new.js"), "entry");
-  assertEquals(await cachedText(worker.caches, ASSETS, "/assets/MobileApp-new.js"), "surface");
+  assertEquals(await cachedText(worker.caches, ASSETS, "/assets/DesktopApp-new.js"), "surface");
+  assertEquals(await cachedText(worker.caches, ASSETS, "/assets/DesktopCockpitShell-new.js"), "cockpit");
 
   // The launch after the deploy boots the new build entirely from cache.
   worker.network = () => new Promise(() => undefined);
   assertEquals(await (await worker.navigate("/").response).text(), deployed);
+});
+
+test("network-first recovery does not pin a shell with a missing or non-script cockpit", async () => {
+  const worker = startWorker();
+  const old = basic("complete previous shell");
+  await (await worker.caches.open(SHELL)).put("/", old);
+  const deployed = shellHtml("/assets/main.js", ["/assets/DesktopCockpitShell-new.js"]);
+  let cockpit = () => basic("proxy failure", 502);
+  worker.network = (url) => Promise.resolve(
+    url.startsWith("/?") || url === "/" ? basic(deployed)
+      : url === "/assets/main.js" ? script("entry") : cockpit(),
+  );
+  for (const attempt of [1, 2, 3]) {
+    const recovery = worker.navigate(`/?cowboy-recover=${attempt}`);
+    assertEquals(await (await recovery.response).text(), deployed);
+    await recovery.settled();
+    assertEquals(await cachedText(worker.caches, SHELL, "/"), "complete previous shell");
+    // Neither an HTTP failure nor an HTML answer with status 200 is a module.
+    cockpit = () => basic("<html>not a chunk</html>");
+  }
+  cockpit = () => script("cockpit");
+  const recovered = worker.navigate("/?cowboy-recover=4");
+  await recovered.response;
+  await recovered.settled();
+  assertEquals(await cachedText(worker.caches, SHELL, "/"), deployed);
+  assertEquals(await cachedText(worker.caches, ASSETS, "/assets/DesktopCockpitShell-new.js"), "cockpit");
+});
+
+test("a retained incorrect module response does not mask a repaired cached asset", async () => {
+  const worker = startWorker();
+  const chunk = "/assets/DesktopCockpitShell-new.js";
+  await (await worker.caches.open("cowboy-v1-assets")).put(chunk, basic("<html>not a chunk</html>"));
+  worker.network = () => Promise.resolve(script("cockpit"));
+  assertEquals(await (await worker.get(chunk)).text(), "cockpit");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  worker.network = () => Promise.reject(new TypeError("offline"));
+  assertEquals(await (await worker.get(chunk)).text(), "cockpit");
 });
 
 test("a new worker generation opens from the previous generation's shell", async () => {
@@ -232,7 +281,9 @@ test("a device with no shell, an update and a recovery all go to the network", a
 
   await (await worker.caches.open(SHELL)).put("/", basic("cached shell"));
   for (const url of ["/?cowboy-update=1", "/?cowboy-recover=1"]) {
-    assertEquals(await (await worker.navigate(url).response).text(), "deployed");
+    const visit = worker.navigate(url);
+    assertEquals(await (await visit.response).text(), "deployed");
+    await visit.settled();
   }
   // Without a network those explicit requests still fall back to the cache.
   worker.network = () => Promise.reject(new TypeError("offline"));
@@ -245,7 +296,7 @@ test("a shell parameter on another URL never becomes the app shell", async () =>
   const script = new Response("public script", { headers: { "content-type": "text/javascript" } });
   Object.defineProperty(script, "type", { value: "basic" });
   worker.network = (url) =>
-    Promise.resolve(url === "/" ? basic(shellHtml("/assets/main.js", [])) : url === "/assets/main.js" ? basic("a") : script);
+    Promise.resolve(url === "/" ? basic(shellHtml("/assets/main.js", [])) : url === "/assets/main.js" ? basic("a", 200, "text/javascript") : script);
   const navigation = worker.navigate("/device-proof.js?cowboy-update=1");
   assertEquals(await (await navigation.response).text(), "public script");
   await navigation.settled();
@@ -294,7 +345,7 @@ test("the update action learns whether the deployed shell was downloaded", async
   worker.network = () => Promise.reject(new TypeError("offline"));
   assertEquals(await worker.message({ type: "cowboy.refresh-shell" }), [{ ok: false }]);
   worker.network = (url) =>
-    Promise.resolve(basic(url === "/" ? shellHtml("/assets/main.js", []) : "asset"));
+    Promise.resolve(url === "/" ? basic(shellHtml("/assets/main.js", [])) : script("asset"));
   const replies = await worker.message({ type: "cowboy.refresh-shell" });
   assertEquals(replies.at(-1), { ok: true });
   assert((await cachedText(worker.caches, SHELL, "/"))?.includes("/assets/main.js"));
@@ -313,7 +364,7 @@ test("an update request cannot acknowledge a refresh started before the deploy",
   worker.network = (url) => {
     if (url === "/") return Promise.resolve(basic(deployed));
     if (url === "/assets/previous.js") { started(); return oldAsset; }
-    return Promise.resolve(basic("new asset"));
+    return Promise.resolve(script("new asset"));
   };
   const navigation = worker.navigate("/");
   assertEquals(await (await navigation.response).text(), previous);
@@ -323,7 +374,7 @@ test("an update request cannot acknowledge a refresh started before the deploy",
   deployed = next;
   const update = worker.message({ type: "cowboy.refresh-shell" });
   await new Promise((resolve) => setTimeout(resolve, 0));
-  finish(basic("old asset"));
+  finish(script("old asset"));
   assertEquals(await update, [{ ok: true }]);
   assertEquals(await cachedText(worker.caches, SHELL, "/"), next);
   assertEquals(await cachedText(worker.caches, ASSETS, "/assets/next.js"), "new asset");
@@ -343,7 +394,7 @@ test("an unflagged refresh still gets exactly one reply", async () => {
   const worker = startWorker();
   const boot = Array.from({ length: 8 }, (_, index) => `/assets/chunk-${String(index)}.js`);
   worker.network = (url) =>
-    Promise.resolve(basic(url === "/" ? shellHtml("/assets/main.js", boot) : "asset"));
+    Promise.resolve(url === "/" ? basic(shellHtml("/assets/main.js", boot)) : script("asset"));
   assertEquals(await worker.message({ type: "cowboy.refresh-shell" }), [{ ok: true }]);
 });
 
@@ -354,7 +405,7 @@ test("the refresh reports the boot assets as they land", async () => {
   const worker = startWorker();
   const boot = Array.from({ length: 8 }, (_, index) => `/assets/chunk-${String(index)}.js`);
   worker.network = (url) =>
-    Promise.resolve(basic(url === "/" ? shellHtml("/assets/main.js", boot) : "asset"));
+    Promise.resolve(url === "/" ? basic(shellHtml("/assets/main.js", boot)) : script("asset"));
   const replies = await worker.message({ type: "cowboy.refresh-shell", progress: true });
   assertEquals(replies.at(-1), { ok: true });
   // 9 urls (the entry plus eight chunks) in batches of six.
@@ -373,7 +424,7 @@ test("a refresh that fails stops short of a full count", async () => {
   worker.network = (url) => {
     if (url === "/") return Promise.resolve(basic(shellHtml("/assets/main.js", boot)));
     if (url === "/assets/chunk-7.js") return Promise.resolve(basic("gone", 404));
-    return Promise.resolve(basic("asset"));
+    return Promise.resolve(script("asset"));
   };
   const replies = await worker.message({ type: "cowboy.refresh-shell", progress: true });
   assertEquals(replies.at(-1), { ok: false });
@@ -413,7 +464,7 @@ test("a rolled-back device stops being handed the build it rejected", async () =
   // The deployed build is reachable and perfectly healthy. That is not the
   // point: this device has watched it fail to start.
   worker.network = (url) =>
-    Promise.resolve(basic(url === "/" ? shellHtml("/assets/main.js", []) : "asset"));
+    Promise.resolve(url === "/" ? basic(shellHtml("/assets/main.js", [])) : script("asset"));
   const replies = await worker.message({ type: "cowboy.refresh-shell", progress: true });
   assertEquals(replies, [{ ok: false, rolledBack: true, attempts: 1 }]);
   assertEquals(await cachedText(worker.caches, SHELL, "/"), "the build that works");
@@ -430,7 +481,7 @@ test("asking again is what lifts a rejection", async () => {
   await (await worker.caches.open(`${previous}-shell`)).put("/", basic("the build that works"));
   await worker.message({ type: "cowboy.rollback-shell" });
   worker.network = (url) =>
-    Promise.resolve(basic(url === "/" ? shellHtml("/assets/main.js", []) : "asset"));
+    Promise.resolve(url === "/" ? basic(shellHtml("/assets/main.js", [])) : script("asset"));
 
   const replies = await worker.message({
     type: "cowboy.refresh-shell",

@@ -72,11 +72,12 @@ test("service worker never stores admin navigations as the PWA shell", async () 
   assertStringIncludes(source, 'url.pathname.startsWith("/admin/")');
   assertStringIncludes(source, 'url.pathname === "/admin.html"');
   assertStringIncludes(source, "event.respondWith(fetch(request))");
-  assertStringIncludes(source, 'c.put("/", copy)');
+  assertStringIncludes(source, 'refreshShell(resp.clone())');
   const adminGuard = source.slice(
     source.indexOf('url.pathname === "/admin"'),
-    source.indexOf('c.put("/", copy)'),
+    source.indexOf('refreshShell(resp.clone())'),
   );
   assertStringIncludes(adminGuard, "event.respondWith(fetch(request))");
-  assertEquals(adminGuard.includes('c.put("/", copy)'), false);
+  assertStringIncludes(adminGuard, "return;");
+  assertEquals(adminGuard.includes('refreshShell(resp.clone())'), false);
 });

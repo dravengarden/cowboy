@@ -1161,10 +1161,23 @@ and its DOM resources without moving focus back.
 
 Desktop installs a small pre-module recovery guard in `index.html`. It exists
 before React so an obsolete hashed entry or lazy chunk can recover after the
-server atomically switches bundles. On a module-load failure it waits for
-`/version`, asks the Service Worker to update, then reloads with a cache-busting
-query. Three failures within one minute stop automatic retries and present a
-manual retry action. Mobile retains its separate PWA recovery path.
+server atomically switches bundles. On a module-load failure it probes the
+deployed document, entry and emitted boot closure (including the lazy Cockpit
+and its static imports/styles), without waiting for the Service Worker updater.
+Unready deployments back off in the same document; probes alone never spend a
+navigation attempt. The recovery URL selects separate DesktopApp and
+DesktopCockpitShell module identities because WebKit can retain a rejected
+import across same-window navigations.
+
+At most three consecutive automatic document replacements are allowed, with
+at least one and then two seconds between them. The tab ledger is also carried
+in the URL so storage denial cannot reintroduce a loop. It settles only after
+the Cockpit has mounted and stayed up for eight seconds, or restarts explicitly
+on Retry update. Do not acknowledge boot from the outer DesktopApp's Suspense
+fallback: on 2026-12-09 this, plus the unchecked entry-only probe, let a lazy
+module failure reload Desktop about 66 times in 18 seconds after a Controller
+restart. An ordinary socket disconnect or auth-status retry does not request
+module recovery. Mobile retains its separate PWA recovery path.
 
 ## Prompt workspace sizing
 

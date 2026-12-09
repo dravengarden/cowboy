@@ -8,14 +8,13 @@ import {
   latestBundleRecoveryUrl,
 } from "./moduleRecovery.ts";
 
-const recoveryGuard = await readFile(new URL("../index.html", import.meta.url), "utf8");
-
 test("recognizes browser module and lazy chunk load failures", () => {
   for (const message of [
     "Importing a module script failed.",
     "Failed to fetch dynamically imported module: /assets/DesktopApp-old.js",
     "error loading dynamically imported module",
     "Loading chunk 42 failed",
+    "Unable to preload CSS for /assets/cockpit.css",
   ]) {
     assertEquals(isModuleLoadError(new TypeError(message)), true, message);
   }
@@ -118,17 +117,15 @@ test("mobile recovery uses a distinct Vite module identity", async () => {
   assertEquals(entry.includes("isBundleRecoveryUrl(globalThis.location.href)"), true);
 });
 
-test("desktop pre-module recovery remains automatic after its first probe window", () => {
-  assertEquals(recoveryGuard.includes("scheduleRecovery(state.attempts)"), true);
-  assertEquals(recoveryGuard.includes('addEventListener("online", retryActiveRecovery)'), true);
-  assertEquals(recoveryGuard.includes('addEventListener("focus", retryActiveRecovery)'), true);
-  assertEquals(recoveryGuard.includes('addEventListener("pageshow", retryActiveRecovery)'), true);
-  assertEquals(recoveryGuard.includes('document.visibilityState === "visible"'), true);
-  assertEquals(recoveryGuard.includes("state.attempts >= 3"), false);
-});
-
-test("desktop recovery bounds stalled network probes", () => {
-  assertEquals(recoveryGuard.includes("controller.abort()"), true);
-  assertEquals(recoveryGuard.includes("signal: controller.signal"), true);
-  assertEquals(recoveryGuard.includes("Date.now() + 12_000"), true);
+test("Desktop recovery selects distinct outer and cockpit Vite identities and settles from the cockpit", async () => {
+  const [entry, app, desktop, cockpit] = await Promise.all(
+    ["main.tsx", "App.tsx", "desktop/DesktopApp.tsx", "desktop/tiling/DesktopCockpitShell.tsx"].map((path) =>
+      readFile(new URL(path, import.meta.url), "utf8")
+    ),
+  );
+  assertEquals(entry!.includes('import("./desktop/DesktopApp?bundle-recovery")'), true);
+  assertEquals(app!.includes('import("./desktop/tiling/DesktopCockpitShell?bundle-recovery")'), true);
+  assertEquals(app!.includes("isBundleRecoveryUrl(globalThis.location.href)"), true);
+  assertEquals(desktop!.includes("__cowboyDesktopBootReady"), false);
+  assertEquals(cockpit!.includes("__cowboyDesktopBootReady?.()"), true);
 });

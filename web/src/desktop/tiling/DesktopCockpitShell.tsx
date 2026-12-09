@@ -1,7 +1,7 @@
 import { NativeReleaseUpdatePrompt } from "@cowboy/app-shell";
 import { Box, Stack } from "@mui/material";
 import { FullscreenExitOutlined } from "@mui/icons-material";
-import { Suspense, useCallback, useMemo, type ComponentProps, type ReactNode } from "react";
+import { Suspense, useCallback, useEffect, useMemo, type ComponentProps, type ReactNode } from "react";
 import type {
   useAppDraftAndLayout,
   useAppDesktopTabsAndVisits,
@@ -166,6 +166,13 @@ function CockpitContent(props: ShellProps) {
 }
 
 export function DesktopCockpitShell(props: ShellProps) {
+  // The outer DesktopApp commits while this boot-critical lazy module is
+  // still pending. Only this shell's successful, sustained mount can settle
+  // the document's recovery ledger. Cleanup cancels the settlement on a crash.
+  useEffect(() =>
+    (globalThis as typeof globalThis & {
+      __cowboyDesktopBootReady?: () => (() => void) | undefined;
+    }).__cowboyDesktopBootReady?.(), []);
   const { layout, nav, ui, sessionFx } = props;
   const stage = useDesktopStageController({
     root: nav.active,

@@ -306,7 +306,6 @@ pub struct ControllerTasks {
     pub runtime_reconciliation_task: tokio::task::JoinHandle<()>,
     pub web_push_task: tokio::task::JoinHandle<()>,
     pub dispatcher_task: tokio::task::JoinHandle<()>,
-    pub purge_task: Option<tokio::task::JoinHandle<()>>,
     pub machine_presence_task: Option<tokio::task::JoinHandle<()>>,
     pub telemetry_shutdown: Observability,
     pub ui_logs_shutdown: crate::ui_logs::UiLogWriter,
@@ -324,7 +323,6 @@ impl ControllerTasks {
             runtime_reconciliation_task,
             web_push_task,
             mut dispatcher_task,
-            purge_task,
             machine_presence_task,
             telemetry_shutdown,
             ui_logs_shutdown,
@@ -353,9 +351,6 @@ impl ControllerTasks {
         // until bounded retries finish (matching `dispatcher_task` above).
         hub.drain_teardown_requeues(std::time::Duration::from_secs(5))
             .await;
-        if let Some(task) = purge_task {
-            task.abort();
-        }
         if let Some(task) = machine_presence_task {
             task.abort();
         }

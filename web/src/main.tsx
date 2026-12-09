@@ -55,7 +55,10 @@ import.meta.hot?.dispose(releasePluginHostScope);
 initializeAppIcons();
 
 const DesktopApp = lazy(async () => {
-  const module = await import("./desktop/DesktopApp");
+  const module: typeof import("./desktop/DesktopApp") = isBundleRecoveryUrl(globalThis.location.href)
+    // @ts-expect-error Vite owns query-qualified module identities at build time.
+    ? await import("./desktop/DesktopApp?bundle-recovery")
+    : await import("./desktop/DesktopApp");
   return { default: module.DesktopApp };
 });
 const SubscriptionSignInHandoff = lazy(async () => {

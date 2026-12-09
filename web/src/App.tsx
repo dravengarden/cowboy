@@ -21,6 +21,7 @@ import { StoreSessionList } from "./appSessionChrome";
 import { desktopFocusRootSx } from "./desktop/desktopFocusPrimitives";
 import { openAppSettings } from "./appSettings";
 import { mobileComposerFocusMotion } from "./mobileComposerPrimitives";
+import { isBundleRecoveryUrl } from "./moduleRecovery";
 import {
     mobileDrawerRailHitSx,
     mobilePeekRestLayerSx,
@@ -32,7 +33,12 @@ import type { Mode as ThemeMode } from "./theme";
 export { CreateDialog } from "./SessionList";
 
 const DesktopCockpitShell = lazy(async () => {
-    const module = await import("./desktop/tiling/DesktopCockpitShell");
+    // WebKit can remember a rejected import across same-window navigation.
+    // A recovery document must not select the cockpit module that just failed.
+    const module: typeof import("./desktop/tiling/DesktopCockpitShell") = isBundleRecoveryUrl(globalThis.location.href)
+        // @ts-expect-error Vite owns query-qualified module identities at build time.
+        ? await import("./desktop/tiling/DesktopCockpitShell?bundle-recovery")
+        : await import("./desktop/tiling/DesktopCockpitShell");
     return { default: module.DesktopCockpitShell };
 });
 

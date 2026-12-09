@@ -884,6 +884,14 @@ cached; on a weak connection the running build stays and the banner says the
 download did not finish, instead of clearing every cache and reloading into a
 white page.
 
+The boot closure includes the Desktop Cockpit's nested lazy import, both
+surfaces' recovery identities, and their static JS/CSS dependencies. A direct
+network-first recovery navigation still returns the document immediately,
+but may not promote it to the offline shell before that closure is cached.
+Desktop's pre-module recovery guard probes these assets and bounds document
+replacements separately from readiness retries (see
+[Desktop bundle recovery](../web/src/desktop/FOCUS.md#desktop-bundle-recovery)).
+
 Measured with a warm cache and EVERY response delayed by 12 s (in-page
 observer, Chrome, fake Hub; `web/src/serviceWorkerShell.test.ts` holds the
 worker's contract):

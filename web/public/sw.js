@@ -295,15 +295,36 @@ function bootAssetUrls(html) {
   return [...urls];
 }
 
+function validBootAsset(url, response) {
+  if (!response?.ok || response.type !== "basic") return false;
+  const pathname = new URL(url.url ?? url, self.location.origin).pathname;
+  const mime = response.headers.get("content-type") || "";
+  if (pathname.endsWith(".js")) return /(?:javascript|ecmascript)/i.test(mime);
+  if (pathname.endsWith(".css")) return /^text\/css\b/i.test(mime);
+  return true;
+}
+
+async function cachedBootAsset(url) {
+  const hit = await caches.match(url);
+  if (validBootAsset(url, hit)) return hit;
+  // An older retained generation may have cached a non-module answer under
+  // this URL. Prefer a repaired current-generation copy over that hit.
+  if (hit) {
+    const current = await caches.match(url, { cacheName: ASSET_CACHE });
+    if (validBootAsset(url, current)) return current;
+  }
+  return undefined;
+}
+
 // Fetch the deployed shell and cache its boot assets; promote it only when the
 // whole set is here, so a cached shell can always boot without the network.
-function refreshShell() {
+function refreshShell(candidate) {
   shellRefresh ??= (async () => {
     try {
       // A device that rolled back has already watched this build fail to
       // start. Fetching it again would quietly put it back as the shell.
       if (await rollbackAttempts() > 0) return false;
-      const response = await fetch("/", { cache: "no-store", credentials: "same-origin" });
+      const response = candidate ?? await fetch("/", { cache: "no-store", credentials: "same-origin" });
       if (!isShellResponse({ pathname: "/" }, response)) return false;
       const html = await response.clone().text();
       const urls = bootAssetUrls(html);
@@ -312,9 +333,9 @@ function refreshShell() {
       for (let index = 0; index < urls.length; index += BOOT_ASSET_FETCHES) {
         const batch = await Promise.all(
           urls.slice(index, index + BOOT_ASSET_FETCHES).map(async (url) => {
-            if (await caches.match(url)) return true;
-            const asset = await fetch(url, { credentials: "same-origin" });
-            if (!asset.ok || asset.type !== "basic") return false;
+            if (await cachedBootAsset(url)) return true;
+            const asset = await fetch(url, { cache: "no-store", credentials: "same-origin" });
+            if (!validBootAsset(url, asset)) return false;
             await assets.put(url, asset);
             return true;
           }),
@@ -499,10 +520,10 @@ self.addEventListener("fetch", (event) => {
   // new build produces new filenames.
   if (url.pathname.startsWith("/assets/")) {
     event.respondWith(
-      caches.match(request).then((cached) => {
+      cachedBootAsset(request).then((cached) => {
         if (cached) return cached;
         return fetch(request).then((resp) => {
-          if (resp.ok && resp.type === "basic") {
+          if (validBootAsset(url, resp)) {
             const copy = resp.clone();
             void caches.open(ASSET_CACHE).then((c) => c.put(request, copy));
           }
@@ -597,8 +618,10 @@ self.addEventListener("fetch", (event) => {
         // works on any URL, and whatever else answers it (a script, a public
         // file) would otherwise open as the app on the next launch.
         if (isShellResponse(url, resp)) {
-          const copy = resp.clone();
-          event.waitUntil(caches.open(SHELL_CACHE).then((c) => c.put("/", copy)));
+          // The navigating client needs the HTML now, but even an explicit
+          // recovery visit cannot promote a half-downloaded shell. Otherwise
+          // a transient 502 on a lazy boot chunk poisons the next offline boot.
+          event.waitUntil(refreshShell(resp.clone()));
         } else {
           event.waitUntil(refreshShell());
         }

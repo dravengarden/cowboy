@@ -145,7 +145,6 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
         mut store,
         health: persistence_health,
         writer_task,
-        purge_task,
         session_id_floor,
         plugin_lifecycle_fences,
         telemetry_binding_fence,
@@ -360,7 +359,6 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
         runtime_reconciliation_task,
         web_push_task,
         dispatcher_task,
-        purge_task,
         machine_presence_task,
         telemetry_shutdown,
         ui_logs_shutdown,
@@ -460,6 +458,11 @@ async fn serve_axum(
     #[cfg(unix)]
     let local_operator = local_operator::start(&data_dir, Arc::clone(&state))?;
 
+    // Start retention only once the HTTP/WS listener exists. Its first sweep
+    // waits out the Machine/client reconnect grace instead of competing with
+    // auth snapshots, Machine presence and bootstrap on startup's SQLite pool.
+    let purge_task = spawn_purge_sweeper(state.store.as_ref(), &state.runtime_health);
+
     // Converge signed automatic components and keep the Service-side Plugin
     // document fresh for as long as the Controller serves. A Controller with
     // neither configured simply finds nothing to do on each pass.
@@ -481,6 +484,10 @@ async fn serve_axum(
     .context("axum serve");
     #[cfg(unix)]
     local_operator.shutdown().await;
+    if let Some(task) = purge_task {
+        task.abort();
+        let _ = task.await;
+    }
     convergence_task.abort();
     for task in background_tasks {
         task.abort();

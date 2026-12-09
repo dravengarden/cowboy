@@ -11,6 +11,17 @@ function boundedRecoveryFetch(input: RequestInfo | URL, init?: RequestInit): Pro
 
 export async function recoverLatestBundle(force = false): Promise<boolean> {
   const now = Date.now();
+  const desktopRecovery = (
+    globalThis as typeof globalThis & {
+      __cowboyRecoverLatestBundle?: (force?: boolean) => Promise<void>;
+    }
+  ).__cowboyRecoverLatestBundle;
+  if (desktopRecovery) {
+    // The pre-module guard owns Desktop's screen, retry budget and actual
+    // navigation, including a manual reset of an exhausted budget.
+    await desktopRecovery(force);
+    return true;
+  }
   // A user-requested retry must actually navigate. The readiness probe below
   // is deliberately conservative for automatic recovery, but it can time out
   // in a stale/backgrounded WKWebView even when a fresh top-level load works.
@@ -20,15 +31,6 @@ export async function recoverLatestBundle(force = false): Promise<boolean> {
     const target = forcedBundleRecoveryUrl(globalThis.location.href, () => now);
     markClientReloadIntent("module_error_manual_retry");
     globalThis.location.replace(target);
-    return true;
-  }
-  const desktopRecovery = (
-    globalThis as typeof globalThis & {
-      __cowboyRecoverLatestBundle?: (force?: boolean) => Promise<void>;
-    }
-  ).__cowboyRecoverLatestBundle;
-  if (desktopRecovery) {
-    await desktopRecovery(force);
     return true;
   }
   let previous = 0;
