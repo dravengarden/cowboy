@@ -6,7 +6,7 @@ const source = await readFile(new URL("./PromptOriginNote.tsx", import.meta.url)
 
 test("agent runtime notes sit on the left with the provider mark", () => {
   assertEquals(source.includes('alignSelf: "stretch"'), true);
-  assertEquals(source.includes("borderRadius: 1"), true);
+  assertEquals(source.includes("`${UI_RADIUS.control}px`"), true);
   assertEquals(source.includes("<ProviderIcon"), true);
   assertEquals(source.includes('data-prompt-origin-actor="agent"'), true);
   assertEquals(source.includes('alignSelf: "flex-end"'), true);
