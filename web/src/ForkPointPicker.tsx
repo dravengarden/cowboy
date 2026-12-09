@@ -1,4 +1,5 @@
-import { MenuItem, Stack, TextField, Typography } from "@mui/material";
+import { CockpitTextField } from "./desktop/modalCockpitViews";
+import { MenuItem, Stack, Typography } from "@mui/material";
 import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { notifyLineageChanged } from "./ancestorHistory";
 import { derive } from "./derive";
@@ -311,6 +312,7 @@ export function ForkPointPicker({
   sourceBusy,
   disabled,
   desktop,
+  compact = false,
   onChange,
 }: {
   turns: readonly TurnForkPoint[];
@@ -319,9 +321,10 @@ export function ForkPointPicker({
   sourceBusy: boolean;
   disabled: boolean;
   desktop: boolean;
+  compact?: boolean;
   onChange: (key: string) => void;
 }): React.JSX.Element | null {
-  if (turns.length === 0 && !selectedTurn) return null;
+  if (!compact && turns.length === 0 && !selectedTurn) return null;
   const newestFirst = [...turns].reverse();
   const hasSynthetic =
     selectedTurn !== null && !turns.some((turn) => turn.itemKey === selectedTurn.itemKey);
@@ -329,11 +332,12 @@ export function ForkPointPicker({
 
   const renderLabel = (): string => {
     if (!selectedTurn) return "Whole conversation (latest)";
-    return formatTurnForkLabel(selectedTurn);
+    return compact ? `Turn ${selectedTurn.turnNumber}` : formatTurnForkLabel(selectedTurn);
   };
 
   return (
-    <TextField
+    <CockpitTextField
+      cockpit={compact}
       select
       fullWidth
       size={desktop ? "small" : "medium"}
@@ -346,7 +350,7 @@ export function ForkPointPicker({
         inputLabel: { shrink: true },
       }}
       helperText={
-        selectedTurn
+        compact ? undefined : selectedTurn
           ? "Applies to Fork. Choose Whole conversation (latest) to replace this session."
           : sourceBusy
             ? "Source is running — choose a completed turn above to fork right now."
@@ -389,6 +393,6 @@ export function ForkPointPicker({
           </MenuItem>
         );
       })}
-    </TextField>
+    </CockpitTextField>
   );
 }

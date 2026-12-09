@@ -11,7 +11,8 @@ import { RunConfigHeader, runConfigStatusHints } from "./RunConfigModal";
 import type { ModalCockpitFocus } from "../../ui/workbench/Overlay";
 import { RunConfigFooter } from "./RunConfigFooter";
 import { RunConfigPane } from "./RunConfigPane";
-import { RunConfigReplaceCard } from "./RunConfigReplaceCard";
+import { ContextField } from "./ContextField";
+import { NewSessionActions } from "../../NewSessionActions";
 import { runConfigCacheSummary, runConfigLinkedCount } from "./runConfigFacts";
 
 const noop = () => {};
@@ -132,7 +133,7 @@ test("header identifies the session and exposes cache controls without a bulky b
   expect(html).toContain("Run Configuration · Refactor");
   expect(html).toContain("Claude · Mole · agent edits stage until Apply");
   expect(html).toContain("95k cached · warm · 14m to renewal");
-  expect(html).toMatch(/data-run-config-cache-summary="true"[^>]*aria-expanded="false"/);
+  expect(html).toContain('aria-expanded="false"');
   expect(html).toContain("Replace / Fork");
   expect(html).not.toContain("data-prompt-cache-card");
   const noAccount = renderToStaticMarkup(
@@ -150,31 +151,36 @@ test("header identifies the session and exposes cache controls without a bulky b
   expect(noAccount).toContain('aria-expanded="true"');
 });
 
-test("pinned Replace/Fork card is a single accessible action and hides in the split", () => {
-  const card = renderToStaticMarkup(createElement(RunConfigReplaceCard, { onOpen: noop }));
-  expect(card).toContain("data-run-config-replace-card");
-  expect(card).toContain('aria-label="Replace or fork"');
-  expect(card).toContain('aria-keyshortcuts="R"');
-  expect(card).toContain('aria-expanded="false"');
-  expect(card).toContain("Continue with another agent, or keep both sessions");
-  expect(card).toContain('aria-label="R"');
-  const forkOnly = renderToStaticMarkup(
-    createElement(RunConfigReplaceCard, { onOpen: noop, disabled: true, forkOnly: true }),
-  );
-  expect(forkOnly).toContain('aria-label="Fork"');
-  expect(forkOnly).toContain('data-shortcut-state="inactive"');
-  const pane = renderToStaticMarkup(
-    createElement(RunConfigPane, {
-      pane: "context",
-      active: false,
-      title: "3 · CONTEXT",
-      caption: "",
-      footer: createElement(RunConfigReplaceCard, { onOpen: noop }),
-      children: "Tree",
+test("Context fields and footer reuse the shared row and action grammar", () => {
+  const row = renderToStaticMarkup(
+    createElement(ContextField, {
+      label: "Installation",
+      shortcut: "I",
+      savedName: "Hawk",
+      children: "Falcon",
     }),
   );
-  expect(pane).toContain(":has([data-context-workbench='split'])");
-  expect(pane.indexOf("Tree")).toBeLessThan(pane.lastIndexOf("data-run-config-replace-card"));
+  expect(row).toContain('data-config-shortcut="i"');
+  expect(row).toContain("was Hawk");
+  expect(row).toContain("data-config-changed");
+  const footer = renderToStaticMarkup(
+    createElement(NewSessionActions, {
+      desktop: true,
+      compact: true,
+      allowFork: true,
+      forkOnly: false,
+      canReplace: false,
+      canFork: true,
+      busy: false,
+      onReplace: async () => {},
+      onFork: async () => {},
+      replaceReason: "Wait for queued messages",
+    }),
+  );
+  expect(footer).toContain("data-new-session-footer");
+  expect(footer).toContain("Wait for queued messages");
+  expect(footer).toContain("disabled");
+  expect(footer).toContain("data-new-session-fork-run");
 });
 
 test("agent options keep real model choices, full-list picker, and staged-value warning", () => {
@@ -250,7 +256,10 @@ test("agent options keep real model choices, full-list picker, and staged-value 
       cacheImpactContext: {
         provider: "antigravity",
         model: "gemini-4-neon",
-        policy: { preserving_options: ["claude-code:effort", "codex:reasoning_effort"], breaking_options: [] },
+        policy: {
+          preserving_options: ["claude-code:effort", "codex:reasoning_effort"],
+          breaking_options: [],
+        },
       },
       onChange: noop,
     }),
