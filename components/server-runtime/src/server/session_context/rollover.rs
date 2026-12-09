@@ -1947,10 +1947,32 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rollover_view_estimates_codex_cold_resume_without_enabling_renewal() {
+    async fn rollover_view_defaults_codex_to_240m_and_respects_null_opt_out() {
         let id = "view-codex";
         let fixture = dormant_fixture(id, "codex", 241).await;
-        let view = rollover_view_json(&fixture.state, id).await;
+        let state = &fixture.state;
+        let view = rollover_view_json(state, id).await;
+        assert_eq!(view["policy"]["idle_minutes"], 240);
+        assert_eq!(view["policy"]["enabled"], true);
+        assert_eq!(view["due"], true);
+        assert_eq!(view["renewal_blocked_by"], serde_json::Value::Null);
+
+        state
+            .store
+            .as_ref()
+            .unwrap()
+            .update_preferences(
+                crate::server::capability_exposure::test_support::OWNER_ID,
+                "test-rollover",
+                &crate::store::preferences::PreferenceChange {
+                    scope: crate::context_rollover::PREFERENCE_SCOPE.into(),
+                    expected_revision: 0,
+                    changes: serde_json::json!({"idle_minutes":{"codex":null}}),
+                },
+            )
+            .await
+            .unwrap();
+        let view = rollover_view_json(state, id).await;
         assert_eq!(view["policy"]["idle_minutes"], serde_json::Value::Null);
         assert_eq!(view["due"], false);
         assert_eq!(view["renewal_blocked_by"], "no_preset");
@@ -2204,18 +2226,6 @@ mod tests {
             idle_minutes: None,
             min_context_tokens: 80_000,
         };
-        // Codex: warm below 240m, due at 240m.
-        assert_eq!(
-            shadow_candidate_stage("codex", Some(&base_policy), None, Duration::from_mins(120)),
-            Err(("cache_warm", Some(240 * 60_000)))
-        );
-        let (codex_due, codex_ms) =
-            shadow_candidate_stage("codex", Some(&base_policy), None, Duration::from_mins(240))
-                .expect("codex shadow due at 240m");
-        assert_eq!(codex_ms, 240 * 60_000);
-        assert_eq!(codex_due.idle_minutes, Some(240));
-        assert_eq!(codex_due.min_context_tokens, 80_000);
-
         // DeepSeek: warm at 300m, due at 360m.
         assert_eq!(
             shadow_candidate_stage(
@@ -2240,35 +2250,40 @@ mod tests {
         let global_off = serde_json::json!({"enabled": false});
         assert_eq!(
             shadow_candidate_stage(
-                "codex",
+                "claude-deepseek",
                 Some(&base_policy),
                 Some(&global_off),
-                Duration::from_mins(300)
+                Duration::from_mins(420)
             ),
-            Err(("disabled", Some(240 * 60_000)))
+            Err(("disabled", Some(360 * 60_000)))
         );
-        let provider_null = serde_json::json!({"idle_minutes": {"codex": null}});
+        let provider_null = serde_json::json!({"idle_minutes": {"claude-deepseek": null}});
         assert_eq!(
             shadow_candidate_stage(
-                "codex",
+                "claude-deepseek",
                 Some(&base_policy),
                 Some(&provider_null),
-                Duration::from_mins(300)
+                Duration::from_mins(420)
             ),
-            Err(("disabled", Some(240 * 60_000)))
+            Err(("disabled", Some(360 * 60_000)))
         );
         let session_off = Policy {
             session_override: Some(false),
             ..base_policy.clone()
         };
         assert_eq!(
-            shadow_candidate_stage("codex", Some(&session_off), None, Duration::from_mins(300)),
-            Err(("disabled", Some(240 * 60_000)))
+            shadow_candidate_stage(
+                "claude-deepseek",
+                Some(&session_off),
+                None,
+                Duration::from_mins(420)
+            ),
+            Err(("disabled", Some(360 * 60_000)))
         );
 
-        // Providers with active built-in defaults (claude-code, antigravity)
+        // Providers with active built-in defaults (claude-code, antigravity, codex)
         // or no candidate preset (grok) stay no_preset in shadow.
-        for provider in ["claude-code", "antigravity", "grok"] {
+        for provider in ["claude-code", "antigravity", "codex", "grok"] {
             assert_eq!(
                 shadow_candidate_stage(
                     provider,

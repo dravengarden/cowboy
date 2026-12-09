@@ -12,8 +12,9 @@
 //! included subscription keeps a one-hour cache (cold writes jump ~10x past one
 //! idle hour), Antigravity median uncached input jumps from 81k at 45–60m
 //! idle to 333k at 60–90m, while
-//! Codex sessions kept most of their cache for hours and DeepSeek misses are
-//! cheap, so Claude Code (60m) and Antigravity (60m) renew by default.
+//! Codex sessions keep most of their cache through four hours and DeepSeek misses
+//! are cheap, so Claude Code (60m), Antigravity (60m), and Codex (240m) renew
+//! by default.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -52,12 +53,14 @@ const DIGEST_REPLY_CHARS: usize = 2_400;
 /// when renewal is off by default. Claude Code's main conversation gets a
 /// one-hour TTL on an included subscription; measuring idle from the last
 /// event never exceeds the time since the last request started, so a full hour
-/// guarantees that cache is expired.
+/// guarantees that cache is expired. Antigravity defaults to 60 minutes and
+/// Codex to 240 minutes based on measured cache retention.
 #[must_use]
 pub fn default_idle_minutes(provider: &str) -> Option<u64> {
     match provider {
         "claude-code" => Some(60),
         "antigravity" => Some(60),
+        "codex" => Some(240),
         _ => None,
     }
 }
