@@ -11,15 +11,16 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest as _, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::Write as _;
+use std::io::{self, BufRead as _, BufReader, Read, Write as _};
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
 
 pub const MAX_BODY_BYTES: usize = 64 * 1024;
@@ -62,10 +63,13 @@ impl Default for UiLogPolicy {
 pub struct UiLogHealth {
     accepted_batches: AtomicU64,
     accepted_events: AtomicU64,
+    refused_batches: AtomicU64,
     dropped_batches: AtomicU64,
     write_failures: AtomicU64,
     maintenance_runs: AtomicU64,
     maintenance_failures: AtomicU64,
+    evicted_segments: AtomicU64,
+    eviction_observation_failures: AtomicU64,
     pending_bytes: AtomicUsize,
 }
 
@@ -76,11 +80,26 @@ impl UiLogHealth {
     pub fn accepted_events(&self) -> u64 {
         self.accepted_events.load(Ordering::Relaxed)
     }
+    pub fn refused_batches(&self) -> u64 {
+        self.refused_batches.load(Ordering::Relaxed)
+    }
     pub fn dropped_batches(&self) -> u64 {
         self.dropped_batches.load(Ordering::Relaxed)
     }
     pub fn write_failures(&self) -> u64 {
         self.write_failures.load(Ordering::Relaxed)
+    }
+    pub fn maintenance_runs(&self) -> u64 {
+        self.maintenance_runs.load(Ordering::Relaxed)
+    }
+    pub fn maintenance_failures(&self) -> u64 {
+        self.maintenance_failures.load(Ordering::Relaxed)
+    }
+    pub fn evicted_segments(&self) -> u64 {
+        self.evicted_segments.load(Ordering::Relaxed)
+    }
+    pub fn eviction_observation_failures(&self) -> u64 {
+        self.eviction_observation_failures.load(Ordering::Relaxed)
     }
     pub fn pending_bytes(&self) -> usize {
         self.pending_bytes.load(Ordering::Relaxed)
@@ -122,6 +141,8 @@ pub enum UiLogAdmission {
 #[derive(Clone)]
 pub struct UiLogWriter {
     tx: Option<mpsc::Sender<Vec<u8>>>,
+    dir: Option<PathBuf>,
+    policy: UiLogPolicy,
     health: Arc<UiLogHealth>,
     shutdown: Arc<watch::Sender<bool>>,
     done: Arc<tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
@@ -134,6 +155,8 @@ impl UiLogWriter {
         let (shutdown, _) = watch::channel(false);
         Self {
             tx: None,
+            dir: None,
+            policy: UiLogPolicy::default(),
             health: Arc::new(UiLogHealth::default()),
             shutdown: Arc::new(shutdown),
             done: Arc::new(tokio::sync::Mutex::new(None)),
@@ -149,19 +172,29 @@ impl UiLogWriter {
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let health = Arc::new(UiLogHealth::default());
         let handle = tokio::spawn(run_writer(
-            dir,
-            policy,
+            dir.clone(),
+            policy.clone(),
             rx,
             Arc::clone(&health),
             shutdown_rx,
         ));
         Ok(Self {
             tx: Some(tx),
+            dir: Some(dir),
+            policy,
             health,
             shutdown: Arc::new(shutdown_tx),
             done: Arc::new(tokio::sync::Mutex::new(Some(handle))),
             seq: Arc::new(AtomicU64::new(1)),
         })
+    }
+
+    pub fn dir(&self) -> Option<&Path> {
+        self.dir.as_deref()
+    }
+
+    pub fn policy(&self) -> &UiLogPolicy {
+        &self.policy
     }
 
     pub fn health(&self) -> &Arc<UiLogHealth> {
@@ -177,6 +210,7 @@ impl UiLogWriter {
         batch: UiLogBatch,
     ) -> std::result::Result<UiLogAdmission, &'static str> {
         if batch.events.is_empty() || batch.events.len() > MAX_EVENTS_PER_BATCH {
+            self.health.refused_batches.fetch_add(1, Ordering::Relaxed);
             return Err("invalid UI log batch size");
         }
         let Some(tx) = self.tx.as_ref() else {
@@ -214,6 +248,7 @@ impl UiLogWriter {
             accepted += 1;
         }
         if accepted == 0 {
+            self.health.refused_batches.fetch_add(1, Ordering::Relaxed);
             return Err("no valid UI log events in batch");
         }
         let bytes = payload.len();
@@ -309,15 +344,7 @@ async fn run_writer(
                 continue;
             }
             _ = maintenance.tick(), if !closing => {
-                let d = dir.clone();
-                let p = policy.clone();
-                let ok = tokio::task::spawn_blocking(move || maintain_store(&d, &p))
-                    .await
-                    .unwrap_or(false);
-                health.maintenance_runs.fetch_add(1, Ordering::Relaxed);
-                if !ok {
-                    health.maintenance_failures.fetch_add(1, Ordering::Relaxed);
-                }
+                run_maintenance(&dir, &policy, &health).await;
                 active_bytes = fs::metadata(&active_path).map(|m| m.len()).unwrap_or(0);
                 continue;
             }
@@ -336,15 +363,7 @@ async fn run_writer(
             Ok(()) => {
                 active_bytes = active_bytes.saturating_add(len as u64);
                 if !closing && active_bytes >= policy.segment_bytes {
-                    let d = dir.clone();
-                    let p = policy.clone();
-                    let ok = tokio::task::spawn_blocking(move || maintain_store(&d, &p))
-                        .await
-                        .unwrap_or(false);
-                    health.maintenance_runs.fetch_add(1, Ordering::Relaxed);
-                    if !ok {
-                        health.maintenance_failures.fetch_add(1, Ordering::Relaxed);
-                    }
+                    run_maintenance(&dir, &policy, &health).await;
                     active_bytes = fs::metadata(&active_path).map(|m| m.len()).unwrap_or(0);
                 }
             }
@@ -353,6 +372,62 @@ async fn run_writer(
             }
         }
     }
+}
+
+async fn run_maintenance(dir: &Path, policy: &UiLogPolicy, health: &UiLogHealth) {
+    let dir = dir.to_owned();
+    let policy = policy.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let before = retained_segment_names(&dir);
+        let ok = maintain_store(&dir, &policy);
+        let evictions = before
+            .ok()
+            .zip(retained_segment_names(&dir).ok())
+            .map(|(before, after)| before.difference(&after).count() as u64);
+        (ok, evictions)
+    })
+    .await;
+    health.maintenance_runs.fetch_add(1, Ordering::Relaxed);
+    if !matches!(&result, Ok((true, _))) {
+        health.maintenance_failures.fetch_add(1, Ordering::Relaxed);
+    }
+    match result {
+        Ok((_, Some(evictions))) => {
+            health
+                .evicted_segments
+                .fetch_add(evictions, Ordering::Relaxed);
+        }
+        _ => {
+            health
+                .eviction_observation_failures
+                .fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+// Count removal of retained closed segments (not rotation/compression).
+// The fallback's fixed-name backup must distinguish replaced inodes.
+fn retained_segment_names(dir: &Path) -> Result<BTreeSet<String>> {
+    use std::os::unix::fs::MetadataExt as _;
+    let mut names = BTreeSet::new();
+    for (index, entry) in fs::read_dir(dir)?.enumerate() {
+        anyhow::ensure!(index < READ_INVENTORY, "UI log inventory exceeds bounds");
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if name == "active.prev.jsonl" {
+            let meta = entry.metadata()?;
+            names.insert(format!("backup:{}:{}", meta.dev(), meta.ino()));
+        } else if name.starts_with("seg-") {
+            let plain = name.strip_suffix(".zst").unwrap_or(name);
+            if plain.ends_with(".jsonl") {
+                names.insert(plain.into());
+            }
+        }
+    }
+    Ok(names)
 }
 
 fn append_ndjson(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -597,10 +672,693 @@ fn format_record_v1(
     serde_json::to_string(&Value::Object(record)).ok()
 }
 
+// Read-side limits apply to the whole request (including compressed segments),
+// not to each file independently. No raw fields or private owner labels leave
+// this projection.
+const READ_BYTES: u64 = 32 * 1024 * 1024;
+const READ_LINES: usize = 50_000;
+const READ_TIME: Duration = Duration::from_millis(1500);
+const READ_RECORD_BYTES: u64 = 32 * 1024;
+const READ_INVENTORY: usize = 1024;
+const RESPONSE_BYTES: usize = 12 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UiAnomalyLevel {
+    Warning,
+    Error,
+    Critical,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UiDomain {
+    Transcript,
+    Richtext,
+    Draft,
+    Queue,
+    Delivery,
+    Network,
+}
+
+impl UiDomain {
+    fn from_code(code: &str) -> Option<Self> {
+        if !valid_code(code) {
+            return None;
+        }
+        Some(match code.split_once('.')?.0 {
+            "transcript" => Self::Transcript,
+            "richtext" => Self::Richtext,
+            "draft" => Self::Draft,
+            "queue" => Self::Queue,
+            "delivery" => Self::Delivery,
+            "network" => Self::Network,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct UiAnomalyFilter {
+    pub domain: Option<UiDomain>,
+    pub code: Option<String>,
+    pub level: Option<UiAnomalyLevel>,
+    pub trace_id: Option<String>,
+    pub limit: usize,
+}
+
+impl Default for UiAnomalyFilter {
+    fn default() -> Self {
+        Self {
+            domain: None,
+            code: None,
+            level: None,
+            trace_id: None,
+            limit: 30,
+        }
+    }
+}
+
+impl UiAnomalyFilter {
+    pub fn validate(&self) -> Result<()> {
+        anyhow::ensure!((1..=50).contains(&self.limit), "limit must be 1..=50");
+        anyhow::ensure!(
+            self.code.as_deref().is_none_or(valid_code),
+            "invalid UI anomaly code"
+        );
+        anyhow::ensure!(
+            self.trace_id
+                .as_deref()
+                .is_none_or(|value| valid_token(value, 64)),
+            "invalid UI anomaly trace_id"
+        );
+        Ok(())
+    }
+
+    fn matches(&self, row: &UiAnomaly) -> bool {
+        self.domain.is_none_or(|domain| domain == row.domain)
+            && self.level.is_none_or(|level| level == row.level)
+            && self.code.as_ref().is_none_or(|code| code == &row.code)
+            && self
+                .trace_id
+                .as_ref()
+                .is_none_or(|trace| Some(trace) == row.trace_id.as_ref())
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct UiAnomaly {
+    pub ts_ms: i64,
+    pub level: UiAnomalyLevel,
+    pub domain: UiDomain,
+    pub code: String,
+    pub surface: &'static str,
+    pub build: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trace_id: Option<String>,
+    pub summary: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct UiAnomalyRollup {
+    pub domain: UiDomain,
+    pub code: String,
+    pub level: UiAnomalyLevel,
+    pub count: usize,
+    pub latest_ms: i64,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct UiAnomalyReport {
+    pub items: Vec<UiAnomaly>,
+    pub oldest_record_ms: Option<i64>,
+    pub degraded_layout: bool,
+    pub retention_limited: bool,
+    pub truncated: bool,
+    pub issues: BTreeSet<&'static str>,
+    pub omitted_items: usize,
+    #[serde(skip)]
+    pub rollups: Vec<UiAnomalyRollup>,
+    #[serde(skip)]
+    pub omitted_rollups: usize,
+    #[serde(skip)]
+    pub bytes_used: u64,
+    #[serde(skip)]
+    pub segment_count: usize,
+}
+
+impl UiAnomalyReport {
+    fn issue(&mut self, issue: &'static str) {
+        self.truncated = true;
+        self.issues.insert(issue);
+    }
+
+    pub fn fit_response(&mut self) {
+        // A limit of 50 can still exceed MCP's byte budget on long messages.
+        // Retain newest rows first; reflect any additional response truncation.
+        while serde_json::to_vec(self).is_ok_and(|bytes| bytes.len() > RESPONSE_BYTES - 256) {
+            if self.items.pop().is_none() {
+                break;
+            }
+            self.omitted_items += 1;
+            self.issue("response_budget_exhausted");
+        }
+    }
+}
+
+struct UiScan<'a> {
+    from: i64,
+    to: i64,
+    owner: Option<String>,
+    filter: &'a UiAnomalyFilter,
+    until: Instant,
+    bytes: u64,
+    lines: usize,
+    codes: BTreeMap<String, UiAnomalyRollup>,
+    report: UiAnomalyReport,
+}
+
+impl UiScan<'_> {
+    fn limit(&self) -> Option<&'static str> {
+        if Instant::now() >= self.until {
+            Some("scan_deadline_exhausted")
+        } else if self.bytes >= READ_BYTES {
+            Some("scan_byte_budget_exhausted")
+        } else if self.lines >= READ_LINES {
+            Some("scan_line_budget_exhausted")
+        } else {
+            None
+        }
+    }
+
+    fn record(&mut self, line: &[u8]) {
+        let Ok(row) = serde_json::from_slice::<Value>(line) else {
+            self.report.issue("invalid_ui_log_record");
+            return;
+        };
+        let fields = &row["fields"];
+        if row["service"] != SERVICE_NAME
+            || self
+                .owner
+                .as_deref()
+                .is_some_and(|owner| fields["owner"].as_str() != Some(owner))
+        {
+            return;
+        }
+        let Some(at) = row["ts_ms"]
+            .as_i64()
+            .filter(|at| *at >= 0 && *at <= self.to)
+        else {
+            return;
+        };
+        let oldest = &mut self.report.oldest_record_ms;
+        *oldest = Some(oldest.map_or(at, |old| old.min(at)));
+        if at < self.from {
+            return;
+        }
+        let Some(anomaly) = project_anomaly(&row, at) else {
+            return;
+        };
+        if !self.filter.matches(&anomaly) {
+            return;
+        }
+        let rollup = self
+            .codes
+            .entry(anomaly.code.clone())
+            .or_insert_with(|| UiAnomalyRollup {
+                domain: anomaly.domain,
+                code: anomaly.code.clone(),
+                level: anomaly.level,
+                count: 0,
+                latest_ms: at,
+            });
+        rollup.count += 1;
+        rollup.latest_ms = rollup.latest_ms.max(at);
+        rollup.level = rollup.level.max(anomaly.level);
+        self.report.items.push(anomaly);
+        self.report
+            .items
+            .sort_by(|a, b| b.ts_ms.cmp(&a.ts_ms).then_with(|| a.code.cmp(&b.code)));
+        if self.report.items.len() > self.filter.limit {
+            self.report.items.pop();
+            self.report.omitted_items += 1;
+        }
+    }
+
+    fn read(&mut self, input: impl Read) -> io::Result<()> {
+        let mut reader = BufReader::new(input.take(READ_BYTES - self.bytes));
+        let mut line = Vec::new();
+        loop {
+            if let Some(issue) = self.limit() {
+                self.report.issue(issue);
+                break;
+            }
+            line.clear();
+            let result = reader
+                .by_ref()
+                .take(READ_RECORD_BYTES + 1)
+                .read_until(b'\n', &mut line);
+            // Account for decompressed read-ahead as well, even on a failed
+            // line or when a file is abandoned before EOF.
+            self.bytes = READ_BYTES - reader.get_ref().limit();
+            let size = result?;
+            if size == 0 {
+                break;
+            }
+            self.lines += 1;
+            if size as u64 > READ_RECORD_BYTES || !line.ends_with(b"\n") {
+                self.report.issue(if self.bytes >= READ_BYTES {
+                    "scan_byte_budget_exhausted"
+                } else {
+                    "partial_or_oversized_ui_log_record"
+                });
+                break;
+            }
+            self.record(&line);
+        }
+        Ok(())
+    }
+
+    fn scan_file(&mut self, path: &Path) {
+        let result = if path.extension().is_some_and(|ext| ext == "zst") {
+            self.scan_zstd(path)
+        } else {
+            open_read_file(path).and_then(|file| self.read(file))
+        };
+        if let Err(error) = result {
+            self.report
+                .issue(if error.kind() == io::ErrorKind::TimedOut {
+                    "scan_deadline_exhausted"
+                } else {
+                    "ui_log_segment_unavailable"
+                });
+        }
+    }
+
+    fn scan_zstd(&mut self, path: &Path) -> io::Result<()> {
+        // Validate even the compressed path before allowing the decompressor
+        // to read it. Rotation may remove it; a raced file is incomplete evidence.
+        drop(open_read_file(path)?);
+        let child = Command::new("zstd")
+            .args(["-dc", "--"])
+            .arg(path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn();
+        let mut child = match child {
+            Ok(child) => ChildGuard(child),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                self.report.issue("zstd_unavailable");
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
+        let stdout = child
+            .0
+            .stdout
+            .take()
+            .ok_or_else(|| io::Error::other("missing zstd pipe"))?;
+        let mut pipe = DeadlinePipe {
+            stdout,
+            until: self.until,
+        };
+        pipe.nonblocking()?;
+        self.read(pipe)?;
+        if self.limit().is_none() && !child.finish(self.until)?.success() {
+            self.report.issue("zstd_decode_failed");
+        }
+        // ChildGuard kills and waits on a limit, timeout or any other early exit.
+        Ok(())
+    }
+
+    fn finish(mut self) -> UiAnomalyReport {
+        self.report.retention_limited = self.report.degraded_layout
+            || self
+                .report
+                .oldest_record_ms
+                .is_some_and(|at| at > self.from);
+        let mut rollups: Vec<_> = self.codes.into_values().collect();
+        rollups.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.code.cmp(&b.code)));
+        self.report.omitted_rollups = rollups.len().saturating_sub(20);
+        rollups.truncate(20);
+        self.report.rollups = rollups;
+        self.report
+    }
+}
+
+fn project_anomaly(row: &Value, at: i64) -> Option<UiAnomaly> {
+    let fields = &row["fields"];
+    let mut code = row["code"].as_str()?;
+    let domain = UiDomain::from_code(code)?;
+    // The currently shipped client also reports offset fallback as a field
+    // on the ordinary viewport restore event.
+    if code == "transcript.scroll.viewport_restore" {
+        if fields["timed_out"] == true {
+            code = "transcript.viewport_restore.timeout";
+        } else if fields["offset_fallback"] == true {
+            code = "transcript.viewport_restore.offset_fallback";
+        }
+    }
+    let level = match row["level"].as_str() {
+        Some("critical") => UiAnomalyLevel::Critical,
+        Some("error") => UiAnomalyLevel::Error,
+        Some("warning") => UiAnomalyLevel::Warning,
+        _ if code.contains(".anomaly.")
+            || matches!(
+                code,
+                "transcript.viewport_restore.timeout"
+                    | "transcript.viewport_restore.offset_fallback"
+            ) =>
+        {
+            UiAnomalyLevel::Warning
+        }
+        _ => return None,
+    };
+    let build = fields["build"]
+        .as_str()
+        .filter(|label| valid_token(label, 64))
+        .unwrap_or("unknown");
+    let trace_id = row["trace_id"]
+        .as_str()
+        .filter(|trace| valid_token(trace, 64))
+        .map(str::to_owned);
+    Some(UiAnomaly {
+        ts_ms: at,
+        level,
+        domain,
+        code: code.into(),
+        surface: normalize_surface(fields["surface"].as_str()),
+        build: build.into(),
+        trace_id,
+        summary: truncate_utf8(&redact_message(row["msg"].as_str().unwrap_or(code)), 128).into(),
+    })
+}
+
+fn open_read_file(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("not a regular UI log file"));
+    }
+    Ok(file)
+}
+
+struct ChildGuard(Child);
+impl ChildGuard {
+    fn finish(&mut self, until: Instant) -> io::Result<std::process::ExitStatus> {
+        loop {
+            if let Some(status) = self.0.try_wait()? {
+                return Ok(status);
+            }
+            if Instant::now() >= until {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            std::thread::sleep(
+                Duration::from_millis(2).min(until.saturating_duration_since(Instant::now())),
+            );
+        }
+    }
+}
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if !matches!(self.0.try_wait(), Ok(Some(_))) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+}
+
+/// A blocking read from a child's stdout could otherwise wait forever on a
+/// stalled decompressor. Poll nonblocking and share the whole scan deadline.
+struct DeadlinePipe {
+    stdout: ChildStdout,
+    until: Instant,
+}
+impl DeadlinePipe {
+    fn nonblocking(&mut self) -> io::Result<()> {
+        use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+        fcntl_setfl(&self.stdout, fcntl_getfl(&self.stdout)? | OFlags::NONBLOCK)?;
+        Ok(())
+    }
+}
+impl Read for DeadlinePipe {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        loop {
+            if Instant::now() >= self.until {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            match self.stdout.read(buf) {
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(
+                        Duration::from_millis(2)
+                            .min(self.until.saturating_duration_since(Instant::now())),
+                    );
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                result => return result,
+            }
+        }
+    }
+}
+
+fn ui_inventory(dir: &Path, scan: &mut UiScan<'_>) -> Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    for (index, entry) in fs::read_dir(dir)?.enumerate() {
+        if index >= READ_INVENTORY || Instant::now() >= scan.until {
+            scan.report.issue("ui_log_inventory_truncated");
+            break;
+        }
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if !matches!(name, "active.jsonl" | "active.prev.jsonl")
+            && !(name.starts_with("seg-")
+                && (name.ends_with(".jsonl") || name.ends_with(".jsonl.zst")))
+        {
+            continue;
+        }
+        if !entry.file_type()?.is_file() {
+            scan.report.issue("ui_log_segment_unavailable");
+            continue;
+        }
+        let meta = entry.metadata()?;
+        scan.report.bytes_used += meta.len();
+        scan.report.segment_count += 1;
+        scan.report.degraded_layout |= name == "active.prev.jsonl";
+        files.push((
+            name == "active.jsonl",
+            name == "active.prev.jsonl",
+            name.to_owned(),
+            entry.path(),
+        ));
+    }
+    // Active and fallback first, then the timestamp-sorted Clio segment names.
+    files.sort_by(|a, b| b.cmp(a));
+    Ok(files.into_iter().map(|(_, _, _, path)| path).collect())
+}
+
+/// Owner is supplied by authenticated route policy, never from the query.
+/// None denotes an AdminOperator (or the local single-user deployment).
+pub fn read_anomalies(
+    dir: &Path,
+    from: i64,
+    to: i64,
+    owner: Option<&str>,
+    filter: &UiAnomalyFilter,
+) -> Result<UiAnomalyReport> {
+    filter.validate()?;
+    crate::logs::storage::private(dir, true)?;
+    let mut scan = UiScan {
+        from,
+        to,
+        owner: owner.map(owner_short_hash),
+        filter,
+        until: Instant::now() + READ_TIME,
+        bytes: 0,
+        lines: 0,
+        codes: BTreeMap::new(),
+        report: UiAnomalyReport::default(),
+    };
+    let files = ui_inventory(dir, &mut scan)?;
+    for path in files {
+        if let Some(issue) = scan.limit() {
+            scan.report.issue(issue);
+            break;
+        }
+        scan.scan_file(&path);
+    }
+    Ok(scan.finish())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn fixture_record(owner: Option<&str>, ts: i64, code: &str, level: &str) -> String {
+        let mut record = json!({
+            "ts_ms":ts, "service":SERVICE_NAME, "code":code, "level":level,
+            "trace_id":"s:fixture", "msg":"Authorization: Bearer not-for-display",
+            "fields":{"surface":"desktop","build":"cowboy-v1", "offset_fallback": true}
+        });
+        if let Some(owner) = owner {
+            record["fields"]["owner"] = owner_short_hash(owner).into();
+        }
+        format!("{record}\n")
+    }
+
+    #[test]
+    fn ui_anomalies_require_exact_owner_and_report_degraded_retention() {
+        let dir = tempfile::tempdir().unwrap();
+        ensure_dir(dir.path()).unwrap();
+        let records = [
+            fixture_record(Some("other"), 50, "draft.anomaly.other", "warning"),
+            fixture_record(None, 60, "draft.anomaly.unowned", "error"),
+            fixture_record(Some("mine"), 70, "network.load.bootstrap", "info"),
+            fixture_record(
+                Some("mine"),
+                80,
+                "transcript.scroll.viewport_restore",
+                "info",
+            ),
+            fixture_record(Some("mine"), 90, "queue.anomaly.stale", "info"),
+            fixture_record(Some("mine"), 100, "arbitrary.anomaly.invalid", "critical"),
+            fixture_record(Some("mine"), 150, "draft.anomaly.future", "critical"),
+        ]
+        .concat();
+        fs::write(dir.path().join("active.jsonl"), records).unwrap();
+        fs::write(
+            dir.path().join("active.prev.jsonl"),
+            fixture_record(Some("mine"), 40, "network.anomaly.offline", "error"),
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("seg-001.jsonl"),
+            fixture_record(Some("mine"), 30, "queue.anomaly.oldest", "warning"),
+        )
+        .unwrap();
+        let report = read_anomalies(
+            dir.path(),
+            45,
+            110,
+            Some("mine"),
+            &UiAnomalyFilter::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            report.items.iter().map(|r| r.ts_ms).collect::<Vec<_>>(),
+            [90, 80]
+        );
+        assert_eq!(
+            report.items[1].code,
+            "transcript.viewport_restore.offset_fallback"
+        );
+        assert_eq!(report.oldest_record_ms, Some(30));
+        assert!(report.degraded_layout && report.retention_limited);
+        assert!(!report.truncated);
+        assert_eq!(report.segment_count, 3);
+        let encoded = serde_json::to_string(&report).unwrap();
+        assert!(!encoded.contains("not-for-display"));
+        assert!(!encoded.contains(&owner_short_hash("mine")));
+        let admin = read_anomalies(dir.path(), 45, 110, None, &UiAnomalyFilter::default()).unwrap();
+        assert_eq!(admin.items.len(), 4);
+        let filter = UiAnomalyFilter {
+            domain: Some(UiDomain::Draft),
+            trace_id: Some("s:fixture".into()),
+            limit: 1,
+            ..Default::default()
+        };
+        let filtered = read_anomalies(dir.path(), 45, 110, None, &filter).unwrap();
+        assert_eq!(filtered.items[0].ts_ms, 60);
+        assert_eq!(filtered.omitted_items, 1);
+    }
+
+    #[test]
+    fn ui_anomaly_zstd_or_explicit_missing_decoder_and_byte_bounds() {
+        let dir = tempfile::tempdir().unwrap();
+        ensure_dir(dir.path()).unwrap();
+        let source = dir.path().join("input");
+        fs::write(
+            &source,
+            fixture_record(Some("mine"), 10, "draft.anomaly.fixture", "warning"),
+        )
+        .unwrap();
+        let compressed = dir.path().join("seg-001.jsonl.zst");
+        match Command::new("zstd")
+            .args(["-q", "-f"])
+            .arg(&source)
+            .arg("-o")
+            .arg(&compressed)
+            .status()
+        {
+            Ok(status) => {
+                assert!(status.success());
+                let result =
+                    read_anomalies(dir.path(), 1, 20, Some("mine"), &UiAnomalyFilter::default())
+                        .unwrap();
+                assert_eq!(result.items.len(), 1);
+                assert!(!result.truncated);
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                fs::write(compressed, b"fixture").unwrap();
+                let result =
+                    read_anomalies(dir.path(), 1, 20, None, &UiAnomalyFilter::default()).unwrap();
+                assert!(result.truncated);
+                assert!(result.issues.contains("zstd_unavailable"));
+            }
+            Err(error) => panic!("{error}"),
+        }
+        let file = dir.path().join("active.jsonl");
+        fs::write(&file, vec![b'x'; READ_RECORD_BYTES as usize + 1]).unwrap();
+        let result = read_anomalies(dir.path(), 1, 20, None, &UiAnomalyFilter::default()).unwrap();
+        assert!(result.truncated);
+        assert!(result.issues.contains("partial_or_oversized_ui_log_record"));
+
+        let filter = UiAnomalyFilter::default();
+        let mut scan = UiScan {
+            from: 1,
+            to: 20,
+            owner: None,
+            filter: &filter,
+            until: Instant::now() + READ_TIME,
+            bytes: READ_BYTES - 10,
+            lines: 0,
+            codes: BTreeMap::new(),
+            report: UiAnomalyReport::default(),
+        };
+        scan.read(io::repeat(b'x')).unwrap();
+        assert_eq!(scan.bytes, READ_BYTES);
+        assert!(scan.report.issues.contains("scan_byte_budget_exhausted"));
+    }
+
+    #[test]
+    fn stalled_decompressor_pipe_obeys_deadline_and_is_reaped() {
+        let mut child = ChildGuard(
+            Command::new("sleep")
+                .arg("10")
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let mut pipe = DeadlinePipe {
+            stdout: child.0.stdout.take().unwrap(),
+            until: Instant::now() + Duration::from_millis(20),
+        };
+        pipe.nonblocking().unwrap();
+        assert_eq!(
+            pipe.read(&mut [0; 32]).unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+        // The same guard is used for all early returns, including byte caps.
+        let started = Instant::now();
+        drop(child);
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
 
     #[test]
     fn admits_ui_domains_only() {

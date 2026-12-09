@@ -26,6 +26,7 @@ mod controller {
     mod frontend_performance;
     #[cfg(test)]
     pub(crate) use frontend_performance::BOUNDS as PERFORMANCE_TEST_BOUNDS;
+    pub(crate) use frontend_performance::evidence as performance_evidence;
 
     pub fn now_nanos() -> u64 {
         chrono::Utc::now()
@@ -199,8 +200,12 @@ mod controller {
     pub const TRANSCRIPT_SCROLLBACK_DURATION: &str =
         "cowboy.client.performance.transcript_scrollback.duration";
 
-    fn performance_milestones(instrument: &str) -> Option<&'static [&'static str]> {
+    pub const MAIN_THREAD_STALL_DURATION: &str =
+        "cowboy.client.performance.main_thread_stall.duration";
+
+    pub(crate) fn performance_milestones(instrument: &str) -> Option<&'static [&'static str]> {
         match instrument {
+            MAIN_THREAD_STALL_DURATION => Some(&["boot", "active", "end"]),
             SESSION_SWITCH_DURATION => Some(&["shell", "first_screen", "history", "end"]),
             TRANSCRIPT_SCROLLBACK_DURATION => Some(&["page", "mount_wait", "end"]),
             "cowboy.client.performance.prompt_input.duration" => {
@@ -228,6 +233,12 @@ mod controller {
         instrument: &str,
     ) -> Result<()> {
         let performance = performance_milestones(instrument);
+        if instrument == MAIN_THREAD_STALL_DURATION {
+            ensure!(
+                value_text(&point.attributes, "engine").is_some(),
+                "stall instrument requires delivery schema"
+            );
+        }
         let valid_bounds =
             if performance.is_some() && value_text(&point.attributes, "engine").is_some() {
                 point.explicit_bounds == frontend_performance::BOUNDS
@@ -776,8 +787,11 @@ mod controller {
 }
 
 #[cfg(feature = "full")]
+pub(crate) use controller::performance_evidence;
+#[cfg(feature = "full")]
 pub use controller::{
-    Aggregator, RequestControllerExt, SESSION_SWITCH_DURATION, TRANSCRIPT_SCROLLBACK_DURATION,
+    Aggregator, MAIN_THREAD_STALL_DURATION, RequestControllerExt, SESSION_SWITCH_DURATION,
+    TRANSCRIPT_SCROLLBACK_DURATION,
 };
 #[cfg(all(test, feature = "full"))]
 pub(crate) use controller::{PERFORMANCE_TEST_BOUNDS, text as test_otlp_text};

@@ -1,4 +1,5 @@
-use super::data::{Coverage, Entry, MAX_SCAN, Metrics, Page, Query};
+use super::data::{Coverage, MAX_SCAN, Metrics, Page};
+pub use super::data::{Entry, Query};
 use anyhow::{Context as _, Result, ensure};
 use base64::Engine as _;
 use rusqlite::{Connection, OpenFlags, params};
@@ -171,6 +172,20 @@ impl Drop for Lock {
 pub struct SqliteStore {
     pub directory: PathBuf,
 }
+#[derive(Clone, Debug, Serialize)]
+pub struct StoreSummary {
+    /// Internal cache identity, not a diagnostic response field.
+    #[serde(skip)]
+    pub store_id: String,
+    pub bytes_used: u64,
+    pub segment_count: usize,
+    pub policy: Policy,
+    pub expired_records: u64,
+    pub capacity_evicted_segments: u64,
+    pub maintained_ms: i64,
+    pub oldest_record_ms: Option<i64>,
+}
+
 #[derive(Clone)]
 struct Segment {
     path: PathBuf,
@@ -179,12 +194,13 @@ struct Segment {
 }
 
 fn query_deadline(db: &Connection, started: Instant) {
+    query_deadline_until(db, started + Duration::from_secs(5));
+}
+
+fn query_deadline_until(db: &Connection, until: Instant) {
     // Enforce the budget inside SQLite too: a filter with no matches may do
     // substantial work without ever yielding a row to the outer scan loop.
-    db.progress_handler(
-        1000,
-        Some(move || started.elapsed() >= Duration::from_secs(5)),
-    );
+    db.progress_handler(1000, Some(move || Instant::now() >= until));
 }
 
 fn query_step<T>(result: rusqlite::Result<T>, coverage: &mut Coverage) -> Result<Option<T>> {
@@ -244,7 +260,26 @@ impl SqliteStore {
         store.state()?;
         Ok(store)
     }
+    // Shared for the existing wait/cache daily reader (which calls
+    // lock(false)); only first initialization can create the lock file.
+    // All mutations of an initialized store use lock_exclusive(false).
     fn lock(&self, create: bool) -> Result<Lock> {
+        if create {
+            self.lock_exclusive(true)
+        } else {
+            self.lock_shared()
+        }
+    }
+
+    fn lock_exclusive(&self, create: bool) -> Result<Lock> {
+        self.acquire_lock(create, false, Duration::from_millis(500))
+    }
+
+    fn lock_shared(&self) -> Result<Lock> {
+        self.acquire_lock(false, true, Duration::from_millis(200))
+    }
+
+    fn acquire_lock(&self, create: bool, shared: bool, wait: Duration) -> Result<Lock> {
         private(&self.directory, true)?;
         let path = self.directory.join(".logs.lock");
         if path.try_exists()? {
@@ -265,13 +300,17 @@ impl SqliteStore {
         );
         let start = Instant::now();
         loop {
-            match fs2::FileExt::try_lock_exclusive(&file) {
+            let result = if shared {
+                fs2::FileExt::try_lock_shared(&file)
+            } else {
+                fs2::FileExt::try_lock_exclusive(&file)
+            };
+            match result {
                 Ok(()) => return Ok(Lock(file)),
-                Err(e)
-                    if e.kind() == std::io::ErrorKind::WouldBlock
-                        && start.elapsed() < Duration::from_millis(500) =>
-                {
-                    std::thread::sleep(Duration::from_millis(5))
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && start.elapsed() < wait => {
+                    std::thread::sleep(
+                        Duration::from_millis(5).min(wait.saturating_sub(start.elapsed())),
+                    )
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Err(Busy.into()),
                 Err(_) => anyhow::bail!("log store lock unavailable"),
@@ -299,7 +338,7 @@ impl SqliteStore {
     }
     pub fn configure(&self, policy: Policy) -> Result<()> {
         policy.validate()?;
-        let _lock = self.lock(false)?;
+        let _lock = self.lock_exclusive(false)?;
         let mut state = self.state()?;
         state.policy = policy;
         self.save(&state)
@@ -465,7 +504,7 @@ impl SqliteStore {
         self.maintenance(now, true)
     }
     fn maintenance(&self, now: i64, if_due: bool) -> Result<()> {
-        let _lock = self.lock(false)?;
+        let _lock = self.lock_exclusive(false)?;
         let mut state = self.state()?;
         if if_due && now >= state.maintained_ms && now - state.maintained_ms < 30_000 {
             return Ok(());
@@ -516,8 +555,44 @@ impl SqliteStore {
         state.maintained_ms = now;
         self.save(&state)
     }
+    /// Content-free inventory; neither initialization nor maintenance is needed
+    /// to observe an established store.
+    pub fn summary(&self) -> Result<StoreSummary> {
+        let _lock = self.lock_shared()?;
+        let state = self.state()?;
+        let segments = self.segments()?;
+        let until = Instant::now() + Duration::from_millis(1500);
+        let mut oldest_record_ms: Option<i64> = None;
+        for segment in &segments {
+            ensure!(Instant::now() < until, "log summary deadline exhausted");
+            let db = Self::connection(&segment.path, false)?;
+            query_deadline_until(&db, until);
+            let oldest: Option<i64> =
+                db.query_row("SELECT min(observed_ms) FROM entries", [], |r| r.get(0))?;
+            if let Some(at) = oldest {
+                oldest_record_ms = Some(oldest_record_ms.map_or(at, |old| old.min(at)));
+            }
+        }
+        Ok(StoreSummary {
+            store_id: state.id,
+            bytes_used: segments
+                .iter()
+                .map(|s| s.bytes)
+                .sum::<u64>()
+                .saturating_add(
+                    wait_cache_daily::Space::read(&self.directory, &state.policy, false).bytes(),
+                ),
+            segment_count: segments.len(),
+            policy: state.policy,
+            expired_records: state.expired_records,
+            capacity_evicted_segments: state.capacity_evicted_segments,
+            maintained_ms: state.maintained_ms,
+            oldest_record_ms,
+        })
+    }
+
     pub fn status(&self) -> Result<serde_json::Value> {
-        let _lock = self.lock(false)?;
+        let _lock = self.lock_shared()?;
         let state = self.state()?;
         let segments = self.segments()?;
         let health = super::capture::read_health(&self.directory)?;
@@ -532,13 +607,22 @@ impl SqliteStore {
         )
     }
     pub fn query(&self, query: &Query) -> Result<Page> {
+        self.query_with_deadline(query, Duration::from_secs(5))
+    }
+
+    pub fn query_with_deadline(&self, query: &Query, deadline: Duration) -> Result<Page> {
         query.validate()?;
-        let _lock = self.lock(false)?;
+        let until = Instant::now() + deadline;
+        let _lock = if deadline >= Duration::from_millis(200) {
+            self.lock_shared()?
+        } else {
+            self.acquire_lock(false, true, deadline)?
+        };
         let state = self.state()?;
         let (query, position) = decode_cursor(query, &state.id)?;
         let mut items = Vec::new();
         let mut coverage =
-            self.scan(&query, position.as_ref(), true, query.limit + 1, |entry| {
+            self.scan(&query, position.as_ref(), query.limit + 1, until, |entry| {
                 items.push(entry);
                 items.sort_by(|a, b| (b.observed_ms, &b.id).cmp(&(a.observed_ms, &a.id)));
                 items.truncate(query.limit + 1);
@@ -553,7 +637,16 @@ impl SqliteStore {
         } else {
             None
         };
-        if wait_cache_daily::enrich(&self.directory, &mut items).is_err() {
+        if Instant::now() >= until {
+            coverage.truncated = true;
+            if !coverage
+                .issues
+                .iter()
+                .any(|issue| issue == "query_budget_exhausted")
+            {
+                coverage.issues.push("query_budget_exhausted".into());
+            }
+        } else if wait_cache_daily::enrich(&self.directory, &mut items).is_err() {
             coverage.issues.push("wait_cache_rollup_unavailable".into());
         }
         if !query.include_protobuf {
@@ -572,7 +665,7 @@ impl SqliteStore {
     pub fn metrics(&self, query: &Query) -> Result<Metrics> {
         query.validate()?;
         ensure!(query.after.is_none(), "metrics do not accept a page cursor");
-        let _lock = self.lock(false)?;
+        let _lock = self.lock_shared()?;
         let mut groups = std::collections::BTreeMap::new();
         let coverage = self.aggregate(query, &mut groups)?;
         Ok(Metrics {
@@ -587,8 +680,8 @@ impl SqliteStore {
         &self,
         query: &Query,
         position: Option<&(i64, String)>,
-        blobs: bool,
         per_segment: usize,
+        until: Instant,
         mut accept: impl FnMut(Entry),
     ) -> Result<Coverage> {
         let state = self.state()?;
@@ -607,16 +700,15 @@ impl SqliteStore {
             ..Default::default()
         };
         coverage.issues = super::capture::health_issues(&self.directory, query.from_ms)?;
-        let start = Instant::now();
         let mut bytes = 0usize;
         for segment in segments.iter().rev() {
-            if start.elapsed() >= Duration::from_secs(5) {
+            if Instant::now() >= until {
                 coverage.truncated = true;
                 coverage.issues.push("query_budget_exhausted".into());
                 return Ok(coverage);
             }
             let db = Self::connection(&segment.path, false)?;
-            query_deadline(&db, start);
+            query_deadline_until(&db, until);
             let limits: rusqlite::Result<(Option<i64>, Option<i64>)> = db.query_row(
                 "SELECT min(observed_ms),max(observed_ms) FROM entries",
                 [],
@@ -633,16 +725,13 @@ impl SqliteStore {
                 coverage.newest_observed_ms =
                     Some(coverage.newest_observed_ms.map_or(hi, |v| v.max(hi)));
             }
-            let projection = if blobs { "body,protobuf" } else { "'',x''" };
-            let gap = if blobs {
-                wait_cache_daily::gap_projection(&db)?
-            } else {
-                "NULL"
-            };
+            let gap = wait_cache_daily::gap_projection(&db)?;
             let sql = format!(
-                "SELECT id,observed_ms,timestamp_ms,signal,severity,event,service,session,machine,environment,trace_id,duration_ms,{projection},{gap} FROM entries WHERE observed_ms>=?1 AND observed_ms<?2 AND (?3 IS NULL OR session=?3) AND (?4 IS NULL OR machine=?4) AND (?5 IS NULL OR environment=?5) AND (?6 IS NULL OR trace_id=?6) AND (?7 IS NULL OR event=?7) AND (?8 IS NULL OR service=?8) AND (?9 IS NULL OR signal=?9) AND severity>=?10 AND (?11 IS NULL OR instr(body,?11)>0 OR instr(event,?11)>0) AND (?12 IS NULL OR (observed_ms,id)<(?12,?13)) AND (?15 IS NULL OR id=?15) ORDER BY observed_ms DESC,id DESC LIMIT ?14"
+                "SELECT id,observed_ms,timestamp_ms,signal,severity,event,service,session,machine,environment,trace_id,duration_ms,body,protobuf,{gap} FROM entries WHERE observed_ms>=?1 AND observed_ms<?2 AND (?3 IS NULL OR session=?3) AND (?4 IS NULL OR machine=?4) AND (?5 IS NULL OR environment=?5) AND (?6 IS NULL OR trace_id=?6) AND (?7 IS NULL OR event=?7) AND (?8 IS NULL OR service=?8) AND (?9 IS NULL OR signal=?9) AND severity>=?10 AND (?11 IS NULL OR instr(body,?11)>0 OR instr(event,?11)>0) AND (?12 IS NULL OR (observed_ms,id)<(?12,?13)) AND (?15 IS NULL OR id=?15) ORDER BY observed_ms DESC,id DESC LIMIT ?14"
             );
-            let mut statement = db.prepare(&sql)?;
+            let Some(mut statement) = query_step(db.prepare(&sql), &mut coverage)? else {
+                return Ok(coverage);
+            };
             let rows = statement.query_map(
                 params![
                     query.from_ms,
@@ -693,13 +782,13 @@ impl SqliteStore {
                 };
                 if let Some(gap) = gap {
                     wait_cache_daily::add_gap_fields(&mut row, gap)?;
-                } else if blobs {
+                } else {
                     row.project_attributes()?;
                 }
                 bytes += row.protobuf.len() + row.body.len();
                 if coverage.scanned >= MAX_SCAN
                     || bytes > 16 * 1024 * 1024
-                    || start.elapsed() > Duration::from_secs(5)
+                    || Instant::now() >= until
                 {
                     coverage.truncated = true;
                     coverage.issues.push("query_budget_exhausted".into());
@@ -854,5 +943,56 @@ mod transaction_chunk_tests {
             transaction_chunks(&[2_000_000_u64], 1 << 20, |s| *s).len(),
             1
         );
+    }
+}
+
+#[cfg(test)]
+mod shared_reader_tests {
+    use super::*;
+
+    #[test]
+    fn shared_queries_coexist_and_append_retries_before_committing() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = SqliteStore::open(temp.path().join("logs"), true).unwrap();
+        let query: Query = serde_json::from_value(serde_json::json!({
+            "from_ms": 1, "to_ms": 100, "limit": 10
+        }))
+        .unwrap();
+        let first = store.lock_shared().unwrap();
+        assert!(
+            store
+                .query_with_deadline(&query, Duration::from_millis(100))
+                .is_ok()
+        );
+        assert!(store.summary().is_ok());
+        assert!(store.wait_cache_daily(1, 100).is_ok());
+        let entry = Entry::legacy(
+            &serde_json::json!({
+                "kind":"log", "message":"fixture"
+            }),
+            10,
+        )
+        .unwrap();
+        std::thread::scope(|scope| {
+            let (ready, started) = std::sync::mpsc::channel();
+            let store = &store;
+            let writer = scope.spawn(move || {
+                ready.send(()).unwrap();
+                store.append(&[entry], 10)
+            });
+            started.recv().unwrap();
+            // Hold past the first exclusive lock wait. Only the retry may commit.
+            std::thread::sleep(Duration::from_millis(600));
+            drop(first);
+            writer.join().unwrap().unwrap();
+        });
+        let page = store.query(&query).unwrap();
+        assert_eq!(page.items.len(), 1);
+        let summary = store.summary().unwrap();
+        assert_eq!(summary.segment_count, 1);
+        assert_eq!(summary.oldest_record_ms, Some(10));
+        assert!(summary.bytes_used > 0);
+        let expired = store.query_with_deadline(&query, Duration::ZERO).unwrap();
+        assert!(expired.coverage.truncated);
     }
 }

@@ -19,6 +19,7 @@ pub async fn api_auth_status(
             "setup_required": false,
             "setup_pending": false,
             "frontend_performance_scope": frontend_performance_scope,
+            "frontend_performance_capabilities": ["main_thread_stall_v1"],
             "login_method_order": [],
             "providers": [],
             "me": {
@@ -78,6 +79,7 @@ pub async fn api_auth_status(
         };
         body["me"] = serde_json::to_value(me).unwrap_or_default();
         body["frontend_performance_scope"] = frontend_performance_scope.into();
+        body["frontend_performance_capabilities"] = serde_json::json!(["main_thread_stall_v1"]);
     }
     Json(body).into_response()
 }

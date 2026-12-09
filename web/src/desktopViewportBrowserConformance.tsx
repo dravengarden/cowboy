@@ -3,7 +3,9 @@ import { flushSync } from "react-dom";
 import { CssBaseline } from "@mui/material";
 import { App } from "./App";
 import { FrontendPerformancePilot } from "./FrontendPerformancePilot";
-import { disableFrontendPerformancePilot } from "./frontendPerformancePolicy";
+import { disableFrontendPerformancePilot, frontendPerformancePilotUser } from "./frontendPerformancePolicy";
+import { hasMainThreadStallCapability } from "./auth/authTypes";
+import { recordMainThreadStall, startMainThreadStallCapture } from "./mainThreadStalls";
 import { OtlpTransport } from "./otelTransport";
 import { startPerformanceCapture } from "./performanceCapture";
 import { setUiTelemetryBusy } from "./uiTelemetry";
@@ -267,6 +269,51 @@ async function verifyIdlePerformanceCapture(surface: "desktop" | "mobile"): Prom
   }
 }
 
+export async function verifyMainThreadStallCapture(): Promise<string> {
+  const monitor = createPerformanceMonitor();
+  recordMainThreadStall(monitor, 1_000, 75);
+  recordMainThreadStall(monitor, 10_000, 501);
+  const samples = monitor.drain().samples;
+  if (samples.length !== 2 || samples[0]?.operation !== "main_thread_stall" ||
+    samples[0].milestones.boot !== 75 || samples[1]?.milestones.active !== 501 ||
+    samples[1].durationMs !== 501 || samples.some((sample) => sample.outcome !== "completed")) {
+    throw new Error("Stall durations must preserve the boot/active phase and end");
+  }
+  let admitted = false;
+  let check: (() => void) | undefined;
+  const requests: { url: string; keepalive: boolean | undefined }[] = [];
+  const capture = startMainThreadStallCapture({
+    platform: "web", engine: "blink", admitted: () => admitted,
+    onRefused: () => { throw new Error("Fixture request was refused"); },
+    transport: new OtlpTransport((url, init) => {
+      requests.push({ url: String(url), keepalive: init?.keepalive });
+      return Promise.resolve(new Response(null, { headers: { "content-type": "application/x-protobuf" } }));
+    }),
+    scheduleCheck(callback) { check = callback; return () => { check = undefined; }; },
+  });
+  try {
+    capture.record(20_000, 501);
+    check?.();
+    await delay(50);
+    if (requests.length !== 0) throw new Error("Stall capture ran without admission");
+    admitted = true;
+    capture.record(20_000, 501);
+    setUiTelemetryBusy("scroll", true);
+    check?.();
+    await delay(50);
+    if (requests.length !== 0) throw new Error("Stall capture competed with scrolling");
+    setUiTelemetryBusy("scroll", false);
+    await waitFor(() => { check?.(); return requests.length > 0; }, "idle stall histogram upload");
+    if (requests[0]?.keepalive !== false || !requests[0].url.includes("/api/telemetry/v1/metrics?")) {
+      throw new Error("Stall histogram must use the idle local OTLP route");
+    }
+    return "main_thread_stall captures measured boot/active durations and uploads only while admitted and idle";
+  } finally {
+    capture.stop();
+    setUiTelemetryBusy("scroll", false);
+  }
+}
+
 function PerformancePilotProbe(): React.JSX.Element {
   const { performanceMonitor } = useServices();
   return <span hidden data-performance-pilot={String(performanceMonitor.enabled)} />;
@@ -465,6 +512,7 @@ export async function runDesktopViewportBrowserConformance(
       return Response.json({
         setup_required: false,
         frontend_performance_scope: "desktop-blink",
+        frontend_performance_capabilities: ["main_thread_stall_v1"],
         registration: { enabled: false, mode: "disabled", accepts_registration: false },
         providers: [],
         host_plugins: [],
@@ -597,13 +645,19 @@ export async function runDesktopViewportBrowserConformance(
       () => container.querySelector<HTMLElement>(`[data-performance-pilot="${!mobile}"]`),
       "verified desktop policy enables Desktop only",
     );
+    if (!hasMainThreadStallCapability(frontendPerformancePilotUser())) {
+      throw new Error("Live auth status did not advertise main_thread_stall_v1");
+    }
     disableFrontendPerformancePilot();
     await waitFor(
       () => probe.isConnected && probe.dataset.performancePilot === "false",
       "disabling the pilot keeps its children mounted",
     );
     const monitoringResult = "Session selection records exactly one completed performance sample";
-    const captureResult = await verifyIdlePerformanceCapture(mobile ? "mobile" : "desktop");
+    const idleCaptureResult = await verifyIdlePerformanceCapture(mobile ? "mobile" : "desktop");
+    const captureResult = mobile
+      ? idleCaptureResult
+      : `${idleCaptureResult}; ${await verifyMainThreadStallCapture()}`;
     if (!mobile) {
       await waitFor(() => [...container.querySelectorAll(
         `[data-transcript-session="${otherSession.id}"] [data-message-copy-role="assistant"]`,

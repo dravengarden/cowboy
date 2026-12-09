@@ -126,6 +126,15 @@ pub struct ObservabilityHealth {
     frontend_performance_accepted: AtomicU64,
     frontend_performance_refused: AtomicU64,
     frontend_performance_errors: AtomicU64,
+    frontend_performance_dropped: AtomicU64,
+    frontend_performance_maintenance_runs: AtomicU64,
+    frontend_performance_maintenance_failures: AtomicU64,
+    controller_accepted: AtomicU64,
+    controller_refused: AtomicU64,
+    controller_dropped: AtomicU64,
+    controller_errors: AtomicU64,
+    controller_maintenance_runs: AtomicU64,
+    controller_maintenance_failures: AtomicU64,
 }
 
 impl ObservabilityHealth {
@@ -167,6 +176,40 @@ impl ObservabilityHealth {
         }
         output
     }
+    /// Process-local admission and persistence counters. Acknowledged
+    /// admission is not a durability receipt.
+    pub fn frontend_performance_health(&self) -> serde_json::Value {
+        serde_json::json!({
+            "accepted": self.frontend_performance_accepted.load(Ordering::Relaxed),
+            "refused": self.frontend_performance_refused.load(Ordering::Relaxed),
+            "dropped": self.frontend_performance_dropped.load(Ordering::Relaxed),
+            "errors": self.frontend_performance_errors.load(Ordering::Relaxed),
+            "maintenance_runs": self.frontend_performance_maintenance_runs.load(Ordering::Relaxed),
+            "maintenance_failures": self.frontend_performance_maintenance_failures.load(Ordering::Relaxed)
+        })
+    }
+
+    pub fn controller_logs_health(&self) -> serde_json::Value {
+        serde_json::json!({
+            "accepted": self.controller_accepted.load(Ordering::Relaxed),
+            "refused": self.controller_refused.load(Ordering::Relaxed),
+            "dropped": self.controller_dropped.load(Ordering::Relaxed),
+            "errors": self.controller_errors.load(Ordering::Relaxed),
+            "maintenance_runs": self.controller_maintenance_runs.load(Ordering::Relaxed),
+            "maintenance_failures": self.controller_maintenance_failures.load(Ordering::Relaxed)
+        })
+    }
+
+    fn controller_admission(&self, result: &Result<(), &'static str>) {
+        let counter = match result {
+            Ok(()) => &self.controller_accepted,
+            Err("observability queue full") => &self.controller_dropped,
+            Err("observability unavailable") => &self.controller_errors,
+            Err(_) => &self.controller_refused,
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
+    }
+
     pub fn pending_bytes(&self) -> usize {
         self.pending_bytes.load(Ordering::Relaxed)
     }
@@ -256,7 +299,8 @@ pub struct Observability {
     runtime: Arc<Mutex<crate::runtime_telemetry::RuntimeTelemetry>>,
     shutdown: watch::Sender<bool>,
     jobs: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
-    frontend_performance_available: bool,
+    frontend_performance_store: Option<crate::logs::SqliteStore>,
+    log_directory: Option<std::path::PathBuf>,
 }
 
 impl Observability {
@@ -286,7 +330,7 @@ impl Observability {
                 rx,
                 Arc::clone(&health),
             )));
-            if let Some(directory) = log_directory {
+            if let Some(directory) = log_directory.clone() {
                 jobs.push(tokio::spawn(export_wait_cache_days(
                     directory,
                     tx.clone(),
@@ -305,7 +349,6 @@ impl Observability {
             )));
             tx
         });
-        let frontend_performance_available = frontend_performance.is_some();
         jobs.push(tokio::spawn(run_writer(
             Box::new(file),
             rx,
@@ -313,7 +356,7 @@ impl Observability {
             incident_tx,
             Arc::clone(&health),
             shutdown_rx,
-            frontend_performance,
+            frontend_performance.clone(),
         )));
         Self {
             tx,
@@ -322,11 +365,18 @@ impl Observability {
             runtime: Arc::default(),
             shutdown,
             jobs: Arc::new(Mutex::new(jobs)),
-            frontend_performance_available,
+            frontend_performance_store: frontend_performance,
+            log_directory,
         }
     }
 
-    pub fn submit(&self, scope: &str, mut batch: TelemetryBatch) -> Result<(), &'static str> {
+    pub fn submit(&self, scope: &str, batch: TelemetryBatch) -> Result<(), &'static str> {
+        let result = self.submit_legacy(scope, batch);
+        self.health.controller_admission(&result);
+        result
+    }
+
+    fn submit_legacy(&self, scope: &str, mut batch: TelemetryBatch) -> Result<(), &'static str> {
         validate_batch(&batch)?;
         let bytes = serde_json::to_vec(&batch).map_err(|_| "invalid telemetry batch")?;
         if bytes.len() > MAX_BATCH_BYTES {
@@ -435,9 +485,17 @@ impl Observability {
                 Err("frontend performance pilot disabled") => {
                     &self.health.frontend_performance_refused
                 }
+                Err("observability queue full") => {
+                    self.health
+                        .frontend_performance_dropped
+                        .fetch_add(1, Ordering::Relaxed);
+                    &self.health.frontend_performance_errors
+                }
                 Err(_) => &self.health.frontend_performance_errors,
             };
             counter.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.health.controller_admission(&result);
         }
         result
     }
@@ -540,7 +598,7 @@ impl Observability {
     fn record_span(&self, owner: &str, record: &crate::runtime_trace::SpanRecord) {
         let request = crate::otlp::runtime_span(owner, record);
         let export = request.export();
-        let _ = self.admit_otlp(
+        let result = self.admit_otlp(
             owner,
             crate::otlp::Signal::Traces,
             record.context.span_id(),
@@ -548,6 +606,7 @@ impl Observability {
             request,
             false,
         );
+        self.health.controller_admission(&result);
     }
 
     fn admit_otlp(
@@ -565,7 +624,7 @@ impl Observability {
         if local_only && (!performance_pilot || !request.allows_desktop_performance()) {
             return Err("frontend performance pilot disabled");
         }
-        if local_only && !self.frontend_performance_available {
+        if local_only && self.frontend_performance_store.is_none() {
             return Err("observability unavailable");
         }
         let key = scoped_identity(principal, &format!("otlp:{signal:?}"), batch_id);
@@ -636,6 +695,14 @@ impl Observability {
             bytes,
         });
         Ok(())
+    }
+
+    pub fn frontend_performance_store(&self) -> Option<crate::logs::SqliteStore> {
+        self.frontend_performance_store.clone()
+    }
+
+    pub fn log_directory(&self) -> Option<std::path::PathBuf> {
+        self.log_directory.clone()
     }
 
     pub fn health(&self) -> &ObservabilityHealth {
@@ -997,10 +1064,22 @@ async fn run_writer(
             _ = maintenance.tick(), if !closing => {
                 let writer = Arc::clone(&file);
                 let performance = frontend_performance.clone();
+                let maintenance_health = health.clone();
                 if !matches!(tokio::task::spawn_blocking(move || {
                     let now = crate::logs::now_ms();
                     let shared = writer.lock().maintain(now);
-                    let local = performance.map_or(Ok(()), |file| file.lock().maintain(now));
+                    maintenance_health.controller_maintenance_runs.fetch_add(1, Ordering::Relaxed);
+                    if shared.is_err() {
+                        maintenance_health.controller_maintenance_failures.fetch_add(1, Ordering::Relaxed);
+                    }
+                    let local = performance.map_or(Ok(()), |file| {
+                        let result = file.lock().maintain(now);
+                        maintenance_health.frontend_performance_maintenance_runs.fetch_add(1, Ordering::Relaxed);
+                        if result.is_err() {
+                            maintenance_health.frontend_performance_maintenance_failures.fetch_add(1, Ordering::Relaxed);
+                        }
+                        result
+                    });
                     shared.and(local)
                 }).await, Ok(Ok(()))) {
                     health.failed_file_batches.fetch_add(1, Ordering::Relaxed);
@@ -1037,6 +1116,8 @@ async fn run_writer(
                 health
                     .frontend_performance_errors
                     .fetch_add(1, Ordering::Relaxed);
+            } else {
+                health.controller_errors.fetch_add(1, Ordering::Relaxed);
             }
             tracing::warn!(
                 event_name = "cowboy.logs.write_failed",
@@ -1735,8 +1816,9 @@ mod tests {
         ];
     }
 
-    const FRONTEND_FIXTURE_INSTRUMENTS: [(&str, &str); 5] = [
+    const FRONTEND_FIXTURE_INSTRUMENTS: [(&str, &str); 6] = [
         (crate::otlp::SESSION_SWITCH_DURATION, "history"),
+        (crate::otlp::MAIN_THREAD_STALL_DURATION, "active"),
         (crate::otlp::TRANSCRIPT_SCROLLBACK_DURATION, "mount_wait"),
         (
             "cowboy.client.performance.prompt_input.duration",

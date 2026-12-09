@@ -167,6 +167,7 @@ export interface AuthStatus {
   logout?: ProductLogoutServerPolicy;
   automation?: ProductAutomationServerPolicy;
   frontend_performance_scope?: "off" | "desktop-blink";
+  frontend_performance_capabilities?: string[];
   providers?: ProductOidcProvider[];
   host_plugins?: AuthHostPlugin[];
   me?: ProductMe;
@@ -309,7 +310,40 @@ function parseAuthOidcProviders(rawProviders: unknown): ProductOidcProvider[] {
   });
 }
 
+export const MAIN_THREAD_STALL_CAPABILITY = "main_thread_stall_v1";
+
+// An optional wire compatibility observation, NOT a grant to collect. These
+// responses are decoded by the live auth-status probe; cached ProductMe
+// records never carry it. The stall observer must ALSO check the admitted
+// live pilot principal and its Desktop Blink surface before recording.
+let mainThreadStallCapabilityUser: string | null = null;
+const performanceCapabilityListeners = new Set<() => void>();
+
+export function hasMainThreadStallCapability(user: string | null): boolean {
+  return user !== null && user === mainThreadStallCapabilityUser;
+}
+
+export function subscribePerformanceCapabilities(listener: () => void): () => void {
+  performanceCapabilityListeners.add(listener);
+  return () => { performanceCapabilityListeners.delete(listener); };
+}
+
 export function authStatusFromJson(value: unknown): AuthStatus | undefined {
+  const status = parseAuthStatus(value);
+  const user = status?.frontend_performance_scope === "desktop-blink" &&
+    status.frontend_performance_capabilities?.includes(MAIN_THREAD_STALL_CAPABILITY)
+    ? status.me?.user_id ?? null
+    : null;
+  if (mainThreadStallCapabilityUser !== user) {
+    mainThreadStallCapabilityUser = user;
+    for (const listener of performanceCapabilityListeners) {
+      try { listener(); } catch { /* Optional diagnostics cannot break authentication. */ }
+    }
+  }
+  return status;
+}
+
+function parseAuthStatus(value: unknown): AuthStatus | undefined {
   if (value == null || typeof value !== "object") return undefined;
   const record = value as {
     registration?: Partial<RegistrationPublicStatus>;
@@ -323,6 +357,7 @@ export function authStatusFromJson(value: unknown): AuthStatus | undefined {
     logout?: Partial<ProductLogoutServerPolicy>;
     automation?: Partial<ProductAutomationServerPolicy>;
     frontend_performance_scope?: unknown;
+    frontend_performance_capabilities?: unknown;
     providers?: unknown;
     host_plugins?: unknown;
     me?: Partial<ProductMe>;
@@ -394,6 +429,12 @@ export function authStatusFromJson(value: unknown): AuthStatus | undefined {
   }
   if (record.frontend_performance_scope === "desktop-blink" || record.frontend_performance_scope === "off") {
     status.frontend_performance_scope = record.frontend_performance_scope;
+  }
+  const capabilities = record.frontend_performance_capabilities;
+  if (Array.isArray(capabilities) && capabilities.length <= 32 &&
+    capabilities.every((capability): capability is string =>
+      typeof capability === "string" && /^[a-z0-9_]{1,64}$/.test(capability))) {
+    status.frontend_performance_capabilities = [...new Set(capabilities)];
   }
   const automation = record.automation;
   if (

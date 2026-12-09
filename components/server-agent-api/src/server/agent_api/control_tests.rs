@@ -257,6 +257,14 @@ fn adapter_paths_retain_the_product_route_and_permission_policy() {
         ),
         ("machines.durable_state", "/api/machines/m/durable-state"),
         ("diagnostics.log", "/api/logs/log"),
+        (
+            "diagnostics.observability_overview",
+            "/api/observability/overview",
+        ),
+        (
+            "diagnostics.ui_anomalies",
+            "/api/observability/ui-anomalies",
+        ),
     ] {
         assert!(route_permission(name, &principal(AdminRole::Viewer), &Method::GET, path).is_err());
         assert!(
@@ -1656,4 +1664,36 @@ fn peer_wait_replay_keeps_legacy_operation_identity() {
     );
     opted_in["input"]["text"] = json!("different task");
     assert_ne!(operation_digest(legacy), operation_digest(opted_in));
+}
+
+#[test]
+fn clio_diagnostics_are_read_only_query_envelope_routes() {
+    for (name, path, query) in [
+        (
+            "diagnostics.observability_overview",
+            "/api/observability/overview",
+            json!({"window":"7d","surface":"desktop","engine":"blink","include_trends":true,"refresh":true}),
+        ),
+        (
+            "diagnostics.ui_anomalies",
+            "/api/observability/ui-anomalies",
+            json!({"window":"1h","domain":"transcript","level":"error","trace_id":"s:fixture","limit":30}),
+        ),
+    ] {
+        assert!(!catalog::find(name).unwrap().write);
+        let (method, pattern, _) = route(name).unwrap();
+        assert_eq!((method, pattern), ("GET", path));
+        let uri = uri(pattern, &json!({"query":query})).unwrap();
+        assert!(uri.starts_with(&format!("{path}?")));
+        let parsed = url::form_urlencoded::parse(uri.split_once('?').unwrap().1.as_bytes())
+            .into_owned()
+            .collect::<std::collections::BTreeMap<_, _>>();
+        for (key, value) in query.as_object().unwrap() {
+            let expected = value
+                .as_str()
+                .map_or_else(|| value.to_string(), str::to_owned);
+            assert_eq!(parsed[key], expected);
+        }
+        assert!(super::uri(pattern, &json!({"window":"1h"})).is_err());
+    }
 }

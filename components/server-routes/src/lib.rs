@@ -43,6 +43,14 @@ pub fn platform_routes(state: &AppState) -> Router<Arc<AppState>> {
             get(api_observability_incidents),
         )
         .route(
+            "/api/observability/overview",
+            get(api_observability_overview),
+        )
+        .route(
+            "/api/observability/ui-anomalies",
+            get(api_observability_ui_anomalies),
+        )
+        .route(
             "/api/telemetry/v1/{signal}",
             post(api_otlp).layer(DefaultBodyLimit::max(otlp::MAX_BYTES)),
         )

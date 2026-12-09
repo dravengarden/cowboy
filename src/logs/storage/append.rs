@@ -1,13 +1,13 @@
 //! Primary evidence and optional wait/cache projection have separate commit
 //! paths. A sidecar failure leaves attributed detail and primary evidence.
 use super::{
-    Connection, Entry, PAGE_BYTES, Policy, Result, Segment, SqliteStore, State,
+    Busy, Connection, Entry, Lock, PAGE_BYTES, Policy, Result, Segment, SqliteStore, State,
     detail_segment_limit, ensure, params, transaction_chunks, wait_cache_daily,
 };
 use crate::logs::wait_cache::Fields;
 use rusqlite::Statement;
 use std::collections::BTreeSet;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const INSERT: &str =
     "INSERT OR IGNORE INTO entries VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)";
@@ -23,7 +23,7 @@ impl SqliteStore {
         for entry in entries {
             entry.validate()?;
         }
-        let _lock = self.lock(false)?;
+        let _lock = self.lock_for_append()?;
         let mut state = self.state()?;
         let chunks = transaction_chunks(entries, detail_segment_limit(&state.policy), |entry| {
             (entry.protobuf.len() + entry.body.len() + 2048) as u64
@@ -32,6 +32,20 @@ impl SqliteStore {
             self.append_chunk(chunk, &mut state, now)?;
         }
         Ok(())
+    }
+
+    // Retry only lock admission, before any batch chunk can commit. Replaying a
+    // partly committed batch could double-count a rollup across rotation.
+    fn lock_for_append(&self) -> Result<Lock> {
+        for delay in [50, 100, 150] {
+            match self.lock_exclusive(false) {
+                Err(error) if error.is::<Busy>() => {
+                    std::thread::sleep(Duration::from_millis(delay));
+                }
+                result => return result,
+            }
+        }
+        self.lock_exclusive(false)
     }
 
     fn append_chunk(&self, chunk: &[Entry], state: &mut State, now: i64) -> Result<()> {
