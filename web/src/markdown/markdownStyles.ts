@@ -78,6 +78,27 @@ export const MARKDOWN_SURFACE_SX = (_theme: Theme) => ({
   },
 });
 
+/**
+ * Markdown inside the sent user bubble. The bubble is already a tinted
+ * card, so nested code and quotes must not draw a second bordered accent
+ * box inside it: inline code is a borderless neutral ink wash in full
+ * primary ink, and a quote is a quieter wash of the same ink (never a side
+ * stripe, L9). Both are translucent `text.primary`, so they read the same
+ * on every theme's bubble tint, Dark or Light.
+ */
+export const USER_BUBBLE_MARKDOWN_SX = {
+  "& [data-md-inline-code='true']": {
+    bgcolor: `color-mix(in oklch, ${tokenVar("text.primary")} 8%, transparent)`,
+    border: "none",
+    color: tokenVar("text.primary"),
+  },
+  "& [data-md-quote='true']": {
+    bgcolor: `color-mix(in oklch, ${tokenVar("text.primary")} 5%, transparent)`,
+    border: "none",
+    color: tokenVar("text.secondary"),
+  },
+} as const;
+
 export const MARKDOWN_INVERT_SX = {
   ...MARKDOWN_BASE_SX,
   "& [data-md-inline-code='true']": {

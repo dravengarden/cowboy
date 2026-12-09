@@ -1,6 +1,7 @@
 import { cssTint, tokenVar, shadeVar } from "./ui/themes/variables";
 import { type Theme } from "@mui/material";
 
+import { USER_BUBBLE_MARKDOWN_SX } from "./markdown/markdownStyles";
 import { UI_RADIUS } from "./ui/tokens/designTokens";
 
 export const MESSAGE_BUBBLE_RADIUS_PX = UI_RADIUS.control;
@@ -45,9 +46,22 @@ export function messageBubbleLayoutSx(role: "user" | "assistant"): {
   };
 }
 
+/** Accent share of the sent bubble's opaque fill: a phosphor-tinted panel,
+ * a touch stronger on dark panels where a small tint reads weaker. */
+export function userBubbleTintShare(theme: Theme): number {
+  return theme.palette.mode === "dark" ? 9 : 6;
+}
+
 /** The collapse fade uses exactly the same opaque tint as the bubble. */
-export function userBubbleFadeColor(_theme: Theme): string {
-  return `color-mix(in oklch, ${tokenVar("surface.panel")} 92%, ${tokenVar("accent.solid")})`;
+export function userBubbleFadeColor(theme: Theme): string {
+  const share = userBubbleTintShare(theme);
+  return `color-mix(in oklch, ${tokenVar("surface.panel")} ${100 - share}%, ${tokenVar("accent.solid")})`;
+}
+
+/** A soft accent hairline: present enough to mark "you", lighter than the
+ * full `accent.border` so the card does not read as a selected control. */
+export function userBubbleBorderColor(theme: Theme): string {
+  return `color-mix(in oklch, ${tokenVar("accent.solid")} ${theme.palette.mode === "dark" ? 26 : 22}%, transparent)`;
 }
 
 /** Tactile elevated glass-paper surfaces matching ToolCard, TaskRow, and
@@ -62,11 +76,20 @@ export function messageBubbleSurfaceSx(
   if (role === "user") {
     return {
       border: "1px solid",
-      borderColor: failed ? "error.main" : tokenVar("accent.border"),
+      borderColor: failed ? "error.main" : userBubbleBorderColor(theme),
       borderRadius,
       bgcolor: userBubbleFadeColor(theme),
+      // Same physical family as the assistant card: a specular top rim and
+      // the control shadow, so the send sits on the page rather than in it.
+      // Dark `shadow.control` already carries its own rim.
+      boxShadow: dark
+        ? tokenVar("shadow.control")
+        : `inset 0 1px 0 ${tokenVar("border.specular")}, ${tokenVar("shadow.control")}`,
       color: "text.primary",
       overflow: "hidden",
+      // `&&` outranks the Markdown root's own inline-code/quote rules, which
+      // would otherwise nest a bordered accent box inside the tinted card.
+      "&&": USER_BUBBLE_MARKDOWN_SX,
     };
   }
   return {

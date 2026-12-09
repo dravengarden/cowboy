@@ -6,8 +6,10 @@ import {
   messageBubbleBorderRadius,
   messageBubbleLayoutSx,
   messageBubbleSurfaceSx,
+  userBubbleBorderColor,
   userBubbleFadeColor,
 } from "./messageBubble.ts";
+import { USER_BUBBLE_MARKDOWN_SX } from "./markdown/markdownStyles.ts";
 import { readTranscriptSource } from "./appSource.test.ts";
 
 test("both speakers use the control radius", () => {
@@ -74,7 +76,9 @@ test("user bubbles share a semantic tint, primary ink and matching collapse fade
     assert(String(user.bgcolor).includes("var(--cb-surface-panel)"));
     assert(String(user.bgcolor).includes("var(--cb-accent-solid)"));
     assertEquals(user.border, "1px solid");
-    assertEquals(user.borderColor, "var(--cb-accent-border)");
+    assertEquals(user.borderColor, userBubbleBorderColor(theme));
+    assert(String(user.borderColor).startsWith("color-mix(in oklch, var(--cb-accent-solid)"));
+    assert(String(user.boxShadow).includes("var(--cb-shadow-control)"));
     assertEquals(messageBubbleSurfaceSx("user", theme, true).borderColor, "error.main");
   }
 });
@@ -84,4 +88,23 @@ test("confirmed and optimistic user content uses non-inverted ink", async () => 
   assertEquals(transcript.match(/invert=\{false\}/g)?.length, 4);
   assertEquals(transcript.includes("invert={mine && human}"), false);
   assertEquals(transcript.includes("shrink invert />"), false);
+});
+
+test("markdown inside the user bubble never nests a second bordered accent box", () => {
+  for (const mode of ["light", "dark"] as const) {
+    const theme = createTheme({ palette: { mode } });
+    const user = messageBubbleSurfaceSx("user", theme);
+    // `&&` outranks the Markdown root's inline-code and quote rules.
+    assertEquals(user["&&"], USER_BUBBLE_MARKDOWN_SX);
+    assert(String(userBubbleFadeColor(theme)).includes(mode === "dark" ? "91%" : "94%"));
+  }
+  const code = USER_BUBBLE_MARKDOWN_SX["& [data-md-inline-code='true']"];
+  const quote = USER_BUBBLE_MARKDOWN_SX["& [data-md-quote='true']"];
+  assertEquals(code.border, "none");
+  assertEquals(quote.border, "none");
+  assertEquals(code.color, "var(--cb-text-primary)");
+  for (const fill of [code.bgcolor, quote.bgcolor]) {
+    assert(fill.startsWith("color-mix(in oklch, var(--cb-text-primary)"));
+    assertEquals(fill.includes("accent"), false);
+  }
 });

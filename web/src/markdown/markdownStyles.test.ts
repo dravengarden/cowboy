@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { describe, expect, test } from "bun:test";
 import { uiSize } from "../ui/tokens/designTokens";
-import { CODE_COPY_SURFACE_SX, CODE_TRAILING_SLOT_SX, MARKDOWN_BASE_SX, MARKDOWN_INVERT_SX, markdownCodeFontSize } from "./markdownStyles";
+import { CODE_COPY_SURFACE_SX, CODE_TRAILING_SLOT_SX, MARKDOWN_BASE_SX, MARKDOWN_INVERT_SX, USER_BUBBLE_MARKDOWN_SX, markdownCodeFontSize } from "./markdownStyles";
 
 describe("markdownCodeFontSize (S-06)", () => {
   test("lands on a type step in every context", () => {
@@ -38,4 +38,16 @@ test("fenced code applies the reserved slot and explicit pre radius", async () =
   expect(source).toContain('overflowX: wrapOnTouch ? "hidden" : "auto"');
   expect(source).toContain('borderRadius: `${UI_RADIUS.control}px`');
   expect(source).toContain("{!lightweight && copyControl}");
+});
+
+describe("USER_BUBBLE_MARKDOWN_SX", () => {
+  test("inline code and quotes are borderless neutral ink washes, not accent boxes", () => {
+    const code = USER_BUBBLE_MARKDOWN_SX["& [data-md-inline-code='true']"];
+    const quote = USER_BUBBLE_MARKDOWN_SX["& [data-md-quote='true']"];
+    expect(code.border).toBe("none");
+    expect(quote.border).toBe("none");
+    expect(code.bgcolor).toBe("color-mix(in oklch, var(--cb-text-primary) 8%, transparent)");
+    expect(quote.bgcolor).toBe("color-mix(in oklch, var(--cb-text-primary) 5%, transparent)");
+    expect(quote.color).toBe("var(--cb-text-secondary)");
+  });
 });
