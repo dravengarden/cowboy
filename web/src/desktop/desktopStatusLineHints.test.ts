@@ -6,8 +6,11 @@ import {
   desktopStatusLineHints,
   desktopStatusLineLayerReading,
   desktopStatusLineRegionHints,
+  statusLineSyncReading,
 } from "./DesktopStatusLine";
 import { DesktopStatusLineView } from "./DesktopStatusLineView";
+import { HeldMessageCard, HeldMessagesPopover } from "./HeldMessagesPopover";
+import type { SyncStatus } from "../syncStatus";
 import { DESKTOP_RESIZE_HINT, DESKTOP_SHORTCUTS } from "./commands/workspaceShortcuts";
 import type { DesktopPromptStatus } from "./promptBuffer";
 import {
@@ -292,6 +295,85 @@ test("Desktop sync status uses Layer N's red, framed 18px pill for outages", () 
   for (const phase of ["connecting", "waiting", "degraded", "live"] as const) {
     assert.doesNotMatch(paint(phase, phase), /data-ui-toast-pill="error"/);
   }
+  assert.doesNotMatch(paint("live", "LIVE"), /data-desktop-sync-retry/);
+});
+
+test("other-session held messages have a warning action separate from the healthy LIVE slot", () => {
+  const held = [
+    { id: "current", ids: ["current-id"] },
+    { id: "other", ids: ["other-1", "other-2"] },
+  ];
+  const raw: SyncStatus = {
+    phase: "live",
+    since: 0,
+    updateReady: false,
+    outbox: { pending: 0, held: 3, sessions: ["current", "other"] },
+  };
+  const paint = (phase: SyncStatus["phase"]) => {
+    const { heldSessions, ...sync } = statusLineSyncReading(
+      { ...raw, phase },
+      held,
+      "current",
+      2000,
+    );
+    assert.deepEqual(heldSessions, [held[1]]);
+    return renderToStaticMarkup(
+      createElement(DesktopStatusLineView, {
+        ...sync,
+        modeLabel: "NORMAL",
+        modeTooltip: "Workspace mode: normal",
+        paneLabel: "CONVERSATION",
+        hints: [],
+        onRetrySync: () => undefined,
+        heldMessages: createElement(HeldMessagesPopover, { count: 2, children: () => null }),
+      }),
+    );
+  };
+  const reading = statusLineSyncReading(raw, held, "current", 2000);
+  assert.equal(reading.syncLive, true);
+  assert.equal(reading.syncLabel, "LIVE");
+  assert.equal(reading.syncColor, "success.main");
+  assert.equal(reading.syncTooltip, "Connected to Matrix.");
+  const html = paint("live");
+  assert.match(html, /data-desktop-held-attention/);
+  assert.match(html, /aria-label="2 messages need attention"/);
+  assert.match(html, /data-ui-chrome-action="warning"/);
+  assert.match(html, /var\(--cb-status-warning-border\)/);
+  assert.match(html, /data-ui-opens/);
+  assert.match(html, /aria-haspopup="dialog" aria-expanded="false"/);
+  assert.match(html, />LIVE</);
+  assert.doesNotMatch(html, /data-desktop-sync-retry/);
+  assert.match(paint("unreachable"), /data-desktop-sync-retry/);
+  assert.doesNotMatch(paint("fenced"), /data-desktop-sync-retry/);
+});
+
+test("held message cards expose each delivery action without a fake sync shortcut", () => {
+  const action = () => undefined;
+  const paint = (canSaveDraft: boolean) =>
+    renderToStaticMarkup(
+      createElement(HeldMessageCard, {
+        row: { id: "m1", text: "Message preview", attachments: 1, canSaveDraft },
+        canGo: true,
+        onGo: action,
+        onRetry: action,
+        onDraft: action,
+        onDiscard: action,
+      }),
+    );
+  const html = paint(true);
+  for (const label of [
+    "Message preview",
+    "1 attachment",
+    "Go",
+    "Retry",
+    "Save as draft",
+    "Discard",
+  ])
+    assert.ok(html.includes(label), label);
+  assert.match(html, /data-ui-opens/);
+  assert.match(html, /data-desktop-held-message="m1"/);
+  assert.doesNotMatch(html, /data-desktop-sync-retry|data-ui-keycap/);
+  assert.match(paint(false), /<button[^>]*disabled=""[^>]*>[\s\S]*?Save as draft/);
 });
 
 test("transcript caret and visual modes replace message verbs only while the reader owns focus", () => {

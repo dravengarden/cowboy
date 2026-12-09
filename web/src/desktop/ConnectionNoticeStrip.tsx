@@ -1,10 +1,10 @@
-import CheckIcon from "@mui/icons-material/Check";
-import CloudOffOutlinedIcon from "@mui/icons-material/CloudOffOutlined";
 import { Refresh } from "@mui/icons-material";
-import type { ConnectionNotice } from "./connectionNotice";
+import { Box } from "@mui/material";
+import type { ShellConnectionNotice } from "./shell/resilienceModel";
 import { desktopShortcutCaps } from "./commands/DesktopKeycap";
-import { StatusDiagnosticWidget } from "../ui";
+import { StatusDiagnosticWidget, StatusGlyph, uiSize } from "../ui";
 import { ToastStack, ToastSurface } from "../ui/toast";
+import { TOAST_MAX_WIDTH } from "../ui/toast/toastPlacement";
 
 /** Persistent outage notifications share the viewport stack with updates
  * and transient notices. The existing sync controller owns their lifetime. */
@@ -13,7 +13,7 @@ export function ConnectionNoticeStrip({
   onRetry,
   fenced = false,
 }: {
-  notice: Omit<ConnectionNotice, "tone"> & { tone: ConnectionNotice["tone"] | "error" };
+  notice: ShellConnectionNotice;
   fenced?: boolean;
   onRetry: () => void;
 }): React.JSX.Element {
@@ -28,10 +28,32 @@ export function ConnectionNoticeStrip({
       <ToastSurface
         variant={notice.tone}
         title={notice.title}
-        detail={notice.countdown ?? notice.hint ?? undefined}
-        icon={notice.tone === "success" ? <CheckIcon /> : <CloudOffOutlinedIcon />}
+        detail={
+          <Box
+            component="span"
+            data-desktop-connection-detail
+            sx={{
+              display: "block",
+              whiteSpace: "nowrap",
+              fontVariantNumeric: "tabular-nums",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+            }}
+          >
+            {notice.detail}
+          </Box>
+        }
+        icon={<StatusGlyph status={notice.glyph} size="md" label={notice.title} />}
         role="status"
         persistent
+        sx={{
+          width: `min(${uiSize(360)}, ${TOAST_MAX_WIDTH})`,
+          "& [data-ui-toast-title]": {
+            whiteSpace: "nowrap",
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+          },
+        }}
         attributes={{ "data-desktop-connection-notice": notice.tone }}
         tooltip={
           <StatusDiagnosticWidget
@@ -39,7 +61,7 @@ export function ConnectionNoticeStrip({
             tone={notice.tone}
             node="Matrix server"
             reason={notice.hint}
-            timing={notice.countdown}
+            timing={notice.detail}
             rows={syncDetail != null ? [{ label: "Sync", value: syncDetail }] : []}
           />
         }

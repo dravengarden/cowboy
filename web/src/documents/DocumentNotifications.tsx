@@ -1,6 +1,6 @@
 import { Close, History, Undo } from "@mui/icons-material";
 import { Alert, Button, IconButton, Snackbar, Tooltip } from "@mui/material";
-import { useState, useSyncExternalStore } from "react";
+import { useRef, useState, useSyncExternalStore } from "react";
 import { UNDO_NOTICE_MS } from "../undoHistory";
 import { MOBILE_NOTICE_BOTTOM } from "../floatingComposerGeometry";
 import { undoEntry } from "../undoActions";
@@ -8,7 +8,12 @@ import { openUndoHistory } from "../UndoHistorySheet";
 import { registerNotificationSink } from "../services/context";
 import { UI_RADIUS, UI_TYPE, UI_WEIGHT, uiSize, useUiTokens } from "../ui";
 import { ToastStack, ToastSurface, type ToastVariant } from "../ui/toast";
-import { desktopLeaderLabel, DESKTOP_WORKSPACE_KEYS } from "../desktop/commands/workspaceShortcuts";
+import { desktopShortcutCaps } from "../desktop/commands/DesktopKeycap";
+import {
+  desktopLeaderLabel,
+  DESKTOP_SHORTCUTS,
+  DESKTOP_WORKSPACE_KEYS,
+} from "../desktop/commands/workspaceShortcuts";
 
 interface Notice {
   id: number;
@@ -44,6 +49,33 @@ const subscribe = (listener: () => void): (() => void) => {
   };
 };
 const read = (): Notice | null => notice;
+
+/** Undo belongs to the actual editor, including Vim Normal's command sink
+ * and native field cursor mode. Do not use the workspace's (possibly stale)
+ * focused pane or mode to decide ownership. */
+export function undoNoticeYieldsToFocus(target: EventTarget | null | undefined): boolean {
+  return (
+    typeof Element !== "undefined" &&
+    target instanceof Element &&
+    target.closest(
+      "input:not([type='button'], [type='checkbox'], [type='color'], [type='file'], [type='hidden'], [type='image'], [type='radio'], [type='range'], [type='reset'], [type='submit']), textarea, select, [contenteditable]:not([contenteditable='false' i]), [role='textbox'], [role='searchbox'], .cm-editor, .cm-content, [data-vim-command-sink]",
+    ) !== null
+  );
+}
+
+function subscribeUndoFocus(listener: () => void): () => void {
+  const onBlur = () => queueMicrotask(listener);
+  document.addEventListener("focusin", listener, true);
+  document.addEventListener("focusout", onBlur, true);
+  return () => {
+    document.removeEventListener("focusin", listener, true);
+    document.removeEventListener("focusout", onBlur, true);
+  };
+}
+
+const readUndoFocus = () => undoNoticeYieldsToFocus(globalThis.document?.activeElement);
+const readServerUndoFocus = () => false;
+
 export function DocumentNotifications({
   mobile = false,
 }: {
@@ -51,6 +83,7 @@ export function DocumentNotifications({
 } = {}): React.JSX.Element | null {
   const current = useSyncExternalStore(subscribe, read, read);
   const [busy, setBusy] = useState(false);
+  const undoInFlight = useRef(false);
   if (current === null) return null;
   const close = (): void => {
     if (notice?.id === current.id) {
@@ -61,13 +94,20 @@ export function DocumentNotifications({
   const undoId = current.undoId;
   const undo = undoId
     ? () => {
+        // The central command clicks the same action as a pointer. Fence
+        // duplicate or stale clicks even before React paints Pending.
+        if (undoInFlight.current || notice?.id !== current.id) return;
+        undoInFlight.current = true;
         setBusy(true);
         void undoEntry(undoId)
           .then(close)
           .catch((e: unknown) =>
             documentNotice(e instanceof Error ? e.message : "Could not undo", "error"),
           )
-          .finally(() => setBusy(false));
+          .finally(() => {
+            undoInFlight.current = false;
+            setBusy(false);
+          });
       }
     : undefined;
   const history = () => {
@@ -76,38 +116,13 @@ export function DocumentNotifications({
   };
   if (!mobile) {
     return (
-      <ToastStack>
-        <ToastSurface
-          key={current.id}
-          variant={current.variant}
-          title={current.message}
-          role="alert"
-          durationMs={UNDO_NOTICE_MS}
-          persistent={busy}
-          onDismiss={busy ? undefined : close}
-          actions={
-            undo
-              ? [
-                  {
-                    id: "undo",
-                    label: busy ? "Undoing…" : "Undo",
-                    kind: "primary",
-                    icon: <Undo />,
-                    pending: busy,
-                    onClick: undo,
-                  },
-                  {
-                    label: "Undo history",
-                    icon: <History />,
-                    shortcut: desktopLeaderLabel(DESKTOP_WORKSPACE_KEYS.undoHistory),
-                    disabled: busy,
-                    onClick: history,
-                  },
-                ]
-              : undefined
-          }
-        />
-      </ToastStack>
+      <DesktopDocumentNotice
+        current={current}
+        busy={busy}
+        undo={undo}
+        history={history}
+        close={close}
+      />
     );
   }
   return (
@@ -118,6 +133,67 @@ export function DocumentNotifications({
       history={history}
       close={close}
     />
+  );
+}
+
+function DesktopDocumentNotice({
+  current,
+  busy,
+  undo,
+  history,
+  close,
+}: {
+  current: Notice;
+  busy: boolean;
+  undo: (() => void) | undefined;
+  history: () => void;
+  close: () => void;
+}): React.JSX.Element {
+  // This notice is mounted beside, not inside, the Desktop command provider.
+  // The provider owns dispatch through undo.notice; project the native focus
+  // claim here so both sides agree without a second keydown listener.
+  const editorOwnsUndo = useSyncExternalStore(
+    subscribeUndoFocus,
+    readUndoFocus,
+    readServerUndoFocus,
+  );
+  return (
+    <ToastStack>
+      <ToastSurface
+        key={current.id}
+        variant={current.variant}
+        title={current.message}
+        role="alert"
+        durationMs={UNDO_NOTICE_MS}
+        persistent={busy}
+        onDismiss={busy ? undefined : close}
+        actions={
+          undo
+            ? [
+                {
+                  id: "undo",
+                  label: busy ? "Undoing…" : "Undo",
+                  kind: "primary",
+                  icon: <Undo />,
+                  shortcut: desktopShortcutCaps(DESKTOP_SHORTCUTS.undoNotice)[0],
+                  shortcutScope: "global",
+                  shortcutState: editorOwnsUndo ? "inactive" : "available",
+                  pending: busy,
+                  onClick: undo,
+                  attributes: { "data-desktop-undo-notice": true },
+                },
+                {
+                  label: "Undo history",
+                  icon: <History />,
+                  shortcut: desktopLeaderLabel(DESKTOP_WORKSPACE_KEYS.undoHistory),
+                  disabled: busy,
+                  onClick: history,
+                },
+              ]
+            : undefined
+        }
+      />
+    </ToastStack>
   );
 }
 

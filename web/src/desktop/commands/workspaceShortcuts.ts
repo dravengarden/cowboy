@@ -250,6 +250,7 @@ export const DESKTOP_SHORTCUTS = {
   compact: "Mod+Shift+.",
   clear: "Mod+Shift+L",
   saveDraft: "Mod+S",
+  undoNotice: "Mod+Z",
   newSession: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.newSession),
   settings: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.settings),
   extensions: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.extensions),

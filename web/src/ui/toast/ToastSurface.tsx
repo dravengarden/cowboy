@@ -6,9 +6,11 @@ import {
   RuleOutlined,
   WarningAmber,
 } from "@mui/icons-material";
-import { Box, Stack } from "@mui/material";
+import { Box, Stack, type SxProps, type Theme } from "@mui/material";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Action } from "../primitives/Action";
+import type { KeycapState } from "../primitives/Keycap";
+import type { KeyScopeKind } from "../primitives/KeyScope";
 import { useUiTokens } from "../primitives/useUiTokens";
 import {
   type CowboyUiTokens,
@@ -34,6 +36,8 @@ export interface ToastAction {
   kind?: "primary" | "secondary" | "dismiss" | undefined;
   icon?: ReactNode;
   shortcut?: string | undefined;
+  shortcutState?: KeycapState | undefined;
+  shortcutScope?: KeyScopeKind | undefined;
   ariaLabel?: string | undefined;
   disabled?: boolean | undefined;
   pending?: boolean | undefined;
@@ -63,6 +67,7 @@ export interface ToastSurfaceProps {
   attributes?: DataAttributes | undefined;
   /** Preserve existing announcement contracts; errors default to alert. */
   role?: "alert" | "status" | undefined;
+  sx?: SxProps<Theme> | undefined;
 }
 
 export function toastTone(variant: ToastVariant, tokens: CowboyUiTokens) {
@@ -139,13 +144,13 @@ function useToastLifetime({ persistent, durationMs, onDismiss }: ToastSurfacePro
 function ToastActionButton({
   action,
   tone,
-  inlinePill = false,
+  inline = false,
 }: {
   action: ToastAction;
   tone: ReturnType<typeof toastTone>;
-  inlinePill?: boolean;
+  inline?: boolean;
 }) {
-  const pillPrimary = inlinePill && action.kind === "primary";
+  const tintedPrimary = inline && action.kind === "primary";
   const button = (
     <Action
       variant={
@@ -155,6 +160,8 @@ function ToastActionButton({
       iconOnly={action.iconOnly}
       ariaLabel={action.ariaLabel ?? action.label}
       shortcut={action.shortcut}
+      shortcutState={action.shortcutState}
+      shortcutScope={action.shortcutScope}
       disabled={action.disabled}
       pending={action.pending}
       onClick={action.onClick}
@@ -164,9 +171,9 @@ function ToastActionButton({
         height: action.iconOnly ? uiSize(24) : "auto",
         minHeight: uiSize(24),
         px: action.iconOnly ? 0 : uiSize(9),
-        borderRadius: `${UI_RADIUS.pill}px`,
+        borderRadius: `${UI_RADIUS.control}px`,
         whiteSpace: "nowrap",
-        ...(pillPrimary
+        ...(tintedPrimary
           ? {
               bgcolor: tone.bg,
               color: tone.fg,
@@ -311,6 +318,7 @@ export function ToastSurface(props: ToastSurfaceProps) {
     tooltip,
     attributes,
     role,
+    sx,
   } = props;
   const tokens = useUiTokens();
   const tone = toastTone(variant, tokens);
@@ -345,7 +353,7 @@ export function ToastSurface(props: ToastSurfaceProps) {
       data-ui-toast-persistent={persistent ? "true" : undefined}
       data-ui-toast-metadata={metadata}
       gap={uiSize(7)}
-      sx={toastSurfaceSx(tokens, tone, isRich)}
+      sx={[toastSurfaceSx(tokens, tone, isRich), ...(Array.isArray(sx) ? sx : sx ? [sx] : [])]}
     >
       <Stack direction="row" alignItems={isRich ? "flex-start" : "center"} gap={uiSize(8)}>
         <Box
@@ -372,7 +380,9 @@ export function ToastSurface(props: ToastSurfaceProps) {
             heading
           )}
           {detail != null && (
-            <Box sx={{ fontSize: UI_TYPE.sm, color: tokens.text.secondary, overflowWrap: "anywhere" }}>
+            <Box
+              sx={{ fontSize: UI_TYPE.sm, color: tokens.text.secondary, overflowWrap: "anywhere" }}
+            >
               {detail}
             </Box>
           )}
@@ -391,11 +401,11 @@ export function ToastSurface(props: ToastSurfaceProps) {
                   key={action.id ?? action.label}
                   action={action}
                   tone={tone}
-                  inlinePill
+                  inline
                 />
               ))}
             {headerDismiss && onDismiss && (
-              <ToastActionButton action={dismissAction(onDismiss)} tone={tone} inlinePill />
+              <ToastActionButton action={dismissAction(onDismiss)} tone={tone} inline />
             )}
           </Stack>
         )}
