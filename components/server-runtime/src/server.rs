@@ -19,6 +19,7 @@ pub mod capability_exposure;
 pub mod config_revert;
 pub mod experiments_api;
 pub mod model_catalog;
+pub mod spec_review;
 pub use agent_tools::launch_extensions;
 pub use mcp_bindings::defaults::launch_mcp;
 pub mod dormant_pins;

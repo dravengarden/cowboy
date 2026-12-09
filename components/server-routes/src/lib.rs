@@ -571,6 +571,7 @@ pub fn code_routes(state: &Arc<AppState>) -> Router<Arc<AppState>> {
         }))
         .merge(
             cowboy_server_code::server::routes::routes()
+                .merge(spec_review::routes())
                 .route(
                     "/api/sessions/{id}/artifacts/tree",
                     get(artifact_browser::tree),
