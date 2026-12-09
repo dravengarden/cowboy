@@ -12,6 +12,7 @@ import {
 } from "./promptOrigin";
 import type { Subagent } from "./subagents";
 import { toolContent } from "./tools/result";
+import type { PinnedDocCard } from "./api/pinnedDocsApi";
 import type { WidgetRowData } from "./widgets/widgetRows";
 
 export type ContentChunk =
@@ -107,6 +108,7 @@ export type RenderItem = { key: string } & (
       title: string;
       description: string | null;
       widget?: WidgetRowData | undefined;
+      docCard?: PinnedDocCard | undefined;
     }
   // First row of a fork: the agent natively continues this source conversation.
   | { kind: "forked"; sourceSessionId: string; sourceTitle: string; atMessage: boolean }
@@ -236,7 +238,8 @@ function sameRenderItem(a: RenderItem, b: RenderItem): boolean {
         a.severity === b.severity &&
         a.title === b.title &&
         a.description === b.description &&
-        a.widget?.stateVersion === b.widget?.stateVersion
+        a.widget?.stateVersion === b.widget?.stateVersion &&
+        (a.docCard === b.docCard || JSON.stringify(a.docCard) === JSON.stringify(b.docCard))
       );
     case "forked":
       return (

@@ -1,3 +1,7 @@
+import { usePinnedDocSwitcher } from "../../pinnedDocs/usePinnedDocSwitcher";
+import { pinnedArtifactEntries, type BrowserEntry } from "./specArtifactModel";
+import { useStageFilePin } from "../tiling/useStageSurfaces";
+import { useOptionalStage } from "../tiling/stageContext";
 import { useLayoutEffect, useRef, useState } from "react";
 import { isEditableTarget } from "../commands/desktopKeyOwnership";
 import { shortcutKey } from "../commands/imeShortcut";
@@ -7,8 +11,18 @@ import { reviewCommand, reviewLeader } from "../docReview/useReviewCommands";
 import { compileArtifactNotes } from "./artifactModel";
 import { useArtifactBrowserController } from "./useArtifactBrowserController";
 
+function filterEntries(entries: BrowserEntry[], filter: string) {
+  const query = filter.toLowerCase();
+  return entries.filter((entry) =>
+    `${entry.name} ${entry.path} ${entry.specGroup ?? ""} ${entry.specState ?? ""} ${entry.specId ?? ""}`
+      .toLowerCase().includes(query));
+}
+
 export function useArtifactPaneController(sessionId: string, root: string, focused: boolean) {
   const browser = useArtifactBrowserController(sessionId, root);
+  const pinned = usePinnedDocSwitcher(sessionId);
+  const desktopStage = useOptionalStage();
+  const pin = useStageFilePin(sessionId);
   const workspace = useOptionalDesktopWorkspace();
   const inScope = focused && (!workspace || workspace.focusedRegion === "cockpit.artifact");
   const files = useRef<HTMLDivElement>(null);
@@ -20,11 +34,7 @@ export function useArtifactPaneController(sessionId: string, root: string, focus
   const [filter, setFilter] = useState("");
   const [comment, setComment] = useState<string | null>(null);
   const compiled = compileArtifactNotes(browser.notes);
-  const entries = browser.entries.filter((e) =>
-    `${e.name} ${e.path} ${e.specGroup ?? ""} ${e.specState ?? ""} ${e.specId ?? ""}`
-      .toLowerCase()
-      .includes(filter.toLowerCase()),
-  );
+  const entries = filterEntries([...(desktopStage ? pinnedArtifactEntries(pinned.pins) : []), ...browser.entries], filter);
   const preview = browser.preview?.value;
   const file = preview?.file;
   const markdown = file?.encoding === "utf8" && /\.md$/i.test(file.name);
@@ -123,6 +133,9 @@ export function useArtifactPaneController(sessionId: string, root: string, focus
     preview,
     markdown,
     otherNotes,
+    pinFile: desktopStage && markdown && file ? () => pin({
+      source_kind: /^specs\/changes\/[^/]+\/spec\.md$/.test(file.path) ? "vasco_spec" : "workspace_file", path: file.path,
+    }) : undefined,
     onKeyDown,
     stage,
     copy,
@@ -132,6 +145,11 @@ export function useArtifactPaneController(sessionId: string, root: string, focus
       closeFiles(path);
     },
     select: (entry: (typeof entries)[number]) => {
+      if (entry.pinnedDocId) {
+        void pinned.open({ sessionId, docId: entry.pinnedDocId });
+        setSwitcher(false);
+        return;
+      }
       if (entry.kind === "dir") {
         setFilter("");
         browser.selectDirectory(entry.path);

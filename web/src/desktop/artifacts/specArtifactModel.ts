@@ -1,9 +1,12 @@
+import type { SessionPinnedDocs } from "../../api/pinnedDocsApi";
+import { activeSessionDocs, pinnedDocKey } from "../../pinnedDocs/model";
 import type { ArtifactFileResponse, ArtifactTreeEntry } from "../../api/artifactBrowserApi";
 import { artifactTextSnapshot } from "../../api/artifactBrowserApi";
 import type { SpecFileSnapshot, SpecReviewIndex, SpecState } from "../../api/specReviewApi";
 import { specChangeId } from "../docReview/reviewSnapshot";
 
 export interface BrowserEntry extends ArtifactTreeEntry {
+  pinnedDocId?: string;
   specId?: string;
   specGroup?: "Pinned" | "Modified" | "Active" | "Living" | "Closed";
   specState?: SpecState;
@@ -130,4 +133,21 @@ export function resolveSpecReference(
   const living = index?.living_specs.find((s) => s.path.split("/").at(-1)?.startsWith(reference));
   if (living) return living.path;
   return index?.living_specs.some((s) => s.path === reference) ? reference : undefined;
+}
+
+export function pinnedArtifactEntries(pins: SessionPinnedDocs): BrowserEntry[] {
+  return activeSessionDocs(pins).sort((a, b) =>
+    Number(b.source_kind === "vasco_spec" && b.change_id === pins.active_spec_id) -
+    Number(a.source_kind === "vasco_spec" && a.change_id === pins.active_spec_id)
+  ).map((doc) => ({
+    path: pinnedDocKey(doc.id),
+    name: doc.title,
+    kind: "file",
+    size: null,
+    mtime_ms: doc.updated_at_ms,
+    mime_hint: "text/markdown",
+    pinnedDocId: doc.id,
+    specGroup: "Pinned",
+    ...(doc.change_id ? { specId: doc.change_id } : {}),
+  }));
 }

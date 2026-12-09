@@ -20,6 +20,8 @@ import {
 } from "../desktopSplitters";
 import { documentNotice } from "../documents/DocumentNotifications";
 import type { DraftFlush } from "../documents/DraftEditor";
+import { pinnedDocId } from "../pinnedDocs/model";
+import { openMobileDoc, openStandalonePinnedDoc, isPinnedDocHash } from "../pinnedDocs/navigation";
 import { openDrafts, type useDraftRoute } from "../documents/navigation";
 import {
   captureTranscriptViewportAnchor,
@@ -162,7 +164,7 @@ function createWorkspaceItemPicker(args: {
     setActiveId,
   } = args;
   function pick(id: string): void {
-    const measurement = beginSwitch(id);
+    const measurement = pinnedDocId(id) ? undefined : beginSwitch(id);
     if (!draftRoute.id) {
       measurement?.accept();
       selectWorkspaceItem(id);
@@ -185,7 +187,11 @@ function createWorkspaceItemPicker(args: {
     // structural loading state. Delaying this until the drawer's settle
     // callback made a successful tap look ignored, then changed everything
     // at once after the motion had finished.
-    if (id.startsWith("draft:")) openDrafts(id.slice(6));
+    const pinned = pinnedDocId(id);
+    if (pinned) {
+      if (mobile) openMobileDoc({ kind: "pinned_doc", id: pinned });
+      else openStandalonePinnedDoc(pinned);
+    } else if (id.startsWith("draft:")) openDrafts(id.slice(6));
     else {
       openSession(id);
       setActiveId(id);
@@ -327,7 +333,7 @@ export function useAppSessionEffects(args: {
     sessions,
     trashedSessions,
     sessionsSource,
-    draftActive: draftRoute.active,
+    draftActive: draftRoute.active || isPinnedDocHash(globalThis.location?.hash ?? ""),
     restoredFocusRef,
     goneCheckedRef,
   });

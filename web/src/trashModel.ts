@@ -1,3 +1,5 @@
+import type { SessionPinnedDoc } from "./api/pinnedDocsApi";
+import { docInTrash } from "./pinnedDocs/model";
 // Sessions Trash (docs/sessions-folders.md#trash): the pure half. The
 // Controller keeps trashed sessions and folders in the ordinary session list
 // and `"folders"` value, stamped with `trashed_at_ms`; the client splits them
@@ -144,7 +146,17 @@ export interface TrashDraftRow {
   readonly sharesDeadline?: boolean;
 }
 
-export type TrashRow = TrashFolderRow | TrashSessionRow | TrashDraftRow;
+export interface TrashPinnedDocRow {
+  readonly kind: "trash-pinned-doc";
+  readonly key: string;
+  readonly doc: SessionPinnedDoc;
+  readonly depth: number;
+  readonly trashedAt: number;
+  readonly origin: string | null;
+  readonly sharesDeadline?: boolean;
+}
+
+export type TrashRow = TrashFolderRow | TrashSessionRow | TrashDraftRow | TrashPinnedDocRow;
 
 export interface TrashTree {
   readonly rows: readonly TrashRow[];
@@ -153,13 +165,14 @@ export interface TrashTree {
   readonly sessions: readonly SessionMeta[];
   readonly folders: readonly SessionFolder[];
   readonly drafts: readonly DraftMetadata[];
+  readonly pinnedDocs?: readonly SessionPinnedDoc[];
   /** The soonest permanent deletion among sessions and folders, if any. */
   readonly soonest: number | null;
 }
 
 export const TRASH_ROOT_KEY = "trash:root";
 
-export function trashRowKey(kind: "folder" | "session" | "draft", id: string): string {
+export function trashRowKey(kind: "folder" | "session" | "draft" | "pinned_doc", id: string): string {
   return `trash:${kind}:${id}`;
 }
 
@@ -177,6 +190,7 @@ export function buildTrashTree(
   expanded: ReadonlySet<string>,
   retentionDays: number,
   sessionTitles?: ReadonlyMap<string, string>,
+  pinnedDocs: readonly SessionPinnedDoc[] = [],
 ): TrashTree {
   const trashedFolders = value.folders.filter(isTrashedFolder);
   const trashedIds = new Set(trashedFolders.map((folder) => folder.id));
@@ -192,6 +206,7 @@ export function buildTrashTree(
     if (folder === null || sessionFolderById(value, folder) === undefined) return "Global";
     return sessionFolderLocation(value, folder);
   };
+  const trashDocs = pinnedDocs.filter((doc) => doc.promoted_to_sidebar && docInTrash(doc, value));
   const childFolders = new Map<string | null, SessionFolder[]>();
   for (const folder of trashedFolders) {
     const parent = containerOf(folder.parent);
@@ -199,8 +214,8 @@ export function buildTrashTree(
     list.push(folder);
     childFolders.set(parent, list);
   }
-  const itemsIn = new Map<string | null, (TrashSessionRow | TrashDraftRow)[]>();
-  const push = (container: string | null, row: TrashSessionRow | TrashDraftRow): void => {
+  const itemsIn = new Map<string | null, (TrashSessionRow | TrashDraftRow | TrashPinnedDocRow)[]>();
+  const push = (container: string | null, row: TrashSessionRow | TrashDraftRow | TrashPinnedDocRow): void => {
     const list = itemsIn.get(container) ?? [];
     list.push(row);
     itemsIn.set(container, list);
@@ -235,6 +250,14 @@ export function buildTrashTree(
       trashedAt: draftTrashedAt(draft, container),
       origin: container ? null : sourceOrigin ?? origin(draft.parent_id),
     });
+  }
+  const docTrashedAt = (doc: SessionPinnedDoc) =>
+    doc.trashed_at_ms ?? sessionFolderById(value, doc.sidebar_folder_id)?.trashed_at_ms ?? doc.updated_at_ms;
+  for (const doc of trashDocs) {
+    const folder = doc.sidebar_folder_id || null;
+    const container = containerOf(folder);
+    push(container, { kind: "trash-pinned-doc", key: trashRowKey("pinned_doc", doc.id), doc, depth: 0,
+      trashedAt: docTrashedAt(doc), origin: container ? null : origin(folder) });
   }
   const countBelow = (id: string): number =>
     (itemsIn.get(id)?.length ?? 0) +
@@ -278,6 +301,7 @@ export function buildTrashTree(
     ...sessions.map((session) => session.trashed_at_ms ?? 0),
     ...trashedFolders.map((folder) => folder.trashed_at_ms ?? 0),
     ...trashDrafts.map((draft) => draftTrashedAt(draft, containerOf(draft.parent_id))),
+    ...trashDocs.map(docTrashedAt),
   ].filter((at) => at > 0).map((at) => trashDeadline(at, retentionDays));
   return {
     rows,
@@ -285,6 +309,7 @@ export function buildTrashTree(
     sessions,
     folders: trashedFolders,
     drafts: trashDrafts,
+    pinnedDocs: trashDocs,
     soonest: deadlines.length ? Math.min(...deadlines) : null,
   };
 }
@@ -294,6 +319,7 @@ export function buildTrashTree(
 export interface FolderDeletePlan {
   readonly sessions: readonly { readonly session: SessionMeta; readonly path: string; readonly working: boolean }[];
   readonly drafts: readonly { readonly draft: DraftMetadata; readonly path: string }[];
+  readonly pinnedDocs?: readonly { readonly doc: SessionPinnedDoc; readonly path: string }[];
   readonly subfolders: number;
 }
 
@@ -329,6 +355,7 @@ export function folderDeletePlan(
   sessions: readonly SessionMeta[],
   value: SessionFoldersValue,
   drafts: readonly DraftMetadata[],
+  pinnedDocs: readonly SessionPinnedDoc[] = [],
 ): FolderDeletePlan {
   const projects = projectFolderIndex(value);
   const within = (folder: string | null): boolean =>
@@ -352,6 +379,7 @@ export function folderDeletePlan(
     drafts: drafts
       .filter((draft) => !draft.deleted && draft.kind === "document" && within(draft.parent_id ?? null))
       .map((draft) => ({ draft, path: relative(draft.parent_id!) })),
+    pinnedDocs: pinnedDocs.filter((doc) => doc.promoted_to_sidebar && !docInTrash(doc, value) && within(doc.sidebar_folder_id || null)).map((doc) => ({ doc, path: relative(doc.sidebar_folder_id) })),
     subfolders: value.folders.filter((folder) => folder.id !== folderId && within(folder.id)).length,
   };
 }

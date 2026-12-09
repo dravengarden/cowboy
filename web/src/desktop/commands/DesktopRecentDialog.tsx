@@ -299,7 +299,7 @@ function RecentRow({
         component="span"
         sx={{ display: "inline-flex", color: "text.secondary", fontSize: UI_ICON.xs }}
       >
-        {item.kind === "draft" ? (
+        {item.kind !== "session" ? (
           <DescriptionOutlined fontSize="inherit" />
         ) : item.provider ? (
           <ProviderIcon provider={item.provider} fontSize="inherit" />

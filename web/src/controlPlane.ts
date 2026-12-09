@@ -1,4 +1,5 @@
 import { startNotificationPresence } from "./notificationPresence";
+import { isPinnedDocHash, usePinnedDocRoute } from "./pinnedDocs/navigation";
 import { useDraftRoute } from "./documents/navigation";
 import { useSyncExternalStore } from "react";
 import { persisted } from "@cowboy/state-store";
@@ -38,7 +39,7 @@ let activeSessionId = notificationSessionDeepLink() ?? activeSessionStore.get();
 if (activeSessionId !== activeSessionStore.get()) activeSessionStore.set(activeSessionId);
 
 function presentSession(): string | null {
-  if (/^#drafts(?:\/|$)/.test(globalThis.location?.hash ?? "")) return null;
+  if (/^#drafts(?:\/|$)/.test(globalThis.location?.hash ?? "") || isPinnedDocHash(globalThis.location?.hash ?? "")) return null;
   const document = globalThis.document;
   return document?.visibilityState === "visible" && document.hasFocus() ? activeSessionId : null;
 }
@@ -50,7 +51,7 @@ export function getActiveSessionId(): string | null {
 }
 
 export function setActiveSessionId(id: string | null): void {
-  if (/^#drafts(?:\/|$)/.test(globalThis.location?.hash ?? "")) globalThis.location.hash = "";
+  if (/^#drafts(?:\/|$)/.test(globalThis.location?.hash ?? "") || isPinnedDocHash(globalThis.location?.hash ?? "")) globalThis.location.hash = "";
   if (id === activeSessionId) return;
   activeSessionId = id;
   activeSessionStore.set(id);
@@ -74,8 +75,9 @@ export function useActiveSessionId(): string | null {
 export function useActiveWorkspaceBinding(): WorkspaceBinding | null {
   const selectedSessionId = useActiveSessionId();
   const draft = useDraftRoute();
+  const doc = usePinnedDocRoute();
   return useStoreSelector(
-    (snapshot) => draft.active ? null : resolveWorkspaceBinding(snapshot.sessions, selectedSessionId),
+    (snapshot) => draft.active || doc ? null : resolveWorkspaceBinding(snapshot.sessions, selectedSessionId),
     (previous, next) =>
       previous?.sessionId === next?.sessionId &&
       previous?.cwd === next?.cwd &&

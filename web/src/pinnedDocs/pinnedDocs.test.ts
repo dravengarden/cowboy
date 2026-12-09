@@ -1,0 +1,310 @@
+import { test } from "bun:test";
+import assert from "node:assert/strict";
+import {
+  createPinnedDoc,
+  deletePinnedDoc,
+  fetchPinnedDoc,
+  fetchPinnedDocs,
+  fetchSessionPinnedDocs,
+  patchPinnedDoc,
+  reloadPinnedDoc,
+} from "../api/pinnedDocsApi";
+import { derive } from "../derive";
+import type { Envelope, SessionMeta } from "../protocol";
+import { docCardOfNotice } from "./docCard";
+import { pinnedDoc, pinnedDetail, PIN_FOLDER, PIN_ID, PIN_SESSION } from "./pinnedDocs.fixture";
+import { approvalRefreshMatches } from "./approval";
+import { pinnedDocKey, preferredPin, reviewSnapshotOf, liveSidebarDocs } from "./model";
+import { buildSessionTree, sessionTreeRowKey } from "../sessionTree";
+import { buildTrashTree } from "../trashModel";
+import { createTilingState, decodeTilingState, openPaneTab } from "../desktop/stage/tilingStore";
+import {
+  activeTab,
+  initializeStage,
+  locationAvailable,
+  locationItem,
+  openSessionReviewTab,
+  pinnedReviewTab,
+  stageLocation,
+} from "../desktop/tiling/stageModel";
+import {
+  comparePalettePriority,
+  desktopPaletteItems,
+} from "../desktop/commands/desktopPaletteItems";
+import { computeMoveTargets } from "../sessions/sessionMoveTargets";
+
+const origin: SessionMeta = {
+  id: PIN_SESSION,
+  provider: "codex",
+  title: "Origin",
+  cwd: "/fixture",
+  status: "exited",
+};
+const folders = {
+  folders: [{ id: PIN_FOLDER, name: "Review", parent: null, position: 0, project: null }],
+  placement: {},
+};
+
+test("pinned document client uses the exact Controller routes, mutation payloads, and 204 DELETE", async () => {
+  const original = globalThis.fetch;
+  const calls: { url: string; method: string; body?: unknown }[] = [];
+  const doc = pinnedDoc();
+  globalThis.fetch = async (input, init) => {
+    const method = init?.method ?? "GET";
+    calls.push({
+      url: String(input),
+      method,
+      ...(init?.body ? { body: JSON.parse(String(init.body)) } : {}),
+    });
+    if (method === "DELETE") return new Response(null, { status: 204 });
+    if (method === "PATCH") return Response.json(doc);
+    if (String(input).includes("?include_trashed")) return Response.json({ docs: [doc] });
+    if (method === "GET" && String(input).endsWith("/pinned-docs"))
+      return Response.json({ docs: [doc], active_spec_id: null });
+    return Response.json(pinnedDetail(doc), {
+      status: method === "POST" && String(input).endsWith("/pinned-docs") ? 201 : 200,
+    });
+  };
+  try {
+    await fetchSessionPinnedDocs("session/encoded");
+    await createPinnedDoc(PIN_SESSION, {
+      source_kind: "session_message",
+      message_id: "durable-message",
+    });
+    await fetchPinnedDocs(true);
+    await fetchPinnedDoc(PIN_ID);
+    await reloadPinnedDoc(PIN_ID);
+    await patchPinnedDoc(PIN_ID, {
+      status: "unpinned",
+      promoted_to_sidebar: true,
+      sidebar_folder_id: "",
+      trashed: false,
+    });
+    await deletePinnedDoc(PIN_ID);
+    assert.deepEqual(calls, [
+      { url: "/api/sessions/session%2Fencoded/pinned-docs", method: "GET" },
+      {
+        url: `/api/sessions/${PIN_SESSION}/pinned-docs`,
+        method: "POST",
+        body: { source_kind: "session_message", message_id: "durable-message" },
+      },
+      { url: "/api/pinned-docs?include_trashed=true", method: "GET" },
+      { url: `/api/pinned-docs/${PIN_ID}`, method: "GET" },
+      { url: `/api/pinned-docs/${PIN_ID}/reload`, method: "POST" },
+      {
+        url: `/api/pinned-docs/${PIN_ID}`,
+        method: "PATCH",
+        body: {
+          status: "unpinned",
+          promoted_to_sidebar: true,
+          sidebar_folder_id: "",
+          trashed: false,
+        },
+      },
+      { url: `/api/pinned-docs/${PIN_ID}`, method: "DELETE" },
+    ]);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("Controller doc card is a notice, not a widget-authored status, and identity survives projection", () => {
+  const card = {
+    kind: "_cowboy.doc_card",
+    doc_id: PIN_ID,
+    session_id: PIN_SESSION,
+    source_kind: "vasco_spec",
+    title: "Agent title",
+    title_source: "agent",
+    summary: "Agent summary",
+    revision_label: "r1",
+    spec_state: "Draft",
+    spec_digest: "sha256:" + "e".repeat(64),
+    workspace_path: "specs/changes/chg-k9m2p4-reader/spec.md",
+    change_id: "chg-k9m2p4",
+    message_id: null,
+    request_feedback: true,
+    presented_by: "agent",
+  };
+  const update = {
+    sessionUpdate: "notice",
+    title: "Presented document",
+    _cowboy: { doc_card: card },
+  };
+  assert.deepEqual(docCardOfNotice(update), card);
+  const result = derive([{ session_id: PIN_SESSION, seq: 1, kind: "update", update } as Envelope]);
+  assert.equal(result[0]?.kind, "notice");
+  assert.deepEqual(result[0]?.kind === "notice" ? result[0].docCard : undefined, card);
+  assert.equal(
+    docCardOfNotice({ sessionUpdate: "agent_message_chunk", _cowboy: { doc_card: card } }),
+    undefined,
+  );
+  assert.equal(
+    docCardOfNotice({ sessionUpdate: "notice", _cowboy: { widget: { document: card } } }),
+    undefined,
+  );
+  assert.equal(
+    docCardOfNotice({ ...update, _cowboy: { doc_card: { ...card, spec_digest: "from agent" } } })
+      ?.spec_digest,
+    null,
+  );
+});
+
+test("persistent right-side pin preserves session and other tabs, decodes, and reopens by doc identity", () => {
+  const doc = pinnedReviewTab(PIN_ID, PIN_SESSION, "bilingual");
+  const initial = openPaneTab(initializeStage(createTilingState(), PIN_SESSION), 2, {
+    id: "other",
+    surface: { kind: "doc", itemId: "README.md", sessionId: PIN_SESSION },
+  });
+  const split = openSessionReviewTab(initial, PIN_SESSION, PIN_SESSION, doc);
+  assert.equal(split.preset, "1x2");
+  assert.equal(activeTab(split, 1)?.surface.kind, "session");
+  assert.deepEqual(activeTab(split, 2), doc);
+  assert.equal(split.slots[1]?.tabs.length, 2);
+  assert.deepEqual(decodeTilingState(JSON.parse(JSON.stringify(split))), split);
+  const opened = openSessionReviewTab(
+    split,
+    PIN_SESSION,
+    PIN_SESSION,
+    pinnedReviewTab(PIN_ID, PIN_SESSION),
+  );
+  assert.equal(opened.slots[1]?.tabs.length, 2);
+  const jump = stageLocation(PIN_SESSION, split)!;
+  assert.deepEqual(locationItem(jump)?.tab, doc);
+  const standalone = stageLocation(pinnedDocKey(PIN_ID), createTilingState())!;
+  assert.equal(standalone.sessionId, null);
+  assert.equal(
+    locationAvailable(standalone, new Map(), [], [pinnedDoc({ session_id: null })]),
+    true,
+  );
+});
+
+test("promoted documents share sidebar folder positions, explicit root, ordering and Trash", () => {
+  const doc = pinnedDoc();
+  const rootDoc = pinnedDoc({ id: "doc-root1234", sidebar_folder_id: "" });
+  const hidden = pinnedDoc({ id: "doc-hidden12", promoted_to_sidebar: false });
+  const trashed = pinnedDoc({ id: "doc-trash123", trashed_at_ms: 500 });
+  const list = [doc, rootDoc, hidden, trashed];
+  const tree = buildSessionTree(
+    [origin],
+    folders,
+    new Set(),
+    [],
+    [`session:${origin.id}`, pinnedDocKey(rootDoc.id)],
+    undefined,
+    list,
+  );
+  assert.deepEqual(tree.rows.map(sessionTreeRowKey), [
+    `folder:${PIN_FOLDER}`,
+    pinnedDocKey(doc.id),
+    origin.id,
+    pinnedDocKey(rootDoc.id),
+  ]);
+  assert.equal(tree.folderOf.get(pinnedDocKey(rootDoc.id)), null);
+  assert.equal(tree.rows[0]?.kind === "folder" && tree.rows[0].sessionCount, 1);
+  assert.deepEqual(
+    liveSidebarDocs(list, folders).map((entry) => entry.id),
+    [doc.id, rootDoc.id],
+  );
+  const deletedFolders = {
+    ...folders,
+    folders: folders.folders.map((folder) => ({ ...folder, trashed_at_ms: 300 })),
+  };
+  const trash = buildTrashTree(
+    [],
+    deletedFolders,
+    [],
+    new Set([`trash:folder:${PIN_FOLDER}`]),
+    30,
+    undefined,
+    list,
+  );
+  assert.deepEqual(
+    trash.rows.map((row) => row.kind),
+    ["trash-folder", "trash-pinned-doc", "trash-pinned-doc"],
+  );
+  assert.equal(trash.rows[0]?.kind === "trash-folder" && trash.rows[0].itemCount, 2);
+  assert.equal(trash.pinnedDocs?.length, 2);
+  const targets = computeMoveTargets({
+    movePicking: true,
+    movePick: { kind: "pinned_doc", id: doc.id, key: pinnedDocKey(doc.id), title: doc.title },
+    sessionFolders: folders,
+    drafts: [],
+    tree,
+    listRows: tree.rows,
+  });
+  assert.deepEqual(
+    targets.map((target) => target.folder),
+    [null, PIN_FOLDER],
+  );
+});
+
+test("active spec precedence and palette ranking lead recent sessions and standalone promoted docs", () => {
+  const pin = pinnedDoc();
+  const spec = pinnedDoc({
+    id: "doc-spec1234",
+    source_kind: "vasco_spec",
+    change_id: "chg-k9m2p4",
+  });
+  assert.equal(preferredPin({ docs: [pin, spec], active_spec_id: spec.change_id })?.id, spec.id);
+  assert.equal(preferredPin({ docs: [pin], active_spec_id: "chg-other1" }), undefined);
+  const items = desktopPaletteItems({
+    commands: [],
+    sessions: [origin],
+    drafts: [],
+    visits: [{ key: origin.id, at: Date.now() }],
+    activeDocs: [pin, spec],
+    preferredDocId: spec.id,
+    sidebarDocs: [pin],
+  }).sort(comparePalettePriority);
+  assert.deepEqual(
+    items.slice(0, 2).map((item) => item.id),
+    [`review:${spec.id}`, `review:${pin.id}`],
+  );
+});
+
+test("approval revalidation rejects changed bytes, changed origin, Trash and every non-live state", () => {
+  const before = pinnedDetail();
+  assert.equal(approvalRefreshMatches(before, pinnedDetail()), true);
+  for (const state of [
+    "unavailable",
+    "removed",
+    "closed_in_git",
+    "deleted_draft",
+    "detached",
+  ] as const)
+    assert.equal(approvalRefreshMatches(before, pinnedDetail(before.doc, { state })), false);
+  assert.equal(
+    approvalRefreshMatches(before, pinnedDetail(before.doc, { text: "Changed" })),
+    false,
+  );
+  assert.equal(
+    approvalRefreshMatches(before, pinnedDetail(before.doc, { disk_changed: true })),
+    false,
+  );
+  assert.equal(
+    approvalRefreshMatches(before, pinnedDetail(pinnedDoc({ session_id: "other" }))),
+    false,
+  );
+  assert.equal(
+    approvalRefreshMatches(before, pinnedDetail(pinnedDoc({ trashed_at_ms: 1 }))),
+    false,
+  );
+  assert.equal(reviewSnapshotOf(before).docId, before.doc.id);
+  assert.equal(
+    reviewSnapshotOf(pinnedDetail(pinnedDoc({ session_id: null }), { state: "detached" })).status,
+    "detached",
+  );
+});
+
+test("invalid or mismatched detail cannot become a review snapshot", async () => {
+  const original = globalThis.fetch;
+  try {
+    globalThis.fetch = async () => Response.json({ ...pinnedDetail(), state: "future_state" });
+    await assert.rejects(fetchPinnedDoc(PIN_ID), /invalid pinned document snapshot/);
+    globalThis.fetch = async () => Response.json(pinnedDetail(pinnedDoc({ id: "doc-other123" })));
+    await assert.rejects(fetchPinnedDoc(PIN_ID), /different pinned document/);
+  } finally {
+    globalThis.fetch = original;
+  }
+});

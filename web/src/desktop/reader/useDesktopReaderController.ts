@@ -72,6 +72,7 @@ export function readerCursorForKey(
   const actions: ReaderMessageAction[] = [];
   if (capabilities.copy) actions.push("y", "Y");
   if (capabilities.fork) actions.push("B");
+  if (capabilities.pin) actions.push("P");
   if (
     item.kind === "message" &&
     (hasMessageAction || item.chunks.some((chunk) => chunk.type === "text" && chunk.text.trim()))
@@ -509,8 +510,8 @@ function useReaderMessageActions(
         if (ok)
           notify(mode === "markdown" ? "Copied message as Markdown" : "Copied message", "info");
       });
-    } else if (action === "B") {
-      if (row) invokeContextDockAction(row, "B");
+    } else if (action === "B" || action === "P") {
+      if (row) invokeContextDockAction(row, action);
     } else if (action === "o") {
       const resource = openResource(row);
       if (resource) {
@@ -728,6 +729,7 @@ function useReaderCommands(
     const verbs: readonly [ReaderMessageAction, string, string][] = [
       ["B", "Shift+B", "Fork message"],
       ["L", "Shift+L", "Open reply"],
+      ["P", "Shift+P", "Pin to Review Tab"],
       ["o", "o", "Open resource"],
     ];
     const releases = verbs.map(([action, shortcut, title]) =>

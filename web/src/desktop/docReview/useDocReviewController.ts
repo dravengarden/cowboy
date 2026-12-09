@@ -30,8 +30,14 @@ interface CommentDraft {
 }
 const EMPTY_BLOCKS: DocumentBlock[] = [];
 
-function useReadingMode() {
-  const [mode, setMode] = useState<ReadingMode>("en");
+function useReadingMode(initial: ReadingMode = "en", readingRequest?: number) {
+  const [mode, setMode] = useState<ReadingMode>(initial);
+  const request = JSON.stringify([initial, readingRequest]);
+  const [requested, setRequested] = useState(request);
+  if (request !== requested) {
+    setRequested(request);
+    setMode(initial);
+  }
   const [preferred, setPreferred] = useState<ReadingMode>("bilingual");
   const choose = (next: ReadingMode) => {
     if (desktopCompositionActive()) return;
@@ -91,7 +97,7 @@ export function useDocReviewController(props: DocReviewProps) {
   const workspace = useOptionalDesktopWorkspace();
   const inScope =
     props.focused !== false && (!workspace || workspace.focusedRegion === "cockpit.doc");
-  const reading = useReadingMode();
+  const reading = useReadingMode(props.initialReadingMode, props.readingRequest);
   const viewport = useDocViewport(blocks);
   const translation = useDocTranslation(blocks, reading.mode, viewport);
   const [cursor, setCurrent] = useState(0);
@@ -111,7 +117,7 @@ export function useDocReviewController(props: DocReviewProps) {
       Boolean(parsed?.document) && translation.allVerified && !translation.degradedReason,
     commenting: comment !== null,
   });
-  const canStageNotes = Boolean(compiled && target.target && !comment && !approval.quickApproval);
+  const canStageNotes = Boolean(compiled && (target.target || props.onPickNotesTarget) && !comment && !approval.quickApproval);
   const move = (index: number, scroll = true) => {
     const next = Math.max(0, Math.min(index, blocks.length - 1));
     setCurrent(next);
@@ -196,7 +202,9 @@ export function useDocReviewController(props: DocReviewProps) {
     canAnnotate,
     canStageNotes,
     stageNotes: () => {
-      if (canStageNotes) target.stage(compiled);
+      if (!canStageNotes) return;
+      if (target.target) target.stage(compiled);
+      else props.onPickNotesTarget?.(compiled);
     },
     reload,
     pin: guardedAction(

@@ -13,6 +13,7 @@ export function WorkspaceArtifactContent({
   focused,
   error,
   onRefresh,
+  onPin,
   onOpenPath,
   resolveRef,
   copy,
@@ -23,6 +24,7 @@ export function WorkspaceArtifactContent({
   focused: boolean;
   error?: string;
   onRefresh: () => void;
+  onPin?: () => void;
   onOpenPath?: (path: string) => void;
   resolveRef?: (ref: string) => string | undefined;
   copy?: (text: string) => void;
@@ -40,6 +42,7 @@ export function WorkspaceArtifactContent({
         truncated={file.truncated}
         focused={focused}
         onRefresh={onRefresh}
+        {...(onPin ? { onPin } : {})}
         {...(spec ? { spec } : {})}
         {...(closedIn ? { closedIn } : {})}
         {...(error ? { error } : {})}
@@ -72,12 +75,14 @@ export function WorkspaceArtifactReader({
   path,
   focused,
   onOpenPath,
+  onPin,
   copy,
 }: {
   sessionId: string;
   path: string;
   focused: boolean;
   onOpenPath: (path: string) => void;
+  onPin?: () => void;
   copy?: (text: string) => void;
 }) {
   const { index, read, retry } = useWorkspaceArtifactReader(sessionId, path);
@@ -106,6 +111,7 @@ export function WorkspaceArtifactReader({
         sessionId={sessionId}
         focused={focused}
         onRefresh={retry}
+        {...(onPin ? { onPin } : {})}
         onOpenPath={onOpenPath}
         resolveRef={(ref) => resolveSpecReference(index, ref)}
         {...(read.error ? { error: read.error } : {})}

@@ -3,6 +3,7 @@
 // latest plan, and unresolved permission requests. This is the multi-agent
 // transcript model — no code editor / file tree / git, just the conversation.
 
+import { docCardOfNotice } from "./pinnedDocs/docCard";
 import { placeNotice, widgetOfNotice } from "./widgets/widgetRows";
 import { crashDetailsMatch, prettifyCrashDetail, rpcErrorKind } from "./crashDetail";
 import { isRecoverableLiveTurnFailure } from "./turnRecovery";
@@ -270,8 +271,10 @@ export function derive(timeline: Envelope[]): RenderItem[] {
             cursor = null;
             break;
           }
+          case "_cowboy.doc_card":
           case "notice": {
-            const title = typeof u.title === "string" ? u.title.trim() : "";
+            const docCard = docCardOfNotice(u);
+            const title = (typeof u.title === "string" ? u.title.trim() : "") || docCard?.title || "";
             if (!title) break;
             const description = typeof u["description"] === "string" ? u["description"].trim() : "";
             placeNotice(items, {
@@ -281,6 +284,7 @@ export function derive(timeline: Envelope[]): RenderItem[] {
               description: description || null,
               severity: typeof u["severity"] === "string" ? u["severity"] : "info",
               widget: widgetOfNotice(u),
+              ...(docCard ? { docCard } : {}),
             });
             cursor = null;
             break;

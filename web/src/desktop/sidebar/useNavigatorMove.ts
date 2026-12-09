@@ -19,7 +19,7 @@ export function useNavigatorMove(state: State) {
   const { labels, folderTargets, tabTargets } = navigatorMoveTargets(
     folders,
     tabs.tabs,
-    Boolean(subject && subject.kind !== "folder"),
+    Boolean(subject && subject.kind !== "folder" && subject.kind !== "pinned_doc"),
   );
   const chooseTabGap = (gap: number): void => {
     if (!subject || subject.kind === "folder") return;
