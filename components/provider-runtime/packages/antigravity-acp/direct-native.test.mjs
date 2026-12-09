@@ -178,6 +178,27 @@ async function proxyFixture(t, { urlFetchConfined = false, now = () => FIXTURE_N
     agent: (frame) => wire.push(["agent", frame]),
   });
   proxy.directNativeNow = now;
+  const timers = new Set();
+  proxy.directNativeSetTimeout = (callback, delay) => {
+    const handle = {
+      callback,
+      delay,
+      fireAtMs: Math.floor(now()) + delay,
+      unref() {
+        this.unreferenced = true;
+      },
+    };
+    timers.add(handle);
+    return handle;
+  };
+  proxy.directNativeClearTimeout = (handle) => timers.delete(handle);
+  const fireTimer = () => {
+    const handle = proxy.directNativeTimerHandle;
+    assert.equal(timers.size, 1);
+    assert.ok(timers.delete(handle));
+    assert.ok(Math.floor(now()) >= handle.fireAtMs);
+    handle.callback();
+  };
   await runtime;
   const state = () => JSON.parse(readFileSync(file.path, "utf8"));
   const sessionId = "native";
@@ -203,6 +224,8 @@ async function proxyFixture(t, { urlFetchConfined = false, now = () => FIXTURE_N
     client("prompt", "session/prompt", { sessionId, prompt: [{ type: "text", text: "hello" }] });
   return {
     proxy,
+    timers,
+    fireTimer,
     wire,
     logs,
     state,
@@ -1331,7 +1354,7 @@ test("direct-native task titles and status changes come from the original native
   assert.equal(f.task("cmd:summary").title, long.slice(0, 200));
 });
 
-test("direct-native timer metadata remains descriptive across elapsed time and updates", async (t) => {
+test("direct-native timer metadata remains stable across updates and into the expiry grace window", async (t) => {
   let now = FIXTURE_NOW + 0.9;
   const f = await proxyFixture(t, { now: () => now });
   await f.open("default");
@@ -1360,7 +1383,7 @@ test("direct-native timer metadata remains descriptive across elapsed time and u
   assert.equal(f.task("schedule:timer").dueAtMs, timer.dueAtMs);
   assert.equal(f.task("schedule:timer").startedAtMs, timer.startedAtMs);
   assert.equal(f.task("schedule:timer").detail, timer.detail);
-  now += 20_000;
+  now = timer.dueAtMs + 4_999.9;
   await f.result("prompt", { stopReason: "end_turn" });
   assert.equal(f.proxy.directNativePinned, true);
   assert.equal(f.proxy.directNativePinReasons.has("schedule"), true);
@@ -1371,6 +1394,161 @@ test("direct-native timer metadata remains descriptive across elapsed time and u
   await f.result("prompt", { stopReason: "end_turn" });
   assert.equal(f.proxy.directNativePinned, false);
   assert.equal(f.task("schedule:timer").status, "stopped");
+  assert.equal(f.timers.size, 0);
+});
+
+test("one-shot timers release the schedule pin at the end of the grace window without ACP updates", async (t) => {
+  let now = FIXTURE_NOW;
+  const f = await proxyFixture(t, { now: () => now });
+  await f.open("default");
+  await f.prompt();
+  await f.tool("timer", "schedule", { DurationSeconds: 2, Prompt: "Check" });
+  await f.result("prompt", { stopReason: "end_turn" });
+  const handle = f.proxy.directNativeTimerHandle;
+  assert.equal(handle.delay, 7_000);
+  assert.equal(handle.unreferenced, true);
+  assert.equal(f.timers.size, 1);
+  const count = f.pins().length;
+  now += 6_999;
+  settleDirectNativeActivity(f.proxy, f.sessionId);
+  assert.equal(f.task("schedule:timer").status, "running");
+  assert.deepEqual([...f.proxy.directNativePinReasons], ["schedule"]);
+  assert.equal(f.proxy.directNativePinned, true);
+  assert.equal(f.activity().state, "active");
+  assert.equal(f.activity().knownCount, null);
+  assert.equal(f.pins().length, count);
+  assert.equal(f.proxy.directNativeTimerHandle.delay, 1);
+  assert.equal(f.timers.size, 1);
+  assert.equal(f.timers.has(handle), false);
+  // Even an already-dispatched callback from the replaced timer is harmless.
+  const current = f.proxy.directNativeTimerHandle;
+  handle.callback();
+  assert.equal(f.proxy.directNativeTimerHandle, current);
+  now += 1;
+  f.fireTimer();
+  assert.equal(f.task("schedule:timer").status, "done");
+  assert.equal(f.proxy.directNativePinReasons.size, 0);
+  assert.equal(f.proxy.directNativePinned, false);
+  assert.equal(f.activity().state, "idle");
+  assert.equal(f.activity().knownCount, 0);
+  assert.equal(f.pins().length, count + 1);
+  assert.equal(f.proxy.directNativeTimerHandle, undefined);
+  assert.equal(f.timers.size, 0);
+  // A delayed completion of the retired registration must not resurrect it.
+  await f.update("tool_call_update", { toolCallId: "timer", status: "completed" });
+  assert.equal(f.pins().length, count + 1);
+});
+
+test("overlapping one-shot timers share one wakeup and never expire a recurring schedule", async (t) => {
+  let now = FIXTURE_NOW;
+  const f = await proxyFixture(t, { now: () => now });
+  f.proxy.directNativeTimerGraceMs = 100;
+  await f.open("default");
+  await f.prompt();
+  await f.tool("later", "schedule", { DurationSeconds: 5 });
+  assert.equal(f.proxy.directNativeTimerHandle.delay, 5_100);
+  for (const id of ["first", "also-first"]) {
+    await f.tool(id, "schedule", { DurationSeconds: 1 });
+    assert.equal(f.proxy.directNativeTimerHandle.delay, 1_100);
+    assert.equal(f.timers.size, 1);
+  }
+  await f.tool("cron", "schedule", {
+    CronExpression: "*/5 * * * *",
+    DurationSeconds: 1,
+  });
+  await f.result("prompt", { stopReason: "end_turn" });
+  assert.equal(f.task("schedule:cron").dueAtMs, undefined);
+  now += 1_100;
+  f.fireTimer();
+  for (const id of ["first", "also-first"]) assert.equal(f.task(`schedule:${id}`).status, "done");
+  assert.equal(f.task("schedule:later").status, "running");
+  assert.equal(f.proxy.directNativeTimerHandle.delay, 4_000);
+  assert.equal(f.timers.size, 1);
+  assert.deepEqual([...f.proxy.directNativePinReasons], ["schedule"]);
+  now += 4_000;
+  f.fireTimer();
+  assert.equal(f.task("schedule:later").status, "done");
+  assert.equal(f.task("schedule:cron").status, "running");
+  assert.deepEqual([...f.proxy.directNativePinReasons], ["schedule"]);
+  assert.equal(f.proxy.directNativePinned, true);
+  assert.equal(f.proxy.directNativeTimerHandle, undefined);
+  assert.equal(f.timers.size, 0);
+  now += 10_000_000;
+  settleDirectNativeActivity(f.proxy, f.sessionId);
+  assert.equal(f.task("schedule:cron").status, "running");
+  assert.equal(f.activity().state, "active");
+  assert.equal(f.timers.size, 0);
+});
+
+test("an overdue one-shot timer stays pinned until its registration completes", async (t) => {
+  let now = FIXTURE_NOW;
+  const f = await proxyFixture(t, { now: () => now });
+  await f.open("default");
+  await f.prompt();
+  await f.tool("timer", "schedule", { DurationSeconds: 1 }, "in_progress");
+  await f.result("prompt", { stopReason: "end_turn" });
+  now += 10_000;
+  settleDirectNativeActivity(f.proxy, f.sessionId);
+  assert.equal(f.task("schedule:timer").status, "running");
+  assert.deepEqual([...f.proxy.directNativePinReasons], ["schedule"]);
+  assert.equal(f.proxy.directNativePinned, true);
+  assert.equal(f.proxy.directNativeTimerHandle, undefined);
+  assert.equal(f.timers.size, 0);
+  await f.update("tool_call_update", { toolCallId: "timer", status: "completed" });
+  assert.equal(f.task("schedule:timer").status, "done");
+  assert.equal(f.proxy.directNativePinReasons.size, 0);
+  assert.equal(f.proxy.directNativePinned, false);
+  assert.equal(f.activity().state, "idle");
+  assert.equal(f.activity().knownCount, 0);
+  assert.equal(f.timers.size, 0);
+});
+
+test("long one-shot timers clamp the timeout and reschedule until their actual expiry", async (t) => {
+  let now = FIXTURE_NOW;
+  const f = await proxyFixture(t, { now: () => now });
+  await f.open("default");
+  await f.prompt();
+  await f.tool("long", "schedule", { DurationSeconds: 3_000_000 });
+  await f.result("prompt", { stopReason: "end_turn" });
+  assert.equal(f.proxy.directNativeTimerHandle.delay, 2_147_483_647);
+  const expiry = f.task("schedule:long").dueAtMs + 5_000;
+  now += 2_147_483_647;
+  f.fireTimer();
+  assert.equal(f.task("schedule:long").status, "running");
+  assert.equal(f.proxy.directNativePinned, true);
+  assert.equal(f.proxy.directNativeTimerHandle.delay, expiry - now);
+  assert.equal(f.timers.size, 1);
+  now = expiry;
+  f.fireTimer();
+  assert.equal(f.task("schedule:long").status, "done");
+  assert.equal(f.proxy.directNativePinned, false);
+  assert.equal(f.activity().knownCount, 0);
+  assert.equal(f.proxy.directNativeTimerHandle, undefined);
+  assert.equal(f.timers.size, 0);
+});
+
+test("closing a direct-native session releases its pending timer wakeup", async (t) => {
+  const f = await proxyFixture(t);
+  await f.open("default");
+  await f.prompt();
+  await f.tool("timer", "schedule", { DurationSeconds: 60 });
+  await f.result("prompt", { stopReason: "end_turn" });
+  const handle = f.proxy.directNativeTimerHandle;
+  assert.ok(f.timers.has(handle));
+  await f.client("close", "session/close", { sessionId: f.sessionId });
+  await f.result("close", {});
+  assert.equal(f.proxy.directNativeTimerHandle, undefined);
+  assert.equal(f.timers.size, 0);
+  assert.deepEqual(f.activity(), {
+    sessionId: f.sessionId,
+    state: "idle",
+    knownCount: 0,
+    tasks: [],
+  });
+  const count = f.pins().length;
+  handle.callback();
+  assert.equal(f.pins().length, count);
+  assert.equal(f.timers.size, 0);
 });
 
 test("direct-native cron refinement and bounded details never create non-timer deadlines", async (t) => {
@@ -1466,6 +1644,89 @@ test("manage_task kill releases only uniquely matched persistent work and its re
 });
 
 const textResult = (text) => [{ type: "content", content: { type: "text", text } }];
+
+for (const split of [false, true]) {
+  test(`daemon commands that finish synchronously release their pin (${split ? "two" : "one"} frame)`, async (t) => {
+    const f = await proxyFixture(t);
+    await f.open("default");
+    const rawInput = { IsDaemon: true, WaitMsBeforeAsync: 10_000 };
+    for (const [id, exit, status] of [
+      ["success", "Command exited with code 0.", "done"],
+      ["failure", "Command exited with code 1.", "failed"],
+      ["negative-exit", "Command exited with code -9.", "failed"],
+      ["terminated", "Command was terminated by signal or canceled.", "stopped"],
+      ["sync", "Command completed synchronously.", "done"],
+    ]) {
+      await f.prompt();
+      const output = `Created At: 2026-12-06T17:06:44Z\nCompleted At: 2026-12-06T17:06:45Z\n${exit}`;
+      if (split) {
+        await f.tool(id, "run_command", rawInput, "in_progress");
+        assert.equal(f.task(`cmd:${id}`).status, "running");
+        assert.deepEqual([...f.proxy.directNativePinReasons], ["daemon"]);
+        assert.equal(f.proxy.directNativePinned, true);
+        await f.update("tool_call_update", {
+          toolCallId: id,
+          status: "completed",
+          rawOutput: output,
+        });
+      } else {
+        await f.tool(id, "run_command", rawInput, "completed", textResult(output));
+      }
+      assert.equal(f.task(`cmd:${id}`).status, status);
+      assert.equal(f.proxy.directNativePinReasons.size, 0);
+      assert.equal(f.activity().state, "idle");
+      assert.equal(f.activity().knownCount, 0);
+      await f.result("prompt", { stopReason: "end_turn" });
+      assert.equal(f.proxy.directNativePinned, false);
+    }
+  });
+}
+
+test("native task IDs keep background daemons pinned even when other commands finish synchronously", async (t) => {
+  const f = await proxyFixture(t);
+  await f.open("default");
+  await f.prompt();
+  const rawInput = { IsDaemon: true };
+  await f.tool(
+    "background",
+    "run_command",
+    rawInput,
+    "completed",
+    textResult("Tool is running as a background task with Task ID: conv/task-1"),
+  );
+  // Exit-like text does not prove synchronous execution if either output
+  // channel identifies a native background task.
+  await f.update("tool_call", {
+    toolCallId: "raw-id",
+    name: "run_command",
+    rawInput,
+    status: "completed",
+    rawOutput: { taskId: "conv/task-2" },
+    content: textResult("Command exited with code 1."),
+  });
+  await f.update("tool_call", {
+    toolCallId: "content-id",
+    name: "run_command",
+    rawInput,
+    status: "completed",
+    rawOutput: "Command exited with code 0.",
+    content: textResult("Task ID: conv/task-3"),
+  });
+  await f.tool("sync", "run_command", rawInput, "in_progress");
+  await f.update("tool_call_update", {
+    toolCallId: "sync",
+    status: "completed",
+    content: textResult("Command exited with code 0."),
+  });
+  assert.equal(f.task("cmd:sync").status, "done");
+  for (const id of ["background", "raw-id", "content-id"])
+    assert.equal(f.task(`cmd:${id}`).status, "running");
+  assert.deepEqual([...f.proxy.directNativePinReasons], ["daemon"]);
+  await f.result("prompt", { stopReason: "end_turn" });
+  assert.equal(f.proxy.directNativePinned, true);
+  assert.equal(f.activity().state, "active");
+  assert.equal(f.activity().knownCount, null);
+});
 
 test("manage_task list clears only positively confirmed empty daemon, schedule and workflow lifetimes", async (t) => {
   const f = await proxyFixture(t);

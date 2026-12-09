@@ -20,6 +20,7 @@ const TASK_TYPES = new Map([
 ]);
 const MAX_OPEN_TOOLS = 1024;
 const MAX_TASKS = 64;
+const DEFAULT_ONE_SHOT_TIMER_GRACE_MS = 5_000;
 
 function persistentReason(name, rawInput, status) {
   if (name === "run_command") return rawInput?.IsDaemon === true ? "daemon" : undefined;
@@ -96,7 +97,7 @@ function scheduleTitle(input) {
   return summary(prompt ? `${label} · ${prompt}` : cron || duration ? label : "Scheduled task");
 }
 
-// These timestamps describe an observation, not a deadline for pin settlement.
+// Preserve the first observation and timer deadline across later tool updates.
 function taskMetadata(proxy, name, input, title, previous) {
   const taskKind =
     name === "schedule"
@@ -168,15 +169,16 @@ function nativeId(output) {
   return outputText(output).match(/\btask id:\s*([^\s]+)/i)?.[1];
 }
 
-function immediateStatus(update) {
+function immediateStatus(update, name) {
   const text = [outputText(update.rawOutput), outputText(update.content)].join("\n");
   if (/Wait cancelled \(task [^\s]+ has already finished\)\./i.test(text)) return "stopped";
-  if (
-    /\bcompleted synchronously\b/i.test(text) &&
-    !nativeId(update.rawOutput) &&
-    !nativeId(update.content)
-  )
-    return "done";
+  if (nativeId(update.rawOutput) || nativeId(update.content)) return undefined;
+  if (name === "run_command") {
+    if (/\bCommand exited with code -?[1-9]\d*\./i.test(text)) return "failed";
+    if (/\bCommand was terminated by signal or canceled\./i.test(text)) return "stopped";
+    if (/\bCommand exited with code 0\./i.test(text)) return "done";
+  }
+  if (/\bcompleted synchronously\b/i.test(text)) return "done";
 }
 
 function isActive(entry) {
@@ -292,7 +294,7 @@ function observeTask(proxy, handle, sessionId, id, name, rawInput, update, previ
   // workflow. Failed/cancelled starts, on the other hand, settle their row.
   const taskStatus =
     (TERMINAL.has(status) && ["schedule", "run_command"].includes(name)
-      ? immediateStatus(update)
+      ? immediateStatus(update, name)
       : undefined) ??
     (reason && status === "completed" ? "running" : (TERMINAL.get(status) ?? "running"));
   const title = taskTitle(name, rawInput) ?? previous?.task.title ?? fallback;
@@ -613,6 +615,59 @@ function taskSnapshot(proxy) {
   return { tasks, activeTaskCount: active.length + unrepresented.size };
 }
 
+function oneShotTimerExpiry(proxy, sessionId, entry) {
+  // An open registration must first settle through ACP. Do not schedule a
+  // deadline for it yet: an overdue registration would otherwise busy-loop.
+  if (
+    isActive(entry) &&
+    entry.sessionId === sessionId &&
+    entry.name === "schedule" &&
+    entry.task.taskKind === "timer" &&
+    typeof entry.task.dueAtMs === "number" &&
+    Number.isFinite(entry.task.dueAtMs) &&
+    !proxy.directNativeOpenTools.has(entry.handle)
+  ) {
+    return entry.task.dueAtMs + (proxy.directNativeTimerGraceMs ?? DEFAULT_ONE_SHOT_TIMER_GRACE_MS);
+  }
+}
+
+function reconcileExpiredTimers(proxy, sessionId) {
+  const now = Math.floor((proxy.directNativeNow ?? Date.now)());
+  finishTasks(
+    proxy,
+    (entry) => now >= (oneShotTimerExpiry(proxy, sessionId, entry) ?? Infinity),
+    "done",
+  );
+}
+
+function clearTimerReconciliation(proxy) {
+  if (proxy.directNativeTimerHandle !== undefined) {
+    (proxy.directNativeClearTimeout ?? clearTimeout)(proxy.directNativeTimerHandle);
+    proxy.directNativeTimerHandle = undefined;
+  }
+}
+
+function scheduleTimerReconciliation(proxy, sessionId) {
+  clearTimerReconciliation(proxy);
+  let earliest = Infinity;
+  for (const entry of proxy.directNativeTasks.values()) {
+    earliest = Math.min(earliest, oneShotTimerExpiry(proxy, sessionId, entry) ?? Infinity);
+  }
+  if (!Number.isFinite(earliest)) return;
+  const now = Math.floor((proxy.directNativeNow ?? Date.now)());
+  const delay = Math.max(0, Math.min(2_147_483_647, earliest - now));
+  const handle = (proxy.directNativeSetTimeout ?? setTimeout)(() => {
+    // Ignore a callback superseded by later observations or session close.
+    if (proxy.directNativeTimerHandle !== handle) return;
+    proxy.directNativeTimerHandle = undefined;
+    if (!proxy.closing && proxy.directNativeModeFile.owner === sessionId) {
+      settleDirectNativeActivity(proxy, sessionId);
+    }
+  }, delay);
+  proxy.directNativeTimerHandle = handle;
+  handle.unref?.();
+}
+
 function publish(proxy, params) {
   const signature = JSON.stringify(params);
   if (signature === proxy.directNativeLastActivity?.signature) return;
@@ -644,6 +699,7 @@ export function pinDirectNativeActivity(proxy, sessionId) {
 
 export function releaseDirectNativeActivity(proxy, sessionId) {
   const observed = proxy.directNativeLastActivity !== undefined;
+  clearTimerReconciliation(proxy);
   proxy.directNativePinned = false;
   finishTasks(proxy, () => true, "stopped");
   proxy.directNativeOpenTools.clear();
@@ -668,7 +724,9 @@ export function settleDirectNativeActivity(proxy, sessionId) {
   ) {
     proxy.directNativePinReasons.delete("cowboy_child");
   }
+  reconcileExpiredTimers(proxy, sessionId);
   const { tasks, activeTaskCount } = taskSnapshot(proxy);
+  scheduleTimerReconciliation(proxy, sessionId);
   const hasIndeterminate = proxy.directNativePinReasons.size > 0;
   const state = hasIndeterminate || activeTaskCount > 0 ? "active" : "idle";
   const knownCount = hasIndeterminate ? null : activeTaskCount;
