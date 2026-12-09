@@ -1,3 +1,4 @@
+import { BackgroundWorkOverlay } from "./BackgroundTasksBar";
 // Paged transcript. One row per canonical `RenderItem`; every row remains in
 // normal layout so native scroll anchoring can track streamed markdown / code
 // blocks / images as they grow.
@@ -35,7 +36,7 @@ import {
 } from "./transcriptViewport";
 import { TranscriptContent } from "./transcript/TranscriptContent";
 import { TranscriptScaleContext, useTranscriptScaleContext } from "./transcript/TranscriptMarkdown";
-import { DelegationWaitLine } from "./transcript/DelegationWaitLine";
+import { BackgroundWorkDock } from "./transcript/DelegationWaitLine";
 import { VIEWPORT_BACKFILL_PAGE_LIMIT } from "./transcript/TranscriptTailIndicators";
 import {
   type DesktopMessageJumpRequest,
@@ -314,7 +315,7 @@ export function Transcript({
     <TranscriptFrame
       desktopNavigation={desktopNavigation}
       topInset={topInset}
-      viewportOverlay={viewportOverlay}
+      viewportOverlay={viewportOverlay && <BackgroundWorkOverlay sessionId={sessionId} tasks={pres.background.tasks} activity={pres.background.backgroundActivity}>{viewportOverlay}</BackgroundWorkOverlay>}
       footer={
         statusBar &&
         emptyPresentation?.kind !== "blocked" &&
@@ -380,7 +381,7 @@ export function Transcript({
           },
         }}
       >
-        <DelegationWaitLine sessionId={sessionId} />
+        <BackgroundWorkDock sessionId={sessionId} background={pres.background} desktop={desktopNavigation} />
         <TranscriptScaleContext.Provider value={scaleContext}>
           <TranscriptContent
             forkEligible={sessionForkEligible}

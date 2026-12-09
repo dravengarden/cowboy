@@ -58,3 +58,8 @@ test("Recent skips the current item and anything deleted", () => {
     ["a"],
   );
 });
+
+test("legacy child visits do not appear in Recent", () => {
+  const visits = [{ key: "child", at: 3 }, { key: "root", at: 2 }, { key: "other", at: 1 }];
+  assertEquals(desktopRecentItems(visits, "other", [session("root", "Root"), session("child", "Child"), session("other", "Other")], [], undefined, new Map([["child", "root"]])).map((item) => item.key), ["root"]);
+});

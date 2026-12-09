@@ -1477,25 +1477,37 @@ export async function runSessionContextBrowserConformance(
       cancelled.url.includes(sessions[3]!.id) && cancelled.body.operation === "handoff-op",
       "preparing: Cancel takes the handoff back and returns its message to the original",
     );
-    // The Trash confirmation names the session it removes.
-    container.style.cssText = "width:680px;max-width:100%;margin:auto";
+    // The actual Desktop and touch confirmations name the target, its
+    // project, and the whole sidebar batch. The command still names the root.
     const { trashed_at_ms: _trashed, ...live } = sessions[1]!;
     const named: SessionMeta = { ...live, status: "running", title: "Fix the flaky sync test", workspace_name: "cowboy" };
-    const desktop = classifySurface({ finePointer: true, hover: true, tabletWidth: false, touchCapable: false, desktopHost: true });
-    flushSync(() => root.render(
-      <SurfaceContext.Provider value={desktop}>
-        <BrowserProductTheme>
-          <CssBaseline />
-          <DeleteSessionShell session={named} onClose={() => {}} onStopAndTrash={() => {}} onDeletePermanently={() => {}} />
-        </BrowserProductTheme>
-      </SurfaceContext.Provider>,
-    ));
-    await until(() => Boolean(document.querySelector("[data-delete-session-name]")));
-    check(
-      document.querySelector("[data-delete-session-name]")!.textContent === "Fix the flaky sync testcowboy",
-      "trash: the confirmation names the session and its project",
-    );
-    await observe?.("trash-confirmation");
+    const trashChecks: boolean[] = [];
+    for (const touch of [false, true]) {
+      container.style.cssText = `width:${touch ? 390 : 680}px;max-width:100%;margin:auto`;
+      const profile = classifySurface({
+        finePointer: !touch, hover: !touch, tabletWidth: false, touchCapable: touch, desktopHost: !touch,
+      });
+      let accepted = 0;
+      flushSync(() => root.render(
+        <SurfaceContext.Provider value={profile}>
+          <BrowserProductTheme>
+            <CssBaseline />
+            <DeleteSessionShell session={named} descendantCount={12} onClose={() => {}} onStopAndTrash={() => { accepted++; }} onDeletePermanently={() => {}} />
+          </BrowserProductTheme>
+        </SurfaceContext.Provider>,
+      ));
+      await until(() => Boolean(document.querySelector("[data-delete-session-name]")));
+      trashChecks.push(
+        document.querySelector("[data-delete-session-name]")!.textContent === "Fix the flaky sync testcowboy" &&
+          Boolean(document.querySelector("[data-delete-session-name]")?.closest('[role="dialog"]')?.textContent?.includes("Move “Fix the flaky sync test” and its 12 sub-sessions to Trash?")),
+      );
+      await observe?.(`trash-confirmation-${touch ? "touch" : "desktop"}`);
+      document.querySelector<HTMLButtonElement>("[data-session-trash-confirm]")!.click();
+      trashChecks.push(accepted === 1);
+      flushSync(() => root.render(null));
+    }
+    check(trashChecks.length === 4 && trashChecks.every(Boolean),
+      "trash: Desktop and touch confirmations name the session, project and cascade count, and accept once");
     flushSync(() => root.render(null));
   } finally {
     root.unmount();

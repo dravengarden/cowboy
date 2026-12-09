@@ -207,10 +207,12 @@ though its own turn has ended.
   with a compact count (e.g. `2 delegated`). `needs_owner` (an executor waits
   for the owner's approval or answer, or its Machine is offline) uses the
   existing attention treatment so the owner sees where to act.
-- **Planner transcript.** Below the last message, a compact live line:
-  `Waiting for 2 delegated tasks · t3 running 14m · t4 waiting for your
-  approval`, each item opening the executor session; it disappears when the
-  last delegation settles. It does not occupy the composer.
+- **Planner transcript.** Below the last message, the unified Background
+  work dock lists delegates alongside calls, reviews and native tasks.
+  It shows a status glyph, task identity, compact model/effort and elapsed
+  time or owner-attention reason. Selecting a delegate opens the executor
+  through normal session selection. Pending owner inputs remain answerable
+  below the matching row; the dock does not occupy the composer.
 - **Push and accuracy.** Updates ride the existing peer-watch update
   broadcast (no polling). If the Controller cannot establish the state (watch
   registry unavailable), show nothing rather than a stale spinner.

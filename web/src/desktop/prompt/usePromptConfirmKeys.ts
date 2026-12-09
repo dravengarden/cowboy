@@ -24,6 +24,7 @@ export function confirmKey(
   event: KeyboardEvent,
   repeat: RepeatConfirm | undefined,
   prefix: string | null,
+  alternativeShortcut = "Shift+Enter",
 ) {
   const key = shortcutKey(event);
   if (key === null || event.repeat) return { prefix: null, action: null } as const;
@@ -31,7 +32,7 @@ export function confirmKey(
   if (isStroke(event, "Escape")) return { prefix: null, action: "cancel" } as const;
   if (isStroke(event, "Mod+Enter") || (repeat?.shortcut && isStroke(event, repeat.shortcut)))
     return { prefix: null, action: "confirm" } as const;
-  if (isStroke(event, "Shift+Enter")) return { prefix: null, action: "alternative" } as const;
+  if (isStroke(event, alternativeShortcut)) return { prefix: null, action: "alternative" } as const;
   if (repeat?.sequence && !event.metaKey && !event.ctrlKey && !event.altKey) {
     if (prefix === repeat.sequence[0] && key === repeat.sequence[1])
       return { prefix: null, action: "confirm" } as const;
@@ -44,7 +45,9 @@ export function usePromptConfirmKeys(handlers: {
   repeat?: RepeatConfirm | undefined;
   onConfirm: () => void;
   onCancel: () => void;
-  alternative?: { run: () => void } | undefined;
+  alternative?:
+    | { run: () => void; shortcut?: string; disabledReason?: string | undefined }
+    | undefined;
   /** A form may have native fields whose ordinary keys must pass through. */
   form?: boolean;
 }) {
@@ -63,7 +66,12 @@ export function usePromptConfirmKeys(handlers: {
         return;
       }
       const cur = latest.current;
-      const next = confirmKey(event, cur.repeat, Date.now() - prefixAt <= 900 ? prefix : null);
+      const next = confirmKey(
+        event,
+        cur.repeat,
+        Date.now() - prefixAt <= 900 ? prefix : null,
+        cur.alternative?.shortcut === "M" ? "M" : "Shift+Enter",
+      );
       prefix = next.prefix;
       prefixAt = Date.now();
       const run =
@@ -72,7 +80,9 @@ export function usePromptConfirmKeys(handlers: {
           : next.action === "cancel"
             ? cur.onCancel
             : next.action === "alternative"
-              ? cur.alternative?.run
+              ? cur.alternative?.disabledReason
+                ? undefined
+                : cur.alternative?.run
               : undefined;
       if (event.key === "Tab" && !event.metaKey && !event.ctrlKey && !event.altKey) return;
       if (cur.form && !run) return;

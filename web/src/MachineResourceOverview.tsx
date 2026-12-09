@@ -47,7 +47,7 @@ export function MachineResourceOverview({
         segments={segments}
       />
       {row.updating > 0 && (
-        <Typography variant="caption" color="info.main">
+        <Typography variant="caption" color="primary.main">
           {row.updating} Provider update{row.updating === 1 ? "" : "s"} in progress
         </Typography>
       )}

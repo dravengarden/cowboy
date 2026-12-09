@@ -1,12 +1,15 @@
 import {
   GridViewOutlined,
   LockOutlined,
+  ArrowForward,
   ViewAgendaOutlined,
   ViewColumnOutlined,
   ViewQuiltOutlined,
   ViewStreamOutlined,
   WindowOutlined,
 } from "@mui/icons-material";
+import { HintTooltip } from "../../HintTooltip";
+import { ProviderIcon } from "../../ProviderIcon";
 import { Box } from "@mui/material";
 import { ChoiceMenu, type ChoiceMenuOption, StatusDot, Text, uiSize } from "../../ui";
 import type { SessionMeta } from "../../protocol";
@@ -63,6 +66,7 @@ export function DesktopPromptTargetMenu() {
   const stage = useDesktopStage();
   const { prompt } = stage;
   const { pinned, target } = prompt.state;
+  const nonMain = !!target && target.sessionId !== stage.root?.id;
   const options: ChoiceMenuOption<string>[] = prompt.targets.map((candidate) => {
     const session = stage.sessions.get(candidate.sessionId);
     const title =
@@ -70,13 +74,27 @@ export function DesktopPromptTargetMenu() {
     return {
       id: candidate.sessionId,
       title,
-      short: `[${candidate.paneId}] → ${title}`,
-      icon: (
-        <StatusDot
-          size={6}
-          tone={targetTone(session, pinned && candidate.sessionId === target?.sessionId)}
-        />
-      ),
+      short: candidate.sessionId === stage.root?.id ? `[${candidate.paneId}] → ${title}` : title,
+      icon:
+        session && candidate.sessionId !== stage.root?.id ? (
+          <Box
+            component="span"
+            sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(3) }}
+          >
+            <ArrowForward />
+            <ProviderIcon
+              provider={session.provider}
+              providerVersion={session.provider_version}
+              providerDigest={session.provider_generation_digest}
+              fontSize="inherit"
+            />
+          </Box>
+        ) : (
+          <StatusDot
+            size={6}
+            tone={targetTone(session, pinned && candidate.sessionId === target?.sessionId)}
+          />
+        ),
       detail: `Pane ${candidate.paneId} · ${session?.provider ?? ""}`,
     };
   });
@@ -89,46 +107,66 @@ export function DesktopPromptTargetMenu() {
       detail: "Not writable",
     });
   return (
-    <Box sx={{ minWidth: 0, display: "flex", flexShrink: 1 }}>
-      <ChoiceMenu
-        label="Prompt target"
-        chord="␣WT"
-        options={options}
-        value={target?.sessionId}
-        triggerIcon={
-          !target ? (
-            <Box sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(5) }}>
-              <StatusDot size={6} />
-              <Text role="caption" truncate>
-                Unavailable
-              </Text>
-            </Box>
-          ) : undefined
-        }
-        tone={pinned ? "warning" : "accent"}
-        align="start"
-        status={pinned ? <LockOutlined sx={{ fontSize: uiSize(13) }} /> : undefined}
-        open={stage.menu === "target"}
-        onOpenChange={(open) => stage.setMenu(open ? "target" : null)}
-        onChange={(id) => {
-          const next = prompt.targets.find((candidate) => candidate.sessionId === id);
-          if (next) prompt.select(next);
-          stage.setMenu(null);
-        }}
-        actions={[
-          {
-            id: "pin",
-            title: pinned ? "Unlock target" : "Pin target",
-            key: "P",
-            icon: <LockOutlined />,
-            active: pinned,
-          },
-        ]}
-        onAction={() => {
-          prompt.togglePin();
-          stage.setMenu(null);
-        }}
-      />
-    </Box>
+    <HintTooltip
+      title={
+        nonMain
+          ? `Prompt targets ${stage.sessions.get(target.sessionId)?.title ?? target.sessionId}, not Main (${stage.root?.title ?? "unavailable"})`
+          : ""
+      }
+      tooltipGroup="toolbar"
+    >
+      <Box sx={{ minWidth: 0, display: "flex", flexShrink: 1 }}>
+        <ChoiceMenu
+          label="Prompt target"
+          chord="␣WT"
+          options={options}
+          value={target?.sessionId}
+          triggerIcon={
+            !target ? (
+              <Box sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(5) }}>
+                <StatusDot size={6} />
+                <Text role="caption" truncate>
+                  Unavailable
+                </Text>
+              </Box>
+            ) : undefined
+          }
+          tone={pinned || nonMain ? "warning" : "accent"}
+          align="start"
+          status={
+            nonMain ? (
+              <>
+                <Text role="micro" tone="muted" sx={{ whiteSpace: "nowrap" }}>
+                  not Main
+                </Text>
+                {pinned && <LockOutlined sx={{ fontSize: uiSize(13) }} />}
+              </>
+            ) : pinned ? (
+              <LockOutlined sx={{ fontSize: uiSize(13) }} />
+            ) : undefined
+          }
+          open={stage.menu === "target"}
+          onOpenChange={(open) => stage.setMenu(open ? "target" : null)}
+          onChange={(id) => {
+            const next = prompt.targets.find((candidate) => candidate.sessionId === id);
+            if (next) prompt.select(next);
+            stage.setMenu(null);
+          }}
+          actions={[
+            {
+              id: "pin",
+              title: pinned ? "Unlock target" : "Pin target",
+              key: "P",
+              icon: <LockOutlined />,
+              active: pinned,
+            },
+          ]}
+          onAction={() => {
+            prompt.togglePin();
+            stage.setMenu(null);
+          }}
+        />
+      </Box>
+    </HintTooltip>
   );
 }

@@ -65,7 +65,7 @@ export function ConfirmApproveSheet({
           <Text>Originating session: {origin?.title || intent.sessionId}</Text>
           {origin?.title && <Text tone="muted">{intent.sessionId}</Text>}
           {resume && (
-            <Notice compact tone="info">
+            <Notice compact tone="neutral">
               Sending will resume this session
             </Notice>
           )}

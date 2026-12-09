@@ -77,7 +77,12 @@ function selectedChoice(choices: readonly HTMLElement[]): number {
 export function focusConfigRow(row: HTMLElement): boolean {
   const choices = configChoices(row);
   const choice = choices[Math.max(0, selectedChoice(choices))];
-  if (!choice) return false;
+  if (!choice) {
+    const stop = modalStops(row)[0];
+    if (!stop) return false;
+    focusModalStop(stop);
+    return true;
+  }
   choice.focus();
   return true;
 }
@@ -91,7 +96,7 @@ export function paneFields(pane: HTMLElement): Field[] {
   type Item = { element: HTMLElement; config: boolean };
   const items: Item[] = [
     ...[...pane.querySelectorAll<HTMLElement>(ROW)]
-      .filter((row) => shown(row) && configChoices(row).length > 0)
+      .filter((row) => shown(row) && (configChoices(row).length > 0 || modalStops(row).length > 0))
       .map((element) => ({ element, config: true })),
     ...modalStops(pane)
       .filter((stop) => stop.closest(ROW) === null)
@@ -119,7 +124,7 @@ export function paneFields(pane: HTMLElement): Field[] {
         .filter((item) => item.config)
         .map((item) => ({
           element: item.element,
-          stops: configChoices(item.element),
+          stops: configChoices(item.element).length ? configChoices(item.element) : modalStops(item.element),
           config: true,
         })),
       ...(loose.length > 0 ? [{ element: loose[0]!, stops: loose, config: false }] : []),
@@ -229,7 +234,22 @@ function openSelect(display: HTMLElement): void {
 /** Step a config row: apply the next choice, or let a Select step itself. */
 function changeConfig(row: HTMLElement, delta: -1 | 1, wrap: boolean): boolean {
   const choices = configChoices(row);
-  if (choices.length === 0) return false;
+  if (choices.length === 0) {
+    const stops = modalStops(row);
+    const stop = stops[0];
+    if (!stop) return false;
+    stop.focus();
+    if (stop.matches("[role='combobox']")) {
+      const open = wrap || row.dispatchEvent(new CustomEvent(RUN_CONFIG_STEP_EVENT, { cancelable: true, detail: { delta, wrap } }));
+      if (open) {
+        if (stop instanceof HTMLInputElement) stop.click();
+        else openSelect(stop);
+      }
+    } else {
+      changeLoose({ element: row, stops, config: false }, stop, delta);
+    }
+    return true;
+  }
   const select = choices.find((choice) => choice.hasAttribute("data-config-select"));
   if (select) {
     select.focus();

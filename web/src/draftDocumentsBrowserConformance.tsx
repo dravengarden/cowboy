@@ -1683,7 +1683,7 @@ export async function runDraftDocumentsBrowserConformance(
       // Move pick: `m` on a row darkens the page, lights a letter on every
       // folder, and the letter files the row there; Esc leaves untouched.
       {
-        const banner = () => document.querySelector("[data-move-pick-banner]");
+        const banner = () => document.querySelector("[data-move-pick-strip]");
         const left = () => row.getBoundingClientRect().left;
         const unfiled = left();
         press(row, "m", "KeyM");
@@ -1691,12 +1691,15 @@ export async function runDraftDocumentsBrowserConformance(
           () => !!banner() && !!document.querySelector("[data-desktop-move-spotlight]"),
           "m starts Move pick with the page darkened",
         );
+        check(!document.querySelector('[aria-label="Move to tab gap"]'), "Move pick has no tab gaps");
+        check(container.querySelector("[data-move-pick-root]")?.textContent?.includes("current"), "Top level row is current");
+        check(container.querySelector('[data-move-pick-label] [data-shortcut-state="active"]'), "Destination uses a live standard keycap");
         const folderLabel = container.querySelector<HTMLElement>(
           "[data-desktop-folder-row] [data-move-pick-label]",
         )?.dataset.movePickLabel;
         check(
           folderLabel && /^[a-z]$/.test(folderLabel) && banner()?.textContent?.includes("Esc"),
-          "Folders carry home-row letters and the banner shows Esc",
+          "Folders carry home-row letters and the strip shows Esc",
         );
         press(document.activeElement ?? document.body, "Escape", "Escape");
         await until(() => !banner(), "Esc leaves Move pick");
@@ -1721,7 +1724,7 @@ export async function runDraftDocumentsBrowserConformance(
         moved.focus();
         press(moved, "m", "KeyM");
         await until(() => !!banner(), "Move pick opens for the filed session");
-        const top = banner()!.querySelector<HTMLElement>("[data-move-pick-label]")
+        const top = container.querySelector<HTMLElement>("[data-move-pick-root] [data-move-pick-label]")
           ?.dataset.movePickLabel;
         check(top, "Top level carries a letter once the session is filed");
         press(document.activeElement ?? document.body, top, `Key${top.toUpperCase()}`);

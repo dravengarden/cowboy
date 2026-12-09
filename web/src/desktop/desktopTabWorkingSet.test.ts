@@ -1,7 +1,10 @@
+import { desktopSessionParents } from "../sessionTree";
 import { test } from "bun:test";
 import { assert, assertEquals } from "../../../tools/test-assert.ts";
 import {
   coldestDesktopTab,
+  desktopActiveWorkRoots,
+  desktopRootKey,
   DESKTOP_TAB_HALF_LIFE_MS,
   desktopTabFrecencyScore,
   type DesktopTabWorkingSet,
@@ -366,4 +369,21 @@ test("passive-only daemons do not keep an idle desktop tab working", () => {
   assert(sessionHasDesktopTabWork({ status: "running", background_tasks: 2, passive_background_tasks: 1 }));
   assert(sessionHasDesktopTabWork({ status: "running", background_tasks: 2, passive_background_tasks: 0 }));
   assert(sessionHasDesktopTabWork({ status: "busy", background_tasks: 2, passive_background_tasks: 2 }));
+});
+
+test("active descendants protect their root rather than consume working-set slots", () => {
+  const sessions = ["root", "child", "grandchild", "detached"].map((id) => ({
+    id, title: id, cwd: "/", provider: "codex",
+    status: id === "root" ? "running" as const : "busy" as const,
+  }));
+  assertEquals([...desktopActiveWorkRoots(sessions, new Map([["child", "root"], ["grandchild", "child"]]))], ["root", "detached"]);
+});
+
+test("a managed call conversation with a live owner shares the owner's top tab", () => {
+  const root = { id: "root", title: "Root", cwd: "/", provider: "codex", status: "running" as const };
+  const child = { ...root, id: "child", parent_session_id: "root" };
+  const call = { ...root, id: "call", execution_binding: { schema: 1 as const, phase: "managed_child" as const, parent_session_id: "child" } };
+  const parents = desktopSessionParents([root, child, call], { folders: [], placement: {} });
+  assertEquals(desktopRootKey(call.id, parents), root.id);
+  assertEquals(desktopRootKey(child.id, parents), root.id);
 });

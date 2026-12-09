@@ -44,6 +44,8 @@ import { notify } from "../../store";
 import type { TranscriptMessage } from "./MessageJumpPopover";
 import {
   ROW,
+  READER_ROWS,
+  isReaderRow,
   compactContextPercent,
   itemCapabilities,
   messageRow,
@@ -150,7 +152,7 @@ function readerStepTarget(
   const mounted = messagesOnly
     ? null
     : new Set(
-        [...(transcriptScroller(root)?.querySelectorAll<HTMLElement>(`:scope > ${ROW}`) ?? [])]
+        [...(transcriptScroller(root)?.querySelectorAll<HTMLElement>(READER_ROWS) ?? [])]
           .filter((row) => row.childElementCount > 0)
           .map((row) => row.dataset.key),
       );
@@ -573,7 +575,7 @@ function useReaderPointerFocus(
       return;
     if (!(event.target instanceof Element)) return;
     const row = event.target.closest<HTMLElement>(ROW);
-    if (row?.parentElement !== transcriptScroller(root.current)) return;
+    if (!isReaderRow(row, transcriptScroller(root.current))) return;
     if (row?.dataset.key)
       focusItem(row.dataset.key, { preserveControlFocus: isInteractiveControl(event.target) });
   };

@@ -4,8 +4,10 @@ import {
   buildUpgradeHandoffPrompt,
   operationAttention,
   operationStatus,
+  componentStatus,
   pluginGroups,
   pluginStatus,
+  sessionStatus,
   timelineRows,
   type UpgradeHandoffTarget,
 } from "./upgradesModel";
@@ -43,13 +45,29 @@ test("fresh unresolved evidence wins over cached history and auth pending is ter
   assert.equal(operationAttention(authPendingOperation), false);
   assert.deepEqual(operationStatus(authPendingOperation), {
     label: "Auth sync pending",
-    tone: "info",
+    tone: "neutral",
   });
   assert.equal(operationAttention(attentionOperation), true);
   assert.deepEqual(timelineRows(report, { machineId: "machine-b", status: "attention" }), {
     unresolved: [],
     recent: [authPendingOperation],
   });
+});
+
+test("in-progress upgrades and busy sessions use the theme accent, not informational paint", () => {
+  const report = upgradeOverviewFixture();
+  const plugin = report.machines[0]!.plugins[0]!;
+  for (const drift_status of ["draining_leases", "installing", "uninstalling"] as const)
+    assert.equal(pluginStatus({ ...plugin, requires_reconciliation: false, drift_status }).tone, "accent");
+  const component = report.machines.flatMap((machine) => machine.components)
+    .find((row) => row.convergence)!;
+  assert.equal(componentStatus({
+    ...component,
+    convergence: { ...component.convergence!, state: "verifying" },
+  }).tone, "accent");
+  const trailing = report.trailing_sessions.items[0]!;
+  assert.equal(sessionStatus({ ...trailing, status: "busy" }).tone, "accent");
+  assert.equal(sessionStatus({ ...trailing, status: "starting" }).tone, "accent");
 });
 
 test("clipboard prompts are scoped, read-first and preserve exact operation identity", () => {

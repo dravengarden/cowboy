@@ -113,3 +113,12 @@ export function placementResponse(path: string, entry: ProviderCatalogEntry): Re
     })),
   });
 }
+
+export function runConfigFixtureAccounts() {
+  return {
+    dataset: { dataset_id: `dataset-${"b".repeat(64)}`, user_id: "run-config-fixture" },
+    registry: { revision: 1, accounts: [{ id: "husky", provider_id: "example", label: "Husky", enabled: true }], defaults: { example: "husky" } },
+    session_admission: "enabled",
+    session_providers: ["example"],
+  };
+}

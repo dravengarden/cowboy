@@ -1,4 +1,4 @@
-import { InfoOutlined, OpenInNew, StopCircleOutlined } from "@mui/icons-material";
+import { InfoOutlined, OpenInNew, ScheduleOutlined, StopCircleOutlined } from "@mui/icons-material";
 import {
   Box,
   Button,
@@ -41,6 +41,7 @@ import { Markdown } from "../Markdown";
 import { ProviderIcon } from "../ProviderIcon";
 import { ConfirmSheet } from "../Sheet";
 import { desktopSize } from "../surface/desktopSize";
+import { MicroBadge, StatusGlyph, type GlyphStatus } from "../ui";
 import {
   CallAccountBadge,
   CallAccountDetails,
@@ -240,6 +241,23 @@ export function CallExecutionMetadata({
   );
 }
 
+/** The desktop lifecycle occupies one fixed glyph slot, independently of
+ * outcome data. The accessible name retains the precise call state. */
+function CallLifecycleGlyph({ call }: { call: ManagedCallSummary }) {
+  const label = callStateLabel(call);
+  const status: GlyphStatus =
+    call.state === "completed"
+      ? "done"
+      : call.state === "failed"
+        ? "failed"
+        : call.state === "cancelled" || call.state === "waiting_input"
+          ? "interrupted"
+          : call.state === "queued" && !call.cancel_requested
+            ? "waiting"
+            : "running";
+  return <StatusGlyph status={status} label={label} />;
+}
+
 export function CallDetailView({
   parent,
   call,
@@ -266,7 +284,7 @@ export function CallDetailView({
   const stoppable = !hideStop && callActive(call.state) && !call.cancel_requested;
   return (
     <Stack spacing={1.25} sx={{ minWidth: 0 }}>
-      <Stack direction="row" spacing={1} alignItems="center">
+      <Stack direction="row" spacing={1} alignItems="center" data-call-detail-header>
         <ProviderIcon provider={call.provider} sx={{ fontSize: "1.375rem" }} />
         <Box sx={{ flex: 1, minWidth: 0 }}>
           <Typography variant="subtitle2" noWrap sx={{ textTransform: "capitalize" }}>
@@ -277,7 +295,7 @@ export function CallDetailView({
             {call.purpose}
           </Typography>
         </Box>
-        <StateChip call={call} desktop={desktop} />
+        {desktop ? <CallLifecycleGlyph call={call} /> : <StateChip call={call} />}
       </Stack>
       <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
         {onOpenChild && (
@@ -476,6 +494,99 @@ export function CallHeader({ call }: { call: ManagedCallSummary }): React.JSX.El
   );
 }
 
+function DesktopCallConversationHeader({
+  call,
+  detailsOpen,
+  onDetails,
+}: {
+  call: ManagedCallSummary;
+  detailsOpen?: boolean | undefined;
+  onDetails?: (() => void) | undefined;
+}) {
+  const now = useCallClock();
+  const end = callActive(call.state) ? now : (call.finished_at_ms ?? call.updated_at_ms);
+  const verdict =
+    call.verdict || call.finding_count !== undefined ? (
+      <VerdictChip verdict={call.verdict ?? null} findings={call.finding_count} desktop />
+    ) : null;
+  return (
+    <Stack
+      direction="row"
+      alignItems="center"
+      spacing={1}
+      data-call-conversation-header
+      sx={{
+        px: 2,
+        py: 1,
+        borderBottom: 1,
+        borderColor: "divider",
+        minWidth: 0,
+        // Verdict data may arrive on completion, but the header must not resize.
+        minHeight: desktopSize(26),
+        boxSizing: "content-box",
+        flexShrink: 0,
+      }}
+    >
+      <CallLifecycleGlyph call={call} />
+      <CallAccountBadge call={call} />
+      <ProviderIcon
+        provider={call.provider}
+        sx={{ fontSize: "1rem", flexShrink: 0 }}
+      />
+      <MicroBadge
+        id="call-elapsed"
+        label="Elapsed time"
+        count={elapsedLabel(call.created_at_ms, end)}
+        icon={<ScheduleOutlined />}
+        hint={callTimesTitle(call)}
+      />
+      <Typography
+        variant="caption"
+        color="text.secondary"
+        noWrap
+        sx={{ flex: 1, minWidth: 0 }}
+        title={callTimesTitle(call)}
+      >
+        {providerLabel(call.provider)} {call.provider_version ?? ""} ·{" "}
+        {placementLabel(call)} · {startedLabel(call.created_at_ms)}
+      </Typography>
+      {verdict &&
+        (onDetails ? (
+          <ButtonBase
+            aria-label="Open review result"
+            onClick={onDetails}
+            sx={{ borderRadius: 999, minWidth: 0, flexShrink: 0 }}
+          >
+            {verdict}
+          </ButtonBase>
+        ) : (
+          verdict
+        ))}
+      {onDetails && (
+        <Button
+          size="small"
+          variant={detailsOpen ? "contained" : "outlined"}
+          disableElevation
+          startIcon={<InfoOutlined fontSize="small" />}
+          onClick={onDetails}
+          aria-pressed={detailsOpen}
+          sx={{
+            minHeight: desktopSize(26),
+            py: 0.25,
+            px: 1,
+            textTransform: "none",
+            fontSize: "0.75rem",
+            lineHeight: 1.2,
+            flexShrink: 0,
+          }}
+        >
+          Details
+        </Button>
+      )}
+    </Stack>
+  );
+}
+
 /** Level 2: the child's own conversation, headed by the call's state; its
  * details are one step further. */
 export function CallConversation({
@@ -489,11 +600,6 @@ export function CallConversation({
   detailsOpen?: boolean;
   onDetails?: (() => void) | undefined;
 }): React.JSX.Element {
-  const end = callActive(call.state) ? Date.now() : call.updated_at_ms;
-  const verdict =
-    call.verdict || call.finding_count !== undefined ? (
-      <VerdictChip verdict={call.verdict ?? null} findings={call.finding_count} desktop />
-    ) : null;
   return (
     <Box
       data-call-conversation={call.call_id}
@@ -506,72 +612,7 @@ export function CallConversation({
       }}
     >
       {desktop && (
-        <Stack
-          direction="row"
-          alignItems="center"
-          spacing={1}
-          data-call-conversation-header
-          sx={{
-            px: 2,
-            py: 1,
-            borderBottom: 1,
-            borderColor: "divider",
-            minWidth: 0,
-          }}
-        >
-          <CallAccountBadge call={call} />
-          <ProviderIcon
-            provider={call.provider}
-            sx={{ fontSize: "1rem", flexShrink: 0 }}
-          />
-          <Typography
-            variant="caption"
-            color="text.secondary"
-            noWrap
-            sx={{ flex: 1, minWidth: 0 }}
-            title={callTimesTitle(call)}
-          >
-            {providerLabel(call.provider)} {call.provider_version ?? ""} ·{" "}
-            {placementLabel(call)} · {startedLabel(call.created_at_ms)} ·{" "}
-            {elapsedLabel(call.created_at_ms, end)}
-          </Typography>
-          {(call.state !== "completed" || !call.verdict) && (
-            <StateChip call={call} desktop />
-          )}
-          {verdict &&
-            (onDetails ? (
-              <ButtonBase
-                aria-label="Open review result"
-                onClick={onDetails}
-                sx={{ borderRadius: 999, minWidth: 0, flexShrink: 0 }}
-              >
-                {verdict}
-              </ButtonBase>
-            ) : (
-              verdict
-            ))}
-          {onDetails && (
-            <Button
-              size="small"
-              variant={detailsOpen ? "contained" : "outlined"}
-              disableElevation
-              startIcon={<InfoOutlined fontSize="small" />}
-              onClick={onDetails}
-              aria-pressed={detailsOpen}
-              sx={{
-                minHeight: desktopSize(26),
-                py: 0.25,
-                px: 1,
-                textTransform: "none",
-                fontSize: "0.75rem",
-                lineHeight: 1.2,
-                flexShrink: 0,
-              }}
-            >
-              Details
-            </Button>
-          )}
-        </Stack>
+        <DesktopCallConversationHeader call={call} detailsOpen={detailsOpen} onDetails={onDetails} />
       )}
       {call.error && (
         <Typography

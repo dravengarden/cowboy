@@ -27,7 +27,7 @@ import {
 import type { DraftFlush } from "../documents/DraftEditor";
 import { draftRepository } from "../documents/store";
 import { bindProductSyncPrincipal } from "../productSyncIdentity";
-import { PLACEMENT_SESSION, placementMachines, placementResponse, PRESET_MODELS as presetModels, runConfigFixtureOptions } from "./runConfigFixtureData";
+import { PLACEMENT_SESSION, placementMachines, placementResponse, PRESET_MODELS as presetModels, runConfigFixtureOptions, runConfigFixtureAccounts } from "./runConfigFixtureData";
 import {
   type DraftDocument,
   draftMetadata,
@@ -541,6 +541,7 @@ export async function mountRunConfigKeyboardAcceptance(): Promise<void> {
     id: "run",
     title: "Run configuration",
     provider: "example",
+    provider_account_id: "husky",
     cwd: "/fixture",
     status: "running" as const,
     provider_version: entry.provider_version,
@@ -572,7 +573,6 @@ export async function mountRunConfigKeyboardAcceptance(): Promise<void> {
       setTimeout(() => {
         this.onopen?.();
         this.publish({ type: "sessions", sessions: [session, ...others] });
-        // Several installations, so the Replace or fork picker has a list.
         this.publish({ type: "machines", machines: placementMachines(entry) });
         this.publish({ type: "bootstrap_complete" });
         this.publish({
@@ -637,6 +637,7 @@ export async function mountRunConfigKeyboardAcceptance(): Promise<void> {
         outbox_contract: "atomic-delta-v1",
       });
     }
+    if (path === "/api/provider-accounts") return Response.json(runConfigFixtureAccounts());
     if (path === "/api/plugins") {
       return Response.json({
         providers: [entry],
@@ -709,7 +710,6 @@ export async function mountRunConfigKeyboardAcceptance(): Promise<void> {
         max_sources: 8,
       });
     }
-    // The new agent's preview: it would start on the live values.
     if (path === "/api/sessions/run/duplicate/options") return Response.json({ options });
     if (path === "/api/usage") return Response.json({ providers: [], observed_at_ms: Date.now() });
     const placement = placementResponse(path, entry);

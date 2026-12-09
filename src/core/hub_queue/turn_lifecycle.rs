@@ -148,6 +148,11 @@ impl Hub {
     /// Record the turn id of a newly started turn and arm its completion latch.
     pub fn note_turn_started(&self, session_id: &str, turn_id: &str) {
         if let Some(s) = self.inner.sessions.lock().get_mut(session_id) {
+            if s.active_turn_id.as_deref() != Some(turn_id) {
+                // A repeated Busy phase can be coalesced in the transcript,
+                // but a different turn never inherits an echo authorization.
+                s.active_echo = None;
+            }
             s.active_turn_id = Some(turn_id.to_owned());
             s.turn_completion_latched = false;
         }
@@ -156,6 +161,9 @@ impl Hub {
     /// Synchronize the Hub's tracked active turn id from an authoritative worker snapshot.
     pub fn sync_active_turn_id(&self, session_id: &str, turn_id: Option<&str>) {
         if let Some(s) = self.inner.sessions.lock().get_mut(session_id) {
+            if s.active_turn_id.as_deref() != turn_id {
+                s.active_echo = None;
+            }
             s.active_turn_id = turn_id.map(str::to_owned);
         }
     }

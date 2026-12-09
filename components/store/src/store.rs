@@ -68,7 +68,7 @@ pub mod prompt_dispatches;
 mod provider_reload;
 pub mod serialized_requirements;
 mod session_trash;
-pub use session_trash::StartupFailureTrashCheck;
+pub use session_trash::{StartupFailureTrashCheck, TrashIdleResult};
 pub mod subagents;
 pub mod swarms;
 pub mod worker_tasks;
@@ -1744,7 +1744,8 @@ impl Store {
         session_ids: &[String],
         trashed_at_ms: Option<i64>,
     ) -> Result<()> {
-        dispatch_storage!(self, set_sessions_trashed(session_ids, trashed_at_ms))
+        self.set_sessions_trashed_with_cascade(session_ids, trashed_at_ms, &[])
+            .await
     }
 
     pub async fn upsert_event_batch(
@@ -6342,31 +6343,6 @@ impl PostgresStorage {
         tx.commit()
             .await
             .context("commit update_session_placement")?;
-        Ok(())
-    }
-
-    /// Record the Trash state of sessions in one transaction.
-    ///
-    /// # Errors
-    /// If the transaction or an UPDATE fails.
-    pub async fn set_sessions_trashed(
-        &self,
-        session_ids: &[String],
-        trashed_at_ms: Option<i64>,
-    ) -> Result<()> {
-        let mut sorted: Vec<&str> = session_ids.iter().map(String::as_str).collect();
-        sorted.sort_unstable();
-        sorted.dedup();
-        let mut tx = self.pool.begin().await.context("begin tx")?;
-        for session_id in sorted {
-            sqlx::query("UPDATE sessions SET trashed_at_ms = $1, updated_at = now() WHERE id = $2")
-                .bind(trashed_at_ms)
-                .bind(session_id)
-                .execute(&mut *tx)
-                .await
-                .with_context(|| format!("UPDATE trashed_at_ms for {session_id}"))?;
-        }
-        tx.commit().await.context("commit set_sessions_trashed")?;
         Ok(())
     }
 

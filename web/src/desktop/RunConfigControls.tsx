@@ -98,10 +98,9 @@ const choiceButtonSx: SxProps<Theme> = {
 };
 
 /** "was Opus 5.5": the agent's value under a field the draft changes. */
-function UnsavedFrom({ name, title }: { name: string; title?: string | undefined }) {
+export function UnsavedFrom({ name, title }: { name: string; title?: string | undefined }) {
   return (
     <Typography
-      variant="caption"
       color="warning.main"
       noWrap
       title={title ?? `Unsaved · the agent runs ${name}`}

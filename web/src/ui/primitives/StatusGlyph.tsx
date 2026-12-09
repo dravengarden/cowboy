@@ -86,9 +86,15 @@ export interface StatusGlyphProps {
   /** Tooltip / accessible text; defaults to the status word. */
   label?: string | undefined;
   size?: UiIconSize | undefined;
+  tooltip?: boolean | undefined;
 }
 
-export function StatusGlyph({ status, label, size = "sm" }: StatusGlyphProps): React.JSX.Element {
+export function StatusGlyph({
+  status,
+  label,
+  size = "sm",
+  tooltip = true,
+}: StatusGlyphProps): React.JSX.Element {
   const tokens = useUiTokens();
   const meta = GLYPH[status];
   const text = label ?? meta.word;
@@ -117,25 +123,30 @@ export function StatusGlyph({ status, label, size = "sm" }: StatusGlyphProps): R
     ) : (
       <GpsFixedOutlined sx={iconSx} />
     );
-  return (
+  const content = (
+    <Box
+      component="span"
+      role="img"
+      aria-label={text}
+      data-ui-status-glyph={status}
+      sx={{
+        display: "inline-flex",
+        alignItems: "center",
+        justifyContent: "center",
+        width: iconSize,
+        height: iconSize,
+        flexShrink: 0,
+        lineHeight: 0,
+      }}
+    >
+      {glyph}
+    </Box>
+  );
+  return tooltip ? (
     <Tooltip title={text} placement="bottom" disableInteractive>
-      <Box
-        component="span"
-        role="img"
-        aria-label={text}
-        data-ui-status-glyph={status}
-        sx={{
-          display: "inline-flex",
-          alignItems: "center",
-          justifyContent: "center",
-          width: iconSize,
-          height: iconSize,
-          flexShrink: 0,
-          lineHeight: 0,
-        }}
-      >
-        {glyph}
-      </Box>
+      {content}
     </Tooltip>
+  ) : (
+    content
   );
 }

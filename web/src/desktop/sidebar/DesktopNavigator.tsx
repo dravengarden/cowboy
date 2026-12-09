@@ -1,10 +1,10 @@
+import { MovePickRootRow, movePickRowStyles } from "../../sessions/SessionMovePickRows";
 import { DesktopCreateMenu, type NavigatorCreateKind } from "./DesktopCreateMenu";
 import { DesktopNavigatorTitle } from "./DesktopNavigatorTitle";
 import { useNavigatorState } from "./useNavigatorState";
-import { NavigatorTabGaps } from "./NavigatorTabGaps";
 import type { SidebarView } from "./sidebarViews";
 import { SearchOutlined } from "@mui/icons-material";
-import { Box, List, Stack, type Theme, Typography } from "@mui/material";
+import { Box, List, Stack, Typography } from "@mui/material";
 import type React from "react";
 import { useEffect, useMemo, useState } from "react";
 import { desktopScrollbarSx } from "../../desktop/desktopScrollbar";
@@ -30,7 +30,7 @@ import { TriggerSessionsSection } from "../../TriggerSessions";
 import { LoadingState, type MovePickSubject } from "../../sessions/SessionListChrome";
 import { SessionListOverlays } from "../../sessions/SessionListOverlays";
 import { renderSessionTreeRow } from "../../sessions/SessionListRows";
-import { SessionListTopBar } from "../../sessions/SessionListTopBar";
+import { SessionListTopBar, SessionMovePickStrip } from "../../sessions/SessionListTopBar";
 import { handleDesktopSessionListKeyDown } from "../../sessions/useSessionListCommands";
 import { useSessionListState } from "../../sessions/useSessionListState";
 
@@ -48,15 +48,7 @@ function buildSessionListSx({
   movePick: MovePickSubject | null;
 }): Record<string, unknown> {
   return {
-    ...(movePicking && movePick
-      ? {
-          "& [data-move-pick-dim='true']": { opacity: 0.4 },
-          [`& [data-desktop-item="${CSS.escape(movePick.key)}"]`]: {
-            outline: (theme: Theme) => `2px dashed ${theme.palette.primary.main}`,
-            outlineOffset: -2,
-          },
-        }
-      : {}),
+    ...(movePicking && movePick ? movePickRowStyles(movePick) : {}),
     flex: 1,
     overflowY: "auto",
     pt: mobileDrawer ? "calc(var(--cowboy-system-top-clearance, 0px) + 20px)" : undefined,
@@ -186,6 +178,7 @@ function NavigatorHeader({
   onViewChange,
   fold,
   movePicking,
+  movePick,
   pinned,
 }: {
   props: DesktopNavigatorProps;
@@ -193,6 +186,7 @@ function NavigatorHeader({
   onViewChange: (view: SidebarView) => void;
   fold: ReturnType<typeof useSessionFoldControl>;
   movePicking: boolean;
+  movePick: MovePickSubject | null;
   pinned: boolean;
 }) {
   return (
@@ -209,43 +203,52 @@ function NavigatorHeader({
         px: uiSize(5),
         flexShrink: 0,
         minWidth: 0,
+        position: "relative",
         borderBottom: `1px solid ${tokenVar("border.subtle")}`,
       }}
     >
-      <Box sx={{ flex: 1, minWidth: 0, display: "flex", alignItems: "center" }}>
-        <DesktopNavigatorTitle view={view} onViewChange={onViewChange} />
-      </Box>
-      {view === "workspace" && !movePicking && fold.action && (
-        <HintTooltip
-          title={fold.label}
-          shortcut={DESKTOP_SHORTCUTS.sessionsFold}
-          tooltipGroup="toolbar"
-          placement="bottom"
-        >
-          <Box
-            component="span"
-            data-session-fold={fold.action}
-            onMouseDown={(event) => event.preventDefault()}
-            sx={{ display: "inline-flex", flexShrink: 0 }}
-          >
-            <ChromeAction
-              label={fold.label}
-              nativeTitle={false}
-              icon={fold.icon}
-              shortcut={desktopLeaderLabel(DESKTOP_WORKSPACE_KEYS.sessionsFold)}
-              onClick={fold.run}
-            />
-          </Box>
-        </HintTooltip>
-      )}
-      <NavigatorSearchAction disabled={movePicking || pinned} />
-      {props.onCreate && props.allowNewSession !== false && !movePicking && (
-        <Box sx={{ flexShrink: 0 }}>
-          <DesktopCreateMenu
-            onCreate={props.onCreate}
-            browserAvailable={props.browserAvailable ?? false}
-          />
+      {movePicking && movePick ? (
+        <Box sx={{ flex: 1, minWidth: 0 }}>
+          <SessionMovePickStrip movePick={movePick} />
         </Box>
+      ) : (
+        <>
+          <Box sx={{ flex: 1, minWidth: 0, display: "flex", alignItems: "center" }}>
+            <DesktopNavigatorTitle view={view} onViewChange={onViewChange} />
+          </Box>
+          {view === "workspace" && !movePicking && fold.action && (
+            <HintTooltip
+              title={fold.label}
+              shortcut={DESKTOP_SHORTCUTS.sessionsFold}
+              tooltipGroup="toolbar"
+              placement="bottom"
+            >
+              <Box
+                component="span"
+                data-session-fold={fold.action}
+                onMouseDown={(event) => event.preventDefault()}
+                sx={{ display: "inline-flex", flexShrink: 0 }}
+              >
+                <ChromeAction
+                  label={fold.label}
+                  nativeTitle={false}
+                  icon={fold.icon}
+                  shortcut={desktopLeaderLabel(DESKTOP_WORKSPACE_KEYS.sessionsFold)}
+                  onClick={fold.run}
+                />
+              </Box>
+            </HintTooltip>
+          )}
+          <NavigatorSearchAction disabled={movePicking || pinned} />
+          {props.onCreate && props.allowNewSession !== false && !movePicking && (
+            <Box sx={{ flexShrink: 0 }}>
+              <DesktopCreateMenu
+                onCreate={props.onCreate}
+                browserAvailable={props.browserAvailable ?? false}
+              />
+            </Box>
+          )}
+        </>
       )}
     </Box>
   );
@@ -328,6 +331,7 @@ export function DesktopNavigator(props: DesktopNavigatorProps): React.JSX.Elemen
           onViewChange={onViewChange}
           fold={fold}
           movePicking={state.movePicking}
+          movePick={state.movePick}
           pinned={state.pinned}
         />
       )}
@@ -352,7 +356,6 @@ export function DesktopNavigator(props: DesktopNavigatorProps): React.JSX.Elemen
             movePicking={state.movePicking}
           />
         )}
-        <NavigatorTabGaps move={controller.move} />
         <SessionListTopBar
           unifiedHeader={unifiedHeader}
           desktop={desktop}
@@ -363,9 +366,6 @@ export function DesktopNavigator(props: DesktopNavigatorProps): React.JSX.Elemen
           listRef={listRef}
           movePicking={state.movePicking}
           movePick={state.movePick}
-          movePrefix={state.movePrefix}
-          moveLabelOf={state.moveLabelOf}
-          performMove={state.performMove}
           pinned={state.pinned}
           fold={fold}
           runFoldersAction={runFoldersAction}
@@ -391,6 +391,13 @@ export function DesktopNavigator(props: DesktopNavigatorProps): React.JSX.Elemen
           data-move-picking={state.movePicking ? "true" : undefined}
           sx={listSx}
         >
+          {state.movePicking && (
+            <MovePickRootRow
+              label={state.moveLabelOf(null)}
+              typed={state.movePrefix}
+              onChoose={() => state.performMove(null)}
+            />
+          )}
           {(view === "workspace" || state.movePicking) &&
             ordering.sortable.order.map((rowKey) => {
               const row = state.rowByKey.get(rowKey);

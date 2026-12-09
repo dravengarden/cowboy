@@ -1,3 +1,6 @@
+import { Keycap } from "../ui/primitives/Keycap";
+import { KeyLayerGate, KeyScope } from "../ui/primitives/KeyScope";
+import { DESKTOP_LEADER_FOCUS_ID } from "../desktop/desktopLayerFocusStore";
 import { cssTint, tokenVar, shadeVar } from "../ui/themes/variables";
 import { uiSize, UI_RADIUS, UI_TYPE } from "../ui/tokens/designTokens";
 import { Circle, PendingActionsOutlined } from "@mui/icons-material";
@@ -26,12 +29,14 @@ export function FolderActivityBadges({
   activity,
   total,
   desktop = false,
+  inert = false,
 }: {
   activity: FolderActivity;
   total: number;
   desktop?: boolean;
+  inert?: boolean;
 }): React.JSX.Element | null {
-  if (desktop) return <DesktopFolderActivity activity={activity} total={total} />;
+  if (desktop) return <DesktopFolderActivity activity={activity} total={total} inert={inert} />;
   const parts: { key: string; count: number; glyph: React.ReactNode; label: string }[] = [
     {
       key: "working",
@@ -125,7 +130,15 @@ export function FolderActivityTooltip({
   );
 }
 
-function DesktopFolderActivity({ activity, total }: { activity: FolderActivity; total: number }) {
+function DesktopFolderActivity({
+  activity,
+  total,
+  inert,
+}: {
+  activity: FolderActivity;
+  total: number;
+  inert: boolean;
+}) {
   const badges: MicroBadgeSpec[] = [];
   if (activity.working)
     badges.push({
@@ -161,19 +174,24 @@ function DesktopFolderActivity({ activity, total }: { activity: FolderActivity; 
       tooltip: false,
     });
   if (!badges.length) return null;
-  return (
+  const content = (
+    <Box
+      data-desktop-folder-activity
+      aria-label={`${badges.map((badge) => badge.label).join(" · ")} · ${total} total`}
+      sx={{ minWidth: 0, display: "flex", pointerEvents: inert ? "none" : undefined }}
+    >
+      <MicroBadgeLine badges={badges} />
+    </Box>
+  );
+  return inert ? (
+    content
+  ) : (
     <HintTooltip
       density="card"
       tooltipGroup="list"
       widget={<FolderActivityTooltip activity={activity} total={total} />}
     >
-      <Box
-        data-desktop-folder-activity
-        aria-label={`${badges.map((badge) => badge.label).join(" · ")} · ${total} total`}
-        sx={{ minWidth: 0, display: "flex" }}
-      >
-        <MicroBadgeLine badges={badges} />
-      </Box>
+      {content}
     </HintTooltip>
   );
 }
@@ -222,47 +240,21 @@ export interface MovePickSubject {
   readonly title: string;
 }
 
-/** A Move pick letter: loud on purpose, it is the only thing to read. The
- *  typed half of a two-letter label fades. */
-export function MovePickLabel({
-  label,
-  typed,
-}: {
-  label: string;
-  typed: string;
-}): React.JSX.Element {
-  const done = typed && label.startsWith(typed) ? typed.length : 0;
+/** The same machined keycap as the rest of Desktop chrome. */
+export function MovePickLabel({ label, typed }: { label: string; typed: string }) {
+  const reachable = label.startsWith(typed);
   return (
-    <Box
-      component="kbd"
-      data-move-pick-label={label}
-      sx={{
-        display: "inline-flex",
-        alignItems: "center",
-        justifyContent: "center",
-        minWidth: "1.75rem",
-        height: "1.75rem",
-        px: "0.4rem",
-        mr: "0.5rem",
-        flexShrink: 0,
-        borderRadius: "0.45rem",
-        bgcolor: "primary.main",
-        color: "primary.contrastText",
-        fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
-        fontSize: "0.95rem",
-        fontWeight: 800,
-        letterSpacing: "0.04em",
-        textTransform: "uppercase",
-        boxShadow: (theme) =>
-          `0 0 0 3px ${cssTint(tokenVar("accent.solid"), 0.3)}, 0 2px 8px ${cssTint(shadeVar(theme.palette.mode), 0.35)}`,
-      }}
-    >
-      {done > 0 && (
-        <Box component="span" sx={{ opacity: 0.45 }}>
-          {label.slice(0, done)}
-        </Box>
-      )}
-      {label.slice(done)}
+    <Box component="span" data-move-pick-label={label} sx={{ display: "inline-flex" }}>
+      <KeyLayerGate layerId={DESKTOP_LEADER_FOCUS_ID} live>
+        <KeyScope focused>
+          <Keycap
+            keys={label.toUpperCase()}
+            size="sm"
+            state={reachable ? "active" : "inactive"}
+            typedLength={reachable ? typed.length : 0}
+          />
+        </KeyScope>
+      </KeyLayerGate>
     </Box>
   );
 }

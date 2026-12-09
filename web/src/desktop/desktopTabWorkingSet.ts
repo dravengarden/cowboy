@@ -69,6 +69,27 @@ export function sessionHasDesktopTabWork(
   );
 }
 
+/** Resolve the actual sidebar row, not the immediate provenance parent. */
+export function desktopRootKey(key: string, parents: ReadonlyMap<string, string>): string {
+  if (key.startsWith("draft:") || key.startsWith("pinned_doc:")) return key;
+  const seen = new Set<string>();
+  let root = key;
+  while (parents.has(root)) {
+    if (seen.has(root)) return key;
+    seen.add(root);
+    root = parents.get(root)!;
+  }
+  return root;
+}
+
+/** A folded child protects its containing tab, never a separate slot. */
+export function desktopActiveWorkRoots(
+  sessions: readonly SessionMeta[],
+  parents: ReadonlyMap<string, string>,
+): Set<string> {
+  return new Set(sessions.filter(sessionHasDesktopTabWork).map((session) => desktopRootKey(session.id, parents)));
+}
+
 type TabRank = (a: WorkingSetTabLike, b: WorkingSetTabLike) => number;
 
 /** Highest frecency first; legacy tabs and tied scores keep their MRU order. */

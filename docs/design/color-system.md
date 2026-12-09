@@ -47,7 +47,7 @@ on, `bg` = tinted fill, `border` = tinted edge, `solid` = strong fill,
 | `text` | `primary`, `secondary`, `muted`, `disabled`, `placeholder`, `inverse`, `link`, `linkHover` |
 | `accent` | `solid`, `solidHover`, `onSolid`, `fg` (accent text/glyphs on surfaces), `bg`, `border`, `focusFill`, `focusHalo` |
 | `status.{neutral,info,success,warning,error}` | `fg`, `bg`, `border`, `solid`, `onSolid` |
-| `thought` | `solid`, `fg`, `bg`, `border`, `shimmer` (reasoning surfaces: ThoughtCard wash, bottom-edge sweep, bulb/step indicator, current-step wash, streaming text crest) |
+| `thought` | `solid`, `fg`, `text`, `bg`, `streamingBg`, `settledBg`, `border`, `shimmer` (accent-family reasoning surfaces: ThoughtCard wash, bottom-edge sweep, bulb/step indicator, current-step wash, streaming text crest) |
 | `focus` | `ring` (keyboard focus outline) |
 | `selection` | `bg`, `fg` (text selection) |
 | `highlight` | `match`, `matchActive` (search hits), `mention` |
@@ -78,7 +78,7 @@ interface ThemeDefinition {
     text: string; textMuted: string; border: string;
     accent: string;
     info: string; success: string; warning: string; error: string;
-    thought: string;             // native reasoning hue, apart from accent
+    thought: string;             // muted accent-family reasoning hue
     syntax: Record<SyntaxKey, string>;
     ansi: Record<AnsiKey, string>;  // 16 colours
   };
@@ -102,15 +102,33 @@ OKLCH so steps look even across hues):
 - `accent.fg` = accent lightened/darkened until it reaches 4.5:1 on panel;
   `bg`/`border` = accent at 15/36% (dark) or 9/28% (light);
   `onSolid` = the better of canvas and white by contrast.
-- `status.*` from the palette colour exactly as `accent`.
+- `status.*` from the palette colour as `accent`, except error and warning:
+  their `bg` is a calibrated opaque OKLCH state surface, derived from the
+  panel lightness and the native semantic hue (with red/amber separation).
+  Their `border` is contrast-adjusted to at least 3:1 against the tint and
+  their `fg` is at least 4.5:1 on the tint, including header hover/focus.
+  Adverse transcript tool cards use these surfaces directly across the whole
+  card, with a 1px semantic perimeter and filled trailing glyph. The secondary
+  command summary uses the same semantic foreground. All card states reserve
+  the same hairline geometry; completed remains neutral, running retains its
+  sweep, and the independent reader cursor paints above the state surface.
+  No single-edge status stripe, gradient or second mix of the solid colour.
 - `thought.*` from the palette `thought` hue: `solid` = palette colour,
   `bg`/`border` = 15/36% (dark) or 12/28% (light), `fg` lightened/darkened to
   4.5:1 on panel, elevated and its own `bg`, `shimmer` = `fg` stepped ±0.07–0.08
   OKLCH L (lighter on dark, deeper on light) at the same floor. Each theme picks
-  a hue from its own lineage (Matrix seafoam jade, Lilac iris-slate, Rosé Pine
-  foam, Everforest blue, Catppuccin sapphire, …), chromatic and at least
-  ΔE 0.06 from `accent`. Thought surfaces never use `status.info` or Provider
-  brand accents; the Provider mark keeps its own asset colours.
+  a muted member of its own accent hue family (OKLCH hue within 25° of
+  `accent.solid`), with lower chroma and a different lightness, chromatic and
+  at least ΔE 0.06 from `accent`. Opaque `streamingBg` and `settledBg`
+  retain the reasoning hue at low chroma and step away from panel lightness
+  by 0.055/0.032 respectively. This avoids inheriting the incidental hue of
+  the neutral panel in an OKLCH mix. Foreground contrast includes each
+  actual card fill and its composited step wash. The neutral `thought.text`
+  is calibrated from secondary text against the same surfaces. Thought surfaces never use `status.info` or
+  Provider brand accents; the Provider mark keeps its own asset colours.
+  Active work, loading, focus, links and decorative progress use accent
+  tokens, not informational blue. Reserve information tones for actual
+  informational notices, diagnostic and data-category semantics.
 - `diff.added` from `success`, `removed` from `error`, `modified` from
   `info`: `bg` 12%/9%, `word` 26%/20%, `gutter` solid, `fg` = text.
 - `editor.*` from canvas/panel/text/accent; `terminal.*` from `ansi`.
@@ -133,7 +151,11 @@ contrast matrix.
 | `accent.fg`, `text.link` on canvas, subtle, panel and elevated | 4.5:1 |
 | `status.*.fg` on panel and elevated | 4.5:1 |
 | `status.*.fg` on its own `bg` | 4.5:1 |
-| `thought.fg`, `thought.shimmer` on panel, elevated and `thought.bg` | 4.5:1 |
+| Error/warning tool fill vs neutral panel | ΔE_OK ≥ 0.04 |
+| Error vs warning tool fill | OKLCH hue separation ≥ 25° |
+| Error/warning perimeter vs its fill | 3:1 |
+| Error/warning tool primary and summary text on fill (rest, hover, focus) | 4.5:1 |
+| `thought.fg`, `thought.shimmer`, `thought.text` on panel, elevated, actual card fills and composited `thought.bg` | 4.5:1 |
 | `accent.onSolid` / `status.*.onSolid` on `solid` | 4.5:1 |
 | `focus.ring`, `border.focus` against canvas and panel | 3:1 |
 | `syntax.*` (except `comment`, `punctuation`) on `editor.background` | 4.5:1 |

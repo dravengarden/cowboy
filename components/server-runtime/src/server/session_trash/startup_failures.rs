@@ -58,7 +58,7 @@ pub(in crate::server) async fn reap_startup_failures(state: &AppState, parent: O
             &[],
             std::slice::from_ref(&candidate.session_id),
             wall_ms(),
-            Some(candidate.next_seq),
+            TrashMode::StartupFailure(candidate.next_seq),
         )
         .await
         {

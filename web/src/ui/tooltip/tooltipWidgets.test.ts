@@ -555,12 +555,12 @@ test("Agents metric reports the whole flyout breakdown, even zero states", () =>
     "Folded attention",
     "Folded completed",
     "Open Agents",
-    "Space G",
   ]) {
     assert.ok(html.includes(label), label);
   }
   assert.match(html, /<dd[^>]*>2<\/dd>/);
   assert.match(html, /<dd[^>]*>0<\/dd>/);
+  assert.doesNotMatch(html, /Space G/);
 });
 
 test("quota metric retains every window/reset and account behind responsive folds", () => {

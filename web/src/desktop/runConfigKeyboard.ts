@@ -1,4 +1,4 @@
-export type RunConfigDirectShortcut = "a" | "m" | "e" | "c" | "f" | "p";
+export type RunConfigDirectShortcut = "a" | "m" | "e" | "c" | "f" | "p" | "i" | "s" | "w" | "t" | "n" | "u";
 
 export type RunConfigKeyAction =
   | { type: "field"; delta: -1 | 1 }
@@ -37,6 +37,12 @@ export function runConfigKeyAction(key: string): RunConfigKeyAction | null {
     case "c":
     case "f":
     case "p":
+    case "i":
+    case "s":
+    case "w":
+    case "t":
+    case "n":
+    case "u":
       return {
         type: "direct",
         shortcut: key.toLowerCase() as RunConfigDirectShortcut,

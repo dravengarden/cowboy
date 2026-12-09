@@ -179,7 +179,7 @@ export function DesktopCockpitGlobalActions({
                 width: uiSize(6),
                 height: uiSize(6),
                 borderRadius: "50%",
-                bgcolor: tokenVar(warning ? "status.warning.solid" : "status.info.solid"),
+                bgcolor: tokenVar(warning ? "status.warning.solid" : "accent.solid"),
                 boxShadow: `0 0 0 1.5px ${tokenVar("surface.panel")}`,
               }}
             />

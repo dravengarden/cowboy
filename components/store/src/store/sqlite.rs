@@ -5272,36 +5272,6 @@ impl SqliteStorage {
         Ok(())
     }
 
-    pub(super) async fn set_sessions_trashed(
-        &self,
-        session_ids: &[String],
-        trashed_at_ms: Option<i64>,
-    ) -> Result<()> {
-        let mut transaction = self
-            .pool
-            .begin()
-            .await
-            .context("begin SQLite session-trash transaction")?;
-        let timestamp = now_ms();
-        let mut sorted: Vec<&str> = session_ids.iter().map(String::as_str).collect();
-        sorted.sort_unstable();
-        sorted.dedup();
-        for session_id in sorted {
-            sqlx::query("UPDATE sessions SET trashed_at_ms = ?1, updated_at_ms = ?2 WHERE id = ?3")
-                .bind(trashed_at_ms)
-                .bind(timestamp)
-                .bind(session_id)
-                .execute(&mut *transaction)
-                .await
-                .with_context(|| format!("UPDATE SQLite trashed_at_ms for {session_id}"))?;
-        }
-        transaction
-            .commit()
-            .await
-            .context("commit SQLite session trash")?;
-        Ok(())
-    }
-
     pub(super) async fn update_session_placement(
         &self,
         placements: &[(String, Option<String>)],

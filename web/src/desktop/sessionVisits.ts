@@ -58,6 +58,7 @@ export function desktopRecentItems(
   sessions: readonly SessionMeta[],
   drafts: readonly DraftMetadata[],
   limit = DESKTOP_RECENT_SHOWN,
+  parents: ReadonlyMap<string, string> = new Map(),
   docs: readonly SessionPinnedDoc[] = [],
 ): DesktopRecentItem[] {
   const sessionById = new Map(sessions.map((session) => [session.id, session]));
@@ -69,7 +70,7 @@ export function desktopRecentItems(
   const items: DesktopRecentItem[] = [];
   for (const visit of visits) {
     if (items.length >= limit) break;
-    if (visit.key === currentKey) continue;
+    if (visit.key === currentKey || parents.has(visit.key)) continue;
     const id = pinnedDocId(visit.key);
     if (id) {
       const doc = docs.find((entry) => entry.id === id);

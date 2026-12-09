@@ -37,7 +37,7 @@ export const MATRIX_DARK: ThemeDefinition = {
     success: "#a5ca62",
     warning: "#e0b260",
     error: "#ec7c76",
-    thought: "#6fcfc2", // seafoam jade mineral, beside the emerald accent
+    thought: "#5cac80", // muted accent-family reasoning hue
     syntax: {
       comment: "#6c7a77",
       keyword: "#4fd396",
@@ -103,7 +103,7 @@ export const MATRIX_LIGHT: ThemeDefinition = {
     success: "#4c6a0c",
     warning: "#8f5600",
     error: "#b73239",
-    thought: "#11696b", // deep teal-jade, beside the emerald accent
+    thought: "#23553c", // muted accent-family reasoning hue
     syntax: {
       comment: "#5f6c6b",
       keyword: "#0b7149",
@@ -175,7 +175,7 @@ export const MATRIX_RAIN_DARK: ThemeDefinition = {
     success: "#b8d35a",
     warning: "#efb04f",
     error: "#ee7f68",
-    thought: "#6cc9c0", // rain sea-glass (ansi cyan)
+    thought: "#6bb378", // muted accent-family reasoning hue
     syntax: {
       comment: "#6c8369",
       keyword: "#6ade86",
@@ -241,7 +241,7 @@ export const MATRIX_RAIN_LIGHT: ThemeDefinition = {
     success: "#5a6a00",
     warning: "#8f5300",
     error: "#b4392a",
-    thought: "#126c6c", // rain sea-glass (ansi cyan)
+    thought: "#275735", // muted accent-family reasoning hue
     syntax: {
       comment: "#626e5f",
       keyword: "#17723a",
@@ -312,7 +312,7 @@ export const MATRIX_CONSTRUCT_DARK: ThemeDefinition = {
     success: "#86c77a",
     warning: "#d9b06a",
     error: "#e5837c",
-    thought: "#82b8cc", // construct slate-cyan, apart from the mint accent
+    thought: "#5ea791", // muted accent-family reasoning hue
     syntax: {
       comment: "#757873",
       keyword: "#56cfae",
@@ -378,7 +378,7 @@ export const MATRIX_CONSTRUCT_LIGHT: ThemeDefinition = {
     success: "#3f6e25",
     warning: "#8a5600",
     error: "#b23a35",
-    thought: "#2e6a80", // construct slate petrol, apart from the mint accent
+    thought: "#23574a", // muted accent-family reasoning hue
     syntax: {
       comment: "#666861",
       keyword: "#00705c",

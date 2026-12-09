@@ -261,6 +261,10 @@ async fn startup_failure_superseding_creation_uses_reversible_trash_and_preserve
     )
     .unwrap();
 
+    // A repeated Starting report is one lifecycle fact. Preserve every
+    // canonical event (including both terminal failure reports) through Trash.
+    let history_before = serde_json::to_value(hub.snapshot("unused").unwrap().0).unwrap();
+    assert_eq!(history_before.as_array().unwrap().len(), 4);
     fixture_add(&fixture, "replacement", 20, Some(("parent", "task"))).await;
     // This is the real successful Agent API after-create path even with
     // notify:false. It does not depend on the new worker's own outcome.
@@ -294,7 +298,11 @@ async fn startup_failure_superseding_creation_uses_reversible_trash_and_preserve
         hub.session_folder_placement("unused").as_deref(),
         Some("work")
     );
-    assert_eq!(hub.session_info("unused").unwrap().event_count, 5);
+    assert_eq!(hub.session_info("unused").unwrap().event_count, 4);
+    assert_eq!(
+        serde_json::to_value(hub.snapshot("unused").unwrap().0).unwrap(),
+        history_before
+    );
     assert_eq!(hub.session_info("unused").unwrap().queue_count, 1);
     assert_eq!(
         hub.prompt_progress("unused", "execution-initial:unused"),
@@ -332,7 +340,10 @@ async fn startup_failure_superseding_creation_uses_reversible_trash_and_preserve
         .unwrap();
     let unused = rows.iter().find(|row| row.meta.id == "unused").unwrap();
     assert!(unused.meta.trashed_at_ms.is_none());
-    assert_eq!(unused.events.len(), 5);
+    assert_eq!(
+        serde_json::to_value(&unused.events).unwrap(),
+        history_before
+    );
     assert_eq!(unused.queue.len(), 1);
     assert!(
         rows.iter()

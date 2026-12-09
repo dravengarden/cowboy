@@ -7,7 +7,8 @@ import type { SessionMeta } from "./protocol";
 import { SessionRowTitleView } from "./SessionRowTitle";
 import { SurfaceContext } from "./surface/SurfaceProfile";
 import { classifySurface } from "./surface/profile";
-import { DelegationWaitLineView } from "./transcript/DelegationWaitLine";
+import { BackgroundTasksBarView } from "./BackgroundTasksBar";
+import { buildTaskSummaries } from "./backgroundTaskSummaries";
 import { runDelegatedInputsBrowserConformance } from "./delegatedInputsBrowserConformance";
 
 const now = 14 * 60_000;
@@ -81,8 +82,9 @@ function runDelegationViewChecks(): string[] {
                     session={awaiting ? { ...planner, status, awaiting } : { ...planner, status }}
                     providerIcon={<Box />}
                   />
-                  <DelegationWaitLineView
-                    watches={watches}
+                  <BackgroundTasksBarView
+                    sessionId="planner" desktop={desktop}
+                    tasks={buildTaskSummaries({ watches, watchTargets: watches.map((watch) => ({ ...planner, id: watch.target, title: watch.task_id ?? watch.target })), subagents: [], calls: [], approval: null, pending: [] })}
                     now={now}
                     onSelectSession={(id): void => {
                       selected = id;
@@ -105,13 +107,13 @@ function runDelegationViewChecks(): string[] {
       check(
         preservesLifecycle &&
           ring?.getAttribute("role") === "progressbar" &&
-          container.textContent?.includes("1 delegated") === true,
+          container.querySelector("[data-work-status=running]") !== null,
         surface + " idle planner shows a busy ring and preserves other lifecycle marks",
       );
       const busyColor = ring && getComputedStyle(ring).color;
       render([first, second]);
       const attentionRing = container.querySelector('[aria-label="Delegated tasks need you"]');
-      const line = container.querySelector("[data-delegation-wait-line]");
+      const line = container.querySelector("[data-background-tasks-bar]");
       check(
         attentionRing?.getAttribute("role") === "progressbar" &&
           attentionRing !== null &&
@@ -119,20 +121,17 @@ function runDelegationViewChecks(): string[] {
           getComputedStyle(attentionRing).color !== busyColor,
         surface + " awaiting ring uses attention treatment",
       );
-      const link = line?.querySelector("a[href='/?session=second']");
-      const primary = new MouseEvent("click", { bubbles: true, cancelable: true });
-      link?.dispatchEvent(primary);
+      const link = line?.querySelector<HTMLButtonElement>("[data-work-status=needs_you]");
+      link?.click();
       check(
-        line?.textContent ===
-          "Waiting for 2 delegated tasks · t3 running 14m · t4 waiting for your approval" &&
-          line.querySelectorAll("a").length === 2 &&
-          primary.defaultPrevented &&
+        line?.querySelectorAll("[data-background-work-row]").length === 2 &&
+          link?.textContent?.includes("approval") === true &&
           selected === "second",
         surface + " transcript links select the executor without reloading",
       );
       render([]);
       check(
-        container.querySelector("[data-delegation-wait-line], [data-session-activity]") === null,
+        container.querySelector("[data-background-tasks-bar], [data-session-activity]") === null,
         surface + " awaiting presentation clears",
       );
     }

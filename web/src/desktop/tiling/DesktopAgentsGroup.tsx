@@ -9,6 +9,7 @@ import { ProviderIcon } from "../../ProviderIcon";
 import {
   Action,
   ChromeAction,
+  FirstLineGlyph,
   Keycap,
   KeyScope,
   LoadingMark,
@@ -18,6 +19,7 @@ import {
   Text,
   UI_CHIP_LABEL,
   UI_FOCUS_ITEM_GUTTER,
+  UI_ICON,
   UI_RADIUS,
   UI_WEIGHT,
   uiHitSlop,
@@ -95,10 +97,18 @@ function AgentRow({
         ...uiFocusItemSx(false, focused),
       }}
     >
-      <StatusGlyph
-        status={row.glyphStatus ?? (row.section === "needs" ? "interrupted" : row.section)}
-        label={row.state}
-      />
+      <FirstLineGlyph linePx={12.5} sx={{ gap: uiSize(4) }}>
+        <StatusGlyph
+          status={row.glyphStatus ?? (row.section === "needs" ? "interrupted" : row.section)}
+          label={row.state}
+        />
+        <ProviderIcon
+          provider={row.provider ?? "unknown"}
+          providerVersion={row.providerVersion}
+          providerDigest={row.providerDigest}
+          sx={{ fontSize: UI_ICON.sm, flexShrink: 0 }}
+        />
+      </FirstLineGlyph>
       <Stack sx={{ flex: 1, minWidth: 0 }}>
         <Text truncate weight={UI_WEIGHT.strong}>
           {row.title}
@@ -285,7 +295,7 @@ function AgentsFlyout({
           )}
           {agents.rows.length === 0 && (
             <Text tone="muted" sx={{ p: uiSize(8) }}>
-              No child agents or background tasks.
+              No conversational child agents.
             </Text>
           )}
           <Stack direction="row" flexWrap="wrap" gap={uiSize(4)} sx={{ p: uiSize(5) }}>
@@ -329,16 +339,10 @@ function AgentsFlyout({
 function InlineAgentTab({
   row,
   selected,
-  provider,
-  providerVersion,
-  providerDigest,
   onClick,
 }: {
   row: StageAgent;
   selected: boolean;
-  provider?: string | undefined;
-  providerVersion?: string | undefined;
-  providerDigest?: string | undefined;
   onClick: () => void;
 }) {
   const tokens = useUiTokens();
@@ -376,14 +380,12 @@ function InlineAgentTab({
             label={row.state}
           />
         </Box>
-        {provider ? (
-          <ProviderIcon
-            provider={provider}
-            providerVersion={providerVersion}
-            providerDigest={providerDigest}
-            sx={{ fontSize: iconSize, width: iconSize, height: iconSize, flexShrink: 0 }}
-          />
-        ) : null}
+        <ProviderIcon
+          provider={row.provider ?? "unknown"}
+          providerVersion={row.providerVersion}
+          providerDigest={row.providerDigest}
+          sx={{ fontSize: iconSize, width: iconSize, height: iconSize, flexShrink: 0 }}
+        />
         <Box
           component="span"
           sx={{
@@ -506,7 +508,6 @@ export function AgentsSummaryTooltip({
           : []),
       ]}
       footer="Open Agents"
-      shortcut="␣G"
     />
   );
 }
@@ -540,20 +541,14 @@ export function DesktopAgentsGroup({
   const counts = foldedAgentStatusCounts(agents.rows, inline, pinnedKeys ?? new Set<string>());
   return (
     <>
-      {inline.map((row) => {
-        const session = row.sessionId ? stage.sessions.get(row.sessionId) : undefined;
-        return (
-          <InlineAgentTab
-            key={row.key}
-            row={row}
-            selected={activeKey === row.key}
-            provider={session?.provider}
-            providerVersion={session?.provider_version}
-            providerDigest={session?.provider_generation_digest}
-            onClick={() => agents.pick(paneId, row)}
-          />
-        );
-      })}
+      {inline.map((row) => (
+        <InlineAgentTab
+          key={row.key}
+          row={row}
+          selected={activeKey === row.key}
+          onClick={() => agents.pick(paneId, row)}
+        />
+      ))}
       <HintTooltip
         title="Agents"
         density="card"
@@ -580,7 +575,6 @@ export function DesktopAgentsGroup({
             appearance="ghost"
             icon={<GroupsOutlined />}
             text={foldedCount > 0 ? <AgentsFoldedBadges counts={counts} /> : undefined}
-            shortcut="␣G"
             active={active}
             dropdown={open ? "open" : true}
             onClick={() => {

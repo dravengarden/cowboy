@@ -595,7 +595,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::core::{Event, Hub};
+    use crate::core::{Event, Hub, Status};
     use crate::remote_runtime::{RemoteRuntime, handle_frame};
 
     #[test]
@@ -614,6 +614,124 @@ mod tests {
         assert_eq!(table.get(&k1), Some(11));
         assert_eq!(table.get(&k2), None);
         assert_eq!(table.get(&k3), Some(1));
+    }
+
+    #[tokio::test]
+    async fn startup_snapshot_and_streamed_edges_do_not_split_a_first_prompt_echo() {
+        use serde_json::json;
+        let hub = Hub::new();
+        let id = "sess-first-echo";
+        let cmid = "context-first";
+        hub.create_local_session(
+            id.into(),
+            "codex".into(),
+            "/tmp".into(),
+            id.into(),
+            crate::model::SessionOrigin::Web,
+            false,
+        );
+        hub.set_status(id, Status::Starting, None); // optimistic dormant revival
+        let mut snap = super::super::tests::snapshot(id);
+        snap.current_turn_id = None;
+        snap.state = WorkerState::Starting;
+        snap.last_runtime_seq = 0;
+        let rt = RemoteRuntime::for_test(hub.clone(), vec![snap.clone()]);
+        let origin = crate::prompt_origin::DeliveryOrigin::Owner;
+        hub.record_prompt_dispatch(id, cmid.into(), origin.clone(), origin, 1);
+        hub.set_pending_echo_blocks(id, cmid, 3);
+        let events = [
+            RuntimeEvent::Status {
+                state: WorkerState::Starting,
+                detail: None,
+            },
+            RuntimeEvent::Status {
+                state: WorkerState::Running,
+                detail: None,
+            },
+            RuntimeEvent::TurnStarted {
+                turn_id: "first-turn".into(),
+                command_id: "first-command".into(),
+            },
+            RuntimeEvent::Status {
+                state: WorkerState::Busy,
+                detail: None,
+            },
+            RuntimeEvent::Update {
+                update: json!({"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"<system-reminder>\nLinked Matrix sessions: []\n</system-reminder>"}}),
+                cmid: Some(cmid.into()),
+            },
+            RuntimeEvent::Update {
+                update: json!({"sessionUpdate":"user_message_chunk","content":{"type":"image","mimeType":"image/png","data":"AQID"}}),
+                cmid: None,
+            },
+            RuntimeEvent::Update {
+                update: json!({"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"first question"}}),
+                cmid: None,
+            },
+        ];
+        let mut written = Vec::new();
+        for (index, event) in events.into_iter().enumerate() {
+            let seq = index as u64 + 1;
+            let frame = Frame::WorkerEvent {
+                session_id: id.into(),
+                worker_epoch: snap.worker_epoch.clone(),
+                runtime_seq: seq,
+                event,
+                diagnostics: vec![],
+            };
+            handle_frame(&rt.shared, frame.clone(), &mut written)
+                .await
+                .unwrap();
+            // The broker may also expose the same phase in a fresh snapshot,
+            // including one between the first tagged block and its caption.
+            if seq == 2 || seq == 5 {
+                let current = rt.worker_snapshot(id).expect("admitted worker");
+                handle_frame(
+                    &rt.shared,
+                    Frame::Snapshot {
+                        worker: Box::new(current),
+                    },
+                    &mut written,
+                )
+                .await
+                .unwrap();
+            }
+            // The highwater still settles/ACKs the repeated streamed frame.
+            handle_frame(&rt.shared, frame, &mut written).await.unwrap();
+        }
+        assert!(!written.is_empty());
+        let (log, _) = hub.snapshot(id).unwrap();
+        assert_startup_echo(&log);
+    }
+
+    fn assert_startup_echo(log: &[crate::core::Envelope]) {
+        let statuses: Vec<_> = log
+            .iter()
+            .filter_map(|entry| match entry.event {
+                Event::Lifecycle { status, .. } => Some(status),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(statuses, [Status::Starting, Status::Running, Status::Busy]);
+        let prompt: Vec<_> = log
+            .iter()
+            .filter_map(|env| match &env.event {
+                Event::Update { update } if update["sessionUpdate"] == "user_message_chunk" => {
+                    Some(update)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(prompt.len(), 3);
+        assert!(
+            prompt
+                .iter()
+                .all(|update| update["promptOrigin"]["actor"] == "human"
+                    && update["promptOrigin"]["source"] == "composer"
+                    && update.get("autoResumed").is_none())
+        );
+        assert_eq!(prompt[1]["content"]["data"], "AQID");
+        assert_eq!(prompt[2]["content"]["text"], "first question");
     }
 
     #[tokio::test]

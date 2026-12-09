@@ -108,14 +108,14 @@ const DRIFT: Record<DriftStatus, ReadingStatus> = {
   missing_desired: { label: "Missing", tone: "warning" },
   extra_undesired: { label: "Extra", tone: "warning" },
   ahead_of_catalog: { label: "Ahead of catalog", tone: "warning" },
-  draining_leases: { label: "Draining", tone: "info" },
+  draining_leases: { label: "Draining", tone: "accent" },
   sdk_incompatible: { label: "SDK unsupported", tone: "warning" },
   no_admission_target: { label: "No admission target", tone: "warning" },
   no_platform_release: { label: "No platform release", tone: "warning" },
   unmanaged: { label: "Unmanaged", tone: "neutral" },
   digest_mismatch: { label: "Digest mismatch", tone: "error" },
-  installing: { label: "Installing", tone: "info" },
-  uninstalling: { label: "Uninstalling", tone: "info" },
+  installing: { label: "Installing", tone: "accent" },
+  uninstalling: { label: "Uninstalling", tone: "accent" },
   failed: { label: "Failed", tone: "error" },
   incompatible: { label: "Incompatible", tone: "error" },
 };
@@ -181,7 +181,7 @@ export function componentStatus(row: ComponentRow): ReadingStatus {
           ? "error"
           : state === "frozen" || state === "retrying"
             ? "warning"
-            : "info",
+            : "accent",
     };
   }
   if (row.state === "failed") return { label: "Failed", tone: "error" };
@@ -195,7 +195,7 @@ export function operationAttention(row: OperationRow): boolean {
 }
 
 export function operationStatus(row: OperationRow): ReadingStatus {
-  if (row.phase === "authentication_pending") return { label: "Auth sync pending", tone: "info" };
+  if (row.phase === "authentication_pending") return { label: "Auth sync pending", tone: "neutral" };
   if (row.needs_attention) return { label: "Needs attention", tone: "error" };
   return {
     label: humanLabel(row.phase),
@@ -204,7 +204,7 @@ export function operationStatus(row: OperationRow): ReadingStatus {
         ? "success"
         : row.phase === "aborted" || row.phase === "compensated"
           ? "warning"
-          : "info",
+          : "accent",
   };
 }
 
@@ -218,9 +218,9 @@ export const INITIATOR_LABEL: Record<Initiator, string> = {
 export function sessionStatus(row: TrailingSession): ReadingStatus {
   switch (row.status) {
     case "busy":
-      return { label: "Busy", tone: "info" };
+      return { label: "Busy", tone: "accent" };
     case "starting":
-      return { label: "Starting", tone: "info" };
+      return { label: "Starting", tone: "accent" };
     case "running":
       return { label: "Idle", tone: "success" };
     case "exited":

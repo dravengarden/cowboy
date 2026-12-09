@@ -79,7 +79,7 @@ function BrowserEmptyPage({
         <GroupsRounded
           role="img"
           aria-label="Shared browser"
-          sx={{ fontSize: "3rem", color: "secondary.main" }}
+          sx={{ fontSize: "3rem", color: "var(--cb-accent-fg)" }}
         />
       ) : (
         <PublicOutlined sx={{ fontSize: "3rem", color: "text.disabled" }} />
@@ -89,7 +89,7 @@ function BrowserEmptyPage({
         component="p"
         role="status"
         data-machine-browser-title={shared ? "shared" : "own"}
-        sx={{ fontWeight: 600, color: shared ? "secondary.main" : undefined }}
+        sx={{ fontWeight: 600, color: shared ? "var(--cb-accent-fg)" : undefined }}
       >
         {title}
       </Typography>
