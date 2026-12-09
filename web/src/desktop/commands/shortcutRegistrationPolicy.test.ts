@@ -239,7 +239,9 @@ test("a fallback shares its leader key with exactly one ordinary command", () =>
 });
 
 test("remaining pending header shortcuts are scoped and distinct", async () => {
-  const header = await readFile(new URL("../prompt/PromptPendingList.tsx", import.meta.url), "utf8");
+  const header =
+    (await readFile(new URL("../prompt/PromptPendingHeader.tsx", import.meta.url), "utf8")) +
+    (await readFile(new URL("../prompt/PromptPendingList.tsx", import.meta.url), "utf8"));
   const controller = await readFile(new URL("../prompt/usePendingListController.ts", import.meta.url), "utf8");
   const buffer = await readFile(new URL("../DesktopPromptBufferBar.tsx", import.meta.url), "utf8");
   const commands: RegisteredShortcut[] = [];

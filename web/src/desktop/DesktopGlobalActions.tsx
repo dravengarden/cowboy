@@ -1,6 +1,6 @@
-import { ExtensionOutlined, SettingsOutlined, UpgradeOutlined } from "@mui/icons-material";
-import { Box, ListItemText, Menu, MenuItem, Stack } from "@mui/material";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { ExtensionOutlined, SettingsOutlined } from "@mui/icons-material";
+import { Box, Stack } from "@mui/material";
+import { useSyncExternalStore } from "react";
 import { useActiveCapacityState } from "../app/useAppChromeStore";
 import {
   productSessionAlertVisible,
@@ -8,10 +8,8 @@ import {
 } from "../auth/productSessionAlertHost";
 import { WorkspaceExtensionsButton } from "../extensions/WorkspaceExtensionsButton";
 import type { SessionMeta } from "../protocol";
-import { sessionProviderUpdate } from "../providerUpdateOffer";
-import { Keycap, UI_ICON, uiSize } from "../ui";
+import { UI_ICON, uiSize } from "../ui";
 import { tokenVar } from "../ui/themes/variables";
-import { useDesktopCommandActions } from "./commands/DesktopCommandProvider";
 import { DESKTOP_SHORTCUTS } from "./commands/workspaceShortcuts";
 import { DesktopSidebarAction, sidebarSlotFitSx } from "./DesktopSidebarAction";
 import { runShellAction, useShellActions } from "./tiling/useStageResilience";
@@ -121,16 +119,14 @@ export function DesktopSettingsAction({
 }
 
 /** One window-wide Settings/Extensions cluster in the cockpit. Alert dots
- * paint inside the gear's existing box; verification/capacity actions remain
- * in the overlay rail, and an offered Provider update is reachable by pointer
- * from the gear as well as via its registered ␣TN command. */
+ * paint inside the gear's existing box for global alerts/app updates;
+ * session-level Provider updates live inside the session's conversation dock. */
 export function DesktopCockpitGlobalActions({
   root,
-  session,
   onOpenSettings,
 }: {
   root: SessionMeta | null;
-  session: SessionMeta | null;
+  session?: SessionMeta | null;
   onOpenSettings: () => void;
 }): React.JSX.Element {
   const capacity = useActiveCapacityState();
@@ -140,15 +136,9 @@ export function DesktopCockpitGlobalActions({
     productSessionAlertVisible,
   );
   const shell = useShellActions();
-  const offer = sessionProviderUpdate(session);
   const warning = reauth || Boolean(capacity && capacity.status !== "active") || !!shell.account;
-  const update = !!offer || !!shell.update;
-  const { execute } = useDesktopCommandActions();
-  const gear = useRef<HTMLButtonElement>(null);
-  const [menuOpen, setMenuOpen] = useState(false);
-  useEffect(() => setMenuOpen(false), [session?.id, offer?.digest]);
+  const update = !!shell.update;
   const settings = () => runShellAction(shell, "␣,", onOpenSettings);
-  const close = () => setMenuOpen(false);
   return (
     <Stack direction="row" alignItems="center" gap={uiSize(4)} sx={{ flexShrink: 0 }}>
       {root && (
@@ -159,7 +149,6 @@ export function DesktopCockpitGlobalActions({
         />
       )}
       <DesktopSidebarAction
-        ref={gear}
         data-desktop-global-action="settings"
         data-desktop-item="topbar-settings"
         label="Settings"
@@ -171,11 +160,7 @@ export function DesktopCockpitGlobalActions({
               ? "Update available"
               : undefined
         }
-        active={menuOpen && !!offer}
-        onClick={() => {
-          if (offer) setMenuOpen(true);
-          else settings();
-        }}
+        onClick={settings}
       >
         <Box
           component="span"
@@ -201,36 +186,6 @@ export function DesktopCockpitGlobalActions({
           )}
         </Box>
       </DesktopSidebarAction>
-      <Menu open={menuOpen && !!offer} anchorEl={gear.current} onClose={close}>
-        <MenuItem
-          onClick={() => {
-            close();
-            settings();
-          }}
-          sx={{ gap: uiSize(8) }}
-        >
-          <SettingsOutlined sx={{ fontSize: UI_ICON.sm }} />
-          <ListItemText>Settings</ListItemText>
-          <Keycap keys="␣," size="xs" state="inactive" />
-        </MenuItem>
-        {offer && (
-          <MenuItem
-            onClick={() => {
-              close();
-              execute("topbar.providerUpdate", { anyScope: true });
-            }}
-            sx={{ gap: uiSize(8) }}
-          >
-            <UpgradeOutlined sx={{ fontSize: UI_ICON.sm, color: "info.main" }} />
-            <ListItemText>
-              {offer.when_idle
-                ? "Provider update scheduled"
-                : `Update Provider to ${offer.version}`}
-            </ListItemText>
-            <Keycap keys="␣TN" size="xs" state="inactive" />
-          </MenuItem>
-        )}
-      </Menu>
     </Stack>
   );
 }

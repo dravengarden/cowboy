@@ -11,7 +11,9 @@ import {
   OpenInNewOutlined,
   PushPinOutlined,
   ReplyOutlined,
+  ScheduleOutlined,
   Stop,
+  UpgradeOutlined,
 } from "@mui/icons-material";
 import { Box, Stack } from "@mui/material";
 import {
@@ -72,6 +74,12 @@ export interface ConversationLifecycle {
   stop: { busy: boolean; open: () => void; inScope?: boolean };
   clear?: { open: () => void; inScope?: boolean };
   compact?: NonNullable<DesktopSessionActions["compact"]> & { inScope?: boolean };
+  providerUpdate?: {
+    version: string;
+    scheduled: boolean;
+    open: () => void;
+    inScope?: boolean;
+  };
 }
 
 export interface DesktopConversationReaderProps extends TranscriptProps {
@@ -316,6 +324,32 @@ function LifecycleControls({
         />
       </Box>
       <ContextManagementControls lifecycle={lifecycle} inScope={inScope} />
+      {lifecycle?.providerUpdate && (
+        <Box
+          data-dock-action="provider-update"
+          data-provider-update-scheduled={lifecycle.providerUpdate.scheduled || undefined}
+          sx={{ display: "flex" }}
+          onClickCapture={guardToolbarClick}
+        >
+          <DockAction
+            icon={lifecycle.providerUpdate.scheduled ? <ScheduleOutlined /> : <UpgradeOutlined />}
+            dot="accent"
+            text={
+              lifecycle.providerUpdate.scheduled ? "Queued" : lifecycle.providerUpdate.version
+            }
+            label={
+              lifecycle.providerUpdate.scheduled
+                ? `Provider update to ${lifecycle.providerUpdate.version} scheduled`
+                : `Update Provider to ${lifecycle.providerUpdate.version}`
+            }
+            shortcut="␣TN"
+            scope="global"
+            inScope={lifecycle.providerUpdate.inScope ?? inScope}
+            active={lifecycle.providerUpdate.scheduled}
+            onClick={() => lifecycle.providerUpdate?.open()}
+          />
+        </Box>
+      )}
     </>
   );
 }

@@ -113,6 +113,8 @@ export interface DeliveryPickerProps {
   onWrapUp?: (target: DeliveryTarget | undefined) => void;
   /** Disable Steer/checkpoint regardless of legacy Controller capability flags. */
   disallowSteer?: boolean;
+  /** Preferred horizontal anchor alignment on Desktop (`right` for Composer Send, `left` for left-aligned card actions). */
+  align?: "left" | "right" | undefined;
   /** Optional pre-resolved delivery policy (skips live network fetch in pure views/stories). */
   deliveryOptions?: DeliveryOptions;
 }
@@ -173,7 +175,7 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
     props.deliveryOptions ??
     (fresh ? loaded!.options : open ? cachedDeliveryOptions(props.sessionId) : null);
   const error = errorState?.key === openingKey ? errorState.message : null;
-  const { virtualAnchor, placement } = useDeliveryAnchor(props.anchor, desktop, position);
+  const { virtualAnchor, placement } = useDeliveryAnchor(props.anchor, desktop, position, props.align);
   useEffect(() => {
     if (!open || props.deliveryOptions) return;
     let live = true;
@@ -323,11 +325,11 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
       disableAutoFocusItem
       anchorOrigin={{
         vertical: desktop && placement.side === "below" ? "bottom" : "top",
-        horizontal: "right",
+        horizontal: desktop ? placement.horizontal : "right",
       }}
       transformOrigin={{
         vertical: desktop && placement.side === "below" ? "top" : "bottom",
-        horizontal: "right",
+        horizontal: desktop ? placement.horizontal : "right",
       }}
       slotProps={{
         paper: {
@@ -335,7 +337,8 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
             width: "max-content",
             minWidth: "max(200px, 14rem)",
             maxWidth: "calc(100vw - 24px)",
-            mb: 1,
+            mt: desktop && placement.side === "below" ? 0.5 : 0,
+            mb: desktop && placement.side === "below" ? 0 : 1,
             borderRadius: "0.875rem",
             "& .MuiMenuItem-root": {
               minHeight: 40,
@@ -439,22 +442,40 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
 }
 
 const DELIVERY_STATUS_MARGIN = 44;
+const DELIVERY_HORIZONTAL_MIN = 260;
 export function desktopDeliveryPlacement(
-  rect: Pick<DOMRect, "top" | "bottom"> | null,
+  rect: Pick<DOMRect, "top" | "bottom"> & Partial<Pick<DOMRect, "left" | "right">> | null,
   height: number,
+  width = globalThis.window?.innerWidth ?? 1280,
+  preferredAlign: "left" | "right" = "right",
 ) {
   // MUI also clamps to this inset; a scrollable paper cannot cross the
   // persistent Desktop Status Bar, even when an anchor sits near the edge.
   const above = Math.max(0, (rect?.top ?? height) - DELIVERY_STATUS_MARGIN - 4);
   const below = Math.max(0, height - (rect?.bottom ?? height) - DELIVERY_STATUS_MARGIN - 4);
   const side = above >= below ? "above" : "below";
-  return { side, maxHeight: Math.max(1, Math.floor(side === "above" ? above : below)) } as const;
+  const rightSpace = rect?.left !== undefined ? Math.max(0, width - rect.left - 16) : width;
+  const leftSpace = rect?.right !== undefined ? Math.max(0, rect.right - 16) : width;
+  const horizontal: "left" | "right" =
+    preferredAlign === "left"
+      ? rightSpace >= DELIVERY_HORIZONTAL_MIN || rightSpace >= leftSpace
+        ? "left"
+        : "right"
+      : leftSpace >= DELIVERY_HORIZONTAL_MIN || leftSpace >= rightSpace
+        ? "right"
+        : "left";
+  return {
+    side,
+    horizontal,
+    maxHeight: Math.max(1, Math.floor(side === "above" ? above : below)),
+  } as const;
 }
 
 function useDeliveryAnchor(
   anchor: HTMLElement | null,
   desktop: boolean,
   position: React.RefObject<PopoverActions | null>,
+  preferredAlign: "left" | "right" = "right",
 ) {
   const open = anchor !== null;
   const anchorRect = useRef<DOMRect | null>(null);
@@ -469,17 +490,31 @@ function useDeliveryAnchor(
     getBoundingClientRect: (): DOMRect => anchorRect.current ?? new DOMRect(),
   });
   const [placement, setPlacement] = useState(() =>
-    desktopDeliveryPlacement(anchorRect.current, globalThis.window?.innerHeight ?? 800),
+    desktopDeliveryPlacement(
+      anchorRect.current,
+      globalThis.window?.innerHeight ?? 800,
+      globalThis.window?.innerWidth ?? 1280,
+      preferredAlign,
+    ),
   );
   const refreshPlacement = (): void => {
-    const next = desktopDeliveryPlacement(anchorRect.current, window.innerHeight);
+    const next = desktopDeliveryPlacement(
+      anchorRect.current,
+      window.innerHeight,
+      window.innerWidth,
+      preferredAlign,
+    );
     setPlacement((prev) =>
-      prev.side === next.side && prev.maxHeight === next.maxHeight ? prev : next,
+      prev.side === next.side &&
+      prev.horizontal === next.horizontal &&
+      prev.maxHeight === next.maxHeight
+        ? prev
+        : next,
     );
   };
   useLayoutEffect(() => {
     if (desktop && open) refreshPlacement();
-  }, [desktop, open, anchor]);
+  }, [desktop, open, anchor, preferredAlign]);
   useEffect(() => {
     if (!open) return;
     const viewport = window.visualViewport;

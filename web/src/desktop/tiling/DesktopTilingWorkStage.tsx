@@ -28,6 +28,8 @@ import {
   usePromptSessionActions,
 } from "../prompt/usePromptSessionActions";
 import { PromptSessionConfirm } from "../prompt/PromptSessionConfirm";
+import { ProviderUpdateDialog } from "../../ProviderUpdateDialog";
+import { sessionProviderUpdate } from "../../providerUpdateOffer";
 
 const DesktopReviewView = lazy(async () => {
   const module = await import("../review/DesktopReviewView");
@@ -56,6 +58,11 @@ const StageReader = memo(function StageReader({
   const workspace = useDesktopWorkspace();
   const writable = writableSession(session);
   const relationCount = useBranchRelationCount(session.id);
+  const providerUpdate = sessionProviderUpdate(session);
+  const [providerUpdateOpen, setProviderUpdateOpen] = useState(false);
+  useEffect(() => {
+    setProviderUpdateOpen(false);
+  }, [session.id, providerUpdate?.digest]);
   // The bound Prompt stays mounted even when folded. Its hook owns the
   // confirmation events and chords; a reader only owns its own dialog
   // when it is showing a different writable session.
@@ -94,6 +101,14 @@ const StageReader = memo(function StageReader({
             open: promptOwns ? () => requestPromptClear(session.id) : actions.clear.open,
           },
         }),
+        ...(providerUpdate && {
+          providerUpdate: {
+            version: providerUpdate.version,
+            scheduled: Boolean(providerUpdate.when_idle),
+            inScope: true,
+            open: () => setProviderUpdateOpen(true),
+          },
+        }),
       }
     : undefined;
   const showTab = useRef(stage.showTab);
@@ -116,6 +131,12 @@ const StageReader = memo(function StageReader({
         lifecycle={lifecycle}
       />
       {writable && !promptOwns && <PromptSessionConfirm data={confirmation} />}
+      {writable && providerUpdateOpen && providerUpdate && (
+        <ProviderUpdateDialog
+          session={session}
+          onClose={() => setProviderUpdateOpen(false)}
+        />
+      )}
     </ComposerRecovery.Provider>
   );
 });
