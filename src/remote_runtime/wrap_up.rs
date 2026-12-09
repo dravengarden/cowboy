@@ -169,16 +169,35 @@ impl WrapUpState {
         }
     }
 
-    fn session_effective(&self, shared: &Shared, worker: &WorkerSnapshot) -> bool {
-        shared.hub.matches_runtime_snapshot_binding(worker)
-            && effective_wrap_up_steering(
-                resolved_provider(worker, &shared.hub).as_deref(),
-                self.cached_raw(&worker.session_id, &worker.worker_epoch)
-                    .unwrap_or(false),
-                Some(shared.machine_protocol),
-                shared.protocol.load(Ordering::Acquire),
-                self.config_enabled(),
-            )
+    fn projected_session_capabilities(
+        &self,
+        shared: &Shared,
+        worker: &WorkerSnapshot,
+    ) -> (bool, bool, bool) {
+        if !shared.hub.matches_runtime_snapshot_binding(worker) {
+            return (
+                worker.supports_current_turn,
+                worker.delivery_controls.next_checkpoint,
+                false,
+            );
+        }
+        let mut projected = worker.clone();
+        let raw = self
+            .cached_raw(&worker.session_id, &worker.worker_epoch)
+            .unwrap_or(false);
+        sanitize_delivery_capabilities(
+            &mut projected,
+            raw,
+            shared.machine_protocol,
+            shared.protocol.load(Ordering::Acquire),
+            self.config_enabled(),
+            &shared.hub,
+        );
+        (
+            projected.supports_current_turn,
+            projected.delivery_controls.next_checkpoint,
+            projected.wrap_up_steering,
+        )
     }
 
     fn recompute_session(&self, shared: &Shared, session_id: &str) {
@@ -190,12 +209,14 @@ impl WrapUpState {
             return;
         }
         // Do not acquire the global Hub projection guard on ordinary reads.
-        if shared
-            .workers
-            .lock()
-            .get(session_id)
-            .is_none_or(|worker| worker.wrap_up_steering == self.session_effective(shared, worker))
-        {
+        if shared.workers.lock().get(session_id).is_none_or(|worker| {
+            let current = (
+                worker.supports_current_turn,
+                worker.delivery_controls.next_checkpoint,
+                worker.wrap_up_steering,
+            );
+            current == self.projected_session_capabilities(shared, worker)
+        }) {
             return;
         }
         let _projection = shared.hub.runtime_projection_guard();
@@ -205,17 +226,27 @@ impl WrapUpState {
             let Some(worker) = workers.get_mut(session_id) else {
                 return;
             };
-            let effective = self.session_effective(shared, worker);
-            if worker.wrap_up_steering == effective {
+            let current = (
+                worker.supports_current_turn,
+                worker.delivery_controls.next_checkpoint,
+                worker.wrap_up_steering,
+            );
+            let next = self.projected_session_capabilities(shared, worker);
+            if current == next {
                 return;
             }
-            worker.wrap_up_steering = effective;
+            worker.supports_current_turn = next.0;
+            worker.delivery_controls.next_checkpoint = next.1;
+            worker.wrap_up_steering = next.2;
             worker.clone()
         };
         if !super::foreign_session(shared, session_id)
             && super::snapshot::admits_worker(shared, &worker)
             && shared.hub.matches_runtime_snapshot_binding(&worker)
         {
+            shared
+                .hub
+                .set_current_turn_support(session_id, worker.supports_current_turn);
             shared
                 .hub
                 .set_wrap_up_steering(session_id, worker.wrap_up_steering);
