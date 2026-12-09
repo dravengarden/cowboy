@@ -268,3 +268,7 @@ opt-level = 3
 
 [profile.dev.package.libsqlite3-sys]
 opt-level = 3
+
+# Keep the callback microbenchmark representative of the optimized hot path.
+[profile.dev.package.sqlite-observe]
+opt-level = 3

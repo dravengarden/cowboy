@@ -105,12 +105,17 @@ pub fn drain() -> Vec<Snapshot> {
             if let Some(key) = conns
                 .iter()
                 .find(|conn| conn.id == outlier.holder_connection)
-                .and_then(|conn| conn.key_for(outlier.holder_fingerprint))
+                .and_then(|conn| conn.key_for(outlier.holder_key_index, outlier.holder_fingerprint))
             {
                 outlier.holder_summary = stats::label(&key.summary);
                 outlier.holder_origin = stats::label(&key.origin);
             } else {
-                outlier.holder_origin = "unknown/autocommit".into();
+                outlier.holder_origin = if outlier.holder_connection == 0 {
+                    "unknown/autocommit"
+                } else {
+                    "unknown"
+                }
+                .into();
             }
         }
         result.push(snapshot);

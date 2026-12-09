@@ -75,13 +75,13 @@ impl Fingerprint {
         // Length-seeded word-at-a-time non-cryptographic hash. No pointer
         // cache: SQLite may reuse a finalized statement's address.
         let mut h = 0xcbf29ce484222325u64 ^ sql.len() as u64;
-        let mut words = sql.chunks_exact(8);
-        for word in &mut words {
-            h = (h ^ u64::from_le_bytes(word.try_into().unwrap()))
+        let (words, remainder) = sql.as_chunks::<8>();
+        for word in words {
+            h = (h ^ u64::from_le_bytes(*word))
                 .wrapping_mul(0x517cc1b727220a95)
                 .rotate_left(5);
         }
-        for b in words.remainder() {
+        for b in remainder {
             h = (h ^ u64::from(*b)).wrapping_mul(0x100000001b3);
         }
         h
@@ -128,7 +128,11 @@ impl Cell {
         let k = self.key.get().copied().unwrap_or_default();
         Row {
             fingerprint: k.hash,
-            summary: label(&k.summary),
+            summary: if k.hash == 0 {
+                "other".into()
+            } else {
+                label(&k.summary)
+            },
             origin: label(&k.origin),
             wait: self.wait.drain(),
             hold: self.hold.drain(),

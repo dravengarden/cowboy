@@ -265,11 +265,9 @@ impl Interval {
                 ("sqlite.lock.wait.duration", &row.wait),
                 ("sqlite.lock.hold.duration", &row.hold),
             ] {
-                if d.count() > 0 {
-                    if admitted > 0 {
-                        admitted -= 1;
-                        histogram(name, d, a.clone(), start, end);
-                    }
+                if d.count() > 0 && admitted > 0 {
+                    admitted -= 1;
+                    histogram(name, d, a.clone(), start, end);
                 }
             }
         }
@@ -343,7 +341,8 @@ pub(super) async fn run(directory: std::path::PathBuf) {
     let mut intervals: HashMap<String, Interval> = HashMap::new();
     let mut caps = Caps::load(directory.join("sqlite-observe-caps.json"));
     let mut start = now_ms() as u64 * 1_000_000;
-    for n in 1u64.. {
+    let mut minutes = 0u8;
+    loop {
         tick.tick().await;
         let at = now_ms();
         caps.advance(at);
@@ -353,58 +352,15 @@ pub(super) async fn run(directory: std::path::PathBuf) {
                 .or_default()
                 .add(snap, &mut caps);
         }
-        if n.is_multiple_of(5) {
+        minutes += 1;
+        if minutes == 5 {
+            minutes = 0;
             let end = at as u64 * 1_000_000;
             for (name, interval) in intervals.drain() {
                 interval.export(&name, &mut caps, start, end);
             }
             start = end;
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn sqlite_observe_caps_survive_restart() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("caps.json");
-        let mut caps = Caps::load(path.clone());
-        caps.advance(60_000);
-        assert_eq!(caps.reserve_outliers(64), 30);
-        assert_eq!(caps.reserve_fingerprints(1500), 1500);
-        let mut caps = Caps::load(path);
-        caps.advance(60_000);
-        assert_eq!(caps.reserve_outliers(1), 0);
-        assert_eq!(caps.reserve_fingerprints(1), 0);
-        caps.advance(120_000);
-        assert_eq!(caps.reserve_outliers(1), 1);
-    }
-
-    #[test]
-    fn sqlite_observe_daily_caps() {
-        let mut caps = Caps::default();
-        let mut export_intervals = 0usize;
-        for minute in 0..1440u64 {
-            caps.advance((minute * 60_000) as i64);
-            assert!(caps.reserve_outliers(64) <= 30);
-            if minute.is_multiple_of(5) {
-                caps.reserve_fingerprints(10);
-                export_intervals += 1;
-            }
-        }
-        assert_eq!(caps.outliers, 500);
-        assert_eq!(caps.fingerprints, 1500);
-        // Worst-case bounded rows, with the design's conservative 0.7 KiB
-        // estimate. Steady traffic has three histograms and six gauges.
-        assert_eq!(export_intervals, 288);
-        assert!((9 * export_intervals) * 700 < 2 * 1024 * 1024);
-        assert!(
-            (13 * export_intervals + caps.fingerprints + caps.outliers) * 700 < 4 * 1024 * 1024
-        );
-        caps.advance(86_400_000);
-        assert_eq!(caps.outliers, 0);
     }
 }
 
@@ -525,4 +481,49 @@ pub(crate) fn overview(
     result.insert("available".into(), json!(available));
     result.insert("truncated".into(), json!(truncated));
     Ok(json!(result))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn sqlite_observe_caps_survive_restart() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("caps.json");
+        let mut caps = Caps::load(path.clone());
+        caps.advance(60_000);
+        assert_eq!(caps.reserve_outliers(64), 30);
+        assert_eq!(caps.reserve_fingerprints(1500), 1500);
+        let mut caps = Caps::load(path);
+        caps.advance(60_000);
+        assert_eq!(caps.reserve_outliers(1), 0);
+        assert_eq!(caps.reserve_fingerprints(1), 0);
+        caps.advance(120_000);
+        assert_eq!(caps.reserve_outliers(1), 1);
+    }
+
+    #[test]
+    fn sqlite_observe_daily_caps() {
+        let mut caps = Caps::default();
+        let mut export_intervals = 0usize;
+        for minute in 0..1440u64 {
+            caps.advance((minute * 60_000) as i64);
+            assert!(caps.reserve_outliers(64) <= 30);
+            if minute.is_multiple_of(5) {
+                caps.reserve_fingerprints(10);
+                export_intervals += 1;
+            }
+        }
+        assert_eq!(caps.outliers, 500);
+        assert_eq!(caps.fingerprints, 1500);
+        // Worst-case bounded rows, with the design's conservative 0.7 KiB
+        // estimate. Steady traffic has three histograms and six gauges.
+        assert_eq!(export_intervals, 288);
+        assert!((9 * export_intervals) * 700 < 2 * 1024 * 1024);
+        assert!(
+            (13 * export_intervals + caps.fingerprints + caps.outliers) * 700 < 4 * 1024 * 1024
+        );
+        caps.advance(86_400_000);
+        assert_eq!(caps.outliers, 0);
+    }
 }

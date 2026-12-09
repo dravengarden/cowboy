@@ -8,7 +8,10 @@ by its locked handle. No callback exports SQL parameter values, allocates
 summary strings, takes a Rust mutex, or logs through tracing.
 
 The main pool's observer has a separate holder slot and weak connection
-registry. A bounded retired-connection queue preserves final observations
+registry. The holder seqlock also publishes the immutable cell index: the
+SQL fingerprint remains the direct SQL hash, but identical templates can
+carry different origin labels, so the index avoids attributing a holder to
+the first label ever seen for that fingerprint. A bounded retired-connection queue preserves final observations
 until the next drain, including close-time rollback, without keeping closed
 connections alive indefinitely. A pool-scoped sampler ends when the owning
 storage is dropped. The guard closes a fallback connection if restoration

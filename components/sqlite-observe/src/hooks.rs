@@ -85,6 +85,9 @@ pub struct Outlier {
     pub origin: String,
     pub holder_connection: u64,
     pub holder_fingerprint: u64,
+    pub holder_start_ns: u64,
+    #[serde(skip)]
+    pub(crate) holder_key_index: u64,
     pub holder_summary: String,
     pub holder_origin: String,
     pub hold_ms: f64,
@@ -95,6 +98,7 @@ pub struct Outlier {
     pub idle_ms: f64,
     pub last_fingerprint: u64,
     pub busy_timeout: bool,
+    pub error_code: Option<i32>,
 }
 fn ms(ns: u64) -> f64 {
     ns as f64 / 1e6
@@ -148,6 +152,7 @@ impl ConnState {
                     connection: self.id,
                     fingerprint: h.key.hash,
                     start_ns: h.start,
+                    key_index: h.index as u64,
                 },
                 hold: duration,
                 wait: 0,
@@ -200,6 +205,7 @@ impl ConnState {
                 connection: self.id,
                 fingerprint: s.key.hash,
                 start_ns: start,
+                key_index: s.index as u64,
             });
         }
         if let Some(h) = &mut local.hold {
@@ -236,11 +242,12 @@ impl ConnState {
             });
         }
     }
-    pub(crate) fn key_for(&self, fingerprint: u64) -> Option<Fingerprint> {
+    pub(crate) fn key_for(&self, index: u64, fingerprint: u64) -> Option<Fingerprint> {
         self.cells
-            .iter()
-            .filter_map(|c| c.key.get())
-            .find(|k| k.hash == fingerprint)
+            .get(index as usize)?
+            .key
+            .get()
+            .filter(|k| k.hash == fingerprint)
             .copied()
     }
     pub(crate) fn drain(&self, snapshot: &mut Snapshot) {
@@ -262,6 +269,8 @@ impl ConnState {
                 origin: crate::stats::label(&o.key.origin),
                 holder_connection: o.holder.connection,
                 holder_fingerprint: o.holder.fingerprint,
+                holder_start_ns: o.holder.start_ns,
+                holder_key_index: o.holder.key_index,
                 holder_summary: String::new(),
                 holder_origin: String::new(),
                 hold_ms: ms(o.hold),
@@ -272,6 +281,7 @@ impl ConnState {
                 idle_ms: ms(o.hold.saturating_sub(o.sql)),
                 last_fingerprint: o.last,
                 busy_timeout: o.timed_out,
+                error_code: o.timed_out.then_some(ffi::SQLITE_BUSY),
             });
         }
         snapshot.dropped += self.dropped.swap(0, AcqRel);
@@ -374,12 +384,20 @@ unsafe extern "C" fn rollback(ctx: *mut c_void) {
 }
 
 unsafe extern "C" fn trace(mask: u32, ctx: *mut c_void, p: *mut c_void, _: *mut c_void) -> i32 {
+    // CLOSE can release the raw Arc, so an outer panic barrier must not
+    // dereference ctx afterwards. trace_inner handles ordinary panics and
+    // guarantees hook clearing before releasing the context.
+    catch_unwind(AssertUnwindSafe(|| unsafe { trace_inner(mask, ctx, p) })).unwrap_or(0)
+}
+unsafe fn trace_inner(mask: u32, ctx: *mut c_void, p: *mut c_void) -> i32 {
     let state = unsafe { &*ctx.cast::<ConnState>() };
     if mask == ffi::SQLITE_TRACE_CLOSE as u32 {
         if !state.closed.load(Acquire) {
             let _ = catch_unwind(AssertUnwindSafe(|| {
                 let local = unsafe { &mut *state.local.get() };
-                if let Some(h) = local.hold.take() {
+                if !state.disabled.load(Relaxed)
+                    && let Some(h) = local.hold.take()
+                {
                     state.finish_hold(h, now(), local.statement.key.hash);
                 }
             }));

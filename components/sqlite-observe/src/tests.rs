@@ -200,6 +200,22 @@ async fn sqlite_observe_timeout_guard_and_origin() {
             .unwrap();
     })
     .await;
+    origin("test::holder_a", execute(&mut conn, "BEGIN IMMEDIATE")).await;
+    let a = holder(&obs);
+    execute(&mut conn, "ROLLBACK").await;
+    origin("test::holder_b", execute(&mut conn, "BEGIN IMMEDIATE")).await;
+    let b = holder(&obs);
+    execute(&mut conn, "ROLLBACK").await;
+    assert_eq!(a.fingerprint, b.fingerprint);
+    assert_ne!(a.key_index, b.key_index);
+    assert_eq!(
+        stats::label(&state.key_for(a.key_index, a.fingerprint).unwrap().origin),
+        "test::holder_a"
+    );
+    assert_eq!(
+        stats::label(&state.key_for(b.key_index, b.fingerprint).unwrap().origin),
+        "test::holder_b"
+    );
     let data = snapshot(&obs);
     assert!(data.rows.iter().any(|r| r.origin == "test::origin"));
     assert!(!format!("{:?}", data.rows).contains("bound-value-not-in-output"));
@@ -217,6 +233,7 @@ fn sqlite_observe_seqlock_stress() {
                         connection: id,
                         fingerprint: id * 2,
                         start_ns: id * 3,
+                        key_index: id * 4,
                     });
                     slot.clear(id);
                 }
@@ -226,6 +243,7 @@ fn sqlite_observe_seqlock_stress() {
             let h = slot.read();
             assert_eq!(h.fingerprint, h.connection * 2);
             assert_eq!(h.start_ns, h.connection * 3);
+            assert_eq!(h.key_index, h.connection * 4);
         }
     });
     assert_eq!(slot.read(), holder::Holder::default());
@@ -247,10 +265,21 @@ async fn sqlite_observe_close_stress() {
     }
 }
 
+// Linux process CPU ticks capture both the SQLx worker and caller, avoiding
+// the most severe wall-clock scheduler noise on a shared benchmark host.
+fn process_cpu_ticks() -> Option<u64> {
+    let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
+    let (_, fields) = stat.rsplit_once(')')?;
+    let mut fields = fields.split_ascii_whitespace().skip(11);
+    let user = fields.next()?.parse::<u64>().ok()?;
+    let system = fields.next()?.parse::<u64>().ok()?;
+    Some(user + system)
+}
+
 #[tokio::test]
 #[ignore = "timing benchmark; run explicitly on an unloaded host"]
 async fn sqlite_observe_overhead_benchmark() {
-    for observed in [false, true, false, true] {
+    for observed in [false, true, true, false, false, true] {
         let obs = Observer::new("bench".into());
         let mut conn = sqlx::SqliteConnection::connect("sqlite::memory:")
             .await
@@ -260,6 +289,7 @@ async fn sqlite_observe_overhead_benchmark() {
         }
         execute(&mut conn, "CREATE TABLE t (x INTEGER)").await;
         execute(&mut conn, "INSERT INTO t VALUES (0)").await;
+        let cpu_start = process_cpu_ticks();
         let start = Instant::now();
         for _ in 0..100000 {
             sqlx::query("UPDATE t SET x=x+1")
@@ -268,8 +298,11 @@ async fn sqlite_observe_overhead_benchmark() {
                 .unwrap();
         }
         eprintln!(
-            "sqlite-observe benchmark observed={observed} 100000 updates elapsed={:?}",
-            start.elapsed()
+            "sqlite-observe benchmark observed={observed} 100000 updates elapsed={:?} cpu_ticks={:?}",
+            start.elapsed(),
+            process_cpu_ticks()
+                .zip(cpu_start)
+                .map(|(end, start)| end - start)
         );
     }
 }
@@ -292,4 +325,107 @@ fn sqlite_observe_no_store_pragma_can_replace_the_handler() {
         }
     }
     inspect(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../store/src/store"));
+}
+
+/// Intercept only the sleep of a test-only, non-default VFS. SQLite's real
+/// default handler runs the full 15 s retry schedule without wall-clock
+/// sleeps; the production handler's pure schedule can be compared exactly.
+#[test]
+fn sqlite_observe_matches_bundled_default_retry_count() {
+    use libsqlite3_sys as ffi;
+    use std::{ffi::CString, ptr};
+    static CALLS: AtomicU64 = AtomicU64::new(0);
+    static MICROS: AtomicU64 = AtomicU64::new(0);
+    unsafe extern "C" fn sleep(_vfs: *mut ffi::sqlite3_vfs, micros: i32) -> i32 {
+        std::panic::catch_unwind(|| {
+            CALLS.fetch_add(1, Relaxed);
+            MICROS.fetch_add(micros as u64, Relaxed);
+            micros
+        })
+        .unwrap_or(0)
+    }
+    struct Vfs(Box<ffi::sqlite3_vfs>);
+    impl Drop for Vfs {
+        fn drop(&mut self) {
+            // SAFETY: all our handles have already closed.
+            unsafe {
+                ffi::sqlite3_vfs_unregister(self.0.as_mut());
+            }
+        }
+    }
+    struct Db(*mut ffi::sqlite3);
+    impl Drop for Db {
+        fn drop(&mut self) {
+            unsafe {
+                ffi::sqlite3_close(self.0);
+            }
+        }
+    }
+    impl Db {
+        fn open(path: &CString) -> Self {
+            let mut db = ptr::null_mut();
+            let rc = unsafe {
+                ffi::sqlite3_open_v2(
+                    path.as_ptr(),
+                    &mut db,
+                    ffi::SQLITE_OPEN_READWRITE | ffi::SQLITE_OPEN_CREATE,
+                    c"sqlite-observe-schedule-test".as_ptr(),
+                )
+            };
+            let db = Self(db);
+            assert_eq!(rc, ffi::SQLITE_OK);
+            db
+        }
+        fn exec(&self, sql: &str) -> i32 {
+            let sql = CString::new(sql).unwrap();
+            unsafe {
+                ffi::sqlite3_exec(self.0, sql.as_ptr(), None, ptr::null_mut(), ptr::null_mut())
+            }
+        }
+    }
+    let path = std::env::temp_dir().join(format!(
+        "sqlite-observe-retry-{}-{}.db",
+        std::process::id(),
+        NEXT.fetch_add(1, Relaxed)
+    ));
+    let filename = CString::new(path.to_string_lossy().as_bytes()).unwrap();
+    // SAFETY: copy the system VFS's function table and application data. The
+    // registered Box outlives both DB handles and does not replace the system
+    // default. Only our test calls the replacement sleep function.
+    let default = unsafe { ffi::sqlite3_vfs_find(ptr::null()) };
+    assert!(!default.is_null());
+    let mut vfs = Vfs(Box::new(unsafe { *default }));
+    vfs.0.zName = c"sqlite-observe-schedule-test".as_ptr();
+    vfs.0.xSleep = Some(sleep);
+    vfs.0.pNext = ptr::null_mut();
+    assert_eq!(
+        unsafe { ffi::sqlite3_vfs_register(vfs.0.as_mut(), 0) },
+        ffi::SQLITE_OK
+    );
+    let a = Db::open(&filename);
+    let b = Db::open(&filename);
+    assert_eq!(
+        a.exec("PRAGMA journal_mode=WAL; CREATE TABLE t(x); BEGIN IMMEDIATE"),
+        ffi::SQLITE_OK
+    );
+    assert_eq!(
+        unsafe { ffi::sqlite3_busy_timeout(b.0, 15000) },
+        ffi::SQLITE_OK
+    );
+    CALLS.store(0, Relaxed);
+    MICROS.store(0, Relaxed);
+    assert_eq!(b.exec("INSERT INTO t VALUES (1)"), ffi::SQLITE_BUSY);
+    let waits: Vec<_> = (0..)
+        .map(|n| hooks::delay(n, 15000))
+        .take_while(|n| *n > 0)
+        .collect();
+    assert_eq!(CALLS.load(Relaxed), waits.len() as u64);
+    assert_eq!(
+        MICROS.load(Relaxed),
+        u64::from(waits.iter().sum::<u32>()) * 1000
+    );
+    drop(b);
+    drop(a);
+    drop(vfs);
+    std::fs::remove_file(path).unwrap();
 }

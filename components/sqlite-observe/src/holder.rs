@@ -5,6 +5,7 @@ pub struct Holder {
     pub connection: u64,
     pub fingerprint: u64,
     pub start_ns: u64,
+    pub key_index: u64,
 }
 
 #[derive(Default)]
@@ -13,6 +14,7 @@ pub struct Slot {
     connection: AtomicU64,
     fingerprint: AtomicU64,
     start_ns: AtomicU64,
+    key_index: AtomicU64,
 }
 
 impl Slot {
@@ -38,6 +40,7 @@ impl Slot {
             self.connection.store(h.connection, Relaxed);
             self.fingerprint.store(h.fingerprint, Relaxed);
             self.start_ns.store(h.start_ns, Relaxed);
+            self.key_index.store(h.key_index, Relaxed);
         });
     }
 
@@ -47,6 +50,7 @@ impl Slot {
                 self.connection.store(0, Relaxed);
                 self.fingerprint.store(0, Relaxed);
                 self.start_ns.store(0, Relaxed);
+                self.key_index.store(0, Relaxed);
             }
         });
     }
@@ -61,6 +65,7 @@ impl Slot {
                 connection: self.connection.load(Relaxed),
                 fingerprint: self.fingerprint.load(Relaxed),
                 start_ns: self.start_ns.load(Relaxed),
+                key_index: self.key_index.load(Relaxed),
             };
             std::sync::atomic::fence(Acquire);
             if self.seq.load(Relaxed) == s {
@@ -82,11 +87,13 @@ mod tests {
             connection: 1,
             fingerprint: 2,
             start_ns: 3,
+            key_index: 7,
         });
         slot.publish(Holder {
             connection: 4,
             fingerprint: 5,
             start_ns: 6,
+            key_index: 8,
         });
         slot.clear(1);
         assert_eq!(slot.read().connection, 4);
