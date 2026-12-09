@@ -34,6 +34,9 @@ mod automation_worker;
 pub(crate) use mcp_launch::{ManagedResumeProbe, probe_worker_managed_resume};
 mod cleanups;
 mod core_overflow;
+mod deleted_session_cleanup;
+mod runtime_cleanup;
+pub(crate) use runtime_cleanup::execution_namespace_root;
 mod crashed_drain;
 pub mod deletions;
 mod host_ipv4_only;
@@ -491,6 +494,7 @@ struct Broker {
     /// process owner has been stopped and collected. Source worktrees and
     /// branches are retained.
     deleted_session_workspaces: Mutex<HashMap<String, DeletedWorkspace>>,
+    runtime_cleanup: Option<runtime_cleanup::RuntimeCleanup>,
     /// Serializes launch declarations, deletion, reset and artifact cleanup per session.
     /// Cleanup may hold a gate across filesystem I/O so a replacement cannot
     /// start midway without blocking unrelated sessions.
@@ -570,6 +574,7 @@ impl Broker {
             cleanup_retry: Mutex::new((CLEANUP_ATTEMPT_LIMIT, Duration::from_secs(1))),
             incarnations: Mutex::new(None),
             deleted_session_workspaces: Mutex::new(HashMap::new()),
+            runtime_cleanup: None,
             session_lifecycle_gates: Mutex::new(HashMap::new()),
             resetting_sessions: Mutex::new(HashMap::new()),
             departing_cleanup: Arc::new(Mutex::new(HashMap::new())),
@@ -1814,156 +1819,6 @@ impl Broker {
             anyhow::bail!("direct mode has no process-exit proof");
         }
         prepare_transient_unit(&worker_unit_name(&self.args.socket, session_id)).await
-    }
-
-    fn cleanup_deleted_session(
-        self: &Arc<Self>,
-        session_id: &str,
-        command_id: &str,
-    ) -> tokio::task::JoinHandle<()> {
-        let broker = Arc::clone(self);
-        let session_id = session_id.to_owned();
-        let command_id = command_id.to_owned();
-        tokio::spawn(async move {
-            let (attempt_limit, first_delay) = *broker.cleanup_retry.lock();
-            let mut retry_delay = first_delay;
-            let mut failures = 0_usize;
-            loop {
-                let gate = broker.session_lifecycle_gate(&session_id);
-                let _guard = gate.lock().await;
-                let outcome: Result<Option<Vec<PathBuf>>> = async {
-                    let Some(workspace) = broker
-                        .deleted_session_workspaces
-                        .lock()
-                        .get(&session_id)
-                        .cloned()
-                    else {
-                        return Ok(None);
-                    };
-                    if workspace.command_id != command_id {
-                        return Ok(None);
-                    }
-                    if broker.args.spawn_mode != SpawnMode::SystemdUser
-                        && !broker.has_deleted_session_owner_exit_proof()
-                    {
-                        broker.deleted_session_workspaces.lock().remove(&session_id);
-                        tracing::warn!(
-                            session = %session_id,
-                            "preserving deleted session build artifacts because direct mode has no process-exit proof"
-                        );
-                        return Ok(None);
-                    }
-                    if !broker.cancelled_sessions.lock().contains(&session_id)
-                        || broker.sessions.lock().contains_key(&session_id)
-                    {
-                        broker.deleted_session_workspaces.lock().remove(&session_id);
-                        tracing::debug!(
-                            session = %session_id,
-                            "cancelled session became live; preserving build artifacts"
-                        );
-                        return Ok(None);
-                    }
-
-                    let deadline =
-                        tokio::time::Instant::now() + broker.args.worker_ready_timeout;
-                    while broker.launching.lock().contains(&session_id) {
-                        if tokio::time::Instant::now() >= deadline {
-                            anyhow::bail!("worker launch did not settle before cleanup");
-                        }
-                        tokio::time::sleep(Duration::from_millis(100)).await;
-                    }
-
-                    // Production workers are transient user-systemd units. The
-                    // unit disappearing is the owner-exit proof; a broker socket
-                    // disconnect alone is deliberately insufficient.
-                    broker
-                        .confirm_deleted_session_owner_exit(&session_id)
-                        .await?;
-                    broker.workers.lock().remove(&session_id);
-                    let removed = crate::session_workspace::cleanup_build_artifacts(&workspace.workspace)
-                    .await?;
-                    if broker
-                        .deleted_session_workspaces
-                        .lock()
-                        .get(&session_id)
-                        .is_some_and(|current| current.command_id == command_id)
-                    {
-                        broker.deleted_session_workspaces.lock().remove(&session_id);
-                    }
-                    Ok(Some(removed))
-                }
-                .await;
-
-                match outcome {
-                    Ok(None) => return,
-                    Ok(Some(removed)) if removed.is_empty() => {
-                        tracing::debug!(session = %session_id, "deleted session had no marked Cargo targets");
-                        broker.retire_cleanup_continuation(&session_id).await;
-                        return;
-                    }
-                    Ok(Some(removed)) => {
-                        tracing::info!(
-                            session = %session_id,
-                            targets = removed.len(),
-                            "reclaimed deleted session Cargo targets"
-                        );
-                        broker.retire_cleanup_continuation(&session_id).await;
-                        return;
-                    }
-                    Err(error)
-                        if error
-                            .downcast_ref::<crate::session_workspace::CleanupRootChanged>()
-                            .is_some()
-                            || error
-                                .downcast_ref::<crate::session_workspace::CleanupTargetChanged>()
-                                .is_some() =>
-                    {
-                        broker.deleted_session_workspaces.lock().remove(&session_id);
-                        tracing::warn!(session = %session_id, %error,
-                            "preserving artifacts after observed cleanup directory or marker change; retiring cleanup");
-                        broker.retire_cleanup_continuation(&session_id).await;
-                        return;
-                    }
-                    Err(error) => {
-                        failures += 1;
-                        let nominated = broker
-                            .cleanup_continuations
-                            .lock()
-                            .as_ref()
-                            .is_some_and(|store| store.contains(&session_id));
-                        if failures >= attempt_limit && nominated {
-                            // Release the root, target and marker handles. The
-                            // durable nomination observes the root again and
-                            // rescans after the next Machine restart.
-                            let mut workspaces = broker.deleted_session_workspaces.lock();
-                            if workspaces
-                                .get(&session_id)
-                                .is_some_and(|current| current.command_id == command_id)
-                            {
-                                workspaces.remove(&session_id);
-                            }
-                            drop(workspaces);
-                            tracing::warn!(
-                                session = %session_id,
-                                %error,
-                                attempts = failures,
-                                "deleted session cleanup keeps failing; releasing its handles and leaving the durable continuation for the next Machine restart"
-                            );
-                            return;
-                        }
-                        tracing::warn!(
-                            session = %session_id,
-                            %error,
-                            delay_seconds = retry_delay.as_secs(),
-                            "deleted session build-artifact cleanup failed closed; retrying"
-                        );
-                    }
-                }
-                drop(_guard);
-                tokio::time::sleep(retry_delay).await;
-                retry_delay = (retry_delay * 2).min(Duration::from_secs(60));
-            }
-        })
     }
 
     fn account_session_stopped(&self, session: &str) -> bool {
@@ -3539,6 +3394,10 @@ pub async fn run_with_deletion_reader(
     let writer_enabled =
         crate::session_deletion_admission::owner_writer::admitted(&path, &owner.machine_id)
             .context("admitting component Session deletion writer")?;
+    let runtime_cleanup = args
+        .call_context_root
+        .as_ref()
+        .and_then(|root| runtime_cleanup::RuntimeCleanup::new(root, &owner));
     let cleanup_owner = owner.clone();
     let incarnation_owner = owner.clone();
     // Both writers are admitted before any durable namespace is opened, so a
@@ -3604,16 +3463,18 @@ pub async fn run_with_deletion_reader(
     } else {
         None
     };
-    run_broker(
+    run_broker_with_runtime_cleanup(
         args,
         Some(journal),
         continuations,
         Some(incarnations),
+        runtime_cleanup,
         durable_state,
     )
     .await
 }
 
+#[cfg(test)]
 async fn run_broker(
     args: MachineBrokerArgs,
     journal: Option<deletions::Journal>,
@@ -3621,11 +3482,32 @@ async fn run_broker(
     incarnations: Option<incarnations::Store>,
     durable_state: DurableStateView,
 ) -> Result<()> {
+    run_broker_with_runtime_cleanup(
+        args,
+        journal,
+        continuations,
+        incarnations,
+        None,
+        durable_state,
+    )
+    .await
+}
+
+async fn run_broker_with_runtime_cleanup(
+    args: MachineBrokerArgs,
+    journal: Option<deletions::Journal>,
+    continuations: Option<cleanups::Store>,
+    incarnations: Option<incarnations::Store>,
+    runtime_cleanup: Option<runtime_cleanup::RuntimeCleanup>,
+    durable_state: DurableStateView,
+) -> Result<()> {
     let providers = Arc::clone(&args.provider_store);
     let account_stops = tokio::task::spawn_blocking(move || providers.account_stops())
         .await
         .context("joining account stop recovery read")??;
-    let broker = Arc::new(Broker::new(args));
+    let mut broker = Broker::new(args);
+    broker.runtime_cleanup = runtime_cleanup;
+    let broker = Arc::new(broker);
     if let Some(host_ipv4_only) = broker.args.host_ipv4_only_egress.as_ref() {
         match host_ipv4_only::verify_host_cgroup_ipv4_only(host_ipv4_only).await {
             Ok(slice_unit) => {
@@ -3655,6 +3537,7 @@ async fn run_broker(
         broker.attach_cleanup_continuations(store);
         broker.resume_cleanup_continuations();
     }
+    broker.resume_deleted_runtime_cleanup();
     let listener = match inherited_systemd_listener()? {
         Some(listener) => {
             tracing::info!(socket = %broker.args.socket.display(), "cowboy Machine broker using systemd socket");
