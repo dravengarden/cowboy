@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useRef } from "react";
+import { createContext, useContext, useState, useRef, useMemo } from "react";
 import { useComposerQueue } from "../../composer/useComposerDraftController";
 import { markDesktopUpdateSwapping } from "../../app/AppWorkspacePrimitives";
 import type { ClientUpdateMode } from "../../clientUpdatePreferences";
@@ -55,13 +55,102 @@ export function useStageResilience(
     },
   );
   const sync = useSyncStatus();
-  const input: ShellActionInputs = {
-    ...account,
-    ...(update ? { update: { update } } : {}),
-    ...(sync.phase !== "live" && sync.phase !== "fenced" ? { retrySync: retrySyncNow } : {}),
-    fenced: sync.phase === "fenced",
-  };
-  return input;
+  return useResilienceSnapshot(account, update, sync.phase, session?.id);
+}
+
+// The lower-level controllers recreate their presentation wrappers. The
+// shell publishes only visible facts and stable actions, not those wrappers.
+function useResilienceSnapshot(
+  account: ReturnType<typeof useDesktopAccountRecoveryController>,
+  update: ReturnType<typeof useDesktopWebUpdateController>,
+  phase: ReturnType<typeof useSyncStatus>["phase"],
+  sessionId: string | undefined,
+): ShellActionInputs {
+  const latest = useRef({ account, update, sessionId });
+  latest.current = { account, update, sessionId };
+  const recovery = account.account?.recovery;
+  const uncertain = account.uncertain;
+  const updateValue = useMemo(
+    () =>
+      update && {
+        ...update,
+        reload: () => {
+          if (latest.current.update?.version === update.version) latest.current.update.reload();
+        },
+        ...(update.pause
+          ? {
+              pause: () => {
+                if (latest.current.update?.version === update.version)
+                  latest.current.update.pause?.();
+              },
+            }
+          : {}),
+      },
+    [
+      update?.phase,
+      update?.version,
+      update?.seconds,
+      update?.progress,
+      update?.requested,
+      update?.paused,
+      Boolean(update?.pause),
+    ],
+  );
+  const accountValue = useMemo(() => {
+    if (!recovery) return undefined;
+    const current = () => {
+      const next = latest.current.account.account?.recovery;
+      return latest.current.sessionId === sessionId &&
+        next?.kind === recovery.kind &&
+        next.account === recovery.account &&
+        next.detail === recovery.detail
+        ? next
+        : undefined;
+    };
+    return {
+      recovery: {
+        ...recovery,
+        manage: () => current()?.manage(),
+        ...(recovery.refresh ? { refresh: () => current()?.refresh?.() } : {}),
+        ...(recovery.acknowledge ? { acknowledge: () => current()?.acknowledge?.() } : {}),
+      },
+    };
+  }, [
+    sessionId,
+    recovery?.kind,
+    recovery?.account,
+    recovery?.detail,
+    recovery?.mark,
+    Boolean(recovery?.refresh),
+    Boolean(recovery?.acknowledge),
+  ]);
+  const uncertainValue = useMemo(
+    () =>
+      uncertain && {
+        ...uncertain,
+        dismiss: () => latest.current.account.uncertain?.dismiss(),
+        confirm: (effect: typeof uncertain.captured) =>
+          latest.current.account.uncertain?.confirm(effect),
+      },
+    [
+      uncertain?.captured,
+      uncertain?.current?.session,
+      uncertain?.current?.method,
+      uncertain?.current?.sequence,
+      uncertain?.saving,
+      uncertain?.error,
+    ],
+  );
+  return useMemo(
+    () => ({
+      ...(accountValue ? { account: accountValue } : {}),
+      ...(uncertainValue ? { uncertain: uncertainValue } : {}),
+      ...(updateValue ? { update: { update: updateValue } } : {}),
+      ...(phase !== "live" && phase !== "fenced" ? { retrySync: retrySyncNow } : {}),
+      fenced: phase === "fenced",
+    }),
+    [accountValue, uncertainValue, updateValue, phase],
+  );
 }
 
 /** One row owns its own delivery actions. No actions are inferred from the

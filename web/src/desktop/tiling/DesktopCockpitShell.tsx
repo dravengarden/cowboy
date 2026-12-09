@@ -1,7 +1,7 @@
 import { NativeReleaseUpdatePrompt } from "@cowboy/app-shell";
 import { Box, Stack } from "@mui/material";
 import { FullscreenExitOutlined } from "@mui/icons-material";
-import { Suspense, type ComponentProps, type ReactNode } from "react";
+import { Suspense, useCallback, useMemo, type ComponentProps, type ReactNode } from "react";
 import type {
   useAppDraftAndLayout,
   useAppDesktopTabsAndVisits,
@@ -52,6 +52,7 @@ function AgentsHost({ parent, children }: { parent: string | undefined; children
 }
 
 function CockpitTopBar({ layout, nav, ui }: ShellProps) {
+  const openSettings = useCallback(() => ui.openSettings("settings"), [ui.openSettings]);
   return (
     <AppCockpitTopBar
       sessions={layout.sessions}
@@ -60,7 +61,7 @@ function CockpitTopBar({ layout, nav, ui }: ShellProps) {
       workspaceItemKey={nav.workspaceItemKey}
       desktopTabItems={nav.desktopTabItems}
       desktopVisitKeys={nav.desktopVisitKeys}
-      onOpenSettings={() => ui.openSettings("settings")}
+      onOpenSettings={openSettings}
     />
   );
 }
@@ -128,16 +129,22 @@ function ResilienceRail() {
 function CockpitContent(props: ShellProps) {
   const { layout, ui, nav, listProps, dialogs } = props;
   const shell = useStageResilience(layout.clientUpdateSettings, ui.openSettings);
-  const navigator = { ...listProps, sessions: nav.sessionsForView, desktop: true };
+  const navigator = useMemo(
+    () => ({ ...listProps, sessions: nav.sessionsForView, desktop: true }),
+    [listProps, nav.sessionsForView],
+  );
+  const openSettings = useCallback(() => ui.openSettings("settings"), [ui.openSettings]);
+  const rename = useMemo(() => {
+    const active = nav.active;
+    return active && !layout.draftRoute.id ? () => ui.setPendingRename(active) : undefined;
+  }, [nav.active, layout.draftRoute.id, ui.setPendingRename]);
   return (
     <ShellActionContext.Provider value={shell}>
       <DesktopCockpitCommands
         onNewSession={layout.openNewSession}
-        onOpenSettings={() => ui.openSettings("settings")}
+        onOpenSettings={openSettings}
         recent={nav.desktopRecent}
-        onRenameSession={
-          nav.active && !layout.draftRoute.id ? () => ui.setPendingRename(nav.active) : undefined
-        }
+        onRenameSession={rename}
       >
         <DesktopPriorSendDecisionHost />
         <NativeReleaseUpdatePrompt

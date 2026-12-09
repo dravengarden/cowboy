@@ -78,6 +78,34 @@ export function useStageDetach(stage: DesktopStageController) {
 
 const noClearedAgents = new Map<string, string>();
 
+// The sessions map also changes for unrelated workspace activity. Retain
+// the roster if its visible facts and task identities did not change.
+export function sameAgentRoster(previous: readonly StageAgent[], next: readonly StageAgent[]) {
+  return (
+    previous.length === next.length &&
+    previous.every((a, i) => {
+      const b = next[i]!;
+      return (
+        a.key === b.key &&
+        a.title === b.title &&
+        a.detail === b.detail &&
+        a.section === b.section &&
+        a.state === b.state &&
+        a.glyphStatus === b.glyphStatus &&
+        a.sessionId === b.sessionId &&
+        a.task === b.task &&
+        a.detailTask === b.detailTask &&
+        a.detailPrefix === b.detailPrefix &&
+        a.finishedMarker === b.finishedMarker &&
+        a.surface.kind === b.surface.kind &&
+        a.surface.sessionId === b.surface.sessionId &&
+        (a.surface.kind === "session" ||
+          (b.surface.kind !== "session" && a.surface.itemId === b.surface.itemId))
+      );
+    })
+  );
+}
+
 export function useAgentsGroupController(parentId: string) {
   const stage = useDesktopStage();
   const attention = useDesktopAttention();
@@ -98,18 +126,14 @@ export function useAgentsGroupController(parentId: string) {
   const authoritative = useStoreSelector(
     (state) => state.connected && state.sessionsSource === "live",
   );
-  const all = useMemo(
-    () =>
-      projectAgents(
-        parentId,
-        sessions,
-        background.tasks,
-        callIds,
-        authoritative,
-        null,
-      ),
+  const projected = useMemo(
+    () => projectAgents(parentId, sessions, background.tasks, callIds, authoritative, null),
     [parentId, sessions, background.tasks, callIds, authoritative],
   );
+  const roster = useRef(projected);
+  if (roster.current !== projected && !sameAgentRoster(roster.current, projected))
+    roster.current = projected;
+  const all = roster.current;
   const cleared = clearedByParent.get(parentId) ?? noClearedAgents;
   useEffect(() => {
     const resumed = all.filter(

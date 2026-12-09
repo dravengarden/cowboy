@@ -235,34 +235,46 @@ function recoverPrependJump(
 }
 
 export function checkLayoutPrepend(
-  refs: PrependJumpRefs, previous: readonly Envelope[], next: readonly Envelope[],
+  refs: PrependJumpRefs,
+  previous: readonly Envelope[],
+  next: readonly Envelope[],
   ctx: TranscriptScrollContext,
-): void {
+): boolean {
   const el = refs.parentRef.current;
-  if (!el) return;
+  if (!el) return false;
   if (refs.stick.current || refs.viewportRestoreActiveRef.current) {
     refs.prependJumpGuardRef.current = null;
     refs.lastLayoutGeometryRef.current = null;
-    return;
+    return false;
   }
+  if (!isTimelineHistoryPrepend(previous, next)) return false;
   const prev = refs.lastLayoutGeometryRef.current;
-  const geom = { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight };
-  if (prev && isTimelineHistoryPrepend(previous, next)) {
+  const geom = {
+    scrollTop: el.scrollTop,
+    scrollHeight: el.scrollHeight,
+    clientHeight: el.clientHeight,
+  };
+  if (prev) {
     const addedHeight = geom.scrollHeight - prev.scrollHeight;
     if (addedHeight > 1) {
       const now = performance.now();
       const pending = refs.prependJumpGuardRef.current;
-      const pages = pending && pending.expiresAt >= now
-        ? [...(pending.pageHeights ?? [pending.addedHeight]), addedHeight] : [addedHeight];
+      const pages =
+        pending && pending.expiresAt >= now
+          ? [...(pending.pageHeights ?? [pending.addedHeight]), addedHeight]
+          : [addedHeight];
       refs.prependJumpGuardRef.current = {
         addedHeight: pages.reduce((sum, height) => sum + height, 0),
         pageHeights: pages,
-        preScrollTop: prev.scrollTop, preClientHeight: prev.clientHeight, expiresAt: now + 500,
+        preScrollTop: prev.scrollTop,
+        preClientHeight: prev.clientHeight,
+        expiresAt: now + 500,
       };
       recoverPendingPrepend(el, refs, prev, geom, ctx, "layout");
     }
   }
   refs.lastLayoutGeometryRef.current = { ...geom, scrollTop: el.scrollTop };
+  return true;
 }
 
 // Pages can commit before WebKit delivers the previous layout's scroll event.
