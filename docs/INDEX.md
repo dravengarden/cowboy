@@ -388,6 +388,7 @@ primary phone/desktop product path.
 ### Telemetry notes
 
 - [`client-opentelemetry.md`](client-opentelemetry.md) — Client OpenTelemetry
+- [`frontend-performance-budgets.md`](frontend-performance-budgets.md) — Normative frontend performance budgets, deterministic count invariants, zero-overhead Clio auto-rotation contract, and phased enforcement plan
 - [`machine-telemetry-writer-preflight.md`](machine-telemetry-writer-preflight.md) — Machine telemetry writer-policy preflight
 - [`resolved-telemetry-ports.md`](resolved-telemetry-ports.md) — Finite live telemetry resolution
 - [`telemetry-background-policy.md`](telemetry-background-policy.md) — Explicit managed background export policy
