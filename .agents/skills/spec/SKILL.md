@@ -6,9 +6,13 @@ description: Right-size specification work, discover living requirements, draft 
 # Spec-driven development
 
 English Markdown in Git is always the sole source of truth. Users may read
-Chinese translations and annotate in Chinese; map feedback against canonical
+translations or annotate in other languages; map feedback against canonical
 English quotes and write all edits in English. Do not maintain translated
 spec copies or mirror live agent task state.
+
+Use `vasco version --format=json` (`paths.examples`) for built-in spec examples.
+Optionally consult user-named reference repos (tracked blobs at a recorded SHA only).
+Follow `paths.conventions` / `exemplars.md`; if paths are absent, never scan arbitrary directories.
 
 ## Triage before editing
 

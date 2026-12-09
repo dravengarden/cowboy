@@ -6,9 +6,13 @@ description: Safely onboard an existing repository to Vasco SDD by auditing exis
 # Adopt and migrate a repository to Vasco SDD
 
 Use this skill for brownfield adoption: onboarding an existing repository
-with legacy `docs/`, `work-items/`, or undocumented code into Vasco SDD
+with legacy `docs/` or undocumented code into Vasco SDD
 (`specs/`). Once a module's Living Specs exist, use the `spec` skill for
 day-to-day changes.
+
+Use `vasco version --format=json` (`paths.examples`) for built-in spec examples.
+Optionally consult user-named reference repos (tracked blobs at a recorded SHA only).
+Follow `paths.conventions` / `exemplars.md`; if paths are absent, never scan arbitrary directories.
 
 ## Vasco safety invariants
 
@@ -16,7 +20,7 @@ day-to-day changes.
   worktree from freshly fetched `origin/main`. Land each stage and migration
   batch as an independent, clean, revertible commit—never one mega-commit.
 - **Additive coexistence (dual-format safe):** never break existing `docs/`,
-  `work-items/`, `vasco.config.ts`, or repository CI gates while migrating.
+  `vasco.config.ts`, or repository CI gates while migrating.
   Stopping mid-migration must leave the repository green and consistent.
 - **English source of truth:** write all Living Specs and ADRs in English.
   Never commit translated copies to Git.
@@ -26,7 +30,7 @@ day-to-day changes.
   surface the conflict to the user ("doc drift" vs "real bug") instead of
   guessing.
 - **No silent deletion or anchor fabrication:** never delete legacy docs or
-  active `work-items/` without explicit user approval, and never invent
+  active change packages without explicit user approval, and never invent
   `Verified-by:` anchors for untested requirements.
 
 ## Stage 0 — Pre-flight and scaffold
@@ -48,7 +52,7 @@ day-to-day changes.
 
 ## Stage 1 — Read-only inventory and triage (Approval gate 1)
 
-Inspect existing `docs/`, `work-items/`, source modules, and tests without
+Inspect existing `docs/`, source modules, and tests without
 editing them, then present a concise migration plan for explicit user
 approval:
 
@@ -64,7 +68,7 @@ approval:
 Include in the plan:
 - Proposed `specs/vasco-spec.ts` `areas` and target Living Spec file paths.
 - Legacy requirement IDs or anchors that must remain searchable as aliases
-  (for example `CR-0..CR-13`).
+  (for example `RFC-001`).
 - Ordered small batches (1–2 high-value modules per batch).
 
 Do not draft Living Specs or alter existing docs until the user approves the
@@ -86,8 +90,7 @@ Execute one approved batch (1–2 modules) at a time:
      Leave genuinely untested requirements unanchored so `vasco spec audit`
      reports real coverage gaps accurately.
 3. Run `vasco spec check` and the repository's verification gate.
-4. Present the batch for user review (using read-only Spec Review / bilingual
-   comparison when available) and incorporate feedback before committing.
+4. Present the batch for user review (using read-only review when available) and incorporate feedback before committing.
 
 ## Stage 3 — Legacy source cutover (Approval gate 2)
 
@@ -97,8 +100,6 @@ Eliminate dual sources of truth safely after each batch is committed:
   explicit user approval whether each migrated doc becomes a thin pointer
   to its canonical `specs/<path>` (preserving existing links and doc index
   checks) or is removed.
-- Keep active legacy `work-items/` valid (`work-item validate`) until they
-  finish naturally or are explicitly converted into `specs/changes/chg-.../`.
 - Update `specs/README.md` and `docs/INDEX.md` (if present) and verify all
   repository checks stay green.
 
