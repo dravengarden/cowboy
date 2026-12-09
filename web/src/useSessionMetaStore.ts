@@ -38,7 +38,7 @@ export function useSessionModelOption(sessionId: string | undefined): string | u
 }
 
 export function useSessionByIdFromList(sessionId: string): SessionMeta | undefined {
-  return useStoreSelector((state) => state.sessions.find((item) => item.id === sessionId));
+  return useStoreSelector((state) => state.sessionsById.get(sessionId));
 }
 
 export function useSessionById(sessionId: string): SessionMeta | undefined {
@@ -133,7 +133,7 @@ export function useRecoverableLiveWorker(sessionId: string): boolean {
     (snapshot) =>
       snapshot.connected &&
       snapshot.sessionsSource === "live" &&
-      snapshot.sessions.find((candidate) => candidate.id === sessionId)?.recoverable_live_worker ===
+      snapshot.sessionsById.get(sessionId)?.recoverable_live_worker ===
         true,
   );
 }

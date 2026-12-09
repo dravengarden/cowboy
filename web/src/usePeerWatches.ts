@@ -1,6 +1,6 @@
 import { reconcileWatchAttention } from "./backgroundTaskSummaries";
 import { useCallApprovalSessionIds } from "./callApproval";
-import { effectiveSessionFolder } from "./sessionFolders";
+import { effectiveSessionFolder, projectFolderIndex } from "./sessionFolders";
 import { groupSessionChildren } from "./sessions/sessionChildGroups";
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import {
@@ -9,7 +9,7 @@ import {
   readPeerWatchSnapshot,
 } from "./api/peerWatchesApi";
 import { peerWatchReads } from "./peerWatchReads";
-import type { SessionAwaiting } from "./protocol";
+import type { SessionAwaiting, SessionMeta } from "./protocol";
 import { type State, useConnected, useStoreSelector } from "./store";
 
 const EMPTY: readonly PeerWatch[] = [];
@@ -68,20 +68,48 @@ function listen(sessionId: string, listener: () => void): () => void {
   };
 }
 
+const childrenCache = new WeakMap<
+  readonly SessionMeta[],
+  WeakMap<State["sessionFolders"], Map<string, SessionMeta[]>>
+>();
+
+function peerChildren(state: State): Map<string, SessionMeta[]> {
+  let byFolders = childrenCache.get(state.sessions);
+  if (!byFolders) {
+    byFolders = new WeakMap();
+    childrenCache.set(state.sessions, byFolders);
+  }
+  const cached = byFolders.get(state.sessionFolders);
+  if (cached) return cached;
+  const projects = projectFolderIndex(state.sessionFolders);
+  const folders = new Map(
+    state.sessions.map((session) => [
+      session.id,
+      effectiveSessionFolder(session, state.sessionFolders, projects),
+    ]),
+  );
+  const { childrenByParent } = groupSessionChildren(state.sessions, folders);
+  byFolders.set(state.sessionFolders, childrenByParent);
+  return childrenByParent;
+}
+
+let parsedCalls: { key: string; ids: ReadonlySet<string> } | undefined;
+
+function callIdSet(calls: string): ReadonlySet<string> {
+  if (parsedCalls?.key !== calls) {
+    parsedCalls = { key: calls, ids: new Set<string>(JSON.parse(calls)) };
+  }
+  return parsedCalls.ids;
+}
+
 export function peerWatchSignature(
   state: State,
   sessionId: string,
   calls: string,
   watches: readonly PeerWatch[],
 ): string {
-  const folders = new Map(
-    state.sessions.map((session) => [
-      session.id,
-      effectiveSessionFolder(session, state.sessionFolders),
-    ]),
-  );
-  const { childrenByParent } = groupSessionChildren(state.sessions, folders);
-  const callIds = new Set<string>(JSON.parse(calls) as string[]);
+  const childrenByParent = peerChildren(state);
+  const callIds = callIdSet(calls);
   const ids = new Set([
     ...(childrenByParent.get(sessionId) ?? []).map((child) => child.id),
     ...watches.map((watch) => watch.target),
@@ -134,7 +162,7 @@ export function usePeerWatches(sessionId: string): readonly PeerWatch[] {
   );
   return useMemo(() => {
     if (!targets || !watches.length) return watches;
-    const ids = new Set<string>(JSON.parse(calls));
+    const ids = callIdSet(calls);
     const reconciled = watches.map((watch, index) =>
       reconcileWatchAttention(watch, targets[index], true, ids),
     );

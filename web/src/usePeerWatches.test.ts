@@ -70,3 +70,32 @@ test("only live metadata reconciles stale watch waits; offline remains offline",
   assert.equal(summary?.group, "active");
   assert.equal(summary?.chip, "Running");
 });
+
+test("child grouping is reused for both snapshot identities and rebuilt when either changes", () => {
+  const parent: SessionMeta = { id: "parent", title: "parent", provider: "codex", cwd: "/", status: "busy" };
+  const child: SessionMeta = { ...parent, id: "child", parent_session_id: parent.id };
+  let scans = 0;
+  const sessions = [parent, child];
+  Object.defineProperty(sessions, "map", {
+    get() {
+      scans++;
+      return Array.prototype.map;
+    },
+  });
+  const state = {
+    sessions,
+    sessionsById: new Map([[parent.id, parent], [child.id, child]]),
+    sessionFolders: { folders: [], placement: {} },
+  } as State;
+  const signature = (snapshot: State) => peerWatchSignature(snapshot, parent.id, "[]", []);
+  const before = signature(state);
+  assert.equal(scans, 1);
+  assert.equal(signature({ ...state }), before);
+  assert.equal(scans, 1);
+  assert.equal(signature({ ...state, sessionFolders: { ...state.sessionFolders } }), before);
+  assert.equal(scans, 2);
+  const detached = { ...child, sidebar_detached: true };
+  assert.equal(signature({ ...state, sessions: [parent, detached] }), "[]");
+  assert.equal(signature(state), before);
+  assert.equal(scans, 2);
+});

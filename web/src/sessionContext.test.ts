@@ -9,6 +9,7 @@ import {
   loadSessionContext,
   requireCurrentAgentContext,
   saveSessionContext,
+  subscribeSessionContext,
   sendWithContext,
   withoutAgentSwitch,
   type SessionContext,
@@ -367,4 +368,48 @@ test("only clean announced context bypasses send revalidation", async () => {
       evictSessionContext(id);
     }
   }
+});
+
+test("context subscribers share listeners and receive only relevant announcements", () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const target = new EventTarget();
+  const adds: string[] = [];
+  const removes: string[] = [];
+  const add = target.addEventListener.bind(target);
+  const remove = target.removeEventListener.bind(target);
+  target.addEventListener = (type, listener, options) => {
+    adds.push(type);
+    add(type, listener, options);
+  };
+  target.removeEventListener = (type, listener, options) => {
+    removes.push(type);
+    remove(type, listener, options);
+  };
+  Object.defineProperty(globalThis, "window", { configurable: true, value: target });
+  const received: string[] = [];
+  const dispose = [
+    subscribeSessionContext("a", () => received.push("a"), true),
+    subscribeSessionContext("b", () => received.push("b"), true),
+    subscribeSessionContext("a", () => received.push("read")),
+  ];
+  try {
+    expect(adds).toEqual([CONTEXT_CHANGED, PREFERENCES_CHANGED]);
+    target.dispatchEvent(new CustomEvent(CONTEXT_CHANGED, { detail: "a" }));
+    expect(received.splice(0)).toEqual(["a", "read"]);
+    target.dispatchEvent(new CustomEvent(CONTEXT_CHANGED, { detail: "missing" }));
+    expect(received).toEqual([]);
+    target.dispatchEvent(new CustomEvent(CONTEXT_CHANGED, { detail: null }));
+    expect(received.splice(0)).toEqual(["a", "read", "b"]);
+    target.dispatchEvent(new Event(PREFERENCES_CHANGED));
+    expect(received.splice(0)).toEqual(["a", "b"]);
+    dispose[0]?.();
+    expect(removes).toEqual([]);
+    target.dispatchEvent(new CustomEvent(CONTEXT_CHANGED, { detail: "a" }));
+    expect(received).toEqual(["read"]);
+  } finally {
+    for (const unsubscribe of dispose) unsubscribe();
+    if (original) Object.defineProperty(globalThis, "window", original);
+    else Reflect.deleteProperty(globalThis, "window");
+  }
+  expect(removes).toEqual([CONTEXT_CHANGED, PREFERENCES_CHANGED]);
 });

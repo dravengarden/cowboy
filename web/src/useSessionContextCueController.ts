@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
-import { PREFERENCES_CHANGED } from "./aboutPreferences";
 import {
-  CONTEXT_CHANGED,
+  subscribeSessionContext,
   contextConfigured,
   type SessionContext,
   useSessionContext,
@@ -18,31 +17,26 @@ export function useAnnouncedSessionContext(
   useEffect(() => {
     setKnown(contextConfigured(sessionId));
     const check = () => setKnown(contextConfigured(sessionId));
-    window.addEventListener(CONTEXT_CHANGED, check);
-    window.addEventListener(PREFERENCES_CHANGED, check);
-    return () => {
-      window.removeEventListener(CONTEXT_CHANGED, check);
-      window.removeEventListener(PREFERENCES_CHANGED, check);
-    };
+    return subscribeSessionContext(sessionId, check, true);
   }, [sessionId]);
   return useSessionContext(sessionId, known || linked, false).data;
 }
 
 export function useSessionCueStoreState(sessionId: string) {
   const session = useStoreSelector((state) =>
-    state.sessions.find((entry) => entry.id === sessionId),
+    state.sessionsById.get(sessionId),
   );
   const machines = useStoreSelector((state) => state.machines);
   return { session, machines };
 }
 
 export function useSessionEntry(sessionId: string) {
-  return useStoreSelector((state) => state.sessions.find((entry) => entry.id === sessionId));
+  return useStoreSelector((state) => state.sessionsById.get(sessionId));
 }
 
 export function useSessionOrTrashedEntry(sessionId: string) {
   const session = useStoreSelector((state) =>
-    state.sessions.find((entry) => entry.id === sessionId),
+    state.sessionsById.get(sessionId),
   );
   const trashedSession = useStoreSelector((state) =>
     state.trashedSessions.find((entry) => entry.id === sessionId),
@@ -53,7 +47,7 @@ export function useSessionOrTrashedEntry(sessionId: string) {
 /** Announcements are per tab; after a reload the synced marks say to read. */
 export function useSessionLinks(sessionId: string): SessionLinkRow[] {
   const session = useStoreSelector((state) =>
-    state.sessions.find((entry) => entry.id === sessionId),
+    state.sessionsById.get(sessionId),
   );
   const context = useAnnouncedSessionContext(
     sessionId,

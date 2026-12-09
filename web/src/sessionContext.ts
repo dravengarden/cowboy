@@ -209,6 +209,53 @@ globalThis.addEventListener?.(PREFERENCES_CHANGED, (event) => {
 });
 export const CONTEXT_CHANGED = "cowboy:session-context-changed";
 
+// The permanent preference handler above maintains the cache even when no
+// view is mounted. These listeners exist only for mounted consumers.
+const contextSubscribers = new Map<string, Set<() => void>>();
+const preferenceSubscribers = new Set<() => void>();
+
+function notifyContext(event: Event): void {
+  const id = (event as CustomEvent<string | null>).detail;
+  if (id === null) {
+    for (const listeners of contextSubscribers.values()) {
+      for (const listener of listeners) listener();
+    }
+  } else {
+    for (const listener of contextSubscribers.get(id) ?? []) listener();
+  }
+}
+
+function notifyPreferences(): void {
+  for (const listener of preferenceSubscribers) listener();
+}
+
+export function subscribeSessionContext(
+  id: string,
+  listener: () => void,
+  preferences = false,
+): () => void {
+  if (typeof window === "undefined") return () => {};
+  if (contextSubscribers.size === 0) {
+    window.addEventListener(CONTEXT_CHANGED, notifyContext);
+    window.addEventListener(PREFERENCES_CHANGED, notifyPreferences);
+  }
+  const listeners = contextSubscribers.get(id) ?? new Set();
+  // Each subscription owns its own registration, even for equal callbacks.
+  const notify = () => listener();
+  listeners.add(notify);
+  contextSubscribers.set(id, listeners);
+  if (preferences) preferenceSubscribers.add(notify);
+  return () => {
+    if (!listeners.delete(notify)) return;
+    preferenceSubscribers.delete(notify);
+    if (listeners.size === 0) contextSubscribers.delete(id);
+    if (contextSubscribers.size === 0) {
+      window.removeEventListener(CONTEXT_CHANGED, notifyContext);
+      window.removeEventListener(PREFERENCES_CHANGED, notifyPreferences);
+    }
+  };
+}
+
 class ContextHttpError extends Error {}
 async function json<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, {
@@ -425,10 +472,6 @@ export function useSessionContext(id: string, active = true, refreshOnFocus = tr
       invalidateRead(id);
       apply(loadSessionContext(id));
     };
-    const local = (event: Event) => {
-      const target = (event as CustomEvent<string | null>).detail;
-      if (target === null || target === id) refresh();
-    };
     const onFocus = () => {
       // Sessions with server-pushed preference announcements recover via
       // PREFERENCES_CHANGED on reconnect; ownerless sessions (product auth off)
@@ -436,11 +479,11 @@ export function useSessionContext(id: string, active = true, refreshOnFocus = tr
       if (refreshOnFocus || !announcedRevisions.has(id)) refreshFresh();
     };
     refresh();
-    window.addEventListener(CONTEXT_CHANGED, local);
+    const unsubscribe = subscribeSessionContext(id, refresh);
     window.addEventListener("focus", onFocus);
     return () => {
       alive = false;
-      window.removeEventListener(CONTEXT_CHANGED, local);
+      unsubscribe();
       window.removeEventListener("focus", onFocus);
     };
   }, [id, active, refreshOnFocus]);
