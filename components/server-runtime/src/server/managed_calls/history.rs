@@ -386,7 +386,7 @@ pub async fn documents(
             .map(|info| info.meta.title)
             .unwrap_or_default();
         let mut text = format!(
-            "# Cowboy session {} — {}\n# Records [after {}, before {}). One record per `[seq] kind:` line; indented lines continue it.\n",
+            "# Matrix session {} — {}\n# Records [after {}, before {}). One record per `[seq] kind:` line; indented lines continue it.\n",
             scope.session_id,
             clipped(&title, 200).replace(['\n', '\r'], " "),
             scope

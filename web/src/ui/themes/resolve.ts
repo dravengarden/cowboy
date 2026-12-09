@@ -61,7 +61,16 @@ function chrome(
   def: ThemeDefinition,
 ): Omit<
   ThemeTokens,
-  "status" | "diff" | "editor" | "syntax" | "terminal" | "scrollbar" | "chart" | "keycap" | "shadow"
+  | "status"
+  | "thought"
+  | "diff"
+  | "editor"
+  | "syntax"
+  | "terminal"
+  | "scrollbar"
+  | "chart"
+  | "keycap"
+  | "shadow"
 > {
   const p = def.palette;
   const dark = def.appearance === "dark";
@@ -185,6 +194,36 @@ function statusTokens(def: ThemeDefinition): ThemeTokens["status"] {
       ];
     }),
   ) as ThemeTokens["status"];
+}
+
+/** Reasoning surfaces (ThoughtCard wash, bottom-edge sweep, bulb, streaming
+ * text shimmer) follow the theme's own `thought` hue, never `status.info`. */
+function thoughtTokens(def: ThemeDefinition): ThemeTokens["thought"] {
+  const p = def.palette;
+  const dark = def.appearance === "dark";
+  const solid = p.thought;
+  const bg = withAlpha(solid, dark ? 0.15 : 0.12);
+  const surfaces = [
+    p.panel,
+    p.elevated,
+    onSurface(bg, p.panel),
+    onSurface(bg, p.elevated),
+  ];
+  const fg = ensureContrastOn(solid, surfaces, 4.5);
+  // The shimmer crest is a luminous step of the same hue (OKLCH lightness
+  // only): lifted on dark themes, deepened on light ones, still legible.
+  const base = srgbToOklch(parseColor(fg));
+  const shimmer = ensureContrastOn(
+    formatColor(
+      oklchToSrgb({
+        ...base,
+        l: dark ? Math.min(base.l + 0.08, 0.94) : Math.max(base.l - 0.07, 0.2),
+      }),
+    ),
+    surfaces,
+    4.5,
+  );
+  return { solid, fg, bg, border: withAlpha(solid, dark ? 0.36 : 0.28), shimmer };
 }
 
 function diffTokens(def: ThemeDefinition): ThemeTokens["diff"] {
@@ -367,6 +406,7 @@ export function resolveTheme(def: ThemeDefinition): ResolvedTheme {
   const derived: ThemeTokens = {
     ...ui,
     status: statusTokens(def),
+    thought: thoughtTokens(def),
     diff: diffTokens(def),
     ...codeTokens(def, ui),
     chart: chartTokens(def, ui),
@@ -412,6 +452,12 @@ export function checkContrast(theme: ResolvedTheme): Violation[] {
     for (const status of STATUS_KEYS) {
       check(`status.${status}.fg`, surface, 4.5);
       check(`status.${status}.fg`, `status.${status}.bg`, 4.5, surface);
+    }
+  }
+  for (const surface of ["surface.panel", "surface.elevated"] as const) {
+    for (const fg of ["thought.fg", "thought.shimmer"] as const) {
+      check(fg, surface, 4.5);
+      check(fg, "thought.bg", 4.5, surface);
     }
   }
   check("accent.onSolid", "accent.solid", 4.5);

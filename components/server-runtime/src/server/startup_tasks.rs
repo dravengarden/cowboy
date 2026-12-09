@@ -289,7 +289,7 @@ pub fn spawn_dispatcher(
         if *dispatcher_exit_state.borrow() {
             tracing::info!("dispatcher stopped after shutdown");
         } else {
-            tracing::error!("dispatcher exited while Cowboy was still serving");
+            tracing::error!("dispatcher exited while Matrix was still serving");
         }
     })
 }

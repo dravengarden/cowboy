@@ -73,10 +73,8 @@ pub fn call_notice(record: &Record) -> String {
         .and_then(input_hint)
         .map(|hint| format!(" No agent ran: {hint}, then start a new call."))
         .unwrap_or_default();
-    // [Cowboy] is a retained notice envelope understood by older clients.
-    // The actionable instructions inside it use the new control-plane name.
     let mut notice = format!(
-        "[Cowboy] Managed call {}{title} finished: {}{error}. Read it with matrix_read: \
+        "[Matrix] Managed call {}{title} finished: {}{error}. Read it with matrix_read: \
          matrix.calls.result(\"{}\",{{offset:0,chars:12000}}). A running, failed or partial \
          review is never evidence of a clean review.{hint}",
         record.call_id,
@@ -152,7 +150,7 @@ mod tests {
     fn completion_preserves_the_legacy_envelope_and_names_matrix_tools() {
         let call = failed_call(CallError::new("review_incomplete", None));
         let notice = call_notice(&call);
-        assert!(notice.starts_with("[Cowboy] Managed call call-1"));
+        assert!(notice.starts_with("[Matrix] Managed call call-1"));
         assert!(notice.contains("matrix_read: matrix.calls.result(\"call-1\""));
     }
 }

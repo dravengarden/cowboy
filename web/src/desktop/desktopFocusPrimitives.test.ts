@@ -12,6 +12,7 @@ import {
 } from "../ui/primitives/focusStyles";
 import { UI_RADIUS } from "../ui/tokens/designTokens";
 import {
+  TRANSCRIPT_INLINE_FOCUS_SURFACE_SX,
   desktopAuxRegionFocusBg,
   desktopControlFocusRing,
   desktopFocusEdgeColor,
@@ -418,4 +419,27 @@ test("desktopFocusResolution resolves visible sub-regions and remembers last foc
       else Reflect.deleteProperty(globalThis, name);
     });
   }
+});
+
+
+test("Desktop transcript cards use the six-pixel control radius", async () => {
+  expect(UI_RADIUS.control).toBe(6);
+  const radius = 'borderRadius: `${UI_RADIUS.control}px`';
+  const origin = await readFile(new URL("../PromptOriginNote.tsx", import.meta.url), "utf8");
+  expect(origin.split(radius)).toHaveLength(4);
+  expect(origin).not.toMatch(/borderRadius: 1(?:\.5)?[ ,}]/);
+  expect(origin).toContain('& > [data-call-notice]');
+  const notice = await readFile(new URL("../NoticeRow.tsx", import.meta.url), "utf8");
+  expect(notice).toContain(radius);
+  expect(notice).not.toContain("DESKTOP_SURFACE_RADIUS");
+  expect(notice).toContain('"& > [data-cowboy-widget]": { my: 0, borderRadius: "inherit" }');
+  for (const [file, count] of [
+    ["../TranscriptItems.tsx", 1],
+    ["../ThoughtCard.tsx", 1],
+    ["../TaskRow.tsx", 2],
+  ] as const) {
+    const source = await readFile(new URL(file, import.meta.url), "utf8");
+    expect(source.split('borderRadius: desktop ? `${UI_RADIUS.control}px`').length - 1).toBe(count);
+  }
+  expect(TRANSCRIPT_INLINE_FOCUS_SURFACE_SX["[data-desktop-item] &"].borderRadius).toBe("6px");
 });

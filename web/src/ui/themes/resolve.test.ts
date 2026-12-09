@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { deltaE, parseColor } from "./color";
+import { contrastRatio, deltaE, parseColor, srgbToOklch } from "./color";
 import { MATRIX_DARK, MATRIX_LIGHT } from "./matrixTheme";
 import { LILAC_GARDEN_DARK } from "./lilacGarden";
 import { THEMES } from "./registry";
@@ -70,4 +70,28 @@ test("accent text is measured on its own composited tint (D-03)", () => {
   expect(resolveTheme(MATRIX_DARK).tokens["accent.fg"]).toBe("#3ccf8a");
   expect(resolveTheme(MATRIX_LIGHT).tokens["accent.fg"]).toBe("#0a6f47");
   expect(resolveTheme(LILAC_GARDEN_DARK).tokens["accent.fg"]).toBe("#b99af3");
+});
+
+test("every theme resolves a native, legible thought palette distinct from its accent", () => {
+  for (const def of THEMES) {
+    const theme = resolveTheme(def);
+    const t = theme.nested.thought;
+    expect(t.solid, def.id).toBe(def.palette.thought);
+    // Chromatic (not neutral prose) and visibly apart from the interactive accent.
+    expect(srgbToOklch(parseColor(t.solid)).c, def.id).toBeGreaterThan(0.03);
+    expect(deltaE(t.solid, def.palette.accent), def.id).toBeGreaterThanOrEqual(0.06);
+    for (const surface of [def.palette.panel, def.palette.elevated]) {
+      expect(contrastRatio(t.fg, surface), def.id).toBeGreaterThanOrEqual(4.5);
+      expect(contrastRatio(t.shimmer, surface), def.id).toBeGreaterThanOrEqual(4.5);
+    }
+    expect(parseColor(t.bg).a, def.id).toBeLessThan(0.2);
+    expect(
+      checkContrast(theme).filter((v) => v.fg.startsWith("thought.")),
+      def.id,
+    ).toEqual([]);
+  }
+  const dim = resolveTheme({ ...MATRIX_DARK, overrides: { "thought.fg": "#1e3a36" } });
+  expect(checkContrast(dim)).toContainEqual(
+    expect.objectContaining({ fg: "thought.fg", bg: "thought.bg", surface: "surface.panel" }),
+  );
 });

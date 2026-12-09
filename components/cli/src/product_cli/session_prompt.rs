@@ -1,6 +1,6 @@
 //! `cowboy session prompt` (including `--notify`) and `cowboy session wait`:
 //! hand work to another session, then either end the turn and receive a
-//! Cowboy notice or stay in the turn until that prompt's turn ends.
+//! Matrix notice or stay in the turn until that prompt's turn ends.
 
 use anyhow::{Result, bail, ensure};
 use clap::Args;
@@ -33,7 +33,7 @@ pub(super) struct PromptArgs {
     /// Explicit delivery target (`<worker_epoch>:<turn_id>`) for wrap_up or retry.
     #[arg(long)]
     target: Option<String>,
-    /// From inside a Matrix session: when this prompt's turn ends, Cowboy
+    /// From inside a Matrix session: when this prompt's turn ends, Matrix
     /// queues one notice into the calling session. End your turn instead
     /// of polling. Next-turn delivery only; needs no product login.
     #[arg(long)]

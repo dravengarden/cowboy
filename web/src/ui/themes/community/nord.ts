@@ -39,6 +39,7 @@ export const NORD_DARK: ThemeDefinition = {
     warning: "#ebcb8b",
     // adjusted from #bf616a for 3:1 on panel
     error: "#d17179",
+    thought: "#81a1c1", // Nord frost nord9
     syntax: {
       // adjusted from #616e88 for 3:1 on canvas
       comment: "#707e98",

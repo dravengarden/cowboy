@@ -1,6 +1,6 @@
 //! Hard Controller guardrail restricting Codex Astra Max (`gpt-*-astra` at
 //! `max` effort, e.g. `astra-max`) to explicit human requests, human chat
-//! approval, Cowboy UI approval (`Allow once`), or explicit `Astra only` Tools
+//! approval, Matrix UI approval (`Allow once`), or explicit `Astra only` Tools
 //! configuration.
 //!
 //! For both routine and high-risk Codex reviews without explicit human request
@@ -134,7 +134,7 @@ pub(super) async fn admit_review_astra_max(
         "Astra Max (gpt-6.2-astra:max) requires explicit human request or approval. \
          Default to Sol Max (sol-6-2-max) by omitting preset for routine and high-risk Codex reviews. \
          Do not retry with ask:true for ordinary reviews — omit preset to use Sol Max. \
-         Only when Astra Max is genuinely warranted beyond Sol Max, ask the user in chat or resubmit with ask:true and notify:true to request one-time approval in Cowboy."
+         Only when Astra Max is genuinely warranted beyond Sol Max, ask the user in chat or resubmit with ask:true and notify:true to request one-time approval in Matrix."
     );
     Err(refused)
 }
@@ -267,11 +267,11 @@ fn await_preset_approval(
                 refusal["approval_request_id"] = json!(id);
             }
             refusal["error"]["hint"] = json!(if matches!(ctx.origin, CallOrigin::Mcp { .. }) {
-                "Waiting for the owner to approve Codex Astra Max in Cowboy. \
-                 End your turn cleanly — if the owner clicks Allow once, Cowboy will start the call automatically and deliver a completion notice; \
-                 if declined, Cowboy will notify you so you can fall back to Sol Max."
+                "Waiting for the owner to approve Codex Astra Max in Matrix. \
+                 End your turn cleanly — if the owner clicks Allow once, Matrix will start the call automatically and deliver a completion notice; \
+                 if declined, Matrix will notify you so you can fall back to Sol Max."
             } else {
-                "Waiting for the owner to approve Codex Astra Max in Cowboy."
+                "Waiting for the owner to approve Codex Astra Max in Matrix."
             });
             Err(refusal)
         }

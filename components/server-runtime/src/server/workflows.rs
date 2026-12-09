@@ -290,7 +290,7 @@ fn build_trajectory_snapshot(state: &AppState, parent_session_id: &str) -> (i64,
 
 pub fn format_workflow_completion_notice(wf: &WorkflowRecord) -> String {
     let mut out = format!(
-        "[Cowboy] Workflow {} ({}) finished with status={}",
+        "[Matrix] Workflow {} ({}) finished with status={}",
         wf.workflow_id,
         wf.description,
         wf.state.code()
@@ -333,7 +333,7 @@ fn workflow_async_json(wf: &WorkflowRecord) -> Value {
         "synchronous": false,
         "description": wf.description,
         "cwd": wf.cwd,
-        "message": "Workflow is running in the background; you will receive a [Cowboy] completion notice when it finishes.",
+        "message": "Workflow is running in the background; you will receive a [Matrix] completion notice when it finishes.",
     })
 }
 
@@ -617,7 +617,7 @@ async fn admit_start_workflow_record(
         AdmitWorkflowOutcome::IdempotentReplay(w) => {
             // Replay the persisted synchronous payload only if the original call
             // actually returned synchronously; otherwise return async handoff so
-            // completion is never delivered both inline and as a [Cowboy] notice.
+            // completion is never delivered both inline and as a [Matrix] notice.
             let resp = if w.handoff_state == WorkflowHandoffState::SyncReturned {
                 w.handoff_payload_json
                     .as_deref()
@@ -1076,7 +1076,7 @@ pub(crate) async fn stop_workflow_on_target_and_children(
                     output_total_bytes: 0,
                     output_truncated: false,
                     target_cleanup_confirmed: true,
-                    notice_text: format!("[Cowboy] Workflow {} stopped ({reason})", wf.workflow_id),
+                    notice_text: format!("[Matrix] Workflow {} stopped ({reason})", wf.workflow_id),
                     current_boot_id: current_boot_id().to_owned(),
                     suppress_notice: wf.clear_generation > 0,
                     now_ms: now_ms(),

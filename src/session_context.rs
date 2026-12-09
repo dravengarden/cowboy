@@ -160,7 +160,7 @@ pub fn carrier_claim_with_preamble(
 }
 
 /// Start of the bounded preamble block.
-pub const PREAMBLE_PREFIX: &str = "<system-reminder>\nLinked Cowboy sessions: ";
+pub const PREAMBLE_PREFIX: &str = "<system-reminder>\nLinked Matrix sessions: ";
 
 /// A prompt returned by a runtime includes the preamble that dispatch added.
 /// Requeue the user's own content so a retry receives exactly one copy. Only a
@@ -200,7 +200,8 @@ pub fn without_preamble(
     while content.len() > 1
         && content[0].get("type").and_then(serde_json::Value::as_str) == Some("text")
         && let Some(text) = content[0].get("text").and_then(serde_json::Value::as_str)
-        && text.starts_with(PREAMBLE_PREFIX)
+        && (text.starts_with(PREAMBLE_PREFIX)
+            || text.starts_with("<system-reminder>\nLinked Cowboy sessions: "))
         && generated.iter().any(|preamble| preamble == text)
     {
         content.remove(0);
@@ -1424,8 +1425,22 @@ mod tests {
             key("destination"),
             serde_json::to_value(Context::default()).unwrap(),
         );
-        let stripped = without_preamble(&hub, "destination", Some("c-park"), built);
+        let stripped = without_preamble(&hub, "destination", Some("c-park"), built.clone());
         assert_eq!(stripped.len(), 1);
         assert_eq!(stripped[0]["text"], "user message");
+
+        // A dispatch recorded before the rename must still strip its exact echo.
+        let mut legacy = built;
+        let saved = legacy[0]["text"].as_str().unwrap().replacen(
+            PREAMBLE_PREFIX,
+            "<system-reminder>\nLinked Cowboy sessions: ",
+            1,
+        );
+        hub.record_generated_preambles("destination", "c-legacy", vec![saved.clone()]);
+        legacy[0]["text"] = serde_json::json!(saved);
+        assert_eq!(
+            without_preamble(&hub, "destination", Some("c-legacy"), legacy),
+            stripped
+        );
     }
 }

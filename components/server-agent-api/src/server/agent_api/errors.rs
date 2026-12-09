@@ -313,7 +313,8 @@ pub(super) fn action_hint(action: &str, code: &str) -> String {
         "orchestrated_child_calls_forbidden" => "ask the coordinator to arrange managed calls; this child cannot launch them",
         "folder_unavailable" => "the current folder placement is unavailable; read the session and allowed placements before retrying",
         "purged" => "the target was permanently deleted; discover current items rather than retrying the old ID",
-        "capability_disabled: Cowboy code checks are disabled for this session." => "use the native check tool or ask the owner about available capabilities",
+        "capability_disabled: Cowboy code checks are disabled for this session."
+        | "capability_disabled: Matrix code checks are disabled for this session." => "Matrix code checks are disabled for this session; use the native check tool or ask the owner about available capabilities",
         _ => shared_hint(code).unwrap_or("inspect the current state and the operation contract before retrying; reconcile any uncertain effect with matrix_receipt"),
     };
     format!("{advice}; see matrix_read({{help:\"{topic}\"}})")
@@ -441,6 +442,19 @@ pub(super) fn pending_call_result(mut value: Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn code_check_refusal_keeps_legacy_code_and_uses_matrix_prose() {
+        let code = "capability_disabled: Cowboy code checks are disabled for this session.";
+        let error = action_error("code.check", code.into());
+        assert_eq!(error["error"]["code"], code);
+        assert!(
+            error["error"]["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("Matrix code checks are disabled")
+        );
+    }
 
     #[test]
     fn actionable_action_errors_keep_the_schema_and_never_echo_values() {

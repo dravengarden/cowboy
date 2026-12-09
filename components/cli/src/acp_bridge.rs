@@ -327,7 +327,7 @@ impl BridgeState {
                 if requested.is_some() {
                     PromptOutcome::Stopped(StopReason::Cancelled)
                 } else {
-                    PromptOutcome::Failed("this session was deleted in Cowboy".to_owned())
+                    PromptOutcome::Failed("this session was deleted in Matrix".to_owned())
                 }
             };
             for pending in self.pending_prompts.remove(&session_id).unwrap_or_default() {
@@ -799,7 +799,7 @@ async fn run_acp_server(
                 let bridge = delete_bridge.clone();
                 let session_id = request.session_id.0.to_string();
                 if !bridge.knows_session(&session_id) {
-                    // Already deleted in Cowboy: the requested end state holds.
+                    // Already deleted in Matrix: the requested end state holds.
                     bridge.detach(&session_id);
                     return responder.respond(DeleteSessionResponse::new());
                 }
@@ -819,7 +819,7 @@ async fn run_acp_server(
                         Ok(Err(_)) | Err(_) => {
                             bridge.state.lock().delete_waiters.remove(&session_id);
                             responder.respond_with_error(internal_error(
-                                "timed out waiting for Cowboy to delete the session",
+                                "timed out waiting for Matrix to delete the session",
                             ))?;
                         }
                     }
@@ -1736,14 +1736,14 @@ impl Bridge {
                     AUTHORIZATION,
                     format!("Bearer {bearer}")
                         .parse()
-                        .context("invalid Cowboy authorization header")?,
+                        .context("invalid Matrix authorization header")?,
                 );
             }
             for (name, value) in &authorization.proof_headers {
                 request.headers_mut().insert(
                     tokio_tungstenite::tungstenite::http::HeaderName::from_bytes(name.as_bytes())
-                        .context("invalid Cowboy proof header name")?,
-                    value.parse().context("invalid Cowboy proof header value")?,
+                        .context("invalid Matrix proof header name")?,
+                    value.parse().context("invalid Matrix proof header value")?,
                 );
             }
             match connect_async(request).await {
@@ -2887,10 +2887,10 @@ mod tests {
         assert!(daemon_auth_rejected(&error));
         assert!(!daemon_auth_rejected(&anyhow!("connection refused")));
         assert!(daemon_auth_rejected(&anyhow!(
-            "Cowboy device authorization was denied"
+            "Matrix device authorization was denied"
         )));
         assert!(!daemon_auth_rejected(&anyhow!(
-            "Cowboy device authorization timed out"
+            "Matrix device authorization timed out"
         )));
     }
 
@@ -3250,7 +3250,7 @@ mod tests {
 
         assert!(matches!(
             completion.await.unwrap(),
-            PromptOutcome::Failed(error) if error.contains("deleted in Cowboy")
+            PromptOutcome::Failed(error) if error.contains("deleted in Matrix")
         ));
         {
             let state = bridge.state.lock();

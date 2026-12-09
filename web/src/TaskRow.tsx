@@ -1,3 +1,4 @@
+import { UI_RADIUS } from "./ui/tokens/designTokens";
 import { cssTint, tokenVar } from "./ui/themes/variables";
 import { StatusChip } from "./StatusChip";
 // One compact transcript row per background task anchor (a subagent child or
@@ -22,7 +23,7 @@ import {
 } from "@mui/icons-material";
 import type { TaskSummary } from "./backgroundTasks";
 import { openBackgroundTask } from "./backgroundTaskInspectorState";
-import { DESKTOP_INSET_RADIUS, desktopRowFocusSx } from "./desktop/DesktopEmbeddedControl";
+import { desktopRowFocusSx } from "./desktop/DesktopEmbeddedControl";
 import { Kbd } from "./Kbd";
 import { SubagentStopConfirm, taskChipColor } from "./SubagentCard";
 import { glyphSize } from "./surface/desktopSize";
@@ -284,7 +285,7 @@ export const TaskRow = memo(function TaskRow({
         minHeight: desktop ? 40 : 44,
         overflow: "hidden",
         ...toolCardStatusSx(surfaceStatus, theme),
-        borderRadius: desktop ? `${DESKTOP_INSET_RADIUS}px` : 1,
+        borderRadius: desktop ? `${UI_RADIUS.control}px` : 1,
       })}
     >
       <ButtonBase
@@ -389,7 +390,7 @@ export function PendingCallRow({ desktop }: { desktop: boolean }): React.JSX.Ele
         overflow: "hidden",
         color: "text.secondary",
         ...toolCardStatusSx("in_progress", theme),
-        borderRadius: desktop ? `${DESKTOP_INSET_RADIUS}px` : 1,
+        borderRadius: desktop ? `${UI_RADIUS.control}px` : 1,
       })}
     >
       <CallSplitOutlined

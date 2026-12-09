@@ -527,7 +527,7 @@ pub async fn api_auth_passkey_external_start(
                     StatusCode::SERVICE_UNAVAILABLE,
                     Json(serde_json::json!({
                         "code": "passkey_transaction_unavailable",
-                        "message": "Cowboy could not start secure Passkey verification. Try again.",
+                        "message": "Matrix could not start secure Passkey verification. Try again.",
                     })),
                 )
                     .into_response();
@@ -1005,7 +1005,7 @@ pub async fn api_auth_passkey_reauth(
     if reauth_after_ms > state.product_authentication.session.passkey_max_age_ms {
         return (
             StatusCode::BAD_REQUEST,
-            "verification frequency exceeds the Cowboy Service maximum",
+            "verification frequency exceeds the Matrix Service maximum",
         )
             .into_response();
     }

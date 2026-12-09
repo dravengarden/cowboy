@@ -135,7 +135,7 @@ pub fn hash_start_args(command: &str, cwd: Option<&str>, timeout_seconds: u64) -
     crate::admin::hex_sha256(canonical.to_string().as_bytes())
 }
 
-/// Format the structured `[Cowboy]` completion notice injected into the session
+/// Format the structured `[Matrix]` completion notice injected into the session
 /// transcript when a background command reaches a terminal state.
 #[must_use]
 pub fn format_completion_notice(record: &BackgroundCommandRecord) -> String {
@@ -147,7 +147,7 @@ pub fn format_completion_notice(record: &BackgroundCommandRecord) -> String {
         _ => 0,
     };
     let mut lines = vec![format!(
-        "[Cowboy] Background command {} finished with status={}",
+        "[Matrix] Background command {} finished with status={}",
         record.command_id,
         record.state.as_str()
     )];

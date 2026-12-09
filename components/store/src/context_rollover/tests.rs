@@ -282,6 +282,18 @@ fn a_trimmed_tail_reads_its_opening_request_durably() {
 }
 
 #[test]
+fn renewal_block_recognizes_current_and_legacy_preambles() {
+    for brand in ["Matrix", "Cowboy"] {
+        let prefix = format!("<system-reminder>\nLinked {brand} sessions: []");
+        assert!(is_renewal_block(&json!({
+            "type": "text",
+            "text": format!("{prefix}\nContext renewed: fixture</system-reminder>")
+        })));
+        assert!(!is_renewal_block(&json!({"type": "text", "text": prefix})));
+    }
+}
+
+#[test]
 fn opening_request_skips_generated_prompts_and_joins_its_chunks() {
     let machine = update(
         2,

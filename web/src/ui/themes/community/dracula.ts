@@ -41,6 +41,7 @@ export const DRACULA_DARK: ThemeDefinition = {
     success: "#50fa7b",
     warning: "#f1fa8c",
     error: "#ff5555",
+    thought: "#8be9fd", // Dracula cyan
     syntax: {
       comment: "#6272a4",
       keyword: "#ff79c6",
@@ -107,6 +108,7 @@ export const DRACULA_ALUCARD: ThemeDefinition = {
     success: "#14710a",
     warning: "#846e15",
     error: "#cb3a2a",
+    thought: "#036a96", // Alucard cyan
     syntax: {
       comment: "#6c664b",
       keyword: "#a3144d",

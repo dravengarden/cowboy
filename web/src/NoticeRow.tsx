@@ -7,7 +7,7 @@ import { lazy, Suspense, useMemo } from "react";
 import { Box } from "@mui/material";
 import { ErrorOutline, InfoOutlined, WarningAmberRounded } from "@mui/icons-material";
 import type { RenderItem } from "./derive";
-import { DESKTOP_SURFACE_RADIUS } from "./desktop/DesktopEmbeddedControl";
+import { UI_RADIUS } from "./ui/tokens/designTokens";
 import { LIFECYCLE_ICON_SX, LIFECYCLE_ROW_SX } from "./TranscriptItems";
 import { parseWidgetValue } from "./widgets/widgetDocument";
 
@@ -68,8 +68,8 @@ export function NoticeRow({
             "[data-desktop-item] &": {
               display: "block",
               my: 1,
-              borderRadius: `${DESKTOP_SURFACE_RADIUS}px`,
-              "& > [data-cowboy-widget]": { my: 0 },
+              borderRadius: `${UI_RADIUS.control}px`,
+              "& > [data-cowboy-widget]": { my: 0, borderRadius: "inherit" },
             },
           }}
         >

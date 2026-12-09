@@ -389,6 +389,8 @@ pub(super) async fn check(
 ) -> Result<Value, ActionError> {
     if disabled_read(capability_exposure::policy(state, meta), "code.check").is_some() {
         capability_exposure::refusal(Capability::CodeChecks, meta);
+        // This legacy error code is an exact-match wire/telemetry identifier.
+        // errors::action_hint presents the current Matrix wording.
         return Err(
             "capability_disabled: Cowboy code checks are disabled for this session.".into(),
         );

@@ -275,7 +275,7 @@ static NSString *cowboyPasskeyBrowserCallbackStatus(NSURL *url) {
         !cowboyExternalPasskeyURLAllowed(message, url)) {
         replyHandler(cowboyFailure(
             @"invalid_request",
-            @"Cowboy rejected an invalid Passkey browser URL."
+            @"Matrix rejected an invalid Passkey browser URL."
         ), nil);
         return;
     }
@@ -402,7 +402,7 @@ static CowboyPasskeyBrowserHandler *cowboyPasskeyBrowserHandler(void) {
             message = @"Passkey verification was cancelled.";
         } else if (error.code == ASAuthorizationErrorNotHandled || notInteractive) {
             code = @"not_configured";
-            message = @"This app signature is not configured for Cowboy Passkeys.";
+            message = @"This app signature is not configured for Matrix Passkeys.";
         } else if (error.code == ASAuthorizationErrorInvalidResponse) {
             code = @"invalid_response";
             message = @"The system returned an invalid Passkey response.";
@@ -452,7 +452,7 @@ static CowboyPasskeyBrowserHandler *cowboyPasskeyBrowserHandler(void) {
     if (!configured) {
         replyHandler(cowboyFailure(
             @"not_configured",
-            @"This app signature is not configured for Cowboy Passkeys."
+            @"This app signature is not configured for Matrix Passkeys."
         ), nil);
         return;
     }
@@ -470,7 +470,7 @@ static CowboyPasskeyBrowserHandler *cowboyPasskeyBrowserHandler(void) {
         if (options == nil || challenge.length == 0) {
             replyHandler(cowboyFailure(
                 @"invalid_request",
-                @"Cowboy provided an invalid Passkey challenge."
+                @"Matrix provided an invalid Passkey challenge."
             ), nil);
             return;
         }
@@ -488,7 +488,7 @@ static CowboyPasskeyBrowserHandler *cowboyPasskeyBrowserHandler(void) {
             if (name.length == 0 || userID.length == 0) {
                 replyHandler(cowboyFailure(
                     @"invalid_request",
-                    @"Cowboy provided invalid Passkey user data."
+                    @"Matrix provided invalid Passkey user data."
                 ), nil);
                 return;
             }

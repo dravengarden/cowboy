@@ -106,7 +106,7 @@ function transmitQueueMutation(
     // A transport/encoding error is not a failed IndexedDB write. The durable
     // mutation is still the recovery source; never let mutateDurably's caller
     // mistake the exception for a rollback.
-    qFailure.set(m.id, "Could not send to Cowboy. Your local copy is retained.");
+    qFailure.set(m.id, "Could not send to Matrix. Your local copy is retained.");
     failDelivery(sessionId, [m.id]);
     return;
   }

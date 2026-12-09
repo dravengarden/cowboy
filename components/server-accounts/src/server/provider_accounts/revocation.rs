@@ -300,7 +300,7 @@ pub(super) async fn stop_account_workflows_confirmed(
                         output_truncated: false,
                         target_cleanup_confirmed: true,
                         notice_text: format!(
-                            "[Cowboy] Workflow {} stopped ({reason})",
+                            "[Matrix] Workflow {} stopped ({reason})",
                             wf.workflow_id
                         ),
                         current_boot_id: "account-control".to_owned(),

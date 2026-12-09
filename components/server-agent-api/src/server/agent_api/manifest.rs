@@ -1,4 +1,4 @@
-//! Canonical operation catalog for the resident Cowboy MCP tools. Internal
+//! Canonical operation catalog for the resident Matrix MCP tools. Internal
 //! read operations are not resident MCP tools; the manifest binds them and
 //! the validated, name-sorted Blitz v2 tool discovery snapshot to the same
 //! schema revision, filtered for the session's capability exposure.
@@ -180,7 +180,7 @@ fn build_manifest(exposure: Option<&HelpExposure>) -> Manifest {
         operations.push(json!({
             "name": name,
             "kind": "read",
-            "summary": format!("Read Cowboy {name} state."),
+            "summary": format!("Read Matrix {name} state."),
             "input": skill_read_input(name).unwrap_or_else(|| open_obj.clone()),
             "output": open_obj,
             "numeric": {},
@@ -207,7 +207,7 @@ fn build_manifest(exposure: Option<&HelpExposure>) -> Manifest {
         operations.push(json!({
             "name": name,
             "kind": "action",
-            "summary": format!("Execute scoped Cowboy action {name}."),
+            "summary": format!("Execute scoped Matrix action {name}."),
             "input": open_obj,
             "output": open_obj,
             "numeric": {},
@@ -248,7 +248,7 @@ fn build_manifest(exposure: Option<&HelpExposure>) -> Manifest {
         "operations": operations,
     });
     let revision = snapshot_digest(&snapshot)
-        .expect("built-in Cowboy manifest is canonical JSON")
+        .expect("built-in Matrix manifest is canonical JSON")
         .into_string();
     Manifest { revision, snapshot }
 }

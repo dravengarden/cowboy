@@ -1,22 +1,17 @@
 import { Box } from "@mui/material";
-import { useRef, useState } from "react";
-import { QueueDeliverySettings } from "../../QueueDeliverySettings";
-import { PromptModalRoot } from "./PromptConfirmModal";
-import { usePromptConfirmKeys } from "./usePromptConfirmKeys";
+import { useRef } from "react";
 import {
   ArrowDownward,
   ArrowUpward,
+  AttachFileOutlined,
   DeleteOutline,
   EditOutlined,
-  Pause,
-  PlayArrow,
   Send,
   Undo,
   Replay,
   LockOutlined,
   LockOpenOutlined,
   DragIndicator,
-  SettingsOutlined,
 } from "@mui/icons-material";
 import type { QueuedMessage } from "../../store/types";
 import { DeliveryPicker } from "../../DeliveryPicker";
@@ -27,7 +22,6 @@ import { isOwnerAuthoredRow } from "../../wrapUpDelivery";
 import {
   KeyScope,
   Notice,
-  Overlay,
   StatusGlyph,
   Text,
   UI_RADIUS,
@@ -51,6 +45,18 @@ import {
   usePendingListController,
 } from "./usePendingListController";
 import { PromptChip } from "./PromptChip";
+import { PendingListHeader, QueueDrainStrip } from "./PromptPendingHeader";
+
+export function compactPendingBody(text: string): string {
+  return stripImageTokens(text)
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0)
+    .join("\n");
+}
+
+const ROW_EXPANDED_SELECTOR =
+  '[data-desktop-item]:focus-within &, [data-desktop-item]:hover &, [data-desktop-item][data-desktop-delivering="true"] &';
 
 type Controller = ReturnType<typeof usePendingListController>;
 function RowAction({
@@ -124,14 +130,16 @@ function PendingRowActions({
             onClick={() => ctrl.returnToDrafts(row)}
           />
         )}
-        <RowAction
-          id="remove"
-          title={row.currentTurn ? "Dismiss local delivery receipt" : "Discard pending message"}
-          keys="X"
-          icon={<DeleteOutline />}
-          disabled={row.status === "committing" || (row.currentTurn && row.status !== "failed")}
-          onClick={() => ctrl.remove(row)}
-        />
+        <Box sx={{ ml: "auto", display: "inline-flex" }}>
+          <RowAction
+            id="remove"
+            title={row.currentTurn ? "Dismiss local delivery receipt" : "Discard pending message"}
+            keys="X"
+            icon={<DeleteOutline />}
+            disabled={row.status === "committing" || (row.currentTurn && row.status !== "failed")}
+            onClick={() => ctrl.remove(row)}
+          />
+        </Box>
       </>
     );
   return (
@@ -220,14 +228,16 @@ function PendingRowActions({
           />
         </>
       ) : null}
-      <RowAction
-        id="remove"
-        title={queued ? "Remove message" : "Move draft to Trash"}
-        keys="X"
-        icon={<DeleteOutline />}
-        disabled={unavailable}
-        onClick={() => ctrl.remove(row)}
-      />
+      <Box sx={{ ml: "auto", display: "inline-flex" }}>
+        <RowAction
+          id="remove"
+          title={queued ? "Remove message" : "Move draft to Trash"}
+          keys="X"
+          icon={<DeleteOutline />}
+          disabled={unavailable}
+          onClick={() => ctrl.remove(row)}
+        />
+      </Box>
     </>
   );
 }
@@ -274,17 +284,102 @@ function PendingRowExpanded({
   props: PendingListProps;
   ctrl: Controller;
 }) {
+  const tokens = useUiTokens();
   return (
     <Box
       sx={{
         display: "none",
         flexDirection: "column",
-        gap: uiSize(2),
-        "[data-desktop-item]:focus-within &, [data-desktop-item]:hover &": { display: "flex" },
+        gap: uiSize(6),
+        [ROW_EXPANDED_SELECTOR]: { display: "flex" },
       }}
     >
-      {stripImageTokens(row.text).trim() && (
-        <Box data-pending-row-body onDoubleClick={() => ctrl.edit(row, "insert")}>
+      {row.attachments.length > 0 && (
+        <QueuedAttachmentChips attachments={row.attachments} compact />
+      )}
+      <Box
+        data-pending-row-footer
+        sx={{
+          display: "flex",
+          alignItems: "center",
+          gap: uiSize(4),
+          flexWrap: "wrap",
+          borderTop: `1px solid ${tokens.border.subtle}`,
+          pt: uiSize(6),
+        }}
+      >
+        <PendingRowActions row={row} props={props} ctrl={ctrl} />
+      </Box>
+    </Box>
+  );
+}
+
+function PendingRowSummary({
+  row,
+  bodyText,
+  ctrl,
+}: {
+  row: QueuedMessage;
+  bodyText: string;
+  ctrl: Controller;
+}) {
+  const tokens = useUiTokens();
+  return (
+    <Box
+      title={row.text}
+      sx={{
+        flex: 1,
+        minWidth: 0,
+        overflow: "hidden",
+        cursor: editablePendingRow(row) ? "text" : "default",
+      }}
+      onDoubleClick={() => ctrl.edit(row, "insert")}
+    >
+      <Box
+        sx={{
+          display: "flex",
+          alignItems: "center",
+          gap: uiSize(6),
+          minWidth: 0,
+          ...(bodyText ? { [ROW_EXPANDED_SELECTOR]: { display: "none" } } : {}),
+        }}
+      >
+        <Text role="body" as="div" truncate sx={{ flex: 1, minWidth: 0 }}>
+          {firstLinePreview(row.text)}
+        </Text>
+        {row.attachments.length > 0 && (
+          <Box
+            component="span"
+            data-pending-row-attachment-count={row.attachments.length}
+            sx={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: uiSize(2),
+              px: uiSize(4),
+              py: uiSize(1),
+              borderRadius: `${UI_RADIUS.inset}px`,
+              bgcolor: tokens.surface.subtle,
+              border: `1px solid ${tokens.border.subtle}`,
+              color: tokens.text.muted,
+              fontSize: uiSize(10),
+              lineHeight: 1.2,
+              flexShrink: 0,
+              [ROW_EXPANDED_SELECTOR]: { display: "none" },
+            }}
+          >
+            <AttachFileOutlined sx={{ fontSize: uiSize(11) }} />
+            {row.attachments.length}
+          </Box>
+        )}
+      </Box>
+      {bodyText && (
+        <Box
+          data-pending-row-body
+          sx={{
+            display: "none",
+            [ROW_EXPANDED_SELECTOR]: { display: "block" },
+          }}
+        >
           <Text
             role="body"
             as="div"
@@ -298,27 +393,16 @@ function PendingRowExpanded({
               minWidth: 0,
             }}
           >
-            {stripImageTokens(row.text).trim()}
+            {bodyText}
           </Text>
         </Box>
       )}
-      {row.attachments.length > 0 && (
-        <QueuedAttachmentChips attachments={row.attachments} compact />
+      {row.schedule && (
+        <Text role="micro" tone="secondary">
+          {fireLabel(row.schedule.fire_at_ms)} ·{" "}
+          {row.schedule.delivery === "front" ? "Front" : "Back"}
+        </Text>
       )}
-      <Box
-        data-pending-row-footer
-        sx={{
-          display: "flex",
-          alignItems: "center",
-          gap: uiSize(5),
-          flexWrap: "wrap",
-          borderTop: "1px solid",
-          borderColor: "divider",
-          pt: uiSize(5),
-        }}
-      >
-        <PendingRowActions row={row} props={props} ctrl={ctrl} />
-      </Box>
     </Box>
   );
 }
@@ -336,8 +420,10 @@ function PendingRow({
 }) {
   const tokens = useUiTokens();
   const editing = props.activeEditId === row.id;
+  const delivering = ctrl.delivery?.row.id === row.id;
   const held = editing || ctrl.manual.held === row.id || ctrl.manual.manual.current === row.id;
   const failed = row.status === "failed";
+  const bodyText = compactPendingBody(row.text);
   const status = failed
     ? "failed"
     : row.status === "sending" || row.status === "committing"
@@ -349,6 +435,7 @@ function PendingRow({
     <Box
       data-desktop-item={row.id}
       data-desktop-current={editing ? "true" : undefined}
+      data-desktop-delivering={delivering ? "true" : undefined}
       data-desktop-preferred={
         props.kind === "queued" && (props.preferredId ? row.id === props.preferredId : index === 0)
           ? "true"
@@ -364,8 +451,9 @@ function PendingRow({
       sx={{
         display: "flex",
         flexDirection: "column",
-        gap: uiSize(3),
-        p: uiSize(5),
+        gap: uiSize(6),
+        px: uiSize(8),
+        py: uiSize(6),
         minWidth: 0,
         width: "100%",
         boxSizing: "border-box",
@@ -376,63 +464,39 @@ function PendingRow({
         bgcolor: editing ? tokens.accent.softBg : tokens.surface.panel,
         border: `1px solid ${tokens.border.subtle}`,
         mb: uiSize(4),
-        "&:focus, &:focus-within": {
-          bgcolor: tokens.accent.softBg,
+        "&:focus, &:focus-within, &[data-desktop-delivering='true']": {
+          bgcolor: editing ? tokens.accent.softBg : tokens.surface.elevated,
           ...uiFocusItemSx(true),
         },
-        "&:hover:not(:focus-within)": {
-          bgcolor: editing ? tokens.accent.softBg : tokens.surface.hover,
+        "&:hover:not(:focus-within):not([data-desktop-delivering='true'])": {
+          bgcolor: editing ? tokens.accent.softBg : tokens.surface.elevated,
+          borderColor: tokens.border.strong,
         },
       }}
     >
-      <Box sx={{ display: "flex", alignItems: "center", minWidth: 0, gap: uiSize(5) }}>
+      <Box sx={{ display: "flex", alignItems: "flex-start", minWidth: 0, gap: uiSize(6) }}>
         {ctrl.reordering && editablePendingRow(row) && (
-          <Box {...ctrl.sortable.handleProps(row.id)} sx={{ display: "flex", cursor: "grab" }}>
+          <Box
+            {...ctrl.sortable.handleProps(row.id)}
+            sx={{ display: "flex", cursor: "grab", pt: uiSize(2), flexShrink: 0 }}
+          >
             <DragIndicator sx={{ fontSize: uiSize(14) }} />
           </Box>
         )}
-        <StatusGlyph
-          status={status}
-          label={
-            row.currentTurn
-              ? `Current turn · ${row.status ?? "pending"}`
-              : held
-                ? "Automatic drain held"
-                : (row.status ??
-                  (row.schedule ? "Scheduled" : props.kind === "queued" ? "Queued" : "Draft"))
-          }
-        />
-        <Box
-          title={row.text}
-          sx={{
-            flex: 1,
-            minWidth: 0,
-            overflow: "hidden",
-            cursor: editablePendingRow(row) ? "text" : "default",
-          }}
-          onDoubleClick={() => ctrl.edit(row, "insert")}
-        >
-          <Text
-            role="body"
-            as="div"
-            truncate
-            sx={{
-              display: "block",
-              maxWidth: "100%",
-              "[data-desktop-item]:focus-within &, [data-desktop-item]:hover &": {
-                display: stripImageTokens(row.text).trim() ? "none" : "block",
-              },
-            }}
-          >
-            {firstLinePreview(row.text)}
-          </Text>
-          {row.schedule && (
-            <Text role="micro" tone="secondary">
-              {fireLabel(row.schedule.fire_at_ms)} ·{" "}
-              {row.schedule.delivery === "front" ? "Front" : "Back"}
-            </Text>
-          )}
+        <Box sx={{ display: "flex", alignItems: "center", pt: uiSize(3), flexShrink: 0 }}>
+          <StatusGlyph
+            status={status}
+            label={
+              row.currentTurn
+                ? `Current turn · ${row.status ?? "pending"}`
+                : held
+                  ? "Automatic drain held"
+                  : (row.status ??
+                    (row.schedule ? "Scheduled" : props.kind === "queued" ? "Queued" : "Draft"))
+            }
+          />
         </Box>
+        <PendingRowSummary row={row} bodyText={bodyText} ctrl={ctrl} />
       </Box>
       {props.kind === "queued" && (
         <Box
@@ -472,159 +536,6 @@ function PendingRow({
   );
 }
 
-function QueuePolicyDialog({ sessionId, close }: { sessionId: string; close: () => void }) {
-  const keys = usePromptConfirmKeys({ onConfirm: () => {}, onCancel: close, form: true });
-  return (
-    <PromptModalRoot nodeRef={keys} onDismiss={close}>
-      <Overlay intent="form" size="compact" title="Queue delivery" onClose={close}>
-        <QueueDeliverySettings sessionId={sessionId} />
-      </Overlay>
-    </PromptModalRoot>
-  );
-}
-
-function pendingSummary(props: PendingListProps, ctrl: Controller): string {
-  if (ctrl.reordering) return "J/K move · Esc done";
-  if (props.kind === "draft")
-    return `${props.items.length} draft${props.items.length === 1 ? "" : "s"}`;
-  const rows = props.items.filter((row) => !row.currentTurn);
-  const held = rows.filter(
-    (row) => row.id === ctrl.manual.held || row.id === ctrl.manual.manual.current,
-  ).length;
-  const failed = rows.filter((row) => row.status === "failed").length;
-  const phase = !props.paused && props.status === "busy" ? "After this turn" : "";
-  return [
-    phase,
-    `${rows.length} queued`,
-    held ? `${held} held` : "",
-    failed ? `${failed} failed` : "",
-  ]
-    .filter(Boolean)
-    .join(" · ");
-}
-
-function QueueDrainStrip({ props, ctrl }: { props: PendingListProps; ctrl: Controller }) {
-  const tokens = useUiTokens();
-  return (
-    <Box
-      data-queue-drain-strip
-      sx={{
-        display: "flex",
-        flexWrap: "wrap",
-        alignItems: "center",
-        minWidth: 0,
-        gap: uiSize(4),
-        flexShrink: 0,
-        px: uiSize(6),
-        py: uiSize(4),
-        borderBottom: `1px solid ${tokens.border.subtle}`,
-      }}
-    >
-      <Box data-queue-badge={ctrl.drain.label} sx={{ display: "flex", alignItems: "center" }}>
-        <StatusGlyph status={props.paused ? "interrupted" : "waiting"} label={ctrl.drain.label} />
-      </Box>
-      <PromptChip
-        spec={{
-          id: "queue-pause",
-          label: props.paused ? "Resume drain" : "Pause drain",
-          icon: props.paused ? <PlayArrow /> : <Pause />,
-          shortcut: "P",
-          active: props.paused,
-          disabled: !ctrl.connected,
-          onClick: ctrl.togglePause,
-        }}
-      />
-      {ctrl.drain.stepRow && (
-        <PromptChip
-          spec={{
-            id: "queue-step",
-            label: "Send #1 now · keep drain paused",
-            icon: <Send />,
-            path: "TS",
-            disabled: !ctrl.connected || ctrl.stepPending || !!props.nextAgentContext,
-            onClick: ctrl.stepOne,
-          }}
-        />
-      )}
-    </Box>
-  );
-}
-
-function PendingListHeader({ props, ctrl }: { props: PendingListProps; ctrl: Controller }) {
-  const tokens = useUiTokens();
-  const [settings, setSettings] = useState(false);
-  const queued = props.kind === "queued";
-  const summary = pendingSummary(props, ctrl);
-  return (
-    <Box
-      sx={{
-        display: "flex",
-        gap: uiSize(2),
-        alignItems: "center",
-        minWidth: 0,
-        minHeight: uiSize(32),
-        flexShrink: 0,
-        px: uiSize(6),
-        borderBottom: `1px solid ${tokens.border.subtle}`,
-        "& [data-composer-action]": { flexShrink: 0 },
-      }}
-    >
-      <Box title={summary} sx={{ flex: 1, minWidth: 0, overflow: "hidden" }}>
-        <Text role="micro" tone="secondary" as="div" truncate>
-          {summary}
-        </Text>
-      </Box>
-      <Box
-        sx={{
-          display: "flex",
-          minWidth: 0,
-          gap: uiSize(2),
-          overflowX: "auto",
-          scrollbarWidth: "none",
-        }}
-      >
-        {queued && (
-          <PromptChip
-            spec={{
-              id: "queue-settings",
-              label: "Queue delivery",
-              icon: <SettingsOutlined />,
-              path: "TD",
-              onClick: () => setSettings(true),
-            }}
-          />
-        )}
-        {settings && (
-          <QueuePolicyDialog sessionId={props.sessionId} close={() => setSettings(false)} />
-        )}
-        {props.items.length > 0 && (
-          <PromptChip
-            spec={{
-              id: "clear-all",
-              label: queued ? "Clear queue" : "Trash all",
-              icon: <DeleteOutline />,
-              path: "TC",
-              disabled: !!props.activeEditId || (queued && props.items.some((r) => r.currentTurn)),
-              onClick: ctrl.openClear,
-            }}
-          />
-        )}
-        {ctrl.releaseNativeHold && (
-          <PromptChip
-            spec={{
-              id: "release-hold",
-              label: "Release delivery hold",
-              icon: <LockOpenOutlined />,
-              path: "TH",
-              onClick: ctrl.releaseNativeHold,
-            }}
-          />
-        )}
-      </Box>
-    </Box>
-  );
-}
-
 function PendingListDialogs({ props, ctrl }: { props: PendingListProps; ctrl: Controller }) {
   const confirmation = ctrl.confirmation;
   const delivery = ctrl.delivery;
@@ -660,6 +571,7 @@ function PendingListDialogs({ props, ctrl }: { props: PendingListProps; ctrl: Co
         <DeliveryPicker
           sessionId={props.sessionId}
           anchor={delivery.anchor}
+          align="left"
           busy={props.status === "busy"}
           paused={props.paused}
           queueCount={

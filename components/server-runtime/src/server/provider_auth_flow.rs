@@ -262,7 +262,7 @@ pub async fn named_upgrade_target(
         crate::machine_protocol::NAMED_RELEASE_CARRY_PROTOCOL_VERSION,
     ) {
         return Err(
-            "this session's Machine needs a Cowboy update to move it to another release".to_owned(),
+            "this session's Machine needs a Matrix update to move it to another release".to_owned(),
         );
     }
     let store = state.store.as_ref().ok_or("account_store_unavailable")?;

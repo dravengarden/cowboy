@@ -30,7 +30,7 @@ enum AccountCommand {
         #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..=50))]
         limit: u32,
     },
-    /// Observe an existing owner login and print its safe Cowboy continuation URL.
+    /// Observe an existing owner login and print its safe Matrix continuation URL.
     LoginStatus {
         #[arg(value_parser = parse_account)]
         account: ProviderAccountId,
@@ -43,7 +43,7 @@ enum AccountCommand {
         account: ProviderAccountId,
         request: String,
     },
-    /// Permanently revoke this Cowboy account on all Machines. Does not cancel billing.
+    /// Permanently revoke this Matrix account on all Machines. Does not cancel billing.
     Revoke {
         #[arg(value_parser = parse_account)]
         account: ProviderAccountId,

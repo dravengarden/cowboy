@@ -94,7 +94,7 @@ pub fn webauthn_for_request(headers: &HeaderMap) -> Result<Webauthn> {
         .to_owned();
     WebauthnBuilder::new(&rp_id, &origin)
         .context("building WebAuthn relying party")?
-        .rp_name("Cowboy")
+        .rp_name("Matrix")
         .build()
         .context("building WebAuthn")
 }

@@ -1,7 +1,6 @@
-import { UI_TYPE, UI_FONT_FAMILY } from "./ui/tokens/designTokens";
+import { UI_TYPE, UI_FONT_FAMILY, UI_RADIUS } from "./ui/tokens/designTokens";
 import { Box } from "@mui/material";
 import type { Theme } from "@mui/material/styles";
-import { DESKTOP_INSET_RADIUS } from "./desktop/DesktopEmbeddedControl";
 import { glyphSize } from "./surface/desktopSize";
 import { providerPresentationEntry, useProviderCatalog } from "./providerCatalog";
 import type { ProviderUiManifest } from "@cowboy/provider-ui";
@@ -26,7 +25,7 @@ function thoughtCardPaperSx(
       color: "text.secondary",
       px: 1.25,
       py: 0.875,
-      borderRadius: desktop ? `${DESKTOP_INSET_RADIUS}px` : "12px",
+      borderRadius: desktop ? `${UI_RADIUS.control}px` : "12px",
       ...thoughtCardSurfaceSx(streaming, theme, levitate),
     });
     thoughtCardSxCache.set(key, cached);

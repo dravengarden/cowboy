@@ -79,6 +79,7 @@ export const TOKYO_NIGHT_NIGHT: ThemeDefinition = {
     success: "#9ece6a",
     warning: "#e0af68",
     error: "#db4b4b",
+    thought: "#7dcfff", // Tokyo Night cyan
     syntax: {
       ...DARK_SYNTAX,
       // adjusted from #565f89 for 3:1 on canvas
@@ -112,6 +113,7 @@ export const TOKYO_NIGHT_STORM: ThemeDefinition = {
     success: "#9ece6a",
     warning: "#e0af68",
     error: "#db4b4b",
+    thought: "#7dcfff", // Tokyo Night cyan
     syntax: {
       ...DARK_SYNTAX,
       // adjusted from #565f89 for 3:1 on canvas
@@ -148,6 +150,7 @@ export const TOKYO_NIGHT_DAY: ThemeDefinition = {
     success: "#587539",
     warning: "#8c6c3e",
     error: "#c64343",
+    thought: "#007197", // Tokyo Night cyan
     syntax: {
       // adjusted from #848cb5 for 3:1 on canvas
       comment: "#767ea6",

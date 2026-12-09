@@ -24,8 +24,8 @@ export const QueuedAttachmentChips = memo(
         sx={{
           display: "inline-flex",
           flexWrap: compact ? "nowrap" : "wrap",
-          gap: 0.5,
-          mt: 0.5,
+          gap: compact ? uiSize(6) : 0.5,
+          mt: compact ? 0 : 0.5,
           ...(compact && {
             overflowX: "auto",
             minWidth: 0,
@@ -48,15 +48,16 @@ export const QueuedAttachmentChips = memo(
                 openLightbox(attachments, i);
               }}
               sx={{
-                width: compact ? uiSize(32) : 38,
+                width: compact ? uiSize(44) : 38,
                 flexShrink: compact ? 0 : undefined,
-                height: compact ? uiSize(32) : 38,
+                height: compact ? uiSize(44) : 38,
                 objectFit: "cover",
                 borderRadius: compact ? `${UI_RADIUS.control}px` : 0.75,
                 border: 1,
                 borderColor: "divider",
                 cursor: "pointer",
                 display: "block",
+                "&:hover": { borderColor: "text.secondary" },
               }}
             />
           ) : (
@@ -71,7 +72,7 @@ export const QueuedAttachmentChips = memo(
                 openLightbox(attachments, i);
               }}
               sx={{
-                height: compact ? uiSize(32) : 38,
+                height: compact ? uiSize(44) : 38,
                 maxWidth: 150,
                 flexShrink: compact ? 0 : undefined,
                 px: 0.75,

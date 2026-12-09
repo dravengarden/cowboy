@@ -38,6 +38,7 @@ export const GITHUB_DARK: ThemeDefinition = {
     success: "#3fb950",
     warning: "#d29922",
     error: "#f85149",
+    thought: "#bc8cff", // Primer purple
     syntax: {
       comment: "#8b949e",
       keyword: "#ff7b72",
@@ -104,6 +105,7 @@ export const GITHUB_DARK_DIMMED: ThemeDefinition = {
     success: "#57ab5a",
     warning: "#c69026",
     error: "#e5534b",
+    thought: "#b083f0", // Primer purple
     syntax: {
       comment: "#768390",
       keyword: "#f47067",
@@ -171,6 +173,7 @@ export const GITHUB_LIGHT: ThemeDefinition = {
     success: "#1a7f37",
     warning: "#9a6700",
     error: "#cf222e",
+    thought: "#8250df", // Primer purple
     syntax: {
       comment: "#6e7781",
       keyword: "#cf222e",

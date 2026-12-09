@@ -1,4 +1,4 @@
-import { cssTint } from "./ui/themes/variables";
+import { cssTint, tokenVar } from "./ui/themes/variables";
 import { desktopSize } from "./surface/desktopSize";
 import {
   Box,
@@ -45,11 +45,9 @@ const terminalCaret = keyframes`
 /** A transformed child establishes its own paint context. An ancestor's
  * background-clip:text does not paint through it (the streaming text would
  * become transparent). Apply the gradient to the actual text layout box. */
-function currentThoughtTextSx(muted: string, accent: string, secondary: string, dualAccent: boolean) {
+function currentThoughtTextSx(muted: string, dualAccent: boolean) {
   return {
-    backgroundImage: dualAccent
-      ? `linear-gradient(100deg, ${muted} 0%, ${muted} 40%, ${accent} 47%, ${secondary} 53%, ${muted} 60%, ${muted} 100%)`
-      : `linear-gradient(100deg, ${muted} 0%, ${muted} 40%, ${accent} 50%, ${muted} 60%, ${muted} 100%)`,
+    backgroundImage: thoughtShimmerGradient(muted, dualAccent),
     backgroundSize: "340% 100%",
     backgroundRepeat: "no-repeat",
     WebkitBackgroundClip: "text",
@@ -65,6 +63,21 @@ function currentThoughtTextSx(muted: string, accent: string, secondary: string, 
   } as const;
 }
 
+/** Thought cards follow the active theme's reasoning hue (`thought.*`), never
+ * `status.info` or the Provider's brand accents: the Provider mark keeps its
+ * own asset colours, while the step indicator, bulb, current-step wash and
+ * streaming text sweep stay native to the theme. */
+const THOUGHT_FG = tokenVar("thought.fg");
+const THOUGHT_BG = tokenVar("thought.bg");
+const THOUGHT_SHIMMER = tokenVar("thought.shimmer");
+
+/** One-hue crest: `fg` into the luminous `shimmer` step of the same hue. */
+function thoughtShimmerGradient(muted: string, dualAccent: boolean): string {
+  return dualAccent
+    ? `linear-gradient(100deg, ${muted} 0%, ${muted} 40%, ${THOUGHT_FG} 47%, ${THOUGHT_SHIMMER} 53%, ${muted} 60%, ${muted} 100%)`
+    : `linear-gradient(100deg, ${muted} 0%, ${muted} 40%, ${THOUGHT_SHIMMER} 50%, ${muted} 60%, ${muted} 100%)`;
+}
+
 const SIGNAL_THOUGHT_MARK_SIZE = 14;
 const THOUGHT_BULB_SIZE = 15;
 const THOUGHT_BULB_GEOMETRY = { size: THOUGHT_BULB_SIZE, gap: 7, paddingLeft: 0 } as const;
@@ -73,17 +86,17 @@ function stepIndicatorColor(
   useThoughtBulb: boolean,
   dark: boolean,
   current: boolean,
-  accent: string,
+  providerAccent: string,
   variant: ThoughtPresentation["variant"],
 ): string {
   if (useThoughtBulb) return thoughtBulbColor(dark, current);
-  if (current) return accent;
-  return variant === "signal" ? cssTint(accent, 0.72) : "text.disabled";
+  // Signal lanes hold the Provider's own mark: keep its identity colour.
+  if (variant === "signal") return current ? providerAccent : cssTint(providerAccent, 0.72);
+  return current ? THOUGHT_FG : "text.disabled";
 }
 
 function thoughtBulbColor(dark: boolean, current: boolean): string {
-  const tone = "var(--cb-status-info-fg)";
-  return current ? tone : cssTint(tone, dark ? 0.8 : 0.78);
+  return current ? THOUGHT_FG : cssTint(THOUGHT_FG, dark ? 0.8 : 0.78);
 }
 
 function ThoughtBulbGlyph({
@@ -303,20 +316,22 @@ function markerGeometry(variant: ThoughtPresentation["variant"]): {
   }
 }
 
+/** The Provider's brand primary is kept only for its own glyph lane (signal
+ *  marks), so the mark stays authentic; it never tints the thought card. */
 function useThoughtManifestAndVisual(
   provider: string,
   mode: "light" | "dark",
   providerVersion?: string,
   providerDigest?: string,
   manifestOverride?: ProviderUiManifest,
-): { manifest: ProviderUiManifest | undefined; visual: { primary: string; secondary: string } } {
+): { manifest: ProviderUiManifest | undefined; visual: { primary: string } } {
   const { catalog } = useProviderCatalog(manifestOverride === undefined);
   const manifest = manifestOverride ??
     providerPresentationEntry(catalog?.providers ?? [], provider, providerVersion, providerDigest)
       ?.manifest;
   const visual = manifestOverride
-    ? { primary: manifestOverride.display.accent, secondary: manifestOverride.display.secondary_accent }
-    : providerVisual(provider, mode, providerVersion, providerDigest);
+    ? { primary: manifestOverride.display.accent }
+    : { primary: providerVisual(provider, mode, providerVersion, providerDigest).primary };
   return { manifest, visual };
 }
 
@@ -354,7 +369,6 @@ export function ProviderThoughtSteps({
   );
   const geometry = useThoughtBulb ? THOUGHT_BULB_GEOMETRY : markerGeometry(presentation.variant);
   const accent = readableProviderMarkColor(visual.primary, theme);
-  const secondary = readableProviderMarkColor(visual.secondary, theme);
   const muted = theme.palette.text.secondary;
   const compact = presentation.density === "compact";
   const currentSurface = !contained && presentation.current_surface === "soft";
@@ -393,7 +407,9 @@ export function ProviderThoughtSteps({
               py: 0,
               borderRadius: 0,
               bgcolor: "transparent",
-              color: useThoughtBulb ? thoughtBulbColor(dark, true) : accent,
+              color: useThoughtBulb
+                ? thoughtBulbColor(dark, true)
+                : presentation.variant === "signal" ? accent : THOUGHT_FG,
             }}
             aria-label={presentation.active_label}
           >
@@ -406,9 +422,7 @@ export function ProviderThoughtSteps({
               letterSpacing: presentation.variant === "terminal"
                 ? "0.035em"
                 : "0.01em",
-              backgroundImage: dualAccent
-                ? `linear-gradient(100deg, ${muted} 0%, ${muted} 40%, ${accent} 47%, ${secondary} 53%, ${muted} 60%, ${muted} 100%)`
-                : `linear-gradient(100deg, ${muted} 0%, ${muted} 40%, ${accent} 50%, ${muted} 60%, ${muted} 100%)`,
+              backgroundImage: thoughtShimmerGradient(muted, dualAccent),
               backgroundSize: "340% 100%",
               backgroundRepeat: "no-repeat",
               WebkitBackgroundClip: "text",
@@ -452,7 +466,7 @@ export function ProviderThoughtSteps({
                 : 0,
               borderRadius: current && currentSurface ? 1.25 : 0,
               bgcolor: current && currentSurface
-                ? presentation.variant === "workcell" ? "action.hover" : "var(--cb-status-info-bg)"
+                ? presentation.variant === "workcell" ? "action.hover" : THOUGHT_BG
                 : "transparent",
             }}
           >
@@ -512,7 +526,7 @@ export function ProviderThoughtSteps({
                 color: current ? "text.primary" : "text.secondary",
                 ...(current && {
                   "&:not(:has(> [data-transcript-markdown-frame])), & > [data-transcript-markdown-frame] > [data-transcript-markdown-content]":
-                    currentThoughtTextSx(muted, accent, secondary, dualAccent),
+                    currentThoughtTextSx(muted, dualAccent),
                   "& [data-md-p=true], & [data-md-p=true] *": { color: "inherit" },
                 }),
                 "& [data-md-p=true]": {

@@ -7,6 +7,7 @@ import {
   isInternalRuntimePrompt,
   resolvePromptOrigin,
   runtimePromptPresentation,
+  stripLinkedSessionContext,
 } from "./promptOrigin";
 
 const AGENT_REVIEW_FOLLOW_UP =
@@ -92,7 +93,16 @@ test("agent review follow-ups collapse to a note instead of a human bubble", () 
   assertEquals(presented.raw?.includes("/tmp/agent-1000/"), true);
 });
 
-test("a Cowboy notice follows the global font size", async () => {
+test("current and historical context and delegation reminders are hidden", () => {
+  for (const brand of ["Matrix", "Cowboy"]) {
+    const linked = `<system-reminder>\nLinked ${brand} sessions: []\n</system-reminder>\n\nShip it`;
+    const reminder = `\n<system-reminder>\n${brand} delegation: guidance\n</system-reminder>`;
+    assertEquals(stripLinkedSessionContext(linked + reminder, "q-1"), "Ship it");
+    assertEquals(stripLinkedSessionContext("Ship it" + reminder, undefined), "Ship it");
+  }
+});
+
+test("a Matrix notice follows the global font size", async () => {
   const source = await Bun.file(new URL("./PromptOriginNote.tsx", import.meta.url)).text();
   assertEquals(source.includes("fontSize: desktopSize(13)"), false);
 });

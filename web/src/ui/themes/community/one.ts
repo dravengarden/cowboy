@@ -34,6 +34,7 @@ export const ONE_DARK: ThemeDefinition = {
     success: "#a1c181",
     warning: "#dec184",
     error: "#d07277",
+    thought: "#56b6c2", // One cyan
     syntax: {
       // adjusted from #5d636f for 3:1 on canvas
       comment: "#6f7581",
@@ -103,6 +104,7 @@ export const ONE_LIGHT: ThemeDefinition = {
     // adjusted from #a48819 for 3:1 on panel
     warning: "#a08412",
     error: "#d36151",
+    thought: "#0997b3", // One cyan
     syntax: {
       // adjusted from #a2a3a7 for 3:1 on canvas
       comment: "#8f9094",

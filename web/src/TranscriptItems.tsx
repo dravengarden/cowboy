@@ -1,5 +1,5 @@
 import { cssTint, tokenVar, shadeVar } from "./ui/themes/variables";
-import { UI_FONT_FAMILY, UI_TYPE, UI_TYPE_STEPS, uiTypeEm } from "./ui/tokens/designTokens";
+import { UI_FONT_FAMILY, UI_RADIUS, UI_TYPE, UI_TYPE_STEPS, uiTypeEm } from "./ui/tokens/designTokens";
 import { MessageWithActions } from "./MessageActions";
 import { ContextDock } from "./ui/primitives/ContextDock";
 import { EntityTooltipWidget } from "./ui/tooltip/TooltipWidgets";
@@ -11,7 +11,6 @@ import { glyphSize } from "./surface/desktopSize";
 import { memo, useCallback, useMemo } from "react";
 import { Box, keyframes, Paper, Stack, Typography } from "@mui/material";
 import { type Theme } from "@mui/material/styles";
-import { DESKTOP_INSET_RADIUS } from "./desktop/DesktopEmbeddedControl";
 import { TRANSCRIPT_INLINE_FOCUS_SURFACE_SX } from "./desktop/desktopFocusPrimitives";
 import { shortcutKey } from "./desktop/commands/imeShortcut";
 import { CheckCircleOutline, ChevronRight, CleaningServices, ErrorOutline, ExpandMore, WarningAmberRounded } from "@mui/icons-material";
@@ -182,7 +181,7 @@ function toolCardPaperSx(status: string, running: boolean, desktop: boolean): (t
       overflow: "hidden",
       ...toolBreathSx(running, theme),
       ...toolCardStatusSx(status, theme),
-      borderRadius: desktop ? `${DESKTOP_INSET_RADIUS}px` : 1,
+      borderRadius: desktop ? `${UI_RADIUS.control}px` : 1,
     });
     toolCardSxCache.set(key, cached);
   }

@@ -442,7 +442,7 @@ pub static NATIVE_COMPLETE_PAGE: std::sync::LazyLock<String> = std::sync::LazyLo
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Return to Cowboy</title>
+  <title>Return to Matrix</title>
   <style>
     :root {{ color-scheme: light dark; font-family: -apple-system, BlinkMacSystemFont, sans-serif; }}
     body {{ margin: 0; min-height: 100vh; display: grid; place-items: center; background: Canvas; color: CanvasText; }}
@@ -453,7 +453,7 @@ pub static NATIVE_COMPLETE_PAGE: std::sync::LazyLock<String> = std::sync::LazyLo
     body.stranded a {{ display: inline-block; }}
   </style>
 </head>
-<body><main><h1>Return to Cowboy</h1><p>Cowboy will show the authorization result and close this window, or you can close it now.</p><p><a href="/">Open Cowboy in this window</a></p></main><script>{NATIVE_COMPLETE_SCRIPT}</script></body>
+<body><main><h1>Return to Matrix</h1><p>Matrix will show the authorization result and close this window, or you can close it now.</p><p><a href="/">Open Matrix in this window</a></p></main><script>{NATIVE_COMPLETE_SCRIPT}</script></body>
 </html>"#
     )
 });

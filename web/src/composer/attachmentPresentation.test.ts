@@ -196,6 +196,6 @@ test("attachment-only pending rows retain a full content edit target", () => {
 
 test("desktop parked attachments use a bounded strip without changing mobile wrapping", () => {
   assertEquals(queuedAttachmentSource.includes('overflowX: "auto"'), true);
-  assertEquals(queuedAttachmentSource.includes("height: compact ? uiSize(32) : 38"), true);
+  assertEquals(queuedAttachmentSource.includes("height: compact ? uiSize(44) : 38"), true);
   assertEquals(queuedAttachmentSource.includes("a.compact === b.compact"), true);
 });

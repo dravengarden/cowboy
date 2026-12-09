@@ -183,7 +183,7 @@ fn each_refused_precondition_says_what_to_fix() {
         assert_eq!(details.iter().filter(|other| *other == detail).count(), 1);
     }
     // The two Machine-side refusals need opposite actions, so they must not
-    // read alike: admission disabled is "update Cowboy Machine there", a lost
+    // read alike: admission disabled is "update Matrix Machine there", a lost
     // connection is "reconnect it".
     assert!(
         Precondition::MachineAdmission
@@ -193,7 +193,7 @@ fn each_refused_precondition_says_what_to_fix() {
     assert!(
         Precondition::MachineAdmission
             .detail()
-            .contains("Update Cowboy Machine")
+            .contains("Update Matrix Machine")
     );
     assert!(
         Precondition::MachineConnection

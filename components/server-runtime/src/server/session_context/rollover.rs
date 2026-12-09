@@ -1355,7 +1355,7 @@ mod tests {
         state.hub.set_dispatch_tx(tx);
         state
             .hub
-            .submit_call_notice(id, "call-123", "[Cowboy] Call completed".into());
+            .submit_call_notice(id, "call-123", "[Matrix] Call completed".into());
         let req = rx.try_recv().expect("completion notice owns preflight");
         assert_eq!(req.cmid.as_deref(), Some("call-notice:call-123"));
         assert_eq!(req.dispatch_origin, DeliveryOrigin::cowboy("managed_call"));

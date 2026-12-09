@@ -1,7 +1,7 @@
 //! Session completion notices (docs/agent-api.md, "Session completion
 //! notices"). A session that queues a prompt into another session with
 //! `notify:true`, or creates one with an `initial_prompt` and `notify:true`,
-//! gets one Cowboy notice when that prompt's own turn ends (or its delegated
+//! gets one Matrix notice when that prompt's own turn ends (or its delegated
 //! native goal settles), so it can end its turn instead of polling. While the turn runs, a watch also sends at most
 //! [`MAX_REMINDERS`] no-activity reminders to the sender. Human requests and
 //! Machine outages alert the owner; they never end the watch.
@@ -287,11 +287,11 @@ pub async fn replayed(
     };
     let next = if let (Some(target), Some(prompt)) = (target, prompt) {
         format!(
-            "Cowboy restarted; {tracking}. Check with: {}",
+            "Matrix restarted; {tracking}. Check with: {}",
             wait_command(target, prompt)
         )
     } else {
-        format!("Cowboy restarted; {tracking}. Read the session.")
+        format!("Matrix restarted; {tracking}. Read the session.")
     };
     receipt["notify"] = json!(if recovering { "recovering" } else { "lost" });
     receipt["next"] = json!(next);
@@ -314,7 +314,7 @@ fn next_step(notify: bool, own: bool, wait: &str) -> String {
         return "This prompt runs after you end this turn.".into();
     }
     if notify {
-        "End your turn; Cowboy posts a notice into this session when that turn ends.".into()
+        "End your turn; Matrix posts a notice into this session when that turn ends.".into()
     } else {
         format!("To act on its result, send with notify:true and end your turn, or run: {wait}")
     }
@@ -1144,12 +1144,12 @@ fn reminder_text(target: &str, title: &str, prompt: &str, reminder: Reminder) ->
              human in that session. Only the human can answer it there"
         }
         Reminder::Idle => {
-            "has shown no activity for 30 minutes while busy. It may be stuck; Cowboy \
+            "has shown no activity for 30 minutes while busy. It may be stuck; Matrix \
              does not stop it"
         }
     };
     format!(
-        "[Cowboy] Reminder: session {target}{title}, running your message {prompt}, {what}. \
+        "[Matrix] Reminder: session {target}{title}, running your message {prompt}, {what}. \
          This is not the end of its turn: your completion notice still follows. Inspect it \
          with matrix_read: matrix.sessions.history(\"{target}\",{{limit:6,chars:2000}})."
     )
@@ -1226,7 +1226,7 @@ async fn completion(
     let guidance = detail.map(|_| refusal_guidance(paused_until));
     let mut text = if let (Some(detail), Some(guidance)) = (detail, guidance.as_deref()) {
         format!(
-            "[Cowboy] Session {}{title} refused your message {}: {detail}. {guidance} {}",
+            "[Matrix] Session {}{title} refused your message {}: {detail}. {guidance} {}",
             record.target,
             record.prompt,
             read_hint(&record.target)
@@ -1367,25 +1367,25 @@ fn notice_text(
                 .map(|text| format!(" Its last reply ends:\n\n{text}\n\n"))
                 .unwrap_or_else(|| " ".to_owned());
             format!(
-                "[Cowboy] Session {target}{title} finished the turn for your message {prompt}: \
+                "[Matrix] Session {target}{title} finished the turn for your message {prompt}: \
                  {stop_reason}.{excerpt}{read}"
             )
         }
         Outcome::Stopped(status) => format!(
-            "[Cowboy] Session {target}{title} stopped before finishing your message {prompt}: \
+            "[Matrix] Session {target}{title} stopped before finishing your message {prompt}: \
              {}. {read}",
             status_code(*status)
         ),
         Outcome::Ended => format!(
-            "[Cowboy] Session {target}{title} ended the turn for your message {prompt}; its \
+            "[Matrix] Session {target}{title} ended the turn for your message {prompt}; its \
              result is no longer in memory. {read}"
         ),
         Outcome::Withdrawn => format!(
-            "[Cowboy] Your message {prompt} to session {target}{title} left its queue without \
+            "[Matrix] Your message {prompt} to session {target}{title} left its queue without \
              running (removed or moved to drafts). {read}"
         ),
         Outcome::Gone => format!(
-            "[Cowboy] Session {target}{title} was deleted before your message {prompt} finished."
+            "[Matrix] Session {target}{title} was deleted before your message {prompt} finished."
         ),
     }
 }
@@ -2282,7 +2282,7 @@ pub(super) mod tests {
         let text = reminder_text("sess-2", " (Land it)", "op-1", Reminder::Approval);
         assert!(
             text.starts_with(
-                "[Cowboy] Reminder: session sess-2 (Land it), running your message op-1"
+                "[Matrix] Reminder: session sess-2 (Land it), running your message op-1"
             )
         );
         assert!(text.contains("Only the human can approve it"));
@@ -2344,7 +2344,7 @@ pub(super) mod tests {
         assert_eq!(
             recovering["next"],
             format!(
-                "Cowboy restarted; restart tracking remains. Check with: {}",
+                "Matrix restarted; restart tracking remains. Check with: {}",
                 wait_command(&record.target, &record.prompt)
             )
         );
@@ -2425,7 +2425,7 @@ pub(super) mod tests {
         };
         let text = notice_text("sess-2", " (Land it)", "op-1", &outcome, Some(&reply));
         assert!(text.starts_with(
-            "[Cowboy] Session sess-2 (Land it) finished the turn for your message op-1: end_turn."
+            "[Matrix] Session sess-2 (Land it) finished the turn for your message op-1: end_turn."
         ));
         assert!(text.contains(&format!("…{}", "x".repeat(EXCERPT_CHARS))));
         assert!(text.ends_with("matrix.sessions.history(\"sess-2\",{limit:6,chars:2000})."));

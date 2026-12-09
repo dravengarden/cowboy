@@ -145,7 +145,7 @@ fn annotate_components(
             component.update = Some(crate::machine_protocol::ComponentUpdate {
                 latest_version: desired.version.clone(),
                 available,
-                source: "signed Cowboy manifest".to_owned(),
+                source: "signed Matrix manifest".to_owned(),
                 checked_at_ms,
                 installable: available,
             });
@@ -664,10 +664,10 @@ pub async fn accept_service_auth_candidate(
             state: crate::machine_protocol::AuthState::SignedIn,
             account_label: account_label.clone(),
             detail: Some(if warnings.is_empty() {
-                "authentication is owned and synchronized by Cowboy Service".to_owned()
+                "authentication is owned and synchronized by Matrix Service".to_owned()
             } else {
                 format!(
-                    "authentication is owned by Cowboy Service; {}",
+                    "authentication is owned by Matrix Service; {}",
                     warnings.join("; ")
                 )
             }),
@@ -703,7 +703,7 @@ pub async fn accept_service_auth_candidate(
                 state: crate::machine_protocol::AuthState::SignedIn,
                 account_label,
                 detail: Some(format!(
-                    "authentication is owned by Cowboy Service; temporary executor cleanup is pending: {error}"
+                    "authentication is owned by Matrix Service; temporary executor cleanup is pending: {error}"
                 )),
             },
         );

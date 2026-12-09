@@ -32,8 +32,8 @@ pub fn proposal(
         .checked_add(1)
         .ok_or_else(|| anyhow::anyhow!("revision overflow"))?;
     let value = json!({"schema":"dravengarden.cardea.action-catalog/v1","application_id":application,"revision":revision,"adapter_origin":origin,
-        "permission_model":"Cowboy operator membership, signed releases and Machine installation CAS",
-        "actions":[{"id":"plugin.install","title":"Install Cowboy Plugin","summary":"Review one exact signed release and its current Machine target; reuse the durable installer without terminating active sessions","effect":"write","approval":{"reviewers":1,"factor":"transaction_factor"},"permissions":["cowboy.machine.plugin.install"],"inputs":[
+        "permission_model":"Matrix operator membership, signed releases and Machine installation CAS",
+        "actions":[{"id":"plugin.install","title":"Install Matrix Plugin","summary":"Review one exact signed release and its current Machine target; reuse the durable installer without terminating active sessions","effect":"write","approval":{"reviewers":1,"factor":"transaction_factor"},"permissions":["cowboy.machine.plugin.install"],"inputs":[
         {"name":"machine","kind":"string","required":true,"description":"Exact registered Machine identity"},
         {"name":"plugin","kind":"string","required":true,"description":"Exact trusted Plugin identity"},
         {"name":"version","kind":"string","required":true,"description":"Exact signed release version"},

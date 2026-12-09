@@ -78,7 +78,7 @@ pub async fn generation(
 
 /// A vault subscription session needs a Machine that runs account replicas.
 pub const MACHINE_UPDATE_REQUIRED: &str =
-    "The selected Machine needs a Cowboy update to run this subscription.";
+    "The selected Machine needs a Matrix update to run this subscription.";
 
 /// Creation errors are shown to people; keep other codes for diagnostics.
 fn login_message(code: &str) -> String {
@@ -143,7 +143,7 @@ fn memory_backend_ready(mut backends: Vec<String>) -> bool {
 
 /// Build live multi-endpoint readiness & experiment enrollment context for a
 /// newly created session across runtime Machine, memory home Machine, and
-/// Cowboy MCP profiles.
+/// Matrix MCP profiles.
 pub(crate) fn build_session_enrollment_input(
     state: &AppState,
     meta: &crate::core::SessionMeta,

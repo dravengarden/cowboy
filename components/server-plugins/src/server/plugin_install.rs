@@ -132,7 +132,7 @@ impl Drop for InstallationReconciliationFence {
 /// caller was missing — "confirmation, compatibility, connection or
 /// authentication preconditions changed" is true of all six of these, and an
 /// operator (or an agent converging a fleet) cannot tell from it whether to
-/// reconnect a Machine, refresh a Catalog, update Cowboy Machine, or simply
+/// reconnect a Machine, refresh a Catalog, update Matrix Machine, or simply
 /// re-approve. None of these name a credential or a Machine-private detail;
 /// each is state the caller can already read from its own endpoints.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -143,7 +143,7 @@ enum Precondition {
     /// request captured one.
     MachineConnection,
     /// The Machine answered the target query without enabling installation
-    /// admission — its Cowboy Machine build does not accept installs yet.
+    /// admission — its Matrix Machine build does not accept installs yet.
     MachineAdmission,
     /// The Machine did not return an observable installation target.
     MachineTarget,
@@ -165,16 +165,16 @@ impl Precondition {
                 "Plugin installation was not sent: the Machine has no current control connection, or it reconnected after this request captured one. Confirm the Machine is connected, then retry with the same operation ID."
             }
             Self::MachineAdmission => {
-                "Plugin installation was not sent: this Machine reports installation admission disabled. Update Cowboy Machine on that host before installing or upgrading Plugins there."
+                "Plugin installation was not sent: this Machine reports installation admission disabled. Update Matrix Machine on that host before installing or upgrading Plugins there."
             }
             Self::MachineTarget => {
-                "Plugin installation was not sent: the Machine did not report an observable installation target. Confirm the Machine is connected and its Cowboy Machine build supports Plugin installation."
+                "Plugin installation was not sent: the Machine did not report an observable installation target. Confirm the Machine is connected and its Matrix Machine build supports Plugin installation."
             }
             Self::CatalogRelease => {
                 "Plugin installation was not sent: the selected release is no longer current in the trusted Catalog. Refresh the Catalog and re-read the exact version and digest."
             }
             Self::MachineCapability => {
-                "Plugin installation was not sent: the Machine's reported capability inventory does not accept this release. Update Cowboy Machine on that host."
+                "Plugin installation was not sent: the Machine's reported capability inventory does not accept this release. Update Matrix Machine on that host."
             }
             Self::Storage => {
                 "Plugin installation was not sent: Controller persistence is unavailable."
@@ -1158,7 +1158,7 @@ pub async fn confirmed_install(
         }) => target,
         // A Machine that answers with admission disabled is a different fact
         // from one that could not answer at all, and the two need different
-        // fixes: update Cowboy Machine there, versus reconnect it.
+        // fixes: update Matrix Machine there, versus reconnect it.
         Ok(InstallTargetObservation::Observed {
             admission_enabled: false,
             ..

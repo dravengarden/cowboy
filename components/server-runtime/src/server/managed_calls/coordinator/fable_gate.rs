@@ -300,7 +300,10 @@ pub fn extract_prompt_text(chunks: &[Envelope]) -> String {
         };
         let mut push_piece = |piece: &str| {
             let trimmed = piece.trim();
-            if trimmed.is_empty() || trimmed.starts_with("[Cowboy]") {
+            if trimmed.is_empty()
+                || trimmed.starts_with("[Matrix]")
+                || trimmed.starts_with("[Cowboy]")
+            {
                 return;
             }
             let stripped = strip_injected_wrappers(piece);
@@ -687,7 +690,19 @@ mod tests {
                 Some("c-1"),
                 "<system-reminder>\nLinked sessions: Fable Max was used before\n</system-reminder>",
             ),
-            human_env("s1", 11, None, "帮我检查下权限逻辑"),
+            human_env(
+                "s1",
+                11,
+                None,
+                "[Matrix] example notice mentioning Fable Max",
+            ),
+            human_env(
+                "s1",
+                12,
+                None,
+                "[Cowboy] historical notice mentioning Fable Max",
+            ),
+            human_env("s1", 13, None, "帮我检查下权限逻辑"),
         ];
         assert_eq!(extract_prompt_text(&chunks), "帮我检查下权限逻辑");
         assert_eq!(

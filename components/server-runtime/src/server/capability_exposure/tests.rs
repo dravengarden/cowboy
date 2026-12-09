@@ -286,14 +286,14 @@ fn fixed_refusals_use_native_family_and_mode() {
             refusal(Capability::Commands, &meta),
             (
                 "capability_disabled",
-                "Cowboy background commands are disabled for this session."
+                "Matrix background commands are disabled for this session."
             )
         );
         assert_eq!(
             refusal(Capability::Subagents, &meta),
             (
                 "capability_disabled",
-                "Cowboy subagents are disabled for this session."
+                "Matrix subagents are disabled for this session."
             )
         );
         assert_eq!(

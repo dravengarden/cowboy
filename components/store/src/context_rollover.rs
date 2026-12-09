@@ -39,7 +39,8 @@ pub fn is_renewal_block(block: &Value) -> bool {
         .get("text")
         .and_then(Value::as_str)
         .is_some_and(|text| {
-            text.starts_with("<system-reminder>\nLinked Cowboy sessions: ")
+            (text.starts_with("<system-reminder>\nLinked Matrix sessions: ")
+                || text.starts_with("<system-reminder>\nLinked Cowboy sessions: "))
                 && text.contains(&format!("]\n{BODY_START}"))
         })
 }

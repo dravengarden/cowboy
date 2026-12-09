@@ -23,7 +23,7 @@ impl WorkspaceConfig {
             Err(error) => return Err(error.into()),
         };
         let registry: Registry =
-            serde_json::from_slice(&bytes).context("reading Cowboy projects")?;
+            serde_json::from_slice(&bytes).context("reading Matrix projects")?;
         ensure!(
             registry.schema == 1 && registry.managed && !registry.revision.is_empty(),
             "invalid project registry"

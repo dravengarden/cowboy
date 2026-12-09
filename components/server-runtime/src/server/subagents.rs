@@ -1367,7 +1367,7 @@ pub async fn mark_stopping_for_parent_delete(state: &Arc<AppState>, parent_sessi
     }
 }
 
-/// Format the concise `[Cowboy]` completion notice injected into the parent session.
+/// Format the concise `[Matrix]` completion notice injected into the parent session.
 #[must_use]
 pub fn format_subagent_notice(
     rec: &SubagentSessionRecord,
@@ -1383,7 +1383,7 @@ pub fn format_subagent_notice(
         SubagentTurnState::Starting | SubagentTurnState::Running => "finished",
     };
     let mut text = format!(
-        "[Cowboy] Durable subagent {} ({}, turn {}, workspace {} at {}) {}.",
+        "[Matrix] Durable subagent {} ({}, turn {}, workspace {} at {}) {}.",
         rec.subagent_id,
         rec.role,
         turn_seq,

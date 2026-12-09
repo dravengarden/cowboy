@@ -1,3 +1,4 @@
+import { UI_RADIUS } from "../ui/tokens/designTokens";
 import {
   Close,
   CloudUpload,
@@ -210,6 +211,7 @@ export function TranscriptImage({ src, alt }: { src: string; alt: string }): Rea
             objectFit: "contain",
             display: "block",
             borderRadius: 1,
+            "[data-desktop-item] &": { borderRadius: `${UI_RADIUS.inset}px` },
             mx: "auto",
             cursor: "zoom-in",
             touchAction: "manipulation",

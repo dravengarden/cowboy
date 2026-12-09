@@ -4,7 +4,11 @@ import { readFile } from "node:fs/promises";
 import { type ComponentProps, createElement, createRef } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { BrowserProductTheme } from "../../browserProductTheme";
-import { DesktopPromptDeliveryContext } from "../../DeliveryPicker";
+import {
+  DesktopPromptDeliveryContext,
+  desktopDeliveryPlacement,
+} from "../../DeliveryPicker";
+import { compactPendingBody } from "./PromptPendingList";
 import { DesktopCacheGlanceView } from "../../SessionCacheGlanceCue";
 import type { SessionMeta } from "../../protocol";
 import { PaneControlDock, PaneControlDockDivider } from "../../ui";
@@ -43,6 +47,7 @@ const chip = await read("./PromptChip.tsx");
 const dockSource = await read("../../ui/workbench/PaneControlDock.tsx");
 const readerSource = await read("../reader/DesktopConversationReader.tsx");
 const stageSource = await read("../tiling/DesktopTilingWorkStage.tsx");
+const globalActionsSource = await read("../DesktopGlobalActions.tsx");
 const lifecycleSource = await read("./usePromptSessionActions.ts");
 
 function between(source: string, start: string, end: string): string {
@@ -74,7 +79,26 @@ test("desktop pending cards and their read-only previews cannot widen the compan
   assert.match(pendingList, /data-pending-row-footer/);
   assert.match(pendingList, /tone: id === "default" \? "primary" : "neutral"/);
   assert.match(pendingList, /data-desktop-item-action=\{id\}/);
+  assert.match(pendingList, /data-desktop-delivering=\{delivering \? "true" : undefined\}/);
+  assert.match(pendingList, /align="left"/);
   assert.doesNotMatch(pendingList, /ghost: true/);
+
+  assert.equal(
+    compactPendingBody("这里有 bug\n\n![shot](cowboy-att:1)\n\n![shot2](cowboy-att:2)\n\n这种 case 为啥无法 steer"),
+    "这里有 bug\n这种 case 为啥无法 steer",
+  );
+  assert.equal(
+    desktopDeliveryPlacement({ top: 180, bottom: 204, left: 320, right: 380 }, 900, 1440, "left").horizontal,
+    "left",
+  );
+  assert.equal(
+    desktopDeliveryPlacement({ top: 760, bottom: 784, left: 1180, right: 1240 }, 900, 1440, "right").horizontal,
+    "right",
+  );
+  assert.doesNotMatch(globalActionsSource, /<Menu\b/);
+  assert.doesNotMatch(globalActionsSource, /topbar\.providerUpdate/);
+  assert.match(stageSource, /providerUpdate:/);
+  assert.match(readerSource, /data-dock-action="provider-update"/);
 
   const editor = between(preview, '"& .cm-editor, & .cm-scroller, & .cm-content": {', "},");
   for (const property of ["minWidth: 0", 'maxWidth: "100%"', 'overflowX: "hidden"']) {

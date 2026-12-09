@@ -319,12 +319,15 @@ fn batch_cmid(notices: &[Notice]) -> String {
 }
 
 pub(super) fn combined_text(notices: &[&Notice]) -> String {
-    let mut text = format!("[Cowboy] {} watched sessions finished:", notices.len());
+    let mut text = format!("[Matrix] {} watched sessions finished:", notices.len());
     // Keep every member represented, even for a full 256-watch wave.
     let per_notice = MAX_BATCH_CHARS.saturating_sub(text.chars().count()) / notices.len().max(1);
     for (index, notice) in notices.iter().enumerate() {
         let (_, individual) = notice.key_text();
-        let individual = individual.strip_prefix("[Cowboy] ").unwrap_or(individual);
+        let individual = individual
+            .strip_prefix("[Matrix] ")
+            .or_else(|| individual.strip_prefix("[Cowboy] "))
+            .unwrap_or(individual);
         let prefix = format!("\n\n{}. ", index + 1);
         text.push_str(&prefix);
         let limit = per_notice.saturating_sub(prefix.chars().count());
@@ -643,7 +646,7 @@ mod tests {
     fn notice(record: PeerWatch) -> Notice {
         let key = format!("{}:{}", record.target, record.prompt);
         let text = format!(
-            "[Cowboy] Session {} finished: EndTurn. STATUS: done",
+            "[Matrix] Session {} finished: EndTurn. STATUS: done",
             record.target
         );
         Notice {
@@ -782,7 +785,7 @@ mod tests {
         assert_eq!(req.cmid.as_deref(), Some(expected.as_str()));
         assert!(
             req.text
-                .starts_with("[Cowboy] 3 watched sessions finished:")
+                .starts_with("[Matrix] 3 watched sessions finished:")
         );
         let order = ["1. Session a", "2. Session b", "3. Session c"]
             .map(|text| req.text.find(text).unwrap());
@@ -1020,7 +1023,7 @@ mod tests {
         assert!(
             queue[0]
                 .text
-                .starts_with("[Cowboy] 3 watched sessions finished:")
+                .starts_with("[Matrix] 3 watched sessions finished:")
         );
         assert!(scenario.rows().await.is_empty());
         scenario.finish().await;
@@ -1120,6 +1123,21 @@ mod tests {
         assert!(scenario.rows().await.is_empty());
         assert!(scenario.queue().is_empty());
         scenario.finish().await;
+    }
+
+    #[test]
+    fn peer_wave_strips_both_notice_envelopes() {
+        let current = notice(watch("current").record);
+        let mut legacy = notice(watch("legacy").record);
+        legacy.terminal = Terminal::notice(
+            "legacy:brief".into(),
+            "[Cowboy] Session legacy finished: EndTurn. STATUS: done".into(),
+        );
+        let text = combined_text(&[&current, &legacy]);
+        assert_eq!(
+            text,
+            "[Matrix] 2 watched sessions finished:\n\n1. Session current finished: EndTurn. STATUS: done\n\n2. Session legacy finished: EndTurn. STATUS: done"
+        );
     }
 
     #[test]
