@@ -360,3 +360,10 @@ test("pins stay anchored left and intentional moves and smaller working sets hon
     within,
   );
 });
+
+test("passive-only daemons do not keep an idle desktop tab working", () => {
+  assert(!sessionHasDesktopTabWork({ status: "running", background_tasks: 2, passive_background_tasks: 2 }));
+  assert(sessionHasDesktopTabWork({ status: "running", background_tasks: 2, passive_background_tasks: 1 }));
+  assert(sessionHasDesktopTabWork({ status: "running", background_tasks: 2, passive_background_tasks: 0 }));
+  assert(sessionHasDesktopTabWork({ status: "busy", background_tasks: 2, passive_background_tasks: 2 }));
+});

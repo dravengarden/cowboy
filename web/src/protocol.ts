@@ -272,9 +272,12 @@ export interface SessionMeta {
    *  `usage.observed_at_ms` says when it was recorded. Clear resets it. */
   context_used?: number;
   context_size?: number;
-  /** Native background tasks the agent still waits on after its prompt turn
+  /** Native background tasks still active after the agent’s prompt turn
    *  ended. Presentation only; it never holds the queue. Absent = none. */
   background_tasks?: number;
+  /** Passive long-lived daemons within background_tasks (0 through total).
+   *  Absent = zero; these do not keep the waiting spinner active. */
+  passive_background_tasks?: number;
   /** True while this session has a live worker whose task pin count is not
    *  known to be zero. Moving it to Trash is refused; clients offer permanent
    *  deletion instead. Absent/false otherwise. Transient. */

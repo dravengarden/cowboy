@@ -1,3 +1,4 @@
+import { waitingBackgroundTasks } from "../backgroundActivity";
 // The Desktop top strip has at most nine visible working-set slots. Overflow
 // retains open tabs; changing the current item must not renumber its peers.
 
@@ -52,7 +53,7 @@ export function sessionHasDesktopTabWork(
   session:
     | Pick<
         SessionMeta,
-        "status" | "background_tasks" | "awaiting" | "attention" | "closing" | "trashed_at_ms"
+        "status" | "background_tasks" | "passive_background_tasks" | "awaiting" | "attention" | "closing" | "trashed_at_ms"
       >
     | undefined,
 ): boolean {
@@ -60,7 +61,7 @@ export function sessionHasDesktopTabWork(
   return (
     session.status === "busy" ||
     session.status === "starting" ||
-    (session.background_tasks ?? 0) > 0 ||
+    waitingBackgroundTasks(session.background_tasks, session.passive_background_tasks) > 0 ||
     (session.awaiting?.delegations ?? 0) > 0 ||
     (session.attention?.approvals ?? 0) > 0 ||
     (session.attention?.questions ?? 0) > 0 ||

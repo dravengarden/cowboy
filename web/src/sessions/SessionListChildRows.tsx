@@ -1,3 +1,4 @@
+import { waitingBackgroundTasks } from "../backgroundActivity";
 import { cssTint, tokenVar } from "../ui/themes/variables";
 import {
   CallSplitOutlined,
@@ -186,13 +187,15 @@ export function SessionChildFoldBadge({
   );
 }
 
+function childGlyphActive(s: SessionMeta): boolean {
+  return s.status === "busy" || s.status === "starting" ||
+    (s.awaiting?.delegations ?? 0) > 0 ||
+    waitingBackgroundTasks(s.background_tasks, s.passive_background_tasks) > 0;
+}
+
 function DesktopChildLeadingGlyph({ row }: { row: SessionChildRow }) {
   const s = row.session;
-  const active =
-    s.status === "busy" ||
-    s.status === "starting" ||
-    (s.awaiting?.delegations ?? 0) > 0 ||
-    (s.background_tasks ?? 0) > 0;
+  const active = childGlyphActive(s);
   return (
     <Box
       component="span"
@@ -257,17 +260,14 @@ function ChildLeadingGlyph({ row }: { row: SessionChildRow }): React.JSX.Element
       />
     );
   }
-  const active =
-    s.status === "busy" ||
-    s.status === "starting" ||
-    (s.awaiting?.delegations ?? 0) > 0 ||
-    (s.background_tasks ?? 0) > 0;
+  const active = childGlyphActive(s);
   if (active) {
     return (
       <StatusDot
         status={s.status}
         awaiting={s.awaiting}
         backgroundTasks={s.background_tasks}
+        passiveBackgroundTasks={s.passive_background_tasks}
         providerUpdate={s.provider_update}
         resourceWait={s.resource_wait}
       />

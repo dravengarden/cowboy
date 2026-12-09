@@ -1,3 +1,4 @@
+import { waitingBackgroundTasks } from "../backgroundActivity";
 import { isManagedChild } from "../managedCalls";
 import { isTriggerSession } from "../triggerModel";
 import type { SessionMeta, SessionChildRelation } from "../protocol";
@@ -21,7 +22,7 @@ export function childBucket(session: SessionMeta, calls: ReadonlySet<string>): n
     session.status === "busy" ||
     session.status === "starting" ||
     (session.awaiting?.delegations ?? 0) > 0 ||
-    (session.background_tasks ?? 0) > 0 ||
+    waitingBackgroundTasks(session.background_tasks, session.passive_background_tasks) > 0 ||
     (attention?.approvals ?? 0) + (attention?.questions ?? 0) > 0
   )
     return 0;

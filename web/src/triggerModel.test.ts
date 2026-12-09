@@ -131,3 +131,15 @@ test("extracts clean trigger display titles, context percentage, and relative ag
   assert.equal(formatTriggerAge(3 * 3_600_000), "3h");
   assert.equal(formatTriggerAge(49 * 3_600_000), "2d");
 });
+
+test("passive-only trigger daemons do not prevent settlement", () => {
+  for (const passive of [0, 1, 2]) {
+    const session = mk({
+      status: "running", origin: "api",
+      trigger: { kind: "k", source: "src", outcome: "resolved" },
+      background_tasks: 2, passive_background_tasks: passive,
+    });
+    assert.equal(isSettledTrigger(session), passive === 2);
+    assert.equal(summarizeTriggers([session]).activity.working, passive === 2 ? 0 : 1);
+  }
+});
