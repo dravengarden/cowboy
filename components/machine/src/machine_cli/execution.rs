@@ -12,7 +12,6 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, ensure};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::UnixStream;
 use tokio::sync::{Mutex, Semaphore};
@@ -206,15 +205,13 @@ impl Manager {
                 );
             }
         }
-        let namespace = format!(
-            "{:x}",
-            Sha256::digest(service_id.as_deref().unwrap_or("unassigned").as_bytes())
-        );
+        let root =
+            crate::machine_broker::execution_namespace_root(state_dir, service_id.as_deref());
         sweep_dangling_control_aliases();
         Ok(Self {
             service_id,
             machine_id,
-            root: state_dir.join("execution").join(namespace),
+            root,
             worktrees: crate::session_workspace::WorktreeRoots::single(state_dir.join("worktrees")),
             extra_environment: Vec::new(),
             logs: crate::logs::directory(state_dir),

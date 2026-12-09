@@ -84,6 +84,7 @@ export function SessionRowTitleView({
         status={s.status}
         awaiting={s.awaiting}
         backgroundTasks={s.background_tasks}
+        passiveBackgroundTasks={s.passive_background_tasks}
         providerUpdate={s.provider_update}
         resourceWait={s.resource_wait}
       />
@@ -119,6 +120,7 @@ export function SessionRowTitle({
         status={s.status}
         awaiting={awaiting}
         backgroundTasks={s.background_tasks}
+        passiveBackgroundTasks={s.passive_background_tasks}
         providerUpdate={s.provider_update}
         resourceWait={s.resource_wait}
       />
@@ -145,6 +147,7 @@ export function SessionRailStatus({ session }: { session: SessionMeta }): React.
       status={session.status}
       awaiting={awaiting}
       backgroundTasks={session.background_tasks}
+      passiveBackgroundTasks={session.passive_background_tasks}
       providerUpdate={session.provider_update}
       resourceWait={session.resource_wait}
     />
@@ -321,6 +324,7 @@ export function DesktopSessionRowTitle({
       status={s.status}
       awaiting={facts.awaiting}
       backgroundTasks={s.background_tasks}
+      passiveBackgroundTasks={s.passive_background_tasks}
       providerUpdate={s.provider_update}
       resourceWait={s.resource_wait}
     />

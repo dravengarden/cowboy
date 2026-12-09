@@ -65,6 +65,7 @@ impl DirectNativeTask {
             Some("timer") => Some(TaskKind::Timer),
             Some("cron") => Some(TaskKind::Cron),
             Some("command") => Some(TaskKind::Command),
+            Some("daemon") => Some(TaskKind::Daemon),
             Some("subagent") => Some(TaskKind::Subagent),
             Some("workflow") => Some(TaskKind::Workflow),
             Some("swarm") => Some(TaskKind::Swarm),
@@ -386,6 +387,7 @@ mod tests {
         for (name, kind) in [
             ("cron", Some(TaskKind::Cron)),
             ("command", Some(TaskKind::Command)),
+            ("daemon", Some(TaskKind::Daemon)),
             ("subagent", Some(TaskKind::Subagent)),
             ("workflow", Some(TaskKind::Workflow)),
             ("swarm", Some(TaskKind::Swarm)),

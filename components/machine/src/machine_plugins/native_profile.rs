@@ -8,6 +8,7 @@ mod failed;
 mod logout;
 mod processes;
 pub(crate) mod purge;
+mod retention;
 pub use donor::NativeDonorCarryEvidence;
 pub(in crate::machine_plugins) use donor::{LaunchNativeEvidence, package_supports_native_donor};
 pub use logout::LogoutPreparation;
@@ -113,6 +114,9 @@ impl MachinePluginStore {
             );
             for generation in fs::read_dir(&generations)? {
                 let name = generation?.file_name().to_string_lossy().into_owned();
+                if super::retirement::auth::numeric_tombstone(&name).is_some() {
+                    continue;
+                }
                 let id = name.parse::<u64>()?;
                 ensure!(
                     id > 0 && id.to_string() == name,
@@ -854,10 +858,12 @@ pub(super) fn ensure_revoked(root: &Path, account: &str, provider: &str) -> Resu
                 && profile.revoked,
             "Revoke named Provider account projections before uninstalling this Plugin"
         );
-        match fs::symlink_metadata(generations.join(name).join("home")) {
+        let directory = generations.join(name);
+        match fs::symlink_metadata(directory.join("home")) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             _ => anyhow::bail!("native profile cleanup is incomplete"),
         }
+        retention::ensure_retired_shared_credentials_absent(root, &directory, &profile)?;
     }
     Ok(())
 }

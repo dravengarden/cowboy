@@ -84,6 +84,7 @@ export function useSessionPromptCacheSlice(sessionId: string): {
     const session = snapshot.sessionsById.get(sessionId);
     const queueCount = snapshot.queues.get(sessionId)?.length ?? 0;
     const backgroundTasks = session?.background_tasks ?? 0;
+    const passiveBackgroundTasks = session?.passive_background_tasks ?? 0;
     const att = session?.attention;
     const attentionCount = (att?.approvals ?? 0) + (att?.questions ?? 0) + (att?.other ?? 0);
     const options = snapshot.configOptions.get(sessionId);
@@ -91,7 +92,7 @@ export function useSessionPromptCacheSlice(sessionId: string): {
       ? options.map((opt) => `${opt.id}=${String(opt.currentValue)}`).join(";")
       : "";
     return session
-      ? `${session.status}:${session.usage?.observed_at_ms ?? 0}:${session.context_used}:${queueCount}:${backgroundTasks}:${attentionCount}|${optionSig}`
+      ? `${session.status}:${session.usage?.observed_at_ms ?? 0}:${session.context_used}:${queueCount}:${backgroundTasks}:${passiveBackgroundTasks}:${attentionCount}|${optionSig}`
       : `${queueCount}|${optionSig}`;
   });
   const liveActiveTurn = useStoreSelector((snapshot) => {

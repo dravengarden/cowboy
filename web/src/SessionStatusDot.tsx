@@ -7,6 +7,7 @@ import {
   backgroundProviderUpdateLabel,
   backgroundTasksLabel,
   providerUpdateProgress,
+  waitingBackgroundTasks,
   waitingOnBackground,
 } from "./backgroundActivity";
 import { LoadingMark } from "./ui";
@@ -78,6 +79,7 @@ export function StatusDot({
   status,
   awaiting,
   backgroundTasks,
+  passiveBackgroundTasks,
   providerUpdate,
   resourceWait,
   sx,
@@ -87,6 +89,7 @@ export function StatusDot({
   status: Status;
   awaiting?: SessionAwaiting | undefined;
   backgroundTasks?: number | undefined;
+  passiveBackgroundTasks?: number | undefined;
   providerUpdate?: ProviderUpdate | undefined;
   resourceWait?: string | undefined;
   sx?: SxProps<Theme>;
@@ -117,7 +120,8 @@ export function StatusDot({
   // (statusColor) drive the mark instead of a fixed MUI palette slot.
   // An idle session whose agent still waits on its own background work is
   // not settled either: it resumes on that work's result without a prompt.
-  const waiting = waitingOnBackground(status, backgroundTasks);
+  const waitingCount = waitingBackgroundTasks(backgroundTasks, passiveBackgroundTasks);
+  const waiting = waitingOnBackground(status, backgroundTasks, passiveBackgroundTasks);
   // An unattended Provider update is starting without anyone waiting on it;
   // it fills a determinate ring instead of spinning like a cold start.
   const updating = backgroundProviderUpdateLabel(status, providerUpdate);
@@ -137,7 +141,7 @@ export function StatusDot({
       ? "Delegated tasks need you"
       : "Waiting for delegated tasks"
     : waiting
-      ? backgroundTasksLabel(backgroundTasks ?? 0)
+      ? backgroundTasksLabel(waitingCount)
       : statusLabel(status);
   const active = shown === "busy" || shown === "starting";
   const indicator =

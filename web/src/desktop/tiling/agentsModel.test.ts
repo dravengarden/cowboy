@@ -279,6 +279,7 @@ test("structured observed kinds override schedule aliases and time follows the s
   }
   for (const [task_kind, label] of [
     ["cron", "Scheduled cron"], ["command", "Background command"],
+    ["daemon", "Background daemon"],
     ["workflow", "Workflow"], ["subagent", "Subagent"], ["swarm", "Swarm"],
   ] as const) {
     const running = observed({ task_kind });
@@ -291,4 +292,13 @@ test("structured observed kinds override schedule aliases and time follows the s
   const finished = { ...observed({ task_kind: "timer", status: "done", ended_at_ms: 4000, due_at_ms: 45000 }), group: "done" as const };
   assert.equal(project(finished, 50000).detail, "Scheduled timer · 3s");
   assert.equal(project(finished, 60000).detail, "Scheduled timer · 3s");
+});
+
+test("idle children with only passive daemons are settled, not working", () => {
+  for (const [passive, section] of [[0, "running"], [1, "running"], [2, "done"]] as const) {
+    const rows = projectAgents("root", [
+      session("child", { parent_session_id: "root", background_tasks: 2, passive_background_tasks: passive }),
+    ], []);
+    assert.equal(rows[0]?.section, section);
+  }
 });

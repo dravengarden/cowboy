@@ -411,6 +411,7 @@ mod tests {
             (Some("timer"), Some(200), Some("Reminder")),
             (Some("cron"), None, Some("0 12 * * *")),
             (Some("command"), None, Some("pwd")),
+            (Some("daemon"), None, Some("python -m http.server")),
             (None, None, None),
         ] {
             let mut payload = json!({

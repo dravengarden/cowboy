@@ -44,6 +44,19 @@ impl MachinePluginStore {
                 persist(directory, profile)?;
                 Ok(Some(LogoutPreparation::Observed(Some(true))))
             };
+        if let Some(retired) = self.retired_native_reservation_locked(directory, profile)? {
+            // Retirement removed this generation's private projection, not
+            // the original login receipt or a remote subscription. Reconcile
+            // the explicit logout as local cleanup without resolving the old
+            // executable. A shared home may still belong to a newer login.
+            if uses_persistent_account_home(provider, profile.account_sandbox) {
+                self.ensure_native_auth_trees_exited_locked(provider)?;
+                if !self.has_newer_completed_native_generation_locked(provider, generation)? {
+                    retired.clear_shared_credentials(&self.native_profile_root(provider))?;
+                }
+            }
+            return record_ok(profile, true);
+        }
         if retired_failed_login(directory, profile)? {
             // A failed login retired before this logout never produced an
             // identity, and its home is already deleted: nothing remains to

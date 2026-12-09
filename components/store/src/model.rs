@@ -413,12 +413,15 @@ pub struct SessionMeta {
     /// Full latest ACP usage update, including optional cost and provider `_meta`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<crate::agent_model::SessionUsage>,
-    /// Native background tasks the agent is still waiting on after its prompt
-    /// turn ended (a backgrounded shell, a Monitor). Presentation only: it
-    /// never holds the queue, because a background server may never finish.
-    /// Transient live state restored from the worker snapshot on reconnect.
+    /// Active background tasks, including passive long-lived daemons. Never
+    /// holds the queue, because a background server may never finish.
+    /// Transient live state projected from worker snapshots and the task ledger.
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub background_tasks: u32,
+    /// Subset of background tasks explicitly observed as passive daemons.
+    /// Unobserved worker counts are not assumed passive. Transient.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub passive_background_tasks: u32,
     /// True while this session has a live worker whose task pin count is not
     /// known to be zero (`has_live_worker && worker_pins != Some(0)`). Moving
     /// such a session to Trash is refused until it clears; clients offer

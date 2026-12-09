@@ -1,13 +1,21 @@
 import type { ProviderUpdate, Status } from "./protocol.ts";
 
+export function waitingBackgroundTasks(
+  backgroundTasks: number | undefined,
+  passiveBackgroundTasks?: number | undefined,
+): number {
+  return Math.max(0, (backgroundTasks ?? 0) - (passiveBackgroundTasks ?? 0));
+}
+
 /** An agent can end its prompt turn while it still waits on background work
  *  it started (a backgrounded shell, a Monitor) and will resume on its result.
  *  The session is idle for dispatch, but not settled for the person watching. */
 export function waitingOnBackground(
   _status: Status,
   backgroundTasks: number | undefined,
+  passiveBackgroundTasks?: number | undefined,
 ): boolean {
-  return (backgroundTasks ?? 0) > 0;
+  return waitingBackgroundTasks(backgroundTasks, passiveBackgroundTasks) > 0;
 }
 
 export function backgroundTasksLabel(backgroundTasks: number): string {

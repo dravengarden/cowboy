@@ -40,6 +40,8 @@ pub mod account_controls;
 pub mod account_reset_schedules;
 pub use account_reset_schedules::AccountResetSchedule;
 pub mod agent_api_operations;
+mod auth_generation_retention;
+pub use auth_generation_retention::{NativeAuthRetentionSnapshot, SessionAuthGeneration};
 pub mod automations;
 pub mod background_commands;
 mod browser_devices;
@@ -1829,14 +1831,6 @@ impl Store {
     /// that remain recoverable until the purge sweeper removes them.
     pub async fn deleted_session_generations(&self) -> Result<Vec<(String, String, String)>> {
         dispatch_storage!(self, deleted_session_generations())
-    }
-
-    /// `(machine_id, provider, auth_generation)` that every unpurged session
-    /// row pins, live or soft-deleted. Reading all rows rather than only
-    /// deleted ones covers a session the Hub already removed while its
-    /// asynchronous deletion write is still pending.
-    pub async fn session_auth_generations(&self) -> Result<Vec<(String, String, i64)>> {
-        dispatch_storage!(self, session_auth_generations())
     }
 
     /// `(machine_id, plugin_id)` whose uninstall saga has not finished; its
@@ -6443,16 +6437,6 @@ impl PostgresStorage {
         .fetch_all(&self.pool)
         .await
         .context("list soft-deleted session generations")
-    }
-
-    pub async fn session_auth_generations(&self) -> Result<Vec<(String, String, i64)>> {
-        sqlx::query_as(
-            "SELECT DISTINCT machine_id, provider, provider_auth_generation FROM sessions \
-             WHERE provider_auth_generation IS NOT NULL",
-        )
-        .fetch_all(&self.pool)
-        .await
-        .context("list session auth generations")
     }
 
     // PostgreSQL reclaims through its own autovacuum; this backend owns no file.

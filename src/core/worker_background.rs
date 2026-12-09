@@ -9,6 +9,7 @@ pub(super) struct WorkerBackground {
     pins: Option<u32>,
     rows: u32,
     worker_rows: u32,
+    passive_rows: u32,
     watermark: u64,
 }
 
@@ -19,6 +20,7 @@ impl WorkerBackground {
             background.apply_snapshot(worker);
         }
         meta.background_tasks = background.count();
+        meta.passive_background_tasks = background.passive_count();
         meta.worker_pinned = background.worker_pinned();
         background
     }
@@ -55,6 +57,10 @@ impl WorkerBackground {
                 .saturating_sub(self.worker_rows),
         )
     }
+
+    fn passive_count(&self) -> u32 {
+        self.passive_rows.min(self.count())
+    }
 }
 
 impl Session {
@@ -81,10 +87,13 @@ impl Session {
 
     pub(super) fn refresh_background_state(&mut self) -> bool {
         let count = self.worker_background.count();
+        let passive = self.worker_background.passive_count();
         let pinned = self.worker_background.worker_pinned();
         let count_changed = std::mem::replace(&mut self.meta.background_tasks, count) != count;
+        let passive_changed =
+            std::mem::replace(&mut self.meta.passive_background_tasks, passive) != passive;
         let pinned_changed = std::mem::replace(&mut self.meta.worker_pinned, pinned) != pinned;
-        count_changed || pinned_changed
+        count_changed || passive_changed || pinned_changed
     }
 }
 
@@ -152,9 +161,10 @@ impl Hub {
         session_id: &str,
         rows: u32,
         worker_rows: u32,
+        passive_rows: u32,
         changed: bool,
     ) {
-        let (watermark, count_changed) = {
+        let (watermark, meta_changed) = {
             let mut sessions = self.inner.sessions.lock();
             let Some(session) = sessions.get_mut(session_id) else {
                 return;
@@ -162,13 +172,14 @@ impl Hub {
             let background = &mut session.worker_background;
             background.rows = rows;
             background.worker_rows = worker_rows;
+            background.passive_rows = passive_rows;
             if changed {
                 background.watermark = background.watermark.saturating_add(1);
             }
             let watermark = background.watermark;
             (watermark, session.refresh_background_state())
         };
-        if count_changed {
+        if meta_changed {
             self.broadcast_session(session_id);
         }
         if changed {
@@ -217,5 +228,37 @@ pub(super) fn restore_native_thread(
 ) {
     if let Some(id) = worker.and_then(|worker| worker.agent_session_id.as_ref()) {
         meta.agent_session_id = Some(id.clone());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::runtime_reconciliation_tests::{restored_busy, worker_snapshot};
+    use super::*;
+
+    #[test]
+    fn restored_worker_background_does_not_assume_passive_rows() {
+        let mut meta = restored_busy("s1").meta;
+        let mut snapshot = worker_snapshot("s1", "epoch");
+        snapshot.background_tasks = Some(2);
+        meta.background_tasks = 2;
+        meta.passive_background_tasks = 1;
+
+        let background = WorkerBackground::restored(Some(&snapshot), &mut meta);
+        assert_eq!(meta.background_tasks, 2);
+        assert_eq!(meta.passive_background_tasks, 0);
+        assert_eq!(background.passive_count(), 0);
+    }
+
+    #[test]
+    fn worker_background_passive_count_is_bounded_by_total() {
+        let mut background = WorkerBackground {
+            rows: 1,
+            passive_rows: 2,
+            ..WorkerBackground::default()
+        };
+        assert_eq!(background.passive_count(), 1);
+        background.rows = 0;
+        assert_eq!(background.passive_count(), 0);
     }
 }

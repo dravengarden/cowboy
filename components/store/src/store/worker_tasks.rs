@@ -345,6 +345,19 @@ mod tests {
         store.migrate().await.unwrap();
         fixture_session(&store, &id).await;
         let mut report = running_report();
+        report.tasks.push(Task {
+            entity_type: EntityType::Terminal,
+            task_id: "daemon".into(),
+            assignment_generation: None,
+            can_cancel_terminal: false,
+            status: Status::Running,
+            title: "Preview server".into(),
+            outcome: None,
+            task_kind: Some(TaskKind::Daemon),
+            started_at_ms: Some(90),
+            due_at_ms: None,
+            detail: None,
+        });
         assert!(
             store
                 .observe_worker_tasks(&id, "worker", 3, &report)

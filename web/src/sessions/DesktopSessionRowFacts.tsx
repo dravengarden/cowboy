@@ -162,14 +162,23 @@ export function desktopSessionFacts(
         </Box>
       ),
     });
-  if (session.background_tasks)
+  const total = session.background_tasks ?? 0;
+  if (total > 0) {
+    const passive = Math.min(total, session.passive_background_tasks ?? 0);
+    const waiting = total - passive;
+    const label = passive > 0 && waiting === 0
+      ? passive === 1 ? "1 background daemon" : `${passive} background daemons`
+      : passive > 0
+        ? `${total} background tasks (${passive} ${passive === 1 ? "daemon" : "daemons"})`
+        : "Background tasks";
     badges.push({
       id: "background",
-      label: "Background tasks",
-      count: session.background_tasks,
+      label,
+      count: total,
       tone: "neutral",
       icon: <HourglassTopOutlined />,
     });
+  }
   const cue = facts.cue;
   if (cue?.kind === "pending_agent")
     badges.push({

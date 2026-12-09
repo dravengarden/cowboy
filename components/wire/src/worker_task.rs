@@ -73,6 +73,7 @@ pub enum TaskKind {
     Timer,
     Cron,
     Command,
+    Daemon,
     Subagent,
     Workflow,
     Swarm,
@@ -85,6 +86,7 @@ impl TaskKind {
             Self::Timer => "timer",
             Self::Cron => "cron",
             Self::Command => "command",
+            Self::Daemon => "daemon",
             Self::Subagent => "subagent",
             Self::Workflow => "workflow",
             Self::Swarm => "swarm",
@@ -199,4 +201,20 @@ pub fn native_cycle(update: &serde_json::Value) -> Option<Option<String>> {
             .and_then(serde_json::Value::as_str)
             .map(str::to_owned)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TaskKind;
+
+    #[test]
+    fn daemon_task_kind_round_trips() {
+        assert_eq!(TaskKind::Daemon.as_str(), "daemon");
+        let serialized = serde_json::to_value(TaskKind::Daemon).unwrap();
+        assert_eq!(serialized, "daemon");
+        assert_eq!(
+            serde_json::from_value::<TaskKind>(serialized).unwrap(),
+            TaskKind::Daemon
+        );
+    }
 }

@@ -97,13 +97,13 @@ export interface SessionChildFoldOptions {
 }
 
 export function sessionActivity(
-  sessions: readonly Pick<SessionMeta, "status" | "background_tasks">[],
+  sessions: readonly Pick<SessionMeta, "status" | "background_tasks" | "passive_background_tasks">[],
 ): FolderActivity {
   let working = 0;
   let attention = 0;
   let live = 0;
-  for (const { status, background_tasks } of sessions) {
-    if (status === "busy" || waitingOnBackground(status, background_tasks)) {
+  for (const { status, background_tasks, passive_background_tasks } of sessions) {
+    if (status === "busy" || waitingOnBackground(status, background_tasks, passive_background_tasks)) {
       working++;
     } else if (status === "crashed" || status === "interrupted") attention++;
     else if (status === "running" || status === "starting") live++;

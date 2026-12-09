@@ -580,3 +580,23 @@ test("fused identity contains full binding, raw model, facts and exact linked co
     "settings",
   ]);
 });
+
+test("passive daemons retain the total hourglass badge but not the waiting spinner", () => {
+  for (const [total, passive, label] of [
+    [1, 1, "1 background daemon"],
+    [2, 2, "2 background daemons"],
+    [3, 1, "3 background tasks (1 daemon)"],
+    [3, 2, "3 background tasks (2 daemons)"],
+    [3, 0, "Background tasks"],
+  ] as const) {
+    const badge = desktopSessionFacts({
+      ...quietSidebarSession, background_tasks: total, passive_background_tasks: passive,
+    }, factInputs(), false).find((fact) => fact.id === "background");
+    assertEquals(badge?.count, total);
+    assertEquals(badge?.label, label);
+    const markup = renderToStaticMarkup(createElement(StatusDot, {
+      status: "running", desktop: true, backgroundTasks: total, passiveBackgroundTasks: passive,
+    }));
+    assertEquals(markup.includes('data-session-activity="true"'), total > passive);
+  }
+});

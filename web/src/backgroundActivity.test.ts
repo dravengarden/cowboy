@@ -5,6 +5,7 @@ import {
   providerUpdateProgress,
   backgroundTasksLabel,
   waitingOnBackground,
+  waitingBackgroundTasks,
 } from "./backgroundActivity.ts";
 
 test("an idle session still waiting on background work reads as active", () => {
@@ -44,4 +45,14 @@ test("background update progress rises monotonically and never completes", () =>
     previous = value;
   }
   assertEquals(previous, 97);
+});
+
+test("passive daemons remain outside the waiting count", () => {
+  for (const [total, passive, waiting] of [
+    [undefined, undefined, 0], [0, 0, 0], [3, undefined, 3],
+    [3, 0, 3], [3, 1, 2], [3, 3, 0], [1, 2, 0],
+  ] as const) {
+    assertEquals(waitingBackgroundTasks(total, passive), waiting);
+    assertEquals(waitingOnBackground("running", total, passive), waiting > 0);
+  }
 });

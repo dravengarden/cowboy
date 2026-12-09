@@ -182,3 +182,9 @@ test("pinned Trash refusal detection and permanent-delete fallback shape", () =>
   assertEquals(fallback.worker_pinned, true);
   assertEquals(sessionIsWorking(fallback), true);
 });
+
+test("passive-only daemon sessions still require background-work Trash protection", () => {
+  assertEquals(sessionIsWorking(session("daemon", {
+    status: "running", background_tasks: 1, passive_background_tasks: 1,
+  })), true);
+});

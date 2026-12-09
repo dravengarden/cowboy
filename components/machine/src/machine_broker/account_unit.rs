@@ -429,6 +429,111 @@ impl Broker {
         Ok(stopped)
     }
 
+    fn has_account_worker_owner(&self, sid: &str) -> bool {
+        // Match claim_ensure_slot's workers -> launching lock order.
+        if self.workers.lock().contains_key(sid) || self.launching.lock().contains(sid) {
+            return true;
+        }
+        if self.awaiting_reconnect.lock().contains(sid) {
+            return true;
+        }
+        self.direct_worker_pids.lock().contains_key(sid)
+            || self.direct_worker_trees.lock().contains(sid)
+    }
+
+    /// Called under the session lifecycle gate. A lost reaper may leave a
+    /// same-boot launch marked live after its tree exits. Reuse the exact
+    /// incarnation proof (not just stable unit inactivity) before settling
+    /// the journal. Neither proof may stop a live worker.
+    async fn account_worker_exit_quiesced(
+        &self,
+        sid: &str,
+        retained_launch: Option<&StartSession>,
+    ) -> Result<bool> {
+        if self.has_account_worker_owner(sid) {
+            return Ok(false);
+        }
+        if self.args.spawn_mode == SpawnMode::SystemdUser {
+            let unit = format!("{}.service", worker_unit_name(&self.args.socket, sid));
+            if !systemd_exit::unit_inactive(&unit)
+                .await
+                .with_context(|| format!("checking worker unit state for {sid}"))?
+            {
+                return Ok(false);
+            }
+        }
+        let store = &self.args.provider_store;
+        store.reconcile_account_worker_boot(sid)?;
+        let Some(mut receipt) = store.account_worker_exit(sid)? else {
+            return Ok(retained_launch.is_none() && !self.has_account_worker_owner(sid));
+        };
+        if !receipt.tree_exited {
+            let Some(boot) = crate::boot_identity::current()? else {
+                return Ok(false);
+            };
+            if receipt.boot != Some(boot) || self.has_account_worker_owner(sid) {
+                return Ok(false);
+            }
+            let confirmed = match (self.args.spawn_mode, &receipt.systemd) {
+                (SpawnMode::SystemdUser, Some(binding))
+                    if binding.boot == boot && !binding.invocation.is_nil() =>
+                {
+                    // Checks the recorded unit's incarnation and job state
+                    // on both sides of the cgroup-empty observation, then
+                    // records exit using the observed launch ID.
+                    systemd_exit::confirm(store, sid).await
+                }
+                (SpawnMode::Direct, None) => (|| {
+                    let launcher = receipt
+                        .launcher
+                        .as_ref()
+                        .context("worker launcher missing")?;
+                    // The launcher is the original broker, not the worker
+                    // child. Its exit alone cannot prove a legacy uncontained
+                    // Direct worker's tree gone after a broker restart.
+                    let tree = receipt
+                        .containment
+                        .as_ref()
+                        .context("Direct containment missing")?;
+                    anyhow::ensure!(
+                        launcher.boot == boot && tree.owner() == launcher,
+                        "Direct worker ownership mismatch"
+                    );
+                    anyhow::ensure!(launcher.exited()?, "worker launcher still alive");
+                    tree.confirm_empty()?;
+                    anyhow::ensure!(
+                        !self.has_account_worker_owner(sid),
+                        "worker owner appeared during exit observation"
+                    );
+                    store.record_account_worker_exit(sid, &receipt.account, receipt.launch)
+                })(),
+                _ => return Ok(false),
+            };
+            if let Err(error) = confirmed {
+                tracing::debug!(session = sid, %error, "same-boot worker exit unconfirmed");
+                return Ok(false);
+            }
+            // The store's exit writer CASes the launch ID under its journal
+            // lock. Also reject a replacement observed after the proof.
+            let Some(current) = store.account_worker_exit(sid)? else {
+                return Ok(false);
+            };
+            if current.launch != receipt.launch
+                || current.account != receipt.account
+                || !current.tree_exited
+            {
+                return Ok(false);
+            }
+            receipt = current;
+        }
+        Ok(!self.has_account_worker_owner(sid)
+            && retained_launch.is_none_or(|launch| {
+                store
+                    .account_worker_exit_matches_retained(launch, &receipt)
+                    .unwrap_or(false)
+            }))
+    }
+
     /// Verify every worker belonging to `(provider_id, account_id)` is fully
     /// quiescent (not launching, no connected peer/PID/active unit, durable
     /// exit confirmed, and no legacy `cga-*` units). Used before home removal.
@@ -447,36 +552,9 @@ impl Broker {
             let gate = self.session_lifecycle_gate(&session_id);
             let _guard = gate.lock().await;
             anyhow::ensure!(
-                !self.launching.lock().contains(&session_id),
-                "account session {session_id} is currently launching"
+                self.account_worker_exit_quiesced(&session_id, None).await?,
+                "account session {session_id} worker exit is unconfirmed"
             );
-            anyhow::ensure!(
-                !self.workers.lock().contains_key(&session_id)
-                    && !self.direct_worker_pids.lock().contains_key(&session_id)
-                    && !self.direct_worker_trees.lock().contains(&session_id),
-                "account session {session_id} still has a live worker"
-            );
-            if self.args.spawn_mode == SpawnMode::SystemdUser {
-                let unit = format!(
-                    "{}.service",
-                    worker_unit_name(&self.args.socket, &session_id)
-                );
-                anyhow::ensure!(
-                    systemd_exit::unit_inactive(&unit)
-                        .await
-                        .with_context(|| format!("checking worker unit state for {session_id}"))?,
-                    "account session {session_id} systemd worker unit is still active"
-                );
-            }
-            self.args
-                .provider_store
-                .reconcile_account_worker_boot(&session_id)?;
-            if let Some(receipt) = self.args.provider_store.account_worker_exit(&session_id)? {
-                anyhow::ensure!(
-                    receipt.tree_exited,
-                    "account session {session_id} worker exit is unconfirmed"
-                );
-            }
             if crate::provider_account::named_only(provider_id) {
                 anyhow::ensure!(
                     self.confirm_account_unit_gone(&session_id).await,
@@ -520,14 +598,9 @@ impl Broker {
                 launch.provider == provider_id && &launch.provider_account_id == account_id
             })
             .cloned();
-        if self.launching.lock().contains(sid)
-            || self.workers.lock().contains_key(sid)
-            || self.direct_worker_pids.lock().contains_key(sid)
-            || self.direct_worker_trees.lock().contains(sid)
-            || self.awaiting_reconnect.lock().contains(sid)
-            || retained_launch
-                .as_ref()
-                .is_some_and(declaration_pins_target)
+        if retained_launch
+            .as_ref()
+            .is_some_and(declaration_pins_target)
             || self
                 .sessions
                 .lock()
@@ -536,38 +609,11 @@ impl Broker {
         {
             return Ok(false);
         }
-        if self.args.spawn_mode == SpawnMode::SystemdUser {
-            let unit = format!("{}.service", worker_unit_name(&self.args.socket, sid));
-            if !systemd_exit::unit_inactive(&unit)
-                .await
-                .with_context(|| format!("checking worker unit state for {sid}"))?
-            {
-                return Ok(false);
-            }
-        }
-        self.args
-            .provider_store
-            .reconcile_account_worker_boot(sid)?;
-        match self.args.provider_store.account_worker_exit(sid)? {
-            Some(receipt) => {
-                if !receipt.tree_exited {
-                    return Ok(false);
-                }
-                if let Some(launch) = &retained_launch
-                    && !self
-                        .args
-                        .provider_store
-                        .account_worker_exit_matches_retained(launch, &receipt)
-                        .unwrap_or(false)
-                {
-                    return Ok(false);
-                }
-            }
-            None => {
-                if retained_launch.is_some() {
-                    return Ok(false);
-                }
-            }
+        if !self
+            .account_worker_exit_quiesced(sid, retained_launch.as_ref())
+            .await?
+        {
+            return Ok(false);
         }
         if crate::provider_account::named_only(provider_id)
             && !self.confirm_account_unit_gone(sid).await
@@ -1238,6 +1284,364 @@ impl DurableStateView {
 mod account_fence_tests {
     use super::*;
     use crate::machine_plugins::MachinePluginStore;
+
+    #[cfg(target_os = "linux")]
+    mod same_boot {
+        use super::*;
+        use crate::machine_plugins::SystemdWorker;
+        use crate::provider_account::ProviderAccountId;
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+
+        fn broker_fixture(root: &Path, spawn_mode: SpawnMode) -> (Arc<Broker>, ProviderAccountId) {
+            let store = MachinePluginStore::new_for_account_fence_test(root);
+            let broker = Arc::new(Broker::new(MachineBrokerArgs {
+                socket: root.join("broker.sock"),
+                worker_command: PathBuf::from("false"),
+                desired_generation: String::new(),
+                spawn_mode,
+                worker_environment: BTreeMap::new(),
+                provider_store: Arc::new(store),
+                worktree_root: root.join("worktrees").into(),
+                configured_workspaces: None,
+                worker_ready_timeout: Duration::from_secs(1),
+                call_context_root: None,
+                memory_relay: None,
+                host_ipv4_only_egress: None,
+            }));
+            let account = uuid::Uuid::new_v4().to_string().try_into().unwrap();
+            (broker, account)
+        }
+
+        async fn native_quiesced(broker: &Broker, account: &ProviderAccountId, sid: &str) -> bool {
+            broker
+                .native_conversation_writer_quiesced(
+                    "antigravity",
+                    account,
+                    sid,
+                    "00000000-0000-4000-8000-000000000001",
+                )
+                .await
+                .unwrap()
+        }
+
+        async fn assert_unconfirmed(broker: &Broker, account: &ProviderAccountId, sid: &str) {
+            let store = &broker.args.provider_store;
+            let before = store.account_worker_exit(sid).unwrap().unwrap();
+            assert!(!before.tree_exited);
+            assert!(!native_quiesced(broker, account, sid).await);
+            assert!(
+                broker
+                    .account_workers_quiesced("antigravity", account)
+                    .await
+                    .is_err()
+            );
+            assert_eq!(store.account_worker_exit(sid).unwrap().unwrap(), before);
+        }
+
+        // Run the real systemd_exit parser, cgroup observation and journal
+        // writer using a disposable systemctl fixture. Isolate PATH in a
+        // subprocess rather than mutating other tests' process environment.
+        async fn systemd_fixture(test: &str) -> Option<PathBuf> {
+            const ROOT: &str = "COWBOY_ACCOUNT_FENCE_TEST_SYSTEMD_ROOT";
+            if let Some(root) = std::env::var_os(ROOT) {
+                return Some(root.into());
+            }
+            if !Path::new("/sys/fs/cgroup/cgroup.controllers").is_file() {
+                return None;
+            }
+            let temp = tempfile::tempdir().unwrap();
+            let script = temp.path().join("systemctl");
+            std::fs::write(
+                &script,
+                r#"#!/bin/sh
+set -eu
+test "$1" = --user && test "$2" = show || exit 1
+file="$COWBOY_ACCOUNT_FENCE_TEST_SYSTEMD_ROOT/$3"
+printf 'show\n' >> "$file.calls"
+if [ -f "$file.pause" ]; then
+    : > "$file.observed"
+    while [ ! -f "$file.resume" ]; do sleep 0.01; done
+fi
+if [ -f "$file.show" ]; then
+    cat "$file.show"
+else
+    printf 'Id=%s\nLoadState=not-found\nActiveState=inactive\nJob=\nInvocationID=\nControlGroup=\nEnvironment=\n' "$3"
+fi
+"#,
+            )
+            .unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let mut paths = vec![temp.path().to_owned()];
+            paths.extend(std::env::split_paths(
+                &std::env::var_os("PATH").unwrap_or_default(),
+            ));
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    &format!(
+                        "machine_broker::account_unit::account_fence_tests::same_boot::{test}"
+                    ),
+                    "--nocapture",
+                ])
+                .env(ROOT, temp.path())
+                .env("PATH", std::env::join_paths(paths).unwrap())
+                .kill_on_drop(true)
+                .output()
+                .await
+                .unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            None
+        }
+
+        fn journal_collected_unit(
+            broker: &Broker,
+            account: &ProviderAccountId,
+            sid: &str,
+        ) -> SystemdWorker {
+            let store = &broker.args.provider_store;
+            let launch = store.begin_account_worker(sid, account).unwrap();
+            // An old broker's stable unit name can differ from this broker's
+            // name. Always observe the receipt's recorded incarnation too.
+            let unit = format!("cowboy-exit-fixture-{}.service", uuid::Uuid::new_v4());
+            let binding = SystemdWorker {
+                cgroup: format!("/user.slice/{unit}"),
+                unit,
+                invocation: uuid::Uuid::new_v4(),
+                boot: crate::boot_identity::current().unwrap().unwrap(),
+            };
+            assert!(
+                !Path::new("/sys/fs/cgroup")
+                    .join(&binding.cgroup[1..])
+                    .exists()
+            );
+            store
+                .bind_account_worker_systemd(sid, account, launch, binding.clone())
+                .unwrap();
+            binding
+        }
+
+        #[tokio::test]
+        async fn stale_systemd_exit_requires_proof_and_unblocks_both_quiescence_checks() {
+            let Some(root) = systemd_fixture(
+                "stale_systemd_exit_requires_proof_and_unblocks_both_quiescence_checks",
+            )
+            .await
+            else {
+                return;
+            };
+            let (broker, account) = broker_fixture(&root, SpawnMode::SystemdUser);
+            let store = &broker.args.provider_store;
+            let sid = "sess-stale-writer";
+            let binding = journal_collected_unit(&broker, &account, sid);
+            let before = store.account_worker_exit(sid).unwrap().unwrap();
+            assert_eq!(before.boot, Some(binding.boot));
+            assert!(!before.tree_exited);
+
+            let show = root.join(format!("{}.show", binding.unit));
+            for (state, job) in [("active", ""), ("inactive", "1 start")] {
+                std::fs::write(
+                    &show,
+                    format!(
+                        "Id={}\nLoadState=loaded\nActiveState={state}\nJob={job}\nInvocationID={}\nControlGroup={}\nEnvironment=\n",
+                        binding.unit, binding.invocation, binding.cgroup
+                    ),
+                )
+                .unwrap();
+                assert_unconfirmed(&broker, &account, sid).await;
+            }
+            // A partial systemctl response is not positive absence evidence.
+            std::fs::write(&show, format!("Id={}\nLoadState=not-found\n", binding.unit)).unwrap();
+            assert_unconfirmed(&broker, &account, sid).await;
+            std::fs::remove_file(show).unwrap();
+
+            // Even a collected unit must not settle a tracked owner.
+            broker.awaiting_reconnect.lock().insert(sid.into());
+            assert_unconfirmed(&broker, &account, sid).await;
+            broker.awaiting_reconnect.lock().remove(sid);
+            broker.launching.lock().insert(sid.into());
+            assert_unconfirmed(&broker, &account, sid).await;
+            broker.launching.lock().remove(sid);
+
+            // Another durable account writer (not just the source session)
+            // survives a broker restart without its reaper.
+            assert!(native_quiesced(&broker, &account, "sess-deleted").await);
+            let mut expected = before;
+            expected.tree_exited = true;
+            assert_eq!(store.account_worker_exit(sid).unwrap().unwrap(), expected);
+
+            // Start with a second stale receipt to exercise account removal's
+            // own quiescence path, not merely the already-settled journal.
+            let other = "sess-account-removal";
+            journal_collected_unit(&broker, &account, other);
+            let mut expected = store.account_worker_exit(other).unwrap().unwrap();
+            assert!(!expected.tree_exited);
+            broker
+                .account_workers_quiesced("antigravity", &account)
+                .await
+                .unwrap();
+            expected.tree_exited = true;
+            assert_eq!(store.account_worker_exit(other).unwrap().unwrap(), expected);
+
+            // A collected-unit response alone is not proof if its recorded
+            // cgroup is still populated. Use this test's own non-root cgroup
+            // when exposed by the host/namespace; only inspect it, never
+            // mutate it. The root itself is not a valid worker group.
+            if let Some(tree) = crate::cgroup::own_cgroup()
+                && tree != Path::new(crate::cgroup::CGROUP_ROOT)
+                && let Some(unit) = tree.file_name().and_then(|name| name.to_str())
+            {
+                assert!(
+                    std::fs::read_to_string(tree.join("cgroup.events"))
+                        .unwrap()
+                        .lines()
+                        .any(|line| line == "populated 1")
+                );
+                let sid = "sess-populated";
+                let launch = store.begin_account_worker(sid, &account).unwrap();
+                store
+                    .bind_account_worker_systemd(
+                        sid,
+                        &account,
+                        launch,
+                        SystemdWorker {
+                            unit: unit.into(),
+                            invocation: uuid::Uuid::new_v4(),
+                            boot: binding.boot,
+                            cgroup: format!(
+                                "/{}",
+                                tree.strip_prefix(crate::cgroup::CGROUP_ROOT)
+                                    .unwrap()
+                                    .display()
+                            ),
+                        },
+                    )
+                    .unwrap();
+                assert_unconfirmed(&broker, &account, sid).await;
+            }
+        }
+
+        #[tokio::test]
+        async fn same_boot_exit_proof_cannot_overwrite_a_new_launch() {
+            let Some(root) =
+                systemd_fixture("same_boot_exit_proof_cannot_overwrite_a_new_launch").await
+            else {
+                return;
+            };
+            let (broker, account) = broker_fixture(&root, SpawnMode::SystemdUser);
+            let store = &broker.args.provider_store;
+            let sid = "sess-racing";
+            let binding = journal_collected_unit(&broker, &account, sid);
+            let before = store.account_worker_exit(sid).unwrap().unwrap();
+            let fixture = |suffix: &str| root.join(format!("{}.{suffix}", binding.unit));
+            std::fs::write(fixture("pause"), "").unwrap();
+            let check = tokio::spawn({
+                let broker = Arc::clone(&broker);
+                let account = account.clone();
+                async move { native_quiesced(&broker, &account, sid).await }
+            });
+            // Stop the observer after it has read the old launch ID, before
+            // either systemd or cgroup evidence can settle the receipt.
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !fixture("observed").exists() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap();
+            store
+                .record_account_worker_exit(sid, &account, before.launch)
+                .unwrap();
+            let new_launch = store.begin_account_worker(sid, &account).unwrap();
+            let replacement = store.account_worker_exit(sid).unwrap().unwrap();
+            assert_eq!(replacement.launch, new_launch);
+            assert_ne!(new_launch, before.launch);
+            assert!(!replacement.tree_exited);
+            std::fs::write(fixture("resume"), "").unwrap();
+            assert!(!check.await.unwrap());
+            // Both unit observations must have completed (not a timeout):
+            // the stale proof was refused by the launch-ID check.
+            assert_eq!(
+                std::fs::read_to_string(fixture("calls"))
+                    .unwrap()
+                    .lines()
+                    .count(),
+                2
+            );
+            assert_eq!(
+                store.account_worker_exit(sid).unwrap().unwrap(),
+                replacement
+            );
+        }
+
+        #[tokio::test]
+        async fn direct_reconciliation_needs_retired_launcher_and_containment() {
+            if !Path::new("/sys/fs/cgroup/cgroup.controllers").is_file() {
+                return;
+            }
+            let temp = tempfile::tempdir().unwrap();
+            let (broker, account) = broker_fixture(temp.path(), SpawnMode::Direct);
+            let store = &broker.args.provider_store;
+            let sid = "sess-direct";
+            let launch: StartSession = serde_json::from_value(serde_json::json!({
+                "session_id": sid,
+                "provider": "antigravity",
+                "provider_version": "fixture",
+                "provider_generation_digest": "fixture",
+                "provider_account_id": account,
+                "provider_auth_generation": 1,
+                "cwd": "/tmp",
+                "generation": "gen-1"
+            }))
+            .unwrap();
+            let owner = crate::cgroup::ProcessOwner::current().unwrap();
+            let cgroup_root = Path::new(crate::cgroup::CGROUP_ROOT);
+            let root_metadata = std::fs::metadata(cgroup_root).unwrap();
+            // Synthetic identity for an already-collected Direct cgroup in
+            // the real cgroupfs view; no delegated writes are needed.
+            let tree = crate::cgroup::ContainmentIdentity {
+                owner: owner.clone(),
+                directory: cgroup_root.join(format!("agent-contained-{}", uuid::Uuid::new_v4())),
+                device: root_metadata.dev(),
+                inode: 1,
+                root_inode: Some(root_metadata.ino()),
+            };
+            assert!(!tree.directory.exists());
+            store
+                .begin_contained_account_worker(&launch, Some(&tree))
+                .unwrap();
+            assert_unconfirmed(&broker, &account, sid).await;
+
+            let mut retired = owner;
+            retired.start += 1; // Same namespace/PID, different process lifetime.
+            assert!(retired.exited().unwrap());
+            let mut unknown_namespace = retired.clone();
+            unknown_namespace.pid_namespace = None;
+            store.set_worker_launcher_for_test(sid, unknown_namespace);
+            assert_unconfirmed(&broker, &account, sid).await;
+
+            store.set_worker_launcher_for_test(sid, retired);
+            broker.direct_worker_trees.lock().insert(sid.into());
+            assert_unconfirmed(&broker, &account, sid).await;
+            broker.direct_worker_trees.lock().remove(sid);
+            let mut expected = store.account_worker_exit(sid).unwrap().unwrap();
+            assert!(native_quiesced(&broker, &account, sid).await);
+            expected.tree_exited = true;
+            assert_eq!(store.account_worker_exit(sid).unwrap().unwrap(), expected);
+
+            // The original broker's death is not enough for a legacy Direct
+            // receipt lacking any durable descendant-containment identity.
+            let legacy = "sess-legacy-direct";
+            store.begin_account_worker(legacy, &account).unwrap();
+            store.retire_unbound_worker_launcher_for_test(legacy);
+            assert_unconfirmed(&broker, &account, legacy).await;
+        }
+    }
 
     #[tokio::test]
     async fn stop_account_sessions_stops_only_matching_account_workers() {
