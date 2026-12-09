@@ -5,6 +5,9 @@ import { createRoot } from "react-dom/client";
 import { ThemeProvider } from "@mui/material";
 import { useThemeMode } from "./theme";
 import { WorkspacePicker } from "./WorkspacePicker";
+import { SurfaceContext } from "./surface/SurfaceProfile";
+import { classifySurface } from "./surface/profile";
+import { assertCreateFieldChrome } from "./newSessionDefaultsBrowserChecks";
 
 export async function runWorkspacePickerBrowserConformance(): Promise<
   string[]
@@ -425,6 +428,41 @@ export async function runWorkspacePickerBrowserConformance(): Promise<
       selections.at(-1) === "" && !document.querySelector('[role="menu"]'),
       "Field clear empties selection without opening the dropdown",
     );
+    function CockpitHarness() {
+      const [value, setValue] = useState("other-id");
+      const { theme } = useThemeMode();
+      return (
+        <SurfaceContext.Provider value={classifySurface({
+          finePointer: true, hover: true, tabletWidth: false, touchCapable: false, desktopHost: true,
+        })}>
+          <ThemeProvider theme={theme}>
+            <WorkspacePicker cockpit label="Project" clearable entries={entries} value={value}
+              onChange={(id) => { selections.push(id); setValue(id); }} />
+          </ThemeProvider>
+        </SurfaceContext.Provider>
+      );
+    }
+    // Exercise the same read-only input and popup, now inside Desktop Create.
+    flushSync(() => root.render(<CockpitHarness />));
+    assertCreateFieldChrome(container, true);
+    const trigger = container.querySelector<HTMLInputElement>('input[role="combobox"]')!;
+    check(trigger.readOnly && container.querySelector("[data-ui-dropdown-caret]"), "Desktop read-only trigger and caret");
+    trigger.focus();
+    const press = (target: Element, key: string, code: string, ctrlKey = false) =>
+      flushSync(() => target.dispatchEvent(new KeyboardEvent("keydown", {
+        key, code, ctrlKey, bubbles: true, cancelable: true,
+      })));
+    press(trigger, "Enter", "Enter");
+    await settle();
+    const search = document.querySelector<HTMLInputElement>('input[aria-label="Search projects"]')!;
+    check(search && document.activeElement === search, "Desktop Enter opens the in-place picker at search");
+    searchFor("Project root");
+    check(item("hawk/columbus/cowboy"), "Desktop search finds the nested project");
+    press(search, "l", "KeyL", true);
+    await closed();
+    check(selections.at(-1) === "child-id" && trigger.value === "hawk/columbus/cowboy", "Desktop Control-L commits the project");
+    click('button[aria-label="Clear Project"]');
+    check(selections.at(-1) === "" && !document.querySelector('[role="menu"]'), "Desktop compact clear remains a separate action");
     return [
       "default hierarchy",
       "parent browsing preserves selection",
@@ -436,7 +474,7 @@ export async function runWorkspacePickerBrowserConformance(): Promise<
       "project hierarchy independent of old directory preference",
       "cross-Machine project search by source path",
       "hidden project tree, search, selection and reveal at phone and desktop widths",
-      "optional Sessions directory: blank, real directories only, parent/child reveal and clear in field/popup",
+      "optional Sessions directory: blank, real directories only, parent/child reveal and clear in field/popup; Desktop Create inset field, keyboard selection and clear",
     ];
   } finally {
     flushSync(() => root.unmount());

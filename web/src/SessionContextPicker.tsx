@@ -41,6 +41,7 @@ import {
   type SessionDestinationTreeState,
 } from "./SessionDestinationTree";
 import { DesktopModal } from "./desktop/DesktopModal";
+import { CreateContextSelectionField } from "./sessions/CreateSessionDesktopForm";
 import type { DesktopShortcutGroup } from "./desktop/DesktopShortcutBar";
 import { desktopScrollbarSx } from "./desktop/desktopScrollbar";
 import { desktopImeOwnsKey } from "./desktop/commands/imeShortcut";
@@ -67,6 +68,7 @@ export function SessionContextPicker({
   disabled = false,
   exclude,
   inline = false,
+  cockpit = false,
 }: {
   value: string[];
   onChange: (value: string[]) => void;
@@ -74,6 +76,7 @@ export function SessionContextPicker({
   exclude?: string | undefined;
   /** Desktop workbench: the tree sits in the page instead of a modal. */
   inline?: boolean;
+  cockpit?: boolean;
 }): React.JSX.Element {
   const { sessions, trashed } = useSessionContextPickerSessions();
   const { data: accounts } = useSubscriptionAccounts();
@@ -175,6 +178,7 @@ export function SessionContextPicker({
       accounts={accounts ?? null}
       identityLabel={identityLabel}
       inline={inline}
+      selectionField={cockpit ? CreateContextSelectionField : SelectionField}
     />
   );
 }
@@ -390,6 +394,7 @@ function DesktopContextPicker({
   identityLabel,
   accounts,
   inline,
+  selectionField: Trigger,
 }: {
   value: string[];
   onChange: (value: string[]) => void;
@@ -398,6 +403,7 @@ function DesktopContextPicker({
   identityLabel: (id: string) => string;
   accounts: NonNullable<SessionDestinationTreeProps["accounts"]> | null;
   inline: boolean;
+  selectionField: typeof SelectionField;
 }): React.JSX.Element {
   const { sessions, folders, order } = useSessionContextPickerWorkspace();
   const [open, setOpen] = useState(false);
@@ -415,8 +421,6 @@ function DesktopContextPicker({
       selected.has(session.id) ? value.filter((id) => id !== session.id) : [...value, session.id],
     );
   if (inline) {
-    // The workbench has the room: browse, search and toggle in place, with
-    // the chosen sessions as removable chips above the tree.
     return (
       <Stack spacing={1} data-context-picker data-context-picker-inline>
         <Stack
@@ -476,7 +480,7 @@ function DesktopContextPicker({
   }
   return (
     <Stack spacing={1} data-context-picker>
-      <SelectionField
+      <Trigger
         open={open}
         disabled={disabled}
         labels={value.map((id) => ({ id, label: identityLabel(id) }))}

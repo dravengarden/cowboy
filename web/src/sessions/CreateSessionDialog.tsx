@@ -5,7 +5,6 @@ import {
   Button,
   MenuItem,
   Stack,
-  TextField,
   Typography,
   useTheme,
 } from "@mui/material";
@@ -19,8 +18,9 @@ import {
 } from "../CreateVariantPicker";
 import { desktopKeyIntent, installNativeCompositionTracker } from "../desktop/commands/keyIntent";
 import { isModalTextField } from "../desktop/commands/modalNavigation";
-import { DesktopModal, DesktopModalBody, DesktopModalFooter } from "../desktop/DesktopModal";
-import { DesktopOnlyModalPane } from "../desktop/modalCockpitViews";
+import { CockpitTextField } from "../desktop/modalCockpitViews";
+import { Action } from "../ui/primitives/Action";
+import { CreateFormPane, CreateSessionDesktopForm, CreateSessionGrid } from "./CreateSessionDesktopForm";
 import { uiSize } from "../ui/tokens/designTokens";
 import { isInputVimNormal, subscribeInputVimMode } from "../desktop/vim/inputVim";
 import { FolderCreationDefaults } from "../FolderCreationDefaults";
@@ -382,8 +382,8 @@ export function CreateDialog({
         : undefined;
     const form = (
             <Stack
-                spacing={2}
-                sx={{ mt: 1 }}
+                spacing={desktop ? uiSize(10) : 2}
+                sx={{ mt: desktop ? 0 : 1 }}
                 onKeyDown={onDesktopFormKeyDown}
                 onFocus={(e): void => {
                     setFocusZone(
@@ -401,11 +401,12 @@ export function CreateDialog({
                 {createError ? <Alert severity="error">{createError}</Alert> : null}
                 {variant === "session" && !presetAvailable && <Alert severity="warning">The inherited preset is unavailable for this agent. Choose a compatible preset or Agent default.</Alert>}
                 {!editingFolderDefault && <>
-                {!folderOnly && <DesktopOnlyModalPane desktop={desktop} pane="type" label="Type" entry="[aria-selected='true']" sx={{ p: uiSize(4) }}><CreateVariantPicker
+                {!folderOnly && <CreateFormPane desktop={desktop} pane="type" label="Type" entry="[aria-selected='true']"><CreateVariantPicker
                     value={variant}
                     disabled={creating}
                     keyboard={desktop}
-                    digitsAvailable={focusZone === "tabs"}
+                    cockpit={desktop}
+                    digitsAvailable={focusZone !== "text" && !creating}
                     onChange={(next, source): void => {
                         if (source === "roving") {
                             // A keyboard pick (digit, H/L) keeps the Normal
@@ -431,13 +432,14 @@ export function CreateDialog({
                             });
                         }
                     }}
-                /></DesktopOnlyModalPane>}
+                /></CreateFormPane>}
                 </>}
-                <Stack spacing={1.5} id="create-variant-panel" role="tabpanel" aria-labelledby={folderOnly || editingFolderDefault ? undefined : `create-${variant}-tab`} aria-label={folderOnly || editingFolderDefault ? "Folder settings" : undefined}>
-                    <Stack spacing={1.5} sx={{ display: editingFolderDefault ? "none" : "flex" }}>
+                <Stack spacing={desktop ? uiSize(8) : 1.5} id="create-variant-panel" role="tabpanel" aria-labelledby={folderOnly || editingFolderDefault ? undefined : `create-${variant}-tab`} aria-label={folderOnly || editingFolderDefault ? "Folder settings" : undefined}>
+                    <Stack spacing={desktop ? uiSize(8) : 1.5} sx={{ display: editingFolderDefault ? "none" : "flex" }}>
                     {variant === "session" && placement.error ? <Alert severity="error">{placement.error}</Alert> : null}
-                    <DesktopOnlyModalPane desktop={desktop} pane="title" label={variant === "folder" ? "Name" : "Title"} entry="input" entryMode="input" sx={{ p: uiSize(6) }}>
-                    <TextField
+                    <CreateFormPane desktop={desktop} pane="title" label={variant === "folder" ? "Name" : "Title"} entry="input" entryMode="input">
+                    <CockpitTextField
+                        cockpit={desktop}
                         fullWidth={desktop}
                         size={desktop ? "small" : "medium"}
                         label={variant === "folder" ? "Folder name" : "Title"}
@@ -482,9 +484,10 @@ export function CreateDialog({
                             ? "Organize your sessions."
                             : "Clear to auto-name from the first message"}
                     />
-                    </DesktopOnlyModalPane>
-                    {variant === "folder" ? <DesktopOnlyModalPane desktop={desktop} pane="directory" label="Directory" sx={{ p: uiSize(6) }}>
+                    </CreateFormPane>
+                    {variant === "folder" ? <CreateFormPane desktop={desktop} pane="directory" label="Directory">
                         <WorkspacePicker
+                            cockpit={desktop}
                             label="Inside folder (optional)"
                             clearable
                             hierarchyPreferenceKey="cowboy.sessionDirectoryHierarchy"
@@ -492,25 +495,13 @@ export function CreateDialog({
                             value={directory}
                             onChange={setDirectory}
                         />
-                    </DesktopOnlyModalPane> : (
-                        <Box
-                            data-create-session-grid
-                            sx={desktop
-                                ? {
-                                    display: "grid",
-                                    gap: 2,
-                                    gridTemplateColumns: "minmax(0, 1fr)",
-                                    "@media (min-width: 780px)": {
-                                        gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)",
-                                        alignItems: "start",
-                                    },
-                                }
-                                : { display: "flex", flexDirection: "column", gap: 1.5 }}
-                        >
-                            <DesktopOnlyModalPane desktop={desktop} pane="placement" label="Directory & Project" sx={{ p: uiSize(8) }}>
-                            <Stack spacing={1.5} sx={{ minWidth: 0 }}>
+                    </CreateFormPane> : (
+                        <CreateSessionGrid desktop={desktop}>
+                            <CreateFormPane desktop={desktop} pane="placement" label="Directory & Project" section="Workspace">
+                            <Stack spacing={desktop ? uiSize(12) : 1.5} sx={{ minWidth: 0 }}>
                                 {/* The directory decides every default below, so it is chosen first. */}
                                 <WorkspacePicker
+                                    cockpit={desktop}
                                     label="Directory (optional)"
                                     clearable
                                     hierarchyPreferenceKey="cowboy.sessionDirectoryHierarchy"
@@ -519,18 +510,24 @@ export function CreateDialog({
                                     onChange={(next): void => { setDirectory(next); setPresetOverride(undefined); }}
                                 />
                                 {directory && (
-                                    <Stack direction="row" alignItems="center" flexWrap="wrap" data-create-defaults-summary sx={{ gap: 1, mt: "4px !important" }}>
+                                    <Stack direction="row" alignItems="center" flexWrap="wrap" data-create-defaults-summary sx={{ gap: desktop ? uiSize(4) : 1, mt: desktop ? 0 : "4px !important" }}>
                                         <Typography variant="caption" color="text.secondary" sx={{ mr: "auto" }}>
                                             {defaultsSummary}
                                         </Typography>
-                                        {saveableDefaults && (
+                                        {saveableDefaults && (desktop ? (
+                                            <Action variant="ghost" disabled={creating} onClick={(): void => setSessionFolderDefaults(directory, saveableDefaults)}
+                                                sx={{ maxWidth: "100%", minWidth: 0, "& > span": { minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" } }}>
+                                                Save as {directoryName} defaults
+                                            </Action>
+                                        ) : (
                                             <Button size="small" disabled={creating} onClick={(): void => setSessionFolderDefaults(directory, saveableDefaults)}>
                                                 Save as {directoryName} defaults
                                             </Button>
-                                        )}
+                                        ))}
                                     </Stack>
                                 )}
                                 <WorkspacePicker
+                                    cockpit={desktop}
                                     label="Project"
                                     entries={placement.projects}
                                     value={placement.project?.value ?? ""}
@@ -544,7 +541,8 @@ export function CreateDialog({
                                     }}
                                 />
                                 {selectedWorkspace && selectedWorkspace.active_work_items.length > 0 ? (
-                                    <TextField
+                                    <CockpitTextField
+                                        cockpit={desktop}
                                         select
                                         label="Durable work item"
                                         slotProps={{ select: { displayEmpty: true }, inputLabel: { shrink: true } }}
@@ -558,13 +556,14 @@ export function CreateDialog({
                                                 {item.title}{item.blocked ? " · blocked" : ""}
                                             </MenuItem>
                                         ))}
-                                    </TextField>
+                                    </CockpitTextField>
                                 ) : null}
                             </Stack>
-                            </DesktopOnlyModalPane>
-                            <DesktopOnlyModalPane desktop={desktop} pane="provider" label="Provider & Preset" sx={{ p: uiSize(8) }}>
-                            <Stack spacing={1.5} sx={{ minWidth: 0 }}>
+                            </CreateFormPane>
+                            <CreateFormPane desktop={desktop} pane="provider" label="Provider & Preset" section="Runtime / Provider & Preset">
+                            <Stack spacing={desktop ? uiSize(12) : 1.5} sx={{ minWidth: 0 }}>
                                 <AiInstallationPicker
+                                    cockpit={desktop}
                                     installations={placement.installations}
                                     value={placement.installation?.value ?? ""}
                                     onChange={(value): void => {
@@ -578,21 +577,22 @@ export function CreateDialog({
                                         : placement.installations.length ? "Choose an available AI installation; the preferred Machine is unavailable."
                                         : "No ready AI installation can use this project. Check Machines in Settings."}
                                 />
-                                <SessionSubscription state={subscription} disabled={creating} desktop={desktop} helperText={subscription.hinted ? `Same as “${sessionHints?.session.title ?? "latest session"}”` : undefined} />
-                                <SessionPresetPicker provider={provider} presets={availablePresets} value={selectedPreset} onChange={setPresetOverride} helperText={effectivePresetOverride === undefined && inheritedPreset && directoryDefaults.sources.preset ? `Inherited from ${sessionFolderById(sessionDirectories, directoryDefaults.sources.preset)?.name ?? "directory"}` : "Applied before the first prompt"} />
-                                <SessionContextPicker value={contextSources} onChange={setContextSources} disabled={creating} />
+                                <SessionSubscription cockpit={desktop} state={subscription} disabled={creating} desktop={desktop} helperText={subscription.hinted ? `Same as “${sessionHints?.session.title ?? "latest session"}”` : undefined} />
+                                <SessionPresetPicker cockpit={desktop} provider={provider} presets={availablePresets} value={selectedPreset} onChange={setPresetOverride} helperText={effectivePresetOverride === undefined && inheritedPreset && directoryDefaults.sources.preset ? `Inherited from ${sessionFolderById(sessionDirectories, directoryDefaults.sources.preset)?.name ?? "directory"}` : "Applied before the first prompt"} />
+                                <SessionContextPicker cockpit={desktop} value={contextSources} onChange={setContextSources} disabled={creating} />
                                 <Typography variant="caption" color="text.secondary">
                                     Git projects open in a session worktree. Other directories are shared in place.
                                 </Typography>
                             </Stack>
-                            </DesktopOnlyModalPane>
-                        </Box>
+                            </CreateFormPane>
+                        </CreateSessionGrid>
                     )}
                     </Stack>
                     {variant === "folder" && <>
                         {!editingFolderDefault && folderPresetMismatch && <Alert severity="warning" action={<Button onClick={(): void => { setFolderDefaultsExpanded(true); setFolderDefaultField("preset"); }}>Choose preset</Button>}>The preset belongs to another agent. Choose a compatible preset or use the agent default.</Alert>}
-                        <DesktopOnlyModalPane desktop={desktop} pane="defaults" label="Folder defaults" sx={{ p: uiSize(6) }}>
+                        <CreateFormPane desktop={desktop} pane="defaults" label="Folder defaults">
                         <FolderCreationDefaults
+                            cockpit={desktop}
                             name={folderName}
                             parent={directory || null}
                             defaults={folderDefaults}
@@ -606,7 +606,7 @@ export function CreateDialog({
                             catalog={folderCatalog}
                             error={folderCatalogError}
                         />
-                        </DesktopOnlyModalPane>
+                        </CreateFormPane>
                     </>}
                 </Stack>
             </Stack>
@@ -632,23 +632,20 @@ export function CreateDialog({
     if (desktop) {
         return (
             <>
-                <DesktopModal
+                <CreateSessionDesktopForm
                     open={open}
                     onClose={creating ? (): void => {} : closeLevel}
                     title={dialogTitle}
                     paperRef={createPaperRef}
-                    width={variant === "session" && !editingFolderDefault ? 860 : 444}
-                    actionHints={[{ keys: `${MOD_LABEL}${ENTER_LABEL}`, label: editingFolderDefault ? "Back" : "Create", state: canCreate ? "available" : "inactive" }]}
-                    footer={<DesktopModalFooter>
-                        <Button onClick={requestClose} color="inherit" disabled={creating}>Cancel</Button>
-                        <Button variant="contained" disabled={!canCreate} onClick={create}
-                            onKeyDown={(e) => { if (e.key === "Enter" || e.code === "Enter" || e.code === "NumpadEnter") e.preventDefault(); }}>
-                            {creating ? "Creating…" : createLabel}
-                        </Button>
-                    </DesktopModalFooter>}
+                    wide={variant === "session" && !editingFolderDefault}
+                    editingFolderDefault={editingFolderDefault}
+                    creating={creating}
+                    canCreate={canCreate}
+                    createLabel={createLabel}
+                    onCreate={create}
                 >
-                    <DesktopModalBody>{form}</DesktopModalBody>
-                </DesktopModal>
+                    {form}
+                </CreateSessionDesktopForm>
                 {discardSheet}
             </>
         );

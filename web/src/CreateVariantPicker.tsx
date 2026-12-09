@@ -1,10 +1,11 @@
 import { Box } from "@mui/material";
-import {
-  ChatBubbleOutline,
-  FolderOutlined,
-} from "@mui/icons-material";
+import { ChatBubbleOutline, FolderOutlined } from "@mui/icons-material";
 import { type SegmentedTabChangeSource, SegmentedTabs } from "./SegmentedTabs";
 import { Kbd } from "./Kbd";
+import { Keycap } from "./ui/primitives/Keycap";
+import { uiFocusControlChromeSx } from "./ui/primitives/focusStyles";
+import { tokenVar } from "./ui/themes/variables";
+import { UI_ICON, UI_RADIUS, UI_TYPE, UI_WEIGHT, uiSize } from "./ui/tokens/designTokens";
 
 export type CreateVariant = "session" | "folder";
 
@@ -21,18 +22,25 @@ export function createVariantTabId(variant: CreateVariant): string {
   return `create-${variant}-tab`;
 }
 
-export function CreateVariantPicker(
-  { value, disabled, onChange, keyboard = false, digitsAvailable = false }: {
-    value: CreateVariant;
-    disabled: boolean;
-    onChange: (value: CreateVariant, source: SegmentedTabChangeSource) => void;
-    /** Desktop: the modal grammar's tab keys (FOCUS.md "Modals"): `1`–`2`
-     *  and `H/L`, each tab showing its digit. */
-    keyboard?: boolean;
-    /** The dialog is in Normal, where digits pick a tab. */
-    digitsAvailable?: boolean;
-  },
-): React.JSX.Element {
+export function CreateVariantPicker({
+  value,
+  disabled,
+  onChange,
+  keyboard = false,
+  digitsAvailable = false,
+  cockpit = false,
+}: {
+  value: CreateVariant;
+  disabled: boolean;
+  onChange: (value: CreateVariant, source: SegmentedTabChangeSource) => void;
+  /** Desktop: the modal grammar's tab keys (FOCUS.md "Modals"): `1`–`2`
+   *  and `H/L`, each tab showing its digit. */
+  keyboard?: boolean;
+  /** The dialog is in Normal, where digits pick a tab. */
+  digitsAvailable?: boolean;
+  /** Create on Desktop: keep SegmentedTabs' roving/event contract. */
+  cockpit?: boolean;
+}): React.JSX.Element {
   return (
     <SegmentedTabs
       value={value}
@@ -40,20 +48,32 @@ export function CreateVariantPicker(
       aria-label="Create type"
       disabled={disabled}
       vimKeys={keyboard}
+      fullWidth={!cockpit}
+      {...(cockpit ? { sx: cockpitSegmentsSx } : {})}
       options={CREATE_VARIANTS.map(({ value, label, icon }, index) => ({
         value,
         icon,
-        label: keyboard
-          ? (
-            <Box component="span" sx={{ display: "inline-flex", alignItems: "center" }}>
-              {label}
+        label: keyboard ? (
+          <Box component="span" sx={{ display: "inline-flex", alignItems: "center" }}>
+            {label}
+            {cockpit ? (
+              <Keycap
+                keys={String(index + 1)}
+                state={digitsAvailable ? "available" : "inactive"}
+                scope="global"
+                size="xs"
+                sx={{ ml: uiSize(4) }}
+              />
+            ) : (
               <Kbd
                 keys={String(index + 1)}
                 availability={digitsAvailable ? "available" : "inactive"}
               />
-            </Box>
-          )
-          : label,
+            )}
+          </Box>
+        ) : (
+          label
+        ),
         ...(keyboard ? { keyShortcuts: String(index + 1) } : {}),
         id: createVariantTabId(value),
         controls: "create-variant-panel",
@@ -62,3 +82,27 @@ export function CreateVariantPicker(
     />
   );
 }
+
+const cockpitSegmentsSx = {
+  p: uiSize(2),
+  gap: uiSize(4),
+  bgcolor: tokenVar("surface.inset"),
+  borderRadius: uiSize(UI_RADIUS.control),
+  "&& [data-segmented-tab]": {
+    minHeight: uiSize(28),
+    px: uiSize(8),
+    gap: uiSize(6),
+    borderRadius: uiSize(UI_RADIUS.control),
+    fontSize: UI_TYPE.md,
+    fontWeight: UI_WEIGHT.medium,
+    color: tokenVar("text.secondary"),
+    "& .segmented-tab-icon .MuiSvgIcon-root": { fontSize: UI_ICON.sm },
+    ...uiFocusControlChromeSx(true),
+  },
+  "&& [data-segmented-tab][data-selected='true']": {
+    bgcolor: tokenVar("accent.bg"),
+    color: tokenVar("accent.fg"),
+    fontWeight: UI_WEIGHT.strong,
+  },
+  "&& [data-segmented-tab].Mui-disabled": { color: tokenVar("text.muted") },
+} as const;

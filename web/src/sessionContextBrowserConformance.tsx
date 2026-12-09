@@ -1,6 +1,7 @@
 /** Product components with isolated HTTP/socket fixtures; no Provider calls. */
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
+import { useState } from "react";
 import { Box, CssBaseline, Divider, Typography } from "@mui/material";
 import { BrowserProductTheme } from "./browserProductTheme";
 import { SurfaceContext } from "./surface/SurfaceProfile";
@@ -22,16 +23,22 @@ import {
 import { Sheet } from "./Sheet";
 import { announceContext, type SessionContext } from "./sessionContext";
 import { shouldShowSessionErrorSnackbar } from "./sessionErrorNotice";
-import { confirmedPending, frontPrompt, requestSendQueued, submitPrompt, useStore } from "./store";
+import { confirmedPending, frontPrompt, removeSessionFolder, requestSendQueued, submitPrompt, useStore } from "./store";
 import { bindProductSyncPrincipal } from "./productSyncIdentity";
 import { getDraft, setDraft } from "./draftStore";
 import { managementEntryFixture } from "./providerManagement.fixture";
 import { runCreateDefaultsBrowserChecks } from "./createDefaultsBrowserChecks";
 import { resetProviderCatalog } from "./providerCatalogRegistry";
+import { CreateDialog } from "./sessions/CreateSessionDialog";
+import { assertCreateFieldChrome } from "./newSessionDefaultsBrowserChecks";
+import { getVimSetting, setVimSetting } from "./vimSetting";
+import { isMac } from "./platform";
+import { uiSize, UI_RADIUS } from "./ui/tokens/designTokens";
 import type { Inbound, MachineSummary, SessionMeta, WireQueued } from "./protocol";
 
 export async function runSessionContextBrowserConformance(
   observe?: (stage: string) => Promise<void>,
+  { createOnly = false }: { createOnly?: boolean } = {},
 ): Promise<string[]> {
   const realFetch = globalThis.fetch;
   const realSocket = globalThis.WebSocket;
@@ -422,6 +429,12 @@ export async function runSessionContextBrowserConformance(
     );
   }
   try {
+    // The visual/keyboard probe can run in isolation over this same fixture
+    // without paying for every preceding Settings and handoff scenario.
+    if (createOnly) {
+      await runDesktopCreateCockpitChecks(sessions[1]!, observe);
+      return ["Desktop Create v4 forms, keyboard, pending and discard"];
+    }
     for (const desktop of [false, true]) {
       const mode = desktop ? "desktop" : "mobile";
       sessions.forEach((session, index) => {
@@ -895,7 +908,9 @@ export async function runSessionContextBrowserConformance(
       setDraft(sourceId, { text: "", attachments: [] });
       expandComposerStackPanel("queued");
       const queueRowAction = () =>
-        container.querySelector<HTMLButtonElement>('[data-pending-content-action="row-actions"] [data-desktop-item-action="default"]');
+        container.querySelector<HTMLButtonElement>(desktop
+          ? '[data-desktop-region="prompt.queued"] [data-desktop-item-action="default"]'
+          : '[data-pending-content-action="row-actions"] [data-desktop-item-action="default"]');
       const extraMessage = { ...heldMessage, id: "another-message", cmid: `another-message-${mode}` };
       Socket.active.at(-1)?.publish({
         type: "sync_patch", state: `queue:${sourceId}`, version: 1,
@@ -913,11 +928,17 @@ export async function runSessionContextBrowserConformance(
       });
       await until(() => queueRowAction()?.disabled === false);
       check(
-        queueRowAction()?.textContent === "Use in Composer" && !container.querySelector('[aria-label="send now"]'),
+        (desktop ? queueRowAction()?.getAttribute("aria-label") : queueRowAction()?.textContent) === "Use in Composer" &&
+          !container.querySelector('[aria-label="send now"]'),
         `${mode}: a held queue row offers Use in Composer in place of Send now`,
       );
       const useRow = queueRowAction()!;
-      if (desktop) useRow.click();
+      if (desktop) {
+        // Desktop row actions are exposed on the focused row, not in the
+        // legacy touch action strip.
+        useRow.closest<HTMLElement>("[data-desktop-item]")?.focus();
+        useRow.click();
+      }
       else {
         // iOS may omit the click when the tap first stops queue-panel scrolling.
         const touch = { bubbles: true, pointerId: 1, pointerType: "touch", isPrimary: true };
@@ -933,9 +954,17 @@ export async function runSessionContextBrowserConformance(
           writes.filter((write) => write.url.endsWith("/send")).length === 1,
         `${mode}: the queue row loads its prompt and image into the Composer and keeps a saved Draft`,
       );
-      const composerSend = () => container.querySelector<HTMLButtonElement>('button[aria-label="send"]');
+      const composerSend = () => container.querySelector<HTMLButtonElement>(desktop
+        ? '[data-composer-action="send"]'
+        : 'button[aria-label="send"]');
       await until(() => composerSend()?.disabled === false);
       composerSend()!.click();
+      if (desktop) {
+        // Desktop's Send chip opens the same delivery picker as Mod+Enter.
+        const next = () => document.querySelector<HTMLElement>('[data-delivery-command="next"]');
+        await until(() => Boolean(next()));
+        next()!.click();
+      }
       await until(() => writes.filter((write) => write.url.endsWith("/send")).length === 2);
       const contextSend = writes.findLast((write) => write.url.endsWith("/send"));
       check(
@@ -1349,6 +1378,7 @@ export async function runSessionContextBrowserConformance(
     flushSync(() => root.render(null));
     Socket.active.at(-1)?.publish({ type: "machines", machines: [machine], resync: true });
     await runCreateDefaultsBrowserChecks(sessions[1]!, "Claude · Mink");
+    await runDesktopCreateCockpitChecks(sessions[1]!, observe);
     // History keeps a fork with options, but nothing that would split the work.
     container.style.cssText = "width:680px;max-width:100%;margin:auto";
     flushSync(() => root.render(
@@ -1468,4 +1498,362 @@ export async function runSessionContextBrowserConformance(
     globalThis.WebSocket = realSocket;
   }
   return checks;
+}
+
+/** The real Create modal, over the same isolated Machine/Provider/socket
+ * fixture. Keep the existing Settings and Fork assertions above unchanged. */
+async function runDesktopCreateCockpitChecks(
+  source: SessionMeta,
+  observe?: (stage: string) => Promise<void>,
+) {
+  const oldVim = getVimSetting();
+  const realFetch = globalThis.fetch;
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const desktop = classifySurface({
+    finePointer: true,
+    hover: true,
+    tabletWidth: false,
+    touchCapable: false,
+    desktopHost: true,
+  });
+  const createdFolders: string[] = [];
+  const posts: Record<string, unknown>[] = [];
+  let reply: ((response: Response) => void) | undefined;
+  let closed = 0;
+  let generation = 0;
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input) === "/api/sessions" && init?.method === "POST") {
+      posts.push(JSON.parse(String(init.body)));
+      return new Promise<Response>((resolve) => {
+        reply = resolve;
+      });
+    }
+    return realFetch(input, init);
+  }) as typeof fetch;
+  function Fixture({ variant }: { variant: "session" | "folder" }) {
+    const [open, setOpen] = useState(true);
+    return (
+      <SurfaceContext.Provider value={desktop}>
+        <BrowserProductTheme>
+          <CssBaseline />
+          <DesktopWorkspaceProvider>
+            <DesktopCommandProvider>
+              <CreateDialog
+                open={open}
+                initialVariant={variant}
+                onClose={() => {
+                  closed++;
+                  setOpen(false);
+                }}
+                onCreated={() => {
+                  throw new Error("fixture rejects session creation");
+                }}
+                onFolderCreated={(id) => createdFolders.push(id)}
+              />
+            </DesktopCommandProvider>
+          </DesktopWorkspaceProvider>
+        </BrowserProductTheme>
+      </SurfaceContext.Provider>
+    );
+  }
+  const mount = (variant: "session" | "folder") =>
+    flushSync(() => root.render(<Fixture key={++generation} variant={variant} />));
+  const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')!;
+  const field = () => dialog().querySelector<HTMLInputElement>('[data-modal-pane="title"] input')!;
+  const primary = () => dialog().querySelector<HTMLButtonElement>('[data-ui-action="primary"]')!;
+  const pane = (id: string) => dialog().querySelector<HTMLElement>(`[data-modal-pane="${id}"]`)!;
+  const selectedType = () =>
+    dialog().querySelector('[role="tab"][aria-selected="true"]')?.getAttribute("aria-label");
+  const check = (value: unknown, message: string) => {
+    if (!value) throw new Error("Desktop Create: " + message);
+  };
+  const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 30));
+  const until = async (ready: () => unknown, message: string) => {
+    for (let n = 0; n < 150; n++) {
+      if (ready()) return;
+      await tick();
+    }
+    throw new Error(
+      "Desktop Create timeout: " + message + " · " + (dialog()?.textContent ?? "").slice(0, 1000),
+    );
+  };
+  const press = (code: string, key: string, init: KeyboardEventInit = {}) =>
+    flushSync(() =>
+      document.activeElement!.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          code,
+          key,
+          bubbles: true,
+          cancelable: true,
+          ...init,
+        }),
+      ),
+    );
+  const click = (element: HTMLElement) => flushSync(() => element.click());
+  const enter = (input: HTMLInputElement, value: string) =>
+    flushSync(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  const focusedPane = () =>
+    (document.activeElement as HTMLElement)?.closest<HTMLElement>("[data-modal-pane]")?.dataset
+      .modalPane;
+  const mod = isMac ? { metaKey: true } : { ctrlKey: true };
+  const closeAction = () =>
+    dialog().querySelector<HTMLButtonElement>('button[aria-label^="Close "]')!;
+  const confirm = (text: string) =>
+    [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) =>
+      b.textContent?.startsWith(text),
+    )!;
+  try {
+    setVimSetting(false);
+    mount("session");
+    await new Promise((resolve) => setTimeout(resolve, 160));
+    await until(
+      () => primary() && !primary().disabled && document.activeElement === field(),
+      "ready and title focused",
+    );
+    assertCreateFieldChrome(dialog(), true);
+    check(
+      dialog().querySelectorAll("[data-cockpit-field]").length === 7,
+      "all session fields use v4 chrome",
+    );
+    check(
+      closeAction() && !confirm("Cancel"),
+      "header CloseAction is the only close, no footer Cancel",
+    );
+    check(
+      primary().querySelector("[data-ui-keycap]")?.textContent === (isMac ? "⌘↵" : "Ctrl+↵"),
+      "primary advertises Mod+Enter",
+    );
+    check(
+      pane("placement").textContent?.includes("Workspace") &&
+        pane("provider").textContent?.includes("Runtime / Provider & Preset"),
+      "two named flat form sections",
+    );
+    const a = pane("placement").getBoundingClientRect();
+    const b = pane("provider").getBoundingClientRect();
+    if (innerWidth >= 780)
+      check(a.right <= b.left && Math.abs(a.top - b.top) < 1, "sections fit side by side");
+    check(dialog().scrollWidth <= dialog().clientWidth + 1, "no horizontal overflow");
+    await observe?.("create-session-v4");
+
+    press("Escape", "Escape", { isComposing: true });
+    check(document.activeElement === field() && closed === 0, "composing Escape keeps the title");
+    press("Escape", "Escape");
+    check(
+      document.activeElement?.hasAttribute("data-desktop-field-cursor"),
+      "Escape moves to Normal",
+    );
+    check(
+      dialog().querySelectorAll("[role='tab'] [data-shortcut-state='available']").length === 2,
+      "Normal exposes both digit slots",
+    );
+    press("Digit2", "2");
+    await tick();
+    check(selectedType() === "Folder", "2 switches to folder without an Insert jump");
+    press("KeyK", "k");
+    check(
+      document.activeElement?.getAttribute("aria-label") === "Folder",
+      "K reaches selected tab: " + document.activeElement?.outerHTML.slice(0, 240),
+    );
+    press("KeyH", "h");
+    check(selectedType() === "Session", "H switches the tab");
+    press("KeyL", "l");
+    check(selectedType() === "Folder", "L switches back");
+    press("Digit1", "1");
+    press("KeyJ", "j");
+    check(
+      document.activeElement?.hasAttribute("data-desktop-field-cursor"),
+      "J reaches title Normal",
+    );
+    press("KeyI", "i");
+    check(document.activeElement === field(), "I reenters title");
+
+    // Control motions move between actual modal panes, not between MUI fields.
+    press("KeyJ", "j", { ctrlKey: true });
+    await until(
+      () => focusedPane() === "placement" || focusedPane() === "provider",
+      "Control-J enters lower pane",
+    );
+    if (innerWidth >= 780) {
+      if (focusedPane() === "provider") press("KeyH", "h", { ctrlKey: true });
+      await until(() => focusedPane() === "placement", "Control-H enters Workspace");
+      press("KeyL", "l", { ctrlKey: true });
+      await until(
+        () => focusedPane() === "provider" && pane("provider").dataset.modalPaneFocused === "true",
+        "Control-L enters Runtime and moves focus paint",
+      );
+      check(
+        pane("placement").dataset.modalPaneFocused === "false",
+        "unfocused Workspace has no active perimeter",
+      );
+      press("KeyH", "h", { ctrlKey: true });
+      await until(() => focusedPane() === "placement", "Control-H restores Workspace");
+    }
+    press("KeyK", "k", { ctrlKey: true });
+    await until(() => focusedPane() === "title", "Control-K returns to title");
+    setVimSetting(true);
+    field().focus();
+    press("Escape", "Escape");
+    check(field().dataset.vimInputMode === "normal", "Vim Normal remains on the actual input");
+    press("KeyI", "i");
+    check(field().dataset.vimInputMode === "insert", "Vim I restores Insert");
+    setVimSetting(false);
+
+    // The chevron opens the independent context modal, keeps choices on return,
+    // and does not let Mod+Enter submit the parent from the nested picker.
+    const context = () =>
+      dialog().querySelector<HTMLButtonElement>('button[aria-label="Select sessions"]')!;
+    check(
+      context().querySelector("[data-ui-opens]") &&
+        !context().querySelector("[data-ui-dropdown-caret]"),
+      "context is a drill-down trigger",
+    );
+    click(context());
+    await until(() => document.querySelector("[data-context-choices]"), "nested context picker");
+    check(
+      [...dialog().querySelectorAll("[role='tab'] [data-ui-keycap]")].every(
+        (cap) => cap.getAttribute("data-shortcut-state") === "inactive",
+      ),
+      "nested picker dims the type shortcuts",
+    );
+    const search = document.querySelector<HTMLInputElement>(
+      'input[aria-label="Search context sessions"]',
+    )!;
+    enter(search, source.title);
+    await until(
+      () => document.querySelector(`[data-session-destination-session="${CSS.escape(source.id)}"]`),
+      "context source",
+    );
+    click(
+      document.querySelector<HTMLElement>(
+        `[data-session-destination-session="${CSS.escape(source.id)}"]`,
+      )!,
+    );
+    press("Enter", "Enter", mod);
+    check(posts.length === 0, "nested modal does not confirm Create");
+    click(confirm("Done"));
+    await until(() => !document.querySelector("[data-context-choices]"), "return to Create");
+    check(
+      dialog().querySelector("[data-context-picker]")?.textContent?.includes(source.title),
+      "context chip survives return",
+    );
+    primary().focus();
+    check(!press("Enter", "Enter"), "bare Enter on primary is suppressed");
+    check(posts.length === 0, "bare Enter never creates");
+    field().focus();
+    press("Enter", "Enter", mod);
+    await until(
+      () => posts.length === 1 && primary().getAttribute("aria-busy") === "true",
+      "pending Create",
+    );
+    check(
+      primary().disabled &&
+        posts[0]?.provider === "claude-code" &&
+        (posts[0]?.context_sources as string[])?.includes(source.id),
+      "pending disables submit and carries chosen context",
+    );
+    press("Enter", "Enter", mod);
+    check(posts.length === 1, "duplicate pending confirmation is ignored");
+    reply!(new Response("Fixture creation failed", { status: 503 }));
+    await until(
+      () => !primary().disabled && Boolean(dialog().querySelector('[role="alert"]')),
+      "failed Create restores action",
+    );
+    check(
+      /Fixture creation failed|Needs a connection/.test(
+        dialog().querySelector('[role="alert"]')?.textContent ?? "",
+      ),
+      "creation error stays in the form",
+    );
+    click(closeAction());
+    await until(() => Boolean(confirm("Keep editing")), "dirty session discard confirmation");
+    click(confirm("Discard"));
+    await until(() => !document.querySelector('[role="dialog"]'), "session discarded");
+
+    mount("folder");
+    // The kept-mounted Create shell selects its fresh title at 120 ms.
+    // Exercise navigation after that initial focus transfer has settled.
+    await new Promise((resolve) => setTimeout(resolve, 160));
+    await until(() => field() && document.activeElement === field(), "folder name focused");
+    assertCreateFieldChrome(dialog(), true);
+    check(
+      primary().disabled && getComputedStyle(primary()).opacity === "1",
+      "empty folder has crisp disabled action",
+    );
+    enter(field(), "Cockpit folder");
+    await until(() => !primary().disabled, "folder ready");
+    const toggle = () => dialog().querySelector<HTMLElement>("[data-folder-defaults-toggle]")!;
+    check(
+      toggle().querySelector("[data-ui-dropdown-caret]"),
+      "folder defaults disclosure uses caret",
+    );
+    await observe?.("create-folder-v4");
+    click(toggle());
+    const provider = () => dialog().querySelector<HTMLElement>('[data-default-field="provider"]')!;
+    await until(provider, "defaults expanded");
+    check(
+      getComputedStyle(provider()).borderTopWidth === "0px",
+      "flat defaults rows do not draw nested borders",
+    );
+    click(provider());
+    await until(
+      () => document.activeElement?.getAttribute("aria-label") === "Search defaults",
+      "default editor focuses its search",
+    );
+    const searchControl = (document.activeElement as HTMLElement).closest<HTMLElement>(
+      ".MuiInputBase-root",
+    )!;
+    const sizeProbe = document.createElement("div");
+    sizeProbe.style.borderRadius = uiSize(UI_RADIUS.control);
+    document.body.append(sizeProbe);
+    check(
+      Math.abs(
+        parseFloat(getComputedStyle(searchControl).borderRadius) -
+          parseFloat(getComputedStyle(sizeProbe).borderRadius),
+      ) < 0.2,
+      "folder default editor uses compact control radius",
+    );
+    sizeProbe.remove();
+    check(
+      document.querySelectorAll('[role="dialog"]').length === 1 &&
+        primary().textContent?.startsWith("Back to folder"),
+      "defaults reuse modal and back action",
+    );
+    await observe?.("create-folder-default-v4");
+    press("Escape", "Escape");
+    await until(
+      () => document.activeElement?.hasAttribute("data-desktop-field-cursor"),
+      "Escape leaves defaults search",
+    );
+    press("Escape", "Escape");
+    await until(() => document.activeElement === provider(), "Escape returns to the same default");
+    check(field().value === "Cockpit folder", "folder name survives detail navigation");
+    click(closeAction());
+    await until(
+      () => Boolean(confirm("Keep editing")),
+      "header close asks before discarding folder",
+    );
+    click(confirm("Keep editing"));
+    await until(
+      () => document.querySelectorAll('[role="dialog"]').length === 1,
+      "keep editing returns to Create",
+    );
+    check(field().value === "Cockpit folder", "keep editing preserves name");
+    field().focus();
+    press("Enter", "Enter", mod);
+    await until(
+      () => createdFolders.length === 1 && !document.querySelector('[role="dialog"]'),
+      "Mod+Enter creates one folder",
+    );
+  } finally {
+    flushSync(() => root.unmount());
+    container.remove();
+    for (const id of createdFolders) removeSessionFolder(id);
+    globalThis.fetch = realFetch;
+    setVimSetting(oldVim);
+  }
 }
