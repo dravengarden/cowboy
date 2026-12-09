@@ -22,7 +22,17 @@ import {
   TOOLTIP_VIEWPORT_PADDING,
 } from "./tooltipSurface";
 
-export interface LayerTTooltipProps extends TooltipProps {
+export type LazyTooltipContent = TooltipProps["title"] | (() => TooltipProps["title"]);
+
+export function resolveLayerTTitle(
+  title: LazyTooltipContent,
+  open: boolean,
+): TooltipProps["title"] {
+  return typeof title === "function" ? (open ? title() : "") : title;
+}
+
+export interface LayerTTooltipProps extends Omit<TooltipProps, "title"> {
+  title: LazyTooltipContent;
   density?: TooltipDensity | undefined;
   interactive?: boolean | undefined;
   suppressed?: boolean | undefined;
@@ -267,7 +277,7 @@ export function LayerTTooltip({
     <Tooltip
       {...props}
       id={tooltipId}
-      title={title}
+      title={resolveLayerTTitle(title, intent.open)}
       describeChild={props.describeChild ?? true}
       open={intent.open}
       disableHoverListener

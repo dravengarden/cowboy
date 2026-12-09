@@ -7,7 +7,7 @@ import {
   TRANSCRIPT_VIEWPORT_RESTORE_WATCHDOG_MS,
 } from "../transcriptViewport";
 import { getTranscriptViewport, type TranscriptViewport } from "../transcriptViewportStore";
-import { startViewportRestoreLoop } from "./useTranscriptAnchorEffects";
+import { commitTimelineLayout, startViewportRestoreLoop } from "./useTranscriptAnchorEffects";
 import type { TranscriptSharedRefs } from "./useTranscriptSharedRefs";
 
 function fixture(anchorKey = "20", reachedStart = true, scrollOffset = -600) {
@@ -299,5 +299,81 @@ test("a failed seek cursor is not requested again within the same restore", () =
     assertEquals(f.masked(), false);
   } finally {
     f.close();
+  }
+});
+
+test("desktop live append defers geometry, but detached history prepend recovers synchronously once", () => {
+  const ref = <T>(current: T) => ({ current });
+  let heightReads = 0;
+  let clientReads = 0;
+  let top = 0;
+  let height = 2000;
+  const el = {
+    get scrollTop() {
+      return top;
+    },
+    set scrollTop(value: number) {
+      top = value;
+    },
+    get scrollHeight() {
+      heightReads++;
+      return height;
+    },
+    get clientHeight() {
+      clientReads++;
+      return 500;
+    },
+  } as HTMLDivElement;
+  const refs = {
+    parentRef: ref(el),
+    stick: ref(true),
+    freezeRef: ref(createFreezeAnchor()),
+    viewportRestoreActiveRef: ref(false),
+    nativeScrollActiveRef: ref(false),
+    prependJumpGuardRef: ref(null),
+    lastLayoutGeometryRef: ref({ scrollTop: 0, scrollHeight: 1800, clientHeight: 500 }),
+    reportScrollableRef: ref(() => {}),
+  } as unknown as TranscriptSharedRefs;
+  const row = { session_id: "s", seq: 3, kind: "turn_end" as const, stop_reason: "end_turn" };
+  const ctx = {
+    sessionId: "s",
+    mode: "history" as const,
+    working: true,
+    windowLive: true,
+    itemsCount: 2,
+  };
+  let runFrame: FrameRequestCallback | undefined;
+  const originalRaf = globalThis.requestAnimationFrame;
+  globalThis.requestAnimationFrame = (callback) => {
+    runFrame = callback;
+    return 1;
+  };
+  try {
+    const appended = [row, { ...row, seq: 4 }];
+    commitTimelineLayout(refs, { sessionId: "s", timeline: [row] }, appended, ctx, true);
+    assertEquals([heightReads, clientReads], [0, 0]);
+    runFrame?.(0);
+    assertEquals([heightReads, clientReads], [1, 1]);
+    assertEquals(refs.lastLayoutGeometryRef.current?.scrollHeight, 2000);
+
+    // A native gesture owns detached scrolling, so no independent anchor
+    // restore runs. The prepend guard must correct the full added extent.
+    refs.stick.current = false;
+    refs.nativeScrollActiveRef.current = true;
+    refs.lastLayoutGeometryRef.current = { scrollTop: -400, scrollHeight: 2000, clientHeight: 500 };
+    height = 2800;
+    top = -1200;
+    commitTimelineLayout(
+      refs,
+      { sessionId: "s", timeline: appended },
+      [{ ...row, seq: 2 }, ...appended],
+      ctx,
+      true,
+    );
+    assertEquals(top, -400);
+    assertEquals([heightReads, clientReads], [2, 2]);
+    assertEquals(refs.lastLayoutGeometryRef.current?.scrollTop, -400);
+  } finally {
+    globalThis.requestAnimationFrame = originalRaf;
   }
 });

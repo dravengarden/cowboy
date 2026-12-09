@@ -1,5 +1,5 @@
 import { createContext, useLayoutEffect, useState } from "react";
-import { DESKTOP_EXCLUSIVE_LAYER_SELECTOR, exclusiveLayers } from "./desktopKeyOwnership";
+import { DESKTOP_EXCLUSIVE_LAYER_SELECTOR, layerVisible } from "./desktopKeyOwnership";
 
 /** UI-only snapshot of the top layer. Keyboard dispatch reads the actual
  * DOM synchronously; this snapshot only keeps legacy keycaps in sync. */
@@ -13,15 +13,14 @@ function containsLayer(node: Node): boolean {
   );
 }
 
-function layerMutation(record: MutationRecord, top: Element | null): boolean {
+export function layerMutation(record: MutationRecord, candidates: readonly Element[]): boolean {
   if (record.type === "attributes") {
     const target = record.target;
-    if (top !== null && target.contains(top)) return true;
     if (!(target instanceof Element)) return false;
-    if (record.attributeName === "class" || record.attributeName === "style") {
-      return target.matches(DESKTOP_EXCLUSIVE_LAYER_SELECTOR);
-    }
-    return containsLayer(target);
+    // Include previously hidden candidates and layers which just lost their
+    // marker; mutations within ordinary layer content cannot change ownership.
+    if (candidates.some((layer) => target.contains(layer))) return true;
+    return target.matches(DESKTOP_EXCLUSIVE_LAYER_SELECTOR);
   }
   return [...record.addedNodes, ...record.removedNodes].some(containsLayer);
 }
@@ -32,8 +31,12 @@ export function useDesktopExclusiveLayer(): Element | null {
   const [top, setTop] = useState<Element | null>(null);
   useLayoutEffect(() => {
     let current: Element | null = null;
+    let candidates: Element[] = [];
+    let frame: number | null = null;
     const sync = () => {
-      const next = exclusiveLayers().at(-1) ?? null;
+      frame = null;
+      candidates = [...document.querySelectorAll(DESKTOP_EXCLUSIVE_LAYER_SELECTOR)];
+      const next = candidates.findLast(layerVisible) ?? null;
       if (next !== current) {
         current = next;
         setTop(next);
@@ -41,7 +44,9 @@ export function useDesktopExclusiveLayer(): Element | null {
     };
     sync();
     const observer = new MutationObserver((records) => {
-      if (records.some((record) => layerMutation(record, current))) sync();
+      if (frame === null && records.some((record) => layerMutation(record, candidates))) {
+        frame = requestAnimationFrame(sync);
+      }
     });
     observer.observe(document.body, {
       subtree: true,
@@ -49,6 +54,10 @@ export function useDesktopExclusiveLayer(): Element | null {
       attributes: true,
       attributeFilter: [
         "hidden",
+        "inert",
+        "data-ui-confirm-layer",
+        "data-desktop-exclusive",
+        "data-desktop-shortcut-scope",
         "aria-hidden",
         "data-ui-exclusive-layer",
         "data-ui-modal-top",
@@ -57,7 +66,10 @@ export function useDesktopExclusiveLayer(): Element | null {
         "style",
       ],
     });
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      if (frame !== null) cancelAnimationFrame(frame);
+    };
   }, []);
   return top;
 }

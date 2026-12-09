@@ -65,7 +65,7 @@ export interface ContextDockProps {
   fuseOnHover?: boolean | undefined;
   /** Also keep the full tooltip info visible while keyboard-focused (`phase === "focus"`). */
   fuseOnFocus?: boolean | undefined;
-  tooltipContent?: ReactNode;
+  tooltipContent?: ReactNode | (() => ReactNode);
   hasInformationGain?: ((anchor: HTMLElement) => boolean) | undefined;
 }
 
@@ -206,9 +206,7 @@ function dockBounds(
       bounds.bottom,
       bottomObstacle.getBoundingClientRect().top - CONTEXT_DOCK_GAP,
     );
-  return axis === "vertical"
-    ? { bounds, railLeft: rect.left, railRight: rect.right }
-    : { bounds };
+  return axis === "vertical" ? { bounds, railLeft: rect.left, railRight: rect.right } : { bounds };
 }
 
 function placementHost(
@@ -305,8 +303,11 @@ export function observeDockPosition(
     if (excludedNode !== info) excludedInfo = null;
     const place = (size: { width: number; height: number }) =>
       placeContextDock(host, { width: size.width, height: size.height + extra }, bounds, preferred);
-    if (info && info.style.display === "none" &&
-        (!excludedInfo || placeContextDock(host, excludedInfo, bounds, preferred))) {
+    if (
+      info &&
+      info.style.display === "none" &&
+      (!excludedInfo || placeContextDock(host, excludedInfo, bounds, preferred))
+    ) {
       info.style.display = "";
       schedule();
       return;
@@ -325,8 +326,10 @@ export function observeDockPosition(
     }
     const left = `${result.left}px`;
     const top = `${result.top}px`;
-    const align = result.placement.endsWith("-end") || result.placement === "left-start"
-      ? "flex-end" : "flex-start";
+    const align =
+      result.placement.endsWith("-end") || result.placement === "left-start"
+        ? "flex-end"
+        : "flex-start";
     if (surface.style.left !== left) surface.style.left = left;
     if (surface.style.top !== top) surface.style.top = top;
     if (surface.style.getPropertyValue("--context-dock-action-align") !== align)
@@ -350,9 +353,7 @@ export function observeDockPosition(
         safeBridge(
           result.placement,
           extra,
-          side === "right" || side === "left"
-            ? { width: sideGap, height: sideHeight }
-            : undefined,
+          side === "right" || side === "left" ? { width: sideGap, height: sideHeight } : undefined,
         ),
       );
     }
@@ -363,12 +364,19 @@ export function observeDockPosition(
   if (scheduleRef) scheduleRef.current = schedule;
   schedule();
   const observer = new ResizeObserver((entries) => {
-    if (entries.some((entry) => {
-      const size = entry.borderBoxSize?.[0];
-      return entry.target !== surface || !size || !measuredSize ||
-        Math.abs(size.inlineSize - measuredSize.width) > 0.5 ||
-        Math.abs(size.blockSize - measuredSize.height) > 0.5;
-    })) schedule();
+    if (
+      entries.some((entry) => {
+        const size = entry.borderBoxSize?.[0];
+        return (
+          entry.target !== surface ||
+          !size ||
+          !measuredSize ||
+          Math.abs(size.inlineSize - measuredSize.width) > 0.5 ||
+          Math.abs(size.blockSize - measuredSize.height) > 0.5
+        );
+      })
+    )
+      schedule();
   });
   observer.observe(surface, { box: "border-box" });
   observer.observe(anchor);
@@ -472,7 +480,7 @@ function DockSurface({
   boundaryAxis?: "both" | "vertical" | undefined;
   bottomObstacleSelector?: string | undefined;
   fuseOnFocus?: boolean | undefined;
-  tooltipContent?: ReactNode;
+  tooltipContent?: ReactNode | (() => ReactNode);
   invoke: (key: string) => void;
 }) {
   const tokens = useUiTokens();
@@ -499,14 +507,7 @@ function DockSurface({
         scheduleRef,
         boundaryAxis,
       ),
-    [
-      anchor,
-      surface,
-      placement,
-      boundarySelector,
-      boundaryAxis,
-      bottomObstacleSelector,
-    ],
+    [anchor, surface, placement, boundarySelector, boundaryAxis, bottomObstacleSelector],
   );
   const showInfo =
     tooltipContent != null && (phase === "fused" || (phase === "focus" && Boolean(fuseOnFocus)));
@@ -560,7 +561,7 @@ function DockSurface({
             data-ui-context-dock-info=""
             sx={{ borderTop: `1px solid ${tokens.border.subtle}`, pointerEvents: "none" }}
           >
-            {tooltipContent}
+            {typeof tooltipContent === "function" ? tooltipContent() : tooltipContent}
           </Box>
         )}
       </KeyScope>

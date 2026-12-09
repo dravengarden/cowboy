@@ -1,4 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  memo, type ReactNode, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState,
+} from "react";
+import { flushSync } from "react-dom";
+import { inputPickerMotionKey, inputPickerMotionDelta } from "./desktop/commands/inputPickerNavigation";
 import { ScrollEdges } from "@cowboy/app-shell";
 import {
   Box,
@@ -8,6 +12,7 @@ import {
   Stack,
   TextField,
   Typography,
+  useMediaQuery,
 } from "@mui/material";
 import type { SxProps, Theme } from "@mui/material";
 import {
@@ -21,21 +26,10 @@ import {
   Search,
 } from "@mui/icons-material";
 import type { SessionMeta } from "./protocol";
-import {
-  buildSessionTree,
-  displayedSessionOrder,
-  type FolderRow,
-} from "./sessionTree";
-import {
-  folderAncestors,
-  sessionFolderLocation,
-  type SessionFoldersValue,
-} from "./sessionFolders";
+import { buildSessionTree, displayedSessionOrder, type FolderRow } from "./sessionTree";
+import { folderAncestors, sessionFolderLocation, type SessionFoldersValue } from "./sessionFolders";
 import { sessionMachinePresentation } from "./sessionExecution";
-import {
-  sessionDisplayDirectory,
-  sessionListProjectLabel,
-} from "./sessionProject";
+import { sessionDisplayDirectory, sessionListProjectLabel } from "./sessionProject";
 import { ProviderIcon } from "./ProviderIcon";
 import { ReliableListItemButton } from "./ReliableListItemButton";
 import { SessionMachineBadge } from "./SessionMachineBadge";
@@ -61,30 +55,175 @@ const ROW_PL = { touch: 4, fine: 6 } as const;
 const CHEVRON = { touch: 28, fine: 24 } as const;
 const PREFIX_TIMEOUT_MS = 1200;
 
-const guideSx = (depth: number): SxProps<Theme> => {
-  if (depth === 0) return {};
-  const levels = Array.from({ length: depth }, (_, level) => level);
+// Keep the scroll height independent of which rows are mounted. Disjoint
+// ranges pin a roving tab stop without mounting the intervening rows.
+export function pickerWindow(
+  offsets: readonly number[],
+  top: number,
+  height: number,
+  pinned: number,
+) {
+  const count = offsets.length - 1;
+  // Short lists already fit our bounded render budget; keep their DOM stable.
+  if (count <= 40) return Array.from({ length: count }, (_, index) => index);
+  const first = offsets.findIndex((end, i) => i > 0 && end > top) - 1;
+  const start = first < 0 ? Math.max(0, count - 1) : first;
+  let end = start;
+  while (end < count && offsets[end]! < top + height) end++;
+  const indices = new Set<number>();
+  for (let i = Math.max(0, start - 8); i < Math.min(count, Math.max(end, start + 12) + 8); i++)
+    indices.add(i);
+  if (pinned >= 0 && pinned < count) indices.add(pinned);
+  return [...indices].sort((a, b) => a - b);
+}
+
+export function pickerMotionIndex(targets: readonly number[], from: number, delta: number) {
+  const index = targets.indexOf(from);
+  return targets[Math.max(0, Math.min(targets.length - 1, index + delta))];
+}
+
+function scrollParent(list: HTMLElement): HTMLElement {
+  let parent = list.parentElement;
+  while (parent) {
+    if (/auto|scroll/.test(getComputedStyle(parent).overflowY)) return parent;
+    parent = parent.parentElement;
+  }
+  return (document.scrollingElement as HTMLElement) ?? list;
+}
+
+export function usePickerWindow(
+  list: RefObject<HTMLUListElement | null>,
+  offsets: readonly number[],
+  pinned: number,
+  header?: RefObject<HTMLElement | null>,
+) {
+  const [viewport, setViewport] = useState({ top: 0, height: 0 });
+  const geometry = () => {
+    const node = list.current;
+    if (!node) return null;
+    const scroller = scrollParent(node);
+    const inset = header?.current?.offsetHeight ?? 0;
+    const top =
+      (scroller === document.scrollingElement
+        ? 0
+        : scroller.getBoundingClientRect().top + scroller.clientTop) +
+      inset -
+      node.getBoundingClientRect().top;
+    return { scroller, top, height: Math.max(0, scroller.clientHeight - inset) };
+  };
+  const update = () => {
+    const g = geometry();
+    if (g)
+      setViewport((old) =>
+        old.top === g.top && old.height === g.height ? old : { top: g.top, height: g.height },
+      );
+  };
+  useLayoutEffect(() => {
+    const node = list.current;
+    if (!node) return;
+    const scroller = scrollParent(node);
+    const scrollEvents = scroller === document.scrollingElement ? document : scroller;
+    update();
+    scrollEvents.addEventListener("scroll", update, { passive: true });
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
+    observer?.observe(scroller);
+    observer?.observe(node);
+    if (header?.current) observer?.observe(header.current);
+    return () => {
+      scrollEvents.removeEventListener("scroll", update);
+      observer?.disconnect();
+    };
+  }, [list, header]);
+  const reveal = (index: number) => {
+    const g = geometry();
+    if (!g || index < 0 || index >= offsets.length - 1) return;
+    const start = offsets[index]!,
+      end = offsets[index + 1]!;
+    if (start < g.top) g.scroller.scrollTop += start - g.top;
+    else if (end > g.top + g.height) g.scroller.scrollTop += end - g.top - g.height;
+    update();
+  };
+  const reset = () => {
+    const g = geometry();
+    if (g && g.top > 0) g.scroller.scrollTop -= g.top;
+    update();
+  };
   return {
+    indices: pickerWindow(offsets, Math.max(0, viewport.top), viewport.height || 480, pinned),
+    reveal,
+    reset,
+    height: viewport.height,
+  };
+}
+
+export function renderPickerWindow(
+  offsets: readonly number[],
+  indices: readonly number[],
+  render: (index: number) => ReactNode,
+): ReactNode[] {
+  const result: ReactNode[] = [];
+  let previous = 0;
+  const gap = (end: number) => {
+    if (end > previous)
+      result.push(
+        <li
+          key={`gap:${previous}`}
+          aria-hidden="true"
+          style={{ height: offsets[end]! - offsets[previous]!, flexShrink: 0, listStyle: "none" }}
+        />,
+      );
+  };
+  for (const index of indices) {
+    gap(index);
+    result.push(render(index));
+    previous = index + 1;
+  }
+  gap(offsets.length - 1);
+  return result;
+}
+
+function destinationOffsets(rows: readonly { kind: string }[], fine: boolean): number[] {
+  const result = [0];
+  for (const row of rows)
+    result.push(result.at(-1)! + (row.kind === "folder" ? (fine ? 36 : 48) : fine ? 48 : 56));
+  return result;
+}
+
+const destinationListSx: SxProps<Theme> = {
+  display: "flex",
+  flexDirection: "column",
+  overflowAnchor: "none",
+  "& [data-session-destination-row]": {
+    ml: `calc(var(--row-depth) * ${INDENT_STEP}px)`,
+    flexShrink: 0,
     "&::before": {
       content: '""',
       position: "absolute",
       top: "-2px",
       bottom: "-2px",
-      left: `${String(-depth * INDENT_STEP)}px`,
-      right: 0,
+      left: `calc(var(--row-depth) * -${INDENT_STEP}px)`,
+      width: `calc(var(--row-depth) * ${INDENT_STEP}px)`,
       pointerEvents: "none",
-      backgroundImage: (t: Theme) =>
-        levels.map(() =>
-          `linear-gradient(${t.palette.divider}, ${t.palette.divider})`
-        ).join(", "),
-      backgroundSize: levels.map(() => "1px 100%").join(", "),
-      backgroundRepeat: "no-repeat",
-      backgroundPosition: levels
-        .map((level) => `${String(level * INDENT_STEP + GUIDE_X)}px 0`)
-        .join(", "),
+      backgroundImage: (theme) =>
+        `linear-gradient(to right, transparent ${GUIDE_X}px, ${theme.palette.divider} ${GUIDE_X}px, ${theme.palette.divider} ${GUIDE_X + 1}px, transparent ${GUIDE_X + 1}px)`,
+      backgroundSize: `${INDENT_STEP}px 100%`,
     },
-  };
+  },
 };
+
+function initialFolds(
+  folders: SessionFoldersValue, folderOf: ReadonlyMap<string, string | null>,
+  initialFolder: string | null | undefined, currentId: string | null, selected?: ReadonlySet<string>,
+) {
+  const context = initialFolder !== undefined ? initialFolder : folderOf.get(currentId ?? "") ?? null;
+  const open = new Set([context, ...folderAncestors(folders, context)]);
+  for (const id of selected ?? []) {
+    const folder = folderOf.get(id) ?? null;
+    open.add(folder);
+    for (const ancestor of folderAncestors(folders, folder)) open.add(ancestor);
+  }
+  return new Set(folders.folders.filter(folder => !open.has(folder.id)).map(folder => folder.id));
+}
 
 export interface SessionDestinationTreeState {
   /** The search field owns keys (Insert); list motions are inactive. */
@@ -127,25 +266,23 @@ export interface SessionDestinationTreeProps {
   accounts?: SubscriptionSnapshot | null;
 }
 
-export function SessionDestinationTree(
-  {
-    sessions,
-    folders,
-    order,
-    initialFolder,
-    currentId = null,
-    busy = false,
-    onPick,
-    onStateChange,
-    listSx,
-    selected,
-    include,
-    isDisabled,
-    searchLabel = "Search destination Sessions",
-    treeLabel = "Destination Sessions",
-    accounts,
-  }: SessionDestinationTreeProps,
-): React.JSX.Element {
+export function SessionDestinationTree({
+  sessions,
+  folders,
+  order,
+  initialFolder,
+  currentId = null,
+  busy = false,
+  onPick,
+  onStateChange,
+  listSx,
+  selected,
+  include,
+  isDisabled,
+  searchLabel = "Search destination Sessions",
+  treeLabel = "Destination Sessions",
+  accounts,
+}: SessionDestinationTreeProps): React.JSX.Element {
   const multi = selected !== undefined;
   const desktop = useSurfaceProfile().kind === "desktop";
   const searchRef = useRef<HTMLInputElement>(null);
@@ -153,7 +290,7 @@ export function SessionDestinationTree(
   const prefixTimer = useRef<number | null>(null);
   // Desktop opens in search (Insert): typing filters at once, `Esc` or `↓`
   // reaches the tree. Touch never raises the keyboard uninvited.
-  useDialogFocus(() => desktop ? searchRef.current : null, desktop);
+  useDialogFocus(() => (desktop ? searchRef.current : null), desktop);
   const [query, setQuery] = useState("");
   const [focusId, setFocusId] = useState<string | null>(null);
   const [searchFocused, setSearchFocused] = useState(false);
@@ -161,9 +298,7 @@ export function SessionDestinationTree(
   const eligible = useMemo(
     () =>
       displayedSessionOrder(
-        sessions.filter((session) =>
-          !session.system && (include ? include(session) : true)
-        ),
+        sessions.filter((session) => !session.system && (include ? include(session) : true)),
       ),
     [sessions, include],
   );
@@ -171,64 +306,66 @@ export function SessionDestinationTree(
     () => buildSessionTree(eligible, folders, new Set(), [], order),
     [eligible, folders, order],
   );
-  const [collapsed, setCollapsed] = useState(() => {
-    const context = initialFolder !== undefined
-      ? initialFolder
-      : currentId
-      ? full.folderOf.get(currentId) ?? null
-      : null;
-    const open = new Set([context, ...folderAncestors(folders, context)]);
-    // A multi-select opens where its current choices live.
-    for (const id of selected ?? []) {
-      const folder = full.folderOf.get(id) ?? null;
-      open.add(folder);
-      for (const ancestor of folderAncestors(folders, folder)) open.add(ancestor);
-    }
-    return new Set(
-      folders.folders.filter((folder) => !open.has(folder.id)).map((folder) =>
-        folder.id
-      ),
-    );
-  });
+  const [collapsed, setCollapsed] = useState(() =>
+    initialFolds(folders, full.folderOf, initialFolder, currentId, selected));
   useEffect(() => {
     onStateChange?.({ searchFocused, prefixArmed });
   }, [onStateChange, searchFocused, prefixArmed]);
-  useEffect(() => () => {
-    if (prefixTimer.current !== null) clearTimeout(prefixTimer.current);
-  }, []);
-  const needle = query.trim().toLocaleLowerCase();
-  const matches = eligible.filter((session) =>
-    `${session.title} ${
-      sessionFolderLocation(folders, full.folderOf.get(session.id) ?? null)
-    } ${sessionListProjectLabel(session)} ${
-      sessionMachinePresentation(session).label
-    }`.toLocaleLowerCase().includes(needle)
-  );
-  const rows = buildSessionTree(
-    needle ? matches : eligible,
-    folders,
-    needle ? new Set() : collapsed,
+  useEffect(
+    () => () => {
+      if (prefixTimer.current !== null) clearTimeout(prefixTimer.current);
+    },
     [],
-    order,
-  ).rows
-    .filter((row) =>
-      row.kind === "session" || row.kind === "folder" && row.sessionCount > 0
-    );
+  );
+  const needle = query.trim().toLocaleLowerCase();
+  const matches = useMemo(
+    () =>
+      needle
+        ? eligible.filter((session) =>
+            `${session.title} ${sessionFolderLocation(
+              folders,
+              full.folderOf.get(session.id) ?? null,
+            )} ${sessionListProjectLabel(session)} ${sessionMachinePresentation(session).label}`
+              .toLocaleLowerCase()
+              .includes(needle),
+          )
+        : eligible,
+    [eligible, needle, folders, full],
+  );
+  const rows = useMemo(
+    () =>
+      buildSessionTree(
+        needle ? matches : eligible,
+        folders,
+        needle ? new Set() : collapsed,
+        [],
+        order,
+      ).rows.filter(
+        (row) => row.kind === "session" || (row.kind === "folder" && row.sessionCount > 0),
+      ),
+    [needle, matches, eligible, folders, collapsed, order],
+  );
   const choosable = matches.some((session) => session.id !== currentId);
   const unavailable = (session: SessionMeta): boolean =>
-    session.id === currentId ||
-    (!selected?.has(session.id) && (isDisabled?.(session) ?? false));
+    session.id === currentId || (!selected?.has(session.id) && (isDisabled?.(session) ?? false));
   const rowId = (index: number): string | null => {
     const row = rows[index];
     return row?.kind === "folder"
       ? `folder:${row.folder.id}`
       : row?.kind === "session"
-      ? `session:${row.session.id}`
-      : null;
+        ? `session:${row.session.id}`
+        : null;
   };
-  const visibleFocus = rows.some((_, index) => rowId(index) === focusId)
-    ? focusId
-    : null;
+  const targets = rows.flatMap((row, index) =>
+    !busy && (row.kind === "folder" || (row.kind === "session" && !unavailable(row.session)))
+      ? [index]
+      : [],
+  );
+  const activeIndex = rows.findIndex((_, index) => rowId(index) === focusId);
+  const tabStop = activeIndex >= 0 ? activeIndex : targets[0] ?? -1;
+  const fine = useMediaQuery("(pointer: fine) and (hover: hover)", { noSsr: true });
+  const offsets = useMemo(() => destinationOffsets(rows, fine), [rows, fine]);
+  const windowed = usePickerWindow(listRef, offsets, tabStop);
   const toggle = (id: string) =>
     setCollapsed((old) => {
       const next = new Set(old);
@@ -236,24 +373,49 @@ export function SessionDestinationTree(
       else next.add(id);
       return next;
     });
-  const targets = () => [
-    ...listRef.current?.querySelectorAll<HTMLElement>(
-      "[data-session-destination-row]:not([aria-disabled=true])",
-    ) ?? [],
-  ];
-  const focusTarget = (target: HTMLElement | undefined) => {
-    target?.focus({ preventScroll: true });
-    target?.scrollIntoView({ block: "nearest" });
+  const focusTarget = (index: number | undefined, keepSearch = false) => {
+    if (index === undefined || index < 0) return;
+    flushSync(() => {
+      setFocusId(rowId(index));
+      windowed.reveal(index);
+    });
+    if (!keepSearch)
+      listRef.current
+        ?.querySelector<HTMLElement>(`[data-session-destination-index="${index}"]`)
+        ?.focus({ preventScroll: true });
   };
-  const focusList = (first = false) => {
-    const buttons = targets();
-    focusTarget(
-      first
-        ? buttons.find((button) =>
-          button.hasAttribute("data-session-destination-session")
-        ) ?? buttons[0]
-        : buttons.find((button) => button.tabIndex === 0) ?? buttons[0],
-    );
+  const move = (delta: number, keepSearch = false, from = tabStop) =>
+    focusTarget(pickerMotionIndex(targets, from, delta), keepSearch);
+  const parentIndex = (from: number) => targets.findLast(index =>
+    index < from && rows[index]!.depth < rows[from]!.depth);
+  const walkHorizontal = (from: number, forward: boolean, choose: boolean, keepSearch = false) => {
+    const row = rows[from];
+    if (forward) {
+      if (row?.kind === "session" && choose && !busy && !unavailable(row.session)) onPick(row.session);
+      else if (row?.kind === "folder") {
+        if (!row.expanded && !needle) toggle(row.folder.id);
+        else if (rows[from + 1] && rows[from + 1]!.depth > row.depth) move(1, keepSearch, from);
+      }
+    } else if (row?.kind === "folder" && row.expanded && !needle) toggle(row.folder.id);
+    else {
+      const parent = parentIndex(from);
+      if (parent !== undefined) focusTarget(parent, keepSearch);
+      else return false;
+    }
+    return true;
+  };
+  const controlMotion = (event: React.KeyboardEvent, keepSearch: boolean, from = tabStop) => {
+    const motion = inputPickerMotionKey(event.nativeEvent);
+    if (!motion) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    if (motion === "h" || motion === "l") {
+      if (!event.repeat && !walkHorizontal(from, motion === "l", true, keepSearch)) {
+        if (query) { setQuery(""); windowed.reset(); searchRef.current?.focus(); }
+        else if (keepSearch) focusTarget(from);
+      }
+    } else move(inputPickerMotionDelta(motion, Math.max(1, Math.floor(windowed.height / 88))), keepSearch, from);
+    return true;
   };
   const clearPrefix = () => {
     if (prefixTimer.current !== null) clearTimeout(prefixTimer.current);
@@ -264,11 +426,12 @@ export function SessionDestinationTree(
     if (busy) return;
     const intent = desktopKeyIntent(event.nativeEvent);
     if (intent.owner !== "command") return;
-    const buttons = targets();
-    const index = buttons.indexOf(document.activeElement as HTMLElement);
-    if (index < 0) return;
-    const rowIndex = Number(buttons[index]!.dataset.sessionDestinationIndex);
-    const row = rows[rowIndex];
+    const rowIndex = Number(
+      (event.target as HTMLElement).closest<HTMLElement>("[data-session-destination-index]")
+        ?.dataset.sessionDestinationIndex,
+    );
+    if (!targets.includes(rowIndex)) return;
+    if (controlMotion(event, false, rowIndex)) return;
     const key = intent.key;
     const handled = () => {
       event.preventDefault();
@@ -278,46 +441,11 @@ export function SessionDestinationTree(
       clearPrefix();
       if (key === "g" && !intent.modified) {
         handled();
-        focusTarget(buttons[0]);
+        focusTarget(targets[0]);
         return;
       }
     }
-    if (intent.modified) {
-      // Ctrl-D/U: half a page, as in every Desktop list.
-      const direction = !event.ctrlKey || event.metaKey || event.altKey
-        ? 0
-        : key === "d"
-        ? 1
-        : key === "u"
-        ? -1
-        : 0;
-      if (direction === 0) return;
-      handled();
-      const height = buttons[index]!.getBoundingClientRect().height || 44;
-      const page = Math.max(
-        1,
-        Math.floor(
-          (listRef.current?.parentElement?.clientHeight ?? 0) / height / 2,
-        ),
-      );
-      focusTarget(
-        buttons[
-          Math.max(0, Math.min(buttons.length - 1, index + direction * page))
-        ],
-      );
-      return;
-    }
-    const parent = () => {
-      if (!row) return;
-      for (let i = index - 1; i >= 0; i--) {
-        const candidate =
-          rows[Number(buttons[i]!.dataset.sessionDestinationIndex)];
-        if (candidate && candidate.depth < row.depth) {
-          focusTarget(buttons[i]);
-          return;
-        }
-      }
-    };
+    if (intent.modified) return;
     switch (key) {
       case "ArrowDown":
       case "j":
@@ -325,48 +453,41 @@ export function SessionDestinationTree(
       case "k": {
         handled();
         const delta = key === "ArrowDown" || key === "j" ? 1 : -1;
-        focusTarget(
-          buttons[Math.max(0, Math.min(buttons.length - 1, index + delta))],
-        );
+        move(delta, false, rowIndex);
         return;
       }
+      case "PageDown":
+      case "PageUp":
+        handled();
+        move(
+          (key === "PageDown" ? 1 : -1) * Math.max(1, Math.floor(windowed.height / 44)),
+          false,
+          rowIndex,
+        );
+        return;
       case "Home":
         handled();
-        focusTarget(buttons[0]);
+        focusTarget(targets[0]);
         return;
       case "End":
       case "G":
         handled();
-        focusTarget(buttons.at(-1));
+        focusTarget(targets.at(-1));
         return;
       case "g":
         handled();
         setPrefixArmed(true);
-        prefixTimer.current = globalThis.setTimeout(
-          clearPrefix,
-          PREFIX_TIMEOUT_MS,
-        );
+        prefixTimer.current = globalThis.setTimeout(clearPrefix, PREFIX_TIMEOUT_MS);
         return;
       case "ArrowRight":
       case "l":
         handled();
-        if (row?.kind === "session") {
-          if (key === "l" && !unavailable(row.session)) onPick(row.session);
-        } else if (row?.kind === "folder") {
-          if (!row.expanded && !needle) toggle(row.folder.id);
-          else if (
-            rows[rowIndex + 1] && rows[rowIndex + 1]!.depth > row.depth
-          ) {
-            focusTarget(buttons[index + 1]);
-          }
-        }
+        walkHorizontal(rowIndex, true, key === "l");
         return;
       case "ArrowLeft":
       case "h":
         handled();
-        if (row?.kind === "folder" && row.expanded && !needle) {
-          toggle(row.folder.id);
-        } else parent();
+        walkHorizontal(rowIndex, false, false);
         return;
       case "/":
         handled();
@@ -383,11 +504,14 @@ export function SessionDestinationTree(
         fullWidth
         size="small"
         placeholder="Search sessions…"
-        onChange={(event) => setQuery(event.target.value)}
+        onChange={(event) => {
+          setQuery(event.target.value);
+          windowed.reset();
+        }}
         // Its Esc leaves the search for the tree, this picker's Normal.
         data-desktop-keys="own"
-        onFocus={() => setSearchFocused(true)}
-        onBlur={() => setSearchFocused(false)}
+        onFocus={() => { if (onStateChange) setSearchFocused(true); }}
+        onBlur={() => { if (onStateChange) setSearchFocused(false); }}
         sx={{ mb: 1, flexShrink: 0 }}
         slotProps={{
           htmlInput: {
@@ -403,18 +527,20 @@ export function SessionDestinationTree(
           },
         }}
         onKeyDown={(event) => {
-          if (busy || isImeKeyEvent(event.nativeEvent)) return;
+          if (busy || controlMotion(event, true) || isImeKeyEvent(event.nativeEvent)) return;
           if (event.key === "Escape" && desktop) {
             // Leave Insert for the tree; a second Esc closes the modal.
             event.preventDefault();
             event.stopPropagation();
-            focusList();
+            focusTarget(tabStop);
           } else if (event.key === "ArrowDown" || event.key === "Enter") {
             event.preventDefault();
-            focusList(true);
+            event.stopPropagation();
+            focusTarget(targets.find(index => rows[index]?.kind === "session") ?? targets[0]);
           } else if (event.key === "ArrowUp") {
             event.preventDefault();
-            focusTarget(targets().at(-1));
+            event.stopPropagation();
+            focusTarget(targets.at(-1));
           }
         }}
       />
@@ -432,64 +558,59 @@ export function SessionDestinationTree(
           aria-label={treeLabel}
           aria-multiselectable={multi || undefined}
           disablePadding
+          sx={destinationListSx}
           onKeyDownCapture={(event) => {
-            if (isImeKeyEvent(event.nativeEvent)) event.stopPropagation();
+            if (desktopKeyIntent(event.nativeEvent).owner === "ime") event.stopPropagation();
           }}
           onKeyDown={onTreeKeyDown}
         >
-          {rows.map((row, index) => {
+          {renderPickerWindow(offsets, windowed.indices, (index) => {
+            const row = rows[index]!;
             if (row.kind !== "session" && row.kind !== "folder") return null;
             const folder = row.kind === "folder";
             const id = rowId(index)!;
             const current = !folder && row.session.id === currentId;
             const blocked = !folder && unavailable(row.session);
             const checked = !folder && multi && selected.has(row.session.id);
-            const firstTarget = !visibleFocus &&
-              index === rows.findIndex((r) =>
-                  r.kind === "folder" ||
-                  (r.kind === "session" && r.session.id !== currentId)
-                );
             return (
               <HintTooltip
                 key={id}
-                title={folder
-                  ? sessionFolderLocation(folders, row.folder.id)
-                  : `${sessionFolderLocation(folders, row.folder)}\n${
-                    sessionDisplayDirectory(row.session)
-                  }`}
+                title={
+                  folder
+                    ? sessionFolderLocation(folders, row.folder.id)
+                    : `${sessionFolderLocation(folders, row.folder)}\n${sessionDisplayDirectory(
+                        row.session,
+                      )}`
+                }
               >
                 <ReliableListItemButton
                   role="treeitem"
                   data-session-destination-row={id}
                   data-session-destination-index={index}
-                  data-session-destination-folder={folder
-                    ? row.folder.id
-                    : undefined}
-                  data-session-destination-session={!folder
-                    ? row.session.id
-                    : undefined}
+                  data-session-destination-folder={folder ? row.folder.id : undefined}
+                  data-session-destination-session={!folder ? row.session.id : undefined}
                   data-session-destination-current={current ? "true" : undefined}
                   aria-level={row.depth + 1}
                   aria-expanded={folder ? row.expanded : undefined}
                   aria-current={current ? "true" : undefined}
                   aria-selected={!folder && multi ? checked : undefined}
                   aria-disabled={busy || blocked || undefined}
-                  tabIndex={visibleFocus === id || firstTarget ? 0 : -1}
+                  tabIndex={index === tabStop ? 0 : -1}
+                  style={{ "--row-depth": row.depth, height: offsets[index + 1]! - offsets[index]! - 4 } as React.CSSProperties}
                   onFocus={() => setFocusId(id)}
                   onActivate={() => {
                     if (busy || blocked) return;
-                    if (folder) { if (!needle) toggle(row.folder.id); }
-                    else onPick(row.session);
+                    if (folder) {
+                      if (!needle) toggle(row.folder.id);
+                    } else onPick(row.session);
                   }}
                   sx={{
-                    ...guideSx(row.depth),
                     position: "relative",
-                    ml: `${String(row.depth * INDENT_STEP)}px`,
                     pl: `${String(ROW_PL.touch)}px`,
                     pr: 1,
                     my: "2px",
                     gap: 0.75,
-                    minHeight: folder ? 44 : 52,
+                    minHeight: 0,
                     py: 0.5,
                     borderRadius: "10px",
                     ...(blocked && {
@@ -498,11 +619,7 @@ export function SessionDestinationTree(
                     }),
                     ...(blocked && !current && { opacity: 0.55 }),
                     ...(busy && { opacity: 0.6, pointerEvents: "none" }),
-                    [FINE]: {
-                      pl: `${String(ROW_PL.fine)}px`,
-                      minHeight: folder ? 32 : 40,
-                      py: 0.25,
-                    },
+                    [FINE]: { pl: ROW_PL.fine + "px", py: 0.25 },
                   }}
                 >
                   <Box
@@ -517,20 +634,26 @@ export function SessionDestinationTree(
                       [FINE]: { width: CHEVRON.fine },
                     }}
                   >
-                    {folder
-                      ? row.expanded
-                        ? <ExpandMore sx={{ fontSize: "1.375rem" }} />
-                        : <ChevronRight sx={{ fontSize: "1.375rem" }} />
-                      : (
-                        <SessionRailStatus session={row.session} />
-                      )}
+                    {folder ? (
+                      row.expanded ? (
+                        <ExpandMore sx={{ fontSize: "1.375rem" }} />
+                      ) : (
+                        <ChevronRight sx={{ fontSize: "1.375rem" }} />
+                      )
+                    ) : (
+                      <SessionRailStatus session={row.session} />
+                    )}
                   </Box>
-                  {!folder && multi && (
-                    checked
-                      ? <CheckBoxOutlined color="primary" sx={{ flexShrink: 0 }} />
-                      : <CheckBoxOutlineBlank color="action" sx={{ flexShrink: 0 }} />
-                  )}
-                  {folder ? <FolderRowContent row={row} /> : (
+                  {!folder &&
+                    multi &&
+                    (checked ? (
+                      <CheckBoxOutlined color="primary" sx={{ flexShrink: 0 }} />
+                    ) : (
+                      <CheckBoxOutlineBlank color="action" sx={{ flexShrink: 0 }} />
+                    ))}
+                  {folder ? (
+                    <FolderRowContent row={row} />
+                  ) : (
                     <SessionRowContent
                       session={row.session}
                       current={current}
@@ -541,7 +664,8 @@ export function SessionDestinationTree(
               </HintTooltip>
             );
           })}
-        </List><ScrollEdges />
+        </List>
+        <ScrollEdges />
         {!choosable && (
           <Typography role="status" color="text.secondary" sx={{ p: 2 }}>
             {needle ? "No matching Sessions" : "No other Sessions yet."}
@@ -603,7 +727,7 @@ function LiveSessionAccountBadge({ session }: { session: SessionMeta }): React.J
   return <AccountBadge account={sessionAccountIdentity(accounts, session)} />;
 }
 
-function SessionRowContent(
+const SessionRowContent = memo(function SessionRowContent(
   {
     session,
     current,
@@ -666,4 +790,4 @@ function SessionRowContent(
       </Stack>
     </Stack>
   );
-}
+});

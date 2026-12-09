@@ -1,11 +1,12 @@
 import { useCallback, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import {
   Box,
   Button,
   Chip,
   IconButton,
   InputAdornment,
-  MenuList,
+  List,
   Stack,
   TextField,
   Typography,
@@ -33,20 +34,19 @@ import { isImeKeyEvent } from "./imeKey";
 import type { SessionMeta } from "./protocol";
 import {
   SessionDestinationTree,
+  usePickerWindow,
+  renderPickerWindow,
+  pickerMotionIndex,
   type SessionDestinationTreeProps,
   type SessionDestinationTreeState,
 } from "./SessionDestinationTree";
 import { DesktopModal } from "./desktop/DesktopModal";
 import type { DesktopShortcutGroup } from "./desktop/DesktopShortcutBar";
 import { desktopScrollbarSx } from "./desktop/desktopScrollbar";
-import { desktopImeOwnsKey, shortcutKey } from "./desktop/commands/imeShortcut";
+import { desktopImeOwnsKey } from "./desktop/commands/imeShortcut";
 import {
-  consumeInputPickerKey,
   INPUT_PICKER_CLAIMS,
-  focusInputPickerOption,
-  moveInputPickerTree,
   redispatchInputPickerTreeKey,
-  inputPickerMotionKey,
 } from "./desktop/commands/inputPickerNavigation";
 import { useUiTokens } from "./ui/primitives/useUiTokens";
 import { UI_ICON, UI_TYPE, uiSize } from "./ui/tokens/designTokens";
@@ -80,9 +80,10 @@ export function SessionContextPicker({
   const desktop = useSurfaceProfile().kind === "desktop";
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
-  const choices = sessions.filter(
-    (session) =>
-      !session.system && !session.closing && !isManagedChild(session) && session.id !== exclude,
+  const choices = useMemo(
+    () => sessions.filter((session) =>
+      !session.system && !session.closing && !isManagedChild(session) && session.id !== exclude),
+    [sessions, exclude],
   );
   // A selected session stays named even when it can no longer be chosen,
   // such as an original already moved to Trash.
@@ -106,7 +107,7 @@ export function SessionContextPicker({
       : "No longer available · remove from selection";
   };
   // A missing source must remain removable, even though it cannot be added.
-  const unavailable = (id: string) => !value.includes(id) && (!byId.has(id) || value.length >= 32);
+  const unavailable = (id: string) => !value.includes(id) && (!byId.has(id) || value.length >= CONTEXT_LIMIT);
   if (!desktop) {
     const close = () => {
       setOpen(false);
@@ -171,6 +172,7 @@ export function SessionContextPicker({
       onChange={onChange}
       disabled={disabled}
       choices={choices}
+      accounts={accounts ?? null}
       identityLabel={identityLabel}
       inline={inline}
     />
@@ -277,59 +279,16 @@ function SelectionField({
   );
 }
 
-/** Adapt the shared tree's roving focus and row activation without taking
- * over its folder/data state or changing the touch destination picker. */
+/** Preserve physical chrome keys under idle CJK input sources. The tree
+ * itself owns logical navigation, including Control motions in search. */
 function handleContextTreeMotion(event: React.KeyboardEvent<HTMLDivElement>): void {
-  const search = event.currentTarget.querySelector<HTMLInputElement>(
-    'input[aria-label="Search context sessions"]',
-  );
-  const target = event.target;
-  if (!search || !(target instanceof HTMLElement)) return;
-  const inSearch = target === search;
-  const inTree = target.closest("[data-session-destination-row]") !== null;
-  if (!inSearch && !inTree) return;
-  const native = event.nativeEvent;
-  if (desktopImeOwnsKey(native)) {
+  if (desktopImeOwnsKey(event.nativeEvent)) {
     event.stopPropagation();
     return;
   }
-  const motion = inputPickerMotionKey(native);
-  const key = shortcutKey(native);
-  const bare = !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
-  if (!motion) {
-    if (inTree && redispatchInputPickerTreeKey(native, target)) {
-      event.stopPropagation();
-      return;
-    }
-    if (!inSearch || !bare || !["Escape", "ArrowDown", "ArrowUp", "Enter"].includes(key ?? ""))
-      return;
-  }
-  consumeInputPickerKey(event);
-  const rows = [
-    ...event.currentTarget.querySelectorAll<HTMLElement>(
-      "[data-session-destination-row]:not([aria-disabled='true'])",
-    ),
-  ];
-  const current =
-    rows.find((row) => row === target) ?? rows.find((row) => row.tabIndex === 0) ?? rows[0];
-  if (!motion) {
-    // Keep the established arrows/Enter/Esc exit from Insert to the tree.
-    const next =
-      key === "Escape"
-        ? current
-        : key === "ArrowUp"
-          ? rows.at(-1)
-          : (rows.find((row) => row.hasAttribute("data-session-destination-session")) ?? rows[0]);
-    focusInputPickerOption(next);
-    return;
-  }
-  moveInputPickerTree(motion, {
-    rows,
-    current,
-    search,
-    keepSearch: inSearch,
-    repeat: event.repeat,
-  });
+  const target = event.target;
+  if (target instanceof HTMLElement && target.closest("[data-session-destination-row]"))
+    redispatchInputPickerTreeKey(event.nativeEvent, target);
 }
 
 function DesktopContextTree({
@@ -429,6 +388,7 @@ function DesktopContextPicker({
   disabled,
   choices,
   identityLabel,
+  accounts,
   inline,
 }: {
   value: string[];
@@ -436,6 +396,7 @@ function DesktopContextPicker({
   disabled: boolean;
   choices: readonly SessionMeta[];
   identityLabel: (id: string) => string;
+  accounts: NonNullable<SessionDestinationTreeProps["accounts"]> | null;
   inline: boolean;
 }): React.JSX.Element {
   const { sessions, folders, order } = useSessionContextPickerWorkspace();
@@ -495,12 +456,12 @@ function DesktopContextPicker({
           order={order}
           initialFolder={null}
           selected={selected}
+          accounts={accounts}
           include={include}
           isDisabled={() => full || disabled}
           searchLabel="Search context sessions"
           treeLabel="Context sessions"
           onPick={pick}
-          onStateChange={onStateChange}
           listSx={{
             overflowY: "auto",
             pb: 1,
@@ -560,6 +521,7 @@ function DesktopContextPicker({
             order={order}
             initialFolder={null}
             selected={selected}
+            accounts={accounts}
             include={include}
             isDisabled={() => full}
             searchLabel="Search context sessions"
@@ -578,7 +540,7 @@ function DesktopContextPicker({
  * sheet owns the single scroll area and keyboard inset; search stays at its
  * top and Done stays above the keyboard. Closing retains the form selection,
  * just like the Desktop multiselect; only the owning form saves it. */
-function MobileSessionChoices({
+export function MobileSessionChoices({
   ids,
   value,
   label,
@@ -603,11 +565,12 @@ function MobileSessionChoices({
   const list = useRef<HTMLUListElement>(null);
   useDialogFocus(() => panel.current, false);
   const needle = query.trim().toLocaleLowerCase();
-  const matches = ids.filter((id) =>
-    `${label(id)} ${detail(id)}`.toLocaleLowerCase().includes(needle),
-  );
-  const tabStop =
-    matches.find((id) => value.includes(id)) ?? matches.find((id) => !unavailable(id));
+  const matches = needle
+    ? ids.filter((id) => `${label(id)} ${detail(id)}`.toLocaleLowerCase().includes(needle))
+    : ids;
+  const header = useRef<HTMLDivElement>(null);
+  const { targets, tabStop, offsets, windowed, focus, setFocusId } =
+    useMobileChoiceWindow(list, header, matches, value, disabled, unavailable);
   return (
     <Box
       ref={panel}
@@ -625,94 +588,49 @@ function MobileSessionChoices({
         }
       }}
     >
-      <Box
-        sx={{
-          position: "sticky",
-          top: 0,
-          zIndex: 1,
-          bgcolor: "background.paper",
-          pt: 1,
-        }}
-      >
-        <TextField
-          inputRef={search}
-          fullWidth
-          value={query}
-          placeholder="Search sessions"
-          onChange={(event) => setQuery(event.target.value)}
-          onKeyDown={(event) => {
-            if (isImeKeyEvent(event.nativeEvent)) return;
-            if (event.key === "Enter" || event.key === "ArrowDown") {
-              event.preventDefault();
-              list.current
-                ?.querySelector<HTMLElement>('[role="option"]:not([aria-disabled="true"])')
-                ?.focus();
-            }
-          }}
-          slotProps={{
-            htmlInput: {
-              "aria-label": "Search context sessions",
-              enterKeyHint: "search",
-            },
-            input: {
-              sx: { fontSize: "max(16px, 1rem)" },
-              startAdornment: (
-                <InputAdornment position="start">
-                  <Search fontSize="small" />
-                </InputAdornment>
-              ),
-              endAdornment: query && (
-                <InputAdornment position="end">
-                  <IconButton
-                    aria-label="Clear search"
-                    onPointerDown={(event) => event.preventDefault()}
-                    onClick={() => setQuery("")}
-                  >
-                    <Close fontSize="small" />
-                  </IconButton>
-                </InputAdornment>
-              ),
-            },
-          }}
-        />
-        <Stack
-          direction="row"
-          alignItems="center"
-          justifyContent="space-between"
-          sx={{ minHeight: 44 }}
-        >
-          <Typography variant="caption" color="text.secondary" role="status">
-            {value.length
-              ? `${value.length} of 32 selected`
-              : "Choose sessions to read when needed"}
-          </Typography>
-          {value.length > 0 && (
-            <Button
-              size="small"
-              disabled={disabled}
-              onPointerDown={(event) => event.preventDefault()}
-              onClick={() => onChange([])}
-            >
-              Clear
-            </Button>
-          )}
-        </Stack>
-      </Box>
-      <MenuList
+      <MobileChoiceSearch {...{ header, search, query, disabled }}
+        setQuery={(next) => { setQuery(next); windowed.reset(); }}
+        focusFirst={() => focus(targets[0])} count={value.length} clear={() => onChange([])}
+      />
+      <List
         ref={list}
         role="listbox"
         aria-label="Context sessions"
         aria-multiselectable
         disablePadding
+        sx={{ display: "flex", flexDirection: "column", overflowAnchor: "none" }}
+        onKeyDown={(event) => {
+          if (isImeKeyEvent(event.nativeEvent)) return;
+          const from = Number((event.target as HTMLElement).closest<HTMLElement>("[data-context-choice-index]")?.dataset.contextChoiceIndex);
+          const next =
+            event.key === "Home"
+              ? targets[0]
+              : event.key === "End"
+                ? targets.at(-1)
+                : event.key === "ArrowDown"
+                  ? pickerMotionIndex(targets, from, 1)
+                  : event.key === "ArrowUp"
+                    ? pickerMotionIndex(targets, from, -1)
+                    : undefined;
+          if (next !== undefined) {
+            event.preventDefault();
+            focus(next);
+          }
+        }}
       >
-        {matches.map((id) => {
+        {renderPickerWindow(offsets, windowed.indices, (index) => {
+          const id = matches[index]!;
           const selected = value.includes(id);
           return (
             <ReliableListItemButton
               key={id}
               role="option"
-              tabIndex={id === tabStop ? 0 : -1}
+              tabIndex={index === tabStop ? 0 : -1}
+              data-context-choice-index={index}
+              onFocus={() => setFocusId(id)}
               aria-selected={selected}
+              aria-posinset={index + 1}
+              aria-setsize={matches.length}
               selected={selected}
               disabled={disabled || unavailable(id)}
               onPointerDown={(event) => {
@@ -727,11 +645,13 @@ function MobileSessionChoices({
                 onChange(selected ? value.filter((value) => value !== id) : [...value, id]);
               }}
               sx={{
-                minHeight: 56,
+                height: 56,
+                minHeight: 0,
+                flexShrink: 0,
                 borderRadius: 1.5,
                 px: 1,
                 gap: 1.5,
-                my: 0.25,
+                my: "2px",
               }}
             >
               {selected ? (
@@ -739,21 +659,137 @@ function MobileSessionChoices({
               ) : (
                 <CheckBoxOutlineBlank color="action" />
               )}
-              <Stack sx={{ minWidth: 0, overflowWrap: "anywhere" }}>
-                <Typography variant="body2">{label(id)}</Typography>
-                <Typography variant="caption" color="text.secondary">
+              <Stack sx={{ minWidth: 0, flex: 1 }}>
+                <Typography variant="body2" noWrap title={label(id)}>
+                  {label(id)}
+                </Typography>
+                <Typography variant="caption" color="text.secondary" noWrap title={detail(id)}>
                   {detail(id)}
                 </Typography>
               </Stack>
             </ReliableListItemButton>
           );
         })}
-      </MenuList>
+      </List>
       {!matches.length && (
         <Typography color="text.secondary" sx={{ py: 3 }} role="status">
           {needle ? "No matching sessions" : "No other sessions yet"}
         </Typography>
       )}
+    </Box>
+  );
+}
+
+function useMobileChoiceWindow(
+  list: React.RefObject<HTMLUListElement | null>,
+  header: React.RefObject<HTMLDivElement | null>,
+  matches: string[], value: string[], disabled: boolean, unavailable: (id: string) => boolean,
+) {
+  const [focusId, setFocusId] = useState<string>();
+  const targets = matches.flatMap((id, index) => (!disabled && !unavailable(id) ? [index] : []));
+  const tabStop =
+    targets.find((index) => matches[index] === focusId) ??
+    targets.find((index) => value.includes(matches[index]!)) ??
+    targets[0] ??
+    -1;
+  const offsets = useMemo(
+    () => Array.from({ length: matches.length + 1 }, (_, index) => index * 60),
+    [matches.length],
+  );
+  const windowed = usePickerWindow(list, offsets, tabStop, header);
+  const focus = (index: number | undefined) => {
+    if (index === undefined || index < 0) return;
+    flushSync(() => {
+      setFocusId(matches[index]);
+      windowed.reveal(index);
+    });
+    list.current
+      ?.querySelector<HTMLElement>(`[data-context-choice-index="${index}"]`)
+      ?.focus({ preventScroll: true });
+  };
+  return { targets, tabStop, offsets, windowed, focus, setFocusId };
+}
+
+function MobileChoiceSearch({
+  header, search, query, disabled, setQuery, focusFirst, count, clear,
+}: {
+  header: React.RefObject<HTMLDivElement | null>;
+  search: React.RefObject<HTMLInputElement | null>;
+  query: string; disabled: boolean; setQuery: (value: string) => void;
+  focusFirst: () => void; count: number; clear: () => void;
+}): React.JSX.Element {
+  return (
+    <Box
+      ref={header}
+      sx={{
+        position: "sticky",
+        top: 0,
+        zIndex: 1,
+        bgcolor: "background.paper",
+        pt: 1,
+      }}
+    >
+      <TextField
+        inputRef={search}
+        fullWidth
+        value={query}
+        placeholder="Search sessions"
+        onChange={(event) => setQuery(event.target.value)}
+        onKeyDown={(event) => {
+          if (isImeKeyEvent(event.nativeEvent)) return;
+          if (event.key === "Enter" || event.key === "ArrowDown") {
+            event.preventDefault();
+            focusFirst();
+          }
+        }}
+        slotProps={{
+          htmlInput: {
+            "aria-label": "Search context sessions",
+            enterKeyHint: "search",
+          },
+          input: {
+            sx: { fontSize: "max(16px, 1rem)" },
+            startAdornment: (
+              <InputAdornment position="start">
+                <Search fontSize="small" />
+              </InputAdornment>
+            ),
+            endAdornment: query && (
+              <InputAdornment position="end">
+                <IconButton
+                  aria-label="Clear search"
+                  onPointerDown={(event) => event.preventDefault()}
+                  onClick={() => setQuery("")}
+                >
+                  <Close fontSize="small" />
+                </IconButton>
+              </InputAdornment>
+            ),
+          },
+        }}
+      />
+      <Stack
+        direction="row"
+        alignItems="center"
+        justifyContent="space-between"
+        sx={{ minHeight: 44 }}
+      >
+        <Typography variant="caption" color="text.secondary" role="status">
+          {count
+            ? `${count} of ${CONTEXT_LIMIT} selected`
+            : "Choose sessions to read when needed"}
+        </Typography>
+        {count > 0 && (
+          <Button
+            size="small"
+            disabled={disabled}
+            onPointerDown={(event) => event.preventDefault()}
+            onClick={clear}
+          >
+            Clear
+          </Button>
+        )}
+      </Stack>
     </Box>
   );
 }

@@ -1,4 +1,7 @@
-import { UI_ICON, UI_RADIUS, uiSize } from "../ui/tokens/designTokens";
+import { desktopInsetRowSx } from "./sessionListRowStyles";
+import { cssTint, shadeVar, tokenVar } from "../ui/themes/variables";
+import type { Theme } from "@mui/material";
+import { UI_ICON, UI_RADIUS, UI_TYPE, uiSize } from "../ui/tokens/designTokens";
 
 /** Shared by the cockpit Navigator and the standalone Sessions list. Legacy
  * automation/Trash controls keep their compact sizes; workspace rows own
@@ -7,6 +10,40 @@ export function desktopSidebarListSx(pinned: boolean): Record<string, unknown> {
   return {
     px: uiSize(6),
     py: uiSize(4),
+    "& > [data-session-list-main-row]": {
+      ...Object.fromEntries(
+        Object.entries(desktopInsetRowSx()).map(([selector, value]) => [
+          selector.replaceAll("&&", "&"),
+          value,
+        ]),
+      ),
+      pl: uiSize(6),
+      ml: "var(--sidebar-row-indent)",
+      pr: uiSize(6),
+      minHeight: uiSize(30),
+      py: uiSize(4),
+      "&[data-desktop-folder-row]": {
+        height: uiSize(30),
+        py: 0,
+        gap: uiSize(4),
+        containerType: "inline-size",
+        containerName: "sidebar-folder",
+        fontSize: UI_TYPE.base,
+        "&[data-row-depth='0']": { mt: uiSize(4) },
+      },
+      "&[data-drop-highlight='header']": {
+        bgcolor: cssTint(tokenVar("accent.solid"), 0.16),
+        boxShadow: `inset 0 0 0 1px ${cssTint(tokenVar("accent.solid"), 0.55)}`,
+      },
+      "&[data-drop-highlight='body']": { bgcolor: cssTint(tokenVar("accent.solid"), 0.07) },
+      "&[data-session-deleting='true']": { pointerEvents: "none", opacity: 0.55 },
+      "&[data-dragging-row='true']": {
+        bgcolor: "background.paper",
+        boxShadow: (t: Theme) =>
+          `0 8px 24px ${cssTint(shadeVar(t.palette.mode), t.palette.mode === "dark" ? 0.5 : 0.18)}`,
+        "&::before": { display: "none" },
+      },
+    },
     "& .cowboy-session-grip, & .cowboy-session-actions": {
       width: uiSize(20),
       height: uiSize(24),
@@ -41,6 +78,7 @@ export function desktopSidebarListSx(pinned: boolean): Record<string, unknown> {
     // Keep the scroll lane cheap, especially with several moving status
     // glyphs. During a reorder every row must participate in hit testing.
     "& > *": { contain: "layout style paint" },
+    "&[data-dragging='true'] > [data-desktop-item]": { transition: "transform 0.18s ease" },
     "&:not([data-dragging='true']):not([data-drag-pending='true']) > [data-desktop-item]": {
       contentVisibility: "auto",
       containIntrinsicSize: `auto ${uiSize(32)}`,

@@ -4,7 +4,12 @@ import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { FocusLayerStore } from "./KeyScope";
-import { ContextDock, ContextDockActionStrip, observeDockPosition, type ContextDockAction } from "./ContextDock";
+import {
+  ContextDock,
+  ContextDockActionStrip,
+  observeDockPosition,
+  type ContextDockAction,
+} from "./ContextDock";
 import {
   CONTEXT_DOCK_GAP,
   intersectDockBounds,
@@ -413,15 +418,21 @@ test("dock scroll and resize bursts share one cancellable frame", () => {
   let disconnected = false;
   try {
     globalThis.ResizeObserver = class {
-      constructor(callback: ResizeObserverCallback) { notify = callback; }
+      constructor(callback: ResizeObserverCallback) {
+        notify = callback;
+      }
       observe() {}
-      disconnect() { disconnected = true; }
+      disconnect() {
+        disconnected = true;
+      }
     } as unknown as typeof ResizeObserver;
     globalThis.requestAnimationFrame = (callback) => {
       frames.set(++next, callback);
       return next;
     };
-    globalThis.cancelAnimationFrame = (id) => { frames.delete(id); };
+    globalThis.cancelAnimationFrame = (id) => {
+      frames.delete(id);
+    };
     const surface = { isConnected: false } as HTMLElement;
     const events = { window: new EventTarget(), document: new EventTarget() };
     const stop = observeDockPosition(surface, surface, "top-end", undefined, undefined, events)!;
@@ -444,12 +455,45 @@ test("position observer lifetime depends on the host, not fresh render props", (
   // state changes. Guard the effect lifetime separately: even a new action
   // array or tooltip JSX on every streaming tick must leave observers intact.
   const source = readFileSync(new URL("./ContextDock.tsx", import.meta.url), "utf8");
-  const effect = source.match(/useLayoutEffect\(\s*\(\) =>\s*observeDockPosition\([\s\S]*?\),\s*\[([^\]]+)\]/);
+  const effect = source.match(
+    /useLayoutEffect\(\s*\(\) =>\s*observeDockPosition\([\s\S]*?\),\s*\[([^\]]+)\]/,
+  );
   assert.ok(effect);
-  assert.deepEqual(effect[1]!.split(",").map((key) => key.trim()).filter(Boolean), [
-    "anchor", "surface", "placement", "boundarySelector", "boundaryAxis", "bottomObstacleSelector",
-  ]);
-  assert(source.includes('data-ui-context-dock-info=""') && source.includes('pointerEvents: "none"'));
-  assert(source.includes('data-ui-context-dock-actions=""') && source.includes('pointerEvents: "auto"'));
+  assert.deepEqual(
+    effect[1]!
+      .split(",")
+      .map((key) => key.trim())
+      .filter(Boolean),
+    [
+      "anchor",
+      "surface",
+      "placement",
+      "boundarySelector",
+      "boundaryAxis",
+      "bottomObstacleSelector",
+    ],
+  );
+  assert(
+    source.includes('data-ui-context-dock-info=""') && source.includes('pointerEvents: "none"'),
+  );
+  assert(
+    source.includes('data-ui-context-dock-actions=""') && source.includes('pointerEvents: "auto"'),
+  );
   assert(source.includes('phase === "focus" && Boolean(fuseOnFocus)'));
+});
+
+test("resting dock never calls lazy tooltip content", () => {
+  let calls = 0;
+  const html = renderToStaticMarkup(
+    createElement(ContextDock, {
+      label: "Lazy",
+      actions,
+      tooltipContent: () => {
+        calls++;
+        return "Full meta";
+      },
+    }),
+  );
+  assert.equal(calls, 0);
+  assert.doesNotMatch(html, /Full meta/);
 });

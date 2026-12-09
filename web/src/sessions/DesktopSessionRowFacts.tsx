@@ -335,7 +335,7 @@ function SessionMetadataCluster({
     <HintTooltip
       density="card"
       tooltipGroup="list"
-      widget={<DesktopSessionMetadataTooltip {...identity} />}
+      widget={() => <DesktopSessionMetadataTooltip {...identity} />}
     >
       <Box
         data-desktop-session-metadata

@@ -13,15 +13,16 @@ import {
 } from "../transcriptRestorePolicy";
 import {
   captureFreezeAnchor,
+  isTimelineHistoryPrepend,
+  restoreFreezeAnchor,
   columnReverseAwayDirection,
   pinTranscriptStoppingMomentum,
   pinTranscriptToLatest,
-  restoreFreezeAnchor,
   revealLocatedTranscriptRow,
   scrollTranscriptToOldest,
   shouldTriggerSessionNonce,
 } from "../transcriptScrollAnchor";
-import { trackAnchorRestore, transcriptScrollTracker } from "../transcriptScrollTelemetry";
+import { trackAnchorRestore, transcriptScrollTracker, type TranscriptScrollContext } from "../transcriptScrollTelemetry";
 import { watchTranscriptScroll } from "../transcriptScrollWatch";
 import {
   restoredTranscriptFollowing,
@@ -667,6 +668,68 @@ function commitExplicitScrollToBottom(
   return () => cancelAnimationFrame(raf);
 }
 
+// Recover WebKit prepend jumps before paint; a Desktop live-follow append
+// needs no anchor measurement until the frame.
+export function commitTimelineLayout(
+  refs: TranscriptSharedRefs,
+  previous: { sessionId: string; timeline: readonly Envelope[] },
+  next: readonly Envelope[],
+  ctx: TranscriptScrollContext,
+  desktopNavigation: boolean,
+): (() => void) | undefined {
+  const { stick, freezeRef, viewportRestoreActiveRef, nativeScrollActiveRef,
+    lastLayoutGeometryRef, prependJumpGuardRef, reportScrollableRef } = refs;
+  const el = refs.parentRef.current;
+  if (!el) return;
+  const history = ctx.mode === "history";
+  const sameSession = previous.sessionId === ctx.sessionId;
+  if (!sameSession) {
+    lastLayoutGeometryRef.current = null;
+    prependJumpGuardRef.current = null;
+  }
+  const before = sameSession ? previous.timeline : [];
+  const prepend = isTimelineHistoryPrepend(before, next);
+  const deferGeometry = desktopNavigation && history && stick.current && !prepend;
+  // Keep the last frame's sample until the deferred measurement replaces it.
+  if (deferGeometry) prependJumpGuardRef.current = null;
+  const measured = !deferGeometry && checkLayoutPrepend(refs, before, next, ctx);
+  if (stick.current) {
+    if (!desktopNavigation || !history) pinTranscriptToLatest(el, freezeRef.current);
+    freezeRef.current.key = null;
+  } else if (shouldRestoreDetachedAnchor(desktopNavigation, nativeScrollActiveRef.current)) {
+    if (freezeRef.current.key === null) captureFreezeAnchor(el, freezeRef.current);
+    else {
+      const top0 = el.scrollTop;
+      restoreFreezeAnchor(el, freezeRef.current);
+      trackAnchorRestore(el, "timeline_update", true, top0, ctx);
+    }
+  }
+  const recordGeometry = () => {
+    lastLayoutGeometryRef.current = {
+      scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight,
+    };
+  };
+  if (measured && lastLayoutGeometryRef.current) {
+    // Anchor restoration can change the offset, not the measured extent.
+    lastLayoutGeometryRef.current = { ...lastLayoutGeometryRef.current, scrollTop: el.scrollTop };
+  } else if (!deferGeometry) recordGeometry();
+  const sRaf = requestAnimationFrame(() => {
+    if (
+      desktopNavigation &&
+      history &&
+      stick.current &&
+      !viewportRestoreActiveRef.current &&
+      !nativeScrollActiveRef.current
+    ) {
+      pinTranscriptToLatest(el, freezeRef.current);
+    }
+    if (deferGeometry) recordGeometry();
+    const geom = deferGeometry ? lastLayoutGeometryRef.current : null;
+    reportScrollableRef.current(geom ? geom.scrollHeight > geom.clientHeight + 1 : undefined);
+  });
+  return () => cancelAnimationFrame(sRaf);
+}
+
 export function useTranscriptDetachedAndNonceEffects(args: {
   sessionId: string;
   managesScrollHistory: boolean;
@@ -690,12 +753,6 @@ export function useTranscriptDetachedAndNonceEffects(args: {
     stick,
     setFollowingLive,
     freezeRef,
-    nativeScrollActiveRef,
-    viewportRestoreActiveRef,
-    sessionIdRef,
-    workingRef,
-    managesScrollHistoryRef,
-    reportScrollableRef,
     cancelHistoryRelease,
   } = refs;
   const previousPresentedTimelineRef = useRef({ sessionId, timeline: presentedTimeline });
@@ -707,59 +764,14 @@ export function useTranscriptDetachedAndNonceEffects(args: {
     if (!stick.current) scrollTranscriptToOldest(el, behavior);
   }, [windowLive]);
   useLayoutEffect(() => {
-    const el = parentRef.current;
-    if (!el) return;
+    if (!parentRef.current) return;
     const previous = previousPresentedTimelineRef.current;
-    if (previous.sessionId !== sessionId) {
-      refs.lastLayoutGeometryRef.current = null;
-      refs.prependJumpGuardRef.current = null;
-    }
-    const deferGeometry = desktopNavigation && managesScrollHistory && stick.current &&
-      refs.lastLayoutGeometryRef.current === null;
-    if (!deferGeometry) checkLayoutPrepend(refs, previous.timeline, presentedTimeline, {
-      sessionId, mode: managesScrollHistory ? "history" : "page",
-      working: workingRef.current, windowLive, itemsCount: itemsLength,
-    });
     previousPresentedTimelineRef.current = { sessionId, timeline: presentedTimeline };
-    if (stick.current) {
-      if (!desktopNavigation || !managesScrollHistory) pinTranscriptToLatest(el, freezeRef.current);
-      // Clear the stale anchor so the next detach captures fresh.
-      freezeRef.current.key = null;
-    } else if (
-      shouldRestoreDetachedAnchor(desktopNavigation, nativeScrollActiveRef.current) &&
-      freezeRef.current.key === null
-    ) {
-      // Seed the current anchor when detaching without a scroll gesture.
-      captureFreezeAnchor(el, freezeRef.current);
-    } else if (shouldRestoreDetachedAnchor(desktopNavigation, nativeScrollActiveRef.current)) {
-      const top0 = el.scrollTop,
-        hadKey = freezeRef.current.key !== null;
-      restoreFreezeAnchor(el, freezeRef.current);
-      trackAnchorRestore(el, "timeline_update", hadKey, top0, {
-        sessionId: sessionIdRef.current,
-        mode: managesScrollHistoryRef.current ? "history" : "page",
-        working: workingRef.current,
-        windowLive,
-        itemsCount: itemsLength,
-      });
-    }
-    const recordGeometry = () => { refs.lastLayoutGeometryRef.current = { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight }; };
-    if (!deferGeometry) recordGeometry();
-    const sRaf = requestAnimationFrame(() => {
-      if (deferGeometry) recordGeometry();
-      if (
-        desktopNavigation &&
-        managesScrollHistory &&
-        stick.current &&
-        !viewportRestoreActiveRef.current &&
-        !nativeScrollActiveRef.current
-      ) {
-        pinTranscriptToLatest(el, freezeRef.current);
-      }
-      reportScrollableRef.current();
-    });
-    return () => cancelAnimationFrame(sRaf);
-  }, [presentedTimeline]);
+    return commitTimelineLayout(refs, previous, presentedTimeline, {
+      sessionId, mode: managesScrollHistory ? "history" : "page",
+      working: refs.workingRef.current, windowLive, itemsCount: itemsLength,
+    }, desktopNavigation);
+  }, [presentedTimeline, sessionId]);
   const scrollNonce = useScrollNonce(sessionId);
   const topNonce = useTopNonce(sessionId);
   const lastNonceRef = useRef({ sessionId, nonce: scrollNonce });

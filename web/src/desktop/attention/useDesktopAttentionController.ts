@@ -43,6 +43,10 @@ function useSnoozeClock() {
     attentionSnoozes.get,
   );
   const now = clock.now();
+  // Partitioning only compares timestamps against snooze deadlines. A
+  // changing wall clock alone must not invalidate every Context consumer.
+  let cutoff = 0;
+  for (const until of snoozed.values()) if (until <= now) cutoff = Math.max(cutoff, until);
   useEffect(() => {
     attentionSnoozes.update((previous) => pruneAttentionSnoozes(previous, clock.now()));
     const until = Math.min(...snoozed.values());
@@ -53,7 +57,7 @@ function useSnoozeClock() {
     );
     return () => globalThis.clearTimeout(timer);
   }, [snoozed, clock]);
-  return { snoozed, now };
+  return { snoozed, now: cutoff };
 }
 
 /** Shared by the singleton banner and all pane docks. A pane never pulls
@@ -92,14 +96,18 @@ export function useDesktopAttentionController({
     armedReturn?.destinationSessionId === navigation.location?.sessionId
       ? armedReturn?.requestKey
       : null;
-  const partition = partitionAttention(
-    requests,
-    visiblePanes,
-    snoozed,
-    selection,
-    now,
-    contextClaims,
-    visitedRequestKey,
+  const partition = useMemo(
+    () =>
+      partitionAttention(
+        requests,
+        visiblePanes,
+        snoozed,
+        selection,
+        now,
+        contextClaims,
+        visitedRequestKey,
+      ),
+    [requests, visiblePanes, snoozed, selection, now, contextClaims, visitedRequestKey],
   );
 
   const live = useRef({ navigation, services });
@@ -158,48 +166,51 @@ export function useDesktopAttentionController({
     });
   }, [partition.banner]);
 
-  const current = partition.currentBanner;
-  const closePeek = () => {
-    setSelection((previous) => ({ ...previous, peekKey: null }));
-    setMoreKey(null);
-  };
-  const togglePeek = () => {
-    if (!current) return;
-    if (partition.peek) closePeek();
-    else setSelection({ selectedBannerKey: current.key, peekKey: current.key });
-  };
-  return {
-    requests,
-    partition,
-    answers,
-    moreOpen: current !== null && moreKey === current.key,
-    setMoreOpen: (open: boolean) => setMoreKey(open ? (current?.key ?? null) : null),
-    togglePeek,
-    closePeek,
-    cycle: (direction: -1 | 1) => {
+  const canOpenInPane = navigation.canOpenInPane === true;
+  return useMemo(() => {
+    const current = partition.currentBanner;
+    const closePeek = () => {
+      setSelection((previous) => ({ ...previous, peekKey: null }));
       setMoreKey(null);
-      setSelection(stepAttentionBanner(partition, direction));
-    },
-    go: (newPane = false) => {
-      if (current) {
-        closePeek();
-        jump.go(current, newPane);
-      }
-    },
-    snooze: () => {
+    };
+    const togglePeek = () => {
       if (!current) return;
-      attentionSnoozes.update((previous) =>
-        snoozeAttention(previous, current.key, services.clock.now()),
-      );
-      setSelection(EMPTY_SELECTION);
-      setMoreKey(null);
-    },
-    canOpenInPane: navigation.canOpenInPane === true,
-    focusRequest: (request: AttentionRequest) =>
-      navigation.focusRequest?.(request.key, request.owner.sessionId),
-    cancelAutoReturn: jump.cancel,
-    claimContextRequests,
-  };
+      if (partition.peek) closePeek();
+      else setSelection({ selectedBannerKey: current.key, peekKey: current.key });
+    };
+    return {
+      requests,
+      partition,
+      answers,
+      moreOpen: current !== null && moreKey === current.key,
+      setMoreOpen: (open: boolean) => setMoreKey(open ? (current?.key ?? null) : null),
+      togglePeek,
+      closePeek,
+      cycle: (direction: -1 | 1) => {
+        setMoreKey(null);
+        setSelection(stepAttentionBanner(partition, direction));
+      },
+      go: (newPane = false) => {
+        if (current) {
+          closePeek();
+          jump.go(current, newPane);
+        }
+      },
+      snooze: () => {
+        if (!current) return;
+        attentionSnoozes.update((previous) =>
+          snoozeAttention(previous, current.key, services.clock.now()),
+        );
+        setSelection(EMPTY_SELECTION);
+        setMoreKey(null);
+      },
+      canOpenInPane,
+      focusRequest: (request: AttentionRequest) =>
+        live.current.navigation.focusRequest?.(request.key, request.owner.sessionId),
+      cancelAutoReturn: jump.cancel,
+      claimContextRequests,
+    };
+  }, [requests, partition, answers, moreKey, jump, services, canOpenInPane, claimContextRequests]);
 }
 
 export type DesktopAttentionController = ReturnType<typeof useDesktopAttentionController>;

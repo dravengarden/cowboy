@@ -8,6 +8,9 @@ import {
   type DesktopFocusLayerEntry,
   getDesktopFocusLayerStack,
   pushDesktopFocusLayer,
+  projectedStyleWriter,
+  relevantLayerMutation,
+  visibleLayer,
   removeDesktopFocusLayer,
   updateDesktopFocusLayer,
 } from "./desktopLayerFocusStore";
@@ -258,5 +261,68 @@ test("covered workspace caps dim even when global, while armed leader slots reta
     assert.match(renderToStaticMarkup(createElement(LayerLive)), /data-live="no"/);
   } finally {
     removeDesktopFocusLayer(LEADER.id);
+  }
+});
+
+// Exercise the observer's decision ports without installing a fake browser.
+test("paint projection consumes only its own style records, not queued layer changes", () => {
+  const host = {} as HTMLElement;
+  const root = {} as HTMLElement;
+  const record = (target: Element, attributeName: string) =>
+    ({ target, attributeName, type: "attributes" }) as MutationRecord;
+  const external = record(host, "hidden");
+  const subsequent = record(host, "style");
+  const queued = [external];
+  const pending: MutationRecord[] = [];
+  const write = projectedStyleWriter({ takeRecords: () => queued.splice(0) }, pending);
+  write(host, () => queued.push(record(host, "style"), subsequent));
+  write(root, () => queued.push(record(root, "style")));
+  assert.deepEqual(queued, []);
+  assert.deepEqual(pending, [external, subsequent]);
+  assert.equal(pending[1], subsequent);
+});
+
+test("root scroll-lock and theme mutations do not invalidate an open layer", () => {
+  const layer = { matches: () => true } as unknown as Element;
+  const ancestor = {
+    matches: () => false,
+    contains: (node: Element) => node === layer,
+  } as unknown as Element;
+  const doc = { documentElement: ancestor, body: { ...ancestor } } as unknown as Document;
+  const relevant = (target: Element, attributeName: string) =>
+    relevantLayerMutation(doc, [layer], {
+      target,
+      attributeName,
+      type: "attributes",
+    } as MutationRecord);
+  for (const target of [doc.documentElement, doc.body]) {
+    assert.equal(relevant(target, "style"), false);
+    assert.equal(relevant(target, "class"), false);
+    assert.equal(relevant(target, "hidden"), true);
+  }
+  assert.equal(relevant(doc.documentElement, "data-desktop-leader"), true);
+  assert.equal(relevant(doc.body, "data-desktop-leader"), false);
+  for (const attr of ["hidden", "class", "style"]) {
+    assert.equal(relevant(layer, attr), true);
+    assert.equal(relevant({ ...ancestor } as Element, attr), true);
+  }
+  assert.equal(relevant(layer, "role"), true);
+});
+
+test("disconnected and explicitly hidden layers never reach browser layout reads", () => {
+  for (const state of [
+    { isConnected: false },
+    { closest: () => ({}) },
+    { style: { display: "none" } },
+    { style: { visibility: "hidden" } },
+  ]) {
+    assert.equal(
+      visibleLayer({
+        isConnected: true,
+        closest: () => null,
+        ...state,
+      } as unknown as Element),
+      false,
+    );
   }
 });
