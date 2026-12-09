@@ -717,7 +717,6 @@ export function PromptPendingList(props: PendingListProps) {
       }}
     >
       <KeyScope focused={workspace.focusedRegion === region && props.open}>
-        <PendingListHeader props={props} ctrl={ctrl} />
         {props.kind === "queued" && <QueueDrainStrip props={props} ctrl={ctrl} />}
         <Box
           ref={ctrl.listRef}
@@ -733,6 +732,7 @@ export function PromptPendingList(props: PendingListProps) {
             ...desktopScrollbarSx,
           }}
         >
+          <PendingListHeader props={props} ctrl={ctrl} />
           {!props.items.length && (
             <Text role="caption" tone="muted">
               {props.kind === "draft"
