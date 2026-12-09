@@ -26,9 +26,8 @@ host connection, exact runtime dependencies and generic resource UI.
 Telemetry payload schema 2 is the data-only `telemetry_backend` capability
 (Plugin SDK 1.8+, Machine protocol 9+) for OTLP/HTTP protobuf logs, metrics and
 traces. Schema 1 remains readable at SDK 1.7+/protocol 8+ for retained legacy
-packages; schema-2 routes cannot downgrade their encoding. The Victoria source at
-`examples/telemetry/victoria` uses this same lifecycle without executable
-artifacts or Provider auth. Installing the package does not activate outbound
+packages; schema-2 routes cannot downgrade their encoding. Telemetry backend packages use this same lifecycle without executable
+artifacts or Provider auth. No external backend example is shipped. Installing the package does not activate outbound
 traffic. See [telemetry configuration and delivery guarantees](telemetry-plugins.md).
 
 ## Product boundary

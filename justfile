@@ -691,12 +691,6 @@ telemetry-connected-conformance MATRIX RECEIPT:
     cargo test --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib --no-run
     unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; export COWBOY_TEST_TELEMETRY_CONNECTED_MATRIX="$1" COWBOY_TEST_TELEMETRY_CONNECTED_RECEIPT="$2"; exec cargo test --offline --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib server::telemetry_binding::resolution::tests::reader_conformance::connected::immutable_connected_telemetry -- --ignored --exact --nocapture' conformance "{{MATRIX}}" "{{RECEIPT}}"
 
-# Real disposable Victoria databases; no caller-supplied endpoint, credential or
-# state path. Separate from the mandatory 45-flow protocol/fault receiver gate.
-telemetry-victoria-conformance MATRIX DATABASES RECEIPT:
-    cargo test --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib --no-run
-    unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; export COWBOY_TEST_TELEMETRY_VICTORIA_MATRIX="$1" COWBOY_TEST_TELEMETRY_VICTORIA_DATABASES="$2" COWBOY_TEST_TELEMETRY_VICTORIA_RECEIPT="$3"; exec cargo test --offline --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib server::telemetry_binding::resolution::tests::reader_conformance::victoria::immutable_victoria_telemetry -- --ignored --exact --nocapture' conformance "{{MATRIX}}" "{{DATABASES}}" "{{RECEIPT}}"
-
 # Deployment preflight: every embedded Agent Provider version must have an
 # exact signed publication receipt and immutable artifact set in the target
 # Service Catalog before a Controller carrying those manifests is activated.
@@ -844,12 +838,9 @@ provider-build-check:
     p_plugins=$!
     just example-auth-build-all &
     p_auth=$!
-    just example-telemetry-bundle victoria &
-    p_tel=$!
     status=0
     wait "$p_plugins" || status=$?
     wait "$p_auth" || status=$?
-    wait "$p_tel" || status=$?
     if ((status != 0)); then exit "$status"; fi
     pids=()
     for manifest in plugins/*/plugin.json; do

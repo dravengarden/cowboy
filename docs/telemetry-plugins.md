@@ -5,7 +5,7 @@ publication or production-activation receipt.
 
 Managed binding and interruption writes have independent
 [per-target core host admission](telemetry-writer-admission.md). This is separate
-from installing a Victoria Plugin, its private endpoint policy and explicit
+from installing a telemetry backend Plugin, its private endpoint policy and explicit
 background export activation; source support does not enable production policy.
 
 ## Ownership and scope
@@ -44,8 +44,7 @@ or host cleanup. Local write failures must be observable without blocking the
 application or recursively generating more telemetry.
 
 An optional `telemetry_backend` Plugin connects an existing external telemetry
-service. The first example is Victoria (VictoriaLogs, VictoriaMetrics and optional VictoriaTraces),
-not an installer for the databases themselves. It uses the existing immutable
+service. No external backend bundle is shipped. This capability uses the existing immutable
 Plugin package/signature/Catalog/Machine-install/rollback/uninstall lifecycle.
 It must not pretend to be an Agent Provider or borrow Provider authentication.
 
@@ -64,11 +63,9 @@ retries identifiable. Failures and queue drops need separate counters.
 
 ## Local configuration and guarantees
 
-No Victoria URL is attempted by default. The old
-`COWBOY_VICTORIA_LOGS_URL`/`COWBOY_VICTORIA_METRICS_URL` settings no longer enable
-export. Migrate explicitly to the signed backend before retiring old service
-configuration. Host service activation is operator-owned, separate from Plugin
-publication; the implementation gates below are not production receipts.
+No remote URL is attempted by default. Export requires an explicit signed backend
+and private endpoint policy. Host service activation is operator-owned, separate
+from Plugin publication; implementation gates are not production receipts.
 
 | Setting | Default | Bounds |
 | --- | --- | --- |
@@ -114,8 +111,7 @@ counter/histogram instrument registry and delta-to-cumulative aggregation; see
 [client OpenTelemetry](client-opentelemetry.md). Only finite connection,
 transport, operation and reconnect-reason dimensions are exported, alongside normalized
 platform/surface. Build/client/session/trace IDs and arbitrary attribute keys
-are not time-series labels. Victoria log streams similarly use normalized
-component/platform fields. These tighten the previous metric-label contract;
+are not time-series labels. These tighten the previous metric-label contract;
 unknown instruments and reserved labels cannot create new time-series identities.
 
 Local, incident and remote workers are independent of remote delivery; incident
@@ -150,7 +146,7 @@ Machine policy, use `http://127.0.0.1:4318` as the base URL for each enabled
 signal. A signed telemetry backend for Clio should declare
 `otlp_http_protobuf` with an empty query map and the standard paths
 `/v1/logs`, `/v1/traces`, and `/v1/metrics` for the signals it exposes.
-The Victoria example declares Victoria-specific paths. Set `mode = "full"`
+Set `mode = "full"`
 under `[signals.traces]` in Clio to validate trace storage, since Clio defaults
 to `off`. Check Clio's `/healthz` and `/stats` on loopback.
 
@@ -195,8 +191,8 @@ Intake dispatch API. Point OTLP traffic at `clio serve`.
 
 ### Plugin selection
 
-Use the [Victoria package guide](../examples/telemetry/victoria/README.md) for
-the generic build/sign/publish workflow, management page and exact policies.
+See [Plugin packages](plugin-packages.md) for the generic build/sign/publish
+workflow.
 Endpoint URLs/tokens exist **only on the selected Machine**, not in Controller
 commands or public packages. Controller selection is loaded at startup;
 Machine policy is checked for every request. Updating/revoking the policy or
@@ -256,9 +252,8 @@ previous duplicate initialization gave usage an empty, disconnected inventory.
    install lifecycle. This is a new SDK capability, not a source-only plugin
    registry entry. Append the component release and bump existing first-party
    versions if their component inputs change; never rewrite old releases.
-3. `examples/telemetry/victoria`: independently buildable data-only Plugin,
-   explicit configuration, and real temporary signed-install/export tests
-   against loopback fixtures. Initially advertise only verified platforms.
+3. Data-only telemetry Plugin fixtures: explicit configuration and temporary
+   signed-install/export tests against loopback receivers.
 4. `web/src/observability.ts`: hard bounds even for incident-only floods,
    context retained at capture time, bounded UTF-8 request bodies, stable retry
    identity, no infinite retry of permanent HTTP rejection, request deadlines,
@@ -284,14 +279,14 @@ remote worker while local files and the incident ledger continue.
 
 These are implementation/build gates, not production acceptance. No running
 Controller/Machine was restarted, no live Catalog was published or refreshed,
-and no production endpoint or credential was used. Victoria server installation,
+and no production endpoint or credential was used. External backend installation,
 production endpoint acceptance and non-Linux platforms are not claimed.
 The subsequent OTLP implementation and its validation are recorded in
 [client OpenTelemetry](client-opentelemetry.md).
 
 ## Initial audit
 
-- Victoria URLs are mandatory CLI strings with loopback defaults; there is no
+- External backend URLs were mandatory CLI strings with loopback defaults; there was no
   local file backend.
 - A shared writer awaits network delivery before recording incidents, and its
   HTTP client has no request timeout.
@@ -303,6 +298,3 @@ The subsequent OTLP implementation and its validation are recorded in
 - Batch context, incident fingerprints and several strings lack independent
   validation; message redaction is client-only and does not reliably consume
   spaced authorization values.
-
-Protocol references: [VictoriaLogs JSON-line ingestion](https://docs.victoriametrics.com/victorialogs/data-ingestion/#json-stream-api)
-and [VictoriaMetrics Prometheus ingestion](https://docs.victoriametrics.com/victoriametrics/#how-to-import-data-in-prometheus-exposition-format).

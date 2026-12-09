@@ -33,13 +33,9 @@ impl Fixture {
             .prefix("cowboy-telemetry-binding-")
             .tempdir()
             .unwrap();
-        let manifest: PluginManifest = serde_json::from_str(include_str!(
-            "../../examples/telemetry/victoria/plugin.json"
-        ))
+        let manifest: PluginManifest = serde_json::from_str(r#"{"schema_version":1,"id":"victoria","version":"1.1.0","component_release":"2.9.0","publisher":"cowboy-first-party","kind":"telemetry_backend","entrypoint":"telemetry.json","components":[{"id":"cowboy.plugin-contract","version":"1.8.0"},{"id":"cowboy.plugin-sdk","version":"1.8.0"}]}"#)
         .unwrap();
-        let mut contract: TelemetryBackendContract = serde_json::from_str(include_str!(
-            "../../examples/telemetry/victoria/telemetry.json"
-        ))
+        let mut contract: TelemetryBackendContract = serde_json::from_str(r#"{"schema_version":2,"id":"victoria","version":"1.1.0","display_name":"Generic OTLP fixture","supported_platforms":[{"os":"linux","architecture":"x86_64"}],"logs":{"encoding":"otlp_http_protobuf","path":"/insert/opentelemetry/v1/logs","query":{}},"metrics":{"encoding":"otlp_http_protobuf","path":"/opentelemetry/v1/metrics","query":{}},"traces":{"encoding":"otlp_http_protobuf","path":"/insert/opentelemetry/v1/traces","query":{}}}"#)
         .unwrap();
         if schema == 1 {
             contract.schema_version = 1;

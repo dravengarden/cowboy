@@ -6449,7 +6449,7 @@ impl PostgresStorage {
         session_lineage::purge_deleted_pg(self, retention_days).await
     }
 
-    /// Insert an incident idempotently. Raw evidence is retained by Victoria;
+    /// Insert an incident idempotently. Raw evidence is retained in local logs;
     /// this row is the durable index and recovery record.
     pub async fn upsert_runtime_incident(&self, incident: &RuntimeIncidentWrite) -> Result<()> {
         let mut detail = incident.detail.clone();
@@ -6531,7 +6531,7 @@ impl PostgresStorage {
 
     /// Query the unified diagnostic-log index without loading heavy incident
     /// detail. `PostgreSQL` remains the durable correlation layer; raw service
-    /// evidence stays in `VictoriaLogs`.
+    /// evidence stays in local Clio logs.
     #[allow(clippy::too_many_lines)] // one SQL read model spanning four existing owners
     pub async fn diagnostic_logs(
         &self,

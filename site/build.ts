@@ -88,10 +88,9 @@ const PLUGIN_ORDER = [
   "password",
   "google",
   "apple",
-  "victoria",
 ];
 
-const PLUGIN_SOURCE_ROOTS = ["plugins", "examples/authentication", "examples/telemetry"];
+const PLUGIN_SOURCE_ROOTS = ["plugins", "examples/authentication"];
 
 // Declaration order is the website filter order.
 const PLUGIN_KINDS = {
@@ -222,18 +221,6 @@ const NON_AGENT_PRESENTATION: Record<
     secondaryAccent: "#168B78",
     markViewBox: "0 0 24 24",
     markPath: "M8 6 2.75 12 8 18M16 6l5.25 6L16 18M14 3l-4 18",
-    markMode: "stroke",
-  },
-  victoria: {
-    name: "Victoria",
-    vendor: "VictoriaMetrics",
-    summary:
-      "Opt-in OTLP export to VictoriaLogs, VictoriaMetrics, and VictoriaTraces. Diagnostics stay local in rotating files by default.",
-    accentLight: "#168B78",
-    accentDark: "#5ED5B8",
-    secondaryAccent: "#6E56CF",
-    markViewBox: "0 0 24 24",
-    markPath: "M3 17h3l3-10 4 13 3-9 2 6h3M3 3v18h18",
     markMode: "stroke",
   },
 };

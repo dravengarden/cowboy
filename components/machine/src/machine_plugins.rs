@@ -5158,17 +5158,15 @@ pub fn telemetry_release(
     publisher: &crate::machine_auth::MachineIdentity,
     version: &str,
 ) -> DesiredPlugin {
-    let mut manifest: cowboy_plugin_sdk::PluginManifest = serde_json::from_str(include_str!(
-        "../../../examples/telemetry/victoria/plugin.json"
-    ))
+    let mut manifest: cowboy_plugin_sdk::PluginManifest = serde_json::from_str(r#"{"schema_version":1,"id":"victoria","version":"1.1.0","component_release":"2.9.0","publisher":"cowboy-first-party","kind":"telemetry_backend","entrypoint":"telemetry.json","components":[{"id":"cowboy.plugin-contract","version":"1.8.0"},{"id":"cowboy.plugin-sdk","version":"1.8.0"}]}"#)
     .unwrap();
     let mut contract: cowboy_plugin_sdk::TelemetryBackendContract = serde_json::from_str(
-        include_str!("../../../examples/telemetry/victoria/telemetry.json"),
+        r#"{"schema_version":2,"id":"victoria","version":"1.1.0","display_name":"Generic OTLP fixture","supported_platforms":[{"os":"linux","architecture":"x86_64"}],"logs":{"encoding":"otlp_http_protobuf","path":"/insert/opentelemetry/v1/logs","query":{}},"metrics":{"encoding":"otlp_http_protobuf","path":"/opentelemetry/v1/metrics","query":{}},"traces":{"encoding":"otlp_http_protobuf","path":"/insert/opentelemetry/v1/traces","query":{}}}"#,
     )
     .unwrap();
     if version.starts_with("1.0.") {
         // Retained schema-one bytes remain an independent compatibility
-        // fixture when the installable example advances to OTLP schema 2.
+        // fixture alongside the OTLP schema 2 fixture.
         contract = serde_json::from_value(serde_json::json!({
             "schema_version":1,"id":"victoria","version":version,"display_name":"VictoriaLogs + VictoriaMetrics",
             "supported_platforms":[{"os":"linux","architecture":"x86_64"}],
@@ -6056,7 +6054,7 @@ mod tests {
                         return StatusCode::SERVICE_UNAVAILABLE.into_response();
                     }
                     if path.ends_with("/traces") {
-                        // Victoria's HTTP handlers may acknowledge with an
+                        // HTTP receivers may acknowledge with an
                         // empty protobuf response and no Content-Type header.
                         return StatusCode::OK.into_response();
                     }
