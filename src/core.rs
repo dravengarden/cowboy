@@ -611,6 +611,7 @@ struct Session {
     /// Monotonic; a restart restores it from the newest such durable event,
     /// so idle-based policies do not restart their wait on every deploy.
     last_activity: std::time::Instant,
+    last_model_activity: Option<std::time::Instant>,
     /// Last seen agent-advertised config options (raw ACP
     /// `configOptions` array — see acp.rs intercept). `None` until the agent
     /// fires its first `config_option_update` notification. Re-sent to every
@@ -2384,6 +2385,7 @@ impl Hub {
                         owner_turn_seq,
                         owner_turn_absent: false,
                         last_activity: restored_last_activity(last_event_at_ms, now_ms()),
+                        last_model_activity: None,
                         config_options,
                         config_previews: ConfigPreviews::default(),
                         config_preferences,
@@ -3055,6 +3057,7 @@ impl Hub {
                     owner_turn_seq: None,
                     owner_turn_absent: false,
                     last_activity: std::time::Instant::now(),
+                    last_model_activity: None,
                     config_options: None,
                     config_previews: ConfigPreviews::default(),
                     config_preferences: config_preferences.clone(),

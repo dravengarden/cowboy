@@ -517,7 +517,7 @@ pending or the Controller is restarting. Live `cowboy://skills/<id>/config` and
    - **Delegation Skill Config (`delegation`)**: ordered executor editors
      (`Simple`, `Standard`, `Complex`), `Auto-selection explicit-only` workflow
      list, `Keep in planner` chips, `Quota threshold for auto-selection`
-     (`0–100%`, default `1%`), `Default max parallel tasks` (`1–8`, default `3`),
+     (`0–100%`, default `1%`), `Default max parallel tasks` (`1–12`, default `3`),
      `Availability fallback` select, `Post-delivery review` select, plus
      `"Reset to defaults"`.
    - Dataset-scoped editor cache; saves send `{ scope: "skills", operation, dataset, expected_revision, changes }` with stable retry operation ID and distinct dataset-mismatch vs revision-conflict handling.
