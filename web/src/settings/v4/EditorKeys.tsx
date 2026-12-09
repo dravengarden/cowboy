@@ -4,6 +4,7 @@ import {
   KeyboardOutlined,
   RateReviewOutlined,
   ReplyRounded,
+  TranslateOutlined,
 } from "@mui/icons-material";
 import { Stack } from "@mui/material";
 import { VIM_DEFAULT, useVimSetting, setVimSetting } from "../../vimSetting";
@@ -19,6 +20,7 @@ import { ReviewSettingsContent } from "../../mobile/review/ReviewSettings";
 import { DesktopSettingsRow, DesktopVimConfigRows } from "../DesktopSettingsPrimitives";
 import { SettingsCard, SettingsGroup } from "./SettingsCard";
 import { Choices } from "./Appearance";
+import { DocTranslationSettingsContent } from "./DocTranslationSettings";
 
 function Toggle({ value, change }: { value: boolean; change: (value: boolean) => void }) {
   return (
@@ -75,7 +77,7 @@ export function EditorKeys() {
           <Toggle value={debug} change={changeDebug} />
         </DesktopSettingsRow>
       </SettingsGroup>
-      <SettingsGroup title="Keyboard & review" shortcuts="rb">
+      <SettingsGroup title="Keyboard & review" shortcuts="rbt">
         <DesktopSettingsRow
           shortcut="R"
           label="After answering elsewhere"
@@ -99,6 +101,14 @@ export function EditorKeys() {
           initiallyOpen
         >
           <ReviewSettingsContent />
+        </SettingsCard>
+        <SettingsCard
+          title="Document translation"
+          shortcut="T"
+          description="Optional bilingual spec reading, provider model and cache"
+          icon={<TranslateOutlined />}
+        >
+          <DocTranslationSettingsContent />
         </SettingsCard>
       </SettingsGroup>
     </Stack>

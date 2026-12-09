@@ -24,6 +24,7 @@ test("search matches real rows across sections, not a union of unrelated row key
   assert.deepEqual(matchingSettingsRows(0, "font scale"), ["z"]);
   assert.deepEqual(matchingSettingsRows(0, "font padding"), []);
   assert.deepEqual(matchingSettingsRows(1, "inlay hints"), ["b"]);
+  assert.deepEqual(matchingSettingsRows(1, "bilingual translation"), ["t"]);
   assert.deepEqual(matchingSettingsRows(4, "device-code"), ["a"]);
   assert.deepEqual(matchingSettingsRows(7, "passkeys"), ["p"]);
   assert.deepEqual(matchingSettingsSections("nonexistent"), []);

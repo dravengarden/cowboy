@@ -85,11 +85,23 @@ async fn translate_blocks(
             .into_response();
     }
     let prefs = load_preferences(&state, &auth.principal.user_id).await;
+    let route = RouteIdentity::from_preferences(&prefs);
+    if !prefs.enabled {
+        return (
+            StatusCode::OK,
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(json!({
+                "provider_model": route.provider_model_label(),
+                "degraded_reason": "Document translation is disabled in Settings.",
+                "results": [],
+            })),
+        )
+            .into_response();
+    }
     let target_lang = req
         .target_lang
         .filter(|l| !l.trim().is_empty())
         .unwrap_or_else(|| prefs.target_lang.clone());
-    let route = RouteIdentity::from_preferences(&prefs);
     let cfg = state.service_config.current();
     let max_concurrency = usize::try_from(cfg.get(&DOC_TRANSLATION_MAX_CONCURRENCY)).unwrap_or(2);
     let daily_budget = cfg.get(&DOC_TRANSLATION_DAILY_TOKEN_BUDGET);

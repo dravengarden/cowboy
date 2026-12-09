@@ -40,6 +40,101 @@ export interface TranslationCacheClearResult {
   stats: { total_rows: number; total_bytes: number } | null;
 }
 
+export type DocTranslationProvider =
+  | "codex"
+  | "openai"
+  | "deepseek"
+  | "gemini"
+  | "openai-compatible";
+
+export type DocTranslationEffort = "none" | "low" | "medium";
+export type DocTranslationMode = "en" | "bilingual" | "zh";
+
+export interface DocTranslationPreferences {
+  enabled: boolean;
+  default_mode: DocTranslationMode;
+  target_lang: string;
+  provider: DocTranslationProvider;
+  model: string;
+  reasoning_effort: DocTranslationEffort;
+  base_url: string | null;
+}
+
+export interface DocTranslationPreferencesRecord {
+  preferences: {
+    scope: "doc_translation";
+    revision: number;
+    values: DocTranslationPreferences;
+  };
+  dataset: {
+    dataset_id: string;
+    user_id: string;
+  };
+}
+
+export interface DocTranslationStats {
+  enabled: boolean;
+  provider_model: string;
+  route_hash: string;
+  daily_tokens_used: number;
+  daily_token_budget: number;
+  stats: { total_rows: number; total_bytes: number } | null;
+}
+
+export async function readDocTranslationPreferences(
+  signal?: AbortSignal,
+): Promise<DocTranslationPreferencesRecord> {
+  const response = await apiFetch("/api/preferences/doc_translation", {
+    cache: "no-store",
+    ...(signal ? { signal } : {}),
+  });
+  if (!response.ok) throw new Error(`Could not load translation settings (${response.status})`);
+  return response.json() as Promise<DocTranslationPreferencesRecord>;
+}
+
+export async function updateDocTranslationPreferences(input: {
+  datasetId: string;
+  expectedRevision: number;
+  changes: Partial<DocTranslationPreferences>;
+}): Promise<{
+  preferences?: DocTranslationPreferencesRecord["preferences"];
+  current?: DocTranslationPreferencesRecord["preferences"];
+  error?: { code: string };
+}> {
+  const response = await apiFetch("/api/preferences", {
+    method: "PUT",
+    headers: {
+      "Content-Type": "application/json",
+      "x-cowboy-dataset": input.datasetId,
+    },
+    body: JSON.stringify({
+      operation: crypto.randomUUID(),
+      scope: "doc_translation",
+      expected_revision: input.expectedRevision,
+      changes: input.changes,
+    }),
+  });
+  const body = (await response.json()) as {
+    preferences?: DocTranslationPreferencesRecord["preferences"];
+    current?: DocTranslationPreferencesRecord["preferences"];
+    error?: { code: string };
+  };
+  if (response.status === 409 && body.current) return body;
+  if (!response.ok) {
+    throw new Error(body.error?.code ?? `Could not save translation settings (${response.status})`);
+  }
+  return body;
+}
+
+export async function readDocTranslationStats(signal?: AbortSignal): Promise<DocTranslationStats> {
+  const response = await apiFetch("/api/doc-translation/stats", {
+    cache: "no-store",
+    ...(signal ? { signal } : {}),
+  });
+  if (!response.ok) throw new Error(`Could not load translation stats (${response.status})`);
+  return response.json() as Promise<DocTranslationStats>;
+}
+
 export async function clearDocTranslationCache(
   routeHash?: string,
 ): Promise<TranslationCacheClearResult> {

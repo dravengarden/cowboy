@@ -211,3 +211,11 @@ async fn unverified_blocks_are_not_cached_and_single_flight_dedupes() {
         Some(TranslateError::DailyBudgetExceeded.degraded_code().unwrap())
     );
 }
+
+#[test]
+fn disabled_preference_is_default_and_route_label_remains_stable() {
+    let prefs = DocTranslationPreferences::default();
+    assert!(!prefs.enabled);
+    let route = RouteIdentity::from_preferences(&prefs);
+    assert_eq!(route.provider_model_label(), "codex/gpt-6-luna:low");
+}
