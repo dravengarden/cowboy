@@ -6,6 +6,8 @@ import { DesktopNavigator } from "../desktop/sidebar/DesktopNavigator";
 import { DesktopWorkspaceProvider } from "../desktop/DesktopWorkspaceController";
 import { DesktopCommandProvider } from "../desktop/commands/DesktopCommandProvider";
 import { desktopFocusRootSx } from "../desktop/desktopFocusPrimitives";
+import { useSortable } from "../useSortable";
+import { ReliableListItemButton } from "../ReliableListItemButton";
 import { SessionList } from "../SessionList";
 import { SurfaceScope, type SurfaceProfile } from "../surface/SurfaceProfile";
 import { rt, setInteractiveState } from "../store/state";
@@ -633,6 +635,7 @@ async function checkDesktopSessionChildFold(host: HTMLElement, row: (id: string)
 
 /** Run against the real Navigator, themes, row controller and command owner. */
 export async function checkDesktopSidebarRows(): Promise<string> {
+  checkWholeRowDrag();
   const fixture = await renderDesktopSidebarPreview();
   const { host, row, commands, render } = fixture;
   try {
@@ -648,6 +651,15 @@ export async function checkDesktopSidebarRows(): Promise<string> {
         tokenColor("element-selected", "backgroundColor"),
       "cursor fill does not match semantic selected",
     );
+    for (const item of [parent, row("draft:sidebar-draft")]) {
+      const status = item.querySelector<HTMLElement>("[data-desktop-row-status]")!;
+      const grip = item.querySelector<HTMLElement>(".cowboy-session-grip")!;
+      check(getComputedStyle(status).opacity === "1", "normal status must remain visible");
+      check(
+        getComputedStyle(grip).opacity === "0" && getComputedStyle(grip).pointerEvents === "none",
+        "normal grip must not obscure status",
+      );
+    }
     const after = title.getBoundingClientRect();
     check(
       near(before.left, after.left) &&
@@ -741,5 +753,47 @@ export async function checkDesktopSidebarRows(): Promise<string> {
     return "Desktop inset sidebar, Provider logos, R/X/S chrome, anchored action menu, IME-safe Z fold and Mobile parity";
   } finally {
     fixture.cleanup();
+  }
+}
+
+function checkWholeRowDrag(): void {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const calls: string[] = [];
+  function Rows() {
+    const sortable = useSortable({ ids: ["a", "b"], onReorder: (ids) => calls.push(ids.join(",")) });
+    return <div data-lifted={sortable.draggingId}>{sortable.order.map(id => (
+      <ReliableListItemButton key={id} ref={sortable.registerItem(id)} style={{ height: 40, ...sortable.itemStyle(id) }}
+        {...sortable.rowDragProps(id)} onActivate={() => calls.push("pick:" + id)}>
+        {id}<button type="button" onClick={e => e.stopPropagation()}>Fold</button>
+      </ReliableListItemButton>
+    ))}</div>;
+  }
+  try {
+    flushSync(() => root.render(<BrowserProductTheme><Rows /></BrowserProductTheme>));
+    const row = host.querySelector<HTMLElement>("[role='button']")!;
+    const y = row.getBoundingClientRect().top + 10;
+    const pointer = (target: EventTarget, type: string, delta: number) =>
+      flushSync(() => target.dispatchEvent(new PointerEvent(type, {
+        bubbles: true, pointerType: "mouse", pointerId: 1, isPrimary: true,
+        button: 0, clientX: 10, clientY: y + delta,
+      })));
+    pointer(row, "pointerdown", 0);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    pointer(window, "pointermove", 40);
+    check(!host.firstElementChild?.getAttribute("data-lifted"), "Escape must cancel pending drag");
+    for (const [target, delta] of [[row, 5], [row.querySelector("button")!, 40], [row, 6]] as const) {
+      pointer(target, "pointerdown", 0);
+      pointer(window, "pointermove", delta);
+      const lifted = host.firstElementChild?.getAttribute("data-lifted");
+      check(delta === 6 ? lifted === "a" : !lifted, "whole row drag threshold or nested control");
+      pointer(window, "pointerup", delta === 6 ? 45 : delta);
+      target.click();
+    }
+    check(calls.join("|") === "pick:a|b,a", "drag must reorder without activating the row");
+  } finally {
+    root.unmount();
+    host.remove();
   }
 }

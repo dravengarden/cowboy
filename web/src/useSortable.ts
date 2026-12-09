@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type {
   CSSProperties,
   MouseEvent as ReactMouseEvent,
   PointerEvent as ReactPointerEvent,
 } from "react";
+import { flushSync } from "react-dom";
 import { haptic } from "./haptic";
 import { sortableTargetIndex } from "./sortableGeometry";
 
@@ -15,7 +16,7 @@ export const TOUCH_HOLD_MS = 180;
 export const TOUCH_HOLD_SLOP_PX = 8;
 
 // A small, dependency-free vertical drag-to-reorder hook. Reorder is driven from
-// a dedicated GRIP HANDLE per row (not the whole row), so it never fights the
+// a dedicated GRIP HANDLE per row (or an opt-in mouse-only row press), so it never fights the
 // list's scroll or the DetentSheet's drag-to-dismiss: the handle's pointerdown
 // stops propagation and claims the gesture, while tapping the rest of the row
 // still does its normal thing. The dragged row tracks the finger (transform);
@@ -100,6 +101,8 @@ export interface Sortable {
   registerItem: (id: string) => (el: HTMLElement | null) => void;
   /** Style for a row container (the drag transform / gap shift). */
   itemStyle: (id: string) => CSSProperties;
+  /** Opt-in mouse-only threshold drag on the row itself. */
+  rowDragProps: (id: string) => { onPointerDown: (e: ReactPointerEvent) => void };
   /** Props to spread on the grip handle element. */
   handleProps: (id: string) => {
     onPointerDown: (e: ReactPointerEvent) => void;
@@ -223,7 +226,7 @@ export function useSortable(opts: {
 
   // Window listeners + the auto-scroll loop live only while a drag is active
   // (re-bound on start/end).
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!drag) return undefined;
 
     // Re-place the dragged row + recompute the drop target from the CACHED pointer
@@ -272,6 +275,7 @@ export function useSortable(opts: {
       }
     };
 
+    apply();
     const move = (e: PointerEvent): void => {
       if (!dragRef.current) return;
       lastYRef.current = e.clientY; // pointer events only cache the position now.
@@ -389,7 +393,7 @@ export function useSortable(opts: {
     };
   }, [drag === null]);
 
-  // A pending touch hold (see handleProps); cancelled on unmount.
+  // A pending touch hold or mouse row gesture; cancelled on unmount.
   const holdRef = useRef<(() => void) | null>(null);
   useEffect(() => () => holdRef.current?.(), []);
   // Rows lift through refs and the state setter only, so this stays stable.
@@ -409,36 +413,7 @@ export function useSortable(opts: {
         // Touch and pen lift only after a short, still hold, so a finger
         // that merely brushes the grip while scrolling or swiping the drawer
         // never reorders. Moving away or releasing first cancels.
-        holdRef.current?.();
-        const pointerId = e.pointerId;
-        const startX = e.clientX;
-        const startY = e.clientY;
-        let x = startX;
-        let y = startY;
-        const cancel = (): void => {
-          globalThis.clearTimeout(timer);
-          globalThis.removeEventListener("pointermove", onMove);
-          globalThis.removeEventListener("pointerup", onEnd);
-          globalThis.removeEventListener("pointercancel", onEnd);
-          if (holdRef.current === cancel) holdRef.current = null;
-        };
-        const onMove = (event: PointerEvent): void => {
-          if (event.pointerId !== pointerId) return;
-          x = event.clientX;
-          y = event.clientY;
-          if (Math.hypot(x - startX, y - startY) > TOUCH_HOLD_SLOP_PX) cancel();
-        };
-        const onEnd = (event: PointerEvent): void => {
-          if (event.pointerId === pointerId) cancel();
-        };
-        const timer = globalThis.setTimeout(() => {
-          cancel();
-          lift(id, x, y);
-        }, TOUCH_HOLD_MS);
-        holdRef.current = cancel;
-        globalThis.addEventListener("pointermove", onMove);
-        globalThis.addEventListener("pointerup", onEnd);
-        globalThis.addEventListener("pointercancel", onEnd);
+        startTouchHold(e, id, lift, holdRef);
       },
       onClick: (e: ReactMouseEvent): void => e.stopPropagation(),
       style: {
@@ -448,6 +423,22 @@ export function useSortable(opts: {
         WebkitUserSelect: "none",
         WebkitTouchCallout: "none",
       } as CSSProperties,
+    }),
+    [lift],
+  );
+
+  const rowDragProps = useCallback(
+    (id: string) => ({
+      onPointerDown: (e: ReactPointerEvent): void => {
+        if (dragRef.current) return;
+        startRowDrag(e, holdRef, (x, y, currentX, currentY) => {
+          flushSync(() => {
+            lift(id, x, y);
+            lastXRef.current = currentX;
+            lastYRef.current = currentY;
+          });
+        });
+      },
     }),
     [lift],
   );
@@ -545,6 +536,7 @@ export function useSortable(opts: {
     registerItem,
     itemStyle,
     handleProps,
+    rowDragProps,
   };
 }
 
@@ -609,4 +601,114 @@ function sortableItemStyle(
     transition: "transform 0.18s ease",
     position: "relative",
   };
+}
+
+type PendingGesture = { current: (() => void) | null };
+
+function startTouchHold(
+  e: ReactPointerEvent,
+  id: string,
+  lift: (id: string, x: number, y: number) => void,
+  hold: PendingGesture,
+): void {
+  hold.current?.();
+  const pointerId = e.pointerId;
+  const startX = e.clientX;
+  const startY = e.clientY;
+  let x = startX;
+  let y = startY;
+  const cancel = (): void => {
+    globalThis.clearTimeout(timer);
+    globalThis.removeEventListener("pointermove", onMove);
+    globalThis.removeEventListener("pointerup", onEnd);
+    globalThis.removeEventListener("pointercancel", onEnd);
+    if (hold.current === cancel) hold.current = null;
+  };
+  const onMove = (event: PointerEvent): void => {
+    if (event.pointerId !== pointerId) return;
+    x = event.clientX;
+    y = event.clientY;
+    if (Math.hypot(x - startX, y - startY) > TOUCH_HOLD_SLOP_PX) cancel();
+  };
+  const onEnd = (event: PointerEvent): void => {
+    if (event.pointerId === pointerId) cancel();
+  };
+  const timer = globalThis.setTimeout(() => {
+    cancel();
+    lift(id, x, y);
+  }, TOUCH_HOLD_MS);
+  hold.current = cancel;
+  globalThis.addEventListener("pointermove", onMove);
+  globalThis.addEventListener("pointerup", onEnd);
+  globalThis.addEventListener("pointercancel", onEnd);
+}
+
+// A row press remains an ordinary click until mouse movement claims it.
+function startRowDrag(
+  e: ReactPointerEvent,
+  pending: PendingGesture,
+  lift: (x: number, y: number, currentX: number, currentY: number) => void,
+): void {
+  if (e.pointerType !== "mouse" || e.button !== 0 || !e.isPrimary) return;
+  const row = e.currentTarget;
+  const control =
+    e.target instanceof Element &&
+    e.target.closest(
+      "button, a, input, textarea, select, [role='button'], [data-session-child-fold], [data-desktop-row-actions], [data-ui-context-dock], .cowboy-session-grip",
+    );
+  if (control && control !== row) return;
+  pending.current?.();
+  const { pointerId, clientX: x, clientY: y } = e;
+  const list = row.parentElement;
+  let lifted = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const cleanup = (): void => {
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", up, true);
+    window.removeEventListener("pointercancel", cancel);
+    window.removeEventListener("keydown", key, true);
+    window.removeEventListener("click", click, true);
+    clearTimeout(timer);
+    if (list) delete list.dataset.dragPending;
+    if (pending.current === cleanup) pending.current = null;
+  };
+  const click = (event: MouseEvent): void => {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    cleanup();
+  };
+  const move = (event: PointerEvent): void => {
+    if (event.pointerId !== pointerId || Math.hypot(event.clientX - x, event.clientY - y) < 6)
+      return;
+    if (!row.isConnected) {
+      cleanup();
+      return;
+    }
+    lifted = true;
+    event.preventDefault();
+    window.removeEventListener("pointermove", move);
+    window.getSelection()?.removeAllRanges();
+    if (list) list.dataset.dragPending = "true";
+    lift(x, y, event.clientX, event.clientY);
+  };
+  const up = (event: PointerEvent): void => {
+    if (event.pointerId !== pointerId) return;
+    if (!lifted) {
+      cleanup();
+      return;
+    }
+    window.addEventListener("click", click, true);
+    timer = setTimeout(cleanup, 0);
+  };
+  const cancel = (event: PointerEvent): void => {
+    if (event.pointerId === pointerId) cleanup();
+  };
+  const key = (event: KeyboardEvent): void => {
+    if (event.key === "Escape" && !lifted) cleanup();
+  };
+  pending.current = cleanup;
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", up, true);
+  window.addEventListener("pointercancel", cancel);
+  window.addEventListener("keydown", key, true);
 }

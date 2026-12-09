@@ -647,6 +647,7 @@ function SessionRowContent({
     <ReliableListItemButton
       disableRipple={desktop}
       key={s.id}
+      {...(desktop && !deleting && !ctx.movePicking ? sortable.rowDragProps(s.id) : {})}
       data-haptic="selection"
       data-desktop-item={s.id}
       data-desktop-session-row={desktop ? "true" : undefined}

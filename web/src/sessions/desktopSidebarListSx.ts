@@ -38,6 +38,7 @@ export function desktopSidebarListSx(pinned: boolean): Record<string, unknown> {
       "&[data-drop-highlight='body']": { bgcolor: cssTint(tokenVar("accent.solid"), 0.07) },
       "&[data-session-deleting='true']": { pointerEvents: "none", opacity: 0.55 },
       "&[data-dragging-row='true']": {
+        cursor: "grabbing",
         bgcolor: "background.paper",
         boxShadow: (t: Theme) =>
           `0 8px 24px ${cssTint(shadeVar(t.palette.mode), t.palette.mode === "dark" ? 0.5 : 0.18)}`,
@@ -78,7 +79,10 @@ export function desktopSidebarListSx(pinned: boolean): Record<string, unknown> {
     // Keep the scroll lane cheap, especially with several moving status
     // glyphs. During a reorder every row must participate in hit testing.
     "& > *": { contain: "layout style paint" },
-    "&[data-dragging='true'] > [data-desktop-item]": { transition: "transform 0.18s ease" },
+    "&[data-dragging='true'] > [data-desktop-item]": {
+      transition: "transform 0.18s ease",
+      userSelect: "none",
+    },
     "&:not([data-dragging='true']):not([data-drag-pending='true']) > [data-desktop-item]": {
       contentVisibility: "auto",
       containIntrinsicSize: `auto ${uiSize(32)}`,
@@ -89,26 +93,16 @@ export function desktopSidebarListSx(pinned: boolean): Record<string, unknown> {
     },
     "& .cowboy-session-grip:not(.cowboy-folder-chevron)": {
       opacity: pinned ? 1 : 0,
-      transition: "opacity 120ms ease",
+      pointerEvents: pinned ? "auto" : "none",
+      visibility: pinned ? "visible" : "hidden",
       "&:hover": { bgcolor: "transparent", color: "text.secondary" },
     },
-    "& [data-desktop-item]:hover .cowboy-session-grip:not(.cowboy-folder-chevron)": {
-      opacity: 1,
-      transitionDelay: "120ms",
-    },
-    "& [data-desktop-item]:focus-within .cowboy-session-grip:not(.cowboy-folder-chevron), & .cowboy-session-grip:not(.cowboy-folder-chevron):focus-visible":
-      { opacity: 1, transitionDelay: "0ms" },
     "& [data-desktop-row-leading] [data-desktop-row-status]": {
       opacity: pinned ? 0 : 1,
-      transition: "opacity 120ms ease",
+      pointerEvents: pinned ? "none" : "auto",
     },
-    "& [data-desktop-item]:hover [data-desktop-row-leading] [data-desktop-row-status]": {
-      opacity: 0,
-      transitionDelay: "120ms",
-    },
-    "& [data-desktop-item]:focus-within [data-desktop-row-leading] [data-desktop-row-status]": {
-      opacity: 0,
-      transitionDelay: "0ms",
+    "&[data-dragging='true'] [data-desktop-item], &[data-dragging='true'] .cowboy-session-grip": {
+      cursor: "grabbing !important",
     },
     "& [data-desktop-row-leading] .cowboy-session-grip": {
       position: "absolute",
