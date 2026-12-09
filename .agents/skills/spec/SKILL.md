@@ -60,6 +60,27 @@ templates and approval/delta requirements belong in `specs/vasco-spec.ts`.
   parent preserves the archived package. Use merge or commit-preserving
   rebase instead.
 
+## Spec GC (Minor and Major)
+
+One workflow owns both Minor and Major GC; decide from `vasco spec audit`
+rather than waiting for a separate trigger:
+
+- **Minor GC (per change):** handled automatically during `vasco spec close`
+  (integrate deltas, remove `specs/changes/<dir>/`, and note L1 bloat
+  warnings without blocking delivery).
+- **Major GC (periodic or on-demand):** run `vasco spec audit --json` when
+  checking spec health or when L2 bloat, stale changes, or unverified
+  requirements accumulate.
+  - **Structure-only edits (no human approval required):** split oversized
+    Living Specs into focused modules while keeping every `req-<id>` and its
+    normative text verbatim, update `specs/vasco-spec.ts` area mappings, and
+    repair or backfill accurate `Verified-by:` anchors. Verify with
+    `vasco spec check` and commit with a clear summary.
+  - **Semantic or destructive edits (explicit user approval required):**
+    never delete or abandon stale `specs/changes/` packages, or remove,
+    merge, or alter the meaning of existing `req-<id>` requirements without
+    first presenting a concise list and receiving explicit user approval.
+
 ## CLI quick reference
 
 | Command (after `vasco spec`) | Purpose |
