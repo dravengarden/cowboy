@@ -322,6 +322,9 @@ macro_rules! implementation {
 
                 let before = doc.clone();
                 doc.update_placement(update);
+                if doc.session_id.is_none() && !doc.promoted_to_sidebar {
+                    return Err(PinnedDocError::Detached.into());
+                }
                 if doc != before {
                     doc.updated_at_ms = now_ms;
                     Self::save_placement_tx(&mut tx, &doc).await?;
@@ -350,7 +353,7 @@ macro_rules! implementation {
                 let mut tx = self.pool.begin_with($begin).await?;
                 let mut owners: Vec<String> = sqlx::query_scalar(
                     "SELECT DISTINCT owner_user_id FROM session_pinned_docs \
-                      WHERE status = 'unpinned' AND updated_at_ms <= $1",
+                      WHERE status = 'unpinned' AND NOT promoted_to_sidebar AND updated_at_ms <= $1",
                 )
                 .bind(cutoff)
                 .fetch_all(&mut *tx)
@@ -359,11 +362,11 @@ macro_rules! implementation {
                 let mut count = 0_u64;
                 for owner in owners {
                     $lock_owner(&mut tx, &owner).await?;
-                    // Recheck the cutoff and status after taking the owner lock:
-                    // a concurrent re-pin/refresh may have won the race.
+                    // Recheck the cutoff, status, and sidebar promotion after taking the owner
+                    // lock: a concurrent re-pin, promotion, or refresh may have won the race.
                     count += sqlx::query(
                         "DELETE FROM session_pinned_docs WHERE owner_user_id = $1 \
-                          AND status = 'unpinned' AND updated_at_ms <= $2",
+                          AND status = 'unpinned' AND NOT promoted_to_sidebar AND updated_at_ms <= $2",
                     )
                     .bind(&owner)
                     .bind(cutoff)

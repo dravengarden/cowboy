@@ -51,4 +51,5 @@ CREATE INDEX session_pinned_docs_owner_sidebar_idx
 CREATE INDEX session_pinned_docs_session_idx ON session_pinned_docs(session_id);
 CREATE INDEX session_pinned_docs_snapshot_idx ON session_pinned_docs(owner_user_id, snapshot_sha);
 CREATE INDEX session_pinned_docs_previous_snapshot_idx ON session_pinned_docs(owner_user_id, previous_snapshot_sha);
-CREATE INDEX session_pinned_docs_retention_idx ON session_pinned_docs(updated_at_ms) WHERE status = 'unpinned';
+CREATE INDEX session_pinned_docs_retention_idx
+    ON session_pinned_docs(updated_at_ms) WHERE status = 'unpinned' AND NOT promoted_to_sidebar;

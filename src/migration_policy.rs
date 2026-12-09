@@ -60,7 +60,7 @@ const PUBLISHED_POSTGRES_MIGRATIONS: &[(&str, &str)] = &[
     ),
     (
         "0118_session_pinned_docs.sql",
-        "613610b69b607614349e254e5dd0d750ef2bbec3c9d31a315c6a7213b14cfc41",
+        "ac4e61ce9d2c1d6d7ab73cac790f5799aae0ce4ed681b5aa043682336895d62a",
     ),
     (
         "0117_session_active_spec.sql",
@@ -402,7 +402,7 @@ const PUBLISHED_SQLITE_MIGRATIONS: &[(&str, &str)] = &[
     ),
     (
         "0093_session_pinned_docs.sql",
-        "9969a31612fefa76c3635239469d6fd90305ad33b504b9b6fd6bd21eccda71eb",
+        "cd6b9fc83c4356e2b5d51549dbfa084aa5105ee7b079d4725fd3f924786f706f",
     ),
     (
         "0092_session_active_spec.sql",

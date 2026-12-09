@@ -995,10 +995,103 @@ parity_tests!(
     sqlite_pinned_docs_session_purge,
     postgres_pinned_docs_session_purge
 );
+async fn promoted_survival_and_detached_demotion_contract(store: &Store) {
+    // Promoted sidebar docs survive the 7-day unpinned retention sweep (both
+    // while attached to a live session and after session purge detaches them),
+    // keeping both current and previous snapshots intact.
+    let doc = pin(store, OWNER_A, SESSION_A, "sidebar v1", NOW).await;
+    let doc = refresh(store, OWNER_A, &doc.id, "sidebar v2", NOW + 1).await;
+    let doc = patch(
+        store,
+        OWNER_A,
+        &doc.id,
+        &PinnedDocPlacementUpdate {
+            promoted_to_sidebar: Some(true),
+            sidebar_folder_id: Some("folder-keep".into()),
+            ..Default::default()
+        },
+        NOW + 2,
+    )
+    .await;
+    let doc = unpin(store, OWNER_A, &doc.id, NOW + 3).await;
+    let after_retention = NOW + UNPINNED_RETENTION_MS + 10_000;
+    assert_eq!(
+        store
+            .purge_expired_unpinned_docs(after_retention)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(read_doc(store, OWNER_A, &doc.id).await, doc);
+    assert_eq!(
+        snapshot(store, OWNER_A, &doc.snapshot_sha)
+            .await
+            .content_bytes,
+        b"sidebar v2"
+    );
+    assert_eq!(
+        snapshot(
+            store,
+            OWNER_A,
+            doc.previous_snapshot_sha.as_deref().unwrap()
+        )
+        .await
+        .content_bytes,
+        b"sidebar v1"
+    );
+
+    // Purging the originating session detaches the promoted doc; a subsequent
+    // unpinned retention sweep still preserves it and its snapshots.
+    store.delete_session(SESSION_A).await.unwrap();
+    assert_eq!(store.purge_deleted(-1).await.unwrap(), 1);
+    let detached = read_doc(store, OWNER_A, &doc.id).await;
+    assert_eq!(detached.session_id, None);
+    assert!(detached.promoted_to_sidebar);
+    assert_eq!(
+        store
+            .purge_expired_unpinned_docs(detached.updated_at_ms + UNPINNED_RETENTION_MS + 10_000)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(read_doc(store, OWNER_A, &doc.id).await, detached);
+    assert_eq!(
+        snapshot(store, OWNER_A, &detached.snapshot_sha)
+            .await
+            .content_bytes,
+        b"sidebar v2"
+    );
+
+    // Demoting a detached doc from the sidebar would orphan it; reject with
+    // PinnedDocError::Detached under the owner lock so it stays reachable.
+    let err = store
+        .update_pinned_doc_placement(
+            OWNER_A,
+            &doc.id,
+            &PinnedDocPlacementUpdate {
+                promoted_to_sidebar: Some(false),
+                ..Default::default()
+            },
+            detached.updated_at_ms + 1,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.downcast_ref::<PinnedDocError>(),
+        Some(&PinnedDocError::Detached)
+    );
+    assert!(read_doc(store, OWNER_A, &doc.id).await.promoted_to_sidebar);
+}
+
 parity_tests!(
     atomic_gc_contract,
     sqlite_pinned_docs_atomic_gc,
     postgres_pinned_docs_atomic_gc
+);
+parity_tests!(
+    promoted_survival_and_detached_demotion_contract,
+    sqlite_pinned_docs_promoted_survival_and_detached_demotion,
+    postgres_pinned_docs_promoted_survival_and_detached_demotion
 );
 
 #[tokio::test]
