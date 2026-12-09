@@ -1,9 +1,4 @@
-import {
-  ChevronRightRounded,
-  DescriptionOutlined,
-  RefreshRounded,
-  ReportProblemOutlined,
-} from "@mui/icons-material";
+import { ChevronRightRounded, RefreshRounded, ReportProblemOutlined } from "@mui/icons-material";
 import { Box, ButtonBase } from "@mui/material";
 import { useContext, useId, useState, type ReactNode } from "react";
 import { isTransientFailure } from "../../networkRecovery";
@@ -22,7 +17,6 @@ import {
   usageLimits,
   usagePluginId,
 } from "../../usageLimits";
-import { UsageLogs } from "../../UsageLogs";
 import { usageBalanceForAccount } from "../../usageWidget";
 import { receivedUsageFreshness } from "../../usage/usageRecovery";
 import { useInfoContentController } from "../../usage/useInfoSheetController";
@@ -34,7 +28,6 @@ import {
 } from "../DesktopSettingsPrimitives";
 import { Action, Keycap, Notice, Stack, StatusGlyph, Text, useUiTokens } from "../../ui/primitives";
 import { UI_ICON, UI_RADIUS, UI_TYPE, UI_WEIGHT, uiSize } from "../../ui/tokens/designTokens";
-import { SettingsCard } from "./SettingsCard";
 import { UsageQuotaAccountActions } from "./UsageQuotaAccountActions";
 import { matchingSettingsRows, usageSettingsAccountRows } from "./settingsSearch";
 
@@ -532,7 +525,7 @@ function RefreshUsageRow({ usage }: { usage: UsageController }) {
   );
 }
 
-export function UsageQuotasSection({ logs }: { logs: boolean }) {
+export function UsageQuotasSection() {
   const { accounts, usage, issues, retryReads } = useInfoContentController();
   const scope = useContext(SettingsSearchScope);
   const registry = accounts.data?.registry.accounts ?? [];
@@ -606,16 +599,6 @@ export function UsageQuotasSection({ logs }: { logs: boolean }) {
         </Text>
       )}
       <RefreshUsageRow usage={usage} />
-      <SettingsCard
-        key={logs ? "logs-open" : "logs-closed"}
-        title="Usage logs"
-        shortcut="O"
-        description="Historical usage records"
-        icon={<DescriptionOutlined />}
-        initiallyOpen={logs}
-      >
-        <UsageLogs dense />
-      </SettingsCard>
     </Box>
   );
 }

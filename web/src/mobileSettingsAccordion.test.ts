@@ -13,17 +13,16 @@ test("mobile Settings uses an index and one lightweight detail route", () => {
   assert(appSource.includes("<MobileSettingsNavigation"));
   assert(appSource.includes("hideMobileTitle={!desktop}"));
   assert(
-    /data-mobile-settings-level=\{\s*mobileSettingsSection === null\s*\? "index"\s*: "detail"\s*\}/u
-      .test(appSource),
+    /data-mobile-settings-level=\{\s*mobileSettingsSection === null\s*\? "index"\s*: "detail"\s*\}/u.test(
+      appSource,
+    ),
   );
   assert(appSource.includes("changeMobileSettingsSection"));
   assert(appSource.includes("MOBILE_SETTINGS_HEAVY_CONTENT_DELAY_MS = 180"));
   assert(appSource.includes('id === "machines" || id === "providers"'));
   assert(appSource.includes("contentReady"));
   assert(appSource.includes("mobile-settings-content-enter 100ms"));
-  assert(
-    appSource.includes("settingsListScrollRef.current = surface.scrollTop"),
-  );
+  assert(appSource.includes("settingsListScrollRef.current = surface.scrollTop"));
   assert(appSource.includes("mobile-settings-route-enter 140ms"));
   assert(appSource.includes('willChange: "transform, opacity"'));
   assert(appSource.includes("prefers-reduced-motion: reduce"));
@@ -32,9 +31,7 @@ test("mobile Settings uses an index and one lightweight detail route", () => {
   assert(appSource.includes("data-mobile-settings-navigation"));
   assert(appSource.includes("KEYBOARD_INSET_CHANGED_EVENT"));
   assert(appSource.includes("settingsFocusRevealDelta("));
-  assert(
-    appSource.includes('viewport?.addEventListener("resize", scheduleReveal)'),
-  );
+  assert(appSource.includes('viewport?.addEventListener("resize", scheduleReveal)'));
   assert(appSource.includes("<ArrowBackIosNew"));
   assert(appSource.includes("changeMobileSettingsSection(null)"));
   assertEquals(appSource.includes("<Accordion"), false);
@@ -42,7 +39,18 @@ test("mobile Settings uses an index and one lightweight detail route", () => {
   assert(appSource.includes("<NotificationSettingsContent embedded"));
   assert(/<ProvidersContent\s+embedded/u.test(appSource));
   assert(appSource.includes("<MachinesContent embedded"));
-  assert(appSource.includes("<UsageLogs dense"));
+  assert(
+    /<MobileSettingsRoute\s+id="observability"\s+title="Observability & Performance"[\s\S]*?<ObservabilityDashboard compact \/>/u.test(
+      appSource,
+    ),
+  );
+  assert(
+    /mobileSettingsSection === "logs"[\s\S]*?id="logs"[\s\S]*?<ObservabilityDashboard compact initialTab="logs" \/>/u.test(
+      appSource,
+    ),
+  );
+  assert(!appSource.includes("<UsageLogs"));
+
   assert(appSource.includes("ProductDevicesPanel"));
   assert(appSource.includes("ProductSessionCapacityPanel"));
   assertEquals(appSource.includes("ProductTokensPanel"), false);
@@ -60,7 +68,8 @@ test("mobile Account keeps its independent cards visibly separated", () => {
   assert(routeEnd > routeStart);
   const accountRoute = appSource.slice(routeStart, routeEnd);
   assert(
-    /<Stack data-mobile-account-sections spacing=\{2\}>[\s\S]*<ProductSessionCapacityPanel \/>[\s\S]*<ProductAccountSecurity \/>[\s\S]*<ProductDevicesPanel hideWhenEmpty \/>[\s\S]*<ProductAccountMenu \/>[\s\S]*<\/Stack>/u
-      .test(accountRoute),
+    /<Stack data-mobile-account-sections spacing=\{2\}>[\s\S]*<ProductSessionCapacityPanel \/>[\s\S]*<ProductAccountSecurity \/>[\s\S]*<ProductDevicesPanel hideWhenEmpty \/>[\s\S]*<ProductAccountMenu \/>[\s\S]*<\/Stack>/u.test(
+      accountRoute,
+    ),
   );
 });

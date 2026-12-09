@@ -35,6 +35,7 @@ export const SETTINGS_V4_SECTIONS = [
   "Providers & Accounts",
   "Machines & Placement",
   "Usage & Quotas",
+  "Observability & Performance",
   "Account, Security & Diagnostics",
 ] as const;
 
@@ -51,10 +52,11 @@ export function settingsV4Section(tab: ControlCenterTab, focus: "agent" | "code"
     case "machines":
       return 5;
     case "info":
-    case "logs":
       return 6;
+    case "logs":
+      return 7;
     case "account":
     case "experiments":
-      return 7;
+      return 8;
   }
 }

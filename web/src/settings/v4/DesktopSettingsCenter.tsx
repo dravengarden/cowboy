@@ -3,6 +3,7 @@ import {
   DataUsageOutlined,
   ExtensionOutlined,
   KeyboardOutlined,
+  MonitorHeartOutlined,
   NotificationsOutlined,
   PaletteOutlined,
   SearchRounded,
@@ -63,6 +64,7 @@ import {
   AgentsSkills,
   MachinesPlacement,
   Notifications,
+  ObservabilityPerformance,
   UsageQuotas,
 } from "./OperationalSections";
 import { Section5ProvidersAccounts } from "./Section5ProvidersAccounts";
@@ -74,7 +76,8 @@ const sectionMeta = [
   { icon: SmartToyOutlined, description: "Skills, agent tools, context and review routing" },
   { icon: ExtensionOutlined, description: "Provider sign-in, releases and installations" },
   { icon: ComputerOutlined, description: "Inventory, rollout and default placement" },
-  { icon: DataUsageOutlined, description: "Provider usage, quota windows, cache and logs" },
+  { icon: DataUsageOutlined, description: "Provider usage, quota windows and cache" },
+  { icon: MonitorHeartOutlined, description: "Read-only performance, bugs, logs and Clio health" },
   {
     icon: SecurityOutlined,
     description: "Identity, session protection, devices and Service diagnostics",
@@ -313,7 +316,7 @@ function SettingsHelp({ onClose }: { onClose: () => void }) {
     true,
   );
   const rows = [
-    ["1–8", "Section"],
+    [`1–${SETTINGS_V4_SECTIONS.length}`, "Section"],
     ["[ ]", "Previous / next section"],
     ["/", "Search all settings"],
     ["n N", "Next / previous match"],
@@ -420,8 +423,12 @@ function SettingsPanel(props: CenterProps & { section: number }) {
     case 5:
       return <MachinesPlacement />;
     case 6:
-      return <UsageQuotas logs={initialTab === "logs"} />;
+      return <UsageQuotas />;
     case 7:
+      return (
+        <ObservabilityPerformance initialTab={initialTab === "logs" ? "logs" : "performance"} />
+      );
+    case 8:
       return <AccountDiagnostics experiments={initialTab === "experiments"} />;
     default:
       return null;
@@ -483,7 +490,7 @@ function settingsStatusHints(focus: ModalCockpitFocus, query: string, breadcrumb
   return [
     ...(focus.pane === "navigation"
       ? [
-          { keys: "1–8", label: "Section" },
+          { keys: `1–${SETTINGS_V4_SECTIONS.length}`, label: "Section" },
           { keys: "j/k", label: "Move" },
           { keys: "↵", label: "Open" },
         ]
@@ -551,7 +558,7 @@ function SettingsContentPane({
       >
         <Box
           sx={{
-            maxWidth: uiSize(760),
+            maxWidth: uiSize(section === 7 ? 1040 : 760),
             mx: "auto",
             px: uiSize(18),
             pb: uiSize(24),

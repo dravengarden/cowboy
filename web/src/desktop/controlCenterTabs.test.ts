@@ -68,7 +68,7 @@ test("control center bracket navigation wraps across tabs", () => {
   assertEquals(adjacentControlCenterTab("account", -1), "logs");
 });
 
-test("desktop settings center renders the v4 8-section workbench while keeping mobile routes", () => {
+test("desktop settings center renders the v4 9-section workbench while keeping mobile routes", () => {
   assertEquals(
     [...SETTINGS_V4_SECTIONS],
     [
@@ -79,6 +79,7 @@ test("desktop settings center renders the v4 8-section workbench while keeping m
       "Providers & Accounts",
       "Machines & Placement",
       "Usage & Quotas",
+      "Observability & Performance",
       "Account, Security & Diagnostics",
     ],
   );
@@ -89,9 +90,9 @@ test("desktop settings center renders the v4 8-section workbench while keeping m
   assertEquals(settingsV4Section("providers", "agent"), 4);
   assertEquals(settingsV4Section("machines", "agent"), 5);
   assertEquals(settingsV4Section("info", "agent"), 6);
-  assertEquals(settingsV4Section("logs", "agent"), 6);
-  assertEquals(settingsV4Section("account", "agent"), 7);
-  assertEquals(settingsV4Section("experiments", "agent"), 7);
+  assertEquals(settingsV4Section("logs", "agent"), 7);
+  assertEquals(settingsV4Section("account", "agent"), 8);
+  assertEquals(settingsV4Section("experiments", "agent"), 8);
 
   assertEquals(appSource.includes("<DesktopSettingsCenter"), true);
   assertEquals(appSource.includes("<MobileSettingsRoutesView"), true);
@@ -152,6 +153,20 @@ test("desktop v4 settings center routes Providers & Account sections and connect
     true,
   );
   assertEquals(operationalSectionsSource.includes("<Section8Account />"), true);
+  assertEquals(
+    settingsCenterSource.includes('initialTab={initialTab === "logs" ? "logs" : "performance"}'),
+    true,
+  );
+  assertEquals(operationalSectionsSource.includes("<ObservabilityDashboard"), true);
+  for (const panel of [
+    "ExperimentsPanel",
+    "SessionMaintenancePanel",
+    "TelemetryBindingPanel",
+    "CodeBufferCleanupPanel",
+    "CodeBufferSynchronizationPanel",
+    "CodeBufferNavigationPanel",
+  ])
+    assertEquals(operationalSectionsSource.includes(`<${panel}`), true, panel);
 
   assertEquals(section5Source.includes("<SettingsCard"), true);
   assertEquals(section5Source.includes("<ProviderAuthenticationManagement"), true);
