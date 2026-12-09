@@ -25,9 +25,12 @@ import {
   resetProviderCatalog,
 } from "./providerCatalogRegistry";
 import type { Envelope, SessionMeta, Status } from "./protocol";
+import { createPerformanceMonitor } from "./services/performanceMonitor";
+import { ServicesProvider } from "./services/context";
+import { saveTranscriptViewport } from "./transcriptViewportStore";
 import { newFromFetch, newFromMachine, openNewFrom } from "./desktopPerfNewFrom";
 
-const SESSIONS = 250;
+const SESSIONS = new URLSearchParams(location.search).get("sessions") === "500" ? 500 : 250;
 const BUSY = 8;
 // Headless Chrome may report no fine pointer, which selects the touch editor.
 const desktopProfile: SurfaceProfile = {
@@ -153,6 +156,7 @@ interface PerfApi {
       longTaskMs: number;
       maxFrameMs: number;
       p95FrameMs: number;
+      missedVsyncs: number;
       durationMs: number;
     }
   >;
@@ -257,11 +261,73 @@ async function loadFixtureBootstraps(): Promise<Record<string, unknown[]>> {
   return realBootstraps;
 }
 
-export async function runDesktopPerfFixture(): Promise<string[]> {
-  const realBootstraps = await loadFixtureBootstraps();
-  const realIds = Object.keys(realBootstraps);
+async function activateFixtureRow(container: HTMLElement, target: HTMLElement) {
+  target.click();
+  await until(() => hasTranscript(container, target.dataset.desktopItem!), "switch transcript");
+  await delay(200);
+}
+
+async function warmSwitches(container: HTMLElement) {
+  for (const target of sessionRows(container).slice(0, 4)) {
+    await activateFixtureRow(container, target);
+  }
+}
+
+async function switchCohorts(
+  container: HTMLElement,
+  monitor: ReturnType<typeof createPerformanceMonitor>,
+  trial: number,
+) {
+  const rows = sessionRows(container);
+  const warm = rows.slice(0, 4);
+  const network = rows.slice(20 + trial * 4, 24 + trial * 4);
+  monitor.drain();
+  for (const target of [...warm, ...network]) {
+    await activateFixtureRow(container, target);
+  }
+  return monitor.drain().samples
+    .filter((sample) => sample.operation === "session.switch" && sample.outcome === "completed")
+    .map((sample) => ({
+      source: sample.source,
+      shell: sample.milestones.transcript_shell_committed,
+      first_screen: sample.milestones.first_screen_rows_committed === undefined
+        ? undefined
+        : Math.max(0, sample.milestones.first_screen_rows_committed - (sample.source === "network" ? 30 : 0)),
+    }));
+}
+
+async function restoreDeadlock(container: HTMLElement, trial: number) {
+  const target = sessionRows(container).at(-1 - trial)!;
+  const sessionId = target.dataset.desktopItem!;
+  saveTranscriptViewport({
+    sessionId, mode: "history", pageId: null,
+    anchorKey: "missing-fixture-anchor", anchorOffset: 0,
+    scrollOffset: -100000, following: false,
+  });
+  const began = performance.now();
+  target.click();
+  await until(() => hasTranscript(container, sessionId), "restored transcript");
+  await until(() => !container.querySelector('[aria-label="Restoring conversation position"]'), "restore mask", 3000);
+  const maskClearMs = performance.now() - began;
+  const scroller = container.querySelector<HTMLElement>("[data-desktop-transcript-scroller]");
+  if (!scroller) throw new Error("missing restored scroller");
+  const clamped = -Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+  return { maskClearMs, driftPx: Math.abs(scroller.scrollTop - Math.max(clamped, -100000)) };
+}
+
+function fixtureFolders(sessions: SessionMeta[]) {
+  const folders = ["one", "two", "three"].map((id, position) => ({
+    id, name: id, position, parent: null, project: null,
+  }));
+  const placement = Object.fromEntries(sessions.slice(0, 280).map(
+    (session, i) => [session.id, folders[i < 120 ? 0 : i < 200 ? 1 : 2]!.id],
+  ));
+  return { folders, placement };
+}
+
+function fixtureSessions(realIds: string[]): SessionMeta[] {
   const now = Date.now();
-  const sessions: SessionMeta[] = Array.from({ length: SESSIONS }, (_, i) => {
+  return Array.from({ length: SESSIONS }, (_, i) => {
     const id = realIds[i] ?? `perf-${String(i).padStart(3, "0")}`;
     const status: Status = i < BUSY
       ? "busy"
@@ -284,6 +350,12 @@ export async function runDesktopPerfFixture(): Promise<string[]> {
       context_size: 200_000,
     } as SessionMeta;
   });
+}
+
+export async function runDesktopPerfFixture(): Promise<string[]> {
+  const realBootstraps = await loadFixtureBootstraps();
+  const realIds = Object.keys(realBootstraps);
+  const sessions = fixtureSessions(realIds);
   const timelines = new Map<string, Envelope[]>();
   const timelineOf = (id: string): Envelope[] => {
     let timeline = timelines.get(id);
@@ -295,6 +367,8 @@ export async function runDesktopPerfFixture(): Promise<string[]> {
   };
 
   const entry = perfProviderEntry();
+  const monitor = createPerformanceMonitor();
+  const folderState = fixtureFolders(sessions);
 
   class FixtureSocket {
     static current: FixtureSocket;
@@ -314,6 +388,7 @@ export async function runDesktopPerfFixture(): Promise<string[]> {
         this.onopen?.();
         this.publish({ type: "sessions", sessions });
         this.publish({ type: "machines", machines: [newFromMachine(entry, BUSY)] });
+        if (SESSIONS === 500) this.publish({ type: "sync_patch", state: "folders", version: 1, confirmed: [], resync: true, value: folderState });
         this.publish({ type: "bootstrap_complete" });
       }, 20);
     }
@@ -395,6 +470,7 @@ export async function runDesktopPerfFixture(): Promise<string[]> {
         <SurfaceScope profile={desktopProfile}>
           <ProductAuthGate>
             <FrontendPerformancePilot surface="desktop" scheduleCheck={capture.scheduleCheck}>
+              <ServicesProvider services={SESSIONS === 500 ? { performanceMonitor: monitor } : {}}>
               <DesktopWorkspaceProvider>
               <DesktopCommandProvider>
                 <App
@@ -406,6 +482,7 @@ export async function runDesktopPerfFixture(): Promise<string[]> {
                 />
               </DesktopCommandProvider>
               </DesktopWorkspaceProvider>
+              </ServicesProvider>
             </FrontendPerformancePilot>
           </ProductAuthGate>
         </SurfaceScope>
@@ -450,6 +527,7 @@ export async function runDesktopPerfFixture(): Promise<string[]> {
       longTaskMs: longTasks.reduce((sum, task) => sum + task.duration, 0),
       maxFrameMs: sorted.at(-1) ?? 0,
       p95FrameMs: sorted[Math.floor(sorted.length * 0.95)] ?? 0,
+      missedVsyncs: frames.reduce((sum, gap) => sum + Math.max(0, Math.round(gap / 16.67) - 1), 0),
     };
   };
 
@@ -566,7 +644,12 @@ export async function runDesktopPerfFixture(): Promise<string[]> {
     measure,
   };
   Object.assign(globalThis, {
-    cowboyPerf: api,
+    cowboyPerf: {
+      ...api,
+      warmSwitches: () => warmSwitches(container),
+      switchCohorts: (trial: number) => switchCohorts(container, monitor, trial),
+      restoreDeadlock: (trial: number) => restoreDeadlock(container, trial),
+    },
     cowboyPerfFetches: fetchCounts,
   });
   return ["Desktop perf fixture mounted"];

@@ -102,7 +102,7 @@ test("machine replica retains the picker visibility projection and accepts older
   }
 });
 
-test("replica coalesces bursts into one write and lands immediate checkpoints", async () => {
+test("[PERF-CI-13] replica coalesces bursts into one write and lands immediate checkpoints", async () => {
   const db = memoryDatabase();
   let clock = 1000;
   const replica = createReplica(db, { now: () => clock, debounceMs: 1, maxWaitMs: 10 });

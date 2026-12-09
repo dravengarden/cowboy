@@ -23,7 +23,7 @@ function sortable(draggingId: string | null, shifted: string[] = []): Sortable {
   } as Sortable;
 }
 
-test("unrelated sessions, callbacks and Order mode do not invalidate folder chrome", () => {
+test("[PERF-CI-02] [PERF-CI-03] unrelated sessions, callbacks and Order mode do not invalidate folder chrome", () => {
   const row: FolderRow = {
     kind: "folder",
     folder: { id: "f", name: "Folder", project: null, parent: null, position: 0 },
@@ -64,7 +64,7 @@ test("unrelated sessions, callbacks and Order mode do not invalidate folder chro
   );
 });
 
-test("only the lifted row and changed gap offsets invalidate Desktop session drag deps", () => {
+test("[PERF-CI-02] only the lifted row and changed gap offsets invalidate Desktop session drag deps", () => {
   const base = { desktop: true, sortable: sortable(null), dropFolderName: null };
   const drag = { ...base, sortable: sortable("lifted", ["crossed"]), dropFolderName: "Folder" };
   const further = { ...drag, sortable: sortable("lifted", ["crossed", "next"]) };
@@ -96,7 +96,7 @@ test("only the lifted row and changed gap offsets invalidate Desktop session dra
   );
 });
 
-test("ordinary switches and Order mode only invalidate the two selected rows in a 524-row list", () => {
+test("[PERF-CI-01] [PERF-CI-02] ordinary switches and Order mode only invalidate the two selected rows in a 524-row list", () => {
   const ctx = {
     desktop: true,
     activeId: "s0",

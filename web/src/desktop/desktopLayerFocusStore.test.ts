@@ -265,7 +265,7 @@ test("covered workspace caps dim even when global, while armed leader slots reta
 });
 
 // Exercise the observer's decision ports without installing a fake browser.
-test("paint projection consumes only its own style records, not queued layer changes", () => {
+test("[PERF-CI-09] paint projection consumes only its own style records, not queued layer changes", () => {
   const host = {} as HTMLElement;
   const root = {} as HTMLElement;
   const record = (target: Element, attributeName: string) =>
@@ -282,7 +282,7 @@ test("paint projection consumes only its own style records, not queued layer cha
   assert.equal(pending[1], subsequent);
 });
 
-test("root scroll-lock and theme mutations do not invalidate an open layer", () => {
+test("[PERF-CI-09] root scroll-lock and theme mutations do not invalidate an open layer", () => {
   const layer = { matches: () => true } as unknown as Element;
   const ancestor = {
     matches: () => false,

@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { HintTooltip } from "../../HintTooltip";
 import { resolveLayerTTitle } from "./LayerTTooltip";
 
-test("resting lazy hint does not allocate the tooltip widget or alter anchor name", () => {
+test("[PERF-CI-04] resting lazy hint does not allocate the tooltip widget or alter anchor name", () => {
   let calls = 0;
   const anchor = createElement("button", { "aria-label": "Session" }, "Open");
   const html = renderToStaticMarkup(

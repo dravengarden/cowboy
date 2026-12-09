@@ -984,6 +984,11 @@ structure-check:
     bun x --no-install biome format tools/check-ui-boundaries.ts tools/check-ui-boundaries_test.ts
     bun test ./tools/check-ui-boundaries_test.ts
     bun tools/check-ui-boundaries.ts
+    just perf-antipattern-check
+    bun test tools/check-perf-antipatterns_test.ts tools/frontend-performance-contracts.test.ts
+
+perf-antipattern-check:
+    bun tools/check-perf-antipatterns.ts
 
 # The Machine and code-adapter packages compile hand-listed source closures
 # (machine-src, code-adapter-src in flake.nix), which a full-checkout cargo run

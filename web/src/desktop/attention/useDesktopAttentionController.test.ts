@@ -7,7 +7,7 @@ import {
   type DesktopAttentionOptions,
 } from "./useDesktopAttentionController";
 
-test("attention context is stable on unrelated renders but changes with navigation capability", () => {
+test("[PERF-CI-05] attention context is stable on unrelated renders but changes with navigation capability", () => {
   const visiblePanes: DesktopAttentionOptions["visiblePanes"] = [{ sessionId: "s", paneId: 1 }];
   const navigation = {
     location: null,

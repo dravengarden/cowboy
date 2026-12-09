@@ -10,7 +10,7 @@ import { useStageResilience } from "./useStageResilience";
 
 // Render-phase state updates exercise React's real memo cache without a fake
 // hook dispatcher or DOM. The browser fixture covers committed effects.
-test("cockpit controllers retain their context values across unrelated renders", () => {
+test("[PERF-CI-05] cockpit controllers retain their context values across unrelated renders", () => {
   const root = {
     id: "stage-memo-test",
     title: "Stage memo test",

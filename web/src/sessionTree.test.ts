@@ -418,7 +418,7 @@ test("folding reveals active children and keeps their folder activity", () => {
   assertEquals(expanded.rows.find((row) => row.kind === "folder")?.activity.working, 1);
 });
 
-test("ordinary session switches have the same tree memo key, folded children do not", () => {
+test("[PERF-CI-01] ordinary session switches have the same tree memo key, folded children do not", () => {
   const parentOf = new Map([
     ["child", "parent"],
     ["another-child", "parent"],
