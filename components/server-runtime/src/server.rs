@@ -1413,6 +1413,9 @@ pub use static_web::*;
 pub mod observability_api;
 pub use observability_api::*;
 
+pub mod upgrade_api;
+pub use upgrade_api::*;
+
 pub mod plugin_api;
 pub use plugin_api::*;
 

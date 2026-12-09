@@ -213,6 +213,38 @@ async fn install(
     .await
 }
 
+async fn reconcile_component(
+    State(state): State<Arc<AppState>>,
+    Path(machine): Path<String>,
+    Extension(grant): Extension<Arc<Grant>>,
+    Json(component): Json<crate::machine_protocol::ComponentId>,
+) -> Response {
+    let approval = match operator_approval::OperatorApproval::capture_host(&state.service_id, grant)
+    {
+        Ok(approval) => approval,
+        Err(status) => return status.into_response(),
+    };
+    tracing::info!(actor = ?approval.actor(), %machine, ?component,
+        "local Operator requested signed component reconciliation");
+    api_machine_reconcile_one(State(state), Path(machine), Json(component)).await
+}
+
+async fn update_npm_component(
+    State(state): State<Arc<AppState>>,
+    Path(machine): Path<String>,
+    Extension(grant): Extension<Arc<Grant>>,
+    Json(component): Json<crate::machine_protocol::ComponentId>,
+) -> Response {
+    let approval = match operator_approval::OperatorApproval::capture_host(&state.service_id, grant)
+    {
+        Ok(approval) => approval,
+        Err(status) => return status.into_response(),
+    };
+    tracing::info!(actor = ?approval.actor(), %machine, ?component,
+        "local Operator requested npm component update");
+    api_machine_update_npm(State(state), Path(machine), Json(component)).await
+}
+
 async fn project_request(
     State(state): State<Arc<AppState>>,
     Path(machine): Path<String>,
@@ -373,7 +405,29 @@ pub fn start(data_dir: &std::path::Path, state: Arc<AppState>) -> anyhow::Result
         live: Arc::clone(&live),
     };
     let mut shutdown = state.shutdown.clone();
-    let app = Router::new()
+    let app = router(state, boundary);
+    let stopping = Arc::clone(&live);
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let task = tokio::spawn(async move {
+        let _owner = owner;
+        axum::serve(listener, app.into_make_service_with_connect_info::<Peer>())
+            .with_graceful_shutdown(async move {
+                if !*shutdown.borrow() {
+                    tokio::select! { _ = shutdown.changed() => {}, _ = stopped => {} }
+                }
+                stopping.store(false, Ordering::Release);
+            })
+            .await
+    });
+    Ok(Server {
+        task: Some(task),
+        stop: Some(stop),
+        live,
+    })
+}
+
+fn router(state: Arc<AppState>, boundary: Boundary) -> Router {
+    Router::new()
         .route("/v1/status", get(status))
         .route("/v1/sessions", get(sessions))
         .route(
@@ -394,6 +448,14 @@ pub fn start(data_dir: &std::path::Path, state: Arc<AppState>) -> anyhow::Result
             get(api_machine_durable_state),
         )
         .route("/v1/machines/{id}/refresh", post(api_machine_refresh))
+        .route(
+            "/v1/machines/{id}/components/reconcile-one",
+            post(reconcile_component),
+        )
+        .route(
+            "/v1/machines/{id}/components/update-npm",
+            post(update_npm_component),
+        )
         .route("/v1/project-policies", get(projects::policies))
         .route("/v1/project-placements", get(projects::placements))
         .route(
@@ -442,25 +504,7 @@ pub fn start(data_dir: &std::path::Path, state: Arc<AppState>) -> anyhow::Result
         .route("/v1/usage/{provider}", post(api_usage_provider_refresh))
         .with_state(state)
         .layer(DefaultBodyLimit::max(4096))
-        .layer(middleware::from_fn_with_state(boundary, authenticate));
-    let stopping = Arc::clone(&live);
-    let (stop, stopped) = tokio::sync::oneshot::channel();
-    let task = tokio::spawn(async move {
-        let _owner = owner;
-        axum::serve(listener, app.into_make_service_with_connect_info::<Peer>())
-            .with_graceful_shutdown(async move {
-                if !*shutdown.borrow() {
-                    tokio::select! { _ = shutdown.changed() => {}, _ = stopped => {} }
-                }
-                stopping.store(false, Ordering::Release);
-            })
-            .await
-    });
-    Ok(Server {
-        task: Some(task),
-        stop: Some(stop),
-        live,
-    })
+        .layer(middleware::from_fn_with_state(boundary, authenticate))
 }
 
 fn bind_socket(
@@ -520,3 +564,149 @@ impl Drop for Server {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod component_endpoint_tests {
+    use super::*;
+    use crate::machine_protocol::{ComponentId, ComponentKind, MachineCommand, MachineEvent};
+    use serde_json::{Value, json};
+    use std::io::Write as _;
+
+    #[tokio::test]
+    async fn unix_component_endpoints_require_host_grant_and_return_controller_receipts() {
+        let mut fixture = super::super::peer_notices::tests::fixture().await;
+        let root = tempfile::tempdir().unwrap();
+        // A fixture manifest only. The actual Machine would independently
+        // verify the signed bytes; the test observes the exact typed command.
+        let path = root.path().join("desired-components.json");
+        std::fs::write(&path, json!([{
+            "id":{"kind":"zed_adapter","slot":"fixture"},"version":"1.0.0","generation":"fixture",
+            "artifact_url":"https://example.invalid/fixture","digest":"a".repeat(64),"signature":"fixture-signature"
+        }]).to_string()).unwrap();
+        Arc::get_mut(&mut fixture.state)
+            .unwrap()
+            .desired_machine_components = Arc::new(
+            crate::machine_convergence::DesiredComponentSource::load(Some(&path), 1).unwrap(),
+        );
+        let state = fixture.state.clone();
+        let (tx, mut commands) = mpsc::unbounded_channel();
+        let token = state.machine_control.install(
+            "ovh".into(),
+            "test-epoch".into(),
+            false,
+            crate::machine_protocol::MACHINE_PROTOCOL_VERSION,
+            tx,
+        );
+
+        let directory = directory(root.path()).unwrap();
+        let socket = directory.join(SOCKET_NAME);
+        let listener = UnixListener::bind(&socket).unwrap();
+        let app = router(
+            state.clone(),
+            Boundary {
+                directory: directory.clone(),
+                live: Arc::new(AtomicBool::new(true)),
+            },
+        );
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app.into_make_service_with_connect_info::<Peer>())
+                .await
+                .unwrap();
+        });
+        let client = reqwest::Client::builder()
+            .unix_socket(socket)
+            .no_proxy()
+            .build()
+            .unwrap();
+        let request = |verb: &str| {
+            client
+                .post(format!(
+                    "http://localhost/v1/machines/ovh/components/{verb}"
+                ))
+                .json(&json!({"kind":"zed_adapter","slot":"fixture"}))
+        };
+        for verb in ["reconcile-one", "update-npm"] {
+            assert_eq!(
+                request(verb).send().await.unwrap().status(),
+                StatusCode::FORBIDDEN
+            );
+        }
+        assert!(commands.try_recv().is_err());
+        let grant_file = directory.join("grant.json");
+        private_file(&grant_file, true)
+            .unwrap()
+            .write_all(
+                json!({"schema":1,"generation":"a".repeat(64)})
+                    .to_string()
+                    .as_bytes(),
+            )
+            .unwrap();
+        for verb in ["reconcile-one", "update-npm"] {
+            let (response, sent_id) = tokio::join!(request(verb).send(), async {
+                let sent = tokio::time::timeout(std::time::Duration::from_secs(5), commands.recv())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let expected = ComponentId {
+                    kind: ComponentKind::ZedAdapter,
+                    slot: "fixture".into(),
+                };
+                let request_id = match sent {
+                    MachineCommand::Reconcile {
+                        request_id,
+                        components,
+                    } if verb == "reconcile-one" => {
+                        assert_eq!(components.len(), 1);
+                        assert_eq!(components[0].id, expected);
+                        assert_eq!(components[0].digest, "a".repeat(64));
+                        request_id
+                    }
+                    MachineCommand::UpdateNpmComponent {
+                        request_id,
+                        component,
+                    } if verb == "update-npm" => {
+                        assert_eq!(component, expected);
+                        request_id
+                    }
+                    other => panic!("unexpected Machine command {other:?}"),
+                };
+                state.machine_control.record_remote(
+                    &token,
+                    MachineEvent::CommandResult {
+                        busy: None,
+                        request_id: request_id.clone(),
+                        accepted: true,
+                        detail: None,
+                    },
+                );
+                request_id
+            });
+            let response = response.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(
+                response.json::<Value>().await.unwrap()["request_id"],
+                sent_id
+            );
+        }
+        // Missing signed target must use the existing reconcile-one refusal.
+        assert_eq!(
+            client
+                .post("http://localhost/v1/machines/ovh/components/reconcile-one")
+                .json(&json!({"kind":"managed_node"}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        assert!(commands.try_recv().is_err());
+        std::fs::remove_file(grant_file).unwrap();
+        assert_eq!(
+            request("update-npm").send().await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+        assert!(commands.try_recv().is_err());
+        server.abort();
+        let _ = server.await;
+    }
+}

@@ -1,6 +1,7 @@
 //! Explicit, host-owned delegation for the Controller's private Unix endpoint.
 //! Possessing a repository checkout or sending an HTTP header grants no authority.
 
+use crate::machine_protocol::{ComponentId, ComponentKind};
 use anyhow::{Context as _, Result, bail, ensure};
 use clap::{Args, Subcommand};
 use serde::{Deserialize, Serialize};
@@ -303,6 +304,11 @@ enum OperatorCommand {
         #[arg(long)]
         machine: String,
     },
+    /// Maintain one exact host component on a Machine.
+    Component {
+        #[command(subcommand)]
+        command: ComponentCommand,
+    },
     /// Install an exact signed release through the durable Service/Machine transaction.
     #[command(alias = "upgrade")]
     Install {
@@ -379,6 +385,51 @@ enum OperatorCommand {
         #[arg(long, requires = "provider")]
         machine: Option<String>,
     },
+}
+
+#[derive(Subcommand)]
+enum ComponentCommand {
+    /// Reconcile one component to the Service's signed desired manifest.
+    Reconcile(ComponentArgs),
+    /// Update one npm-managed component through its existing Machine command.
+    UpdateNpm(ComponentArgs),
+}
+
+#[derive(Args)]
+struct ComponentArgs {
+    #[arg(long)]
+    machine: String,
+    #[arg(long, value_parser = parse_component_kind)]
+    kind: ComponentKind,
+    /// Provider ID or compatibility slot; omitted for singleton components.
+    #[arg(long, default_value = "")]
+    slot: String,
+}
+
+fn parse_component_kind(value: &str) -> Result<ComponentKind, String> {
+    serde_json::from_value(Value::String(value.to_owned())).map_err(|error| error.to_string())
+}
+
+impl ComponentCommand {
+    fn request(self) -> (Vec<String>, Value) {
+        let (action, args) = match self {
+            Self::Reconcile(args) => ("reconcile-one", args),
+            Self::UpdateNpm(args) => ("update-npm", args),
+        };
+        let component = ComponentId {
+            kind: args.kind,
+            slot: args.slot,
+        };
+        (
+            vec![
+                "machines".into(),
+                args.machine,
+                "components".into(),
+                action.into(),
+            ],
+            json!(component),
+        )
+    }
 }
 
 pub async fn run(args: OperatorArgs) -> Result<()> {
@@ -594,6 +645,10 @@ pub async fn run(args: OperatorArgs) -> Result<()> {
             None,
             None,
         ),
+        OperatorCommand::Component { command } => {
+            let (segments, body) = command.request();
+            (reqwest::Method::POST, segments, Some(body), None)
+        }
         OperatorCommand::Install {
             machine,
             plugin,
@@ -724,40 +779,9 @@ pub async fn run(args: OperatorArgs) -> Result<()> {
         | OperatorCommand::Sessions { .. }
         | OperatorCommand::SessionUpdate { .. } => unreachable!(),
     };
-    let mut url = reqwest::Url::parse("http://localhost/v1/")?;
-    {
-        let mut path = url
-            .path_segments_mut()
-            .map_err(|()| anyhow::anyhow!("invalid local endpoint"))?;
-        path.pop_if_empty();
-        for segment in segments {
-            path.push(&segment);
-        }
-    }
-    let mut request = client.request(method, url);
-    if let Some(body) = body {
-        request = request.json(&body);
-    }
-    let mut response = request.send().await.context(
-        "local Operator request failed; inspect the original operation before retrying a write",
-    )?;
-    let status = response.status();
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.context(
-        "local Operator response was interrupted; inspect the original operation before retrying a write",
-    )? {
-        ensure!(
-            bytes.len() + chunk.len() <= 4 * 1024 * 1024,
-            "local Operator response exceeds limit"
-        );
-        bytes.extend_from_slice(&chunk);
-    }
-    let data: Value = if bytes.is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_slice(&bytes)
-            .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()))
-    };
+    let segments = segments.iter().map(String::as_str).collect::<Vec<_>>();
+    let (status, data) = converge::read_json(&client, method, &segments, body).await?;
+    let status = reqwest::StatusCode::from_u16(status)?;
     println!(
         "{}",
         serde_json::to_string_pretty(
@@ -775,3 +799,74 @@ mod sessions;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod component_cli_tests {
+    use super::*;
+    use clap::Parser;
+
+    #[derive(Parser)]
+    struct Cli {
+        #[command(flatten)]
+        args: OperatorArgs,
+    }
+
+    #[test]
+    fn component_cli_constructs_exact_private_requests() {
+        for (verb, endpoint) in [("reconcile", "reconcile-one"), ("update-npm", "update-npm")] {
+            let cli = Cli::try_parse_from([
+                "operator",
+                "component",
+                verb,
+                "--machine",
+                "mac",
+                "--kind",
+                "zed_adapter",
+                "--slot",
+                "0.233.1",
+            ])
+            .unwrap();
+            let OperatorCommand::Component { command } = cli.args.command else {
+                panic!("component command");
+            };
+            let (path, body) = command.request();
+            assert_eq!(path, ["machines", "mac", "components", endpoint]);
+            assert_eq!(body, json!({"kind":"zed_adapter","slot":"0.233.1"}));
+
+            let cli = Cli::try_parse_from([
+                "operator",
+                "component",
+                verb,
+                "--machine",
+                "mac",
+                "--kind",
+                "managed_node",
+            ])
+            .unwrap();
+            let OperatorCommand::Component { command } = cli.args.command else {
+                panic!("component command");
+            };
+            assert_eq!(command.request().1, json!({"kind":"managed_node"}));
+
+            assert!(
+                Cli::try_parse_from(["operator", "component", verb, "--machine", "mac"]).is_err()
+            );
+            assert!(
+                Cli::try_parse_from(["operator", "component", verb, "--kind", "managed_node"])
+                    .is_err()
+            );
+            assert!(
+                Cli::try_parse_from([
+                    "operator",
+                    "component",
+                    verb,
+                    "--machine",
+                    "mac",
+                    "--kind",
+                    "shell"
+                ])
+                .is_err()
+            );
+        }
+    }
+}

@@ -16,6 +16,8 @@
 //! - repeated failure backs off and then stops, leaving a reported reason
 //!   rather than an endless retry against the same broken digest.
 
+pub mod plugin_plan;
+
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

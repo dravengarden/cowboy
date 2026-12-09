@@ -120,6 +120,18 @@ fn is_draft_or_folder_route(path: &str) -> bool {
         || path == "/api/trash/purge-plan"
 }
 
+fn operator_diagnostics(path: &str) -> bool {
+    matches!(
+        path,
+        "/api/metrics"
+            | "/api/logs"
+            | "/api/observability/incidents"
+            | "/api/observability/overview"
+            | "/api/observability/ui-anomalies"
+            | "/api/upgrades/overview"
+    ) || path.starts_with("/api/logs/")
+}
+
 pub fn classify_route(method: &Method, path: &str) -> RouteAuth {
     if public_route(path) {
         return RouteAuth::Public;
@@ -350,15 +362,7 @@ pub fn classify_route(method: &Method, path: &str) -> RouteAuth {
     if provider_auth_path(path) {
         return RouteAuth::ProductOperator;
     }
-    if matches!(
-        path,
-        "/api/metrics"
-            | "/api/logs"
-            | "/api/observability/incidents"
-            | "/api/observability/overview"
-            | "/api/observability/ui-anomalies"
-    ) || path.starts_with("/api/logs/")
-    {
+    if operator_diagnostics(path) {
         return RouteAuth::ProductOrAdminOperator;
     }
     if is_public_auth_path(path) {
@@ -987,12 +991,13 @@ mod observability_policy_tests {
     use super::*;
 
     #[tokio::test]
-    async fn clio_routes_require_product_or_admin_operator() {
+    async fn clio_and_upgrade_overview_routes_require_product_or_admin_operator() {
         use crate::admin::{AdminAccount, AdminIdentities, AdminRole, AdminSessionRecord};
         use crate::store::{ProductApiToken, ProductUser};
         let paths = [
             "/api/observability/overview",
             "/api/observability/ui-anomalies",
+            "/api/upgrades/overview",
         ];
         for path in paths {
             assert_eq!(
@@ -1073,6 +1078,7 @@ mod observability_policy_tests {
         let app = Router::new()
             .route(paths[0], get(|| async { StatusCode::OK }))
             .route(paths[1], get(|| async { StatusCode::OK }))
+            .route(paths[2], get(|| async { StatusCode::OK }))
             .layer(middleware::from_fn(
                 move |req: axum::extract::Request, next: Next| {
                     let hub = hub.clone();
