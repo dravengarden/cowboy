@@ -5,6 +5,7 @@ import type { ComposerEditorHandle } from "../../ComposerEditor";
 import { getDraft, setDraft } from "../../draftStore";
 import { imageTokensInText, type Attachment } from "../../attachments";
 import { prepareUserPrompt } from "../../composer/slashCommandIntent";
+import type { SessionMeta } from "../../protocol";
 import type { DeliveryTarget } from "../../currentTurnDelivery";
 import { cachedDeliveryOptions, readDeliveryOptionsRetrying } from "../../deliveryPolicy";
 import {
@@ -28,6 +29,8 @@ import {
   settleMountedDesktopPrompt,
 } from "./promptSendCapture";
 import { desktopCompositionActive } from "../commands/keyIntent";
+import { deliveryCaption, requestPromptDelivery, usePromptDestination } from "./nonMainSend";
+import { promptDraft, sameAttachmentList } from "../stage/promptTargetStore";
 import { retireLoadedRecoveredDraft } from "../../documents/loadRecoveredDraft";
 
 export type NewPromptDelivery =
@@ -62,16 +65,6 @@ export async function saveCapturedDraft(
   await persist(sessionId, capture.text, [...capture.attachments], cmid);
   record(sessionId, { kind: "draft", cmid, at: Date.now() });
   announce("Saved to Drafts", "info");
-}
-
-async function sendCaptured(
-  capture: PromptSendCapture,
-  text: string,
-  request: PromptDeliveryRequest,
-  lastTarget: DeliveryTarget | undefined,
-): Promise<void> {
-  await deliverCaptured(capture, text, request, lastTarget);
-  if (request.mode !== "save_draft") retireLoadedRecoveredDraft(capture.sessionId);
 }
 
 async function deliverCaptured(
@@ -249,6 +242,122 @@ async function settleCapturedPrompt({
 // mutation is the queue controller's responsibility, not a second editor send.
 const committing = new Set<string>();
 
+interface CommitArgs extends Omit<PromptSettlement, "prefix" | "sameEditor" | "settle"> {
+  editor: ComposerEditorHandle;
+  live: ComposerDraftController;
+  request: PromptDeliveryRequest;
+  sourceTarget: DeliveryTarget | undefined;
+  mainTarget: DeliveryTarget | undefined;
+  setPending: (pending: boolean) => void;
+  retargetMain?: (() => void) | undefined;
+}
+
+function prepareCommit({
+  sessionId,
+  store,
+  binding,
+  capture,
+  repositoryRevision,
+  atts,
+  mounted,
+  latest,
+  editorRef,
+  cancelSettlement,
+  editor,
+  live,
+  request,
+  sourceTarget,
+  mainTarget,
+  setPending,
+  retargetMain,
+}: CommitArgs) {
+  return (recipient = sessionId) => {
+    if (committing.has(recipient)) {
+      notify("This session is already submitting a message. Your prompt is unchanged.", "info");
+      return;
+    }
+    const lastTarget = recipient === sessionId ? sourceTarget : mainTarget;
+    const deliveryRequest = recipient === sessionId ? request : { ...request, target: mainTarget };
+    const prepared =
+      request.mode === "save_draft"
+        ? capture.text
+        : prepareUserPrompt(capture.text.trimEnd(), editor.consumeSelectedSlashCommand());
+    const settle = settlementReporter(sessionId, capture);
+    committing.add(sessionId);
+    committing.add(recipient);
+    setPending(true);
+    const identity = editor.editorIdentity?.() ?? editor;
+    const prefix = trackSentPrefix(capture.text);
+    const unwatch = live.watchText(prefix.observe);
+    const sameEditor = () => {
+      const current = editorRef.current;
+      const state = store.get();
+      return (
+        mounted.current &&
+        state.bindingRevision === binding?.bindingRevision &&
+        state.target?.sessionId === sessionId &&
+        current != null &&
+        (current.editorIdentity?.() ?? current) === identity
+      );
+    };
+    void deliverCaptured(
+      { ...capture, sessionId: recipient },
+      prepared,
+      deliveryRequest,
+      lastTarget,
+    )
+      .then(() => {
+        if (request.mode !== "save_draft") retireLoadedRecoveredDraft(sessionId);
+        return settleCapturedPrompt({
+          sessionId,
+          store,
+          binding,
+          capture,
+          repositoryRevision,
+          prefix,
+          atts,
+          mounted,
+          latest,
+          editorRef,
+          cancelSettlement,
+          sameEditor,
+          settle,
+        });
+      })
+      .then(() => {
+        if (recipient !== sessionId && sameEditor()) retargetMain?.();
+      })
+      .catch((error: unknown) => {
+        deliveryDiagnostic(
+          "delivery",
+          sessionId,
+          "anomaly.send_error",
+          { cmid: capture.cmid },
+          "anomaly",
+        );
+        notify(error instanceof Error ? error.message : "Delivery failed.", "error");
+      })
+      .finally(() => {
+        unwatch();
+        cancelSettlement.current = null;
+        committing.delete(sessionId);
+        committing.delete(recipient);
+        if (mounted.current) setPending(false);
+      });
+  };
+}
+
+function promptDeliveryCaption(session: SessionMeta, mode: NewPromptDelivery) {
+  if (mode !== "send") return deliveryCaption(mode);
+  return session.status === "busy" ||
+    session.status === "starting" ||
+    session.paused ||
+    !rt.state.connected ||
+    (rt.state.queues.get(session.id)?.length ?? 0) > 0
+    ? "Queue at end"
+    : "Send now";
+}
+
 export function usePromptSendController(
   sessionId: string,
   editorRef: RefObject<ComposerEditorHandle | null>,
@@ -256,6 +365,7 @@ export function usePromptSendController(
   store: PromptTargetStore,
   binding: EditorBinding | null,
 ) {
+  const destination = usePromptDestination();
   const mounted = useRef(false);
   const latest = useRef(draft);
   const cancelSettlement = useRef<(() => void) | null>(null);
@@ -315,13 +425,14 @@ export function usePromptSendController(
       notify("Wait for attachments to finish restoring.", "info");
       return false;
     }
+    const caret = editor.getSelection();
     const capture = captureDesktopPrompt(
       store,
       binding,
       {
         text,
         attachments: atts,
-        caret: editor.getSelection() ?? { anchor: text.length, head: text.length },
+        caret: caret ?? { anchor: text.length, head: text.length },
         composing: false,
       },
       request.mode === "wrap_up" || request.mode === "save_draft" ? "send" : request.mode,
@@ -339,63 +450,59 @@ export function usePromptSendController(
       draft_rev: capture.draftRevision,
       binding_rev: binding?.bindingRevision,
     });
-    const lastTarget = request.target ?? cachedDeliveryOptions(sessionId)?.target ?? undefined;
-    const prepared =
-      request.mode === "save_draft"
-        ? capture.text
-        : prepareUserPrompt(capture.text.trimEnd(), editor.consumeSelectedSlashCommand());
-    const settle = settlementReporter(sessionId, capture);
-    committing.add(sessionId);
-    setPending(true);
-    const identity = editor.editorIdentity?.() ?? editor;
-    const prefix = trackSentPrefix(capture.text);
-    const unwatch = live.watchText(prefix.observe);
-    const sameEditor = () => {
-      const current = editorRef.current;
-      const state = store.get();
-      return (
+    const sourceTarget = request.target ?? cachedDeliveryOptions(sessionId)?.target ?? undefined;
+    const mainTarget =
+      (destination && cachedDeliveryOptions(destination.main.id)?.target) || undefined;
+    const commit = prepareCommit({
+      sessionId,
+      store,
+      binding,
+      capture,
+      repositoryRevision,
+      atts,
+      mounted,
+      latest,
+      editorRef,
+      cancelSettlement,
+      editor,
+      live,
+      request,
+      sourceTarget,
+      mainTarget,
+      setPending,
+      retargetMain: destination?.retargetMain,
+    });
+    if (request.mode === "save_draft") {
+      commit();
+      return true;
+    }
+    return requestPromptDelivery(destination, {
+      sessionId,
+      text: capture.text,
+      attachmentCount: capture.attachments.length,
+      mode: promptDeliveryCaption(session, request.mode),
+      valid: () =>
         mounted.current &&
-        state.bindingRevision === binding?.bindingRevision &&
-        state.target?.sessionId === sessionId &&
-        current != null &&
-        (current.editorIdentity?.() ?? current) === identity
-      );
-    };
-    void sendCaptured(capture, prepared, request, lastTarget)
-      .then(() =>
-        settleCapturedPrompt({
-          sessionId,
-          store,
-          binding,
-          capture,
-          repositoryRevision,
-          prefix,
-          atts,
-          mounted,
-          latest,
-          editorRef,
-          cancelSettlement,
-          sameEditor,
-          settle,
+        !committing.has(sessionId) &&
+        store.get().bindingRevision === binding?.bindingRevision &&
+        store.get().target?.sessionId === sessionId &&
+        promptDraft(store.get(), sessionId).draftRevision === capture.draftRevision &&
+        editorRef.current === editor &&
+        editor.getValue() === capture.text &&
+        sameAttachmentList(latest.current.readAttachments(), capture.attachments) &&
+        !desktopCompositionActive() &&
+        !editor.isComposing?.(),
+      send: () => commit(),
+      sendMain: commit,
+      cancel: () =>
+        requestAnimationFrame(() => {
+          if (mounted.current && editorRef.current === editor) {
+            const selection = caret;
+            if (selection) editor.focusSelection(selection);
+            else editor.focus();
+          }
         }),
-      )
-      .catch((error: unknown) => {
-        deliveryDiagnostic(
-          "delivery",
-          sessionId,
-          "anomaly.send_error",
-          { cmid: capture.cmid },
-          "anomaly",
-        );
-        notify(error instanceof Error ? error.message : "Delivery failed.", "error");
-      })
-      .finally(() => {
-        unwatch();
-        cancelSettlement.current = null;
-        committing.delete(sessionId);
-        if (mounted.current) setPending(false);
-      });
-    return true;
+    });
   };
   return { send, pending };
 }

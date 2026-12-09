@@ -1544,6 +1544,16 @@ live Prompt Cache reading, then the paper-plane Send with its caret at the
 right. Cache shows the measured renewal window, not a promised vendor TTL;
 a Layer T card exposes the strategy, window and most recent turn, and clicking
 opens the Context inspector. There is no prompt action overflow.
+A Prompt bound to a non-Main session (including a pinned target) uses a
+warning-tinted target chip with a “not Main” caption and a named Send control.
+After choosing delivery, human sends to that target require one centered
+confirmation with both identities, message preview and delivery mode.
+Only a fresh Mod+Enter confirms the worker; M sends to Main where the
+original message can be safely redirected, and Esc returns without sending.
+Bare Enter and Space never confirm. An ended or unavailable target disables
+confirmation; an uncertain retry cannot be silently redirected. Saving a draft
+does not send and requires no destination confirmation.
+
 Send click, `Mod+Enter` and `Alt+Enter` open the same delivery picker;
 `Mod+Shift+Enter` steers directly when supported. The idle picker highlights
 Send now. Busy choices include native Steer/checkpoint or Wrap up where
