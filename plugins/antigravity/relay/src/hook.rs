@@ -93,7 +93,7 @@ const SCHEDULE_REASON: &str = concat!(
 const BROWSER_REASON: &str = "No browser or desktop is available in a Matrix session. Use search_web, mcp_matrix_RunCommand (e.g. curl) on the target machine, or a browser tool of the matrix MCP server when one is listed.";
 
 pub const URL_DENIAL_REASON: &str =
-    "read_url_content reads only public http:// and https:// URLs in a Cowboy session.";
+    "read_url_content reads only public http:// and https:// URLs in a Matrix session.";
 
 pub const DIRECT_URL_DENIAL_REASON: &str = "read_url_content and view_content_chunk are disabled because this session has no network-level private-IP confinement. Use search_web for web search, or fetch URLs explicitly on the target machine with mcp_matrix_RunCommand.";
 

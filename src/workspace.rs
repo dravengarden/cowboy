@@ -47,7 +47,7 @@ pub fn resolve_session_workspace(
 
     let project = infer_columbus_project(&columbus, stored_cwd).ok_or_else(|| {
         format!(
-            "session workspace is unavailable: {}. Cowboy could not map it to a registered Columbus project; restore the directory or open the session after choosing a valid workspace",
+            "session workspace is unavailable: {}. Matrix could not map it to a registered Columbus project; restore the directory or open the session after choosing a valid workspace",
             stored_cwd.display()
         )
     })?;

@@ -280,6 +280,6 @@ test("managed continue flag requires the managed profile and refuses unknown ver
   assert.throws(
     () =>
       managedArguments(["--cowboy-managed-profile=read-only-v1", "--cowboy-managed-continue=v2"]),
-    /Unsupported Cowboy managed continue/,
+    /Unsupported Matrix managed continue/,
   );
 });

@@ -124,7 +124,7 @@ const REASONS = new Map([
 ]);
 
 export const URL_DENIAL_REASON =
-  "read_url_content reads only public http:// and https:// URLs in a Cowboy session.";
+  "read_url_content reads only public http:// and https:// URLs in a Matrix session.";
 export const DIRECT_URL_DENIAL_REASON =
   "read_url_content and view_content_chunk are disabled because this session has no " +
   "network-level private-IP confinement. Use search_web for web search, or fetch URLs " +

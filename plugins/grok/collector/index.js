@@ -101,7 +101,7 @@ class AcpRpc {
         fs: { readTextFile: false, writeTextFile: false },
         terminal: false,
       },
-      clientInfo: { name: "cowboy-usage", title: "Cowboy", version: "1" },
+      clientInfo: { name: "cowboy-usage", title: "Matrix", version: "1" },
     });
     return rpc;
   }

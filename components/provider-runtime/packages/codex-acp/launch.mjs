@@ -211,7 +211,7 @@ export async function bridgeExecution(child, descriptor, {
             id: message.id,
             error: {
               code: -32600,
-              message: "Execution placement is owned by this Cowboy session",
+              message: "Execution placement is owned by this Matrix session",
             },
           });
         }
@@ -304,7 +304,7 @@ export async function main(args) {
       child.once("exit", () => process.stdin.destroy());
       bridgeExecution(child, descriptor).catch(() => {
         process.stderr.write(
-          "Cowboy execution binding failed; local fallback is disabled\n",
+          "Matrix execution binding failed; local fallback is disabled\n",
         );
         child.kill("SIGTERM");
       });

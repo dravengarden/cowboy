@@ -10,7 +10,7 @@ fn hint(code: &str, admission: Option<&str>) -> &'static str {
             "the tool is not available in this session; use cowboy_status and cowboy_read({help:\"index\"}) to discover permitted operations or use the native tool"
         }
         "context_unavailable" | "invalid_context" => {
-            "the live Cowboy session context is unavailable; use the tool from a connected Cowboy session and retry after it is ready"
+            "the live Matrix session context is unavailable; use the tool from a connected Matrix session and retry after it is ready"
         }
         "outcome_unknown" => {
             "query cowboy_receipt with the original domain and operation; never retry an uncertain effect under a new ID"

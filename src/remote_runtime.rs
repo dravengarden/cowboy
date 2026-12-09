@@ -1913,7 +1913,7 @@ async fn connection_manager(
         );
         tracing::warn!(
             retry_after_ms = retry_delay.as_millis(),
-            "Cowboy will reconnect to the Machine broker"
+            "Matrix will reconnect to the Machine broker"
         );
         tokio::time::sleep(retry_delay).await;
     }

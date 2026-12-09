@@ -83,12 +83,12 @@ export function supportsCompaction(params) {
  */
 export function restatement(projection) {
   return [
-    "<cowboy_context_restated>",
-    "This conversation was just compacted. Cowboy restates the session context it gave when the",
+    "<matrix_context_restated>",
+    "This conversation was just compacted. Matrix restates the session context it gave when the",
     "session started; it still applies. The Git state below was captured at that time and may be",
-    "stale; check it with the cowboy tools when it matters.",
+    "stale; check it with the workspace tools when it matters.",
     projection,
-    "</cowboy_context_restated>",
+    "</matrix_context_restated>",
   ].join("\n");
 }
 

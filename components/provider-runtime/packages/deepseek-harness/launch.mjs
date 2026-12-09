@@ -20,7 +20,7 @@ const MAX_FRAME_BYTES = 64 * 1024 * 1024;
 // Users still choose any advertised model through the session configuration.
 // dsh's local web_fetch refuses every non-public DNS answer, which includes a
 // fake-IP resolver, so fetches use DeepSeek's Fetch API through the gateway.
-export const COWBOY_PATCH = `# Written by Cowboy at every launch; local edits are replaced.
+export const COWBOY_PATCH = `# Written by Matrix at every launch; local edits are replaced.
 - id: acp
   config:
     provider: deepseek-official
@@ -448,7 +448,7 @@ async function main(argv) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main(process.argv.slice(2)).catch((error) => {
-    process.stderr.write(`cowboy dsh launcher: ${error.message}\n`);
+    process.stderr.write(`matrix dsh launcher: ${error.message}\n`);
     process.exit(1);
   });
 }

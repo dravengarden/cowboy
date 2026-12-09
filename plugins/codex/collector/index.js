@@ -71,7 +71,7 @@ class JsonRpcLines {
     });
     const rpc = new JsonRpcLines(child);
     await rpc.request("initialize", {
-      clientInfo: { name: "cowboy-usage", title: "Cowboy", version: "1" },
+      clientInfo: { name: "cowboy-usage", title: "Matrix", version: "1" },
       capabilities: { experimentalApi: true },
     });
     await rpc.notify("initialized", {});

@@ -64,7 +64,7 @@ try {
     (item: { id: string }) => item.id === "claude-agent-acp",
   );
   if (adapter.upstream.version !== dependency?.version || adapter.series.length === 0) {
-    throw new Error("Cowboy Claude source does not match the exact Provider pin");
+    throw new Error("Matrix Claude source does not match the exact Provider pin");
   }
   await run(
     "npm",
@@ -198,7 +198,7 @@ try {
       'elif [ -x "$cowboy_root/../../acp_runtime-node/bin" ]; then\n' +
       '  cowboy_node="$cowboy_root/../../acp_runtime-node/bin"\n' +
       "else\n" +
-      '  echo "Cowboy Node.js runtime missing" >&2\n' +
+      '  echo "Matrix Node.js runtime missing" >&2\n' +
       "  exit 127\n" +
       "fi\n" +
       'if [ -z "${LD_PRELOAD-}" ] && [ -z "${MALLOC_CONF-}" ]; then\n' +

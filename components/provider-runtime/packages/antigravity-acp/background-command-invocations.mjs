@@ -33,7 +33,7 @@ export function parseCommandReply(reply, action) {
   try {
     parsed = JSON.parse(text);
   } catch {
-    if (reply?.isError) throw new ToolError(text || "Cowboy MCP refused the command request.");
+    if (reply?.isError) throw new ToolError(text || "Matrix MCP refused the command request.");
     return undefined;
   }
   if (parsed?.error?.code === "outcome_unknown") {

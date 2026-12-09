@@ -418,7 +418,7 @@ test("descriptor, policy, mirror and environment checks", async (t) => {
     );
     chmodSync(path, 0o444);
   }
-  await assert.rejects(checkPolicy(setup.home, setup.paths), /not Cowboy's/);
+  await assert.rejects(checkPolicy(setup.home, setup.paths), /not Matrix's/);
   chmodSync(setup.paths.hooks, 0o644);
   copyFileSync(join(here, "hooks.json"), setup.paths.hooks);
   chmodSync(join(setup.home, ".gemini/config/hooks.json"), 0o644);
@@ -504,7 +504,7 @@ test("a managed child gets only the read tools, no extensions, and its hook poli
   assert.equal(created.result.seen.hookProfile, "read-only-v1");
   const append = created.result.seen.params._meta.antigravity.systemPrompt.append;
   assert.match(append, /read-only Matrix managed call/);
-  assert.doesNotMatch(append, /WriteFile|cowboy_extensions|<skills>/);
+  assert.doesNotMatch(append, /WriteFile|matrix_extensions|<skills>/);
   // No extension or memory request reached the worker's endpoint.
   assert.equal(
     endpoint.calls.some((entry) => entry.method.startsWith("cowboy/")),
@@ -514,7 +514,7 @@ test("a managed child gets only the read tools, no extensions, and its hook poli
     sessionId: "fake-session",
     prompt: [{ type: "text", text: "read hello.txt" }],
   });
-  assert.match(bare.error.message, /requires its Cowboy managed-call round/);
+  assert.match(bare.error.message, /requires its Matrix managed-call round/);
   const structured = await call("session/prompt", {
     sessionId: "fake-session",
     prompt: [{ type: "text", text: "read hello.txt" }],
@@ -529,7 +529,7 @@ test("a managed child gets only the read tools, no extensions, and its hook poli
   assert.equal(prompt.result.stopReason, "end_turn");
   assert.equal(prompt.result.seenMeta, null);
   const mode = await call("session/set_mode", { sessionId: "fake-session", modeId: "plan" });
-  assert.match(mode.error.message, /not available in a Cowboy managed call/);
+  assert.match(mode.error.message, /not available in a Matrix managed call/);
 });
 
 test("a managed binding, its target and the launch profile must agree", async (t) => {
@@ -722,7 +722,7 @@ test("a descriptor that does not validate starts no agy", async (t) => {
     [
       "an unsupported profile flag",
       () => ({}),
-      /Unsupported Cowboy managed profile/,
+      /Unsupported Matrix managed profile/,
       [...splitArgs, "--cowboy-managed-profile=image-v1"],
     ],
   );
@@ -793,19 +793,19 @@ touch "${marker}"
       "unknown delegation profile",
       [...splitArgs, "--cowboy-delegation-profile=unknown"],
       descriptor,
-      /Unsupported or duplicate Cowboy delegation profile/,
+      /Unsupported or duplicate Matrix delegation profile/,
     ],
     [
       "bare delegation profile",
       [...splitArgs, "--cowboy-delegation-profile"],
       descriptor,
-      /Unsupported or duplicate Cowboy delegation profile/,
+      /Unsupported or duplicate Matrix delegation profile/,
     ],
     [
       "duplicate delegation profile",
       [...splitArgs, DELEGATION_PROFILE_FLAG, DELEGATION_PROFILE_FLAG],
       descriptor,
-      /Unsupported or duplicate Cowboy delegation profile/,
+      /Unsupported or duplicate Matrix delegation profile/,
     ],
     [
       "delegation with managed execution mode",
@@ -851,7 +851,7 @@ test("delegation profile accepts exactly one executor-v1 flag, or no flag", () =
   ]) {
     assert.throws(
       () => delegationProfile([...splitArgs, ...flags]),
-      /Unsupported or duplicate Cowboy delegation profile/,
+      /Unsupported or duplicate Matrix delegation profile/,
       flags.join(" "),
     );
   }
@@ -865,8 +865,8 @@ test("executor role matches Codex and is emitted even without extensions", () =>
   );
   assert.equal(extensionGuidance(undefined), "");
   const guidance = extensionGuidance(undefined, { executor: true });
-  assert.match(guidance, /^<cowboy_extensions>\n/);
-  assert.ok(guidance.endsWith(`${EXECUTOR_ROLE_PROMPT}\n</cowboy_extensions>`));
+  assert.match(guidance, /^<matrix_extensions>\n/);
+  assert.ok(guidance.endsWith(`${EXECUTOR_ROLE_PROMPT}\n</matrix_extensions>`));
 });
 
 test("executor launch refuses managed and child bindings, including at connection readiness", async (t) => {

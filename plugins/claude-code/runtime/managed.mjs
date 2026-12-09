@@ -35,7 +35,7 @@ export const MANAGED_DISALLOWED = [
 export function managedArguments(args) {
   const rest = args.filter((argument) => argument !== MANAGED_PROFILE_FLAG);
   if (rest.some((argument) => argument.startsWith("--cowboy-managed-profile"))) {
-    throw new Error("Unsupported Cowboy managed profile");
+    throw new Error("Unsupported Matrix managed profile");
   }
   return { managed: rest.length !== args.length, args: rest };
 }

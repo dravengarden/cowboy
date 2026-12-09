@@ -145,7 +145,7 @@ test("tools are unavailable outside a turn and after the turn ends", async (t) =
   const { facade } = await fixture(t);
   const outside = await facade.call("other", "ReadFile", { path: "hello.txt" });
   assert.equal(outside.isError, true);
-  assert.match(outside.content[0].text, /No Cowboy turn/);
+  assert.match(outside.content[0].text, /No Matrix turn/);
   await facade.endTurn("s1");
   assert.equal((await facade.call("s1", "ReadFile", { path: "hello.txt" })).isError, true);
   assert.deepEqual(
@@ -1450,7 +1450,7 @@ test("a managed facade offers no write tools and refuses every other name", asyn
   ]) {
     const answer = await call(name, args);
     assert.equal(answer.error, true, name);
-    assert.match(answer.text, /not available in a read-only Cowboy managed call/, name);
+    assert.match(answer.text, /not available in a read-only Matrix managed call/, name);
   }
   assert.equal(readFileSync(join(root, "hello.txt"), "utf8"), "hello target\n");
   assert.match((await call("RunCommand", { command: "echo managed" })).text, /managed/);

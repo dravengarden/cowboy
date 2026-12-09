@@ -120,13 +120,13 @@ export const ATTEMPT_NONCE_KEY = "cowboy.dev/attemptNonce";
 /** Agent requests and notifications forwarded to the worker. */
 export const AGENT_REQUESTS = Object.freeze(["session/request_permission", "elicitation/create"]);
 /** Recalled memory as the prompt block Cowboy prepends. */
-export const MEMORY_OPEN = "<cowboy_memory_context>";
+export const MEMORY_OPEN = "<matrix_memory_context>";
 export function memoryBlock(context) {
-  return `${MEMORY_OPEN}\n${context}\n</cowboy_memory_context>`;
+  return `${MEMORY_OPEN}\n${context}\n</matrix_memory_context>`;
 }
 
 /** Prompt block prefix for internal transient step-failure recovery; suppressed from user echo. */
-export const STEP_RECOVERY_OPEN = "<cowboy_step_recovery>";
+export const STEP_RECOVERY_OPEN = "<matrix_step_recovery>";
 /** Maximum automatic in-turn continuations after transient step failures (e.g. HTTP 404 / 5xx). */
 export const MAX_STEP_AUTO_CONTINUES = 2;
 /** Default backoff delays (ms) before each automatic in-turn continuation. */
@@ -148,7 +148,7 @@ export function stepRecoveryBlock(failure, structuredNonce = undefined, recovery
       "followed immediately by only the JSON value matching the required JSON Schema, and nothing else.",
     );
   }
-  lines.push(`cowboy-recovery-id: ${recoveryId}`, "</cowboy_step_recovery>");
+  lines.push(`matrix-recovery-id: ${recoveryId}`, "</matrix_step_recovery>");
   return {
     type: "text",
     text: lines.join("\n"),
@@ -156,7 +156,7 @@ export function stepRecoveryBlock(failure, structuredNonce = undefined, recovery
 }
 
 const STEP_RECOVERY_ENVELOPE =
-  /^<cowboy_step_recovery>\nThe previous inference step was interrupted by a transient backend error \([^\n]{1,200}\)\nThe session and completed tool outputs are intact\. Continue from where you stopped:\ndo not redo work that already completed, and before re-running any command with side\neffects, verify whether it already took effect\.(?:\nWhen you finish, begin your final message with the exact line cowboy-nonce: [a-f0-9-]{36}\nfollowed immediately by only the JSON value matching the required JSON Schema, and nothing else\.)?\ncowboy-recovery-id: [a-f0-9-]{36}\n<\/cowboy_step_recovery>$/;
+  /^<(matrix|cowboy)_step_recovery>\nThe previous inference step was interrupted by a transient backend error \([^\n]{1,200}\)\nThe session and completed tool outputs are intact\. Continue from where you stopped:\ndo not redo work that already completed, and before re-running any command with side\neffects, verify whether it already took effect\.(?:\nWhen you finish, begin your final message with the exact line \1-nonce: [a-f0-9-]{36}\nfollowed immediately by only the JSON value matching the required JSON Schema, and nothing else\.)?\n\1-recovery-id: [a-f0-9-]{36}\n<\/\1_step_recovery>$/;
 
 const MAX_PERSISTED_RECOVERY_DIGESTS = 64;
 
@@ -176,8 +176,11 @@ export function injectedEcho(update) {
   return (
     typeof text === "string" &&
     (text.startsWith(MEMORY_OPEN) ||
+      text.startsWith("<cowboy_memory_context>") ||
+      text.startsWith("<matrix_context_restated>") ||
       text.startsWith("<cowboy_context_restated>") ||
-      text.startsWith(CONTRACT_OPEN))
+      text.startsWith(CONTRACT_OPEN) ||
+      text.startsWith("<cowboy_output_contract>"))
   );
 }
 
@@ -222,7 +225,7 @@ export const TURN_ERROR_CODE = -32603;
 /** What the owner reads for each closed code (the error's `data.message`). */
 export const TURN_ERROR_TEXT = Object.freeze({
   violation:
-    "A built-in Antigravity tool ran despite Cowboy's gate. The turn was ended and the " +
+    "A built-in Antigravity tool ran despite Matrix's gate. The turn was ended and the " +
     "account's units are being stopped; review the account before continuing.",
   verification_required:
     "Google asks to verify this Antigravity account. Verify it in the account's browser " +
@@ -235,7 +238,7 @@ export const TURN_ERROR_TEXT = Object.freeze({
     "sending again.",
   suspended: "Google reported this Antigravity account as suspended.",
   unknown_refusal:
-    "Cowboy could not prove Google's outcome for this turn from the account's log. Review " +
+    "Matrix could not prove Google's outcome for this turn from the account's log. Review " +
     "the account before continuing.",
 });
 /** Tool call names remembered per turn (tool_call_update omits the name). */
@@ -864,10 +867,10 @@ export class AcpProxy {
     if (method === "initialize") return undefined;
     if (method === "session/new") {
       if (this.managedResumeSessionId !== undefined) {
-        return "A resumed Cowboy managed call may only reopen its own Antigravity session";
+        return "A resumed Matrix managed call may only reopen its own Antigravity session";
       }
       return this.managedSession !== undefined || this.managedOpening
-        ? "A Cowboy managed call has one Antigravity session"
+        ? "A Matrix managed call has one Antigravity session"
         : undefined;
     }
     const sessionId = params?.sessionId;
@@ -877,15 +880,15 @@ export class AcpProxy {
       this.managedResumeSessionId !== undefined
     ) {
       if (this.managedOpening) {
-        return "A Cowboy managed call has one Antigravity session";
+        return "A Matrix managed call has one Antigravity session";
       }
       if (sessionId !== this.managedResumeSessionId) {
-        return "A Cowboy managed call may use only its own Antigravity session";
+        return "A Matrix managed call may use only its own Antigravity session";
       }
       return undefined;
     }
     if (this.managedSession === undefined || sessionId !== this.managedSession) {
-      return "A Cowboy managed call may use only its own Antigravity session";
+      return "A Matrix managed call may use only its own Antigravity session";
     }
     return undefined;
   }
@@ -2806,7 +2809,7 @@ export class AcpProxy {
       return await this.cancel(message);
     }
     if (!RUNTIME_REQUESTS.includes(method) && !(this.directNative && method === "session/close")) {
-      return refuseClient(id, `${method} is not available in a Cowboy Antigravity session`);
+      return refuseClient(id, `${method} is not available in a Matrix Antigravity session`);
     }
     let runtime;
     try {
@@ -2816,7 +2819,7 @@ export class AcpProxy {
     }
     if (runtime.managed) {
       if (!managedConfigAllowed(method, message.params)) {
-        return refuseClient(id, `${method} is not available in a Cowboy managed call`, -32602);
+        return refuseClient(id, `${method} is not available in a Matrix managed call`, -32602);
       }
       const refusal = this.managedSessionRefusal(method, message.params);
       if (refusal) return refuseClient(id, refusal, -32602);
@@ -3083,7 +3086,7 @@ export class AcpProxy {
           forwarded.params.prompt = [...forwarded.params.prompt, contractBlock(admitted.schema)];
         }
       } else if (hasManagedRound(forwarded.params)) {
-        return refuseClient(id, "This Antigravity session is not a Cowboy managed call", -32602);
+        return refuseClient(id, "This Antigravity session is not a Matrix managed call", -32602);
       }
       promptRecord.sessionId = sessionId;
       const prompt = forwarded.params?.prompt;

@@ -14,7 +14,7 @@
 
 export const MAX_CORRECTIONS = 2;
 /** Prompt blocks the proxy adds; `agy` echoes them as the owner's. */
-export const CONTRACT_OPEN = "<cowboy_output_contract>";
+export const CONTRACT_OPEN = "<matrix_output_contract>";
 /** The longest reply checked; a longer one is asked to be corrected. */
 export const MAX_REPLY_CHARS = 1024 * 1024;
 /** Nesting bound for replies and schemas. */
@@ -25,10 +25,10 @@ export function contractBlock(schema) {
     type: "text",
     text: [
       CONTRACT_OPEN,
-      "This is a Cowboy managed call. Your final message must be exactly one JSON value that",
+      "This is a Matrix managed call. Your final message must be exactly one JSON value that",
       "matches the JSON Schema below: no prose, no Markdown fence, nothing before or after it.",
       JSON.stringify(schema),
-      "</cowboy_output_contract>",
+      "</matrix_output_contract>",
     ].join("\n"),
   };
 }
@@ -43,14 +43,14 @@ export function correctionBlock(schema, problem, nonce) {
       `the exact line ${nonceLine(nonce)}`,
       "then only the corrected JSON value matching this JSON Schema, and nothing else:",
       JSON.stringify(schema),
-      "</cowboy_output_contract>",
+      "</matrix_output_contract>",
     ].join("\n"),
   };
 }
 
 /** The line binding a corrected reply to its correction prompt. */
 export function nonceLine(nonce) {
-  return `cowboy-nonce: ${nonce}`;
+  return `matrix-nonce: ${nonce}`;
 }
 
 /**
@@ -61,7 +61,7 @@ export function nonceLine(nonce) {
  */
 export function afterNonce(reply, nonce) {
   const text = String(reply ?? "").trimStart();
-  const line = nonceLine(nonce);
+  const line = text.startsWith(nonceLine(nonce)) ? nonceLine(nonce) : `cowboy-nonce: ${nonce}`;
   if (!text.startsWith(line)) return undefined;
   const rest = text.slice(line.length);
   return rest === "" || rest.startsWith("\n") ? rest : undefined;
