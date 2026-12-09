@@ -50,6 +50,34 @@ async function screenshot(session, name) {
   await writeFile(join(output, `${name}.png`), await session.screenshot());
 }
 
+async function verifyDesktopSectionKeys(session) {
+  await session.evaluate(`document.querySelector('[data-settings-section="8"]').focus()`);
+  // Trusted CDP key presses exercise the production Settings key router,
+  // including the section after Observability and both wrap boundaries.
+  for (const [key, expected] of [
+    ["9", "9"],
+    ["]", "1"],
+    ["[", "9"],
+    ["8", "8"],
+    ["]", "9"],
+    ["[", "8"],
+  ]) {
+    await session.key(key);
+    const state = await session.evaluate(`({
+      selected: document.querySelector('[data-settings-section][aria-current="page"]')?.dataset.settingsSection,
+      focused: document.activeElement?.closest('[data-settings-section]')?.dataset.settingsSection
+    })`);
+    assert.deepEqual(
+      state,
+      { selected: expected, focused: expected },
+      `Settings navigation: ${key}`,
+    );
+  }
+  await session.evaluate(
+    'globalThis.__fixture.results.push("Desktop trusted digits 8/9 and brackets select and focus both wrap edges")',
+  );
+}
+
 async function runScenario(endpoint, origin, mode, compact) {
   const session = await CdpSession.connect(endpoint);
   const name = `${compact ? "mobile" : "desktop"}-${mode}`;
@@ -99,6 +127,7 @@ async function runScenario(endpoint, origin, mode, compact) {
       mode,
       "Theme is applied",
     );
+    if (!compact) await verifyDesktopSectionKeys(session);
     for (const [step, shot] of [
       ["desktopSearch", null],
       ["performance", "performance"],

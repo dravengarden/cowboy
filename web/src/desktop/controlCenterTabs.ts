@@ -39,6 +39,23 @@ export const SETTINGS_V4_SECTIONS = [
   "Account, Security & Diagnostics",
 ] as const;
 
+/** The Settings workbench's numbered navigation is independent of the
+ * legacy Control Center shortcuts. Accept only the canonical section number. */
+export function settingsV4SectionForShortcut(key: string): number | null {
+  const number = Number(key);
+  return Number.isInteger(number) &&
+    number >= 1 &&
+    number <= SETTINGS_V4_SECTIONS.length &&
+    key === String(number)
+    ? number - 1
+    : null;
+}
+
+export function adjacentSettingsV4Section(current: number, direction: -1 | 1): number {
+  const count = SETTINGS_V4_SECTIONS.length;
+  return (current + direction + count) % count;
+}
+
 export function settingsV4Section(tab: ControlCenterTab, focus: "agent" | "code"): number {
   switch (tab) {
     case "settings":
