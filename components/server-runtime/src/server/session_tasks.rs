@@ -92,7 +92,10 @@ pub async fn list(
         Ok(meta) => meta,
         Err(status) => return private(status),
     };
-    let Ok(mut items) = projection::load(&state, &meta).await else {
+    let Ok(projection::Projection {
+        tasks: mut items, ..
+    }) = projection::load(&state, &meta).await
+    else {
         return private(StatusCode::SERVICE_UNAVAILABLE);
     };
     redact_child(&state, &auth.principal, &mut items);
@@ -328,10 +331,11 @@ async fn stop_native_terminal(
     task_id: &str,
     request: &StopRequest,
 ) -> Response {
-    let Ok(rows) = projection::load(state, meta).await else {
+    let Ok(projection) = projection::load(state, meta).await else {
         return private(StatusCode::SERVICE_UNAVAILABLE);
     };
-    let Some(target) = rows
+    let Some(target) = projection
+        .tasks
         .into_iter()
         .find(|row| row.task_id == task_id)
         .and_then(|row| row.terminal_target)
@@ -371,9 +375,9 @@ async fn stop_native_terminal(
 }
 
 pub async fn observe(state: Arc<AppState>) {
-    let Some(store) = state.store.as_ref() else {
+    if state.store.is_none() {
         return;
-    };
+    }
     let mut shutdown = state.shutdown.clone();
     let mut previous: HashMap<String, Vec<TaskRow>> = HashMap::new();
     let mut interval = tokio::time::interval(Duration::from_secs(2));
@@ -383,29 +387,45 @@ pub async fn observe(state: Arc<AppState>) {
             _ = shutdown.changed() => return,
             _ = interval.tick() => {}
         }
-        let Ok(ids) = store.active_task_session_ids().await else {
+        observe_once(&state, &mut previous).await;
+    }
+}
+
+async fn observe_once(state: &AppState, previous: &mut HashMap<String, Vec<TaskRow>>) {
+    let Some(store) = state.store.as_ref() else {
+        return;
+    };
+    let Ok(ids) = store.active_task_session_ids().await else {
+        return;
+    };
+    let live: HashSet<_> = ids.into_iter().collect();
+    let candidates: HashSet<_> = live.iter().chain(previous.keys()).cloned().collect();
+    for id in candidates {
+        let Some(info) = state.hub.session_info(&id) else {
+            previous.remove(&id);
             continue;
         };
-        let live: HashSet<_> = ids.into_iter().collect();
-        let candidates: HashSet<_> = live.iter().chain(previous.keys()).cloned().collect();
-        for id in candidates {
-            let Some(info) = state.hub.session_info(&id) else {
-                previous.remove(&id);
-                continue;
-            };
-            let Ok(tasks) = projection::load(&state, &info.meta).await else {
-                continue;
-            };
-            let (active, workers) = active(&tasks);
-            let changed = previous.get(&id) != Some(&tasks);
-            state
-                .hub
-                .project_unified_background_tasks(&id, active, workers, changed);
-            if live.contains(&id) {
-                previous.insert(id, tasks);
-            } else {
-                previous.remove(&id);
+        let Ok(projection) = projection::load(state, &info.meta).await else {
+            continue;
+        };
+        // Only write when this poll proved an unretired incarnation dead.
+        // Scope each update to that incarnation: retiring everything except
+        // the sampled live worker could fence a new report racing this poll.
+        for worker in projection.retirements {
+            if let Err(error) = store.retire_worker_task_incarnation(&id, &worker).await {
+                tracing::warn!(session = %id, worker = %worker, %error, "worker task retirement failed");
             }
+        }
+        let tasks = projection.tasks;
+        let (active, workers) = active(&tasks);
+        let changed = previous.get(&id) != Some(&tasks);
+        state
+            .hub
+            .project_unified_background_tasks(&id, active, workers, changed);
+        if live.contains(&id) {
+            previous.insert(id, tasks);
+        } else {
+            previous.remove(&id);
         }
     }
 }
@@ -461,5 +481,188 @@ pub(super) async fn report_output(
         state
             .hub
             .task_output_available(session.to_owned(), task, total_bytes, output_evicted);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::Status;
+    use crate::remote_runtime::RemoteRuntime;
+    use crate::runtime_wire::worker_task::{self, Report};
+    use crate::server::peer_notices::tests as fixtures;
+
+    fn report() -> Report {
+        serde_json::from_value(json!({
+            "source": "direct_native_observed",
+            "owner": "native",
+            "tasks": [{
+                "entity_type": "tool", "task_id": "storybook", "status": "running",
+                "title": "Temporary Storybook", "assignment_generation": null, "outcome": null
+            }],
+            "observed_at_ms": 100,
+            "fresh": true
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn session_tasks_projection_only_interrupts_provably_dead_workers() {
+        let fixture = fixtures::fixture().await;
+        let state = &fixture.state;
+        let store = state.store.as_ref().unwrap();
+        for (index, (connected, status, snapshot, freshness)) in [
+            (
+                true,
+                Status::Running,
+                Some(("new", "running")),
+                "unreported",
+            ),
+            (true, Status::Exited, None, "unreported"),
+            (true, Status::Interrupted, None, "unreported"),
+            (true, Status::Exited, Some(("old", "exited")), "unreported"),
+            (false, Status::Exited, None, "stale"),
+            (false, Status::Running, Some(("new", "running")), "stale"),
+            (true, Status::Starting, None, "stale"),
+            (true, Status::Crashed, None, "stale"),
+            (true, Status::Exited, Some(("old", "starting")), "stale"),
+            (true, Status::Interrupted, Some(("old", "crashed")), "stale"),
+            (true, Status::Running, Some(("old", "running")), "live"),
+            (true, Status::Busy, Some(("old", "busy")), "live"),
+            (true, Status::Running, Some(("old", "draining")), "live"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = format!("projection-{index}");
+            fixture.add(&id, "antigravity", false).await;
+            state.hub.set_status(&id, status, None);
+            assert!(
+                store
+                    .observe_worker_tasks(&id, "old", 1, &report())
+                    .await
+                    .unwrap()
+            );
+            let workers = snapshot
+                .map(|(epoch, worker_status)| {
+                    let mut worker = fixtures::worker(&id, worker_status);
+                    worker.worker_epoch = epoch.into();
+                    worker
+                })
+                .into_iter()
+                .collect();
+            let runtime = RemoteRuntime::for_test(state.hub.clone(), workers);
+            if connected {
+                runtime.connect_for_test();
+            }
+            state.runtime_router.install("hawk".into(), runtime);
+            let meta = state.hub.session_info(&id).unwrap().meta;
+            let projected = projection::load(state, &meta).await.unwrap();
+            assert_eq!(projected.tasks.len(), 1, "case {index}");
+            let row = &projected.tasks[0];
+            let expected = if freshness == "unreported" {
+                worker_task::Status::Interrupted
+            } else {
+                worker_task::Status::Running
+            };
+            assert_eq!(row.status, expected, "case {index}");
+            assert_eq!(row.reporting_freshness, freshness, "case {index}");
+            let count = u32::from(expected.is_active());
+            assert_eq!(active(&projected.tasks), (count, count), "case {index}");
+            assert_eq!(
+                projected.retirements.contains("old"),
+                count == 0,
+                "case {index}"
+            );
+            // GET /tasks is passive even when the projection proves retirement.
+            assert!(!store.worker_task_observations(&id).await.unwrap()[0].worker_exited);
+        }
+    }
+
+    #[tokio::test]
+    async fn session_tasks_observer_retires_ghosts_and_clears_hub_count() {
+        let fixture = fixtures::fixture().await;
+        let state = &fixture.state;
+        let store = state.store.as_ref().unwrap();
+        for (id, status) in [
+            ("superseded", Status::Running),
+            ("absent", Status::Exited),
+            ("matching", Status::Running),
+            ("crashed", Status::Crashed),
+        ] {
+            fixture.add(id, "antigravity", false).await;
+            state.hub.set_status(id, status, None);
+            assert!(
+                store
+                    .observe_worker_tasks(id, "old", 1, &report())
+                    .await
+                    .unwrap()
+            );
+        }
+        assert!(
+            store
+                .observe_worker_tasks("matching", "new", 2, &report())
+                .await
+                .unwrap()
+        );
+        // Simulate the pre-fix table with two unretired incarnations.
+        store
+            .execute_for_test(
+                "UPDATE session_worker_task_observations SET worker_exited = FALSE
+             WHERE session_id = 'matching' AND worker_incarnation = 'old'",
+            )
+            .await
+            .unwrap();
+        let workers = ["superseded", "matching"].map(|id| {
+            let mut worker = fixtures::worker(id, "running");
+            worker.worker_epoch = "new".into();
+            worker
+        });
+        let runtime = RemoteRuntime::for_test(state.hub.clone(), workers.into());
+        state.runtime_router.install("hawk".into(), runtime.clone());
+        state.hub.set_background_tasks("superseded", 0);
+        state.hub.set_background_tasks("matching", 1);
+        let count = |id| state.hub.session_info(id).unwrap().meta.background_tasks;
+        let mut previous = HashMap::new();
+        observe_once(state, &mut previous).await;
+        assert_eq!(count("superseded"), 1);
+        assert_eq!(count("absent"), 1);
+        assert_eq!(count("matching"), 2);
+        assert_eq!(count("crashed"), 1);
+        runtime.connect_for_test();
+        observe_once(state, &mut previous).await;
+        assert_eq!(count("superseded"), 0);
+        assert_eq!(count("absent"), 0);
+        assert_eq!(count("matching"), 1);
+        assert_eq!(count("crashed"), 1);
+        for id in ["superseded", "absent"] {
+            let rows = store.worker_task_observations(id).await.unwrap();
+            assert!(rows[0].worker_exited);
+            assert_eq!(rows[0].source_rev, 1);
+            assert_eq!(previous[id][0].status, worker_task::Status::Interrupted);
+        }
+        for row in store.worker_task_observations("matching").await.unwrap() {
+            assert_eq!(row.worker_exited, row.worker_incarnation == "old");
+        }
+        assert!(!store.worker_task_observations("crashed").await.unwrap()[0].worker_exited);
+        let ids: HashSet<_> = store
+            .active_task_session_ids()
+            .await
+            .unwrap()
+            .into_iter()
+            .collect();
+        assert_eq!(
+            ids,
+            HashSet::from(["matching".to_owned(), "crashed".to_owned()])
+        );
+
+        let watermark = state.hub.task_watermark("superseded");
+        observe_once(state, &mut previous).await;
+        observe_once(state, &mut previous).await;
+        assert!(!previous.contains_key("superseded"));
+        assert!(!previous.contains_key("absent"));
+        assert_eq!(state.hub.task_watermark("superseded"), watermark);
+        assert_eq!(count("superseded"), 0);
+        assert_eq!(count("absent"), 0);
     }
 }

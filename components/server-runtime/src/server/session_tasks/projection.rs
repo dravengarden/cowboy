@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use serde::Serialize;
 
 use crate::core::SessionMeta;
@@ -269,9 +271,17 @@ impl TaskRow {
     }
 }
 
-pub(super) async fn load(state: &AppState, meta: &SessionMeta) -> anyhow::Result<Vec<TaskRow>> {
+#[derive(Default)]
+pub(super) struct Projection {
+    pub tasks: Vec<TaskRow>,
+    // Evidence scoped to the observations read by this projection. The
+    // periodic observer may persist it; HTTP reads remain passive.
+    pub retirements: HashSet<String>,
+}
+
+pub(super) async fn load(state: &AppState, meta: &SessionMeta) -> anyhow::Result<Projection> {
     let Some(store) = state.store.as_ref() else {
-        return Ok(Vec::new());
+        return Ok(Projection::default());
     };
     let (commands, subagents, calls, observations) = tokio::try_join!(
         store.list_background_commands(&meta.id, None, 200),
@@ -318,20 +328,41 @@ pub(super) async fn load(state: &AppState, meta: &SessionMeta) -> anyhow::Result
         .runtime_router
         .runtime(&meta.machine_id)
         .filter(|runtime| runtime.connected());
-    let worker = runtime
+    let snapshot = runtime
         .as_ref()
-        .and_then(|runtime| runtime.worker_snapshot(&meta.id))
-        .filter(|worker| {
-            matches!(
+        .and_then(|runtime| runtime.worker_snapshot(&meta.id));
+    let runtime = runtime.filter(|runtime| runtime.connected());
+    let worker = snapshot.as_ref().filter(|worker| {
+        runtime.is_some()
+            && worker.has_connected_owner()
+            && matches!(
                 worker.state,
                 WorkerState::Running | WorkerState::Busy | WorkerState::Draining
             )
-        });
-    for observation in observations {
-        let live = observation.report.fresh
-            && worker
-                .as_ref()
-                .is_some_and(|worker| worker.worker_epoch == observation.worker_incarnation);
+    });
+    // Re-read status after the asynchronous Store reads. Don't treat a
+    // starting or crashed-draining snapshot as proof of an absent worker,
+    // even if its lifecycle update is still catching up in the Hub.
+    let absent = runtime.is_some()
+        && worker.is_none()
+        && snapshot
+            .as_ref()
+            .is_none_or(|worker| worker.state == WorkerState::Exited)
+        && matches!(
+            state.hub.status(&meta.id),
+            Some(crate::core::Status::Exited | crate::core::Status::Interrupted)
+        );
+    let mut retirements = HashSet::new();
+    for mut observation in observations {
+        let superseded =
+            worker.is_some_and(|worker| worker.worker_epoch != observation.worker_incarnation);
+        if !observation.worker_exited && (superseded || absent) {
+            retirements.insert(observation.worker_incarnation.clone());
+            observation.worker_exited = true;
+        }
+        let live = !observation.worker_exited
+            && observation.report.fresh
+            && worker.is_some_and(|worker| worker.worker_epoch == observation.worker_incarnation);
         for task in &observation.report.tasks {
             let mut row = TaskRow::observed(&observation, task.clone(), live);
             if row.terminal_target.as_ref().is_some_and(|target| {
@@ -352,7 +383,7 @@ pub(super) async fn load(state: &AppState, meta: &SessionMeta) -> anyhow::Result
             std::cmp::Reverse(task.updated_at_ms),
         )
     });
-    Ok(tasks)
+    Ok(Projection { tasks, retirements })
 }
 
 #[cfg(test)]

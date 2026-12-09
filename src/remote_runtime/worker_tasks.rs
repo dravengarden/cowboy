@@ -50,23 +50,9 @@ pub(super) async fn record_event(
     seq: u64,
     event: &RuntimeEvent,
 ) -> anyhow::Result<()> {
-    if shared.resetting.lock().contains(session) {
-        return Ok(());
-    }
-    let snapshot = shared
-        .workers
-        .lock()
-        .get(session)
-        .filter(|worker| worker.worker_epoch == epoch)
-        .cloned();
-    let Some(snapshot) = snapshot else {
+    let Some(snapshot) = current_worker(shared, session, epoch) else {
         return Ok(());
     };
-    if !super::snapshot::current_context(shared, &snapshot)
-        || !shared.hub.matches_runtime_snapshot_binding(&snapshot)
-    {
-        return Ok(());
-    }
     let store = shared
         .native_store
         .lock()
@@ -137,8 +123,26 @@ pub(super) async fn record_event(
         && snapshot.state != WorkerState::Exited
     {
         store
-            .observe_worker_tasks(session, epoch, seq, &report)
+            .observe_current_worker_tasks(session, epoch, seq, &report, || {
+                current_worker(shared, session, epoch)
+                    .is_some_and(|worker| worker.state != WorkerState::Exited)
+            })
             .await?;
     }
     Ok(())
+}
+
+fn current_worker(shared: &Shared, session: &str, epoch: &str) -> Option<WorkerSnapshot> {
+    if shared.shutdown.load(super::Ordering::Acquire) || shared.resetting.lock().contains(session) {
+        return None;
+    }
+    let snapshot = shared
+        .workers
+        .lock()
+        .get(session)
+        .filter(|worker| worker.worker_epoch == epoch && worker.has_connected_owner())
+        .cloned()?;
+    (super::snapshot::current_context(shared, &snapshot)
+        && shared.hub.matches_runtime_snapshot_binding(&snapshot))
+    .then_some(snapshot)
 }
