@@ -632,7 +632,7 @@ mod tests {
         );
         assert_eq!(by_id["claude-code"]["builtin_idle_minutes"], 60);
         assert_eq!(by_id["claude-code"]["recommended_idle_minutes"], 60);
-        assert_eq!(by_id["codex"]["builtin_idle_minutes"], Value::Null);
+        assert_eq!(by_id["codex"]["builtin_idle_minutes"], 240);
         assert_eq!(by_id["codex"]["recommended_idle_minutes"], 240);
         assert_eq!(by_id["claude-deepseek"]["recommended_idle_minutes"], 360);
         assert_eq!(by_id["claude-deepseek"]["keepalive_independent"], true);
