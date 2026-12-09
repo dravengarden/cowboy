@@ -194,9 +194,6 @@ impl Observer {
     }
 }
 
-#[cfg(test)]
-mod tests;
-
 thread_local! {static OBSERVED_WORKER:std::cell::Cell<bool>=const {std::cell::Cell::new(false)};}
 pub fn suppress_slow_log(metadata: &tracing::Metadata<'_>) -> bool {
     metadata.target() == "sqlx::query"
@@ -206,3 +203,6 @@ pub fn suppress_slow_log(metadata: &tracing::Metadata<'_>) -> bool {
             .name()
             .is_some_and(|n| n.starts_with("sqlx-sqlite-worker-"))
 }
+
+#[cfg(test)]
+mod tests;

@@ -630,7 +630,6 @@ mod tests {
                             exec: distribution.clone(),
                             interesting: incident,
                             timed_out: u64::from(incident),
-                            ..Default::default()
                         })
                         .collect();
                     let outliers = if incident {

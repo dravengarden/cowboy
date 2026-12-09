@@ -1,6 +1,6 @@
-//! Store's SQLx query boundary. Observe driver errors before anyhow/context
+//! Store's `SQLx` query boundary. Observe driver errors before anyhow/context
 //! conversions, on every prepared query regardless of its caller or backend.
-//! PostgreSQL takes the original future directly.
+//! PostgreSQL bypasses observation.
 use ::sqlx::{
     Database, Encode, Executor, FromRow, Type,
     query::{Query, QueryAs, QueryScalar},
@@ -30,15 +30,25 @@ where
     Observed(::sqlx::query_scalar(sql))
 }
 
-async fn result<D: Database, T>(
+// A single pinned driver future per execution: avoid duplicating large
+// compiler-generated query state across tracing and nontracing await arms.
+// The box is taken before constructing the polling adapter, so callers
+// retain a bounded future size even in large transaction state machines.
+fn result<D: Database, T>(
     future: impl Future<Output = Result<T, Error>>,
-) -> Result<T, Error> {
-    if D::NAME == "SQLite" {
-        ErrorScope::new().run(future).await
-    } else {
-        future.await
-    }
+) -> impl Future<Output = Result<T, Error>> {
+    let scope = (D::NAME == "SQLite").then(ErrorScope::new);
+    let mut future = Box::pin(future);
+    std::future::poll_fn(move |cx| {
+        let _entered = scope.as_ref().map(ErrorScope::enter);
+        let result = future.as_mut().poll(cx);
+        if let (Some(scope), std::task::Poll::Ready(Err(error))) = (&scope, &result) {
+            scope.observe(error);
+        }
+        result
+    })
 }
+
 fn stream<'e, D: Database, T: 'e>(
     mut stream: BoxStream<'e, Result<T, Error>>,
 ) -> BoxStream<'e, Result<T, Error>> {
