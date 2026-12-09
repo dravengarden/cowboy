@@ -35,7 +35,7 @@ import {
 } from "./transcriptViewport";
 import { TranscriptContent } from "./transcript/TranscriptContent";
 import { TranscriptScaleContext, useTranscriptScaleContext } from "./transcript/TranscriptMarkdown";
-import { DelegationWaitLine } from "./transcript/DelegationWaitLine";
+import { BackgroundWorkDock } from "./transcript/DelegationWaitLine";
 import { VIEWPORT_BACKFILL_PAGE_LIMIT } from "./transcript/TranscriptTailIndicators";
 import {
   type DesktopMessageJumpRequest,
@@ -380,7 +380,7 @@ export function Transcript({
           },
         }}
       >
-        <DelegationWaitLine sessionId={sessionId} />
+        <BackgroundWorkDock sessionId={sessionId} background={pres.background} desktop={desktopNavigation} />
         <TranscriptScaleContext.Provider value={scaleContext}>
           <TranscriptContent
             forkEligible={sessionForkEligible}

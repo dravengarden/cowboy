@@ -1,3 +1,4 @@
+import { useBackgroundTasks } from "./useBackgroundTasks";
 /** Executor inputs answered from the parent (design D11.3), driven through
  *  the real rows, strip, store socket and call-approval client against an
  *  in-page Controller fixture: every answer must address the child. */
@@ -11,7 +12,7 @@ import { bindProductSyncPrincipal } from "./productSyncIdentity";
 import type { ChildPendingInput, PeerWatchInput, SessionMeta } from "./protocol";
 import { SurfaceContext } from "./surface/SurfaceProfile";
 import { classifySurface } from "./surface/profile";
-import { DelegationWaitLine } from "./transcript/DelegationWaitLine";
+import { BackgroundWorkDock } from "./transcript/DelegationWaitLine";
 
 const planner: SessionMeta = {
   id: "planner",
@@ -129,7 +130,7 @@ export async function runDelegatedInputsBrowserConformance(): Promise<string[]> 
       sockets.push(this);
       setTimeout(() => {
         this.onopen?.();
-        this.publish({ type: "sessions", sessions: [planner] });
+        this.publish({ type: "sessions", sessions: [planner, ...["second", "third", "fourth"].map((id) => ({ ...planner, id, title: id }))] });
         this.publish({ type: "bootstrap_complete" });
       }, 20);
     }
@@ -210,7 +211,7 @@ export async function runDelegatedInputsBrowserConformance(): Promise<string[]> 
       (candidate) => candidate.textContent?.trim() === label,
     );
   const row = (key: string): HTMLElement | null =>
-    [...container.querySelectorAll<HTMLElement>("[data-delegation-wait] [data-delegated-input]")].find(
+    [...container.querySelectorAll<HTMLElement>("[data-background-work-dock] [data-delegated-input]")].find(
       (element) => element.dataset.delegatedInput === key,
     ) ?? null;
   try {
@@ -220,7 +221,7 @@ export async function runDelegatedInputsBrowserConformance(): Promise<string[]> 
           <CssBaseline />
           <SurfaceContext.Provider value={surface}>
             <Stack sx={{ width: 390, maxWidth: "100%", gap: 1 }}>
-              <DelegationWaitLine sessionId="planner" />
+              <FixtureDock />
               <DelegatedInputsStrip sessionId="planner" desktop={false} />
               <DelegatedInputsStrip sessionId="planner" desktop />
             </Stack>
@@ -233,7 +234,7 @@ export async function runDelegatedInputsBrowserConformance(): Promise<string[]> 
     check(
       ["Allow once", "Allow for this task", "Deny", "Open task"].every((label) => button(permissionRow, label)) &&
         permissionRow.textContent?.includes("command: cargo test -p cowboy-store") === true &&
-        container.querySelectorAll("[data-delegation-wait] [data-delegated-input]").length === 3,
+        container.querySelectorAll("[data-background-work-dock] [data-delegated-input]").length === 3,
       "each executor input is a row under the delegated-task line",
     );
     await until(() => permissionRow.dataset.delegatedInputFocused === "true", "fragment row not focused");
@@ -363,4 +364,9 @@ export async function runDelegatedInputsBrowserConformance(): Promise<string[]> 
     globalThis.WebSocket = originalSocket;
   }
   return results;
+}
+
+function FixtureDock(): React.JSX.Element {
+  const background = useBackgroundTasks("planner");
+  return <BackgroundWorkDock sessionId="planner" desktop={false} background={background} />;
 }
