@@ -18,8 +18,6 @@ import {
 } from "./stageModel";
 import { projectAgents, stepAgent, visibleAgents, type StageAgent } from "./agentsModel";
 import type { DesktopStageController } from "./useDesktopStageController";
-import { usePresentationClock } from "../../tasks/presentationClock";
-import { observedTaskNeedsClock } from "../../tasks/unifiedTasks";
 import { registerDesktopTasksHost } from "../../tasks/taskEvents";
 import { useDesktopAttention } from "../attention";
 
@@ -88,8 +86,6 @@ export function useAgentsGroupController(parentId: string) {
   const attentionRef = useRef(attention);
   attentionRef.current = attention;
   const background = useBackgroundTasks(parentId);
-  const needsClock = background.tasks.some((task) => task.unified && observedTaskNeedsClock(task.unified));
-  const now = usePresentationClock(needsClock);
   useEffect(() => (parentId ? registerDesktopTasksHost(parentId) : undefined), [parentId]);
   const [clearedByParent, setClearedByParent] = useState(
     new Map<string, ReadonlyMap<string, string>>(),
@@ -98,6 +94,7 @@ export function useAgentsGroupController(parentId: string) {
   // map changes, not on every background task update.
   const sessions = useMemo(() => [...stage.sessions.values()], [stage.sessions]);
   const calls = useCallApprovalSessionIds();
+  const callIds = useMemo(() => new Set<string>(JSON.parse(calls)), [calls]);
   const authoritative = useStoreSelector(
     (state) => state.connected && state.sessionsSource === "live",
   );
@@ -107,11 +104,11 @@ export function useAgentsGroupController(parentId: string) {
         parentId,
         sessions,
         background.tasks,
-        new Set<string>(JSON.parse(calls)),
+        callIds,
         authoritative,
-        now,
+        null,
       ),
-    [parentId, sessions, background.tasks, calls, authoritative, now],
+    [parentId, sessions, background.tasks, callIds, authoritative],
   );
   const cleared = clearedByParent.get(parentId) ?? noClearedAgents;
   useEffect(() => {

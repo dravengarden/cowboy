@@ -4,6 +4,7 @@ import type { SessionMeta } from "../../protocol";
 import type { TaskSummary } from "../../backgroundTasks";
 import type { TaskRow } from "../../api/sessionTasks";
 import {
+  agentDetailAt,
   agentFlyoutKeys,
   COMPLETED_TOGGLE,
   defaultCompletedExpanded,
@@ -264,6 +265,11 @@ test("structured observed kinds override schedule aliases and time follows the s
     projectAgents("root", [], [task], new Set(), false, now)[0]!;
   const timer = observed({ task_kind: "timer", due_at_ms: 45000 });
   assert.equal(project({ ...timer, subtitle: "Check build" }, 3000).detail, "Scheduled timer · in 42s · Check build");
+  const structural = projectAgents("root", [], [timer], new Set(), false, null)[0]!;
+  assert.equal(structural.detail, "Scheduled timer");
+  assert.equal(agentDetailAt(structural, 3000), "Scheduled timer · in 42s");
+  assert.equal(agentDetailAt(structural, 44000), "Scheduled timer · in 1s");
+  assert.equal(structural.detail, "Scheduled timer");
   assert.equal(project(timer, 44000).detail, "Scheduled timer · in 1s");
   for (const now of [45000, 46000]) {
     const row = project(timer, now);

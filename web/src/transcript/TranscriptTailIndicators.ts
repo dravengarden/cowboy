@@ -129,7 +129,8 @@ export function useQuietMinutes(
   const changedAt = useRef(Date.now());
   const prevSig = useRef(signature);
   const prevWorking = useRef(working);
-  const [, tick] = useState(0);
+  const [, setMinutes] = useState({ minutes: 0 });
+  const displayed = useRef(0);
   if (working && !prevWorking.current) {
     changedAt.current = Date.now();
     prevSig.current = signature;
@@ -143,10 +144,30 @@ export function useQuietMinutes(
   if (liveAt !== undefined && liveAt > changedAt.current) {
     changedAt.current = liveAt;
   }
-  useEffect(() => {
-    const id = setInterval(() => tick((n) => n + 1), 30_000);
-    return () => clearInterval(id);
-  }, []);
+  useEffect(() => watchQuietMinutes(working, waitingOnHuman, changedAt, displayed, (minutes) => {
+    setMinutes({ minutes });
+  }), [working, waitingOnHuman]);
   if (!working || waitingOnHuman) return 0;
-  return quietMinutes(Date.now(), changedAt.current);
+  displayed.current = quietMinutes(Date.now(), changedAt.current);
+  return displayed.current;
+}
+
+// Compare against the value actually displayed on the most recent render,
+// including renders caused by new activity rather than the timer.
+export function watchQuietMinutes(
+  working: boolean,
+  waitingOnHuman: boolean,
+  changedAt: { current: number },
+  displayed: { current: number },
+  update: (minutes: number) => void,
+): (() => void) | undefined {
+  if (!working || waitingOnHuman) return;
+  const id = setInterval(() => {
+    const next = quietMinutes(Date.now(), changedAt.current);
+    if (next !== displayed.current) {
+      displayed.current = next;
+      update(next);
+    }
+  }, 30_000);
+  return () => clearInterval(id);
 }

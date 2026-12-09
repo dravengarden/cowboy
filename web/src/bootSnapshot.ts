@@ -92,13 +92,16 @@ export function classTokens(selector: string): string[] {
  * pseudo-class (`:not(.a)`, `:is(.a, .b)`) breaks that implication, so there
  * any one present class keeps the rule. A classless rule is global. */
 export function keepStyleRule(selector: string, used: ReadonlySet<string>): boolean {
-  return splitSelectorList(selector).some((alternative) => {
-    const tokens = classTokens(alternative);
-    if (tokens.length === 0) return true;
-    return /:(is|where|not|has|matches|any)\(/i.test(alternative)
-      ? tokens.some((token) => used.has(token))
-      : tokens.every((token) => used.has(token));
-  });
+  return compileSelector(selector)(used);
+}
+
+function compileSelector(selector: string): (used: ReadonlySet<string>) => boolean {
+  const alternatives = splitSelectorList(selector).map((part) => ({
+    tokens: classTokens(part),
+    any: /:(is|where|not|has|matches|any)\(/i.test(part),
+  }));
+  return (used) => alternatives.some(({ tokens, any }) =>
+    tokens.length === 0 || (any ? tokens.some((token) => used.has(token)) : tokens.every((token) => used.has(token))));
 }
 
 /** A shadow tree contains no `html` or `body`, so the rules that carry the
@@ -177,10 +180,41 @@ function pinBox(copy: HTMLElement, box: DOMRect): void {
   copy.style.setProperty("flex-shrink", "0");
 }
 
-/** Walk the live tree and its clone in step — they are still identical — and
- * turn the clone into a static picture of what the viewport shows. */
-function freeze(original: Element, copy: Element, width: number, height: number): void {
-  if (!(original instanceof HTMLElement) || !(copy instanceof HTMLElement)) return;
+type CaptureBounds = { left: number; top: number; right: number; bottom: number };
+
+function childBounds(original: HTMLElement, box: DOMRect, bounds: CaptureBounds): CaptureBounds {
+  const vertical = original.scrollHeight > original.clientHeight;
+  const horizontal = original.scrollWidth > original.clientWidth;
+  if (!vertical && !horizontal) return bounds;
+  const style = getComputedStyle(original);
+  const clipX = horizontal && /^(auto|scroll)$/.test(style.overflowX);
+  const clipY = vertical && /^(auto|scroll)$/.test(style.overflowY);
+  if (!clipX && !clipY) return bounds;
+  return {
+    left: clipX ? Math.max(bounds.left, box.left) : bounds.left,
+    right: clipX ? Math.min(bounds.right, box.right) : bounds.right,
+    top: clipY ? Math.max(bounds.top, box.top) : bounds.top,
+    bottom: clipY ? Math.min(bounds.bottom, box.bottom) : bounds.bottom,
+  };
+}
+
+/** Build a shallow shell before visiting any children. */
+function* freeze(original: Node, bounds: CaptureBounds, used: Set<string>): Generator<void, Node | null> {
+  if (!(original instanceof HTMLElement)) {
+    const copy = original.cloneNode(false);
+    if (copy instanceof Element && original instanceof Element) {
+      if (original.matches(REMOVED_NODES)) return null;
+      sanitize(copy, used);
+    }
+    for (const child of original.childNodes) {
+      const frozen = yield* freeze(child, bounds, used);
+      if (frozen) copy.appendChild(frozen);
+    }
+    yield;
+    return copy;
+  }
+  if (original.matches(REMOVED_NODES)) return null;
+  const copy = original.cloneNode(false) as HTMLElement;
   const box = original.getBoundingClientRect();
   if (
     BOXED_NODES.has(original.tagName) || original.isContentEditable ||
@@ -191,17 +225,15 @@ function freeze(original: Element, copy: Element, width: number, height: number)
     placeholder.style.cssText = copy.style.cssText;
     placeholder.style.setProperty("display", "inline-block");
     pinBox(placeholder, box);
-    copy.replaceWith(placeholder);
-    return;
+    sanitize(placeholder, used);
+    yield;
+    return placeholder;
   }
-  // `display: contents` and zero-height wrappers report an empty box while
-  // their children are visible, so only a real box may be dropped.
-  if ((box.width > 0 || box.height > 0) && outsideViewport(box, width, height)) {
-    // Off-screen: keep the space (scroll offsets are measured from it) and
-    // throw the content away. This is what keeps a long transcript small.
-    copy.replaceChildren();
+  sanitize(copy, used);
+  if ((box.width > 0 || box.height > 0) && outsideViewport({ left: box.left - bounds.left, right: box.right - bounds.left, top: box.top - bounds.top, bottom: box.bottom - bounds.top }, bounds.right - bounds.left, bounds.bottom - bounds.top)) {
     pinBox(copy, box);
-    return;
+    yield;
+    return copy;
   }
   if (original.scrollTop !== 0 || original.scrollLeft !== 0) {
     copy.setAttribute(
@@ -217,31 +249,26 @@ function freeze(original: Element, copy: Element, width: number, height: number)
       copy.removeAttribute("srcset");
     }
   }
-  // Pair the children up first: replacing a boxed child mutates the clone's
-  // collection while the walk is reading it.
-  const pairs: [Element, Element][] = [];
-  for (let index = 0; index < original.children.length; index += 1) {
-    const child = copy.children[index];
-    if (child !== undefined) pairs.push([original.children[index]!, child]);
+  const clip = childBounds(original, box, bounds);
+  yield;
+  for (const child of original.childNodes) {
+    const frozen = yield* freeze(child, clip, used);
+    if (frozen) copy.appendChild(frozen);
   }
-  for (const [from, to] of pairs) freeze(from, to, width, height);
+  return copy;
 }
 
-function staticCopy(root: HTMLElement): { html: string; used: Set<string> } {
-  const clone = root.cloneNode(true) as HTMLElement;
-  freeze(root, clone, globalThis.innerWidth, globalThis.innerHeight);
-  // The overlay owns the root box; never carry a pinned size on it.
-  clone.removeAttribute("style");
-  for (const node of clone.querySelectorAll(REMOVED_NODES)) node.remove();
-  // Document classes also count: their rules are retargeted at the shadow host.
-  const used = new Set<string>([...document.documentElement.classList, ...document.body.classList]);
-  for (const node of clone.querySelectorAll("*")) {
-    for (let index = node.attributes.length - 1; index >= 0; index -= 1) {
-      const attribute = node.attributes[index]!;
-      if (strippedAttribute(attribute.name, attribute.value)) node.removeAttribute(attribute.name);
-    }
-    for (const name of node.classList) used.add(name);
+function sanitize(node: Element, used: Set<string>): void {
+  for (let index = node.attributes.length - 1; index >= 0; index -= 1) {
+    const attribute = node.attributes[index]!;
+    if (strippedAttribute(attribute.name, attribute.value)) node.removeAttribute(attribute.name);
   }
+  for (const name of node.classList) used.add(name);
+}
+
+function* staticCopy(root: HTMLElement): Generator<void, { html: string; used: Set<string> }> {
+  const used = new Set<string>([...document.documentElement.classList, ...document.body.classList]);
+  const clone = (yield* freeze(root, { left: 0, top: 0, right: globalThis.innerWidth, bottom: globalThis.innerHeight }, used)) as HTMLElement;
   return { html: clone.innerHTML, used };
 }
 
@@ -251,49 +278,67 @@ function ruleHeader(rule: CSSRule): string {
   return brace === -1 ? text : text.slice(0, brace).trim();
 }
 
-function serializeRules(
+type IndexedRule = { rule: CSSStyleRule; matches: (used: ReadonlySet<string>) => boolean; selector: string; source: string };
+const ruleIndex = new WeakMap<CSSStyleSheet | CSSRuleList, (IndexedRule | undefined)[]>();
+
+function* serializeRules(
   rules: CSSRuleList,
   used: ReadonlySet<string>,
   css: string[],
   fonts: string[],
-): void {
-  for (const rule of rules) {
+  key: CSSStyleSheet | CSSRuleList = rules,
+): Generator<void> {
+  let index = ruleIndex.get(key);
+  if (!index || index.length > rules.length) {
+    index = [];
+    ruleIndex.set(key, index);
+  }
+  const length = rules.length;
+  for (let i = 0; i < length; i++) {
+    yield;
+    const rule = rules[i];
     if (rule instanceof CSSFontFaceRule) {
       fonts.push(rule.cssText);
     } else if (rule instanceof CSSStyleRule) {
-      if (!keepStyleRule(rule.selectorText, used)) continue;
-      const selector = scopedSelector(rule.selectorText);
-      css.push(
-        selector === rule.selectorText ? rule.cssText : `${selector} { ${rule.style.cssText} }`,
-      );
+      let entry = index[i];
+      const source = rule.selectorText;
+      if (!entry || entry.rule !== rule || entry.source !== source) {
+        entry = {
+          rule,
+          source,
+          selector: scopedSelector(source),
+          matches: compileSelector(source),
+        };
+        index[i] = entry;
+      }
+      if (!entry.matches(used)) continue;
+      css.push(entry.selector === source ? rule.cssText : `${entry.selector} { ${rule.style.cssText} }`);
     } else if (rule instanceof CSSKeyframesRule) {
       css.push(rule.cssText);
     } else if (rule instanceof CSSImportRule) {
       try {
-        if (rule.styleSheet) serializeRules(rule.styleSheet.cssRules, used, css, fonts);
+        if (rule.styleSheet) yield* serializeRules(rule.styleSheet.cssRules, used, css, fonts, rule.styleSheet);
       } catch {
         // A cross-origin import cannot be read.
       }
-    } else if ("cssRules" in rule && rule.cssRules instanceof CSSRuleList) {
-      // @media, @supports, @container, @layer blocks.
+    } else if (rule && "cssRules" in rule && rule.cssRules instanceof CSSRuleList) {
       const inner: string[] = [];
-      serializeRules(rule.cssRules, used, inner, fonts);
+      yield* serializeRules(rule.cssRules, used, inner, fonts);
       if (inner.length > 0) css.push(`${ruleHeader(rule)} { ${inner.join("\n")} }`);
     }
   }
+  index.length = length;
 }
 
-function usedStyles(used: ReadonlySet<string>): { css: string; fontCss: string } {
+function* usedStyles(used: ReadonlySet<string>): Generator<void, { css: string; fontCss: string }> {
   const css: string[] = [];
   const fonts: string[] = [];
-  // Vite serves emotion's sheet in speedy mode: the <style> has no text, only
-  // live `cssRules`. Reading the rules is therefore the only way to get it.
   const sheets: CSSStyleSheet[] = [...document.styleSheets, ...document.adoptedStyleSheets];
   for (const sheet of sheets) {
     try {
-      serializeRules(sheet.cssRules, used, css, fonts);
+      yield* serializeRules(sheet.cssRules, used, css, fonts, sheet);
     } catch {
-      // A cross-origin sheet cannot be read; the snapshot simply lacks it.
+      // A cross-origin sheet cannot be read.
     }
   }
   return { css: css.join("\n"), fontCss: fonts.join("\n") };
@@ -323,12 +368,29 @@ export async function captureBootSnapshot(context: BootSnapshotContext, options:
       !document.documentElement.hasAttribute("data-cb-theme-preview") && restingScreen(root);
     const yieldPhase = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
     if (options.cooperative && !valid()) return false;
-    const { html, used } = staticCopy(root);
+    const drainSync = <T>(steps: Generator<void, T>): T => {
+      let step = steps.next();
+      while (!step.done) step = steps.next();
+      return step.value;
+    };
+    const drain = async <T>(steps: Generator<void, T>): Promise<T> => {
+      let start = performance.now();
+      for (;;) {
+        const step = steps.next();
+        if (step.done) return step.value;
+        if (options.cooperative && performance.now() - start >= 8) {
+          await yieldPhase();
+          if (!valid()) throw new Error("Capture superseded");
+          start = performance.now();
+        }
+      }
+    };
+    const { html, used } = options.cooperative ? await drain(staticCopy(root)) : drainSync(staticCopy(root));
     if (options.cooperative) {
       await yieldPhase();
       if (!valid()) return false;
     }
-    const { css, fontCss } = usedStyles(used);
+    const { css, fontCss } = options.cooperative ? await drain(usedStyles(used)) : drainSync(usedStyles(used));
     if (html.length + css.length + fontCss.length > BOOT_SNAPSHOT_MAX_CHARS) return false;
     const style = document.documentElement.style;
     const htmlStyle: [string, string][] = [];
@@ -457,7 +519,7 @@ export function scheduleBootSnapshot(context: () => BootSnapshotContext | null):
 }
 
 /** Backstop for a screen that changes without the app noticing. */
-const PERIODIC_CAPTURE_MS = 60_000;
+const PERIODIC_CAPTURE_MS = 300_000;
 
 /** Keep the saved screen current WHILE THE APP IS ALIVE.
  *

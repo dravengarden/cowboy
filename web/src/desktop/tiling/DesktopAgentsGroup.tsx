@@ -1,3 +1,6 @@
+import { usePresentationClock } from "../../tasks/presentationClock";
+import { observedTaskNeedsClock } from "../../tasks/unifiedTasks";
+import { agentDetailAt } from "./agentsModel";
 import { GroupsOutlined, PendingActionsOutlined, PushPinOutlined } from "@mui/icons-material";
 import { Box, ButtonBase, Popover, Stack } from "@mui/material";
 import { useRef } from "react";
@@ -40,6 +43,13 @@ import { selectInlineAgentRows, summarizeFoldedAgents } from "./inlineAgentTabs"
 import { activeTab, agentPinned, childKeyOf, PINNED_AGENT_PREFIX } from "./stageModel";
 import { useDesktopStage } from "./stageContext";
 import { useAgentsFlyout } from "./useAgentsFlyout";
+
+function AgentDetail({ row }: { row: StageAgent }) {
+  const task = row.detailTask?.unified;
+  const active = !!task && observedTaskNeedsClock(task);
+  const now = usePresentationClock(active);
+  return active ? agentDetailAt(row, now) : row.detail;
+}
 
 function AgentRow({
   row,
@@ -94,7 +104,7 @@ function AgentRow({
           {row.title}
         </Text>
         <Text truncate tabular={Boolean(row.task?.unified)} tone="muted" role="caption">
-          {row.detail}
+          <AgentDetail row={row} />
         </Text>
       </Stack>
       {pinned && <PushPinOutlined sx={{ fontSize: uiSize(13) }} />}
@@ -334,7 +344,7 @@ function InlineAgentTab({
   const tokens = useUiTokens();
   const iconSize = uiSize(11.5);
   return (
-    <HintTooltip title={row.title} detail={row.detail} tooltipGroup="list">
+    <HintTooltip title={row.title} detail={<AgentDetail row={row} />} tooltipGroup="list">
       <ButtonBase
         role="tab"
         aria-selected={selected}

@@ -1,7 +1,7 @@
 import { sessionCanWait } from "../attention/attentionRequests";
 import type { TaskSummary } from "../../backgroundTasks";
 import { callConversationId, managedChildParent } from "../../managedCalls";
-import { observedTaskTimeLabel } from "../../tasks/unifiedTasks";
+import { observedTaskNeedsClock, observedTaskTimeLabel } from "../../tasks/unifiedTasks";
 import type { ObservedTaskKind } from "../../api/sessionTasks";
 import type { SessionMeta } from "../../protocol";
 import type { StageSurface } from "../stage/tilingStore";
@@ -18,6 +18,8 @@ export interface StageAgent {
   surface: StageSurface;
   sessionId?: string;
   task?: TaskSummary;
+  detailTask?: TaskSummary;
+  detailPrefix?: string;
   /** Only observed terminal records may be cleared from this presentation.
    * A resumed operation has a different marker and becomes visible again. */
   finishedMarker?: string;
@@ -68,7 +70,7 @@ function sessionAgent(
   calls: ReadonlySet<string>,
   authoritative: boolean,
   watch?: TaskSummary,
-  now = Date.now(),
+  now: number | null = Date.now(),
 ): StageAgent {
   const relation = session.forked_from
     ? "Fork"
@@ -97,6 +99,7 @@ function sessionAgent(
     detail: [relation, session.provider, staleWait || !watch ? undefined : taskDetail(watch, now)]
       .filter(Boolean)
       .join(" · "),
+    ...(!staleWait && watch ? { detailTask: watch, detailPrefix: [relation, session.provider].filter(Boolean).join(" · ") } : {}),
     section,
     state:
       watch?.watch?.attention === "offline"
@@ -140,7 +143,7 @@ const OBSERVED_KIND_LABELS: Record<ObservedTaskKind, string> = {
   swarm: "Swarm",
 };
 
-function taskDetail(task: TaskSummary, now: number): string {
+function taskDetail(task: TaskSummary, now: number | null = Date.now()): string {
   const row = task.unified;
   if (!row) return task.subtitle;
   const kind = row.source === "direct_native_observed"
@@ -150,10 +153,16 @@ function taskDetail(task: TaskSummary, now: number): string {
         ? "Scheduled timer"
         : null
     : null;
-  return [...new Set([kind, observedTaskTimeLabel(row, now), task.subtitle].filter(Boolean))].join(" · ");
+  return [...new Set([kind, now === null && observedTaskNeedsClock(row) ? null : observedTaskTimeLabel(row, now ?? undefined), task.subtitle].filter(Boolean))].join(" · ");
 }
 
-function taskAgent(parent: string, task: TaskSummary, now: number): StageAgent {
+export function agentDetailAt(row: StageAgent, now: number): string {
+  return row.detailTask
+    ? [row.detailPrefix, taskDetail(row.detailTask, now)].filter(Boolean).join(" · ")
+    : row.detail;
+}
+
+function taskAgent(parent: string, task: TaskSummary, now: number | null): StageAgent {
   const section = taskSection(task);
   return {
     key: `task:${parent}:${task.key}`,
@@ -167,6 +176,7 @@ function taskAgent(parent: string, task: TaskSummary, now: number): StageAgent {
       itemId: task.key,
     },
     task,
+    detailTask: task,
     ...(isTerminalAgentSection(section)
       ? {
           finishedMarker: JSON.stringify([
@@ -190,7 +200,7 @@ export function projectAgents(
   tasks: readonly TaskSummary[],
   callApprovalSessionIds: ReadonlySet<string> = new Set(),
   authoritative = false,
-  now = Date.now(),
+  now: number | null = Date.now(),
 ): StageAgent[] {
   const bySession = new Map(
     sessions.filter(sessionAvailable).map((session) => [session.id, session]),

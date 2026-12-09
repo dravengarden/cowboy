@@ -210,30 +210,71 @@ test("cooperative capture yields before styles and abandons a newly focused edit
     body: { classList: [] },
     getElementById: () => root,
     querySelector: () => null,
-    styleSheets: [],
+    styleSheets: [] as { cssRules: FakeStyleRule[] }[],
     adoptedStyleSheets: [],
   };
   class FakeElement {
     tagName = "DIV";
     isConnected = true;
     isContentEditable = false;
-    classList = { contains: () => false };
-    children = [];
+    classList = Object.assign([] as string[], { contains: () => false });
+    childNodes: FakeElement[] = [];
+    appendChild() {}
+    style = { setProperty() {} };
+    attributes = [];
+    matches() { return false; }
+    scrollHeight = 100;
+    clientHeight = 100;
+    scrollWidth = 100;
+    clientWidth = 100;
     scrollTop = 0;
     scrollLeft = 0;
     innerHTML = "<p>Visible transcript</p>";
-    cloneNode() { return new FakeElement(); }
+    cloneNode(deep?: boolean) { assertFalse(deep === true); return new FakeElement(); }
     querySelector() { return null; }
     querySelectorAll() { return []; }
     removeAttribute() {}
     hasAttribute() { return false; }
     getBoundingClientRect() { return { left: 0, right: 100, top: 0, bottom: 100, width: 100, height: 100 }; }
   }
+  class FakeStyleRule {
+    classifications = 0;
+    selectorText = Object.assign(new String("body"), {
+      slice: (start: number, end?: number) => {
+        this.classifications++;
+        return "body".slice(start, end);
+      },
+    });
+    cssText = "body { color: red; }";
+    style = { cssText: "color: red;" };
+  }
+  const rule = new FakeStyleRule();
+  const sheet = { cssRules: [rule] };
+  documentStub.styleSheets.push(sheet);
   const root = new FakeElement();
+  const outside = new FakeElement();
+  outside.getBoundingClientRect = () => ({ left: 0, right: 100, top: 2000, bottom: 2100, width: 100, height: 100 });
+  const hidden = new FakeElement();
+  hidden.getBoundingClientRect = () => { throw new Error("Measured a pruned descendant"); };
+  outside.childNodes.push(hidden);
+  root.childNodes.push(outside);
+  const scroller = new FakeElement();
+  scroller.scrollHeight = 600;
+  const clipped = new FakeElement();
+  clipped.getBoundingClientRect = () => ({ left: 0, right: 100, top: 300, bottom: 400, width: 100, height: 100 });
+  clipped.childNodes.push(hidden);
+  scroller.childNodes.push(clipped);
+  root.childNodes.push(scroller);
   const writes: Record<string, unknown>[] = [];
   try {
     install("document", documentStub);
     install("HTMLElement", FakeElement);
+    install("getComputedStyle", () => ({ overflowX: "visible", overflowY: "auto" }));
+    install("CSSStyleRule", FakeStyleRule);
+    install("CSSFontFaceRule", class {});
+    install("CSSKeyframesRule", class {});
+    install("CSSImportRule", class {});
+    install("CSSRuleList", Array);
     install("HTMLImageElement", class {});
     install("innerWidth", 390);
     install("innerHeight", 844);
@@ -244,9 +285,26 @@ test("cooperative capture yields before styles and abandons a newly focused edit
     } }) });
     const context = { user: "fixture", sessionId: null, themeMode: "system", busy: false };
     assert(await captureBootSnapshot(context));
-    assert(await captureBootSnapshot(context, { cooperative: true }));
+    let clock = 0;
+    install("performance", { now: () => (clock += 9) });
+    let measured = false;
+    const measure = outside.getBoundingClientRect;
+    outside.getBoundingClientRect = () => {
+      measured = true;
+      return measure();
+    };
+    const sliced = captureBootSnapshot(context, { cooperative: true });
+    assertFalse(measured, "capture yields before measuring the next subtree");
+    assert(await sliced);
+    assert(measured);
     const withoutTime = ({ savedAt: _savedAt, ...rest }: Record<string, unknown>) => rest;
     assertEquals(withoutTime(writes[0]!), withoutTime(writes[1]!));
+    const classifications = rule.classifications;
+    assert(classifications > 0);
+    sheet.cssRules.push(new FakeStyleRule());
+    assert(await captureBootSnapshot(context));
+    assertEquals(rule.classifications, classifications);
+    assertEquals(writes[2]!.css, ":host { color: red; }\n:host { color: red; }");
     for (const tag of ["INPUT", "DIV"]) {
       const pending = captureBootSnapshot(context, { cooperative: true });
       const focused = new FakeElement();
@@ -259,7 +317,7 @@ test("cooperative capture yields before styles and abandons a newly focused edit
     const pending = captureBootSnapshot(context, { cooperative: true });
     documentStub.visibilityState = "hidden";
     assertFalse(await pending);
-    assertEquals(writes.length, 2);
+    assertEquals(writes.length, 3);
   } finally {
     for (const [key, descriptor] of originals) {
       if (descriptor) Object.defineProperty(globalThis, key, descriptor);
