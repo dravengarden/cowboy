@@ -119,7 +119,7 @@ required-features = ["code-adapter"]
 test = false
 
 [dependencies]
-sqlite-observe = { path = "components/sqlite-observe", optional = true }
+sqlite-observe = { version = "0.1.0", path = "components/sqlite-observe", optional = true }
 blitz-protocol = { workspace = true, optional = true }
 blitz-discovery = { workspace = true, optional = true }
 blitz-skills = { workspace = true, optional = true }
