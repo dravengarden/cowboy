@@ -301,6 +301,7 @@ export type MobileSettingsSection =
     | "providers"
     | "machines"
     | "info"
+    | "observability"
     | "logs"
     | "account"
     | "experiments"

@@ -3,10 +3,12 @@ import { test } from "bun:test";
 import { assertEquals } from "../../../tools/test-assert.ts";
 import {
   adjacentControlCenterTab,
+  adjacentSettingsV4Section,
   CONTROL_CENTER_TABS,
   controlCenterTabForShortcut,
   SETTINGS_V4_SECTIONS,
   settingsV4Section,
+  settingsV4SectionForShortcut,
 } from "./controlCenterTabs.ts";
 import { readAppSource } from "../appSource.test.ts";
 
@@ -68,7 +70,27 @@ test("control center bracket navigation wraps across tabs", () => {
   assertEquals(adjacentControlCenterTab("account", -1), "logs");
 });
 
-test("desktop settings center renders the v4 8-section workbench while keeping mobile routes", () => {
+test("Settings v4 uses every section's canonical digit and wraps both edges", () => {
+  const count = SETTINGS_V4_SECTIONS.length;
+  for (let section = 0; section < count; section += 1) {
+    assertEquals(settingsV4SectionForShortcut(String(section + 1)), section);
+    assertEquals(adjacentSettingsV4Section(section, 1), (section + 1) % count);
+    assertEquals(adjacentSettingsV4Section(section, -1), (section + count - 1) % count);
+  }
+  for (const invalid of ["0", String(count + 1), "09", " 9", "9.0", "1e0", "", "x", "[", "]"]) {
+    assertEquals(settingsV4SectionForShortcut(invalid), null);
+  }
+  const observability = settingsV4Section("logs", "agent");
+  const account = settingsV4Section("account", "agent");
+  assertEquals(settingsV4SectionForShortcut("8"), observability);
+  assertEquals(settingsV4SectionForShortcut("9"), account);
+  assertEquals(adjacentSettingsV4Section(observability, 1), account);
+  assertEquals(adjacentSettingsV4Section(account, -1), observability);
+  assertEquals(adjacentSettingsV4Section(account, 1), 0);
+  assertEquals(adjacentSettingsV4Section(0, -1), account);
+});
+
+test("desktop settings center renders the v4 9-section workbench while keeping mobile routes", () => {
   assertEquals(
     [...SETTINGS_V4_SECTIONS],
     [
@@ -79,6 +101,7 @@ test("desktop settings center renders the v4 8-section workbench while keeping m
       "Providers & Accounts",
       "Machines & Placement",
       "Usage & Quotas",
+      "Observability & Performance",
       "Account, Security & Diagnostics",
     ],
   );
@@ -89,9 +112,9 @@ test("desktop settings center renders the v4 8-section workbench while keeping m
   assertEquals(settingsV4Section("providers", "agent"), 4);
   assertEquals(settingsV4Section("machines", "agent"), 5);
   assertEquals(settingsV4Section("info", "agent"), 6);
-  assertEquals(settingsV4Section("logs", "agent"), 6);
-  assertEquals(settingsV4Section("account", "agent"), 7);
-  assertEquals(settingsV4Section("experiments", "agent"), 7);
+  assertEquals(settingsV4Section("logs", "agent"), 7);
+  assertEquals(settingsV4Section("account", "agent"), 8);
+  assertEquals(settingsV4Section("experiments", "agent"), 8);
 
   assertEquals(appSource.includes("<DesktopSettingsCenter"), true);
   assertEquals(appSource.includes("<MobileSettingsRoutesView"), true);
@@ -152,6 +175,20 @@ test("desktop v4 settings center routes Providers & Account sections and connect
     true,
   );
   assertEquals(operationalSectionsSource.includes("<Section8Account />"), true);
+  assertEquals(
+    settingsCenterSource.includes('initialTab={initialTab === "logs" ? "logs" : "performance"}'),
+    true,
+  );
+  assertEquals(operationalSectionsSource.includes("<ObservabilityDashboard"), true);
+  for (const panel of [
+    "ExperimentsPanel",
+    "SessionMaintenancePanel",
+    "TelemetryBindingPanel",
+    "CodeBufferCleanupPanel",
+    "CodeBufferSynchronizationPanel",
+    "CodeBufferNavigationPanel",
+  ])
+    assertEquals(operationalSectionsSource.includes(`<${panel}`), true, panel);
 
   assertEquals(section5Source.includes("<SettingsCard"), true);
   assertEquals(section5Source.includes("<ProviderAuthenticationManagement"), true);

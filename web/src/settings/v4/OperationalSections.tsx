@@ -11,6 +11,7 @@ import {
   TerminalOutlined,
 } from "@mui/icons-material";
 import { Stack } from "@mui/material";
+import { useContext } from "react";
 import { Text } from "../../ui/primitives";
 import { AgentToolsSettings } from "../../AgentToolsPanel";
 import { NotificationSettingsContent } from "../../NotificationSettings";
@@ -28,6 +29,10 @@ import { ReviewRoutingTable } from "./ReviewRoutingTable";
 import { SettingsCard, SettingsGroup } from "./SettingsCard";
 import { Section8Account } from "./Section8Account";
 import { UsageQuotasSection } from "./UsageQuotasSection";
+import { ObservabilityDashboard } from "../../observability/ObservabilityDashboard";
+import { OBSERVABILITY_TABS, type ObservabilityTab } from "../../observability/dashboardModel";
+import { SettingsSearchScope } from "../DesktopSettingsPrimitives";
+import { matchingSettingsRows } from "./settingsSearch";
 
 export function Notifications() {
   return (
@@ -90,8 +95,21 @@ export function MachinesPlacement() {
     </SettingsGroup>
   );
 }
-export function UsageQuotas({ logs }: { logs: boolean }) {
-  return <UsageQuotasSection logs={logs} />;
+export function UsageQuotas() {
+  return <UsageQuotasSection />;
+}
+
+export function ObservabilityPerformance({ initialTab }: { initialTab: ObservabilityTab }) {
+  const scope = useContext(SettingsSearchScope);
+  const shortcuts = scope
+    ? matchingSettingsRows(scope.section, scope.query, scope.localOwner)
+    : undefined;
+  const match = scope?.query.trim()
+    ? OBSERVABILITY_TABS.find(({ shortcut }) => shortcuts?.includes(shortcut))
+    : undefined;
+  const tab = match?.value ?? initialTab;
+  // A legacy deep link or a settings search opens the actual matching tab.
+  return <ObservabilityDashboard key={tab} initialTab={tab} searchShortcuts={shortcuts} />;
 }
 export function AccountDiagnostics({ experiments }: { experiments: boolean }) {
   return (

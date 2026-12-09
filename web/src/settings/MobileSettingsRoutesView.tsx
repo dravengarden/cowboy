@@ -15,7 +15,7 @@ import { AgentToolsSettings } from "../AgentToolsPanel";
 import { ClientUpdateSettings } from "../ClientUpdateSettings";
 import { InfoContent } from "../InfoSheet";
 import { ExperimentsPanel } from "../ExperimentsPanel";
-import { UsageLogs } from "../UsageLogs";
+import { ObservabilityDashboard } from "../observability/ObservabilityDashboard";
 import { ProductAccountMenu } from "../auth/ProductAccountMenu";
 import { ProductAccountSecurity } from "../auth/ProductAccountSecurity";
 import { ProductDevicesPanel } from "../auth/ProductDevicesPanel";
@@ -367,14 +367,27 @@ function MobileSettingsSecondaryRoutes({
       </MobileSettingsRoute>
 
       <MobileSettingsRoute
-        id="logs"
-        title="Logs"
-        description="Usage and diagnostic history"
+        id="observability"
+        title="Observability & Performance"
+        description="Read-only performance, bugs, logs, and storage health"
         activeSection={mobileSettingsSection}
         onChange={changeMobileSettingsSection}
       >
-        <UsageLogs dense />
+        <ObservabilityDashboard compact />
       </MobileSettingsRoute>
+
+      {/* Keep legacy deep links without a second Logs entry in the index. */}
+      {mobileSettingsSection === "logs" && (
+        <MobileSettingsRoute
+          id="logs"
+          title="Logs"
+          description="Usage and diagnostic history"
+          activeSection={mobileSettingsSection}
+          onChange={changeMobileSettingsSection}
+        >
+          <ObservabilityDashboard compact initialTab="logs" />
+        </MobileSettingsRoute>
+      )}
 
       <MobileSettingsRoute
         id="account"

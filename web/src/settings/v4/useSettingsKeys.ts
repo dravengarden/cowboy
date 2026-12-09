@@ -1,5 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
 import { regionClaimsKey } from "../../desktop/commands/desktopKeyOwnership";
+import {
+  adjacentSettingsV4Section,
+  settingsV4SectionForShortcut,
+} from "../../desktop/controlCenterTabs";
 import { isModalEditableTarget } from "../../desktop/commands/modalGuard";
 import { shortcutKey } from "../../desktop/commands/imeShortcut";
 import {
@@ -280,6 +284,7 @@ function settingsKey(
 ): boolean {
   const pane = modalPaneFor(own, active)?.dataset.modalPane;
   const nav = pane === "navigation";
+  const digitSection = nav ? settingsV4SectionForShortcut(key) : null;
   const row = currentRow(body, active);
   const lower = key.toLowerCase();
   const wasG = cursor.pendingG.current;
@@ -291,11 +296,9 @@ function settingsKey(
     if (key !== "Enter" || active !== props.search.current || event.repeat) return false;
     moveRow(body, null, "first");
     if (document.activeElement === active) body.focus({ preventScroll: true });
-  } else if ((nav && /^[1-8]$/.test(key)) || key === "[" || key === "]") {
+  } else if (digitSection !== null || key === "[" || key === "]") {
     props.setQuery("");
-    const next = /^[1-8]$/.test(key)
-      ? Number(key) - 1
-      : (props.section + (key === "]" ? 1 : 7)) % 8;
+    const next = digitSection ?? adjacentSettingsV4Section(props.section, key === "]" ? 1 : -1);
     if (next === props.section) focusSection(own, next);
     else cursor.pendingFocus.current = nav ? "section" : "row";
     props.setSection(next);

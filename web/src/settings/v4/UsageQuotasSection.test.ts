@@ -107,8 +107,10 @@ test("headless usage dispatches the Settings info deep link; legacy controls kee
   assert.match(topbar, /id: "topbar\.usage"[\s\S]*?controls\.onOpenUsage\(\)/);
   assert.match(topbar, /openDesktopUsage\(headless, \(\) => setOpenSurface\("usage"\)\)/);
   assert.match(topbar, /!headless && usageOpen && \(/);
-  assert.match(center, /<UsageQuotas logs=\{initialTab === "logs"\} \/>/);
-  assert.match(operational, /<UsageQuotasSection logs=\{logs\} \/>/);
+  assert.match(center, /<UsageQuotas \/>/);
+  assert.match(operational, /<UsageQuotasSection \/>/);
+  const usageSource = await readFile(new URL("./UsageQuotasSection.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(usageSource, /UsageLogs|Usage logs/);
   assert.doesNotMatch(operational, /UsageInfoSection/);
 });
 
@@ -231,14 +233,14 @@ test("usage row search follows registry identity and allocates unique non-motion
   );
   assert.deepEqual(rows, usageSettingsAccountRows([...registry].reverse()));
   const keys = matchingSettingsRows(6, "", false, registry);
-  assert.equal(keys.length, 6);
+  assert.equal(keys.length, 5);
   assert.equal(new Set(keys).size, keys.length);
   assert.ok(keys.every((key) => !"ghjklnu".includes(key)));
   assert.deepEqual(matchingSettingsRows(6, "Pika", false, registry), ["p"]);
   assert.deepEqual(matchingSettingsRows(6, "Husky quota", false, registry), [rows[0]!.key]);
   assert.deepEqual(matchingSettingsSections("Husky", false, registry), [6]);
   assert.deepEqual(matchingSettingsRows(6, "refresh usage", false, registry), ["r"]);
-  assert.deepEqual(matchingSettingsRows(6, "usage logs", false, registry), ["o"]);
+  assert.deepEqual(matchingSettingsRows(6, "usage logs", false, registry), []);
   assert.deepEqual(matchingSettingsRows(6, "Retiring", false, registry), []);
   const crowded = usageSettingsAccountRows(
     Array.from({ length: 30 }, (_, i) => ({

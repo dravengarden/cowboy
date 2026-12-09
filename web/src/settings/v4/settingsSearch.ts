@@ -10,7 +10,7 @@ import { accountProviderLabel, usageAccountId } from "../../usageLimits";
 /**
  * Index the *rows* of the Desktop Settings Center, not mounted panels. Many
  * disclosure bodies read the Service when mounted, so searching must not
- * instantiate all eight sections (or start a Provider authentication flow).
+ * instantiate every section (or start a Provider authentication flow).
  * A disclosure is the searchable destination for its live child panel.
  * Keys are the same stable mnemonics used by the rendered rows.
  */
@@ -55,7 +55,12 @@ const settingsRows: readonly Readonly<Record<string, string>>[] = [
   },
   {
     r: "Refresh usage all accounts quota updated collection",
-    o: "Usage logs history historical records",
+  },
+  {
+    p: "Performance SLOs latency p50 p95 p99 frontend performance pilot delivery coverage main-thread stall trends",
+    b: "Bugs UI anomalies runtime incidents trace ID code domain severity retention",
+    o: "Diagnostic logs usage logs history historical records",
+    s: "Storage health Clio capacity rotation retention runtime metrics database daemon cgroup client storage",
   },
   {
     i: "Account identity session protection signed in verification current browser",
@@ -78,8 +83,9 @@ function searchTerms(query: string): string[] {
 type UsageSearchAccount = Pick<SubscriptionAccount, "id" | "label" | "provider_id" | "revoking">;
 
 /** Stable across a refresh or search filter. Leave the Vim grammar and the
- * Refresh (R) / Logs (O) mnemonics to the workbench. Extra accounts remain
- * ordinary j/k + Enter motion stops after the alphabet is exhausted. */
+ * Refresh (R) and former Logs (O) mnemonics reserved so account shortcuts
+ * stay stable. Extra accounts remain ordinary j/k + Enter motion stops after
+ * the alphabet is exhausted. */
 export function usageSettingsAccountRows(accounts: readonly UsageSearchAccount[]) {
   const used = new Set("ghjklnuro");
   return accounts
@@ -112,7 +118,7 @@ export function matchingSettingsRows(
   const title = SETTINGS_V4_SECTIONS[section] ?? "";
   const rows = settingsRows[section] ?? {};
   const entries =
-    localOwner && section === 7
+    localOwner && section === 8
       ? Object.entries(rows)
           .filter(([key]) => !"psdo".includes(key))
           .map(

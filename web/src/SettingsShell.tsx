@@ -26,7 +26,6 @@ import { getFontPreset } from "./fonts";
 import { Sheet } from "./Sheet";
 import { InfoContent } from "./InfoSheet";
 import { ExperimentsPanel } from "./ExperimentsPanel";
-import { UsageLogs } from "./UsageLogs";
 import { type Mode as ThemeMode } from "./theme";
 import { isInputVimNormal } from "./desktop/vim/inputVim";
 import { type ControlCenterTab } from "./desktop/controlCenterTabs";
@@ -404,6 +403,10 @@ export function SettingsShell({
             </>
         );
     }
+    // The reader's exit animation can keep the Sheet alive. Stop operator
+    // evidence reads as soon as the Settings route closes.
+    const observabilityClosed = !open &&
+        (mobileSettingsSection === "observability" || mobileSettingsSection === "logs");
     return (
         <>
         <Sheet
@@ -425,7 +428,7 @@ export function SettingsShell({
                 : undefined}
         >
             <GlobalStyles styles={controlCenterViewTransitionStyles} />
-            {!tabPanelVisible ? null : renderedTab === "notifications" ? <NotificationSettingsContent /> : renderedTab === "providers" ? <ProvidersContent providerIntent={initialProviderIntent} /> : renderedTab === "machines" ? <MachinesContent /> : renderedTab === "integration" ? <CowboyIntegrationSettings /> : renderedTab === "experiments" ? <ExperimentsPanel compact /> : renderedTab === "info" ? <InfoContent /> : renderedTab === "logs" ? <UsageLogs /> : (
+            {!tabPanelVisible || observabilityClosed ? null : renderedTab === "notifications" ? <NotificationSettingsContent /> : renderedTab === "providers" ? <ProvidersContent providerIntent={initialProviderIntent} /> : renderedTab === "machines" ? <MachinesContent /> : renderedTab === "integration" ? <CowboyIntegrationSettings /> : renderedTab === "experiments" ? <ExperimentsPanel compact /> : renderedTab === "info" ? <InfoContent /> : (
             <MobileSettingsRoutesView
                 settingsListRef={settingsListRef}
                 mobileSettingsSection={mobileSettingsSection}
