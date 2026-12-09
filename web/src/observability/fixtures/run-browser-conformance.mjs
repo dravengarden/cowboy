@@ -56,8 +56,9 @@ async function verifyDesktopSectionKeys(session) {
   // including the section after Observability and both wrap boundaries.
   for (const [key, expected] of [
     ["9", "9"],
+    ["0", "10"],
     ["]", "1"],
-    ["[", "9"],
+    ["[", "10"],
     ["8", "8"],
     ["]", "9"],
     ["[", "8"],
@@ -74,7 +75,7 @@ async function verifyDesktopSectionKeys(session) {
     );
   }
   await session.evaluate(
-    'globalThis.__fixture.results.push("Desktop trusted digits 8/9 and brackets select and focus both wrap edges")',
+    'globalThis.__fixture.results.push("Desktop trusted digits 8/9/0 and brackets select and focus both wrap edges")',
   );
 }
 
