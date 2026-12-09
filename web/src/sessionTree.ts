@@ -218,6 +218,14 @@ function resolveSessionFoldersAndChildren(
   return { folderOf, sessionsIn, calls, parentOf, childrenByParent, childSummaries };
 }
 
+/** Only a folded child can change the tree when the open session changes. */
+export function activeTreeChildId(
+  parentOf: ReadonlyMap<string, string>,
+  activeId: string | null,
+): string | null {
+  return activeId && parentOf.has(activeId) ? activeId : null;
+}
+
 /**
  * Build the visible rows. `sessions` arrives in display order — one shared
  * direction for Desktop and Mobile — and keeps that order inside each

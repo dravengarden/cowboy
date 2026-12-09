@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { createContext, type ReactNode, useContext } from "react";
 import {
   CloudOffOutlined,
   DragIndicator,
@@ -9,7 +9,7 @@ import {
   PendingActionsOutlined,
 } from "@mui/icons-material";
 import { Box, Chip, IconButton, Stack, Typography } from "@mui/material";
-import { HintTooltip, HintTooltipContentOverride } from "./HintTooltip";
+import { HintTooltip } from "./HintTooltip";
 import { EntityTooltipWidget, type TooltipKvRow } from "./ui/tooltip";
 import { contextModel } from "./modelUsage";
 import { sessionMachinePresentation } from "./sessionExecution";
@@ -327,7 +327,7 @@ export function DesktopSessionRowTitle({
   );
   const badges = desktopSessionFacts(s, facts, handedOff);
   const identity = { session: s, model: configuredModel, account: facts.account };
-  const info = (
+  const info = () => (
     <SessionIdentityTooltip
       session={s}
       model={configuredModel}
@@ -346,21 +346,14 @@ export function DesktopSessionRowTitle({
       >
         <DesktopRowLeading glyph={glyph} grip={grip} />
         <DesktopRowProviderIcon session={s} />
-        <HintTooltipContentOverride.Provider
-          value={{
-            title: s.title,
-            detail: sessionListProjectLabel(s),
-            widget: info,
-          }}
-        >
-          <DesktopSidebarRowText
-            title={title}
-            titleHint={s.title}
-            titleDetail={sessionListProjectLabel(s)}
-            active={active}
-            actions={actions}
-          />
-        </HintTooltipContentOverride.Provider>
+        <DesktopSidebarRowText
+          title={title}
+          titleHint={s.title}
+          titleDetail={sessionListProjectLabel(s)}
+          titleWidget={info}
+          active={active}
+          actions={actions}
+        />
       </Box>
       <DesktopSessionFactLine badges={badges} fold={foldControl} meta={meta} identity={identity} />
       {runCommand && (
@@ -433,9 +426,11 @@ export function folderIdentityHasInformation(
 export function DesktopFolderIdentity({
   row,
   folders,
+  getFolders,
 }: {
   row: FolderRow;
   folders?: SessionFoldersValue | undefined;
+  getFolders?: (() => SessionFoldersValue) | undefined;
 }): React.JSX.Element {
   const f = row.folder;
   const bound = f.project || f.defaults?.project || f.defaults?.review_directory;
@@ -465,9 +460,10 @@ export function DesktopFolderIdentity({
         density="card"
         tooltipGroup="list"
         hasInformationGain={(anchor) =>
-          folderIdentityHasInformation(row, folders) || anchor.scrollWidth > anchor.clientWidth
+          folderIdentityHasInformation(row, getFolders?.() ?? folders) ||
+          anchor.scrollWidth > anchor.clientWidth
         }
-        widget={<FolderIdentityTooltip row={row} folders={folders} />}
+        widget={() => <FolderIdentityTooltip row={row} folders={getFolders?.() ?? folders} />}
       >
         <Typography
           data-desktop-folder-title=""
@@ -498,6 +494,18 @@ export function DesktopFolderIdentity({
   );
 }
 
+/** Keep the attention inbox live independently of the memoized folder chrome. */
+export const FolderAttentionContext = createContext<{
+  sessions: readonly SessionMeta[];
+  folders: SessionFoldersValue;
+  onPick: (id: string) => void;
+} | null>(null);
+
+function FolderAttentionMenu(props: React.ComponentProps<typeof SessionAttentionMenu>) {
+  const live = useContext(FolderAttentionContext);
+  return <SessionAttentionMenu {...props} {...live} />;
+}
+
 /** Folder identity shares the desktop row's compact visual vocabulary, but
  * the touch drawer retains the project chip and original spacing. */
 export function SessionFolderTitle({
@@ -506,18 +514,20 @@ export function SessionFolderTitle({
   sessions,
   folders,
   onPick,
+  getFolders,
 }: {
   row: FolderRow;
   desktop: boolean;
   sessions: readonly SessionMeta[];
   folders: SessionFoldersValue;
   onPick: (id: string) => void;
+  getFolders?: (() => SessionFoldersValue) | undefined;
 }) {
   const f = row.folder;
   if (desktop)
     return (
       <Box sx={{ display: "flex", flex: 1, minWidth: 0, alignItems: "center", gap: uiSize(4) }}>
-        <DesktopFolderIdentity row={row} folders={folders} />
+        <DesktopFolderIdentity row={row} folders={folders} getFolders={getFolders} />
         {/* At large text scales the global inbox remains reachable; keep
             the folder identity and actions from colliding in a narrow pane. */}
         <Box
@@ -528,7 +538,7 @@ export function SessionFolderTitle({
             "@container sidebar-folder (max-width: calc(10em + 6px))": { display: "none" },
           }}
         >
-          <SessionAttentionMenu
+          <FolderAttentionMenu
             sessions={sessions}
             folder={f.id}
             folders={folders}
@@ -589,7 +599,7 @@ export function SessionFolderTitle({
       >
         {row.sessionCount}
       </Typography>
-      <SessionAttentionMenu sessions={sessions} folder={f.id} folders={folders} onPick={onPick} />
+      <FolderAttentionMenu sessions={sessions} folder={f.id} folders={folders} onPick={onPick} />
     </Stack>
   );
 }

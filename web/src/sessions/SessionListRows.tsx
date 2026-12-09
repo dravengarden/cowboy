@@ -1,9 +1,15 @@
 import { cssTint, shadeVar, tokenVar } from "../ui/themes/variables";
-import { UI_TYPE, uiSize } from "../ui/tokens/designTokens";
-import { SessionRowMemo, type SessionListRowStyles } from "./sessionListRowStyles";
+import { uiSize } from "../ui/tokens/designTokens";
+import {
+  SessionRowMemo,
+  sidebarSortableStyle,
+  sidebarSortableMemoKey,
+  type SessionListRowStyles,
+} from "./sessionListRowStyles";
 import { ChevronRight, ExpandMore, ExpandMoreOutlined, MoreVert } from "@mui/icons-material";
 import { Box, IconButton, ListItemText, type SxProps, type Theme, Typography } from "@mui/material";
-import type React from "react";
+import React, { useMemo, useRef } from "react";
+import { SidebarActionsSuppressed } from "./DesktopSidebarRowChrome";
 import { documentNotice } from "../documents/DocumentNotifications";
 import { DRAFT_DRAG_TYPE } from "../documents/model";
 import { draftRepository } from "../documents/store";
@@ -16,6 +22,7 @@ import type { useSessionFoldControl } from "../SessionFoldControl";
 import type { SessionFolder, SessionFoldersValue } from "../sessionFolders";
 import {
   DesktopSessionRowTitle,
+  FolderAttentionContext,
   FolderIdentityTooltip,
   SessionFolderTitle,
   SessionRowGrip,
@@ -131,6 +138,34 @@ function SessionFolderRowTrailing({
   );
 }
 
+export function folderRowDependencies(
+  row: Extract<SessionTreeRow, { kind: "folder" }>,
+  rowKey: string,
+  ctx: SessionListRowsContext,
+): readonly unknown[] {
+  const f = row.folder;
+  const { styles, sortable, desktop } = ctx;
+  return [
+    f,
+    row.depth,
+    row.expanded,
+    row.sessionCount,
+    row.activity.working,
+    row.activity.attention,
+    row.activity.live,
+    desktop,
+    styles,
+    ctx.movePicking,
+    ctx.movePrefix,
+    ctx.moveLabelOf(f.id),
+    ctx.dropHighlight(row, rowKey),
+    sidebarSortableMemoKey(sortable, rowKey, desktop),
+    ctx.folderMenu?.folder.id === f.id,
+    ctx.allowNewSession,
+    Boolean(ctx.onNewInFolder),
+  ];
+}
+
 function SessionListFolderRow({
   row,
   rowKey,
@@ -140,36 +175,28 @@ function SessionListFolderRow({
   rowKey: string;
   ctx: SessionListRowsContext;
 }): React.JSX.Element {
-  const f = row.folder;
-  const { styles, sortable, desktop } = ctx;
+  const { sortable } = ctx;
+  const live = useRef(ctx);
+  live.current = ctx;
+  const attention = useMemo(
+    () => ({
+      sessions: ctx.sessions,
+      folders: ctx.sessionFolders,
+      onPick: (id: string) => live.current.onPick(id),
+    }),
+    [ctx.sessions, ctx.sessionFolders],
+  );
   return (
-    <SessionRowMemo
-      deps={[
-        f,
-        row.depth,
-        row.expanded,
-        row.sessionCount,
-        row.activity.working,
-        row.activity.attention,
-        row.activity.live,
-        desktop,
-        styles,
-        ctx.pinned,
-        ctx.movePicking,
-        ctx.movePrefix,
-        ctx.moveLabelOf(f.id),
-        ctx.movePicking ? ctx.performMove : null,
-        ctx.dropHighlight(row, rowKey),
-        sortable.drag,
-        ctx.folderMenu?.folder.id === f.id,
-        ctx.allowNewSession,
-        ctx.onNewInFolder,
-        ctx.sessions,
-        ctx.sessionFolders,
-        ctx.onPick,
-      ]}
-      render={() => <FolderRowContent row={row} rowKey={rowKey} ctx={ctx} />}
-    />
+    <SidebarActionsSuppressed.Provider
+      value={ctx.pinned || ctx.movePicking || Boolean(sortable.drag)}
+    >
+      <FolderAttentionContext.Provider value={attention}>
+        <SessionRowMemo
+          deps={folderRowDependencies(row, rowKey, ctx)}
+          render={() => <FolderRowContent row={row} rowKey={rowKey} ctx={ctx} live={live} />}
+        />
+      </FolderAttentionContext.Provider>
+    </SidebarActionsSuppressed.Provider>
   );
 }
 
@@ -177,6 +204,7 @@ type FolderContentProps = {
   row: Extract<SessionTreeRow, { kind: "folder" }>;
   rowKey: string;
   ctx: SessionListRowsContext;
+  live: React.RefObject<SessionListRowsContext>;
 };
 
 export function FolderActionsTooltip({ canCreate }: { canCreate: boolean }) {
@@ -199,27 +227,29 @@ export function FolderActionsTooltip({ canCreate }: { canCreate: boolean }) {
 
 export function DesktopFolderActionsWithHint({
   folders,
+  getFolders,
   ...props
 }: React.ComponentProps<typeof DesktopSidebarFolderActions> & {
   folders?: SessionFoldersValue | undefined;
+  getFolders?: (() => SessionFoldersValue) | undefined;
 }) {
   const { row, canCreate } = props;
   return (
     <DesktopSidebarFolderActions
       {...props}
-      tooltipContent={
+      tooltipContent={() => (
         <>
-          <FolderIdentityTooltip row={row} folders={folders} />
+          <FolderIdentityTooltip row={row} folders={getFolders?.() ?? folders} />
           <Box sx={{ borderTop: `1px solid ${tokenVar("border.subtle")}` }}>
             <FolderActionsTooltip canCreate={canCreate} />
           </Box>
         </>
-      }
+      )}
     />
   );
 }
 
-function FolderRowContent({ row, rowKey, ctx }: FolderContentProps): React.JSX.Element {
+function FolderRowContent({ row, rowKey, ctx, live }: FolderContentProps): React.JSX.Element {
   const f = row.folder;
   const { styles, sortable, desktop } = ctx;
   return (
@@ -229,6 +259,10 @@ function FolderRowContent({ row, rowKey, ctx }: FolderContentProps): React.JSX.E
       data-haptic="selection"
       data-desktop-item={rowKey}
       data-desktop-folder-row="true"
+      data-desktop-pin-active={desktop && ctx.pinned ? "true" : undefined}
+      data-session-list-main-row={desktop ? "true" : undefined}
+      data-row-depth={row.depth}
+      data-drop-highlight={ctx.dropHighlight(row, rowKey) ?? undefined}
       data-move-pick-dim={
         ctx.movePicking && ctx.moveLabelOf(f.id) === undefined ? "true" : undefined
       }
@@ -236,15 +270,21 @@ function FolderRowContent({ row, rowKey, ctx }: FolderContentProps): React.JSX.E
         ctx.movePicking && ctx.moveLabelOf(f.id) !== undefined
           ? (event): void => {
               event.preventDefault();
-              ctx.performMove(f.id);
+              live.current.performMove(f.id);
             }
           : undefined
       }
-      data-desktop-pin-active={desktop && ctx.pinned ? "true" : undefined}
       data-drop-target={ctx.dropHighlight(row, rowKey) === "header" ? "true" : undefined}
       aria-expanded={row.expanded}
       ref={sortable.registerItem(rowKey)}
-      style={sortable.itemStyle(rowKey)}
+      style={
+        desktop
+          ? ({
+              ...sidebarSortableStyle(sortable, rowKey, desktop),
+              "--sidebar-row-indent": styles.rowIndentSx(row.depth).ml,
+            } as React.CSSProperties)
+          : sortable.itemStyle(rowKey)
+      }
       onDragOver={(event) => {
         if (event.dataTransfer.types.includes(DRAFT_DRAG_TYPE)) {
           event.preventDefault();
@@ -260,48 +300,41 @@ function FolderRowContent({ row, rowKey, ctx }: FolderContentProps): React.JSX.E
           .document(id)
           .hydrate()
           .then(() => draftRepository().document(id).change({ type: "move", parent_id: f.id }))
-          .then(() => ctx.revealMovedRow(`draft:${id}`, f.id))
+          .then(() => live.current.revealMovedRow(`draft:${id}`, f.id))
           .catch((error: Error) => documentNotice(error.message));
       }}
-      onActivate={(): void => ctx.setFolderCollapsed([f.id], row.expanded)}
-      sx={{
-        ...styles.flushRowSx,
-        ...styles.treeGuideSx(row.depth),
-        ...styles.dropHighlightSx(ctx.dropHighlight(row, rowKey)),
-        ...styles.rowIndentSx(row.depth),
-        pr: styles.ROW_END_PR,
-        ...(desktop && {
-          height: uiSize(30),
-          minHeight: uiSize(30),
-          mt: row.depth === 0 ? uiSize(4) : 0,
-          py: 0,
-          pr: uiSize(6),
-          gap: uiSize(4),
-          containerType: "inline-size",
-          containerName: "sidebar-folder",
-          fontSize: UI_TYPE.base,
-        }),
-        "@media (pointer: fine) and (hover: hover)": {
-          ...(styles.rowIndentSx(row.depth)["@media (pointer: fine) and (hover: hover)"] as Record<
-            string,
-            unknown
-          >),
-          pr: desktop ? uiSize(6) : 0,
-          py: desktop ? 0 : 0.25,
-        },
-      }}
+      onActivate={(): void => live.current.setFolderCollapsed([f.id], row.expanded)}
+      sx={
+        desktop
+          ? undefined
+          : {
+              ...styles.flushRowSx,
+              ...styles.treeGuideSx(row.depth),
+              ...styles.dropHighlightSx(ctx.dropHighlight(row, rowKey)),
+              ...styles.rowIndentSx(row.depth),
+              pr: styles.ROW_END_PR,
+              "@media (pointer: fine) and (hover: hover)": {
+                ...(styles.rowIndentSx(row.depth)[
+                  "@media (pointer: fine) and (hover: hover)"
+                ] as Record<string, unknown>),
+                pr: 0,
+                py: 0.25,
+              },
+            }
+      }
     >
       {ctx.movePicking && ctx.moveLabelOf(f.id) !== undefined && (
         <MovePickLabel label={ctx.moveLabelOf(f.id)!} typed={ctx.movePrefix} />
       )}
-      <FolderRowIdentity row={row} ctx={ctx} />
+      <FolderRowIdentity row={row} ctx={ctx} live={live} />
       {desktop ? (
         <DesktopFolderActionsWithHint
           row={row}
           folders={ctx.sessionFolders}
           canCreate={ctx.allowNewSession && Boolean(ctx.onNewInFolder)}
-          movePicking={ctx.movePicking || ctx.pinned || Boolean(sortable.drag)}
-          onNew={() => ctx.onNewInFolder?.(f.id)}
+          movePicking={false}
+          getFolders={() => live.current.sessionFolders}
+          onNew={() => live.current.onNewInFolder?.(f.id)}
           onMenu={(el) => ctx.setFolderMenu({ folder: f, el })}
           runCommand={(command, el) => ctx.rowLive.current.runRowCommand(command, rowKey, el)}
         />
@@ -312,7 +345,7 @@ function FolderRowContent({ row, rowKey, ctx }: FolderContentProps): React.JSX.E
   );
 }
 
-function FolderRowIdentity({ row, ctx }: Pick<FolderContentProps, "row" | "ctx">) {
+function FolderRowIdentity({ row, ctx, live }: Pick<FolderContentProps, "row" | "ctx" | "live">) {
   const { desktop } = ctx;
   const title = (
     <SessionFolderTitle
@@ -320,7 +353,8 @@ function FolderRowIdentity({ row, ctx }: Pick<FolderContentProps, "row" | "ctx">
       desktop={desktop}
       sessions={ctx.sessions}
       folders={ctx.sessionFolders}
-      onPick={ctx.onPick}
+      onPick={(id) => ctx.rowLive.current.onPick(id)}
+      getFolders={() => live.current.sessionFolders}
     />
   );
   return (
@@ -427,8 +461,7 @@ function SessionRowIdentity({
     />
   );
   if (ctx.desktop) {
-    const showActions =
-      !ctx.pinned && !ctx.movePicking && !jumpLabel && !ctx.sortable.drag && !deleting;
+    const showActions = !jumpLabel && !deleting;
     return (
       <DesktopSessionRowTitle
         session={session}
@@ -483,6 +516,52 @@ function SessionRowIdentity({
   );
 }
 
+export function sessionDragDependencies(
+  ctx: Pick<SessionListRowsContext, "sortable" | "desktop" | "dropFolderName">,
+  id: string,
+): readonly unknown[] {
+  const dragging = ctx.sortable.draggingId === id;
+  return [
+    dragging,
+    dragging ? ctx.dropFolderName : null,
+    sidebarSortableMemoKey(ctx.sortable, id, ctx.desktop),
+  ];
+}
+
+export function sessionRowDependencies(
+  row: Extract<SessionTreeRow, { kind: "session" }>,
+  ctx: SessionListRowsContext,
+  facts: Pick<
+    SessionContentProps,
+    "deleting" | "jumpLabel" | "pulse" | "childSummary" | "childrenExpanded"
+  > & { childAttentionSig: string },
+): readonly unknown[] {
+  const { deleting, jumpLabel, pulse, childSummary, childrenExpanded, childAttentionSig } = facts;
+  const s = row.session;
+  const { activeId, desktop } = ctx;
+  return [
+    s,
+    s.id === activeId,
+    ctx.handedOff.has(s.id),
+    deleting,
+    jumpLabel,
+    desktop,
+    row.depth,
+    ...sessionDragDependencies(ctx, s.id),
+    ctx.dropHighlight(row, s.id),
+    pulse === undefined ? null : (pulse as { animation?: string }).animation,
+    ctx.accounts,
+    ctx.mobileDrawer,
+    childSummary?.tasks ?? 0,
+    childSummary?.forks ?? 0,
+    childSummary?.active ?? 0,
+    childSummary?.attention ?? 0,
+    childrenExpanded,
+    childAttentionSig,
+    ctx.menuAnchor?.row.id === s.id,
+  ];
+}
+
 function SessionListSessionRow({
   row,
   ctx,
@@ -491,7 +570,7 @@ function SessionListSessionRow({
   ctx: SessionListRowsContext;
 }): React.JSX.Element {
   const s = row.session;
-  const { desktop, activeId, sortable, pinned } = ctx;
+  const { activeId, sortable } = ctx;
   const deleting = ctx.deletingSessionIds.has(s.id) || s.closing === true;
   const jumpLabel = ctx.sessionLabelsShown ? ctx.jumpLabels.get(s) : undefined;
   const pulse = ctx.fold.pulseSx(s.id);
@@ -510,46 +589,34 @@ function SessionListSessionRow({
         .join(",")
     : "";
   return (
-    <SessionRowMemo
-      key={s.id}
-      deps={[
-        s,
-        s.id === activeId,
-        ctx.handedOff.has(s.id),
-        deleting,
-        jumpLabel,
-        desktop,
-        pinned,
-        row.depth,
-        sortable.drag,
-        ctx.dropFolderName,
-        ctx.dropHighlight(row, s.id),
-        pulse === undefined ? null : (pulse as { animation?: string }).animation,
-        ctx.accounts,
-        ctx.mobileDrawer,
-        childSummary?.tasks ?? 0,
-        childSummary?.forks ?? 0,
-        childSummary?.active ?? 0,
-        childSummary?.attention ?? 0,
-        childrenExpanded,
-        childAttentionSig,
-        desktop && ctx.movePicking,
-        desktop && ctx.menuAnchor?.row.id === s.id,
-      ]}
-      render={() => {
-        const props = {
-          row,
-          ctx,
+    <SidebarActionsSuppressed.Provider
+      value={ctx.pinned || ctx.movePicking || Boolean(sortable.drag)}
+    >
+      <SessionRowMemo
+        key={s.id}
+        deps={sessionRowDependencies(row, ctx, {
           deleting,
           jumpLabel,
           pulse,
           childSummary,
-          foldedChildren,
           childrenExpanded,
-        };
-        return <SessionRowContent {...props} />;
-      }}
-    />
+          childAttentionSig,
+        })}
+        render={() => {
+          const props = {
+            row,
+            ctx,
+            deleting,
+            jumpLabel,
+            pulse,
+            childSummary,
+            foldedChildren,
+            childrenExpanded,
+          };
+          return <SessionRowContent {...props} />;
+        }}
+      />
+    </SidebarActionsSuppressed.Provider>
   );
 }
 
@@ -575,7 +642,7 @@ function SessionRowContent({
   childrenExpanded,
 }: SessionContentProps) {
   const s = row.session;
-  const { desktop, activeId, sortable, pinned } = ctx;
+  const { desktop, activeId, sortable } = ctx;
   return (
     <ReliableListItemButton
       disableRipple={desktop}
@@ -583,14 +650,25 @@ function SessionRowContent({
       data-haptic="selection"
       data-desktop-item={s.id}
       data-desktop-session-row={desktop ? "true" : undefined}
+      data-desktop-pin-active={desktop && ctx.pinned ? "true" : undefined}
+      data-session-list-main-row={desktop ? "true" : undefined}
+      data-row-depth={row.depth}
+      data-drop-highlight={ctx.dropHighlight(row, s.id) ?? undefined}
+      data-dragging-row={sortable.drag?.id === s.id ? "true" : undefined}
       data-session-has-children={desktop && foldedChildren?.length ? "true" : undefined}
       data-desktop-current={desktop && s.id === activeId ? "true" : undefined}
-      data-desktop-pin-active={desktop && pinned ? "true" : undefined}
       data-session-deleting={deleting ? "true" : undefined}
       aria-busy={deleting || undefined}
       aria-disabled={deleting || undefined}
       ref={sortable.registerItem(s.id)}
-      style={sortable.itemStyle(s.id)}
+      style={
+        desktop
+          ? ({
+              ...sidebarSortableStyle(sortable, s.id, desktop),
+              "--sidebar-row-indent": ctx.styles.rowIndentSx(row.depth).ml,
+            } as React.CSSProperties)
+          : sortable.itemStyle(s.id)
+      }
       selected={s.id === activeId}
       onPointerEnter={
         desktop
@@ -616,7 +694,7 @@ function SessionRowContent({
         ctx.setPinned(false);
         ctx.rowLive.current.onPick(s.id);
       }}
-      sx={buildSessionRowSx({ row, s, ctx, deleting, pulse })}
+      sx={desktop ? pulse : buildSessionRowSx({ row, s, ctx, deleting, pulse })}
     >
       <SessionRowIdentity
         session={s}

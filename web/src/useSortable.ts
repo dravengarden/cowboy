@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   CSSProperties,
   MouseEvent as ReactMouseEvent,
@@ -44,18 +44,12 @@ const SCROLLABLE_OVERFLOW = new Set(["auto", "scroll", "overlay"]);
 function actuallyScrolls(el: HTMLElement): boolean {
   return el.scrollHeight > el.clientHeight + 1;
 }
-function resolveScroller(
-  node: HTMLElement | null,
-  hint: HTMLElement | null,
-): HTMLElement | null {
+function resolveScroller(node: HTMLElement | null, hint: HTMLElement | null): HTMLElement | null {
   if (hint && actuallyScrolls(hint)) return hint;
   const doc = globalThis.document;
   let el: HTMLElement | null = node;
   while (el && el !== doc.body && el !== doc.documentElement) {
-    if (
-      SCROLLABLE_OVERFLOW.has(globalThis.getComputedStyle(el).overflowY) &&
-      actuallyScrolls(el)
-    ) {
+    if (SCROLLABLE_OVERFLOW.has(globalThis.getComputedStyle(el).overflowY) && actuallyScrolls(el)) {
       return el;
     }
     el = el.parentElement;
@@ -223,9 +217,7 @@ export function useSortable(opts: {
     const d = dragRef.current;
     const node = d ? nodes.current.get(d.id) : undefined;
     if (node) {
-      node.style.transform = `translate3d(${String(dragOffsetX)}px, ${
-        String(dyRef.current)
-      }px, 0)`;
+      node.style.transform = `translate3d(${String(dragOffsetX)}px, ${String(dyRef.current)}px, 0)`;
     }
   }, [dragOffsetX]);
 
@@ -249,29 +241,30 @@ export function useSortable(opts: {
       dyRef.current = effDy;
       const node = nodes.current.get(d.id);
       if (node) {
-        node.style.transform = `translate3d(${String(offsetXRef.current)}px, ${
-          String(effDy)
-        }px, 0)`;
+        node.style.transform = `translate3d(${String(offsetXRef.current)}px, ${String(
+          effDy,
+        )}px, 0)`;
       }
-      const target = sortableTargetIndex(
-        d.tops,
-        d.heights,
-        d.originIndex,
-        effDy,
-      );
+      const target = sortableTargetIndex(d.tops, d.heights, d.originIndex, effDy);
       const step = stepRef.current;
-      const depthSteps = step
-        ? Math.round((lastXRef.current - d.startX) / step)
-        : 0;
+      const depthSteps = step ? Math.round((lastXRef.current - d.startX) / step) : 0;
       let overId: string | null = null;
       if (cbRef.current.itemDrop?.(d.id)) {
         const y = lastYRef.current + scrollDelta;
-        const index = d.tops.findIndex((top, index) => index !== d.originIndex &&
-          y >= top + d.heights[index]! * 0.3 && y <= top + d.heights[index]! * 0.7);
-        overId = index >= 0 ? idsRef.current[index] ?? null : null;
+        const index = d.tops.findIndex(
+          (top, index) =>
+            index !== d.originIndex &&
+            y >= top + d.heights[index]! * 0.3 &&
+            y <= top + d.heights[index]! * 0.7,
+        );
+        overId = index >= 0 ? (idsRef.current[index] ?? null) : null;
       }
       // Only a slot or depth change re-renders (to slide the other rows' gap).
-      if (target !== d.targetIndex || depthSteps !== d.depthSteps || overId !== (d.overId ?? null)) {
+      if (
+        target !== d.targetIndex ||
+        depthSteps !== d.depthSteps ||
+        overId !== (d.overId ?? null)
+      ) {
         const next = { ...d, targetIndex: target, depthSteps, overId };
         // pointerup can arrive before React commits the last pointermove.
         dragRef.current = next;
@@ -472,7 +465,8 @@ export function useSortable(opts: {
       const rect = nodes.current.get(rowId)?.getBoundingClientRect();
       const previousTop = tops.at(-1);
       const previousHeight = heights.at(-1);
-      const top = rect?.top ??
+      const top =
+        rect?.top ??
         (previousTop !== undefined && previousHeight !== undefined
           ? previousTop + previousHeight
           : 0);
@@ -485,11 +479,12 @@ export function useSortable(opts: {
     const previousHeight = heights[index - 1];
     // The dragged row's slot: its height plus the gap that follows it (or,
     // for the last row, the gap that precedes it).
-    const gap = nextTop !== undefined
-      ? nextTop - (tops[index] ?? 0) - height
-      : previousTop !== undefined && previousHeight !== undefined
-      ? (tops[index] ?? 0) - previousTop - previousHeight
-      : 0;
+    const gap =
+      nextTop !== undefined
+        ? nextTop - (tops[index] ?? 0) - height
+        : previousTop !== undefined && previousHeight !== undefined
+          ? (tops[index] ?? 0) - previousTop - previousHeight
+          : 0;
     dyRef.current = 0;
     lastYRef.current = clientY;
     lastXRef.current = clientX;
@@ -516,47 +511,11 @@ export function useSortable(opts: {
     cbRef.current.onDragStart?.();
   }
 
+  const indexById = useMemo(() => new Map(ids.map((id, index) => [id, index])), [ids]);
   const itemStyle = useCallback(
-    (id: string): CSSProperties => {
-      if (!drag) return {};
-      if (id === drag.id) {
-        // `dyRef` (a ref) carries the live offset; the pointermove handler also
-        // writes this transform straight to the node, so a re-render here (only
-        // on a boundary cross) just re-states the same value — no fight.
-        // `willChange` promotes the row to its own compositor layer for a
-        // jank-free GPU transform.
-        return {
-          transform: `translate3d(${String(dragOffsetX)}px, ${
-            String(dyRef.current)
-          }px, 0)`,
-          zIndex: 5,
-          position: "relative",
-          transition: "none",
-          opacity: 0.92,
-          willChange: "transform",
-        };
-      }
-      const idx = idsRef.current.indexOf(id);
-      let shift = 0;
-      if (
-        drag.targetIndex > drag.originIndex && idx > drag.originIndex &&
-        idx <= drag.targetIndex
-      ) {
-        shift = -drag.slot;
-      } else if (
-        drag.targetIndex < drag.originIndex &&
-        idx >= drag.targetIndex &&
-        idx < drag.originIndex
-      ) {
-        shift = drag.slot;
-      }
-      return {
-        transform: `translateY(${String(shift)}px)`,
-        transition: "transform 0.18s ease",
-        position: "relative",
-      };
-    },
-    [drag, dragOffsetX],
+    (id: string): CSSProperties =>
+      sortableItemStyle(drag, id, indexById.get(id) ?? -1, dragOffsetX, dyRef.current),
+    [drag, dragOffsetX, indexById],
   );
 
   // During a drag, render in the stable server order (transforms show the
@@ -566,15 +525,18 @@ export function useSortable(opts: {
   // append any new ids the base is missing. Without this a lingering optimistic
   // order could render a stale/duplicate row (3 rows while the list count says 2)
   // for a frame during the drop→server-echo window.
-  const order = reconcile(drag ? ids : (optimistic ?? ids), ids);
+  const order = useMemo(
+    () => reconcile(drag ? ids : (optimistic ?? ids), ids),
+    [drag !== null, optimistic, ids],
+  );
   const publicDrag = drag
     ? {
-      id: drag.id,
-      originIndex: drag.originIndex,
-      targetIndex: drag.targetIndex,
-      depthSteps: drag.depthSteps,
-      overId: drag.overId ?? null,
-    }
+        id: drag.id,
+        originIndex: drag.originIndex,
+        targetIndex: drag.targetIndex,
+        depthSteps: drag.depthSteps,
+        overId: drag.overId ?? null,
+      }
     : null;
   return {
     order,
@@ -606,4 +568,45 @@ function reconcile(base: string[], ids: string[]): string[] {
     }
   }
   return out;
+}
+
+function sortableItemStyle(
+  drag: DragState | null,
+  id: string,
+  index: number,
+  dragOffsetX: number,
+  dy: number,
+): CSSProperties {
+  if (!drag) return {};
+  if (id === drag.id) {
+    // `dyRef` (a ref) carries the live offset; the pointermove handler also
+    // writes this transform straight to the node, so a re-render here (only
+    // on a boundary cross) just re-states the same value — no fight.
+    // `willChange` promotes the row to its own compositor layer for a
+    // jank-free GPU transform.
+    return {
+      transform: `translate3d(${String(dragOffsetX)}px, ${String(dy)}px, 0)`,
+      zIndex: 5,
+      position: "relative",
+      transition: "none",
+      opacity: 0.92,
+      willChange: "transform",
+    };
+  }
+  const idx = index;
+  let shift = 0;
+  if (drag.targetIndex > drag.originIndex && idx > drag.originIndex && idx <= drag.targetIndex) {
+    shift = -drag.slot;
+  } else if (
+    drag.targetIndex < drag.originIndex &&
+    idx >= drag.targetIndex &&
+    idx < drag.originIndex
+  ) {
+    shift = drag.slot;
+  }
+  return {
+    transform: `translateY(${String(shift)}px)`,
+    transition: "transform 0.18s ease",
+    position: "relative",
+  };
 }

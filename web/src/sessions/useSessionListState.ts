@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { useCallApprovalSessionIds } from "../callApproval";
 import { useDesktopLeaderOptional } from "../desktop/commands/leaderContext";
@@ -27,6 +27,7 @@ import { useHistorySession, useHistorySessionIds } from "../sessionHistory";
 import { sessionProjectLabel } from "../sessionProject";
 import { useMinuteClock, useTrashExpanded, useTrashRetention, useTrashTree } from "../SessionTrash";
 import {
+  activeTreeChildId,
   buildSessionTree,
   displayedSessionOrder,
   folderIdFromRowKey,
@@ -300,6 +301,7 @@ function useSessionListTreeAndJump({
     setMovePrefix("");
   }, [movePicking, movePick]);
 
+  const jumpActiveId = sessionLabelsShown ? activeId : null;
   useEffect(() => {
     if (!desktop) return;
     publishSessionJumpTargets(
@@ -312,13 +314,13 @@ function useSessionListTreeAndJump({
                 id: session.id,
                 title: session.title,
                 detail: sessionProjectLabel(session) ?? "",
-                current: session.id === activeId,
+                current: session.id === jumpActiveId,
               },
             ]
           : [];
       }),
     );
-  }, [activeId, desktop, displayedSessions, jumpLabels]);
+  }, [jumpActiveId, desktop, displayedSessions, jumpLabels]);
 
   const workspaceOrder = useStoreSelector((snapshot) => snapshot.workspaceOrder);
   const callApprovalIdsJson = useCallApprovalSessionIds();
@@ -346,6 +348,7 @@ function useSessionListTreeAndJump({
     },
     [childFold.detach],
   );
+  const activeFoldedChildId = activeTreeChildId(preliminaryParentOf, activeId);
   const tree = useMemo(
     () =>
       buildSessionTree(
@@ -357,7 +360,7 @@ function useSessionListTreeAndJump({
         {
           expandedParents: childFold.expandedParentIds,
           showAllParents: childFold.showAllParentIds,
-          activeId,
+          activeId: activeFoldedChildId,
           callApprovalSessionIds,
         },
       ),
@@ -370,7 +373,7 @@ function useSessionListTreeAndJump({
       movePicking,
       childFold.expandedParentIds,
       childFold.showAllParentIds,
-      activeId,
+      activeFoldedChildId,
       callApprovalSessionIds,
     ],
   );
@@ -540,6 +543,29 @@ export function useListScrolling(
   return scrollingRef;
 }
 
+function usePinnedRowAttributes(
+  listRef: React.RefObject<HTMLUListElement | null>,
+  desktop: boolean,
+  pinned: boolean,
+  rowKeys: readonly string[],
+) {
+  // Keep the row-level keyboard focus selector in sync for both list hosts,
+  // without making Order mode a dependency of the expensive row content.
+  useLayoutEffect(() => {
+    if (!desktop) return;
+    if (listRef.current) {
+      if (pinned) listRef.current.dataset.pinned = "true";
+      else delete listRef.current.dataset.pinned;
+    }
+    for (const row of listRef.current?.querySelectorAll<HTMLElement>(
+      "[data-desktop-session-row], [data-desktop-folder-row]",
+    ) ?? []) {
+      if (pinned) row.dataset.desktopPinActive = "true";
+      else delete row.dataset.desktopPinActive;
+    }
+  }, [desktop, pinned, rowKeys, listRef]);
+}
+
 export function useSessionListState({
   sessions,
   drafts,
@@ -565,7 +591,7 @@ export function useSessionListState({
   const menuState = useSessionMenuState(menuAnchor, setMenuAnchor, onRequestRename);
   const modals = useSessionOverlayModalStates();
 
-  const byId = new Map(sessions.map((s) => [s.id, s]));
+  const byId = useMemo(() => new Map(sessions.map((s) => [s.id, s])), [sessions]);
   const sessionFolders = useStoreSelector((snapshot) => snapshot.sessionFolders);
   const [collapsed, setCollapsed] = useCollapsedSessionFolders();
   const trashFolders = useStoreSelector((snapshot) => snapshot.trashFolders);
@@ -605,6 +631,8 @@ export function useSessionListState({
     activeId,
     desktop,
   });
+
+  usePinnedRowAttributes(listRef, desktop, pinned, rowKeys);
 
   const nav = useSessionNavigationHelpers({
     sessions,

@@ -1,6 +1,7 @@
 import { cssTint, tokenVar } from "../ui/themes/variables";
 import { type Theme } from "@mui/material";
 import type React from "react";
+import type { Sortable } from "../useSortable";
 import { memo } from "react";
 import { desktopItemFocusBoxShadow, desktopListItemSx } from "../desktop/DesktopEmbeddedControl";
 import { UI_RADIUS, uiSize } from "../ui/tokens/designTokens";
@@ -41,6 +42,16 @@ export function desktopInsetRowSx() {
   };
 }
 
+export function sameRowDependencies(
+  previous: readonly unknown[],
+  next: readonly unknown[],
+): boolean {
+  return (
+    previous.length === next.length &&
+    previous.every((value, index) => Object.is(value, next[index]))
+  );
+}
+
 export const SessionRowMemo = memo(
   function SessionRowMemo({
     render,
@@ -50,9 +61,7 @@ export const SessionRowMemo = memo(
   }): React.JSX.Element {
     return render();
   },
-  (previous, next) =>
-    previous.deps.length === next.deps.length &&
-    previous.deps.every((value, index) => Object.is(value, next.deps[index])),
+  (previous, next) => sameRowDependencies(previous.deps, next.deps),
 );
 
 export interface SessionListRowStyles {
@@ -161,4 +170,26 @@ export function buildSessionListRowStyles(
   });
 
   return { ROW_END_PR, rowIndentSx, flushRowSx, treeGuideSx, dropHighlightSx, trashRowSx };
+}
+
+/** Unshifted Desktop rows never need the drag's identity or a zero transform.
+ * The List supplies their gap transition while a drag is live. Mobile retains
+ * its original inline transition and positioning. */
+export function sidebarSortableStyle(
+  sortable: Sortable,
+  id: string,
+  desktop: boolean,
+): React.CSSProperties {
+  const style = sortable.itemStyle(id);
+  if (desktop && style.transform === "translateY(0px)") return {};
+  return style;
+}
+
+export function sidebarSortableMemoKey(
+  sortable: Sortable,
+  id: string,
+  desktop: boolean,
+): string | undefined {
+  if (sortable.draggingId === id) return "dragging";
+  return sidebarSortableStyle(sortable, id, desktop).transform;
 }

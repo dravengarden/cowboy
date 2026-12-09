@@ -10,7 +10,7 @@ export type HintTooltipProps = Omit<LayerTTooltipProps, "title"> & {
   title?: ReactNode;
   shortcut?: string | undefined;
   detail?: ReactNode;
-  widget?: ReactNode;
+  widget?: ReactNode | (() => ReactNode);
 };
 
 /** Composition seam for shared, already-rendered row chrome: replace only
@@ -18,7 +18,7 @@ export type HintTooltipProps = Omit<LayerTTooltipProps, "title"> & {
 export const HintTooltipContentOverride = createContext<{
   title: ReactNode;
   detail?: ReactNode;
-  widget: ReactNode;
+  widget: ReactNode | (() => ReactNode);
 } | null>(null);
 
 /**

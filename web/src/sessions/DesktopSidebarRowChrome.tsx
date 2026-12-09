@@ -7,8 +7,8 @@ import {
   TuneOutlined,
 } from "@mui/icons-material";
 import { Box, Typography } from "@mui/material";
-import { type ReactNode, useMemo } from "react";
-import { HintTooltip } from "../HintTooltip";
+import { createContext, type ReactNode, useContext, useMemo } from "react";
+import { HintTooltip, type HintTooltipProps } from "../HintTooltip";
 import { isManagedChild } from "../managedCalls";
 import type { SessionMeta } from "../protocol";
 import { ProviderIcon } from "../ProviderIcon";
@@ -121,6 +121,7 @@ export function DesktopSidebarRowText({
   title,
   titleHint,
   titleDetail,
+  titleWidget,
   active,
   subtitle,
   subtitleDetail,
@@ -130,6 +131,7 @@ export function DesktopSidebarRowText({
   title: string;
   titleHint?: string | undefined;
   titleDetail?: string | undefined;
+  titleWidget?: HintTooltipProps["widget"];
   active: boolean;
   subtitle?: string | undefined;
   subtitleDetail?: string | undefined;
@@ -155,7 +157,13 @@ export function DesktopSidebarRowText({
           height: uiSize(22),
         }}
       >
-        <HintTooltip title={titleHint ?? title} detail={titleDetail} placement="right" enterDelay={500}>
+        <HintTooltip
+          title={titleHint ?? title}
+          detail={titleDetail}
+          widget={titleWidget}
+          placement="right"
+          enterDelay={500}
+        >
           <Typography
             data-desktop-row-title
             noWrap
@@ -186,7 +194,12 @@ export function DesktopSidebarRowText({
               height: uiSize(22),
             }}
           >
-            <HintTooltip title={subtitle} detail={subtitleDetail} placement="right" enterDelay={500}>
+            <HintTooltip
+              title={subtitle}
+              detail={subtitleDetail}
+              placement="right"
+              enterDelay={500}
+            >
               <Typography
                 data-desktop-session-subtitle
                 noWrap
@@ -295,6 +308,10 @@ export function desktopSessionDockActions(
   ];
 }
 
+/** Only the small dock hosts subscribe to transient list modes. Row identity,
+ * status glyphs and facts remain memoized. */
+export const SidebarActionsSuppressed = createContext(false);
+
 export function DesktopSessionRowActions({
   session,
   handedOff = false,
@@ -304,8 +321,9 @@ export function DesktopSessionRowActions({
   session: SessionMeta;
   handedOff?: boolean | undefined;
   runCommand: (command: SessionRowCommand, el: HTMLElement) => void;
-  tooltipContent: ReactNode;
+  tooltipContent: ReactNode | (() => ReactNode);
 }) {
+  const suppressed = useContext(SidebarActionsSuppressed);
   const canFork = !session.system && !isManagedChild(session) && !handedOff;
   const actions = useMemo(
     () => desktopSessionDockActions(runCommand, { canFork }),
@@ -313,6 +331,7 @@ export function DesktopSessionRowActions({
   );
   return (
     <ContextDock
+      enabled={!suppressed}
       label={`${session.title} actions`}
       placement="right-start"
       boundarySelector="ul.MuiList-root, [data-desktop-region='sessions.list']"

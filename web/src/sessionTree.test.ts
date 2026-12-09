@@ -3,6 +3,7 @@ import { assertEquals } from "../../tools/test-assert.ts";
 import type { SessionMeta, Status } from "./protocol";
 import { type SessionFoldersValue } from "./sessionFolders";
 import {
+  activeTreeChildId,
   buildSessionTree,
   displayedSessionOrder,
   dropTargetFolder,
@@ -415,4 +416,16 @@ test("folding reveals active children and keeps their folder activity", () => {
   assertEquals(expanded.rows.filter((row) => row.kind === "session-child").length, 6);
   assertEquals(expanded.rows.find((row) => row.kind === "session-child-overflow")?.hiddenCount, 1);
   assertEquals(expanded.rows.find((row) => row.kind === "folder")?.activity.working, 1);
+});
+
+test("ordinary session switches have the same tree memo key, folded children do not", () => {
+  const parentOf = new Map([
+    ["child", "parent"],
+    ["another-child", "parent"],
+  ]);
+  assertEquals(activeTreeChildId(parentOf, "parent"), null);
+  assertEquals(activeTreeChildId(parentOf, "unrelated"), null);
+  assertEquals(activeTreeChildId(parentOf, null), null);
+  assertEquals(activeTreeChildId(parentOf, "child"), "child");
+  assertEquals(activeTreeChildId(parentOf, "another-child"), "another-child");
 });

@@ -6,7 +6,8 @@ import {
   TuneOutlined,
 } from "@mui/icons-material";
 import { Box } from "@mui/material";
-import { type ReactNode, useMemo } from "react";
+import { type ReactNode, useContext, useMemo } from "react";
+import { SidebarActionsSuppressed } from "./DesktopSidebarRowChrome";
 import type { FolderRow } from "../sessionTree";
 import { ContextDock, type ContextDockAction } from "../ui/primitives/ContextDock";
 import { UI_FONT_FAMILY, uiSize } from "../ui/tokens/designTokens";
@@ -29,9 +30,10 @@ export function DesktopSidebarFolderActions({
   onNew: () => void;
   onMenu: (anchor: HTMLElement) => void;
   runCommand?: ((command: SessionRowCommand, el: HTMLElement) => void) | undefined;
-  tooltipContent?: ReactNode;
+  tooltipContent?: ReactNode | (() => ReactNode);
   hasInformationGain?: ((anchor: HTMLElement) => boolean) | undefined;
 }) {
+  const suppressed = useContext(SidebarActionsSuppressed);
   const actions = useMemo<ContextDockAction[]>(() => {
     const run = (command: SessionRowCommand) => (anchor: HTMLElement) => {
       anchor.focus({ preventScroll: true });
@@ -119,7 +121,7 @@ export function DesktopSidebarFolderActions({
         boundaryAxis="vertical"
         fuseOnHover
         fuseOnFocus
-        enabled={!movePicking}
+        enabled={!movePicking && !suppressed}
         actions={actions}
         tooltipContent={tooltipContent}
         hasInformationGain={hasInformationGain}

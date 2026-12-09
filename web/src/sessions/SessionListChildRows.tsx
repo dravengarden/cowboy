@@ -40,7 +40,11 @@ import {
 import type { summarizeSessionChildren } from "./sessionChildGroups";
 import { prefetchSessionRowTail } from "./sessionListActions";
 import type { SessionListRowsContext } from "./SessionListRows";
-import { SessionRowMemo } from "./sessionListRowStyles";
+import {
+  SessionRowMemo,
+  sidebarSortableMemoKey,
+  sidebarSortableStyle,
+} from "./sessionListRowStyles";
 import { DesktopSessionShortcut } from "./SessionListTopBar";
 import { LoadingMark } from "../ui/primitives/StatusBadge";
 import { DesktopSessionChildFold } from "./DesktopSessionChildFold";
@@ -292,7 +296,6 @@ function ChildLeadingGlyph({ row }: { row: SessionChildRow }): React.JSX.Element
     />
   );
 }
-
 function showTaskIdCue(title: string, taskId: string | undefined): boolean {
   const trimmed = taskId?.trim();
   if (!trimmed) return false;
@@ -467,7 +470,7 @@ export function SessionListChildRow({
   ctx: SessionListRowsContext;
 }): React.JSX.Element {
   const s = row.session;
-  const { desktop, activeId, pinned } = ctx;
+  const { desktop, activeId } = ctx;
   const deleting = ctx.deletingSessionIds.has(s.id) || s.closing === true;
   const menuOpen = ctx.menuAnchor?.row.id === s.id;
   const pulse = ctx.fold.pulseSx(s.id);
@@ -487,7 +490,7 @@ export function SessionListChildRow({
         row.depth,
         row.parentId,
         desktop,
-        pinned,
+        sidebarSortableMemoKey(ctx.sortable, s.id, desktop),
         menuOpen,
         ctx.mobileDrawer,
         pulse === undefined ? null : (pulse as { animation?: string }).animation,
@@ -499,8 +502,8 @@ export function SessionListChildRow({
           data-haptic="selection"
           data-desktop-item={s.id}
           data-desktop-session-row={desktop ? "true" : undefined}
+          data-desktop-pin-active={desktop && ctx.pinned ? "true" : undefined}
           data-desktop-current={desktop && selected ? "true" : undefined}
-          data-desktop-pin-active={desktop && pinned ? "true" : undefined}
           data-session-child-row={s.id}
           data-session-child-parent={row.parentId}
           data-session-parent-id={desktop ? row.parentId : undefined}
@@ -510,7 +513,7 @@ export function SessionListChildRow({
           aria-busy={deleting || undefined}
           aria-disabled={deleting || undefined}
           ref={ctx.sortable.registerItem(s.id)}
-          style={ctx.sortable.itemStyle(s.id)}
+          style={sidebarSortableStyle(ctx.sortable, s.id, desktop)}
           selected={selected}
           onPointerEnter={
             desktop
