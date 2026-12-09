@@ -59,6 +59,14 @@ const PUBLISHED_POSTGRES_MIGRATIONS: &[(&str, &str)] = &[
         "2752cbdfe820c54bc8d0963c6229deb23ee292acb2dc4e22aeb77ac6966c2c4a",
     ),
     (
+        "0117_session_active_spec.sql",
+        "8902aa66df238c64498059b63bacf224c741abd938272ef17766fc8c55410f26",
+    ),
+    (
+        "0116_doc_translation_cache.sql",
+        "db62182d6e7841530cfc6e6a976f5682f90f2cc06b36bd1a008198f38bb3c092",
+    ),
+    (
         "0115_provider_native_login_renewals.sql",
         "af7cac8b381258942a3109f9c5975a1b686411d2e750434aea34aa109b19c7d4",
     ),
@@ -389,6 +397,14 @@ const PUBLISHED_SQLITE_MIGRATIONS: &[(&str, &str)] = &[
         "417f562e5ff894f4f8f45a472e0d8d62019a9edb759ef21a0f0abc3d76bd159d",
     ),
     (
+        "0092_session_active_spec.sql",
+        "632d3d0193493466576196db4a19e2e345717a737ed033756f8da94161e5047a",
+    ),
+    (
+        "0091_doc_translation_cache.sql",
+        "55b75c3f9b80925894ba07fcd2164ebe5a691ef9bf906ef0854c6aca3382aa6d",
+    ),
+    (
         "0090_provider_native_login_renewals.sql",
         "0e27e1eb9b35e7f714914b922148fd724abc861911d3455b9754f3f610a58c62",
     ),
@@ -709,6 +725,23 @@ fn published_postgres_migrations_are_immutable() {
 fn published_sqlite_migrations_are_immutable() {
     let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations/sqlite");
     assert_published_migrations_are_immutable(&directory, PUBLISHED_SQLITE_MIGRATIONS);
+}
+
+#[test]
+fn doc_translation_cache_and_session_active_spec_migrations_have_backend_parity() {
+    for (postgres, sqlite) in [
+        (
+            include_str!("../migrations/0116_doc_translation_cache.sql"),
+            include_str!("../migrations/sqlite/0091_doc_translation_cache.sql"),
+        ),
+        (
+            include_str!("../migrations/0117_session_active_spec.sql"),
+            include_str!("../migrations/sqlite/0092_session_active_spec.sql"),
+        ),
+    ] {
+        // SQLite's INTEGER (including timestamps) is 64-bit.
+        assert_eq!(postgres.replace("BIGINT", "INTEGER"), sqlite);
+    }
 }
 
 #[test]

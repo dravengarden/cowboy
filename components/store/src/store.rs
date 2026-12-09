@@ -48,6 +48,8 @@ pub mod child_capacity;
 mod context_start;
 mod copy;
 mod core_security;
+pub mod doc_translation_cache;
+pub use doc_translation_cache::{DocTranslationCacheEntry, DocTranslationCacheStats};
 pub mod draft_documents;
 pub mod experiments;
 pub mod in_flight_prompts;
@@ -75,6 +77,7 @@ pub use managed_calls::{
 };
 pub mod preferences;
 pub mod provider_accounts;
+pub mod session_active_spec;
 pub mod session_lineage;
 mod session_metadata;
 pub use native_conversation_purges::{
