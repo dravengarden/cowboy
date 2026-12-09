@@ -334,7 +334,7 @@ export function CollapsibleUserBody({
             onClick={(): void => setExpanded((e) => !e)}
             endIcon={expanded ? <ExpandLess /> : <ExpandMore />}
             sx={{
-              color: (t) => (t.palette.mode === "dark" ? "text.primary" : "primary.contrastText"),
+              color: "text.primary",
               textTransform: "none",
               minWidth: 0,
               py: 0,
@@ -354,7 +354,7 @@ export function CollapsibleUserBody({
 
 // An OPTIMISTIC user bubble — shown the instant you hit send (chat), before the
 // daemon's user-echo confirms it. Mirrors the real user bubble (right-aligned,
-// primary fill). Local persistence and transport confirmation are both visible:
+// accent tint). Local persistence and transport confirmation are both visible:
 // the bubble dims, a white sweep runs across it, and an explicit status line
 // sits below it. `failed` → red edge + Failed + retry /
 // discard. Reconciled out by cmid the moment the echo Envelope lands (same
@@ -396,17 +396,17 @@ export function OptimisticUserBubble({
               theme.palette.primary.main,
               theme.palette.primary.light,
               theme.palette.mode === "dark",
-              { height: 12, onSolidAccent: theme.palette.mode !== "dark" },
+              { height: 12, onSolidAccent: false },
             ),
           }),
         })}
       >
         {content.length === 0 ? (
-          <TranscriptMarkdown text="📎 attachment" shrink invert />
+          <TranscriptMarkdown text="📎 attachment" shrink invert={false} />
         ) : (
           content.map((part, index) =>
             part.type === "text" ? (
-              <TranscriptMarkdown key={`text-${index}`} text={part.text} shrink invert />
+              <TranscriptMarkdown key={`text-${index}`} text={part.text} shrink invert={false} />
             ) : part.attachment.isImage && isLoadablePreviewUrl(part.attachment.previewUrl) ? (
               <TranscriptImage
                 key={`attachment-${index}-${part.attachment.id}`}
@@ -418,7 +418,7 @@ export function OptimisticUserBubble({
                 key={`attachment-${index}-${part.attachment.id}`}
                 name={part.attachment.name}
                 mimeType={part.attachment.mimeType}
-                invert
+                invert={false}
               />
             ),
           )

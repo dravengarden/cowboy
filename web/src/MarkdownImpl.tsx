@@ -40,8 +40,8 @@ import { SurfaceContext } from "./surface/SurfaceProfile";
 import { Collapsible } from "./tools/Collapsible";
 import { PrismAsyncLight as SyntaxHighlighter } from "react-syntax-highlighter";
 import { PRISM_THEME } from "./markdown/prismTheme";
-import { CSS_TOKENS as colors, cssTint } from "./ui/themes/variables";
-import { UI_FONT_FAMILY } from "./ui/tokens/designTokens";
+import { CSS_TOKENS as colors } from "./ui/themes/variables";
+import { UI_FONT_FAMILY, UI_RADIUS } from "./ui/tokens/designTokens";
 import { normalizeSyntaxLanguage } from "./syntaxLanguages";
 import { cachedInlineRenderer } from "./syntaxRenderer";
 import {
@@ -57,7 +57,7 @@ import { markdownRemarkPlugins } from "./markdownPlugins";
 import "./markdown/cowboyShellGrammar";
 import { MarkdownImage, parseImages } from "./markdown/MarkdownImage";
 import { MarkdownCodeBoundary } from "./markdown/MarkdownCodeBoundary";
-import { MARKDOWN_CODE_FONT_SIZE, MARKDOWN_INVERT_SX, MARKDOWN_SURFACE_SX } from "./markdown/markdownStyles";
+import { CODE_TRAILING_SLOT_SX, CODE_COPY_SURFACE_SX, MARKDOWN_CODE_FONT_SIZE, MARKDOWN_INVERT_SX, MARKDOWN_SURFACE_SX } from "./markdown/markdownStyles";
 
 // Keep these renderer component identities stable across streamed Markdown
 // updates. Defining them inside MarkdownImpl makes ReactMarkdown receive a new
@@ -136,12 +136,8 @@ function MarkdownTableCell({ children }: { children?: ReactNode }): React.JSX.El
   );
 }
 
-// A fenced code block + a top-right copy button. The button sits ABSOLUTELY in
-// the (non-scrolling) wrapper, so it stays pinned to the visible top-right even
-// as the code scrolls sideways. UX for both surfaces: a comfortable 34px hit
-// target (desktop clickability), always visible on touch (`hover: none`), faint
-// -until-hover on a mouse so it doesn't clutter the code. Tapping copies and
-// flips to a success check for ~1.5s.
+// A compact fence reserves a trailing copy slot beside its scroll viewport.
+// Multi-line fences reserve a top row for the pinned copy control.
 function CodeBlock({
   code,
   lang,
@@ -170,11 +166,6 @@ function CodeBlock({
     ? normalizeSyntaxLanguage(lang.slice("diff-".length))
     : "";
   const syntaxLanguage = diffLanguage || normalizeSyntaxLanguage(lang) || "text";
-  // A compact one-line fence should be sized by its text padding, not by the
-  // overlaid copy control. Centre the control within that resulting card so
-  // the top and bottom whitespace stay visually equal. Multi-line blocks keep
-  // the copy control pinned to the top-right where it remains reachable while
-  // reading or horizontally scrolling long output.
   const centerCompactCopy = centerCopy || !code.includes("\n");
   const diffLines = diffLanguage ? code.split("\n") : [];
   // Only apply diff row treatment to a real prefixed patch. This also makes a
@@ -241,10 +232,9 @@ function CodeBlock({
       aria-label={copied ? "Copied" : pending ? "Copy available when output finishes" : "Copy code"}
       size="small"
       sx={{
-        position: lightweight ? "static" : "absolute",
-        top: centerCompactCopy ? "50%" : 6,
+        position: lightweight || centerCompactCopy ? "static" : "absolute",
+        top: 6,
         right: 6,
-        transform: !lightweight && centerCompactCopy ? "translateY(-50%)" : "none",
         height: "2em",
         minWidth: "2em",
         // Explicit width to OVERRIDE the global MuiIconButton `width: 44` —
@@ -252,32 +242,24 @@ function CodeBlock({
         // overflows / gets clipped at the code block's right edge. Resting: a
         // compact square scaled with surrounding prose; copied: `auto` so it grows to fit "✓ Copied".
         width: copied ? "auto" : "2em",
-        // Resting: a compact translucent square (opt out of the global 44px icon
-        // button). On success it MORPHS into a labelled green pill — an
-        // icon-only swap is too easy to miss; "Copied" is unmistakable. The
-        // padding/gap animate the morph; right-anchored so it grows leftward
-        // over the code for the ~1.5s it's shown, never shifting layout.
+        // The success label grows within the reserved slot (or top row).
         px: copied ? 0.9 : 0,
         gap: copied ? 0.5 : 0,
-        borderRadius: 1.5,
+        ...CODE_COPY_SURFACE_SX,
         fontSize: "0.78em",
         fontWeight: 600,
         lineHeight: 1,
         whiteSpace: "nowrap",
         "& .MuiSvgIcon-root": { fontSize: "1.35em" },
         color: copied ? colors.status.success.fg : colors.text.secondary,
-        bgcolor: copied ? colors.status.success.bg : cssTint(colors.surface.elevated, 0.88),
+        bgcolor: copied ? colors.status.success.bg : colors.surface.elevated,
         // Do not give every code block its own backdrop-filter layer. Long
         // generated answers can contain hundreds of copy controls; WebKit
         // otherwise re-samples every off-screen blur while the transcript
         // scrolls. The existing opaque tint keeps the same readable affordance.
         border: 1,
         borderColor: copied ? "success.main" : "divider",
-        // Mouse: faint until the block is hovered (the wrapper's &:hover rule
-        // raises it). Touch (no hover): clearly visible. Copied: full opacity.
-        opacity: copied ? 1 : 0.5,
         "@media (hover: none), (pointer: coarse)": {
-          opacity: copied ? 1 : 0.9,
           ...(lightweight && { height: 44, minWidth: 44, width: copied ? "auto" : 44 }),
         },
         transition:
@@ -290,8 +272,8 @@ function CodeBlock({
         // Streaming: a muted, inert control in the same place, so the button
         // does not appear to jump in when the fence closes.
         "&.Mui-disabled": {
-          opacity: 0.3,
-          color: colors.text.secondary,
+          opacity: 1,
+          color: colors.text.disabled,
         },
       }}
     >
@@ -307,12 +289,12 @@ function CodeBlock({
         my: 1,
         maxWidth: "100%",
         position: "relative",
-        // Mouse: reveal the button on block hover (keeps the code clean).
-        "&:hover .cowboy-copy-btn:not(.Mui-disabled)": { opacity: 1 },
+        ...(!lightweight && centerCompactCopy && CODE_TRAILING_SLOT_SX),
         // `wrapLongLines={false}` keeps lines intact; the pre scrolls sideways
         // (touch momentum) instead of overflowing the bubble.
         "& pre": {
-          borderRadius: 1,
+          ...(!lightweight && centerCompactCopy && CODE_TRAILING_SLOT_SX["& pre"]),
+          borderRadius: `${UI_RADIUS.control}px`,
           fontSize: MARKDOWN_CODE_FONT_SIZE,
           overflowX: "auto",
           maxWidth: "100%",
@@ -425,7 +407,8 @@ function CodeBlock({
             // depend on the emotion class losing/winning the cascade.
             customStyle={{
               margin: 0,
-              padding: "12px 12px 18px",
+              borderRadius: `${UI_RADIUS.control}px`,
+              padding: centerCompactCopy ? "12px 12px 18px" : "40px 12px 18px",
               overflowX: wrapOnTouch ? "hidden" : "auto",
               maxWidth: "100%",
             }}
