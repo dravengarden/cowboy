@@ -253,6 +253,12 @@ impl Hub {
         self.push_tagged(session_id, event, None);
     }
 
+    /// Controller notices may need an exact durable event reference. Never
+    /// guess it from the session highwater while worker chunks are arriving.
+    pub fn push_sequenced(&self, session_id: &str, event: Event) -> Option<u64> {
+        self.push_tagged_inner(session_id, event, None, false, None)
+    }
+
     /// Like [`Self::push`] but stamps a live `cmid` on the broadcast envelope —
     /// used to tag a dispatched prompt's user-message echo so the originating
     /// client reconciles its optimistic bubble (see Envelope::cmid).
@@ -263,7 +269,21 @@ impl Hub {
     /// Like [`Self::push_tagged`] for live worker-emitted events: any
     /// `user_message_chunk` not backed by a Controller dispatch fails closed as
     /// non-owner.
-    pub fn push_tagged_from_worker(&self, session_id: &str, event: Event, cmid: Option<String>) {
+    pub fn push_tagged_from_worker(
+        &self,
+        session_id: &str,
+        mut event: Event,
+        cmid: Option<String>,
+    ) {
+        // This namespace is a Controller projection of an owner-scoped
+        // committed pin, never an ACP/provider observation.
+        if let Event::Update { update } = &mut event
+            && let Some(cowboy) = update
+                .get_mut("_cowboy")
+                .and_then(serde_json::Value::as_object_mut)
+        {
+            cowboy.remove("doc_card");
+        }
         let _ = self.push_tagged_inner(session_id, event, cmid, true, None);
     }
 
@@ -285,6 +305,7 @@ impl Hub {
             true,
             Some(turn_id),
         )
+        .is_some()
     }
 
     fn push_tagged_inner(
@@ -294,7 +315,7 @@ impl Hub {
         mut cmid: Option<String>,
         from_worker: bool,
         expected_turn_id: Option<&str>,
-    ) -> bool {
+    ) -> Option<u64> {
         let mut event = self.prepare_attention_event(session_id, event);
         // A subagent snapshot is fenced by its producer identity (I4) before
         // it receives a seq: an exact duplicate or an older revision of the
@@ -303,23 +324,19 @@ impl Hub {
         let mut subagent_anchor = None;
         let (envelope, attention_changed, inputs_changed, native_wait_started, cleared_handoff) = {
             let mut sessions = self.inner.sessions.lock();
-            let Some(s) = sessions.get_mut(session_id) else {
-                return false;
-            };
+            let s = sessions.get_mut(session_id)?;
             if let Some(tid) = expected_turn_id
                 && s.active_turn_id
                     .as_deref()
                     .is_some_and(|active| active != tid)
             {
-                return false;
+                return None;
             }
             let seq = s.next_seq;
             let mut subagent_ending = None;
             if let (Some(child), Event::Update { update }) = (&subagent_child, &event) {
-                match self.accept_subagent_snapshot(session_id, child, update, seq) {
-                    Some(ending) => subagent_ending = Some(ending),
-                    None => return false,
-                }
+                subagent_ending =
+                    Some(self.accept_subagent_snapshot(session_id, child, update, seq)?);
             }
             Self::annotate_dispatched_prompt(s, &mut event, &mut cmid, from_worker);
             // A permission answered on two devices at once resolves once. The
@@ -335,7 +352,7 @@ impl Hub {
             if let Event::PermissionResolved { request_id, .. } = &event
                 && permission_already_resolved(s.log.iter().map(|entry| &entry.event), request_id)
             {
-                return false;
+                return None;
             }
             let mut cleared_handoff = false;
             if matches!(event, Event::TurnEnd { .. }) {
@@ -428,11 +445,12 @@ impl Hub {
         if cleared_handoff {
             self.emit_pending(session_id);
         }
+        let seq = envelope.seq;
         self.finish_pushed_event(session_id, envelope, attention_changed, native_wait_started);
         if inputs_changed {
             self.broadcast_sidebar_parent_inputs(session_id);
         }
-        true
+        Some(seq)
     }
 
     /// The carrying echo is still in the untrimmed tail. Order confirmation

@@ -405,8 +405,8 @@ export function SettingsShell({
     }
     // The reader's exit animation can keep the Sheet alive. Stop operator
     // evidence reads as soon as the Settings route closes.
-    const observabilityClosed = !open &&
-        (mobileSettingsSection === "observability" || mobileSettingsSection === "logs");
+    const evidenceClosed = !open &&
+        (mobileSettingsSection === "observability" || mobileSettingsSection === "logs" || mobileSettingsSection === "upgrades");
     return (
         <>
         <Sheet
@@ -428,7 +428,7 @@ export function SettingsShell({
                 : undefined}
         >
             <GlobalStyles styles={controlCenterViewTransitionStyles} />
-            {!tabPanelVisible || observabilityClosed ? null : renderedTab === "notifications" ? <NotificationSettingsContent /> : renderedTab === "providers" ? <ProvidersContent providerIntent={initialProviderIntent} /> : renderedTab === "machines" ? <MachinesContent /> : renderedTab === "integration" ? <CowboyIntegrationSettings /> : renderedTab === "experiments" ? <ExperimentsPanel compact /> : renderedTab === "info" ? <InfoContent /> : (
+            {!tabPanelVisible || evidenceClosed ? null : renderedTab === "notifications" ? <NotificationSettingsContent /> : renderedTab === "providers" ? <ProvidersContent providerIntent={initialProviderIntent} /> : renderedTab === "machines" ? <MachinesContent /> : renderedTab === "integration" ? <CowboyIntegrationSettings /> : renderedTab === "experiments" ? <ExperimentsPanel compact /> : renderedTab === "info" ? <InfoContent /> : (
             <MobileSettingsRoutesView
                 settingsListRef={settingsListRef}
                 mobileSettingsSection={mobileSettingsSection}

@@ -1153,7 +1153,13 @@ Effect ownership is also structural: Service authentication and logout may be
 emitted only from `setup`, Machine installation only from `empty`, and Machine
 upgrade or uninstall only from `settings`. The host may additionally block a
 capability outright — an unpublished release, or a Machine whose Plugins are
-declared Service-side — and a blocked action renders nothing at all. Documentation links are the only
+declared Service-side, or a Machine lifecycle action managed by AI via
+`/matrix:upgrade` — and a blocked action renders no mutation control. For
+AI-managed lifecycle actions, retain the Provider layout and show the block
+reason with a copyable handoff. An empty manual Machine without a Provider
+session may bootstrap its first Provider via the explicitly authorized host
+CLI on the Controller host (see [core and Machine rollouts](upgrades/core-and-machine-rollouts.md));
+this does not bypass admission or account boundaries. Documentation links are the only
 lifecycle-neutral effect. Both Rust package validation and TypeScript Catalog
 validation enforce the same mapping before rendering.
 
@@ -1438,9 +1444,8 @@ success from absence alone or replays the expired forward command. See
 
 ### CR-11: Release automation belongs to this repository
 
-The canonical Provider dependency-audit and release procedure is the repository
-skill at
-[`../.agents/skills/release-cowboy-plugin/SKILL.md`](../.agents/skills/release-cowboy-plugin/SKILL.md).
+The canonical Provider dependency-audit and release procedure is the built-in
+`/matrix:upgrade` skill and its [repository runbooks](upgrades/README.md).
 It is versioned, reviewed, and released with Matrix's Provider contracts. Do not
 fork or hand-maintain it as a user-home skill.
 

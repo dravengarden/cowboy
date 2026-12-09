@@ -1,3 +1,6 @@
+import { knownPinnedDoc, updatePinnedDoc, usePinnedDocLibrary } from "../pinnedDocs/library";
+import { liveSidebarDocs, pinnedDocId } from "../pinnedDocs/model";
+import type { SessionPinnedDoc } from "../api/pinnedDocsApi";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { useCallApprovalSessionIds } from "../callApproval";
@@ -192,7 +195,11 @@ function useSessionListMovePickActions({
     const draft = key.startsWith("draft:")
       ? drafts.find((entry) => `draft:${entry.id}` === key)
       : undefined;
-    const subject: MovePickSubject | null = folderId
+    const docId = pinnedDocId(key);
+    const doc = docId ? knownPinnedDoc(docId) : undefined;
+    const subject: MovePickSubject | null = doc && doc.trashed_at_ms == null
+      ? { kind: "pinned_doc", id: doc.id, key, title: doc.title, currentFolder: doc.promoted_to_sidebar ? doc.sidebar_folder_id || null : undefined }
+      : folderId
       ? {
           kind: "folder",
           id: folderId,
@@ -215,6 +222,12 @@ function useSessionListMovePickActions({
     setMovePick(null);
     setMovePrefix("");
     leader?.close();
+    if (subject.kind === "pinned_doc") {
+      void updatePinnedDoc(subject.id, { promoted_to_sidebar: true, sidebar_folder_id: folder ?? "" })
+        .then(() => revealMovedRow(subject.key, folder))
+        .catch((error: Error) => documentNotice(error.message));
+      return;
+    }
     if (subject.kind === "draft") {
       void draftRepository()
         .document(subject.id)
@@ -273,6 +286,7 @@ function useSessionListTreeAndJump({
   sessions,
   drafts,
   treeDrafts,
+  treeDocs,
   sessionFolders,
   collapsed,
   activeId,
@@ -281,6 +295,7 @@ function useSessionListTreeAndJump({
   sessions: SessionMeta[];
   drafts: readonly DraftMetadata[];
   treeDrafts: readonly DraftMetadata[];
+  treeDocs: readonly SessionPinnedDoc[];
   sessionFolders: SessionFoldersValue;
   collapsed: ReadonlySet<string>;
   activeId: string | null;
@@ -363,12 +378,14 @@ function useSessionListTreeAndJump({
           activeId: activeFoldedChildId,
           callApprovalSessionIds,
         },
+        treeDocs,
       ),
     [
       collapsed,
       displayedSessions,
       sessionFolders,
       treeDrafts,
+      treeDocs,
       workspaceOrder,
       movePicking,
       childFold.expandedParentIds,
@@ -596,6 +613,8 @@ export function useSessionListState({
   const [collapsed, setCollapsed] = useCollapsedSessionFolders();
   const trashFolders = useStoreSelector((snapshot) => snapshot.trashFolders);
   const treeDrafts = useMemo(() => liveDrafts(drafts, trashFolders), [drafts, trashFolders]);
+  const docs = usePinnedDocLibrary();
+  const treeDocs = useMemo(() => liveSidebarDocs(docs, trashFolders), [docs, trashFolders]);
   const [trashExpanded, toggleTrash] = useTrashExpanded();
   const trashRetention = useTrashRetention(connected);
   const trashTree = useTrashTree(drafts, trashExpanded, trashRetention.days);
@@ -626,6 +645,7 @@ export function useSessionListState({
     sessions,
     drafts,
     treeDrafts,
+    treeDocs,
     sessionFolders,
     collapsed,
     activeId,
@@ -664,9 +684,9 @@ export function useSessionListState({
   const deleteFolderPlan = useMemo(
     () =>
       modals.deleteFolder
-        ? folderDeletePlan(modals.deleteFolder.id, sessions, sessionFolders, treeDrafts)
+        ? folderDeletePlan(modals.deleteFolder.id, sessions, sessionFolders, treeDrafts, treeDocs)
         : null,
-    [modals.deleteFolder],
+    [modals.deleteFolder, sessions, sessionFolders, treeDrafts, treeDocs],
   );
 
   return {

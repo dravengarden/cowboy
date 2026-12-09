@@ -17,6 +17,11 @@ export const COWBOY_SKILL_COMMANDS: AvailableCommand[] = [
     name: "matrix:perf",
     description: "Diagnose and fix Matrix performance regressions with measured evidence.",
   },
+  {
+    name: "matrix:upgrade",
+    description:
+      "Audit, publish, converge, and roll out Matrix plugins, runtimes, and core components.",
+  },
 ];
 
 const mergedCommands = new WeakMap<AvailableCommand[], AvailableCommand[]>();

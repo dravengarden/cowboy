@@ -1,3 +1,4 @@
+import { DesktopPinnedDocPill } from "../desktop/tiling/DesktopPinnedDocPill";
 import { cssTint, tokenVar } from "../ui/themes/variables";
 import {
   Close as CloseIcon,
@@ -654,6 +655,7 @@ export function AppCockpitTopBar(props: AppCockpitTopBarProps) {
               }}
             />
           </Suspense>
+          {stage.root && !stage.root.system && <DesktopPinnedDocPill />}
           {stage.hasPrompt && stage.geometry.promptW === 0 && (
             <CockpitTopBarAction
               label="Expand Prompt"

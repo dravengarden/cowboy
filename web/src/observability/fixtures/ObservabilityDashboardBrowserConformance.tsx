@@ -378,11 +378,11 @@ class DashboardFixture {
       );
       check(
         document.querySelector('[aria-current="page"][aria-label="Observability & Performance"]'),
-        "Legacy logs deep link selects the new ninth-section IA",
+        "Legacy logs deep link selects the v4 Settings IA",
       );
       check(
         document.querySelector(
-          '[data-settings-section="9"][aria-label="Account, Security & Diagnostics"]',
+          '[data-settings-section="10"][aria-label="Account, Security & Diagnostics"]',
         ),
         "Account section retained after observability",
       );

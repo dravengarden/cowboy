@@ -46,6 +46,7 @@ pub fn platform_routes(state: &AppState) -> Router<Arc<AppState>> {
             "/api/observability/overview",
             get(api_observability_overview),
         )
+        .route("/api/upgrades/overview", get(api_upgrade_overview))
         .route(
             "/api/observability/ui-anomalies",
             get(api_observability_ui_anomalies),
@@ -611,6 +612,7 @@ fn session_tool_routes(state: &AppState) -> Router<Arc<AppState>> {
             cowboy_server_accounts::server::routes::session_acknowledge_routes()
                 .with_state(Arc::clone(&state.accounts)),
         )
+        .merge(pinned_docs::routes())
         .merge(mcp_bindings::routes())
         .merge(swarms::http::routes())
         .merge(workflows::http::routes())

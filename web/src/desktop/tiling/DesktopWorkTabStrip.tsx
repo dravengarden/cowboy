@@ -1,3 +1,6 @@
+import { knownPinnedDoc, useSessionPinnedDocs } from "../../pinnedDocs/library";
+import { showSessionReview } from "./usePinnedStageRoutes";
+import { pinnedReviewTab } from "./stageModel";
 import {
   AddRounded,
   CodeOutlined,
@@ -62,6 +65,8 @@ function labelForTab(
       return stage.drafts.find((draft) => draft.id === surface.itemId)?.title ?? "Draft";
     case "artifact":
       return "Artifacts";
+    case "pinned_doc":
+      return knownPinnedDoc(surface.itemId)?.title ?? "Pinned review";
     case "doc":
       return surface.itemId.startsWith("message:") ? "Reply" : surface.itemId;
     case "browser":
@@ -80,9 +85,11 @@ function WorkTabPicker({ pane }: { pane: PaneSlot }) {
   const stage = useDesktopStage();
   const agents = useAgentsGroup();
   const root = stage.root;
+  const pins = useSessionPinnedDocs(root?.id);
   if (!root) return null;
   const tabs: WorkPaneTab[] = [
     mainTab(root.id),
+    ...pins.docs.filter((doc) => doc.status === "active" && doc.trashed_at_ms == null).map((doc) => pinnedReviewTab(doc.id, root.id)),
     { id: "plan", surface: { kind: "plan", itemId: "plan", sessionId: root.id } },
     { id: "review", surface: { kind: "review", itemId: "code", sessionId: root.id } },
     { id: "artifacts", surface: { kind: "artifact", itemId: "workspace", sessionId: root.id } },
@@ -124,7 +131,8 @@ function WorkTabPicker({ pane }: { pane: PaneSlot }) {
       options={options}
       onChange={(id) => {
         const tab = tabs.find((candidate) => candidate.id === id);
-        if (tab) stage.showTab(pane.id, tab);
+        if (tab?.surface.kind === "pinned_doc") showSessionReview(stage, root.id, tab);
+        else if (tab) stage.showTab(pane.id, tab);
         stage.setNewTabPane(null);
       }}
     />
@@ -214,6 +222,7 @@ function MainWorkTab({
 function OpenWorkTabs({ pane, tabs }: { pane: PaneSlot; tabs: readonly WorkPaneTab[] }) {
   const stage = useDesktopStage();
   const agents = useAgentsGroup();
+  useSessionPinnedDocs(stage.root?.id);
   const current = activeTab(stage.state, pane.id);
   const items: TabStripItem[] = tabs.map((tab) => ({
     id: tab.id,

@@ -1,3 +1,5 @@
+import { pinnedDocId, pinnedDocKey } from "../../pinnedDocs/model";
+import type { SessionPinnedDoc } from "../../api/pinnedDocsApi";
 import type { SessionMeta } from "../../protocol";
 import { managedChildParent } from "../../managedCalls";
 import type { DraftMetadata } from "../../documents/model";
@@ -61,6 +63,7 @@ export function surfaceKey(surface: StageSurface): string {
  * instance would steal the first one's shortcuts. Session readers likewise
  * share a per-session history viewport, so move/focus rather than duplicate. */
 function exclusiveSurfaceKey(surface: StageSurface): string {
+  if (surface.kind === "pinned_doc") return pinnedDocKey(surface.itemId);
   if (surface.kind === "review" || (surface.kind === "tasks" && surface.itemId === "all"))
     return surface.kind;
   return surfaceKey(surface);
@@ -86,6 +89,45 @@ export function showWorkTab(state: TilingState, paneId: PaneSlotId, tab: WorkPan
   // The same child may change from an Agents selection to a pinned tab. Its
   // actual reader is still the same one, with no duplicate viewport.
   return focusStagePane(openPaneTab(state, destination, tab), destination);
+}
+
+/** Opening a review from any visible session puts its conversation at the
+ * left and the selected document at the right, without closing other tabs.
+ * Pin identity, not a path or snapshot revision, owns the persistent tab. */
+export function openSessionReviewTab(
+  state: TilingState,
+  rootId: string,
+  sessionId: string,
+  tab: WorkPaneTab,
+): TilingState {
+  const origin = state.slots.flatMap((pane) => pane.tabs).find(
+    (candidate) => candidate.surface.kind === "session" && candidate.surface.sessionId === sessionId,
+  ) ?? sessionTab(sessionId, rootId);
+  let next = setTilingPreset(state, "1x2");
+  for (const slot of next.slots) {
+    for (const candidate of slot.tabs) {
+      if ((slot.id !== 1 && candidate.id === origin.id) ||
+          (slot.id !== 2 && (candidate.id === tab.id ||
+            exclusiveSurfaceKey(candidate.surface) === exclusiveSurfaceKey(tab.surface)))) {
+        next = closePaneTab(next, slot.id, candidate.id);
+      }
+    }
+  }
+  next = openPaneTab(next, 1, origin);
+  return focusStagePane(openPaneTab(next, 2, tab), 2);
+}
+
+export function pinnedReviewTab(
+  docId: string,
+  sessionId: string,
+  readingMode: "en" | "bilingual" | "zh" = "en",
+  readingRequest?: number,
+): WorkPaneTab {
+  return { id: pinnedDocKey(docId), surface: { kind: "pinned_doc", itemId: docId, sessionId, readingMode, ...(readingRequest !== undefined ? { readingRequest } : {}) } };
+}
+
+export function standaloneStageKey(key: string | null | undefined): boolean {
+  return !!pinnedDocId(key) || !!key?.startsWith("draft:");
 }
 
 export function childKeyOf(tab: WorkPaneTab | null): string | null {
@@ -240,7 +282,7 @@ const LOCATION_PREFIX = "cockpit:";
 
 export function stageLocation(rootKey: string | null, state: TilingState): JumpLocation | null {
   if (!rootKey) return null;
-  if (rootKey.startsWith("draft:"))
+  if (standaloneStageKey(rootKey))
     return {
       itemId: rootKey,
       sessionId: null,
@@ -271,7 +313,7 @@ export function locationItem(
         candidate != null &&
         (typeof candidate.id !== "string" ||
           !candidate.surface ||
-          !["session", "plan", "review", "doc", "draft", "call", "tasks", "artifact"].includes(
+          !["session", "plan", "review", "doc", "pinned_doc", "draft", "call", "tasks", "artifact"].includes(
             candidate.surface.kind,
           ))
       )
@@ -307,11 +349,14 @@ export function locationAvailable(
   location: JumpLocation,
   sessions: ReadonlyMap<string, SessionMeta>,
   drafts: readonly DraftMetadata[],
+  docs: readonly SessionPinnedDoc[] = [],
 ): boolean {
   const item = locationItem(location);
   if (!item) return false;
   const hasDraft = (id: string) =>
     drafts.some((draft) => draft.id === id && draft.kind === "document" && !draft.deleted);
+  const docId = pinnedDocId(item.rootKey);
+  if (docId) return docs.some((doc) => doc.id === docId && doc.promoted_to_sidebar && doc.trashed_at_ms == null);
   if (item.rootKey.startsWith("draft:")) return hasDraft(item.rootKey.slice(6));
   if (!sessionAvailable(sessions.get(item.rootKey))) return false;
   const surface = item.tab?.surface;

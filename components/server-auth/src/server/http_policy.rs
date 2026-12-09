@@ -118,6 +118,20 @@ fn is_draft_or_folder_route(path: &str) -> bool {
         || path == "/api/folders"
         || path.starts_with("/api/folders/")
         || path == "/api/trash/purge-plan"
+        || path == "/api/pinned-docs"
+        || path.starts_with("/api/pinned-docs/")
+}
+
+fn operator_diagnostics(path: &str) -> bool {
+    matches!(
+        path,
+        "/api/metrics"
+            | "/api/logs"
+            | "/api/observability/incidents"
+            | "/api/observability/overview"
+            | "/api/observability/ui-anomalies"
+            | "/api/upgrades/overview"
+    ) || path.starts_with("/api/logs/")
 }
 
 pub fn classify_route(method: &Method, path: &str) -> RouteAuth {
@@ -350,15 +364,7 @@ pub fn classify_route(method: &Method, path: &str) -> RouteAuth {
     if provider_auth_path(path) {
         return RouteAuth::ProductOperator;
     }
-    if matches!(
-        path,
-        "/api/metrics"
-            | "/api/logs"
-            | "/api/observability/incidents"
-            | "/api/observability/overview"
-            | "/api/observability/ui-anomalies"
-    ) || path.starts_with("/api/logs/")
-    {
+    if operator_diagnostics(path) {
         return RouteAuth::ProductOrAdminOperator;
     }
     if is_public_auth_path(path) {
@@ -525,7 +531,9 @@ fn human_only_session_route(path: &str) -> bool {
     let parts: Vec<&str> = path.trim_end_matches('/').split('/').collect();
     matches!(
         parts.as_slice(),
-        ["", "api", "sessions", _, "widgets", _, "interactions"]
+        ["", "api", "sessions", _, "pinned-docs"]
+            | ["", "api", "sessions", _, "specs", "pin"]
+            | ["", "api", "sessions", _, "widgets", _, "interactions"]
             | ["", "api", "sessions", _, "mcp-apps", ..]
             | ["", "api", "sessions", _, "queue", _, "wrap-up"]
             | [
@@ -560,8 +568,8 @@ pub fn automation_route_allowed(
     {
         return true;
     }
-    // A widget decision or an app's message speaks for the person who read it:
-    // no automation credential may submit one, whatever its scopes.
+    // Human review pins, widget decisions and app messages speak for the
+    // person who read them; no automation credential may author one.
     if human_only_session_route(path) {
         return false;
     }
@@ -975,6 +983,39 @@ pub fn is_admin_console_path(requested: &str) -> bool {
 
 #[cfg(test)]
 #[test]
+fn pinned_docs_use_the_product_and_session_route_boundaries() {
+    for path in ["/api/pinned-docs", "/api/pinned-docs/doc-0123abcd"] {
+        assert!(matches!(
+            classify_route(&Method::GET, path),
+            RouteAuth::Product
+        ));
+        assert!(matches!(
+            classify_route(&Method::DELETE, path),
+            RouteAuth::ProductOperator
+        ));
+    }
+    assert!(matches!(
+        classify_route(&Method::POST, "/api/pinned-docs/doc-0123abcd/reload"),
+        RouteAuth::ProductOperator
+    ));
+    assert!(matches!(
+        classify_route(&Method::GET, "/api/sessions/sess-0123abcd/pinned-docs"),
+        RouteAuth::ProductSessionSee
+    ));
+    assert!(matches!(
+        classify_route(&Method::POST, "/api/sessions/sess-0123abcd/pinned-docs"),
+        RouteAuth::ProductSessionMutate
+    ));
+    assert!(human_only_session_route(
+        "/api/sessions/sess-0123abcd/pinned-docs"
+    ));
+    assert!(human_only_session_route(
+        "/api/sessions/sess-0123abcd/specs/pin"
+    ));
+}
+
+#[cfg(test)]
+#[test]
 fn skills_directory_is_authenticated_product_route() {
     assert!(matches!(
         classify_route(&Method::GET, "/api/cowboy-integration/skills"),
@@ -987,12 +1028,13 @@ mod observability_policy_tests {
     use super::*;
 
     #[tokio::test]
-    async fn clio_routes_require_product_or_admin_operator() {
+    async fn clio_and_upgrade_overview_routes_require_product_or_admin_operator() {
         use crate::admin::{AdminAccount, AdminIdentities, AdminRole, AdminSessionRecord};
         use crate::store::{ProductApiToken, ProductUser};
         let paths = [
             "/api/observability/overview",
             "/api/observability/ui-anomalies",
+            "/api/upgrades/overview",
         ];
         for path in paths {
             assert_eq!(
@@ -1073,6 +1115,7 @@ mod observability_policy_tests {
         let app = Router::new()
             .route(paths[0], get(|| async { StatusCode::OK }))
             .route(paths[1], get(|| async { StatusCode::OK }))
+            .route(paths[2], get(|| async { StatusCode::OK }))
             .layer(middleware::from_fn(
                 move |req: axum::extract::Request, next: Next| {
                     let hub = hub.clone();

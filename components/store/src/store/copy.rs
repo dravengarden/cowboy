@@ -70,6 +70,8 @@ const TABLES: &[&str] = &[
     "session_folders",
     "sessions",
     "session_active_spec",
+    "session_doc_snapshots",
+    "session_pinned_docs",
     "doc_translation_cache",
     "experiments",
     "experiment_revisions",
@@ -153,13 +155,6 @@ const TABLES: &[&str] = &[
     "automation_notification_deliveries",
     "web_push_subscription_capabilities",
     "automation_notification_prefs",
-    "experiments",
-    "experiment_revisions",
-    "experiment_proposals",
-    "session_experiment_assignments",
-    "experiment_mcp_call_facts",
-    "experiment_decision_snapshots",
-    "experiment_audit_log",
 ];
 
 #[derive(Debug, Serialize)]
@@ -196,6 +191,15 @@ fn source_column_name<'a>(
 ) -> Option<&'a str> {
     if let Some((name, _)) = source.get_key_value(destination) {
         return Some(name);
+    }
+    // The shipped auth_audit_events schemas use detail (PG jsonb) and
+    // detail_json (SQLite text). Keep the exact legacy alias in the copy
+    // contract rather than dropping the column or changing a migration.
+    if destination == "detail_json" {
+        return source
+            .get_key_value("detail")
+            .filter(|(_, column)| matches!(column.data_type.as_str(), "json" | "jsonb"))
+            .map(|(name, _)| name.as_str());
     }
     destination
         .strip_suffix("_ms")
@@ -572,7 +576,12 @@ mod tests {
             .run(&mut destination)
             .await
             .unwrap();
-        let expected = TABLES.iter().map(|name| (*name).to_owned()).collect();
+        let expected: BTreeSet<String> = TABLES.iter().map(|name| (*name).to_owned()).collect();
+        assert_eq!(
+            expected.len(),
+            TABLES.len(),
+            "copy order contains duplicate tables"
+        );
         assert_eq!(sqlite_tables(&mut destination).await.unwrap(), expected);
     }
 
@@ -700,6 +709,22 @@ mod tests {
         ]);
         let error = ensure_column_contract("sample", &source, &["id".to_owned()]).unwrap_err();
         assert!(error.to_string().contains("legacy"));
+    }
+
+    #[test]
+    fn audit_detail_keeps_its_legacy_sqlite_column_name() {
+        let source = BTreeMap::from([(
+            "detail".to_owned(),
+            PgColumn {
+                name: "detail".to_owned(),
+                data_type: "jsonb".to_owned(),
+            },
+        )]);
+        ensure_column_contract("auth_audit_events", &source, &["detail_json".to_owned()]).unwrap();
+        assert_eq!(
+            postgres_projection("detail_json", &source).unwrap(),
+            "\"detail\"::text AS \"detail_json\""
+        );
     }
 
     #[tokio::test]

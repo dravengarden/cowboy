@@ -1,3 +1,4 @@
+import { useSourceRef, type SourceRef } from "./useSourceRef";
 import { ReviewFocusFrame } from "./v4/ReviewFocusFrame";
 import { ChromeAction } from "../../ui";
 import { UI_TYPE } from "../../ui/tokens/designTokens";
@@ -135,7 +136,8 @@ function focusedRow(): HTMLElement | null {
 
 /** An agent's or a link's reveal opens the file it names, as a preview tab,
  *  in the Session's own worktree only; it waits for the context to resolve. */
-function useReviewReveal(review: ReviewWorkbench, onReveal: () => void): void {
+function useReviewReveal(review: ReviewWorkbench, onReveal: () => void, source?: SourceRef): void {
+  useSourceRef(review, source, onReveal);
   const latest = useRef({ review, onReveal });
   latest.current = { review, onReveal };
   const [pending, setPending] = useState(takeDesktopReviewReveal);
@@ -548,7 +550,7 @@ function ReviewToolbar({ navigatorShown, streamMode, inspectorShown, onNavigator
   );
 }
 
-export function DesktopReviewView({ active }: { active: boolean }): React.JSX.Element {
+export function DesktopReviewView({ active, sourceRef }: { active: boolean; sourceRef?: SourceRef }): React.JSX.Element {
   const review = useReviewWorkbench(active);
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
   const width = useElementWidth(root);
@@ -590,7 +592,7 @@ export function DesktopReviewView({ active }: { active: boolean }): React.JSX.El
     else setFolded(false);
     focusNavigator();
   };
-  useReviewReveal(review, () => setStreamMode(false));
+  useReviewReveal(review, () => setStreamMode(false), sourceRef);
   const leaveOverlay = (): void => {
     if (compact && overlay) setOverlay(false);
   };

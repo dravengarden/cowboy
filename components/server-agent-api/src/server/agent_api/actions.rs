@@ -1022,20 +1022,8 @@ async fn execute(
     if action == "receipts.get" {
         return receipt(state, meta, ledger, args, operation).await;
     }
-    // Read-only: an operation, when supplied, is not a receipt identity.
-    if action == "code.post_edit" {
-        return Ok(success(
-            super::code_reads::post_edit(state, meta, &args).await?,
-        ));
-    }
-    if action == "commands.read" {
-        return super::command_actions::execute_read(state, meta, args).await;
-    }
-    if action == "subagents.read" {
-        return super::subagent_actions::execute_read(state, meta, args).await;
-    }
-    if action == "subagents.define" {
-        return super::subagent_actions::execute_define(state, meta, args).await;
+    if let Some(result) = without_operation(state, meta, action, &args).await {
+        return result;
     }
     let operation = operation
         .filter(|id| super::manifest::validate_operation_id(id))
@@ -1130,8 +1118,31 @@ async fn execute(
                 .map_err(Into::into)
         }
         "documents.mutate" => documents_mutate(state, meta, args, operation).await,
+        "docs.present" => {
+            super::docs::present(state, meta, args, operation, invocation.clear_epoch).await
+        }
         _ => Err("unknown_operation".into()),
     }
+}
+
+// Actions whose own writer/reader does not use an operation ID.
+async fn without_operation(
+    state: &Arc<AppState>,
+    meta: &SessionMeta,
+    action: &str,
+    args: &Value,
+) -> Option<Result<Value, ActionError>> {
+    Some(match action {
+        "code.post_edit" => super::code_reads::post_edit(state, meta, args)
+            .await
+            .map(success),
+        "commands.read" => super::command_actions::execute_read(state, meta, args.clone()).await,
+        "subagents.read" => super::subagent_actions::execute_read(state, meta, args.clone()).await,
+        "subagents.define" => {
+            super::subagent_actions::execute_define(state, meta, args.clone()).await
+        }
+        _ => return None,
+    })
 }
 
 async fn cancel_call(
@@ -1369,6 +1380,7 @@ async fn receipt(
         "automations" => super::automation_actions::receipt(state, meta, &input.operation)
             .await
             .map_err(Into::into),
+        "docs" => super::docs::receipt(state, meta, &input.operation).await,
         "widgets" => super::widgets::receipt(state, meta, &input.operation)
             .await
             .map_err(Into::into),

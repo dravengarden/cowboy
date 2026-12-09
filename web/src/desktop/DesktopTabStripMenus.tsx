@@ -17,7 +17,7 @@ import type { DesktopTabCloseScope } from "./workspaceTabs";
 
 export interface DesktopTabItemView {
   readonly key: string;
-  readonly kind: "session" | "draft";
+  readonly kind: "session" | "draft" | "pinned_doc";
   readonly title: string;
   readonly leading: ReactNode;
   readonly pinned: boolean;

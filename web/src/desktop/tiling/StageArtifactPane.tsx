@@ -7,6 +7,7 @@ import { DesktopDocReview } from "../docReview";
 import { useDraftDocument, usePlanSurface, useStageMessageDoc } from "./useStageSurfaces";
 import { useDesktopStage } from "./stageContext";
 import { useState } from "react";
+import { useStageFilePin } from "./useStageSurfaces";
 import { useServices } from "../../services";
 
 interface ArtifactPaneProps {
@@ -112,17 +113,19 @@ function StageMessageReview({
   messageId: string;
   focused: boolean;
 }) {
-  const text = useStageMessageDoc(sessionId, messageId);
-  if (text === null)
+  const reply = useStageMessageDoc(sessionId, messageId);
+  const pin = useStageFilePin(sessionId);
+  if (reply === null)
     return (
       <Notice tone="neutral">The originating reply is not available in this history window.</Notice>
     );
   return (
     <DesktopDocReview
       kind="message_ref"
-      docPath={`reply:${messageId}`}
-      revision={textRevision(text)}
-      text={text}
+      docPath={`reply:${reply.messageId ?? messageId}`}
+      revision={textRevision(reply.text)}
+      text={reply.text}
+      {...(reply.messageId ? { onPin: () => pin({ source_kind: "session_message", message_id: reply.messageId! }, `reply:${messageId}`) } : {})}
       sessionId={sessionId}
       focused={focused}
     />
@@ -142,11 +145,16 @@ function StageDocumentFile({
 }) {
   const stage = useDesktopStage();
   const { clipboard } = useServices();
+  const pin = useStageFilePin(sessionId);
   return (
     <WorkspaceArtifactReader
       sessionId={sessionId}
       path={path}
       focused={focused}
+      onPin={() => pin({
+        source_kind: /^specs\/changes\/[^/]+\/spec\.md$/.test(path) ? "vasco_spec" : "workspace_file",
+        path,
+      })}
       copy={(text) => {
         void clipboard.copyText(text);
       }}
@@ -170,6 +178,8 @@ export function StageDraftReader({
   const stage = useDesktopStage();
   const snapshot = useDraftDocument(id);
   const doc = snapshot.document;
+  const origin = doc?.source_session_id ?? stage.root?.id;
+  const pin = useStageFilePin(origin ?? "");
   return (
     <Stack sx={{ flex: 1, minHeight: 0, minWidth: 0, overflow: "hidden" }}>
       {doc ? (
@@ -182,6 +192,7 @@ export function StageDraftReader({
             docPath={`draft:${id}`}
             revision={String(doc.body_revision)}
             text={doc.body}
+            {...(origin ? { onPin: () => pin({ source_kind: "draft_ref", draft_id: id }) } : {})}
             focused={stage.state.focusedPaneId === paneId}
             {...(doc.source_session_id ? { sessionId: doc.source_session_id } : {})}
           />

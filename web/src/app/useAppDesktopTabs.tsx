@@ -1,3 +1,7 @@
+import { usePinnedDocRoute } from "../pinnedDocs/navigation";
+import { usePinnedDocLibrary, usePinnedDocLibraryReady } from "../pinnedDocs/library";
+import { liveSidebarDocs, pinnedDocId, pinnedDocKey } from "../pinnedDocs/model";
+import type { SessionPinnedDoc } from "../api/pinnedDocsApi";
 import { DescriptionOutlined } from "@mui/icons-material";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import type { DesktopTabItem } from "../desktop/DesktopTabStrip";
@@ -25,9 +29,16 @@ function buildDesktopTabItems(
   tabs: ReturnType<typeof useDesktopTabs>["tabs"],
   draftEntries: ReturnType<typeof useDraftLibrary>["entries"],
   sessionsForView: SessionMeta[],
+  docs: readonly SessionPinnedDoc[],
+  currentKey: string | null,
 ): DesktopTabItem[] {
   if (surface !== "desktop") return [];
   return tabs.flatMap((tab): DesktopTabItem[] => {
+    const docId = pinnedDocId(tab.key);
+    if (docId) {
+      const doc = docs.find((entry) => entry.id === docId);
+      return doc || tab.key === currentKey ? [{ ...tab, kind: "pinned_doc", title: doc?.title ?? "Pinned document", leading: <DescriptionOutlined data-desktop-tab-icon /> }] : [];
+    }
     if (tab.key.startsWith("draft:")) {
       const id = tab.key.slice(6);
       const draft = draftEntries.find(
@@ -98,6 +109,12 @@ export function useAppDesktopTabsAndVisits(args: {
   // The collapsed Sessions rail shows the folder structure (fully expanded,
   // independent of this device's folds).
   const { railFolders, railTrashFolders, workspaceOrder } = useAppRailFolderSlice();
+  const libraryDocs = usePinnedDocLibrary();
+  const pinsLoaded = usePinnedDocLibraryReady();
+  const docs = useMemo(() => liveSidebarDocs(libraryDocs, railTrashFolders), [libraryDocs, railTrashFolders]);
+  const docRoute = usePinnedDocRoute();
+  const standaloneDoc = surface === "desktop" ? docRoute : null;
+  const tabDocs = useMemo(() => standaloneDoc ? libraryDocs.filter((doc) => docs.includes(doc) || doc.id === standaloneDoc) : docs, [docs, standaloneDoc, libraryDocs]);
   const collapsedRail = useMemo(() => {
     if (!sessionsCollapsed) return { groups: [] };
     const ordered = displayedSessionOrder(sessionsForView);
@@ -107,9 +124,11 @@ export function useAppDesktopTabsAndVisits(args: {
       NO_COLLAPSED_FOLDERS,
       liveDrafts(draftLibrary.entries, railTrashFolders),
       workspaceOrder,
+      undefined,
+      docs,
     ).rows;
     return {
-      groups: sessionsRailGroups(rows, draftRoute.id ? `draft:${draftRoute.id}` : activeId),
+      groups: sessionsRailGroups(rows, standaloneDoc ? pinnedDocKey(standaloneDoc) : draftRoute.id ? `draft:${draftRoute.id}` : activeId),
     };
   }, [
     activeId,
@@ -119,14 +138,14 @@ export function useAppDesktopTabsAndVisits(args: {
     sessionsForView,
     draftLibrary.entries,
     draftRoute.id,
-    workspaceOrder,
+    workspaceOrder, docs, standaloneDoc,
   ]);
-  const active = draftRoute.active
+  const active = draftRoute.active || standaloneDoc
     ? null
     : resolveActiveSession(sessions, activeId, pendingCreatedSession, trashedSessions);
   // Desktop jump list (`␣⇥` previous, `␣O` Recent): every opened Session or
   // Draft, newest first, kept per device.
-  const workspaceItemKey = draftRoute.id ? `draft:${draftRoute.id}` : (active?.id ?? null);
+  const workspaceItemKey = standaloneDoc ? pinnedDocKey(standaloneDoc) : draftRoute.id ? `draft:${draftRoute.id}` : (active?.id ?? null);
   useEffect(() => {
     if (surface === "desktop" && workspaceItemKey) recordDesktopVisit(workspaceItemKey);
   }, [surface, workspaceItemKey]);
@@ -134,9 +153,9 @@ export function useAppDesktopTabsAndVisits(args: {
   const desktopRecent = useMemo(
     () =>
       surface === "desktop"
-        ? desktopRecentItems(desktopVisits, workspaceItemKey, sessionsForView, draftLibrary.entries)
+        ? desktopRecentItems(desktopVisits, workspaceItemKey, sessionsForView, draftLibrary.entries, undefined, docs)
         : [],
-    [desktopVisits, draftLibrary.entries, sessionsForView, surface, workspaceItemKey],
+    [desktopVisits, draftLibrary.entries, sessionsForView, surface, workspaceItemKey, docs],
   );
   // Desktop tabs (desktop/workspaceTabs.ts): the item on screen always has
   // one, opened right of the tab it was reached from.
@@ -150,7 +169,7 @@ export function useAppDesktopTabsAndVisits(args: {
   }, [surface, workspaceItemKey]);
   const workspaceItemExists = useCallback(
     (key: string): boolean =>
-      key.startsWith("draft:")
+      pinnedDocId(key) ? !pinsLoaded || tabDocs.some((doc) => doc.id === pinnedDocId(key)) : key.startsWith("draft:")
         ? draftLibrary.entries.some(
             (entry) =>
               entry.id === key.slice("draft:".length) &&
@@ -158,7 +177,7 @@ export function useAppDesktopTabsAndVisits(args: {
               !entry.deleted,
           )
         : sessionsForView.some((session) => session.id === key),
-    [draftLibrary.entries, sessionsForView],
+    [draftLibrary.entries, sessionsForView, tabDocs, pinsLoaded],
   );
   useEffect(() => {
     // Only a complete, current picture may drop a tab as deleted.
@@ -177,8 +196,8 @@ export function useAppDesktopTabsAndVisits(args: {
   ]);
   const desktopTabItems = useMemo(
     (): DesktopTabItem[] =>
-      buildDesktopTabItems(surface, desktopTabState.tabs, draftLibrary.entries, sessionsForView),
-    [desktopTabState.tabs, draftLibrary.entries, sessionsForView, surface],
+      buildDesktopTabItems(surface, desktopTabState.tabs, draftLibrary.entries, sessionsForView, tabDocs, workspaceItemKey),
+    [desktopTabState.tabs, draftLibrary.entries, sessionsForView, surface, tabDocs, workspaceItemKey],
   );
   const desktopVisitKeys = useMemo(() => desktopVisits.map((visit) => visit.key), [desktopVisits]);
   // The boot overlay is showing a picture of the last screen; hand over as

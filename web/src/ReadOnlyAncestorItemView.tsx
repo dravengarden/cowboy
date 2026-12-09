@@ -1,3 +1,4 @@
+import { WidgetOpenRefContext } from "./widgets/widgetOpenRefContext";
 import { Box, Stack, Typography } from "@mui/material";
 import { CheckCircleOutline, ErrorOutline, WarningAmberRounded } from "@mui/icons-material";
 import { memo } from "react";
@@ -117,11 +118,12 @@ export const ReadOnlyAncestorItemView = memo(function ReadOnlyAncestorItemView({
     case "lifecycle":
       return <ReadOnlyLifecycle item={item} />;
     case "notice":
-      return <NoticeRow item={item} sessionId={originSessionId} readOnly />;
+      return <WidgetOpenRefContext.Provider value={null}><NoticeRow item={item} sessionId={originSessionId} readOnly /></WidgetOpenRefContext.Provider>;
     case "forked":
       return null;
     default:
       return (
+        <WidgetOpenRefContext.Provider value={null}>
         <ItemView
           item={item}
           sessionId={originSessionId}
@@ -135,6 +137,7 @@ export const ReadOnlyAncestorItemView = memo(function ReadOnlyAncestorItemView({
           onOpenTool={onOpenTool}
           readOnly
         />
+        </WidgetOpenRefContext.Provider>
       );
   }
 });

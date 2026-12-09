@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { SETTINGS_V4_SECTIONS } from "../../desktop/controlCenterTabs";
+import { SETTINGS_V4_INDEX, SETTINGS_V4_SECTIONS } from "../../desktop/controlCenterTabs";
 import {
   peekSubscriptionAccounts,
   type SubscriptionAccount,
@@ -14,8 +14,8 @@ import { accountProviderLabel, usageAccountId } from "../../usageLimits";
  * A disclosure is the searchable destination for its live child panel.
  * Keys are the same stable mnemonics used by the rendered rows.
  */
-const settingsRows: readonly Readonly<Record<string, string>>[] = [
-  {
+const settingsRows: Readonly<Record<number, Readonly<Record<string, string>>>> = {
+  [SETTINGS_V4_INDEX.appearance]: {
     t: "Mode theme appearance system dark light fixed palette",
     b: "Dark theme preview select palette",
     c: "Light theme preview select palette",
@@ -27,7 +27,7 @@ const settingsRows: readonly Readonly<Record<string, string>>[] = [
     w: "Web updates apply downloaded automatic manual",
     x: "Update countdown seconds delay",
   },
-  {
+  [SETTINGS_V4_INDEX.editor]: {
     m: "Vim modal editing keybindings",
     i: "Leave Insert typed keys Esc jj jk kj",
     v: "Vim config map noremap timeoutlen mappings",
@@ -37,32 +37,38 @@ const settingsRows: readonly Readonly<Record<string, string>>[] = [
     b: "Review settings code diff directory font size soft wrap Markdown preview context whitespace diagnostics inlay hints semantic highlighting language intelligence",
     t: "Document translation bilingual Chinese English spec review Codex Luna DeepSeek Gemini model provider reasoning effort cache budget",
   },
-  {
+  [SETTINGS_V4_INDEX.notifications]: {
     a: "Notification preferences system permission session alerts sound vibration test categories needs input failures tasks finished",
   },
-  {
+  [SETTINGS_V4_INDEX.agents]: {
     a: "Skills directory and configuration Matrix integration review delegation skills",
     t: "Agent tools context rollover context renewal calls concurrent calls per turn default agent memory tools images automatic recall",
     r: "Review routing automatic reviewer risk tiers economy routine high",
   },
-  {
+  [SETTINGS_V4_INDEX.providers]: {
     a: "Accounts sign-in OAuth device-code API key subscriptions authentication shared browser groups admission revocation provider",
     c: "Provider catalog signed releases versions update",
-    m: "Machine plugin installations signed Provider install upgrade uninstall",
+    m: "Machine plugin installations signed Provider versions status upgrades rollouts",
   },
-  {
+  [SETTINGS_V4_INDEX.machines]: {
     a: "Machine inventory projects rollout placement components plugins language intelligence update",
   },
-  {
+  [SETTINGS_V4_INDEX.usage]: {
     r: "Refresh usage all accounts quota updated collection",
   },
-  {
+  [SETTINGS_V4_INDEX.observability]: {
     p: "Performance SLOs latency p50 p95 p99 frontend performance pilot delivery coverage main-thread stall trends",
     b: "Bugs UI anomalies runtime incidents trace ID code domain severity retention",
     o: "Diagnostic logs usage logs history historical records",
     s: "Storage health Clio capacity rotation retention runtime metrics database daemon cgroup client storage",
   },
-  {
+  [SETTINGS_V4_INDEX.upgrades]: {
+    f: "Fleet Service release Catalog coverage connectivity freeze drift Machine SDK",
+    p: "Plugins matrix installed versions desired catalog latest ready rollback digest reconciliation fences SDK compatibility",
+    r: "Runtime workers components ACP generation Machine host Zed code adapter leases draining trailing sessions Provider reload Web client bundle service worker",
+    t: "Timeline rollout receipts operations install uninstall operation ID needs attention authentication pending",
+  },
+  [SETTINGS_V4_INDEX.account]: {
     i: "Account identity session protection signed in verification current browser",
     p: "Passkeys periodic verification security",
     s: "Session capacity limits other browsers",
@@ -74,7 +80,7 @@ const settingsRows: readonly Readonly<Record<string, string>>[] = [
     t: "Telemetry binding",
     c: "Code buffers cleanup synchronization navigation",
   },
-];
+};
 
 function searchTerms(query: string): string[] {
   return query.toLowerCase().trim().split(/\s+/).filter(Boolean);
@@ -118,7 +124,7 @@ export function matchingSettingsRows(
   const title = SETTINGS_V4_SECTIONS[section] ?? "";
   const rows = settingsRows[section] ?? {};
   const entries =
-    localOwner && section === 8
+    localOwner && section === SETTINGS_V4_INDEX.account
       ? Object.entries(rows)
           .filter(([key]) => !"psdo".includes(key))
           .map(
@@ -130,7 +136,7 @@ export function matchingSettingsRows(
                   : text,
               ] as const,
           )
-      : section === 6
+      : section === SETTINGS_V4_INDEX.usage
         ? [
             ...usageSettingsAccountRows(
               accounts ?? peekSubscriptionAccounts()?.registry.accounts ?? [],

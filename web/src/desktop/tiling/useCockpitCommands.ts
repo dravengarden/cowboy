@@ -1,3 +1,5 @@
+import { pinnedDocId } from "../../pinnedDocs/model";
+import { movePinnedDocInStage } from "./usePinnedStageRoutes";
 import { focusedSubagentStop, SUBAGENT_STOP_KEY } from "../../subagents";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useDesktopCommandActions, type DesktopCommand } from "../commands/DesktopCommandProvider";
@@ -83,6 +85,15 @@ export function useCockpitCommands(options: CockpitCommandOptions) {
   const host: CommandHostState = {
     workspace,
     draftOpen: stage.standalone,
+    moveFocusedPinnedDoc: () => {
+      const surface = stage.focusedTab?.surface;
+      const id = workspace.focusedRegion === "cockpit.doc"
+        ? pinnedDocId(stage.rootKey) ?? (surface?.kind === "pinned_doc" ? surface.itemId : undefined)
+        : undefined;
+      if (!id) return false;
+      movePinnedDocInStage(stage, id);
+      return true;
+    },
     onNewSession: options.onNewSession,
     onOpenSettings: options.onOpenSettings,
     recent: options.recent,
@@ -359,8 +370,22 @@ function buildCockpitCommands(
       () => s().focusedTab?.surface.kind === "review",
     ),
     ...shellCommands(live, host),
+    reviewSwitcherCommand(live, host),
     ...readerCommands(live),
   ];
+}
+
+function reviewSwitcherCommand(live: Live, host: React.MutableRefObject<CommandHostState>): DesktopCommand {
+  return {
+    id: "workspace.reviewSwitcher",
+    title: "Switch spec or pinned document",
+    group: "Review",
+    sequence: desktopLeaderSequence("F"),
+    regions: ["conversation.transcript", "cockpit.doc", "topbar.controls"],
+    when: () => !!(live.current.stage.root || pinnedDocId(live.current.stage.rootKey)) &&
+      !document.activeElement?.closest("[data-artifact-browser]"),
+    run: () => host.current.openPalette("all"),
+  };
 }
 
 function click(selector: string) {

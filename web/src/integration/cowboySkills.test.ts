@@ -25,6 +25,8 @@ test("unknown commands and literal paths do not expand", () => {
   for (const text of [
     "/matrix:reviewer",
     "/matrix:perf/file",
+    "/matrix:upgrade/file",
+    "/cowboy:upgrade/file",
     "/cowboy:reviewer",
     "/cowboy:review/file",
     "/tmp/project",
@@ -40,7 +42,7 @@ test("picker merges without duplicate commands", () => {
     { name: "cowboy:review", description: "legacy" },
     { name: "compact", description: "compact" },
   ];
-  assertEquals(mergeCowboySkillCommands(native).length, 5);
+  assertEquals(mergeCowboySkillCommands(native).length, 6);
   assertEquals(
     mergeCowboySkillCommands(native).some((c) => c.name.startsWith("cowboy:")),
     false,

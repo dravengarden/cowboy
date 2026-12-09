@@ -1,4 +1,5 @@
 import type { SidebarView } from "./sidebar/sidebarViews";
+import { pinnedDocKey } from "../pinnedDocs/model";
 import { UI_RADIUS, UI_WEIGHT } from "../ui/tokens/designTokens";
 import {
   uiFocusControlChromeSx,
@@ -310,6 +311,15 @@ function renderRailGroupSections({
         </MenuItem>,
       );
     }
+    for (const doc of section.pinnedDocs ?? []) {
+      items.push(<MenuItem key={pinnedDocKey(doc.id)} selected={pinnedDocKey(doc.id) === activeId}
+        data-desktop-rail-pinned-doc={doc.id} onClick={() => { onPick(pinnedDocKey(doc.id)); onClose(false); }}
+        sx={{ gap: 1, minHeight: 36, pl: 2 + indent * 1.5 }}>
+        <Typography component="span" aria-hidden>▤</Typography>
+        <Typography variant="body2" noWrap sx={{ flex: 1 }}>{doc.title}</Typography>
+        <Typography variant="caption" color="text.secondary">Review</Typography>
+      </MenuItem>);
+    }
     return items;
   });
 }
@@ -336,7 +346,7 @@ function RailGroupMenu({
   const empty =
     !group ||
     group.sections.every(
-      (section) => section.sessions.length === 0 && !section.drafts?.length,
+      (section) => section.sessions.length === 0 && !section.drafts?.length && !section.pinnedDocs?.length,
     );
   return (
     <Menu

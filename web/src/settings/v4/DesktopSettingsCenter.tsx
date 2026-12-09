@@ -8,6 +8,7 @@ import {
   PaletteOutlined,
   SearchRounded,
   SecurityOutlined,
+  SystemUpdateAlt,
   SmartToyOutlined,
 } from "@mui/icons-material";
 import { Box, ButtonBase } from "@mui/material";
@@ -22,7 +23,9 @@ import {
   type RefObject,
 } from "react";
 import {
+  SETTINGS_V4_INDEX,
   SETTINGS_V4_SECTIONS,
+  settingsV4SectionShortcutLabel,
   settingsV4Section,
   type ControlCenterTab,
 } from "../../desktop/controlCenterTabs";
@@ -66,6 +69,7 @@ import {
   Notifications,
   ObservabilityPerformance,
   UsageQuotas,
+  UpgradesRollouts,
 } from "./OperationalSections";
 import { Section5ProvidersAccounts } from "./Section5ProvidersAccounts";
 
@@ -78,6 +82,10 @@ const sectionMeta = [
   { icon: ComputerOutlined, description: "Inventory, rollout and default placement" },
   { icon: DataUsageOutlined, description: "Provider usage, quota windows and cache" },
   { icon: MonitorHeartOutlined, description: "Read-only performance, bugs, logs and Clio health" },
+  {
+    icon: SystemUpdateAlt,
+    description: "Read-only fleet drift, Plugins, runtimes and rollout receipts",
+  },
   {
     icon: SecurityOutlined,
     description: "Identity, session protection, devices and Service diagnostics",
@@ -250,7 +258,7 @@ function SectionNavigation({
             <Text role="mono" tone="muted" tabular sx={{ fontSize: UI_TYPE.xs, flexShrink: 0 }}>
               {matchingSettingsRows(index, query, localOwner).length}
             </Text>
-            <Keycap keys={String(index + 1)} size="xs" />
+            <Keycap keys={settingsV4SectionShortcutLabel(index)} size="xs" />
           </ButtonBase>
         );
       })}
@@ -316,7 +324,7 @@ function SettingsHelp({ onClose }: { onClose: () => void }) {
     true,
   );
   const rows = [
-    [`1–${SETTINGS_V4_SECTIONS.length}`, "Section"],
+    ["1–9, 0", "Section"],
     ["[ ]", "Previous / next section"],
     ["/", "Search all settings"],
     ["n N", "Next / previous match"],
@@ -400,11 +408,11 @@ function SettingsHelp({ onClose }: { onClose: () => void }) {
   );
 }
 
-function SettingsPanel(props: CenterProps & { section: number }) {
+function SettingsPanel(props: CenterProps & { section: number; onInspectUpgrades: () => void }) {
   const { section, themeMode, onSetThemeMode, providerIntent, initialTab, onOpenThemePicker } =
     props;
   switch (section) {
-    case 0:
+    case SETTINGS_V4_INDEX.appearance:
       return (
         <Appearance
           themeMode={themeMode}
@@ -412,23 +420,30 @@ function SettingsPanel(props: CenterProps & { section: number }) {
           onOpenThemePicker={onOpenThemePicker}
         />
       );
-    case 1:
+    case SETTINGS_V4_INDEX.editor:
       return <EditorKeys />;
-    case 2:
+    case SETTINGS_V4_INDEX.notifications:
       return <Notifications />;
-    case 3:
+    case SETTINGS_V4_INDEX.agents:
       return <AgentsSkills />;
-    case 4:
-      return <Section5ProvidersAccounts providerIntent={providerIntent} />;
-    case 5:
-      return <MachinesPlacement />;
-    case 6:
+    case SETTINGS_V4_INDEX.providers:
+      return (
+        <Section5ProvidersAccounts
+          providerIntent={providerIntent}
+          onInspectUpgrades={props.onInspectUpgrades}
+        />
+      );
+    case SETTINGS_V4_INDEX.machines:
+      return <MachinesPlacement onInspectUpgrades={props.onInspectUpgrades} />;
+    case SETTINGS_V4_INDEX.usage:
       return <UsageQuotas />;
-    case 7:
+    case SETTINGS_V4_INDEX.observability:
       return (
         <ObservabilityPerformance initialTab={initialTab === "logs" ? "logs" : "performance"} />
       );
-    case 8:
+    case SETTINGS_V4_INDEX.upgrades:
+      return <UpgradesRollouts />;
+    case SETTINGS_V4_INDEX.account:
       return <AccountDiagnostics experiments={initialTab === "experiments"} />;
     default:
       return null;
@@ -442,6 +457,7 @@ function SettingsSectionContent({
   query,
   localOwner,
   matches,
+  onInspectUpgrades,
 }: {
   props: CenterProps;
   section: number;
@@ -449,6 +465,7 @@ function SettingsSectionContent({
   query: string;
   localOwner: boolean;
   matches: boolean;
+  onInspectUpgrades: () => void;
 }) {
   if (!matches) {
     return (
@@ -469,7 +486,7 @@ function SettingsSectionContent({
       />
       <SettingsSearchScope.Provider value={{ section, query, localOwner }}>
         <Box key={section} sx={{ pt: uiSize(6), minWidth: 0 }}>
-          <SettingsPanel {...props} section={section} />
+          <SettingsPanel {...props} section={section} onInspectUpgrades={onInspectUpgrades} />
         </Box>
       </SettingsSearchScope.Provider>
     </>
@@ -490,7 +507,7 @@ function settingsStatusHints(focus: ModalCockpitFocus, query: string, breadcrumb
   return [
     ...(focus.pane === "navigation"
       ? [
-          { keys: `1–${SETTINGS_V4_SECTIONS.length}`, label: "Section" },
+          { keys: "1–9, 0", label: "Section" },
           { keys: "j/k", label: "Move" },
           { keys: "↵", label: "Open" },
         ]
@@ -515,6 +532,7 @@ function SettingsContentPane({
   localOwner,
   sectionMatches,
   scroll,
+  onInspectUpgrades,
 }: {
   props: CenterProps;
   section: number;
@@ -523,6 +541,7 @@ function SettingsContentPane({
   localOwner: boolean;
   sectionMatches: boolean;
   scroll: RefObject<HTMLDivElement | null>;
+  onInspectUpgrades: () => void;
 }) {
   const tokens = useUiTokens();
   return (
@@ -558,7 +577,11 @@ function SettingsContentPane({
       >
         <Box
           sx={{
-            maxWidth: uiSize(section === 7 ? 1040 : 760),
+            maxWidth: uiSize(
+              section === SETTINGS_V4_INDEX.observability || section === SETTINGS_V4_INDEX.upgrades
+                ? 1040
+                : 760,
+            ),
             mx: "auto",
             px: uiSize(18),
             pb: uiSize(24),
@@ -573,6 +596,7 @@ function SettingsContentPane({
             query={query}
             localOwner={localOwner}
             matches={sectionMatches}
+            onInspectUpgrades={onInspectUpgrades}
           />
         </Box>
       </Box>
@@ -696,6 +720,10 @@ export function DesktopSettingsCenter(props: CenterProps) {
                 query={query}
                 localOwner={localOwner}
                 sectionMatches={sectionMatches}
+                onInspectUpgrades={() => {
+                  setQuery("");
+                  setSection(SETTINGS_V4_INDEX.upgrades);
+                }}
                 scroll={scroll}
               />
             </Box>

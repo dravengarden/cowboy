@@ -17,7 +17,7 @@ const CACHE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_JSON_BYTES: usize = 32 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(15);
 
-pub(super) struct Vasco {
+pub(in crate::server) struct Vasco {
     runtime: Option<Runtime>,
     version: OnceCell<String>,
     cache: Mutex<VecDeque<CacheEntry>>,
@@ -43,7 +43,7 @@ impl Vasco {
         Self::new(Runtime::discover())
     }
 
-    pub(super) fn new(runtime: Option<Runtime>) -> Self {
+    pub(in crate::server) fn new(runtime: Option<Runtime>) -> Self {
         Self {
             runtime,
             version: OnceCell::new(),
@@ -139,7 +139,7 @@ impl Vasco {
 
 /// Identity of the exact, deterministically ordered pure evaluator input and
 /// its HEAD observation. This is *not* Vasco's canonical approval digest.
-pub(super) fn bundle_hash(head: Option<&str>, json: &[u8]) -> String {
+pub(in crate::server) fn bundle_hash(head: Option<&str>, json: &[u8]) -> String {
     let mut hash = Sha256::new();
     hash.update(b"matrix-spec-bundle-v1\0");
     hash.update(head.unwrap_or_default().as_bytes());
@@ -156,7 +156,7 @@ struct Version {
     features: Vec<String>,
 }
 
-pub(super) struct Runtime {
+pub(in crate::server) struct Runtime {
     program: PathBuf,
     script: Option<PathBuf>,
     cwd: PathBuf,
@@ -202,7 +202,7 @@ impl Runtime {
         })
     }
 
-    pub(super) fn script_from(program: PathBuf, script: PathBuf) -> Option<Self> {
+    pub(in crate::server) fn script_from(program: PathBuf, script: PathBuf) -> Option<Self> {
         let program = program.canonicalize().ok().filter(|path| path.is_file())?;
         let script = script.canonicalize().ok().filter(|path| path.is_file())?;
         Some(Self {

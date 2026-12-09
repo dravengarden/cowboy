@@ -20,6 +20,7 @@ pub mod config_revert;
 pub mod doc_translation;
 pub mod experiments_api;
 pub mod model_catalog;
+pub mod pinned_docs;
 pub mod spec_review;
 pub use agent_tools::launch_extensions;
 pub use mcp_bindings::defaults::launch_mcp;
@@ -443,6 +444,11 @@ pub async fn run_purge_sweeper(store: Store) {
                 native_conversation_gc::nudge();
             }
             Err(e) => tracing::warn!(error = %e, "purge sweep failed"),
+        }
+        let unpinned_cutoff = chrono::Utc::now().timestamp_millis()
+            - crate::store::session_pinned_docs::UNPINNED_RETENTION_MS;
+        if let Err(error) = store.purge_expired_unpinned_docs(unpinned_cutoff).await {
+            tracing::warn!(%error, "expired pinned doc sweep failed");
         }
         crate::store::cache_events::prune(&store).await;
         match store.reclaim_free_pages().await {
@@ -1412,6 +1418,9 @@ pub use static_web::*;
 
 pub mod observability_api;
 pub use observability_api::*;
+
+pub mod upgrade_api;
+pub use upgrade_api::*;
 
 pub mod plugin_api;
 pub use plugin_api::*;

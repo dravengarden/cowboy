@@ -302,6 +302,7 @@ export type MobileSettingsSection =
     | "machines"
     | "info"
     | "observability"
+    | "upgrades"
     | "logs"
     | "account"
     | "experiments"
@@ -685,6 +686,9 @@ export function machineComponentName(component: MachineChoice["components"][numb
     return component.id.slot || component.id.kind.replaceAll("_", " ");
 }
 
+/** @deprecated Unmounted legacy presentation export retained for the
+ * component barrel and touch-tap contract. Product Settings performs no
+ * component upgrade; use the read-only Upgrades & Rollouts handoff. */
 export function MachineNpmUpdateButton({
     updating,
     onUpdate,

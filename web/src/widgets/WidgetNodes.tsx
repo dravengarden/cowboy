@@ -15,7 +15,6 @@ import {
 } from "@mui/material";
 import CheckRounded from "@mui/icons-material/CheckRounded";
 import CloseRounded from "@mui/icons-material/CloseRounded";
-import InsertDriveFileOutlined from "@mui/icons-material/InsertDriveFileOutlined";
 import RadioButtonUncheckedRounded from "@mui/icons-material/RadioButtonUncheckedRounded";
 import RemoveRounded from "@mui/icons-material/RemoveRounded";
 import type { ListItem, Step, Tone } from "../../../contracts/widget-v1.ts";
@@ -26,7 +25,7 @@ import type { ParsedNode } from "./widgetDocument";
 import { WidgetLinkText } from "./WidgetLinkText";
 import { WidgetTable } from "./WidgetTable";
 import { GalleryNode, ImageNode } from "./WidgetImages";
-import { ButtonNode, ChoiceNode } from "./WidgetInputs";
+import { ButtonNode, ChoiceNode, LinkNode, FileNode } from "./WidgetInputs";
 import { moreLabel, previewSlice, useWidgetMode } from "./widgetMode";
 import { WIDGET_LIMITS } from "../../../contracts/widget-v1.ts";
 
@@ -106,7 +105,7 @@ function Card({
   );
 }
 
-function WidgetStatus({
+export function WidgetStatus({
   label,
   tone,
 }: {
@@ -279,37 +278,6 @@ function KvNode({ node }: { node: Of<"kv"> }): React.JSX.Element {
   );
 }
 
-function FileNode({ node }: { node: Of<"file"> }): React.JSX.Element {
-  return (
-    <Box
-      sx={{
-        display: "inline-flex",
-        gap: 0.5,
-        alignItems: "center",
-        fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
-        fontSize: "0.85em",
-        border: 1,
-        borderColor: "divider",
-        borderRadius: 1,
-        px: 0.75,
-        py: 0.25,
-        maxWidth: "100%",
-        overflowWrap: "anywhere",
-      }}
-    >
-      <InsertDriveFileOutlined sx={{ fontSize: "1.1em" }} />
-      {node.path}
-      {node.line ? `:${node.line}` : ""}
-      {node.summary ? (
-        <Box
-          component="span"
-          sx={{ color: "text.secondary", fontFamily: "inherit" }}
-        >{` — ${node.summary}`}</Box>
-      ) : null}
-    </Box>
-  );
-}
-
 function ProgressNode({ node }: { node: Of<"progress"> }): React.JSX.Element {
   const theme = useTheme();
   return (
@@ -473,15 +441,7 @@ export function WidgetNode({
     case "table":
       return <WidgetTable node={node} />;
     case "link":
-      return (
-        <Typography variant="body2">
-          {node.to.kind === "url" ? (
-            <WidgetLinkText url={node.to.url}>{node.label}</WidgetLinkText>
-          ) : (
-            node.label
-          )}
-        </Typography>
-      );
+      return <LinkNode node={node} />;
     case "file":
       return <FileNode node={node} />;
     case "status":

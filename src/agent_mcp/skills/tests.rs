@@ -42,7 +42,13 @@ async fn exact_rpc_fixtures() {
         .collect();
     assert_eq!(
         names,
-        ["dispatch-plan", "perf", "prepare-delegation", "review"]
+        [
+            "dispatch-plan",
+            "perf",
+            "prepare-delegation",
+            "review",
+            "upgrade"
+        ]
     );
     assert_eq!(
         list["_meta"]["cowboy/manifestDigest"],

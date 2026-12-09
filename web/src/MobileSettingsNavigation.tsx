@@ -6,7 +6,7 @@ import type { MobileSettingsSection } from "./SettingsShell";
 const titles: Record<MobileSettingsSection, string> = {
   appearance: "Appearance", reading: "Reading layout", agent: "Agent behavior", code: "Code & diff",
   notifications: "Notifications", providers: "Accounts & sign-in", machines: "Machines",
-  info: "About", observability: "Observability & Performance", logs: "Logs", account: "Account", experiments: "Experiments", integration: "Matrix Integration",
+  info: "About", observability: "Observability & Performance", upgrades: "Upgrades & Rollouts", logs: "Logs", account: "Account", experiments: "Experiments", integration: "Matrix Integration",
 };
 
 export function MobileSettingsNavigation({ section, onBack, onClose }: {
@@ -26,7 +26,7 @@ export function MobileSettingsNavigation({ section, onBack, onClose }: {
         { key: "close", label: "Close settings", onPress: onClose, icon: <Close /> },
       ]} />
       </Box>
-      <Typography title={title} noWrap={section !== "observability"} sx={{ minWidth: 0, textAlign: "center", fontSize: "1.125rem", lineHeight: 1.3, fontWeight: 600, overflowWrap: "anywhere" }}>{title}</Typography>
+      <Typography title={title} noWrap={section !== "observability" && section !== "upgrades"} sx={{ minWidth: 0, textAlign: "center", fontSize: "1.125rem", lineHeight: 1.3, fontWeight: 600, overflowWrap: "anywhere" }}>{title}</Typography>
     </Box>
   );
 }

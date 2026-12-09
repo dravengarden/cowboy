@@ -40,6 +40,12 @@ pub const SKILLS: &[Skill] = &[
         config_group: "perf",
         skill_md: include_str!("cowboy_skills_catalog/perf/SKILL.md"),
     },
+    Skill {
+        id: "upgrade",
+        description: "Audit, publish, converge, and roll out Matrix plugins, runtimes, and core components.",
+        config_group: "upgrade",
+        skill_md: include_str!("cowboy_skills_catalog/upgrade/SKILL.md"),
+    },
 ];
 
 impl Skill {
@@ -157,7 +163,7 @@ mod tests {
 
     #[test]
     fn static_digests_and_resource_identity_are_exact() {
-        assert_eq!(SKILLS.len(), 4);
+        assert_eq!(SKILLS.len(), 5);
         for skill in SKILLS {
             let digest = skill.digest();
             for entry in [skill.directory_entry(), skill.load(0, true, &json!({}))] {

@@ -1,6 +1,6 @@
 import { hasContextDockAction } from "../../ui/primitives/layerT/contextDockHosts";
 
-export type ReaderMessageAction = "y" | "Y" | "B" | "L" | "o";
+export type ReaderMessageAction = "y" | "Y" | "B" | "L" | "P" | "o";
 
 /** A stale reading kept after compaction is not live context usage. */
 export function compactContextPercent(
@@ -31,6 +31,7 @@ export interface ReaderMessageCursor {
 export interface ReaderItemCapabilities {
   copy: boolean;
   fork: boolean;
+  pin?: boolean;
   resource: boolean;
 }
 
@@ -72,6 +73,7 @@ export function itemCapabilities(row: HTMLElement | null): ReaderItemCapabilitie
   return {
     copy: !!row?.querySelector(COPY),
     fork: row !== null && hasContextDockAction(row, "B"),
+    pin: row !== null && hasContextDockAction(row, "P"),
     resource: !!openResource(row),
   };
 }

@@ -29,7 +29,7 @@ test("non-leading slashes and an existing guard are unchanged", () => {
 
 test("registered Matrix commands bypass the literal guard without selection", () => {
   for (const prefix of ["matrix", "cowboy"]) {
-    for (const id of ["review", "prepare-delegation", "dispatch-plan", "perf"]) {
+    for (const id of ["review", "prepare-delegation", "dispatch-plan", "perf", "upgrade"]) {
       const text = `/${prefix}:${id} now`;
       assertEquals(prepareUserPrompt(text, null), text);
     }

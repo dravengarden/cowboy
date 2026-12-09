@@ -716,16 +716,22 @@ pub(in crate::store) async fn purge_deleted_sqlite(
             "DELETE FROM sessions WHERE id IN (SELECT value FROM json_each(?1)) \
              AND deleted_at_ms IS NOT NULL \
              AND COALESCE(purge_after_at_ms, deleted_at_ms + ?2) <= ?3 \
-             {SQLITE_PURGE_GUARDS_SQL} RETURNING id"
+             {SQLITE_PURGE_GUARDS_SQL} RETURNING id, owner_user_id"
         );
-        let actually_purged: Vec<String> = sqlx::query_scalar(&delete_sql)
+        let actually_purged: Vec<(String, Option<String>)> = sqlx::query_as(&delete_sql)
             .bind(&purging_json)
             .bind(retention_ms)
             .bind(now_ms)
             .fetch_all(&mut *tx)
             .await
             .context("purge soft-deleted SQLite sessions")?;
-        for session_id in &actually_purged {
+        crate::store::session_pinned_docs::purge_session_pins_sqlite(
+            &mut tx,
+            &actually_purged,
+            now_ms,
+        )
+        .await?;
+        for (session_id, _) in &actually_purged {
             if let Some(scope) = native_scopes.get(session_id) {
                 crate::store::native_conversation_purges::writers::enqueue_purged_session_scope_sqlite(
                     &mut tx, scope, now_ms,

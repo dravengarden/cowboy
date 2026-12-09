@@ -5,8 +5,8 @@ import { readAppSource } from "./appSource.test.ts";
 const appSource = await readAppSource();
 
 test("Machine component health stays a compact chip on touch layouts", () => {
-  const start = appSource.indexOf("{componentSections.map((section)");
-  const end = appSource.indexOf("{componentErrors[npmUpdateKey]", start);
+  const start = appSource.indexOf("function MachineComponentRow(");
+  const end = appSource.indexOf("function MachineCardHeader(", start);
   const componentRow = appSource.slice(start, end);
 
   assertEquals(start >= 0 && end > start, true);

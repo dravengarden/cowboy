@@ -104,6 +104,74 @@ test("a button's action fields are checked before any renderer reads them", () =
   }
 });
 
+test("reader accepts pinned document and workspace file open refs in links, buttons and card actions", () => {
+  const base = { schema: "cowboy.widget/1", title: "Review" };
+  for (const to of [
+    { kind: "pinned_doc", doc_id: "doc-k9m2p4vt" },
+    { kind: "file", path: "specs/reader.md" },
+    { kind: "file", path: "src/view.ts", line: 17 },
+    { kind: "url", url: "https://example.com/reader" },
+  ]) {
+    const button = { type: "button", id: "open", label: "Review", action: { kind: "open", to } };
+    const link = { type: "link", label: "Review", to };
+    for (const root of [button, link, { type: "card", children: [link], actions: [button] }]) {
+      const parsed = parseWidgetValue({ ...base, root });
+      assert(parsed.ok, parsed.ok ? "" : parsed.error);
+      assertEquals(parsed.document.root, root);
+    }
+  }
+  for (const to of [
+    { kind: "session", session_id: "s" },
+    { kind: "document", document_id: "d" },
+    { kind: "call", call_id: "c" },
+    { kind: "artifact", url: "/api/artifacts/picture.png" },
+  ])
+    assert(parseWidgetValue({ ...base, root: { type: "link", label: "Existing v1 ref", to } }).ok);
+});
+
+test("malformed local refs reject both link and open action before a host can receive them", () => {
+  const base = { schema: "cowboy.widget/1", title: "Review" };
+  for (const to of [
+    null,
+    { kind: "pinned_doc" },
+    { kind: "pinned_doc", doc_id: "" },
+    { kind: "pinned_doc", doc_id: 1 },
+    { kind: "pinned_doc", doc_id: "bad/id" },
+    { kind: "pinned_doc", doc_id: "x".repeat(65) },
+    { kind: "file" },
+    { kind: "file", path: "" },
+    { kind: "file", path: 17 },
+    { kind: "file", path: "/outside.md" },
+    { kind: "file", path: "../outside.md" },
+    { kind: "file", path: "file:///workspace/plan.md" },
+    { kind: "file", path: "bad\npath.md" },
+    { kind: "file", path: "x".repeat(1025) },
+    { kind: "file", path: "plan.md", line: 0 },
+    { kind: "file", path: "plan.md", line: 1.5 },
+    { kind: "file", path: "plan.md", line: "2" },
+    { kind: "file", path: "plan.md", line: Number.MAX_SAFE_INTEGER + 1 },
+    { kind: "url", url: null },
+    { kind: "unknown" },
+  ]) {
+    for (const root of [
+      { type: "link", label: "Review", to },
+      { type: "button", id: "open", label: "Review", action: { kind: "open", to } },
+    ])
+      assert(!parseWidgetValue({ ...base, root }).ok, JSON.stringify(root));
+  }
+});
+
+test("file chips preserve optional positive line numbers", () => {
+  const base = { schema: "cowboy.widget/1", title: "Review" };
+  for (const root of [
+    { type: "file", path: "plan.md" },
+    { type: "file", path: "src/code.rs", line: 5 },
+  ])
+    assert(parseWidgetValue({ ...base, root }).ok);
+  for (const line of [-1, 0, "2", 1.5, null])
+    assert(!parseWidgetValue({ ...base, root: { type: "file", path: "plan.md", line } }).ok);
+});
+
 test("retired executable widgets parse as their inert fallback", () => {
   for (const type of ["app", "dom_app", "mcp_app", "html_app"]) {
     const root = { type, id: "old", fallback: "Last report", code: "legacy" };

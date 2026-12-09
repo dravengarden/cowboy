@@ -214,6 +214,7 @@ const CURSOR_ACTIONS = [
   { key: "Y", label: "Copy as Markdown", icon: <CodeOutlined /> },
   { key: "B", label: "Fork from this message", icon: <CallSplitOutlined /> },
   { key: "L", label: "Open message as a reply document", icon: <ReplyOutlined /> },
+  { key: "P", label: "Pin to Review Tab", icon: <PushPinOutlined /> },
   { key: "o", label: "Open resource in this message", icon: <OpenInNewOutlined /> },
 ] as const;
 
@@ -273,7 +274,7 @@ function MessageFocusActions({
       alignItems="center"
       gap={uiSize(3)}
     >
-      {CURSOR_ACTIONS.filter(({ key }) => key !== "o" || cursor.actions.includes("o")).map(
+      {CURSOR_ACTIONS.filter(({ key }) => (key !== "o" && key !== "P") || cursor.actions.includes(key)).map(
         ({ key, label, icon }) => (
           <DockAction
             key={key}

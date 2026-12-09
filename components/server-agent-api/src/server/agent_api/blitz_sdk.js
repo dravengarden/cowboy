@@ -4,6 +4,7 @@
 
 const LIST_KEYS = {
   "calls.list": ["calls"],
+  "docs.list": ["docs"],
   "commands.list": ["commands"],
   "subagents.list": ["subagents"],
   "workflows.list": ["workflows"],
@@ -252,6 +253,10 @@ export default function createSdk(rawCall) {
       configuration: namespace("configuration", {
         schema: (scope, q) => ({ ...q, scope }),
         read: (scope, q) => ({ ...q, scope }),
+      }),
+      docs: namespace("docs", {
+        list: none,
+        read: keyed("doc_id", ["id"]),
       }),
       documents: namespace("documents", {
         list: query,

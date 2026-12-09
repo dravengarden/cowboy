@@ -7,10 +7,14 @@ import {
   resolveProviderAuthenticationPresentation,
 } from "@cowboy/provider-ui";
 import { Alert, Box, Button, Chip, Paper, Stack, Typography } from "@mui/material";
-import { Fragment, type ReactNode } from "react";
+import { Fragment, useContext, type ReactNode } from "react";
 import { PluginLifecycleHistory } from "../PluginLifecycleHistory.tsx";
 import { providerAccountCardSx } from "../ProviderAccountIdentity";
 import type { ProviderMachine, ProviderManagementStatusTone } from "../ProviderManagement";
+import { CopyUpgradeButton } from "../upgrades/UpgradesPrimitives";
+import { useUpgradeHandoff } from "../upgrades/useUpgradeHandoff";
+import { AI_MANAGED_UPGRADES } from "../upgrades/upgradesModel";
+import { SurfaceContext } from "../surface/SurfaceProfile";
 import { ProviderSurface } from "../ProviderSurface";
 import type { joinProviderInstallations } from "../providerCatalog";
 type ProviderInstallationCatalogJoin = ReturnType<typeof joinProviderInstallations>[number];
@@ -31,13 +35,10 @@ import {
   serviceAuthenticationLabel,
 } from "./providerManagementCopy";
 
-const UNPUBLISHED_RELEASE_EFFECTS: ReadonlySet<EffectCapability> = new Set([
-  "install_on_machine",
-  "upgrade_on_machine",
-]);
 const UNPUBLISHED_AUTH_EFFECTS: ReadonlySet<EffectCapability> = new Set([
   "begin_service_authentication",
 ]);
+// The Service owns lifecycle execution for both manual and declared Machines.
 const SERVICE_MANAGED_EFFECTS: ReadonlySet<EffectCapability> = new Set([
   "install_on_machine",
   "upgrade_on_machine",
@@ -70,12 +71,42 @@ export interface ProviderRowCardProps {
   onToggleCredentialScope: (authenticationScope: string) => void;
   onRunEffect: (
     entry: ProviderCatalogEntry,
-    installed: MachineProviderInventory | undefined,
     effect: { capability: EffectCapability },
     observation?: ProviderUiObservation,
   ) => Promise<void>;
-  onRequestUninstallPlan: (providerId: string) => Promise<void>;
-  onRowError: (providerId: string, message: string) => void;
+}
+
+function MachineUpgradeHandoff({
+  machineId,
+  providerId,
+  blockedCapabilities,
+}: {
+  machineId: string | undefined;
+  providerId: string;
+  blockedCapabilities: ReadonlySet<EffectCapability> | undefined;
+}) {
+  const handoff = useUpgradeHandoff();
+  const compact = useContext(SurfaceContext)?.kind !== "desktop";
+  if (
+    !blockedCapabilities?.has("install_on_machine") ||
+    !blockedCapabilities.has("upgrade_on_machine") ||
+    !blockedCapabilities.has("request_uninstall_plan")
+  )
+    return null;
+  return (
+    <Stack spacing={0.5} data-machine-upgrade-handoff>
+      <Typography variant="caption" color="text.secondary">
+        {AI_MANAGED_UPGRADES}
+      </Typography>
+      {machineId && (
+        <CopyUpgradeButton
+          compact={compact}
+          handoff={handoff}
+          target={{ kind: "plugin", machineId, pluginId: providerId }}
+        />
+      )}
+    </Stack>
+  );
 }
 
 function ProviderMissingCatalogCard({
@@ -84,18 +115,18 @@ function ProviderMissingCatalogCard({
   latestCompatibleEntry,
   latestCompatibility,
   operationError,
-  onUpgrade,
-  onUninstall,
+  machineId,
+  blockedCapabilities,
 }: {
   providerId: string;
   installed: MachineProviderInventory;
   latestCompatibleEntry: ProviderCatalogEntry | undefined;
   latestCompatibility: ProviderInstallationCatalogJoin["latestCompatibility"];
   operationError: string | undefined;
-  onUpgrade: (entry: ProviderCatalogEntry) => void;
-  onUninstall: () => void;
+  machineId: string | undefined;
+  blockedCapabilities: ReadonlySet<EffectCapability>;
 }): React.JSX.Element {
-  const canUpgrade =
+  const trustedReleaseAvailable =
     latestCompatibleEntry?.release_state === "ready" &&
     latestCompatibleEntry.artifact_digest !== null &&
     latestCompatibleEntry.artifact_digest !== installed.generation_digest;
@@ -127,16 +158,16 @@ function ProviderMissingCatalogCard({
           <Typography variant="caption" color="text.secondary" sx={{ overflowWrap: "anywhere" }}>
             Installed generation: {installed.generation_digest}
           </Typography>
-          <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
-            {canUpgrade && latestCompatibleEntry ? (
-              <Button variant="contained" onClick={() => onUpgrade(latestCompatibleEntry)}>
-                Upgrade to trusted {latestCompatibleEntry.provider_version}
-              </Button>
-            ) : null}
-            <Button color="error" variant="outlined" onClick={onUninstall}>
-              Uninstall…
-            </Button>
-          </Stack>
+          {trustedReleaseAvailable && latestCompatibleEntry && (
+            <Typography variant="caption" color="text.secondary">
+              Trusted release available: {latestCompatibleEntry.provider_version}
+            </Typography>
+          )}
+          <MachineUpgradeHandoff
+            machineId={machineId}
+            providerId={providerId}
+            blockedCapabilities={blockedCapabilities}
+          />
         </Stack>
       </Paper>
     </ProviderManagementCard>
@@ -186,9 +217,7 @@ function renderLifecycleSurface({
         slot="setup"
         host={host}
         blockedCapabilities={blockedCapabilities}
-        onEffect={(effect, observation) =>
-          onRunEffect(operationEntry, undefined, effect, observation)
-        }
+        onEffect={(effect, observation) => onRunEffect(operationEntry, effect, observation)}
       />
     );
   }
@@ -207,9 +236,7 @@ function renderLifecycleSurface({
       slot="empty"
       host={host}
       blockedCapabilities={blockedCapabilities}
-      onEffect={(effect, observation) =>
-        onRunEffect(operationEntry, installed, effect, observation)
-      }
+      onEffect={(effect, observation) => onRunEffect(operationEntry, effect, observation)}
     />
   ) : (
     <ProviderManagementLifecycleSurface
@@ -226,9 +253,7 @@ function renderLifecycleSurface({
       slot="settings"
       host={host}
       blockedCapabilities={blockedCapabilities}
-      onEffect={(effect, observation) =>
-        onRunEffect(operationEntry, installed, effect, observation)
-      }
+      onEffect={(effect, observation) => onRunEffect(operationEntry, effect, observation)}
     />
   );
 }
@@ -361,13 +386,11 @@ function resolveRowPresentation(props: ProviderRowCardProps) {
     (readyCredential || Boolean(accounts)) &&
     props.expandedCredentialScopes.has(entry.authentication_scope);
   const blockedCapabilities: ReadonlySet<EffectCapability> | undefined =
-    scope === "machine" && machine?.plugin_lifecycle === "managed"
+    scope === "machine"
       ? SERVICE_MANAGED_EFFECTS
       : releaseReady
         ? undefined
-        : scope === "service"
-          ? UNPUBLISHED_AUTH_EFFECTS
-          : UNPUBLISHED_RELEASE_EFFECTS;
+        : UNPUBLISHED_AUTH_EFFECTS;
 
   return {
     operationEntry,
@@ -386,6 +409,46 @@ function resolveRowPresentation(props: ProviderRowCardProps) {
   };
 }
 
+function MachineProviderDetails({
+  machine,
+  row,
+  entry,
+  authPresentation,
+  blockedCapabilities,
+}: {
+  machine: ProviderMachine | undefined;
+  row: ProviderManagementRowModel;
+  entry: ProviderCatalogEntry;
+  authPresentation: ReturnType<typeof resolveProviderAuthenticationPresentation>;
+  blockedCapabilities: ReadonlySet<EffectCapability> | undefined;
+}) {
+  const { providerId, installed, latestCompatibility, latestCompatibleEntry } = row;
+  return (
+    <>
+      <MachineUpgradeHandoff
+        machineId={machine?.id}
+        providerId={providerId}
+        blockedCapabilities={blockedCapabilities}
+      />
+      {installed && entry.manifest.authentication.required && (
+        <Box sx={{ pl: 6 }}>
+          <Chip
+            size="small"
+            variant="outlined"
+            label={machineCredentialLabel(installed.materialization_state, authPresentation)}
+            color={installed.materialization_state === "current" ? "success" : "warning"}
+          />
+        </Box>
+      )}
+      {latestCompatibility &&
+        (!latestCompatibleEntry ||
+          latestCompatibleEntry.artifact_digest === installed?.generation_digest) && (
+          <Alert severity="warning">{latestCompatibility.detail}</Alert>
+        )}
+    </>
+  );
+}
+
 export function ProviderRowCard(props: ProviderRowCardProps): React.JSX.Element | null {
   const { row, scope, machine, embedded, accounts, errors } = props;
   const { providerId, latestCompatibleEntry, latestCompatibility, installed, installedEntry } = row;
@@ -398,19 +461,8 @@ export function ProviderRowCard(props: ProviderRowCardProps): React.JSX.Element 
         latestCompatibleEntry={latestCompatibleEntry}
         latestCompatibility={latestCompatibility}
         operationError={errors[providerId]}
-        onUpgrade={(target) =>
-          void props
-            .onRunEffect(target, installed, { capability: "upgrade_on_machine" })
-            .catch(() => undefined)
-        }
-        onUninstall={() =>
-          void props.onRequestUninstallPlan(providerId).catch((cause: unknown) => {
-            props.onRowError(
-              providerId,
-              cause instanceof Error ? cause.message : "Could not prepare Provider uninstall",
-            );
-          })
-        }
+        machineId={machine?.id}
+        blockedCapabilities={SERVICE_MANAGED_EFFECTS}
       />
     );
   }
@@ -511,24 +563,22 @@ export function ProviderRowCard(props: ProviderRowCardProps): React.JSX.Element 
                 ) : null}
               </>
             )}
-            {scope === "machine" && installed && entry.manifest.authentication.required ? (
-              <Box sx={{ pl: 6 }}>
-                <Chip
-                  size="small"
-                  variant="outlined"
-                  label={machineCredentialLabel(installed.materialization_state, authPresentation)}
-                  color={installed.materialization_state === "current" ? "success" : "warning"}
-                />
-              </Box>
-            ) : null}
-            {scope === "machine" &&
-            latestCompatibility &&
-            (!latestCompatibleEntry ||
-              latestCompatibleEntry.artifact_digest === installed?.generation_digest) ? (
-              <Alert severity="warning">{latestCompatibility.detail}</Alert>
-            ) : null}
+            {scope === "machine" && (
+              <MachineProviderDetails
+                machine={machine}
+                row={row}
+                entry={entry}
+                authPresentation={authPresentation}
+                blockedCapabilities={blockedCapabilities}
+              />
+            )}
             {surfaceError ? (
-              <ProviderSurface manifest={entry.manifest} slot="error" host={host} />
+              <ProviderSurface
+                manifest={entry.manifest}
+                slot="error"
+                host={host}
+                blockedCapabilities={blockedCapabilities}
+              />
             ) : null}
             {scope === "machine" && machine && (
               <PluginLifecycleHistory machine={machine.id} plugin={entry.provider_id} />

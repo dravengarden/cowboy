@@ -1,3 +1,5 @@
+import { updatePinnedDoc } from "../pinnedDocs/library";
+import { pinnedDocId } from "../pinnedDocs/model";
 import { useMediaQuery } from "@mui/material";
 import type React from "react";
 import { useEffect, useRef, useState } from "react";
@@ -15,6 +17,7 @@ import {
   type SessionTree,
   type SessionTreeRow,
   sessionTreeRowKey,
+  workspaceOrderKey,
 } from "../sessionTree";
 import {
   placeSessions,
@@ -67,13 +70,18 @@ export function useSessionListOrdering({
       .filter((row): row is SessionTreeRow => row !== undefined);
     const target =
       projectedFolder !== undefined ? projectedFolder : dropTargetFolder(others, index);
-    const workspaceOrder = order
-      .filter((key) => {
-        const row = rowByKey.get(key);
-        return row?.kind === "draft" || row?.kind === "session";
-      })
-      .map((key) => (key.startsWith("draft:") ? key : `session:${key}`));
+    const workspaceOrder = order.flatMap((key) => {
+      const row = rowByKey.get(key);
+      return row?.kind === "draft" || row?.kind === "session" || row?.kind === "pinned_doc" ? [workspaceOrderKey(row)] : [];
+    });
     reorderWorkspaceItems(workspaceOrder);
+    if (moved.kind === "pinned_doc") {
+      if ((target ?? "") !== moved.doc.sidebar_folder_id)
+        void updatePinnedDoc(moved.doc.id, { promoted_to_sidebar: true, sidebar_folder_id: target ?? "" })
+          .then(() => revealMovedRow(movedKey!, target))
+          .catch((error: Error) => documentNotice(error.message));
+      return;
+    }
     if (moved.kind === "draft") {
       if (target !== moved.draft.parent_id) {
         void draftRepository()
@@ -110,21 +118,21 @@ export function useSessionListOrdering({
 
   const projectDrag = (drag: SortableDrag): SessionDropProjection | null => {
     const dragged = rowByKey.get(drag.id);
-    if (dragged?.kind !== "session" && dragged?.kind !== "draft") return null;
+    if (dragged?.kind !== "session" && dragged?.kind !== "draft" && dragged?.kind !== "pinned_doc") return null;
     const others = tree.rows.filter((row) => sessionTreeRowKey(row) !== drag.id);
     return projectSessionDrop(others, drag.targetIndex, dragged.depth, drag.depthSteps);
   };
 
   const sortable = useSortable({
     ids: rowKeys,
-    itemDrop: (id) => id.startsWith("draft:"),
+    itemDrop: (id) => id.startsWith("draft:") || !!pinnedDocId(id),
     onReorder: (order): void =>
       applyRowOrder(order, sortable.draggingId ?? movedRowKey(rowKeys, order)),
     onDrop: (order, drag): void => {
       const dragged = rowByKey.get(drag.id);
       if (dragged?.kind === "session-child" || dragged?.kind === "session-child-overflow") return;
       const over = drag.overId ? rowByKey.get(drag.overId) : undefined;
-      if (drag.id.startsWith("draft:") && over?.kind === "folder") { applyRowOrder(order, drag.id, over.folder.id); return; }
+      if ((drag.id.startsWith("draft:") || pinnedDocId(drag.id)) && over?.kind === "folder") { applyRowOrder(order, drag.id, over.folder.id); return; }
       const projection = projectDrag(drag);
       applyRowOrder(order, drag.id, projection ? projection.folder : undefined);
     },

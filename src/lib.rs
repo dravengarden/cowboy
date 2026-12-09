@@ -251,6 +251,8 @@ pub mod telemetry_file;
 #[cfg(any(feature = "full", feature = "machine-host"))]
 pub mod telemetry_plugin;
 #[cfg(feature = "full")]
+pub mod upgrade_overview;
+#[cfg(feature = "full")]
 pub mod usage;
 #[cfg(feature = "full")]
 pub mod worker;

@@ -1,6 +1,5 @@
 import { cssTint, tokenVar } from "./ui/themes/variables";
 import {
-  installMachineProviderPlugin,
   logoutProviderServiceAuth,
   providerManagementFetch,
 } from "./providerManagement/providerManagementActions";
@@ -43,7 +42,7 @@ import { ProviderAuthenticationDialog } from "./providerManagement/ProviderAuthe
 import { providerCredentialTitle } from "./providerManagement/ProviderManagementCards";
 import { assertUnhandled, authenticationCopy } from "./providerManagement/providerManagementCopy";
 import { ProviderRowCard } from "./providerManagement/ProviderRowCard";
-import { ProviderUninstallSheet } from "./providerManagement/ProviderUninstallSheet";
+import { AI_MANAGED_UPGRADES } from "./upgrades/upgradesModel";
 import type { ProviderUiObservation } from "./providerUiOwner";
 import { useServiceSignInBrowser } from "./ServiceSignInPage";
 import { type SubscriptionCards, SubscriptionManagement } from "./SubscriptionManagement";
@@ -52,7 +51,7 @@ import {
   retiredDefaultProvider,
   useSubscriptionAccounts,
 } from "./subscriptionAccounts";
-import { useProviderManagementDialogs } from "./useProviderManagementDialogs";
+import { useProviderAuthenticationDialog } from "./useProviderManagementDialogs";
 import { useReliableTouchTap } from "./useReliableTouchTap";
 
 export interface ProviderMachine {
@@ -166,7 +165,7 @@ function ProviderManagement({
     [machine?.plugins, scope],
   );
   const [errors, setErrors] = useState<Record<string, string>>({});
-  const { owners, authentication, uninstall } = useProviderManagementDialogs({
+  const { owner: authenticationOwner, authentication } = useProviderAuthenticationDialog({
     fetch: (url, init) => providerManagementFetch(url, init),
     executor: async (provider, method) =>
       providerAuthenticationExecutorEntry(
@@ -185,8 +184,6 @@ function ProviderManagement({
     authentication.busy === "start" ? (authentication.value?.pendingMethod ?? "") : "";
   const authenticationError = authentication.error;
   const authenticationClipboardNotice = authentication.value?.clipboardNotice ?? "";
-  const uninstallPlan = uninstall.value?.phase === "ready" ? uninstall.value.plan : null;
-  const confirmActive = uninstall.value?.phase === "ready" && uninstall.value.confirmActive;
   const consumedAuthenticationRequestId = useRef<number | undefined>(undefined);
   const [expandedCredentialScopes, setExpandedCredentialScopes] = useState<ReadonlySet<string>>(
     () => new Set(),
@@ -312,17 +309,17 @@ function ProviderManagement({
       const credentialEntries = serviceCredentialGroups.find(
         (group) => group.authenticationScope === entry.authentication_scope,
       )?.entries ?? [entry];
-      owners?.authentication.open({
+      authenticationOwner?.open({
         provider: entry,
         sharedProviderNames: credentialEntries.map((candidate) => candidate.manifest.display.name),
         credentialTitle: providerCredentialTitle(credentialEntries),
       });
     },
-    [owners, serviceCredentialGroups],
+    [authenticationOwner, serviceCredentialGroups],
   );
   useEffect(() => {
     if (
-      !owners ||
+      !authenticationOwner ||
       scope !== "service" ||
       !autoBeginAuthentication ||
       authenticationRequestId === undefined ||
@@ -352,23 +349,12 @@ function ProviderManagement({
     autoBeginAuthentication,
     beginServiceAuthentication,
     focusProviderId,
-    owners,
+    authenticationOwner,
     scope,
     serviceEntries,
   ]);
-  const requestUninstallPlan = async (
-    providerId: string,
-    observation?: ProviderUiObservation,
-  ): Promise<void> => {
-    if (scope !== "machine" || !machine) {
-      throw new Error("Machine Provider lifecycle is unavailable from Service authentication");
-    }
-    await owners?.uninstall.prepare(machine.id, providerId, observation);
-  };
-
   const run = async (
     entry: ProviderCatalogEntry,
-    installed: MachineProviderInventory | undefined,
     effect: { capability: EffectCapability },
     observation?: ProviderUiObservation,
   ): Promise<void> => {
@@ -376,23 +362,11 @@ function ProviderManagement({
     try {
       switch (effect.capability) {
         case "install_on_machine":
-        case "upgrade_on_machine": {
-          if (scope !== "machine" || !machine) {
-            throw new Error(
-              "Machine Provider lifecycle is unavailable from Service authentication",
-            );
-          }
-          if (entry.release_state !== "ready" || !entry.artifact_digest) {
-            throw new Error(entry.release_detail ?? "No signed runtime release is published");
-          }
-          await installMachineProviderPlugin(
-            machine.id,
-            entry.provider_id,
-            entry.provider_version,
-            entry.artifact_digest,
-          );
-          return;
-        }
+        case "upgrade_on_machine":
+        case "request_uninstall_plan":
+          // Defense in depth: even a signed UI effect cannot submit a
+          // Machine lifecycle operation from this presentation.
+          throw new Error(AI_MANAGED_UPGRADES);
         case "begin_service_authentication":
           if (scope !== "service") {
             throw new Error("Provider authentication is managed at Matrix Service scope");
@@ -410,13 +384,6 @@ function ProviderManagement({
           await refreshCatalog();
           return;
         }
-        case "request_uninstall_plan": {
-          if (!installed) {
-            throw new Error("Provider is not installed on this Machine");
-          }
-          await requestUninstallPlan(entry.provider_id, observation);
-          return;
-        }
         case "open_external_documentation":
           throw new Error("This Provider did not supply a documentation target");
         default:
@@ -431,15 +398,14 @@ function ProviderManagement({
     }
   };
 
-  const startAuthentication = (method: string) => owners?.authentication.start(method);
-  const returnToAuthenticationMethods = () => owners?.authentication.back();
-  const cancelAuthentication = () => owners?.authentication.cancel();
-  const dismissAuthentication = () => owners?.authentication.dismiss();
+  const startAuthentication = (method: string) => authenticationOwner?.start(method);
+  const returnToAuthenticationMethods = () => authenticationOwner?.back();
+  const cancelAuthentication = () => authenticationOwner?.cancel();
+  const dismissAuthentication = () => authenticationOwner?.dismiss();
   const submitAuthentication = () =>
-    owners?.authentication.submit(
+    authenticationOwner?.submit(
       flowCopy?.submitFailed ?? "Could not submit Provider authentication",
     );
-  const confirmUninstall = () => owners?.uninstall.confirm();
 
   const challenge = flow?.events.findLast((event) => event.event === "login_challenge");
   const loginState = flow?.events.findLast((event) => event.event === "login_state");
@@ -451,12 +417,12 @@ function ProviderManagement({
         flow.sharedProviderNames.length > 1,
       )
     : null;
-  const copyAuthenticationCode = () => owners?.authentication.copyCode();
+  const copyAuthenticationCode = () => authenticationOwner?.copyCode();
   const signInBrowser = useServiceSignInBrowser(flow?.provider.provider_id);
   const openAuthenticationPage = () => {
     // The device page exists only where no Machine browser serves the card.
     if (signInBrowser?.kind !== "device") return;
-    const current = owners?.authentication.snapshot();
+    const current = authenticationOwner?.snapshot();
     const activeFlow = current?.value?.flow;
     const challenge = activeFlow?.events.findLast((event) => event.event === "login_challenge");
     if (
@@ -468,12 +434,12 @@ function ProviderManagement({
     )
       return;
     if (isNativeShell() && !hasNativeAuthenticationBrowser()) {
-      owners?.authentication.error(
+      authenticationOwner?.error(
         "Update Matrix in TestFlight or the App Store, reopen the app, then try sign-in again.",
       );
       return;
     }
-    owners?.authentication.error("");
+    authenticationOwner?.error("");
     copyAuthenticationCode();
     openAuthenticationUrl(challenge.verification_url);
   };
@@ -516,7 +482,7 @@ function ProviderManagement({
                 ? "Configure once; encrypted credentials synchronize to every enrolled Machine"
                 : machine.plugin_lifecycle === "managed"
                   ? "Plugin membership and updates are managed by Matrix Service"
-                  : "Installed, upgraded, and uninstalled independently on this Machine"}
+                  : "Manual membership · read-only installation status"}
             </Typography>
           </Box>
           {catalogError ? <Chip size="small" color="error" label="Catalog unavailable" /> : null}
@@ -525,14 +491,15 @@ function ProviderManagement({
       {catalogError ? <Alert severity="error">{catalogError}</Alert> : null}
       {scope === "machine" && machine.plugin_lifecycle === "managed" ? (
         <Alert severity="info" data-service-managed-plugins>
-          Updates are applied by Matrix Service. Lifecycle buttons are hidden because this Machine
-          follows its Service declaration.
+          This Machine follows its Service declaration. {AI_MANAGED_UPGRADES}.
         </Alert>
       ) : null}
       {!flow && authenticationError ? <Alert severity="error">{authenticationError}</Alert> : null}
-      {uninstall.value === null && uninstall.error ? (
-        <Alert severity="error">{uninstall.error}</Alert>
-      ) : null}
+      {scope === "machine" && machine.plugin_lifecycle !== "managed" && (
+        <Alert severity="info">
+          {AI_MANAGED_UPGRADES}. Use the handoff to inspect or plan changes.
+        </Alert>
+      )}
       {scope === "service" && unavailableAuthenticationEntries.length > 0 ? (
         <Alert severity="warning" data-provider-release-warning>
           Sign-in is unavailable for{" "}
@@ -583,10 +550,6 @@ function ProviderManagement({
               })
             }
             onRunEffect={run}
-            onRequestUninstallPlan={requestUninstallPlan}
-            onRowError={(providerId, message) =>
-              setErrors((current) => ({ ...current, [providerId]: message }))
-            }
           />,
         ])}
         {namedCards(namedOnlyCards.trailing)}
@@ -594,7 +557,7 @@ function ProviderManagement({
 
       <ProviderAuthenticationDialog
         authentication={authentication}
-        owner={owners?.authentication}
+        owner={authenticationOwner}
         flow={flow}
         loginInput={loginInput}
         authenticationPendingMethod={authenticationPendingMethod}
@@ -614,16 +577,6 @@ function ProviderManagement({
         onDismissAuthentication={dismissAuthentication}
         copyAuthenticationCode={copyAuthenticationCode}
         onOpenPage={openAuthenticationPage}
-      />
-
-      <ProviderUninstallSheet
-        uninstall={uninstall}
-        uninstallPlan={uninstallPlan}
-        confirmActive={confirmActive}
-        latestEntries={latestEntries}
-        machineDisplayName={machine?.display_name}
-        owner={owners?.uninstall}
-        onConfirm={confirmUninstall}
       />
     </Stack>
   );
