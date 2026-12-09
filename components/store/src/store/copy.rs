@@ -69,6 +69,8 @@ const TABLES: &[&str] = &[
     "external_passkey_ceremonies",
     "session_folders",
     "sessions",
+    "session_active_spec",
+    "doc_translation_cache",
     "experiments",
     "experiment_revisions",
     "experiment_proposals",
