@@ -189,6 +189,28 @@ fn session_meta_creation_stamp_is_optional_and_round_trips() {
 }
 
 #[test]
+fn session_meta_passive_background_tasks_are_optional_on_the_wire() {
+    let mut meta = sample_session_meta();
+    let legacy = serde_json::to_value(&meta).unwrap();
+    assert!(legacy.get("passive_background_tasks").is_none());
+    assert_eq!(
+        serde_json::from_value::<crate::model::SessionMeta>(legacy)
+            .unwrap()
+            .passive_background_tasks,
+        0
+    );
+
+    meta.background_tasks = 2;
+    meta.passive_background_tasks = 1;
+    let wire = serde_json::to_value(meta.for_client()).unwrap();
+    assert_eq!(wire["background_tasks"], 2);
+    assert_eq!(wire["passive_background_tasks"], 1);
+    let restored = serde_json::from_value::<crate::model::SessionMeta>(wire).unwrap();
+    assert_eq!(restored.background_tasks, 2);
+    assert_eq!(restored.passive_background_tasks, 1);
+}
+
+#[test]
 fn short_ids_and_legacy_ids_pass_existing_wire_validators() {
     for id in [
         "sess-1700000123456",
@@ -283,6 +305,7 @@ fn sample_session_meta() -> crate::model::SessionMeta {
         awaiting: None,
         attention: Default::default(),
         background_tasks: 0,
+        passive_background_tasks: 0,
         worker_pinned: false,
         supports_current_turn: false,
         wrap_up_steering: false,

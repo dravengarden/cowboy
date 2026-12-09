@@ -61,6 +61,7 @@ impl SqliteSessionRow {
             awaiting: None,
             attention: crate::model::SessionAttention::default(),
             background_tasks: 0,
+            passive_background_tasks: 0,
             worker_pinned: false,
             supports_current_turn: false,
             wrap_up_steering: false,

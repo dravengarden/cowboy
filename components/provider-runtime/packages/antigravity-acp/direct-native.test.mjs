@@ -918,6 +918,10 @@ for (const [kind, name, rawInput, complete] of [
     if (complete)
       await f.update("tool_call_update", { toolCallId: "background", status: "completed" });
     await f.result("prompt", { stopReason: "end_turn" });
+    // A retained daemon must remember its kind even after the turn and its
+    // original tool arguments are no longer available.
+    if (complete)
+      await f.update("tool_call_update", { toolCallId: "background", status: "completed" });
     assert.equal(f.proxy.directNativePinned, true);
     assert.deepEqual(
       f.pins().map(([, frame]) => frame.params),
@@ -932,7 +936,8 @@ for (const [kind, name, rawInput, complete] of [
               taskId: name === "run_command" ? "cmd:background" : "subagent:background",
               status: "running",
               title: name === "run_command" ? "Command" : "worker",
-              taskKind: name === "run_command" ? "command" : "subagent",
+              taskKind:
+                name === "run_command" ? (kind === "daemon" ? "daemon" : "command") : "subagent",
               startedAtMs: FIXTURE_NOW,
             },
           ],
@@ -1635,6 +1640,7 @@ test("manage_task kill releases only uniquely matched persistent work and its re
   await f.tool("kill-1", "manage_task", { Action: "kill", TaskId: "d1" }, "in_progress");
   await f.update("tool_call_update", { toolCallId: "kill-1", status: "completed" });
   assert.equal(f.task("cmd:d1").status, "stopped");
+  assert.equal(f.task("cmd:d1").taskKind, "daemon");
   assert.equal(f.task("cmd:d2").status, "running");
   assert.equal(f.proxy.directNativePinReasons.has("daemon"), true);
   // Bare title or non-colon suffix cannot match an unrelated daemon.
@@ -1643,6 +1649,7 @@ test("manage_task kill releases only uniquely matched persistent work and its re
   assert.equal(f.proxy.directNativePinReasons.has("daemon"), true);
   await f.tool("kill-2", "manage_task", { action: "kill", task_id: "cmd:d2" });
   assert.equal(f.task("cmd:d2").status, "stopped");
+  assert.equal(f.task("cmd:d2").taskKind, "daemon");
   assert.equal(f.proxy.directNativePinReasons.has("daemon"), false);
   assert.equal(f.activity().knownCount, null);
   await f.tool("kill-timer", "manage_task", { action: "kill", task_id: "schedule:timer" });
@@ -1686,6 +1693,7 @@ for (const split of [false, true]) {
         await f.tool(id, "run_command", rawInput, "completed", textResult(output));
       }
       assert.equal(f.task(`cmd:${id}`).status, status);
+      assert.equal(f.task(`cmd:${id}`).taskKind, "daemon");
       assert.equal(f.proxy.directNativePinReasons.size, 0);
       assert.equal(f.activity().state, "idle");
       assert.equal(f.activity().knownCount, 0);
@@ -1732,13 +1740,47 @@ test("native task IDs keep background daemons pinned even when other commands fi
     content: textResult("Command exited with code 0."),
   });
   assert.equal(f.task("cmd:sync").status, "done");
-  for (const id of ["background", "raw-id", "content-id"])
+  for (const id of ["background", "raw-id", "content-id"]) {
     assert.equal(f.task(`cmd:${id}`).status, "running");
+    assert.equal(f.task(`cmd:${id}`).taskKind, "daemon");
+  }
   assert.deepEqual([...f.proxy.directNativePinReasons], ["daemon"]);
   await f.result("prompt", { stopReason: "end_turn" });
   assert.equal(f.proxy.directNativePinned, true);
   assert.equal(f.activity().state, "active");
   assert.equal(f.activity().knownCount, null);
+});
+
+test("commands that outlive WaitMsBeforeAsync remain active waiting commands, not passive daemons", async (t) => {
+  const f = await proxyFixture(t);
+  await f.open("default");
+  await f.prompt();
+  await f.tool(
+    "async-command",
+    "run_command",
+    { CommandLine: "sleep 2", WaitMsBeforeAsync: 500 },
+    "in_progress",
+  );
+  assert.equal(f.task("cmd:async-command").taskKind, "command");
+  await f.update("tool_call_update", {
+    toolCallId: "async-command",
+    status: "completed",
+    rawOutput: { taskId: "conv/task-1" },
+  });
+  await f.result("prompt", { stopReason: "end_turn" });
+  await f.update("tool_call_update", { toolCallId: "async-command", status: "completed" });
+  assert.equal(f.task("cmd:async-command").status, "running");
+  assert.equal(f.task("cmd:async-command").taskKind, "command");
+  // Both kinds of background command share the same persistent pin reason.
+  assert.deepEqual([...f.proxy.directNativePinReasons], ["daemon"]);
+  assert.equal(f.proxy.directNativePinned, true);
+  assert.equal(f.activity().knownCount, null);
+  await f.prompt();
+  await f.tool("kill", "manage_task", { Action: "kill", TaskId: "conv/task-1" });
+  assert.equal(f.task("cmd:async-command").status, "stopped");
+  assert.equal(f.task("cmd:async-command").taskKind, "command");
+  await f.result("prompt", { stopReason: "end_turn" });
+  assert.equal(f.proxy.directNativePinned, false);
 });
 
 test("manage_task list clears only positively confirmed empty daemon, schedule and workflow lifetimes", async (t) => {
@@ -1787,6 +1829,7 @@ test("manage_task list clears only positively confirmed empty daemon, schedule a
     content: textResult("Running tasks: []"),
   });
   for (const id of ["cmd:d", "schedule:s", "workflow:w"]) assert.equal(f.task(id).status, "done");
+  assert.equal(f.task("cmd:d").taskKind, "daemon");
   assert.equal(f.task("cmd:cmd").status, "running");
   assert.equal(f.task("swarm:worker").status, "running");
   assert.deepEqual([...f.proxy.directNativePinReasons], ["swarm"]);
