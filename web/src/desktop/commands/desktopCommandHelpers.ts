@@ -200,14 +200,40 @@ export const SESSIONS_ROW_EVENTS: Readonly<Record<string, string>> = {
 };
 
 export function visibleRegionItems(region: HTMLElement | null): HTMLElement[] {
-  const horizontal = region?.dataset.desktopAxis === "horizontal";
-  return [...(region?.querySelectorAll<HTMLElement>("[data-desktop-item]") ?? [])]
-    .filter((element) => element.offsetParent !== null)
-    .sort((left, right) => {
-      const a = left.getBoundingClientRect();
-      const b = right.getBoundingClientRect();
-      return horizontal ? a.left - b.left || a.top - b.top : a.top - b.top || a.left - b.left;
+  if (!region) return [];
+  const horizontal = region.dataset.desktopAxis === "horizontal";
+  const items = [...region.querySelectorAll<HTMLElement>("[data-desktop-item]")];
+  const sidebar =
+    region.dataset.desktopRegion === "sessions.list" ||
+    region.dataset.desktopRegion === "sessions.rail";
+  // Sidebar rows are in DOM order except during a sortable drag. Avoid
+  // forcing layout of content-visibility:auto rows outside the viewport.
+  if (
+    sidebar &&
+    !horizontal &&
+    region.dataset.desktopReordering !== "true" &&
+    !region.querySelector("[data-dragging='true'], [data-drag-pending='true']")
+  ) {
+    if (region.offsetParent === null) return [];
+    return items.filter((element) => {
+      if (element.closest("[hidden], [inert], [aria-hidden='true']")) return false;
+      for (
+        let node: HTMLElement | null = element;
+        node && node !== region;
+        node = node.parentElement
+      ) {
+        if (node.style.display === "none" || node.style.visibility === "hidden") return false;
+      }
+      return true;
     });
+  }
+  return items
+    .filter((element) => element.offsetParent !== null)
+    .map((element) => ({ element, rect: element.getBoundingClientRect() }))
+    .sort(({ rect: a }, { rect: b }) =>
+      horizontal ? a.left - b.left || a.top - b.top : a.top - b.top || a.left - b.left,
+    )
+    .map(({ element }) => element);
 }
 
 export function conversationWidgets(

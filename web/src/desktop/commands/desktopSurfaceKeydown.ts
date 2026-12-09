@@ -279,6 +279,19 @@ export function handleConversationReaderKeyDown(ctx: SurfaceKeydownContext): boo
   return false;
 }
 
+/** Sample nearby row heights, not the entire (potentially skipped) list. */
+export function estimateListPageSize(items: HTMLElement[], active: number, height: number): number {
+  const start = Math.max(0, active);
+  const samples = items
+    .slice(start, start + 3)
+    .map((item) => item.getBoundingClientRect().height)
+    .filter((size) => size > 0);
+  const average = samples.length
+    ? samples.reduce((sum, size) => sum + size, 0) / samples.length
+    : 0;
+  return average > 0 ? Math.max(1, Math.min(items.length, Math.round(height / average))) : 1;
+}
+
 function handleListViewAndChords(
   ctx: SurfaceKeydownContext,
   args: {
@@ -313,19 +326,14 @@ function handleListViewAndChords(
     event.preventDefault();
     event.stopPropagation();
     const scroller = listScroller(items[0]!);
-    const visible = scroller
-      ? items.filter((item) => {
-          const rect = item.getBoundingClientRect();
-          const view = scroller.getBoundingClientRect();
-          return rect.bottom > view.top && rect.top < view.bottom;
-        }).length
-      : items.length;
+    const height = scroller?.clientHeight ?? 0;
+    const visible = scroller ? estimateListPageSize(items, active, height) : items.length;
     const count = consumeDesktopCount();
     const next = listPageTarget(active, items.length, visible, viewMotion, count);
     if (scroller) {
       const share = viewMotion.startsWith("half") ? 0.5 : 1;
       const direction = viewMotion.endsWith("down") ? 1 : -1;
-      scroller.scrollTop += direction * share * scroller.clientHeight * count;
+      scroller.scrollTop += direction * share * height * count;
     }
     items[next]?.focus({ preventScroll: true });
     items[next]?.scrollIntoView({ block: "nearest" });

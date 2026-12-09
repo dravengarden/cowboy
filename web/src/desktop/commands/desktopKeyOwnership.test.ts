@@ -269,3 +269,53 @@ test("message jump and lineage letters never consume browser chords", () => {
     assert.equal(isBrowserChord(event(key, null, { metaKey: true }), { mac: true }), true);
   }
 });
+
+test("hidden and disconnected layers skip computed style and geometry", () => {
+  const hidden = new TestElement(1, ["[hidden]"]);
+  const inline = Object.assign(new TestElement(2), { style: { display: "none" } });
+  const detached = Object.assign(new TestElement(3), { isConnected: false });
+  const visible = new TestElement(4);
+  let styles = 0;
+  let rects = 0;
+  for (const layer of [hidden, inline, detached, visible]) {
+    Object.assign(layer, {
+      getClientRects: () => {
+        rects++;
+        return [{}];
+      },
+    });
+  }
+  withDom([hidden, inline, detached, visible], () => {
+    globalThis.getComputedStyle = (() => {
+      styles++;
+      return { display: "block", visibility: "visible" };
+    }) as typeof getComputedStyle;
+    assert.deepEqual(exclusiveLayers(), [visible]);
+    assert.equal(styles, 1);
+    assert.equal(rects, 1);
+  });
+});
+
+test("layer observer ignores ordinary content mutations but tracks candidate ancestors and marker removal", async () => {
+  const { layerMutation } = await import("./desktopLayerState");
+  const parent = new TestElement(1);
+  const layer = new TestElement(2, ["[role='dialog']"]);
+  const content = new TestElement(3);
+  layer.parentElement = parent;
+  parent.children.push(layer);
+  content.parentElement = layer;
+  layer.children.push(content);
+  const candidates = [layer] as unknown as Element[];
+  const mutation = (target: TestElement) =>
+    ({
+      type: "attributes",
+      target,
+      attributeName: "class",
+    }) as unknown as MutationRecord;
+  withDom([], () => {
+    assert.equal(layerMutation(mutation(content), candidates), false);
+    assert.equal(layerMutation(mutation(parent), candidates), true);
+    layer.selectors.length = 0;
+    assert.equal(layerMutation(mutation(layer), candidates), true);
+  });
+});

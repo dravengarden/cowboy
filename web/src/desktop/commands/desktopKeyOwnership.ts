@@ -54,7 +54,13 @@ export function nativeToggleOwnsSpace(target: EventTarget | null): boolean {
   );
 }
 
-function layerVisible(layer: Element): boolean {
+export function layerVisible(layer: Element): boolean {
+  if (layer.isConnected === false) return false;
+  for (let node: Element | null = layer; node; node = node.parentElement) {
+    const style = (node as HTMLElement).style;
+    if (style?.display === "none" || (node === layer && style?.visibility === "hidden"))
+      return false;
+  }
   if (
     layer.closest(
       "[hidden], [inert], [aria-hidden='true'], .MuiModal-hidden, [data-ui-modal-top='false']",
