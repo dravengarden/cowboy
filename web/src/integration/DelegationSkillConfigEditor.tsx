@@ -54,7 +54,7 @@ export function DelegationSkillConfigEditor({
         label="Default max parallel tasks"
         value={value.default_max_parallel}
         min={1}
-        max={8}
+        max={12}
         onChange={(default_max_parallel) => onChange({ ...value, default_max_parallel })}
       />
       {(["availability_fallback", "post_delivery_review"] as const).map((key) => (

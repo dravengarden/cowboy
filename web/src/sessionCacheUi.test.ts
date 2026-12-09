@@ -102,7 +102,7 @@ test("live cache window computes Warm, Cooling, Expired, threshold met/unmet, an
   assertEquals(cooling.thresholdMet, false);
   assert(cooling.thresholdSummary?.includes("resumes directly") === true);
 
-  const active = deriveCacheWindowState(baseResponse({ active_turn: true }));
+  const active = deriveCacheWindowState(baseResponse({ active_turn: true, model_idle_ms: 0 }));
   assertEquals(active.kind, "active_turn");
   assertEquals(active.progressPercent, null);
 
@@ -175,7 +175,7 @@ test("cache pill reads the current renewal window and the latest observed cache 
   assertEquals(dueCue?.status, "Cold");
   assertEquals(dueCue?.tone, "neutral");
   assert(dueCue?.window.includes("next send renews"));
-  const active = deriveCacheGlanceCue({ ...due, active_turn: true });
+  const active = deriveCacheGlanceCue({ ...due, active_turn: true, model_idle_ms: 0 });
   assertEquals(active?.status, "Warm");
   assertEquals(active?.shortLabel, "Warm");
   assert(active?.window.includes("Turn active"));
@@ -556,4 +556,20 @@ test("pre-capability Machine, pending-work blocks, and rollover captions stay al
       "The prompt cache has expired: your next message starts a fresh context",
     ),
   );
+});
+
+test("active cache follows model activity rather than tool progress", () => {
+  const active = baseResponse({ active_turn: true, idle_ms: 0, model_idle_ms: 4 * 60_000 });
+  const restricted = {
+    ...active,
+    capabilities: { ...active.capabilities, policy_restricted: true },
+  };
+  assertEquals(deriveCacheGlanceCue(restricted)?.status, "Warm");
+  const stale = deriveCacheGlanceCue(restricted, null, 0, false, 60_000);
+  assertEquals(stale?.status, "Unknown");
+  assertEquals(stale?.tone, "neutral");
+  assert(stale?.window.includes("Turn active"));
+  assertEquals(deriveCacheGlanceCue(active, null, 0, false, 60_000)?.shortLabel, "55m");
+  assertEquals(deriveCacheGlanceCue(active, null, 0, false, 46 * 60_000)?.status, "Expiring");
+  assertEquals(deriveCacheGlanceCue(active, null, 0, false, 56 * 60_000)?.status, "Cold");
 });

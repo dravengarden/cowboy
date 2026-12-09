@@ -230,6 +230,9 @@ impl Hub {
                     // what the worker last saw, not a measurement of the
                     // compacted context; only a live report replaces a stale one.
                     let fresh = !usage.raw.is_null() && !republished;
+                    if fresh {
+                        s.last_model_activity = Some(std::time::Instant::now());
+                    }
                     if fresh && let CompactionUsage::Running { reported } = &mut s.compaction_usage
                     {
                         *reported = true;
@@ -430,6 +433,17 @@ impl Hub {
             .lock()
             .get(session_id)
             .map(|session| session.last_activity.elapsed())
+    }
+
+    /// Time since the latest observed model activity, independent of tool progress.
+    #[must_use]
+    pub fn session_model_idle_for(&self, session_id: &str) -> Option<std::time::Duration> {
+        self.inner
+            .sessions
+            .lock()
+            .get(session_id)?
+            .last_model_activity
+            .map(|at| at.elapsed())
     }
 
     /// Monotonic timestamp of the Controller's latest activity on `session_id`,

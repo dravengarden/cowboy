@@ -611,6 +611,7 @@ struct Session {
     /// Monotonic; a restart restores it from the newest such durable event,
     /// so idle-based policies do not restart their wait on every deploy.
     last_activity: std::time::Instant,
+    last_model_activity: Option<std::time::Instant>,
     /// Last seen agent-advertised config options (raw ACP
     /// `configOptions` array — see acp.rs intercept). `None` until the agent
     /// fires its first `config_option_update` notification. Re-sent to every
@@ -674,8 +675,8 @@ struct Session {
     /// Single-use pending worker echoes `(origin, expected_blocks)`.
     pending_echoes: HashMap<String, (crate::prompt_origin::DeliveryOrigin, usize)>,
     pending_echo_order: VecDeque<String>,
-    /// Active contiguous `user_message_chunk` echo `(cmid, origin, remaining)`.
-    active_echo: Option<(Option<String>, crate::prompt_origin::DeliveryOrigin, usize)>,
+    /// The active, bounded dispatch echo (including its linked-context replay).
+    active_echo: Option<hub_dispatch_origin::ActiveEcho>,
     restored_last_event_at_ms: Option<i64>,
     pending_retired_dispatches: Vec<String>,
     committed_parked_cmids: VecDeque<String>,
@@ -2387,6 +2388,7 @@ impl Hub {
                         owner_turn_seq,
                         owner_turn_absent: false,
                         last_activity: restored_last_activity(last_event_at_ms, now_ms()),
+                        last_model_activity: None,
                         config_options,
                         config_previews: ConfigPreviews::default(),
                         config_preferences,
@@ -3060,6 +3062,7 @@ impl Hub {
                     owner_turn_seq: None,
                     owner_turn_absent: false,
                     last_activity: std::time::Instant::now(),
+                    last_model_activity: None,
                     config_options: None,
                     config_previews: ConfigPreviews::default(),
                     config_preferences: config_preferences.clone(),
@@ -3623,11 +3626,7 @@ impl Hub {
             };
             self.inner.restart_interrupted.lock().remove(session_id);
             session.lifecycle_epoch = session.lifecycle_epoch.wrapping_add(1);
-            session.log.clear();
-            session.history_boundary = context_rollover::HistoryBoundary::Known(None);
-            session.log_bytes = 0;
-            session.event_count = 0;
-            session.reached_start = true;
+            session.clear_transcript_tail();
             self.inner.history_reducer.lock().clear_session(session_id);
         }
         if let Some(ledger) = self.inner.background.lock().get_mut(session_id) {
