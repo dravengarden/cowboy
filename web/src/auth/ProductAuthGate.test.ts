@@ -157,7 +157,7 @@ test("login page is product chrome and hides register unless accepted", async ()
   assert(login.includes("<SegmentedTabs"));
   assert(login.includes("fullWidth"));
   assert(login.includes('justifyContent: "flex-start"'));
-  assert(login.includes("cowboy-app-icon-192-v10.png"));
+  assert(login.includes("matrix-app-icon-192-v1.png"));
   assert(login.includes('textTransform: "none"'));
   assert(login.includes("selectedProvider.button_label"));
   assert(login.includes("nativeOidcFlowSupported"));

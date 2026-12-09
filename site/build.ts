@@ -239,17 +239,16 @@ const NON_AGENT_PRESENTATION: Record<
 };
 
 const REQUIRED_ASSETS = [
-  ["site/assets/cowboy-colorways-v10.svg", "assets/cowboy-colorways-v10.svg"],
-  ["site/assets/cowboy-tab-icon-v10.svg", "assets/cowboy-tab-icon-v10.svg"],
+  ["site/assets/matrix-themes-preview.svg", "assets/matrix-themes-preview.svg"],
+  ["site/assets/matrix-tab-icon.svg", "assets/matrix-tab-icon.svg"],
   ["site/assets/cowboy-hero-devices-dark-v5.webp", "assets/cowboy-hero-devices-dark.webp"],
   ["site/assets/cowboy-desktop-surface-dark-v3.webp", "assets/cowboy-desktop-surface-dark.webp"],
   ["site/assets/cowboy-mobile-dark-v3.webp", "assets/cowboy-mobile-dark.webp"],
-  ["site/assets/cowboy-hat-mark-v2.svg", "assets/cowboy-hat-mark.svg"],
-  ["site/assets/cowboy-tab-icon-v10-16.png", "assets/cowboy-tab-icon-v10-16.png"],
-  ["site/assets/cowboy-tab-icon-v10-32.png", "assets/cowboy-tab-icon-v10-32.png"],
-  ["site/assets/cowboy-tab-icon-v10.ico", "assets/cowboy-tab-icon-v10.ico"],
-  ["site/assets/cowboy-brand-icon-v10.png", "assets/cowboy-logo-512.png"],
-  ["site/assets/cowboy-brand-icon-v10.png", "assets/cowboy-brand-mark.png"],
+  ["site/assets/matrix-tab-icon-16.png", "assets/matrix-tab-icon-16.png"],
+  ["site/assets/matrix-tab-icon-32.png", "assets/matrix-tab-icon-32.png"],
+  ["site/assets/matrix-tab-icon.ico", "assets/matrix-tab-icon.ico"],
+  ["site/assets/matrix-brand-icon-512.png", "assets/cowboy-logo-512.png"],
+  ["site/assets/matrix-brand-icon-512.png", "assets/cowboy-brand-mark.png"],
   ["site/assets/cowboy-hero-devices-light-v4.webp", "assets/cowboy-hero-devices-light.webp"],
   ["site/assets/cowboy-desktop-surface-light-v2.webp", "assets/cowboy-desktop-surface-light.webp"],
   ["site/assets/cowboy-mobile-light-v2.webp", "assets/cowboy-mobile-light.webp"],
@@ -690,11 +689,11 @@ export async function buildSite(root: string, requestedOutput = "site-dist"): Pr
     joinPath(root, "plugins/codex/plugin.json"),
   );
   const template = await readFile(joinPath(root, "site/index.html"), "utf8");
-  const brandMark = await readFile(joinPath(root, "site/assets/cowboy-wordmark-v2.svg"), "utf8");
+  const brandMark = await readFile(joinPath(root, "site/assets/matrix-wordmark.svg"), "utf8");
   let brandIndex = 0;
   const html = template
     .replaceAll("{{BRAND_MARK}}", () =>
-      brandMark.replaceAll("curlseal-pigment", `curlseal-pigment-${++brandIndex}`),
+      brandMark.replaceAll("matrix-mark-", `matrix-mark-${++brandIndex}-`),
     )
     .replaceAll("{{PLUGIN_COUNT}}", String(plugins.length))
     .replaceAll("{{AGENT_PLUGIN_COUNT}}", String(agentCount))

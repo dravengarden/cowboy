@@ -1,13 +1,16 @@
 import { COMMUNITY_THEMES } from "./community";
-import { DRAVEN_GARDEN_DARK, DRAVEN_GARDEN_LIGHT } from "./dravenGarden";
+import { LILAC_GARDEN_DARK, LILAC_GARDEN_LIGHT } from "./lilacGarden";
+import { MATRIX_DARK, MATRIX_LIGHT } from "./matrixTheme";
 import { resolveTheme } from "./resolve";
 import type { ResolvedTheme, ThemeAppearance, ThemeDefinition } from "./types";
 
-export const DEFAULT_DARK_THEME_ID = "draven-garden-dark";
-export const DEFAULT_LIGHT_THEME_ID = "draven-garden-light";
+export const DEFAULT_DARK_THEME_ID = "matrix-dark";
+export const DEFAULT_LIGHT_THEME_ID = "matrix-light";
 export const THEMES: readonly ThemeDefinition[] = [
-  DRAVEN_GARDEN_DARK,
-  DRAVEN_GARDEN_LIGHT,
+  MATRIX_DARK,
+  MATRIX_LIGHT,
+  LILAC_GARDEN_DARK,
+  LILAC_GARDEN_LIGHT,
   ...COMMUNITY_THEMES,
 ];
 
@@ -31,9 +34,5 @@ export function resolvedTheme(def: ThemeDefinition): ResolvedTheme {
 /** A stale/missing slot never silently switches the user's chosen appearance. */
 export function themeForAppearance(appearance: ThemeAppearance, id?: string): ThemeDefinition {
   const def = id ? themeById(id) : undefined;
-  return def?.appearance === appearance
-    ? def
-    : appearance === "dark"
-      ? DRAVEN_GARDEN_DARK
-      : DRAVEN_GARDEN_LIGHT;
+  return def?.appearance === appearance ? def : appearance === "dark" ? MATRIX_DARK : MATRIX_LIGHT;
 }

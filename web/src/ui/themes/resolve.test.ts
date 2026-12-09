@@ -1,6 +1,7 @@
 import { test, expect } from "bun:test";
 import { deltaE, parseColor } from "./color";
-import { DRAVEN_GARDEN_DARK } from "./dravenGarden";
+import { MATRIX_DARK, MATRIX_LIGHT } from "./matrixTheme";
+import { LILAC_GARDEN_DARK } from "./lilacGarden";
 import { THEMES } from "./registry";
 import { checkContrast, resolveTheme, TOKEN_KEYS } from "./resolve";
 
@@ -32,7 +33,7 @@ test("every registered theme has every token, deterministically, and passes the 
 
 test("overrides apply last to both views and the matrix validates the override", () => {
   const theme = resolveTheme({
-    ...DRAVEN_GARDEN_DARK,
+    ...MATRIX_DARK,
     overrides: {
       "syntax.keyword": "#000000",
       "surface.subtle": "#1a1a22",
@@ -48,7 +49,7 @@ test("overrides apply last to both views and the matrix validates the override",
 });
 
 test("accent text is measured on its own composited tint (D-03)", () => {
-  // Draven Garden derives exactly as before; a too-dim override is caught.
+  // Built-in themes derive exactly as before; a too-dim override is caught.
   for (const def of THEMES) {
     const theme = resolveTheme(def);
     expect(
@@ -57,8 +58,8 @@ test("accent text is measured on its own composited tint (D-03)", () => {
     ).toEqual([]);
   }
   const dim = resolveTheme({
-    ...DRAVEN_GARDEN_DARK,
-    overrides: { "accent.fg": "#6a55a0", "keycap.activeFg": "#6a55a0" },
+    ...MATRIX_DARK,
+    overrides: { "accent.fg": "#286e54", "keycap.activeFg": "#286e54" },
   });
   expect(checkContrast(dim)).toContainEqual(
     expect.objectContaining({ fg: "accent.fg", bg: "accent.bg", surface: "surface.panel" }),
@@ -66,5 +67,7 @@ test("accent text is measured on its own composited tint (D-03)", () => {
   expect(checkContrast(dim)).toContainEqual(
     expect.objectContaining({ fg: "keycap.activeFg", bg: "keycap.activeBg" }),
   );
-  expect(resolveTheme(DRAVEN_GARDEN_DARK).tokens["accent.fg"]).toBe("#b99af3");
+  expect(resolveTheme(MATRIX_DARK).tokens["accent.fg"]).toBe("#3ecf97");
+  expect(resolveTheme(MATRIX_LIGHT).tokens["accent.fg"]).toBe("#06704d");
+  expect(resolveTheme(LILAC_GARDEN_DARK).tokens["accent.fg"]).toBe("#b99af3");
 });

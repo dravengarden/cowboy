@@ -1,71 +1,44 @@
 # Matrix brand and app icons
 
-The official default is **26 · Lilac Flow** (`curlseal-026`) from the approved
-Curlseal v3 color study. The hat crown and spiral brim share one horizontal
-lilac gradient, `#D8C0FF` → `#9776DB`, on an opaque `#211B34` installation tile.
-The common silhouette is traced from the approved Curlseal shape; every export
-uses the same paths and global gradient coordinates. No per-part gradient reset,
-lighting, drop shadow or baked-in rounded corners is added.
+The official Matrix logo is the **Matrix Mini-Console** (`matrix-console`): a
+matte graphite display chassis with a machined silver bevel rim, a subtle
+emerald power indicator LED, and three staggered white-tipped emerald digital
+rain columns recessed behind dark glass.
 
-## Appearance
-
-**Settings → Appearance → Icon & theme → Choose** offers all **50** colorways:
-**Flat 01–25** use one solid pigment across both pieces; **Flow 26–50** use one
-continuous gradient. Numbers separated by 25 are paired color families.
-The preview is separate from **Use this style**; **Restore default** selects 26.
-System / Light / Dark and the reading-font preference are preserved. New installs
-retain System and Source Serif 4 defaults. Existing deliberate icon choices remain
-valid; the saved `default` sentinel follows the new brand.
-
-Only primary and secondary accents vary with an icon choice. The theme engine
-adjusts UI text/button colors for contrast on each mode. Backgrounds, neutral
-states and the error, warning, success and info palettes are unchanged. Artwork
-keeps the approved colors; UI contrast adjustment never recolors the logo.
+Multi-logo icon switching in Settings is retired for now so every platform
+ships one unified brand mark, while UI color themes are owned independently by
+the semantic theme engine (`docs/design/color-system.md`).
 
 ## Surfaces and installation
 
-- Website header/footer and README use transparent vector marks, with compact
-  proportional framing and the original gradient. Light and dark surfaces share
-  the same brand pigments. Website accents, focus states and prominent actions
-  follow the lilac family; semantic/provider identity colors stay independent.
-- Browser tabs use a separate optically centered transparent vector frame,
-  with a fine contrast edge for pale/dark marks on browser chrome. ICO fallback
-  contains actual 16/32/48px frames. App choices also update their tab favicon.
-- PWA tiles use versioned `/app-icons/v10/` assets, padded maskable exports and
-  per-style manifests/install pages. Manifest identity and scope remain `/`.
-  iPhone/iPad Safari Home Screen icons are installation snapshots: open the
-  selected installation page and Share → Add to Home Screen. Existing icons
-  are not promised to change automatically. Chromium may offer an app identity
-  update; other browsers may require adding the app again.
-- Native iPhone/iPad icon switching requires a binary containing these assets.
-  The trusted-origin bridge reports bundled inventory and commits only after
-  UIKit reports success. An older binary can apply the theme separately and
-  download the artwork. The primary icon and all 50 alternatives are exported
-  in source; Web deployment alone does not update an installed native binary.
-- Legacy `palette-*` and `original-*` assets and native alternate identifiers
-  remain intact for existing saved choices, but are not listed in the new picker.
-  The archived Neon alternate retains its light/dark appearance assets. Lilac Flow
-  retains its selected opaque background in both modes.
+- **Website header/footer and README** use transparent vector marks
+  (`site/assets/matrix-wordmark.svg` and `site/assets/matrix-readme-mark.svg`)
+  with a soft drop shadow and subtle dark outer hairline so the silver bevel
+  reads crisply on both light and dark pages.
+- **Browser tabs** use an optically bolded 1:1 square vector favicon
+  (`web/public/matrix-favicon-v1.svg`, `site/assets/matrix-tab-icon.svg`) with
+  an explicit 16/32/48px multi-frame ICO fallback (`matrix-favicon-v1.ico`).
+- **PWA and web notifications** use versioned `/matrix-app-icon-{180,192,512}-v1.png`
+  and padded maskable `/matrix-app-icon-maskable-512-v1.png` assets on a deep
+  matte `#0E1215` tile (`manifest.webmanifest` keeps `id: "/"` and `scope: "/"`).
+  Compatibility aliases (`apple-touch-icon.png`, `favicon.ico`, `favicon.svg`,
+  and legacy `cowboy-app-icon-*-v10.png`) carry the same current artwork so
+  existing bookmarks upgrade cleanly.
+- **Native shells (iOS, macOS, Android, Tauri)** ship the same canonical icon
+  from `AppIcon.appiconset`, `apps/native-shell/tauri/icons/`,
+  `apps/macos-installer/Resources/Cowboy.icns`, and
+  `apps/native-shell/loader/cowboy-icon.png`. Alternate Curlseal icon sets are
+  no longer bundled in the Apple asset catalog.
 
 ## Reproducible assets
 
-`assets/brand/cowboy-curlseal-contours.json` records the traced paths and source
-hash. `assets/brand/cowboy-curlseal-palettes.json` owns all 50 approved color
-recipes. `tools/build-curlseal-icons.py` exports the catalog, picker groups,
-SVG/PNG tiles, manifests, installation pages, tab SVG/ICO, website/README marks,
-and Apple/Android/desktop native artwork. Production does not read exploratory
-session directories or call image generation. `tools/build-brand-icons.py`
-delegates to this exporter while Curlseal is the active brand.
+`assets/brand/matrix-console-mark.svg` is the canonical pure-vector master, and
+`tools/build-matrix-icons.py` (invoked by `tools/build-brand-icons.py`) exports
+every web, native shell, loader, README, and website asset deterministically
+with no external image generation.
 
-Run from the repository root in the pinned shell, with ImageMagick on PATH:
+Run from the repository root in the pinned shell, with ImageMagick on `PATH`:
 
 ```sh
-nix develop -c python3 tools/build-curlseal-icons.py
+nix develop -c python3 tools/build-matrix-icons.py
 ```
-
-The PNGs are rasterized from vectors, rather than enlarged small thumbnails.
-Platform launchers apply their own corner masks. Main native artwork is 1024px;
-the tiny browser mark has independent padding, without distorting the silhouette.
-Tests cover all 100 style/mode combinations for readable accents and unchanged
-semantic colors, installation identity, legacy choices, catalog assets and tab
-frames. Native source checks do not claim an Apple build or device acceptance.

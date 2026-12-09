@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { DRAVEN_GARDEN_DARK, DRAVEN_GARDEN_LIGHT } from "../dravenGarden";
+import { LILAC_GARDEN_DARK, LILAC_GARDEN_LIGHT } from "../lilacGarden";
+import { MATRIX_DARK, MATRIX_LIGHT } from "../matrixTheme";
 import { parseColor } from "../color";
 import { resolveTheme } from "../resolve";
 import { ANSI_KEYS, SYNTAX_KEYS, type ThemeDefinition } from "../types";
@@ -15,8 +16,10 @@ import { COMMUNITY_THEMES } from "./index";
  * measured ratio so a palette edit cannot silently lower it.
  */
 const THEMES: readonly ThemeDefinition[] = [
-  DRAVEN_GARDEN_DARK,
-  DRAVEN_GARDEN_LIGHT,
+  MATRIX_DARK,
+  MATRIX_LIGHT,
+  LILAC_GARDEN_DARK,
+  LILAC_GARDEN_LIGHT,
   ...COMMUNITY_THEMES,
 ];
 

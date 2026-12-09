@@ -20,7 +20,7 @@ const tokenProperties = new Set<string>(TOKEN_KEYS.map(cssPropertyName));
 // - Storybook Drafts: separate migration (not scanned by this product guard);
 // - site/**: separate marketing site;
 // - web/index.html and web/passkey.html: static boot/splash paints, which
-//   match the Draven Garden canvas before the runtime is loaded.
+//   match the Matrix default canvas before the runtime is loaded.
 const fixedAssets: Readonly<Record<string, string>> = {
   "web/src/appIconCatalog.json": "App icon artwork catalog",
   "web/src/appIconStyles.json": "App icon swatch data",
@@ -29,7 +29,8 @@ const fixedAssets: Readonly<Record<string, string>> = {
 };
 
 const themeDefinitionsAndMath = new Set([
-  "web/src/ui/themes/dravenGarden.ts",
+  "web/src/ui/themes/matrixTheme.ts",
+  "web/src/ui/themes/lilacGarden.ts",
   "web/src/ui/themes/color.ts",
   "web/src/ui/themes/resolve.ts",
   "web/src/ui/themes/variables.ts",

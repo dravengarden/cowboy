@@ -171,8 +171,8 @@ function showSessionNotification(message) {
       : `cowboy-auto-${message.automationId}-${message.runId}`;
     return self.registration.showNotification(message.title, {
       body: message.body,
-      icon: "/cowboy-app-icon-192-v10.png",
-      badge: "/cowboy-app-icon-192-v10.png",
+      icon: "/matrix-app-icon-192-v1.png",
+      badge: "/matrix-app-icon-192-v1.png",
       tag,
       renotify: true,
       data: {
@@ -187,8 +187,8 @@ function showSessionNotification(message) {
   const tag = SAFE_TAG.test(message.tag ?? "") ? message.tag : `cowboy-session-${message.sessionId}`;
   return self.registration.showNotification(message.title, {
     body: message.body,
-    icon: "/cowboy-app-icon-192-v10.png",
-    badge: "/cowboy-app-icon-192-v10.png",
+    icon: "/matrix-app-icon-192-v1.png",
+    badge: "/matrix-app-icon-192-v1.png",
     tag,
     // A later burst replaces the banner and must still alert.
     renotify: true,

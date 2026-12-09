@@ -8,7 +8,7 @@ import { resolvedTheme, themeById, themeForAppearance } from "./ui/themes/regist
 
 export interface CowboyThemeProviderProps {
   mode: "light" | "dark";
-  /** Theme id; old Curlseal ids fall back to Draven Garden. */
+  /** Theme id; old Curlseal and legacy default ids fall back to Matrix. */
   appearance?: string | undefined;
   baseFontSize?: number | undefined;
   children: ReactNode;

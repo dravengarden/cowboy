@@ -19,8 +19,6 @@ const settingsRows: readonly Readonly<Record<string, string>>[] = [
     t: "Mode theme appearance system dark light fixed palette",
     b: "Dark theme preview select palette",
     c: "Light theme preview select palette",
-    a: "App icon style Flat Flow artwork",
-    i: "App icon color styles choose download install restore default",
     f: "Reading font transcript prose typeface Source Serif 4",
     z: "Font scale size application text density",
     s: "Code font size diff text",

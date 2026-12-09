@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://dravengarden.github.io/cowboy/">
-    <img src="site/assets/cowboy-readme-mark-v10.svg" width="128" height="112" alt="Matrix — Lilac Flow — 帽冠与卷曲帽檐采用统一淡紫渐变">
+    <img src="site/assets/matrix-readme-mark.svg" width="132" height="120" alt="Matrix — 哑光石墨微缩终端与三列翡翠数字光雨标志">
   </a>
 </p>
 
@@ -17,16 +17,16 @@
 
 <p align="center">
   <a href="https://dravengarden.github.io/cowboy/">
-    <img src="https://img.shields.io/badge/website-live-B99AF3?style=flat-square" alt="Matrix 官网">
+    <img src="https://img.shields.io/badge/website-live-0E8F64?style=flat-square" alt="Matrix 官网">
   </a>
   <a href="https://github.com/dravengarden/cowboy/actions/workflows/website.yml">
     <img src="https://github.com/dravengarden/cowboy/actions/workflows/website.yml/badge.svg" alt="官网构建状态">
   </a>
   <a href="LICENSE">
-    <img src="https://img.shields.io/badge/license-MIT-9776DB?style=flat-square" alt="MIT 许可证">
+    <img src="https://img.shields.io/badge/license-MIT-0A7B55?style=flat-square" alt="MIT 许可证">
   </a>
   <a href="https://agentclientprotocol.com/">
-    <img src="https://img.shields.io/badge/protocol-ACP_native-B99AF3?style=flat-square" alt="原生支持 ACP">
+    <img src="https://img.shields.io/badge/protocol-ACP_native-0E8F64?style=flat-square" alt="原生支持 ACP">
   </a>
 </p>
 
@@ -212,13 +212,11 @@ Matrix 负责目标绑定、传输、重连、取消与目标 worktree；各 Pro
 两个客户端观察同一个由服务端权威管理的模型，同时不会把桌面 IDE 拉伸成移动布局，
 也不会让移动工作流背负桌面端的界面负担。
 
-### 个性化
+### 主题与外观
 
-默认采用 **Lilac Flow**。在 **设置 → 外观 → 图标与主题** 中可选择 **50 套图标配色**
-（25 套纯色、25 套渐变），每套都配有对应的明暗主题点缀色。主屏幕安装与原生图标切换
-方式见[图标与平台说明](docs/branding-and-app-icons.md)。
+默认搭载为全天阅读与编码打造的 **Matrix Dark** 与 **Matrix Light** 主题——深邃柔和的黑曜松影与清透舒眼的灰绿瓷白界面，搭配克制的翡翠磷光点缀。在 **设置 → 外观** 中也可随时切换至 **Lilac Garden** 或 13 套经典 IDE 社区主题（Everforest、One、GitHub、Tokyo Night、Catppuccin、Rosé Pine、Gruvbox、Nord、Dracula、Solarized、Kanagawa、Ayu、Vitesse）。详见[品牌标志与图标说明](docs/branding-and-app-icons.md)和[色彩与主题系统](docs/design/color-system.md)。
 
-<p align="center"><img src="site/assets/cowboy-colorways-v10.svg" width="760" alt="Matrix 五十套图标配色中的部分方案"></p>
+<p align="center"><img src="site/assets/matrix-themes-preview.svg" width="760" alt="Matrix Dark、Matrix Light、Lilac Garden、Everforest、Tokyo Night 与 Catppuccin 主题预览"></p>
 
 ## 插件生态
 

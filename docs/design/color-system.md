@@ -1,10 +1,11 @@
 # Matrix colour system and themes
 
-Status: design (2026-12-06), Desktop Cockpit v4. Owner decisions: every colour
-Matrix draws comes from one strict semantic token set; themes are complete,
-IDE-style colour schemes (VS Code / Zed), switched at runtime; the current
-palette becomes the default theme **Draven Garden**; a dozen community themes
-ship beside it. Inventory of today's usage: [`color-usage-audit.md`](color-usage-audit.md).
+Status: design (2026-12-06, updated 2026-12-09), Desktop Cockpit v4. Owner
+decisions: every colour Matrix draws comes from one strict semantic token set;
+themes are complete, IDE-style colour schemes (VS Code / Zed), switched at
+runtime; **Matrix** (dark + light) is the comfortable default theme; the former
+lilac default ships beside it as **Lilac Garden** along with thirteen community
+families. Inventory of today's usage: [`color-usage-audit.md`](color-usage-audit.md).
 
 ## 1. Laws
 
@@ -66,9 +67,9 @@ theme tokens (§5).
 
 ```ts
 interface ThemeDefinition {
-  id: string;                    // "draven-garden-dark"
-  name: string;                  // "Draven Garden Dark"
-  family: string;                // "Draven Garden"
+  id: string;                    // "matrix-dark"
+  name: string;                  // "Matrix Dark"
+  family: string;                // "Matrix"
   appearance: "dark" | "light";
   source?: { name: string; url: string; license: string }; // community lineage
   palette: {                     // required
@@ -132,7 +133,7 @@ contrast matrix.
 | `accent.fg` on `accent.bg` composited over canvas, subtle, panel and elevated | 4.5:1 |
 | `keycap.activeFg` on `keycap.activeBg` | 4.5:1 |
 
-Derivation guarantees the text, diff and selection rows: `text.*`, `diff.*.fg` and `selection.fg` move in OKLCH lightness only, as little as needed, until they hold on every listed surface. A palette that already passes is unchanged (Draven Garden resolves identically). Community overrides apply last and are validated like any token, so an upstream colour that fails a row is dropped in favour of the derived one rather than waived; the allowlist stays empty.
+Derivation guarantees the text, diff and selection rows: `text.*`, `diff.*.fg` and `selection.fg` move in OKLCH lightness only, as little as needed, until they hold on every listed surface. A palette that already passes is unchanged (Matrix and Lilac Garden resolve identically). Community overrides apply last and are validated like any token, so an upstream colour that fails a row is dropped in favour of the derived one rather than waived; the allowlist stays empty.
 
 ## 5. Provider brand marks
 
@@ -143,15 +144,17 @@ mark that would fall under 3:1 against the current surface sits on a neutral
 
 ## 6. Themes
 
-Default: **Draven Garden** (dark + light) — today's Lilac Flow / Curlseal
-palette, reviewed and tuned (neutral surfaces kept, violet accent kept,
-status hues aligned to the contrast matrix, syntax and terminal sets added).
-Community themes, each with its upstream lineage and licence recorded in
-`source`:
+Default: **Matrix** (dark + light) — a comfortable daily-use Matrix palette
+(matte obsidian-pine dark surfaces and eucalyptus-porcelain light surfaces with
+calm phosphor jade accents, tuned to clear every contrast floor without harsh
+neon glare). The former lilac/violet default ships alongside it as **Lilac
+Garden**, followed by community themes with upstream lineage and licence
+recorded in `source`:
 
 | Family | Variants |
 |---|---|
-| Draven Garden | Dark, Light |
+| Matrix | Dark, Light (default) |
+| Lilac Garden | Dark, Light |
 | One | Dark, Light (Atom / Zed) |
 | GitHub | Dark, Dark Dimmed, Light |
 | Tokyo Night | Night, Storm, Day |

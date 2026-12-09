@@ -14,14 +14,11 @@ test("old icon selections no longer change the complete UI theme", () => {
   }
 });
 
-test("default migration preserves deliberate and archived custom styles", () => {
+test("all legacy and invalid icon preferences resolve cleanly to the canonical Matrix icon", () => {
   assertEquals(resolveIconPreference(null, null), DEFAULT_APP_ICON);
   assertEquals(resolveIconPreference(null, "palette-054"), DEFAULT_APP_ICON);
-  assertEquals(resolveIconPreference(null, "palette-126"), "palette-126");
-  assertEquals(resolveIconPreference("palette-054", null), "palette-054");
-  assertEquals(
-    resolveIconPreference("default", "palette-126"),
-    DEFAULT_APP_ICON,
-  );
+  assertEquals(resolveIconPreference(null, "palette-126"), DEFAULT_APP_ICON);
+  assertEquals(resolveIconPreference("curlseal-026", null), DEFAULT_APP_ICON);
+  assertEquals(resolveIconPreference("default", "palette-126"), DEFAULT_APP_ICON);
   assertEquals(resolveIconPreference("../../external", null), DEFAULT_APP_ICON);
 });

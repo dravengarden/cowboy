@@ -27,7 +27,7 @@ function memory(entries: Record<string, string> = {}): KvStorage {
   };
 }
 
-test("migrates old Curlseal appearance to Draven Garden and leaves the app icon untouched", () => {
+test("migrates old Curlseal appearance to Matrix default and leaves the app icon untouched", () => {
   const storage = memory({ "cowboy-theme-mode": "dark", "cowboy-app-icon-v2": "curlseal-042" });
   const runtime = createThemeRuntime(storage);
   expect(runtime.settings.get()).toEqual({

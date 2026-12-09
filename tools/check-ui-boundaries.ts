@@ -193,7 +193,7 @@ function isPureUiTokenModule(path: string): boolean {
   const module = path.replace(/\.(?:ts|tsx|js|jsx|mts|mjs)$/, "");
   return (
     module.startsWith("web/src/ui/tokens/") ||
-    /^web\/src\/ui\/themes\/(?:types|color|resolve|registry|dravenGarden|variables)$/.test(
+    /^web\/src\/ui\/themes\/(?:types|color|resolve|registry|matrixTheme|lilacGarden|variables)$/.test(
       module,
     ) ||
     module === "web/src/ui/themes/community" ||

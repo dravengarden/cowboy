@@ -14,22 +14,22 @@
     />
     <!-- Per-scheme so the FIRST paint (before React's applyThemeColor runs)
          already latches the status-bar colour that matches the OS scheme — the
-         Draven Garden canvas (#f6f8fc light / #101014 dark; boot-only literals), NOT the primary
-         violet. After mount, theme.ts owns it (incl. a manual light/dark
-         override + re-assert on resume). -->
-    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f6f8fc" />
-    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#101014" />
+         Matrix default canvas (#f3f6f4 light / #0d1110 dark; boot-only literals),
+         NOT the primary accent. After mount, theme.ts owns it (incl. a manual
+         light/dark override + re-assert on resume). -->
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f3f6f4" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0d1110" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="Matrix" />
     <meta name="cowboy-web-build" content="development" />
-    <link rel="manifest" href="/manifest.webmanifest?v=cowboy-v1736" />
-    <link rel="icon" href="/cowboy-favicon-v10.ico" sizes="any" />
-    <link rel="icon" href="/cowboy-favicon-v10.svg" type="image/svg+xml" sizes="any" />
+    <link rel="manifest" href="/manifest.webmanifest?v=matrix-v1" />
+    <link rel="icon" href="/matrix-favicon-v1.ico" sizes="any" />
+    <link rel="icon" href="/matrix-favicon-v1.svg" type="image/svg+xml" sizes="any" />
     <!-- New filename: Safari caches apple-touch-icon.png by path and ignores
          query strings, so a redeploy cannot update Add to Home Screen. -->
-    <link rel="apple-touch-icon" sizes="180x180" href="/cowboy-app-icon-180-v10.png" />
-    <link rel="apple-touch-icon-precomposed" sizes="180x180" href="/cowboy-app-icon-180-v10.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/matrix-app-icon-180-v1.png" />
+    <link rel="apple-touch-icon-precomposed" sizes="180x180" href="/matrix-app-icon-180-v1.png" />
     <title>Matrix</title>
     <style>
       /* Hard reset so the root flex container has a 100% canvas to work on
@@ -137,14 +137,14 @@
         align-items: center;
         justify-content: center;
         gap: 16px;
-        background: #f6f8fc;
-        color: #665f74;
+        background: #f3f6f4;
+        color: #465851;
         font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", sans-serif;
       }
       @media (prefers-color-scheme: dark) {
         #app-splash {
-          background: #101014;
-          color: #a899c4;
+          background: #0d1110;
+          color: #7a8f86;
         }
       }
       #app-splash .app-splash-title {
@@ -170,10 +170,10 @@
          flashes between the document and the app. Colours follow the app's
          real canvas through --boot-* (set below from the persisted theme). */
       :root {
-        --boot-bg: #f6f8fc;
-        --boot-ink: #665f74;
-        --boot-paper: rgba(102, 95, 116, 0.07);
-        --boot-line: rgba(102, 95, 116, 0.16);
+        --boot-bg: #f3f6f4;
+        --boot-ink: #465851;
+        --boot-paper: rgba(23, 34, 30, 0.06);
+        --boot-line: rgba(23, 34, 30, 0.14);
         /* Which chrome the skeleton wears. The app's own rule is
            `finePointer && hover && !touchCapable` with no width in it
            (surface/profile.ts), so these two queries approximate it in that
@@ -209,10 +209,10 @@
       }
       @media (prefers-color-scheme: dark) {
         :root {
-          --boot-bg: #101014;
-          --boot-ink: #a899c4;
-          --boot-paper: rgba(168, 153, 196, 0.08);
-          --boot-line: rgba(168, 153, 196, 0.18);
+          --boot-bg: #0d1110;
+          --boot-ink: #7a8f86;
+          --boot-paper: rgba(226, 235, 230, 0.07);
+          --boot-line: rgba(226, 235, 230, 0.16);
         }
       }
       /* The saved last screen is the real thing, so it REPLACES the guess
@@ -814,7 +814,7 @@
               // `opacity: 0` rather than `visibility: hidden`: the point of
               // mounting early is to make the browser fetch the faces, and
               // only content that is actually rendered does that.
-              host.style.cssText = "position:fixed;inset:0;z-index:10000;pointer-events:none;opacity:0;background:var(--boot-bg, #f6f8fc);overflow:hidden";
+              host.style.cssText = "position:fixed;inset:0;z-index:10000;pointer-events:none;opacity:0;background:var(--boot-bg, #f3f6f4);overflow:hidden";
               for (const [name, value] of hostStyle) host.style.setProperty(name, value);
               const shadow = host.attachShadow({ mode: "closed" });
               const style = document.createElement("style");

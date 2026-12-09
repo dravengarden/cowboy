@@ -78,9 +78,9 @@ export interface ThemeSource {
 }
 
 export interface ThemeDefinition {
-  /** Stable id, `family-variant` (`draven-garden-dark`). */
+  /** Stable id, `family-variant` (`matrix-dark`). */
   readonly id: string;
-  /** Display name (`Draven Garden Dark`). */
+  /** Display name (`Matrix Dark`). */
   readonly name: string;
   readonly family: string;
   readonly appearance: ThemeAppearance;

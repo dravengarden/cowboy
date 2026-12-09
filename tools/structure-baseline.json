@@ -142,7 +142,6 @@
     "tools/plugin-component-closure.ts::validateReleaseHistory": 191,
     "web/src/AgentToolsPanel.tsx::AgentToolsEditor": 189,
     "web/src/App.tsx::App": 389,
-    "web/src/AppIconSettings.tsx::AppIconSettings": 259,
     "web/src/CallApprovalOverlay.tsx::CallApprovalOverlay": 234,
     "web/src/CodeBufferCleanupPanel.tsx::CleanupPanel": 187,
     "web/src/CodeBufferSynchronizationPanel.tsx::SynchronizationPanel": 214,

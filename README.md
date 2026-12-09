@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://dravengarden.github.io/cowboy/">
-    <img src="site/assets/cowboy-readme-mark-v10.svg" width="128" height="112" alt="Matrix — Lilac Flow — a continuous lilac gradient across the spiral hat">
+    <img src="site/assets/matrix-readme-mark.svg" width="132" height="120" alt="Matrix — matte graphite mini-console displaying three emerald digital rain columns">
   </a>
 </p>
 
@@ -17,16 +17,16 @@
 
 <p align="center">
   <a href="https://dravengarden.github.io/cowboy/">
-    <img src="https://img.shields.io/badge/website-live-B99AF3?style=flat-square" alt="Matrix website">
+    <img src="https://img.shields.io/badge/website-live-0E8F64?style=flat-square" alt="Matrix website">
   </a>
   <a href="https://github.com/dravengarden/cowboy/actions/workflows/website.yml">
     <img src="https://github.com/dravengarden/cowboy/actions/workflows/website.yml/badge.svg" alt="Website build">
   </a>
   <a href="LICENSE">
-    <img src="https://img.shields.io/badge/license-MIT-9776DB?style=flat-square" alt="MIT license">
+    <img src="https://img.shields.io/badge/license-MIT-0A7B55?style=flat-square" alt="MIT license">
   </a>
   <a href="https://agentclientprotocol.com/">
-    <img src="https://img.shields.io/badge/protocol-ACP_native-B99AF3?style=flat-square" alt="ACP native">
+    <img src="https://img.shields.io/badge/protocol-ACP_native-0E8F64?style=flat-square" alt="ACP native">
   </a>
 </p>
 
@@ -229,14 +229,17 @@ Both clients observe the same server-authoritative model without forcing a
 desktop IDE into a stretched mobile layout—or a mobile workflow into desktop
 chrome.
 
-### Make it yours
+### Themes and appearance
 
-**Lilac Flow** is the default. **Settings → Appearance → Icon & theme** offers
-**50 icon colorways** (25 solid, 25 gradient), each with matching light and dark
-accents. See [app icons and platform behavior](docs/branding-and-app-icons.md)
-for Home Screen installation and native icon switching.
+**Matrix Dark** and **Matrix Light** ship as the defaults—tuned for all-day reading
+and coding comfort with obsidian-pine and eucalyptus-porcelain surfaces and calm
+phosphor jade accents. Switch anytime in **Settings → Appearance** to **Lilac
+Garden** or 13 community IDE theme families (Everforest, One, GitHub, Tokyo Night,
+Catppuccin, Rosé Pine, Gruvbox, Nord, Dracula, Solarized, Kanagawa, Ayu, and
+Vitesse). See [brand assets and icons](docs/branding-and-app-icons.md) and
+[colour system and themes](docs/design/color-system.md).
 
-<p align="center"><img src="site/assets/cowboy-colorways-v10.svg" width="760" alt="A selection of Matrix's fifty icon colorways"></p>
+<p align="center"><img src="site/assets/matrix-themes-preview.svg" width="760" alt="Preview of Matrix Dark, Matrix Light, Lilac Garden, Everforest, Tokyo Night, and Catppuccin themes"></p>
 
 ## Plugin ecosystem
 

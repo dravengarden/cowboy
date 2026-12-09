@@ -24,7 +24,7 @@ function setThemeMode(mode, { persist = true } = {}) {
   if (!["system", "light", "dark"].includes(mode)) return;
   themeMode = mode;
   const theme = resolvedTheme(mode);
-  const canvas = theme === "dark" ? "rgb(16, 16, 20)" : "rgb(250, 249, 252)";
+  const canvas = theme === "dark" ? "rgb(13, 17, 16)" : "rgb(243, 246, 244)";
   root.dataset.theme = theme;
   document.querySelectorAll("source[data-theme-art-dark]").forEach((source) => {
     source.setAttribute("media", theme === "dark" ? "all" : "not all");
@@ -57,10 +57,11 @@ colorSchemeQuery.addEventListener?.("change", () => {
 });
 
 const zhMessages = {
-  "appearance.title": "一个标志，五十种风格。",
+  "appearance.title": "为全天专注而生，默认舒适的 Matrix 主题。",
   "appearance.description":
-    "默认 Lilac Flow。在设置中选择 25 套纯色或 25 套渐变，主题点缀色同步适配明暗模式。",
-  "appearance.imageAlt": "Matrix 五十套图标配色中的部分方案",
+    "默认提供深邃柔和的 Matrix Dark 与清透舒眼的 Matrix Light 主题；也可在设置中随时切换至 Lilac Garden 或 13 套经典 IDE 社区主题。",
+  "appearance.imageAlt":
+    "Matrix Dark、Matrix Light、Lilac Garden、Everforest、Tokyo Night 与 Catppuccin 主题预览",
   "meta.title": "Matrix — 远程 Agent IDE",
   "meta.description":
     "Matrix 是自托管远程 Agent IDE，可从一个控制平面安全调度你的多台机器上的 Codex、Claude Code、Antigravity、Grok 与 DeepSeek runtime。",

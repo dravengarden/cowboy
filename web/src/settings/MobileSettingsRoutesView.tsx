@@ -12,7 +12,6 @@ import {
 } from "@mui/material";
 import type { RefObject } from "react";
 import { AgentToolsSettings } from "../AgentToolsPanel";
-import { AppIconSettings } from "../AppIconSettings";
 import { ClientUpdateSettings } from "../ClientUpdateSettings";
 import { InfoContent } from "../InfoSheet";
 import { ExperimentsPanel } from "../ExperimentsPanel";
@@ -37,11 +36,58 @@ import {
 } from "../readingSettings";
 import type { ProviderSettingsIntent } from "../SettingsShell";
 import type { Mode as ThemeMode } from "../theme";
+import { THEMES, themeForAppearance } from "../ui/themes/registry";
+import { setThemeForAppearance, useThemeSettings } from "../ui/themes/runtime";
 import {
   MobileSettingsRoute,
   type MobileSettingsSection,
 } from "./DesktopSettingsPrimitives";
 import { MachinesContent, ProvidersContent } from "./SettingsMachinesPanel";
+
+function MobileThemePaletteRows(): React.JSX.Element {
+  const themeSettings = useThemeSettings();
+  const darkThemes = THEMES.filter((t) => t.appearance === "dark");
+  const lightThemes = THEMES.filter((t) => t.appearance === "light");
+  const selectedDark = themeForAppearance("dark", themeSettings.darkThemeId);
+  const selectedLight = themeForAppearance("light", themeSettings.lightThemeId);
+  return (
+    <>
+      {(
+        [
+          ["dark", "Dark theme", "Palette used in dark appearance", selectedDark.id, darkThemes],
+          ["light", "Light theme", "Palette used in light appearance", selectedLight.id, lightThemes],
+        ] as const
+      ).map(([appearance, label, caption, value, list]) => (
+        <Stack
+          key={appearance}
+          direction="row"
+          alignItems="center"
+          justifyContent="space-between"
+          spacing={2}
+        >
+          <Stack>
+            <Typography variant="body2">{label}</Typography>
+            <Typography variant="caption" color="text.secondary">
+              {caption}
+            </Typography>
+          </Stack>
+          <Select
+            size="small"
+            value={value}
+            onChange={(event): void => setThemeForAppearance(appearance, event.target.value)}
+            sx={{ minWidth: 148 }}
+          >
+            {list.map((item) => (
+              <MenuItem key={item.id} value={item.id}>
+                {item.name}
+              </MenuItem>
+            ))}
+          </Select>
+        </Stack>
+      ))}
+    </>
+  );
+}
 
 function MobileAppearanceRouteContent({
   themeMode,
@@ -62,7 +108,6 @@ function MobileAppearanceRouteContent({
 }): React.JSX.Element {
   return (
     <Stack spacing={2}>
-      <AppIconSettings />
       <ClientUpdateSettings />
       <Stack
         direction="row"
@@ -71,9 +116,9 @@ function MobileAppearanceRouteContent({
         spacing={2}
       >
         <Stack>
-          <Typography variant="body2">Theme</Typography>
+          <Typography variant="body2">Mode</Typography>
           <Typography variant="caption" color="text.secondary">
-            Follow the system or pin a palette
+            Follow the system or pin dark or light
           </Typography>
         </Stack>
         <Select
@@ -90,6 +135,7 @@ function MobileAppearanceRouteContent({
           ))}
         </Select>
       </Stack>
+      <MobileThemePaletteRows />
 
       {/* Reading comfort — scales only the transcript message content
           and its side gutter (chrome stays put). Dropdowns, not a

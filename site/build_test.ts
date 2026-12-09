@@ -351,7 +351,7 @@ test("repository landing pages use only privacy-safe product artwork", async () 
     "repository landing pages should begin with reciprocal language choices and default to English",
   );
   assert(
-    readme.includes("site/assets/cowboy-readme-mark-v10.svg") &&
+    readme.includes("site/assets/matrix-readme-mark.svg") &&
       readme.includes("site/assets/cowboy-remote-topology-light-v3.webp") &&
       readme.includes("site/assets/cowboy-remote-topology-dark-v4.webp") &&
       readme.includes("site/assets/cowboy-desktop-surface-light-v2.webp") &&
@@ -362,7 +362,7 @@ test("repository landing pages use only privacy-safe product artwork", async () 
     "repository landing page should use the abstract public artwork instead of private product captures",
   );
   for (const asset of [
-    "site/assets/cowboy-readme-mark-v10.svg",
+    "site/assets/matrix-readme-mark.svg",
     "site/assets/cowboy-remote-topology-light-v3.webp",
     "site/assets/cowboy-remote-topology-dark-v4.webp",
     "site/assets/cowboy-desktop-surface-light-v2.webp",
@@ -496,23 +496,23 @@ test("website build produces a complete self-contained Pages artifact", async ()
     assert(
       !html.includes('src="assets/cowboy-brand-mark.png"') &&
         (html.match(/class="brand-icon"/gu) ?? []).length === 2 &&
-        html.includes('class="brand-crown"') &&
-        html.includes('class="brand-brim"') &&
-        html.includes('class="brand-crown" fill="url(#curlseal-pigment-1)"') &&
-        html.includes('class="brand-brim" fill="url(#curlseal-pigment-1)"') &&
+        html.includes('class="matrix-chassis"') &&
+        html.includes('class="matrix-rain"') &&
+        html.includes('fill="url(#matrix-mark-1-rim)"') &&
+        html.includes('fill="url(#matrix-mark-2-rim)"') &&
         !styles.includes(".brand-crown {") &&
         !styles.includes(".brand-brim {") &&
         (html.match(/class="brand-icon-stage"/gu) ?? []).length === 2,
-      "wordmarks should show the approved default icon",
+      "wordmarks should show the approved Matrix Mini-Console icon with unique SVG ids",
     );
     assert(
-      styles.includes("--canvas: #101014") &&
-        styles.includes("--primary: #b99af3") &&
-        styles.includes("--secondary: #d8c0ff") &&
-        styles.includes("--brand-lilac: #d8c0ff") &&
+      styles.includes("--canvas: #0d1110") &&
+        styles.includes("--primary: #3ecf97") &&
+        styles.includes("--secondary: #6ee7b7") &&
+        styles.includes("--brand-mint: #6ee7b7") &&
         !styles.includes("filter: var(--brand-filter-rest)") &&
         !styles.includes("@keyframes brand-color-breathe"),
-      "brand colors remain faithful to the selected icon in light and dark themes",
+      "brand colors remain faithful to the Matrix theme in light and dark modes",
     );
     const controlGroupStart = html.indexOf('<div class="nav-actions"');
     const navToggleStart = html.indexOf('class="nav-toggle"');
@@ -688,8 +688,8 @@ test("website build produces a complete self-contained Pages artifact", async ()
       "the floating return-to-top control should reveal after scrolling and avoid mobile browser chrome",
     );
     assert(
-      html.includes('href="assets/cowboy-tab-icon-v10.svg" type="image/svg+xml" sizes="any"') &&
-        html.includes('href="assets/cowboy-tab-icon-v10.ico" sizes="16x16 32x32 48x48"'),
+      html.includes('href="assets/matrix-tab-icon.svg" type="image/svg+xml" sizes="any"') &&
+        html.includes('href="assets/matrix-tab-icon.ico" sizes="16x16 32x32 48x48"'),
       "browser tabs use transparent scalable marks with explicit raster fallbacks",
     );
     assert(
@@ -719,9 +719,10 @@ test("website build produces a complete self-contained Pages artifact", async ()
     for (const asset of [
       "cowboy-hero-devices-light.webp",
       "cowboy-brand-mark.png",
-      "cowboy-tab-icon-v10-16.png",
-      "cowboy-tab-icon-v10-32.png",
-      "cowboy-tab-icon-v10.ico",
+      "matrix-tab-icon-16.png",
+      "matrix-tab-icon-32.png",
+      "matrix-tab-icon.ico",
+      "matrix-themes-preview.svg",
       "cowboy-desktop-surface-light.webp",
       "cowboy-mobile-light.webp",
     ]) {

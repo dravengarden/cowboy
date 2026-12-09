@@ -37,7 +37,6 @@ import {
   withEscapePreset,
 } from "../desktop/vim/vimConfig";
 import { FONT_PRESETS, getFontPreset } from "../fonts";
-import { AppIconSettings } from "../AppIconSettings";
 import { ClientUpdateSettings } from "../ClientUpdateSettings";
 import { DelayedNetworkProgress } from "../NetworkActionFeedback";
 import type { MachineSummary } from "../protocol";
@@ -557,7 +556,6 @@ export function DesktopSettingsContent({
             }}
         >
             <DesktopPanel label="Appearance">
-                <Box sx={{ p: 1.5 }}><AppIconSettings /></Box>
                 <ClientUpdateSettings />
                 <DesktopSettingsRow shortcut="T" shortcutAvailable={shortcutsAvailable} label="Theme" description="Follow the system or pin a palette">
                     <Box sx={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 0.75 }}>

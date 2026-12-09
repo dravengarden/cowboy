@@ -1,5 +1,4 @@
 import {
-  AppsOutlined,
   ContrastOutlined,
   DarkModeOutlined,
   FontDownloadOutlined,
@@ -11,17 +10,7 @@ import {
   TimerOutlined,
 } from "@mui/icons-material";
 import { Box, ButtonBase, Menu, MenuItem, Stack } from "@mui/material";
-import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
-import { AppIconSettings } from "../../AppIconSettings";
-import {
-  APP_ICON_GROUPS,
-  DEFAULT_APP_ICON,
-  currentAppIcon,
-  isNativeIconSurface,
-  nativeAppIconState,
-  selectAppIcon,
-  subscribeAppIcon,
-} from "../../appIcons";
+import { useEffect, useId, useRef, useState } from "react";
 import {
   setClientUpdateDelay,
   setClientUpdateMode,
@@ -49,7 +38,6 @@ import {
   Keycap,
   KeyScope,
   OpensChevron,
-  Notice,
   Text,
   useUiTokens,
 } from "../../ui/primitives";
@@ -67,7 +55,7 @@ import {
 } from "../DesktopSettingsPrimitives";
 import { choiceMenuIntent } from "../../ui/workbench/ChoiceMenu";
 import { desktopImeOwnsKey } from "../../desktop/commands/imeShortcut";
-import { SettingsCard, SettingsGroup } from "./SettingsCard";
+import { SettingsGroup } from "./SettingsCard";
 import {
   LEADER_PANEL_PLACEMENTS,
   setLeaderPanelPlacement,
@@ -298,7 +286,7 @@ function ThemeRows({
   const tokens = useUiTokens();
   const theme = useThemeSettings();
   return (
-    <SettingsGroup title="Appearance" shortcuts="tbcai">
+    <SettingsGroup title="Appearance" shortcuts="tbc">
       <DesktopSettingsRow
         shortcut="T"
         label="Mode"
@@ -356,81 +344,7 @@ function ThemeRows({
           </DesktopSettingsRow>
         );
       })}
-      <AppIconRows />
     </SettingsGroup>
-  );
-}
-
-function AppIconRows() {
-  const selected = useSyncExternalStore(subscribeAppIcon, currentAppIcon, () => DEFAULT_APP_ICON);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [message, setMessage] = useState<string | null>(null);
-  const group = APP_ICON_GROUPS.find((g) => g.styles.some((style) => style.id === selected));
-  const family = group?.id ?? "flow";
-
-  async function apply(id: string) {
-    if (busy || id === selected) return;
-    setBusy(true);
-    setError(null);
-    setMessage(null);
-    try {
-      const native = isNativeIconSurface() ? await nativeAppIconState().catch(() => null) : null;
-      const themeOnly =
-        isNativeIconSurface() && (!native?.supported || !native.available.includes(id));
-      await selectAppIcon(id, { themeOnly });
-      if (themeOnly)
-        setMessage("Icon style saved. Use the icon download for your system's icon controls.");
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not apply this style.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  const selectFamily = (id: string) => {
-    const index = Math.max(0, group?.styles.findIndex((style) => style.id === selected) ?? 0);
-    const paired = APP_ICON_GROUPS.find((g) => g.id === id)?.styles[index];
-    if (paired) void apply(paired.id);
-  };
-
-  return (
-    <>
-      <DesktopSettingsRow
-        shortcut="A"
-        label="App icon style"
-        description="Flat or Flow artwork, independent of the UI theme"
-        icon={<AppsOutlined />}
-        modified={selected !== DEFAULT_APP_ICON}
-        onReset={busy ? undefined : () => void apply(DEFAULT_APP_ICON)}
-      >
-        <Choices
-          values={APP_ICON_GROUPS.map((g) => g.id)}
-          value={family}
-          change={selectFamily}
-          label={capitalized}
-          disabled={busy}
-        />
-      </DesktopSettingsRow>
-      {error && (
-        <Notice tone="error" compact>
-          {error}
-        </Notice>
-      )}
-      {message && (
-        <Notice tone="neutral" compact>
-          {message}
-        </Notice>
-      )}
-      <SettingsCard
-        title="App icon"
-        shortcut="I"
-        description="Choose a color, preview or download artwork"
-        icon={<AppsOutlined />}
-      >
-        <AppIconSettings />
-      </SettingsCard>
-    </>
   );
 }
 

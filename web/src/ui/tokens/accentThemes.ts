@@ -18,5 +18,5 @@ export const CURATED_ACCENT_THEMES: readonly CuratedAccentTheme[] = THEMES.map((
   seedHex: def.palette.accent,
   reference: def.source?.name ?? def.family,
   family: def.family,
-  isDefault: def.family === "Draven Garden",
+  isDefault: def.family === "Matrix",
 }));

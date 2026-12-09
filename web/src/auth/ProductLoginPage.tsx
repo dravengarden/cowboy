@@ -147,7 +147,7 @@ function LoginBrandHeader({
     <Box sx={{ display: "flex", alignItems: "center", gap: "11px" }}>
       <Box
         component="img"
-        src="/cowboy-app-icon-192-v10.png"
+        src="/matrix-app-icon-192-v1.png"
         alt=""
         width={32}
         height={32}
