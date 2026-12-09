@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -26,6 +27,7 @@ import {
   accountPlan,
   CLEAN_RECYCLE_CAPABILITY_KEY,
   injectedEcho,
+  isStepRecoveryEnvelope,
   LOCAL_REJECTIONS,
   localRejection,
   PROMPT_REJECTED_PREFIX,
@@ -1695,7 +1697,7 @@ test("memory recalls for the owner's prompt and learns only the owner turn", asy
   );
   assert.deepEqual(agent.at(-1).params.prompt[0], {
     type: "text",
-    text: "<cowboy_memory_context>\nRECALLED\n</cowboy_memory_context>",
+    text: "<matrix_memory_context>\nRECALLED\n</matrix_memory_context>",
   });
   // agy echoes the injected block as an owner message; it never reaches the worker.
   const shown = client.length;
@@ -1958,8 +1960,8 @@ test("the first owner prompt after a compaction restates the session context", a
   await proxy.fromClient(request(5, "session/prompt", { sessionId: "s", prompt: text("hi") }));
   const [restated, owner] = agent.at(-1).params.prompt;
   assert.deepEqual(owner, { type: "text", text: "hi" });
-  assert.match(restated.text, /^<cowboy_context_restated>\n/);
-  assert.match(restated.text, /\nPROJECTION \/work\/repo\n<\/cowboy_context_restated>$/);
+  assert.match(restated.text, /^<matrix_context_restated>\n/);
+  assert.match(restated.text, /\nPROJECTION \/work\/repo\n<\/matrix_context_restated>$/);
   await proxy.fromAgent({ jsonrpc: "2.0", id: 5, result: { stopReason: "end_turn" } });
   // Only once.
   await proxy.fromClient(request(6, "session/prompt", { sessionId: "s", prompt: text("again") }));
@@ -2217,7 +2219,7 @@ test("a managed turn needs its round, is text-only and never reaches agy with it
   const ordinary = harness();
   await openedSession(ordinary.proxy);
   await ordinary.proxy.fromClient(managedTurn(10));
-  assert.match(ordinary.client.at(-1).error.message, /not a Cowboy managed call/);
+  assert.match(ordinary.client.at(-1).error.message, /not a Matrix managed call/);
 });
 
 test("a managed child changes no mode and is offered no commands", async () => {
@@ -2530,7 +2532,7 @@ const agentText = (text, messageId = "m1") =>
   updateIn("agent_message_chunk", { messageId, content: { type: "text", text } });
 // A corrected reply begins with its correction prompt's nonce line.
 const nonced = (correction, json) =>
-  `cowboy-nonce: ${/cowboy-nonce: (\S+)/.exec(correction.params.prompt[0].text)[1]}\n${json}`;
+  `matrix-nonce: ${/matrix-nonce: (\S+)/.exec(correction.params.prompt[0].text)[1]}\n${json}`;
 const idlessText = (text) => updateIn("agent_message_chunk", { content: { type: "text", text } });
 
 test("a structured managed turn states the contract and ends with the checked JSON", async () => {
@@ -2540,7 +2542,7 @@ test("a structured managed turn states the contract and ends with the checked JS
   const sent = agent.at(-1);
   assert.equal(sent.params._meta, undefined);
   assert.equal(sent.params.prompt.length, 2);
-  assert.ok(sent.params.prompt[1].text.startsWith("<cowboy_output_contract>"));
+  assert.ok(sent.params.prompt[1].text.startsWith("<matrix_output_contract>"));
   assert.ok(injectedEcho({ sessionUpdate: "user_message_chunk", content: sent.params.prompt[1] }));
   await proxy.fromAgent(agentText('{"verdict":"approve"}'));
   assert.equal(client.at(-1).params.update.sessionUpdate, "agent_thought_chunk", "held back");
@@ -4534,12 +4536,12 @@ test("structured output turn auto-continues on transient 404 without schema corr
   );
   const retry = agent.find((m) => String(m.id).startsWith("cowboy-step-retry-"));
   assert.ok(retry, "structured turn should auto-continue on transient 404");
-  const nonceMatch = /cowboy-nonce: ([a-f0-9-]{36})/.exec(retry.params.prompt[0].text);
+  const nonceMatch = /matrix-nonce: ([a-f0-9-]{36})/.exec(retry.params.prompt[0].text);
   assert.ok(nonceMatch, "structured step recovery must mint a fresh nonce");
   const validJson = '{"review_complete":true,"verdict":"approve","findings":[]}';
   // A delayed schema-valid approval WITHOUT the recovery nonce (even on an unseen ID) must be ignored.
   await proxy.fromAgent(agentText(validJson, "m-stale-delayed"));
-  await proxy.fromAgent(agentText(`cowboy-nonce: ${nonceMatch[1]}\n${validJson}`, "m-retry"));
+  await proxy.fromAgent(agentText(`matrix-nonce: ${nonceMatch[1]}\n${validJson}`, "m-retry"));
   await proxy.fromAgent({ jsonrpc: "2.0", id: retry.id, result: { stopReason: "end_turn" } });
   const reply = client.find((m) => m.id === 51);
   assert.equal(reply?.error, undefined);
@@ -4879,7 +4881,7 @@ test("step auto-continue review hardening: truncated observation, backoff refusa
   await stopAfter.proxy.fromAgent({ jsonrpc: "2.0", id: 73, result: { stopReason: "end_turn" } });
   const stopRetry = stopAfter.agent.find((m) => String(m.id).startsWith("cowboy-step-retry-"));
   assert.ok(stopRetry);
-  const nonce = /cowboy-nonce: ([a-f0-9-]{36})/.exec(stopRetry.params.prompt[0].text)[1];
+  const nonce = /matrix-nonce: ([a-f0-9-]{36})/.exec(stopRetry.params.prompt[0].text)[1];
   const validJson = '{"review_complete":true,"verdict":"approve","findings":[]}';
   await stopAfter.proxy.fromClient({
     jsonrpc: "2.0",
@@ -4887,7 +4889,7 @@ test("step auto-continue review hardening: truncated observation, backoff refusa
     params: { sessionId: "s" },
   });
   await stopAfter.proxy.fromAgent(
-    agentText(`cowboy-nonce: ${nonce}\n${validJson}`, "m-after-stop"),
+    agentText(`matrix-nonce: ${nonce}\n${validJson}`, "m-after-stop"),
   );
   await stopAfter.proxy.fromAgent({
     jsonrpc: "2.0",
@@ -5007,7 +5009,7 @@ test("step auto-continue review hardening: truncated observation, backoff refusa
   assert.equal(blockedReply?.error?.message, "antigravity_turn_error");
   assert.equal(blockedReply?.error?.data?.errorKind, "provider_model_not_found");
 
-  // 7. Genuine user message starting with <cowboy_step_recovery> is NEVER dropped on live turn or load.
+  // 7. Genuine user message starting with <matrix_step_recovery> is NEVER dropped on live turn or load.
   const echoTest = harness({ backend: classify(parseRecords(logOk)) });
   await openedSession(echoTest.proxy);
   await echoTest.proxy.fromClient(
@@ -6421,4 +6423,41 @@ test("R5-M10 & R5-M12: overlapped gap evidence never erases failure and oversize
     "antigravity_turn_error",
   );
   assert.equal(oversized.client.find((m) => m.id === 2003)?.error?.data?.errorKind, undefined);
+});
+
+test("Matrix and historical Cowboy prompt envelopes are hidden on replay", () => {
+  for (const brand of ["matrix", "cowboy"]) {
+    for (const tag of ["memory_context", "context_restated", "output_contract"]) {
+      const content = { type: "text", text: `<${brand}_${tag}>\ninjected\n</${brand}_${tag}>` };
+      assert.equal(injectedEcho({ sessionUpdate: "user_message_chunk", content }), true);
+      assert.equal(injectedEcho({ sessionUpdate: "agent_message_chunk", content }), false);
+    }
+  }
+});
+
+test("historical step recovery replay retains exact digest and occurrence provenance", async () => {
+  const stateDir = mkdtempSync(join(tmpdir(), "cowboy-recovery-legacy-"));
+  try {
+    const nonce = "11111111-1111-1111-1111-111111111111";
+    const current = stepRecoveryBlock({ status: "NOT_FOUND", code: 404 }, nonce).text;
+    const legacy = current.replaceAll("matrix_", "cowboy_").replaceAll("matrix-", "cowboy-");
+    assert.ok(current.startsWith("<matrix_step_recovery>"));
+    assert.ok(isStepRecoveryEnvelope(current));
+    assert.ok(isStepRecoveryEnvelope(legacy));
+    assert.equal(isStepRecoveryEnvelope(legacy.replace("cowboy-nonce:", "matrix-nonce:")), false);
+    const hash = (text) => createHash("sha256").update(text).digest("hex");
+    writeFileSync(
+      join(stateDir, `${hash("s")}.json`),
+      JSON.stringify({
+        version: 2,
+        counts: { [hash(legacy)]: 1 },
+      }),
+    );
+    const { proxy } = harness({ recoveryStateDir: stateDir });
+    const update = { sessionUpdate: "user_message_chunk", content: { type: "text", text: legacy } };
+    assert.equal(proxy.isInjectedStepRecoveryEcho("s", update), true);
+    assert.equal(proxy.isInjectedStepRecoveryEcho("s", update), false);
+  } finally {
+    rmSync(stateDir, { recursive: true, force: true });
+  }
 });

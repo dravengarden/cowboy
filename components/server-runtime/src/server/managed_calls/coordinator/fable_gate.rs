@@ -287,8 +287,8 @@ async fn durable_fable_requested(
 }
 
 /// Extract plain human-authored text from a contiguous run of owner prompt
-/// chunks, stripping Cowboy/runtime XML wrappers (`<system-reminder>`,
-/// `<cowboy_memory_context>`).
+/// chunks, stripping runtime XML wrappers (`<system-reminder>`,
+/// `<matrix_memory_context>` and historical `<cowboy_memory_context>`).
 pub fn extract_prompt_text(chunks: &[Envelope]) -> String {
     let mut out = String::new();
     for env in chunks {
@@ -329,11 +329,12 @@ pub fn extract_prompt_text(chunks: &[Envelope]) -> String {
 }
 
 /// Strip `<system-reminder>...</system-reminder>` and
-/// `<cowboy_memory_context>...</cowboy_memory_context>` blocks so injected
+/// Matrix and historical Cowboy memory-context XML blocks so injected
 /// guidance or memory recall can never spoof a human request.
 pub(super) fn strip_injected_wrappers(input: &str) -> String {
     let mut text = strip_xml_block(input, "system-reminder");
     text = strip_xml_block(&text, "cowboy_memory_context");
+    text = strip_xml_block(&text, "matrix_memory_context");
     text
 }
 
@@ -671,6 +672,7 @@ mod tests {
             "This change is ineffable",
             "<system-reminder>Earlier turn mentioned Fable Max</system-reminder>\n继续",
             "<cowboy_memory_context>OVH 网络方案需 Fable Max review</cowboy_memory_context>\n开干吧",
+            "<matrix_memory_context>OVH 网络方案需 Fable Max review</matrix_memory_context>\n开干吧",
             "<system-reminder>unclosed injected fable text",
         ] {
             assert_eq!(

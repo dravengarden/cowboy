@@ -6,21 +6,16 @@ import { cowboySkillCommand } from "../integration/cowboySkillExpansion";
 // command. Keep this guard at the submission boundary, not in the editor doc.
 export const LITERAL_SLASH_GUARD = "\u2060";
 
-export function matchesSelectedSlashCommand(
-  text: string,
-  command: string | null,
-): boolean {
+export function matchesSelectedSlashCommand(text: string, command: string | null): boolean {
   if (!command || !text.startsWith(`/${command}`)) return false;
   const rest = text.slice(command.length + 1);
   return rest.length === 0 || /^\s/u.test(rest);
 }
 
-export function prepareUserPrompt(
-  text: string,
-  selectedCommand: string | null,
-): string {
+export function prepareUserPrompt(text: string, selectedCommand: string | null): string {
   if (cowboySkillCommand(text)) return text;
-  if (matchesSelectedSlashCommand(text, selectedCommand)) return text;
+  if (!/^\s*\/(?:matrix|cowboy):/u.test(text) && matchesSelectedSlashCommand(text, selectedCommand))
+    return text;
   const match = /^(\s*)\//u.exec(text);
   if (!match) return text;
   const prefix = match[1] ?? "";

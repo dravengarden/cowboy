@@ -72,23 +72,23 @@ export function managedArguments(args) {
   const profile = args.filter((argument) => argument !== MANAGED_PROFILE_FLAG);
   const managed = profile.length !== args.length;
   if (profile.some((argument) => argument.startsWith("--cowboy-managed-profile"))) {
-    throw new Error("Unsupported Cowboy managed profile");
+    throw new Error("Unsupported Matrix managed profile");
   }
   // The signed declaration that this adapter enforces output schemas; the
   // Controller reads it, `agy` never sees it.
   const withoutOutput = profile.filter((argument) => argument !== OUTPUT_CONTRACT_FLAG);
   if (withoutOutput.some((argument) => argument.startsWith("--cowboy-output-contract"))) {
-    throw new Error("Unsupported Cowboy output contract");
+    throw new Error("Unsupported Matrix output contract");
   }
   if (withoutOutput.length !== profile.length && !managed) {
-    throw new Error("The Cowboy output contract needs the managed profile");
+    throw new Error("The Matrix output contract needs the managed profile");
   }
   const rest = withoutOutput.filter((argument) => argument !== MANAGED_CONTINUE_FLAG);
   if (rest.some((argument) => argument.startsWith("--cowboy-managed-continue"))) {
-    throw new Error("Unsupported Cowboy managed continue contract");
+    throw new Error("Unsupported Matrix managed continue contract");
   }
   if (rest.length !== withoutOutput.length && !managed) {
-    throw new Error("The Cowboy managed continue contract needs the managed profile");
+    throw new Error("The Matrix managed continue contract needs the managed profile");
   }
   return { managed, args: rest };
 }
@@ -181,7 +181,7 @@ function promptWords(prompt) {
 export function managedPrompt(params) {
   const round = params?._meta?.[MANAGED_META_KEY];
   if (!isObject(round) || typeof round.callId !== "string" || !round.callId) {
-    return { error: "A managed Antigravity turn requires its Cowboy managed-call round" };
+    return { error: "A managed Antigravity turn requires its Matrix managed-call round" };
   }
   const prompt = params.prompt;
   if (

@@ -674,7 +674,7 @@ async fn shim_errors_point_to_discovery_and_receipts_without_echoing_values() {
         problems::error("context_unavailable")["error"]["message"]
             .as_str()
             .unwrap()
-            .contains("connected Cowboy session")
+            .contains("connected Matrix session")
     );
 
     const PRIVATE: &str = "private-value-never-echo";

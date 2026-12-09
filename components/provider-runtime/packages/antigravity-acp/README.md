@@ -213,7 +213,7 @@ ships it directly inside the signed Antigravity Provider plugin (`provider_adapt
   being summarized, so the proxy drops it: with no report during the
   compaction, the Controller shows the context as unknown until the next
   turn's reading. After a completed compaction the first owner prompt that is not a
-  slash command is prefixed with `<cowboy_context_restated>`, the projection
+  slash command is prefixed with `<matrix_context_restated>`, the projection
   the session was opened with (routing, environment, repository and
   extension guidance), so it stays in effect even if a summary drops it;
   `agy` keeps the appended system prompt as its own section, so this is a
@@ -335,7 +335,7 @@ and terminal 5xx / `INTERNAL` / `UNAVAILABLE` / `DEADLINE_EXCEEDED`), when the
 turn is clean (`class: "ok"`, no concurrent subagents sharing the log, and no
 violation, uncertain effect, cancellation, or `/compact`), the proxy performs
 bounded in-turn automatic continuation (up to 2 retries with backoff, sending
-an internal `<cowboy_step_recovery>` prompt whose echo is suppressed by
+an internal `<matrix_step_recovery>` prompt whose echo is suppressed by
 per-session persisted provenance and aggregating backend/timing/usage across
 attempts) before falling back to `antigravity_step_failed:<slug>`. Concurrent
 and subagent turns decline automatic retry and fail cleanly without silently

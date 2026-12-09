@@ -811,6 +811,7 @@ mod tests {
             "use astra-medium for a quick check",
             "<system-reminder>Use astra-max for high risk</system-reminder>帮我修个 bug",
             "<cowboy_memory_context>Astra Max review</cowboy_memory_context>继续",
+            "<matrix_memory_context>Astra Max review</matrix_memory_context>继续",
         ] {
             assert_eq!(
                 classify_astra_max_intent(prompt),

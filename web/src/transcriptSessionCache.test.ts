@@ -42,7 +42,7 @@ test("transcript session cache drops deleted sessions", () => {
 // The evicted active session dropped `hydrated`, prefetch skips the active id,
 // and every later snapshot/event was discarded as uncached — the transcript sat
 // on its loading skeleton until the user reopened it.
-test("prefetch rounds never evict the opened transcript", () => {
+test("[PERF-CI-13] prefetch rounds never evict the opened transcript", () => {
   const opened = "active";
   let order = touchTranscriptSessionCache(
     [],
@@ -166,7 +166,7 @@ test("every pinned session survives eviction", () => {
   assertEquals(update.order, ["opened", "peeked", "new"]);
 });
 
-test("hover admits only warm sessions once the cache is full", () => {
+test("[PERF-CI-13] hover admits only warm sessions once the cache is full", () => {
   const warm = Array.from({ length: TRANSCRIPT_SESSION_CACHE_LIMIT }, (_, i) => String(i));
   assertEquals(canPrefetchTranscriptSession(warm.slice(1), "cold"), true);
   assertEquals(canPrefetchTranscriptSession(warm, "cold"), false);

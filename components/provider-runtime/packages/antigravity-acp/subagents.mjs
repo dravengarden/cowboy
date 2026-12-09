@@ -693,7 +693,7 @@ export class Subagents {
     { parentFacadeTurn = undefined, decision = undefined, signal = undefined } = {},
   ) {
     const { proxy } = this;
-    if (!this.supported) throw new ToolError("This Cowboy client does not support subagents.");
+    if (!this.supported) throw new ToolError("This Matrix client does not support subagents.");
     if (this.owns(parentId)) throw new ToolError("A subagent cannot start subagents.");
     const def = this.definitions.resolve(typeName);
     if (
@@ -1190,7 +1190,7 @@ export class Subagents {
       clearTurn();
       return this.finishChild(child, "failed", {
         stopReason: "error",
-        error: "a built-in Antigravity tool ran despite Cowboy's gate",
+        error: "a built-in Antigravity tool ran despite Matrix's gate",
       });
     }
     if (settled.class !== "ok") {

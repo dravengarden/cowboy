@@ -76,6 +76,8 @@ pub(super) fn sanitize(
         "invalid frontend performance outcome"
     );
     result.extend([text("milestone", milestone), text("outcome", outcome)]);
+    // All delivery-aware operations (including main_thread_stall) keep the
+    // same bounded histogram and private page/counter schema.
     if let Some(engine) = value_text(attrs, "engine") {
         ensure!(
             ["blink", "webkit", "gecko", "other"].contains(&engine),
@@ -140,4 +142,394 @@ pub(super) fn allows_desktop_blink(point: &metrics::HistogramDataPoint) -> bool 
     value_text(attrs, "surface") == Some("desktop")
         && value_text(attrs, "engine") == Some("blink")
         && matches!(value_text(attrs, "platform"), Some("web" | "macos"))
+}
+
+/// Local Clio reader projection of the same closed wire registry.
+pub(crate) mod evidence {
+    use super::super::{
+        MAIN_THREAD_STALL_DURATION, SESSION_SWITCH_DURATION, TRANSCRIPT_SCROLLBACK_DURATION,
+        performance_milestones,
+    };
+    use super::BOUNDS;
+    use serde::Serialize;
+    use serde_json::Value;
+    use std::collections::BTreeMap;
+    const LEGACY_BOUNDS: &[f64] = &[
+        0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1., 2.5, 5., 10., 30., 60., 120.,
+    ];
+    pub(crate) fn operation(instrument: &str) -> Option<&'static str> {
+        Some(match instrument {
+            SESSION_SWITCH_DURATION => "session.switch",
+            TRANSCRIPT_SCROLLBACK_DURATION => "transcript.scrollback",
+            "cowboy.client.performance.prompt_input.duration" => "prompt.input",
+            "cowboy.client.performance.prompt_long_input.duration" => "prompt.long_input",
+            "cowboy.client.performance.transcript_stream.duration" => "transcript.stream",
+            MAIN_THREAD_STALL_DURATION => "main_thread_stall",
+            _ => return None,
+        })
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+    pub(crate) struct Labels {
+        pub(crate) operation: &'static str,
+        pub(crate) milestone: &'static str,
+        pub(crate) platform: &'static str,
+        pub(crate) surface: &'static str,
+        pub(crate) engine: &'static str,
+        pub(crate) build: String,
+        pub(crate) source: &'static str,
+        pub(crate) outcome: &'static str,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+    pub(crate) struct Population {
+        platform: &'static str,
+        surface: &'static str,
+        engine: &'static str,
+        build: String,
+    }
+
+    impl Labels {
+        pub(crate) fn population(&self) -> Population {
+            Population {
+                platform: self.platform,
+                surface: self.surface,
+                engine: self.engine,
+                build: self.build.clone(),
+            }
+        }
+
+        pub(crate) fn build_rank(&self) -> u64 {
+            self.build
+                .strip_prefix("cowboy-v")
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(0)
+        }
+    }
+
+    pub(crate) type Attributes = BTreeMap<String, Value>;
+    fn dimension(attrs: &Attributes, key: &str, allowed: &[&'static str]) -> Option<&'static str> {
+        let value = attrs.get(key)?.as_str()?;
+        allowed.iter().copied().find(|label| *label == value)
+    }
+
+    fn build_label(attrs: &Attributes) -> String {
+        attrs
+            .get("build")
+            .and_then(Value::as_str)
+            .filter(|label| {
+                label.strip_prefix("cowboy-v").is_some_and(|digits| {
+                    (1..=16).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit())
+                })
+            })
+            .unwrap_or("unknown")
+            .into()
+    }
+
+    fn parse_labels(attrs: &Attributes, instrument: &str, op: &'static str) -> Option<Labels> {
+        let milestones = performance_milestones(instrument)?;
+        let milestone = dimension(attrs, "milestone", milestones)
+            .or_else(|| dimension(attrs, "milestone", &["coverage"]))?;
+        Some(Labels {
+            operation: op,
+            milestone,
+            platform: dimension(attrs, "platform", &["web", "macos", "ios", "other"])?,
+            surface: dimension(attrs, "surface", &["desktop", "tablet", "mobile", "other"])?,
+            engine: dimension(attrs, "engine", &["blink", "webkit", "gecko", "other"])
+                .unwrap_or("unknown"),
+            build: build_label(attrs),
+            source: dimension(
+                attrs,
+                "source",
+                &["memory", "replica", "network", "unknown"],
+            )
+            .unwrap_or("unknown"),
+            outcome: dimension(
+                attrs,
+                "outcome",
+                &["completed", "failed", "superseded", "cancelled", "timeout"],
+            )?,
+        })
+    }
+
+    fn unsigned(value: &Value) -> Option<u64> {
+        value.as_u64().or_else(|| {
+            let digits = value.as_str()?;
+            if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+                return None;
+            }
+            digits.parse().ok()
+        })
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct Snapshot {
+        sequence: u64,
+        begun: u64,
+        begun_before: u64,
+        ended: u64,
+        dropped_active: u64,
+        dropped_active_before: u64,
+        dropped_buffer: u64,
+        dropped_buffer_before: u64,
+        pending: u64,
+        pending_before: u64,
+    }
+
+    #[derive(Clone, Debug)]
+    pub(crate) struct Delivery {
+        page: [u8; 16],
+        snapshot: Snapshot,
+    }
+
+    fn read_delivery(attrs: &Attributes) -> Option<Delivery> {
+        let page = attrs.get("page")?.as_str()?;
+        if page.len() != 32
+            || !page
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return None;
+        }
+        let mut hash = [0; 16];
+        for (index, byte) in hash.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&page[index * 2..index * 2 + 2], 16).ok()?;
+        }
+        let counter = |key: &str| unsigned(attrs.get(key)?).filter(|value| *value <= 1_000_000);
+        let snapshot = Snapshot {
+            sequence: counter("sequence")?,
+            begun: counter("begun")?,
+            begun_before: counter("begun_before")?,
+            ended: counter("ended")?,
+            dropped_active: counter("dropped_active")?,
+            dropped_active_before: counter("dropped_active_before")?,
+            dropped_buffer: counter("dropped_buffer")?,
+            dropped_buffer_before: counter("dropped_buffer_before")?,
+            pending: counter("pending")?,
+            pending_before: counter("pending_before")?,
+        };
+        (snapshot.sequence > 0
+            && snapshot.begun >= snapshot.begun_before
+            && snapshot.ended + snapshot.dropped_active <= snapshot.begun
+            && snapshot.dropped_buffer <= snapshot.ended
+            && snapshot.dropped_active >= snapshot.dropped_active_before
+            && snapshot.dropped_buffer >= snapshot.dropped_buffer_before
+            && snapshot.pending <= 64
+            && snapshot.pending_before <= 64)
+            .then_some(Delivery {
+                page: hash,
+                snapshot,
+            })
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub(crate) struct Histogram {
+        pub(crate) modern: bool,
+        pub(crate) buckets: Vec<u64>,
+    }
+
+    impl Histogram {
+        fn bounds(&self) -> &'static [f64] {
+            if self.modern { &BOUNDS } else { LEGACY_BOUNDS }
+        }
+
+        pub(crate) fn count(&self) -> u64 {
+            self.buckets.iter().sum()
+        }
+
+        pub(crate) fn add(&mut self, other: &Self) -> bool {
+            if self.modern != other.modern {
+                return false;
+            }
+            for (bucket, count) in self.buckets.iter_mut().zip(&other.buckets) {
+                *bucket += count;
+            }
+            true
+        }
+
+        pub(crate) fn percentile(&self, rank: u64) -> Option<f64> {
+            let mut remaining = (self.count() * rank).div_ceil(100);
+            if remaining == 0 {
+                return None;
+            }
+            for (index, count) in self.buckets.iter().enumerate() {
+                if *count >= remaining {
+                    return self.bounds().get(index).map(|bound| bound * 1000.);
+                }
+                remaining -= count;
+            }
+            None
+        }
+
+        pub(crate) fn count_over(&self, edge_ms: f64) -> u64 {
+            self.buckets
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| {
+                    self.bounds()
+                        .get(*index)
+                        .is_none_or(|bound| bound * 1000. > edge_ms)
+                })
+                .map(|(_, count)| count)
+                .sum()
+        }
+    }
+
+    /// A compact per-hour sub-histogram contribution. Retain the observed clock
+    /// and private delivery key: otherwise a retry across hours would inflate both
+    /// the window totals and a rolling trend bucket crossing a UTC hour boundary.
+    /// Never implement Serialize for the evidence or its delivery keys.
+    #[derive(Clone, Debug)]
+    pub(crate) struct Point {
+        pub(crate) at: i64,
+        pub(crate) labels: Labels,
+        pub(crate) histogram: Histogram,
+        pub(crate) delivery: Option<Delivery>,
+    }
+
+    fn parse_histogram(metric: &Value, instrument: &str, modern: bool) -> Option<Histogram> {
+        let histogram = &metric["histogram"];
+        if metric["name"] != instrument
+            || metric["unit"] != "s"
+            || histogram["aggregationTemporality"] != 1
+        {
+            return None;
+        }
+        let points = histogram["dataPoints"].as_array()?;
+        if points.len() != 1 {
+            return None;
+        }
+        let point = &points[0];
+        let expected = if modern { &BOUNDS[..] } else { LEGACY_BOUNDS };
+        let bounds = point["explicitBounds"].as_array()?;
+        if bounds.len() != expected.len()
+            || !bounds
+                .iter()
+                .zip(expected)
+                .all(|(actual, expected)| actual.as_f64() == Some(*expected))
+        {
+            return None;
+        }
+        let buckets: Vec<u64> = point["bucketCounts"]
+            .as_array()?
+            .iter()
+            .map(|count| unsigned(count).filter(|value| *value <= 1_000_000_000))
+            .collect::<Option<_>>()?;
+        let count = unsigned(&point["count"]).filter(|value| *value <= 1_000_000_000)?;
+        (buckets.len() == expected.len() + 1 && buckets.iter().sum::<u64>() == count)
+            .then_some(Histogram { modern, buckets })
+    }
+
+    pub(crate) fn parse_point(
+        at: i64,
+        attrs: &Attributes,
+        instrument: &str,
+        op: &'static str,
+        metric: &Value,
+    ) -> std::result::Result<Point, &'static str> {
+        let delivery = read_delivery(attrs);
+        let histogram = parse_histogram(metric, instrument, delivery.is_some())
+            .ok_or("incompatible_histogram")?;
+        let labels = parse_labels(attrs, instrument, op).ok_or("incompatible_dimensions")?;
+        Ok(Point {
+            at,
+            labels,
+            histogram,
+            delivery,
+        })
+    }
+
+    #[derive(Debug)]
+    struct Batch {
+        snapshot: Snapshot,
+        // Point key includes phase, source and outcome; all points of a sequence
+        // have one delivery snapshot but are not interchangeable histograms.
+        points: BTreeMap<(&'static str, &'static str, &'static str), Histogram>,
+        received: u64,
+    }
+
+    #[derive(Default)]
+    pub(crate) struct DeliveryCoverage {
+        pages: BTreeMap<[u8; 16], BTreeMap<u64, Batch>>,
+        invalid: bool,
+    }
+
+    #[derive(Clone, Debug, Default, Serialize)]
+    pub(crate) struct CoverageCounts {
+        observed_begun: u64,
+        delivered_ends: u64,
+        dropped_active: u64,
+        dropped_buffer: u64,
+        missing_samples: u64,
+        pending_after: u64,
+        sequence_gaps: u64,
+    }
+
+    impl CoverageCounts {
+        pub(crate) fn ratio(&self) -> Option<f64> {
+            (self.observed_begun != 0)
+                .then(|| self.delivered_ends as f64 / self.observed_begun as f64)
+        }
+    }
+
+    impl DeliveryCoverage {
+        pub(crate) fn add(
+            &mut self,
+            delivery: &Delivery,
+            labels: &Labels,
+            histogram: &Histogram,
+        ) -> bool {
+            let sequences = self.pages.entry(delivery.page).or_default();
+            let batch = sequences
+                .entry(delivery.snapshot.sequence)
+                .or_insert_with(|| Batch {
+                    snapshot: delivery.snapshot.clone(),
+                    points: BTreeMap::new(),
+                    received: 0,
+                });
+            if batch.snapshot != delivery.snapshot {
+                self.invalid = true;
+                return false;
+            }
+            let key = (labels.milestone, labels.source, labels.outcome);
+            if let Some(previous) = batch.points.get(&key) {
+                self.invalid |= previous != histogram;
+                return false;
+            }
+            batch.points.insert(key, histogram.clone());
+            if labels.milestone == "end" {
+                batch.received += histogram.count();
+            }
+            true
+        }
+
+        pub(crate) fn summarize(&self) -> Option<CoverageCounts> {
+            if self.invalid || self.pages.is_empty() {
+                return None;
+            }
+            let mut total = CoverageCounts::default();
+            for sequences in self.pages.values() {
+                let first = &sequences.first_key_value()?.1.snapshot;
+                let last = &sequences.last_key_value()?.1.snapshot;
+                let observed =
+                    (last.begun + first.pending_before).checked_sub(first.begun_before)?;
+                let delivered = sequences.values().map(|batch| batch.received).sum::<u64>();
+                let active = last
+                    .dropped_active
+                    .checked_sub(first.dropped_active_before)?;
+                let buffer = last
+                    .dropped_buffer
+                    .checked_sub(first.dropped_buffer_before)?;
+                let missing = observed.checked_sub(delivered + active + buffer + last.pending)?;
+                total.observed_begun += observed;
+                total.delivered_ends += delivered;
+                total.dropped_active += active;
+                total.dropped_buffer += buffer;
+                total.pending_after += last.pending;
+                total.missing_samples += missing;
+                total.sequence_gaps += last.sequence - first.sequence + 1 - sequences.len() as u64;
+            }
+            Some(total)
+        }
+    }
 }

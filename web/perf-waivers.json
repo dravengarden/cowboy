@@ -1,0 +1,163 @@
+[
+  {
+    "rule_id": "PERF-ST-02",
+    "scope": "web/src/App.tsx#transition",
+    "reason": "Existing layout animation; migrate to non-layout motion",
+    "owner": "frontend",
+    "expires": "2027-03-01"
+  },
+  {
+    "rule_id": "PERF-ST-02",
+    "scope": "web/src/ComposerSheet.tsx#Collapse",
+    "reason": "Existing layout animation; migrate to non-layout motion",
+    "owner": "frontend",
+    "expires": "2027-03-01"
+  },
+  {
+    "rule_id": "PERF-ST-02",
+    "scope": "web/src/PlanDock.tsx#Collapse",
+    "reason": "Existing layout animation; migrate to non-layout motion",
+    "owner": "frontend",
+    "expires": "2027-03-01"
+  },
+  {
+    "rule_id": "PERF-ST-02",
+    "scope": "web/src/PlanDock.tsx#transition",
+    "reason": "Existing layout animation; migrate to non-layout motion",
+    "owner": "frontend",
+    "expires": "2027-03-01"
+  },
+  {
+    "rule_id": "PERF-ST-02",
+    "scope": "web/src/PlanDock.tsx#Collapse",
+    "reason": "Existing layout animation; migrate to non-layout motion",
+    "owner": "frontend",
+    "expires": "2027-03-01"
+  },
+  {
+    "rule_id": "PERF-ST-02",
+    "scope": "web/src/ProviderAccountSwitch.tsx#Collapse",
+    "reason": "Existing layout animation; migrate to non-layout motion",
+    "owner": "frontend",
+    "expires": "2027-03-01"
+  },
+  {
+    "rule_id": "PERF-ST-02",
+    "scope": "web/src/ProviderAccountSwitch.tsx#Collapse",
+    "reason": "Existing layout animation; migrate to non-layout motion",
+    "owner": "frontend",
+    "expires": "2027-03-01"
+  },
+  {
+    "rule_id": "PERF-ST-02",
+    "scope": "web/src/SessionAccountDetails.tsx#Collapse",
+    "reason": "Existing layout animation; migrate to non-layout motion",
+    "owner": "frontend",
+    "expires": "2027-03-01"
+  },
+  {
+    "rule_id": "PERF-ST-02",
+    "scope": "web/src/agentTools/AgentToolsPrimitives.tsx#Collapse",
+    "reason": "Existing layout animation; migrate to non-layout motion",
+    "owner": "frontend",
+    "expires": "2027-03-01"
+  },
+  {
+    "rule_id": "PERF-ST-02",
+    "scope": "web/src/app/AppTopBar.tsx#transition",
+    "reason": "Existing layout animation; migrate to non-layout motion",
+    "owner": "frontend",
+    "expires": "2027-03-01"
+  },
+  {
+    "rule_id": "PERF-ST-02",
+    "scope": "web/src/auth/ProductSessionCapacityPanel.tsx#Collapse",
+    "reason": "Existing layout animation; migrate to non-layout motion",
+    "owner": "frontend",
+    "expires": "2027-03-01"
+  },
+  {
+    "rule_id": "PERF-ST-02",
+    "scope": "web/src/cache/PromptCacheSections.tsx#Collapse",
+    "reason": "Existing layout animation; migrate to non-layout motion",
+    "owner": "frontend",
+    "expires": "2027-03-01"
+  },
+  {
+    "rule_id": "PERF-ST-02",
+    "scope": "web/src/composer/ComposerMobileCard.tsx#transition",
+    "reason": "Existing layout animation; migrate to non-layout motion",
+    "owner": "frontend",
+    "expires": "2027-03-01"
+  },
+  {
+    "rule_id": "PERF-ST-02",
+    "scope": "web/src/composer/ComposerMobileCard.tsx#transition",
+    "reason": "Existing layout animation; migrate to non-layout motion",
+    "owner": "frontend",
+    "expires": "2027-03-01"
+  },
+  {
+    "rule_id": "PERF-ST-02",
+    "scope": "web/src/composerSheet/ComposerSheetControls.tsx#Collapse",
+    "reason": "Existing layout animation; migrate to non-layout motion",
+    "owner": "frontend",
+    "expires": "2027-03-01"
+  },
+  {
+    "rule_id": "PERF-ST-02",
+    "scope": "web/src/composerSheet/SessionInfoSection.tsx#Collapse",
+    "reason": "Existing layout animation; migrate to non-layout motion",
+    "owner": "frontend",
+    "expires": "2027-03-01"
+  },
+  {
+    "rule_id": "PERF-ST-02",
+    "scope": "web/src/composerSheet/SessionProviderSections.tsx#Collapse",
+    "reason": "Existing layout animation; migrate to non-layout motion",
+    "owner": "frontend",
+    "expires": "2027-03-01"
+  },
+  {
+    "rule_id": "PERF-ST-02",
+    "scope": "web/src/composerSheet/SessionProviderSections.tsx#Collapse",
+    "reason": "Existing layout animation; migrate to non-layout motion",
+    "owner": "frontend",
+    "expires": "2027-03-01"
+  },
+  {
+    "rule_id": "PERF-ST-02",
+    "scope": "web/src/desktop/DesktopProviderUsage.tsx#Collapse",
+    "reason": "Existing layout animation; migrate to non-layout motion",
+    "owner": "frontend",
+    "expires": "2027-03-01"
+  },
+  {
+    "rule_id": "PERF-ST-02",
+    "scope": "web/src/editorPlugins/EditorPluginManager.tsx#Collapse",
+    "reason": "Existing layout animation; migrate to non-layout motion",
+    "owner": "frontend",
+    "expires": "2027-03-01"
+  },
+  {
+    "rule_id": "PERF-ST-02",
+    "scope": "web/src/explore/LineageExploreQuestions.tsx#Collapse",
+    "reason": "Existing layout animation; migrate to non-layout motion",
+    "owner": "frontend",
+    "expires": "2027-03-01"
+  },
+  {
+    "rule_id": "PERF-ST-02",
+    "scope": "web/src/pending/PendingPanelListContent.tsx#transition",
+    "reason": "Existing layout animation; migrate to non-layout motion",
+    "owner": "frontend",
+    "expires": "2027-03-01"
+  },
+  {
+    "rule_id": "PERF-ST-02",
+    "scope": "web/src/pending/PendingPanelListContent.tsx#Collapse",
+    "reason": "Existing layout animation; migrate to non-layout motion",
+    "owner": "frontend",
+    "expires": "2027-03-01"
+  }
+]

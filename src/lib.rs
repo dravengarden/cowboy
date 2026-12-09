@@ -145,6 +145,8 @@ pub mod native_configuration;
 #[cfg(feature = "full")]
 pub mod observability;
 #[cfg(feature = "full")]
+pub mod observability_overview;
+#[cfg(feature = "full")]
 pub mod oidc;
 #[cfg(any(feature = "full", feature = "machine-host"))]
 pub use cowboy_store::operation_budget;

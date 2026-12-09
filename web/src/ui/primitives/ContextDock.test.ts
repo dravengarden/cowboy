@@ -482,7 +482,7 @@ test("position observer lifetime depends on the host, not fresh render props", (
   assert(source.includes('phase === "focus" && Boolean(fuseOnFocus)'));
 });
 
-test("resting dock never calls lazy tooltip content", () => {
+test("[PERF-CI-04] resting dock never calls lazy tooltip content", () => {
   let calls = 0;
   const html = renderToStaticMarkup(
     createElement(ContextDock, {

@@ -1,13 +1,13 @@
 {
   "authoring_schema": 2,
   "id": "antigravity",
-  "version": "0.2.90",
+  "version": "0.2.91",
   "publisher": "cowboy-first-party",
   "sdk_version": "3.9.0",
   "display": {
     "name": "Antigravity",
     "vendor": "Google",
-    "summary": "Official Antigravity CLI with a personal Google account (not Google-supported in Cowboy)",
+    "summary": "Official Antigravity CLI with a personal Google account (not Google-supported in Matrix)",
     "accent": "#3186FF",
     "secondary_accent": "#34A853",
     "mark_view_box": "19.67 20 140 140",
@@ -213,7 +213,7 @@
             "op": "contains",
             "value": "antigravity_backend_refusal:unknown_refusal"
           },
-          "user_detail": "Cowboy could not prove Google's outcome for this turn from the account's log. Review the account before continuing.",
+          "user_detail": "Matrix could not prove Google's outcome for this turn from the account's log. Review the account before continuing.",
           "classification": "antigravity-unknown-refusal",
           "keep_worker_alive": true
         },
@@ -258,7 +258,7 @@
             "op": "contains",
             "value": "antigravity_policy_violation:"
           },
-          "user_detail": "A built-in Antigravity tool ran despite Cowboy's gate. The turn was ended and the account's units are being stopped; review the account before continuing.",
+          "user_detail": "A built-in Antigravity tool ran despite Matrix's gate. The turn was ended and the account's units are being stopped; review the account before continuing.",
           "classification": "antigravity-policy-violation",
           "keep_worker_alive": true
         }
@@ -305,16 +305,16 @@
     "dependencies": [
       {
         "id": "cowboy-antigravity-launch",
-        "version": "1.1.7",
+        "version": "1.1.8",
         "source": "cowboy:components/provider-runtime/packages/antigravity-launch",
-        "integrity": "sha256:90949e7967c74dde4c2774d1d2f39f3e8c877c4af1cf3294956c855f0412038c",
+        "integrity": "sha256:ec2d69d362ced40b4e70ff1644d85057ad31b2f5c8918061824a95a4bfb46395",
         "private": true
       },
       {
         "id": "cowboy-antigravity-acp",
-        "version": "1.0.71",
+        "version": "1.0.72",
         "source": "cowboy:components/provider-runtime/packages/antigravity-acp",
-        "integrity": "sha256:1ffd2f33d780fcdd6b02024f1f9fa08be5c7209a45e2d305d766fae82e0534ad",
+        "integrity": "sha256:84747a7e54a6f1bcfc5decbd3c3bc6471db55f9677ff3e0dbde40b63a9065668",
         "private": true
       },
       {

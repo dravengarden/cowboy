@@ -2,7 +2,7 @@ import { test } from "bun:test";
 import { assertEquals } from "../../tools/test-assert.ts";
 import { clearDeliveryOptionsCache, deliveryOptionsReadIsFresh, readDeliveryOptions } from "./deliveryPolicy";
 
-test("concurrent unsignaled delivery reads share one request, then refresh", async () => {
+test("[PERF-CI-13] concurrent unsignaled delivery reads share one request, then refresh", async () => {
   const original = globalThis.fetch;
   let calls = 0;
   globalThis.fetch = (async () => {

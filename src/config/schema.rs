@@ -200,12 +200,12 @@ pub static SERVICE_FIELDS: &[Field] = &[
     capability_field(
         &CAPABILITIES_COMMANDS,
         Cow::Borrowed(ANTIGRAVITY_REMOTE),
-        "Antigravity remote sessions that can start Cowboy background commands. Other Providers and native sessions cannot enable them.",
+        "Antigravity remote sessions that can start Matrix background commands. Other Providers and native sessions cannot enable them.",
     ),
     capability_field(
         &CAPABILITIES_SUBAGENTS,
         Cow::Borrowed(ANTIGRAVITY_REMOTE),
-        "Sessions that can define, start or send to Cowboy subagents.",
+        "Sessions that can define, start or send to Matrix subagents.",
     ),
     capability_field(
         &CAPABILITIES_SWARM,
@@ -220,12 +220,12 @@ pub static SERVICE_FIELDS: &[Field] = &[
     capability_field(
         &CAPABILITIES_CODE_READS,
         Cow::Borrowed(&[]),
-        "Sessions that can request Cowboy diagnostics, hover and code summaries.",
+        "Sessions that can request Matrix diagnostics, hover and code summaries.",
     ),
     capability_field(
         &CAPABILITIES_CODE_EXTRAS,
         Cow::Borrowed(&[]),
-        "Sessions that can request Cowboy code search, outlines, symbols and checks.",
+        "Sessions that can request Matrix code search, outlines, symbols and checks.",
     ),
     capability_field(
         &CAPABILITIES_POST_EDIT_OBSERVE,
@@ -235,7 +235,7 @@ pub static SERVICE_FIELDS: &[Field] = &[
     capability_field(
         &CAPABILITIES_POST_EDIT_INJECT,
         Cow::Borrowed(&[]),
-        "Sessions that receive Cowboy post-edit diagnostics. Implies observation.",
+        "Sessions that receive Matrix post-edit diagnostics. Implies observation.",
     ),
     Field {
         key: DELEGATION_CODEX_MIN_REMAINING_PERCENT.path,
@@ -530,7 +530,7 @@ Desktop Chromium requires the pilot switch too. Mobile, tablet and other engines
         kind: Kind::Bool,
         default: Value::Bool(false),
         reload: Reload::Live,
-        doc: "Enable scheduled and manual Cowboy Automations dispatch (docs/automations.md).\nDisabling pauses scheduled dispatch immediately while keeping history, pending\napprovals, and active runs intact for clean settlement.",
+        doc: "Enable scheduled and manual Matrix Automations dispatch (docs/automations.md).\nDisabling pauses scheduled dispatch immediately while keeping history, pending\napprovals, and active runs intact for clean settlement.",
     },
     Field {
         key: "automations.min_interval",
@@ -557,7 +557,7 @@ Desktop Chromium requires the pilot switch too. Mobile, tablet and other engines
         kind: Kind::Integer { min: 1, max: 512 },
         default: Value::Integer(64),
         reload: Reload::Live,
-        doc: "Maximum non-archived Automations owned by one Cowboy user.",
+        doc: "Maximum non-archived Automations owned by one Matrix user.",
     },
     Field {
         key: "automations.max_concurrent_runs",
@@ -1100,21 +1100,21 @@ pub static DEVICE_FIELDS: &[Field] = &[
         kind: Kind::Bool,
         default: Value::Bool(true),
         reload: Reload::Live,
-        doc: "Allow Antigravity execution keepers on this Device to discover and run\nowner-authored stdio MCP servers from ~/.claude.json. Flipping to false\nblocks new starts and stops running user MCP servers promptly. Host-owner\ndevice.toml only (no AI Cowboy MCP write action).",
+        doc: "Allow Antigravity execution keepers on this Device to discover and run\nowner-authored stdio MCP servers from ~/.claude.json. Flipping to false\nblocks new starts and stops running user MCP servers promptly. Host-owner\ndevice.toml only (no AI Matrix MCP write action).",
     },
     Field {
         key: "execution.user_mcp_allowlist",
         kind: Kind::McpServerNames { max_items: 32 },
         default: Value::Patterns(std::borrow::Cow::Borrowed(&[])),
         reload: Reload::Live,
-        doc: "Optional allowlist of ~/.claude.json MCP server names permitted on this\nDevice. Empty allows all valid stdio servers; non-empty restricts discovery,\nstart, and running user MCP servers to the listed names. Host-owner\ndevice.toml only (no AI Cowboy MCP write action).",
+        doc: "Optional allowlist of ~/.claude.json MCP server names permitted on this\nDevice. Empty allows all valid stdio servers; non-empty restricts discovery,\nstart, and running user MCP servers to the listed names. Host-owner\ndevice.toml only (no AI Matrix MCP write action).",
     },
     Field {
         key: "automations.enabled",
         kind: Kind::Bool,
         default: Value::Bool(true),
         reload: Reload::Live,
-        doc: "Allow Cowboy Automations to run on this Device (docs/automations.md).\nDisabling refuses new Automation admission while allowing active runs to settle.",
+        doc: "Allow Matrix Automations to run on this Device (docs/automations.md).\nDisabling refuses new Automation admission while allowing active runs to settle.",
     },
     Field {
         key: "automations.max_concurrent_runs",

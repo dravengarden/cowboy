@@ -298,8 +298,26 @@ impl DelegationSkillConfig {
     }
 }
 
+/// Immutable built-in guidance; never part of the persisted preference envelope.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct PerfSkillConfig {
+    pub default_window: &'static str,
+    pub default_surface: &'static str,
+    pub include_lab_checks: bool,
+}
+
+impl Default for PerfSkillConfig {
+    fn default() -> Self {
+        Self {
+            default_window: "24h",
+            default_surface: "all",
+            include_lab_checks: true,
+        }
+    }
+}
+
 pub fn defaults() -> Value {
-    json!({"review":ReviewSkillConfig::default(),"delegation":DelegationSkillConfig::default()})
+    json!({"review":ReviewSkillConfig::default(),"delegation":DelegationSkillConfig::default(),"perf":PerfSkillConfig::default()})
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -351,6 +369,7 @@ impl SkillsPreferences {
         match group {
             "review" => Some(self.review.is_some()),
             "delegation" => Some(self.delegation.is_some()),
+            "perf" => Some(true),
             _ => None,
         }
     }
@@ -359,16 +378,19 @@ impl SkillsPreferences {
         match group {
             "review" => Some(json!(self.review.clone().unwrap_or_default())),
             "delegation" => Some(json!(self.delegation.clone().unwrap_or_default())),
+            "perf" => Some(json!(PerfSkillConfig::default())),
             _ => None,
         }
     }
 
     pub fn config_view(&self, group: &str) -> Option<Value> {
         let migrated = self.migrated(group)?;
-        Some(
-            json!({"group":group,"revision":self.revision,"migrated":migrated,
-            "routing_source":catalog::routing_source(group,migrated),"config":self.config(group)?}),
-        )
+        let mut view = json!({"group":group,"revision":self.revision,"migrated":migrated,
+            "routing_source":catalog::routing_source(group,migrated),"config":self.config(group)?});
+        if group == "perf" {
+            view["read_only"] = json!(true);
+        }
+        Some(view)
     }
 
     pub fn load(&self, skill: &catalog::Skill) -> Value {
@@ -455,17 +477,49 @@ pub(super) mod tests {
         preferences::{PreferenceChange, PreferenceResult},
     };
 
+    fn writable_defaults() -> Value {
+        let mut values = defaults();
+        values.as_object_mut().unwrap().remove("perf");
+        values
+    }
+
+    #[test]
+    fn perf_is_read_only_and_never_persisted() {
+        let prefs = sample();
+        let decoded = SkillsPreferences::decode(&prefs).unwrap();
+        let expected =
+            json!({"default_window":"24h","default_surface":"all","include_lab_checks":true});
+        assert_eq!(defaults()["perf"], expected);
+        assert_eq!(
+            decoded.config_view("perf").unwrap(),
+            json!({
+                "group":"perf","revision":i64::MAX,"migrated":true,"routing_source":"skills",
+                "read_only":true,"config":expected
+            })
+        );
+        assert_eq!(decoded.persisted_values(), prefs.values);
+        assert!(!valid_patch(&json!({"perf":expected})));
+        assert!(!valid_patch(&json!({"perf":null})));
+        assert!(
+            SkillsPreferences::decode(&Preferences {
+                values: defaults(),
+                ..prefs
+            })
+            .is_err()
+        );
+    }
+
     fn sample() -> Preferences {
         Preferences {
             scope: SKILLS_SCOPE.into(),
             revision: i64::MAX,
-            values: defaults(),
+            values: writable_defaults(),
         }
     }
 
     #[test]
     fn delegation_codex_defaults_are_optional_and_closed() {
-        let defaults = defaults();
+        let defaults = writable_defaults();
         assert!(defaults["delegation"].get("codex").is_none());
         let mut config = defaults.clone();
         config["delegation"]["codex"] = json!({
@@ -505,7 +559,7 @@ pub(super) mod tests {
 
     #[test]
     fn default_and_worst_case_encoded_loads_fit() {
-        assert!(valid_patch(&defaults()));
+        assert!(valid_patch(&writable_defaults()));
         let mut prefs = sample();
         let mut review = ReviewSkillConfig::default();
         let mut delegation = DelegationSkillConfig::default();
@@ -558,7 +612,7 @@ pub(super) mod tests {
 
     #[test]
     fn purposes_bounds_exclusions_and_unknown_fields_are_strict() {
-        let defaults = defaults();
+        let defaults = writable_defaults();
         for (path, value) in [
             (
                 "/review/tiers/routine",

@@ -451,17 +451,17 @@ export async function prepareNativeExtensions({
       ),
     });
     guidance = [
-      "<cowboy_extensions>",
+      "<matrix_extensions>",
       `Use the native Matrix control-plane MCP server (mcp_${controlPlane}_<tool>) for Matrix session actions.`,
       executor
         ? EXECUTOR_ROLE_PROMPT
         : callGuidance(extensions, { peer: "Codex", peerCommand: "codex", fallback: "" }),
-      "</cowboy_extensions>",
+      "</matrix_extensions>",
     ]
       .filter(Boolean)
       .join("\n");
   } else if (executor) {
-    guidance = `<cowboy_extensions>\n${EXECUTOR_ROLE_PROMPT}\n</cowboy_extensions>`;
+    guidance = `<matrix_extensions>\n${EXECUTOR_ROLE_PROMPT}\n</matrix_extensions>`;
   }
   const memory = await nativeMemory(extensions?.memory, relay, {
     home,
@@ -521,7 +521,7 @@ export function nativeRuntime({
           `<host_agents>\nInstructions from the development host's ${join(realHome, "AGENTS.md")}:\n${globalAgents}\n</host_agents>`,
         distinctGemini &&
           `<host_gemini>\nInstructions from the development host's ${join(realHome, ".gemini", "GEMINI.md")}:\n${distinctGemini}\n</host_gemini>`,
-        skillsSection(runtime.skills, "--- COWBOY SKILL CONTENT ---", { readTool: "read_file" }),
+        skillsSection(runtime.skills, "--- MATRIX SKILL CONTENT ---", { readTool: "read_file" }),
         extensions.guidance,
       ]
         .filter(Boolean)

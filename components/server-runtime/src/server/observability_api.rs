@@ -155,6 +155,117 @@ pub async fn api_observability_incidents(State(state): State<Arc<AppState>>) -> 
     }
 }
 
+// ProductOrAdminOperator is enforced by HTTP middleware and by the MCP
+// route adapter. The latter always provides the current product principal;
+// a real admin-cookie request takes the separate admin branch, never a
+// product Owner's sees_every_session shortcut.
+fn observability_scope(
+    state: &AppState,
+    authenticated: Option<Extension<AuthenticatedProductRequest>>,
+    headers: &HeaderMap,
+) -> Result<cowboy::observability_overview::PrincipalScope, StatusCode> {
+    use cowboy::observability_overview::PrincipalScope;
+    if let Some(Extension(auth)) = authenticated {
+        if !auth.principal.can_reorder() {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        return Ok(if state.product_auth_enabled {
+            PrincipalScope::Product(auth.principal.user_id)
+        } else {
+            PrincipalScope::All
+        });
+    }
+    require_admin_role(&state.hub, headers, crate::admin::AdminRole::Operator)?;
+    Ok(PrincipalScope::All)
+}
+
+fn no_store(mut response: Response) -> Response {
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    response
+}
+
+pub async fn api_observability_overview(
+    State(state): State<Arc<AppState>>,
+    authenticated: Option<Extension<AuthenticatedProductRequest>>,
+    headers: HeaderMap,
+    query: Result<
+        Query<cowboy::observability_overview::OverviewQuery>,
+        axum::extract::rejection::QueryRejection,
+    >,
+) -> Response {
+    let scope = match observability_scope(&state, authenticated, &headers) {
+        Ok(scope) => scope,
+        Err(status) => return no_store(status.into_response()),
+    };
+    let Query(query) = match query {
+        Ok(query) => query,
+        Err(error) => return no_store(error.into_response()),
+    };
+    let sources = cowboy::observability_overview::OverviewSources {
+        frontend_performance_store: state.frontend_performance_store.clone(),
+        logs_dir: state.logs_dir.clone(),
+        ui_logs: state.ui_logs.clone(),
+        observability: state.observability.clone(),
+        store: state.store.clone(),
+        hub: state.hub.clone(),
+        pilot_scope: crate::config::schema::frontend_performance_scope(&state.service_config)
+            .into(),
+    };
+    no_store(
+        match state
+            .observability_cache
+            .overview(sources, scope, query)
+            .await
+        {
+            Ok(value) => Json(value).into_response(),
+            Err(_) => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "observability evidence unavailable",
+            )
+                .into_response(),
+        },
+    )
+}
+
+pub async fn api_observability_ui_anomalies(
+    State(state): State<Arc<AppState>>,
+    authenticated: Option<Extension<AuthenticatedProductRequest>>,
+    headers: HeaderMap,
+    query: Result<
+        Query<cowboy::observability_overview::UiAnomaliesQuery>,
+        axum::extract::rejection::QueryRejection,
+    >,
+) -> Response {
+    let scope = match observability_scope(&state, authenticated, &headers) {
+        Ok(scope) => scope,
+        Err(status) => return no_store(status.into_response()),
+    };
+    let Query(query) = match query {
+        Ok(query) => query,
+        Err(error) => return no_store(error.into_response()),
+    };
+    if let Err(error) = query.filter().validate() {
+        return no_store((StatusCode::BAD_REQUEST, error.to_string()).into_response());
+    }
+    no_store(
+        match state
+            .observability_cache
+            .ui_anomalies(state.ui_logs.clone(), scope, query)
+            .await
+        {
+            Ok(value) => Json(value).into_response(),
+            Err(_) => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "UI anomaly evidence unavailable",
+            )
+                .into_response(),
+        },
+    )
+}
+
 pub async fn api_otlp(
     State(state): State<Arc<AppState>>,
     Extension(authenticated): Extension<AuthenticatedProductRequest>,

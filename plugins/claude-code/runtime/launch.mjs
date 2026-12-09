@@ -1265,7 +1265,7 @@ async function bridge(child, tools, context, memory, broker, managed, moduleRead
             response: {
               subtype: "error",
               request_id: frame.request_id,
-              error: "Execution configuration is owned by Cowboy",
+              error: "Execution configuration is owned by Matrix",
             },
           });
           continue;
@@ -1749,7 +1749,7 @@ async function native(args) {
     bridge(child, tools, context, memory, broker, managed, modBridge.moduleReady).catch((error) => {
       process.stderr.write(
         (error.cowboyDiagnostic ??
-          "Cowboy Claude execution initialization or transport failed; local fallback is disabled") +
+          "Matrix Claude execution initialization or transport failed; local fallback is disabled") +
           "\n",
       );
       child.kill("SIGTERM");
@@ -1864,7 +1864,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   main(process.argv.slice(2)).catch((error) => {
     process.stderr.write(
       (error.cowboyDiagnostic ??
-        "Cowboy Claude execution binding failed; local fallback is disabled" +
+        "Matrix Claude execution binding failed; local fallback is disabled" +
           ` (${String(error?.message ?? error).slice(0, 500)})`) + "\n",
     );
     process.exitCode = 1;

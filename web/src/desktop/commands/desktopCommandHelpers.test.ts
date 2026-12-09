@@ -2,7 +2,7 @@ import { test } from "bun:test";
 import { strict as assert } from "node:assert";
 import { visibleRegionItems } from "./desktopCommandHelpers";
 
-test("sidebar navigation keeps DOM order without forcing row layout; other regions measure once", () => {
+test("[PERF-CI-07] sidebar navigation keeps DOM order without forcing row layout; other regions measure once", () => {
   let reads = 0;
   let offsets = 0;
   const rows = Array.from({ length: 524 }, (_, index) => ({

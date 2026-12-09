@@ -6,7 +6,7 @@ import { SurfaceScope } from "./surface/SurfaceProfile";
 import { classifySurface } from "./surface/profile";
 import { MobileSessionChoices, SessionContextPicker } from "./SessionContextPicker";
 
-test("mobile shows total selection count and pins an offscreen selected option without mounting all choices", () => {
+test("[PERF-CI-06] mobile shows total selection count and pins an offscreen selected option without mounting all choices", () => {
   const ids = Array.from({ length: 350 }, (_, index) => `session-${index}`);
   const value = [ids[349]!, ids[300]!];
   const html = renderToStaticMarkup(

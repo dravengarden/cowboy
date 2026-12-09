@@ -113,7 +113,7 @@ test("a failed Mermaid render does not leak its error art onto the page", () => 
   assert(mermaidSource.includes("document.getElementById(`d${id}`)?.remove()"));
 });
 
-test("a streaming Mermaid fence is not laid out until it closes", () => {
+test("[PERF-CI-13] a streaming Mermaid fence is not laid out until it closes", () => {
   // Every chunk of a half-written diagram is a different graph. Rendering it
   // live remounted the figure per chunk: spinner, a new layout, or a parse
   // failure, in a loop. The open fence streams as code instead, in the same

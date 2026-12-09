@@ -36,8 +36,8 @@ Every requirement below carries a stable ID and exactly one **track**:
 | Track | Gate / Tool | Blocking point (once ratified) |
 | --- | --- | --- |
 | `ci-count` | `just test-web` (Bun, no real layout engine) | Blocks commit / `just check-compact` |
-| `ci-static` | AST ratchet check (`tools/check-perf-antipatterns.ts`, TypeScript Compiler API) | Blocks commit / `just check-compact` |
-| `lab` | Isolated unprofiled Chromium run (`desktop-perf-profile --verdict`, separate from profiled attribution run) | Pre-release gate for hot-path UI changes; emits `pass` / `warn` / `fail` / `invalid` receipt |
+| `ci-static` | AST ratchet check (`tools/check-perf-antipatterns.ts`, ESTree TypeScript parser) | Blocks commit / `just check-compact` |
+| `lab` | Isolated unprofiled Chromium run (`desktop-perf-profile (default verdict pass)`, separate from profiled attribution run) | Pre-release gate for hot-path UI changes; emits `pass` / `warn` / `fail` / `invalid` receipt |
 | `device` | Physical iOS/iPadOS XCUITest + Instruments (`client-opentelemetry.md` §Physical iPhone acceptance) & macOS Safari/WebKit | Required for Mobile swipe/scroll/IME acceptance; Chromium CDP never substitutes for physical WebKit |
 | `prod` | Approved aggregate telemetry only (see §1.3) | Post-deploy observation & regression triage |
 
@@ -116,7 +116,7 @@ Changing measurements or profile shares never belong in this section.
 | ID | Invariant | Enforcing Test |
 | --- | --- | --- |
 | `PERF-CI-01` | Ordinary `activeId` switch (non-folded-child session) triggers `0` `buildSessionTree` rebuilds and re-renders `<= 2 / N` sidebar session rows (`N = 524`) | `web/src/sessionTree.test.ts`, `web/src/sessions/SessionListRows.test.ts` |
-| `PERF-CI-02` | Toggling Order mode (`O`), Move pick (`M`), or dragging across row boundaries triggers `0` React re-renders on unrelated sidebar rows (container `data-*` CSS + direct DOM drag transforms) | `web/src/sessions/SessionListRows.test.ts`, `web/src/useSortable.ts` |
+| `PERF-CI-02` | Toggling Order mode (`O`), Move pick (`M`), or dragging across row boundaries triggers `0` React re-renders on unrelated sidebar rows (container `data-*` CSS + direct DOM drag transforms) | `web/src/sessions/SessionListRows.test.ts` |
 | `PERF-CI-03` | Unrelated session status broadcast (`sessions` WS churn) triggers `0` unaffected folder-row re-renders and `0` unchanged session-row re-renders | `web/src/sessions/SessionListRows.test.ts` |
 | `PERF-CI-04` | Resting sidebar rows evaluate `0` `<SessionIdentityTooltip>` / card tooltip JSX factories while not hovered or focused | `web/src/ui/primitives/ContextDock.test.ts`, `web/src/ui/tooltip/LayerTTooltip.test.ts` |
 | `PERF-CI-05` | Top-level Cockpit Context Providers (`DesktopStageContext`, `DesktopAttentionContext`, `ShellActionContext`, `AgentsGroupContext`) preserve reference identity (`0` reference changes) when inputs are unchanged | `web/src/desktop/tiling/DesktopCockpitShell.test.ts`, `web/src/desktop/attention/useDesktopAttentionController.test.ts` |
@@ -136,7 +136,7 @@ Changing measurements or profile shares never belong in this section.
 
 ### 2.3 Static anti-pattern ratchet (`ci-static` — Phase 2)
 
-Implemented via a TypeScript Compiler API AST check (`tools/check-perf-antipatterns.ts`)
+Implemented via an ESTree TypeScript parser AST check (`tools/check-perf-antipatterns.ts`)
 using the same non-increasing baseline ratchet pattern as `tools/check-ui-boundaries.ts`
 across **all of `web/src/`** (with recorded baseline for existing offenders so
 nothing is missed by directory narrowing):
@@ -145,7 +145,7 @@ nothing is missed by directory narrowing):
 | --- | --- | --- |
 | `PERF-ST-01` | Ban layout-read APIs (`getBoundingClientRect`, `getClientRects`, `getComputedStyle`, `offsetTop/Left/Width/Height/Parent`, `clientWidth/Height`, `scrollTop/Height`, `innerText`, `focus`, `scrollIntoView`) inside `.sort()` / `.toSorted()` callbacks (including named comparator helpers in the same file) | Full `web/src/` AST check; baseline `0` |
 | `PERF-ST-02` | Ratchet CSS `transition`/`transitionProperty` animating `height`/`max-height` and new MUI `<Collapse>` usage inside scrolling/streaming surfaces | Full `web/src/` AST check with recorded non-increasing baseline for existing offenders (e.g. `App.tsx:304`, `AppTopBar.tsx:441`, `ComposerMobileCard.tsx`, `PlanDock.tsx`, `PendingPanelListContent.tsx`) |
-| `PERF-ST-03` | Enforce every `PERF-CI-*` row ID in §2.1–§2.2 matches an active (non-skipped, non-todo) test title, rejecting orphan IDs | `web/src/frontendPerformanceContracts.test.ts` (parsing row IDs from this spec) |
+| `PERF-ST-03` | Enforce every `PERF-CI-*` row ID in §2.1–§2.2 matches an active (non-skipped, non-todo) test title, rejecting orphan IDs | `tools/frontend-performance-contracts.test.ts` (parsing row IDs from this spec) |
 | `PERF-ST-04` | Every registered `PerformanceMonitor` operation has matching docs, Controller admission (`src/otlp.rs`), report support, and browser fixture | Existing `tools/frontend-performance-contract_test.ts` |
 
 ---
@@ -193,6 +193,12 @@ Lab receipts follow a versioned JSON schema (`cowboy.desktop-perf-budget/v1`,
 analogous to `cowboy.desktop-performance-ab/v1`) recording revision SHA, host
 `loadavg`/PSI pre+post, `SESSIONS`, trial arrays, and per-ID verdicts. Changing
 measurements live in receipts, never hardcoded in this normative spec.
+Run `just desktop-perf-profile` (five trials per scenario by default) or
+`bun tools/desktop-perf-profile.ts http://127.0.0.1:9222 /tmp/cowboy-desktop-perf --trials 1`
+for a non-authoritative smoke receipt. Add `--profile` for a separate attribution
+pass. The receipt reports PERF-LAB-09 and PERF-LAB-10 as unmeasured until their
+separate geometry and boot/growth workloads are integrated; the ten interactive
+scenarios supply PERF-LAB-01 through PERF-LAB-08.
 
 ---
 
@@ -223,7 +229,7 @@ Mobile, tablet, and Desktop WebKit remain `device`-only until admission expands.
 | `PERF-PROD-02` | `transcript.scrollback` (aggregate; split by source only after Controller admits `source` label on scrollback) | Clio `cowboy-frontend-performance-report` | `end p95 <= 400 ms`; `mount_wait p95 <= 100 ms` | `end p95 > 750 ms` or `mount_wait p95 > 300 ms` |
 | `PERF-PROD-03` | `prompt.long_input` (`>= 50 ms` Event Timing keydowns) | Clio `cowboy-frontend-performance-report` | Low count per active typing hour (bounded against baseline cohort) | Sustained spike above baseline cohort |
 | `PERF-PROD-04` | `transcript.scroll.viewport_restore` | Clio `<data-dir>/ui-logs` | Cached `p95 <= 150 ms`; `timed_out=true` rate `< 0.5%` | Any `timed_out=true` spike or `> 1,500 ms` restore |
-| `PERF-PROD-05` | `cowboy.client.long_tasks` (`> 500 ms` Blink) | VictoriaMetrics *(advisory until `engine` + `boot` labels and visible-session-hour denominator ship in Phase 2)* | Recurring `> 500 ms` Blink tasks `= 0` outside cold boot | Recurring `> 500 ms` Blink tasks -> P0 triage |
+| `PERF-PROD-05` | `cowboy.client.long_tasks` (`> 500 ms` Blink) | Local Clio `main_thread_stall` aggregates (VictoriaMetrics remains advisory) | Recurring `> 500 ms` Blink tasks `= 0` outside cold boot | Recurring `> 500 ms` Blink tasks -> P0 triage |
 
 ---
 
@@ -240,8 +246,9 @@ Mobile, tablet, and Desktop WebKit remain `device`-only until admission expands.
   - `prod`: triggers triage and requires a new `ci-count` or `lab` regression
     test when root-caused.
 - **Waivers**: Stored in `web/perf-waivers.json` (`{ rule_id, scope, reason,
-  owner, expires }`), read by `tools/check-perf-antipatterns.ts` and
-  `web/src/frontendPerformanceContracts.test.ts`. Expired entries fail CI.
+  owner, expires }`), read by `tools/check-perf-antipatterns.ts`. Expired or
+  unused entries fail CI; each scope consumes one occurrence (no PERF-ST-01
+  waivers).
 - **Controller/Web skew for new `PerformanceMonitor` operations**: Any new
   operation (such as future `sidebar.action` or `panel.open`) MUST specify its
   milestones and closed labels in `docs/client-opentelemetry.md`, register its
@@ -254,5 +261,5 @@ Mobile, tablet, and Desktop WebKit remain `device`-only until admission expands.
 | Phase | Scope | Exit Criteria |
 | --- | --- | --- |
 | **Phase 1 (Ratified 2026-12-09)** | Opus Max design review resolved across Columbus `conventions/performance.md` and Cowboy `docs/frontend-performance-budgets.md`; Clio auto-rotation & zero-overhead collection contract codified; owner signed off and routed into `AGENTS.md` / `web/AGENTS.md` and `.agents/skills/frontend-performance`. | Complete (`just docs-index-check` green in both repos). |
-| **Phase 2 (Automated Enforcement & Clean Lab)** | 1) Parameterize `desktopPerfBrowserFixture.tsx` (`?sessions=250` for A/B, `?sessions=500` for profile);<br>2) Add unprofiled verdict pass + pre/post `loadavg`/PSI noise check + `cowboy.desktop-perf-budget/v1` receipt + 4 new scenarios (`10` total: `sidebar-nav`, `sidebar-menu`, `sidebar-drag`, `restore-deadlock`) + pre-warmed vs network `switch` cohorts;<br>3) Add AST `tools/check-perf-antipatterns.ts` + `web/src/frontendPerformanceContracts.test.ts` + `web/perf-waivers.json`;<br>4) Add closed `engine` + `boot` labels to `cowboy.client.long_tasks` so `PERF-PROD-05` becomes enforceable;<br>5) Record clean-host 500-session `K=5` baseline receipt and lock calibrated Hard Fail bounds. | `just check-compact` green; clean-host 10-scenario 500-session receipt committed/archived. |
+| **Phase 2 (Automated Enforcement & Clean Lab)** | 1) Parameterize `desktopPerfBrowserFixture.tsx` (`?sessions=250` for A/B, `?sessions=500` for profile);<br>2) Add unprofiled verdict pass + pre/post `loadavg`/PSI noise check + `cowboy.desktop-perf-budget/v1` receipt + 4 new scenarios (`10` total: `sidebar-nav`, `sidebar-menu`, `sidebar-drag`, `restore-deadlock`) + pre-warmed vs network `switch` cohorts;<br>3) Add AST `tools/check-perf-antipatterns.ts` + `tools/frontend-performance-contracts.test.ts` + `web/perf-waivers.json`;<br>4) Add closed `engine` + `boot` labels to `cowboy.client.long_tasks` so `PERF-PROD-05` becomes enforceable;<br>5) Record clean-host 500-session `K=5` baseline receipt and lock calibrated Hard Fail bounds. | `just check-compact` green; clean-host 10-scenario 500-session receipt committed/archived. |
 | **Phase 3 (Close Target Gaps — Architecture Priority)** | Ordered per Opus Max review (do **not** JS-virtualize `SessionList` — switches already invalidate `<= 2/524` rows, keyboard nav relies on DOM order, and offscreen rows use `content-visibility: auto`):<br>1) Eliminate residual top-level Context propagation on `switch` (`DesktopWorkspaceContext` / `KeyScope`);<br>2) Eliminate modal `focus()` / `getClientRects()` cost in `new-from`;<br>3) Migrate hot Transcript and `NewSessionForm` per-row Emotion `sx` styling to static container rules / `styled()`. | Clean-host unprofiled 500-session receipt meets `switch` `first_screen <= 75 ms` and `new-from` `openMs <= 200 ms`; 7-day production cohort meets `PERF-PROD-01..05` error budgets. |

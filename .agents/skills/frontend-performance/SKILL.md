@@ -1,6 +1,6 @@
 ---
 name: frontend-performance
-description: Continuously audit, reproduce, optimize, and guard Matrix/Cowboy frontend performance using Hawk's auto-rotated Clio aggregate reports, VictoriaMetrics/UI logs, isolated Lab profiling, and deterministic CI count gates.
+description: Continuously audit, reproduce, optimize, and guard Matrix/Cowboy frontend performance using Hawk's auto-rotated Clio aggregate reports and UI anomalies, isolated Lab profiling, and deterministic CI count gates.
 ---
 
 # Matrix continuous frontend performance optimization
@@ -31,18 +31,25 @@ executing a scheduled performance review:
     (14d / 8 MiB segment / 64 MiB zstd).
   - Active timers: `matrix-frontend-performance-daily.timer` and
     `matrix-frontend-performance-observe.timer`.
-- Read the last 7 closed UTC daily Clio reports from
-  `/var/lib/matrix-frontend-performance/YYYY-MM-DD.jsonl` (or via
-  `/etc/matrix/frontend-performance-clio.json`) and checkpoint receipts. Never
-  feed raw per-page OTLP records or principal hashes into model context.
-- Compare identical `(engine, platform, surface, milestone, source, outcome)`
-  cohorts only. Require a complete local query, `>= 20` samples, and `>= 80%`
-  observed delivery coverage before claiming a percentile. Never merge Blink
-  and WebKit series; record unknown tails separately from observed loss.
-- Cross-check bounded Clio queries on `/var/lib/matrix/ui-logs` for
-  `transcript.scroll.viewport_restore` (timeouts, `offset_fallback`),
-  `transcript.scroll.gesture`, and `network.load.bootstrap`, plus VictoriaMetrics
-  `cowboy.client.long_tasks` for recurring `> 250 ms` / `> 500 ms` stalls.
+- Read the bounded local diagnostics with Matrix MCP (operator only):
+  - `matrix.control.read("diagnostics.observability_overview", { query: { window: "7d" } })`
+  - `matrix.control.read("diagnostics.ui_anomalies", { query: { window: "24h", domain: "transcript", limit: 30 } })`
+  - Narrow the overview by `surface` and `engine`, or request trends explicitly.
+    Use the same query envelope for a code/level/trace-ID anomaly filter.
+  - Check `diagnostics.incidents` and `diagnostics.logs` for related runtime faults.
+  - Historical closed daily reports remain in
+    `/var/lib/matrix-frontend-performance/YYYY-MM-DD.jsonl`.
+    Never feed raw per-page OTLP records or principal hashes into model context.
+- Compare identical `(operation, engine, platform, surface, milestone, build, source, outcome)`
+  cohorts only. Require `coverage_status: "valid"`, `truncated: false`,
+  `sample_count >= 20` and `delivery_ratio >= 0.8` before interpreting a percentile.
+  Never merge Blink and WebKit series; record unknown tails separately from
+  observed loss. Treat insufficient/incomplete/observed verdicts honestly.
+- Cross-check UI anomaly coverage/retention and viewport restore timeout or
+  offset fallback, scroll, delivery and network diagnostics. Use the local
+  `main_thread_stall` active cohort for recurring >500 ms observed stalls;
+  do not infer a per-session-hour rate without that denominator.
+
 
 ### 2. Isolate & attribute (clean Lab, never signed-in production)
 - Never profile against a signed-in production browser profile.
@@ -83,7 +90,7 @@ executing a scheduled performance review:
 - Ship following the repo's release procedure (web-only fixes activate
   `cowboy-web-release` without restarting Controller; new `PerformanceMonitor`
   operations must ship Controller admission before Web emission).
-- Verify matching post-deploy field cohorts in Clio reports and VictoriaMetrics
+- Verify matching post-deploy field cohorts in the Clio diagnostics and daily reports
   over the following 1–7 days.
 - Ratchet `ci-count` / `ci-static` baselines downward once verified; tighten
   wall-clock `lab` budgets only from clean-host `K >= 5` trial distributions

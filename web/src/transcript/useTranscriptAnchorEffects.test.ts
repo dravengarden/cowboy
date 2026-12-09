@@ -146,7 +146,7 @@ function fixture(anchorKey = "20", reachedStart = true, scrollOffset = -600) {
   };
 }
 
-test("hydrated missing anchor settles at a clamped detached offset and saves a fresh row", () => {
+test("[PERF-CI-12] hydrated missing anchor settles at a clamped detached offset and saves a fresh row", () => {
   for (const [key, reachedStart] of [
     ["20", true],
     ["35", false],
@@ -171,7 +171,7 @@ test("hydrated missing anchor settles at a clamped detached offset and saves a f
   }
 });
 
-test("older anchor seeks at most one page per cursor and two pages total", () => {
+test("[PERF-CI-12] older anchor seeks at most one page per cursor and two pages total", () => {
   const f = fixture("1", false);
   try {
     f.frame();
@@ -192,7 +192,7 @@ test("older anchor seeks at most one page per cursor and two pages total", () =>
   }
 });
 
-test("slow seek reveals settled offset at wall clock budget even with active loader", () => {
+test("[PERF-CI-12] slow seek reveals settled offset at wall clock budget even with active loader", () => {
   const f = fixture("1", false);
   try {
     for (let i = 0; i < 4; i++) f.frame();
@@ -207,7 +207,7 @@ test("slow seek reveals settled offset at wall clock budget even with active loa
   }
 });
 
-test("watchdog reveals transcript with no animation frames and reports once", () => {
+test("[PERF-CI-12] watchdog reveals transcript with no animation frames and reports once", () => {
   const f = fixture();
   try {
     f.expire();
@@ -261,7 +261,7 @@ test("a page that mounts the saved anchor converges to the anchor instead of fal
   }
 });
 
-test("watchdog preserves settled geometry if the frame clock stalls during seek", () => {
+test("[PERF-CI-12] watchdog preserves settled geometry if the frame clock stalls during seek", () => {
   const f = fixture("1", false);
   try {
     for (let i = 0; i < 4; i++) f.frame();
@@ -302,7 +302,7 @@ test("a failed seek cursor is not requested again within the same restore", () =
   }
 });
 
-test("desktop live append defers geometry, but detached history prepend recovers synchronously once", () => {
+test("[PERF-CI-10] desktop live append defers geometry, but detached history prepend recovers synchronously once", () => {
   const ref = <T>(current: T) => ({ current });
   let heightReads = 0;
   let clientReads = 0;

@@ -106,7 +106,7 @@ class PreDispatchRefusal extends ToolError {}
 
 /** Fixed Cowboy-authored advisory note appended once per root turn on wrap-up hint. */
 export const WRAP_UP_NOTE =
-  "[Cowboy note: the owner asked you to wrap up your current step briefly so they can follow up next.]";
+  "[Matrix note: the owner asked you to wrap up your current step briefly so they can follow up next.]";
 
 /** The process id prefix of readiness probes (diagnostic only: the worker
  * authorizes the probe from its own state, never from this id). */
@@ -133,9 +133,12 @@ const WORKER_DEFINITIVE_REFUSAL_MESSAGES = new Set([
   "the execution ledger cannot be written; the change was refused",
   "that process belongs to the worker; request refused",
   "no Cowboy turn is running; the process mutation was refused",
+  "no Matrix turn is running; the process mutation was refused",
   "no Cowboy turn is running; the filesystem change was refused",
+  "no Matrix turn is running; the filesystem change was refused",
   "the turn was cancelled or ended; process start refused",
   "no Cowboy turn is running; process start refused",
+  "no Matrix turn is running; process start refused",
 ]);
 
 function workerNotAdmitted(error) {
@@ -414,11 +417,11 @@ export class Facade {
     if (this.extensions?.supportsBackgroundCommands?.() === true) {
       const run = base.find((tool) => tool.name === "RunCommand");
       if (run?.inputSchema?.properties) {
-        run.description = `${run.description} Set background:true to run asynchronously across turns on the workspace Machine (timeout_seconds up to 14400; Cowboy delivers a [Cowboy] completion notice when it exits, and RunCommand(command_id)/StopCommand(command_id) inspect or stop it).`;
+        run.description = `${run.description} Set background:true to run asynchronously across turns on the workspace Machine (timeout_seconds up to 14400; Matrix delivers a [Matrix] completion notice when it exits, and RunCommand(command_id)/StopCommand(command_id) inspect or stop it).`;
         run.inputSchema.properties.background = {
           type: "boolean",
           description:
-            "Run asynchronously across turns on the workspace Machine; Cowboy delivers a [Cowboy] completion notice when it exits (cannot be combined with command_id or wait_seconds)",
+            "Run asynchronously across turns on the workspace Machine; Matrix delivers a [Matrix] completion notice when it exits (cannot be combined with command_id or wait_seconds)",
         };
         if (run.inputSchema.properties.timeout_seconds) {
           run.inputSchema.properties.timeout_seconds.maximum = 14_400;
@@ -429,7 +432,7 @@ export class Facade {
       const sub = base.find((tool) => tool.name === "Subagent");
       const worktrees = this.extensions?.supportsSubagentWorktrees?.() === true;
       if (sub?.inputSchema?.properties) {
-        sub.description = `${sub.description}${worktrees ? " Set workspace:'share' or 'branch' for an isolated worktree subagent; combine with background:true to run asynchronously across turns with a [Cowboy] completion notice." : ""}`;
+        sub.description = `${sub.description}${worktrees ? " Set workspace:'share' or 'branch' for an isolated worktree subagent; combine with background:true to run asynchronously across turns with a [Matrix] completion notice." : ""}`;
         sub.inputSchema.properties.workspace = {
           type: "string",
           enum: worktrees ? ["inherit", "share", "branch"] : ["inherit"],
@@ -441,7 +444,7 @@ export class Facade {
           sub.inputSchema.properties.background = {
             type: "boolean",
             description:
-              "Run across turns in a Target Git worktree; Cowboy delivers a completion notice.",
+              "Run across turns in a Target Git worktree; Matrix delivers a completion notice.",
           };
         }
       }
@@ -465,7 +468,7 @@ export class Facade {
         send.inputSchema.properties.background = {
           type: "boolean",
           description:
-            "For durable subagents: return immediately and deliver a [Cowboy] completion notice when it finishes",
+            "For durable subagents: return immediately and deliver a [Matrix] completion notice when it finishes",
         };
       }
     }
@@ -1519,7 +1522,7 @@ ${WRAP_UP_NOTE}`,
     }
     const session = sessionId === undefined ? undefined : this.session(sessionId);
     const turn = session?.turn;
-    if (!turn) return failure("No Cowboy turn is active, so workspace tools are unavailable.");
+    if (!turn) return failure("No Matrix turn is active, so workspace tools are unavailable.");
     const priorUncertain = this.turnUncertain(turn);
     if (priorUncertain) {
       return failure(`The turn ended: an earlier ${priorUncertain} has an unknown outcome.`);
@@ -1531,7 +1534,7 @@ ${WRAP_UP_NOTE}`,
     // the owner approves the exact payload that executes.
     const execArgs = structuredClone(args);
     if (this.managed && !MANAGED_FACADE_TOOLS.includes(name)) {
-      return failure(`${String(name)} is not available in a read-only Cowboy managed call.`);
+      return failure(`${String(name)} is not available in a read-only Matrix managed call.`);
     }
     const handlers = {
       ReadFile: () => this.readFile(session, execArgs, turn),
@@ -1728,7 +1731,7 @@ ${WRAP_UP_NOTE}`,
     if (this.closing) throw new ToolError("Antigravity proxy is shutting down");
     if (signal?.aborted) return failure("The tool request was cancelled.");
     if (session.turn !== turn) {
-      return failure("No Cowboy turn is active, so workspace tools are unavailable.");
+      return failure("No Matrix turn is active, so workspace tools are unavailable.");
     }
     const postAuthUncertain = this.turnUncertain(turn);
     if (postAuthUncertain) {
@@ -1775,13 +1778,15 @@ ${WRAP_UP_NOTE}`,
           await this.connection.call(UNCERTAIN_REPORT, uncertainParams).catch(() => {});
           this.onUncertain(sessionId, error.method);
           return failure(
-            `outcome unknown: the connection to the workspace Machine was lost after ${error.method} may have been applied. Cowboy ends this turn; do not retry.`,
+            `outcome unknown: the connection to the workspace Machine was lost after ${error.method} may have been applied. Matrix ends this turn; do not retry.`,
           );
         }
         if (error instanceof ToolError) return failure(error.message);
         if (lost(error))
           return failure("The workspace Machine is unreachable; nothing was changed.");
-        return failure(`The workspace Machine refused the request: ${remoteMessage(error)}`);
+        return failure(
+          `The workspace Machine refused the request: ${remoteMessage(error).replace(/^no Cowboy turn is running;/, "no Matrix turn is running;")}`,
+        );
       }
     };
     const trackedSelf =
@@ -3897,7 +3902,7 @@ ${WRAP_UP_NOTE}`,
     );
     const { command_id: cmdId, status } = data;
     const deadline = data.deadline_ms !== undefined ? ` deadline_ms=${data.deadline_ms}` : "";
-    return `Started background command ${cmdId} (status=${status}${deadline}). Cowboy will deliver a [Cowboy] completion notice when it exits; you may end your turn or inspect/stop it with RunCommand/StopCommand.`;
+    return `Started background command ${cmdId} (status=${status}${deadline}). Matrix will deliver a [Matrix] completion notice when it exits; you may end your turn or inspect/stop it with RunCommand/StopCommand.`;
   }
 
   async stopCommand(session, turn, { command_id: id }, { decision, signal } = {}) {
@@ -4290,8 +4295,8 @@ export function renderSubagent(id, outcome) {
     case "running":
       if (outcome.durable) {
         return outcome.background
-          ? `Durable subagent ${id} is running in the background${outcome.workspaceCwd ? ` (${outcome.workspaceCwd})` : ""}. Cowboy will deliver a [Cowboy] completion notice when it finishes; use Subagent(subagent_id="${id}") to check status, StopSubagent to stop it, or ManageSubagents(kill) to terminate it.`
-          : `Durable subagent ${id} is still running${outcome.workspaceCwd ? ` (${outcome.workspaceCwd})` : ""}. Call Subagent with subagent_id "${id}" (and no prompt) to keep waiting, or end your turn to receive a [Cowboy] completion notice.`;
+          ? `Durable subagent ${id} is running in the background${outcome.workspaceCwd ? ` (${outcome.workspaceCwd})` : ""}. Matrix will deliver a [Matrix] completion notice when it finishes; use Subagent(subagent_id="${id}") to check status, StopSubagent to stop it, or ManageSubagents(kill) to terminate it.`
+          : `Durable subagent ${id} is still running${outcome.workspaceCwd ? ` (${outcome.workspaceCwd})` : ""}. Call Subagent with subagent_id "${id}" (and no prompt) to keep waiting, or end your turn to receive a [Matrix] completion notice.`;
       }
       return `Subagent ${id} is still running. Call Subagent with subagent_id "${id}" (and no prompt) to keep waiting, or StopSubagent to stop it. It is stopped when your turn ends.`;
     case "completed":

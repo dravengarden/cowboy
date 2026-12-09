@@ -472,7 +472,7 @@ test("native launch attaches Cowboy, direct Matrix recall/observe and stdio MCP,
     "repo-claude",
     "user-codex",
     "user-claude",
-    "<cowboy_extensions>",
+    "<matrix_extensions>",
     "Call Codex with codex.",
     "with read_file",
   ])
@@ -494,7 +494,7 @@ test("native launch attaches Cowboy, direct Matrix recall/observe and stdio MCP,
   const received = await f.waitFor((frame) => frame.params?.update?._meta?.receivedPrompt);
   assert.match(
     received.params.update._meta.receivedPrompt[0].text,
-    /<cowboy_memory_context>\s*Fixture memory recalled\./,
+    /<matrix_memory_context>\s*Fixture memory recalled\./,
   );
   assert.equal(statSync(join(f.home, ".cache/cowboy-memory/sess-memory")).mode & 0o777, 0o700);
   for (
@@ -664,7 +664,7 @@ test("native executor skips ambient MCP and recall but retains bindings, Zion to
     "<skills>",
     "owner-skill: Owner skill.",
     "repo-skill: Repository skill.",
-    "<cowboy_extensions>",
+    "<matrix_extensions>",
     "mcp_matrix_<tool>",
     EXECUTOR_ROLE_PROMPT,
   ]) {
@@ -710,7 +710,7 @@ test("native executor always has its role guidance, even without control plane o
   const initialized = await f.call("initialize", { protocolVersion: 1 });
   assert.equal(initialized.error, undefined);
   const opened = await f.call("session/new", { cwd: f.cwd, mcpServers: [] });
-  const guidance = `<cowboy_extensions>\n${EXECUTOR_ROLE_PROMPT}\n</cowboy_extensions>`;
+  const guidance = `<matrix_extensions>\n${EXECUTOR_ROLE_PROMPT}\n</matrix_extensions>`;
   assert.equal(opened.result.seen._meta.antigravity.systemPrompt.append, guidance);
   assert.deepEqual(opened.result.seen.mcpServers, []);
   assert.equal(await f.close(), 0);

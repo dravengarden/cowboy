@@ -107,7 +107,7 @@ export function delegationProfile(args) {
   );
   if (flags.length === 0) return undefined;
   if (flags.length !== 1 || flags[0] !== DELEGATION_PROFILE_FLAG) {
-    throw new Error("Unsupported or duplicate Cowboy delegation profile");
+    throw new Error("Unsupported or duplicate Matrix delegation profile");
   }
   return "executor-v1";
 }
@@ -371,7 +371,7 @@ export async function checkPolicy(home, paths, mode) {
   const gate = JSON.parse(hooksBytes.toString("utf8"))?.["cowboy-facade-gate"];
   const hook = gate?.PreToolUse?.[0]?.hooks?.[0];
   if (gate?.PreToolUse?.[0]?.matcher !== "*" || hook?.command !== "agy-hook") {
-    throw new Error("the PreToolUse gate is not Cowboy's");
+    throw new Error("the PreToolUse gate is not Matrix's");
   }
   const settingsBytes = await readFile(paths.settings);
   JSON.parse(settingsBytes.toString("utf8"));
@@ -596,11 +596,11 @@ export function extensionGuidance(extensions, { executor = false } = {}) {
   const calls = executor ? EXECUTOR_ROLE_PROMPT : callGuidance(extensions?.guidance);
   if (!notes && !calls && !extensions?.tools().length) return "";
   return [
-    "<cowboy_extensions>",
+    "<matrix_extensions>",
     "Matrix control-plane MCP, the folder's MCP servers and memory are tools of the `matrix` MCP server here (mcp_matrix_<tool>).",
     calls,
     notes,
-    "</cowboy_extensions>",
+    "</matrix_extensions>",
   ]
     .filter(Boolean)
     .join("\n");

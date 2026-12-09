@@ -12,6 +12,11 @@ export interface PerformanceOperationDefinition {
 
 /** Versioned product measurements. Milestones describe application work. */
 export const performanceOperations = {
+  "main_thread_stall": {
+    metric: "cowboy.client.performance.main_thread_stall.duration",
+    label: "Main-thread stall",
+    milestones: { boot: "boot", active: "active" },
+  },
   "session.switch": {
     metric: "cowboy.client.performance.session_switch.duration",
     label: "Session switch",
@@ -192,4 +197,32 @@ export function createPerformanceMonitor(now = () => performance.now()): Buffere
       return batch;
     },
   };
+}
+
+export const MAIN_THREAD_STALL_THRESHOLD_MS = 50;
+const MAIN_THREAD_STALL_BOOT_MS = 10_000;
+
+export function recordMainThreadStall(monitor: PerformanceMonitor, startedMs: number, durationMs: number): void {
+  if (!Number.isFinite(startedMs) || !Number.isFinite(durationMs) || durationMs < MAIN_THREAD_STALL_THRESHOLD_MS) return;
+  const handle = monitor.begin("main_thread_stall", "desktop");
+  if (!handle) return;
+  monitor.mark(handle, startedMs < MAIN_THREAD_STALL_BOOT_MS ? "boot" : "active", durationMs);
+  monitor.end(handle, "completed", durationMs);
+}
+
+/** Keep legacy counters/durations for exactly the observations that the
+ * currently admitted local collector did not own. The fallback timer and
+ * browser entry observer use this same routing decision. */
+export function routeObservedStalls(
+  entries: readonly { startTime: number; duration: number }[],
+  record: (startedMs: number, durationMs: number) => boolean,
+  legacy: (name: "long_task_count" | "long_task_duration_ms", value: number) => void,
+): void {
+  let count = 0;
+  for (const entry of entries) {
+    if (record(entry.startTime, entry.duration)) continue;
+    count++;
+    legacy("long_task_duration_ms", entry.duration);
+  }
+  if (count > 0) legacy("long_task_count", count);
 }

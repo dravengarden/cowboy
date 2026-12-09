@@ -14,7 +14,7 @@ import type { SessionMeta } from "./protocol";
 
 const offsets = Array.from({ length: 351 }, (_, index) => index * 56);
 
-test("350 session rows mount a bounded initial window and preserve a distant tab stop", () => {
+test("[PERF-CI-06] 350 session rows mount a bounded initial window and preserve a distant tab stop", () => {
   const sessions: SessionMeta[] = Array.from({ length: 350 }, (_, index) => ({
     id: `s-${index}`,
     title: `Session ${index}`,
@@ -70,7 +70,7 @@ test("scrolling a long list changes the window, retaining a focused row as a dis
   assert.equal((html.match(/role="option"/g) ?? []).length, scrolled.length);
 });
 
-test("logical cursor traverses unmounted rows and skips disabled targets", () => {
+test("[PERF-CI-06] logical cursor traverses unmounted rows and skips disabled targets", () => {
   const targets = Array.from({ length: 350 }, (_, i) => i).filter((i) => i !== 25);
   assert.equal(pickerMotionIndex(targets, 24, 1), 26);
   assert.equal(pickerMotionIndex(targets, 0, 349), 349);

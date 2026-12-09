@@ -16,9 +16,11 @@ function Directory({ data }: { data: SkillDirectory }) {
             <Chip label={skill.config_group} size="small" />
             <Chip
               label={
-                skill.config_group === "review" && data.routing_source.review === "legacy_tools"
-                  ? "Legacy Tools"
-                  : "Skills config"
+                skill.id === "perf"
+                  ? "Read-only built-in"
+                  : skill.config_group === "review" && data.routing_source.review === "legacy_tools"
+                    ? "Legacy Tools"
+                    : "Skills config"
               }
               size="small"
             />
@@ -92,8 +94,8 @@ export function CowboyIntegrationSettings() {
   return (
     <Stack spacing={2}>
       <Typography color="text.secondary">
-        Invoke a skill explicitly with /cowboy:&lt;skill&gt;. Config sets defaults and priority
-        policies; your explicit prompt always wins.
+        Invoke a skill explicitly with /matrix:&lt;skill&gt;. Legacy /cowboy:&lt;skill&gt; aliases
+        still work. Config sets defaults and priority policies; your explicit prompt always wins.
       </Typography>
       {error && <Alert severity="error">{error}</Alert>}
       {!data ? (

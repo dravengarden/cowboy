@@ -55,7 +55,7 @@ test("history pages notify canonical subscribers once with both events and curso
   }
 });
 
-test("detached viewport does not observe backfill rows", () => {
+test("[PERF-CI-11] detached viewport does not observe backfill rows", () => {
   assert.match(source("./transcript/useTranscriptHistoryPaging.ts"), /needsViewportBackfillObserver =\s*managesScrollHistory && refs\.followingLive/);
 });
 

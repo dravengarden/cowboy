@@ -52,6 +52,8 @@
     "api_new_session": "sessions.create",
     "api_observability_batch": "exception:streams \u2014 telemetry ingestion remains collector/browser-owned; MCP consumes bounded diagnostics.",
     "api_observability_incidents": "diagnostics.incidents",
+    "api_observability_overview": "diagnostics.observability_overview",
+    "api_observability_ui_anomalies": "diagnostics.ui_anomalies",
     "api_otlp": "exception:streams \u2014 telemetry ingestion remains collector/browser-owned; MCP consumes bounded diagnostics.",
     "api_plugin_call": "plugins.call",
     "api_plugin_catalog_refresh": "exception:host \u2014 catalog publication refresh belongs to signed release/Operator CLI; discovery reads the live catalog.",

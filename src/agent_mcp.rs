@@ -469,7 +469,7 @@ async fn handle_request(
 
 async fn call_tool(params: &Value, enabled: bool, actions: bool) -> Result<Value, (i64, String)> {
     if !enabled {
-        return Err((-32602, "Cowboy agent tools are unavailable here; use them in a live Cowboy session with its advertised tools/list".into()));
+        return Err((-32602, "Matrix agent tools are unavailable here; use them in a live Matrix session with its advertised tools/list".into()));
     }
     let name = params
         .get("name")

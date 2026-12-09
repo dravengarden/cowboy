@@ -413,7 +413,7 @@ export const WRITABLE_SUBAGENT_TOOLS = Object.freeze([
 export const SWARM_TOOL = Object.freeze({
   name: "Swarm",
   description:
-    "Manage a Cowboy-hosted multi-agent Swarm: 'status', 'models', 'add' (spawn workers with brief, workspace inherit/share/branch, optional n/tasks/model/fork/channel), 'model' (switch waiting worker or self), 'kill', 'stop', 'resume', 'title', 'plan', 'close'.",
+    "Manage a Matrix-hosted multi-agent Swarm: 'status', 'models', 'add' (spawn workers with brief, workspace inherit/share/branch, optional n/tasks/model/fork/channel), 'model' (switch waiting worker or self), 'kill', 'stop', 'resume', 'title', 'plan', 'close'.",
   inputSchema: {
     type: "object",
     properties: {
@@ -479,7 +479,7 @@ export const SWARM_TOOL_NAMES = Object.freeze(["Swarm", "SwarmBoard"]);
 export const RUN_WORKFLOW_TOOL = Object.freeze({
   name: "RunWorkflow",
   description:
-    "Run a Python workflow script on the workspace Machine with `agent`, `parallel`, `pipeline`, `phase`, `log`, `trajectory`, and `call_tool` primitives. Provide exactly one of Script or ScriptPath. Set WaitMsBeforeAsync (0..10000) to wait synchronously for fast scripts; longer runs continue in the background and deliver a [Cowboy] completion notice.",
+    "Run a Python workflow script on the workspace Machine with `agent`, `parallel`, `pipeline`, `phase`, `log`, `trajectory`, and `call_tool` primitives. Provide exactly one of Script or ScriptPath. Set WaitMsBeforeAsync (0..10000) to wait synchronously for fast scripts; longer runs continue in the background and deliver a [Matrix] completion notice.",
   inputSchema: {
     type: "object",
     properties: {

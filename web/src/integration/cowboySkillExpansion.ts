@@ -2,16 +2,20 @@ import type { AvailableCommand } from "../protocol";
 
 export const COWBOY_SKILL_COMMANDS: AvailableCommand[] = [
   {
-    name: "cowboy:review",
+    name: "matrix:review",
     description: "Scoped code review, design review, or read-only analysis with Matrix.",
   },
   {
-    name: "cowboy:prepare-delegation",
+    name: "matrix:prepare-delegation",
     description: "Prepare a decision-complete, orthogonal delegation plan.",
   },
   {
-    name: "cowboy:dispatch-plan",
+    name: "matrix:dispatch-plan",
     description: "Execute an approved plan with durable isolated Matrix delegation.",
+  },
+  {
+    name: "matrix:perf",
+    description: "Diagnose and fix Matrix performance regressions with measured evidence.",
   },
 ];
 
@@ -21,7 +25,12 @@ export function mergeCowboySkillCommands(commands: AvailableCommand[]): Availabl
   const cached = mergedCommands.get(commands);
   if (cached) return cached;
   const merged = [
-    ...commands,
+    ...commands.filter(
+      (command) =>
+        !COWBOY_SKILL_COMMANDS.some(
+          (skill) => command.name === skill.name.replace("matrix:", "cowboy:"),
+        ),
+    ),
     ...COWBOY_SKILL_COMMANDS.filter(
       (skill) => !commands.some((command) => command.name === skill.name),
     ),
@@ -31,8 +40,8 @@ export function mergeCowboySkillCommands(commands: AvailableCommand[]): Availabl
 }
 
 export function cowboySkillCommand(text: string): RegExpExecArray | null {
-  const match = /^\s*\/cowboy:([\w-]+)(?=\s|$)/u.exec(text);
-  return match && COWBOY_SKILL_COMMANDS.some((skill) => skill.name === `cowboy:${match[1]}`)
+  const match = /^\s*\/(?:matrix|cowboy):([\w-]+)(?=\s|$)/u.exec(text);
+  return match && COWBOY_SKILL_COMMANDS.some((skill) => skill.name === `matrix:${match[1]}`)
     ? match
     : null;
 }

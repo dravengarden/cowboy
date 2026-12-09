@@ -11,6 +11,7 @@ instrumenting it. Use the same semantics on Desktop and Mobile.
 
 | Operation | Boundary and milestones | Browser fixture |
 | --- | --- | --- |
+| `main_thread_stall` | Observed long task (or visible late timer fallback); measured stall duration in `boot` (first 10s since navigation) or `active`, and `end`. Uses the local-only pilot only with the live `main_thread_stall_v1` capability. | `desktop-viewport` |
 | `session.switch` | Accepted selection through transcript shell and first usable history commit. Records `shell`, `first_screen` when rows commit, `history` and `end`. | `desktop-viewport`, `mobile-session-switch` |
 | `transcript.scrollback` | Accepted older-page load through existing DOM-progress wait. Records fetch/decode/apply as `page`, DOM progress after application as `mount_wait`, and total as `end`. | `desktop-viewport`, `mobile-session-switch` |
 | `prompt.input` | A sampled trusted edit until the next animation-frame callback. Marks `typing_frame` or `ime_frame` and retains total `end`. | `desktop-performance-ab` |
@@ -41,6 +42,19 @@ cached bundles stay inert. The Controller independently rejects all other
 populations and pilot payloads without the delivery schema. The browser
 stops capture on a 403. Mobile, tablet and non-Blink Desktop remain off.
 Browsers without idle scheduling keep the no-op port.
+
+The authenticated status additionally advertises
+`frontend_performance_capabilities: ["main_thread_stall_v1"]`. A new Web
+bundle requires both that capability and the verified live Desktop Blink
+pilot admission before recording stalls locally. When the capability is
+absent (including a Controller rollback), the existing legacy long-task
+counter/duration export stays enabled. A refusal of the stall request
+restores legacy reporting without disabling the other pilot operations.
+The phase is the observed task's start time, not the observer callback time.
+Boot stalls before live admission are not retroactively assigned to a
+principal. The stall collector uses the same memory, idle and delta
+contracts with an independent transport; it never adds another long-task
+observer or sends local evidence in the ordinary telemetry beacon.
 
 Disable the master switch in the Service configuration to stop new
 admission without a restart. If reverting to a release that predates a key,
@@ -80,6 +94,72 @@ and Controller health. Keep raw log results, page identities, sequences,
 principal hashes and OTLP payloads on Hawk. Loopback
 `/metrics` carries only three allow-listed unlabeled health counters for
 the pilot (accepted, refused, error).
+
+### Operator Clio diagnostics
+
+`GET /api/observability/overview` and
+`GET /api/observability/ui-anomalies` (both no-store, authenticated
+ProductOperator or AdminOperator) read bounded projections instead of
+exporter series. The corresponding Matrix MCP read operations are
+`diagnostics.observability_overview` and `diagnostics.ui_anomalies`,
+with parameters under `{ query: { window: "24h" } }`. Windows are
+`1h`, `24h` (default), and `7d`, rolling on the observed-time clock.
+The overview accepts `surface`, `engine`, `include_trends`, and
+rate-limited `refresh`. Cache keys include the principal scope and window;
+surface/engine filters are applied to the same unfiltered snapshot. Closed
+hours cache compact per-sequence sub-histograms. Partial leading and
+active UTC hours are read live, and rolling trend buckets merge without
+counting entire days outside the window. Retries across hours are counted
+once. The response omits trend arrays unless requested and reports omitted
+rows, truncation, retention and query issues.
+
+The `cowboy.observability.overview/v1` projection has these bounded fields:
+
+- `slo_rows` (max 24): closed labels, `sample_count`, `delivery_ratio`,
+  observed delivery counters, `coverage_status`, `budget_status`,
+  `p50_upper_ms`, `p95_upper_ms`, `p99_upper_ms`, optional
+  `budget_target_ms` / `budget_breach_ms`, and optional `trend` tuples
+  `[bucket_start_ms, sample_count, p95_upper_ms]` (max 12). Trend
+  percentiles use the window population's coverage, not a separate
+  per-bucket coverage claim.
+- `anomaly_rollups` (max 20), `ui_anomalies` (coverage/retention),
+  `runtime_incidents` (max 10), `pilot: { enabled, scope }`, and
+  `storage: { frontend_performance, ui_logs, controller_logs, runtime }`.
+- `window`, `from_ms`, `to_ms`, `local_query_complete`,
+  `coverage_status`, `issues`, `truncated`, and omission counts.
+  Without trends the complete JSON projection is capped at 10 KiB.
+  The separate `cowboy.observability.ui-anomalies/v1` projection
+  returns `items`, `oldest_record_ms`, `degraded_layout`,
+  `retention_limited`, `issues`, `truncated` and `omitted_items`
+  in at most 12 KiB.
+
+Performance and store health are service-wide closed-label aggregates,
+not per-user records. UI anomaly records and rollups require an exact
+server-written owner in product-auth mode (including product Owners);
+admin-cookie operators can read across owners. Incident summaries in the
+overview are limited to owned sessions for product principals. The UI
+reader accepts the six diagnostic domains and warning/error/critical,
+with optional code, trace ID and limit (default 30, max 50). It never
+returns arbitrary fields, page hashes or owner hashes. Missing/rotating
+segments, unavailable decompression and exhausted read budgets are explicit
+in coverage. UI eviction counts measure removed retained segment identities (not
+compression/rotation) since Controller startup; inventory observation
+failures are reported separately. Historical removals before startup are
+unknown, not zero.
+
+`contracts/frontend-performance-budgets.json` is the shared production/Lab
+threshold contract. Production `duration_slos` match operation, milestone
+and source; pass bounds are inclusive, warning is above the pass bound,
+and escalation is strictly above the finite breach bound. A null
+warning/breach ceiling means the spec does not establish numerical
+escalation there. Lab initial hard-fail values remain subject to the
+documented clean-host calibration. Duration verdicts apply only to completed Desktop
+Blink cohorts with >=20 samples, a complete local query, and >=80%
+observed delivery. A percentile above all finite bounds is not a pass.
+Stall SLOs apply to `active` only; recurring observed >500ms stalls also
+escalate, but a visible-session-hours denominator is still unavailable.
+Prompt long-input counts and viewport restore remain separate advisory
+signals, not invented duration SLOs.
 
 ### Local Clio report
 

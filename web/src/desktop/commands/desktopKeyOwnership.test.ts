@@ -296,7 +296,7 @@ test("hidden and disconnected layers skip computed style and geometry", () => {
   });
 });
 
-test("layer observer ignores ordinary content mutations but tracks candidate ancestors and marker removal", async () => {
+test("[PERF-CI-09] layer observer ignores ordinary content mutations but tracks candidate ancestors and marker removal", async () => {
   const { layerMutation } = await import("./desktopLayerState");
   const parent = new TestElement(1);
   const layer = new TestElement(2, ["[role='dialog']"]);

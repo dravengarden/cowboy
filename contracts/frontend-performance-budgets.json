@@ -1,0 +1,244 @@
+{
+  "schema": "cowboy.frontend-performance-budgets/v1",
+  "production": {
+    "population": {
+      "surface": "desktop",
+      "engine": "blink"
+    },
+    "min_samples": 20,
+    "min_delivery_ratio": 0.8,
+    "duration_slos": [
+      {
+        "id": "PERF-PROD-01",
+        "operation": "session.switch",
+        "milestone": "shell",
+        "source": "memory",
+        "pass_p95_ms": 33,
+        "warn_p95_ms": null,
+        "breach_p95_ms": null
+      },
+      {
+        "id": "PERF-PROD-01",
+        "operation": "session.switch",
+        "milestone": "shell",
+        "source": "replica",
+        "pass_p95_ms": 33,
+        "warn_p95_ms": null,
+        "breach_p95_ms": null
+      },
+      {
+        "id": "PERF-PROD-01",
+        "operation": "session.switch",
+        "milestone": "first_screen",
+        "source": "memory",
+        "pass_p95_ms": 100,
+        "warn_p95_ms": 150,
+        "breach_p95_ms": 150
+      },
+      {
+        "id": "PERF-PROD-01",
+        "operation": "session.switch",
+        "milestone": "first_screen",
+        "source": "replica",
+        "pass_p95_ms": 100,
+        "warn_p95_ms": 150,
+        "breach_p95_ms": 150
+      },
+      {
+        "id": "PERF-PROD-02",
+        "operation": "transcript.scrollback",
+        "milestone": "end",
+        "source": "unknown",
+        "pass_p95_ms": 400,
+        "warn_p95_ms": 750,
+        "breach_p95_ms": 750
+      },
+      {
+        "id": "PERF-PROD-02",
+        "operation": "transcript.scrollback",
+        "milestone": "mount_wait",
+        "source": "unknown",
+        "pass_p95_ms": 100,
+        "warn_p95_ms": 300,
+        "breach_p95_ms": 300
+      },
+      {
+        "id": "PERF-PROD-05",
+        "operation": "main_thread_stall",
+        "milestone": "active",
+        "source": "unknown",
+        "pass_p95_ms": 500,
+        "warn_p95_ms": 500,
+        "breach_p95_ms": 500,
+        "recurring_over_ms": 500,
+        "recurring_count": 2
+      }
+    ],
+    "advisories": {
+      "PERF-PROD-03": {
+        "operation": "prompt.long_input",
+        "slow_key_ms": 50,
+        "target": "baseline_count_per_active_typing_hour",
+        "denominator_available": false
+      },
+      "PERF-PROD-04": {
+        "code": "transcript.scroll.viewport_restore",
+        "cached_p95_ms": 150,
+        "timeout_ratio_exclusive_max": 0.005,
+        "restore_breach_ms": 1500
+      },
+      "PERF-PROD-05": {
+        "operation": "main_thread_stall",
+        "boot_exclusion_ms": 10000,
+        "visible_session_hours_available": false
+      }
+    }
+  },
+  "lab": {
+    "sessions": 500,
+    "trials": 5,
+    "noise": {
+      "loadavg1m_exclusive_max": 4,
+      "cpu_some_avg10_max": 5
+    },
+    "scenarios": [
+      {
+        "id": "PERF-LAB-01",
+        "scenarios": [
+          "idle",
+          "churn",
+          "stream",
+          "type"
+        ],
+        "target": {
+          "median_long_tasks": 0,
+          "p95_frame_gap_ms": 16.8
+        },
+        "initial_hard_fail": {
+          "median_long_tasks": 1,
+          "p95_frame_gap_ms": 33.4
+        }
+      },
+      {
+        "id": "PERF-LAB-02",
+        "scenarios": [
+          "switch"
+        ],
+        "target": {
+          "warm_shell_ms": 33,
+          "warm_first_screen_ms": 75
+        },
+        "initial_hard_fail": {
+          "warm_first_screen_ms": 150
+        }
+      },
+      {
+        "id": "PERF-LAB-03",
+        "scenarios": [
+          "new-from"
+        ],
+        "target": {
+          "open_ms": 200,
+          "menu_ms": 33
+        },
+        "initial_hard_fail": {
+          "open_ms": 400
+        }
+      },
+      {
+        "id": "PERF-LAB-04",
+        "scenarios": [
+          "type"
+        ],
+        "target": {
+          "slow_key_ratio": 0,
+          "dispatch_delay_ms": 16
+        },
+        "initial_hard_fail": {
+          "slow_key_ratio_inclusive": 0.01,
+          "slow_key_ms": 50
+        }
+      },
+      {
+        "id": "PERF-LAB-05",
+        "scenarios": [
+          "sidebar-nav"
+        ],
+        "target": {
+          "p50_frame_gap_ms": 16,
+          "p95_frame_gap_ms": 25,
+          "long_tasks": 0
+        },
+        "initial_hard_fail": {
+          "p95_frame_gap_ms": 33,
+          "long_tasks": 0
+        }
+      },
+      {
+        "id": "PERF-LAB-06",
+        "scenarios": [
+          "sidebar-menu"
+        ],
+        "target": {
+          "open_ms": 33,
+          "long_tasks": 0
+        },
+        "initial_hard_fail": {
+          "open_ms": 80
+        }
+      },
+      {
+        "id": "PERF-LAB-07",
+        "scenarios": [
+          "sidebar-drag"
+        ],
+        "target": {
+          "p95_frame_gap_ms": 16.8
+        },
+        "initial_hard_fail": {
+          "p95_frame_gap_ms": 33.4
+        }
+      },
+      {
+        "id": "PERF-LAB-08",
+        "scenarios": [
+          "restore-deadlock"
+        ],
+        "target": {
+          "mask_clear_ms": 800
+        },
+        "initial_hard_fail": {
+          "watchdog_ms": 1500
+        }
+      },
+      {
+        "id": "PERF-LAB-09",
+        "scenarios": [
+          "transcript-geometry"
+        ],
+        "target": {
+          "absolute_drift_px": 2,
+          "blank_gap_px": 16,
+          "height_collapses": 0
+        },
+        "initial_hard_fail": {
+          "absolute_drift_px": 2,
+          "blank_gap_px": 16,
+          "height_collapses": 0
+        }
+      },
+      {
+        "id": "PERF-LAB-10",
+        "scenarios": [
+          "boot",
+          "reconnect"
+        ],
+        "target": {
+          "dom_growth_ratio": 0.05,
+          "bundle_growth_bytes": 0
+        },
+        "initial_hard_fail": null
+      }
+    ]
+  }
+}

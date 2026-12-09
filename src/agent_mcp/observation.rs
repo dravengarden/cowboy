@@ -75,7 +75,7 @@ pub(super) fn record(
             mcp_tool = tool,
             trace_context = trace_state,
             outcome,
-            "Cowboy MCP request"
+            "Matrix MCP request"
         );
     } else {
         tracing::info!(
@@ -83,7 +83,7 @@ pub(super) fn record(
             mcp_tool = tool,
             trace_context = trace_state,
             outcome,
-            "Cowboy MCP request"
+            "Matrix MCP request"
         );
     }
 }

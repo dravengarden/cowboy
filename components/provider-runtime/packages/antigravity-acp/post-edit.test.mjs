@@ -3714,6 +3714,7 @@ test("Controlled-clock rejected stdin process/write after deadline preserves unc
     for (const msg of [
       "The session is ending; this request was not admitted",
       "no Cowboy turn is running; the process mutation was refused",
+      "no Matrix turn is running; the process mutation was refused",
     ]) {
       facade.beginTurn("s-refused", { turnNonce: "n-refused" });
       const turn = facade.session("s-refused").turn;

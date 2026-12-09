@@ -257,11 +257,9 @@ export function conversationWidgets(
       if (!marked && element.tabIndex < 0) return false;
       return !element.closest("[aria-hidden='true'], [inert]");
     })
-    .sort((left, right) => {
-      const a = left.getBoundingClientRect();
-      const b = right.getBoundingClientRect();
-      return a.top - b.top || a.left - b.left;
-    });
+    .map((element) => ({ element, rect: element.getBoundingClientRect() }))
+    .sort((a, b) => a.rect.top - b.rect.top || a.rect.left - b.rect.left)
+    .map(({ element }) => element);
 }
 
 export function nearestConversationWidget(

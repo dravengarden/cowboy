@@ -352,7 +352,11 @@ pub fn classify_route(method: &Method, path: &str) -> RouteAuth {
     }
     if matches!(
         path,
-        "/api/metrics" | "/api/logs" | "/api/observability/incidents"
+        "/api/metrics"
+            | "/api/logs"
+            | "/api/observability/incidents"
+            | "/api/observability/overview"
+            | "/api/observability/ui-anomalies"
     ) || path.starts_with("/api/logs/")
     {
         return RouteAuth::ProductOrAdminOperator;
@@ -976,4 +980,171 @@ fn skills_directory_is_authenticated_product_route() {
         classify_route(&Method::GET, "/api/cowboy-integration/skills"),
         RouteAuth::Product
     ));
+}
+
+#[cfg(test)]
+mod observability_policy_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn clio_routes_require_product_or_admin_operator() {
+        use crate::admin::{AdminAccount, AdminIdentities, AdminRole, AdminSessionRecord};
+        use crate::store::{ProductApiToken, ProductUser};
+        let paths = [
+            "/api/observability/overview",
+            "/api/observability/ui-anomalies",
+        ];
+        for path in paths {
+            assert_eq!(
+                classify_route(&Method::GET, path),
+                RouteAuth::ProductOrAdminOperator
+            );
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::connect(
+            &format!("sqlite://{}", dir.path().join("fixture.sqlite3").display()),
+            dir.path().join("artifacts"),
+        )
+        .await
+        .unwrap();
+        store.migrate().await.unwrap();
+        let hub = Hub::new();
+        let now = auth_now_ms();
+        for (user, id, token_id) in [
+            ("viewer", "a".repeat(32), "c".repeat(32)),
+            ("operator", "b".repeat(32), "d".repeat(32)),
+        ] {
+            store
+                .insert_user(&ProductUser {
+                    id: id.clone(),
+                    username: user.into(),
+                    password_algo: "fixture".into(),
+                    password_hash: "unused".into(),
+                    created_at_ms: now,
+                    updated_at_ms: now,
+                    disabled_at_ms: None,
+                })
+                .await
+                .unwrap();
+            store
+                .insert_user_api_token(&ProductApiToken {
+                    id: token_id,
+                    user_id: id,
+                    name: "fixture".into(),
+                    token_prefix: "fixture".into(),
+                    token_hash: crate::admin::hex_sha256(format!("cow_fixture_{user}").as_bytes()),
+                    created_at_ms: now,
+                    expires_at_ms: Some(now + 60_000),
+                    last_used_at_ms: None,
+                    revoked_at_ms: None,
+                })
+                .await
+                .unwrap();
+        }
+        persist_admin_setting(
+            &hub,
+            crate::admin::PERMISSIONS_SETTING,
+            &serde_json::json!({
+                "default_role":"viewer", "grants":[{"account":"operator","role":"operator"}]
+            }),
+        );
+        let admin = AdminIdentities {
+            accounts: vec![AdminAccount {
+                account: "admin".into(),
+                role: AdminRole::Operator,
+                password_salt: String::new(),
+                password_hash: "unused".into(),
+                created_at_ms: now,
+                passkey_reauth_enabled: false,
+                last_step_up_at_ms: None,
+            }],
+            sessions: vec![AdminSessionRecord {
+                token_hash: crate::admin::hex_sha256(b"fixture-admin"),
+                account: "admin".into(),
+                expires_at_ms: now + 60_000,
+            }],
+            setup_token_hash: None,
+        };
+        persist_admin_identities(&hub, &admin);
+        let device_access = Arc::new(crate::client_auth::DeviceAccessSessions::default());
+        let authentication = Arc::new(crate::auth_plugins::ProductAuthentication::test_default(
+            None,
+        ));
+        let app = Router::new()
+            .route(paths[0], get(|| async { StatusCode::OK }))
+            .route(paths[1], get(|| async { StatusCode::OK }))
+            .layer(middleware::from_fn(
+                move |req: axum::extract::Request, next: Next| {
+                    let hub = hub.clone();
+                    let store = store.clone();
+                    let device_access = device_access.clone();
+                    let authentication = authentication.clone();
+                    async move {
+                        super::super::product_auth_api::enforce_product_api_with_state(
+                            ProductApiEnforcement {
+                                product_auth_enabled: true,
+                                store: Some(&store),
+                                hub: &hub,
+                                device_access: &device_access,
+                                product_authentication: &authentication,
+                                public_origins: &[],
+                            },
+                            "127.0.0.1:1".parse().unwrap(),
+                            req,
+                            next,
+                        )
+                        .await
+                    }
+                },
+            ));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let client = reqwest::Client::new();
+        for path in paths {
+            let url = format!("http://{addr}{path}");
+            assert_eq!(
+                client.get(&url).send().await.unwrap().status(),
+                StatusCode::UNAUTHORIZED
+            );
+            assert_eq!(
+                client
+                    .get(&url)
+                    .bearer_auth("cow_fixture_viewer")
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                client
+                    .get(&url)
+                    .bearer_auth("cow_fixture_operator")
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::OK
+            );
+            assert_eq!(
+                client
+                    .get(&url)
+                    .header(
+                        header::COOKIE,
+                        format!("{}=fixture-admin", crate::admin::ADMIN_SESSION_COOKIE)
+                    )
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::OK
+            );
+        }
+        server.abort();
+        let _ = server.await;
+    }
 }

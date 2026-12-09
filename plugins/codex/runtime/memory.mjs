@@ -99,11 +99,11 @@ export function nativeMcpServers(executable, configuration) {
     },
   );
   if (listing.status !== 0) {
-    throw new Error("Cowboy MCP could not enumerate native server names");
+    throw new Error("Matrix MCP could not enumerate native server names");
   }
   const entries = JSON.parse(listing.stdout);
   if (!Array.isArray(entries) || entries.some((entry) => typeof entry?.name !== "string")) {
-    throw new Error("Cowboy MCP received an invalid native server list");
+    throw new Error("Matrix MCP received an invalid native server list");
   }
   return entries.map((entry) => ({ name: entry.name, enabled: entry.enabled !== false }));
 }

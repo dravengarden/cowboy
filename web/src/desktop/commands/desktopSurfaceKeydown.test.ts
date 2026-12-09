@@ -2,7 +2,7 @@ import { test } from "bun:test";
 import { strict as assert } from "node:assert";
 import { estimateListPageSize } from "./desktopSurfaceKeydown";
 
-test("paging samples nearby rows rather than measuring the entire sidebar", () => {
+test("[PERF-CI-08] paging samples nearby rows rather than measuring the entire sidebar", () => {
   let reads = 0;
   const rows = Array.from({ length: 524 }, (_, i) => ({
     getBoundingClientRect: () => {

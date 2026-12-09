@@ -606,7 +606,6 @@ fn route(name: &str) -> Option<(&'static str, &'static str, MethodRouter<Arc<App
             "/api/sessions/{session_id}/question-pages/{page}",
             get(web::api_question_page),
         ),
-        "diagnostics.metrics" => ("GET", "/api/metrics", get(web::api_metrics)),
         "documents.undo_copy" => (
             "DELETE",
             "/api/sessions/{session_id}/draft-copies/{cmid}",
@@ -758,13 +757,6 @@ fn route(name: &str) -> Option<(&'static str, &'static str, MethodRouter<Arc<App
             get(web::api_usage_activity),
         ),
         "usage.logs" => ("GET", "/api/usage/logs", get(web::api_usage_logs)),
-        "diagnostics.logs" => ("GET", "/api/logs", get(web::api_diagnostic_logs)),
-        "diagnostics.log" => ("GET", "/api/logs/{id}", get(web::api_diagnostic_log_detail)),
-        "diagnostics.incidents" => (
-            "GET",
-            "/api/observability/incidents",
-            get(web::api_observability_incidents),
-        ),
         "documents.history" => (
             "GET",
             "/api/drafts/{id}/history/index",
@@ -776,8 +768,36 @@ fn route(name: &str) -> Option<(&'static str, &'static str, MethodRouter<Arc<App
             get(web::draft_documents::history_snapshot),
         ),
         _ => {
-            return session_settings_route(name).or_else(|| context_routes::context_route(name));
+            return diagnostics_route(name)
+                .or_else(|| session_settings_route(name))
+                .or_else(|| context_routes::context_route(name));
         }
+    })
+}
+
+fn diagnostics_route(
+    name: &str,
+) -> Option<(&'static str, &'static str, MethodRouter<Arc<AppState>>)> {
+    Some(match name {
+        "diagnostics.metrics" => ("GET", "/api/metrics", get(web::api_metrics)),
+        "diagnostics.logs" => ("GET", "/api/logs", get(web::api_diagnostic_logs)),
+        "diagnostics.log" => ("GET", "/api/logs/{id}", get(web::api_diagnostic_log_detail)),
+        "diagnostics.incidents" => (
+            "GET",
+            "/api/observability/incidents",
+            get(web::api_observability_incidents),
+        ),
+        "diagnostics.observability_overview" => (
+            "GET",
+            "/api/observability/overview",
+            get(web::api_observability_overview),
+        ),
+        "diagnostics.ui_anomalies" => (
+            "GET",
+            "/api/observability/ui-anomalies",
+            get(web::api_observability_ui_anomalies),
+        ),
+        _ => return None,
     })
 }
 

@@ -96,10 +96,10 @@ fn directory(prefs: &SkillsPreferences, dataset: Value) -> Value {
     json!({
         "dataset":dataset,
         "revision":prefs.revision,
-        "migrated":{"review":prefs.review.is_some(),"delegation":prefs.delegation.is_some()},
-        "routing_source":{"review":catalog::routing_source("review",prefs.review.is_some())},
+        "migrated":{"review":prefs.review.is_some(),"delegation":prefs.delegation.is_some(),"perf":true},
+        "routing_source":{"review":catalog::routing_source("review",prefs.review.is_some()),"perf":"skills"},
         "skills":catalog::SKILLS.iter().map(catalog::Skill::directory_entry).collect::<Vec<_>>(),
-        "configs":{"review":prefs.config("review"),"delegation":prefs.config("delegation")},
+        "configs":{"review":prefs.config("review"),"delegation":prefs.config("delegation"),"perf":prefs.config("perf")},
         "defaults":defaults(),
         "choices":choices(),
     })

@@ -18,10 +18,10 @@ schema = 1
 # picker_hidden = []
 
 [capabilities]
-# Antigravity remote sessions that can start Cowboy background commands. Other Providers and native sessions cannot enable them.
+# Antigravity remote sessions that can start Matrix background commands. Other Providers and native sessions cannot enable them.
 # array of at most 32 selectors `<provider>:<mode>` with a lowercase Provider ID (1-64 ASCII characters, digits and hyphens allowed, starting with a letter or digit) or `*`, and mode `native`, `remote` or `*`; applies live.
 # commands = ["antigravity:remote"]
-# Sessions that can define, start or send to Cowboy subagents.
+# Sessions that can define, start or send to Matrix subagents.
 # array of at most 32 selectors `<provider>:<mode>` with a lowercase Provider ID (1-64 ASCII characters, digits and hyphens allowed, starting with a letter or digit) or `*`, and mode `native`, `remote` or `*`; applies live.
 # subagents = ["antigravity:remote"]
 # Sessions that can create Swarms or add Swarm workers.
@@ -30,16 +30,16 @@ schema = 1
 # Sessions that can start Workflows.
 # array of at most 32 selectors `<provider>:<mode>` with a lowercase Provider ID (1-64 ASCII characters, digits and hyphens allowed, starting with a letter or digit) or `*`, and mode `native`, `remote` or `*`; applies live.
 # workflows = []
-# Sessions that can request Cowboy diagnostics, hover and code summaries.
+# Sessions that can request Matrix diagnostics, hover and code summaries.
 # array of at most 32 selectors `<provider>:<mode>` with a lowercase Provider ID (1-64 ASCII characters, digits and hyphens allowed, starting with a letter or digit) or `*`, and mode `native`, `remote` or `*`; applies live.
 # code_reads = []
-# Sessions that can request Cowboy code search, outlines, symbols and checks.
+# Sessions that can request Matrix code search, outlines, symbols and checks.
 # array of at most 32 selectors `<provider>:<mode>` with a lowercase Provider ID (1-64 ASCII characters, digits and hyphens allowed, starting with a letter or digit) or `*`, and mode `native`, `remote` or `*`; applies live.
 # code_extras = []
 # Sessions that measure post-edit diagnostics in shadow mode.
 # array of at most 32 selectors `<provider>:<mode>` with a lowercase Provider ID (1-64 ASCII characters, digits and hyphens allowed, starting with a letter or digit) or `*`, and mode `native`, `remote` or `*`; applies live.
 # post_edit_observe = []
-# Sessions that receive Cowboy post-edit diagnostics. Implies observation.
+# Sessions that receive Matrix post-edit diagnostics. Implies observation.
 # array of at most 32 selectors `<provider>:<mode>` with a lowercase Provider ID (1-64 ASCII characters, digits and hyphens allowed, starting with a letter or digit) or `*`, and mode `native`, `remote` or `*`; applies live.
 # post_edit_inject = []
 
@@ -225,7 +225,7 @@ schema = 1
 # wrap_up_steering = true
 
 [automations]
-# Enable scheduled and manual Cowboy Automations dispatch (docs/automations.md).
+# Enable scheduled and manual Matrix Automations dispatch (docs/automations.md).
 # Disabling pauses scheduled dispatch immediately while keeping history, pending
 # approvals, and active runs intact for clean settlement.
 # boolean (true or false); applies live.
@@ -236,7 +236,7 @@ schema = 1
 # Minimum interval between manual `run_now` triggers for the same Automation.
 # duration string such as "6h", from 5s to 1d; applies live.
 # manual_run_min_interval = "1m"
-# Maximum non-archived Automations owned by one Cowboy user.
+# Maximum non-archived Automations owned by one Matrix user.
 # integer from 1 to 512; applies live.
 # max_automations_per_owner = 64
 # Maximum concurrent active Automation runs across the entire Controller.

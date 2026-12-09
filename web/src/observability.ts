@@ -1,5 +1,14 @@
 import { networkDiagnostic } from "./networkUiTelemetry";
-import { longTaskEntriesSupported, STALL_TICK_MS, stallDetector } from "./mainThreadStalls";
+import {
+  longTaskEntriesSupported, STALL_TICK_MS, stallDetector, routeObservedStalls,
+  startMainThreadStallCapture, type MainThreadStallCapture,
+} from "./mainThreadStalls";
+import { hasMainThreadStallCapability, subscribePerformanceCapabilities } from "./auth/authTypes";
+import {
+  frontendPerformanceAllowed, frontendPerformanceIdentity,
+  frontendPerformancePilotUser, subscribeFrontendPerformancePilot,
+} from "./frontendPerformancePolicy";
+import { classifySurface } from "./surface/profile";
 import { newUuid } from "./uuid";
 import { cleanTelemetryAttributes, cleanTelemetryMessage, retryTelemetryStatus, TelemetryQueue } from "./telemetryQueue.ts";
 import { type ClientSpan, createClientOtel } from "./otel.ts";
@@ -196,31 +205,92 @@ function beaconFlush(): void {
   void flushIncidents(true);
 }
 
+/** The live pilot remains the authority; an absent capability on an older
+ * Controller leaves the pre-existing legacy long-task signals untouched. */
 function installPerformanceObservers(): void {
-  if (!longTaskEntriesSupported()) {
-    const tick = stallDetector({
-      now: () => performance.now(),
-      visible: () => globalThis.document?.visibilityState === "visible",
+  const identity = frontendPerformanceIdentity(navigator.userAgent, navigator.maxTouchPoints);
+  const media = ["(pointer: fine)", "(hover: hover)", "(any-pointer: coarse)", "(min-width: 600px)"]
+    .map((query) => globalThis.matchMedia?.(query));
+  const nativeHost = (globalThis as typeof globalThis & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ !== undefined;
+  const desktopHost = nativeHost || (/Mac|Win|Linux/i.test(navigator.platform) &&
+    !(/Mac/i.test(navigator.platform) && navigator.maxTouchPoints > 1));
+  const admission = (): string | null => {
+    const user = frontendPerformancePilotUser();
+    if (signedOut || !hasMainThreadStallCapability(user) ||
+      typeof requestIdleCallback !== "function" || typeof cancelIdleCallback !== "function") return null;
+    const [fine, hover, coarse, tablet] = media;
+    if (!fine || !hover || !coarse || !tablet) return null;
+    const surface = classifySurface({
+      finePointer: fine.matches, hover: hover.matches, tabletWidth: tablet.matches,
+      touchCapable: navigator.maxTouchPoints > 0 || coarse.matches, desktopHost,
     });
-    globalThis.setInterval(() => {
-      const stall = tick();
-      if (stall === null) return;
-      reportClientMetric("long_task_count", 1);
-      reportClientMetric("long_task_duration_ms", stall);
-    }, STALL_TICK_MS);
-    return;
+    return frontendPerformanceAllowed(surface.kind, identity) ? user : null;
+  };
+  let capture: MainThreadStallCapture | undefined;
+  let activeUser: string | null = null;
+  let activeSince = Infinity;
+  let refused = false;
+  const update = (): void => {
+    const user = admission();
+    if (user === activeUser) return;
+    capture?.stop();
+    capture = undefined;
+    activeUser = user;
+    activeSince = user === null ? Infinity : performance.now();
+    refused = false;
+    if (user !== null) {
+      try {
+        capture = startMainThreadStallCapture({
+          ...identity,
+          admitted: () => !refused && activeUser === user && !signedOut &&
+            frontendPerformancePilotUser() === user && hasMainThreadStallCapability(user),
+          onRefused: () => { refused = true; capture = undefined; },
+        });
+      } catch {
+        // An unavailable scheduler/transport must leave legacy telemetry intact.
+        refused = true;
+      }
+    }
+  };
+  const stopPolicy = subscribeFrontendPerformancePilot(update);
+  const stopCapabilities = subscribePerformanceCapabilities(update);
+  for (const query of media) query?.addEventListener?.("change", update);
+  globalThis.addEventListener("cowboy:product-sign-out", () => {
+    capture?.stop();
+    capture = undefined;
+    stopPolicy();
+    stopCapabilities();
+    for (const query of media) query?.removeEventListener?.("change", update);
+  }, { once: true });
+  update();
+  const record = (startedMs: number, durationMs: number): boolean => {
+    if (!capture || startedMs < activeSince || !hasMainThreadStallCapability(activeUser) ||
+      frontendPerformancePilotUser() !== activeUser) return false;
+    capture.record(startedMs, durationMs);
+    return true;
+  };
+  if (longTaskEntriesSupported()) {
+    try {
+      const observer = new PerformanceObserver((list) => {
+        routeObservedStalls(list.getEntries(), record, reportClientMetric);
+      });
+      observer.observe({ type: "longtask", buffered: true });
+      globalThis.addEventListener("cowboy:product-sign-out", () => observer.disconnect(), { once: true });
+      return;
+    } catch {
+      // Some browser versions advertise a type they cannot observe.
+    }
   }
-  try {
-    const observer = new PerformanceObserver((list) => {
-      const entries = list.getEntries();
-      if (entries.length === 0) return;
-      reportClientMetric("long_task_count", entries.length);
-      for (const item of entries) reportClientMetric("long_task_duration_ms", item.duration);
-    });
-    observer.observe({ type: "longtask", buffered: true });
-  } catch {
-    // Older WebKit does not expose long-task entries.
-  }
+  const tick = stallDetector({
+    now: () => performance.now(),
+    visible: () => globalThis.document?.visibilityState === "visible",
+  });
+  const timer = globalThis.setInterval(() => {
+    const stall = tick();
+    if (stall === null) return;
+    routeObservedStalls([{ startTime: performance.now() - stall, duration: stall }], record, reportClientMetric);
+  }, STALL_TICK_MS);
+  globalThis.addEventListener("cowboy:product-sign-out", () => globalThis.clearInterval(timer), { once: true });
 }
 
 function reportReloadCompletion(): void {

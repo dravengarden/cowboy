@@ -460,7 +460,7 @@ async function buildComponent(
           'elif [ -x "$cowboy_root/../../acp_runtime-node/bin" ]; then\n' +
           '  cowboy_node="$cowboy_root/../../acp_runtime-node/bin"\n' +
           'else\n' +
-          '  echo "Cowboy Node.js runtime missing" >&2\n' +
+          '  echo "Matrix Node.js runtime missing" >&2\n' +
           '  exit 127\n' +
           'fi\n'
         : 'cowboy_node="$cowboy_root/runtime/node"\n';

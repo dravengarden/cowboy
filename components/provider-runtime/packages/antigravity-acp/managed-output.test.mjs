@@ -115,6 +115,8 @@ test("a diagnostic never replays the reply's own property names", () => {
 });
 
 test("a corrected reply must begin with its correction's nonce line", () => {
+  assert.equal(afterNonce('matrix-nonce: n1\n{"a":1}', "n1"), '\n{"a":1}');
+  assert.equal(afterNonce('matrix-nonce: n12\n{"a":1}', "n1"), undefined);
   assert.equal(afterNonce('cowboy-nonce: n1\n{"a":1}', "n1"), '\n{"a":1}');
   assert.equal(afterNonce('  cowboy-nonce: n1\n{"a":1}', "n1"), '\n{"a":1}');
   assert.equal(afterNonce('{"a":1}', "n1"), undefined);

@@ -68,7 +68,7 @@ test("projections are bounded and a restatement is consumed once", () => {
   assert.equal(compaction.take("s1", [text("hi")]), undefined);
   compaction.settled("s1", "completed");
   assert.equal(compaction.take("s1", [text("/goal")]), undefined);
-  assert.match(compaction.take("s1", [text("hi")]), /\nP1\n<\/cowboy_context_restated>$/);
+  assert.match(compaction.take("s1", [text("hi")]), /\nP1\n<\/matrix_context_restated>$/);
   assert.equal(compaction.take("s1", [text("hi")]), undefined);
 });
 

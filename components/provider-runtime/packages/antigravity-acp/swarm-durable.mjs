@@ -31,7 +31,7 @@ function invocationKey(turnNonce, callId) {
 }
 
 function parseMcpJson(reply, label) {
-  if (!reply) throw new ToolError(`${label}: empty reply from Cowboy MCP`);
+  if (!reply) throw new ToolError(`${label}: empty reply from Matrix MCP`);
   const text = Array.isArray(reply.content)
     ? reply.content
         .filter((block) => block?.type === "text" && typeof block.text === "string")
@@ -53,7 +53,7 @@ function parseMcpJson(reply, label) {
 
 async function callCowboyRead(facade, code, beforeSend) {
   if (!facade.extensions?.has("cowboy_read")) {
-    throw new ToolError("Swarm requires Cowboy MCP (cowboy_read is unavailable).");
+    throw new ToolError("Swarm requires Matrix MCP (cowboy_read is unavailable).");
   }
   if (typeof beforeSend === "function") beforeSend();
   const reply = await facade.extensions.call(
@@ -72,7 +72,7 @@ async function callCowboyRead(facade, code, beforeSend) {
 
 async function callCowboyExecute(facade, action, args, operation, beforeSend) {
   if (!facade.extensions?.has("cowboy_execute")) {
-    throw new ToolError("Swarm requires Cowboy MCP (cowboy_execute is unavailable).");
+    throw new ToolError("Swarm requires Matrix MCP (cowboy_execute is unavailable).");
   }
   if (typeof beforeSend === "function") beforeSend();
   const payload = operation ? { action, arguments: args, operation } : { action, arguments: args };
