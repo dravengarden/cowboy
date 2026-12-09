@@ -134,7 +134,6 @@ export const SPLIT_SOURCES = {
     "providerManagement/providerManagementCopy.ts",
     "providerManagement/ProviderRowCard.tsx",
     "providerManagement/ProviderAuthenticationDialog.tsx",
-    "providerManagement/ProviderUninstallSheet.tsx",
   ],
   "ProviderSurface.tsx": [
     "ProviderSurface.tsx",

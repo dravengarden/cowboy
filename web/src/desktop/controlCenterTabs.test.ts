@@ -6,7 +6,9 @@ import {
   adjacentSettingsV4Section,
   CONTROL_CENTER_TABS,
   controlCenterTabForShortcut,
+  SETTINGS_V4_INDEX,
   SETTINGS_V4_SECTIONS,
+  settingsV4SectionShortcutLabel,
   settingsV4Section,
   settingsV4SectionForShortcut,
 } from "./controlCenterTabs.ts";
@@ -73,24 +75,31 @@ test("control center bracket navigation wraps across tabs", () => {
 test("Settings v4 uses every section's canonical digit and wraps both edges", () => {
   const count = SETTINGS_V4_SECTIONS.length;
   for (let section = 0; section < count; section += 1) {
-    assertEquals(settingsV4SectionForShortcut(String(section + 1)), section);
+    assertEquals(settingsV4SectionForShortcut(settingsV4SectionShortcutLabel(section)), section);
     assertEquals(adjacentSettingsV4Section(section, 1), (section + 1) % count);
     assertEquals(adjacentSettingsV4Section(section, -1), (section + count - 1) % count);
   }
-  for (const invalid of ["0", String(count + 1), "09", " 9", "9.0", "1e0", "", "x", "[", "]"]) {
+  for (const invalid of ["10", String(count + 1), "09", " 9", "9.0", "1e0", "", "x", "[", "]"]) {
     assertEquals(settingsV4SectionForShortcut(invalid), null);
   }
   const observability = settingsV4Section("logs", "agent");
   const account = settingsV4Section("account", "agent");
   assertEquals(settingsV4SectionForShortcut("8"), observability);
-  assertEquals(settingsV4SectionForShortcut("9"), account);
-  assertEquals(adjacentSettingsV4Section(observability, 1), account);
-  assertEquals(adjacentSettingsV4Section(account, -1), observability);
+  const upgrades = settingsV4Section("upgrades", "agent");
+  assertEquals(settingsV4SectionForShortcut("9"), upgrades);
+  assertEquals(settingsV4SectionForShortcut("0"), settingsV4Section("account", "agent"));
+  assertEquals(
+    SETTINGS_V4_SECTIONS[settingsV4Section("account", "agent")],
+    "Account, Security & Diagnostics",
+  );
+  assertEquals(adjacentSettingsV4Section(observability, 1), upgrades);
+  assertEquals(adjacentSettingsV4Section(account, -1), upgrades);
+  assertEquals(adjacentSettingsV4Section(upgrades, 1), account);
   assertEquals(adjacentSettingsV4Section(account, 1), 0);
   assertEquals(adjacentSettingsV4Section(0, -1), account);
 });
 
-test("desktop settings center renders the v4 9-section workbench while keeping mobile routes", () => {
+test("desktop settings center renders the v4 10-section workbench while keeping mobile routes", () => {
   assertEquals(
     [...SETTINGS_V4_SECTIONS],
     [
@@ -102,6 +111,7 @@ test("desktop settings center renders the v4 9-section workbench while keeping m
       "Machines & Placement",
       "Usage & Quotas",
       "Observability & Performance",
+      "Upgrades & Rollouts",
       "Account, Security & Diagnostics",
     ],
   );
@@ -113,8 +123,15 @@ test("desktop settings center renders the v4 9-section workbench while keeping m
   assertEquals(settingsV4Section("machines", "agent"), 5);
   assertEquals(settingsV4Section("info", "agent"), 6);
   assertEquals(settingsV4Section("logs", "agent"), 7);
-  assertEquals(settingsV4Section("account", "agent"), 8);
-  assertEquals(settingsV4Section("experiments", "agent"), 8);
+  assertEquals(settingsV4Section("upgrades", "agent"), 8);
+  assertEquals(settingsV4Section("upgrades", "agent"), SETTINGS_V4_INDEX.upgrades);
+  assertEquals(settingsV4Section("account", "agent"), 9);
+  assertEquals(settingsV4Section("experiments", "agent"), SETTINGS_V4_INDEX.account);
+  assertEquals(SETTINGS_V4_SECTIONS.length, 10);
+  assertEquals(
+    SETTINGS_V4_SECTIONS.map((_, index) => settingsV4SectionShortcutLabel(index)),
+    ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"],
+  );
 
   assertEquals(appSource.includes("<DesktopSettingsCenter"), true);
   assertEquals(appSource.includes("<MobileSettingsRoutesView"), true);
@@ -165,7 +182,8 @@ test("desktop Account tab renders the mobile account route's panels", () => {
 
 test("desktop v4 settings center routes Providers & Account sections and connects session guard", () => {
   assertEquals(
-    settingsCenterSource.includes("<Section5ProvidersAccounts providerIntent={providerIntent} />"),
+    settingsCenterSource.includes("providerIntent={providerIntent}") &&
+      settingsCenterSource.includes("<Section5ProvidersAccounts"),
     true,
   );
   assertEquals(
@@ -192,7 +210,8 @@ test("desktop v4 settings center routes Providers & Account sections and connect
 
   assertEquals(section5Source.includes("<SettingsCard"), true);
   assertEquals(section5Source.includes("<ProviderAuthenticationManagement"), true);
-  assertEquals(section5Source.includes("<MachineProviderManagement"), true);
+  assertEquals(section5Source.includes("Inspect in Upgrades &amp; Rollouts"), true);
+  assertEquals(operationalSectionsSource.includes("<UpgradesDashboard"), true);
 
   assertEquals(section8Source.includes("<SettingsCard"), true);
   assertEquals(section8Source.includes("<ProductAccountSecurity />"), true);

@@ -10,7 +10,9 @@ export const CONTROL_CENTER_TABS = [
   { value: "integration", label: "Matrix Integration", shortcut: "9" },
 ] as const;
 
-export type ControlCenterTab = (typeof CONTROL_CENTER_TABS)[number]["value"];
+// Upgrades is a v4/Touch destination, not a replacement for any legacy
+// Control Center tab or its shortcut.
+export type ControlCenterTab = (typeof CONTROL_CENTER_TABS)[number]["value"] | "upgrades";
 
 export function controlCenterTabForShortcut(key: string): ControlCenterTab | null {
   return CONTROL_CENTER_TABS.find((tab) => tab.shortcut === key)?.value ?? null;
@@ -36,19 +38,32 @@ export const SETTINGS_V4_SECTIONS = [
   "Machines & Placement",
   "Usage & Quotas",
   "Observability & Performance",
+  "Upgrades & Rollouts",
   "Account, Security & Diagnostics",
 ] as const;
 
-/** The Settings workbench's numbered navigation is independent of the
- * legacy Control Center shortcuts. Accept only the canonical section number. */
+/** Use names wherever a consumer refers to a section, not its position. */
+export const SETTINGS_V4_INDEX = {
+  appearance: SETTINGS_V4_SECTIONS.indexOf("Appearance & Reading"),
+  editor: SETTINGS_V4_SECTIONS.indexOf("Editor & Keys"),
+  notifications: SETTINGS_V4_SECTIONS.indexOf("Notifications"),
+  agents: SETTINGS_V4_SECTIONS.indexOf("Agents & Skills"),
+  providers: SETTINGS_V4_SECTIONS.indexOf("Providers & Accounts"),
+  machines: SETTINGS_V4_SECTIONS.indexOf("Machines & Placement"),
+  usage: SETTINGS_V4_SECTIONS.indexOf("Usage & Quotas"),
+  observability: SETTINGS_V4_SECTIONS.indexOf("Observability & Performance"),
+  upgrades: SETTINGS_V4_SECTIONS.indexOf("Upgrades & Rollouts"),
+  account: SETTINGS_V4_SECTIONS.indexOf("Account, Security & Diagnostics"),
+} as const;
+
+export function settingsV4SectionShortcutLabel(index: number): string {
+  return index === 9 ? "0" : String(index + 1);
+}
+
+/** Independent of the legacy Control Center shortcuts; use canonical digits. */
 export function settingsV4SectionForShortcut(key: string): number | null {
-  const number = Number(key);
-  return Number.isInteger(number) &&
-    number >= 1 &&
-    number <= SETTINGS_V4_SECTIONS.length &&
-    key === String(number)
-    ? number - 1
-    : null;
+  const index = SETTINGS_V4_SECTIONS.findIndex((_, i) => settingsV4SectionShortcutLabel(i) === key);
+  return index < 0 ? null : index;
 }
 
 export function adjacentSettingsV4Section(current: number, direction: -1 | 1): number {
@@ -59,21 +74,23 @@ export function adjacentSettingsV4Section(current: number, direction: -1 | 1): n
 export function settingsV4Section(tab: ControlCenterTab, focus: "agent" | "code"): number {
   switch (tab) {
     case "settings":
-      return focus === "code" ? 1 : 0;
+      return focus === "code" ? SETTINGS_V4_INDEX.editor : SETTINGS_V4_INDEX.appearance;
     case "notifications":
-      return 2;
+      return SETTINGS_V4_INDEX.notifications;
     case "integration":
-      return 3;
+      return SETTINGS_V4_INDEX.agents;
     case "providers":
-      return 4;
+      return SETTINGS_V4_INDEX.providers;
     case "machines":
-      return 5;
+      return SETTINGS_V4_INDEX.machines;
     case "info":
-      return 6;
+      return SETTINGS_V4_INDEX.usage;
     case "logs":
-      return 7;
+      return SETTINGS_V4_INDEX.observability;
+    case "upgrades":
+      return SETTINGS_V4_INDEX.upgrades;
     case "account":
     case "experiments":
-      return 8;
+      return SETTINGS_V4_INDEX.account;
   }
 }

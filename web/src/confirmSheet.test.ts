@@ -49,9 +49,10 @@ test("phone-facing confirmation prompts use ConfirmSheet, not a raw Dialog", () 
   assert(composerSource.includes("title={action !== null ? `${action.label}?`"));
   assert(reloadSource.includes('title="Reload this session?"'));
   assert(fullscreenSource.includes('title="Ignore modifications?"'));
-  assert(appSource.includes('title="Roll out this update?"'));
+  assert(appSource.includes('"Delete this Machine?"'));
+  assertEquals(appSource.includes('title="Roll out this update?"'), false);
   assert(infoSource.includes("Use nearest reset now?"));
-  assert(providerSource.includes("Uninstall ${"));
+  assertEquals(providerSource.includes("Uninstall ${"), false);
 });
 
 test("desktop-owned session confirms stay centered dialogs", () => {

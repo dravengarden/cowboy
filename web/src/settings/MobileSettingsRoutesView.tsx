@@ -15,6 +15,7 @@ import { AgentToolsSettings } from "../AgentToolsPanel";
 import { ClientUpdateSettings } from "../ClientUpdateSettings";
 import { InfoContent } from "../InfoSheet";
 import { ExperimentsPanel } from "../ExperimentsPanel";
+import { UpgradesDashboard } from "../upgrades/UpgradesDashboard";
 import { ObservabilityDashboard } from "../observability/ObservabilityDashboard";
 import { ProductAccountMenu } from "../auth/ProductAccountMenu";
 import { ProductAccountSecurity } from "../auth/ProductAccountSecurity";
@@ -349,11 +350,11 @@ function MobileSettingsSecondaryRoutes({
       <MobileSettingsRoute
         id="machines"
         title="Machines"
-        description="Connected runtimes and component updates"
+        description="Connected runtimes, projects and versions"
         activeSection={mobileSettingsSection}
         onChange={changeMobileSettingsSection}
       >
-        <MachinesContent embedded />
+        <MachinesContent embedded onInspectUpgrades={() => changeMobileSettingsSection("upgrades")} />
       </MobileSettingsRoute>
 
       <MobileSettingsRoute
@@ -374,6 +375,16 @@ function MobileSettingsSecondaryRoutes({
         onChange={changeMobileSettingsSection}
       >
         <ObservabilityDashboard compact />
+      </MobileSettingsRoute>
+
+      <MobileSettingsRoute
+        id="upgrades"
+        title="Upgrades & Rollouts"
+        description="Read-only fleet drift, Plugins, runtimes and receipts"
+        activeSection={mobileSettingsSection}
+        onChange={changeMobileSettingsSection}
+      >
+        <UpgradesDashboard compact />
       </MobileSettingsRoute>
 
       {/* Keep legacy deep links without a second Logs entry in the index. */}

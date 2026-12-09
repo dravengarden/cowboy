@@ -17,11 +17,11 @@ import { ProviderMark } from "../ProviderSurface";
 import { ServiceSignInPage, type useServiceSignInBrowser } from "../ServiceSignInPage";
 import { ConfirmSheet } from "../Sheet";
 import { desktopSize } from "../surface/desktopSize";
-import type { useProviderManagementDialogs } from "../useProviderManagementDialogs";
+import type { useProviderAuthenticationDialog } from "../useProviderManagementDialogs";
 import type { useReliableTouchTap } from "../useReliableTouchTap";
 import { authenticationCopy } from "./providerManagementCopy";
 
-type AuthenticationSnapshot = ReturnType<typeof useProviderManagementDialogs>["authentication"];
+type AuthenticationSnapshot = ReturnType<typeof useProviderAuthenticationDialog>["authentication"];
 type AuthenticationFlow = NonNullable<NonNullable<AuthenticationSnapshot["value"]>["flow"]>;
 type FlowEvent = AuthenticationFlow["events"][number];
 type ChallengeEvent = Extract<FlowEvent, { event: "login_challenge" }>;

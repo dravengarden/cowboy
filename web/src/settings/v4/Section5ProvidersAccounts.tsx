@@ -5,13 +5,12 @@ import {
   RefreshRounded,
 } from "@mui/icons-material";
 import { Box, Stack, Typography } from "@mui/material";
+import { projectAgentPluginInventory } from "@cowboy/provider-ui";
+import { openUpgradesSettings } from "../../appSettings";
 import { useMemo } from "react";
 import { useMachineBrowserMachines } from "../../machineBrowser/useMachineBrowserMachines";
 import { latestProviderEntries, useProviderCatalog } from "../../providerCatalog";
-import {
-  MachineProviderManagement,
-  ProviderAuthenticationManagement,
-} from "../../ProviderManagement";
+import { ProviderAuthenticationManagement } from "../../ProviderManagement";
 import type { ProviderSettingsIntent } from "../../SettingsShell";
 import { Action, Notice, StatusBadge, useUiTokens } from "../../ui/primitives";
 import { UI_TYPE, UI_WEIGHT, uiSize } from "../../ui/tokens/designTokens";
@@ -111,23 +110,27 @@ function ProviderCatalogSummary(): React.JSX.Element {
   );
 }
 
-function MachineProviderInstallations(): React.JSX.Element {
+function MachineProviderInstallations({
+  onInspectUpgrades,
+}: {
+  onInspectUpgrades: () => void;
+}): React.JSX.Element {
   const machines = useMachineBrowserMachines();
   const tokens = useUiTokens();
   if (machines.length === 0) {
     return (
       <Notice tone="neutral" compact>
-        No enrolled Machines are connected. Connect a Machine to install, update, or remove Provider
-        plugins.
+        No enrolled Machines are connected. Inspect fleet coverage in Upgrades &amp; Rollouts.
+        <Action onClick={onInspectUpgrades}>Inspect in Upgrades &amp; Rollouts</Action>
       </Notice>
     );
   }
   return (
     <Stack spacing={1.5} data-section-5-installations>
       <Typography variant="caption" color="text.secondary">
-        Install, upgrade, or uninstall signed Provider runtimes per Machine. Claude placement stays
-        enforced on its authorized host.
+        Read-only Provider inventory. Software lifecycle is managed by AI via /matrix:upgrade.
       </Typography>
+      <Action onClick={onInspectUpgrades}>Inspect in Upgrades &amp; Rollouts</Action>
       {machines.map((machine) => (
         <Box
           key={machine.id}
@@ -159,7 +162,14 @@ function MachineProviderInstallations(): React.JSX.Element {
                 label={machine.plugin_lifecycle === "managed" ? "Service-managed" : "Manual"}
               />
             </Stack>
-            <MachineProviderManagement machine={machine} />
+            <Typography variant="caption" color="text.secondary">
+              {
+                projectAgentPluginInventory(machine.plugins).filter(
+                  (plugin) => plugin.state === "active",
+                ).length
+              }{" "}
+              active Provider runtimes
+            </Typography>
           </Stack>
         </Box>
       ))}
@@ -169,8 +179,10 @@ function MachineProviderInstallations(): React.JSX.Element {
 
 export function Section5ProvidersAccounts({
   providerIntent,
+  onInspectUpgrades = openUpgradesSettings,
 }: {
   providerIntent?: ProviderSettingsIntent | undefined;
+  onInspectUpgrades?: (() => void) | undefined;
 }): React.JSX.Element {
   return (
     <Stack spacing={0} data-section-5-providers-accounts>
@@ -206,10 +218,10 @@ export function Section5ProvidersAccounts({
         <SettingsCard
           title="Machine plugin installations"
           shortcut="M"
-          description="Install and update Provider runtimes by Machine"
+          description="Read-only status; inspect lifecycle drift in Upgrades & Rollouts"
           icon={<ComputerOutlined />}
         >
-          <MachineProviderInstallations />
+          <MachineProviderInstallations onInspectUpgrades={onInspectUpgrades} />
         </SettingsCard>
       </SettingsGroup>
     </Stack>

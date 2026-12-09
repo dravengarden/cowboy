@@ -2,7 +2,6 @@ import { DeleteOutline, ExpandLess, ExpandMore, Refresh as RefreshIcon } from "@
 import {
   Alert,
   Box,
-  Button,
   ButtonBase,
   Chip,
   IconButton,
@@ -12,7 +11,6 @@ import {
   Typography,
 } from "@mui/material";
 import { HintTooltip } from "../HintTooltip";
-import { Kbd } from "../Kbd";
 import { machinePresencePresentation } from "../machinePresence";
 import { MachineProjects } from "../MachineProjects";
 import {
@@ -20,18 +18,16 @@ import {
   machineSupersessionPresentation,
   machineVersionPresentation,
 } from "../machineVersions";
-import { DelayedNetworkProgress, NetworkIconButton } from "../NetworkActionFeedback";
-import { desktopSize } from "../surface/desktopSize";
-import { ENTER_LABEL, MOD_LABEL } from "../platform";
+import { NetworkIconButton } from "../NetworkActionFeedback";
 import { MachineProviderManagement, ProviderAuthenticationManagement } from "../ProviderManagement";
 import { StatusDot } from "../SessionStatusDot";
 import { ConfirmSheet } from "../Sheet";
+import { openUpgradesSettings } from "../appSettings";
+import { Action } from "../ui/primitives";
+import { CopyUpgradeButton, upgradeActionSx } from "../upgrades/UpgradesPrimitives";
+import { useUpgradeHandoff, type UpgradeHandoff } from "../upgrades/useUpgradeHandoff";
 import { useSettingsMachinesController } from "./useSettingsMachinesController";
-import {
-  machineComponentName,
-  MachineNpmUpdateButton,
-  type ProviderSettingsIntent,
-} from "./DesktopSettingsPrimitives";
+import { machineComponentName, type ProviderSettingsIntent } from "./DesktopSettingsPrimitives";
 
 export function ProvidersContent({
   embedded = false,
@@ -61,10 +57,13 @@ export function ProvidersContent({
 
 export function MachinesContent({
   embedded = false,
+  onInspectUpgrades = openUpgradesSettings,
 }: {
   embedded?: boolean;
+  onInspectUpgrades?: (() => void) | undefined;
 } = {}): React.JSX.Element {
   const c = useSettingsMachinesController();
+  const handoff = useUpgradeHandoff();
   const {
     machines,
     deleteTarget,
@@ -72,9 +71,6 @@ export function MachinesContent({
     deleteError,
     deleting,
     deletingLastMachine,
-    updateConfirmation,
-    setUpdateConfirmation,
-    confirmMachineUpdate,
     deleteMachine,
   } = c;
   return (
@@ -88,7 +84,15 @@ export function MachinesContent({
         </Box>
       )}
       {machines.map((machine) => (
-        <MachineCardItem key={machine.id} machine={machine} machines={machines} c={c} />
+        <MachineCardItem
+          key={machine.id}
+          machine={machine}
+          machines={machines}
+          c={c}
+          handoff={handoff}
+          compact={embedded}
+          onInspectUpgrades={onInspectUpgrades}
+        />
       ))}
       <ConfirmSheet
         open={deleteTarget !== null}
@@ -118,51 +122,6 @@ export function MachinesContent({
           {deleteError && <Alert severity="error">{deleteError}</Alert>}
         </Stack>
       </ConfirmSheet>
-      <ConfirmSheet
-        open={updateConfirmation !== null}
-        onClose={() => setUpdateConfirmation(null)}
-        title="Roll out this update?"
-        actions={
-          <>
-            <Button color="inherit" onClick={() => setUpdateConfirmation(null)}>
-              Cancel
-              <Kbd keys="Esc" />
-            </Button>
-            <Button variant="contained" color="warning" onClick={confirmMachineUpdate}>
-              Update and roll out
-              <Kbd keys={`${MOD_LABEL}${ENTER_LABEL}`} />
-            </Button>
-          </>
-        }
-      >
-        {updateConfirmation && (
-          <Stack spacing={2} sx={{ pt: 0.5 }}>
-            <Typography variant="body2">
-              {updateConfirmation.components.map(machineComponentName).join(", ")}{" "}
-              {updateConfirmation.components.length === 1 ? "is" : "are"} used by active sessions on
-              this Machine.
-            </Typography>
-            <Stack spacing={0.5}>
-              {updateConfirmation.components.map((component) => (
-                <Typography
-                  key={`${component.id.kind}:${component.id.slot ?? ""}`}
-                  variant="caption"
-                  color="text.secondary"
-                >
-                  {machineComponentName(component)} · {component.active_leases} active{" "}
-                  {component.active_leases === 1 ? "session" : "sessions"}
-                </Typography>
-              ))}
-            </Stack>
-            <Alert severity="warning">
-              Current turns will finish first. Matrix will then replace affected workers gradually.
-              Each session may be briefly unavailable while it reconnects; its transcript and agent
-              session are preserved. Machine host or runtime updates may also reconnect the Machine
-              service.
-            </Alert>
-          </Stack>
-        )}
-      </ConfirmSheet>
     </Stack>
   );
 }
@@ -171,32 +130,10 @@ type MachinesController = ReturnType<typeof useSettingsMachinesController>;
 type MachineItem = MachinesController["machines"][number];
 type MachineComponentItem = MachineItem["components"][number];
 
-function MachineCardItem({
-  machine,
-  machines,
-  c,
-}: {
-  machine: MachineItem;
-  machines: MachinesController["machines"];
-  c: MachinesController;
-}): React.JSX.Element {
-  const {
-    commandFeedback,
-    expanded,
-    setExpanded,
-    busy,
-    componentErrors,
-    setDeleteTarget,
-    setDeleteError,
-    refreshMachine,
-    requestNpmUpdate,
-    requestReconcileOne,
-  } = c;
-  const open = Boolean(expanded[machine.id]);
-  const pending = machine.pending_updates ?? [];
-  const projectWorkspaces = machine.workspaces.filter(
-    (workspace) => workspace.id !== "home" && workspace.id !== "columbus",
-  );
+function machineComponentSections(
+  machine: MachineItem,
+  pending: NonNullable<MachineItem["pending_updates"]>,
+) {
   const visibleComponents = machine.components.filter(
     (component) =>
       component.state !== "missing" ||
@@ -206,8 +143,7 @@ function MachineCardItem({
         (id) => id.kind === component.id.kind && (id.slot ?? "") === (component.id.slot ?? ""),
       ),
   );
-  const zedComponent = machine.components.find((component) => component.id.kind === "zed_server");
-  const componentSections = [
+  return [
     {
       label: "Integrations",
       components: visibleComponents.filter(
@@ -230,6 +166,38 @@ function MachineCardItem({
       ),
     },
   ].filter((section) => section.components.length > 0);
+}
+
+function MachineCardItem({
+  machine,
+  machines,
+  c,
+  handoff,
+  compact,
+  onInspectUpgrades,
+}: {
+  machine: MachineItem;
+  machines: MachinesController["machines"];
+  c: MachinesController;
+  handoff: UpgradeHandoff;
+  compact: boolean;
+  onInspectUpgrades: () => void;
+}): React.JSX.Element {
+  const {
+    commandFeedback,
+    expanded,
+    setExpanded,
+    setDeleteTarget,
+    setDeleteError,
+    refreshMachine,
+  } = c;
+  const open = Boolean(expanded[machine.id]);
+  const pending = machine.pending_updates ?? [];
+  const projectWorkspaces = machine.workspaces.filter(
+    (workspace) => workspace.id !== "home" && workspace.id !== "columbus",
+  );
+  const zedComponent = machine.components.find((component) => component.id.kind === "zed_server");
+  const componentSections = machineComponentSections(machine, pending);
   const presence = machinePresencePresentation(machine.status);
   const commandResult = commandFeedback[machine.id] ?? null;
   return (
@@ -258,6 +226,25 @@ function MachineCardItem({
             setDeleteTarget(machine);
           }}
         />
+        <Stack direction="row" flexWrap="wrap" useFlexGap spacing={1} alignItems="flex-start">
+          <Action
+            density={compact ? "touch" : "comfortable"}
+            onClick={onInspectUpgrades}
+            sx={{
+              ...upgradeActionSx(compact),
+              height: "auto",
+              whiteSpace: "normal",
+              maxWidth: "100%",
+            }}
+          >
+            Inspect in Upgrades &amp; Rollouts
+          </Action>
+          <CopyUpgradeButton
+            target={{ kind: "machine", machineId: machine.id }}
+            handoff={handoff}
+            compact={compact}
+          />
+        </Stack>
         <MachineProviderManagement machine={machine} />
         <Stack direction="row" alignItems="center" spacing={0.5}>
           <ButtonBase
@@ -300,10 +287,8 @@ function MachineCardItem({
                     machine={machine}
                     component={component}
                     pending={pending}
-                    busy={busy}
-                    componentErrors={componentErrors}
-                    onRequestReconcileOne={requestReconcileOne}
-                    onRequestNpmUpdate={requestNpmUpdate}
+                    handoff={handoff}
+                    compact={compact}
                   />
                 ))}
               </Stack>
@@ -324,29 +309,20 @@ function MachineComponentRow({
   machine,
   component,
   pending,
-  busy,
-  componentErrors,
-  onRequestReconcileOne,
-  onRequestNpmUpdate,
+  handoff,
+  compact,
 }: {
   machine: MachineItem;
   component: MachineComponentItem;
   pending: NonNullable<MachineItem["pending_updates"]>;
-  busy: Record<string, boolean>;
-  componentErrors: Record<string, string>;
-  onRequestReconcileOne: (machineId: string, component: MachineComponentItem) => void;
-  onRequestNpmUpdate: (machineId: string, component: MachineComponentItem) => void;
+  handoff: UpgradeHandoff;
+  compact: boolean;
 }): React.JSX.Element {
-  const requestReconcileOne = onRequestReconcileOne;
-  const requestNpmUpdate = onRequestNpmUpdate;
   const componentPending = pending.some(
     (id) => id.kind === component.id.kind && (id.slot ?? "") === (component.id.slot ?? ""),
   );
-  const componentKey = `${machine.id}:component:${component.id.kind}:${component.id.slot ?? ""}`;
-  // The Controller converges signed automatic components on its
-  // own. Report what it is doing instead of offering an action
-  // that would race it; draining and blocked keep theirs, because
-  // both are exactly where a person still decides.
+  // Report active convergence separately from pending releases waiting
+  // on leases or a block. Neither state authorizes a GUI update.
   const convergence = (machine.convergence ?? []).find(
     (entry) =>
       entry.id.kind === component.id.kind && (entry.id.slot ?? "") === (component.id.slot ?? ""),
@@ -366,17 +342,14 @@ function MachineComponentRow({
   const updateTitle = update
     ? `Checked ${new Date(update.checked_at_ms).toLocaleString()} via ${update.source}`
     : "No authoritative release comparison is available";
-  const npmUpdateKey = `${machine.id}:npm:${component.id.kind}:${component.id.slot ?? ""}`;
-  const npmUpdating = busy[npmUpdateKey];
   // An installed Plugin ships its own pinned runtime for this
   // slot, so the legacy host binary is not what sessions run.
-  // Offering its unpinned `@latest` here would ask for
-  // maintenance of a runtime Matrix no longer executes.
+  // Do not imply the superseded slot needs maintenance.
   const supersession =
     component.superseded_by === undefined
       ? undefined
       : machineSupersessionPresentation(component.superseded_by);
-  const npmInstallable =
+  const installableUpdate =
     update?.available === true && update.installable && supersession === undefined;
   return (
     <Stack
@@ -425,23 +398,9 @@ function MachineComponentRow({
         </HintTooltip>
       )}
       {componentPending && !converging && (
-        <Button
-          size="small"
-          variant="outlined"
-          color="warning"
-          disabled={busy[componentKey]}
-          onClick={() => requestReconcileOne(machine.id, component)}
-        >
-          {busy[componentKey] ? <DelayedNetworkProgress size={desktopSize(14)} /> : "Update"}
-        </Button>
+        <Chip size="small" variant="outlined" color="warning" label="Update pending" />
       )}
-      {!componentPending && npmInstallable && (
-        <MachineNpmUpdateButton
-          updating={Boolean(npmUpdating)}
-          onUpdate={() => requestNpmUpdate(machine.id, component)}
-        />
-      )}
-      {!componentPending && !npmInstallable && !convergenceState && supersession && (
+      {supersession ? (
         <HintTooltip title={supersession.detail}>
           <Chip
             size="small"
@@ -450,16 +409,29 @@ function MachineComponentRow({
             label={supersession.status}
           />
         </HintTooltip>
-      )}
-      {!componentPending && !npmInstallable && !convergenceState && !supersession && (
-        <HintTooltip title={updateTitle}>
-          <Chip size="small" variant="outlined" color={release.tone} label={release.status} />
-        </HintTooltip>
-      )}
-      {componentErrors[npmUpdateKey] && (
-        <Alert severity="error" sx={{ width: "100%" }}>
-          {componentErrors[npmUpdateKey]}
-        </Alert>
+      ) : (
+        <>
+          {!componentPending && !convergenceState && (
+            <HintTooltip title={updateTitle}>
+              <Chip size="small" variant="outlined" color={release.tone} label={release.status} />
+            </HintTooltip>
+          )}
+          {installableUpdate && !componentPending && (
+            <Chip size="small" variant="outlined" label="Installable release" />
+          )}
+          {(componentPending ||
+            convergenceState ||
+            update?.available ||
+            component.state === "failed" ||
+            component.state === "draining" ||
+            component.state === "missing") && (
+            <CopyUpgradeButton
+              target={{ kind: "component", machineId: machine.id, component: component.id }}
+              handoff={handoff}
+              compact={compact}
+            />
+          )}
+        </>
       )}
     </Stack>
   );

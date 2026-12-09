@@ -30,6 +30,8 @@ import { SettingsCard, SettingsGroup } from "./SettingsCard";
 import { Section8Account } from "./Section8Account";
 import { UsageQuotasSection } from "./UsageQuotasSection";
 import { ObservabilityDashboard } from "../../observability/ObservabilityDashboard";
+import { UpgradesDashboard } from "../../upgrades/UpgradesDashboard";
+import { UPGRADE_TABS } from "../../upgrades/upgradesModel";
 import { OBSERVABILITY_TABS, type ObservabilityTab } from "../../observability/dashboardModel";
 import { SettingsSearchScope } from "../DesktopSettingsPrimitives";
 import { matchingSettingsRows } from "./settingsSearch";
@@ -80,17 +82,21 @@ export function AgentsSkills() {
     </SettingsGroup>
   );
 }
-export function MachinesPlacement() {
+export function MachinesPlacement({
+  onInspectUpgrades,
+}: {
+  onInspectUpgrades?: (() => void) | undefined;
+}) {
   return (
     <SettingsGroup title="Connected Machines" shortcuts="a">
       <SettingsCard
-        title="Machine inventory, projects and rollout"
+        title="Machine inventory and projects"
         shortcut="A"
-        description="Placement, runtime components and updates"
+        description="Placement and read-only inventory"
         icon={<ComputerOutlined />}
         initiallyOpen
       >
-        <MachinesContent />
+        <MachinesContent onInspectUpgrades={onInspectUpgrades} />
       </SettingsCard>
     </SettingsGroup>
   );
@@ -111,6 +117,18 @@ export function ObservabilityPerformance({ initialTab }: { initialTab: Observabi
   // A legacy deep link or a settings search opens the actual matching tab.
   return <ObservabilityDashboard key={tab} initialTab={tab} searchShortcuts={shortcuts} />;
 }
+export function UpgradesRollouts() {
+  const scope = useContext(SettingsSearchScope);
+  const shortcuts = scope
+    ? matchingSettingsRows(scope.section, scope.query, scope.localOwner)
+    : undefined;
+  const match = scope?.query.trim()
+    ? UPGRADE_TABS.find(({ shortcut }) => shortcuts?.includes(shortcut))
+    : undefined;
+  const tab = match?.value ?? "fleet";
+  return <UpgradesDashboard key={tab} initialTab={tab} searchShortcuts={shortcuts} />;
+}
+
 export function AccountDiagnostics({ experiments }: { experiments: boolean }) {
   return (
     <Stack spacing={1}>
