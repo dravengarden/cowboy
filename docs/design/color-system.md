@@ -102,7 +102,17 @@ OKLCH so steps look even across hues):
 - `accent.fg` = accent lightened/darkened until it reaches 4.5:1 on panel;
   `bg`/`border` = accent at 15/36% (dark) or 9/28% (light);
   `onSolid` = the better of canvas and white by contrast.
-- `status.*` from the palette colour exactly as `accent`.
+- `status.*` from the palette colour as `accent`, except error and warning:
+  their `bg` is a calibrated opaque OKLCH state surface, derived from the
+  panel lightness and the native semantic hue (with red/amber separation).
+  Their `border` is contrast-adjusted to at least 3:1 against the tint and
+  their `fg` is at least 4.5:1 on the tint, including header hover/focus.
+  Adverse transcript tool cards use these surfaces directly across the whole
+  card, with a 1px semantic perimeter and filled trailing glyph. The secondary
+  command summary uses the same semantic foreground. All card states reserve
+  the same hairline geometry; completed remains neutral, running retains its
+  sweep, and the independent reader cursor paints above the state surface.
+  No single-edge status stripe, gradient or second mix of the solid colour.
 - `thought.*` from the palette `thought` hue: `solid` = palette colour,
   `bg`/`border` = 15/36% (dark) or 12/28% (light), `fg` lightened/darkened to
   4.5:1 on panel, elevated and its own `bg`, `shimmer` = `fg` stepped ±0.07–0.08
@@ -133,6 +143,10 @@ contrast matrix.
 | `accent.fg`, `text.link` on canvas, subtle, panel and elevated | 4.5:1 |
 | `status.*.fg` on panel and elevated | 4.5:1 |
 | `status.*.fg` on its own `bg` | 4.5:1 |
+| Error/warning tool fill vs neutral panel | ΔE_OK ≥ 0.04 |
+| Error vs warning tool fill | OKLCH hue separation ≥ 25° |
+| Error/warning perimeter vs its fill | 3:1 |
+| Error/warning tool primary and summary text on fill (rest, hover, focus) | 4.5:1 |
 | `thought.fg`, `thought.shimmer` on panel, elevated and `thought.bg` | 4.5:1 |
 | `accent.onSolid` / `status.*.onSolid` on `solid` | 4.5:1 |
 | `focus.ring`, `border.focus` against canvas and panel | 3:1 |

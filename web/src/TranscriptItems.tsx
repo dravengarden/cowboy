@@ -34,7 +34,7 @@ import { transcriptLifecycleLabel } from "./transcriptLoadingPresentation";
 import { useReliableTouchTap } from "./useReliableTouchTap";
 import { toolIcon } from "./ToolDetailsBrowser";
 import { ToolStatusSlot } from "./ToolStatusSlot";
-import { toolBreathSx, toolCardIconColor, toolCardStatusSx } from "./toolBreath";
+import { toolAdverseTone, toolBreathSx, toolCardIconColor, toolCardStatusSx } from "./toolBreath";
 
 export { shimmer } from "./transcript/TranscriptBubbleViews";
 
@@ -124,10 +124,17 @@ export function toolStatusTone(
 // that need a frame.
 const RELATIVE_STYLE: React.CSSProperties = { position: "relative" };
 const FLEX_MIN_ZERO_STYLE: React.CSSProperties = { flex: 1, minWidth: 0 };
-const TOOL_HEADER_PLAIN_SX = { position: "relative", zIndex: 1, pl: 1.25, pr: 0.75, py: 0.875, cursor: "default" } as const;
-const TOOL_HEADER_DETAIL_SX = { position: "relative", zIndex: 1, pl: 1.25, pr: 0.75, py: 0.875, cursor: "pointer", "&:hover": { bgcolor: "action.hover" } } as const;
+// The new perimeter takes 1 CSS px of the existing card padding on each
+// side, so settled/running cards retain their previous measured geometry.
+const TOOL_HEADER_PADDING_SX = {
+  pl: (theme: Theme) => `calc(${theme.spacing(1.25)} - 1px)`,
+  pr: (theme: Theme) => `calc(${theme.spacing(0.75)} - 1px)`,
+  py: (theme: Theme) => `calc(${theme.spacing(0.875)} - 1px)`,
+} as const;
+const TOOL_HEADER_PLAIN_SX = { position: "relative", zIndex: 1, ...TOOL_HEADER_PADDING_SX, cursor: "default" } as const;
+const TOOL_HEADER_DETAIL_SX = { position: "relative", zIndex: 1, ...TOOL_HEADER_PADDING_SX, cursor: "pointer", "&:hover": { bgcolor: "action.hover" } } as const;
 const TOOL_HEADER_DESKTOP_SX = {
-  position: "relative", zIndex: 1, pl: 1.25, pr: 0.75, py: 0.875, cursor: "pointer", "&:hover": { bgcolor: "action.hover" }, outline: "none", "&:focus-visible": { bgcolor: "action.focus" },
+  position: "relative", zIndex: 1, ...TOOL_HEADER_PADDING_SX, cursor: "pointer", "&:hover": { bgcolor: "action.hover" }, outline: "none", "&:focus-visible": { bgcolor: "action.focus" },
 } as const;
 const TOOL_TITLE_CLAMP_BASE: React.CSSProperties = {
   display: "-webkit-box", WebkitBoxOrient: "vertical", overflow: "hidden", fontSize: "inherit", lineHeight: 1.43, overflowWrap: "anywhere", wordBreak: "normal",
@@ -346,6 +353,7 @@ export function ToolCard({
   const openTap = useReliableTouchTap<HTMLDivElement>(openDetail);
   const running = item.status === "in_progress" || item.status === "pending";
   const statusLabel = toolStatusLabel(item.status);
+  const adverse = toolAdverseTone(item.status);
   const shellCommand = !mcp && item.toolKind === "execute"
     ? extractRawShellCommand(item.rawInput)
     : null;
@@ -421,7 +429,7 @@ export function ToolCard({
               </div>
             )}
           {mcp && (
-            <Typography variant="caption" color="text.secondary" sx={TOOL_SUBTITLE_SX}>
+            <Typography variant="caption" color={adverse ? tokenVar(`status.${adverse}.fg`) : "text.secondary"} sx={TOOL_SUBTITLE_SX}>
               {mcpPresentationIdentity(mcp).split(":")[0]} · {renderBreakablePath(toolCopyText({ title: mcp.tool, toolName: item.toolName, rawInput: item.rawInput }).split("\n")[0] ?? "")}
             </Typography>
           )}
