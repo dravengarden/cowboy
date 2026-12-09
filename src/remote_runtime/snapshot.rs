@@ -77,12 +77,15 @@ pub(super) fn apply_snapshot(shared: &Shared, worker: &WorkerSnapshot) -> bool {
         return false;
     }
     shared.optimistic_revivals.lock().remove(&worker.session_id);
-    shared
-        .hub
-        .set_current_turn_support(&worker.session_id, worker.supports_current_turn);
-    shared
-        .hub
-        .set_wrap_up_steering(&worker.session_id, worker.wrap_up_steering);
+    let draining_delivery = worker.draining_current_turn_supported();
+    shared.hub.set_current_turn_support(
+        &worker.session_id,
+        worker.supports_current_turn && draining_delivery,
+    );
+    shared.hub.set_wrap_up_steering(
+        &worker.session_id,
+        worker.wrap_up_steering && draining_delivery,
+    );
     shared
         .hub
         .set_machine_lineage(&worker.session_id, worker.incarnation.as_deref());

@@ -1163,7 +1163,12 @@ impl RemoteRuntime {
             .workers
             .lock()
             .get(session_id)
-            .map(|worker| worker.delivery_controls.clone())
+            .map(|worker| {
+                let mut controls = worker.delivery_controls.clone();
+                // Keep the version for idle hold release, even when drained.
+                controls.next_checkpoint &= worker.draining_current_turn_supported();
+                controls
+            })
             .unwrap_or_default()
     }
 
@@ -1265,6 +1270,8 @@ impl RemoteRuntime {
         }
         let workers = self.shared.workers.lock();
         let worker = workers.get(session_id).ok_or("worker unavailable")?;
+        // A later drain can bar new delivery without invalidating settlement
+        // of a cancellation sent to this worker before the drain.
         if worker.worker_epoch != target.worker_epoch || worker.crashed_drain_active {
             return Err("worker changed".into());
         }
@@ -2548,9 +2555,10 @@ async fn merge_worker_snapshots_with_protocol(
     }
 }
 
-// A rollout drain preserves the live turn's owner until actual teardown.
+// Only workers advertising draining delivery accept commands throughout rollout drain.
 fn live_delivery_owner(worker: &WorkerSnapshot) -> bool {
     worker.has_connected_owner()
+        && worker.draining_current_turn_supported()
         && !worker.crashed_drain_active
         && !matches!(worker.state, WorkerState::Exited | WorkerState::Crashed)
 }
@@ -2694,11 +2702,10 @@ fn apply_event(hub: &Hub, session_id: &str, event: RuntimeEvent) {
         RuntimeEvent::Status { state, detail } => {
             apply_worker_status(hub, session_id, state, detail);
         }
+        // Capability metadata is projected by highwaters using the owning
+        // worker's snapshot; the raw event alone cannot authorize delivery.
         RuntimeEvent::Update { update, .. }
-            if crate::runtime_wire::current_turn_support(&update).is_some() =>
-        {
-            wrap_up::apply_current_turn_capability_event(hub, session_id, &update);
-        }
+            if crate::runtime_wire::current_turn_support(&update).is_some() => {}
         RuntimeEvent::Update { update, .. }
             if crate::runtime_wire::background_tasks_count(&update).is_some() =>
         {
@@ -3377,7 +3384,8 @@ mod tests {
         let mut worker = snapshot("s");
         worker.drain_requested = true;
         worker.supports_current_turn = true;
-        worker.delivery_controls.version = 1;
+        worker.delivery_controls.version =
+            crate::runtime_wire::DRAINING_CURRENT_TURN_DELIVERY_CONTROLS_VERSION;
         worker.background_tasks = Some(1);
         let target = DeliveryTarget {
             worker_epoch: worker.worker_epoch.clone(),
@@ -3474,12 +3482,93 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rollout_drain_current_turn_legacy_gate_preserves_interrupt_settlement() {
+        for version in [0, 1, 2] {
+            let mut worker = snapshot("s");
+            worker.supports_current_turn = true;
+            worker.delivery_controls.version = version;
+            worker.delivery_controls.next_checkpoint = true;
+            let runtime = RemoteRuntime::for_test(Hub::new(), vec![worker.clone()]);
+            runtime.connect_for_test();
+            let target = runtime.delivery_target("s").unwrap();
+            if version > 0 {
+                let steer = runtime
+                    .start_steer_targeted("s", vec![], "steer".into(), Some(&target), true)
+                    .unwrap();
+                drop(steer);
+                let cancel = runtime
+                    .start_cancel_turn("s", &target, "cancel".into())
+                    .unwrap();
+                drop(cancel);
+            }
+
+            // Deliberately keep the raw advertised flags true: even before
+            // Hub sanitization, the admission boundary must honor the version.
+            worker.drain_requested = true;
+            runtime.shared.workers.lock().insert("s".into(), worker);
+            let allowed = version >= 2;
+            assert_eq!(
+                runtime.delivery_target("s"),
+                allowed.then(|| target.clone())
+            );
+            let controls = runtime.delivery_controls("s");
+            assert_eq!(controls.version, version);
+            assert_eq!(controls.next_checkpoint, allowed);
+            for next_checkpoint in [false, true] {
+                let steer = runtime.start_steer_targeted(
+                    "s",
+                    vec![],
+                    "draining".into(),
+                    Some(&target),
+                    next_checkpoint,
+                );
+                assert_eq!(steer.is_ok(), allowed);
+                drop(steer);
+            }
+            let cancel = runtime.start_cancel_turn("s", &target, "draining-cancel".into());
+            assert_eq!(cancel.is_ok(), allowed);
+            drop(cancel);
+            assert!(runtime.pending_for_test().is_empty());
+            assert!(runtime.shared.steering.lock().is_empty());
+            // A cancellation target captured before drain is still valid
+            // settlement evidence, even if new delivery is now unavailable.
+            assert_eq!(runtime.delivery_turn_finished("s", &target), Ok(false));
+            update_snapshot_from_event(
+                &runtime.shared,
+                "s",
+                5,
+                &RuntimeEvent::TurnEnded {
+                    turn_id: target.turn_id.clone(),
+                    stop_reason: "cancelled".into(),
+                    usage: None,
+                },
+            );
+            assert_eq!(runtime.delivery_turn_finished("s", &target), Ok(false));
+            for state in [WorkerState::Running, WorkerState::Draining] {
+                update_snapshot_from_event(
+                    &runtime.shared,
+                    "s",
+                    6,
+                    &RuntimeEvent::Status {
+                        state,
+                        detail: None,
+                    },
+                );
+                assert_eq!(runtime.delivery_turn_finished("s", &target), Ok(true));
+                assert_eq!(runtime.delivery_target("s"), None);
+                assert_eq!(runtime.delivery_controls("s").version, version);
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn rollout_drain_current_turn_native_cycle_and_terminal_fences() {
         let mut worker = snapshot("s");
         worker.drain_requested = true;
         worker.state = WorkerState::Draining;
         worker.supports_current_turn = true;
-        worker.delivery_controls.version = 1;
+        worker.delivery_controls.version =
+            crate::runtime_wire::DRAINING_CURRENT_TURN_DELIVERY_CONTROLS_VERSION;
         worker.current_turn_id = None;
         worker.native_cycle_id = Some("native-cycle".into());
         worker.native_cycle_active = true;

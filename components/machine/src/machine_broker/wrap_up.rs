@@ -356,7 +356,8 @@ pub(super) fn try_forward_wrap_up_hint(
     ) {
         return false;
     }
-    if worker_epoch != target.worker_epoch
+    if !worker_snapshot.draining_current_turn_supported()
+        || worker_epoch != target.worker_epoch
         || worker_snapshot.current_turn_id.as_deref() != Some(target.turn_id.as_str())
         || matches!(
             worker_snapshot.state,
@@ -488,8 +489,8 @@ impl super::Broker {
             .lock()
             .get(session_id)
             .map(|s| s.provider.clone());
-        // As with reliable current-turn commands, keep the worker lock through
-        // enqueue and refuse only actual cutover/teardown, not a drain request.
+        // Like reliable current-turn commands, keep the worker lock through
+        // enqueue. An ordinary drain permits delivery only on capable workers.
         if let Some(worker) = self.workers.lock().get_mut(session_id)
             && !worker.crashed_drain_fenced
             && !self.replacing.lock().contains_key(session_id)
@@ -2007,6 +2008,8 @@ mod tests {
         let (hint_tx, mut hint_rx) = mpsc::channel(WORKER_HINT_CAPACITY);
         let mut snapshot = sample_snapshot(Some("antigravity"));
         snapshot.drain_requested = true;
+        snapshot.delivery_controls.version =
+            crate::runtime_wire::DRAINING_CURRENT_TURN_DELIVERY_CONTROLS_VERSION;
         let mut peer = super::super::account_unit::new_registered_peer(
             "s1", "e1", "g1", None, 1, worker_tx, true, true,
         );
@@ -2068,6 +2071,46 @@ mod tests {
         );
         broker.handle_wrap_up_hint(lease, "s1", &target);
         assert!(hint_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn rollout_drain_current_turn_hint_requires_worker_capability_v2() {
+        let target = DeliveryTarget {
+            worker_epoch: "e1".into(),
+            turn_id: "t1".into(),
+        };
+        for (version, draining, allowed) in [
+            (1, false, true),
+            (2, false, true),
+            (0, true, false),
+            (1, true, false),
+            (2, true, true),
+        ] {
+            let (tx, mut rx) = mpsc::channel(WORKER_HINT_CAPACITY);
+            let mut snapshot = sample_snapshot(Some("antigravity"));
+            snapshot.drain_requested = draining;
+            snapshot.delivery_controls.version = version;
+            let mut last_hinted = None;
+            assert_eq!(
+                try_forward_wrap_up_hint(
+                    "s1",
+                    &target,
+                    "e1",
+                    &snapshot,
+                    true,
+                    8,
+                    Some(53),
+                    8,
+                    None,
+                    &mut last_hinted,
+                    &tx,
+                ),
+                allowed,
+                "version {version}, draining {draining}"
+            );
+            assert_eq!(last_hinted.is_some(), allowed);
+            assert_eq!(rx.try_recv().is_ok(), allowed);
+        }
     }
 
     #[test]

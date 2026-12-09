@@ -62,20 +62,13 @@ impl WrapUpState {
         runtime_protocol: u16,
         hub: &Hub,
     ) {
-        let provider = resolved_provider(worker, hub);
-        let provider_version = resolved_provider_version(worker, hub);
-        clamp_delivery_capabilities_for_provider_version(
-            provider.as_deref(),
-            provider_version.as_deref(),
-            &mut worker.supports_current_turn,
-            &mut worker.delivery_controls.next_checkpoint,
-        );
-        worker.wrap_up_steering = effective_wrap_up_steering(
-            provider.as_deref(),
+        sanitize_delivery_capabilities(
+            worker,
             raw,
-            Some(machine_protocol),
+            machine_protocol,
             runtime_protocol,
             self.config_enabled(),
+            hub,
         );
     }
 
@@ -106,24 +99,8 @@ impl WrapUpState {
         self.raw_wrap_up
             .lock()
             .insert((session_id.to_owned(), worker.worker_epoch.clone()), raw);
-        let provider = resolved_provider(worker, hub)
-            .or_else(|| hub.session_info(session_id).map(|info| info.meta.provider));
-        let provider_version = resolved_provider_version(worker, hub);
-        let effective = effective_wrap_up_steering(
-            provider.as_deref(),
-            raw,
-            Some(machine_protocol),
-            runtime_protocol,
-            self.config_enabled(),
-        );
-        clamp_delivery_capabilities_for_provider_version(
-            provider.as_deref(),
-            provider_version.as_deref(),
-            &mut worker.supports_current_turn,
-            &mut worker.delivery_controls.next_checkpoint,
-        );
-        worker.wrap_up_steering = effective;
-        effective
+        self.sanitize_snapshot(worker, raw, machine_protocol, runtime_protocol, hub);
+        worker.wrap_up_steering
     }
 
     pub(super) fn recompute_all(&self, shared: &Shared) {
@@ -159,22 +136,14 @@ impl WrapUpState {
                         .get(&(session_id.clone(), worker.worker_epoch.clone()))
                         .copied()
                         .unwrap_or(false);
-                    let provider = resolved_provider(worker, &shared.hub);
-                    let provider_version = resolved_provider_version(worker, &shared.hub);
-                    clamp_delivery_capabilities_for_provider_version(
-                        provider.as_deref(),
-                        provider_version.as_deref(),
-                        &mut worker.supports_current_turn,
-                        &mut worker.delivery_controls.next_checkpoint,
-                    );
-                    let effective = effective_wrap_up_steering(
-                        provider.as_deref(),
+                    sanitize_delivery_capabilities(
+                        worker,
                         raw,
-                        Some(shared.machine_protocol),
+                        shared.machine_protocol,
                         runtime_protocol,
                         enabled,
+                        &shared.hub,
                     );
-                    worker.wrap_up_steering = effective;
                     worker.clone()
                 })
                 .collect()
@@ -262,6 +231,39 @@ impl WrapUpState {
             false
         }
     }
+}
+
+/// Project worker-local observations through Controller policy. Keep the
+/// version and the separately cached raw wrap-up capability intact.
+fn sanitize_delivery_capabilities(
+    worker: &mut WorkerSnapshot,
+    raw_wrap_up: bool,
+    machine_protocol: u16,
+    runtime_protocol: u16,
+    config_enabled: bool,
+    hub: &Hub,
+) {
+    if !worker.draining_current_turn_supported() {
+        worker.supports_current_turn = false;
+        worker.delivery_controls.next_checkpoint = false;
+        worker.wrap_up_steering = false;
+        return;
+    }
+    let provider = resolved_provider(worker, hub);
+    let provider_version = resolved_provider_version(worker, hub);
+    clamp_delivery_capabilities_for_provider_version(
+        provider.as_deref(),
+        provider_version.as_deref(),
+        &mut worker.supports_current_turn,
+        &mut worker.delivery_controls.next_checkpoint,
+    );
+    worker.wrap_up_steering = effective_wrap_up_steering(
+        provider.as_deref(),
+        raw_wrap_up,
+        Some(machine_protocol),
+        runtime_protocol,
+        config_enabled,
+    );
 }
 
 fn resolved_provider(worker: &WorkerSnapshot, hub: &Hub) -> Option<String> {
@@ -355,28 +357,6 @@ impl super::Shared {
             self.hub.set_wrap_up_steering(session_id, effective);
         }
     }
-}
-
-pub(super) fn apply_current_turn_capability_event(
-    hub: &Hub,
-    session_id: &str,
-    update: &serde_json::Value,
-) {
-    let mut supported = crate::runtime_wire::current_turn_support(update).unwrap_or(false);
-    let mut next_cp = false;
-    let info = hub.session_info(session_id);
-    let provider = info.as_ref().map(|info| info.meta.provider.as_str());
-    let provider_version = info
-        .as_ref()
-        .filter(|info| !info.meta.provider_generation_digest.trim().is_empty())
-        .map(|info| info.meta.provider_version.as_str());
-    clamp_delivery_capabilities_for_provider_version(
-        provider,
-        provider_version,
-        &mut supported,
-        &mut next_cp,
-    );
-    hub.set_current_turn_support(session_id, supported);
 }
 
 #[cfg(test)]
@@ -496,6 +476,8 @@ mod tests {
         runtime.attach_wrap_up_hint_tx(tx);
         let mut worker = busy_snapshot("s1", "e1", true);
         worker.drain_requested = true;
+        worker.delivery_controls.version =
+            crate::runtime_wire::DRAINING_CURRENT_TURN_DELIVERY_CONTROLS_VERSION;
         let target = DeliveryTarget {
             worker_epoch: "e1".into(),
             turn_id: "turn-1".into(),
@@ -517,6 +499,11 @@ mod tests {
         let mut terminal = worker.clone();
         terminal.state = WorkerState::Crashed;
         install(terminal);
+        assert!(!runtime.send_wrap_up_hint("s1", &target));
+
+        let mut crashed_drain = worker.clone();
+        crashed_drain.crashed_drain_active = true;
+        install(crashed_drain);
         assert!(!runtime.send_wrap_up_hint("s1", &target));
 
         install(worker);
@@ -545,6 +532,150 @@ mod tests {
         ));
         assert!(!runtime.send_wrap_up_hint("s1", &target));
         assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn rollout_drain_current_turn_hint_checks_raw_worker_version() {
+        for (version, draining, allowed) in [
+            (1, false, true),
+            (2, false, true),
+            (0, true, false),
+            (1, true, false),
+            (2, true, true),
+        ] {
+            let hub = Hub::new();
+            hub.create_local_session(
+                "s1".into(),
+                "antigravity".into(),
+                "/tmp".into(),
+                "s1".into(),
+                SessionOrigin::Web,
+                false,
+            );
+            let mut worker = busy_snapshot("s1", "e1", true);
+            worker.delivery_controls.version = version;
+            worker.drain_requested = draining;
+            let runtime = super::super::RemoteRuntime::for_test(hub, vec![worker]);
+            runtime.connect_for_test();
+            let (tx, mut rx) = mpsc::channel(8);
+            runtime.attach_wrap_up_hint_tx(tx);
+            let target = DeliveryTarget {
+                worker_epoch: "e1".into(),
+                turn_id: "turn-1".into(),
+            };
+            assert_eq!(
+                runtime.send_wrap_up_hint("s1", &target),
+                allowed,
+                "version {version}, draining {draining}"
+            );
+            assert_eq!(rx.try_recv().is_ok(), allowed);
+        }
+    }
+
+    fn assert_delivery_projection(
+        runtime: &super::super::RemoteRuntime,
+        version: u16,
+        current_turn: bool,
+        next_checkpoint: bool,
+        wrap_up: bool,
+    ) {
+        let meta = runtime.shared.hub.session_info("s1").unwrap().meta;
+        assert_eq!(meta.supports_current_turn, current_turn);
+        assert_eq!(meta.wrap_up_steering, wrap_up);
+        let worker = runtime.worker_snapshot("s1").unwrap();
+        assert_eq!(worker.supports_current_turn, current_turn);
+        assert_eq!(worker.wrap_up_steering, wrap_up);
+        assert_eq!(
+            runtime.delivery_controls("s1"),
+            DeliveryControls {
+                version,
+                next_checkpoint
+            }
+        );
+        assert_eq!(worker.delivery_controls.next_checkpoint, next_checkpoint);
+        assert_eq!(runtime.shared.wrap_up.cached_raw("s1", "e1"), Some(true));
+    }
+
+    #[tokio::test]
+    async fn rollout_drain_current_turn_projection_survives_live_capability_updates_and_refresh() {
+        // Provider policy still applies: Codex can offer checkpoints, whereas
+        // a verified native-steer Antigravity launch can offer wrap-up hints.
+        for provider in ["codex", "antigravity"] {
+            for version in [0, 1, 2] {
+                let hub = Hub::new();
+                hub.create_local_session(
+                    "s1".into(),
+                    provider.into(),
+                    "/tmp".into(),
+                    "s1".into(),
+                    SessionOrigin::Web,
+                    false,
+                );
+                let runtime = super::super::RemoteRuntime::for_test(hub, vec![]);
+                runtime.connect_for_test();
+                let mut worker = busy_snapshot("s1", "e1", true);
+                worker.launch = Some(
+                    serde_json::from_value(serde_json::json!({
+                        "session_id": "s1",
+                        "provider": provider,
+                        "provider_version": "0.2.88",
+                        "provider_generation_digest": "sha256:test",
+                        "cwd": "/tmp",
+                        "generation": "g1",
+                    }))
+                    .unwrap(),
+                );
+                worker.supports_current_turn = true;
+                worker.delivery_controls = DeliveryControls {
+                    version,
+                    next_checkpoint: true,
+                };
+                for (draining, seq) in [(false, 2), (true, 3)] {
+                    if version == 0 && !draining {
+                        continue;
+                    }
+                    worker.drain_requested = draining;
+                    let allowed = !draining || version >= 2;
+                    let check = || {
+                        assert_delivery_projection(
+                            &runtime,
+                            version,
+                            allowed,
+                            allowed && provider == "codex",
+                            allowed && provider == "antigravity",
+                        );
+                    };
+                    // The second snapshot intentionally predates the first
+                    // capability event, but its broker-owned drain is current.
+                    runtime
+                        .project_trace_fixture(Frame::Snapshot {
+                            worker: Box::new(worker.clone()),
+                        })
+                        .await;
+                    check();
+                    runtime.refresh_wrap_up_steering();
+                    check();
+                    runtime.project_trace_fixture(Frame::WorkerEvent {
+                        session_id: "s1".into(),
+                        worker_epoch: "e1".into(),
+                        runtime_seq: seq,
+                        event: crate::runtime_wire::RuntimeEvent::Update {
+                            update: serde_json::json!({
+                                "sessionUpdate": crate::runtime_wire::CURRENT_TURN_CAPABILITIES_UPDATE,
+                                "currentTurn": true,
+                                "nextCheckpoint": true,
+                                "wrapUpSteering": true,
+                            }),
+                            cmid: None,
+                        },
+                        diagnostics: vec![],
+                    }).await;
+                    check();
+                    runtime.refresh_wrap_up_steering();
+                    check();
+                }
+            }
+        }
     }
 
     #[tokio::test]

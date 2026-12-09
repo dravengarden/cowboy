@@ -1526,7 +1526,11 @@ mod tests {
             resumed.resumable_agent_session_id().as_deref(),
             Some("native-thread-42")
         );
-        assert_eq!(resumed.delivery_controls.version, 1);
+        assert_eq!(
+            resumed.delivery_controls.version,
+            crate::runtime_wire::DRAINING_CURRENT_TURN_DELIVERY_CONTROLS_VERSION
+        );
+        assert!(resumed.delivery_controls.supports_draining_current_turn());
         assert!(resumed.supports_subagent_cancel);
 
         launch.agent_session_id = None;
@@ -1539,7 +1543,11 @@ mod tests {
         );
         assert_eq!(fresh.agent_session_id, None);
         assert_eq!(fresh.native_thread_materialized, Some(false));
-        assert_eq!(fresh.delivery_controls.version, 1);
+        assert_eq!(
+            fresh.delivery_controls.version,
+            crate::runtime_wire::DRAINING_CURRENT_TURN_DELIVERY_CONTROLS_VERSION
+        );
+        assert!(fresh.delivery_controls.supports_draining_current_turn());
         assert!(fresh.supports_subagent_cancel);
     }
 
@@ -2459,7 +2467,8 @@ mod tests {
         {
             let mut snapshot = shared.snapshot.lock();
             snapshot.supports_current_turn = true;
-            snapshot.delivery_controls.version = 1;
+            snapshot.delivery_controls.version =
+                crate::runtime_wire::DRAINING_CURRENT_TURN_DELIVERY_CONTROLS_VERSION;
             snapshot.delivery_controls.next_checkpoint = true;
             snapshot.worker_pinned_background_tasks = Some(1);
         }

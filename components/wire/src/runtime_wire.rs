@@ -343,12 +343,22 @@ pub fn bound_observed_update(mut update: serde_json::Value, max: usize) -> serde
 }
 
 pub const CURRENT_TURN_CAPABILITIES_UPDATE: &str = "cowboy_delivery_capabilities";
+/// Workers at this delivery-controls version accept exact current-turn
+/// commands during a rollout drain. Earlier workers refuse them.
+pub const DRAINING_CURRENT_TURN_DELIVERY_CONTROLS_VERSION: u16 = 2;
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeliveryControls {
     #[serde(default)]
     pub version: u16,
     #[serde(default)]
     pub next_checkpoint: bool,
+}
+
+impl DeliveryControls {
+    #[must_use]
+    pub fn supports_draining_current_turn(&self) -> bool {
+        self.version >= DRAINING_CURRENT_TURN_DELIVERY_CONTROLS_VERSION
+    }
 }
 pub const STEERING_RESULT_UPDATE: &str = "cowboy_steering_result";
 
@@ -421,6 +431,13 @@ impl WorkerSnapshot {
     #[must_use]
     pub fn has_worker_pins(&self) -> bool {
         self.effective_worker_pins(self.reports_worker_pins) != Some(0)
+    }
+
+    /// A rollout drain retains turn ownership, but only workers that advertise
+    /// the newer delivery capability accept current-turn commands during it.
+    #[must_use]
+    pub fn draining_current_turn_supported(&self) -> bool {
+        !self.drain_requested || self.delivery_controls.supports_draining_current_turn()
     }
 
     pub fn apply_background_tasks_update(&mut self, update: &serde_json::Value) {
@@ -1503,6 +1520,33 @@ mod tests {
             account_unit: None,
             uncertain_effect: None,
             crashed_drain_active: false,
+        }
+    }
+
+    #[test]
+    fn rollout_drain_current_turn_requires_capability_v2() {
+        let mut snapshot = native_snapshot(None, None);
+        // Snapshots predating delivery_controls decode as version zero.
+        snapshot.drain_requested = true;
+        let mut legacy = serde_json::to_value(&snapshot).unwrap();
+        legacy.as_object_mut().unwrap().remove("delivery_controls");
+        let legacy: WorkerSnapshot = serde_json::from_value(legacy).unwrap();
+        assert_eq!(legacy.delivery_controls.version, 0);
+        assert!(!legacy.draining_current_turn_supported());
+
+        for (version, supported) in [(0, false), (1, false), (2, true), (3, true)] {
+            snapshot.delivery_controls.version = version;
+            snapshot.drain_requested = false;
+            assert_eq!(
+                snapshot.delivery_controls.supports_draining_current_turn(),
+                supported
+            );
+            assert!(snapshot.draining_current_turn_supported());
+            snapshot.drain_requested = true;
+            let decoded: WorkerSnapshot =
+                serde_json::from_value(serde_json::to_value(&snapshot).unwrap()).unwrap();
+            assert_eq!(decoded.delivery_controls.version, version);
+            assert_eq!(decoded.draining_current_turn_supported(), supported);
         }
     }
 

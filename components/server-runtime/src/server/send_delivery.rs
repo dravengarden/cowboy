@@ -286,10 +286,22 @@ pub async fn release(
     Json(request): Json<ReleaseHold>,
 ) -> Response {
     let _guard = POLICY_WRITES.lock().await;
+    // Compatibility gating can hide a still-active turn (including a native
+    // cycle while Hub reports Running). Losing a delivery target does not
+    // itself prove that the worker is idle.
+    let legacy_drain_has_turn = state
+        .hub
+        .session_info(&session)
+        .and_then(|info| state.runtime_router.runtime(&info.meta.machine_id))
+        .and_then(|runtime| runtime.worker_snapshot(&session))
+        .is_some_and(|worker| {
+            !worker.draining_current_turn_supported() && worker.delivery_turn_id().is_some()
+        });
     if state.hub.delivery_hold(&session).as_deref() != Some(&request.operation)
         || state.hub.status(&session) != Some(Status::Running)
         || state.supervisor.delivery_controls(&session).version == 0
         || state.supervisor.delivery_target(&session).is_some()
+        || legacy_drain_has_turn
     {
         return (
             StatusCode::CONFLICT,
@@ -807,4 +819,203 @@ pub async fn options(State(state): State<Arc<AppState>>, Path(session): Path<Str
         "policy": policy(&state.hub, &session),
     }))
     .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::capability_exposure::test_support::Fixture;
+    use super::super::peer_notices::tests::{fixture, worker};
+    use super::*;
+    use crate::remote_runtime::{RemoteBootstrap, RemoteRuntime};
+    use crate::runtime_wire::{
+        DeliveryControls, DeliveryTarget, Frame, PROTOCOL_VERSION, WorkerSnapshot, read_frame,
+        write_frame,
+    };
+    use serde_json::json;
+
+    async fn connect_workers(
+        fixture: &Fixture,
+        workers: Vec<WorkerSnapshot>,
+    ) -> (Arc<RemoteRuntime>, tokio::net::UnixStream) {
+        let (client, mut peer) = tokio::net::UnixStream::pair().unwrap();
+        let welcome = async {
+            assert!(matches!(
+                read_frame(&mut peer).await.unwrap(),
+                Some(Frame::Hello { .. })
+            ));
+            write_frame(
+                &mut peer,
+                &Frame::Welcome {
+                    protocol: PROTOCOL_VERSION,
+                    controller_epoch: 1,
+                    workers,
+                },
+            )
+            .await
+            .unwrap();
+        };
+        let (bootstrap, ()) = tokio::join!(
+            RemoteBootstrap::from_stream(fixture._root.path().join("broker.sock"), client),
+            welcome,
+        );
+        let bootstrap = bootstrap.unwrap();
+        let state = &fixture.state;
+        let runtime = RemoteRuntime::new(
+            state.hub.clone(),
+            &bootstrap,
+            "test-generation".into(),
+            None,
+        );
+        state.runtime_router.install("hawk".into(), runtime.clone());
+        runtime.start(bootstrap);
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !runtime.connected() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        (runtime, peer)
+    }
+
+    #[tokio::test]
+    async fn rollout_drain_current_turn_delivery_options_gate_retained_workers() {
+        let fixture = fixture().await;
+        let cases = [
+            (1, false, true),
+            (2, false, true),
+            (0, true, false),
+            (1, true, false),
+            (2, true, true),
+        ];
+        let mut workers = Vec::new();
+        for provider in ["codex", "antigravity"] {
+            for (version, draining, _) in cases {
+                let id = format!("{provider}-{version}-{draining}");
+                fixture.add(&id, provider, false).await;
+                let mut snapshot = worker(&id, "busy");
+                snapshot.current_turn_id = Some("turn-1".into());
+                snapshot.supports_current_turn = true;
+                snapshot.wrap_up_steering = true;
+                snapshot.delivery_controls = DeliveryControls {
+                    version,
+                    next_checkpoint: true,
+                };
+                snapshot.drain_requested = draining;
+                workers.push(snapshot);
+            }
+        }
+        let (runtime, _peer) = connect_workers(&fixture, workers).await;
+        let state = &fixture.state;
+        for provider in ["codex", "antigravity"] {
+            for (version, draining, allowed) in cases {
+                let id = format!("{provider}-{version}-{draining}");
+                let response = options(State(state.clone()), Path(id.clone())).await;
+                assert_eq!(response.status(), StatusCode::OK);
+                let body = axum::body::to_bytes(response.into_body(), 16 * 1024)
+                    .await
+                    .unwrap();
+                let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                let target = DeliveryTarget {
+                    worker_epoch: "test-epoch".into(),
+                    turn_id: "turn-1".into(),
+                };
+                assert_eq!(
+                    body["target"],
+                    if allowed {
+                        json!(target)
+                    } else {
+                        serde_json::Value::Null
+                    }
+                );
+                // The fixture's signed Antigravity release supports wrap-up
+                // but predates native steering; Codex supports checkpoints.
+                assert_eq!(body["steer"], allowed && provider == "codex");
+                assert_eq!(
+                    body["wrap_up_steering"],
+                    allowed && provider == "antigravity"
+                );
+                assert_eq!(
+                    body["controls"],
+                    json!({
+                        "version": version,
+                        "next_checkpoint": allowed && provider == "codex",
+                    })
+                );
+                if !allowed {
+                    let caller = crate::prompt_origin::RequestCaller::Person;
+                    assert!(
+                        begin(
+                            state,
+                            &id,
+                            &caller,
+                            "continue",
+                            &[],
+                            "steer".into(),
+                            Some(&target),
+                            false
+                        )
+                        .is_err()
+                    );
+                    let request = serde_json::from_value(json!({
+                        "text": "continue", "operation": "interrupt", "target": target,
+                    }))
+                    .unwrap();
+                    let receipt = interrupt_once(state, &id, &caller, &request).await;
+                    assert_eq!(receipt["status"], "not_delivered");
+                    assert_eq!(state.hub.delivery_hold(&id), None);
+                }
+            }
+        }
+        assert!(runtime.pending_for_test().is_empty());
+        runtime.disconnect();
+    }
+
+    #[tokio::test]
+    async fn rollout_drain_current_turn_hold_release_still_requires_idle_worker() {
+        let fixture = fixture().await;
+        let mut workers = Vec::new();
+        for (id, cycle) in [("idle", None), ("native-cycle", Some("cycle-1"))] {
+            fixture.add(id, "codex", false).await;
+            let mut snapshot = worker(id, "draining");
+            snapshot.drain_requested = true;
+            snapshot.native_cycle_id = cycle.map(str::to_owned);
+            snapshot.native_cycle_active = cycle.is_some();
+            snapshot.delivery_controls.version = 1;
+            workers.push(snapshot);
+        }
+        let (runtime, _peer) = connect_workers(&fixture, workers).await;
+        let state = &fixture.state;
+        for (id, status) in [
+            ("idle", StatusCode::NO_CONTENT),
+            ("native-cycle", StatusCode::CONFLICT),
+        ] {
+            assert_eq!(state.hub.status(id), Some(Status::Running));
+            assert!(state.supervisor.delivery_target(id).is_none());
+            assert_eq!(state.supervisor.delivery_controls(id).version, 1);
+            let key = format!(
+                "{}{id}",
+                crate::core::settings_keys::SESSION_DELIVERY_HOLD_PREFIX
+            );
+            state
+                .store
+                .as_ref()
+                .unwrap()
+                .put_setting(&key, &json!("held"))
+                .await
+                .unwrap();
+            state.hub.publish_delivery_hold(id, Some("held".into()));
+            let response = release(
+                State(state.clone()),
+                Path(id.into()),
+                Json(ReleaseHold {
+                    operation: "held".into(),
+                }),
+            )
+            .await;
+            assert_eq!(response.status(), status);
+            assert_eq!(state.hub.delivery_hold(id).is_none(), id == "idle");
+        }
+        runtime.disconnect();
+    }
 }

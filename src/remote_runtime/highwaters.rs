@@ -196,6 +196,8 @@ pub(super) fn update_snapshot_from_event(
                 .get("nextCheckpoint")
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false);
+            // Project these observations with the cached worker version and
+            // drain intent, not from the standalone event in apply_event.
             shared.apply_wrap_up_capability_update(session_id, update, worker);
         }
         RuntimeEvent::Update { update, .. }

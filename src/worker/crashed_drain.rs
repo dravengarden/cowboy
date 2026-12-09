@@ -10,8 +10,8 @@ use tokio::sync::mpsc;
 
 use crate::acp::AgentCommand;
 use crate::runtime_wire::{
-    CRASHED_WORKER_DRAIN_RUNTIME_PROTOCOL_VERSION, DeliveryControls, Frame, RuntimeEvent,
-    StartSession, WorkerSnapshot, WorkerState, write_frame,
+    CRASHED_WORKER_DRAIN_RUNTIME_PROTOCOL_VERSION, DRAINING_CURRENT_TURN_DELIVERY_CONTROLS_VERSION,
+    DeliveryControls, Frame, RuntimeEvent, StartSession, WorkerSnapshot, WorkerState, write_frame,
 };
 
 use super::{Shared, command_ack};
@@ -198,7 +198,7 @@ pub(super) fn initial_snapshot(
         current_turn_id: None,
         supports_current_turn: false,
         delivery_controls: DeliveryControls {
-            version: 1,
+            version: DRAINING_CURRENT_TURN_DELIVERY_CONTROLS_VERSION,
             next_checkpoint: false,
         },
         wrap_up_steering: false,

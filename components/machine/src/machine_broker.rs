@@ -837,6 +837,7 @@ impl Broker {
         };
         let snapshot = &worker.snapshot;
         if worker.crashed_drain_fenced
+            || !snapshot.draining_current_turn_supported()
             || matches!(snapshot.state, WorkerState::Exited | WorkerState::Crashed)
             || self.replacing.lock().contains_key(session_id)
         {
@@ -5931,7 +5932,8 @@ mod tests {
         active.drain_requested = true;
         active.background_tasks = Some(1);
         active.supports_current_turn = true;
-        active.delivery_controls.version = 1;
+        active.delivery_controls.version =
+            crate::runtime_wire::DRAINING_CURRENT_TURN_DELIVERY_CONTROLS_VERSION;
         active.delivery_controls.next_checkpoint = true;
         let target = DeliveryTarget {
             worker_epoch: active.worker_epoch.clone(),
@@ -6046,6 +6048,70 @@ mod tests {
             [false, true],
         )
         .await;
+    }
+
+    #[tokio::test]
+    async fn rollout_drain_current_turn_broker_gates_retained_workers_before_snapshot() {
+        use crate::runtime_wire::DeliveryTarget;
+
+        for version in [0, 1, 2] {
+            let (broker, _, mut worker_rx) = reconnecting_worker_fixture();
+            let broker = Arc::new(broker);
+            let (ctrl_tx, mut ctrl_rx) = mpsc::unbounded_channel();
+            broker.install_controller(ctrl_tx);
+            let mut active = broker.workers.lock()["sess-1"].snapshot.clone();
+            active.supports_current_turn = true;
+            active.delivery_controls.version = version;
+            active.delivery_controls.next_checkpoint = true;
+            active.background_tasks = Some(1);
+            broker.workers.lock().get_mut("sess-1").unwrap().snapshot = active.clone();
+            let target = DeliveryTarget {
+                worker_epoch: active.worker_epoch.clone(),
+                turn_id: "turn-1".into(),
+            };
+            if version > 0 {
+                assert_current_turn_routes(
+                    &broker,
+                    &mut worker_rx,
+                    &mut ctrl_rx,
+                    &target,
+                    [true, true],
+                )
+                .await;
+            }
+
+            handle_core_command(
+                &broker,
+                CoreCommand::DrainSession {
+                    session_id: "sess-1".into(),
+                    generation: "gen-2".into(),
+                },
+            )
+            .await;
+            assert!(matches!(
+                ctrl_rx.try_recv().unwrap(),
+                Frame::Snapshot { worker } if worker.drain_requested
+                    && worker.delivery_controls.version == version
+            ));
+            assert!(matches!(
+                worker_rx.try_recv().unwrap(),
+                Frame::WorkerCommand {
+                    command: WorkerCommand::Drain,
+                    ..
+                }
+            ));
+            // The worker has not yet answered Drain. Broker-owned intent
+            // already fences old workers, even if their capabilities are true.
+            let allowed = version >= 2;
+            assert_current_turn_routes(
+                &broker,
+                &mut worker_rx,
+                &mut ctrl_rx,
+                &target,
+                [allowed, allowed],
+            )
+            .await;
+        }
     }
 
     #[test]
