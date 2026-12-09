@@ -25,7 +25,7 @@ import {
 function toneColor(tone: SubagentTone, theme: Theme): string {
   switch (tone) {
     case "working":
-      return theme.palette.info.main;
+      return theme.palette.primary.main;
     case "waiting":
       return theme.palette.warning.main;
     case "done":
@@ -38,10 +38,10 @@ function toneColor(tone: SubagentTone, theme: Theme): string {
   }
 }
 
-function chipColor(tone: SubagentTone): "info" | "warning" | "success" | "error" | "default" {
+function chipColor(tone: SubagentTone): "primary" | "warning" | "success" | "error" | "default" {
   switch (tone) {
     case "working":
-      return "info";
+      return "primary";
     case "waiting":
       return "warning";
     case "done":
@@ -130,7 +130,7 @@ function SubagentStopConfirm({
 }
 
 /** A task's chip color, by its display tone. */
-export function taskChipColor(tone: SubagentTone): "info" | "warning" | "success" | "error" | "default" {
+export function taskChipColor(tone: SubagentTone): "primary" | "warning" | "success" | "error" | "default" {
   return chipColor(tone);
 }
 

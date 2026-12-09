@@ -463,7 +463,7 @@ function promptBufferBadge(
   if (promptStatus.kind === "scheduled") {
     return {
       label: promptStatus.scheduleLabel ? `SCHEDULED · ${promptStatus.scheduleLabel}` : "SCHEDULED",
-      color: "info.main",
+      color: "var(--cb-accent-fg)",
       tooltip: "Editing scheduled draft in Prompt canvas",
     };
   }
@@ -481,7 +481,7 @@ export function statusImeBadge(ime: ReturnType<typeof useImeStatus>) {
   return ime.phase === "composing" && ime.autoInserted
     ? {
         label: "IME → INSERT",
-        color: "info.main",
+        color: "var(--cb-accent-fg)",
         tooltip: "Matrix detected native composition and safely entered Vim Insert mode",
       }
     : null;

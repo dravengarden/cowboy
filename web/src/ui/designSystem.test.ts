@@ -496,7 +496,7 @@ test("loading rows, sweep and skeleton shapes use quiet motion and root-relative
 
   const sweep = render(createElement(LoadingSweepBar, { label: "Preparing" }));
   assertStringIncludes(sweep, `height:${uiSize(3)};`);
-  assertStringIncludes(sweep, `background-color:${tokenVar("status.info.solid")};`);
+  assertStringIncludes(sweep, `background-color:${tokenVar("accent.solid")};`);
   assertStringIncludes(sweep, "prefers-reduced-motion: reduce");
   assert(!sweep.includes("aria-valuenow"));
 

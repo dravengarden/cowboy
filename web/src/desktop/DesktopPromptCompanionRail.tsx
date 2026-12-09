@@ -99,7 +99,7 @@ function TasksPulseCard({ sessionId }: { sessionId: string }): React.JSX.Element
       : tasks.failedUnseenCount > 0
         ? "error.main"
         : tasks.activeCount > 0
-          ? "info.main"
+          ? tokenVar("accent.fg")
           : "text.secondary";
   return (
     <ButtonBase

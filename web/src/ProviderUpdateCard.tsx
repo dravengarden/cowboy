@@ -60,12 +60,12 @@ export function ProviderUpdateCard({
         py: 1.25,
         borderRadius: 2,
         border: 1,
-        borderColor: cssTint(tokenVar("status.info.solid"), 0.35),
-        bgcolor: cssTint(tokenVar("status.info.solid"), 0.08),
+        borderColor: cssTint(tokenVar("accent.solid"), 0.35),
+        bgcolor: cssTint(tokenVar("accent.solid"), 0.08),
       }}
     >
       <Stack direction="row" spacing={1.25} alignItems="center">
-        <Icon sx={{ color: "info.main", flexShrink: 0 }} />
+        <Icon sx={{ color: tokenVar("accent.fg"), flexShrink: 0 }} />
         <Box sx={{ minWidth: 0, flex: 1 }}>
           <Typography variant="body2" sx={{ fontWeight: 650 }}>
             {scheduled
@@ -102,7 +102,7 @@ export function ProviderUpdateCard({
             <Button
               size="small"
               variant="contained"
-              color="info"
+              color="primary"
               disableElevation
               aria-label={`update ${name} to ${offer.version}`}
               onClick={onUpdate}

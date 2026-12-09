@@ -122,7 +122,7 @@ export function MobileConnectionBanner(
           pointerEvents: "none",
           zIndex: theme.zIndex.appBar + 2,
           ...updateHairlineSx(
-            (opacity: number) => cssTint(tokenVar("status.info.solid"), opacity),
+            (opacity: number) => cssTint(tokenVar("accent.solid"), opacity),
             share,
             update.streamed,
           ),
@@ -157,7 +157,7 @@ export function MobileConnectionBanner(
         px: 2,
         py: 0.75,
         pt: "calc(var(--cowboy-system-top-clearance, 0px) + 6px)",
-        color: update.phase === "rejected" ? "warning.contrastText" : "info.contrastText",
+        color: update.phase === "rejected" ? "warning.contrastText" : "var(--cb-accent-onSolid)",
         fontSize: "0.8125rem",
         fontWeight: 600,
         zIndex: theme.zIndex.appBar + 2,
@@ -167,8 +167,8 @@ export function MobileConnectionBanner(
         // A rollback is not an announcement of something new; it is a warning
         // about something that failed, and it wears that colour.
         ...updateFillSx(
-          update.phase === "rejected" ? theme.palette.warning.main : theme.palette.info.main,
-          update.phase === "rejected" ? theme.palette.warning.dark : theme.palette.info.dark,
+          update.phase === "rejected" ? theme.palette.warning.main : tokenVar("accent.solid"),
+          update.phase === "rejected" ? theme.palette.warning.dark : tokenVar("accent.solidHover"),
           share,
           update.streamed,
         ),

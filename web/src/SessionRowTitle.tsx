@@ -197,7 +197,7 @@ export function SessionIdentityTooltip({
           : session.status === "crashed"
             ? "error"
             : session.status === "starting"
-              ? "info"
+              ? "accent"
               : "neutral";
   return (
     <EntityTooltipWidget
