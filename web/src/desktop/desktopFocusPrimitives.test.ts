@@ -23,6 +23,7 @@ import {
   desktopRegionFocusBoxShadow,
   PROMOTABLE_DESKTOP_PANE_SELECTOR,
   PROMOTED_DESKTOP_PANE_SELECTOR,
+  transcriptReaderCursorSx,
 } from "./desktopFocusPrimitives.ts";
 import {
   isDesktopRegionVisible,
@@ -139,12 +140,14 @@ test("Desktop transcript transfers a single clip-safe item ring from the padded 
   });
 
   // The Conversation perimeter should not compete with its active item.
+  const activeItem =
+    "[data-desktop-transcript-scroller] [data-desktop-item]:is(:focus, :focus-visible, [data-reader-focused-message='true'])";
   const softenedTranscriptPane = root[
-    `${PROMOTED_DESKTOP_PANE_SELECTOR}:has([data-desktop-transcript-scroller] [data-desktop-item]:is(:focus, :focus-visible))::after`
+    `${PROMOTED_DESKTOP_PANE_SELECTOR}:has(${activeItem})::after`
   ] as Record<string, unknown>;
   expect(softenedTranscriptPane).toEqual(uiFocusModalPaneSx());
   expect(
-    root["& [data-desktop-region='conversation.transcript'][data-desktop-focused='true']:has([data-desktop-transcript-scroller] [data-desktop-item]:is(:focus, :focus-visible))::after"],
+    root[`& [data-desktop-region='conversation.transcript'][data-desktop-focused='true']:has(${activeItem})::after`],
   ).toEqual(uiFocusModalPaneSx());
 
   // Covered workspace cursors (including the overlay on non-message cards)
@@ -160,6 +163,47 @@ test("Desktop transcript transfers a single clip-safe item ring from the padded 
   expect(
     root[`${covered} :is([data-desktop-item], [data-desktop-field-cursor], button, a[href], [role='button'], [role='tab'])${outsideLayer}:is(:focus, :focus-visible, .Mui-focusVisible)`],
   ).toEqual(uiFocusItemSx(true, false));
+});
+
+test("DesktopConversationReader transfers reader cursor paint onto the card/body surface without padding gaps", async () => {
+  const surface = ":is([data-transcript-focus-surface], [data-transcript-message-body])";
+  const rowWithSurface = `&& [data-reader-focused-message="true"]:has(${surface})`;
+  const active = transcriptReaderCursorSx(true);
+  expect(active[rowWithSurface]).toEqual({
+    outline: "none",
+    boxShadow: "none",
+    bgcolor: "transparent",
+  });
+  expect(active[`${rowWithSurface} ${surface}`]).toMatchObject({
+    ...uiFocusItemSx(true, true),
+    "&[data-transcript-focus-surface]": {
+      ...uiFocusItemSx(true, false),
+      position: "relative",
+      "&::before": {
+        ...uiFocusItemSx(true, true),
+        inset: 0,
+        borderRadius: "inherit",
+        zIndex: 2,
+      },
+    },
+  });
+  expect(active[`&& [data-reader-focused-message="true"]:not(:has(${surface}))`]).toEqual({
+    ...uiFocusItemSx(true, true),
+    borderRadius: `${UI_RADIUS.control}px`,
+  });
+
+  const inactive = transcriptReaderCursorSx(false);
+  expect(inactive[`${rowWithSurface} ${surface}`]).toMatchObject({
+    ...uiFocusItemSx(true, false),
+    "&[data-transcript-focus-surface]": {
+      "&::before": uiFocusItemSx(true, false),
+    },
+  });
+
+  const readerSrc = await readFile(new URL("./reader/DesktopConversationReader.tsx", import.meta.url), "utf8");
+  expect(readerSrc).toContain("...transcriptReaderCursorSx(reader.inScope && layerLive)");
+  expect(readerSrc).not.toContain("UI_RADIUS.panel");
+  expect(readerSrc).not.toContain("tokens.accent.focusFill");
 });
 
 test("Transcript card and inline record surfaces do not masquerade as selectable message bodies", async () => {
