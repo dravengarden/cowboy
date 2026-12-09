@@ -297,3 +297,14 @@ schema = 1
 # Operator-only host setting; never editable via configuration.service_set.
 # one of "0.0001", "0.0005", "0.001", "0.005", "0.01"; applies live.
 # hard_srm_alpha = "0.001"
+
+[doc_translation]
+# Maximum concurrent upstream document translation batches per provider account
+# across all connected tabs and devices.
+# integer from 1 to 8; applies live.
+# max_concurrency = 2
+# Daily UTC token budget for document translation per provider account so
+# reading documents cannot exhaust interactive coding quotas. Set 0 to disable
+# upstream translation calls while still serving cached blocks.
+# integer from 0 to 50000000; applies live.
+# daily_token_budget = 500000

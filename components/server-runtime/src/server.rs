@@ -17,6 +17,7 @@ pub mod background_commands;
 pub mod cache_metrics_api;
 pub mod capability_exposure;
 pub mod config_revert;
+pub mod doc_translation;
 pub mod experiments_api;
 pub mod model_catalog;
 pub mod spec_review;

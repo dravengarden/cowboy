@@ -3,8 +3,10 @@ use super::{StorageBackend, Store};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+pub mod doc_translation;
 pub mod skills;
 mod superagent;
+pub use doc_translation::{DOC_TRANSLATION_SCOPE, DocTranslationPreferences};
 pub use skills::SKILLS_SCOPE;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -56,6 +58,7 @@ pub fn defaults(scope: &str) -> Option<Preferences> {
         DELEGATION_SCOPE => retired_delegation_values(),
         SKILLS_SCOPE => json!({}),
         "trash" => json!({"retention_days": TRASH_RETENTION_DEFAULT_DAYS}),
+        DOC_TRANSLATION_SCOPE => doc_translation::default_values(),
         crate::superagent::SCOPE => json!({"configuration":crate::superagent::Settings::default()}),
         crate::context_rollover::PREFERENCE_SCOPE => crate::context_rollover::default_preferences(),
         _ => return None,
@@ -91,6 +94,7 @@ pub fn schema() -> Value {
         "trash":{"storage":"database","ownership":"current_user",
         "fields":{"retention_days":{"type":"integer","min":1,"max":365,"default":30}},
         "semantics":"Days a session or folder stays in Trash before the Controller deletes it permanently. Applies to items already in Trash: each deadline is trashed_at + retention_days. Move items with sessions.trash, bring them back with sessions.restore."},
+        "doc_translation":doc_translation::schema_entry(),
         "about":{"storage":"database","ownership":"current_user",
         "fields":{"usage_order":{"type":"unique_id_array","default":[]},
                   "machine_order":{"type":"unique_id_array","default":[]},
@@ -128,6 +132,9 @@ fn valid(change: &PreferenceChange) -> bool {
                             && value.as_i64().is_some_and(|days| {
                                 (1..=TRASH_RETENTION_MAX_DAYS).contains(&days)
                             });
+                    }
+                    if change.scope == DOC_TRANSLATION_SCOPE {
+                        return doc_translation::valid_field(key, value);
                     }
                     matches!(
                         key.as_str(),

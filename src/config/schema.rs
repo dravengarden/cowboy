@@ -50,6 +50,10 @@ pub const USAGE_ACCOUNT_INTERVAL: Key<Duration> =
     Key::new(Scope::Service, "usage.account_interval");
 pub const USAGE_FAILURE_BACKOFF_MAX: Key<Duration> =
     Key::new(Scope::Service, "usage.failure_backoff_max");
+pub const DOC_TRANSLATION_MAX_CONCURRENCY: Key<i64> =
+    Key::new(Scope::Service, "doc_translation.max_concurrency");
+pub const DOC_TRANSLATION_DAILY_TOKEN_BUDGET: Key<i64> =
+    Key::new(Scope::Service, "doc_translation.daily_token_budget");
 
 pub const PLUGIN_GENERATION_RETENTION_INTERVAL: Key<Duration> =
     Key::new(Scope::Service, "plugins.generation_retention_interval");
@@ -664,6 +668,23 @@ Desktop Chromium requires the pilot switch too. Mobile, tablet and other engines
         default: Value::Choice("0.001"),
         reload: Reload::Live,
         doc: "Hard sample-ratio-mismatch chi-square alpha threshold for decision_rule_insitu_v1.\nOperator-only host setting; never editable via configuration.service_set.",
+    },
+    Field {
+        key: "doc_translation.max_concurrency",
+        kind: Kind::Integer { min: 1, max: 8 },
+        default: Value::Integer(2),
+        reload: Reload::Live,
+        doc: "Maximum concurrent upstream document translation batches per provider account\nacross all connected tabs and devices.",
+    },
+    Field {
+        key: "doc_translation.daily_token_budget",
+        kind: Kind::Integer {
+            min: 0,
+            max: 50_000_000,
+        },
+        default: Value::Integer(500_000),
+        reload: Reload::Live,
+        doc: "Daily UTC token budget for document translation per provider account so\nreading documents cannot exhaust interactive coding quotas. Set 0 to disable\nupstream translation calls while still serving cached blocks.",
     },
 ];
 
