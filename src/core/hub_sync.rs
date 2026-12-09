@@ -602,7 +602,8 @@ impl Hub {
                     let key = value.as_str().ok_or("invalid workspace item")?;
                     let valid = key
                         .strip_prefix("draft:")
-                        .or_else(|| key.strip_prefix("session:"));
+                        .or_else(|| key.strip_prefix("session:"))
+                        .or_else(|| key.strip_prefix("pinned_doc:"));
                     if valid.is_none_or(|id| {
                         id.is_empty()
                             || id.len() > 160

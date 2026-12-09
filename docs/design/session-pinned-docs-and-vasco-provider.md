@@ -61,7 +61,7 @@ Migrations: `migrations/0118_session_pinned_docs.sql` (PG) and `migrations/sqlit
   - `created_at_ms BIGINT NOT NULL`, `updated_at_ms BIGINT NOT NULL`
 - **Caps & lifecycle**:
   - Max **24 active pinned docs per session**.
-  - `unpinned` rows are hard-deleted after 7-day retention in a transaction that runs the snapshot GC sweep.
+  - `unpinned` non-sidebar rows (`promoted_to_sidebar = FALSE`) are hard-deleted after 7-day retention in a transaction that runs the snapshot GC sweep; sidebar-promoted docs survive until explicitly deleted or purged via Trash.
   - **Session purge** (`components/store/src/store/session_lineage/{pg,sqlite}.rs`): inside the purge transaction, delete session-only pins (`promoted_to_sidebar = FALSE`), `UPDATE session_pinned_docs SET session_id = NULL, updated_at_ms = ... WHERE session_id = $1 AND promoted_to_sidebar = TRUE`, then execute the snapshot GC sweep.
   - **Snapshot refresh**: explicit Reload (`gR`) and Approve refresh `snapshot_sha` (moving the old `snapshot_sha` into `previous_snapshot_sha` for diffing) and run the snapshot GC sweep in the same transaction.
 - **Layered precedence with `session_active_spec`**:

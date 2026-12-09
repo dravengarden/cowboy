@@ -280,7 +280,8 @@ impl Store {
         dispatch!(self, delete_pinned_doc(owner_user_id, doc_id))
     }
 
-    /// Hard-delete unpinned rows at or before the supplied retention cutoff.
+    /// Hard-delete unpinned non-sidebar rows (`promoted_to_sidebar = FALSE`) at
+    /// or before the supplied retention cutoff, leaving sidebar docs intact.
     pub async fn purge_expired_unpinned_docs(&self, retention_cutoff_ms: i64) -> Result<u64> {
         dispatch!(self, purge_expired_unpinned_docs(retention_cutoff_ms))
     }
