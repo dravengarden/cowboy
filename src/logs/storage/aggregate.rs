@@ -114,8 +114,12 @@ impl SqliteStore {
             {
                 return Ok(coverage);
             }
+            let has_metrics = rows.iter().any(|row| row.key.1 == "metrics");
             for row in rows {
                 row.add(groups, &mut coverage);
+            }
+            if has_metrics && !segment_histograms(&db, query, groups, &mut coverage)? {
+                return Ok(coverage);
             }
         }
         if coverage
@@ -274,6 +278,83 @@ fn segment_evidence(
         }
         if failure && f <= EVIDENCE as i64 && target.failure_evidence_ids.len() < EVIDENCE {
             target.failure_evidence_ids.push(id);
+        }
+    }
+    Ok(true)
+}
+
+// Histogram rows retain their original protobuf. Read only metric rows, not
+// the much larger log population, and honor the same segment query deadline.
+fn segment_histograms(
+    db: &Connection,
+    query: &Query,
+    groups: &mut BTreeMap<String, Series>,
+    coverage: &mut Coverage,
+) -> Result<bool> {
+    use opentelemetry_proto::tonic::{
+        collector::metrics::v1::ExportMetricsServiceRequest, metrics::v1::metric::Data,
+    };
+    use prost::Message as _;
+    let sql =
+        format!("SELECT service,event,protobuf FROM entries WHERE {FILTER} AND signal='metrics'");
+    let mut stmt = db.prepare(&sql)?;
+    let rows = stmt.query_map(filter_params!(query), |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, Vec<u8>>(2)?,
+        ))
+    })?;
+    for row in rows {
+        let Some((service, event, bytes)) = query_step(row, coverage)? else {
+            return Ok(false);
+        };
+        let request = ExportMetricsServiceRequest::decode(bytes.as_slice())?;
+        for metric in request
+            .resource_metrics
+            .into_iter()
+            .flat_map(|r| r.scope_metrics)
+            .flat_map(|s| s.metrics)
+        {
+            if let Some(Data::Histogram(hist)) = metric.data {
+                let scale = match metric.unit.as_str() {
+                    "s" => 1000.0,
+                    "ms" => 1.0,
+                    _ => continue,
+                };
+                for point in hist.data_points {
+                    // Global SQLite distributions already include detail rows.
+                    if !super::super::data::attr(&point.attributes, "sqlite.fingerprint").is_empty()
+                    {
+                        continue;
+                    }
+                    let target = series(groups, &service, "metrics", &event);
+                    target.duration_count += point.count;
+                    target.duration_sum_ms += point.sum.unwrap_or_default() * scale;
+                    let mut max = point.max.map(|m| m * scale).unwrap_or_default();
+                    for (i, n) in point
+                        .bucket_counts
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, n)| **n > 0)
+                    {
+                        let upper = point
+                            .explicit_bounds
+                            .get(i)
+                            .map(|v| v * scale)
+                            .unwrap_or(f64::INFINITY);
+                        let bucket = BUCKETS
+                            .iter()
+                            .position(|b| upper <= *b)
+                            .unwrap_or(BUCKETS.len());
+                        target.duration_buckets[bucket] += n;
+                        if upper.is_finite() {
+                            max = max.max(upper);
+                        }
+                    }
+                    target.duration_max_ms = target.duration_max_ms.max(max);
+                }
+            }
         }
     }
     Ok(true)

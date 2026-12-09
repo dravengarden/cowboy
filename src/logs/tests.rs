@@ -893,3 +893,52 @@ fn heartbeat_gap_fields_reach_machine_telemetry() {
         );
     }
 }
+
+#[test]
+fn sqlite_observe_metric_histogram_aggregation() {
+    use opentelemetry_proto::tonic::metrics::v1::{
+        Histogram, HistogramDataPoint, Metric, metric::Data,
+    };
+    let (_root, store) = fixture();
+    for detail in [false, true] {
+        let point = HistogramDataPoint {
+            time_unix_nano: 1_000_000_000,
+            count: 6,
+            sum: Some(0.054),
+            max: Some(0.02),
+            explicit_bounds: vec![0.001, 0.01, 0.025],
+            bucket_counts: vec![2, 2, 2, 0],
+            attributes: if detail {
+                vec![text("sqlite.fingerprint", "1234")]
+            } else {
+                vec![]
+            },
+            ..Default::default()
+        };
+        let metric = Metric {
+            name: "sqlite.lock.hold.duration".into(),
+            unit: "s".into(),
+            data: Some(Data::Histogram(Histogram {
+                aggregation_temporality: 1,
+                data_points: vec![point],
+            })),
+            ..Default::default()
+        };
+        let e = Entry::metric(
+            Resource {
+                attributes: vec![text("service.name", "cowboy-controller")],
+                ..Default::default()
+            },
+            InstrumentationScope::default(),
+            metric,
+            1000,
+        );
+        store.append(&[e], 1000).unwrap();
+    }
+    let metrics = store.metrics(&query(0, 2000)).unwrap();
+    let group = &metrics.groups["cowboy-controller/metrics/sqlite.lock.hold.duration"];
+    assert_eq!(group.duration_count, 6);
+    assert!((group.duration_sum_ms - 54.0).abs() < 1e-6);
+    assert_eq!(group.p50_ms, Some(10.0));
+    assert_eq!(group.p95_ms, Some(25.0));
+}

@@ -84,6 +84,7 @@
       # The store crate and the base modules below it. Its build script
       # discovers the first-party Plugin trees for every crate.
       store-files = [
+        ./components/sqlite-observe
         ./components/store/Cargo.toml
         ./components/store/build.rs
         ./components/store/src
@@ -91,12 +92,16 @@
       # Slices that never compile the store modules still need the crate's
       # manifest, build script and module list for Cargo to load the workspace.
       store-stub-files = [
+        ./components/sqlite-observe/Cargo.toml
+        ./components/sqlite-observe/src/lib.rs
         ./components/store/Cargo.toml
         ./components/store/build.rs
         ./components/store/src/lib.rs
       ];
       # The code-adapter slice compiles no store module and runs no build script.
       store-lib-stub-files = [
+        ./components/sqlite-observe/Cargo.toml
+        ./components/sqlite-observe/src/lib.rs
         ./components/store/Cargo.toml
         ./components/store/src/lib.rs
       ];
@@ -650,7 +655,7 @@
         pname = "cowboy";
         version = "0.1.0";
         src = cowboy-src;
-        hash = "sha256-piA7x/fYBP5GfhehmZYe7pfZEfX32z/IKBk/+x4cnto=";
+        hash = "sha256-PfIHuXKuZJUEhYHepJR9NwWo39Rxz0VV7cBzmg8qxBk=";
         preBuild = staticCratesVendorPatch + ''
           export PATH="${cardeaVendorGit}/bin:$PATH"
         '';

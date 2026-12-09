@@ -139,8 +139,8 @@ impl Store {
     ) -> Result<()> {
         macro_rules! admit { ($db:expr, $revoked:literal) => {{
             let mut tx = $db.pool.begin().await?;
-            let locked = sqlx::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
-                .bind(owner).execute(&mut *tx).await?;
+            let locked = sqlite_observe::query_origin("provider_accounts::grants", sqlx::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
+                .bind(owner).execute(&mut *tx)).await?;
             anyhow::ensure!(locked.rows_affected() == 1, "Provider account unavailable");
             let locked = sqlx::query(concat!("UPDATE machines SET encryption_public_key=encryption_public_key WHERE id=$1 AND ", $revoked, " IS NULL"))
                 .bind(machine).execute(&mut *tx).await?;
@@ -227,8 +227,8 @@ impl Store {
             let mut tx = $db.pool.begin().await?;
             // Same owner-row lock as metadata mutation; PostgreSQL and SQLite
             // serialize disable/default/bind and promotion preparation alike.
-            let locked = sqlx::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
-                .bind(owner).execute(&mut *tx).await?;
+            let locked = sqlite_observe::query_origin("provider_accounts::grants", sqlx::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
+                .bind(owner).execute(&mut *tx)).await?;
             if locked.rows_affected() != 1 { return Ok(Outcome::Rejected("account_unavailable")); }
             let old: Option<(String, String)> = sqlx::query_as("SELECT request_hash,value FROM provider_account_grants WHERE owner_user_id=$1 AND operation_id=$2")
                 .bind(owner).bind(operation).fetch_optional(&mut *tx).await?;
@@ -316,8 +316,8 @@ impl Store {
         }
         macro_rules! finish { ($db:expr) => {{
             let mut tx = $db.pool.begin().await?;
-            sqlx::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
-                .bind(owner).execute(&mut *tx).await?;
+            sqlite_observe::query_origin("provider_accounts::grants", sqlx::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
+                .bind(owner).execute(&mut *tx)).await?;
             let old: Option<String> = sqlx::query_scalar("SELECT value FROM provider_account_grants WHERE owner_user_id=$1 AND operation_id=$2")
                 .bind(owner).bind(&intent.operation_id).fetch_optional(&mut *tx).await?;
             let Some(old) = old else { return Ok(Outcome::Rejected("grant_not_found")); };

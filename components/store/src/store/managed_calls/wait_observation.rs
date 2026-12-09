@@ -68,12 +68,9 @@ async fn sqlite_counts(
     budget: Duration,
 ) -> Result<(i64, i64)> {
     let mut conn = tokio::time::timeout(Duration::from_millis(250), pool.acquire()).await??;
-    let busy_timeout: i64 = sqlx::query_scalar("PRAGMA busy_timeout")
-        .fetch_one(&mut *conn)
-        .await?;
-    sqlx::query("PRAGMA busy_timeout = 250")
-        .execute(&mut *conn)
-        .await?;
+    let mut busy_timeout =
+        sqlite_observe::BusyTimeoutGuard::new(&mut conn, Duration::from_millis(250)).await?;
+    let conn = busy_timeout.connection();
     let deadline = Instant::now() + budget;
     let Ok(mut handle) = conn.lock_handle().await else {
         conn.close_on_drop();
@@ -85,7 +82,7 @@ async fn sqlite_counts(
         .bind(from_ms)
         .bind(to_ms)
         .bind(SCAN_LIMIT + 1)
-        .fetch_one(&mut *conn)
+        .fetch_one(&mut **conn)
         .await;
     let Ok(mut handle) = conn.lock_handle().await else {
         conn.close_on_drop();
@@ -93,12 +90,9 @@ async fn sqlite_counts(
     };
     handle.remove_progress_handler();
     drop(handle);
-    if sqlx::query(&format!("PRAGMA busy_timeout = {busy_timeout}"))
-        .execute(&mut *conn)
-        .await
-        .is_err()
-    {
-        conn.close_on_drop();
+    busy_timeout.restore().await;
+    if let Err(error) = &rows {
+        sqlite_observe::observe_error(error);
     }
     Ok(rows?)
 }

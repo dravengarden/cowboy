@@ -127,8 +127,8 @@ impl Store {
     ) -> Result<u64> {
         macro_rules! mark { ($db:expr, $revoked:literal) => {{
             let mut tx = $db.pool.begin().await?;
-            let locked = sqlx::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
-                .bind(owner).execute(&mut *tx).await?;
+            let locked = sqlite_observe::query_origin("provider_accounts::sign_in", sqlx::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
+                .bind(owner).execute(&mut *tx)).await?;
             ensure!(locked.rows_affected() == 1, "account_unavailable");
             let value: String = sqlx::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
                 .bind(owner).fetch_one(&mut *tx).await?;
@@ -278,8 +278,8 @@ impl Store {
             .await?;
         macro_rules! commit { ($db:expr, $revoked:literal) => {{
             let mut tx = $db.pool.begin().await?;
-            let locked = sqlx::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
-                .bind(owner).execute(&mut *tx).await?;
+            let locked = sqlite_observe::query_origin("provider_accounts::sign_in", sqlx::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
+                .bind(owner).execute(&mut *tx)).await?;
             ensure!(locked.rows_affected() == 1, "account_unavailable");
             let value: String = sqlx::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
                 .bind(owner).fetch_one(&mut *tx).await?;

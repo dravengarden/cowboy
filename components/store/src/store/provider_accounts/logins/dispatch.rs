@@ -40,8 +40,8 @@ impl Store {
         anyhow::ensure!(claim.fresh, "login_dispatch_not_fresh");
         macro_rules! dispatch { ($db:expr, $revoked:literal) => {{
             let mut tx = $db.pool.begin().await?;
-            let locked = sqlx::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
-                .bind(owner).execute(&mut *tx).await?;
+            let locked = sqlite_observe::query_origin("provider_accounts::dispatch", sqlx::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
+                .bind(owner).execute(&mut *tx)).await?;
             anyhow::ensure!(locked.rows_affected() == 1, "account_unavailable");
             let value: String = sqlx::query_scalar("SELECT value FROM provider_login_operations WHERE owner_user_id=$1 AND operation_id=$2")
                 .bind(owner).bind(operation).fetch_one(&mut *tx).await?;

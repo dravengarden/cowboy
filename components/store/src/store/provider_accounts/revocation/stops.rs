@@ -79,8 +79,8 @@ impl Store {
         anyhow::ensure!(!scope.account_id.is_default(), "named_account_required");
         macro_rules! dispatch { ($db:expr, $revoked:literal) => {{
             let mut tx = $db.pool.begin().await?;
-            let locked = sqlx::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
-                .bind(owner).execute(&mut *tx).await?;
+            let locked = sqlite_observe::query_origin("provider_accounts::stops", sqlx::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
+                .bind(owner).execute(&mut *tx)).await?;
             anyhow::ensure!(locked.rows_affected() == 1, "account_unavailable");
             let value: String = sqlx::query_scalar("SELECT result FROM provider_account_operations WHERE owner_user_id=$1 AND operation_id=$2")
                 .bind(owner).bind(operation).fetch_one(&mut *tx).await?;
@@ -178,8 +178,8 @@ impl Store {
         );
         macro_rules! record { ($db:expr, $revoked:literal) => {{
             let mut tx = $db.pool.begin().await?;
-            let locked = sqlx::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
-                .bind(owner).execute(&mut *tx).await?;
+            let locked = sqlite_observe::query_origin("provider_accounts::stops", sqlx::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
+                .bind(owner).execute(&mut *tx)).await?;
             anyhow::ensure!(locked.rows_affected() == 1, "account_unavailable");
             let old: Option<String> = sqlx::query_scalar("SELECT value FROM provider_account_stops WHERE owner_user_id=$1 AND operation_id=$2 AND session_id=$3")
                 .bind(owner).bind(operation).bind(&evidence.session_id).fetch_optional(&mut *tx).await?;

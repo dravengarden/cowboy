@@ -1,12 +1,13 @@
 //! `SQLite` implementation of the stable [`super::Store`] API.
 
+mod machine_status;
 mod session_metadata;
 use std::str::FromStr as _;
 use std::time::Duration;
 
 use anyhow::Result;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
-use sqlx::{Connection as _, SqlitePool};
+use sqlx::{ConnectOptions as _, Connection as _, SqlitePool};
 
 use super::*;
 
@@ -17,6 +18,7 @@ pub(super) struct SqliteStorage {
     pub(super) pool: SqlitePool,
     pub(super) artifacts: crate::artifacts::ArtifactStore,
     pub(super) database_path: Option<std::path::PathBuf>,
+    pub(super) _observe_lifeline: Option<std::sync::Arc<()>>,
 }
 
 fn now_ms() -> i64 {
@@ -1617,19 +1619,38 @@ impl SqliteStorage {
             // `reclaim_free_pages`). A database created without it keeps its
             // mode until an explicit VACUUM rebuilds it.
             .pragma("auto_vacuum", "INCREMENTAL")
-            .busy_timeout(Duration::from_secs(15));
+            .busy_timeout(Duration::from_secs(15))
+            .disable_statement_logging();
         // A plain in-memory SQLite database belongs to one connection. File
         // databases keep enough read headroom in WAL mode so writers waiting
         // on the single WAL lock do not starve readers or liveness checks.
         let max_connections = if url.contains(":memory:") { 1 } else { 12 };
         let database_path = (max_connections > 1).then(|| options.get_filename().to_owned());
+        let observer = sqlite_observe::Observer::new(
+            options
+                .get_filename()
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+        );
+        let installer = observer.clone();
         let pool = SqlitePoolOptions::new()
+            .after_connect(move |conn, _| {
+                let observer = installer.clone();
+                Box::pin(async move {
+                    observer.install(conn).await;
+                    Ok(())
+                })
+            })
             .max_connections(max_connections)
             .acquire_timeout(Duration::from_secs(15))
             .connect_with(options)
             .await
             .with_context(|| format!("connecting to SQLite {url}"))?;
+        let lifeline = observer.start_sampler(pool.clone(), database_path.clone());
         Ok(Self {
+            _observe_lifeline: Some(lifeline),
             pool,
             artifacts: crate::artifacts::ArtifactStore::new(artifact_dir)?,
             database_path,
@@ -1954,99 +1975,6 @@ impl SqliteStorage {
         .fetch_one(&self.pool)
         .await
         .context("checking Machine connection epoch")
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) async fn machine_connected(
-        &self,
-        machine_id: &str,
-        signing_public_key: &str,
-        connection_epoch: &str,
-        platform: &str,
-        architecture: &str,
-        connection_mode: &str,
-        inventory: &serde_json::Value,
-    ) -> Result<()> {
-        let result = sqlx::query(
-            "UPDATE machines SET connection_epoch = ?2, platform = ?3, architecture = ?4, \
-             connection_mode = ?5, status = 'online', inventory = ?6, last_seen_at_ms = ?7, \
-             reconnect_deadline_at_ms = NULL, updated_at_ms = ?7 \
-             WHERE id = ?1 AND revoked_at_ms IS NULL AND public_key = ?8",
-        )
-        .bind(machine_id)
-        .bind(connection_epoch)
-        .bind(platform)
-        .bind(architecture)
-        .bind(connection_mode)
-        .bind(inventory)
-        .bind(now_ms())
-        .bind(signing_public_key)
-        .execute(&self.pool)
-        .await
-        .context("recording Machine connection")?;
-        anyhow::ensure!(
-            result.rows_affected() == 1,
-            "Machine was revoked during authentication"
-        );
-        Ok(())
-    }
-
-    pub(super) async fn machine_seen(
-        &self,
-        machine_id: &str,
-        connection_epoch: &str,
-        inventory: Option<&serde_json::Value>,
-    ) -> Result<bool> {
-        let result = sqlx::query(
-            "UPDATE machines SET status = 'online', last_seen_at_ms = ?4, \
-             inventory = COALESCE(?3, inventory), reconnect_deadline_at_ms = NULL, updated_at_ms = ?4 \
-             WHERE id = ?1 AND connection_epoch = ?2 AND revoked_at_ms IS NULL",
-        )
-        .bind(machine_id)
-        .bind(connection_epoch)
-        .bind(inventory)
-        .bind(now_ms())
-        .execute(&self.pool)
-        .await
-        .context("refreshing Machine liveness")?;
-        Ok(result.rows_affected() == 1)
-    }
-
-    pub(super) async fn machine_disconnected(
-        &self,
-        machine_id: &str,
-        connection_epoch: &str,
-        grace_seconds: i32,
-    ) -> Result<()> {
-        let timestamp = now_ms();
-        let reconnect_deadline_at_ms = timestamp.saturating_add(i64::from(grace_seconds) * 1_000);
-        sqlx::query(
-            "UPDATE machines SET status = 'reconnecting', connection_epoch = NULL, \
-             reconnect_deadline_at_ms = ?3, updated_at_ms = ?4 \
-             WHERE id = ?1 AND connection_epoch = ?2 AND revoked_at_ms IS NULL",
-        )
-        .bind(machine_id)
-        .bind(connection_epoch)
-        .bind(reconnect_deadline_at_ms)
-        .bind(timestamp)
-        .execute(&self.pool)
-        .await
-        .context("recording Machine disconnect")?;
-        Ok(())
-    }
-
-    pub(super) async fn expire_machine_reconnects(&self) -> Result<u64> {
-        let result = sqlx::query(
-            "UPDATE machines SET status = 'offline', reconnect_deadline_at_ms = NULL, \
-             updated_at_ms = ?1 WHERE status = 'reconnecting' \
-             AND reconnect_deadline_at_ms <= ?1 AND connection_epoch IS NULL \
-             AND revoked_at_ms IS NULL",
-        )
-        .bind(now_ms())
-        .execute(&self.pool)
-        .await
-        .context("expiring Machine reconnect grace")?;
-        Ok(result.rows_affected())
     }
 
     pub(super) async fn upsert_provider_reset(

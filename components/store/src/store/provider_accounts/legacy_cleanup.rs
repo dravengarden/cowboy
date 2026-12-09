@@ -52,10 +52,9 @@ macro_rules! retire_rows {
             // The account writer's owner lock (`locked_replay`): a write to
             // the registry row first, so a concurrent mutation either
             // commits before this read or waits for this transaction.
-            sqlx::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
+            sqlite_observe::query_origin("provider_accounts::legacy_cleanup", sqlx::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
                 .bind(owner)
-                .execute(&mut *tx)
-                .await?;
+                .execute(&mut *tx)).await?;
             let value: Option<String> = sqlx::query_scalar(
                 "SELECT value FROM provider_account_registries WHERE owner_user_id=$1",
             )

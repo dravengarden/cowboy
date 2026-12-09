@@ -21,6 +21,12 @@ control schemas if necessary. Keep filters inside the query envelope:
   `matrix.control.read("diagnostics.incidents", { query: {} })` and
   `matrix.control.read("diagnostics.logs", { query: { window: "24h", severity: "error" } })`.
 
+Check the overview's SQLite contention section before attributing delayed
+confirmations or Machine disconnects to the network. Compare holder and waiter
+origins, busy errors, pool saturation and dropped evidence. Inspect local
+`matrix logs query --event sqlite.lock.outlier` for transaction breakdowns;
+missing or truncated observations are not evidence of no contention.
+
 Respect access denials; do not infer a healthy system from unavailable data.
 Record window, surface, operation, release and sample count alongside findings.
 Use docs/frontend-performance-budgets.md as the budget contract.

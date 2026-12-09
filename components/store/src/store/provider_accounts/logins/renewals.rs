@@ -187,12 +187,11 @@ impl Store {
         macro_rules! record {
             ($db:expr) => {{
                 let mut tx = $db.pool.begin().await?;
-                let locked = sqlx::query(
+                let locked = sqlite_observe::query_origin("provider_accounts::renewals", sqlx::query(
                     "UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1",
                 )
                 .bind(owner)
-                .execute(&mut *tx)
-                .await?;
+                .execute(&mut *tx)).await?;
                 if locked.rows_affected() != 1 {
                     tx.rollback().await?;
                     return Ok(false);

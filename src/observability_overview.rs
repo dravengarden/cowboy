@@ -837,6 +837,7 @@ struct OverviewData {
     ui_coverage: Value,
     runtime_incidents: Vec<Value>,
     storage: Value,
+    sqlite: Value,
     pilot: Value,
     cacheable: bool,
 }
@@ -933,6 +934,16 @@ fn blocking_overview(
         .filter(|dir| dir.join("store.json").is_file())
         .map(|dir| SqliteStore::open(dir.clone(), false).and_then(|store| store.summary()))
         .transpose()?;
+    let sqlite = sources
+        .logs_dir
+        .as_ref()
+        .filter(|dir| dir.join("store.json").is_file())
+        .map(|dir| {
+            SqliteStore::open(dir.clone(), false)
+                .and_then(|store| crate::logs::sqlite_metrics::overview(&store, from, now))
+        })
+        .map(|value| value.unwrap_or_else(|_| json!({"available":false,"reason":"SQLite contention evidence unavailable; retry the local logs query"})))
+        .unwrap_or_else(|| json!({"available":false,"reason":"Controller local logs unavailable"}));
     let ui = read_ui(
         &sources.ui_logs,
         scope,
@@ -960,6 +971,7 @@ fn blocking_overview(
         ui_coverage,
         runtime_incidents: Vec::new(),
         storage,
+        sqlite,
         pilot: json!({"enabled":sources.pilot_scope == "desktop-blink", "scope":sources.pilot_scope}),
         cacheable,
     })
@@ -1039,7 +1051,7 @@ impl OverviewData {
         }
         let mut report = json!({
             "schema":"cowboy.observability.overview/v1", "window":self.window,
-            "from_ms":self.from_ms, "to_ms":self.to_ms, "pilot":self.pilot, "storage":self.storage,
+            "from_ms":self.from_ms, "to_ms":self.to_ms, "pilot":self.pilot, "storage":self.storage, "sqlite":self.sqlite,
             "coverage_status":coverage_status, "local_query_complete":self.performance.issues.is_empty(),
             "unobserved_page_tail":"unknown", "slo_rows":rows, "omitted_slo_rows":omitted,
             "anomaly_rollups":self.anomaly_rollups, "omitted_anomaly_rollups":self.omitted_anomaly_rollups,
@@ -1624,6 +1636,7 @@ mod tests {
             ui_coverage: json!({}),
             runtime_incidents: vec![],
             storage: json!({}),
+            sqlite: json!({}),
             pilot: json!({}),
             cacheable: true,
         }

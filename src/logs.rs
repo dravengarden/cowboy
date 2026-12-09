@@ -10,6 +10,8 @@ pub mod cli;
 mod data;
 mod reason;
 mod source;
+#[cfg(feature = "full")]
+pub(crate) mod sqlite_metrics;
 pub mod storage;
 #[cfg(test)]
 mod tests;

@@ -769,8 +769,8 @@ impl Store {
         let key = share_key(owner, share_id);
         macro_rules! admit { ($db:expr) => {{
             let mut tx = $db.pool.begin().await?;
-            let locked = sqlx::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
-                .bind(owner).execute(&mut *tx).await?;
+            let locked = sqlite_observe::query_origin("provider_accounts::browser_shares", sqlx::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
+                .bind(owner).execute(&mut *tx)).await?;
             if locked.rows_affected() != 1 {
                 return Ok(Err(Refusal::ShareChanged));
             }
@@ -839,8 +839,8 @@ impl Store {
         let key = share_key(owner, share_id);
         macro_rules! record { ($db:expr) => {{
             let mut tx = $db.pool.begin().await?;
-            sqlx::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
-                .bind(owner).execute(&mut *tx).await?;
+            sqlite_observe::query_origin("provider_accounts::browser_shares", sqlx::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
+                .bind(owner).execute(&mut *tx)).await?;
             let deleting: Option<Option<i64>> = sqlx::query_scalar("SELECT deleting_ms FROM provider_browser_shares WHERE owner_user_id=$1 AND share_id=$2")
                 .bind(owner).bind(share_id).fetch_optional(&mut *tx).await?;
             let Some(Some(_)) = deleting else {

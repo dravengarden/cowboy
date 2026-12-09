@@ -24,8 +24,8 @@ impl Store {
             .saturating_sub(super::super::browser_pending_navigations::PENDING_NAVIGATION_TTL_MS);
         macro_rules! begin { ($db:expr, $revoked:literal) => {{
             let mut tx = $db.pool.begin().await?;
-            sqlx::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
-                .bind(owner).execute(&mut *tx).await?;
+            sqlite_observe::query_origin("provider_accounts::browser_share_resets", sqlx::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
+                .bind(owner).execute(&mut *tx)).await?;
             let shares = decode(owner, load_shares!(&mut *tx, owner), load_members!(&mut *tx, owner), load_bindings!(&mut *tx, owner));
             let Some(share) = shares.share(share_id).filter(|share| share.deleting_ms.is_none()) else {
                 return Ok(Err("browser_share_changed"));
@@ -84,8 +84,8 @@ impl Store {
         let key = super::share_key(owner, share_id);
         macro_rules! finish { ($db:expr) => {{
             let mut tx = $db.pool.begin().await?;
-            sqlx::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
-                .bind(owner).execute(&mut *tx).await?;
+            sqlite_observe::query_origin("provider_accounts::browser_share_resets", sqlx::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
+                .bind(owner).execute(&mut *tx)).await?;
             let mut shares = decode(owner, load_shares!(&mut *tx, owner), load_members!(&mut *tx, owner), load_bindings!(&mut *tx, owner));
             let Some(pending) = shares.share(share_id).and_then(|share| share.pending_reset.clone())
                 .filter(|pending| pending.operation_id == operation_id) else {

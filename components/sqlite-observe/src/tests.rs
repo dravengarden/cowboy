@@ -1,0 +1,295 @@
+use super::*;
+use sqlx::{
+    Connection,
+    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
+};
+use std::time::Duration;
+
+async fn execute(conn: &mut sqlx::SqliteConnection, sql: &str) {
+    sqlx::query(sql).execute(conn).await.unwrap();
+}
+async fn memory(observer: &Arc<Observer>) -> sqlx::SqliteConnection {
+    let mut conn = sqlx::SqliteConnection::connect("sqlite::memory:")
+        .await
+        .unwrap();
+    observer.install(&mut conn).await;
+    conn
+}
+fn snapshot(observer: &Observer) -> Snapshot {
+    let mut result = Snapshot::default();
+    for conn in observer
+        .connections
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(Weak::upgrade)
+    {
+        conn.drain(&mut result);
+    }
+    result
+}
+fn holder(observer: &Observer) -> holder::Holder {
+    observer.holder.read()
+}
+
+#[test]
+fn sqlite_observe_count_based_schedule() {
+    let expected = [1, 2, 5, 10, 15, 20, 25, 25, 25, 50, 50, 100, 100, 100];
+    for (n, delay) in expected.into_iter().enumerate() {
+        assert_eq!(hooks::delay(n as i32, 15000), delay);
+    }
+    for limit in [0, 1, 2, 100, 250, 15000] {
+        let waits: Vec<_> = (0..1000)
+            .map(|i| hooks::delay(i, limit))
+            .take_while(|d| *d > 0)
+            .collect();
+        assert_eq!(waits.iter().sum::<u32>(), limit);
+    }
+    assert_eq!(hooks::delay(12, 250), 0);
+    assert_eq!(hooks::delay(11, 250), 22);
+}
+
+#[tokio::test]
+async fn sqlite_observe_transaction_state_and_idle() {
+    let observer = Observer::new("test".into());
+    let mut conn = memory(&observer).await;
+    execute(&mut conn, "CREATE TABLE t (x INTEGER)").await;
+    snapshot(&observer);
+    execute(&mut conn, "BEGIN IMMEDIATE").await;
+    let begin = holder(&observer);
+    assert_eq!(
+        begin.fingerprint,
+        stats::Fingerprint::hash(b"BEGIN IMMEDIATE")
+    );
+    tokio::time::sleep(Duration::from_millis(510)).await;
+    execute(&mut conn, "INSERT INTO t VALUES (1)").await;
+    execute(&mut conn, "COMMIT").await;
+    assert_eq!(holder(&observer), holder::Holder::default());
+    let data = snapshot(&observer);
+    let outlier = data.outliers.iter().find(|o| o.kind == "hold").unwrap();
+    assert!(outlier.idle_ms >= 500.0);
+    assert_eq!(outlier.stmt_count, 3);
+    execute(&mut conn, "BEGIN").await;
+    execute(&mut conn, "SELECT x FROM t").await;
+    assert_eq!(holder(&observer).connection, 0);
+    execute(&mut conn, "ROLLBACK").await;
+    execute(&mut conn, "BEGIN").await;
+    execute(&mut conn, "UPDATE t SET x=2").await;
+    assert_ne!(holder(&observer).connection, 0);
+    execute(&mut conn, "ROLLBACK").await;
+    assert_eq!(holder(&observer).connection, 0);
+    assert_eq!(
+        snapshot(&observer)
+            .rows
+            .iter()
+            .map(|r| r.hold.count())
+            .sum::<u64>(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn sqlite_observe_contention_and_snapshot() {
+    let file = std::env::temp_dir().join(format!(
+        "sqlite-observe-{}-{}.db",
+        std::process::id(),
+        NEXT.fetch_add(1, Relaxed)
+    ));
+    let options = SqliteConnectOptions::new()
+        .filename(&file)
+        .create_if_missing(true)
+        .journal_mode(SqliteJournalMode::Wal)
+        .busy_timeout(Duration::from_secs(15));
+    let obs = Observer::new("contention".into());
+    let mut a = sqlx::SqliteConnection::connect_with(&options)
+        .await
+        .unwrap();
+    let mut b = sqlx::SqliteConnection::connect_with(&options)
+        .await
+        .unwrap();
+    obs.install(&mut a).await;
+    obs.install(&mut b).await;
+    execute(&mut a, "CREATE TABLE t (x INTEGER)").await;
+    snapshot(&obs);
+    execute(&mut a, "BEGIN IMMEDIATE").await;
+    let held = holder(&obs);
+    let release = async {
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        execute(&mut a, "COMMIT").await;
+    };
+    let waiter = execute(&mut b, "INSERT INTO t VALUES (1)");
+    tokio::join!(release, waiter);
+    let snap = snapshot(&obs);
+    let wait = snap.outliers.iter().find(|o| o.kind == "wait").unwrap();
+    assert_eq!(wait.holder_connection, held.connection);
+    assert_eq!(wait.holder_fingerprint, held.fingerprint);
+    assert!(wait.wait_ms >= 1000.0);
+    execute(&mut a, "BEGIN IMMEDIATE").await;
+    let state = obs.connections.lock().unwrap()[1].upgrade().unwrap();
+    state.timeout.store(25, Relaxed);
+    let error = sqlx::query("INSERT INTO t VALUES (2)")
+        .execute(&mut b)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.as_database_error().unwrap().code().as_deref(),
+        Some("5")
+    );
+    let snap = snapshot(&obs);
+    assert_eq!(snap.rows.iter().map(|r| r.timed_out).sum::<u64>(), 1);
+    assert_eq!(snap.rows.iter().map(|r| r.hold.count()).sum::<u64>(), 0);
+    assert_eq!(holder(&obs).connection, held.connection);
+    execute(&mut a, "COMMIT").await;
+    execute(&mut b, "BEGIN").await;
+    execute(&mut b, "SELECT x FROM t").await;
+    execute(&mut a, "UPDATE t SET x=3").await;
+    let error = sqlx::query("UPDATE t SET x=4")
+        .execute(&mut b)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.as_database_error().unwrap().code().as_deref(),
+        Some("517")
+    );
+    let prior = SNAPSHOT.load(Relaxed);
+    observe_error(&error);
+    assert!(SNAPSHOT.load(Relaxed) > prior);
+    a.close().await.unwrap();
+    b.close().await.unwrap();
+    std::fs::remove_file(file).unwrap();
+}
+
+#[tokio::test]
+async fn sqlite_observe_timeout_guard_and_origin() {
+    use tracing_subscriber::prelude::*;
+    let subscriber = tracing_subscriber::registry().with(OriginLayer);
+    let _default = tracing::subscriber::set_default(subscriber);
+    let obs = Observer::new("guard".into());
+    let installer = obs.clone();
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .after_connect(move |conn, _| {
+            let obs = installer.clone();
+            Box::pin(async move {
+                obs.install(conn).await;
+                Ok(())
+            })
+        })
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    let mut conn = pool.acquire().await.unwrap();
+    let state = obs.connections.lock().unwrap()[0].upgrade().unwrap();
+    {
+        let _guard = BusyTimeoutGuard::new(&mut conn, Duration::from_millis(250))
+            .await
+            .unwrap();
+        assert_eq!(state.timeout.load(Relaxed), 250);
+    }
+    assert_eq!(state.timeout.load(Relaxed), 15000);
+    origin(
+        "test::origin",
+        execute(&mut conn, "CREATE TABLE t (x TEXT)"),
+    )
+    .await;
+    origin("test::origin", async {
+        sqlx::query("INSERT INTO t VALUES (?)")
+            .bind("bound-value-not-in-output")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+    })
+    .await;
+    let data = snapshot(&obs);
+    assert!(data.rows.iter().any(|r| r.origin == "test::origin"));
+    assert!(!format!("{:?}", data.rows).contains("bound-value-not-in-output"));
+}
+
+#[test]
+fn sqlite_observe_seqlock_stress() {
+    let slot = Arc::new(holder::Slot::default());
+    std::thread::scope(|s| {
+        for id in 1..=4 {
+            let slot = slot.clone();
+            s.spawn(move || {
+                for _ in 0..10000 {
+                    slot.publish(holder::Holder {
+                        connection: id,
+                        fingerprint: id * 2,
+                        start_ns: id * 3,
+                    });
+                    slot.clear(id);
+                }
+            });
+        }
+        for _ in 0..100000 {
+            let h = slot.read();
+            assert_eq!(h.fingerprint, h.connection * 2);
+            assert_eq!(h.start_ns, h.connection * 3);
+        }
+    });
+    assert_eq!(slot.read(), holder::Holder::default());
+}
+
+#[tokio::test]
+async fn sqlite_observe_close_stress() {
+    let obs = Observer::new("close".into());
+    for _ in 0..1000 {
+        let mut conn = memory(&obs).await;
+        execute(&mut conn, "BEGIN IMMEDIATE").await;
+        conn.close().await.unwrap();
+        assert_eq!(holder(&obs).connection, 0);
+        assert!(obs.retired.pop().is_some());
+        obs.connections
+            .lock()
+            .unwrap()
+            .retain(|c| c.strong_count() > 0);
+    }
+}
+
+#[tokio::test]
+#[ignore = "timing benchmark; run explicitly on an unloaded host"]
+async fn sqlite_observe_overhead_benchmark() {
+    for observed in [false, true, false, true] {
+        let obs = Observer::new("bench".into());
+        let mut conn = sqlx::SqliteConnection::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        if observed {
+            obs.install(&mut conn).await;
+        }
+        execute(&mut conn, "CREATE TABLE t (x INTEGER)").await;
+        execute(&mut conn, "INSERT INTO t VALUES (0)").await;
+        let start = Instant::now();
+        for _ in 0..100000 {
+            sqlx::query("UPDATE t SET x=x+1")
+                .execute(&mut conn)
+                .await
+                .unwrap();
+        }
+        eprintln!(
+            "sqlite-observe benchmark observed={observed} 100000 updates elapsed={:?}",
+            start.elapsed()
+        );
+    }
+}
+
+#[test]
+fn sqlite_observe_no_store_pragma_can_replace_the_handler() {
+    fn inspect(path: &std::path::Path) {
+        for entry in std::fs::read_dir(path).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                inspect(&path);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                let source = std::fs::read_to_string(&path).unwrap();
+                assert!(
+                    !source.to_ascii_lowercase().contains("pragma busy_timeout"),
+                    "busy timeout PRAGMA outside observing guard: {}",
+                    path.display()
+                );
+            }
+        }
+    }
+    inspect(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../store/src/store"));
+}

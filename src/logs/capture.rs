@@ -320,10 +320,10 @@ pub fn init_stderr() {
             EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| EnvFilter::new(format!("info,{EVIDENCE_ONLY}=off"))),
         );
-    let _ = tracing_subscriber::registry()
-        .with(fmt)
-        .with(LogLayer)
-        .try_init();
+    let subscriber = tracing_subscriber::registry().with(fmt).with(LogLayer);
+    #[cfg(feature = "full")]
+    let subscriber = subscriber.with(sqlite_observe::OriginLayer);
+    let _ = subscriber.try_init();
 }
 
 /// Initialize the owned log directory and all-process tracing bridge.
@@ -345,7 +345,7 @@ pub fn init(directory: PathBuf, context: Context) -> Result<Guard> {
         .all(|s| s.len() <= 256),
         "log identity exceeds bounds"
     );
-    let store = SqliteStore::open(directory, true)?;
+    let store = SqliteStore::open(directory.clone(), true)?;
     let policy = store.policy()?;
     // Queries can own the lock for seconds. Defer routine startup cleanup to
     // the writer instead of making logging contention prevent execution.
@@ -375,6 +375,10 @@ pub fn init(directory: PathBuf, context: Context) -> Result<Guard> {
         "logs already initialized"
     );
     init_stderr();
+    #[cfg(feature = "full")]
+    if tokio::runtime::Handle::try_current().is_ok() {
+        tokio::spawn(super::sqlite_metrics::run(directory));
+    }
     let writer = Arc::clone(&capture);
     let (done, finished) = mpsc::sync_channel(1);
     let job = std::thread::Builder::new()
@@ -1035,4 +1039,25 @@ pub fn provider_usage(event: &crate::machine_protocol::ProviderUsageEvent) {
         if failed { 17 } else { 9 },
         attributes,
     ));
+}
+
+#[cfg(feature = "full")]
+pub(super) fn submit_local_metric(metric: opentelemetry_proto::tonic::metrics::v1::Metric) {
+    if let Some(capture) = CAPTURE.get() {
+        capture.submit(Entry::metric(
+            capture.context.read().resource(&capture.instance),
+            InstrumentationScope {
+                name: "sqlite-observe".into(),
+                ..Default::default()
+            },
+            metric,
+            now_ms(),
+        ));
+    }
+}
+#[cfg(feature = "full")]
+pub(super) fn submit_local_event(name: &str, attributes: Vec<KeyValue>) {
+    if let Some(capture) = CAPTURE.get() {
+        capture.submit(capture.entry(name, 9, attributes));
+    }
 }

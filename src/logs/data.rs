@@ -65,7 +65,7 @@ pub fn text(key: &str, value: &str) -> KeyValue {
         ..Default::default()
     }
 }
-fn scalar(key: &str, value: &Value) -> Option<KeyValue> {
+pub(super) fn scalar(key: &str, value: &Value) -> Option<KeyValue> {
     let value = match value {
         Value::String(v) => any_value::Value::StringValue(v.clone()),
         Value::Bool(v) => any_value::Value::BoolValue(*v),
@@ -245,6 +245,35 @@ impl Entry {
                 scope_spans: vec![ScopeSpans {
                     scope: Some(scope),
                     spans: vec![span],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+        }
+        .encode_to_vec();
+        entry
+    }
+    pub fn metric(
+        resource: Resource,
+        scope: InstrumentationScope,
+        metric: Metric,
+        now: i64,
+    ) -> Self {
+        let (at, attributes) = metric_point(&metric);
+        let mut entry = Self::base(&resource, attributes, now);
+        entry.signal = "metrics".into();
+        entry.event = metric.name.clone();
+        entry.timestamp_ms = if at == 0 {
+            now
+        } else {
+            (at / 1_000_000) as i64
+        };
+        entry.protobuf = ExportMetricsServiceRequest {
+            resource_metrics: vec![ResourceMetrics {
+                resource: Some(resource),
+                scope_metrics: vec![ScopeMetrics {
+                    scope: Some(scope),
+                    metrics: vec![metric],
                     ..Default::default()
                 }],
                 ..Default::default()
@@ -516,28 +545,7 @@ impl Entry {
                     data: Some(data),
                     ..Default::default()
                 };
-                let (at, attributes) = metric_point(&metric);
-                let mut entry = Self::base(&resource, attributes, now);
-                entry.signal = "metrics".into();
-                entry.event = metric.name.clone();
-                entry.timestamp_ms = if at == 0 {
-                    now
-                } else {
-                    (at / 1_000_000) as i64
-                };
-                entry.protobuf = ExportMetricsServiceRequest {
-                    resource_metrics: vec![ResourceMetrics {
-                        resource: Some(resource),
-                        scope_metrics: vec![ScopeMetrics {
-                            scope: Some(scope),
-                            metrics: vec![metric],
-                            ..Default::default()
-                        }],
-                        ..Default::default()
-                    }],
-                }
-                .encode_to_vec();
-                Ok(entry)
+                Ok(Self::metric(resource, scope, metric, now))
             }
             _ => {
                 let at = row["occurred_at_ms"]
@@ -718,6 +726,8 @@ pub struct Series {
     pub duration_count: u64,
     pub duration_sum_ms: f64,
     pub duration_max_ms: f64,
+    pub p50_ms: Option<f64>,
+    pub p95_ms: Option<f64>,
     /// Fixed OTel explicit histogram boundaries; counts include +Inf.
     pub duration_buckets: Vec<u64>,
     pub evidence_ids: Vec<String>,

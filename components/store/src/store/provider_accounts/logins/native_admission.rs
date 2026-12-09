@@ -683,8 +683,8 @@ impl Store {
             .map_err(anyhow::Error::msg)?;
         macro_rules! admit { ($db:expr, $revoked:literal, $track_root_release:path, $enroll_fn:path, $created_column:literal, $created_expr:literal) => {{
             let mut tx = $db.pool.begin().await?;
-            let locked = sqlx::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
-                .bind(owner).execute(&mut *tx).await?;
+            let locked = sqlite_observe::query_origin("provider_accounts::native_admission", sqlx::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
+                .bind(owner).execute(&mut *tx)).await?;
             anyhow::ensure!(locked.rows_affected() == 1, "account_unavailable");
             if let BindingUse::TransitionCommit(operation, _, commit) = usage {
                 let old: Option<String> = sqlx::query_scalar("SELECT value FROM provider_session_transition_commits WHERE owner_user_id=$1 AND operation_id=$2")
