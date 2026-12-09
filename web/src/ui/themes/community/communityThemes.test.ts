@@ -1,6 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { LILAC_GARDEN_DARK, LILAC_GARDEN_LIGHT } from "../lilacGarden";
-import { MATRIX_DARK, MATRIX_LIGHT } from "../matrixTheme";
+import {
+  MATRIX_CONSTRUCT_DARK,
+  MATRIX_CONSTRUCT_LIGHT,
+  MATRIX_DARK,
+  MATRIX_LIGHT,
+  MATRIX_RAIN_DARK,
+  MATRIX_RAIN_LIGHT,
+} from "../matrixTheme";
 import { parseColor } from "../color";
 import { resolveTheme } from "../resolve";
 import { ANSI_KEYS, SYNTAX_KEYS, type ThemeDefinition } from "../types";
@@ -18,6 +25,10 @@ import { COMMUNITY_THEMES } from "./index";
 const THEMES: readonly ThemeDefinition[] = [
   MATRIX_DARK,
   MATRIX_LIGHT,
+  MATRIX_RAIN_DARK,
+  MATRIX_RAIN_LIGHT,
+  MATRIX_CONSTRUCT_DARK,
+  MATRIX_CONSTRUCT_LIGHT,
   LILAC_GARDEN_DARK,
   LILAC_GARDEN_LIGHT,
   ...COMMUNITY_THEMES,

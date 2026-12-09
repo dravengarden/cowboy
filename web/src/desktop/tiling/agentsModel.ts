@@ -2,8 +2,7 @@ import { waitingBackgroundTasks } from "../../backgroundActivity";
 import { sessionCanWait } from "../attention/attentionRequests";
 import type { TaskSummary } from "../../backgroundTasks";
 import { callConversationId, managedChildParent } from "../../managedCalls";
-import { observedTaskNeedsClock, observedTaskTimeLabel } from "../../tasks/unifiedTasks";
-import type { ObservedTaskKind } from "../../api/sessionTasks";
+import { observedTaskKindLabel, observedTaskNeedsClock, observedTaskTimeLabel } from "../../tasks/unifiedTasks";
 import type { SessionMeta } from "../../protocol";
 import type { StageSurface } from "../stage/tilingStore";
 import { attachedAgentSession, sessionAvailable } from "./stageModel";
@@ -135,26 +134,10 @@ function sessionAgent(
   };
 }
 
-const OBSERVED_KIND_LABELS: Record<ObservedTaskKind, string> = {
-  timer: "Scheduled timer",
-  cron: "Scheduled cron",
-  command: "Background command",
-  daemon: "Background daemon",
-  workflow: "Workflow",
-  subagent: "Subagent",
-  swarm: "Swarm",
-};
-
 function taskDetail(task: TaskSummary, now: number | null = Date.now()): string {
   const row = task.unified;
   if (!row) return task.subtitle;
-  const kind = row.source === "direct_native_observed"
-    ? row.task_kind
-      ? OBSERVED_KIND_LABELS[row.task_kind]
-      : [row.task_id, ...row.aliases].some((id) => id.startsWith("schedule:"))
-        ? "Scheduled timer"
-        : null
-    : null;
+  const kind = observedTaskKindLabel(row);
   return [...new Set([kind, now === null && observedTaskNeedsClock(row) ? null : observedTaskTimeLabel(row, now ?? undefined), task.subtitle].filter(Boolean))].join(" · ");
 }
 

@@ -1,6 +1,13 @@
 import { COMMUNITY_THEMES } from "./community";
 import { LILAC_GARDEN_DARK, LILAC_GARDEN_LIGHT } from "./lilacGarden";
-import { MATRIX_DARK, MATRIX_LIGHT } from "./matrixTheme";
+import {
+  MATRIX_CONSTRUCT_DARK,
+  MATRIX_CONSTRUCT_LIGHT,
+  MATRIX_DARK,
+  MATRIX_LIGHT,
+  MATRIX_RAIN_DARK,
+  MATRIX_RAIN_LIGHT,
+} from "./matrixTheme";
 import { resolveTheme } from "./resolve";
 import type { ResolvedTheme, ThemeAppearance, ThemeDefinition } from "./types";
 
@@ -9,6 +16,10 @@ export const DEFAULT_LIGHT_THEME_ID = "matrix-light";
 export const THEMES: readonly ThemeDefinition[] = [
   MATRIX_DARK,
   MATRIX_LIGHT,
+  MATRIX_RAIN_DARK,
+  MATRIX_RAIN_LIGHT,
+  MATRIX_CONSTRUCT_DARK,
+  MATRIX_CONSTRUCT_LIGHT,
   LILAC_GARDEN_DARK,
   LILAC_GARDEN_LIGHT,
   ...COMMUNITY_THEMES,

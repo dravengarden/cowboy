@@ -11,15 +11,15 @@
       http-equiv="Content-Security-Policy"
       content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'"
     />
-    <!-- Standalone passkey splash: Matrix Dark canvas before any theme runtime. -->
-    <meta name="theme-color" content="#0d1110" />
+    <!-- Standalone passkey splash: Matrix Operator Dark canvas before any theme runtime. -->
+    <meta name="theme-color" content="#0f1316" />
     <title>Matrix Passkey</title>
     <style>
       :root {
         color-scheme: dark;
         font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-        background: #0d1110;
-        color: #e2ebe6;
+        background: #0f1316;
+        color: #dde5e1;
         --cowboy-system-top-clearance: env(safe-area-inset-top, 0px);
       }
       @media (display-mode: standalone) and (any-pointer: coarse) and (min-width: 700px) and (min-height: 700px) {
@@ -32,7 +32,7 @@
         margin: 0;
         display: grid;
         place-items: center;
-        background: #0d1110;
+        background: #0f1316;
       }
       main {
         box-sizing: border-box;
@@ -41,7 +41,7 @@
           max(2rem, env(safe-area-inset-bottom));
       }
       .mark {
-        color: #3ecf97;
+        color: #3ccf8a;
         font-size: 0.8rem;
         letter-spacing: 0.08em;
         text-transform: uppercase;
@@ -52,7 +52,7 @@
       }
       p {
         margin: 0;
-        color: #a8bbb3;
+        color: #a7b4b0;
         line-height: 1.55;
       }
       #error {
@@ -80,14 +80,14 @@
         border: 0;
         border-radius: 0.9rem;
         padding: 0.8rem 1rem;
-        color: #0d1110;
-        background: #3ecf97;
+        color: #0f1316;
+        background: #3ccf8a;
         font: inherit;
         font-weight: 750;
       }
       button.secondary {
         border: 1px solid #354740;
-        color: #e2ebe6;
+        color: #dde5e1;
         background: transparent;
       }
       button:disabled {
