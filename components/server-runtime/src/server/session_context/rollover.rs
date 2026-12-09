@@ -25,8 +25,8 @@ const HIBERNATE_PASS: std::time::Duration = std::time::Duration::from_mins(1);
 /// Close the gap between expiry and the sweep on the prompt's own dispatch
 /// path, without letting a slow Machine hold its dispatch indefinitely.
 const DISPATCH_HIBERNATE_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
-/// After its watched work settles, a delegated executor has a shorter,
-/// context-independent worker retention window. Its native thread remains.
+/// Minimum idle worker retention after a delegated executor's watch closes.
+/// Large, current contexts retain the worker through the Provider cache window.
 const DELEGATED_IDLE_HIBERNATE: std::time::Duration = std::time::Duration::from_mins(30);
 
 fn override_key(id: &str) -> String {
@@ -412,8 +412,29 @@ async fn hibernation_thresholds(
     meta: &crate::core::SessionMeta,
 ) -> Option<(std::time::Duration, Option<u64>)> {
     if state.hub.is_delegated_executor(&meta.id) {
-        return (!state.peer_watches.has_open_watch_for_target(&meta.id))
-            .then_some((DELEGATED_IDLE_HIBERNATE, None));
+        if state.peer_watches.has_open_watch_for_target(&meta.id) {
+            return None;
+        }
+        let resolved = policy(state, meta).await;
+        let min_context = resolved
+            .as_ref()
+            .map_or(crate::context_rollover::DEFAULT_MIN_CONTEXT_TOKENS, |p| {
+                p.min_context_tokens
+            });
+        let warm_minutes = resolved
+            .as_ref()
+            .and_then(|p| p.idle_minutes)
+            .or_else(|| crate::context_rollover::recommended_idle_minutes(&meta.provider));
+        if !meta.context_usage_stale()
+            && meta.context_used >= min_context
+            && let Some(minutes) = warm_minutes
+        {
+            return Some((
+                std::time::Duration::from_mins(minutes).max(DELEGATED_IDLE_HIBERNATE),
+                None,
+            ));
+        }
+        return Some((DELEGATED_IDLE_HIBERNATE, None));
     }
     let policy = policy(state, meta).await?;
     let idle_minutes = policy.idle_minutes.filter(|_| policy.enabled)?;
@@ -669,6 +690,22 @@ fn allows_rollover(
         )
 }
 
+fn context_usage_gate(
+    meta: &crate::core::SessionMeta,
+    policy: &Policy,
+) -> Result<(), &'static str> {
+    if (meta.context_used == 0 || meta.context_usage_stale()) && meta.agent_session_id.is_some() {
+        // No current usage reading for a context that will be resumed (none
+        // yet, or only the one a compaction made history): report it apart
+        // from a measured small context, since its resume may be large.
+        Err("usage_unknown")
+    } else if meta.context_used < policy.min_context_tokens {
+        Err("small_context")
+    } else {
+        Ok(())
+    }
+}
+
 /// Renew the context if this prompt reaches a dormant session after its
 /// Provider cache expired. Never fails the prompt: anything short of a
 /// recorded, atomic renewal leaves the session to resume its old context.
@@ -699,7 +736,7 @@ pub async fn before_dispatch(
     if is_command_or_compaction(text, content) {
         return;
     }
-    let Some(meta) = state.hub.session_info(id).map(|info| info.meta) else {
+    let Some(mut meta) = state.hub.session_info(id).map(|info| info.meta) else {
         return;
     };
     // Serializes with context edits, which take the same lock.
@@ -726,10 +763,10 @@ pub async fn before_dispatch(
     let policy = resolved.as_ref().map(|(p, _)| p.clone());
     let raw_preferences = resolved.and_then(|(_, raw)| raw);
     let verified = state.hub.verified_context_usage(&meta);
-    let observe = |outcome: &'static str| {
+    let observe = |meta: &crate::core::SessionMeta, outcome: &'static str| {
         let (shadow, shadow_threshold_ms) = evaluate_shadow_decision(
             state,
-            &meta,
+            meta,
             outcome,
             policy.as_ref(),
             raw_preferences.as_ref(),
@@ -737,7 +774,7 @@ pub async fn before_dispatch(
             verified,
         );
         observe_decision(
-            &meta,
+            meta,
             cmid,
             outcome,
             shadow,
@@ -747,49 +784,63 @@ pub async fn before_dispatch(
             Some(idle_ms),
         );
     };
-    let skip = |outcome: &'static str| {
+    let skip = |meta: &crate::core::SessionMeta, outcome: &'static str| {
         if measured {
-            measure(&meta, cmid, policy.as_ref(), idle_ms, outcome);
-            observe(outcome);
+            measure(meta, cmid, policy.as_ref(), idle_ms, outcome);
+            observe(meta, outcome);
         }
     };
     let Some(policy) = policy.as_ref() else {
-        return skip("preferences_unavailable");
+        return skip(&meta, "preferences_unavailable");
     };
     if policy.idle_minutes.is_none() {
-        return skip("no_preset");
+        return skip(&meta, "no_preset");
     }
     if !policy.enabled {
-        return skip("disabled");
+        return skip(&meta, "disabled");
     }
     if !policy.due(idle, u64::MAX) {
-        return skip("cache_warm");
+        return skip(&meta, "cache_warm");
     }
-    if (meta.context_used == 0 || meta.context_usage_stale()) && meta.agent_session_id.is_some() {
-        // No current usage reading for a context that will be resumed (none
-        // yet, or only the one a compaction made history): report it apart
-        // from a measured small context, since its resume may be large.
-        return skip("usage_unknown");
+    if let Err(reason) = context_usage_gate(&meta, policy) {
+        return skip(&meta, reason);
     }
-    if meta.context_used < policy.min_context_tokens {
-        return skip("small_context");
+    // The notice can arrive immediately after ledger settlement, ahead of
+    // the task observer's next poll. Check the actual remaining work.
+    if crate::agent_model::is_tracked_notice_cmid(cmid)
+        && meta.background_tasks > 0
+        && let Some(refreshed) =
+            crate::server::session_tasks::refresh_session_projection(state, id).await
+    {
+        // The async projection must not admit a changed context or policy.
+        if refreshed.agent_session_id != meta.agent_session_id
+            || context_usage_gate(&refreshed, policy).is_err()
+            || state
+                .hub
+                .session_idle_for(id)
+                .is_none_or(|idle| !policy.due(idle, refreshed.context_used))
+            || state.hub.rollover_policy_epoch() != policy_epoch
+        {
+            return skip(&meta, "raced");
+        }
+        meta = refreshed;
     }
     if !ordinary(state, &meta) {
-        return skip("not_eligible");
+        return skip(&meta, "not_eligible");
     }
     if crate::session_context::pending(&state.hub, id) {
-        return skip("context_pending");
+        return skip(&meta, "context_pending");
     }
     let Some(agent_session_id) = meta.agent_session_id.as_deref() else {
-        return skip("no_history");
+        return skip(&meta, "no_history");
     };
     let commit_meta =
         match dormant_meta_for_dispatch(state, &meta, policy, policy_epoch, idle_ms).await {
             Ok(meta) => meta,
-            Err(reason) => return skip(reason),
+            Err(reason) => return skip(&meta, reason),
         };
     let Some(last) = state.hub.last_event_seq(id) else {
-        return skip("no_history");
+        return skip(&meta, "no_history");
     };
     match commit_rollover(
         state,
@@ -804,10 +855,10 @@ pub async fn before_dispatch(
         Ok((rollover, opening)) => {
             // Every renewal is evidence, whatever its idle time.
             measure(&meta, cmid, Some(policy), idle_ms, "renewed");
-            observe("renewed");
+            observe(&meta, "renewed");
             measure_digest(id, &rollover, opening);
         }
-        Err(reason) => skip(reason),
+        Err(reason) => skip(&meta, reason),
     }
 }
 
@@ -1071,6 +1122,51 @@ pub struct OverrideRequest {
     enabled: Option<bool>,
 }
 
+/// Snapshot of the eligibility blockers, independent of the idle/token gates.
+fn renewal_blocked_by(
+    state: &AppState,
+    meta: &crate::core::SessionMeta,
+    policy: &Policy,
+    native_fork: bool,
+    dormant: bool,
+    keepalive_handoff_supported: bool,
+) -> Option<&'static str> {
+    if native_fork {
+        Some("fork")
+    } else if meta.system
+        || meta.closing
+        || meta.agent_session_id.is_none()
+        || state.hub.is_managed_child(&meta.id)
+    {
+        Some("ineligible")
+    } else if meta.background_tasks > 0
+        || (meta.status != Status::Exited && state.hub.worker_pins(&meta.id) != Some(0))
+    {
+        Some("background")
+    } else if policy.idle_minutes.is_none() {
+        Some("no_preset")
+    } else if !policy.enabled {
+        Some("disabled")
+    // Exited is not sufficient without proven dormancy. Epoch support is
+    // required only for an explicit keepalive handoff, not ordinary workers.
+    } else if !dormant
+        && (meta.status != Status::Running
+            || state.hub.session_has_in_flight_prompt(&meta.id)
+            || !state.supervisor.has_live_worker(&meta.id)
+            || state
+                .runtime_router
+                .runtime(&meta.machine_id)
+                .is_some_and(|runtime| runtime.hibernation_pending(&meta.id))
+            || (state.hub.keepalive_probe_target(&meta.id).is_some()
+                && (!keepalive_handoff_supported
+                    || state.supervisor.capture_keepalive_probe(&meta.id).is_err())))
+    {
+        Some("live_worker")
+    } else {
+        None
+    }
+}
+
 async fn view(state: &AppState, id: &str) -> Response {
     let Some(meta) = state.hub.session_info(id).map(|info| info.meta) else {
         return (StatusCode::NOT_FOUND, "unknown session").into_response();
@@ -1097,6 +1193,21 @@ async fn view(state: &AppState, id: &str) -> Response {
     let keepalive_handoff_supported = state
         .machine_control
         .supports_hibernation_epoch(&meta.machine_id);
+    let threshold_minutes = policy
+        .idle_minutes
+        .or_else(|| crate::context_rollover::recommended_idle_minutes(&meta.provider));
+    let likely_cold = !meta.context_usage_stale()
+        && meta.context_used >= policy.min_context_tokens
+        && threshold_minutes
+            .is_some_and(|minutes| idle_ms.is_some_and(|ms| ms >= minutes.saturating_mul(60_000)));
+    let blocked_by = renewal_blocked_by(
+        state,
+        &meta,
+        &policy,
+        native_fork,
+        dormant,
+        keepalive_handoff_supported,
+    );
     Json(serde_json::json!({
         "policy": policy,
         "context_used": meta.context_used,
@@ -1111,6 +1222,13 @@ async fn view(state: &AppState, id: &str) -> Response {
         "recommended_idle_minutes": crate::context_rollover::recommended_idle_minutes(&meta.provider),
         "policy_restricted": native_fork,
         "restriction": restriction,
+        "cold_resume_estimate": {
+            "threshold_minutes": threshold_minutes,
+            "context_tokens": meta.context_used,
+            "context_stale": meta.context_usage_stale(),
+            "likely_cold": likely_cold,
+        },
+        "renewal_blocked_by": blocked_by,
     }))
     .into_response()
 }
@@ -1150,21 +1268,49 @@ pub async fn set(
 #[cfg(test)]
 mod tests {
     use super::{
-        Policy, allows_rollover, keepalive_status_is_inactive, shadow_candidate_stage, shadow_gate,
+        AppState, Policy, allows_rollover, keepalive_status_is_inactive, shadow_candidate_stage,
+        shadow_gate,
     };
+    use crate::agent_model::{SessionUsage, Status};
     use crate::prompt_origin::DeliveryOrigin;
+    use crate::server::capability_exposure::test_support::Fixture;
     use std::sync::Arc;
     use std::time::Duration;
+
+    async fn restore_idle_context(state: &AppState, id: &str, idle: Duration) {
+        use super::super::super::peer_notices::tests as fixtures;
+        let mut loaded = state
+            .store
+            .as_ref()
+            .unwrap()
+            .load_all()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|row| row.meta.id == id)
+            .unwrap();
+        loaded.meta.status = Status::Exited;
+        loaded.meta.agent_session_id = Some("native-session".into());
+        loaded.meta.context_used = 100_000;
+        loaded.meta.context_size = 200_000;
+        loaded.meta.usage = Some(SessionUsage {
+            used: 100_000,
+            size: 200_000,
+            raw: serde_json::json!({"used":100_000}),
+            observed_at_ms: 1,
+            compacted_at_ms: None,
+        });
+        loaded.last_event_at_ms =
+            Some(chrono::Utc::now().timestamp_millis() - i64::try_from(idle.as_millis()).unwrap());
+        fixtures::restore_loaded(&state.hub, loaded);
+        assert!(state.hub.session_idle_for(id).unwrap() >= idle);
+    }
 
     async fn idle_dispatch_fixture(
         id: &str,
         provider: &str,
-    ) -> (
-        crate::server::capability_exposure::test_support::Fixture,
-        tokio::sync::watch::Sender<bool>,
-    ) {
+    ) -> (Fixture, tokio::sync::watch::Sender<bool>) {
         use super::super::super::peer_notices::tests as fixtures;
-        use crate::agent_model::{SessionUsage, Status};
         use crate::store::preferences::PreferenceChange;
         let mut fixture = fixtures::fixture().await;
         fixture.add(id, provider, false).await;
@@ -1184,30 +1330,133 @@ mod tests {
             )
             .await
             .unwrap();
-        let mut loaded = store
-            .load_all()
-            .await
-            .unwrap()
-            .into_iter()
-            .find(|row| row.meta.id == id)
-            .unwrap();
-        loaded.meta.status = Status::Running;
-        loaded.meta.agent_session_id = Some("native-session".into());
-        loaded.meta.context_used = 100_000;
-        loaded.meta.context_size = 200_000;
-        loaded.meta.usage = Some(SessionUsage {
-            used: 100_000,
-            size: 200_000,
-            raw: serde_json::json!({"used":100_000}),
-            observed_at_ms: 1,
-            compacted_at_ms: None,
-        });
-        loaded.last_event_at_ms = Some(chrono::Utc::now().timestamp_millis() - 6 * 60_000);
-        fixtures::restore_loaded(&state.hub, loaded);
+        restore_idle_context(state, id, Duration::from_mins(6)).await;
         state.hub.set_status(id, Status::Running, None);
         state.hub.observe_worker_background_level(id, 0, None);
         assert!(state.hub.session_idle_for(id).unwrap() >= Duration::from_mins(5));
         (fixture, stop)
+    }
+
+    async fn dormant_fixture(id: &str, provider: &str, idle_minutes: u64) -> Fixture {
+        use super::super::super::peer_notices::tests as fixtures;
+        let fixture = fixtures::fixture().await;
+        fixture.add(id, provider, false).await;
+        let state = &fixture.state;
+        restore_idle_context(state, id, Duration::from_mins(idle_minutes)).await;
+        state.hub.set_status(id, Status::Exited, None);
+        let runtime = crate::remote_runtime::RemoteRuntime::for_test(state.hub.clone(), vec![]);
+        state.runtime_router.install("hawk".into(), runtime);
+        assert!(state.supervisor.is_dormant_for_renewal(id));
+        fixture
+    }
+
+    async fn dispatch_call_notice(state: &AppState, id: &str) {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        state.hub.set_dispatch_tx(tx);
+        state
+            .hub
+            .submit_call_notice(id, "call-123", "[Cowboy] Call completed".into());
+        let req = rx.try_recv().expect("completion notice owns preflight");
+        assert_eq!(req.cmid.as_deref(), Some("call-notice:call-123"));
+        assert_eq!(req.dispatch_origin, DeliveryOrigin::cowboy("managed_call"));
+        super::before_dispatch(
+            state,
+            id,
+            &req.text,
+            &req.content,
+            req.cmid.as_deref(),
+            req.origin.as_ref(),
+            &req.trigger,
+            &req.dispatch_origin,
+        )
+        .await;
+        assert!(state.hub.session_has_in_flight_prompt(id));
+    }
+
+    #[tokio::test]
+    async fn completion_notice_refreshes_settled_tasks_and_renews_in_the_same_dispatch() {
+        let id = "notice-renew";
+        let fixture = dormant_fixture(id, "claude-code", 61).await;
+        let state = &fixture.state;
+        // The ledger is empty but the observer has not yet projected the
+        // just-settled managed call's disappearance from the active count.
+        state.hub.project_unified_background_tasks(id, 1, 0, false);
+        assert_eq!(state.hub.session_info(id).unwrap().meta.background_tasks, 1);
+        let before = state.hub.last_event_seq(id).unwrap() + 1;
+
+        dispatch_call_notice(state, id).await;
+
+        let meta = state.hub.session_info(id).unwrap().meta;
+        assert_eq!(meta.background_tasks, 0);
+        assert!(meta.agent_session_id.is_none());
+        let rollover = crate::session_context::read(&state.hub, id)
+            .unwrap()
+            .rollover
+            .expect("same-dispatch renewal");
+        assert_eq!(rollover.context_used, 100_000);
+        assert_eq!(rollover.before, before);
+        assert_eq!(state.hub.observes_rollover_boundary(id, before), Some(true));
+    }
+
+    #[tokio::test]
+    async fn completion_notice_refresh_keeps_other_running_background_work_ineligible() {
+        use crate::server::capability_exposure::test_support::OWNER_ID;
+        use crate::store::background_commands::{
+            AdmitBackgroundCommand, AdmitBackgroundCommandOutcome,
+        };
+
+        let id = "notice-with-active-task";
+        let fixture = dormant_fixture(id, "claude-code", 61).await;
+        let state = &fixture.state;
+        let store = state.store.as_ref().unwrap();
+        let now = chrono::Utc::now().timestamp_millis();
+        let admission = store
+            .admit_background_command(AdmitBackgroundCommand {
+                command_id: "still-running".into(),
+                session_id: id.into(),
+                owner_user_id: OWNER_ID.into(),
+                provider_account_id: String::new(),
+                target_machine_id: "hawk".into(),
+                operation_id: "start-command".into(),
+                args_hash: "digest".into(),
+                expected_clear_generation: Some(0),
+                command_preview: "test".into(),
+                cwd: "/tasks/cowboy".into(),
+                deadline_ms: now + 60_000,
+                now_ms: now,
+            })
+            .await
+            .unwrap();
+        assert!(matches!(
+            admission,
+            AdmitBackgroundCommandOutcome::Admitted(_)
+        ));
+        assert!(
+            store
+                .mark_background_command_running("still-running", now, now + 60_000, now)
+                .await
+                .unwrap()
+        );
+        // One of two tasks just settled; the other is genuinely running.
+        state.hub.project_unified_background_tasks(id, 2, 0, false);
+        let before = state.hub.last_event_seq(id).unwrap() + 1;
+
+        dispatch_call_notice(state, id).await;
+
+        let meta = state.hub.session_info(id).unwrap().meta;
+        assert_eq!(meta.background_tasks, 1);
+        assert_eq!(meta.agent_session_id.as_deref(), Some("native-session"));
+        assert!(!super::ordinary(state, &meta));
+        assert!(
+            crate::session_context::read(&state.hub, id)
+                .unwrap()
+                .rollover
+                .is_none()
+        );
+        assert_eq!(
+            state.hub.observes_rollover_boundary(id, before),
+            Some(false)
+        );
     }
 
     fn pop_owner_prompt(state: &super::AppState, id: &str) -> crate::core::DispatchReq {
@@ -1639,6 +1888,192 @@ mod tests {
                 "{provider}: idle, unwatched and small"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn delegated_executor_retention_respects_provider_cache_and_context_quality() {
+        use super::super::super::peer_notices::tests as fixtures;
+        let fixture = fixtures::fixture().await;
+        fixture.add("planner", "codex", false).await;
+        let state = &fixture.state;
+
+        for (id, provider, used, stale, minutes) in [
+            ("warm-codex", "codex", 80_000, false, 240),
+            ("warm-claude", "claude-code", 100_000, false, 60),
+            ("warm-antigravity", "antigravity", 100_000, false, 60),
+            ("small-codex", "codex", 79_999, false, 30),
+            ("stale-claude", "claude-code", 100_000, true, 30),
+            ("no-cache-preset", "grok", 100_000, false, 30),
+        ] {
+            let mut meta = fixture.add(id, provider, false).await;
+            meta.context_used = used;
+            meta.usage = Some(SessionUsage {
+                used,
+                size: 200_000,
+                raw: serde_json::Value::Null,
+                observed_at_ms: 1,
+                compacted_at_ms: stale.then_some(2),
+            });
+            state.hub.set_setting(
+                format!("{}{id}", crate::core::settings_keys::DELEGATION_TASK_PREFIX),
+                serde_json::json!({"task_id":"delegate"}),
+            );
+            // Retention follows the cache window even with renewal disabled.
+            state
+                .hub
+                .set_setting(super::override_key(id), serde_json::json!(false));
+            assert_eq!(
+                super::hibernation_thresholds(state, &meta).await,
+                Some((Duration::from_mins(minutes), None)),
+                "{id}: unwatched"
+            );
+            let watch = fixtures::open_watch(state, id);
+            assert_eq!(
+                super::hibernation_thresholds(state, &meta).await,
+                None,
+                "{id}: watched"
+            );
+            drop(watch);
+        }
+    }
+
+    async fn rollover_view_json(state: &AppState, id: &str) -> serde_json::Value {
+        let response = super::view(state, id).await;
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 16_384)
+            .await
+            .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn rollover_view_estimates_codex_cold_resume_without_enabling_renewal() {
+        let id = "view-codex";
+        let fixture = dormant_fixture(id, "codex", 241).await;
+        let view = rollover_view_json(&fixture.state, id).await;
+        assert_eq!(view["policy"]["idle_minutes"], serde_json::Value::Null);
+        assert_eq!(view["due"], false);
+        assert_eq!(view["renewal_blocked_by"], "no_preset");
+        assert_eq!(
+            view["cold_resume_estimate"],
+            serde_json::json!({
+                "threshold_minutes":240,
+                "context_tokens":100_000,
+                "context_stale":false,
+                "likely_cold":true,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn rollover_view_estimates_cold_resume_with_renewal_disabled() {
+        let id = "view-claude-disabled";
+        let fixture = dormant_fixture(id, "claude-code", 61).await;
+        fixture
+            .state
+            .hub
+            .set_setting(super::override_key(id), serde_json::json!(false));
+        let view = rollover_view_json(&fixture.state, id).await;
+        assert_eq!(view["policy"]["enabled"], false);
+        assert_eq!(view["due"], false);
+        assert_eq!(view["renewal_blocked_by"], "disabled");
+        assert_eq!(view["cold_resume_estimate"]["threshold_minutes"], 60);
+        assert_eq!(view["cold_resume_estimate"]["likely_cold"], true);
+    }
+
+    #[tokio::test]
+    async fn rollover_view_estimates_cold_resume_for_native_fork() {
+        let id = "view-native-fork";
+        let fixture = dormant_fixture(id, "claude-code", 61).await;
+        fixture.state.hub.stage_fork(
+            id,
+            &serde_json::from_value(serde_json::json!({
+                "source_session_id":"source",
+                "source_agent_session_id":"source-native",
+                "operation":"fork-op",
+                "state":"forked",
+            }))
+            .unwrap(),
+        );
+        let view = rollover_view_json(&fixture.state, id).await;
+        assert_eq!(view["policy_restricted"], true);
+        assert_eq!(view["due"], false);
+        assert_eq!(view["renewal_blocked_by"], "fork");
+        assert_eq!(view["cold_resume_estimate"]["likely_cold"], true);
+    }
+
+    #[tokio::test]
+    async fn rollover_view_estimates_cold_resume_with_background_work() {
+        let id = "view-background-work";
+        let fixture = dormant_fixture(id, "claude-code", 61).await;
+        fixture
+            .state
+            .hub
+            .project_unified_background_tasks(id, 1, 0, false);
+        let view = rollover_view_json(&fixture.state, id).await;
+        assert_eq!(view["pending_work"], true);
+        assert_eq!(view["due"], false);
+        assert_eq!(view["renewal_blocked_by"], "background");
+        assert_eq!(view["cold_resume_estimate"]["likely_cold"], true);
+    }
+
+    #[tokio::test]
+    async fn rollover_view_distinguishes_hibernatable_workers_from_unsettled_hibernation() {
+        use super::super::super::peer_notices::tests as fixtures;
+        let id = "view-live-worker";
+        let fixture = dormant_fixture(id, "claude-code", 61).await;
+        let state = &fixture.state;
+        let view = rollover_view_json(state, id).await;
+        assert_eq!(view["due"], true);
+        assert_eq!(view["renewal_blocked_by"], serde_json::Value::Null);
+
+        let runtime = crate::remote_runtime::RemoteRuntime::for_test(
+            state.hub.clone(),
+            vec![fixtures::worker(id, "running")],
+        );
+        state.runtime_router.install("hawk".into(), runtime.clone());
+        state.hub.set_status(id, Status::Running, None);
+        state.hub.observe_worker_background_level(id, 0, None);
+        // Ordinary idle workers don't need the special keepalive handoff
+        // capability to hibernate on their next dispatch.
+        let view = rollover_view_json(state, id).await;
+        assert_eq!(view["dormant"], false);
+        assert_eq!(view["keepalive_handoff_supported"], false);
+        assert_eq!(view["renewal_blocked_by"], serde_json::Value::Null);
+
+        runtime.hibernate(id);
+        assert!(runtime.hibernation_pending(id));
+        let view = rollover_view_json(state, id).await;
+        assert_eq!(view["renewal_blocked_by"], "live_worker");
+        state.hub.set_status(id, Status::Exited, None);
+        let view = rollover_view_json(state, id).await;
+        assert_eq!(view["dormant"], false);
+        assert_eq!(view["renewal_blocked_by"], "live_worker");
+    }
+
+    #[tokio::test]
+    async fn rollover_view_reports_missing_keepalive_handoff_support() {
+        use super::super::super::peer_notices::tests as fixtures;
+        let id = "view-keepalive-worker";
+        let (fixture, _shutdown) = idle_dispatch_fixture(id, "claude-deepseek").await;
+        let state = &fixture.state;
+        state
+            .hub
+            .set_owner_config_preference(
+                id,
+                "deepseek_cache_protection".into(),
+                serde_json::json!(true),
+                true,
+            )
+            .unwrap();
+        let runtime = crate::remote_runtime::RemoteRuntime::for_test(
+            state.hub.clone(),
+            vec![fixtures::worker(id, "running")],
+        );
+        state.runtime_router.install("hawk".into(), runtime);
+        let view = rollover_view_json(state, id).await;
+        assert_eq!(view["keepalive_handoff_supported"], false);
+        assert_eq!(view["renewal_blocked_by"], "live_worker");
     }
 
     #[test]

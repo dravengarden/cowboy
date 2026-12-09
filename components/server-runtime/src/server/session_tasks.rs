@@ -83,6 +83,22 @@ fn active(tasks: &[TaskRow]) -> (u32, u32) {
     )
 }
 
+/// Refresh a session's ledger-backed background count without waiting for the
+/// periodic observer. A failed load leaves the existing projection untouched.
+pub(crate) async fn refresh_session_projection(
+    state: &AppState,
+    session_id: &str,
+) -> Option<SessionMeta> {
+    let info = state.hub.session_info(session_id)?;
+    if let Ok(projection) = projection::load(state, &info.meta).await {
+        let (active_count, active_workers) = active(&projection.tasks);
+        state
+            .hub
+            .project_unified_background_tasks(session_id, active_count, active_workers, false);
+    }
+    state.hub.session_info(session_id).map(|info| info.meta)
+}
+
 pub async fn list(
     State(state): State<Arc<AppState>>,
     Extension(auth): Extension<AuthenticatedProductRequest>,
