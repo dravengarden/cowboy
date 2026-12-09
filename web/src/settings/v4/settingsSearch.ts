@@ -35,6 +35,7 @@ const settingsRows: readonly Readonly<Record<string, string>>[] = [
     d: "Debug mode composer input logs",
     r: "After answering elsewhere return previous session stay",
     b: "Review settings code diff directory font size soft wrap Markdown preview context whitespace diagnostics inlay hints semantic highlighting language intelligence",
+    t: "Document translation bilingual Chinese English spec review Codex Luna DeepSeek Gemini model provider reasoning effort cache budget",
   },
   {
     a: "Notification preferences system permission session alerts sound vibration test categories needs input failures tasks finished",
