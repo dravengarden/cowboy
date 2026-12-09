@@ -20,6 +20,8 @@ import { TaskDiagnostics } from "./TaskDiagnostics";
 import { quoteTaskToPrompt, rememberCallDetail, rememberTaskReaderScroll, savedTaskReaderScroll } from "./taskEvents";
 import { callVerdictLabel, isTaskEnded, taskNeedsPresentationClock, taskTimeLabel } from "./taskTree";
 import { usePresentationClock } from "./presentationClock";
+import { observedTaskKindLabel } from "./unifiedTasks";
+import type { TaskRow } from "../api/sessionTasks";
 import { useBoundStopConfirm } from "./useBoundStopConfirm";
 
 export type TaskReaderViewMode = "result" | "transcript" | "info";
@@ -172,6 +174,26 @@ function TaskReaderHeader({
   );
 }
 
+function ObservedTaskSummary({ row }: { row: TaskRow }): React.JSX.Element {
+  return (
+    <Stack spacing={0.75} data-task-observed-summary sx={{ p: 1.5, border: 1, borderColor: "divider", borderRadius: 2 }}>
+      <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
+        <Typography variant="subtitle2">{observedTaskKindLabel(row) ?? "Observed task"}</Typography>
+        {row.reporting_freshness !== "live" && (
+          <Typography variant="caption" color="text.secondary">
+            {row.reporting_freshness === "stale" ? "Not reporting (stale)" : "Unreported"}
+          </Typography>
+        )}
+      </Stack>
+      {row.command_preview?.trim() && <Typography variant="body2" sx={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{row.command_preview}</Typography>}
+      {row.outcome_detail && <Typography variant="body2" sx={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{row.outcome_detail}</Typography>}
+      {row.source === "direct_native_observed" && row.stop_capability === "none" && (
+        <Typography variant="caption" color="text.secondary">Observed from the native agent; live output and remote stop are unavailable here.</Typography>
+      )}
+    </Stack>
+  );
+}
+
 function TaskReaderSummaryBody({
   task,
   desktop,
@@ -214,6 +236,7 @@ function TaskReaderSummaryBody({
       {task.source === "subagent" && task.subagent && (
         <SubagentDetail subagent={task.subagent} resumed={task.subagent.revision > 1 && task.subagent.terminalSeq !== null} />
       )}
+      {task.source === "observed" && task.unified?.output_capability === "none" && <ObservedTaskSummary row={task.unified} />}
       <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap sx={{ pt: 0.5 }}>
         {hasConversation && (
           <Button size="small" variant="outlined" data-task-open-transcript startIcon={<TerminalOutlined fontSize="small" />} onClick={onOpenTranscript} sx={{ textTransform: "none" }}>
@@ -386,7 +409,7 @@ export function TaskResultReader({ sessionId, task, background, subagentTranscri
             : (
           <TaskReaderSummaryBody task={task} desktop={desktop} hasConversation={hasConversation} originKey={originKey} callDetail={callQuery.detail} callError={callQuery.error} onAnswerApproval={onAnswerApproval} onOpenTranscript={(): void => setMode("transcript")} onQuote={quoteToPrompt} onOpenOriginTool={onOpenOriginTool} />
             )}
-          {task.unified?.outcome_detail && <Typography variant="body2">{task.unified.outcome_detail}</Typography>}
+          {task.unified?.outcome_detail && !(task.source === "observed" && task.unified.output_capability === "none") && <Typography variant="body2">{task.unified.outcome_detail}</Typography>}
           {task.unified?.child_session_id && <Button size="small" onClick={openChild}>Open child session</Button>}
           <ScrollEdges />
         </Box>
