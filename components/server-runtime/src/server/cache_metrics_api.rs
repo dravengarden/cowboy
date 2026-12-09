@@ -123,6 +123,23 @@ pub struct AccountCacheMetricsResponse {
     pub capabilities: CacheCapabilitiesView,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OptionCacheImpactPolicyView {
+    #[serde(default)]
+    pub preserving_options: Vec<String>,
+    #[serde(default)]
+    pub breaking_options: Vec<String>,
+}
+
+/// Snapshot of the live Service config governing which Run Configuration
+/// options preserve or break the Provider prompt prefix cache.
+pub fn option_cache_impact_policy(config: &crate::config::Handle) -> OptionCacheImpactPolicyView {
+    OptionCacheImpactPolicyView {
+        preserving_options: config.get(&crate::config::schema::SESSIONS_CACHE_PRESERVING_OPTIONS),
+        breaking_options: config.get(&crate::config::schema::SESSIONS_CACHE_BREAKING_OPTIONS),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionCacheMetricsResponse {
     #[serde(flatten)]
@@ -138,6 +155,8 @@ pub struct SessionCacheMetricsResponse {
     pub heartbeat_shadow: Option<serde_json::Value>,
     #[serde(default)]
     pub dormant: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_impact_policy: Option<OptionCacheImpactPolicyView>,
 }
 
 fn no_store_json<T: Serialize>(payload: T) -> Response {
@@ -397,6 +416,7 @@ struct SessionCacheStrategyInput<'a> {
     native_fork: bool,
     handoff_supported: bool,
     keepalive_evidence: Option<&'a SessionKeepaliveEvidence>,
+    cache_impact_policy: Option<OptionCacheImpactPolicyView>,
 }
 
 async fn load_authorized_session_cache_metrics(
@@ -415,6 +435,7 @@ async fn load_authorized_session_cache_metrics(
         native_fork,
         handoff_supported,
         keepalive_evidence,
+        cache_impact_policy,
     } = input;
     if !session_is_visible(hub, principal, session_id) {
         return Err((StatusCode::NOT_FOUND, "unknown session"));
@@ -538,6 +559,7 @@ async fn load_authorized_session_cache_metrics(
         heartbeat_shadow: heartbeat::session_report(store, meta.owner_user_id.as_deref(), &meta.id)
             .await,
         dormant,
+        cache_impact_policy,
     })
 }
 
@@ -635,6 +657,7 @@ pub async fn session_cache_metrics(
             native_fork,
             handoff_supported,
             keepalive_evidence: keepalive_evidence.as_ref(),
+            cache_impact_policy: Some(option_cache_impact_policy(&state.service_config)),
         },
     )
     .await
@@ -1062,6 +1085,7 @@ mod tests {
                 native_fork: true,
                 handoff_supported: false,
                 keepalive_evidence: Some(&verified_portable),
+                ..Default::default()
             },
         )
         .await
@@ -1092,6 +1116,7 @@ mod tests {
                 native_fork: false,
                 handoff_supported: true,
                 keepalive_evidence: Some(&unverified_dsh),
+                ..Default::default()
             },
         )
         .await
@@ -1127,6 +1152,7 @@ mod tests {
                 native_fork: false,
                 handoff_supported: true,
                 keepalive_evidence: Some(&verified_dsh),
+                ..Default::default()
             },
         )
         .await
@@ -1148,6 +1174,7 @@ mod tests {
                 native_fork: false,
                 handoff_supported: false,
                 keepalive_evidence: Some(&verified_dsh),
+                ..Default::default()
             },
         )
         .await
@@ -1210,6 +1237,13 @@ mod tests {
                 native_fork: false,
                 handoff_supported: false,
                 keepalive_evidence: None,
+                cache_impact_policy: Some(OptionCacheImpactPolicyView {
+                    preserving_options: vec![
+                        "claude-code:effort".to_owned(),
+                        "codex:reasoning_effort".to_owned(),
+                    ],
+                    breaking_options: Vec::new(),
+                }),
             },
         )
         .await
@@ -1226,5 +1260,15 @@ mod tests {
         );
         assert!(resp.active_turn, "Busy session reports active_turn=true");
         assert!(!resp.pending_work);
+        assert_eq!(
+            resp.cache_impact_policy,
+            Some(OptionCacheImpactPolicyView {
+                preserving_options: vec![
+                    "claude-code:effort".to_owned(),
+                    "codex:reasoning_effort".to_owned(),
+                ],
+                breaking_options: Vec::new(),
+            })
+        );
     }
 }

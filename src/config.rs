@@ -22,11 +22,13 @@ pub mod compat;
 mod experiments_spec;
 pub mod file_buffers;
 mod handle;
+mod pattern;
 pub mod schema;
 pub use experiments_spec::ConfigWriteClass;
 #[cfg(feature = "full")]
 pub use experiments_spec::parse_experiment_spec_document;
 pub use handle::Handle;
+pub use pattern::PatternSyntax;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -142,71 +144,6 @@ pub enum Kind {
     McpServerNames {
         max_items: usize,
     },
-}
-
-#[derive(Clone, Copy, Debug)]
-pub enum PatternSyntax {
-    Glob,
-    ProjectId,
-    CapabilitySelector,
-}
-
-impl PatternSyntax {
-    fn describe(self) -> String {
-        match self {
-            Self::Glob => {
-                format!("glob strings (`*`, `**`, `?`), each up to {MAX_PATTERN_LEN} characters")
-            }
-            Self::ProjectId => {
-                "exact project IDs or ID prefixes ending in a single `*` (A-Z, a-z, 0-9, ., _, -)"
-                    .to_owned()
-            }
-            Self::CapabilitySelector => {
-                "selectors `<provider>:<mode>` with a lowercase Provider ID (1-64 ASCII characters, digits and hyphens allowed, starting with a letter or digit) or `*`, and mode `native`, `remote` or `*`".to_owned()
-            }
-        }
-    }
-
-    fn accepts(self, pattern: &str) -> bool {
-        match self {
-            Self::Glob => {
-                !pattern.is_empty()
-                    && pattern.chars().count() <= MAX_PATTERN_LEN
-                    && !pattern.chars().any(char::is_control)
-                    && pattern.matches("**").count() <= MAX_PATTERN_SPANS
-            }
-            Self::ProjectId => {
-                let id = pattern.strip_suffix('*').unwrap_or(pattern);
-                !id.is_empty()
-                    && id
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
-            }
-            Self::CapabilitySelector => {
-                let Some((provider, mode)) = pattern.split_once(':') else {
-                    return false;
-                };
-                matches!(mode, "*" | "remote" | "native")
-                    && (provider == "*"
-                        || (1..=64).contains(&provider.len())
-                            && !provider.starts_with('-')
-                            && provider.bytes().all(|byte| {
-                                byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'
-                            }))
-            }
-        }
-    }
-
-    fn invalid_pattern(self, pattern: &str) -> String {
-        match self {
-            Self::Glob => format!(
-                "{pattern:?} must be a non-empty pattern of at most {MAX_PATTERN_LEN} printable characters with at most {MAX_PATTERN_SPANS} `**`"
-            ),
-            Self::ProjectId | Self::CapabilitySelector => {
-                format!("invalid pattern {pattern:?}; expected {}", self.describe())
-            }
-        }
-    }
 }
 
 /// The longest accepted glob pattern.

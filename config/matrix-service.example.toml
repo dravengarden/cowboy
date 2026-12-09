@@ -204,6 +204,21 @@ schema = 1
 # are never chosen.
 # duration string such as "6h", from 5m to 7d; applies live.
 # memory_reclaim_min_idle = "15m"
+# Live session configuration options known to preserve the Provider prompt
+# prefix cache when changed mid-session. Selectors are `<provider>:<option_id>`
+# or `<provider>:<option_id>@<model_glob>`, for example
+# `["claude-code:effort", "codex:reasoning_effort"]` or
+# `["codex:reasoning_effort@gpt-6*"]`. Matching options omit the cache-rebuild
+# marker and skip warm-cache confirmation unless overridden by
+# `sessions.cache_breaking_options`.
+# array of at most 128 selectors `<provider>:<option_id>` or `<provider>:<option_id>@<model_glob>` with a lowercase Provider ID (1-64 ASCII characters, digits and hyphens allowed, starting with a letter or digit) or `*`, an option ID (A-Z, a-z, 0-9, ., _, -, 1-64 characters) or `*`, and an optional printable ASCII model glob without whitespace (1-128 characters, supporting `*`); applies live.
+# cache_preserving_options = []
+# Live session configuration options forced to warn as prompt-cache-breaking
+# when changed mid-session. Uses the same `<provider>:<option_id>[@<model_glob>]`
+# selector syntax as `sessions.cache_preserving_options` and takes precedence
+# over both `sessions.cache_preserving_options` and Provider manifest metadata.
+# array of at most 128 selectors `<provider>:<option_id>` or `<provider>:<option_id>@<model_glob>` with a lowercase Provider ID (1-64 ASCII characters, digits and hyphens allowed, starting with a letter or digit) or `*`, an option ID (A-Z, a-z, 0-9, ., _, -, 1-64 characters) or `*`, and an optional printable ASCII model glob without whitespace (1-128 characters, supporting `*`); applies live.
+# cache_breaking_options = []
 
 [providers.antigravity]
 # Allow best-effort wrap-up steering hints for verified Antigravity sessions.

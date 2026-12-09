@@ -13,8 +13,13 @@ import { webPluginHosts } from "./pluginHost/inventory";
 import { applyOccupancyHostPlugins } from "./occupancyHostMap";
 import { applyVisualHostPlugins } from "./visualHostMap";
 import { applyUsageHostPlugins } from "./usageHostMap";
+import {
+  type OptionCacheImpactPolicy,
+  parseOptionCacheImpactPolicy,
+} from "./cacheMetricsApi";
 
 let cached: ProviderCatalogResponse | null = null;
+let cachedCacheImpactPolicy: OptionCacheImpactPolicy | null = null;
 let pending: Promise<ProviderCatalogResponse> | null = null;
 // Installed identities that a successful Catalog read still did not carry.
 // They stay host-owned recovery rows and must not trigger another read on
@@ -44,6 +49,7 @@ export async function loadProviderCatalog(
       }
       const payload = await response.json() as {
         platform?: { hosts?: unknown };
+        cache_impact_policy?: unknown;
       };
       // A rejected Catalog must not change renderers, usage or occupancy.
       const catalog = validateProviderCatalog(payload);
@@ -53,6 +59,7 @@ export async function loadProviderCatalog(
       applyOccupancyHostPlugins(hosts);
       applyVisualHostPlugins(hosts);
       cached = catalog;
+      cachedCacheImpactPolicy = parseOptionCacheImpactPolicy(payload.cache_impact_policy);
       notifyCatalog();
       return catalog;
     })
@@ -80,6 +87,7 @@ function notifyCatalog(): void {
 /** Core session-boundary cleanup, not Plugin uninstall or operation cancel. */
 export function resetProviderCatalog(): void {
   cached = null;
+  cachedCacheImpactPolicy = null;
   pending = null;
   uncatalogued.clear();
   applyUsageHostPlugins([]);
@@ -179,6 +187,35 @@ export function subscribeProviderCatalog(listener: () => void): () => void {
 
 export function peekProviderCatalog(): ProviderCatalogResponse | null {
   return cached;
+}
+
+export function peekCacheImpactPolicy(): OptionCacheImpactPolicy | null {
+  return cachedCacheImpactPolicy;
+}
+
+function sameStringList(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((value, index) => value === b[index]);
+}
+
+function sameCacheImpactPolicy(
+  a: OptionCacheImpactPolicy | null,
+  b: OptionCacheImpactPolicy | null,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    sameStringList(a.preserving_options, b.preserving_options) &&
+    sameStringList(a.breaking_options, b.breaking_options)
+  );
+}
+
+/** Adopt a newer live-reloaded policy delivered by a session cache-metrics read
+ * so subsequent Run Configuration opens render without stale markers. */
+export function syncCacheImpactPolicy(raw: unknown): void {
+  const parsed = parseOptionCacheImpactPolicy(raw);
+  if (!parsed || sameCacheImpactPolicy(cachedCacheImpactPolicy, parsed)) return;
+  cachedCacheImpactPolicy = parsed;
+  notifyCatalog();
 }
 
 export function latestProviderEntries(

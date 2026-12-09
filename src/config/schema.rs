@@ -80,6 +80,10 @@ pub const SESSIONS_MEMORY_RECLAIM_UNTIL: Key<u64> =
     Key::new(Scope::Service, "sessions.memory_reclaim_until");
 pub const SESSIONS_MEMORY_RECLAIM_MIN_IDLE: Key<Duration> =
     Key::new(Scope::Service, "sessions.memory_reclaim_min_idle");
+pub const SESSIONS_CACHE_PRESERVING_OPTIONS: Key<Vec<String>> =
+    Key::new(Scope::Service, "sessions.cache_preserving_options");
+pub const SESSIONS_CACHE_BREAKING_OPTIONS: Key<Vec<String>> =
+    Key::new(Scope::Service, "sessions.cache_breaking_options");
 
 pub const MEMORY_HOME_MACHINES: Key<Vec<String>> = Key::new(Scope::Service, "memory.home_machines");
 pub const PROJECTS_PICKER_HIDDEN: Key<Vec<String>> =
@@ -489,6 +493,26 @@ Desktop Chromium requires the pilot switch too. Mobile, tablet and other engines
         default: Value::Duration(Duration::from_mins(15)),
         reload: Reload::Live,
         doc: "Memory reclaim only hibernates sessions this long without any event. Busy,\npermission-waiting, background-working, system and cache-protected sessions\nare never chosen.",
+    },
+    Field {
+        key: "sessions.cache_preserving_options",
+        kind: Kind::Patterns {
+            max_items: 128,
+            syntax: PatternSyntax::CacheOptionSelector,
+        },
+        default: Value::Patterns(std::borrow::Cow::Borrowed(&[])),
+        reload: Reload::Live,
+        doc: "Live session configuration options known to preserve the Provider prompt\nprefix cache when changed mid-session. Selectors are `<provider>:<option_id>`\nor `<provider>:<option_id>@<model_glob>`, for example\n`[\"claude-code:effort\", \"codex:reasoning_effort\"]` or\n`[\"codex:reasoning_effort@gpt-6*\"]`. Matching options omit the cache-rebuild\nmarker and skip warm-cache confirmation unless overridden by\n`sessions.cache_breaking_options`.",
+    },
+    Field {
+        key: "sessions.cache_breaking_options",
+        kind: Kind::Patterns {
+            max_items: 128,
+            syntax: PatternSyntax::CacheOptionSelector,
+        },
+        default: Value::Patterns(std::borrow::Cow::Borrowed(&[])),
+        reload: Reload::Live,
+        doc: "Live session configuration options forced to warn as prompt-cache-breaking\nwhen changed mid-session. Uses the same `<provider>:<option_id>[@<model_glob>]`\nselector syntax as `sessions.cache_preserving_options` and takes precedence\nover both `sessions.cache_preserving_options` and Provider manifest metadata.",
     },
     Field {
         key: "providers.antigravity.wrap_up_steering",
