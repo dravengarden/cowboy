@@ -8,8 +8,10 @@ import {
   cacheBreakingChanges,
   cacheWarmth,
   classifyCacheImpact,
+  currentModelOptionValue,
   describeCacheImpact,
   formatCacheImpactSummary,
+  matchesCacheOptionSelector,
   requiresCacheImpactConfirm,
 } from "./cacheImpactPolicy";
 
@@ -83,4 +85,83 @@ test("cache facts do not fabricate measured tokens or prices", () => {
   assert.equal(formatCacheImpactSummary(data), "35k tokens cached · last used 6m ago");
   assert.deepEqual(describeCacheImpact({ context_used: MIN }), { state: "unknown" });
   assert.equal(formatCacheImpactSummary(null), "Cached tokens not reported · Warm age unknown");
+});
+
+test("dynamic Service cache-impact policy supports provider, option, model glob, and breaking overrides", () => {
+  const policy = {
+    preserving_options: ["claude-code:effort", "codex:reasoning_effort@gpt-6*"],
+    breaking_options: ["codex:reasoning_effort@gpt-6-legacy*"],
+  };
+
+  assert.equal(
+    classifyCacheImpact("effort", null, { provider: "claude-code", model: "claude-opus-5-5", policy }),
+    "preserves_cache",
+  );
+  assert.equal(
+    classifyCacheImpact("effort", null, { provider: "claude-code", policy }),
+    "preserves_cache",
+  );
+  assert.equal(
+    classifyCacheImpact("model", null, { provider: "claude-code", model: "claude-opus-5-5", policy }),
+    "breaks_cache",
+  );
+  assert.equal(
+    classifyCacheImpact("reasoning_effort", null, { provider: "codex", model: "gpt-6.2-sol", policy }),
+    "preserves_cache",
+  );
+  assert.equal(
+    classifyCacheImpact("reasoning_effort", null, { provider: "codex", model: "gpt-5.2", policy }),
+    "breaks_cache",
+  );
+  // Model-scoped selector fails closed when the session's current model is unknown.
+  assert.equal(
+    classifyCacheImpact("reasoning_effort", null, { provider: "codex", policy }),
+    "breaks_cache",
+  );
+  // Explicit breaking_options beat both preserving_options and manifest cache_impact.
+  assert.equal(
+    classifyCacheImpact("reasoning_effort", null, {
+      provider: "codex",
+      model: "gpt-6-legacy-1",
+      policy,
+    }),
+    "breaks_cache",
+  );
+  assert.equal(
+    classifyCacheImpact(
+      "live_ui",
+      { configuration: { options: [{ id: "live_ui", cache_impact: "preserves_cache" }] } },
+      {
+        provider: "claude-code",
+        policy: { preserving_options: [], breaking_options: ["*:live_ui"] },
+      },
+    ),
+    "breaks_cache",
+  );
+  // Antigravity thought_level remains fail-closed breaks_cache.
+  assert.equal(
+    classifyCacheImpact("thought_level", null, {
+      provider: "antigravity",
+      model: "gemini-4-neon",
+      policy,
+    }),
+    "breaks_cache",
+  );
+
+  // Wildcard matching edge cases.
+  assert.equal(matchesCacheOptionSelector("codex:reasoning_effort@a*a", "codex", "reasoning_effort", "a"), false);
+  assert.equal(matchesCacheOptionSelector("codex:reasoning_effort@a*a", "codex", "reasoning_effort", "aa"), true);
+  assert.equal(
+    matchesCacheOptionSelector("claude-code:effort@claude-*-5-5*", "claude-code", "effort", "claude-opus-5-5[1m]"),
+    true,
+  );
+  assert.equal(matchesCacheOptionSelector("bad-selector", "codex", "reasoning_effort", "gpt-6.2-sol"), false);
+
+  assert.equal(
+    currentModelOptionValue([
+      { id: "effort", name: "Effort", currentValue: "high", options: [] },
+      { id: "model", category: "model", name: "Model", currentValue: "gpt-6.2-sol", options: [] },
+    ]),
+    "gpt-6.2-sol",
+  );
 });

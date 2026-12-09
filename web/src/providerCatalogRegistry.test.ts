@@ -3,9 +3,11 @@ import { assertEquals } from "../../tools/test-assert.ts";
 import { providerUiManifestFixture } from "./providerUiContract.fixture.ts";
 import {
   loadProviderCatalog,
+  peekCacheImpactPolicy,
   peekProviderCatalog,
   reconcileProviderCatalog,
   resetProviderCatalog,
+  syncCacheImpactPolicy,
 } from "./providerCatalogRegistry.ts";
 
 function digest(seed: string): string {
@@ -178,6 +180,40 @@ test("a tab that has not read the Catalog does not read it for inventory", async
     reconcileProviderCatalog([installed("3.19.6", digest("b"))]);
     await settle();
     assertEquals(reads, 0);
+  } finally {
+    globalThis.fetch = previous;
+    resetProviderCatalog();
+  }
+});
+
+test("Catalog read and cache-metrics sync maintain the live cache-impact policy", async () => {
+  const previous = globalThis.fetch;
+  resetProviderCatalog();
+  try {
+    assertEquals(peekCacheImpactPolicy(), null);
+    globalThis.fetch = () =>
+      Promise.resolve(
+        Response.json({
+          ...catalog([]),
+          cache_impact_policy: {
+            preserving_options: ["claude-code:effort"],
+            breaking_options: [],
+          },
+        }),
+      );
+    await loadProviderCatalog();
+    assertEquals(peekCacheImpactPolicy(), {
+      preserving_options: ["claude-code:effort"],
+      breaking_options: [],
+    });
+    syncCacheImpactPolicy({
+      preserving_options: ["claude-code:effort", "codex:reasoning_effort"],
+      breaking_options: [],
+    });
+    assertEquals(peekCacheImpactPolicy(), {
+      preserving_options: ["claude-code:effort", "codex:reasoning_effort"],
+      breaking_options: [],
+    });
   } finally {
     globalThis.fetch = previous;
     resetProviderCatalog();

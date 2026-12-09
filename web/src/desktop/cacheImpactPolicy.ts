@@ -3,15 +3,84 @@ import {
   COLD_RESUME_ADVISORY_MIN_IDLE_MS,
   formatCompactTokens,
   formatIdleGap,
+  type OptionCacheImpactPolicy,
   type SessionCacheMetricsResponse,
 } from "../cacheMetricsApi";
+import type { ConfigOption } from "../protocol";
 import type { CacheImpactChange, CacheImpactState } from "../ui/workbench/CacheImpact";
 
 export type OptionCacheImpact = "breaks_cache" | "preserves_cache";
 
+export interface CacheImpactContext {
+  readonly provider?: string | undefined;
+  readonly model?: string | undefined;
+  readonly policy?: OptionCacheImpactPolicy | null | undefined;
+}
+
+/** Extract the active model option value used to evaluate model-scoped
+ * cache-impact selectors (for example `codex:reasoning_effort@gpt-6*`). */
+export function currentModelOptionValue(options: readonly ConfigOption[]): string | undefined {
+  const modelOption = options.find((option) => option.category === "model" || option.id === "model");
+  if (!modelOption || typeof modelOption.currentValue !== "string") return undefined;
+  const trimmed = modelOption.currentValue.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function matchesWildcard(pattern: string, value: string): boolean {
+  if (pattern === "*") return true;
+  if (!pattern.includes("*")) return pattern === value;
+  const parts = pattern.split("*");
+  const first = parts[0] ?? "";
+  const last = parts[parts.length - 1] ?? "";
+  if (!value.startsWith(first)) return false;
+  let pos = first.length;
+  if (!value.endsWith(last) || value.length - last.length < pos) return false;
+  const end = value.length - last.length;
+  for (let i = 1; i < parts.length - 1; i += 1) {
+    const segment = parts[i] ?? "";
+    if (segment.length === 0) continue;
+    const found = value.indexOf(segment, pos);
+    if (found === -1 || found + segment.length > end) return false;
+    pos = found + segment.length;
+  }
+  return true;
+}
+
+/** Match a Service selector `<provider>:<option_id>[@<model_glob>]` against a
+ * live session option. Model-scoped selectors fail closed when model is absent. */
+export function matchesCacheOptionSelector(
+  selector: string,
+  provider: string | undefined,
+  optionId: string,
+  model: string | undefined,
+): boolean {
+  const colon = selector.indexOf(":");
+  if (colon <= 0) return false;
+  const selProvider = selector.slice(0, colon);
+  const rest = selector.slice(colon + 1);
+  if (selProvider !== "*" && selProvider !== provider) return false;
+  const at = rest.indexOf("@");
+  let selOption: string;
+  let selModel: string | undefined;
+  if (at === -1) {
+    selOption = rest;
+  } else {
+    selOption = rest.slice(0, at);
+    selModel = rest.slice(at + 1);
+    if (selModel.length === 0 || selModel.includes("@")) return false;
+  }
+  if (selOption.length === 0) return false;
+  if (selOption !== "*" && selOption !== optionId) return false;
+  if (selModel !== undefined) {
+    return typeof model === "string" && model.length > 0 && matchesWildcard(selModel, model);
+  }
+  return true;
+}
+
 /** Forward-compatible, read-only manifest projection. Current signed
  * manifests need no change. Only an explicit preservation declaration
- * exempts an option; absent/unknown values break cache conservatively. */
+ * (manifest or Service policy) exempts an option; absent/unknown values break
+ * cache conservatively. Explicit Service `breaking_options` always win. */
 export interface CacheImpactManifest {
   readonly configuration?: {
     readonly options?: readonly { readonly id: string; readonly cache_impact?: unknown }[];
@@ -21,7 +90,23 @@ export interface CacheImpactManifest {
 export function classifyCacheImpact(
   optionId: string,
   manifest?: CacheImpactManifest | null,
+  context?: CacheImpactContext | null,
 ): OptionCacheImpact {
+  const policy = context?.policy;
+  if (
+    policy?.breaking_options.some((selector) =>
+      matchesCacheOptionSelector(selector, context?.provider, optionId, context?.model),
+    )
+  ) {
+    return "breaks_cache";
+  }
+  if (
+    policy?.preserving_options.some((selector) =>
+      matchesCacheOptionSelector(selector, context?.provider, optionId, context?.model),
+    )
+  ) {
+    return "preserves_cache";
+  }
   return manifest?.configuration?.options?.find((option) => option.id === optionId)
     ?.cache_impact === "preserves_cache"
     ? "preserves_cache"
@@ -38,13 +123,14 @@ export function cacheBreakingChanges(
   changes: readonly StagedCacheOptionChange[],
   manifest?: CacheImpactManifest | null,
   scope: "live" | "new" = "live",
+  context?: CacheImpactContext | null,
 ): CacheImpactChange[] {
   if (scope === "new") return [];
   return changes
     .filter(
       (change) =>
         change.from !== change.to &&
-        classifyCacheImpact(change.optionId, manifest) === "breaks_cache",
+        classifyCacheImpact(change.optionId, manifest, context) === "breaks_cache",
     )
     .map(({ label, from, to, reason }) => ({ label, from, to, reason }));
 }

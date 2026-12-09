@@ -27,7 +27,7 @@ import {
 import { Keycap, UI_ICON, UI_RADIUS, UI_TYPE, UI_WEIGHT, uiSize } from "../ui";
 import { tokenVar } from "../ui/themes/variables";
 import { CacheImpactMark } from "../ui/workbench/CacheImpact";
-import { classifyCacheImpact } from "./cacheImpactPolicy";
+import { type CacheImpactContext, classifyCacheImpact } from "./cacheImpactPolicy";
 import { nextRunConfigChoiceIndex } from "./runConfigKeyboard";
 import { RUN_CONFIG_STEP_EVENT } from "./runConfigNavigation";
 import { optionLabel, optionShortcut } from "./runConfigOptions";
@@ -213,6 +213,7 @@ function ModelChoices(props: ChoiceProps) {
 export function ConfigOptionControl({
   option,
   presentation,
+  cacheImpactContext,
   disabled,
   savedName,
   savedTitle,
@@ -220,6 +221,7 @@ export function ConfigOptionControl({
 }: {
   option: ConfigOption;
   presentation?: ProviderConfigOptionPresentation | undefined;
+  cacheImpactContext?: CacheImpactContext | null | undefined;
   disabled: boolean;
   /** The agent's value when the draft changes it. */
   savedName?: string | undefined;
@@ -256,9 +258,13 @@ export function ConfigOptionControl({
     return (): void => row.removeEventListener(RUN_CONFIG_STEP_EVENT, step);
   }, [label]);
   const breaksCache =
-    classifyCacheImpact(option.id, {
-      configuration: { options: presentation ? [presentation] : [] },
-    }) === "breaks_cache";
+    classifyCacheImpact(
+      option.id,
+      {
+        configuration: { options: presentation ? [presentation] : [] },
+      },
+      cacheImpactContext,
+    ) === "breaks_cache";
   return (
     <Box
       ref={rowRef}

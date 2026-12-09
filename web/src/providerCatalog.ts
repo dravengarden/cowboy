@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import type { ProviderCatalogResponse } from "@cowboy/provider-ui";
+import type { OptionCacheImpactPolicy } from "./cacheMetricsApi";
 import {
   loadProviderCatalog,
+  peekCacheImpactPolicy,
   peekProviderCatalog,
   subscribeProviderCatalog,
 } from "./providerCatalogRegistry";
@@ -12,11 +14,21 @@ export {
   joinProviderInstallations,
   latestProviderEntries,
   loadProviderCatalog,
+  peekCacheImpactPolicy,
   providerEntryForIdentity,
   providerAuthenticationExecutorEntry,
   providerPresentationEntry,
   serviceAuthenticationProviderEntries,
+  syncCacheImpactPolicy,
 } from "./providerCatalogRegistry";
+
+export function useCacheImpactPolicy(): OptionCacheImpactPolicy | null {
+  return useSyncExternalStore(
+    subscribeProviderCatalog,
+    peekCacheImpactPolicy,
+    () => null,
+  );
+}
 
 export function useProviderCatalog(enabled = true): {
   catalog: ProviderCatalogResponse | null;

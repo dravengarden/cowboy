@@ -120,6 +120,35 @@ export interface AccountCacheMetricsResponse {
   capabilities: CacheCapabilitiesView;
 }
 
+export interface OptionCacheImpactPolicy {
+  readonly preserving_options: readonly string[];
+  readonly breaking_options: readonly string[];
+}
+
+function stringList(value: unknown): readonly string[] | null {
+  if (!Array.isArray(value)) return null;
+  const out: string[] = [];
+  for (const item of value) {
+    if (typeof item !== "string") return null;
+    out.push(item);
+  }
+  return out;
+}
+
+/** Validate a live Service cache-impact policy payload. Malformed inputs return
+ * null so option classification falls back conservatively to breaks_cache. */
+export function parseOptionCacheImpactPolicy(raw: unknown): OptionCacheImpactPolicy | null {
+  if (!raw || typeof raw !== "object") return null;
+  const record = raw as { preserving_options?: unknown; breaking_options?: unknown };
+  const preserving = stringList(record.preserving_options);
+  const breaking = stringList(record.breaking_options);
+  if (!preserving || !breaking) return null;
+  return {
+    preserving_options: preserving,
+    breaking_options: breaking,
+  };
+}
+
 export interface SessionCacheMetricsResponse {
   session_id: string;
   provider: string;
@@ -137,6 +166,7 @@ export interface SessionCacheMetricsResponse {
   active_turn?: boolean;
   pending_work?: boolean;
   dormant?: boolean | undefined;
+  cache_impact_policy?: OptionCacheImpactPolicy | undefined;
 }
 
 export function accountCacheMetricsUrl(

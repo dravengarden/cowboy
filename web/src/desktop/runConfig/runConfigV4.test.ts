@@ -213,6 +213,49 @@ test("agent options keep real model choices, full-list picker, and staged-value 
   expect(presets).toContain("var(--cb-accent-bg)");
   expect(presets).toContain("var(--cb-accent-border)");
   expect(presets).toContain(uiSize(150));
+
+  const effort: ConfigOption = {
+    id: "effort",
+    name: "Effort",
+    currentValue: "high",
+    options: [
+      { value: "high", name: "High" },
+      { value: "max", name: "Max" },
+    ],
+  };
+  const preservedHtml = renderToStaticMarkup(
+    createElement(ConfigOptionControl, {
+      option: effort,
+      disabled: false,
+      cacheImpactContext: {
+        provider: "claude-code",
+        model: "claude-opus-5-5",
+        policy: { preserving_options: ["claude-code:effort"], breaking_options: [] },
+      },
+      onChange: noop,
+    }),
+  );
+  expect(preservedHtml).not.toContain("data-ui-cache-impact");
+
+  const agThought: ConfigOption = {
+    id: "thought_level",
+    name: "Thinking Level",
+    currentValue: "high",
+    options: [{ value: "high", name: "High" }],
+  };
+  const breakingHtml = renderToStaticMarkup(
+    createElement(ConfigOptionControl, {
+      option: agThought,
+      disabled: false,
+      cacheImpactContext: {
+        provider: "antigravity",
+        model: "gemini-4-neon",
+        policy: { preserving_options: ["claude-code:effort", "codex:reasoning_effort"], breaking_options: [] },
+      },
+      onChange: noop,
+    }),
+  );
+  expect(breakingHtml).toContain("data-ui-cache-impact");
 });
 
 test("linked count uses confirmed persisted and pending IDs without duplicates", () => {

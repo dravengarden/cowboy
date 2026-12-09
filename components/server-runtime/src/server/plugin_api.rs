@@ -138,6 +138,9 @@ pub async fn api_plugins(State(state): State<Arc<AppState>>, headers: HeaderMap)
             "providers": state.provider_catalog.entries(),
             "authentications": state.provider_auth.statuses(),
             "authentication_executors": authentication_executors,
+            "cache_impact_policy": cache_metrics_api::option_cache_impact_policy(
+                &state.service_config,
+            ),
         })),
     )
         .into_response()

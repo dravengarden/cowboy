@@ -60,6 +60,8 @@ fn every_typed_key_matches_a_declared_field_of_its_kind() {
     assert_key(&schema::PLUGIN_AUTO_UPDATE_IDLE_AFTER);
     assert_key(&schema::SESSIONS_RECLAIM_ON_CAPACITY);
     assert_key(&schema::SESSIONS_RECLAIM_MIN_IDLE);
+    assert_key(&schema::SESSIONS_CACHE_PRESERVING_OPTIONS);
+    assert_key(&schema::SESSIONS_CACHE_BREAKING_OPTIONS);
     assert_key(&schema::ACCOUNT_MACHINE_BROWSER);
     assert_key(&schema::PROJECTS_PICKER_HIDDEN);
     assert_key(&schema::CAPABILITIES_COMMANDS);
@@ -268,6 +270,71 @@ fn picker_hidden_project_patterns_accept_only_exact_ids_or_trailing_star_prefixe
         codes(&check(&serde_json::to_string(&patterns).unwrap())),
         ["out-of-range"]
     );
+}
+
+#[test]
+fn cache_impact_option_selectors_have_a_live_service_schema_and_validate_syntax() {
+    let schema = json_schema(Scope::Service);
+    for key in [
+        "sessions.cache_preserving_options",
+        "sessions.cache_breaking_options",
+    ] {
+        let field = schema["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|field| field["key"] == key)
+            .unwrap();
+        assert_eq!(field["type"], "array");
+        assert_eq!(field["default"], serde_json::json!([]));
+        assert_eq!(field["reload"], "live");
+        assert!(Scope::Device.fields().iter().all(|field| field.key != key));
+    }
+
+    let check = |body: &str| {
+        check_text(
+            Scope::Service,
+            &format!("schema = 1\n[sessions]\n{body}\n"),
+            None,
+        )
+    };
+    let report = check(
+        r#"cache_preserving_options = ["claude-code:effort", "codex:reasoning_effort@gpt-6*", "*:live_ui", "claude-code:effort@claude-fable-5-2[1m]"]
+cache_breaking_options = ["codex:reasoning_effort@gpt-5*", "antigravity:*"]"#,
+    );
+    assert!(report.is_valid(), "{:?}", report.diagnostics);
+    let config = report.config.unwrap();
+    assert_eq!(
+        config.get(&schema::SESSIONS_CACHE_PRESERVING_OPTIONS),
+        [
+            "claude-code:effort",
+            "codex:reasoning_effort@gpt-6*",
+            "*:live_ui",
+            "claude-code:effort@claude-fable-5-2[1m]",
+        ]
+    );
+    assert_eq!(
+        config.get(&schema::SESSIONS_CACHE_BREAKING_OPTIONS),
+        ["codex:reasoning_effort@gpt-5*", "antigravity:*"]
+    );
+
+    for invalid in [
+        "",
+        "effort",
+        ":effort",
+        "claude-code:",
+        "Claude-Code:effort",
+        "-codex:reasoning_effort",
+        "codex:reasoning_effort@",
+        "codex:reasoning_effort@gpt 6",
+        "codex:reasoning_effort@a@b",
+        "codex:bad/option",
+        "codex:effort*",
+        "codex:*:extra",
+    ] {
+        let report = check(&format!("cache_preserving_options = [{invalid:?}]"));
+        assert_eq!(codes(&report), ["invalid-value"], "{invalid:?}");
+    }
 }
 
 #[test]

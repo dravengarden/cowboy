@@ -205,6 +205,7 @@ function RunConfigurationDialogContent({
         draftOptions={draft.draftOptions}
         configDraft={draft.configDraft}
         optionPresentations={optionPresentations}
+        cacheImpactContext={draft.cacheImpactContext}
         savedNames={draft.savedNames}
         recommendedPresets={recommendedPresets}
         unsaved={draft.unsaved}

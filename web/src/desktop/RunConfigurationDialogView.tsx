@@ -10,6 +10,7 @@ import {
 import { type RunConfigDraft, runConfigPresets } from "../runConfigPresets";
 import { uiSize } from "../ui/tokens/designTokens";
 import type { DesktopShortcutGroup } from "./DesktopShortcutBar";
+import type { CacheImpactContext } from "./cacheImpactPolicy";
 import { isModalEditableTarget } from "./commands/modalGuard";
 import { ConfigOptionControl, RecommendedPresetControls } from "./RunConfigControls";
 import { RunConfigModal } from "./runConfig/RunConfigModal";
@@ -112,6 +113,7 @@ export interface RunConfigurationDialogViewProps {
   draftOptions: readonly ConfigOption[];
   configDraft?: RunConfigDraft | undefined;
   optionPresentations: ReadonlyMap<string, ProviderConfigOptionPresentation>;
+  cacheImpactContext?: CacheImpactContext | null | undefined;
   savedNames: ReadonlyMap<string, string>;
   recommendedPresets?: ReturnType<typeof runConfigPresets>;
   unsaved: boolean;
@@ -160,6 +162,7 @@ function RunConfigAgentPane({
     draftOptions,
     configDraft,
     optionPresentations,
+    cacheImpactContext,
     savedNames,
     recommendedPresets = [],
     applying = false,
@@ -192,6 +195,7 @@ function RunConfigAgentPane({
           key={option.id}
           option={option}
           presentation={optionPresentations.get(option.id)}
+          cacheImpactContext={cacheImpactContext}
           savedName={savedNames.get(option.id)}
           onChange={onEditConfig}
           disabled={

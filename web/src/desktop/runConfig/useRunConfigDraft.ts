@@ -10,8 +10,14 @@ import {
 } from "../../runConfigPresets";
 import { setSessionConfigOptions } from "../useDesktopStoreControllers";
 import { currentOptionName } from "../runConfigOptions";
+import { syncCacheImpactPolicy, useCacheImpactPolicy } from "../../providerCatalog";
 import { useSessionCacheMetricsData } from "../../SessionPromptCacheCard";
-import { describeCacheImpact, requiresCacheImpactConfirm } from "../cacheImpactPolicy";
+import {
+  type CacheImpactContext,
+  currentModelOptionValue,
+  describeCacheImpact,
+  requiresCacheImpactConfirm,
+} from "../cacheImpactPolicy";
 import { stagedRunConfigImpact } from "./stagedRunConfigImpact";
 import { useRunConfigFork } from "./useRunConfigFork";
 const applyingSessions = new Set<string>();
@@ -31,6 +37,37 @@ function useSessionApplying(sessionId: string): boolean {
     subscribeApplying,
     () => applyingSessions.has(sessionId),
     () => false,
+  );
+}
+
+function savedOptionNames(
+  options: readonly ConfigOption[],
+  draftChanges: readonly { configId: string }[],
+): Map<string, string> {
+  return new Map(
+    draftChanges.map(({ configId }) => {
+      const saved = options.find((option) => option.id === configId);
+      return [configId, saved ? currentOptionName(saved) : ""] as const;
+    }),
+  );
+}
+
+function useRunConfigCacheImpactContext(
+  session: SessionMeta | undefined,
+  options: readonly ConfigOption[],
+  metricsPolicy: ReturnType<typeof useCacheImpactPolicy> | undefined,
+): CacheImpactContext {
+  const catalogPolicy = useCacheImpactPolicy();
+  useEffect(() => {
+    if (metricsPolicy) syncCacheImpactPolicy(metricsPolicy);
+  }, [metricsPolicy]);
+  return useMemo(
+    () => ({
+      provider: session?.provider,
+      model: currentModelOptionValue(options),
+      policy: metricsPolicy ?? catalogPolicy,
+    }),
+    [session?.provider, options, metricsPolicy, catalogPolicy],
   );
 }
 
@@ -91,8 +128,9 @@ export function useRunConfigDraft(
   const [cacheRefreshKey, setCacheRefreshKey] = useState(0);
   const cacheMetrics = useSessionCacheMetricsData(sessionId, cacheRefreshKey);
   const { currentData } = cacheMetrics;
+  const cacheImpactContext = useRunConfigCacheImpactContext(session, options, currentData?.cache_impact_policy);
   const refreshCache = () => setCacheRefreshKey((key) => key + 1);
-  const changes = stagedRunConfigImpact(options, draftOptions, draftChanges, presentations);
+  const changes = stagedRunConfigImpact(options, draftOptions, draftChanges, presentations, cacheImpactContext);
   const cache = describeCacheImpact(currentData);
   const forkPlan = useRunConfigFork(sessionId, session, draftChanges, onClose);
   const fork = {
@@ -150,12 +188,7 @@ export function useRunConfigDraft(
     ignoreWithin: "[data-new-session-editor], [data-ui-delegated-inputs-section]",
     owner: panelRef,
   });
-  const savedNames = new Map(
-    draftChanges.map(({ configId }) => {
-      const saved = options.find((option) => option.id === configId);
-      return [configId, saved ? currentOptionName(saved) : ""] as const;
-    }),
-  );
+  const savedNames = savedOptionNames(options, draftChanges);
   return {
     configDraft,
     draftOptions,
@@ -173,6 +206,7 @@ export function useRunConfigDraft(
     setConfirming,
     changes,
     cache,
+    cacheImpactContext,
     cacheMetrics,
     refreshCache,
     requestApply,
