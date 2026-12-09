@@ -310,8 +310,10 @@ export function sessionIsWorking(session: SessionMeta): boolean {
 export function isPinnedTrashRefusal(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
   const message = error.message.toLowerCase();
-  return message.includes("background work") ||
-    message.includes("has not reported task state");
+  // A descendant's refusal leaves the entire batch live. Do not turn it
+  // into a permanent-delete offer for the (otherwise idle) selected root.
+  return !message.includes('sub-session "') &&
+    (message.includes("background work") || message.includes("has not reported task state"));
 }
 
 /** Copy of `session` shaped to open `DeleteSessionShell` directly in permanent

@@ -19,7 +19,7 @@ import {
 import { useOptionalDesktopWorkspace } from "../DesktopWorkspaceController";
 import { useDesktopStage } from "./stageContext";
 import { useDesktopAttention } from "../attention";
-import { agentTab, sessionTab } from "./stageModel";
+import { agentTab, stageSessionTab } from "./stageModel";
 import type { PaneSlotId } from "../stage/tilingStore";
 import type { BackgroundTasks } from "../../useBackgroundTasks";
 
@@ -50,7 +50,8 @@ export function useStageTaskReader(
   const transcript = useSubagentTranscript(parent, task?.subagent ?? null);
   const conversation = () => {
     attention?.cancelAutoReturn();
-    stage.showTab(paneId, sessionTab(parent, stage.root?.id ?? parent));
+    const session = stage.sessions.get(parent);
+    if (session) stage.showTab(paneId, stageSessionTab(stage.state, session, stage.root?.id ?? parent, stage.parents));
   };
   return task
     ? {

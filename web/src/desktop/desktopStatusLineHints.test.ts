@@ -398,3 +398,18 @@ test("transcript caret and visual modes replace message verbs only while the rea
     ...BASE_HINT_OPTIONS, topLayer: SETTINGS_LAYER, transcriptVim: reading,
   }), desktopStatusLineHints({ ...BASE_HINT_OPTIONS, topLayer: SETTINGS_LAYER }));
 });
+
+test("Move pick projects only its registered residual hints", () => {
+  const layer: DesktopFocusLayerEntry = {
+    id: "desktop-leader",
+    kind: "leader",
+    label: "Move pick",
+    hints: [
+      { keys: "a–z", label: "File here" },
+      { keys: "⌫", label: "Clear" },
+      { keys: "Esc", label: "Cancel" },
+    ],
+  };
+  assert.equal(desktopStatusLineLayerReading(layer, REST_SPOTLIGHT)?.modeLabel, "MOVE");
+  assert.deepEqual(desktopStatusLineHints({ ...BASE_HINT_OPTIONS, topLayer: layer }), layer.hints);
+});

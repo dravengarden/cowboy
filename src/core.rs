@@ -675,8 +675,8 @@ struct Session {
     /// Single-use pending worker echoes `(origin, expected_blocks)`.
     pending_echoes: HashMap<String, (crate::prompt_origin::DeliveryOrigin, usize)>,
     pending_echo_order: VecDeque<String>,
-    /// Active contiguous `user_message_chunk` echo `(cmid, origin, remaining)`.
-    active_echo: Option<(Option<String>, crate::prompt_origin::DeliveryOrigin, usize)>,
+    /// The active, bounded dispatch echo (including its linked-context replay).
+    active_echo: Option<hub_dispatch_origin::ActiveEcho>,
     restored_last_event_at_ms: Option<i64>,
     pending_retired_dispatches: Vec<String>,
     committed_parked_cmids: VecDeque<String>,
@@ -1478,6 +1478,7 @@ pub enum StoreWrite {
     SetSessionsTrashed {
         session_ids: Vec<String>,
         trashed_at_ms: Option<i64>,
+        cascade: Vec<(String, String)>,
     },
     /// Persist one session's Mobile-only code-review workspace state.
     UpdateMobileReviewState {
@@ -1660,6 +1661,7 @@ struct HubInner {
     /// User Clears begun per session ([`Hub::clear_epoch`]).
     clear_epochs: Mutex<HashMap<String, u64>>,
     auth_parents: Mutex<HashMap<String, AuthParentEntry>>,
+    purged_sidebar_continuations: Mutex<HashMap<String, session_parent::PurgedContinuation>>,
     /// Internal auth/admin state restored from the durable settings table.
     settings: Mutex<HashMap<String, serde_json::Value>>,
     rollover_policy_epoch: std::sync::atomic::AtomicU64,
@@ -1851,6 +1853,7 @@ impl Hub {
                 context_edits: Mutex::new(HashSet::new()),
                 clear_epochs: Mutex::new(HashMap::new()),
                 auth_parents: Mutex::new(HashMap::new()),
+                purged_sidebar_continuations: Mutex::new(HashMap::new()),
                 product_permissions: Mutex::new(product_permissions::Observations::default()),
                 runtime_reconciliation: Mutex::new(HashSet::new()),
                 restart_interrupted: Mutex::new(HashMap::new()),
@@ -2944,6 +2947,8 @@ impl Hub {
             handoff_resumed: false,
             forked_from: None,
             parent_session_id: None,
+            sidebar_parent_id: None,
+            trashed_with: None,
             parent_relation: None,
             delegation_task_id: None,
             startup_failed: false,
@@ -3136,13 +3141,17 @@ impl Hub {
         let removed_owner = {
             let mut sessions = self.inner.sessions.lock();
             let mut order = self.inner.order.lock();
-            let removed_owner = sessions
-                .remove(session_id)
-                .map(|session| session.meta.owner_user_id);
+            let before = session_parent::sidebar_roots(&sessions);
+            let removed_owner = sessions.remove(session_id).map(|session| {
+                self.remember_purged_continuation(&session.meta);
+                session.meta.owner_user_id
+            });
             order.retain(|id| id != session_id);
             self.inner.folders.lock().forget_session(session_id);
+            drop(order);
             if removed_owner.is_some() {
                 self.inner.history_reducer.lock().clear_session(session_id);
+                self.reproject_sidebar_parents(&mut sessions, before, None);
             }
             removed_owner
         };
@@ -3173,21 +3182,6 @@ impl Hub {
         } else {
             false
         }
-    }
-
-    /// Mark `session_id` as continuing `source` (or restore that mark).
-    pub fn set_continued_from(&self, session_id: &str, source: Option<String>) {
-        {
-            let mut sessions = self.inner.sessions.lock();
-            let Some(s) = sessions.get_mut(session_id) else {
-                return;
-            };
-            if s.meta.continued_from == source {
-                return;
-            }
-            s.meta.continued_from = source;
-        }
-        self.broadcast_session(session_id);
     }
 
     pub fn rename_session(&self, session_id: &str, title: String) {
@@ -3334,24 +3328,6 @@ impl Hub {
                 true
             } else {
                 false
-            }
-        };
-        if changed {
-            self.broadcast_session(session_id);
-        }
-    }
-
-    /// Publish whether an accepted deletion is still waiting for its execution
-    /// environment. Broadcast-only; deletion itself is [`Self::delete_session`].
-    pub fn set_closing(&self, session_id: &str, closing: bool) {
-        let changed = {
-            let mut sessions = self.inner.sessions.lock();
-            match sessions.get_mut(session_id) {
-                Some(s) if s.meta.closing != closing => {
-                    s.meta.closing = closing;
-                    true
-                }
-                _ => false,
             }
         };
         if changed {
@@ -3650,11 +3626,7 @@ impl Hub {
             };
             self.inner.restart_interrupted.lock().remove(session_id);
             session.lifecycle_epoch = session.lifecycle_epoch.wrapping_add(1);
-            session.log.clear();
-            session.history_boundary = context_rollover::HistoryBoundary::Known(None);
-            session.log_bytes = 0;
-            session.event_count = 0;
-            session.reached_start = true;
+            session.clear_transcript_tail();
             self.inner.history_reducer.lock().clear_session(session_id);
         }
         if let Some(ledger) = self.inner.background.lock().get_mut(session_id) {

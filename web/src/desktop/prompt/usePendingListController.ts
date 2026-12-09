@@ -1,3 +1,11 @@
+import { editablePendingRow, useQueueDrainControls } from "./useQueueDrainControls";
+export {
+  editablePendingRow,
+  queueDrainState,
+  stepPausedQueueHead,
+  toggleQueueDrain,
+} from "./useQueueDrainControls";
+import { deliveryCaption, requestPromptDelivery, usePromptDestination } from "./nonMainSend";
 import { loadRecoveredDraft } from "../../documents/loadRecoveredDraft";
 import { useEffect, useRef, useState } from "react";
 import type { DeliveryTarget } from "../../currentTurnDelivery";
@@ -8,6 +16,7 @@ import { desktopCompositionActive } from "../commands/keyIntent";
 import { desktopOverlayLayerActive } from "../desktopLayerFocusStore";
 import {
   deliverDraftRow,
+  retargetStagedPrompt,
   type StagedDeliveryChoice,
   validateStagedTurn,
 } from "./usePromptBufferActions";
@@ -22,14 +31,11 @@ import {
   removeQueued,
   reorderDrafts,
   reorderQueue,
-  requestSendQueued,
   retryQueued,
   returnFailedQueued,
-  setPaused,
   setQueueEditing,
   wrapUpQueued,
   type QueuedMessage,
-  currentSessions,
 } from "../../store";
 import { queueOrderFromPanel } from "../../outgoingDelivery";
 import { clearPanelQueue, usePendingPanelSortable } from "../../useDeliveryAndQueueStore";
@@ -78,12 +84,6 @@ export interface PendingListProps {
   onFocusPrompt: () => void;
 }
 
-export function editablePendingRow(row: QueuedMessage): boolean {
-  return (
-    !row.currentTurn && !row.schedule && row.status === undefined && !row.id.startsWith("opt-")
-  );
-}
-
 export function reorderedPending(
   items: readonly QueuedMessage[],
   id: string,
@@ -98,44 +98,6 @@ export function reorderedPending(
   if (!row || !neighbor || !editablePendingRow(row) || !editablePendingRow(neighbor)) return null;
   [order[from], order[next]] = [order[next]!, order[from]!];
   return order;
-}
-
-export function queueDrainState(
-  props: Pick<PendingListProps, "items" | "paused" | "status" | "activeEditId">,
-  heldId: string | null = null,
-) {
-  const head = props.items.find((row) => !row.currentTurn);
-  const editableHeadRow =
-    head && editablePendingRow(head) && head.id !== props.activeEditId && head.id !== heldId
-      ? head
-      : undefined;
-  return {
-    label: props.paused ? "Drain paused" : "Auto-drain",
-    stepRow:
-      props.paused && props.status !== "busy" && props.status !== "starting"
-        ? editableHeadRow
-        : undefined,
-  };
-}
-
-export function toggleQueueDrain(
-  sessionId: string,
-  paused: boolean,
-  set: typeof setPaused = setPaused,
-): void {
-  set(sessionId, !paused);
-}
-
-/** Explicitly step the current head; never clear the pause bit or skip to a
- * later editable row if the actual head is held, failed or not yet synced. */
-export function stepPausedQueueHead(
-  sessionId: string,
-  state: Parameters<typeof queueDrainState>[0],
-  heldId: string | null,
-  send: typeof requestSendQueued = requestSendQueued,
-): Promise<void> | undefined {
-  const head = queueDrainState(state, heldId).stepRow;
-  return head ? send(sessionId, head.id) : undefined;
 }
 
 export interface QueueRowBadge {
@@ -399,7 +361,9 @@ function confirmPendingAction(
   if (!captured) return;
   if (captured.action === "clear") {
     if (props.activeEditId || (queued && items.some((item) => item.currentTurn))) return;
-    run(() => (queued ? clearPanelQueue(sessionId, items) : trashAllSessionDrafts(sessionId, items)));
+    run(() =>
+      queued ? clearPanelQueue(sessionId, items) : trashAllSessionDrafts(sessionId, items),
+    );
   } else if (captured.row) {
     const row = captured.row;
     const live = items.find((item) => item.id === row.id && item.cmid === row.cmid);
@@ -440,11 +404,48 @@ function sourceStillAvailable(props: PendingListProps, row: QueuedMessage): bool
   );
 }
 
+async function deliverListRow(
+  sessionId: string,
+  kind: Kind,
+  row: QueuedMessage,
+  mode: StagedDeliveryChoice,
+  target: DeliveryTarget | undefined,
+  checkpoint: boolean,
+  ownsSource: () => boolean,
+) {
+  const queued = kind === "queued";
+  if (mode === "steer" || mode === "wrap_up") {
+    const captured =
+      target ??
+      cachedDeliveryOptions(sessionId)?.target ??
+      (await readDeliveryOptionsRetrying(sessionId)).target ??
+      undefined;
+    target = await validateStagedTurn(sessionId, kind, mode, captured, checkpoint);
+    if (!ownsSource()) return;
+  }
+  if (!queued)
+    await deliverDraftRow(sessionId, () => (ownsSource() ? row : null), mode, target, checkpoint);
+  else if (mode === "wrap_up") {
+    const hold = getConfirmedQueueEditHold(sessionId);
+    await wrapUpQueued(sessionId, row.id, target, hold?.id === row.id ? hold.token : undefined);
+  } else if (mode === "steer") {
+    await currentTurnPrompt(
+      sessionId,
+      row.text,
+      structuredClone(row.attachments),
+      target,
+      checkpoint,
+      { kind: "queued", id: row.id },
+    );
+  }
+}
+
 function useListDelivery(
   props: PendingListProps,
   listRef: React.RefObject<HTMLDivElement | null>,
   manual: ReturnType<typeof useManualQueueHold>,
 ) {
+  const destination = usePromptDestination();
   const [delivery, setDelivery] = useState<DeliverySource | null>(null);
   const latest = useRef(props);
   latest.current = props;
@@ -457,7 +458,7 @@ function useListDelivery(
   };
   const available = (row: QueuedMessage) =>
     !desktopCompositionActive() &&
-    props.activeEditId !== row.id &&
+    latest.current.activeEditId !== row.id &&
     !heldByOther(row) &&
     editablePendingRow(row) &&
     sourceStillAvailable(latest.current, row);
@@ -502,59 +503,51 @@ function useListDelivery(
     closeDelivery();
     if (!source || !available(source.row) || inFlight.current) return;
     const { row } = source;
-    if (queued && mode === "front") {
-      // Priority conversion is not Send now. In particular it must not turn
-      // a paused queue into a one-shot forced dispatch.
-      const live = rt.state.queues.get(sessionId) ?? props.items;
-      reorderQueue(sessionId, [
-        row.id,
-        ...live.filter((item) => !item.currentTurn && item.id !== row.id).map((item) => item.id),
-      ]);
-      return;
-    }
-    inFlight.current = true;
-    const ownsSource = () => available(row) && latest.current.sessionId === sessionId;
-    run(async () => {
-      try {
-        if (mode === "steer" || mode === "wrap_up") {
-          const captured =
-            target ??
-            cachedDeliveryOptions(sessionId)?.target ??
-            (await readDeliveryOptionsRetrying(sessionId)).target ??
-            undefined;
-          target = await validateStagedTurn(sessionId, kind, mode, captured, checkpoint);
-          if (!ownsSource()) return;
-        }
-        if (!queued)
-          await deliverDraftRow(
-            sessionId,
-            () => (ownsSource() ? row : null),
-            mode,
-            target,
-            checkpoint,
-          );
-        else if (mode === "wrap_up") {
-          const hold = getConfirmedQueueEditHold(sessionId);
-          await wrapUpQueued(
-            sessionId,
-            row.id,
-            target,
-            hold?.id === row.id ? hold.token : undefined,
-          );
-        } else if (mode === "steer") {
-          await currentTurnPrompt(
-            sessionId,
-            row.text,
-            structuredClone(row.attachments),
-            target,
-            checkpoint,
-            { kind: "queued", id: row.id },
-          );
-        }
-      } finally {
-        inFlight.current = false;
-        restore(source);
+    const commit = () => {
+      if (queued && mode === "front") {
+        // Priority conversion is not Send now. In particular it must not turn
+        // a paused queue into a one-shot forced dispatch.
+        const live = rt.state.queues.get(sessionId) ?? props.items;
+        reorderQueue(sessionId, [
+          row.id,
+          ...live.filter((item) => !item.currentTurn && item.id !== row.id).map((item) => item.id),
+        ]);
+        return;
       }
+      inFlight.current = true;
+      const ownsSource = () => available(row) && latest.current.sessionId === sessionId;
+      run(async () => {
+        try {
+          await deliverListRow(sessionId, kind, row, mode, target, checkpoint, ownsSource);
+        } finally {
+          inFlight.current = false;
+          restore(source);
+        }
+      });
+    };
+    const mainTarget = destination
+      ? (cachedDeliveryOptions(destination.main.id)?.target ?? undefined)
+      : undefined;
+    requestPromptDelivery(destination, {
+      sessionId,
+      text: row.text,
+      attachmentCount: row.attachments.length,
+      mode: queued && mode === "front" ? "Move to #1" : deliveryCaption(mode, checkpoint),
+      valid: () => available(row) && !inFlight.current && latest.current.sessionId === sessionId,
+      send: commit,
+      sendMain: (id) => {
+        inFlight.current = true;
+        run(async () => {
+          try {
+            await retargetStagedPrompt(sessionId, id, kind, row, mode, mainTarget, checkpoint);
+            destination?.retargetMain?.();
+          } finally {
+            inFlight.current = false;
+            restore(source);
+          }
+        });
+      },
+      cancel: () => restore(source),
     });
   };
   const ownHold =
@@ -574,62 +567,6 @@ function useListDelivery(
       requestPromptStop(sessionId);
     },
   };
-}
-
-function useQueueDrainControls(
-  props: PendingListProps,
-  connected: boolean,
-  manual: ReturnType<typeof useManualQueueHold>,
-) {
-  const { sessionId } = props;
-  const togglePause = (): void => {
-    const session = currentSessions().find((s) => s.id === sessionId);
-    if (session && connected && !desktopCompositionActive())
-      toggleQueueDrain(sessionId, !!session.paused);
-  };
-  const drain = queueDrainState(props, manual.held ?? manual.manual.current);
-  const stepping = useRef(false);
-  const [stepPending, setStepPending] = useState(false);
-  const stepOne = (): void => {
-    const session = rt.state.sessionsById.get(sessionId);
-    if (
-      !session ||
-      !connected ||
-      desktopCompositionActive() ||
-      props.nextAgentContext ||
-      stepping.current
-    )
-      return;
-    const latestItems = rt.state.queues.get(sessionId) ?? [];
-    const state = {
-      ...props,
-      status: session.status,
-      paused: !!session.paused,
-      items: latestItems,
-    };
-    const held = getRemoteQueueEditing(sessionId) ?? getQueueEditHoldId(sessionId);
-    const liveHead = queueDrainState(state, held).stepRow;
-    // A render of Step 1 authorizes the displayed head, not a replacement
-    // installed by another terminal before this gesture reached the store.
-    if (
-      !drain.stepRow ||
-      !liveHead ||
-      liveHead.id !== drain.stepRow.id ||
-      !sameQueuedContent(liveHead, drain.stepRow)
-    )
-      return;
-    stepping.current = true;
-    setStepPending(true);
-    run(async () => {
-      try {
-        await stepPausedQueueHead(sessionId, state, held);
-      } finally {
-        stepping.current = false;
-        setStepPending(false);
-      }
-    });
-  };
-  return { drain, togglePause, stepOne, stepPending };
 }
 
 export function usePendingListController(props: PendingListProps) {
@@ -669,8 +606,23 @@ export function usePendingListController(props: PendingListProps) {
     canHold: !manual.held && props.activeEditId === null,
   });
   const drain = useQueueDrainControls(props, connected, manual);
+  const destination = usePromptDestination();
+  const requestRetry = (row: QueuedMessage, id: string): void => {
+    if (!row.schedule)
+      requestPromptDelivery(destination, {
+        sessionId,
+        text: row.text,
+        attachmentCount: row.attachments.length,
+        mode: deliveryCaption("retry"),
+        valid: () =>
+          (rt.state.queues.get(sessionId) ?? []).some(
+            (live) => live.id === row.id && sameQueuedContent(live, row),
+          ),
+        send: () => retryQueued(sessionId, id),
+      });
+  };
   const retry = (row: QueuedMessage): void => {
-    if (row.cmid && !row.schedule) retryQueued(sessionId, row.cmid);
+    if (row.cmid && !row.schedule) requestRetry(row, row.cmid);
   };
   const remove = (row: QueuedMessage): void => setConfirmation({ row, action: "remove" });
   const delivery = useListDelivery(props, listRef, manual);
@@ -719,7 +671,7 @@ export function usePendingListController(props: PendingListProps) {
         attachments: row.attachments.length,
       },
       reason: row.failure ? ("refused" as const) : ("timeout" as const),
-      retry: () => (heldId ? retryQueued(sessionId, heldId) : retry(row)),
+      retry: () => (heldId ? requestRetry(row, heldId) : retry(row)),
       draft: () =>
         heldId ? run(() => saveHeldDeliveryAsDraft(sessionId, heldId)) : returnToDrafts(row),
       discard: () => remove(row),

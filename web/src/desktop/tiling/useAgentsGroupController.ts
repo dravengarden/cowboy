@@ -1,6 +1,7 @@
 import { useCallApprovalSessionIds } from "../../callApproval";
 import { useStoreSelector } from "../../store";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { sidebarParentId } from "../../sessions/sessionChildGroups";
 import { setSessionSidebarDetached } from "../../api/sessionDetachApi";
 import { useBackgroundTasks, type BackgroundTasks } from "../../useBackgroundTasks";
 import { notify, currentSessions } from "../../store";
@@ -32,7 +33,7 @@ export function detachableSession(
     writableSession(session) &&
     !session.swarm_member_id &&
     !session.sidebar_detached &&
-    (session.parent_session_id || session.forked_from)
+    sidebarParentId(session)
     ? session
     : null;
 }
@@ -51,7 +52,7 @@ export function useStageDetach(stage: DesktopStageController) {
         !writableSession(current) ||
         current.swarm_member_id ||
         current.sidebar_detached ||
-        !(current.parent_session_id || current.forked_from) ||
+        !sidebarParentId(current) ||
         inFlight.current.has(id)
       )
         return;
@@ -63,7 +64,7 @@ export function useStageDetach(stage: DesktopStageController) {
         if (latest.current.rootKey === origin) {
           // A detach is placement only; keep provenance and the worker. The
           // usual top-level route opens the newly standalone session.
-          latest.current.nav.pick(id);
+          latest.current.nav.pick(id, true);
         }
         notify(`Detached ${current.title}`, "info");
       } catch (error) {
@@ -93,6 +94,9 @@ export function sameAgentRoster(previous: readonly StageAgent[], next: readonly 
         a.state === b.state &&
         a.glyphStatus === b.glyphStatus &&
         a.sessionId === b.sessionId &&
+        a.provider === b.provider &&
+        a.providerVersion === b.providerVersion &&
+        a.providerDigest === b.providerDigest &&
         a.task === b.task &&
         a.detailTask === b.detailTask &&
         a.detailPrefix === b.detailPrefix &&
@@ -127,8 +131,8 @@ export function useAgentsGroupController(parentId: string) {
     (state) => state.connected && state.sessionsSource === "live",
   );
   const projected = useMemo(
-    () => projectAgents(parentId, sessions, background.tasks, callIds, authoritative, null),
-    [parentId, sessions, background.tasks, callIds, authoritative],
+    () => projectAgents(parentId, sessions, background.tasks, callIds, authoritative, null, stage.parents),
+    [parentId, sessions, background.tasks, callIds, authoritative, stage.parents],
   );
   const roster = useRef(projected);
   if (roster.current !== projected && !sameAgentRoster(roster.current, projected))

@@ -85,3 +85,9 @@ test("run configuration fills the window as side-by-side panes", () => {
     true,
   );
 });
+
+test("Context target and switch letters are distinct scoped direct actions", () => {
+  for (const shortcut of ["i", "s", "w", "t", "n", "u"] as const) {
+    assertEquals(runConfigKeyAction(shortcut.toUpperCase()), { type: "direct", shortcut });
+  }
+});

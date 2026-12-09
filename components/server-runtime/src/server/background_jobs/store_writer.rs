@@ -839,11 +839,16 @@ impl PendingQueue {
             StoreWrite::SetSessionsTrashed {
                 mut session_ids,
                 trashed_at_ms,
+                mut cascade,
             } => {
                 session_ids.retain(|id| !self.is_quarantined(id));
+                cascade.retain(|(child, root)| {
+                    !self.is_quarantined(child) && !self.is_quarantined(root)
+                });
                 (!session_ids.is_empty()).then_some(StoreWrite::SetSessionsTrashed {
                     session_ids,
                     trashed_at_ms,
+                    cascade,
                 })
             }
             StoreWrite::UpdateSessionPlacement { mut placements } => {

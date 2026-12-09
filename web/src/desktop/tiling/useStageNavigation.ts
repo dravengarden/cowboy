@@ -1,3 +1,4 @@
+import { desktopRootKey } from "../desktopTabWorkingSet";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { DraftFlush } from "../../documents/DraftEditor";
 import type { DraftMetadata } from "../../documents/model";
@@ -30,7 +31,6 @@ import {
   restoreStageLocation,
   revealSlot,
   sessionAvailable,
-  sessionTab,
   showWorkTab,
   stageLocation,
   stageSessionTab,
@@ -41,6 +41,7 @@ type LayoutStore = StageStore<TilingState>;
 
 export interface StageNavigationOptions {
   rootKey: string | null;
+  parents: ReadonlyMap<string, string>;
   tiling: LayoutStore;
   getLayout: (key: string) => LayoutStore;
   state: TilingState;
@@ -127,7 +128,7 @@ export function useStageNavigation(options: StageNavigationOptions) {
     const next = stageLocation(current.rootKey, state);
     if (previous && !sameItem(previous, next)) history.update((value) => pushJump(value, previous));
   }
-  function pick(key: string) {
+  function pick(key: string, forceRoute = false) {
     const current = live.current;
     const origin = capture(current);
     cancelPending();
@@ -137,7 +138,7 @@ export function useStageNavigation(options: StageNavigationOptions) {
       return;
     }
     if (origin && current.rootKey) recordDesktopVisitPosition(current.rootKey, origin);
-    current.pick(key);
+    pickStageRoute(current, key, forceRoute, manualUpdate);
   }
   function focusPane(paneId: PaneSlotId) {
     const current = live.current;
@@ -248,6 +249,29 @@ export function useStageNavigation(options: StageNavigationOptions) {
   return { navigation, pick, manualUpdate, focusPane, focusSlot, jump, cancelPending };
 }
 
+function pickStageRoute(
+  current: StageNavigationOptions,
+  key: string,
+  forceRoute: boolean,
+  manualUpdate: (reduce: (state: TilingState) => TilingState) => void,
+) {
+  const root = desktopRootKey(key, current.parents);
+  const child = current.sessions.get(key);
+  if (forceRoute || root === key || !child) {
+    current.pick(key);
+    return;
+  }
+  const selectChild = (state: TilingState) =>
+    uniqueVisibleSurfaces(showWorkTab(
+      state, state.focusedPaneId, stageSessionTab(state, child, root, current.parents),
+    ));
+  if (root === current.rootKey) manualUpdate(selectChild);
+  else {
+    current.getLayout(root).update(selectChild);
+    current.pick(root);
+  }
+}
+
 async function openAttentionSession(
   current: StageNavigationOptions,
   sessionId: string,
@@ -257,7 +281,9 @@ async function openAttentionSession(
 ): Promise<boolean> {
   const session = current.sessions.get(sessionId);
   if (!sessionAvailable(session)) return false;
+  const owner = desktopRootKey(sessionId, current.parents);
   if (
+    (owner === sessionId || owner === current.rootKey) &&
     current.rootKey &&
     !current.rootKey.startsWith("draft:") &&
     !current.sessions.get(current.rootKey)?.system
@@ -271,7 +297,7 @@ async function openAttentionSession(
           showWorkTab(
             revealSlot(previous, slot),
             slot,
-            stageSessionTab(previous, session, rootKey),
+            stageSessionTab(previous, session, rootKey, current.parents),
           ),
         ),
       );
@@ -279,13 +305,13 @@ async function openAttentionSession(
       return true;
     }
   }
-  return navigateTop(sessionId, () => {
-    const store = current.getLayout(sessionId);
+  return navigateTop(owner, () => {
+    const store = current.getLayout(owner);
     store.update((state) =>
       showWorkTab(
-        initializeStage(state, sessionId),
+        initializeStage(state, owner),
         state.focusedPaneId,
-        sessionTab(sessionId, sessionId),
+        stageSessionTab(state, session, owner, current.parents),
       ),
     );
   });

@@ -123,7 +123,7 @@ export function ProviderUpdateDialog({
           <Button
             data-provider-update-confirm
             variant={scheduled ? "outlined" : "contained"}
-            color={scheduled ? "inherit" : "info"}
+            color={scheduled ? "inherit" : "primary"}
             startIcon={action.progress
               ? <CircularProgress size={desktopSize(16)} color="inherit" />
               : waits && !scheduled
@@ -161,7 +161,7 @@ export function ProviderUpdateDialog({
           <Typography variant="body2" color="text.disabled" aria-hidden>
             →
           </Typography>
-          <Typography variant="body2" fontWeight={750} color="info.main">
+          <Typography variant="body2" fontWeight={750} color="var(--cb-accent-fg)">
             {offer?.version}
           </Typography>
         </Stack>

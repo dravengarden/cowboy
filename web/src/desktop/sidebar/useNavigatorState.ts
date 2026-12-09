@@ -13,7 +13,6 @@ import {
 } from "../../sessions/useSessionListCommands";
 import { useSessionListOrdering } from "../../sessions/useSessionListOrdering";
 import { useSessionListState } from "../../sessions/useSessionListState";
-import { useNavigatorMove } from "./useNavigatorMove";
 import type { DesktopNavigatorProps } from "./DesktopNavigator";
 
 function buildSessionListRowsContext(params: {
@@ -47,6 +46,7 @@ function buildSessionListRowsContext(params: {
     setPinned: state.setPinned,
     movePicking: state.movePicking,
     movePrefix: state.movePrefix,
+    moveCurrentFolder: state.moveCurrentFolder,
     moveLabelOf: state.moveLabelOf,
     performMove: state.performMove,
     sessionLabelsShown: state.sessionLabelsShown,
@@ -97,7 +97,7 @@ export function useNavigatorState({
   const listRef = useRef<HTMLUListElement>(null);
   const hoverPrefetchTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
-  const baseState = useSessionListState({
+  const state = useSessionListState({
     sessions,
     drafts,
     activeId,
@@ -106,8 +106,6 @@ export function useNavigatorState({
     listRef,
   });
 
-  const move = useNavigatorMove(baseState);
-  const state = move.state;
   const fold = useSessionFoldControl({
     listRef,
     tree: state.tree,
@@ -170,7 +168,7 @@ export function useNavigatorState({
     onNewInFolder,
   });
 
-  return { state, listRef, fold, ordering, styles, rowsCtx, runRowCommand, runFoldersAction, move };
+  return { state, listRef, fold, ordering, styles, rowsCtx, runRowCommand, runFoldersAction };
 }
 
 function useNavigatorCommands({

@@ -202,7 +202,7 @@ function TileContent({
           <DesktopReviewView active />
         </Suspense>
       ) : (
-        <Notice tone="neutral">Open this session as a top-level tab for Code Review.</Notice>
+        <Notice tone="neutral">Choose this session’s worktree in the root’s Code Review.</Notice>
       );
     case "plan":
       return <StageArtifactPane sessionId={session.id} paneId={pane.id} root="" plan />;

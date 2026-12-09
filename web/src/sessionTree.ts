@@ -1,6 +1,6 @@
 import { childBucket, childRelation, groupSessionChildren, summarizeSessionChildren, visibleSessionChildren } from "./sessions/sessionChildGroups";
 import type { SessionChildRelation } from "./protocol";
-import { isManagedChild } from "./managedCalls";
+import { isManagedChild, managedChildParent } from "./managedCalls";
 import { isTriggerSession } from "./triggerModel";
 import type { DraftMetadata } from "./documents/model";
 // Display rows for the Sessions sidebar: the folder tree with sessions filed
@@ -112,20 +112,28 @@ export function sessionActivity(
   return { working, attention, live };
 }
 
-function foldedFolderActivity(sessions: readonly SessionMeta[], calls: ReadonlySet<string>): FolderActivity {
-  let working = 0;
-  let attention = 0;
-  let live = 0;
+function foldedFolderActivity(
+  sessions: readonly SessionMeta[],
+  calls: ReadonlySet<string>,
+  parentOf: ReadonlyMap<string, string>,
+): FolderActivity {
+  const ranks = new Map<string, number>();
   for (const session of sessions) {
     if (session.startup_failed) continue;
     const bucket = childBucket(session, calls);
     const liveAttention =
       (session.attention?.approvals ?? 0) + (session.attention?.questions ?? 0) > 0;
-    if (bucket === 1 || liveAttention) attention++;
-    else if (bucket === 0) working++;
-    else if (session.status === "running") live++;
+    const rank = bucket === 1 || liveAttention ? 3 : bucket === 0 ? 2 : session.status === "running" ? 1 : 0;
+    const root = parentOf.get(session.id) ?? session.id;
+    ranks.set(root, Math.max(rank, ranks.get(root) ?? 0));
   }
-  return { working, attention, live };
+  const activity = { working: 0, attention: 0, live: 0 };
+  for (const rank of ranks.values()) {
+    if (rank === 3) activity.attention++;
+    else if (rank === 2) activity.working++;
+    else if (rank === 1) activity.live++;
+  }
+  return activity;
 }
 
 export interface SessionTree {
@@ -179,10 +187,9 @@ export function syncedKeyList(value: unknown): readonly string[] {
     : value.filter((key): key is string => typeof key === "string");
 }
 
-function resolveSessionFoldersAndChildren(
+function ordinaryFolderMembership(
   sessions: readonly SessionMeta[],
   value: SessionFoldersValue,
-  options: SessionChildFoldOptions | undefined,
 ) {
   const projects = projectFolderIndex(value);
   const folderOf = new Map<string, string | null>();
@@ -194,6 +201,15 @@ function resolveSessionFoldersAndChildren(
     folderOf.set(session.id, effectiveSessionFolder(session, value, projects));
     ordinarySessions.push(session);
   }
+  return { folderOf, ordinarySessions };
+}
+
+function resolveSessionFoldersAndChildren(
+  sessions: readonly SessionMeta[],
+  value: SessionFoldersValue,
+  options: SessionChildFoldOptions | undefined,
+) {
+  const { folderOf, ordinarySessions } = ordinaryFolderMembership(sessions, value);
   const calls = options?.callApprovalSessionIds ?? new Set<string>();
   const { parentOf, childrenByParent } = groupSessionChildren(
     options ? ordinarySessions : [],
@@ -218,6 +234,30 @@ function resolveSessionFoldersAndChildren(
     [...childrenByParent].map(([id, folded]) => [id, summarizeSessionChildren(folded, calls)]),
   );
   return { folderOf, sessionsIn, calls, parentOf, childrenByParent, childSummaries };
+}
+
+/** The same grouping authority as the expanded Sessions tree. */
+export function sidebarSessionParents(
+  sessions: readonly SessionMeta[],
+  value: SessionFoldersValue,
+): ReadonlyMap<string, string> {
+  const { folderOf, ordinarySessions } = ordinaryFolderMembership(sessions, value);
+  return groupSessionChildren(ordinarySessions, folderOf, new Set(), value.placement).parentOf;
+}
+
+/** Managed call conversations are not sidebar rows either. When their
+ * owning conversation is live, inspect them in that owner's workspace. */
+export function desktopSessionParents(
+  sessions: readonly SessionMeta[],
+  folders: SessionFoldersValue,
+): ReadonlyMap<string, string> {
+  const parents = new Map(sidebarSessionParents(sessions, folders));
+  const available = new Set(sessions.filter((session) => !session.closing && session.trashed_at_ms === undefined).map((session) => session.id));
+  for (const session of sessions) {
+    const owner = managedChildParent(session);
+    if (owner && owner !== session.id && available.has(owner)) parents.set(session.id, owner);
+  }
+  return parents;
 }
 
 /** Only a folded child can change the tree when the open session changes. */
@@ -291,7 +331,7 @@ export function buildSessionTree(
         depth,
         expanded,
         sessionCount:
-          below.length +
+          below.filter((session) => !parentOf.has(session.id)).length +
           liveDrafts.filter((draft) => {
             const container = folderOf.get(`draft:${draft.id}`);
             return (
@@ -300,7 +340,7 @@ export function buildSessionTree(
             );
           }).length,
         status: mostUrgentStatus(below.map((session) => session.startup_failed ? "exited" : session.status)),
-        activity: options ? foldedFolderActivity(below, calls) : sessionActivity(below),
+        activity: options ? foldedFolderActivity(below, calls, parentOf) : sessionActivity(below),
       });
       if (!expanded) continue;
       const before = rows.length;

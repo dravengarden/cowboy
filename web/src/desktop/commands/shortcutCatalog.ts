@@ -49,7 +49,7 @@ export const NAVIGATION: ShortcutRow[] = [
     ],
     title: "New folder / Move pick / Organize by project",
     description:
-      "Move pick darkens the page and letters every folder; press one to file the focused row (else the current item) there, Esc to leave. M on a row starts it too",
+      "Move pick labels valid folders and Top level; press a label to file the focused row (else the current item), Esc to cancel. M on a row starts it too",
   },
   {
     keys: [DESKTOP_SHORTCUTS.insertPrompt],

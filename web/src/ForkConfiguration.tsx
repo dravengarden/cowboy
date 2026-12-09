@@ -1,3 +1,5 @@
+import { ContextSwitch } from "./desktop/runConfig/ContextField";
+import { Notice, uiSize } from "./ui";
 import { Alert, Box, Checkbox, FormControlLabel, LinearProgress, Stack, TextField } from "@mui/material";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import type { ConfigOption } from "./protocol";
@@ -160,6 +162,8 @@ export function useForkTargetOptions(
  *  `options` are the target's, current values being what it would start on;
  *  `overrides` change them for this Replace or Fork. */
 export function ForkConfiguration({
+  compact = false,
+  savedInherit,
   provider,
   presets,
   preset,
@@ -177,6 +181,8 @@ export function ForkConfiguration({
   disclosure,
   sameProvider,
 }: {
+  compact?: boolean;
+  savedInherit?: boolean;
   provider: string;
   presets: readonly SessionPreset[];
   preset: string;
@@ -219,7 +225,7 @@ export function ForkConfiguration({
     else next[id] = value;
     onOverrides(next);
   };
-  const inheritToggle = (
+  const inheritToggle = compact ? <ContextSwitch label="Inherit compatible settings" shortcut="N" checked={inherit} disabled={locked} onChange={onInherit} savedName={savedInherit !== undefined && savedInherit !== inherit ? (savedInherit ? "On" : "Off") : undefined} /> : (
     <FormControlLabel
       data-fork-inherit
       sx={{ mr: 0 }}
@@ -238,11 +244,11 @@ export function ForkConfiguration({
   const status = (
     <>
       {loading && <LinearProgress aria-label="Loading the new agent's options" sx={{ borderRadius: 1 }} />}
-      {optionsError && (
+      {optionsError && (compact ? <Notice tone="warning" compact>{optionsError}</Notice> : (
         <Alert severity="warning" data-fork-options-error>
           {optionsError}
         </Alert>
-      )}
+      ))}
     </>
   );
   if (desktop) {
@@ -256,7 +262,7 @@ export function ForkConfiguration({
         onEdit={edit}
       >
         {status}
-        <Box data-fork-project>{project}</Box>
+        {project && <Box data-fork-project>{project}</Box>}
         {inheritToggle}
       </DesktopForkFields>
     );
@@ -307,7 +313,7 @@ function DesktopForkFields({
   const [status, project, inherit] = children;
   const cards = supportedRunConfigPresets(presets, effective);
   return (
-    <Stack spacing={1} data-fork-configuration>
+    <Stack spacing={uiSize(4)} data-fork-configuration>
       {status}
       {project}
       {cards.length > 0 && <RecommendedPresetControls presets={cards} options={effective} draft={overrides} onChange={onEdit} />}

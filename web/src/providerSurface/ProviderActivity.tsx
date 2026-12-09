@@ -1,3 +1,4 @@
+import { tokenVar } from "../ui/themes/variables";
 import {
   assertNever,
   type ProviderHostContext,
@@ -23,7 +24,6 @@ import { UI_FONT_FAMILY, UI_TYPE, UI_WEIGHT } from "../ui/tokens/designTokens";
 import {
   isMonochromeVectorAsset,
   ProviderAssetGraphic,
-  readableProviderMarkColor,
   providerMarkNeedsPlate,
 } from "./ProviderMarks";
 
@@ -209,8 +209,7 @@ export function ProviderActivity({
 }): React.JSX.Element {
   const theme = useTheme();
   const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
-  const primary = readableProviderMarkColor(manifest.display.accent, theme);
-  const secondary = readableProviderMarkColor(manifest.display.secondary_accent, theme);
+  const labelAccent = tokenVar("accent.fg");
   const needsPlate = providerMarkNeedsPlate(manifest.display.accent, theme.palette.background.paper);
   const [frameIndex, setFrameIndex] = useState(0);
   const [phraseIndex, setPhraseIndex] = useState(0);
@@ -297,7 +296,7 @@ export function ProviderActivity({
           lineHeight: 1.2,
           ...(effect === "shimmer"
             ? {
-                backgroundImage: `linear-gradient(100deg, ${muted} 0%, ${muted} 40%, ${primary} 47%, ${secondary} 53%, ${muted} 60%, ${muted} 100%)`,
+                backgroundImage: `linear-gradient(100deg, ${muted} 0%, ${muted} 40%, ${labelAccent} 47%, ${labelAccent} 53%, ${muted} 60%, ${muted} 100%)`,
                 backgroundSize: "340% 100%",
                 backgroundRepeat: "no-repeat",
                 WebkitBackgroundClip: "text",

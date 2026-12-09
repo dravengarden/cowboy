@@ -210,6 +210,10 @@ export interface ChildPendingInput {
 export interface SessionMeta {
   created_at_ms?: number;
   parent_session_id?: string;
+  /** Presentation-only override when the original parent was Replaced. */
+  sidebar_parent_id?: string;
+  /** Explicit Trash root of this still-trashed batch member. */
+  trashed_with?: string;
   parent_relation?: "delegation" | "spawned";
   delegation_task_id?: string;
   /** A delegated/spawned child crashed before its first turn. */

@@ -1,5 +1,9 @@
+import { Action, ChromeAction, Text, uiSize } from "./ui";
+import { ArrowBack } from "@mui/icons-material";
+import { ContextNotice } from "./desktop/runConfig/NewSessionFormFields";
+import { NewSessionFormLayout } from "./desktop/runConfig/NewSessionFormLayout";
 import { memo, useEffect, useRef, useState } from "react";
-import { Alert, Box, Button, Stack, type SxProps, type Theme, Typography } from "@mui/material";
+import { Box, Button, Stack, type SxProps, type Theme, Typography } from "@mui/material";
 import { ExpandMore, ForkRightOutlined } from "@mui/icons-material";
 import { isManagedChild } from "./managedCalls";
 import type { SessionMeta } from "./protocol";
@@ -16,23 +20,20 @@ import {
   withoutAgentSwitch,
 } from "./sessionContext";
 import { useProjectPlacement } from "./useProjectPlacement";
-import { WorkspacePicker } from "./WorkspacePicker";
-import { AiInstallationPicker } from "./AiInstallationPicker";
-import { ForkConfiguration, resolveForkOverrides, useForkTargetOptions, useScopedForkOverrides } from "./ForkConfiguration";
-import { ForkOutcome } from "./ForkOutcome";
+import {
+  resolveForkOverrides,
+  useForkTargetOptions,
+  useScopedForkOverrides,
+} from "./ForkConfiguration";
 import { NewSessionActions } from "./NewSessionActions";
-import { SessionSubscription, useSessionSubscription } from "./SessionSubscription";
+import { useSessionSubscription } from "./SessionSubscription";
 import { useSurfaceProfile } from "./surface/SurfaceProfile";
 import { ConfirmSheet } from "./Sheet";
 import { SessionProvenance } from "./SessionContextCue";
 import { useHistorySession } from "./sessionHistory";
 import { useSubscriptionAccounts } from "./subscriptionAccounts";
 import { accountIdentity } from "./accountIdentity";
-import {
-  ForkPointPicker,
-  useNewFromDisclosure,
-  useSettingsForkPlan,
-} from "./ForkPointPicker";
+import { useNewFromDisclosure, useSettingsForkPlan } from "./ForkPointPicker";
 import {
   closeSessionSettings,
   type ForkPointSelection,
@@ -48,6 +49,9 @@ export function SessionContextSettings({
   provenance = true,
   allowFork = true,
   inlineLinks = false,
+  disclosureRef,
+  onDisclosureChange,
+  footerTarget,
 }: {
   session: SessionMeta;
   provenance?: boolean;
@@ -56,6 +60,9 @@ export function SessionContextSettings({
   /** Desktop workbench: Replace or fork first, then the session tree in
    *  place, filling the rest of the pane. */
   inlineLinks?: boolean;
+  disclosureRef?: React.RefObject<(() => void) | null>;
+  onDisclosureChange?: (open: boolean) => void;
+  footerTarget?: HTMLElement | null | undefined;
 }): React.JSX.Element {
   const [draft, setDraft] = useState<string[] | null>(null);
   // Remounting the form takes a fresh snapshot of the context it replaces.
@@ -69,6 +76,10 @@ export function SessionContextSettings({
     inlineLinks,
     actions,
   );
+  if (disclosureRef) disclosureRef.current = toggleOpen;
+  useEffect(() => {
+    onDisclosureChange?.(open);
+  }, [open, onDisclosureChange]);
   const onSaved = () => {
     void reload();
     setOpen(false);
@@ -79,22 +90,34 @@ export function SessionContextSettings({
   }, [open, reload, session.status]);
   const stagedAgent = Boolean(data?.next_agent) && data?.revision !== data?.applied_revision;
   return (
-    <Box data-session-context sx={{ minWidth: 0, pb: open ? 2 : 0 }}>
+    <Box data-session-context sx={{ minWidth: 0, pb: inlineLinks ? 0 : open ? 2 : 0 }}>
       {provenance && <SessionProvenance sessionId={session.id} />}
       {/* A handed-off session's work moved on: a further switch or new links
           from here would split it, but a fork with chosen options stays. */}
       {/* Flex gap, not Stack margins: the workbench wrapper and the form's
           target group are `display: contents` off the Desktop workbench, and
           margins on a box-less wrapper vanish, collapsing the fields together. */}
-      <Stack spacing={1.5} useFlexGap>
+      <Stack spacing={inlineLinks ? uiSize(8) : 1.5} useFlexGap>
         {error && (
-          <Alert severity="error" action={<Button onClick={() => void reload()}>Retry</Button>}>
+          <ContextNotice
+            compact={inlineLinks}
+            tone="error"
+            action={
+              inlineLinks ? (
+                <Action variant="ghost" onClick={() => void reload()}>
+                  Retry
+                </Action>
+              ) : (
+                <Button onClick={() => void reload()}>Retry</Button>
+              )
+            }
+          >
             {error}
-          </Alert>
+          </ContextNotice>
         )}
         {data && !handedOff && (
           <>
-            <ContextDelivery session={session} context={data} onResolved={onSaved} />
+            <ContextDelivery session={session} context={data} onResolved={onSaved} compact={inlineLinks} />
             {!inlineLinks && (
               <LinkedSessions
                 session={session}
@@ -107,72 +130,70 @@ export function SessionContextSettings({
           </>
         )}
         <Box ref={actions} data-session-new-from-section>
-          <Button
-            startIcon={<ForkRightOutlined />}
-            endIcon={<ExpandMore sx={{ transform: open ? "rotate(180deg)" : undefined }} />}
-            aria-expanded={open}
-            aria-keyshortcuts="Enter"
-            disabled={!data}
-            // Functional: a save that just closed the form may not have
-            // re-rendered yet, and a stale `open` would close it again.
-            onClick={toggleOpen}
-            sx={{ justifyContent: "flex-start", textTransform: "none" }}
-          >
-            {handedOff ? "Fork" : "Replace or fork"}
-          </Button>
+          {!inlineLinks && (
+            <Button
+              startIcon={<ForkRightOutlined />}
+              endIcon={<ExpandMore sx={{ transform: open ? "rotate(180deg)" : undefined }} />}
+              aria-expanded={open}
+              aria-keyshortcuts="Enter"
+              disabled={!data}
+              // Functional: a save that just closed the form may not have
+              // re-rendered yet, and a stale `open` would close it again.
+              onClick={toggleOpen}
+              sx={{ justifyContent: "flex-start", textTransform: "none" }}
+            >
+              {handedOff ? "Fork" : "Replace or fork"}
+            </Button>
+          )}
           {data && stagedAgent && !open && !handedOff && (
-            <PendingSwitch session={session} context={data} onBack={() => void reload()} />
+            <PendingSwitch
+              session={session}
+              context={data}
+              compact={inlineLinks}
+              onBack={() => void reload()}
+            />
           )}
         </Box>
         <Box
           data-context-workbench={inlineLinks && open ? "split" : undefined}
           sx={contextWorkbenchSx(inlineLinks, open)}
         >
-        {data && open && (
-          <NewSessionForm
-            key={`${session.id}:${formGeneration}`}
-            session={session}
-            observed={data}
-            sources={draft ?? pendingSources(data)}
-            allowFork={allowFork && !session.system && !isManagedChild(session)}
-            forkOnly={handedOff}
-            initialForkPoint={requestedForkPoint}
-            onContinued={() => {
-              onSaved();
-              // A staged choice applies to the next message: go write it.
-              closeSessionSettings(session.id);
-              requestComposerFocus(session.id);
-            }}
-            onForked={() => setOpen(false)}
-            onRestart={() => setFormGeneration((value) => value + 1)}
-          />
-        )}
-        {data && inlineLinks && !handedOff && (
-          <LinkedSessions
-            session={session}
-            context={data}
-            draft={draft}
-            onDraft={setDraft}
-            onSettled={reload}
-            inline
-          />
-        )}
+          {data && open && (
+            <NewSessionForm
+              key={`${session.id}:${formGeneration}`}
+              session={session}
+              observed={data}
+              compact={inlineLinks}
+              footerTarget={footerTarget}
+              sources={draft ?? pendingSources(data)}
+              allowFork={allowFork && !session.system && !isManagedChild(session)}
+              forkOnly={handedOff}
+              initialForkPoint={requestedForkPoint}
+              onContinued={() => {
+                onSaved();
+                // A staged choice applies to the next message: go write it.
+                closeSessionSettings(session.id);
+                requestComposerFocus(session.id);
+              }}
+              onForked={() => setOpen(false)}
+              onRestart={() => setFormGeneration((value) => value + 1)}
+            />
+          )}
+          {data && inlineLinks && !handedOff && (
+            <LinkedSessions
+              session={session}
+              context={data}
+              draft={draft}
+              onDraft={setDraft}
+              onSettled={reload}
+              inline
+            />
+          )}
         </Box>
       </Stack>
     </Box>
   );
 }
-
-/** Bring the project field into reach: Desktop shows it, touch discloses it. */
-function chooseProject(desktop: boolean, disclose: (open: boolean) => void): void {
-  if (!desktop) return disclose(true);
-  const field = document.querySelector<HTMLElement>("[data-fork-project] [role='combobox'], [data-fork-project] input");
-  field?.scrollIntoView({ block: "nearest" });
-  field?.focus();
-}
-
-/** Desktop: the installation and subscription side by side. */
-const targetGridSx = { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 1.25 };
 
 /** Desktop workbench: the new agent's form beside the session tree, held in
  *  view while the tree scrolls. Elsewhere the wrapper adds no box. */
@@ -180,13 +201,13 @@ function contextWorkbenchSx(inlineLinks: boolean, open: boolean): SxProps<Theme>
   if (!inlineLinks) return { display: "contents" };
   return {
     display: "grid",
-    gap: 2,
+    gap: uiSize(12),
     gridTemplateColumns: "minmax(0, 1fr)",
     alignItems: "start",
     "@container run-config-pane (min-width: 760px)": open
       ? {
           gridTemplateColumns: "minmax(0, 1.15fr) minmax(0, 1fr)",
-          "& > [data-new-session-editor]": { position: "sticky", top: 0 },
+          "& > [data-new-session-editor]": { position: "sticky", top: 0, maxWidth: uiSize(560) },
         }
       : {},
   };
@@ -248,10 +269,12 @@ const LinkedSessions = memo(function LinkedSessions({
     }
   };
   return (
-    <Stack spacing={1} data-context-links>
-      <Typography variant="caption" color="text.secondary">
-        Link sessions · Read with your next prompt, no reply until then
-      </Typography>
+    <Stack spacing={inline ? uiSize(4) : 1} data-context-links>
+      {!inline && (
+        <Typography variant="caption" color="text.secondary">
+          Link sessions · Read with your next prompt, no reply until then
+        </Typography>
+      )}
       <SessionContextPicker
         value={draft ?? pendingSources(context)}
         onChange={(next) => {
@@ -263,8 +286,13 @@ const LinkedSessions = memo(function LinkedSessions({
         // Continuing makes this session a source of the new agent's context.
         exclude={context.next_agent ? undefined : session.id}
         inline={inline}
+        maxSources={inline ? context.max_sources : 32}
       />
-      {error && <Alert severity="error">{error}</Alert>}
+      {error && (
+        <ContextNotice compact={inline} tone="error">
+          {error}
+        </ContextNotice>
+      )}
     </Stack>
   );
 });
@@ -274,6 +302,8 @@ const LinkedSessions = memo(function LinkedSessions({
 function NewSessionForm({
   session,
   observed,
+  compact = false,
+  footerTarget,
   sources,
   allowFork,
   forkOnly,
@@ -284,6 +314,8 @@ function NewSessionForm({
 }: {
   session: SessionMeta;
   observed: SessionContext;
+  compact?: boolean;
+  footerTarget?: HTMLElement | null | undefined;
   sources: string[];
   allowFork: boolean;
   /** History: Replace would split the work that moved on; a fork keeps both. */
@@ -296,8 +328,6 @@ function NewSessionForm({
 }): React.JSX.Element {
   const [snapshot] = useState(observed);
   // Links are edited beside this form; only what it replaces is a conflict.
-  // Another device, or another settings surface on this one (the Composer
-  // panel and an empty session's start panel each mount this form).
   const changedElsewhere =
     JSON.stringify(observed.next_agent) !== JSON.stringify(snapshot.next_agent) ||
     observed.delivery?.operation !== snapshot.delivery?.operation;
@@ -329,8 +359,18 @@ function NewSessionForm({
   const desktop = useSurfaceProfile().kind === "desktop";
   const unresolved =
     observed.delivery?.state === "preparing" || observed.delivery?.state === "unknown";
-  const presets = installationPresetsForAccount(provider, placement.installation, subscription.data, subscription.value);
-  const [preset, setPreset] = useTargetPreset(snapshot.next_agent, provider, session.provider, presets);
+  const presets = installationPresetsForAccount(
+    provider,
+    placement.installation,
+    subscription.data,
+    subscription.value,
+  );
+  const [preset, setPreset] = useTargetPreset(
+    snapshot.next_agent,
+    provider,
+    session.provider,
+    presets,
+  );
   const validPreset = !preset || presets.some((entry) => `${provider}/${entry.id}` === preset);
   const sourceAccount = session.provider_account_id || "default";
   const account = snapshot.next_agent?.provider_account_id || sourceAccount;
@@ -339,9 +379,34 @@ function NewSessionForm({
   }, [provider, account]);
   const sameAccount = provider === session.provider && subscription.value === sourceAccount;
   const targetGen = placement.installation?.installed.generation_digest ?? "";
-  const [rawOverrides, setOverrides] = useScopedForkOverrides(JSON.stringify([placement.installation?.value ?? "", targetGen, placement.machineId, placement.runtimeMachineId, subscription.value]));
-  const target = useForkTargetOptions(session.id, { provider, account: subscription.value, machineId: placement.machineId, runtimeMachineId: placement.runtimeMachineId || null, generationDigest: targetGen, cwd: placement.project?.projectId || "", preset, inherit: inheritSettings },
-    sameAccount && (placement.runtimeMachineId || placement.machineId) === session.machine_id && (!targetGen || targetGen === (session.provider_generation_digest ?? "")) ? liveOptions : undefined, Boolean(subscription.value && placement.installation));
+  const [rawOverrides, setOverrides] = useScopedForkOverrides(
+    JSON.stringify([
+      placement.installation?.value ?? "",
+      targetGen,
+      placement.machineId,
+      placement.runtimeMachineId,
+      subscription.value,
+    ]),
+  );
+  const target = useForkTargetOptions(
+    session.id,
+    {
+      provider,
+      account: subscription.value,
+      machineId: placement.machineId,
+      runtimeMachineId: placement.runtimeMachineId || null,
+      generationDigest: targetGen,
+      cwd: placement.project?.projectId || "",
+      preset,
+      inherit: inheritSettings,
+    },
+    sameAccount &&
+      (placement.runtimeMachineId || placement.machineId) === session.machine_id &&
+      (!targetGen || targetGen === (session.provider_generation_digest ?? ""))
+      ? liveOptions
+      : undefined,
+    Boolean(subscription.value && placement.installation),
+  );
   const overrideState = resolveForkOverrides(rawOverrides, target.loadedOptions);
   const nextAgent = {
     provider,
@@ -359,7 +424,8 @@ function NewSessionForm({
     nextAgent.machine_id === (execution.machineId || null);
   const targetMachine = machines.find((machine) => machine.id === nextAgent.machine_id);
   const copiesWorktree = sameHome && Boolean(targetMachine?.capabilities?.native_fork);
-  const supportsWorkspaceMode = copiesWorktree && Boolean(targetMachine?.capabilities?.fork_workspace_mode);
+  const supportsWorkspaceMode =
+    copiesWorktree && Boolean(targetMachine?.capabilities?.fork_workspace_mode);
   // A fork stays in this session's project and Machines.
   const samePlacement =
     sameHome && (nextAgent.runtime_machine_id || session.machine_id) === session.machine_id;
@@ -393,7 +459,6 @@ function NewSessionForm({
   useEffect(() => {
     if (changedElsewhere && !touched && !busy) onRestart();
   }, [changedElsewhere, touched, busy]);
-  // A refusal describes the moment it was made.
   useEffect(() => setError(""), [queued, session.status]);
   const run = async (action: () => Promise<void>, failure: string) => {
     setBusy(true);
@@ -418,134 +483,96 @@ function NewSessionForm({
   const forkWork = () => run(executeFork, "Fork failed");
   const canReplace = !forkOnly && !selectedTurn && !locked && ready && !full && !replaceWaits;
   const canFork = allowFork && !locked && ready && samePlacement && !forkWaits;
+  const actions = (
+    <NewSessionActions
+      desktop={desktop}
+      compact={compact}
+      forkOnly={forkOnly}
+      allowFork={allowFork}
+      canReplace={canReplace}
+      canFork={canFork}
+      emphasizeFork={selectedTurn !== null}
+      busy={busy}
+      onReplace={continueWork}
+      onFork={forkWork}
+      replaceDetail={`Replace: new ${placement.installation?.label ?? provider} session takes over on next prompt · original → Trash`}
+      forkDetail={
+        samePlacement
+          ? `Fork: ${forkMode === "fork" ? "conversation copy" : "handoff digest"} · original kept`
+          : "Fork needs this project and Machine"
+      }
+      replaceReason={
+        replaceWaits
+          ? queued
+            ? "Wait for queued messages to be sent or removed"
+            : "Wait for the submitted message to finish"
+          : undefined
+      }
+      forkReason={
+        forkWaits
+          ? queued
+            ? "Wait for queued messages to be sent or removed"
+            : "Wait for the current turn"
+          : undefined
+      }
+    />
+  );
   return (
-    <Stack
-      spacing={1.5}
-      useFlexGap
-      data-new-session-editor
-      // React events bubble from the pickers' menu portals too.
-      onClickCapture={() => setTouched(true)}
-      onKeyDownCapture={(event) => {
-        if (event.key === "Enter" || event.key === " ") setTouched(true);
+    <NewSessionFormLayout
+      {...{
+        compact,
+        changedElsewhere,
+        onRestart,
+        validPreset,
+        full,
+        forkOnly,
+        submittedRunning,
+        queued,
+        forkMode,
+        allowFork,
+        samePlacement,
+        selectedTurn,
+        error,
+        footerTarget,
+        actions,
       }}
-    >
-      {changedElsewhere && (
-        <Alert
-          severity="warning"
-          data-new-session-stale
-          action={
-            <Button color="inherit" size="small" onClick={onRestart}>
-              Reload
-            </Button>
-          }
-        >
-          This session's context changed elsewhere. Reload to review it; your choices here have not
-          been applied.
-        </Alert>
-      )}
-      <Box data-new-session-target sx={desktop ? targetGridSx : { display: "contents" }}>
-      <AiInstallationPicker
-        installations={placement.installations}
-        value={placement.installation?.value || ""}
-        onChange={(value) => {
-          if (placement.installations.find((item) => item.value === value)?.provider !== provider) {
-            setPreset(undefined);
-          }
-          placement.selectInstallation(value);
-        }}
-        helperText={
-          placement.error || (placement.loading ? "Checking available installations…" : "")
-        }
-      />
-      <SessionSubscription state={subscription} disabled={busy} desktop={desktop} helperText="" />
-      </Box>
-      {allowFork && samePlacement && (
-        <ForkPointPicker
-          turns={forkPoints.turns}
-          selectedKey={forkPoints.selectedKey}
-          selectedTurn={selectedTurn}
-          sourceBusy={sourceBusy}
-          disabled={locked}
-          desktop={desktop}
-          onChange={forkPoints.selectKey}
-        />
-      )}
-      <ForkOutcome forkOnly={forkOnly} allowFork={allowFork} sameAccount={sameAccount} samePlacement={samePlacement} copiesWorktree={copiesWorktree} supportsWorkspaceMode={supportsWorkspaceMode} forkMode={forkMode} waitForTurn={waitForTurn && queued === 0} sourceBusy={sourceBusy} copyUncommitted={copyUncommitted} onCopyUncommitted={setCopyUncommitted} forkPointLabel={selectedTurn ? `Turn ${String(selectedTurn.turnNumber)}` : undefined} />
-      {!placement.loading && !placement.error && !placement.project && (
-        <Alert
-          severity="warning"
-          action={<Button onClick={() => chooseProject(desktop, setAdvanced)}>Choose project</Button>}
-        >
-          {desktop ? "Choose a project below first." : "Choose a project in More options first."}
-        </Alert>
-      )}
-      <ForkConfiguration
-        disclosure={
-          <Button
-            size="small"
-            endIcon={<ExpandMore sx={{ transform: advanced ? "rotate(180deg)" : undefined }} />}
-            aria-expanded={advanced}
-            onClick={() => setAdvanced(!advanced)}
-            sx={{ alignSelf: "flex-start", px: 0, textTransform: "none" }}
-          >
-            {advanced ? "Fewer options" : "More options"}
-          </Button>
-        }
-        provider={provider}
-        presets={presets}
-        preset={preset}
-        onPreset={setPreset}
-        inherit={inheritSettings}
-        onInherit={setInheritSettings}
-        sameProvider={provider === session.provider}
-        options={target.options}
-        loading={target.loading}
-        optionsError={target.error}
-        overrides={overrideState.display}
-        onOverrides={setOverrides}
-        advanced={advanced}
-        locked={locked}
-        project={
-          <WorkspacePicker
-            label="Project"
-            entries={placement.projects}
-            value={placement.project?.value || ""}
-            onChange={placement.selectProject}
-          />
-        }
-      />
-      {!validPreset && <Alert severity="warning">Choose an available preset for this Agent.</Alert>}
-      {full && !forkOnly && <Alert severity="warning">Remove a linked session so this one can be linked.</Alert>}
-      {submittedRunning && queued === 0 && !forkOnly && (
-        <Typography variant="caption" color="text.secondary" data-new-session-wait>
-          Replace is available once the submitted message finishes.
-        </Typography>
-      )}
-      {queued > 0 && (!forkOnly || (forkMode === "fork" && !selectedTurn)) && (
-        <Typography variant="caption" color="text.secondary" data-new-session-wait>
-          {forkOnly
-            ? "Fork is"
-            : allowFork && forkMode === "fork" && samePlacement && !selectedTurn
-            ? "Replace and Fork are"
-            : "Replace is"}{" "}
-          available once{" "}
-          {queued === 1 ? "the queued message is" : `the ${queued} queued messages are`} sent or
-          removed.
-        </Typography>
-      )}
-      {error && <Alert severity="error">{error}</Alert>}
-      <NewSessionActions
-        desktop={desktop}
-        forkOnly={forkOnly}
-        allowFork={allowFork}
-        canReplace={canReplace}
-        canFork={canFork}
-        emphasizeFork={selectedTurn !== null}
-        busy={busy}
-        onReplace={continueWork}
-        onFork={forkWork}
-      />
-    </Stack>
+      onTouched={() => setTouched(true)}
+      fields={{
+        compact,
+        desktop,
+        placement,
+        provider,
+        subscription,
+        busy,
+        locked,
+        allowFork,
+        samePlacement,
+        forkPoints,
+        selectedTurn,
+        sourceBusy,
+        forkOnly,
+        sameAccount,
+        copiesWorktree,
+        supportsWorkspaceMode,
+        forkMode,
+        waitForTurn,
+        queued,
+        copyUncommitted,
+        setCopyUncommitted,
+        advanced,
+        setAdvanced,
+        presets,
+        preset,
+        setPreset,
+        inheritSettings,
+        setInheritSettings,
+        target,
+        overrideState,
+        setOverrides,
+        savedInherit: snapshot.next_agent?.inherit_settings ?? true,
+        sourceProvider: session.provider,
+      }}
+    />
   );
 }
 
@@ -555,10 +582,12 @@ function ContextDelivery({
   session,
   context,
   onResolved,
+  compact = false,
 }: {
   session: SessionMeta;
   context: SessionContext;
   onResolved: () => void;
+  compact?: boolean;
 }): React.JSX.Element | null {
   const [resolving, setResolving] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -568,23 +597,19 @@ function ContextDelivery({
   const unresolved = receipt.state === "preparing" || receipt.state === "unknown";
   return (
     <>
-      <Alert severity={receipt.state === "failed" ? "error" : "warning"}>
+      <ContextNotice compact={compact} tone={receipt.state === "failed" ? "error" : "warning"}>
         {error ||
           receipt.error ||
           (receipt.state === "failed"
             ? "The message was not submitted. Update these choices or clear them to keep using this agent."
             : "The previous send is being checked. Inspect the destination before doing anything again.")}
         {receipt.session_id !== session.id && (
-          <Button size="small" onClick={() => openContextDestination(receipt)}>
-            Open destination
-          </Button>
+          compact ? <Action variant="ghost" onClick={() => openContextDestination(receipt)}>Open destination</Action> : <Button size="small" onClick={() => openContextDestination(receipt)}>Open destination</Button>
         )}
         {unresolved && (
-          <Button size="small" onClick={() => setResolving(true)}>
-            Resolve interrupted send…
-          </Button>
+          compact ? <Action variant="ghost" onClick={() => setResolving(true)}>Resolve interrupted send…</Action> : <Button size="small" onClick={() => setResolving(true)}>Resolve interrupted send…</Button>
         )}
-      </Alert>
+      </ContextNotice>
       <ConfirmSheet
         open={resolving}
         onClose={() => setResolving(false)}
@@ -633,10 +658,12 @@ function PendingSwitch({
   session,
   context,
   onBack,
+  compact = false,
 }: {
   session: SessionMeta;
   context: SessionContext;
   onBack: () => void;
+  compact?: boolean;
 }): React.JSX.Element {
   const { data: accounts } = useSubscriptionAccounts();
   const [busy, setBusy] = useState(false);
@@ -647,6 +674,36 @@ function PendingSwitch({
         accountIdentity(accounts, next.provider, next.provider_account_id).label
       } on your next message`
     : "Linked context will be read on your next message";
+  const back = () => {
+    setBusy(true);
+    setFailure("");
+    void saveSessionContext(session.id, {
+      revision: context.revision,
+      ...withoutAgentSwitch(context, session.id),
+    })
+      .catch((error: unknown) =>
+        setFailure(error instanceof Error ? error.message : "Could not go back"),
+      )
+      .finally(() => {
+        setBusy(false);
+        onBack();
+      });
+  };
+  if (compact)
+    return (
+      <Stack direction="row" alignItems="center" gap={uiSize(4)} data-session-pending-switch>
+        <Text role="caption" tone={failure ? "error" : "muted"} truncate>
+          {failure || text}
+        </Text>
+        <ChromeAction
+          label="Back"
+          icon={<ArrowBack />}
+          text="Back"
+          disabled={busy}
+          onClick={back}
+        />
+      </Stack>
+    );
   return (
     <Stack
       direction="row"
@@ -668,21 +725,7 @@ function PendingSwitch({
         size="small"
         disabled={busy}
         data-session-switch-back
-        onClick={() => {
-          setBusy(true);
-          setFailure("");
-          void saveSessionContext(session.id, {
-            revision: context.revision,
-            ...withoutAgentSwitch(context, session.id),
-          })
-            .catch((error: unknown) =>
-              setFailure(error instanceof Error ? error.message : "Could not go back"),
-            )
-            .finally(() => {
-              setBusy(false);
-              onBack();
-            });
-        }}
+        onClick={back}
         sx={{ flexShrink: 0, minWidth: 0, textTransform: "none" }}
       >
         Back

@@ -4,9 +4,12 @@
 //! leaves the live list, accepts no work and never launches a worker. A
 //! trashed folder keeps its place in the tree so restore rebuilds it. Both are
 //! deleted permanently by the Controller's retention sweep or on request.
-use std::collections::HashSet;
+//! Explicit session Trash carries its ordinary sidebar descendants as one
+//! reversible batch. Automatic retirement (including Replace) is single-row.
+use std::collections::{HashMap, HashSet};
 
-use super::{Hub, Status, StoreWrite};
+use super::session_parent::{sidebar_roots, sidebar_trash_members};
+use super::{Hub, Session, SessionMeta, Status, StoreWrite, settings_keys};
 use crate::session_folders::{FolderActor, FolderOwner};
 
 /// The one refusal every wake or work path returns for a trashed session.
@@ -27,6 +30,8 @@ pub struct Trashed {
 pub struct PendingTrash {
     pub result: Trashed,
     pub pins: Vec<(String, Option<String>)>,
+    /// Child -> explicitly trashed root, captured before hiding any row.
+    pub cascade: Vec<(String, String)>,
     pub startup_failure: Option<crate::store::StartupFailureTrashCheck>,
     candidate: Option<crate::session_folders::SessionFolders>,
     folders_by_owner: Vec<(FolderOwner, Vec<crate::session_folders::SessionFolder>)>,
@@ -113,6 +118,108 @@ fn trash_refusal(meta: &super::SessionMeta, in_flight: bool) -> Option<&'static 
     }
 }
 
+/// Expand only explicitly selected sessions, not sessions selected by a
+/// folder (that operation has its own keep/move and Undo contract).
+fn trash_targets(
+    sessions: &HashMap<String, Session>,
+    folders: &crate::session_folders::SessionFolders,
+    actor: &FolderActor,
+    selected: &[String],
+    trashed_folders: &[String],
+    memberships: &[(String, String)],
+) -> Result<Vec<(String, Option<String>)>, String> {
+    let mut ids = selected.to_vec();
+    for id in selected {
+        if !sessions.contains_key(id) {
+            return Err("Session no longer exists".into());
+        }
+    }
+    ids.extend(memberships.iter().map(|(id, _)| id.clone()));
+    if !trashed_folders.is_empty() {
+        ids.extend(
+            sessions
+                .values()
+                .filter(|session| {
+                    let meta = &session.meta;
+                    !meta.is_orchestrated_child()
+                        && !meta
+                            .execution_binding
+                            .as_ref()
+                            .is_some_and(|binding| binding.managed().is_some())
+                        && folders
+                            .display_folder(
+                                actor,
+                                &meta.id,
+                                super::session_continuation::sidebar_project(meta),
+                            )
+                            .is_some_and(|folder| trashed_folders.contains(&folder))
+                })
+                .map(|session| session.meta.id.clone()),
+        );
+    }
+    let mut seen = HashSet::new();
+    Ok(ids
+        .into_iter()
+        .filter_map(|id| {
+            let meta = &sessions[&id].meta;
+            (meta.trashed_at_ms.is_none() && seen.insert(id.clone())).then(|| {
+                let folder = folders.display_folder(
+                    actor,
+                    &id,
+                    super::session_continuation::sidebar_project(meta),
+                );
+                (id, folder)
+            })
+        })
+        .collect())
+}
+
+/// Members of an original cascade, not a fresh walk of mutable presentation
+/// edges. A separately restored/re-trashed child has no such membership.
+fn cascade_members<'a>(
+    sessions: &'a HashMap<String, Session>,
+    root: &SessionMeta,
+) -> impl Iterator<Item = &'a SessionMeta> {
+    let id = root.id.clone();
+    let owner = root.owner_user_id.clone();
+    let at = root.trashed_at_ms;
+    sessions
+        .values()
+        .map(|session| &session.meta)
+        .filter(move |meta| {
+            meta.trashed_at_ms.is_some()
+                && meta.trashed_at_ms == at
+                && meta.trashed_with.as_deref() == Some(&id)
+                && meta.owner_user_id == owner
+                && meta.id != id
+        })
+}
+
+fn expand_restored_sessions(
+    sessions: &HashMap<String, Session>,
+    targets: &mut Vec<String>,
+    admit: &impl Fn(&SessionMeta) -> Result<(), String>,
+) -> Result<(), String> {
+    let selected: HashSet<_> = targets.iter().map(String::as_str).collect();
+    // The initial roots are either explicitly selected or coming back with
+    // a restored folder. A member points directly at its original batch root.
+    let mut additional = Vec::new();
+    for member in sessions.values().map(|session| &session.meta) {
+        if let Some(root) = member.trashed_with.as_deref()
+            && selected.contains(root)
+            && !selected.contains(member.id.as_str())
+            && member.trashed_at_ms.is_some()
+            && sessions[root].meta.trashed_at_ms == member.trashed_at_ms
+            && sessions[root].meta.owner_user_id == member.owner_user_id
+        {
+            admit(member)?;
+            additional.push(member.id.clone());
+        }
+    }
+    targets.extend(additional);
+    Ok(())
+}
+
 impl Hub {
     /// Whether the session is in Trash. Unknown sessions are not.
     #[must_use]
@@ -154,8 +261,10 @@ impl Hub {
     /// Move sessions and folders to Trash at `now_ms`, atomically. A folder
     /// takes every live folder below it and every session filed anywhere in
     /// it, each pinned to its current folder so the structure survives a later
-    /// project rebinding. Nothing changes when any affected session cannot
-    /// stop now; the error names the first one.
+    /// project rebinding. An explicitly selected session also carries its
+    /// ordinary sidebar descendants, using the live Replace-parent projection.
+    /// Nothing changes when any affected session cannot stop now; the error
+    /// names the first one.
     ///
     /// # Errors
     /// An unknown, foreign or already trashed item, or a session that is
@@ -178,7 +287,18 @@ impl Hub {
         session_ids: &[String],
         now_ms: i64,
     ) -> Result<PendingTrash, String> {
-        self.reserve_trash_items_inner(actor, folder_ids, session_ids, now_ms, None)
+        self.reserve_trash_items_inner(actor, folder_ids, session_ids, now_ms, None, true)
+    }
+
+    /// Internal retirement is intentionally not a user cascade: a source's
+    /// children follow the live continuation instead of entering Trash.
+    pub fn reserve_retirement_trash(
+        &self,
+        actor: &FolderActor,
+        session_id: &str,
+        now_ms: i64,
+    ) -> Result<PendingTrash, String> {
+        self.reserve_trash_items_inner(actor, &[], &[session_id.to_owned()], now_ms, None, false)
     }
 
     /// Same reversible Trash transaction, with stricter automatic admission.
@@ -191,7 +311,14 @@ impl Hub {
         next_seq: u64,
         now_ms: i64,
     ) -> Result<PendingTrash, String> {
-        self.reserve_trash_items_inner(actor, &[], &[session_id.to_owned()], now_ms, Some(next_seq))
+        self.reserve_trash_items_inner(
+            actor,
+            &[],
+            &[session_id.to_owned()],
+            now_ms,
+            Some(next_seq),
+            false,
+        )
     }
 
     fn reserve_trash_items_inner(
@@ -201,55 +328,28 @@ impl Hub {
         session_ids: &[String],
         now_ms: i64,
         startup_failure_seq: Option<u64>,
+        cascade: bool,
     ) -> Result<PendingTrash, String> {
         let _guard = self.inner.sync_apply_gate.lock();
         let fence = self.begin_folder_tx()?;
-        let (result, pins, folders_by_owner, candidate, startup_failure) = {
+        let (result, pins, folders_by_owner, candidate, startup_failure, memberships) = {
             let mut sessions = self.inner.sessions.lock();
             let folders = self.inner.folders.lock();
             let mut candidate = folders.clone();
             let (trashed_folders, owners) = candidate.trash(actor, folder_ids, now_ms)?;
-            let inside: HashSet<&str> = trashed_folders.iter().map(String::as_str).collect();
-            let mut targets: Vec<(String, Option<String>)> = Vec::new();
-            for id in session_ids {
-                let session = sessions.get(id).ok_or("Session no longer exists")?;
-                if session.meta.trashed_at_ms.is_some() {
-                    continue;
-                }
-                let folder = folders.display_folder(
-                    actor,
-                    id,
-                    super::session_continuation::sidebar_project(&session.meta),
-                );
-                targets.push((id.clone(), folder));
-            }
-            if !inside.is_empty() {
-                for (id, session) in sessions.iter() {
-                    let managed = session
-                        .meta
-                        .execution_binding
-                        .as_ref()
-                        .is_some_and(|binding| binding.managed().is_some());
-                    if session.meta.trashed_at_ms.is_some()
-                        || managed
-                        || session.meta.is_orchestrated_child()
-                        || targets.iter().any(|(target, _)| target == id)
-                    {
-                        continue;
-                    }
-                    let folder = folders.display_folder(
-                        actor,
-                        id,
-                        super::session_continuation::sidebar_project(&session.meta),
-                    );
-                    if folder
-                        .as_deref()
-                        .is_some_and(|folder| inside.contains(folder))
-                    {
-                        targets.push((id.clone(), folder));
-                    }
-                }
-            }
+            let memberships = if cascade {
+                sidebar_trash_members(&sessions, &folders, session_ids)
+            } else {
+                Vec::new()
+            };
+            let targets = trash_targets(
+                &sessions,
+                &folders,
+                actor,
+                session_ids,
+                &trashed_folders,
+                &memberships,
+            )?;
             let mut startup_failure = None;
             for (id, _) in &targets {
                 let session = &sessions[id];
@@ -257,7 +357,12 @@ impl Hub {
                     return Err("not allowed to change this session".into());
                 }
                 if let Some(reason) = trash_refusal(&session.meta, session.in_flight) {
-                    return Err(format!("\"{}\" {reason}", session.meta.title));
+                    let label = if memberships.iter().any(|(child, _)| child == id) {
+                        "Sub-session "
+                    } else {
+                        ""
+                    };
+                    return Err(format!("{label}\"{}\" {reason}", session.meta.title));
                 }
                 if let Some(next_seq) = startup_failure_seq {
                     if session.next_seq != next_seq
@@ -304,11 +409,13 @@ impl Hub {
                 folders_by_owner,
                 candidate,
                 startup_failure,
+                memberships,
             )
         };
         Ok(PendingTrash {
             result,
             pins,
+            cascade: memberships,
             startup_failure,
             folders_by_owner,
             candidate: Some(candidate),
@@ -321,17 +428,37 @@ impl Hub {
         let _guard = self.inner.sync_apply_gate.lock();
         {
             let mut sessions = self.inner.sessions.lock();
-            let mut folders = self.inner.folders.lock();
-            for id in &pending.result.sessions {
-                if let Some(session) = sessions.get_mut(id) {
-                    session.meta.trashed_at_ms = Some(pending.now_ms);
-                    session.trash_pending = false;
+            let before = sidebar_roots(&sessions);
+            {
+                let mut settings = self.inner.settings.lock();
+                let memberships: HashMap<_, _> = pending
+                    .cascade
+                    .iter()
+                    .map(|(id, root)| (id.as_str(), root))
+                    .collect();
+                for id in &pending.result.sessions {
+                    if let Some(session) = sessions.get_mut(id) {
+                        session.meta.trashed_at_ms = Some(pending.now_ms);
+                        session.trash_pending = false;
+                        session.meta.trashed_with =
+                            memberships.get(id.as_str()).map(|root| (*root).clone());
+                        let key = format!("{}{id}", settings_keys::SESSION_TRASHED_WITH_PREFIX);
+                        if let Some(root) = &session.meta.trashed_with {
+                            settings.insert(
+                                key,
+                                serde_json::json!({"root": root, "trashed_at_ms": pending.now_ms}),
+                            );
+                        } else {
+                            settings.remove(&key);
+                        }
+                    }
                 }
             }
-            *folders = pending
+            *self.inner.folders.lock() = pending
                 .candidate
                 .take()
                 .expect("one committed Trash projection");
+            self.reproject_sidebar_parents(&mut sessions, before, None);
         }
         if durable {
             self.broadcast_trash(&pending.result.sessions);
@@ -341,15 +468,17 @@ impl Hub {
                 Some(pending.now_ms),
                 std::mem::take(&mut pending.pins),
                 std::mem::take(&mut pending.folders_by_owner),
-                false,
+                std::mem::take(&mut pending.cascade),
             );
         }
         std::mem::take(&mut pending.result)
     }
 
     /// Restore sessions and folders from Trash. A folder brings back
-    /// everything below it; a session whose folder is gone or still in Trash
-    /// returns to the nearest live ancestor, or the top level.
+    /// everything below it; a session restores the remaining members of its
+    /// original cascade. Restoring an individual member drops its membership.
+    /// A session whose folder is gone or still in Trash returns to the nearest
+    /// live ancestor, or the top level.
     ///
     /// # Errors
     /// An unknown, foreign or live item.
@@ -358,6 +487,16 @@ impl Hub {
         actor: &FolderActor,
         folder_ids: &[String],
         session_ids: &[String],
+    ) -> Result<Restored, String> {
+        self.restore_items_checked(actor, folder_ids, session_ids, |_| Ok(()))
+    }
+
+    pub fn restore_items_checked(
+        &self,
+        actor: &FolderActor,
+        folder_ids: &[String],
+        session_ids: &[String],
+        admit: impl Fn(&SessionMeta) -> Result<(), String>,
     ) -> Result<Restored, String> {
         let _guard = self.inner.sync_apply_gate.lock();
         let (restored, pins, folders_by_owner) = {
@@ -392,6 +531,7 @@ impl Hub {
                     targets.push(id.clone());
                 }
             }
+            expand_restored_sessions(&sessions, &mut targets, &admit)?;
             // Every target, chosen or carried by its folder, must belong to
             // the actor, and none may already be on its way to deletion: a
             // restore must never report success for a session about to vanish.
@@ -416,20 +556,33 @@ impl Hub {
             }
             let moved = pins.len();
             let pins = candidate.pin(&pins);
-            if moved > 0 && folder_ids.is_empty() && session_ids.len() == 1 {
+            if moved > 0 && folder_ids.is_empty() && targets.len() == 1 {
                 notes.push("Its folder is not available, so it was restored to the nearest available folder.".into());
             } else if moved > 0 {
                 notes.push(format!(
                     "{moved} sessions were restored to the nearest available folder."
                 ));
             }
-            for id in &targets {
-                if let Some(session) = sessions.get_mut(id) {
+            let before = sidebar_roots(&sessions);
+            {
+                let mut settings = self.inner.settings.lock();
+                for id in &targets {
+                    settings.remove(&format!(
+                        "{}{id}",
+                        settings_keys::SESSION_TRASHED_WITH_PREFIX
+                    ));
+                    let session = sessions.get_mut(id).expect("locked session");
                     session.meta.trashed_at_ms = None;
-                    self.suppress_restored_startup_cleanup(session);
+                    session.meta.trashed_with = None;
                 }
             }
+            for id in &targets {
+                self.suppress_restored_startup_cleanup(
+                    sessions.get_mut(id).expect("locked session"),
+                );
+            }
             *folders = candidate;
+            self.reproject_sidebar_parents(&mut sessions, before, None);
             let folders_by_owner: Vec<(FolderOwner, _)> = owners
                 .iter()
                 .map(|owner| (owner.clone(), folders.folders_of(owner.as_deref())))
@@ -447,7 +600,7 @@ impl Hub {
         // Sessions leave Trash in storage before their folders do: a crash in
         // between must never leave a restored folder holding sessions that
         // retention would still delete.
-        self.persist_trash(&restored.sessions, None, pins, folders_by_owner, true);
+        self.persist_trash(&restored.sessions, None, pins, folders_by_owner, Vec::new());
         Ok(restored)
     }
 
@@ -474,7 +627,7 @@ impl Hub {
             (removed, folders_by_owner)
         };
         if !removed.is_empty() {
-            self.persist_trash(&[], None, Vec::new(), folders_by_owner, false);
+            self.persist_trash(&[], None, Vec::new(), folders_by_owner, Vec::new());
         }
         removed
     }
@@ -488,34 +641,63 @@ impl Hub {
         self.inner.folders.lock().check_trashed(actor, folder_ids)
     }
 
-    /// Claim a trashed session for permanent deletion: it must still be in
-    /// Trash (deleted at `expected_trashed_at_ms` when given) and not already
-    /// closing. Marks it closing under the session lock, so a concurrent
-    /// restore refuses it. The caller deletes it or releases the claim.
+    /// Snapshot the remaining members of a session's original Trash cascade
+    /// for preflight. Deletion claims them again under the session lock.
+    pub fn trashed_cascade_members(&self, session_id: &str) -> Vec<SessionMeta> {
+        let sessions = self.inner.sessions.lock();
+        sessions
+            .get(session_id)
+            .filter(|root| root.meta.trashed_at_ms.is_some())
+            .map(|root| cascade_members(&sessions, &root.meta).cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// Claim a trashed session and its still-trashed batch under the same
+    /// lock, so restore (including independent child restore) cannot race
+    /// deletion. Already closing members have their own deletion underway.
+    /// Children come first and the root last.
+    pub fn claim_trash_deletion_batch(
+        &self,
+        session_id: &str,
+        expected_trashed_at_ms: Option<i64>,
+        admit: impl Fn(&SessionMeta) -> Result<(), String>,
+    ) -> Result<Vec<String>, String> {
+        let mut sessions = self.inner.sessions.lock();
+        let Some(root) = sessions.get(session_id).filter(|session| {
+            !session.meta.closing
+                && !session.trash_pending
+                && session.meta.trashed_at_ms.is_some()
+                && expected_trashed_at_ms.is_none_or(|at| session.meta.trashed_at_ms == Some(at))
+        }) else {
+            return Ok(Vec::new());
+        };
+        let mut targets = Vec::new();
+        for member in cascade_members(&sessions, &root.meta) {
+            if !member.closing {
+                admit(member)?;
+                targets.push(member.id.clone());
+            }
+        }
+        targets.sort_unstable();
+        targets.push(session_id.to_owned());
+        let before = sidebar_roots(&sessions);
+        for id in &targets {
+            sessions.get_mut(id).expect("locked session").meta.closing = true;
+        }
+        self.reproject_sidebar_parents(&mut sessions, before, None);
+        for id in &targets {
+            self.broadcast_session_locked(&sessions, id);
+        }
+        Ok(targets)
+    }
+
     pub fn claim_trash_deletion(
         &self,
         session_id: &str,
         expected_trashed_at_ms: Option<i64>,
     ) -> bool {
-        let claimed = {
-            let mut sessions = self.inner.sessions.lock();
-            match sessions.get_mut(session_id) {
-                Some(session)
-                    if !session.meta.closing
-                        && session.meta.trashed_at_ms.is_some()
-                        && expected_trashed_at_ms
-                            .is_none_or(|at| session.meta.trashed_at_ms == Some(at)) =>
-                {
-                    session.meta.closing = true;
-                    true
-                }
-                _ => false,
-            }
-        };
-        if claimed {
-            self.broadcast_session(session_id);
-        }
-        claimed
+        self.claim_trash_deletion_batch(session_id, expected_trashed_at_ms, |_| Ok(()))
+            .is_ok_and(|claimed| !claimed.is_empty())
     }
 
     /// A session's explicit folder placement, if it is filed in a folder.
@@ -848,12 +1030,13 @@ impl Hub {
         trashed_at_ms: Option<i64>,
         pins: Vec<(String, Option<String>)>,
         folders_by_owner: Vec<(FolderOwner, Vec<crate::session_folders::SessionFolder>)>,
-        sessions_first: bool,
+        cascade: Vec<(String, String)>,
     ) {
         if let Some(tx) = self.inner.store_tx.as_ref() {
             let session_write = (!sessions.is_empty()).then(|| StoreWrite::SetSessionsTrashed {
                 session_ids: sessions.to_vec(),
                 trashed_at_ms,
+                cascade,
             });
             let mut writes: Vec<StoreWrite> = folders_by_owner
                 .into_iter()
@@ -868,7 +1051,7 @@ impl Hub {
                 writes.push(StoreWrite::UpdateSessionPlacement { placements: pins });
             }
             if let Some(write) = session_write {
-                if sessions_first {
+                if trashed_at_ms.is_none() {
                     writes.insert(0, write);
                 } else {
                     writes.push(write);
@@ -1266,5 +1449,148 @@ mod tests {
             .unwrap();
         assert_eq!(trashed.sessions, ids(&["sys-crashed"]));
         assert!(hub.session_is_trashed("sys-crashed"));
+    }
+
+    fn child(hub: &Hub, id: &str, parent: &str) {
+        hub.set_setting(format!("session_created_by:{id}"), json!(parent));
+        hub.refresh_session_sidebar_meta(id);
+    }
+
+    #[test]
+    fn explicit_session_cascade_refuses_busy_child_then_restores_the_whole_batch() {
+        let hub = hub(&[
+            "root",
+            "child",
+            "grandchild",
+            "detached",
+            "filed-away",
+            "old-trash",
+            "trigger",
+        ]);
+        child(&hub, "child", "root");
+        hub.set_forked_from("grandchild", Some("child".into()));
+        child(&hub, "detached", "root");
+        child(&hub, "filed-away", "root");
+        child(&hub, "old-trash", "root");
+        child(&hub, "trigger", "root");
+        {
+            let mut sessions = hub.inner.sessions.lock();
+            let trigger = &mut sessions.get_mut("trigger").unwrap().meta;
+            trigger.origin = SessionOrigin::Api;
+            trigger.title = "[External Intake: fixture]".into();
+        }
+        hub.project_sidebar_detached("detached", true);
+        folders(
+            &hub,
+            "create",
+            "another-folder",
+            json!({"id":"away","name":"Elsewhere"}),
+        );
+        folders(
+            &hub,
+            "place",
+            "place-away",
+            json!({"session_ids":["filed-away"],"folder":"away"}),
+        );
+        let actor = FolderActor::local();
+        hub.trash_items(&actor, &[], &ids(&["old-trash"]), 5)
+            .unwrap();
+        hub.set_status("grandchild", Status::Busy, None);
+        let error = hub
+            .trash_items(&actor, &[], &ids(&["root"]), 5)
+            .unwrap_err();
+        assert!(error.contains("\"grandchild\" is working"), "{error}");
+        for id in ["root", "child", "grandchild"] {
+            assert!(!hub.session_is_trashed(id), "{id}");
+            assert!(hub.setting(&format!("session_trashed_with:{id}")).is_none());
+        }
+        hub.set_status("grandchild", Status::Running, None);
+        let trashed = hub.trash_items(&actor, &[], &ids(&["root"]), 5).unwrap();
+        assert_eq!(
+            trashed.sessions.into_iter().collect::<HashSet<_>>(),
+            ids(&["root", "child", "grandchild"])
+                .into_iter()
+                .collect::<HashSet<_>>()
+        );
+        for id in ["child", "grandchild"] {
+            assert_eq!(
+                hub.setting(&format!("session_trashed_with:{id}")),
+                Some(json!({"root":"root", "trashed_at_ms":5}))
+            );
+        }
+        for id in ["detached", "filed-away", "trigger"] {
+            assert!(!hub.session_is_trashed(id), "{id}");
+        }
+        let restored = hub.restore_items(&actor, &[], &ids(&["root"])).unwrap();
+        assert_eq!(
+            restored.sessions.into_iter().collect::<HashSet<_>>(),
+            ids(&["root", "child", "grandchild"]).into_iter().collect()
+        );
+        for id in ["root", "child", "grandchild"] {
+            assert!(!hub.session_is_trashed(id), "{id}");
+            assert!(hub.setting(&format!("session_trashed_with:{id}")).is_none());
+        }
+        // The same timestamp is not membership; a previously trashed child stays.
+        assert!(hub.session_is_trashed("old-trash"));
+    }
+
+    #[test]
+    fn independent_restore_and_retrash_do_not_join_the_old_purge_batch() {
+        let hub = hub(&["root", "child", "grandchild"]);
+        child(&hub, "child", "root");
+        child(&hub, "grandchild", "child");
+        let actor = FolderActor::local();
+        hub.trash_items(&actor, &[], &ids(&["root"]), 10).unwrap();
+
+        let restored = hub.restore_items(&actor, &[], &ids(&["child"])).unwrap();
+        assert_eq!(restored.sessions, ["child"]);
+        // Re-trash at exactly the same time, but as an independent session.
+        hub.trash_items(&actor, &[], &ids(&["child"]), 10).unwrap();
+        let targets = hub
+            .claim_trash_deletion_batch("root", Some(10), |_| Ok(()))
+            .unwrap();
+        assert_eq!(targets, ["grandchild", "root"]);
+        assert!(!hub.session_info("child").unwrap().meta.closing);
+        assert!(
+            hub.restore_items(&actor, &[], &ids(&["grandchild"]))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn cascade_respects_owner_managed_and_orchestrated_child_lifecycles() {
+        let hub = hub(&["root", "ordinary"]);
+        child(&hub, "ordinary", "root");
+        let base = hub.session_info("ordinary").unwrap().meta;
+        for (id, mut meta) in [
+            ("foreign", base.clone()),
+            ("managed", base.clone()),
+            ("orchestrated", base.clone()),
+        ] {
+            meta.id = id.into();
+            match id {
+                "foreign" => meta.owner_user_id = Some("other".into()),
+                "managed" => {
+                    meta.execution_binding = Some(
+                        crate::execution_environment::ExecutionBinding::from_record(json!({
+                            "schema": 1, "phase": "managed_child", "session_id": "managed",
+                            "parent_session_id": "root", "machine_id": "hawk",
+                            "workspace_id": "repo", "cwd": "/tmp", "profile": "read_only_v1",
+                        })),
+                    )
+                }
+                _ => meta.subagent_parent_id = Some("root".into()),
+            }
+            assert!(hub.project_persisted_session(meta));
+        }
+        assert!(hub.is_managed_child("managed"));
+        assert!(hub.is_orchestrated_child("orchestrated"));
+        let trashed = hub
+            .trash_items(&FolderActor::local(), &[], &ids(&["root"]), 1)
+            .unwrap();
+        assert_eq!(trashed.sessions, ["root", "ordinary"]);
+        for id in ["foreign", "managed", "orchestrated"] {
+            assert!(!hub.session_is_trashed(id), "{id}");
+        }
     }
 }

@@ -348,8 +348,18 @@ with counts/badges, and zero tasks removes the entry and its slot entirely.
   rows; a subtle 7 px tonal dot replaces numeric pills and vanishes when work
   is quiet). Tapping opens `MobileTasksSheet` directly to the relevant section
   or a calm segmented switcher (`Tasks` / `Branches`) when both exist.
-  `web/src/BackgroundTasksBar.tsx` remains for standalone fixtures and legacy
-  reference.
+- **Transcript tail (both surfaces)**: `BackgroundTasksBar` is the Background
+  work dock, replacing the delegation wait caption. The pure
+  `backgroundWorkModel.ts` projection classifies delegated executors, managed
+  calls/reviews, approvals, subagents and observed commands/automations. The
+  dock and inspector roster share the same row, compact model and elapsed
+  labels. The header counts working, owner attention, failures and recent
+  completion (two minutes); queued and interrupted observations are distinct.
+  Open all retains the Tasks inspector and its Space G shortcut. Desktop
+  defaults to a compact folded header above three tasks unless attention is
+  required; expanded lists cap at five rows. Mobile rows have 44px touch
+  targets and a separate metadata line. Owner inputs remain in the transcript;
+  opening an executor goes through normal session selection.
 
 #### Retired rollback switch
 

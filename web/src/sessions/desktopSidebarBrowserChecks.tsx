@@ -2,6 +2,7 @@ import { Box, CssBaseline, Stack } from "@mui/material";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { BrowserProductTheme } from "../browserProductTheme";
+import { DesktopStatusLine } from "../desktop/DesktopStatusLine";
 import { DesktopNavigator } from "../desktop/sidebar/DesktopNavigator";
 import { DesktopWorkspaceProvider } from "../desktop/DesktopWorkspaceController";
 import { DesktopCommandProvider } from "../desktop/commands/DesktopCommandProvider";
@@ -59,7 +60,7 @@ const hibernatingMachine: MachineSummary = {
   capabilities: { hibernation: true },
 };
 
-export async function renderDesktopSidebarPreview() {
+export async function renderDesktopSidebarPreview(movePick = false) {
   const originalFetch = globalThis.fetch;
   const previousState = rt.state;
   const previousAbandoned = rt.productSessionAbandoned;
@@ -98,7 +99,7 @@ export async function renderDesktopSidebarPreview() {
   const host = document.createElement("div");
   host.dataset.sidebarPreview = "true";
   host.tabIndex = -1;
-  host.style.cssText = "width:360px;height:640px";
+  host.style.cssText = movePick ? "width:100vw;height:100dvh" : "width:360px;height:640px";
   document.body.append(host);
   const root = createRoot(host);
   const props = {
@@ -154,7 +155,8 @@ export async function renderDesktopSidebarPreview() {
                       data-desktop-reorderable="true"
                       tabIndex={-1}
                       sx={{
-                        height: "100%",
+                        height: movePick ? "calc(100% - 42px)" : "100%",
+                        width: movePick ? "32em" : undefined,
                         bgcolor: "var(--cb-surface-subtle)",
                         overflow: "hidden",
                       }}
@@ -165,6 +167,7 @@ export async function renderDesktopSidebarPreview() {
                         onCreate={(kind) => commands.push(`create:${kind}`)}
                       />
                     </Stack>
+                    {movePick && <DesktopStatusLine />}
                   </Box>
                 </DesktopCommandProvider>
               </DesktopWorkspaceProvider>
@@ -198,7 +201,6 @@ export async function renderDesktopSidebarPreview() {
   };
   return { host, row, commands, render, cleanup };
 }
-
 function tokenColor(name: string, property: "backgroundColor" | "color" = "color"): string {
   const el = document.createElement("span");
   el.style[property] = `var(--cb-${name})`;
@@ -207,7 +209,6 @@ function tokenColor(name: string, property: "backgroundColor" | "color" = "color
   el.remove();
   return value;
 }
-
 function near(a: number, b: number): boolean {
   return Math.abs(a - b) < 0.9;
 }

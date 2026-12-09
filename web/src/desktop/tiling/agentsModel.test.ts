@@ -302,3 +302,39 @@ test("idle children with only passive daemons are settled, not working", () => {
     assert.equal(rows[0]?.section, section);
   }
 });
+
+test("call and observed task agent rows carry their resolved Provider identity", () => {
+  const call = {
+    call_id: "review", request_id: "r", provider: "claude", purpose: "review", labels: {},
+    placement: { parent_session_id: "root", machine_id: "m", workspace_id: "w" },
+    child_session_id: "managed", state: "running" as const, created_at_ms: 1,
+    updated_at_ms: 2, input_revision: null, has_result: false, runtime_machine_id: "m",
+    provider_version: "1", cancel_requested: false, error: null,
+  };
+  const rows = projectAgents("root", [session("root")], [
+    task("call:review", { source: "call", call }), task("native"),
+  ]);
+  assert.equal(rows.find((row) => row.task?.call)?.provider, "claude");
+  assert.equal(rows.find((row) => row.task?.call)?.providerVersion, "1");
+  assert.equal(rows.find((row) => row.task?.key === "native")?.provider, "codex");
+  const withChild = projectAgents("root", [session("root"), session("managed", {
+    provider: "claude", provider_version: "2", provider_generation_digest: "digest",
+    execution_binding: { schema: 1, phase: "managed_child", parent_session_id: "root" },
+  })], [task("call:review", { source: "call", call })]);
+  assert.equal(withChild[0]?.providerVersion, "2");
+  assert.equal(withChild[0]?.providerDigest, "digest");
+});
+
+test("Agents roster follows the server-resolved parent and preserves fork labels", () => {
+  const sessions = [
+    session("old", { trashed_at_ms: 1 }),
+    session("new", { continued_from: "old" }),
+    session("child", { parent_session_id: "old", sidebar_parent_id: "new", parent_relation: "delegation" }),
+    session("fork", { forked_from: "old", sidebar_parent_id: "new" }),
+  ];
+  assert.deepEqual(projectAgents("new", sessions, []).map((row) => [row.key, row.detail]), [
+    ["session:child", "Delegation · codex"],
+    ["session:fork", "Fork · codex"],
+  ]);
+  assert.deepEqual(projectAgents("old", sessions, []), []);
+});

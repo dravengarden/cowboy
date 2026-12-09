@@ -162,7 +162,7 @@ export function Choice({
         justifyContent: "center",
         textAlign: "center",
         transition: "background-color 120ms ease, border-color 120ms ease",
-        "&:hover": { bgcolor: "action.hover", borderColor: "primary.light" },
+        "&:hover": { bgcolor: "action.hover", borderColor: "var(--cb-accent-border)" },
       }}
     >
       {children}

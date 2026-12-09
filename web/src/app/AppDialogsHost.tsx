@@ -18,6 +18,7 @@ import {
 import { scheduleDesktopEditorInsertForSession } from "../desktop/editorInsert";
 import { StableCreateDialog } from "../appSessionChrome";
 import { DeleteSessionShell } from "../DeleteSessionShell";
+import { useSessionTrashCount } from "../sessions/useSessionTrashCount";
 import { type DraftFlush } from "../documents/DraftEditor";
 import { leaveDrafts } from "../documents/navigation";
 import { WorkspaceDraftActions, type WorkspaceDraftAction } from "../documents/WorkspaceDraft";
@@ -123,12 +124,39 @@ export const SettingsController = memo(
   }),
 );
 
-// Responsive delete-session confirmation. Same split as SettingsShell —
-// Drawer anchor=bottom (iOS-style bottom sheet with drag handle) on phones
-// and portrait iPad; centred Dialog on desktop and landscape iPad. Replaces
-// the browser `window.confirm` which is unstyled, blocks input, and can't
-// adapt its layout per viewport.
-/** Report a Trash move with Undo, or why it was refused. */
+/** Subscribe only while the responsive session Trash confirmation is open. */
+function PendingDeleteDialog({
+  pendingDelete,
+  setPendingDelete,
+}: {
+  pendingDelete: SessionMeta;
+  setPendingDelete: (session: SessionMeta | null) => void;
+}) {
+  const descendantCount = useSessionTrashCount(pendingDelete.id);
+  return (
+    <DeleteSessionShell
+      session={pendingDelete}
+      descendantCount={descendantCount}
+      onClose={() => setPendingDelete(null)}
+      onStopAndTrash={() => {
+        const target = pendingDelete;
+        movedToTrash(
+          target,
+          target.status === "busy" ? stopAndTrashSession(target.id) : trashItems({ sessions: [target.id] }),
+          {
+            descendantCount,
+            onPinnedRefusal: () => setPendingDelete(sessionForPermanentDeleteFallback(target)),
+          },
+        );
+        setPendingDelete(null);
+      }}
+      onDeletePermanently={() => {
+        void deleteSession(pendingDelete.id);
+        setPendingDelete(null);
+      }}
+    />
+  );
+}
 
 export function RenameSessionShell({
   session,
@@ -519,30 +547,7 @@ export function AppDialogsHost(props: AppDialogsHostProps): React.JSX.Element {
         }}
       />
       {pendingDelete && (
-        <DeleteSessionShell
-          session={pendingDelete}
-          onClose={(): void => setPendingDelete(null)}
-          onStopAndTrash={(): void => {
-            if (pendingDelete) {
-              const target = pendingDelete;
-              movedToTrash(
-                target,
-                target.status === "busy"
-                  ? stopAndTrashSession(target.id)
-                  : trashItems({ sessions: [target.id] }),
-                {
-                  onPinnedRefusal: () =>
-                    setPendingDelete(sessionForPermanentDeleteFallback(target)),
-                },
-              );
-            }
-            setPendingDelete(null);
-          }}
-          onDeletePermanently={(): void => {
-            if (pendingDelete) void deleteSession(pendingDelete.id);
-            setPendingDelete(null);
-          }}
-        />
+        <PendingDeleteDialog pendingDelete={pendingDelete} setPendingDelete={setPendingDelete} />
       )}
       {/* Folder sheets opened from inside the Sessions list mount here,
                 beside the session shells: outside the Mobile drawer layer and

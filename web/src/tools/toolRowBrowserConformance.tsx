@@ -106,7 +106,8 @@ const calls = [
     "other",
     "Lookup",
     { query: "MCP tool result", limit: 5 },
-    { hits: Array(5).fill(1) },
+    undefined,
+    "interrupted",
   ),
   call(
     11,
@@ -127,6 +128,64 @@ const calls = [
     "in_progress",
   ),
 ];
+
+// Check actual row paint, including the perimeter at every edge, rather
+// than only the standalone toolBreath style object.
+function verifyAdverseRows(scroller: HTMLElement) {
+  const check = (condition: unknown, message: string) => {
+    if (!condition) throw new Error(message);
+  };
+  const probe = document.createElement("span");
+  scroller.append(probe);
+  const color = (token: string) => {
+    probe.style.color = `var(--cb-status-${token})`;
+    return getComputedStyle(probe).color;
+  };
+  try {
+    for (const [status, tone, glyph] of [
+      ["failed", "error", "ErrorRounded"],
+      ["interrupted", "warning", "WarningRounded"],
+    ] as const) {
+      const row = scroller.querySelector<HTMLElement>(`[data-tool-status="${status}"]`)!;
+      check(row, `missing ${status} row in run`);
+      const style = getComputedStyle(row);
+      check(style.backgroundColor === color(`${tone}-bg`), `${status} row lost semantic tint`);
+      for (const side of ["Top", "Right", "Bottom", "Left"] as const) {
+        check(
+          style[`border${side}Width`] === "1px" &&
+            style[`border${side}Color`] === color(`${tone}-border`),
+          `${status} row lost ${side} perimeter`,
+        );
+      }
+      const icon = row.querySelector(`[data-tool-status-glyph="${status}"]`)!;
+      check(icon?.getAttribute("data-testid") === `${glyph}Icon`, `${status} glyph is not filled`);
+      check(
+        getComputedStyle(icon).color === color(`${tone}-fg`),
+        `${status} glyph lost semantic ink`,
+      );
+      check(
+        getComputedStyle(row.querySelector("[data-tool-args]")!).color === color(`${tone}-fg`),
+        `${status} summary lost semantic ink`,
+      );
+    }
+    const error = scroller.querySelector("[data-tool-error]")!;
+    check(
+      getComputedStyle(error).color === color("error-fg"),
+      "failed diagnostic lost semantic ink",
+    );
+    for (const row of scroller.querySelectorAll<HTMLElement>(
+      '[data-tool-status="completed"], [data-tool-status="in_progress"]',
+    )) {
+      const style = getComputedStyle(row);
+      check(
+        style.borderTopWidth === "1px" && style.borderTopColor === "rgba(0, 0, 0, 0)",
+        "neutral or running row must reserve the same invisible perimeter",
+      );
+    }
+  } finally {
+    probe.remove();
+  }
+}
 
 export function mountToolDensityFixture() {
   const host = document.createElement("div");
@@ -211,6 +270,7 @@ export function mountToolDensityFixture() {
       statusRight.every((right) => Math.abs(right - statusRight[0]!) < 1),
       "status slots do not align",
     );
+    verifyAdverseRows(scroller);
     const error = rows.find((row) => row.dataset.key === "11")!.querySelector("[data-tool-error]")!;
     check(
       error.textContent?.includes("missing workspace dependency"),
@@ -221,6 +281,14 @@ export function mountToolDensityFixture() {
     check(
       desktop ? Math.abs(readHeight - (30 * rootPx) / 10.4) < 2 : readHeight >= 44,
       `unexpected row height ${readHeight}`,
+    );
+    const interruptedHeight = rows
+      .find((row) => row.dataset.key === "10")!
+      .querySelector("[data-tool-status]")!
+      .getBoundingClientRect().height;
+    check(
+      Math.abs(interruptedHeight - readHeight) < 1,
+      "interrupted perimeter changed ordinary row height",
     );
     check(
       read.querySelector("[data-tool-result]")?.textContent === "50 lines",

@@ -35,7 +35,7 @@ import { transcriptLifecycleLabel } from "./transcriptLoadingPresentation";
 import { useReliableTouchTap } from "./useReliableTouchTap";
 import { toolIcon } from "./ToolDetailsBrowser";
 import { ToolStatusSlot } from "./ToolStatusSlot";
-import { toolBreathSx, toolCardIconColor, toolCardStatusSx } from "./toolBreath";
+import { toolAdverseTone, toolBreathSx, toolCardIconColor, toolCardStatusSx } from "./toolBreath";
 
 export { shimmer } from "./transcript/TranscriptBubbleViews";
 
@@ -125,15 +125,21 @@ export function toolStatusTone(
 // that need a frame.
 const RELATIVE_STYLE: React.CSSProperties = { position: "relative" };
 const TOOL_ELLIPSIS_SX = { minWidth: 0, overflow: "hidden", whiteSpace: "nowrap", textOverflow: "ellipsis" } as const;
+// Reserve T7's physical perimeter in every row, without changing T9's
+// measured padding or minimum hit area at any root font size.
+const TOOL_HEADER_PADDING_SX = {
+  px: `calc(${uiSize(8)} - 1px)`,
+  py: `calc(${uiSize(3)} - 1px)`,
+} as const;
 const TOOL_ROW_GRID = {
   display: "grid", alignItems: "center", columnGap: uiSize(7), rowGap: 0,
-  px: uiSize(8), py: uiSize(3), position: "relative", zIndex: 1,
+  ...TOOL_HEADER_PADDING_SX, position: "relative", zIndex: 1,
   fontFamily: UI_FONT_FAMILY.ui, fontSize: UI_TYPE.base, minWidth: 0,
 } as const;
 const TOOL_DESKTOP_GRID = {
   gridTemplateColumns: `${UI_ICON.md} minmax(0, max-content) minmax(0, 1fr) minmax(0, max-content) 1.05em 1.125em`,
   gridTemplateAreas: '"icon title args result status arrow" "error error error error error error"',
-  minHeight: uiSize(30),
+  minHeight: `calc(${uiSize(30)} - 2px)`,
   gridTemplateRows: "minmax(0, 1fr) auto",
   "& [data-tool-result]": { maxWidth: uiSize(170) },
   "@container tool-row (max-width: 40rem)": {
@@ -145,7 +151,7 @@ const TOOL_DESKTOP_GRID = {
 const TOOL_MOBILE_GRID = {
   gridTemplateColumns: `${UI_ICON.md} minmax(0, 1fr) minmax(0, max-content) 1.05em 1.125em`,
   gridTemplateAreas: '"icon title title status arrow" "args args result result arrow" "error error error error error"',
-  minHeight: 44,
+  minHeight: 42,
   "& [data-tool-result]": { maxWidth: uiSize(110) },
 } as const;
 const TOOL_ARGS_SX = { gridArea: "args", minWidth: 0, color: "text.secondary", fontFamily: UI_FONT_FAMILY.mono, fontSize: UI_TYPE.xs } as const;
@@ -323,11 +329,21 @@ export function ToolRunCard({ children }: { children: React.ReactNode }): React.
   return (
     <Paper elevation={0} data-transcript-tool-run sx={(theme) => ({
       ...toolCardStatusSx("completed", theme),
+      // The perimeter belongs to the individual rows, not the run's wrapper.
+      border: "none",
       // No outer margin: the history recycler sums each measured row.
       // Adjacent prose/notice wrappers already supply inter-item clearance.
       display: "flex", flexDirection: "column-reverse", overflow: "hidden",
       borderRadius: uiSize(UI_RADIUS.control),
       "& > * + *": { borderBottom: UI_BORDER.subtle },
+      "& > :first-child > [data-tool-status]": {
+        borderBottomLeftRadius: uiSize(UI_RADIUS.control),
+        borderBottomRightRadius: uiSize(UI_RADIUS.control),
+      },
+      "& > :last-child > [data-tool-status]": {
+        borderTopLeftRadius: uiSize(UI_RADIUS.control),
+        borderTopRightRadius: uiSize(UI_RADIUS.control),
+      },
     })}>{children}</Paper>
   );
 }
@@ -355,6 +371,7 @@ export function ToolCard({
   const openTap = useReliableTouchTap<HTMLDivElement>(openDetail);
   const running = item.status === "in_progress" || item.status === "pending";
   const statusLabel = toolStatusLabel(item.status);
+  const adverse = toolAdverseTone(item.status);
   const dockTooltip = useCallback(() => (
     <EntityTooltipWidget title={summary.title} rows={[
       { label: "Status", value: statusLabel },
@@ -394,7 +411,7 @@ export function ToolCard({
           {toolIcon(summary.mcp ? "mcp" : item.toolKind, true)}
         </Box>
         <Box data-tool-title sx={{ ...TOOL_ELLIPSIS_SX, gridArea: "title", fontWeight: UI_WEIGHT.medium, maxWidth: desktop ? `min(${uiSize(220)}, 45cqw)` : undefined }}>{summary.title}</Box>
-        <Box sx={TOOL_ARGS_SX} data-tool-args>
+        <Box sx={{ ...TOOL_ARGS_SX, ...(adverse && { color: tokenVar(`status.${adverse}.fg`) }) }} data-tool-args>
           {summary.shell
             ? <ShellCommandPreview command={summary.shell} maxLines={desktop ? 2 : 3} fontSize={UI_TYPE.xs} />
             : <Box sx={{ display: "flex", minWidth: 0, whiteSpace: "nowrap", overflow: "hidden" }}>
@@ -406,10 +423,10 @@ export function ToolCard({
                 <Box component="span" sx={{ ...TOOL_ELLIPSIS_SX, ...(summary.path && { flexShrink: 0, maxWidth: "35%" }) }}>{summary.args}</Box>
               </Box>}
         </Box>
-        <Box data-tool-result sx={{ ...TOOL_ELLIPSIS_SX, gridArea: "result", fontSize: UI_TYPE.xs, color: item.status === "failed" || summary.result.startsWith("rejected") ? tokens.tones.error.fg : "text.secondary" }}>{summary.result}</Box>
+        <Box data-tool-result sx={{ ...TOOL_ELLIPSIS_SX, gridArea: "result", fontSize: UI_TYPE.xs, color: adverse ? tokenVar(`status.${adverse}.fg`) : summary.result.startsWith("rejected") ? tokenVar("status.error.fg") : "text.secondary" }}>{summary.result}</Box>
         <Box sx={{ gridArea: "status", display: "inline-flex" }}><ToolStatusSlot status={item.status} desktop={desktop} /></Box>
         {hasDetail && <Box sx={{ gridArea: "arrow", display: "inline-flex" }}><ExpandMore sx={running ? TOOL_CHEVRON_ACTIVE_SX : TOOL_CHEVRON_SX} /></Box>}
-        {summary.error && <Box data-tool-error sx={{ ...TOOL_ELLIPSIS_SX, gridArea: "error", fontSize: UI_TYPE.xs, color: tokens.tones.error.fg }}>{summary.error}</Box>}
+        {summary.error && <Box data-tool-error sx={{ ...TOOL_ELLIPSIS_SX, gridArea: "error", fontSize: UI_TYPE.xs, color: tokenVar("status.error.fg") }}>{summary.error}</Box>}
       </Box>
       {desktop && hasDetail && (
         <ContextDock

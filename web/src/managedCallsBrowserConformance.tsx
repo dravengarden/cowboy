@@ -8,6 +8,7 @@ import { SurfaceProvider } from "./surface/SurfaceProfile";
 import { ManagedChildNotice } from "./managedCalls/ManagedChildNotice";
 import { CallConversation, CallDetailView, CallHeader } from "./managedCalls/CallDetailViews";
 import { CallCleanup } from "./CallCleanup";
+import { DesktopCallCleanup } from "./desktop/attention/DesktopCallCleanup";
 import { callConversationId } from "./managedCalls";
 import { CallTranscript } from "./CallTranscript";
 import { getActiveSessionId, setActiveSessionId } from "./controlPlane";
@@ -205,6 +206,66 @@ function summary(
   };
 }
 
+/** The real detail/reader headers must keep their lifecycle slot and row
+ * geometry while the state changes, including when verdict data arrives. */
+function checkDesktopCallChrome(
+  render: (node: React.ReactNode) => void,
+  call: ManagedCallSummary,
+) {
+  const states = [
+    ["running", "Running", "running"],
+    ["running", "Stopping", "running", { cancel_requested: true }],
+    ["queued", "Queued", "waiting"],
+    ["starting", "Starting", "running"],
+    ["waiting_input", "Needs input", "interrupted"],
+    ["stopping", "Stopping", "running"],
+    ["completed", "Done", "done"],
+    ["completed", "Reused", "done", { reused_from: "previous-call" }],
+    ["failed", "Failed", "failed"],
+    ["cancelled", "Cancelled", "interrupted"],
+  ] as const;
+  let expectedGeometry: string | undefined;
+  for (const [state, label, glyph, extra] of states) {
+    const next: ManagedCallSummary = {
+      ...call,
+      state,
+      ...extra,
+      ...(state === "completed" ? { verdict: "needs-attention", finding_count: 2 } : {}),
+    };
+    render(
+      <>
+        <Box sx={{ height: 130, display: "flex" }}>
+          <CallConversation call={next} desktop />
+        </Box>
+        <CallDetailView parent="parent" call={next} desktop
+          prefetched={{ detail: null, error: null }} />
+      </>,
+    );
+    const geometry = ["[data-call-conversation-header]", "[data-call-detail-header]"].map((selector) => {
+      const header = document.querySelector<HTMLElement>(selector)!;
+      const status = header.querySelector<HTMLElement>("[data-ui-status-glyph]")!;
+      check(status?.dataset.uiStatusGlyph === glyph && status.getAttribute("aria-label") === label,
+        `desktop call header must name ${label} using ${glyph}`);
+      check(!header.textContent?.includes(label), "lifecycle must not be rendered as a word pill");
+      check(!!status.querySelector("[data-mobile-css-animation]") === (glyph === "running"),
+        "only live moving states animate");
+      const rect = status.getBoundingClientRect();
+      const bounds = header.getBoundingClientRect();
+      return [bounds.height, rect.width, rect.height, rect.x - bounds.x, rect.y - bounds.y];
+    });
+    const elapsed = document.querySelector<HTMLElement>("[data-call-conversation-header] [data-ui-micro-badge-id='call-elapsed']");
+    check(elapsed, "elapsed time badge is present");
+    check(elapsed.textContent?.trim(), "elapsed time stays visible as a compact data badge");
+    const serialized = JSON.stringify([geometry, elapsed.getBoundingClientRect().x]);
+    expectedGeometry ??= serialized;
+    check(serialized === expectedGeometry, `lifecycle changed header geometry: ${state}`);
+    if (state === "completed") {
+      check(document.querySelector("[data-call-conversation-header]")?.textContent?.includes("2 findings"),
+        "completed calls retain review outcome data next to the glyph");
+    }
+  }
+}
+
 const findingsResult = {
   text: "{}",
   truncated: false,
@@ -243,7 +304,10 @@ const findingsResult = {
   },
 };
 
-export async function runManagedCallsBrowserConformance(observe?: (state: string) => Promise<void>): Promise<string[]> {
+export async function runManagedCallsBrowserConformance(
+  observe?: (state: string) => Promise<void>,
+  presentationOnly = false,
+): Promise<string[]> {
   const supervision = superagentBrowserFixture();
   bindProductSyncPrincipal("call-account-fixture");
   const originalFetch = globalThis.fetch;
@@ -519,6 +583,7 @@ export async function runManagedCallsBrowserConformance(observe?: (state: string
       }),
     ];
     const [running, completed, failed] = calls as [ManagedCallSummary, ManagedCallSummary, ManagedCallSummary];
+    checkDesktopCallChrome(render, running);
     render(<Box sx={{display: "flex", height: 700}}>
       <CallConversation call={completed} desktop />
       <Box sx={{width: 280, overflowY: "auto"}}><CallDetailView parent="parent" call={completed} desktop /></Box>
@@ -583,11 +648,17 @@ export async function runManagedCallsBrowserConformance(observe?: (state: string
     await until(() => text().includes("can be duplicated"), "child messages missing");
     render(<CallDetailView parent="parent" call={completed} desktop={false} />);
     await until(() => text().includes("Retry duplicates the charge"), "mobile detail result missing");
-    check(text().includes("gpt-6-astra · max") && text().includes("Finished") && text().includes("Ample quota"), "details show model, effort, finish and choice reason");
+    check(text().includes("Model / effortAstra · max") && text().includes("Finished") && text().includes("Ample quota"), "details show model, effort, finish and choice reason");
     check(text().includes(`Browser time zone${Intl.DateTimeFormat().resolvedOptions().timeZone}`), "browser time zone shown");
     tests.push("mobile-header-conversation-and-details");
-    render(<CallCleanup parent="parent" calls={calls} onChange={() => undefined} />);
-    button("Clear ended calls…")!.click();
+    render(<DesktopCallCleanup parent="parent" calls={[running]} onChange={() => undefined} />);
+    check(button("Clear ended calls…")?.disabled, "cleanup is disabled without ended calls");
+    render(<DesktopCallCleanup parent="parent" calls={calls} onChange={() => undefined} />);
+    const clearAction = button("Clear ended calls…")!;
+    check(clearAction.hasAttribute("data-ui-chrome-action") &&
+      clearAction.querySelector("[data-ui-opens]") && !clearAction.querySelector("[data-ui-keycap]"),
+      "desktop cleanup uses ChromeAction with an opens chevron and no invented keycap");
+    clearAction.click();
     await until(() => button("Clear 2"), "cleanup includes both terminal calls");
     check(dismissed.size === 0, "cleanup waits for confirmation");
     button("Clear 2")!.click();
@@ -595,7 +666,18 @@ export async function runManagedCallsBrowserConformance(observe?: (state: string
     check(dismissed.has("call-tests") && dismissed.has("call-correctness"), "selected ended calls cleared");
     button("Undo")!.click();
     await until(() => dismissed.size === 0 ? true : null, "undo restores cleared calls");
+    render(<CallCleanup parent="parent" calls={calls} onChange={() => undefined} />);
+    button("Clear ended calls…")!.click();
+    await until(() => button("Clear 2"), "mobile cleanup still includes both terminal calls");
+    button("Clear 2")!.click();
+    await until(() => button("Undo"), "mobile cleanup must offer undo");
+    button("Undo")!.click();
+    await until(() => dismissed.size === 0 ? true : null, "mobile undo restores cleared calls");
     tests.push("terminal-call-cleanup-is-confirmed-and-reversible");
+    // Allow this focused UI acceptance lane to run without the independent
+    // settings and approval fixtures. The ordinary managed-calls suite still
+    // runs every assertion below by default.
+    if (presentationOnly) return tests;
     root.unmount();
     root = createRoot(container);
     render(<ManagedChildNotice parent="parent" child="child-call-security" />);
@@ -939,6 +1021,7 @@ export async function runManagedCallsBrowserConformance(observe?: (state: string
 export async function renderManagedCallsPreview(
   surface: "desktop" | "mobile",
   _railOnly = false,
+  desktopChromeOnly = false,
 ): Promise<void> {
   bindProductSyncPrincipal("call-account-fixture");
   const calls = [
@@ -994,7 +1077,7 @@ export async function renderManagedCallsPreview(
   resetProviderCatalog();
   const container = document.createElement("div");
   container.style.cssText = surface === "desktop"
-    ? "width: 520px; margin: 16px;"
+    ? desktopChromeOnly ? "width: min(860px, calc(100vw - 32px)); margin: 16px;" : "width: 520px; margin: 16px;"
     : "position: fixed; left: 0; right: 0; bottom: 0; padding: 8px;";
   document.body.append(container);
   const root = createRoot(container);
@@ -1003,33 +1086,48 @@ export async function renderManagedCallsPreview(
       <BrowserProductTheme>
         <SurfaceProvider>
           <CssBaseline />
-          <CallApprovalOverlay
-            sessionId="parent"
-            approval={{
-              schema: 1,
-              caller: "claude-code",
-              reason: "calls_disabled",
-              requests: 2,
-              agents: ["codex"],
-              items: [
-                {
-                  agent: "codex",
-                  purpose: "review",
-                  summary: "aspect=security group=T-42 round=1",
-                },
-                {
-                  agent: "codex",
-                  purpose: "design_review",
-                  summary: "aspect=spec group=T-42 round=1",
-                },
-              ],
-              ttl_ms: 15_000,
-            }}
-          />
-          <Box sx={{ height: 8 }} />
-          <CallHeader call={calls[1]!} />
-          <CallConversation call={calls[1]!} desktop={surface === "desktop"} />
-          <CallDetailView parent="parent" call={calls[1]!} desktop={surface === "desktop"} />
+          {desktopChromeOnly ? (
+            <Box sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
+              <DesktopCallCleanup parent="parent" calls={calls} onChange={() => undefined} />
+              <Box sx={{ height: 160, display: "flex", overflow: "hidden", border: 1, borderColor: "divider" }}>
+                <CallConversation call={calls[0]!} desktop onDetails={() => undefined} />
+              </Box>
+              <Box sx={{ height: 160, display: "flex", overflow: "hidden", border: 1, borderColor: "divider" }}>
+                <CallConversation call={calls[1]!} desktop onDetails={() => undefined} />
+              </Box>
+              <CallDetailView parent="parent" call={calls[1]!} desktop />
+            </Box>
+          ) : (
+            <>
+              <CallApprovalOverlay
+                sessionId="parent"
+                approval={{
+                  schema: 1,
+                  caller: "claude-code",
+                  reason: "calls_disabled",
+                  requests: 2,
+                  agents: ["codex"],
+                  items: [
+                    {
+                      agent: "codex",
+                      purpose: "review",
+                      summary: "aspect=security group=T-42 round=1",
+                    },
+                    {
+                      agent: "codex",
+                      purpose: "design_review",
+                      summary: "aspect=spec group=T-42 round=1",
+                    },
+                  ],
+                  ttl_ms: 15_000,
+                }}
+              />
+              <Box sx={{ height: 8 }} />
+              <CallHeader call={calls[1]!} />
+              <CallConversation call={calls[1]!} desktop={surface === "desktop"} />
+              <CallDetailView parent="parent" call={calls[1]!} desktop={surface === "desktop"} />
+            </>
+          )}
         </SurfaceProvider>
       </BrowserProductTheme>,
     )

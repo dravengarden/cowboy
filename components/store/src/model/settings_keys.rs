@@ -65,6 +65,8 @@ pub const SESSION_CONTEXT_PREFIX: &str = "session_context:";
 /// The prompt that carries a session's linked context; the session id follows.
 pub const SESSION_CONTEXT_CARRIER_PREFIX: &str = "session_context_carrier:";
 /// The session a continuation was created from; the destination id follows.
+/// Retained on purge: an ID-only link can connect surviving continuations
+/// through a deleted intermediate (like the retained lineage edges).
 pub const SESSION_CONTINUED_FROM_PREFIX: &str = "session_continued_from:";
 /// A handed-off source the user chose to keep working in; the source id follows.
 pub const SESSION_HANDOFF_RESUMED_PREFIX: &str = "session_handoff_resumed:";
@@ -88,6 +90,9 @@ pub const SESSION_CREATED_BY_PREFIX: &str = "session_created_by:";
 pub const DELEGATION_TASK_PREFIX: &str = "delegation_task:";
 /// Owner's presentation-only sidebar detach preference; the session id follows.
 pub const SESSION_SIDEBAR_DETACHED_PREFIX: &str = "session_sidebar_detached:";
+/// Explicit cascade Trash membership for a trashed ordinary descendant; the
+/// child id follows. The value names its root and Trash epoch.
+pub const SESSION_TRASHED_WITH_PREFIX: &str = "session_trashed_with:";
 /// Exclusive event sequence through which a failed launch observed no turn.
 pub const SESSION_STARTUP_HISTORY_PREFIX: &str = "session_startup_history:";
 /// Initial peer failure notice to check before retiring an unused child.
@@ -166,6 +171,7 @@ pub fn session_setting_id(key: &str) -> Option<&str> {
         .iter()
         .copied()
         .chain([
+            SESSION_CONTINUED_FROM_PREFIX,
             SESSION_PROVIDER_AUTO_UPDATE_PREFIX,
             SESSION_CONTEXT_ROLLOVER_PREFIX,
             SESSION_TOOLS_PREFIX,
@@ -191,7 +197,6 @@ pub const SESSION_STATE_PREFIXES: &[&str] = &[
     SESSION_UNCERTAIN_EFFECT_ACK_PREFIX,
     SESSION_CONTEXT_PREFIX,
     SESSION_CONTEXT_CARRIER_PREFIX,
-    SESSION_CONTINUED_FROM_PREFIX,
     SESSION_HANDOFF_RESUMED_PREFIX,
     SESSION_FORK_PREFIX,
     SESSION_CLEARED_NATIVE_PREFIX,
@@ -200,6 +205,7 @@ pub const SESSION_STATE_PREFIXES: &[&str] = &[
     SESSION_CREATED_BY_PREFIX,
     DELEGATION_TASK_PREFIX,
     SESSION_SIDEBAR_DETACHED_PREFIX,
+    SESSION_TRASHED_WITH_PREFIX,
     SESSION_STARTUP_HISTORY_PREFIX,
     SESSION_STARTUP_CLEANUP_PREFIX,
     SESSION_TURN_GRANTS_PREFIX,
@@ -255,6 +261,7 @@ pub fn is_persisted_setting_key(key: &str) -> bool {
             SESSION_CREATED_BY_PREFIX,
             DELEGATION_TASK_PREFIX,
             SESSION_SIDEBAR_DETACHED_PREFIX,
+            SESSION_TRASHED_WITH_PREFIX,
             SESSION_STARTUP_HISTORY_PREFIX,
             SESSION_STARTUP_CLEANUP_PREFIX,
             SESSION_TURN_GRANTS_PREFIX,
@@ -324,6 +331,7 @@ pub fn examples() -> Vec<String> {
         format!("{SESSION_CREATED_BY_PREFIX}sess-1"),
         format!("{DELEGATION_TASK_PREFIX}sess-1"),
         format!("{SESSION_SIDEBAR_DETACHED_PREFIX}sess-1"),
+        format!("{SESSION_TRASHED_WITH_PREFIX}sess-1"),
         format!("{SESSION_STARTUP_HISTORY_PREFIX}sess-1"),
         format!("{SESSION_STARTUP_CLEANUP_PREFIX}sess-1"),
         format!("{SESSION_TURN_GRANTS_PREFIX}sess-1"),
@@ -370,6 +378,7 @@ mod tests {
             SESSION_CREATED_BY_PREFIX,
             DELEGATION_TASK_PREFIX,
             SESSION_SIDEBAR_DETACHED_PREFIX,
+            SESSION_TRASHED_WITH_PREFIX,
             SESSION_STARTUP_HISTORY_PREFIX,
             SESSION_STARTUP_CLEANUP_PREFIX,
             SESSION_TURN_GRANTS_PREFIX,

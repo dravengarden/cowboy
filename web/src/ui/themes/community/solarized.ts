@@ -62,7 +62,7 @@ export const SOLARIZED_DARK: ThemeDefinition = {
     warning: "#b58900",
     // adjusted from #dc322f for 3:1 on panel
     error: "#e33935",
-    thought: "#2aa198", // Solarized cyan
+    thought: "#3e75a1", // muted accent-family reasoning hue
     syntax: {
       // adjusted from #586e75 for 3:1 on canvas
       comment: "#5e747b",
@@ -117,7 +117,7 @@ export const SOLARIZED_LIGHT: ThemeDefinition = {
     // adjusted from #b58900 for 3:1 on panel
     warning: "#a67f15",
     error: "#dc322f",
-    thought: "#2aa198", // Solarized cyan
+    thought: "#3e75a1", // muted accent-family reasoning hue
     syntax: {
       // adjusted from #93a1a1 for 3:1 on canvas
       comment: "#839191",

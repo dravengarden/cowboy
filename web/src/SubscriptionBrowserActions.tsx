@@ -47,7 +47,7 @@ export function SubscriptionBrowserActions({
       {shared && (
         <Typography
           variant="caption"
-          color="secondary.main"
+          color="var(--cb-accent-fg)"
           data-browser-shared={shared.label}
           sx={{ alignSelf: "center" }}
         >

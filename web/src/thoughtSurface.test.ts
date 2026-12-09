@@ -33,8 +33,8 @@ test("thought cards stay borderless with the theme-owned thought tint and bottom
 
       assertEquals(active["border"], "none");
       assertEquals(settled["border"], "none");
-      assert(String(active["bgcolor"]).includes("var(--cb-thought-solid)"));
-      assert(String(settled["bgcolor"]).includes("var(--cb-thought-solid)"));
+      assertEquals(active["bgcolor"], "var(--cb-thought-streamingBg)");
+      assertEquals(settled["bgcolor"], "var(--cb-thought-settledBg)");
       for (const surface of [active, settled])
         assertEquals(JSON.stringify(surface).includes("status-info"), false);
       assert(String(active["boxShadow"]).includes("var(--cb-thought-solid)"));

@@ -6,6 +6,8 @@ import {
   type DesktopTabs,
   DESKTOP_TAB_LIMIT,
   desktopTabAfterClose,
+  desktopRootKey,
+  normalizeDesktopTabs,
   desktopTabStep,
   desktopTabsToClose,
   keepDesktopTab,
@@ -229,4 +231,18 @@ test("the cap does not discard pins or the current item when no idle victim is a
   assert(opened.tabs.some((tab) => tab.key === "cap-0" && tab.pinned));
   assert(opened.tabs.some((tab) => tab.key === "cap-1"));
   assert(!opened.tabs.some((tab) => tab.key === "cap-3"));
+});
+
+test("root tab migration resolves chains and retains root slot, child's pin and closed roots", () => {
+  const parents = new Map([["child", "root"], ["grandchild", "child"], ["orphan-child", "other-root"]]);
+  const state = kept("before", "grandchild", "middle", "root", "after", "orphan-child");
+  const migrated = normalizeDesktopTabs({ ...state, closed: ["grandchild", "child", "detached"] }, parents);
+  assertEquals(keys(migrated), "before middle root after other-root");
+  assertEquals(migrated.closed, ["root", "detached"]);
+  assertStrictEquals(normalizeDesktopTabs(migrated, parents), migrated);
+  const pinned = normalizeDesktopTabs(toggleDesktopTabPin(state, "grandchild"), parents);
+  assertEquals(keys(pinned), "^root before middle after other-root");
+  assertEquals(desktopRootKey("detached", parents), "detached");
+  assertEquals(desktopRootKey("draft:child", parents), "draft:child");
+  assertEquals(desktopRootKey("grandchild", parents), "root");
 });

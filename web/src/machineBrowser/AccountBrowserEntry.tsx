@@ -75,7 +75,7 @@ export function AccountBrowserEntry({
         )}
       </Stack>
       {shared && (
-        <Typography variant="caption" color="secondary.main" data-browser-shared={shared.label}>
+        <Typography variant="caption" color="var(--cb-accent-fg)" data-browser-shared={shared.label}>
           {sharedCardLabel(shared)}
         </Typography>
       )}

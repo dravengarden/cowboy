@@ -4,6 +4,7 @@ import { type PendingPermission, pendingPermissions } from "../../deriveTailSele
 import { elicitationOf, hasElicitationPayload } from "../../elicitation";
 import type { DelegatedInput } from "../../delegation/delegatedInputsModel";
 import type { Envelope, SessionMeta } from "../../protocol";
+import { sidebarParentId } from "../../sessions/sessionChildGroups";
 import {
   type ApprovalRisk,
   classifyApprovalRisk,
@@ -65,8 +66,8 @@ export function attentionOwner(
   task?: string,
 ): AttentionOwner {
   const label = session?.title || task || sessionId;
-  const parentId = session?.parent_session_id ?? session?.forked_from ?? parent?.id;
-  const parentLabel = parent?.title || parentId;
+  const parentId = sidebarParentId(session) ?? parent?.id;
+  const parentLabel = (parent?.id === parentId ? parent?.title : undefined) || parentId;
   return {
     sessionId,
     sessionLabel: label,

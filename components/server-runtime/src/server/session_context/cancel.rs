@@ -184,18 +184,13 @@ async fn take_back(
     state
         .hub
         .commit_cancel_handoff_memory(&id, &cmid, target_key, target_value, cancel_guard);
-    let note = super::super::session_trash::trash(
-        &state,
-        &auth.principal,
-        &[],
-        std::slice::from_ref(&id),
-    )
-    .await
-    .err()
-    .map(|reason| {
-        tracing::info!(session = %id, %reason, "cancelled continuation stayed out of Trash");
-        format!("The new session stayed open: {reason}")
-    });
+    let note = super::super::session_trash::retire(&state, &auth.principal, &id)
+        .await
+        .err()
+        .map(|reason| {
+            tracing::info!(session = %id, %reason, "cancelled continuation stayed out of Trash");
+            format!("The new session stayed open: {reason}")
+        });
     if note.is_none() {
         release_launching_worker(&state, &id);
     }

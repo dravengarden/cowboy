@@ -15,6 +15,13 @@ import { DesktopCommandHost } from "../commands/DesktopCommandHost";
 import { DesktopPromptWorkbench } from "../DesktopPromptWorkbench";
 import { getVimSetting, setVimSetting } from "../../vimSetting";
 import { isMac } from "../../platform";
+import { NonMainPromptConfirmation } from "./NonMainPromptConfirmation";
+import { requestPromptDelivery, usePromptDestination } from "./nonMainSend";
+import { DesktopStageContext } from "../tiling/stageContext";
+import type { DesktopStageController } from "../tiling/useDesktopStageController";
+import { DesktopPromptTargetMenu } from "../tiling/DesktopStageMenus";
+import { PromptChip } from "./PromptChip";
+import type { SessionMeta } from "../../protocol";
 import type { QueuedMessage } from "../../store/types";
 
 // Headless Chromium does not guarantee fine-pointer media queries.
@@ -503,6 +510,211 @@ async function checkPendingDrillDown(
 
 /** Exercise the real unified CM6 Workbench. Queue sends in this fixture
  * commit unchanged edits while a turn is busy; no live message is sent. */
+function ConfirmationFixture({ calls }: { calls: string[] }) {
+  const destination = usePromptDestination();
+  return (
+    <PromptChip
+      spec={{
+        id: "send",
+        icon: null,
+        label: "Send",
+        dropdown: true,
+        shortcut: "Mod+Enter",
+        onClick: () =>
+          requestPromptDelivery(destination, {
+            sessionId: "worker",
+            text: "First line\nSecond line\nNot previewed",
+            attachmentCount: 1,
+            mode: "Next checkpoint",
+            send: () => calls.push("worker"),
+            sendMain: () => calls.push("main"),
+            cancel: () => calls.push("cancel"),
+          }),
+      }}
+    />
+  );
+}
+
+async function checkConfirmationScale(dialog: HTMLElement) {
+  const root = document.documentElement;
+  const previous = root.style.getPropertyValue("font-size");
+  const priority = root.style.getPropertyPriority("font-size");
+  try {
+    for (const scale of [10.4, 15.6]) {
+      root.style.setProperty("font-size", `${scale}px`, "important");
+      await tick();
+      const bounds = dialog.getBoundingClientRect();
+      assert(
+        bounds.width <= innerWidth && bounds.height <= innerHeight,
+        "Confirmation stays inside viewport",
+      );
+      assert(dialog.scrollWidth <= dialog.clientWidth + 1, "No horizontal modal overflow");
+      const capture = (
+        window as Window & { capturePromptConfirmation?: (scale: number) => Promise<void> }
+      ).capturePromptConfirmation;
+      await capture?.(scale);
+    }
+  } finally {
+    if (previous) root.style.setProperty("font-size", previous, priority);
+    else root.style.removeProperty("font-size");
+  }
+}
+
+async function checkNonMainConfirmation(root: ReturnType<typeof createRoot>) {
+  const main: SessionMeta = {
+    id: "main",
+    title: "Root task",
+    provider: "codex",
+    cwd: "/",
+    status: "running",
+  };
+  const worker: SessionMeta = {
+    ...main,
+    id: "worker",
+    title: "T1",
+    provider: "claude",
+    status: "busy",
+  };
+  const calls: string[] = [];
+  const sessions = new Map([
+    [main.id, main],
+    [worker.id, worker],
+  ]);
+  const stage = {
+    root: main,
+    sessions,
+    menu: null,
+    setMenu: noop,
+    prompt: {
+      state: { pinned: true, target: { sessionId: worker.id, paneId: 1 } },
+      targets: [
+        { sessionId: main.id, paneId: 2 },
+        { sessionId: worker.id, paneId: 1 },
+      ],
+      select: noop,
+      togglePin: noop,
+    },
+  } as unknown as DesktopStageController;
+  const render = (writable = true) =>
+    flushSync(() =>
+      root.render(
+        <SurfaceScope profile={desktopProfile}>
+          <BrowserProductTheme>
+            <CssBaseline />
+            <DesktopWorkspaceProvider>
+              <DesktopCommandProvider>
+                <NonMainPromptConfirmation
+                  main={main}
+                  target={worker}
+                  sessions={
+                    new Map([
+                      [main.id, main],
+                      [worker.id, worker],
+                    ])
+                  }
+                  writable={(id) => id === main.id || writable}
+                >
+                  <DesktopStageContext.Provider value={stage}>
+                    <Box
+                      sx={{ width: 520, p: 2, display: "flex", flexDirection: "column", gap: 2 }}
+                    >
+                      <DesktopPromptTargetMenu />
+                      <Box sx={{ height: 136 }}>
+                        First line
+                        <br />
+                        Second line
+                        <br />
+                        Not previewed
+                      </Box>
+                      <Box sx={{ alignSelf: "end" }}>
+                        <ConfirmationFixture calls={calls} />
+                      </Box>
+                    </Box>
+                  </DesktopStageContext.Provider>
+                </NonMainPromptConfirmation>
+              </DesktopCommandProvider>
+            </DesktopWorkspaceProvider>
+          </BrowserProductTheme>
+        </SurfaceScope>,
+      ),
+    );
+  const open = async () => {
+    const send = document.querySelector<HTMLButtonElement>('[data-composer-action="send"]');
+    assert(send?.textContent?.includes("Send to T1"), "Warn about target at rest");
+    assert(
+      document
+        .querySelector('[data-ui-choice-menu="Prompt target"]')
+        ?.getAttribute("data-ui-choice-tone") === "warning",
+      "Target chip warning tone",
+    );
+    assert(
+      document
+        .querySelector('[data-ui-choice-menu="Prompt target"]')
+        ?.textContent?.includes("not Main"),
+      "Target chip identifies non-Main",
+    );
+    flushSync(() => send?.click());
+    await tick();
+    const dialog = document.querySelector<HTMLElement>('[data-ui-overlay="confirm"]');
+    assert(
+      dialog && dialog.textContent?.includes("Send to T1, not Main?"),
+      "One wrong-target confirmation",
+    );
+    assert(dialog.textContent?.includes("Next checkpoint"), "Delivery mode is previewed");
+    return dialog;
+  };
+  render();
+  await tick();
+  const dialog = await open();
+  assert(calls.length === 0, "Opening modal never sends");
+  await checkConfirmationScale(dialog);
+  assert(
+    document.activeElement === dialog.querySelector('[data-ui-action="primary"]'),
+    `Primary receives focus (got ${document.activeElement?.outerHTML.slice(0, 200)})`,
+  );
+  key("Enter", "Enter");
+  key(" ", "Space");
+  assert(calls.length === 0, "Enter and Space cannot confirm");
+  key("Enter", "Enter", mod);
+  await tick();
+  assert(calls.join() === "worker", "Mod+Enter confirms original target");
+  await open();
+  key("m", "KeyM");
+  await tick();
+  assert(calls.join() === "worker,main", "M explicitly redirects to Main");
+  await open();
+  key("Escape", "Escape");
+  await tick();
+  assert(calls.join() === "worker,main,cancel", "Escape cancels without delivery");
+  await open();
+  render(false);
+  await tick();
+  assert(
+    document.querySelector<HTMLButtonElement>(
+      '[data-ui-overlay="confirm"] [data-ui-action="primary"]',
+    )?.disabled,
+    "Lost write authority disables confirmation",
+  );
+  key("Enter", "Enter", mod);
+  assert(calls.join() === "worker,main,cancel", "Disabled key cannot send");
+  key("Escape", "Escape");
+  await tick();
+}
+
+/** Isolated visual fixture also used by CDP screenshot acceptance. */
+export async function runNonMainConfirmationConformance(): Promise<string[]> {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await checkNonMainConfirmation(root);
+    return ["Non-Main confirmation at both root sizes"];
+  } finally {
+    root.unmount();
+    container.remove();
+  }
+}
+
 export async function runPromptWorkbenchConformance(): Promise<string[]> {
   const previousVim = getVimSetting();
   const originalFetch = globalThis.fetch;
@@ -564,8 +776,9 @@ export async function runPromptWorkbenchConformance(): Promise<string[]> {
       "Pending edit preserves original editor and attachment identity",
     );
     assert(editor.current.getValue() === "Unsent prompt survives", "Original prompt remains");
+    await checkNonMainConfirmation(root);
     return [
-      "Full-pane exclusive companions preserve mounted New Prompt and caret",
+      "Full-pane exclusive companions preserve mounted New Prompt and caret; wrong-target modal requires fresh chord or M, Esc cancels, unavailable target disables, Enter/Space do not send",
       "Zero-count Drafts opens by click or leader D, remains mounted as drafts change; leader I, Esc and re-toggle return to Compose",
       "Real pending CM6/Vim editor fills pane; Escape, Back, Save, Send and confirmed Discard restore row focus and scroll",
       "Vanished row returns to nearest surviving neighbor or Compose",
