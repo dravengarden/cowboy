@@ -1,0 +1,307 @@
+//! Durable, owner-scoped Markdown pins and their current/previous snapshots.
+//!
+//! The Controller authorizes the source and derives its provenance. This
+//! layer owns atomic persistence, admission limits, and snapshot reachability;
+//! it does not read a worktree or infer Vasco status.
+
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+
+use super::{NullableFieldUpdate, StorageBackend, Store};
+
+mod queries;
+
+pub(super) use queries::{purge_session_pins_pg, purge_session_pins_sqlite};
+
+pub const MAX_SNAPSHOT_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_ACTIVE_PINS_PER_SESSION: i64 = 24;
+pub const MAX_REFERENCED_SNAPSHOT_BYTES_PER_OWNER: i64 = 32 * 1024 * 1024;
+pub const UNPINNED_RETENTION_MS: i64 = 7 * 86_400_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
+#[serde(rename_all = "snake_case")]
+#[sqlx(type_name = "text", rename_all = "snake_case")]
+pub enum PinnedDocPresentedBy {
+    Human,
+    Agent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
+#[serde(rename_all = "snake_case")]
+#[sqlx(type_name = "text", rename_all = "snake_case")]
+pub enum PinnedDocStatus {
+    Active,
+    Unpinned,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
+#[serde(rename_all = "snake_case")]
+#[sqlx(type_name = "text", rename_all = "snake_case")]
+pub enum PinnedDocSourceKind {
+    VascoSpec,
+    WorkspaceFile,
+    SessionMessage,
+    DraftRef,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
+#[serde(rename_all = "snake_case")]
+#[sqlx(type_name = "text", rename_all = "snake_case")]
+pub enum PinnedDocTitleSource {
+    Controller,
+    Agent,
+    Human,
+}
+
+/// Metadata only: listing pins never loads their potentially large snapshots.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, sqlx::FromRow)]
+pub struct SessionPinnedDoc {
+    pub id: String,
+    pub owner_user_id: String,
+    pub session_id: Option<String>,
+    pub presented_by: PinnedDocPresentedBy,
+    pub status: PinnedDocStatus,
+    pub source_kind: PinnedDocSourceKind,
+    pub title: String,
+    pub title_source: PinnedDocTitleSource,
+    pub summary: Option<String>,
+    pub change_id: Option<String>,
+    pub workspace_path: Option<String>,
+    pub message_id: Option<String>,
+    pub draft_id: Option<String>,
+    pub machine_id: Option<String>,
+    pub branch: Option<String>,
+    pub worktree_head_sha: Option<String>,
+    pub closed_commit_sha: Option<String>,
+    pub revision_label: String,
+    pub spec_digest: Option<String>,
+    pub snapshot_sha: String,
+    pub previous_snapshot_sha: Option<String>,
+    pub promoted_to_sidebar: bool,
+    pub sidebar_folder_id: String,
+    pub trashed_at_ms: Option<i64>,
+    pub card_id: Option<String>,
+    pub card_event_seq: Option<i64>,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct SessionDocSnapshot {
+    pub owner_user_id: String,
+    pub sha256: String,
+    pub content_bytes: Vec<u8>,
+    pub byte_len: i32,
+    pub truncated: bool,
+    pub created_at_ms: i64,
+}
+
+/// Authoritative provenance of a live read. Refresh and Approve replace these
+/// fields together with the snapshot. The first known closing commit is sticky.
+#[derive(Debug, Clone, Default)]
+pub struct PinnedDocRevision {
+    pub machine_id: Option<String>,
+    pub branch: Option<String>,
+    pub worktree_head_sha: Option<String>,
+    pub closed_commit_sha: Option<String>,
+    pub revision_label: String,
+    pub spec_digest: Option<String>,
+}
+
+/// Source and display metadata for a new presentation or an explicit update
+/// of an existing doc. Identity, origin session, placement and card linkage
+/// are managed separately from a presentation.
+#[derive(Debug, Clone)]
+pub struct PinnedDocInput {
+    pub presented_by: PinnedDocPresentedBy,
+    pub source_kind: PinnedDocSourceKind,
+    pub title: String,
+    pub title_source: PinnedDocTitleSource,
+    pub summary: Option<String>,
+    pub change_id: Option<String>,
+    pub workspace_path: Option<String>,
+    pub message_id: Option<String>,
+    pub draft_id: Option<String>,
+    pub revision: PinnedDocRevision,
+}
+
+/// None (or Unchanged for nullable fields) leaves the existing value intact.
+/// A closing commit can be recorded, but a later patch cannot erase it.
+#[derive(Debug, Clone, Default)]
+pub struct PinnedDocPlacementUpdate {
+    pub status: Option<PinnedDocStatus>,
+    pub promoted_to_sidebar: Option<bool>,
+    pub sidebar_folder_id: Option<String>,
+    pub trashed_at_ms: NullableFieldUpdate<i64>,
+    pub closed_commit_sha: Option<String>,
+    pub card_id: NullableFieldUpdate<String>,
+    pub card_event_seq: NullableFieldUpdate<i64>,
+}
+
+/// Admission/lookup failures are distinguishable from storage failures via
+/// `anyhow::Error::downcast_ref::<PinnedDocError>()`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PinnedDocError {
+    /// Missing, deleted, or owned by another user.
+    SessionNotFound,
+    /// Unknown doc or outside the requested owner/session.
+    NotFound,
+    /// The originating session has been purged; the snapshot is read-only.
+    Detached,
+    ActiveLimit,
+    SnapshotBudgetExceeded,
+}
+
+impl std::fmt::Display for PinnedDocError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::SessionNotFound => f.write_str("pinned doc session not found"),
+            Self::NotFound => f.write_str("pinned doc not found"),
+            Self::Detached => f.write_str("detached pinned doc snapshot is read-only"),
+            Self::ActiveLimit => write!(
+                f,
+                "session already has {MAX_ACTIVE_PINS_PER_SESSION} active pinned docs"
+            ),
+            Self::SnapshotBudgetExceeded => write!(
+                f,
+                "new pin would exceed the {MAX_REFERENCED_SNAPSHOT_BYTES_PER_OWNER}-byte owner snapshot budget"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for PinnedDocError {}
+
+macro_rules! dispatch {
+    ($store:expr, $method:ident($($arg:expr),* $(,)?)) => {
+        match &$store.backend {
+            StorageBackend::Postgres(db) => db.$method($($arg),*).await,
+            StorageBackend::Sqlite(db) => db.$method($($arg),*).await,
+        }
+    };
+}
+
+impl Store {
+    /// Admit a new session pin, or update the explicit existing pin from that
+    /// same session. Only new pins consume a slot and undergo budget admission.
+    /// An unknown update id is never re-created. Keep placement, card linkage
+    /// and the previous revision of an updated pin.
+    pub async fn create_or_update_pinned_doc(
+        &self,
+        owner_user_id: &str,
+        session_id: &str,
+        update_doc_id: Option<&str>,
+        input: &PinnedDocInput,
+        content: &str,
+        now_ms: i64,
+    ) -> Result<SessionPinnedDoc> {
+        dispatch!(
+            self,
+            create_or_update_pinned_doc(
+                owner_user_id,
+                session_id,
+                update_doc_id,
+                input,
+                content,
+                now_ms,
+            )
+        )
+    }
+
+    /// Reload or approve a live doc, retaining its preceding distinct stored
+    /// snapshot. Existing pins can refresh even above the new-pin byte budget.
+    pub async fn refresh_pinned_doc_snapshot(
+        &self,
+        owner_user_id: &str,
+        doc_id: &str,
+        revision: &PinnedDocRevision,
+        content: &str,
+        now_ms: i64,
+    ) -> Result<SessionPinnedDoc> {
+        dispatch!(
+            self,
+            refresh_pinned_doc_snapshot(owner_user_id, doc_id, revision, content, now_ms)
+        )
+    }
+
+    pub async fn get_pinned_doc(
+        &self,
+        owner_user_id: &str,
+        doc_id: &str,
+    ) -> Result<Option<SessionPinnedDoc>> {
+        dispatch!(self, get_pinned_doc(owner_user_id, doc_id))
+    }
+
+    pub async fn get_pinned_doc_snapshot(
+        &self,
+        owner_user_id: &str,
+        sha256: &str,
+    ) -> Result<Option<SessionDocSnapshot>> {
+        dispatch!(self, get_pinned_doc_snapshot(owner_user_id, sha256))
+    }
+
+    /// Active session pins, newest update first; retained unpinned rows are
+    /// accessible by id but do not show up as tabs.
+    pub async fn list_session_pinned_docs(
+        &self,
+        owner_user_id: &str,
+        session_id: &str,
+    ) -> Result<Vec<SessionPinnedDoc>> {
+        dispatch!(self, list_session_pinned_docs(owner_user_id, session_id))
+    }
+
+    /// All promoted rows, including detached and trashed docs. Sidebar and
+    /// Trash projections can filter this metadata without loading snapshots.
+    pub async fn list_sidebar_pinned_docs(
+        &self,
+        owner_user_id: &str,
+    ) -> Result<Vec<SessionPinnedDoc>> {
+        dispatch!(self, list_sidebar_pinned_docs(owner_user_id))
+    }
+
+    /// Placement and notice linkage do not consume snapshot budget. Re-pinning
+    /// an unpinned row does need a free active slot in its originating session.
+    pub async fn update_pinned_doc_placement(
+        &self,
+        owner_user_id: &str,
+        doc_id: &str,
+        update: &PinnedDocPlacementUpdate,
+        now_ms: i64,
+    ) -> Result<SessionPinnedDoc> {
+        dispatch!(
+            self,
+            update_pinned_doc_placement(owner_user_id, doc_id, update, now_ms)
+        )
+    }
+
+    /// Permanently delete a doc and collect its now-unreferenced snapshots.
+    /// Returns false if the owner has no such doc.
+    pub async fn delete_pinned_doc(&self, owner_user_id: &str, doc_id: &str) -> Result<bool> {
+        dispatch!(self, delete_pinned_doc(owner_user_id, doc_id))
+    }
+
+    /// Hard-delete unpinned rows at or before the supplied retention cutoff.
+    pub async fn purge_expired_unpinned_docs(&self, retention_cutoff_ms: i64) -> Result<u64> {
+        dispatch!(self, purge_expired_unpinned_docs(retention_cutoff_ms))
+    }
+
+    /// Move docs from a removed folder to explicit Top level. Preserve Trash
+    /// timestamps so already-trashed docs stay in Trash rather than resurfacing.
+    pub async fn clear_sidebar_folder_for_pinned_docs(
+        &self,
+        owner_user_id: &str,
+        folder_id: &str,
+        now_ms: i64,
+    ) -> Result<u64> {
+        if folder_id.is_empty() {
+            return Ok(0);
+        }
+        dispatch!(
+            self,
+            clear_sidebar_folder_for_pinned_docs(owner_user_id, folder_id, now_ms)
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests;
