@@ -16,12 +16,15 @@ test("registered Matrix skills expand once and preserve explicit requests", () =
       `Use Matrix MCP skill "${id}" (call matrix_read({code:'return await matrix.skills.load("${id}")'}) once and follow its instructions; my explicit requirements below always override defaults).\n\nPlease verify.\nKeep scope.`,
     );
     assertEquals(expandCowboySkillCommand(expanded), expanded);
+    assertEquals(expandCowboySkillCommand(` /cowboy:${id}\nPlease verify.\nKeep scope.`), expanded);
     assertEquals(expandCowboySkillCommand(`/${command.name}`), expanded.split("\n\n")[0]);
   }
 });
 
 test("unknown commands and literal paths do not expand", () => {
   for (const text of [
+    "/matrix:reviewer",
+    "/matrix:perf/file",
     "/cowboy:reviewer",
     "/cowboy:review/file",
     "/tmp/project",
@@ -33,11 +36,16 @@ test("unknown commands and literal paths do not expand", () => {
 
 test("picker merges without duplicate commands", () => {
   const native = [
-    { name: "cowboy:review", description: "existing" },
+    { name: "matrix:review", description: "existing" },
+    { name: "cowboy:review", description: "legacy" },
     { name: "compact", description: "compact" },
   ];
-  assertEquals(mergeCowboySkillCommands(native).length, 4);
-  assertEquals(native.length, 2);
+  assertEquals(mergeCowboySkillCommands(native).length, 5);
+  assertEquals(
+    mergeCowboySkillCommands(native).some((c) => c.name.startsWith("cowboy:")),
+    false,
+  );
+  assertEquals(native.length, 3);
 });
 
 test("CAS writes bind operation, dataset and revision to the submitted config", () => {

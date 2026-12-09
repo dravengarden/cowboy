@@ -40,7 +40,10 @@ async fn exact_rpc_fixtures() {
         .iter()
         .map(|s| s["frontmatter"]["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["dispatch-plan", "prepare-delegation", "review"]);
+    assert_eq!(
+        names,
+        ["dispatch-plan", "perf", "prepare-delegation", "review"]
+    );
     assert_eq!(
         list["_meta"]["cowboy/manifestDigest"],
         snapshot_digest(&list["skills"]).unwrap().as_str()

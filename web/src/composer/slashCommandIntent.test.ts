@@ -1,9 +1,6 @@
 import { test } from "bun:test";
 import { assertEquals } from "../../../tools/test-assert.ts";
-import {
-  LITERAL_SLASH_GUARD,
-  prepareUserPrompt,
-} from "./slashCommandIntent.ts";
+import { LITERAL_SLASH_GUARD, prepareUserPrompt } from "./slashCommandIntent.ts";
 
 test("explicitly selected slash commands remain executable", () => {
   assertEquals(prepareUserPrompt("/compact now", "compact"), "/compact now");
@@ -17,17 +14,11 @@ test("typed leading slashes remain literal", () => {
     prepareUserPrompt("/home/draven/project", null),
     `${LITERAL_SLASH_GUARD}/home/draven/project`,
   );
-  assertEquals(
-    prepareUserPrompt("  /tmp/result", null),
-    `  ${LITERAL_SLASH_GUARD}/tmp/result`,
-  );
+  assertEquals(prepareUserPrompt("  /tmp/result", null), `  ${LITERAL_SLASH_GUARD}/tmp/result`);
 });
 
 test("stale completion intent cannot authorize different text", () => {
-  assertEquals(
-    prepareUserPrompt("/home", "compact"),
-    `${LITERAL_SLASH_GUARD}/home`,
-  );
+  assertEquals(prepareUserPrompt("/home", "compact"), `${LITERAL_SLASH_GUARD}/home`);
 });
 
 test("non-leading slashes and an existing guard are unchanged", () => {
@@ -37,6 +28,13 @@ test("non-leading slashes and an existing guard are unchanged", () => {
 });
 
 test("registered Matrix commands bypass the literal guard without selection", () => {
-  assertEquals(prepareUserPrompt("/cowboy:review now", null), "/cowboy:review now");
-  assertEquals(prepareUserPrompt("/cowboy:unknown", null), `${LITERAL_SLASH_GUARD}/cowboy:unknown`);
+  for (const prefix of ["matrix", "cowboy"]) {
+    for (const id of ["review", "prepare-delegation", "dispatch-plan", "perf"]) {
+      const text = `/${prefix}:${id} now`;
+      assertEquals(prepareUserPrompt(text, null), text);
+    }
+    const unknown = `${prefix}:unknown`;
+    assertEquals(prepareUserPrompt(`/${unknown}`, null), `${LITERAL_SLASH_GUARD}/${unknown}`);
+    assertEquals(prepareUserPrompt(`/${unknown}`, unknown), `${LITERAL_SLASH_GUARD}/${unknown}`);
+  }
 });

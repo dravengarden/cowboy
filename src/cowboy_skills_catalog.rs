@@ -34,6 +34,12 @@ pub const SKILLS: &[Skill] = &[
         config_group: "delegation",
         skill_md: include_str!("cowboy_skills_catalog/dispatch-plan/SKILL.md"),
     },
+    Skill {
+        id: "perf",
+        description: "Diagnose and fix Matrix performance regressions with measured evidence.",
+        config_group: "perf",
+        skill_md: include_str!("cowboy_skills_catalog/perf/SKILL.md"),
+    },
 ];
 
 impl Skill {
@@ -46,7 +52,7 @@ impl Skill {
     }
 
     pub fn slash_command(&self) -> String {
-        format!("/cowboy:{}", self.id)
+        format!("/matrix:{}", self.id)
     }
 
     /// SEP-2640 beta descriptor (the same shape on the Machine and Controller).
@@ -66,6 +72,7 @@ impl Skill {
     pub fn directory_entry(&self) -> Value {
         json!({
             "id":self.id, "description":self.description, "slash_command":self.slash_command(),
+            "legacy_slash_commands":[format!("/cowboy:{}", self.id)],
             "config_group":self.config_group, "uri":self.uri(), "digest":self.digest(),
             "skill_md":self.skill_md,
         })
@@ -106,7 +113,8 @@ impl Skill {
     /// The precise JSON response validated on write and returned by skills.load.
     pub fn load(&self, revision: i64, migrated: bool, config: &Value) -> Value {
         json!({
-            "id":self.id, "slash_command":self.slash_command(), "uri":self.uri(), "digest":self.digest(),
+            "id":self.id, "slash_command":self.slash_command(),
+            "legacy_slash_commands":[format!("/cowboy:{}", self.id)], "uri":self.uri(), "digest":self.digest(),
             "skill_md":self.skill_md, "config_group":self.config_group, "config_revision":revision,
             "migrated":migrated, "routing_source":routing_source(self.config_group, migrated), "config":config,
         })
@@ -149,9 +157,16 @@ mod tests {
 
     #[test]
     fn static_digests_and_resource_identity_are_exact() {
-        assert_eq!(SKILLS.len(), 3);
+        assert_eq!(SKILLS.len(), 4);
         for skill in SKILLS {
             let digest = skill.digest();
+            for entry in [skill.directory_entry(), skill.load(0, true, &json!({}))] {
+                assert_eq!(entry["slash_command"], format!("/matrix:{}", skill.id));
+                assert_eq!(
+                    entry["legacy_slash_commands"],
+                    json!([format!("/cowboy:{}", skill.id)])
+                );
+            }
             assert_eq!(digest.len(), 71);
             assert_eq!(skill.metadata()["resources"][0]["digest"], digest);
             assert_eq!(
