@@ -445,6 +445,29 @@ export function deriveCacheWindowState(
   keepaliveOrOptions?: DeepseekCacheProtectionStatus | null | CacheWindowOptions,
   nowMsArg?: number,
 ): CacheWindowView {
+  const idle = effectiveIdleMs(data, elapsedSinceLoadMs);
+  const stale = data.active_turn === true && (idle === null || idle >= ACTIVE_TURN_STALE_MODEL_MS);
+  const view = cacheWindowView(
+    { ...data, idle_ms: idle, active_turn: data.active_turn === true && !stale },
+    0,
+    keepaliveOrOptions,
+    nowMsArg,
+  );
+  if (!stale) return view;
+  const activity =
+    idle === null ? "model activity unknown" : `no model output ${formatIdleGap(idle)}`;
+  return {
+    ...view,
+    timingLabel: [`Turn active · ${activity}`, view.timingLabel].filter(Boolean).join(" · "),
+  };
+}
+
+function cacheWindowView(
+  data: SessionCacheMetricsResponse,
+  elapsedSinceLoadMs: number,
+  keepaliveOrOptions?: DeepseekCacheProtectionStatus | null | CacheWindowOptions,
+  nowMsArg?: number,
+): CacheWindowView {
   const opts: CacheWindowOptions =
     keepaliveOrOptions && typeof keepaliveOrOptions === "object" && !("state" in keepaliveOrOptions)
       ? keepaliveOrOptions
@@ -464,7 +487,7 @@ export function deriveCacheWindowState(
       stateLabel: "Turn active",
       tone: "info",
       progressPercent: null,
-      timingLabel: "Cache stays warm during active turn",
+      timingLabel: "Recent model activity",
       thresholdSummary: rollover.enabled ? threshold.summary : null,
       thresholdMet: rollover.enabled ? threshold.met : null,
     };
@@ -473,10 +496,7 @@ export function deriveCacheWindowState(
     return keepaliveProtectedWindowView(data, keepaliveStatus, nowMs);
   }
   if (gatewayKeepalive.enabled === true && (keepaliveUnavailable || keepaliveStatus === null)) {
-    const idleMs =
-      typeof data.idle_ms === "number"
-        ? Math.max(0, data.idle_ms + Math.max(0, elapsedSinceLoadMs))
-        : null;
+    const idleMs = knownIdleMs(data, elapsedSinceLoadMs);
     return {
       kind: "keepalive_unavailable",
       stateLabel: "Keepalive status unavailable",
@@ -489,10 +509,7 @@ export function deriveCacheWindowState(
     };
   }
   if (data.capabilities.policy_restricted === true) {
-    const idleMs =
-      typeof data.idle_ms === "number"
-        ? Math.max(0, data.idle_ms + Math.max(0, elapsedSinceLoadMs))
-        : null;
+    const idleMs = knownIdleMs(data, elapsedSinceLoadMs);
     const parts: string[] = [];
     if (idleMs !== null) parts.push(`Idle ${formatIdleGap(idleMs)}`);
     if (typeof data.context_used === "number" && data.context_stale !== true) {
@@ -521,10 +538,7 @@ export function deriveCacheWindowState(
     typeof rollover.recommended_idle_minutes === "number" && rollover.recommended_idle_minutes > 0
       ? `Canary ${formatIdleMinutesLabel(rollover.recommended_idle_minutes)} preset available in Settings → Agent`
       : "After cache expires, the next message re-sends full context uncached";
-  const idleMs =
-    typeof data.idle_ms === "number"
-      ? Math.max(0, data.idle_ms + Math.max(0, elapsedSinceLoadMs))
-      : null;
+  const idleMs = knownIdleMs(data, elapsedSinceLoadMs);
   return {
     kind: "off",
     stateLabel: "Renewal off",
@@ -594,6 +608,7 @@ export function buildTurnSparklineBars(turns: readonly TurnCacheFact[]): TurnSpa
   });
 }
 
+export const ACTIVE_TURN_STALE_MODEL_MS = 5 * 60_000;
 const CACHE_EXPIRING_MS = 10 * 60_000;
 
 function knownIdleMs(data: SessionCacheMetricsResponse, elapsedMs: number): number | null {
@@ -601,6 +616,12 @@ function knownIdleMs(data: SessionCacheMetricsResponse, elapsedMs: number): numb
   return typeof idle === "number" && Number.isFinite(idle) && idle >= 0
     ? idle + Math.max(0, elapsedMs)
     : null;
+}
+
+function effectiveIdleMs(data: SessionCacheMetricsResponse, elapsedMs: number): number | null {
+  if (data.active_turn && typeof data.model_idle_ms === "number")
+    return knownIdleMs({ ...data, idle_ms: data.model_idle_ms }, elapsedMs);
+  return knownIdleMs(data, elapsedMs);
 }
 
 function glanceCountdown(
@@ -627,7 +648,7 @@ export function deriveCacheGlanceCue(
 ): CacheGlanceCue | null {
   if (!data) return null;
   const { rollover, gateway_keepalive: keepalive } = data.strategy;
-  const idleMs = knownIdleMs(data, elapsedSinceLoadMs);
+  const idleMs = effectiveIdleMs(data, elapsedSinceLoadMs);
   const win = deriveCacheWindowState(data, elapsedSinceLoadMs, {
     keepaliveStatus,
     keepaliveUnavailable,
@@ -662,6 +683,7 @@ export function deriveCacheGlanceCue(
     (typeof data.context_used === "number" && data.context_used > 0 && !data.context_stale);
   if (
     !(
+      data.active_turn ||
       hasCounters ||
       keepaliveKnown ||
       keepaliveUnknown ||
@@ -715,7 +737,8 @@ export function deriveCacheGlanceCue(
       ...(keepaliveStatus.configuredEnabled === false && { tone: "warning" as const }),
     };
   }
-  if (rollover.due || advisory) return { ...details, ...glanceCountdown(0) };
+  if ((rollover.due && (!data.active_turn || hasWindow)) || advisory)
+    return { ...details, ...glanceCountdown(0) };
   if (hasWindow && idleMs !== null) {
     const remaining = rollover.idle_minutes! * 60_000 - idleMs;
     const reading = glanceCountdown(remaining);
@@ -723,7 +746,9 @@ export function deriveCacheGlanceCue(
       ...details,
       ...reading,
       ...(remaining > 0 && {
-        window: `Idle ${formatIdleGap(idleMs)} · ${reading.shortLabel} left`,
+        window: data.active_turn
+          ? details.window
+          : `Idle ${formatIdleGap(idleMs)} · ${reading.shortLabel} left`,
         cachedShare,
       }),
     };
@@ -732,7 +757,8 @@ export function deriveCacheGlanceCue(
     ...details,
     ...unknown,
     ...(win.kind === "rollover_window" &&
-      idleMs === null && {
+      idleMs === null &&
+      !data.active_turn && {
         window: win.timingLabel ?? "Idle window not reported",
       }),
   };
