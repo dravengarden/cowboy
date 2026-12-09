@@ -485,3 +485,16 @@ export function callAnchorOrigin(value: unknown): CallAnchorOrigin {
     operation: typeof origin["operation"] === "string" ? origin["operation"] : null,
   };
 }
+
+/** Runs preserve the canonical row keys and break on every non-tool item.
+ * The view groups only mounted rows, so history recycling still counts each
+ * tool independently. */
+export function groupToolRuns(items: readonly RenderItem[]): RenderItem[][] {
+  const groups: RenderItem[][] = [];
+  for (const item of items) {
+    const previous = groups.at(-1);
+    if (item.kind === "tool" && previous?.[0]?.kind === "tool") previous.push(item);
+    else groups.push([item]);
+  }
+  return groups;
+}

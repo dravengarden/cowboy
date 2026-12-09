@@ -35,6 +35,12 @@ export interface ReaderItemCapabilities {
 }
 
 export const ROW = "[data-key][data-desktop-item]";
+export const READER_ROWS = `:is(:scope > ${ROW}, :scope > [data-transcript-tool-run] > ${ROW})`;
+
+export function isReaderRow(row: HTMLElement | null, scroller: HTMLElement | null): boolean {
+  return !!row && !!scroller && (row.parentElement === scroller || (row.parentElement?.hasAttribute("data-transcript-tool-run") === true && row.parentElement.parentElement === scroller));
+}
+
 export const TRANSCRIPT_BODY = "[data-transcript-message-body]";
 export const COPY = "[data-message-copy-id]";
 export const OPEN_RESOURCE = [
@@ -52,7 +58,7 @@ export function transcriptScroller(root: HTMLElement | null) {
 export function messageRow(root: HTMLElement | null, key: string) {
   return (
     transcriptScroller(root)?.querySelector<HTMLElement>(
-      `:scope > ${ROW}[data-key="${CSS.escape(key)}"]`,
+      `${READER_ROWS}[data-key="${CSS.escape(key)}"]`,
     ) ?? null
   );
 }
