@@ -187,6 +187,22 @@ pub(super) fn classify(previous: &Attempt, next: &Attempt) -> &'static str {
     match (previous.cache_prefix(), next.read, next.write) {
         (Some(prefix @ 1..), Some(read), _) if read >= prefix => "warm",
         (Some(prefix @ 1..), Some(0), Some(write)) if write >= prefix => "cold",
+        _ if previous.write.is_none() && next.write.is_none() => {
+            let (Some(prev_in), Some(next_in), Some(next_read)) =
+                (previous.input, next.input, next.read)
+            else {
+                return "ambiguous";
+            };
+            if prev_in < 1_024 || next_in < prev_in {
+                "ambiguous"
+            } else if next_read >= prev_in.saturating_mul(80) / 100 {
+                "warm"
+            } else if next_read <= prev_in / 10 {
+                "cold"
+            } else {
+                "ambiguous"
+            }
+        }
         _ => "ambiguous",
     }
 }

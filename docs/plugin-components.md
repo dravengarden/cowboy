@@ -83,6 +83,11 @@ moving references are invalid.
 
 ## Independent Plugin releases
 
+Independent Plugin release `codex` 3.6.95 (on component release 3.213.0) allows
+local `codex app-server` loopback OTLP request observation under split execution
+in `plugins/codex/runtime/otel-observation.mjs` while keeping all fail-closed
+configuration and probe checks. No component changes.
+
 Component release 3.208.0 records Codex 3.6.90, adding the profile-owned
 `EXECUTOR_COMPACT_PROMPT` to `executor_v1` delegation launches in
 `plugins/codex/runtime/launch.mjs`. No component changes.

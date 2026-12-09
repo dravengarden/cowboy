@@ -42,7 +42,7 @@ fn turn_end(seq: u64) -> Envelope {
 }
 
 #[test]
-fn claude_code_and_antigravity_renew_by_default_at_their_cache_thresholds() {
+fn providers_renew_by_default_at_their_cache_thresholds() {
     let claude = policy(None, None, "claude-code");
     assert!(claude.enabled);
     assert_eq!(claude.idle_minutes, Some(60));
@@ -63,8 +63,15 @@ fn claude_code_and_antigravity_renew_by_default_at_their_cache_thresholds() {
         DEFAULT_MIN_CONTEXT_TOKENS - 1
     ));
 
+    let codex = policy(None, None, "codex");
+    assert!(codex.enabled);
+    assert_eq!(codex.idle_minutes, Some(240));
+    assert!(!codex.due(Duration::from_mins(239), 500_000));
+    assert!(codex.due(Duration::from_mins(240), DEFAULT_MIN_CONTEXT_TOKENS));
+    assert!(!codex.due(Duration::from_mins(240), DEFAULT_MIN_CONTEXT_TOKENS - 1));
+    assert!(!policy(None, Some(false), "codex").enabled);
+
     for provider in [
-        "codex",
         "claude-deepseek",
         "codex-deepseek",
         "deepseek-harness",
@@ -142,7 +149,8 @@ fn recommended_and_shadow_candidates_preserve_antigravity_and_default_boundaries
     assert_eq!(recommended_idle_minutes("claude-code"), Some(60));
     assert_eq!(shadow_candidate_idle_minutes("claude-code"), None);
     assert_eq!(recommended_idle_minutes("codex"), Some(240));
-    assert_eq!(shadow_candidate_idle_minutes("codex"), Some(240));
+    assert_eq!(default_idle_minutes("codex"), Some(240));
+    assert_eq!(shadow_candidate_idle_minutes("codex"), None);
     for provider in ["claude-deepseek", "codex-deepseek", "deepseek-harness"] {
         assert_eq!(recommended_idle_minutes(provider), Some(360), "{provider}");
         assert_eq!(
@@ -158,6 +166,9 @@ fn recommended_and_shadow_candidates_preserve_antigravity_and_default_boundaries
 
     let explicit_off = json!({"idle_minutes":{"codex":null}});
     assert!(explicit_provider_disabled(Some(&explicit_off), "codex"));
+    let codex = policy(Some(&explicit_off), Some(true), "codex");
+    assert!(!codex.enabled);
+    assert_eq!(codex.idle_minutes, None);
     assert!(!explicit_provider_disabled(
         Some(&explicit_off),
         "claude-deepseek"

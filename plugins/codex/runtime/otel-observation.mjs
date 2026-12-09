@@ -824,7 +824,7 @@ function hasOtelFields(otel) {
 
 /**
  * Returns `true` when any existing configuration layer, CLI flag, environment
- * variable, split/remote placement, or unreadable/failed probe forbids
+ * variable or unreadable/failed probe forbids
  * attaching Cowboy's observation exporter (fail closed).
  */
 export async function hasExplicitCodexOtelPolicy({
@@ -837,12 +837,9 @@ export async function hasExplicitCodexOtelPolicy({
   if (hasEnvDumpingNodeDebug(env)) {
     return true;
   }
-  // Execution-bound sessions target a workspace that may reside on another
-  // Machine while process.cwd() is a private runtime dir; decline observation
-  // because the target project's .codex/config.toml cannot be locally verified.
-  if (env.COWBOY_EXECUTION_DESCRIPTOR) {
-    return true;
-  }
+  // In split execution, codex app-server still runs locally in the runtime
+  // directory. probeConfig checks its exact effective runtime configuration
+  // rather than the configuration of the remote exec-server's workspace.
   if (
     configuration.some(
       (value, index) =>
@@ -944,7 +941,7 @@ export async function resolveCodexObservation({
   helperPath,
   probeConfig = probeCodexOtelConfig,
 }) {
-  if (hasEnvDumpingNodeDebug(env) || env?.COWBOY_EXECUTION_DESCRIPTOR) {
+  if (hasEnvDumpingNodeDebug(env)) {
     return { args: [], keepEnv: false };
   }
   const binding = parseObservationBinding(rawBinding);

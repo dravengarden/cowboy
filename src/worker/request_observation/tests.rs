@@ -16,6 +16,8 @@ pub(super) fn fixture_input(provider: &str) -> (WorkerArgs, PreparedLaunch) {
         "http_proxy",
         "https_proxy",
         "all_proxy",
+        "NODE_DEBUG",
+        "NODE_DEBUG_NATIVE",
     ]);
     spec.env
         .insert("CODEX_PATH".into(), "/fixture/codex".into());
@@ -262,6 +264,168 @@ async fn codex_listener_declines_when_node_debug_is_set() {
             .is_none()
     );
     assert!(!spec.env.contains_key(CODEX_REQUEST_OBSERVATION_ENV));
+}
+
+#[tokio::test]
+async fn codex_split_listener_requires_signed_opt_in_and_respects_launch_policy() {
+    let (mut args, mut prepared) = fixture_input("codex");
+    args.execution_binding = Some(crate::execution_environment::fixture());
+    prepared.spec.env.insert(
+        "COWBOY_EXECUTION_DESCRIPTOR".into(),
+        "/fixture/execution.json".into(),
+    );
+    let mut spec = prepared.spec.clone();
+    assert!(
+        Collector::start(&mut spec, &args, &prepared, "split")
+            .await
+            .is_none()
+    );
+    assert!(!spec.env.contains_key(CODEX_REQUEST_OBSERVATION_ENV));
+
+    prepared.codex_request_observation = true;
+    for (name, value) in [
+        ("NODE_DEBUG", "child_process"),
+        ("NODE_DEBUG_NATIVE", "http"),
+        ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4318"),
+        ("HTTPS_PROXY", "http://127.0.0.1:8080"),
+        ("CODEX_PATH", "relative/codex"),
+    ] {
+        let mut spec = prepared.spec.clone();
+        spec.env.insert(name.into(), value.into());
+        assert!(
+            Collector::start(&mut spec, &args, &prepared, "split")
+                .await
+                .is_none(),
+            "{name} must decline observation"
+        );
+        assert!(!spec.env.contains_key(CODEX_REQUEST_OBSERVATION_ENV));
+    }
+
+    let mut unsigned = args.clone();
+    unsigned.provider_generation_digest.clear();
+    let mut spec = prepared.spec.clone();
+    assert!(
+        Collector::start(&mut spec, &unsigned, &prepared, "split")
+            .await
+            .is_none()
+    );
+    assert!(!spec.env.contains_key(CODEX_REQUEST_OBSERVATION_ENV));
+
+    let _collector = Collector::start(&mut spec, &args, &prepared, "split")
+        .await
+        .expect("split Codex app-server can reach its local listener");
+    let binding: Value = serde_json::from_str(&spec.env[CODEX_REQUEST_OBSERVATION_ENV]).unwrap();
+    let endpoint = binding["logs_endpoint"].as_str().unwrap();
+    assert!(endpoint.starts_with("http://127.0.0.1:"));
+    let response = client()
+        .post(endpoint)
+        .header(
+            launch::CODEX_HEADER,
+            binding["header_value"].as_str().unwrap(),
+        )
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[test]
+fn heartbeat_publishes_provider_specific_routes_and_cache_write_evidence() {
+    use crate::runtime_wire::RuntimeEvent;
+    use crate::store::cache_events::{Attempt as Evidence, UPDATE};
+    use sha2::{Digest as _, Sha256};
+
+    let (shared, _notify) = crate::worker::shared();
+    let mut attempt = Attempt {
+        id: "attempt-1".into(),
+        thread: "native".into(),
+        turn: Some("native-turn".into()),
+        role: "parent",
+        model: None,
+        native_release: None,
+        start_ms: 1_000,
+        end_ms: 1_100,
+        start_source: "span",
+        outcome: "usage",
+        tokens: Tokens {
+            input: Some(2_000),
+            read: Some(1_600),
+            ..Tokens::default()
+        },
+        cost: None,
+        status: Some(200),
+        overage: None,
+        retention: "unknown",
+        usage_source: "log",
+    };
+    let openai = "https://responses.example.test/v1";
+    let anthropic = "https://messages.example.test";
+    for (producer, provider, prefix, route_values) in [
+        (Producer::Codex, "codex", "codex", vec![openai]),
+        (
+            Producer::Claude,
+            "claude-code",
+            "messages",
+            vec![anthropic, "0", "0", "0", "", ""],
+        ),
+    ] {
+        let (mut args, mut prepared) = fixture_input(provider);
+        args.execution_binding = Some(crate::execution_environment::fixture());
+        for (name, value) in [
+            ("OPENAI_BASE_URL", openai),
+            ("ANTHROPIC_BASE_URL", anthropic),
+            ("CLAUDE_CODE_USE_BEDROCK", "0"),
+            ("CLAUDE_CODE_USE_VERTEX", "0"),
+            ("CLAUDE_CODE_USE_FOUNDRY", "0"),
+            ("AWS_REGION", ""),
+            ("CLOUD_ML_REGION", ""),
+        ] {
+            prepared.spec.env.insert(name.into(), value.into());
+        }
+        let route_bytes: Vec<u8> = route_values
+            .into_iter()
+            .flat_map(|value| [value.len().to_le_bytes().as_slice(), value.as_bytes()].concat())
+            .collect();
+        let expected_route = format!("{prefix}:{:x}", Sha256::digest(route_bytes));
+        let (_observer, facts) = Observer::new(None);
+        let mut state = Observations::new(
+            producer,
+            &args,
+            "split-epoch",
+            "prefix".into(),
+            facts,
+            &prepared.spec,
+        );
+        attempt.tokens.cache_zero_is_unknown = producer == Producer::Codex;
+        let zero = (producer == Producer::Claude).then_some(0);
+        for (reported, expected) in [(Some(0), zero), (Some(12), Some(12)), (None, None)] {
+            attempt.tokens.write = reported;
+            state
+                .heartbeat
+                .record_to(&shared, &state, &attempt, Some(1), Some(false));
+            let (_, RuntimeEvent::Update { update, cmid: None }) = shared
+                .outbox
+                .lock()
+                .pop_first()
+                .expect("published evidence")
+            else {
+                panic!("expected a cache request update");
+            };
+            assert_eq!(update["sessionUpdate"], UPDATE);
+            let evidence: Evidence = serde_json::from_value(update["evidence"].clone()).unwrap();
+            assert!(evidence.valid());
+            assert_eq!(evidence.route, expected_route[..25]);
+            assert_eq!(evidence.input, attempt.tokens.input);
+            assert_eq!(evidence.read, attempt.tokens.read);
+            assert_eq!(evidence.write, expected);
+        }
+        state.managed = true;
+        state
+            .heartbeat
+            .record_to(&shared, &state, &attempt, Some(1), Some(false));
+        assert!(shared.outbox.lock().is_empty());
+    }
 }
 
 #[test]
