@@ -3,6 +3,7 @@ import {
   ANNOTATIONS_CHANGED,
   annotationKey,
   boundedTranslatedQuote,
+  migrateAnnotationsToDocId,
   readDocumentNotes,
   reanchorNotes,
   writeAnnotations,
@@ -11,22 +12,33 @@ import {
 } from "./annotations";
 import type { DocumentBlock } from "./blockSegmenter";
 
-export function useAnnotations(sessionId: string, path: string, blocks: readonly DocumentBlock[]) {
-  const key = annotationKey(sessionId, path);
-  const [state, setState] = useState(() => ({ key, notes: readDocumentNotes(sessionId, path) }));
-  const notes = state.key === key ? state.notes : readDocumentNotes(sessionId, path);
+export function useAnnotations(
+  sessionId: string,
+  path: string,
+  blocks: readonly DocumentBlock[],
+  docId?: string,
+) {
+  const key = annotationKey(sessionId, path, docId);
+  const [state, setState] = useState(() => ({
+    key,
+    notes: readDocumentNotes(sessionId, path, docId),
+  }));
+  const notes = state.key === key ? state.notes : readDocumentNotes(sessionId, path, docId);
   useEffect(() => {
     function sync(event?: Event) {
       if (event instanceof CustomEvent && event.detail !== key) return;
       if (event instanceof StorageEvent && event.key !== null && event.key !== key) return;
-      setState({ key, notes: readDocumentNotes(sessionId, path) });
+      setState({ key, notes: readDocumentNotes(sessionId, path, docId) });
     }
     // Materialize prior revision-keyed notes so the artifact-wide bar can
     // also discover them. Persist even before the first new comment.
     try {
       if (localStorage.getItem(key) === null) {
-        const legacy = readDocumentNotes(sessionId, path);
-        if (legacy.length) writeAnnotations(key, legacy);
+        if (docId) migrateAnnotationsToDocId(sessionId, path, docId);
+        else {
+          const legacy = readDocumentNotes(sessionId, path);
+          if (legacy.length) writeAnnotations(key, legacy);
+        }
       }
     } catch {
       /* Storage unavailable. */
@@ -38,12 +50,12 @@ export function useAnnotations(sessionId: string, path: string, blocks: readonly
       window.removeEventListener(ANNOTATIONS_CHANGED, sync);
       window.removeEventListener("storage", sync);
     };
-  }, [key, sessionId, path]);
+  }, [key, sessionId, path, docId]);
 
   function update(transform: (current: ReviewNote[]) => ReviewNote[]) {
     let current = notes;
     try {
-      if (localStorage.getItem(key) !== null) current = readDocumentNotes(sessionId, path);
+      if (localStorage.getItem(key) !== null) current = readDocumentNotes(sessionId, path, docId);
     } catch {
       /* Fall back to the in-memory notes. */
     }

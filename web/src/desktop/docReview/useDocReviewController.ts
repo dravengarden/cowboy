@@ -1,50 +1,25 @@
 import { useState } from "react";
-import { notify } from "../../store";
-import { appendDraftText } from "../../draftStore";
-import { writableSession } from "../tiling/stageModel";
-import { useOptionalStage } from "../tiling/stageContext";
 import { useOptionalDesktopWorkspace } from "../DesktopWorkspaceController";
-import { useServices } from "../../services";
 import type { DocReviewProps } from "./DesktopDocReview";
 import type { DocumentBlock } from "./blockSegmenter";
 import { desktopCompositionActive } from "../commands/keyIntent";
-import { compileReviewText, type ReadingMode } from "./annotations";
+import {
+  compileReviewText,
+  reviewProvenanceText,
+  type ReadingMode,
+  type ReviewNote,
+} from "./annotations";
 import { useAnnotations } from "./useAnnotations";
 import { useDocTranslation } from "./useDocTranslation";
 import { useDocViewport } from "./useDocViewport";
 import { useReviewedDocument, useSegmentedDocument } from "./useReviewedDocument";
 import { blockTranslatedQuote } from "./translationModel";
-import { approvalDisabledReason, approvalPrompt } from "./reviewSnapshot";
-import { reviewCommand, reviewLeader } from "./useReviewCommands";
+import { reviewStatus } from "./reviewSnapshot";
+import { useReviewTarget } from "./useReviewTarget";
+import { useReviewApproval } from "./useReviewApproval";
 
-export function useReviewTarget(sessionId?: string) {
-  const stage = useOptionalStage();
-  const workspace = useOptionalDesktopWorkspace();
-  const { clipboard } = useServices();
-  const candidate = sessionId ?? stage?.prompt.bound?.sessionId;
-  const target =
-    candidate && (!stage || writableSession(stage.sessions.get(candidate))) ? candidate : undefined;
-  return {
-    target,
-    copy: (text: string) => {
-      void clipboard.copyText(text);
-    },
-    stage: (text: string) => {
-      if (!target || !text || desktopCompositionActive()) return;
-      appendDraftText(target, text);
-      if (stage?.prompt.bound?.sessionId === target) {
-        stage.revealPrompt();
-        requestAnimationFrame(() => workspace?.focusRegion("prompt.composer"));
-      } else {
-        // Do not retarget a foreign pin or send. Stage into the owning
-        // session's durable draft and navigate to that exact top-level item.
-        if (stage?.rootKey === target)
-          notify("Notes staged in the owning session. The Prompt remains pinned.", "info");
-        else stage?.nav.pick(target);
-      }
-    },
-  };
-}
+export { useReviewTarget } from "./useReviewTarget";
+export { docReviewCommands } from "./docReviewCommands";
 
 interface CommentDraft {
   block: DocumentBlock;
@@ -71,16 +46,48 @@ function useReadingMode() {
   };
 }
 
+function guardedAction(action?: () => void): (() => void) | undefined {
+  return action
+    ? () => {
+        if (!desktopCompositionActive()) action();
+      }
+    : undefined;
+}
+
+function compiledNotes(props: DocReviewProps, revision: string, notes: readonly ReviewNote[]) {
+  const provenance =
+    props.docId || props.notesTargetSessionId
+      ? { ...(props.docId ? { docId: props.docId } : {}), sessionId: props.sessionId ?? null }
+      : undefined;
+  const local = compileReviewText(props.docPath, revision, notes, provenance);
+  return [
+    local,
+    // A retargeted batch still needs provenance when its only pending notes
+    // are from other files, not the file currently on screen.
+    !local && props.otherArtifactNotes && provenance ? reviewProvenanceText(provenance) : undefined,
+    props.otherArtifactNotes,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
 export function useDocReviewController(props: DocReviewProps) {
   const snapshot = useReviewedDocument(props);
   const reviewed = snapshot.reviewed;
   const parsed = useSegmentedDocument(
     reviewed.text,
-    props.kind === "workspace_file" || props.kind === "cowboy_draft",
+    props.kind === "workspace_file" ||
+      props.kind === "vasco_spec" ||
+      props.kind === "cowboy_draft" ||
+      props.kind === "draft_ref",
   );
   const blocks = parsed?.document?.blocks ?? EMPTY_BLOCKS;
-  const model = useAnnotations(props.sessionId ?? "unbound", props.docPath, blocks);
-  const target = useReviewTarget(props.sessionId);
+  const model = useAnnotations(props.sessionId ?? "unbound", props.docPath, blocks, props.docId);
+  const target = useReviewTarget(props.sessionId, {
+    ...(props.notesTargetSessionId ? { notesTargetSessionId: props.notesTargetSessionId } : {}),
+    ...(props.targetWritable !== undefined ? { targetWritable: props.targetWritable } : {}),
+    detached: snapshot.status === "detached",
+  });
   const workspace = useOptionalDesktopWorkspace();
   const inScope =
     props.focused !== false && (!workspace || workspace.focusedRegion === "cockpit.doc");
@@ -91,26 +98,20 @@ export function useDocReviewController(props: DocReviewProps) {
   const [note, setNote] = useState(0);
   const [comment, setComment] = useState<CommentDraft | null>(null);
   const [diff, setDiff] = useState(false);
+  const canAnnotate = snapshot.status === "live" && reviewStatus(reviewed) === "live";
   const current = Math.min(cursor, Math.max(0, blocks.length - 1));
-  const compiled = [
-    compileReviewText(props.docPath, reviewed.revision, model.notes),
-    props.otherArtifactNotes,
-  ]
-    .filter(Boolean)
-    .join("\n\n");
-  const reason = approvalDisabledReason({
-    path: props.docPath,
-    snapshot: reviewed,
+  const compiled = compiledNotes(props, reviewed.revision, model.notes);
+  const approval = useReviewApproval({
+    props,
+    reviewed,
     stale: snapshot.stale,
-    ...(props.error ? { error: props.error } : {}),
+    target,
     mode: reading.mode,
     translationsVerified:
       Boolean(parsed?.document) && translation.allVerified && !translation.degradedReason,
+    commenting: comment !== null,
   });
-  const canApprove =
-    !reason &&
-    comment === null &&
-    Boolean(reviewed.spec ? target.target : target.target || props.onApprove);
+  const canStageNotes = Boolean(compiled && target.target && !comment && !approval.quickApproval);
   const move = (index: number, scroll = true) => {
     const next = Math.max(0, Math.min(index, blocks.length - 1));
     setCurrent(next);
@@ -132,7 +133,7 @@ export function useDocReviewController(props: DocReviewProps) {
   };
   const startComment = () => {
     const block = blocks[current];
-    if (!block || desktopCompositionActive()) return;
+    if (!canAnnotate || !block || desktopCompositionActive()) return;
     const mode = translation.degradedReason ? "en" : reading.mode;
     const translatedQuote =
       mode !== "en" ? blockTranslatedQuote(block, translation.results) : undefined;
@@ -145,7 +146,7 @@ export function useDocReviewController(props: DocReviewProps) {
     });
   };
   const save = () => {
-    if (!comment || desktopCompositionActive()) return;
+    if (!canAnnotate || !comment || desktopCompositionActive()) return;
     if (comment.text.trim())
       model.add(
         comment.block,
@@ -156,24 +157,22 @@ export function useDocReviewController(props: DocReviewProps) {
       );
     setComment(null);
   };
-  const approve = () => {
-    if (!canApprove || desktopCompositionActive()) return;
-    if (props.onApprove && !reviewed.spec) props.onApprove();
-    else target.stage(approvalPrompt(props.docPath, reviewed, reading.mode));
-  };
   const toggleDiff = () => {
+    if (!snapshot.canDiff || desktopCompositionActive()) return;
     if (!diff) viewport.scrollRef.current?.scrollTo({ top: 0 });
     setDiff(!diff);
   };
   const reload = () => {
-    if (desktopCompositionActive()) return;
+    if (!snapshot.canReload || desktopCompositionActive()) return;
     snapshot.reload();
+    if (snapshot.status !== "live" || !snapshot.stale) return;
     setDiff(false);
     setCurrent(0);
     viewport.scrollRef.current?.scrollTo({ top: 0 });
   };
   return {
     ...snapshot,
+    ...approval,
     parsed,
     blocks,
     model,
@@ -187,91 +186,27 @@ export function useDocReviewController(props: DocReviewProps) {
     selectNote,
     comment,
     setComment,
-    diff,
+    diff: diff && snapshot.canDiff,
     toggleDiff,
     compiled,
     move,
     heading,
     startComment,
     save,
-    approve,
-    canApprove,
-    reason,
+    canAnnotate,
+    canStageNotes,
+    stageNotes: () => {
+      if (canStageNotes) target.stage(compiled);
+    },
     reload,
+    pin: guardedAction(
+      ["live", "closed_in_git", "removed"].includes(snapshot.status) ? props.onPin : undefined,
+    ),
+    promote: guardedAction(props.onPromote),
+    openSession: guardedAction(
+      props.sessionId && snapshot.status !== "detached" ? props.onOpenSession : undefined,
+    ),
+    removeDoc: guardedAction(props.onRemove),
+    restoreDoc: guardedAction(props.onRestore),
   };
-}
-
-export function docReviewCommands(c: ReturnType<typeof useDocReviewController>) {
-  const selected = c.model.notes[c.note];
-  const vim = (id: string, title: string, keys: string, run: () => void, enabled = () => true) =>
-    reviewCommand("cockpit.doc", id, title, { vimSequence: [...keys] }, run, enabled);
-  return [
-    vim("next", "Next review block", "j", () => c.move(c.current + 1)),
-    vim("previous", "Previous review block", "k", () => c.move(c.current - 1)),
-    vim("start", "First review block", "gg", () => c.move(0)),
-    vim("end", "Last review block", "G", () => c.move(c.blocks.length - 1)),
-    vim("nextHeading", "Next heading", "]]", () => c.heading(1)),
-    vim("previousHeading", "Previous heading", "[[", () => c.heading(-1)),
-    vim("comment", "Annotate canonical block", "c", c.startComment, () => c.blocks.length > 0),
-    vim("nextNote", "Next note", "n", () => c.selectNote(c.note + 1)),
-    vim("previousNote", "Previous note", "N", () => c.selectNote(c.note - 1)),
-    vim(
-      "resolve",
-      "Resolve or reopen note",
-      "r",
-      () => {
-        if (selected) c.model.resolve(selected.id);
-      },
-      () => Boolean(selected),
-    ),
-    vim(
-      "remove",
-      "Remove review note",
-      "x",
-      () => {
-        if (selected) c.model.remove(selected.id);
-      },
-      () => Boolean(selected),
-    ),
-    vim("diff", "Toggle review diff", "D", c.toggleDiff),
-    vim("cycleTranslation", "Cycle EN / Bilingual / ZH", "t", c.reading.cycle),
-    vim("toggleTranslation", "Toggle English / translated view", "T", c.reading.toggle),
-    vim(
-      "retryTranslation",
-      "Retry current block translation",
-      "R",
-      () => c.translation.retry(c.current),
-      () => c.reading.mode !== "en" && Boolean(c.blocks[c.current]?.translatable),
-    ),
-    reviewCommand(
-      "cockpit.doc",
-      "copyNotes",
-      "Copy review notes",
-      reviewLeader("Y"),
-      () => c.target.copy(c.compiled),
-      () => Boolean(c.compiled),
-    ),
-    {
-      ...reviewCommand(
-        "cockpit.doc",
-        "stageNotes",
-        "Stage review notes",
-        { shortcut: "Mod+Enter" },
-        () => c.target.stage(c.compiled),
-        () => Boolean(c.compiled && c.target.target && !c.comment),
-      ),
-      consumeWhenDisabled: c.comment === null,
-    },
-    {
-      ...reviewCommand(
-        "cockpit.doc",
-        "approve",
-        "Stage snapshot approval",
-        { shortcut: "Mod+Shift+Enter" },
-        c.approve,
-        () => c.canApprove,
-      ),
-      consumeWhenDisabled: c.comment === null,
-    },
-  ];
 }
