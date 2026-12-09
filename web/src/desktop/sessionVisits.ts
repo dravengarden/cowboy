@@ -56,6 +56,7 @@ export function desktopRecentItems(
   sessions: readonly SessionMeta[],
   drafts: readonly DraftMetadata[],
   limit = DESKTOP_RECENT_SHOWN,
+  parents: ReadonlyMap<string, string> = new Map(),
 ): DesktopRecentItem[] {
   const sessionById = new Map(sessions.map((session) => [session.id, session]));
   const draftById = new Map(
@@ -66,7 +67,7 @@ export function desktopRecentItems(
   const items: DesktopRecentItem[] = [];
   for (const visit of visits) {
     if (items.length >= limit) break;
-    if (visit.key === currentKey) continue;
+    if (visit.key === currentKey || parents.has(visit.key)) continue;
     if (visit.key.startsWith("draft:")) {
       const draft = draftById.get(visit.key.slice("draft:".length));
       if (!draft) continue;

@@ -19,6 +19,7 @@ export function useCockpitNavigator(onNew: () => void) {
       NO_COLLAPSED_FOLDERS,
       liveDrafts(stage.drafts, railTrashFolders),
       workspaceOrder,
+      {},
     ).rows;
     return sessionsRailGroups(rows, stage.rootKey);
   }, [

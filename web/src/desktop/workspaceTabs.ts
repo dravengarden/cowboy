@@ -11,12 +11,15 @@ import { useLayoutEffect, useMemo, useSyncExternalStore } from "react";
 import { currentSessions, useStoreSelector } from "../store";
 import {
   coldestDesktopTab,
+  desktopRootKey,
   type DesktopTabFrecency,
   recordDesktopTabVisit,
   sessionHasDesktopTabWork,
   type WorkingSetTabLike,
 } from "./desktopTabWorkingSet";
 import { currentDesktopVisitKey, useDesktopVisits } from "./sessionVisits";
+
+export { desktopRootKey } from "./desktopTabWorkingSet";
 
 const STORAGE_KEY = "cowboy.desktop.tabs.v1";
 export const DESKTOP_TAB_LIMIT = 40;
@@ -36,6 +39,36 @@ export interface DesktopTabs {
 }
 
 export const NO_DESKTOP_TABS: DesktopTabs = { tabs: [], closed: [] };
+
+/** Merge legacy child tabs at the root's slot (or first child's slot).
+ * A merged pin takes precedence over preview, and pins retain their group. */
+export function normalizeDesktopTabs(
+  state: DesktopTabs,
+  parents: ReadonlyMap<string, string>,
+): DesktopTabs {
+  const resolve = (key: string) => desktopRootKey(key, parents);
+  if (![...state.tabs.map((tab) => tab.key), ...state.closed].some((key) => resolve(key) !== key))
+    return state;
+  const groups = new Map<string, DesktopTab[]>();
+  for (const tab of state.tabs) {
+    const key = resolve(tab.key);
+    const group = groups.get(key) ?? [];
+    group.push(tab);
+    groups.set(key, group);
+  }
+  const tabs = state.tabs.flatMap((tab) => {
+    const key = resolve(tab.key);
+    const group = groups.get(key)!;
+    if (tab !== (group.find((candidate) => candidate.key === key) ?? group[0])) return [];
+    const pinned = group.some((candidate) => candidate.pinned);
+    const frecency = [...group].sort((a, b) =>
+      (b.frecency?.lastAt ?? 0) - (a.frecency?.lastAt ?? 0))[0]?.frecency;
+    return [{ ...tab, key, pinned, preview: !pinned && group.every((candidate) => candidate.preview),
+      ...(frecency && { frecency }) }];
+  });
+  const closed = [...new Set([...state.closed].reverse().map(resolve))].reverse();
+  return { tabs: [...tabs.filter((tab) => tab.pinned), ...tabs.filter((tab) => !tab.pinned)], closed };
+}
 
 function pinnedCount(tabs: readonly DesktopTab[]): number {
   return tabs.filter((tab) => tab.pinned).length;

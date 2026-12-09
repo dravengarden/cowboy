@@ -6,7 +6,7 @@ import {
   GroupsOutlined,
 } from "@mui/icons-material";
 import { Box, Stack } from "@mui/material";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, type Ref } from "react";
 import {
   ChromeAction,
   ChoiceMenu,
@@ -19,6 +19,7 @@ import {
   useUiTokens,
 } from "../../ui";
 import { ProviderIcon } from "../../ProviderIcon";
+import { isManagedChild } from "../../managedCalls";
 import type { SessionMeta } from "../../protocol";
 import type { PaneSlot, WorkPaneTab } from "../stage/tilingStore";
 import {
@@ -93,6 +94,8 @@ function WorkTabPicker({ pane }: { pane: PaneSlot }) {
         (session) =>
           sessionAvailable(session) &&
           session.id !== root.id &&
+          !stage.parents.has(session.id) &&
+          !isManagedChild(session) &&
           !agents.rows.some((agent) => agent.sessionId === session.id),
       )
       .map((session) => sessionTab(session.id, root.id)),
@@ -202,6 +205,7 @@ function MainWorkTab({
       <ChromeAction
         label={`Main conversation · ${root.title}`}
         icon={mark}
+        text="Main"
         shortcut="␣C"
         active={active}
         inScope={stage.state.focusedPaneId === pane.id}
@@ -215,13 +219,23 @@ function OpenWorkTabs({ pane, tabs }: { pane: PaneSlot; tabs: readonly WorkPaneT
   const stage = useDesktopStage();
   const agents = useAgentsGroup();
   const current = activeTab(stage.state, pane.id);
-  const items: TabStripItem[] = tabs.map((tab) => ({
-    id: tab.id,
-    label: labelForTab(tab, stage, agents),
-    icon: tabIcon(tab.surface.kind),
-    closable: true,
-    pinned: tab.id.startsWith(PINNED_AGENT_PREFIX),
-  }));
+  const items: TabStripItem[] = tabs.map((tab) => {
+    const row = agents.all.find((agent) => agent.key === childKeyOf(tab));
+    return {
+      id: tab.id,
+      label: labelForTab(tab, stage, agents),
+      icon: row ? (
+        <ProviderIcon provider={row.provider ?? "unknown"} providerVersion={row.providerVersion} providerDigest={row.providerDigest} />
+      ) : tabIcon(tab.surface.kind),
+      ...(row && {
+        badge: row.section === "needs" ? "Interrupted" : row.section === "running" ? "Running" : row.section === "failed" ? "Failed" : "Done",
+        badgeTone: row.section === "needs" ? "warning" as const : row.section === "failed" ? "error" as const : row.section === "running" ? "accent" as const : "success" as const,
+        running: row.section === "running",
+      }),
+      closable: true,
+      pinned: tab.id.startsWith(PINNED_AGENT_PREFIX),
+    };
+  });
   if (!items.length) return null;
   return (
     <TabStrip
@@ -253,8 +267,18 @@ function OpenWorkTabs({ pane, tabs }: { pane: PaneSlot; tabs: readonly WorkPaneT
  * and tight split panes fold secondary window controls as a whole. */
 export function DesktopWorkTabStrip({ pane }: { pane: PaneSlot }) {
   const stage = useDesktopStage();
-  const tokens = useUiTokens();
   const { ref, width } = useWorkStripWidth(stage.geometry.scale);
+  return <WorkTabStripContent pane={pane} width={width} stripRef={ref} />;
+}
+
+/** Width-driven view, also used by the deterministic strip invariant tests. */
+export function WorkTabStripContent({ pane, width, stripRef }: {
+  pane: PaneSlot;
+  width: number;
+  stripRef?: Ref<HTMLDivElement>;
+}) {
+  const stage = useDesktopStage();
+  const tokens = useUiTokens();
   const current = activeTab(stage.state, pane.id);
   const tabs = pane.tabs.filter(
     (tab) => tab.id !== MAIN_TAB && !tab.id.startsWith(AGENT_TAB_PREFIX),
@@ -277,7 +301,7 @@ export function DesktopWorkTabStrip({ pane }: { pane: PaneSlot }) {
   if (!root) return null;
   return (
     <Stack
-      ref={ref}
+      ref={stripRef}
       data-desktop-pane-header
       data-cockpit-pane-header={pane.id}
       data-cockpit-work-tabs={pane.id}
@@ -312,8 +336,12 @@ export function DesktopWorkTabStrip({ pane }: { pane: PaneSlot }) {
         }),
       }}
     >
-      <PaneHeaderBadge pane={pane} />
-      <MainWorkTab pane={pane} root={root} active={current?.id === MAIN_TAB} />
+      <Stack direction="row" alignItems="center" gap={uiSize(compact ? 2 : 4)}
+        data-main-work-tab
+        sx={{ position: "sticky", left: 0, zIndex: 1, flexShrink: 0, bgcolor: tokens.surface.subtle }}>
+        <PaneHeaderBadge pane={pane} />
+        <MainWorkTab pane={pane} root={root} active={current?.id === MAIN_TAB} />
+      </Stack>
       {!root.system && (
         <>
           <OpenWorkTabs pane={pane} tabs={unique} />

@@ -14,7 +14,7 @@ import {
 import { MOBILE_OPEN_PRODUCT_EVENT, mobileProductFromEvent } from "../../mobile/appPagerMotion";
 import { useDesktopWorkspace } from "../DesktopWorkspaceController";
 import { useDesktopStage } from "./stageContext";
-import { sessionTab } from "./stageModel";
+import { stageSessionTab } from "./stageModel";
 import { useDesktopAttention } from "../attention";
 import { LOCATE_TASK_EVENT, OPEN_TASK_ORIGIN_TOOL_EVENT } from "../../tasks/taskEvents";
 import { toggleTranscriptProjection } from "./useStageSurfaces";
@@ -42,7 +42,8 @@ export function useStageLegacyRoutes() {
     if (!stage.root) return;
     attention?.cancelAutoReturn();
     const sessionId = id ?? stage.focusedTab?.surface.sessionId ?? stage.root.id;
-    stage.showTab(stage.state.focusedPaneId, sessionTab(sessionId, stage.root.id));
+    const session = stage.sessions.get(sessionId);
+    if (session) stage.showTab(stage.state.focusedPaneId, stageSessionTab(stage.state, session, stage.root.id, stage.parents));
   };
   const showTasks = (parent: string, key: string | null) => {
     const { stage, attention } = stageRef.current;

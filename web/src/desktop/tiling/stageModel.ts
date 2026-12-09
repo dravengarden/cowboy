@@ -1,3 +1,4 @@
+import { desktopRootKey } from "../desktopTabWorkingSet";
 import type { SessionMeta } from "../../protocol";
 import { managedChildParent } from "../../managedCalls";
 import type { DraftMetadata } from "../../documents/model";
@@ -28,7 +29,8 @@ export function writableSession(session: SessionMeta | undefined): boolean {
   return sessionAvailable(session) && !session.system && managedChildParent(session) === null;
 }
 
-export function attachedAgentSession(session: SessionMeta, rootId: string) {
+export function attachedAgentSession(session: SessionMeta, rootId: string, parents?: ReadonlyMap<string, string>) {
+  if (parents) return managedChildParent(session) === null && session.id !== rootId && desktopRootKey(session.id, parents) === rootId;
   return (
     !session.sidebar_detached &&
     managedChildParent(session) === null &&
@@ -38,8 +40,8 @@ export function attachedAgentSession(session: SessionMeta, rootId: string) {
 
 /** An attention jump to an attached child is still an Agents selection,
  * including its existing pin, not a second unrelated work tab. */
-export function stageSessionTab(state: TilingState, session: SessionMeta, rootId: string) {
-  return attachedAgentSession(session, rootId)
+export function stageSessionTab(state: TilingState, session: SessionMeta, rootId: string, parents?: ReadonlyMap<string, string>) {
+  return attachedAgentSession(session, rootId, parents)
     ? agentTab(state, `session:${session.id}`, { kind: "session", sessionId: session.id })
     : sessionTab(session.id, rootId);
 }

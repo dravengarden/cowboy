@@ -1,3 +1,4 @@
+import { sidebarSessionParents } from "../../sessionTree";
 import { useMemo, useSyncExternalStore } from "react";
 import { draftRepository } from "../../documents/store";
 import { useStoreSelector } from "../../store";
@@ -9,6 +10,8 @@ import { desktopPaletteItems } from "./desktopPaletteItems";
 export function useDesktopPaletteItems(includeWorkspace: boolean) {
   const registry = useDesktopCommands();
   const sessions = useStoreSelector((snapshot) => snapshot.sessions);
+  const sessionFolders = useStoreSelector((snapshot) => snapshot.sessionFolders);
+  const parents = useMemo(() => sidebarSessionParents(sessions, sessionFolders), [sessions, sessionFolders]);
   const folders = useStoreSelector((snapshot) => snapshot.trashFolders);
   const repository = draftRepository();
   // The application already owns the refresh lifecycle. A picker only
@@ -20,10 +23,11 @@ export function useDesktopPaletteItems(includeWorkspace: boolean) {
       desktopPaletteItems({
         commands: registry.commands,
         sessions: includeWorkspace ? sessions : [],
+        parents,
         drafts: includeWorkspace ? liveDrafts(library.entries, folders) : [],
         visits,
       }),
-    [registry.commands, includeWorkspace, sessions, library.entries, folders, visits],
+    [registry.commands, includeWorkspace, sessions, parents, library.entries, folders, visits],
   );
   return { registry, items };
 }

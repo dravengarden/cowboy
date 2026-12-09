@@ -15,6 +15,7 @@ import {
   projectSessionDrop,
   rowInsideFolder,
   sessionActivity,
+  sidebarSessionParents,
   sessionFoldAction,
   sessionTreeRowKey,
   syncedKeyList,
@@ -474,4 +475,21 @@ test("startup failures are dormant in folder summaries and reveal only when requ
   const firstChild = withCrash.rows.find((row) => row.kind === "session-child");
   assertEquals(firstChild?.kind === "session-child" && firstChild.session.id, failed.id);
   assertEquals(firstChild?.kind === "session-child" && firstChild.needsAttention, true);
+});
+
+test("folder totals count root rows and fold activity once per root, with detached and explicitly filed children independent", () => {
+  const root = session("root", "running", "cowboy");
+  const child = { ...session("child", "busy"), parent_session_id: root.id };
+  const grandchild = { ...session("grandchild", "busy"), parent_session_id: child.id };
+  const detached = { ...session("detached", "running", "cowboy"), forked_from: root.id, sidebar_detached: true };
+  const filed = { ...session("filed", "running", "cowboy"), parent_session_id: root.id };
+  const folders = { ...value, placement: { ...value.placement, filed: "f-garden" } };
+  const sessions = [root, child, grandchild, detached, filed];
+  assertEquals([...sidebarSessionParents(sessions, folders)], [["child", "root"], ["grandchild", "root"]]);
+  const tree = buildSessionTree(sessions, folders, new Set(), [], [], { expandedParents: new Set([root.id]) });
+  const cowboy = tree.rows.find((row) => row.kind === "folder" && row.folder.id === "f-cowboy");
+  assertEquals(cowboy?.sessionCount, 2);
+  assertEquals(cowboy?.activity, { working: 1, attention: 0, live: 1 });
+  assertEquals(tree.rows.find((row) => row.kind === "folder" && row.folder.id === "f-garden")?.sessionCount, 1);
+  assertEquals(tree.childSummaries.get(root.id)?.tasks, 2);
 });

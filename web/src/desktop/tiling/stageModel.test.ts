@@ -259,3 +259,15 @@ test("restoring the same reader in another exact slot does not discard its previ
   assert.equal(activeTab(state, 2), null);
   assert.deepEqual(state.slots[1]?.tabs, [sessionTab("worker", "main")]);
 });
+
+test("a nested or explicitly filed child uses the sidebar grouping authority", () => {
+  const child = session("grandchild", { parent_session_id: "worker" });
+  const state = initializeStage(createTilingState(), "main");
+  const parents = new Map([["worker", "main"], ["grandchild", "worker"]]);
+  const tab = stageSessionTab(state, child, "main", parents);
+  assert.equal(childKeyOf(tab), "session:grandchild");
+  const selected = showWorkTab(state, 1, tab);
+  assert.equal(activeTab(selected)?.id, tab.id);
+  assert.deepEqual(selected.slots[0]?.tabs[0], mainTab("main"));
+  assert.equal(childKeyOf(stageSessionTab(state, session("worker", { parent_session_id: "main" }), "main", new Map())), null);
+});

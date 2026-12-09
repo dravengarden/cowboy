@@ -301,7 +301,11 @@ the Sessions and Drafts kept open on this device (`workspaceTabs.ts`; per
 device, never synced, absent on Mobile). It is a recessed rail: the
 selected tab has the page's own surface and an accent on top, so it reads
 as the page rising out of the rail. The top bar below keeps the session's
-title and controls. The item on screen always has a tab.
+title and controls. The item on screen always has a tab. The Session tab key is the root row
+in the Sessions tree: folded descendants live on that root's stage, never in
+the top tab strip. A detached or separately filed child owns its own tab.
+Older saved child tabs merge into their root, preserving pins. Recent visits
+and the numbered slots likewise address roots; the stage retains child focus.
 
 Like VS Code and Zed, browsing does not pile tabs up. An item opened from
 the sidebar, `␣␣`, Recent or a link takes the one *preview* tab (italic

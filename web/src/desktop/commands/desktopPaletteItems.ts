@@ -1,3 +1,4 @@
+import { isManagedChild } from "../../managedCalls";
 import type { DraftMetadata } from "../../documents/model";
 import type { SessionMeta } from "../../protocol";
 import { sessionProjectLabel } from "../../sessionProject";
@@ -16,16 +17,18 @@ export function desktopPaletteItems({
   sessions,
   drafts,
   visits,
+  parents,
 }: {
   commands: readonly DesktopCommand[];
   sessions: readonly SessionMeta[];
   drafts: readonly DraftMetadata[];
   visits: readonly DesktopVisit[];
+  parents?: ReadonlyMap<string, string>;
 }): DesktopPaletteItem[] {
   const recent = new Map(visits.map((visit) => [visit.key, visit.at]));
   const items: DesktopPaletteItem[] = [];
   for (const session of sessions) {
-    if (session.trashed_at_ms !== undefined || session.closing) continue;
+    if (session.trashed_at_ms !== undefined || session.closing || parents?.has(session.id) || isManagedChild(session)) continue;
     items.push({
       kind: "workspace",
       available: true,

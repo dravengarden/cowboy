@@ -17,6 +17,9 @@ export interface StageAgent {
   glyphStatus?: "interrupted" | "failed";
   surface: StageSurface;
   sessionId?: string;
+  provider?: string | undefined;
+  providerVersion?: string | undefined;
+  providerDigest?: string | undefined;
   task?: TaskSummary;
   detailTask?: TaskSummary;
   detailPrefix?: string;
@@ -120,6 +123,9 @@ function sessionAgent(
         : {}),
     surface: { kind: "session", sessionId: session.id },
     sessionId: session.id,
+    provider: session.provider,
+    providerVersion: session.provider_version,
+    providerDigest: session.provider_generation_digest,
     ...(isTerminalAgentSection(section)
       ? {
           finishedMarker: JSON.stringify([
@@ -147,7 +153,10 @@ export function agentDetailAt(row: StageAgent, now: number): string {
     : row.detail;
 }
 
-function taskAgent(parent: string, task: TaskSummary, now: number | null): StageAgent {
+function taskAgent(
+  parent: string, task: TaskSummary, now: number | null,
+  child: SessionMeta | undefined, owner: SessionMeta | undefined,
+): StageAgent {
   const section = taskSection(task);
   return {
     key: `task:${parent}:${task.key}`,
@@ -161,6 +170,11 @@ function taskAgent(parent: string, task: TaskSummary, now: number | null): Stage
       itemId: task.key,
     },
     task,
+    provider: child?.provider ?? task.call?.provider ?? task.watch?.provider ?? owner?.provider,
+    providerVersion: child?.provider_version ?? task.call?.provider_version ?? task.watch?.providerVersion ??
+      (!task.call && !task.watch ? owner?.provider_version : undefined),
+    providerDigest: child?.provider_generation_digest ?? task.watch?.providerDigest ??
+      (!task.call && !task.watch ? owner?.provider_generation_digest : undefined),
     detailTask: task,
     ...(isTerminalAgentSection(section)
       ? {
@@ -186,6 +200,7 @@ export function projectAgents(
   callApprovalSessionIds: ReadonlySet<string> = new Set(),
   authoritative = false,
   now: number | null = Date.now(),
+  parents?: ReadonlyMap<string, string>,
 ): StageAgent[] {
   const bySession = new Map(
     sessions.filter(sessionAvailable).map((session) => [session.id, session]),
@@ -198,14 +213,14 @@ export function projectAgents(
       (task.source !== "call" ? (task.unified?.child_session_id ?? undefined) : undefined);
     const session = watched ? bySession.get(watched) : undefined;
     if (session && managedChildParent(session) === null) {
-      if (accounted.has(session.id) || session.sidebar_detached) continue;
+      if (accounted.has(session.id) || session.sidebar_detached || session.id === parent) continue;
       accounted.add(session.id);
       rows.push(sessionAgent(session, callApprovalSessionIds, authoritative, task, now));
       continue;
     }
     const child = task.call ? callConversationId(task.call) : task.unified?.child_session_id;
     if (child) accounted.add(child);
-    rows.push(taskAgent(parent, task, now));
+    rows.push(taskAgent(parent, task, now, child ? bySession.get(child) : undefined, bySession.get(parent)));
   }
   for (const session of sessions) {
     if (
@@ -216,7 +231,7 @@ export function projectAgents(
       managedChildParent(session) !== null
     )
       continue;
-    if (attachedAgentSession(session, parent))
+    if (attachedAgentSession(session, parent, parents))
       rows.push(sessionAgent(session, callApprovalSessionIds, authoritative));
   }
   return [
