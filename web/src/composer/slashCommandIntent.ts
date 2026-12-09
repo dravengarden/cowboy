@@ -13,6 +13,7 @@ export function matchesSelectedSlashCommand(text: string, command: string | null
 }
 
 export function prepareUserPrompt(text: string, selectedCommand: string | null): string {
+  // Both Matrix namespaces share the built-in catalog (including upgrade).
   if (cowboySkillCommand(text)) return text;
   if (!/^\s*\/(?:matrix|cowboy):/u.test(text) && matchesSelectedSlashCommand(text, selectedCommand))
     return text;

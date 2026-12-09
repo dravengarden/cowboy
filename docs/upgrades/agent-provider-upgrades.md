@@ -1,4 +1,84 @@
-# Agent upgrades and Recommended configuration
+# Agent Provider upgrades (S4)
+
+Paths and commands are relative to the Matrix repository root. See [publication](plugin-publication.md) for the release gate.
+
+## Agent versions and Recommended presets
+
+For requests to update Claude, Codex, DeepSeek or another Agent, or the
+Recommended cards in session settings, first read
+the detailed Agent upgrade and recommendation workflow below.
+It distinguishes private CLI/adapter versions, hosted model IDs, Plugin release
+versions, and installed Machine generations; these are not interchangeable. It also defines the mandatory **Telemetry capability and prompt-cache audit**: diff upstream metrics against advisory `models/cache-and-telemetry.json`, keep runtime capability truth and graceful UI degradation intact, and run `model-intel` `periodic-audit.ts` to check for `telemetry-coverage-drop` regressions and shadow idle-gap TTL curves before proposing cache-strategy changes.
+For Claude CLI, SDK, ACP or remote runtime changes, also read
+[Claude Remote compatibility](claude-remote-and-remote-checks.md). It defines
+the fast feedback gate and the exact packaged-native acceptance required before
+publication; a working local Claude session does not accept Remote execution.
+Select the remote execution suites a change needs, for Claude, Codex and the
+shared execution path, with [remote checks by change](claude-remote-and-remote-checks.md#remote-execution-checks-by-change).
+Every Claude runtime upgrade must consult current official tool/Mods docs and
+compare the old/new tool inventory, schemas, availability and behavior. Resolve
+additions, removals and changes before release; an unchanged tool name or a
+passing startup probe does not establish compatibility.
+
+Recommended cards are already configuration: edit the selected
+`plugins/<id>/provider.json` → `configuration_presets`, not a model list in
+Cowboy Web. A configuration-only change still needs a new signed Plugin release
+and Catalog verification. Use the reference to decide whether runtime pins or
+new-session defaults also need changing. Base the order and default on the
+evidence audit of the `model-intel` skill rather than on model strength alone. A request to design this workflow does
+not itself request an upstream upgrade or production Plugin publication.
+
+## Audit candidates
+
+For first-party Providers, start with the read-only authoritative registry
+audit from the repository root in its pinned shell:
+
+```bash
+nix develop -c bun \
+  tools/upgrades/audit-dependencies.ts <plugin-id>
+```
+
+Use `all` only for an audit report; still upgrade, test, version, and release
+each Provider independently. Git-pinned private gateways are reported as
+`manual_git_review` and require upstream source/release inspection rather than
+guessing from a moving branch.
+
+1. Capture the Provider ID, current Provider version and digest, supported
+   platforms, public contract versions, authentication-contract fingerprint,
+   and every private dependency pin.
+2. Query authoritative upstream release and security sources for each pin.
+   Record the newest candidate, release date, relevant changes, license or
+   platform changes, and whether the current pin is already preferred.
+3. Classify each candidate as `safe-to-test`, `blocked`, or `no-upgrade`.
+   Do not infer compatibility from SemVer alone.
+4. Produce an upgrade plan before mutation. Name the exact files, expected
+   Provider version bump, tests, and target platforms.
+5. When auditing all Providers, report and release each Provider independently.
+   First-party sources may share this repository and commit, but they never
+   share a Provider version, artifact, signature, or Catalog transaction.
+
+## Upgrade one Provider
+
+1. Update only the selected Provider's private dependency declarations and
+   lock data. Preserve unrelated changes.
+2. Regenerate derived locks or bindings using the Provider repository's
+   commands. If that repository owns SBOM or provenance generation, regenerate
+   those too; do not claim Cowboy schema v2 requires metadata it does not parse.
+3. Verify that the built package uses the requested exact pins and performs no
+   runtime dependency resolution or self-update.
+4. Inspect all ordinary user-facing surfaces. Present the Provider name and
+   Provider version; reject accidental ACP, adapter, gateway, or internal
+   dependency controls. Account ownership stays separate from the Machine that
+   executes native login; account connections and revocation belong to the
+   account lifecycle, not Plugin installation controls. Developer-only
+   diagnostics may identify internals or
+   auth-replica convergence only when the package contract explicitly marks
+   that surface as diagnostic.
+5. Bump the Provider version. Use a patch for a dependency-only compatible
+   release, and a minor or major when the public Provider contract requires it.
+   Never republish different bytes under an existing version.
+
+## Detailed Agent upgrade and Recommended configuration workflow
 
 Use this workflow for Claude, Codex, DeepSeek and other Cowboy Agent upgrades,
 including changes only to the Recommended cards. Paths below are relative to
@@ -35,7 +115,7 @@ not an instruction to upgrade everything:
 
 ```bash
 nix develop -c bun \
-  .agents/skills/release-cowboy-plugin/scripts/audit-dependencies.ts all
+  tools/upgrades/audit-dependencies.ts all
 ```
 
 Use a Plugin ID instead of `all` for a focused audit. Inspect official releases
@@ -99,7 +179,6 @@ namespace, no model request):
   locate and settle a complete log window with no backend requests. This is
   loopback-only. Check current Machine-native account admission separately and
   require a real turn on the dedicated test account before production rollout.
-  The retired OVH account sandbox's executable allow-list is historical.
 
 ## Telemetry capability and prompt-cache audit
 
@@ -207,7 +286,7 @@ or GUI editor would be a separate product capability.
 
 Before changing an Agent Provider's order or default, or after an upgrade that
 adds, retires or retargets a model, run the advisory audit of the
-[model-intel](../../model-intel/SKILL.md) skill:
+[model-intel](../../.agents/skills/model-intel/SKILL.md) skill:
 
 ```bash
 nix develop -c bun .agents/skills/model-intel/scripts/score.ts --audit
@@ -240,7 +319,7 @@ nix develop -c bash -c 'cd web && bun test \
 ```
 
 For Claude CLI, SDK, ACP or remote runtime changes, follow
-[Claude Remote compatibility](claude-remote-upgrades.md). Use the current Mods
+[Claude Remote compatibility](claude-remote-and-remote-checks.md). Use the current Mods
 integration and named checks in the current conformance runner, rather than the
 historical MCP-alias integration or a fixed historical check count. The isolated
 DeepSeek variant does not inherit standard Claude remote execution; validate

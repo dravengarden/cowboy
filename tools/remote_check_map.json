@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "note": "Which remote execution checks a change needs. tools/remote_impact.py reads it; the flow is in .agents/skills/release-cowboy-plugin/references/remote-checks.md. A suite runs when a changed file matches its paths, its entry's tools/ import closure, or a native set it uses changed. Inert entries are research probes and plugin files no remote path loads.",
+  "note": "Which remote execution checks a change needs. tools/remote_impact.py reads it; the flow is in docs/upgrades/claude-remote-and-remote-checks.md. A suite runs when a changed file matches its paths, its entry's tools/ import closure, or a native set it uses changed. Inert entries are research probes and plugin files no remote path loads.",
   "lanes": [
     "plugins/claude-code/",
     "plugins/codex/",

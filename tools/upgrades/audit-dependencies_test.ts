@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "bun:test";
-import { assertEquals } from "../../../../tools/test-assert.ts";
+import { assertEquals } from "../test-assert.ts";
 import {
   auditDependencies,
   classifySource,
@@ -171,6 +171,29 @@ test("auditDependencies checks npm, Antigravity GitHub releases, workspace drift
     assertEquals(byId["openai-codex"]?.status, "upgrade_available");
     assertEquals(byId["openai-codex"]?.candidate_version, "0.172.0");
     assertEquals(byId.gateway?.status, "git_pinned");
+  } finally {
+    await rm(root, { recursive: true });
+  }
+});
+
+test("CLI resolves repository root relative to the promoted script without a root argument", async () => {
+  const script = new URL("./audit-dependencies.ts", import.meta.url);
+  const root = await mkdtemp(join(tmpdir(), "matrix-audit-cwd-"));
+  try {
+    const child = Bun.spawn([process.execPath, script.pathname, "codex", "--offline"], {
+      cwd: root,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
+    assertEquals(code, 0, stderr);
+    const report = JSON.parse(stdout);
+    assertEquals(report.providers, ["codex"]);
+    assertEquals(report.dependencies.length > 0, true);
   } finally {
     await rm(root, { recursive: true });
   }

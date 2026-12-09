@@ -269,9 +269,9 @@ list and the affected paths, and give a reason for `high`.
   DB or Service/Device config ownership, permissions and activation rules. See
   `docs/agent-api.md` for the account preference contract.
 - The normative Provider-platform contract is `docs/requirements.md`. The
-  canonical dependency-audit and release workflow is the repository-owned
-  `.agents/skills/release-cowboy-plugin/`; keep it versioned with Matrix and
-  do not fork it into a user-home skill.
+  canonical dependency-audit and release workflow is the built-in
+  `/matrix:upgrade` skill and repository-owned `docs/upgrades/README.md`;
+  keep the runbooks versioned with Matrix, not in a user-home skill.
 - **One process serves frontend + backend** → daemon-down = white screen. The
   robustness layers (SW shell cache, AppErrorBoundary, ConnectionBanner, store
   NUL-strip / skip-bad-row, parking_lot mutex) exist to catch that — keep them.

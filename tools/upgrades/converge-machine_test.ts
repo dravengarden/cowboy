@@ -1,16 +1,21 @@
 import { test } from "bun:test";
-import { assertEquals } from "../../../../tools/test-assert.ts";
+import { assertEquals } from "../test-assert.ts";
 import { convergeArguments, parseInvocation } from "./converge-machine.ts";
 
 test("a dry run is the default and --apply is the only way to submit", () => {
-  assertEquals(
-    convergeArguments({ machines: ["hawk"], plugins: [], apply: false }),
-    ["operator", "converge", "--machine", "hawk"],
-  );
-  assertEquals(
-    convergeArguments({ machines: ["hawk"], plugins: [], apply: true }),
-    ["operator", "converge", "--machine", "hawk", "--apply"],
-  );
+  assertEquals(convergeArguments({ machines: ["hawk"], plugins: [], apply: false }), [
+    "operator",
+    "converge",
+    "--machine",
+    "hawk",
+  ]);
+  assertEquals(convergeArguments({ machines: ["hawk"], plugins: [], apply: true }), [
+    "operator",
+    "converge",
+    "--machine",
+    "hawk",
+    "--apply",
+  ]);
 });
 
 test("the requested Machine order survives into the rollout", () => {
@@ -66,18 +71,9 @@ test("a typo is refused rather than widened into a bigger run", () => {
 });
 
 test("a custom cowboy path is used to run, not passed to it", () => {
-  const parsed = parseInvocation([
-    "hawk",
-    "--cowboy",
-    "/opt/cowboy/bin/cowboy",
-  ]);
+  const parsed = parseInvocation(["hawk", "--cowboy", "/opt/cowboy/bin/cowboy"]);
   assertEquals("error" in parsed, false);
   if ("error" in parsed) return;
   assertEquals(parsed.cowboy, "/opt/cowboy/bin/cowboy");
-  assertEquals(convergeArguments(parsed.invocation), [
-    "operator",
-    "converge",
-    "--machine",
-    "hawk",
-  ]);
+  assertEquals(convergeArguments(parsed.invocation), ["operator", "converge", "--machine", "hawk"]);
 });

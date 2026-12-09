@@ -18,7 +18,7 @@ import {
   type AuditReport,
   auditDependencies,
   type FetchFn,
-} from "../../release-cowboy-plugin/scripts/audit-dependencies.ts";
+} from "../../../../tools/upgrades/audit-dependencies.ts";
 import {
   type CacheTelemetryAudit,
   computeQuotaBurn,

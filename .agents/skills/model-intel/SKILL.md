@@ -7,7 +7,7 @@ description: Compile objective, provenance-tracked evidence on which model and r
 
 Keep this skill canonical in the Cowboy repository. It owns the evidence in
 `models/`; executable presets stay in signed `plugins/<id>/provider.json` and
-are changed only through `release-cowboy-plugin`.
+are changed only through `/matrix:upgrade` (see `docs/upgrades/agent-provider-upgrades.md`).
 
 ## Outputs
 
@@ -31,7 +31,7 @@ both input sets so a later audit can tell whether its inputs are complete. Read
 
 1. **Decide the scope.** Run `scripts/score.ts --audit` (or the unified
    read-only `scripts/periodic-audit.ts --check-upstream`) first from the
-   repository root in the dev shell. On Hawk, `cowboy-model-intel-audit.timer`
+   repository root in the dev shell. On Hawk, `matrix-model-intel-audit.timer`
    runs `periodic-audit.ts` daily and writes the latest digest to
    `/var/lib/cowboy/model-intel/latest.{json,md}` (and logs
    `cowboy.model_intel.audit` to VictoriaLogs). A full refresh is warranted
@@ -78,7 +78,7 @@ both input sets so a later audit can tell whether its inputs are complete. Read
    through Cowboy MCP (`cowboy_read({help:"models"})`); the Controller embeds
    it, so the refresh reaches agents with the next Controller release. If the recommendations differ from the
    signed presets, apply the proposed order/default through
-   `release-cowboy-plugin` (preserving preset IDs; fewer than four distinct
+   `/matrix:upgrade` (see `docs/upgrades/agent-provider-upgrades.md`) (preserving preset IDs; fewer than four distinct
    recommendations is acceptable) in a separate, reviewable change.
 
 ## Using the catalog to pick a model

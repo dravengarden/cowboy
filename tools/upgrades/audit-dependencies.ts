@@ -98,42 +98,18 @@ export async function auditDependencies(
   }
   const repoRoot = options.repoRoot
     ? resolve(options.repoRoot)
-    : resolve(new URL("../../../../", import.meta.url).pathname);
+    : resolve(new URL("../../", import.meta.url).pathname);
   const providersRoot = new URL(`file://${join(repoRoot, "plugins")}/`);
   const providerIds = requested === "all" ? discoverProviderIds(providersRoot) : [requested];
   const fetchFn = options.fetchFn ?? fetch;
   const rows: AuditRow[] = [];
 
   for (const providerId of providerIds) {
-    const path = new URL(`${providerId}/provider.json`, providersRoot);
-    const source = JSON.parse(await readFile(path, "utf8")) as ProviderSource;
-    if (source.id !== providerId) {
-      throw new Error(`Provider directory identity mismatch: ${providerId}`);
-    }
+    const source = await readProviderSource(providersRoot, providerId);
     for (const dependency of source.runtime.dependencies) {
       const classified = classifySource(dependency.source);
       if (classified.kind === "workspace_local") {
-        const pkgPath = join(repoRoot, classified.relativePath, "package.json");
-        let localVersion: string | undefined;
-        if (existsSync(pkgPath)) {
-          try {
-            const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as { version?: string };
-            localVersion = pkg.version;
-          } catch {
-            // Fall through to workspace_local without candidate.
-          }
-        }
-        const drifted = localVersion !== undefined && localVersion !== dependency.version;
-        rows.push({
-          provider_id: source.id,
-          provider_version: source.version,
-          dependency_id: dependency.id,
-          current_version: dependency.version,
-          candidate_version: drifted ? localVersion : undefined,
-          current_integrity: dependency.integrity,
-          status: drifted ? "workspace_drift" : "workspace_local",
-          source: dependency.source,
-        });
+        rows.push(auditWorkspaceDependency(repoRoot, classified.relativePath, source, dependency));
         continue;
       }
       if (classified.kind === "git_pinned") {
@@ -258,6 +234,44 @@ export async function auditDependencies(
     audited_at: new Date().toISOString(),
     providers: providerIds,
     dependencies: rows,
+  };
+}
+
+async function readProviderSource(providersRoot: URL, providerId: string): Promise<ProviderSource> {
+  const path = new URL(`${providerId}/provider.json`, providersRoot);
+  const source = JSON.parse(await readFile(path, "utf8")) as ProviderSource;
+  if (source.id !== providerId) {
+    throw new Error(`Provider directory identity mismatch: ${providerId}`);
+  }
+  return source;
+}
+
+function auditWorkspaceDependency(
+  repoRoot: string,
+  relativePath: string,
+  source: ProviderSource,
+  dependency: ExactDependency,
+): AuditRow {
+  const pkgPath = join(repoRoot, relativePath, "package.json");
+  let localVersion: string | undefined;
+  if (existsSync(pkgPath)) {
+    try {
+      const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as { version?: string };
+      localVersion = pkg.version;
+    } catch {
+      // Fall through to workspace_local without candidate.
+    }
+  }
+  const drifted = localVersion !== undefined && localVersion !== dependency.version;
+  return {
+    provider_id: source.id,
+    provider_version: source.version,
+    dependency_id: dependency.id,
+    current_version: dependency.version,
+    candidate_version: drifted ? localVersion : undefined,
+    current_integrity: dependency.integrity,
+    status: drifted ? "workspace_drift" : "workspace_local",
+    source: dependency.source,
   };
 }
 

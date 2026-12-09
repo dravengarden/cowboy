@@ -1,44 +1,9 @@
----
-name: release-cowboy-plugin
-description: Audit and upgrade Cowboy Agent Providers (Claude, Codex, DeepSeek, Grok), update Recommended model presets through configuration, and build, sign, publish, and verify Plugins through the immutable release lifecycle.
----
-
-# Release Cowboy Plugin
+# Plugin publication (S4)
 
 Release each Plugin as an independent artifact. Keep Agent Provider transports,
 adapters, gateways, model clients, and other implementation dependencies private
 to the payload; Cowboy users install only a named Plugin version on a named
-Machine.
-
-Keep this skill canonical in the Cowboy repository at
-`.agents/skills/release-cowboy-plugin`. Update and review it with the Provider
-contracts; never fork it into a user-home skill.
-
-## Agent versions and Recommended presets
-
-For requests to update Claude, Codex, DeepSeek or another Agent, or the
-Recommended cards in session settings, first read
-[Agent upgrade and recommendation workflow](references/agent-upgrades.md).
-It distinguishes private CLI/adapter versions, hosted model IDs, Plugin release
-versions, and installed Machine generations; these are not interchangeable. It also defines the mandatory **Telemetry capability and prompt-cache audit**: diff upstream metrics against advisory `models/cache-and-telemetry.json`, keep runtime capability truth and graceful UI degradation intact, and run `model-intel` `periodic-audit.ts` to check for `telemetry-coverage-drop` regressions and shadow idle-gap TTL curves before proposing cache-strategy changes.
-For Claude CLI, SDK, ACP or remote runtime changes, also read
-[Claude Remote compatibility](references/claude-remote-upgrades.md). It defines
-the fast feedback gate and the exact packaged-native acceptance required before
-publication; a working local Claude session does not accept Remote execution.
-Select the remote execution suites a change needs, for Claude, Codex and the
-shared execution path, with [remote checks by change](references/remote-checks.md).
-Every Claude runtime upgrade must consult current official tool/Mods docs and
-compare the old/new tool inventory, schemas, availability and behavior. Resolve
-additions, removals and changes before release; an unchanged tool name or a
-passing startup probe does not establish compatibility.
-
-Recommended cards are already configuration: edit the selected
-`plugins/<id>/provider.json` → `configuration_presets`, not a model list in
-Cowboy Web. A configuration-only change still needs a new signed Plugin release
-and Catalog verification. Use the reference to decide whether runtime pins or
-new-session defaults also need changing. Base the order and default on the
-evidence audit of the `model-intel` skill rather than on model strength alone. A request to design this workflow does
-not itself request an upstream upgrade or production Plugin publication.
+Machine. Paths and commands are relative to the Matrix repository root.
 
 ## Plugin kinds
 
@@ -59,9 +24,7 @@ installation-journal readers; Catalog compatibility alone is not that floor.
 The user-managed CLI connection port is separate from Agent authentication and
 private executable dependencies. See `docs/workspace-extensions.md`.
 
-Telemetry backends are data-only `telemetry_backend` Plugins. The Victoria
-example is `examples/telemetry/victoria`; build it with
-`just example-telemetry-bundle victoria`, then use the same generic artifact
+Telemetry backends are data-only `telemetry_backend` Plugins; use the same generic artifact
 URL, sign, verify and publish commands. Never add Provider auth or runtime
 artifacts. OTLP schema 2 requires Plugin SDK 1.8+/Machine protocol 9+; retained
 schema 1 uses SDK 1.7+/protocol 8+. Require closed route validation,
@@ -203,8 +166,8 @@ or activate/restart Machine merely to run this read-only check. See
 remain separate boundaries.
 
 Before changing a Provider, read
-[`docs/requirements.md`](../../../docs/requirements.md) and
-[`docs/plugin-packages.md`](../../../docs/plugin-packages.md) completely.
+[`docs/requirements.md`](../requirements.md) and
+[`docs/plugin-packages.md`](../plugin-packages.md) completely.
 Then read the selected source manifest and the repository-owned build and
 release entrypoints. An external Provider may own a separate checkout; in that
 case resolve it and read its nearest `AGENTS.md`, manifest, lock, and commands.
@@ -229,7 +192,7 @@ Never invent a command that its repository does not own.
   in the Catalog; it never installs or upgrades that version on a Machine.
 - With an authorized Machine upgrade, an agent may use the Controller's
   explicitly enabled `cowboy operator` host delegation. Follow
-  [`docs/agent-driven-plugin-release.md`](../../../docs/agent-driven-plugin-release.md)
+  [`docs/agent-driven-plugin-release.md`](../agent-driven-plugin-release.md)
   for exact release selection, operation identity, durable receipts and
   postflight. This uses the normal installer and requires no browser cookie.
 - Keep Provider authentication owned by Cowboy Service. Plugin release work
@@ -248,56 +211,6 @@ Never invent a command that its repository does not own.
   Provider dependencies cannot silently switch accounts or create unmanaged
   credential stores or updaters. The named-account admission gate must remain
   closed until that lifecycle passes its acceptance tests.
-
-## Audit candidates
-
-For first-party Providers, start with the read-only authoritative registry
-audit from the repository root in its pinned shell:
-
-```bash
-nix develop -c bun \
-  .agents/skills/release-cowboy-plugin/scripts/audit-dependencies.ts <plugin-id>
-```
-
-Use `all` only for an audit report; still upgrade, test, version, and release
-each Provider independently. Git-pinned private gateways are reported as
-`manual_git_review` and require upstream source/release inspection rather than
-guessing from a moving branch.
-
-1. Capture the Provider ID, current Provider version and digest, supported
-   platforms, public contract versions, authentication-contract fingerprint,
-   and every private dependency pin.
-2. Query authoritative upstream release and security sources for each pin.
-   Record the newest candidate, release date, relevant changes, license or
-   platform changes, and whether the current pin is already preferred.
-3. Classify each candidate as `safe-to-test`, `blocked`, or `no-upgrade`.
-   Do not infer compatibility from SemVer alone.
-4. Produce an upgrade plan before mutation. Name the exact files, expected
-   Provider version bump, tests, and target platforms.
-5. When auditing all Providers, report and release each Provider independently.
-   First-party sources may share this repository and commit, but they never
-   share a Provider version, artifact, signature, or Catalog transaction.
-
-## Upgrade one Provider
-
-1. Update only the selected Provider's private dependency declarations and
-   lock data. Preserve unrelated changes.
-2. Regenerate derived locks or bindings using the Provider repository's
-   commands. If that repository owns SBOM or provenance generation, regenerate
-   those too; do not claim Cowboy schema v2 requires metadata it does not parse.
-3. Verify that the built package uses the requested exact pins and performs no
-   runtime dependency resolution or self-update.
-4. Inspect all ordinary user-facing surfaces. Present the Provider name and
-   Provider version; reject accidental ACP, adapter, gateway, or internal
-   dependency controls. Account ownership stays separate from the Machine that
-   executes native login; account connections and revocation belong to the
-   account lifecycle, not Plugin installation controls. Developer-only
-   diagnostics may identify internals or
-   auth-replica convergence only when the package contract explicitly marks
-   that surface as diagnostic.
-5. Bump the Provider version. Use a patch for a dependency-only compatible
-   release, and a minor or major when the public Provider contract requires it.
-   Never republish different bytes under an existing version.
 
 ## Verify the candidate
 
@@ -735,7 +648,7 @@ do not bump an envelope or add a dummy host merely to make the old reader skip.
    to install it on a specific Machine.
 
 When the user does ask to converge, use `cowboy operator converge` — the
-repository-owned `scripts/converge-machine.ts [<machine>...] [--apply]` is a
+repository-owned `tools/upgrades/converge-machine.ts [<machine>...] [--apply]` is a
 wrapper around that same shipped planner, so a release agent and an unattended
 timer converge a fleet to identical bytes. It resolves each target from the
 Catalog it just read, so the digest — the entire trust claim — is never typed
@@ -790,7 +703,7 @@ state.
 
 Controller host activation is separate from publication as well. For an
 explicitly requested host cutover, follow
-[`Controller host activation`](../../../docs/plugin-packages.md#controller-host-activation):
+[`Controller host activation`](../plugin-packages.md#controller-host-activation):
 exact-pin every released storage host and the enabled Authentication hosts,
 resolve hostless/legacy OIDC before `catalog_only`, and run the candidate
 `cowboy serve --check-plugin-hosts` with the intended Service environment and

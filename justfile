@@ -805,11 +805,10 @@ provider-runtime-scripts: claude-source-deps
     if [ "${COWBOY_CHECK_DEDUPE:-0}" != "1" ]; then bun run typecheck; fi
     bun test ./tools/check-provider-release-coverage_test.ts
     bun test ./tools/provider-runtime-platforms_test.ts
-    bun test ./.agents/skills/release-cowboy-plugin/scripts/audit-dependencies_test.ts
+    bun test ./tools/upgrades/*_test.ts
     bun test ./tools/third-party_test.ts
     bun tools/third-party.ts check
     bun x --no-install biome format tools/third-party.ts tools/third-party_test.ts tools/lib/third-party.ts third_party
-    bun test ./.agents/skills/release-cowboy-plugin/scripts/converge-machine_test.ts
     bun test ./.agents/skills/model-intel/scripts/score_test.ts
     bun test ./.agents/skills/model-intel/scripts/field_test.ts
     bun test ./.agents/skills/model-intel/scripts/periodic-audit_test.ts

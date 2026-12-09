@@ -316,8 +316,28 @@ impl Default for PerfSkillConfig {
     }
 }
 
+/// Immutable built-in upgrade guidance; never persisted in the skills envelope.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct UpgradeSkillConfig {
+    pub default_mode: &'static str,
+    pub canary_strategy: &'static str,
+    pub preserve_busy_workers: bool,
+    pub include_session_drift: bool,
+}
+
+impl Default for UpgradeSkillConfig {
+    fn default() -> Self {
+        Self {
+            default_mode: "dry_run_first",
+            canary_strategy: "controller_host_first_then_registry",
+            preserve_busy_workers: true,
+            include_session_drift: true,
+        }
+    }
+}
+
 pub fn defaults() -> Value {
-    json!({"review":ReviewSkillConfig::default(),"delegation":DelegationSkillConfig::default(),"perf":PerfSkillConfig::default()})
+    json!({"review":ReviewSkillConfig::default(),"delegation":DelegationSkillConfig::default(),"perf":PerfSkillConfig::default(),"upgrade":UpgradeSkillConfig::default()})
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -369,7 +389,7 @@ impl SkillsPreferences {
         match group {
             "review" => Some(self.review.is_some()),
             "delegation" => Some(self.delegation.is_some()),
-            "perf" => Some(true),
+            "perf" | "upgrade" => Some(true),
             _ => None,
         }
     }
@@ -379,6 +399,7 @@ impl SkillsPreferences {
             "review" => Some(json!(self.review.clone().unwrap_or_default())),
             "delegation" => Some(json!(self.delegation.clone().unwrap_or_default())),
             "perf" => Some(json!(PerfSkillConfig::default())),
+            "upgrade" => Some(json!(UpgradeSkillConfig::default())),
             _ => None,
         }
     }
@@ -387,7 +408,7 @@ impl SkillsPreferences {
         let migrated = self.migrated(group)?;
         let mut view = json!({"group":group,"revision":self.revision,"migrated":migrated,
             "routing_source":catalog::routing_source(group,migrated),"config":self.config(group)?});
-        if group == "perf" {
+        if matches!(group, "perf" | "upgrade") {
             view["read_only"] = json!(true);
         }
         Some(view)
@@ -480,6 +501,7 @@ pub(super) mod tests {
     fn writable_defaults() -> Value {
         let mut values = defaults();
         values.as_object_mut().unwrap().remove("perf");
+        values.as_object_mut().unwrap().remove("upgrade");
         values
     }
 
@@ -507,6 +529,41 @@ pub(super) mod tests {
             })
             .is_err()
         );
+    }
+
+    #[test]
+    fn upgrade_is_read_only_and_never_persisted() {
+        let prefs = sample();
+        let decoded = SkillsPreferences::decode(&prefs).unwrap();
+        let expected = json!({
+            "default_mode":"dry_run_first",
+            "canary_strategy":"controller_host_first_then_registry",
+            "preserve_busy_workers":true,"include_session_drift":true
+        });
+        assert_eq!(defaults()["upgrade"], expected);
+        assert_eq!(
+            decoded.config_view("upgrade").unwrap(),
+            json!({
+                "group":"upgrade","revision":i64::MAX,"migrated":true,"routing_source":"skills",
+                "read_only":true,"config":expected
+            })
+        );
+        assert_eq!(decoded.persisted_values(), prefs.values);
+        for value in [expected, Value::Null] {
+            assert!(!valid_patch(&json!({"upgrade":value})));
+            assert!(
+                SkillsPreferences::decode(&Preferences {
+                    values: json!({"upgrade":value}),
+                    ..prefs.clone()
+                })
+                .is_err()
+            );
+        }
+        let skill = catalog::by_id("upgrade").unwrap();
+        assert!(skill.skill_md.len() <= 5632);
+        let load = decoded.load(skill);
+        assert!(catalog::fits_load_budget(&load));
+        assert!(serde_json::to_vec(&load).unwrap().len() < 11 * 1024);
     }
 
     fn sample() -> Preferences {

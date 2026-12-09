@@ -195,7 +195,7 @@ client uses reqwest's
 ## Agent release procedure
 
 1. Prepare and verify a committed Plugin release with the canonical
-   [release skill](../.agents/skills/release-cowboy-plugin/SKILL.md). Publish its
+   [upgrade runbooks](upgrades/README.md). Publish its
    signature, package, host bundle and immutable runtime artifacts; verify their
    public hashes. Keep the receipt.
 2. When core changes are needed, integrate remote main, build the narrowest

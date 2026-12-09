@@ -173,6 +173,6 @@
   },
   "upgrade_audit_hooks": {
     "periodic_audit_script": ".agents/skills/model-intel/scripts/periodic-audit.ts",
-    "plugin_upgrade_checklist": ".agents/skills/release-cowboy-plugin/references/agent-upgrades.md"
+    "plugin_upgrade_checklist": "docs/upgrades/agent-provider-upgrades.md"
   }
 }

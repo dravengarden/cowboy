@@ -16,7 +16,7 @@ function Directory({ data }: { data: SkillDirectory }) {
             <Chip label={skill.config_group} size="small" />
             <Chip
               label={
-                skill.id === "perf"
+                skill.id === "perf" || skill.id === "upgrade"
                   ? "Read-only built-in"
                   : skill.config_group === "review" && data.routing_source.review === "legacy_tools"
                     ? "Legacy Tools"

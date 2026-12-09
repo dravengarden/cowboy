@@ -1103,7 +1103,7 @@ generation bytes are a Machine cache, not retained session data.
 ## Dependency upgrade and release
 
 Use the repository skill
-[`release-cowboy-plugin`](../.agents/skills/release-cowboy-plugin/SKILL.md)
+[`/matrix:upgrade` runbooks](upgrades/README.md)
 to audit a Provider's internal dependencies, upgrade exact pins, run the
 Provider and Matrix contract gates, build and sign a new immutable artifact,
 publish it, and verify that the Catalog advertises its digest.

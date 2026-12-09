@@ -929,8 +929,8 @@ SUPERAGENT_READ_SDK: r#"export interface Cowboy{superagent: {catalog():CodeP;doc
 
 /// Detailed opt-in skill types; the aggregate read SDK stays compact.
 const SKILLS_SDK: &str = r#"
-export type SkillId="review"|"prepare-delegation"|"dispatch-plan"|"perf";
-export type SkillGroup="review"|"delegation"|"perf";
+export type SkillId="review"|"prepare-delegation"|"dispatch-plan"|"perf"|"upgrade";
+export type SkillGroup="review"|"delegation"|"perf"|"upgrade";
 export type Skill={uri:string;frontmatter:{name:SkillId;description:string};resources:{uri:string;digest:string;size:number}[]};
 export type SkillPromptMeta={name:SkillId;description:string;arguments:{name:string;description:string;required:boolean}[]};
 export type SkillCache={ttlMs:number;cacheScope:"private"};
@@ -938,7 +938,8 @@ export type SkillCandidate={provider:"codex"|"claude-code"|"antigravity";family:
 export type ReviewSkillConfig={tiers:Record<"routine"|"high"|"design"|"analysis",SkillCandidate[]>;quota_conserve_threshold_percent:number;quota_conserve_tiers:{routine:SkillCandidate[]};avoid_same_family:boolean;explicit_only:SkillCandidate[];availability_fallback_order:string[];rounds:{high_max:number};default_skip_categories:string[];default_high_risk_areas:string[]};
 export type DelegationSkillConfig={executors:Record<"simple"|"standard"|"complex",SkillCandidate[]>;explicit_only:SkillCandidate[];keep_in_planner:string[];quota_min_remaining_percent:number;default_max_parallel:number;availability_fallback:"switch_executor_then_planner"|"planner"|"stop";post_delivery_review:"off"|"routine"|"high_risk";codex?:{memory_recall?:boolean;web_search?:"disabled"|"cached"|"live";fast_mode?:boolean;service_tier?:"default"|"fast"|"flex";goal_token_budget?:number}};
 export type PerfSkillConfig={default_window:"24h";default_surface:"all";include_lab_checks:true};
-export type SkillConfig={group:SkillGroup;revision:number;migrated:boolean;routing_source:"skills"|"legacy_tools";read_only?:true;config:ReviewSkillConfig|DelegationSkillConfig|PerfSkillConfig};
+export type UpgradeSkillConfig={default_mode:"dry_run_first";canary_strategy:"controller_host_first_then_registry";preserve_busy_workers:true;include_session_drift:true};
+export type SkillConfig={group:SkillGroup;revision:number;migrated:boolean;routing_source:"skills"|"legacy_tools";read_only?:true;config:ReviewSkillConfig|DelegationSkillConfig|PerfSkillConfig|UpgradeSkillConfig};
 export type SkillLoad={id:SkillId;slash_command:string;legacy_slash_commands:string[];uri:string;digest:string;skill_md:string;config_group:SkillGroup;config_revision:number;migrated:boolean;routing_source:"skills"|"legacy_tools";config:SkillConfig["config"]};
 export interface Cowboy{skills:{
   list():Promise<SkillCache&{skills:Skill[];prompts:SkillPromptMeta[]}>;

@@ -72,7 +72,10 @@
     ".agents/skills/model-intel/scripts/field_test.ts",
     ".agents/skills/model-intel/scripts/periodic-audit.ts",
     ".agents/skills/model-intel/scripts/periodic-audit_test.ts",
-    ".agents/skills/release-cowboy-plugin/scripts/audit-dependencies.ts",
-    ".agents/skills/release-cowboy-plugin/scripts/audit-dependencies_test.ts"
+    "tools/upgrades/audit-dependencies.ts",
+    "tools/upgrades/audit-dependencies_test.ts",
+    "tools/upgrades/converge-machine.ts",
+    "tools/upgrades/converge-machine_test.ts",
+    "tools/upgrades/skill-paths_test.ts"
   ]
 }

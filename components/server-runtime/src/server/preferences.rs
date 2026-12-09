@@ -479,10 +479,10 @@ mod tests {
         assert_eq!(first["revision"], 0);
         assert_eq!(
             first["migrated"],
-            json!({"review":false,"delegation":false,"perf":true})
+            json!({"review":false,"delegation":false,"perf":true,"upgrade":true})
         );
         assert_eq!(first["routing_source"]["review"], "legacy_tools");
-        assert_eq!(first["skills"].as_array().unwrap().len(), 4);
+        assert_eq!(first["skills"].as_array().unwrap().len(), 5);
         assert_eq!(first["configs"], first["defaults"]);
         assert_eq!(first["routing_source"]["perf"], "skills");
         assert_eq!(
@@ -497,6 +497,16 @@ mod tests {
             .unwrap();
         assert_eq!(perf["slash_command"], "/matrix:perf");
         assert_eq!(perf["legacy_slash_commands"], json!(["/cowboy:perf"]));
+        assert_eq!(first["routing_source"]["upgrade"], "skills");
+        assert_eq!(first["configs"]["upgrade"], first["defaults"]["upgrade"]);
+        let upgrade = first["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|skill| skill["id"] == "upgrade")
+            .unwrap();
+        assert_eq!(upgrade["slash_command"], "/matrix:upgrade");
+        assert_eq!(upgrade["legacy_slash_commands"], json!(["/cowboy:upgrade"]));
         let dataset = first["dataset"].as_str().unwrap();
         let put = |caller: RequestCaller, operation: &str, dataset: &str, rev, changes| {
             let mut auth = auth.clone();
@@ -555,7 +565,7 @@ mod tests {
         let (_, delegated) = body(get().await).await;
         assert_eq!(
             delegated["migrated"],
-            json!({"review":false,"delegation":true,"perf":true})
+            json!({"review":false,"delegation":true,"perf":true,"upgrade":true})
         );
         assert_eq!(delegated["routing_source"]["review"], "legacy_tools");
         let (status, committed) = body(
@@ -578,7 +588,7 @@ mod tests {
         assert_eq!(migrated["routing_source"]["review"], "skills");
         assert_eq!(
             migrated["migrated"],
-            json!({"review":true,"delegation":false,"perf":true})
+            json!({"review":true,"delegation":false,"perf":true,"upgrade":true})
         );
         let (status, conflict) = body(
             put(

@@ -219,7 +219,7 @@ than left for whoever picks the layer up.
 3. Layer 2, built on Layer 3's mechanism with the trigger replaced by policy.
    Its `provider_idle` queueing wants the first two settled.
 
-`docs/plugin-packages.md` and `.agents/skills/release-cowboy-plugin/` need the
+`docs/plugin-packages.md` and `docs/upgrades/` need the
 matching change when Layer 2 or 3 lands: the skill's current "do not call a
 Machine installation endpoint" step should become "do not substitute a person's
 credential for the user's decision".

@@ -18,10 +18,10 @@
  *
  * It does NOT publish, sign, or decide what "latest" should be: it converges
  * to what the Catalog already advertises. Publication stays the separate,
- * explicitly authorized act described in SKILL.md.
+ * explicitly authorized act described in docs/upgrades/plugin-publication.md.
  */
 
-import { Command } from "../../../../tools/lib/command.ts";
+import { Command } from "../lib/command.ts";
 export interface ConvergeInvocation {
   readonly machines: readonly string[];
   readonly plugins: readonly string[];
@@ -31,9 +31,7 @@ export interface ConvergeInvocation {
 /** The exact `cowboy` argument vector for one convergence run. The requested
  *  Machine order is preserved: it is the rollout order, and its first entry is
  *  the canary. */
-export function convergeArguments(
-  invocation: ConvergeInvocation,
-): string[] {
+export function convergeArguments(invocation: ConvergeInvocation): string[] {
   const args = ["operator", "converge"];
   for (const machine of invocation.machines) args.push("--machine", machine);
   for (const plugin of invocation.plugins) args.push("--plugin", plugin);
@@ -56,10 +54,7 @@ export function parseInvocation(
       apply = true;
       continue;
     }
-    if (
-      argument === "--plugin" || argument === "--machine" ||
-      argument === "--cowboy"
-    ) {
+    if (argument === "--plugin" || argument === "--machine" || argument === "--cowboy") {
       const value = argv[index + 1];
       if (value === undefined || value.startsWith("--")) {
         return { error: `${argument} needs a value` };
