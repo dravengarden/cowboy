@@ -58,16 +58,20 @@ export function guardToolbarClick(
 export function PromptChip({
   spec,
   inScope = true,
+  rowAction = false,
+  keyLabel,
   ...button
 }: {
   spec: PromptChipSpec;
   inScope?: boolean;
+  rowAction?: boolean;
+  keyLabel?: string;
 } & Omit<ButtonBaseProps, "onClick" | "disabled" | "children" | "ref"> & {
     ref?: React.Ref<HTMLButtonElement> | undefined;
   }) {
   const { id, label, icon, reading, tone = "neutral", active, disabled, onClick } = spec;
   const tokens = useUiTokens();
-  const keys = promptKey(spec);
+  const keys = keyLabel ?? promptKey(spec);
   const solidPrimary = tone === "primary" && !disabled;
   const palette =
     tone === "primary"
@@ -89,7 +93,7 @@ export function PromptChip({
   return (
     <ButtonBase
       {...button}
-      data-composer-action={id}
+      data-composer-action={rowAction ? undefined : id}
       data-ui-chrome-action={tone === "error" ? "danger" : tone}
       aria-label={label}
       title={keys ? `${label} · ${keys}` : label}

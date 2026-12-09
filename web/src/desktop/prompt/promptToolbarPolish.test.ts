@@ -68,19 +68,14 @@ test("desktop pending cards and their read-only previews cannot widen the compan
   assert.match(title, /flex: 1/);
   assert.match(title, /minWidth: 0/);
   assert.match(title, /overflow: "hidden"/);
-  assert.match(
-    pendingList,
-    /<Text role="body" as="div" truncate sx={{ display: "block", maxWidth: "100%" }}/,
-  );
-  const expanded = between(pendingList, 'maxHeight: "8rem"', "}}");
-  for (const property of [
-    'width: "100%"',
-    "minWidth: 0",
-    'overflowX: "hidden"',
-    'overflowY: "auto"',
-  ]) {
-    assert(expanded.includes(property), `Preview requires ${property}`);
-  }
+  assert.match(pendingList, /WebkitLineClamp: 4/);
+  assert.match(pendingList, /WebkitBoxOrient: "vertical"/);
+  assert.doesNotMatch(pendingList, /maxHeight: "8rem"/);
+  assert.match(pendingList, /data-pending-row-footer/);
+  assert.match(pendingList, /tone: id === "default" \? "primary" : "neutral"/);
+  assert.match(pendingList, /data-desktop-item-action=\{id\}/);
+  assert.doesNotMatch(pendingList, /ghost: true/);
+
   const editor = between(preview, '"& .cm-editor, & .cm-scroller, & .cm-content": {', "},");
   for (const property of ["minWidth: 0", 'maxWidth: "100%"', 'overflowX: "hidden"']) {
     assert(editor.includes(property), `Preview editor requires ${property}`);

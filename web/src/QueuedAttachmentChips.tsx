@@ -4,24 +4,39 @@ import { InsertDriveFileOutlined } from "@mui/icons-material";
 import type { Attachment } from "./attachments";
 import { ProtectedImage } from "./ProtectedImage";
 import { openLightbox } from "./ResourceLightbox";
+import { UI_RADIUS, uiSize } from "./ui";
 import { glyphSize } from "./surface/desktopSize";
 
 // Read-only attachment preview for a parked draft / queued row: actual mini
 // thumbnails (images) + name chips (files), each tapping into the full-screen
 // lightbox. A parked message now SHOWS what it carries instead of a blind
 // "2 attachments" count. Removal is via editing the row, so no × here.
-export const QueuedAttachmentChips = memo(function QueuedAttachmentChips({
-  attachments,
-}: {
-  attachments: Attachment[];
-}): React.JSX.Element {
-  return (
-    <Box
-      sx={{ display: "inline-flex", flexWrap: "wrap", gap: 0.5, mt: 0.5 }}
-    >
-      {attachments.map((a, i) =>
-        a.isImage && a.previewUrl
-          ? (
+export const QueuedAttachmentChips = memo(
+  function QueuedAttachmentChips({
+    attachments,
+    compact = false,
+  }: {
+    attachments: Attachment[];
+    compact?: boolean;
+  }): React.JSX.Element {
+    return (
+      <Box
+        sx={{
+          display: "inline-flex",
+          flexWrap: compact ? "nowrap" : "wrap",
+          gap: 0.5,
+          mt: 0.5,
+          ...(compact && {
+            overflowX: "auto",
+            minWidth: 0,
+            maxWidth: "100%",
+            flexShrink: 0,
+            scrollbarWidth: "thin",
+          }),
+        }}
+      >
+        {attachments.map((a, i) =>
+          a.isImage && a.previewUrl ? (
             <Box
               key={a.id}
               component={ProtectedImage}
@@ -33,18 +48,18 @@ export const QueuedAttachmentChips = memo(function QueuedAttachmentChips({
                 openLightbox(attachments, i);
               }}
               sx={{
-                width: 38,
-                height: 38,
+                width: compact ? uiSize(32) : 38,
+                flexShrink: compact ? 0 : undefined,
+                height: compact ? uiSize(32) : 38,
                 objectFit: "cover",
-                borderRadius: 0.75,
+                borderRadius: compact ? `${UI_RADIUS.control}px` : 0.75,
                 border: 1,
                 borderColor: "divider",
                 cursor: "pointer",
                 display: "block",
               }}
             />
-          )
-          : (
+          ) : (
             <Stack
               key={a.id}
               direction="row"
@@ -56,10 +71,11 @@ export const QueuedAttachmentChips = memo(function QueuedAttachmentChips({
                 openLightbox(attachments, i);
               }}
               sx={{
-                height: 38,
+                height: compact ? uiSize(32) : 38,
                 maxWidth: 150,
+                flexShrink: compact ? 0 : undefined,
                 px: 0.75,
-                borderRadius: 0.75,
+                borderRadius: compact ? `${UI_RADIUS.control}px` : 0.75,
                 border: 1,
                 borderColor: "divider",
                 bgcolor: "action.hover",
@@ -72,10 +88,13 @@ export const QueuedAttachmentChips = memo(function QueuedAttachmentChips({
                 {a.name}
               </Typography>
             </Stack>
-          )
-      )}
-    </Box>
-  );
-}, (a, b) =>
-  a.attachments.length === b.attachments.length &&
-  a.attachments.every((x, i) => x.id === b.attachments[i]?.id));
+          ),
+        )}
+      </Box>
+    );
+  },
+  (a, b) =>
+    a.compact === b.compact &&
+    a.attachments.length === b.attachments.length &&
+    a.attachments.every((x, i) => x.id === b.attachments[i]?.id),
+);

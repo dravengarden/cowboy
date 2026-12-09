@@ -376,8 +376,8 @@ export async function runDraftQueueLifecycleBrowserConformance(): Promise<string
     click('[data-composer-action="companion-queue"]');
     await tick();
     assert(
-      host.querySelector('[data-queue-badge="Drain paused"]'),
-      "Paused drain has a warning badge",
+      host.querySelector('[data-queue-badge="Drain paused"] [data-ui-status-glyph="interrupted"]'),
+      "Paused drain has a warning glyph",
     );
     assert(
       host.querySelector('[data-composer-action="queue-step"]'),
@@ -443,6 +443,22 @@ export async function runDraftQueueLifecycleBrowserConformance(): Promise<string
     flushSync(() => focusRow("draft"));
     const draft = host.querySelector<HTMLElement>('[data-desktop-item="draft-1"]')!;
     flushSync(() => draft.focus());
+    const body = draft.querySelector<HTMLElement>("[data-pending-row-body]")!;
+    assert(body.innerText === "draft-1", "Expanded body shows the message once");
+    assert(
+      draft.innerText.split("draft-1").length === 2,
+      "Collapsed preview is hidden when focused",
+    );
+    const actions = draft.querySelectorAll<HTMLButtonElement>("[data-pending-row-footer] button");
+    assert(actions.length > 0, "Expanded card exposes actions");
+    for (const action of actions) {
+      assert(action.hasAttribute("data-ui-chrome-action"), "Row action uses chrome grammar");
+      assert(action.querySelector("kbd"), "Row action carries its keycap");
+    }
+    assert(
+      draft.querySelector('[data-desktop-item-action="default"][data-ui-chrome-action="primary"]'),
+      "Delivery is primary",
+    );
     press("Enter", "Enter", mod);
     await menuOpen("Draft row Mod+Enter");
     assert(
