@@ -67,8 +67,8 @@ export interface ThemePalette {
   readonly success: string;
   readonly warning: string;
   readonly error: string;
-  /** Reasoning/thought hue: native to the theme, calmly distinct from
-   * `accent` and from neutral prose (docs/design/color-system.md §2). */
+  /** Reasoning/thought hue: within the accent hue family, distinguished by
+   * reduced chroma/lightness and from neutral prose (docs/design/color-system.md §2). */
   readonly thought: string;
   readonly syntax: Readonly<Record<SyntaxKey, string>>;
   readonly ansi: Readonly<Record<AnsiKey, string>>;
@@ -183,7 +183,10 @@ export const TOKEN_KEYS = [
   "shadow.overlay",
   "thought.solid",
   "thought.fg",
+  "thought.text",
   "thought.bg",
+  "thought.streamingBg",
+  "thought.settledBg",
   "thought.border",
   "thought.shimmer",
   "status.neutral.fg",

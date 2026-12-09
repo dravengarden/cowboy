@@ -67,8 +67,8 @@ function outcomeChipSx(color: TriggerOutcomePresentation["color"]): SxProps<Them
     "& .MuiChip-label": { px: "0.5rem" },
     color: (t: Theme) => {
       switch (color) {
-        case "info":
-          return t.palette.info.main;
+        case "primary":
+          return t.palette.primary.main;
         case "success":
           return t.palette.success.main;
         case "warning":
@@ -82,8 +82,8 @@ function outcomeChipSx(color: TriggerOutcomePresentation["color"]): SxProps<Them
     bgcolor: (t: Theme) => {
       const opacity = t.palette.mode === "dark" ? 0.22 : 0.14;
       switch (color) {
-        case "info":
-          return cssTint(tokenVar("status.info.solid"), opacity);
+        case "primary":
+          return cssTint(tokenVar("accent.solid"), opacity);
         case "success":
           return cssTint(tokenVar("status.success.solid"), opacity);
         case "warning":
@@ -495,7 +495,7 @@ function TriggerHeader({
       {!open && (working > 0 || attention > 0 || live > 0) && (
         <Stack direction="row" spacing={0.5} alignItems="center" sx={{ flexShrink: 0, mr: 0.5 }}>
           {working > 0 && (
-            <Chip size="small" label={`${String(working)} live`} sx={outcomeChipSx("info")} />
+            <Chip size="small" label={`${String(working)} live`} sx={outcomeChipSx("primary")} />
           )}
           {attention > 0 && (
             <Chip size="small" label={`${String(attention)} attn`} sx={outcomeChipSx("warning")} />

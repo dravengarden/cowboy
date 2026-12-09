@@ -49,7 +49,7 @@ export function SessionUpdateBadge({ session }: { session: SessionMeta }) {
         data-session-update-queued={queued || undefined}
         size="small"
         variant="filled"
-        color="info"
+        color="primary"
         label={waiting ? (offer ? `Waiting · ${offer.version}` : "Waiting") : offer?.version}
         aria-label={description}
         icon={queued ? <Schedule /> : <Upgrade />}
@@ -59,9 +59,9 @@ export function SessionUpdateBadge({ session }: { session: SessionMeta }) {
           fontSize: UI_TYPE.xs,
           fontVariantNumeric: "tabular-nums",
           border: "1px solid transparent",
-          color: "info.main",
+          color: tokenVar("accent.fg"),
           bgcolor: (theme) =>
-            cssTint(tokenVar("status.info.solid"), theme.palette.mode === "dark" ? 0.22 : 0.14),
+            cssTint(tokenVar("accent.solid"), theme.palette.mode === "dark" ? 0.22 : 0.14),
           "& .MuiChip-icon": {
             fontSize: uiSize(12),
             ml: uiSize(4),

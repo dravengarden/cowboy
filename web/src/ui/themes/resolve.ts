@@ -217,18 +217,38 @@ function statusTokens(def: ThemeDefinition, ui: ReturnType<typeof chrome>): Them
 
 /** Reasoning surfaces (ThoughtCard wash, bottom-edge sweep, bulb, streaming
  * text shimmer) follow the theme's own `thought` hue, never `status.info`. */
-function thoughtTokens(def: ThemeDefinition): ThemeTokens["thought"] {
+function thoughtTokens(def: ThemeDefinition, ui: ReturnType<typeof chrome>): ThemeTokens["thought"] {
   const p = def.palette;
   const dark = def.appearance === "dark";
   const solid = p.thought;
   const bg = withAlpha(solid, dark ? 0.15 : 0.12);
+  // Interpolating in OKLCH from a near-neutral panel keeps the panel's
+  // incidental hue (often slate-blue) even at low chroma. Anchor the opaque
+  // card washes to the reasoning hue, stepping L from the panel instead.
+  const seed = srgbToOklch(parseColor(solid));
+  const panel = srgbToOklch(parseColor(p.panel));
+  const wash = (step: number, chroma: number) =>
+    formatColor(
+      oklchToSrgb({
+        ...seed,
+        l: panel.l + (dark ? step : -step),
+        c: Math.max(0.015, Math.min(0.045, seed.c * chroma)),
+      }),
+    );
+  const streamingBg = wash(0.055, 0.4);
+  const settledBg = wash(0.032, 0.26);
   const surfaces = [
     p.panel,
     p.elevated,
     onSurface(bg, p.panel),
     onSurface(bg, p.elevated),
+    streamingBg,
+    settledBg,
+    onSurface(bg, streamingBg),
+    onSurface(bg, settledBg),
   ];
   const fg = ensureContrastOn(solid, surfaces, 4.5);
+  const text = ensureContrastOn(ui.text.secondary, surfaces, 4.5);
   // The shimmer crest is a luminous step of the same hue (OKLCH lightness
   // only): lifted on dark themes, deepened on light ones, still legible.
   const base = srgbToOklch(parseColor(fg));
@@ -242,7 +262,7 @@ function thoughtTokens(def: ThemeDefinition): ThemeTokens["thought"] {
     surfaces,
     4.5,
   );
-  return { solid, fg, bg, border: withAlpha(solid, dark ? 0.36 : 0.28), shimmer };
+  return { solid, fg, text, bg, streamingBg, settledBg, border: withAlpha(solid, dark ? 0.36 : 0.28), shimmer };
 }
 
 function diffTokens(def: ThemeDefinition): ThemeTokens["diff"] {
@@ -425,7 +445,7 @@ export function resolveTheme(def: ThemeDefinition): ResolvedTheme {
   const derived: ThemeTokens = {
     ...ui,
     status: statusTokens(def, ui),
-    thought: thoughtTokens(def),
+    thought: thoughtTokens(def, ui),
     diff: diffTokens(def),
     ...codeTokens(def, ui),
     chart: chartTokens(def, ui),
@@ -473,8 +493,8 @@ export function checkContrast(theme: ResolvedTheme): Violation[] {
       check(`status.${status}.fg`, `status.${status}.bg`, 4.5, surface);
     }
   }
-  for (const surface of ["surface.panel", "surface.elevated"] as const) {
-    for (const fg of ["thought.fg", "thought.shimmer"] as const) {
+  for (const surface of ["surface.panel", "surface.elevated", "thought.streamingBg", "thought.settledBg"] as const) {
+    for (const fg of ["thought.fg", "thought.shimmer", "thought.text"] as const) {
       check(fg, surface, 4.5);
       check(fg, "thought.bg", 4.5, surface);
     }

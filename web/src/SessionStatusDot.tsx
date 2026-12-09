@@ -28,7 +28,7 @@ const ringInset = glyphSize((16 - RING_PX) / 2);
 // colors read the same here and in any future status surface:
 //   green (success)       — live:     running (idle, ready).
 //   theme (primary)      — busy:     a turn in flight, shown as a MUI ring.
-//   blue  (info)          — starting:  process spinning up, not ready yet (three bars).
+//   theme (primary)      — starting:  process spinning up, not ready yet (three bars).
 //   grey  (text.disabled) — dormant:   exited cleanly + resumable — "asleep, wakes
 //                                       on resume". Deliberately NOT a warning hue.
 //   amber (warning)       — interrupted: a turn was cut off by a daemon restart —
@@ -42,7 +42,7 @@ export function statusColor(s: Status): string {
     case "busy":
       return "primary.main";
     case "starting":
-      return "info.main";
+      return "primary.main";
     case "exited":
       return "text.disabled";
     case "interrupted":
@@ -129,7 +129,7 @@ export function StatusDot({
         <Schedule
           aria-label={label}
           sx={[
-            { fontSize: desktop ? UI_ICON.sm : glyphSize(12), color: "info.main", flexShrink: 0 },
+            { fontSize: desktop ? UI_ICON.sm : glyphSize(12), color: tokenVar("status.warning.fg"), flexShrink: 0 },
             ...extra,
           ]}
         />
@@ -181,9 +181,7 @@ export function StatusDot({
           tone={
             delegated && awaiting?.needs_owner
               ? "warning"
-              : shown === "starting"
-                ? "info"
-                : "accent"
+              : "accent"
           }
           label={label}
         />
@@ -229,7 +227,7 @@ export function StatusDot({
   );
 }
 
-// Determinate twin of the startup spinner: same size and info blue, a faint
+// Determinate twin of the startup spinner: same size and accent, a faint
 // full track, and an estimated fill that advances once a second.
 function ProviderUpdateRing({
   label,

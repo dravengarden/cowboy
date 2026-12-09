@@ -369,7 +369,7 @@ export function ProviderThoughtSteps({
   );
   const geometry = useThoughtBulb ? THOUGHT_BULB_GEOMETRY : markerGeometry(presentation.variant);
   const accent = readableProviderMarkColor(visual.primary, theme);
-  const muted = theme.palette.text.secondary;
+  const muted = tokenVar("thought.text");
   const compact = presentation.density === "compact";
   const currentSurface = !contained && presentation.current_surface === "soft";
   const signalHeader = useThoughtBulb || presentation.variant === "signal";
@@ -432,7 +432,7 @@ export function ProviderThoughtSteps({
               "@media (prefers-reduced-motion: reduce)": {
                 animation: "none",
                 backgroundImage: "none",
-                color: "text.secondary",
+                color: muted,
               },
             }}
           >
@@ -523,7 +523,7 @@ export function ProviderThoughtSteps({
                   ? 0.82
                   : 0.68,
                 fontStyle: "normal",
-                color: current ? "text.primary" : "text.secondary",
+                color: current ? "text.primary" : muted,
                 ...(current && {
                   "&:not(:has(> [data-transcript-markdown-frame])), & > [data-transcript-markdown-frame] > [data-transcript-markdown-content]":
                     currentThoughtTextSx(muted, dualAccent),

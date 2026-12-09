@@ -1,4 +1,4 @@
-import { cssTint, tokenVar } from "../ui/themes/variables";
+import { tokenVar } from "../ui/themes/variables";
 import { MoreVert, Schedule } from "@mui/icons-material";
 import {
   Box,
@@ -354,10 +354,10 @@ export function PendingRowReadView({
               borderRadius: 999,
               fontSize: desktopSize(12),
               fontWeight: 600,
-              color: "info.main",
-              bgcolor: cssTint(tokenVar("status.info.solid"), 0.14),
+              color: tokenVar("text.secondary"),
+              bgcolor: tokenVar("element.hover"),
               "& .MuiChip-label": { px: 0.875 },
-              "& .MuiChip-icon": { ml: 0.75, mr: -0.25, color: "info.main" },
+              "& .MuiChip-icon": { ml: 0.75, mr: -0.25, color: tokenVar("text.secondary") },
             }}
           />
         )}

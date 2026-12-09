@@ -92,7 +92,7 @@ export function compactingCardSurfaceSx(
       : "0 2px 7px color-mix(in oklch, var(--cb-text-primary) 3.2%, transparent), 0 1px 2px color-mix(in oklch, var(--cb-text-primary) 4.5%, transparent)",
     transition: THOUGHT_SURFACE_TRANSITION,
     ...(active && {
-      "&::after": bottomEdgeLoadingSx(accent, theme.palette.primary.light, dark, { height: 10 }),
+      "&::after": bottomEdgeLoadingSx(accent, tokenVar("accent.solidHover"), dark, { height: 10 }),
     }),
   };
 }
@@ -114,9 +114,9 @@ export function manifestUsesLevitation(manifest?: ProviderUiManifest): boolean {
   return nodeUsesLevitation(manifest?.ui.surfaces.loading);
 }
 
-// Each theme owns a native reasoning hue (`thought.*`, see
+// Each theme owns a muted accent-family reasoning hue (`thought.*`, see
 // docs/design/color-system.md §2) that keeps thought surfaces distinct from
-// neutral tool cards, plain prose and the interactive accent without clashing
+// neutral tool cards and plain prose without clashing
 // with the theme the way a fixed `status.info` blue does.
 const THOUGHT_TONE = tokenVar("thought.solid");
 const THOUGHT_TONE_STRONG = tokenVar("thought.shimmer");
@@ -131,14 +131,12 @@ const THOUGHT_SURFACE_TRANSITION =
  *  - While streaming: slightly brighter `thought` tint, soft luminous glow,
  *    and a paint-only bottom-edge luminous light sweep (`::after`) along the
  *    bottom growth edge with no visible static border.
- *  - When settled: retains the calm, borderless `thought` tint (`91%` dark /
- *    `94.5%` light) with subtle elevation shadow matching completed cards. */
+ *  - When settled: retains the calm, borderless theme-calibrated `thought` tint with subtle elevation shadow matching completed cards. */
 export function thoughtCardSurfaceSx(
   streaming: boolean,
   theme: Theme,
   _levitate = false,
 ): Record<string, unknown> {
-  const fill = "var(--cb-surface-panel)";
   const dark = theme.palette.mode === "dark";
 
   const baseMotion = {
@@ -151,7 +149,7 @@ export function thoughtCardSurfaceSx(
   };
 
   if (streaming) {
-    const runningSurface = `color-mix(in oklch, ${fill} ${dark ? 86 : 88}%, ${THOUGHT_TONE})`;
+    const runningSurface = tokenVar("thought.streamingBg");
     const runningShadow = dark
       ? `0 2px 12px ${cssTint(THOUGHT_TONE, 0.24)}, inset 0 1px 0 ${cssTint(THOUGHT_FG, 0.1)}`
       : `0 2px 10px ${cssTint(THOUGHT_TONE, 0.14)}, 0 1px 3px ${cssTint(THOUGHT_TONE, 0.08)}`;
@@ -164,7 +162,7 @@ export function thoughtCardSurfaceSx(
     };
   }
 
-  const settledBg = `color-mix(in oklch, ${fill} ${dark ? 91 : 94.5}%, ${THOUGHT_TONE})`;
+  const settledBg = tokenVar("thought.settledBg");
   const settledShadow = dark
     ? `0 1px 3px ${cssTint(shadeVar(theme.palette.mode), 0.28)}, inset 0 1px 0 ${cssTint(THOUGHT_FG, 0.08)}`
     : `0 2px 6px ${cssTint(THOUGHT_TONE, 0.055)}, 0 1px 2px color-mix(in oklch, var(--cb-text-primary) 4%, transparent)`;

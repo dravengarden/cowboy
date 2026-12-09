@@ -1,3 +1,4 @@
+import { tokenVar } from "../ui/themes/variables";
 import { UI_RADIUS } from "../ui/tokens/designTokens";
 import {
   Close,
@@ -51,7 +52,6 @@ import {
 import { desktopSize, glyphSize } from "../surface/desktopSize";
 import { SurfaceContext } from "../surface/SurfaceProfile";
 import { bottomEdgeLoadingSx, compactingCardSurfaceSx } from "../thoughtSurface";
-import { providerVisual } from "../providerVisual";
 import { TranscriptFileChip } from "../TranscriptFileChip";
 import {
   USER_BUBBLE_COLLAPSE_BUFFER_PX,
@@ -103,14 +103,11 @@ export function isCompactionCompletion(chunks: ContentChunk[]): boolean {
 // Two states, because the notice is PERSISTED in the transcript and stays in
 // scrollback after compaction ends:
 //   • active (`active` — it's the live tail and the turn is still busy): a
-//     terracotta shimmer + the shared activity mark = "condensing right now".
+//     theme-accent shimmer + the shared activity mark = "condensing right now".
 //   • done   (anything followed it / the turn is idle): a calm, static muted
 //     "Context compacted" note — no infinite shimmer implying it's still going.
 export function CompactingWidget({
   active,
-  provider,
-  providerVersion,
-  providerDigest,
   desktop,
 }: {
   active: boolean;
@@ -121,12 +118,7 @@ export function CompactingWidget({
 }): React.JSX.Element {
   const theme = useTheme();
   const muted = theme.palette.text.secondary;
-  const accent = providerVisual(
-    provider,
-    theme.palette.mode,
-    providerVersion,
-    providerDigest,
-  ).primary;
+  const accent = tokenVar("accent.solid");
   return (
     <Stack
       data-compacting-widget={active ? "active" : "settled"}
@@ -155,7 +147,7 @@ export function CompactingWidget({
           sx={{
             fontWeight: 500,
             letterSpacing: 0.2,
-            backgroundImage: `linear-gradient(100deg, ${muted} 0%, ${muted} 40%, ${accent} 50%, ${muted} 60%, ${muted} 100%)`,
+            backgroundImage: `linear-gradient(100deg, ${muted} 0%, ${muted} 40%, ${tokenVar("accent.fg")} 50%, ${muted} 60%, ${muted} 100%)`,
             backgroundSize: "340% 100%",
             backgroundRepeat: "no-repeat",
             WebkitBackgroundClip: "text",
@@ -395,8 +387,8 @@ export function OptimisticUserBubble({
           ...messageBubbleSurfaceSx("user", theme, failed),
           ...(inFlight && {
             "&::after": bottomEdgeLoadingSx(
-              theme.palette.primary.main,
-              theme.palette.primary.light,
+              tokenVar("accent.solid"),
+              tokenVar("accent.solidHover"),
               theme.palette.mode === "dark",
               { height: 12, onSolidAccent: false },
             ),
@@ -459,8 +451,8 @@ export function OptimisticUserBubble({
           alignItems="center"
           sx={{ pr: 0.25 }}
         >
-          <CloudUpload sx={{ fontSize: glyphSize(14), color: "info.main" }} />
-          <Typography variant="caption" sx={{ color: "info.main" }}>
+          <CloudUpload sx={{ fontSize: glyphSize(14), color: "var(--cb-accent-fg)" }} />
+          <Typography variant="caption" sx={{ color: "var(--cb-accent-fg)" }}>
             {connected ? "Waiting for Matrix…" : "Waiting for connection…"}
           </Typography>
         </Stack>

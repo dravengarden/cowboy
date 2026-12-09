@@ -37,7 +37,7 @@ export function historyStatusTone(status: string): UiTone {
   if (status === "completed") return "success";
   if (status === "failed") return "error";
   if (status === "interrupted") return "warning";
-  if (status === "pending" || status === "in_progress") return "info";
+  if (status === "pending" || status === "in_progress") return "accent";
   return "neutral";
 }
 

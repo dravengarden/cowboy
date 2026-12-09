@@ -46,7 +46,7 @@ export function isSettledTrigger(session: SessionMeta): boolean {
 
 export interface TriggerOutcomePresentation {
   readonly label: string;
-  readonly color: "default" | "info" | "success" | "warning" | "error";
+  readonly color: "default" | "primary" | "success" | "warning" | "error";
 }
 
 export interface TriggerDisplayMeta {
@@ -132,11 +132,11 @@ export function formatTriggerAge(deltaMs: number): string {
 
 export function triggerOutcomeMeta(session: SessionMeta): TriggerOutcomePresentation {
   if (session.status === "busy" || session.status === "starting") {
-    return { label: "Running", color: "info" };
+    return { label: "Running", color: "primary" };
   }
   switch (session.trigger?.outcome) {
     case "running":
-      return { label: "Running", color: "info" };
+      return { label: "Running", color: "primary" };
     case "resolved":
       return { label: "Resolved", color: "success" };
     case "suppressed":

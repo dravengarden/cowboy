@@ -138,7 +138,7 @@ export function desktopSessionFacts(
       id: "pending",
       label: `${facts.pending} ${facts.pending === 1 ? "message waits" : "messages wait"} to send`,
       count: facts.pending,
-      tone: "info",
+      tone: "accent",
       icon: <CloudUploadOutlined />,
     });
   const update = updateFact(session);
@@ -148,7 +148,7 @@ export function desktopSessionFacts(
       id: "delegations",
       label: `${facts.awaiting.delegations} delegated`,
       count: facts.awaiting.delegations,
-      tone: facts.awaiting.needs_owner ? "warning" : "info",
+      tone: facts.awaiting.needs_owner ? "warning" : "accent",
       icon: <SubdirectoryArrowRightOutlined />,
     });
   if (facts.runningCalls)

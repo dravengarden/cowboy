@@ -40,7 +40,7 @@ export const CATPPUCCIN_MOCHA: ThemeDefinition = {
     success: "#a6e3a1",
     warning: "#f9e2af",
     error: "#f38ba8",
-    thought: "#74c7ec", // Catppuccin sapphire
+    thought: "#ab95c8", // muted accent-family reasoning hue
     syntax: {
       comment: "#9399b2",
       keyword: "#cba6f7",
@@ -107,7 +107,7 @@ export const CATPPUCCIN_MACCHIATO: ThemeDefinition = {
     success: "#a6da95",
     warning: "#eed49f",
     error: "#ed8796",
-    thought: "#7dc4e4", // Catppuccin sapphire
+    thought: "#a78fc6", // muted accent-family reasoning hue
     syntax: {
       comment: "#939ab7",
       keyword: "#c6a0f6",
@@ -176,7 +176,7 @@ export const CATPPUCCIN_LATTE: ThemeDefinition = {
     // adjusted from #df8e1d for 3:1 on panel
     warning: "#bc7509",
     error: "#d20f39",
-    thought: "#209fb5", // Catppuccin sapphire
+    thought: "#6b43ae", // muted accent-family reasoning hue
     syntax: {
       comment: "#7c7f93",
       keyword: "#8839ef",

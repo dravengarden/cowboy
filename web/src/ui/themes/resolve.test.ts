@@ -72,14 +72,26 @@ test("accent text is measured on its own composited tint (D-03)", () => {
   expect(resolveTheme(LILAC_GARDEN_DARK).tokens["accent.fg"]).toBe("#b99af3");
 });
 
-test("every theme resolves a native, legible thought palette distinct from its accent", () => {
+test("every theme resolves a legible, muted accent-family thought palette", () => {
   for (const def of THEMES) {
     const theme = resolveTheme(def);
     const t = theme.nested.thought;
     expect(t.solid, def.id).toBe(def.palette.thought);
-    // Chromatic (not neutral prose) and visibly apart from the interactive accent.
-    expect(srgbToOklch(parseColor(t.solid)).c, def.id).toBeGreaterThan(0.03);
+    // Same hue family, visibly differentiated by reduced chroma and lightness.
+    const accent = srgbToOklch(parseColor(theme.nested.accent.solid));
+    const thought = srgbToOklch(parseColor(t.solid));
+    expect(thought.c, def.id).toBeGreaterThan(0.03);
+    expect(thought.c, def.id).toBeLessThan(accent.c);
+    for (const paint of [t.solid, t.fg, t.shimmer, t.streamingBg, t.settledBg]) {
+      const hue = srgbToOklch(parseColor(paint)).h;
+      const gap = Math.abs(hue - accent.h);
+      expect(Math.min(gap, 360 - gap), def.id).toBeLessThanOrEqual(25);
+    }
     expect(deltaE(t.solid, def.palette.accent), def.id).toBeGreaterThanOrEqual(0.06);
+    for (const fill of [t.streamingBg, t.settledBg]) {
+      expect(parseColor(fill).a, def.id).toBe(1);
+      expect(deltaE(fill, theme.nested.surface.panel), def.id).toBeGreaterThanOrEqual(0.025);
+    }
     for (const surface of [def.palette.panel, def.palette.elevated]) {
       expect(contrastRatio(t.fg, surface), def.id).toBeGreaterThanOrEqual(4.5);
       expect(contrastRatio(t.shimmer, surface), def.id).toBeGreaterThanOrEqual(4.5);

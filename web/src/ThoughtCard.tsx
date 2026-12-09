@@ -22,7 +22,7 @@ function thoughtCardPaperSx(
       alignSelf: "stretch",
       maxWidth: "100%",
       overflow: "hidden",
-      color: "text.secondary",
+      color: "var(--cb-thought-text)",
       px: 1.25,
       py: 0.875,
       borderRadius: desktop ? `${UI_RADIUS.control}px` : "12px",
