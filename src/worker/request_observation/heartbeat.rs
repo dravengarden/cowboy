@@ -88,7 +88,7 @@ impl Producer {
         Self {
             account: args.provider_account_id.as_str().to_owned(),
             generation: args.provider_generation_digest.clone(),
-            route: route(spec),
+            route: route(spec, &args.provider),
         }
     }
 
@@ -99,12 +99,27 @@ impl Producer {
         index: Option<u64>,
         compacted: Option<bool>,
     ) {
-        if observer.producer != super::Producer::Claude || observer.managed {
-            return;
-        }
         let Some(shared) = WORKER.get().and_then(Weak::upgrade) else {
             return;
         };
+        self.record_to(&shared, observer, attempt, index, compacted);
+    }
+
+    pub(super) fn record_to(
+        &self,
+        shared: &Shared,
+        observer: &Observations,
+        attempt: &Attempt,
+        index: Option<u64>,
+        compacted: Option<bool>,
+    ) {
+        if !matches!(
+            observer.producer,
+            super::Producer::Claude | super::Producer::Codex
+        ) || observer.managed
+        {
+            return;
+        }
         let (cowboy_turn, effort) = turn_for(attempt.start_ms);
         let evidence = Evidence {
             id: attempt.id.clone(),
@@ -132,25 +147,36 @@ impl Producer {
                 .map(|date| date.format("%Y-%m-%d").to_string()),
             input: attempt.tokens.input,
             read: attempt.tokens.read,
-            write: attempt.tokens.write,
+            write: attempt
+                .tokens
+                .write
+                .filter(|write| !attempt.tokens.cache_zero_is_unknown || *write != 0),
             write_5m: attempt.tokens.write_5m,
             write_1h: attempt.tokens.write_1h,
             output: attempt.tokens.output,
         };
-        publish(&shared, json!({"sessionUpdate":UPDATE,"evidence":evidence}));
+        publish(shared, json!({"sessionUpdate":UPDATE,"evidence":evidence}));
     }
 }
 
-fn route(spec: &crate::provider::LaunchSpec) -> String {
+fn route(spec: &crate::provider::LaunchSpec, provider: &str) -> String {
     let mut hash = Sha256::new();
-    for key in [
-        "ANTHROPIC_BASE_URL",
-        "CLAUDE_CODE_USE_BEDROCK",
-        "CLAUDE_CODE_USE_VERTEX",
-        "CLAUDE_CODE_USE_FOUNDRY",
-        "AWS_REGION",
-        "CLOUD_ML_REGION",
-    ] {
+    let (prefix, keys): (&str, &[&str]) = if provider == "codex" {
+        ("codex", &["OPENAI_BASE_URL"])
+    } else {
+        (
+            "messages",
+            &[
+                "ANTHROPIC_BASE_URL",
+                "CLAUDE_CODE_USE_BEDROCK",
+                "CLAUDE_CODE_USE_VERTEX",
+                "CLAUDE_CODE_USE_FOUNDRY",
+                "AWS_REGION",
+                "CLOUD_ML_REGION",
+            ],
+        )
+    };
+    for &key in keys {
         let value = spec.env.get(key).cloned().or_else(|| {
             (!spec.removes_inherited_env(key))
                 .then(|| std::env::var(key).ok())
@@ -160,7 +186,7 @@ fn route(spec: &crate::provider::LaunchSpec) -> String {
         hash.update(value.len().to_le_bytes());
         hash.update(value.as_bytes());
     }
-    format!("messages:{:x}", hash.finalize())[..25].to_owned()
+    format!("{prefix}:{:x}", hash.finalize())[..25].to_owned()
 }
 
 fn turn_for(start: i64) -> (Option<String>, Option<String>) {

@@ -607,7 +607,7 @@ test("codex observation respects explicit user/project/managed OTel policies and
   );
 });
 
-test("codex OTLP observation handles inline/quoted/malformed TOML, FIFOs, NODE_DEBUG, execution descriptors, and malformed probe replies fail-closed", async () => {
+test("codex OTLP observation handles inline/quoted/malformed TOML, FIFOs, NODE_DEBUG, split execution, and malformed probe replies", async () => {
   assert.equal(tomlHasOtelPolicy('otel = { exporter = "none" }\n'), true);
   assert.equal(tomlHasOtelPolicy('["otel"]\nexporter = "none"\n'), true);
   assert.equal(tomlHasOtelPolicy("['otel']\nheaders_helper = '/bin/true'\n"), true);
@@ -649,15 +649,85 @@ test("codex OTLP observation handles inline/quoted/malformed TOML, FIFOs, NODE_D
     });
     assert.deepEqual(withDebug, { args: [], keepEnv: false });
 
-    const withExec = await resolveCodexObservation({
+    const splitLaunch = {
       codexPath: "/usr/bin/codex",
+      configuration: ["-c", "approval_policy=never"],
       cwd: project,
       env: { CODEX_HOME: home, COWBOY_EXECUTION_DESCRIPTOR: "/tmp/exec.json" },
       rawBinding: validBinding,
       helperPath: helper,
       probeConfig: cleanProbe,
+    };
+    let probeArgs;
+    const withExec = await resolveCodexObservation({
+      ...splitLaunch,
+      probeConfig: async (...args) => {
+        probeArgs = args;
+        return cleanProbe();
+      },
     });
-    assert.deepEqual(withExec, { args: [], keepEnv: false });
+    assert.deepEqual(withExec, {
+      args: codexObservationConfiguration({
+        binding: parseObservationBinding(validBinding),
+        helperPath: helper,
+      }),
+      keepEnv: true,
+    });
+    assert.deepEqual(probeArgs, [
+      splitLaunch.codexPath,
+      splitLaunch.cwd,
+      splitLaunch.env,
+      5000,
+      splitLaunch.configuration,
+    ]);
+
+    const declined = { args: [], keepEnv: false };
+    for (const extraEnv of [
+      { NODE_DEBUG: "child_process" },
+      { NODE_DEBUG_NATIVE: "http" },
+      { OTEL_EXPORTER_OTLP_ENDPOINT: "http://127.0.0.1:4318" },
+    ]) {
+      assert.deepEqual(
+        await resolveCodexObservation({
+          ...splitLaunch,
+          env: { ...splitLaunch.env, ...extraEnv },
+        }),
+        declined,
+      );
+    }
+    assert.deepEqual(
+      await resolveCodexObservation({
+        ...splitLaunch,
+        configuration: ["-c", 'otel.exporter="none"'],
+      }),
+      declined,
+    );
+    for (const configFile of [join(home, "config.toml"), join(project, ".codex", "config.toml")]) {
+      writeFileSync(configFile, '[otel]\nexporter = "none"\n');
+      assert.deepEqual(await resolveCodexObservation(splitLaunch), declined);
+      rmSync(configFile);
+    }
+    assert.deepEqual(
+      await resolveCodexObservation({
+        ...splitLaunch,
+        probeConfig: async () => {
+          throw new Error("config probe failed");
+        },
+      }),
+      declined,
+    );
+    assert.deepEqual(
+      await resolveCodexObservation({
+        ...splitLaunch,
+        probeConfig: async () => ({
+          config: {},
+          origins: {},
+          layers: [],
+          requirements: { otel: { exporter: "none" } },
+        }),
+      }),
+      declined,
+    );
 
     for (const bad of [
       null,

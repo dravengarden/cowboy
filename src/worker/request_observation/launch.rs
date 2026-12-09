@@ -51,7 +51,7 @@ pub(super) async fn open_listener(
     {
         return None;
     }
-    if producer == Producer::Codex && !codex_allowed(spec, args, codex_opt_in) {
+    if producer == Producer::Codex && !codex_allowed(spec, codex_opt_in) {
         return None;
     }
     TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
@@ -59,13 +59,12 @@ pub(super) async fn open_listener(
         .ok()
 }
 
-fn codex_allowed(spec: &LaunchSpec, args: &WorkerArgs, signed_opt_in: bool) -> bool {
+fn codex_allowed(spec: &LaunchSpec, signed_opt_in: bool) -> bool {
     let node_debug_active = ["NODE_DEBUG", "NODE_DEBUG_NATIVE"]
         .iter()
         .any(|name| effective_env(spec, name).is_some_and(|v| !v.trim().is_empty()));
     signed_opt_in
         && !node_debug_active
-        && args.execution_binding.is_none()
         && spec
             .env
             .get("CODEX_PATH")

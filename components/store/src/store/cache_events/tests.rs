@@ -54,6 +54,122 @@ fn classifies_evidence_and_preserves_unknown_retention() {
     );
 }
 
+fn implicit_request(at: i64, input: u64, read: u64) -> Attempt {
+    let mut attempt = request(at, read, 0);
+    attempt.route = "codex".into();
+    attempt.input = Some(input);
+    attempt.write = None;
+    attempt.write_5m = None;
+    attempt.write_1h = None;
+    attempt
+}
+
+#[test]
+fn classifies_implicit_cache_wakes_with_comparable_input() {
+    let prior = implicit_request(100, 2_000, 0);
+    for (input, read, expected) in [
+        (2_000, 1_600, "warm"),
+        (2_500, 1_600, "warm"),
+        (2_000, 200, "cold"),
+        (2_000, 0, "cold"),
+        (2_000, 201, "ambiguous"),
+        (2_000, 1_599, "ambiguous"),
+        (1_999, 1_999, "ambiguous"),
+    ] {
+        assert_eq!(
+            model::classify(&prior, &implicit_request(200, input, read)),
+            expected,
+            "input {input}, read {read}"
+        );
+    }
+    for read in [0, 1_023] {
+        assert_eq!(
+            model::classify(
+                &implicit_request(100, 1_023, 0),
+                &implicit_request(200, 1_023, read),
+            ),
+            "ambiguous"
+        );
+    }
+    assert_eq!(
+        model::classify(
+            &implicit_request(100, 1_024, 0),
+            &implicit_request(200, 1_024, 819),
+        ),
+        "warm"
+    );
+    assert_eq!(prior.retention_ms(), None);
+}
+
+#[test]
+fn implicit_cache_fallback_requires_success_known_input_and_unknown_writes() {
+    let prior = implicit_request(100, 2_000, 0);
+    let warm = implicit_request(200, 2_000, 1_600);
+    for (previous, next) in [
+        (
+            Attempt {
+                input: None,
+                ..prior.clone()
+            },
+            warm.clone(),
+        ),
+        (
+            prior.clone(),
+            Attempt {
+                input: None,
+                ..warm.clone()
+            },
+        ),
+        (
+            prior.clone(),
+            Attempt {
+                read: None,
+                ..warm.clone()
+            },
+        ),
+        (
+            Attempt {
+                success: false,
+                ..prior.clone()
+            },
+            warm.clone(),
+        ),
+        (
+            prior.clone(),
+            Attempt {
+                success: false,
+                ..warm.clone()
+            },
+        ),
+        (
+            Attempt {
+                write: Some(0),
+                ..prior.clone()
+            },
+            warm.clone(),
+        ),
+        (
+            prior.clone(),
+            Attempt {
+                write: Some(0),
+                ..warm.clone()
+            },
+        ),
+        (
+            Attempt {
+                write: Some(2_000),
+                ..prior
+            },
+            Attempt {
+                write: Some(0),
+                ..warm
+            },
+        ),
+    ] {
+        assert_eq!(model::classify(&previous, &next), "ambiguous");
+    }
+}
+
 #[test]
 fn shadow_cache_estimates_charge_reads_and_bound_expiry() {
     let prior = request(100, 0, 100_000);
