@@ -15,7 +15,7 @@ import {
   removeQueued,
   requestSendQueued,
   setQueueEditing,
-  useQueuedDeliveryActionState,
+  usePendingDeliveryActionState,
   wrapUpQueued,
 } from "./useDeliveryAndQueueStore";
 import { getQueueEditHoldId } from "./queueEditingHold";
@@ -37,12 +37,12 @@ export function QueuedDeliveryAction({
 }): React.JSX.Element {
   const [deliveryAnchor, setDeliveryAnchor] = useState<HTMLElement | null>(null);
   const {
-    queuedAhead,
+    queueCount: queuedAhead,
     queuePaused,
     queueSteerCapable,
     queueWrapUpCapable,
     queueConnected,
-  } = useQueuedDeliveryActionState(sessionId, message.id);
+  } = usePendingDeliveryActionState(sessionId, message.id);
   const disallowSteer = !queueSteerCapable;
   const sessionContext = useAnnouncedSessionContext(sessionId);
   const currentContextReady = isCurrentContextReady(sessionContext);

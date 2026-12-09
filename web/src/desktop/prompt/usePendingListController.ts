@@ -9,8 +9,8 @@ import { desktopOverlayLayerActive } from "../desktopLayerFocusStore";
 import {
   deliverDraftRow,
   type StagedDeliveryChoice,
-  validateStagedTurn,
-} from "./usePromptBufferActions";
+  validateListedStagedTurn,
+} from "../../pending/stagedRowDelivery";
 import { trashAllSessionDrafts, trashSessionDraft } from "../../documents/sessionDraftTrash";
 import {
   currentTurnPrompt,
@@ -49,8 +49,6 @@ import { desktopLeaderSequence } from "../commands/workspaceShortcuts";
 import { resolveShellAction } from "../shell/shellActionBindings";
 import { requestPromptStop } from "./usePromptSessionActions";
 import {
-  cachedDeliveryOptions,
-  readDeliveryOptionsRetrying,
   useDeliveryOptions,
   releaseDeliveryHold,
 } from "../../deliveryPolicy";
@@ -517,12 +515,7 @@ function useListDelivery(
     run(async () => {
       try {
         if (mode === "steer" || mode === "wrap_up") {
-          const captured =
-            target ??
-            cachedDeliveryOptions(sessionId)?.target ??
-            (await readDeliveryOptionsRetrying(sessionId)).target ??
-            undefined;
-          target = await validateStagedTurn(sessionId, kind, mode, captured, checkpoint);
+          target = await validateListedStagedTurn(sessionId, kind, mode, target, checkpoint);
           if (!ownsSource()) return;
         }
         if (!queued)

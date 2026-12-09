@@ -47,6 +47,7 @@ import {
 import { useReliableTouchTap } from "../useReliableTouchTap";
 import { useVimSetting } from "../vimSetting";
 import { DesktopContextShortcut } from "./PendingComposeBar";
+import { DraftDeliveryAction } from "./DraftDeliveryAction";
 import { PendingRowEditView } from "./PendingRowEditView";
 import { PendingRowReadView, type PendingRowSecondaryAction } from "./PendingRowReadView";
 import { type PendingEditController, pendingContentCleared } from "./pendingRowHelpers";
@@ -128,6 +129,12 @@ function buildPendingRowPrimaryAndSecondary({
             onClick: beginEdit,
           },
           {
+            key: "copy",
+            label: "Copy to composer",
+            icon: <Undo fontSize="small" />,
+            onClick: () => loadRecoveredDraft(sessionId, message),
+          },
+          {
             key: "remove",
             label: "Remove",
             icon: <Close fontSize="small" />,
@@ -170,17 +177,13 @@ function buildPendingRowPrimaryAndSecondary({
   let primary: React.JSX.Element | null = null;
   if (kind === "draft") {
     primary = (
-      <NetworkButton
-        size="small"
-        data-desktop-item-action="default"
-        reliableTouch={!desktop}
-        networkAction={async () => {
-          loadRecoveredDraft(sessionId, message);
-        }}
-        sx={{ textTransform: "none", whiteSpace: "nowrap" }}
-      >
-        Load copy
-      </NetworkButton>
+      <DraftDeliveryAction
+        desktop={desktop}
+        dispatchable={dispatchable}
+        sessionId={sessionId}
+        message={message}
+        status={status}
+      />
     );
   } else if (nextAgentContext) {
     if (canLoadForNextAgent && stagedNextAgent(nextAgentContext)) {

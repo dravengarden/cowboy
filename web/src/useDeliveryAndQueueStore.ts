@@ -158,22 +158,24 @@ export function useSessionPaused(sessionId: string): boolean {
   );
 }
 
-export function useQueuedDeliveryActionState(
+export function usePendingDeliveryActionState(
   sessionId: string,
-  messageId: string,
+  queuedMessageId?: string,
 ): {
-  queuedAhead: number;
+  queueCount: number;
   queuePaused: boolean;
   queueSteerCapable: boolean;
   queueWrapUpCapable: boolean;
   queueConnected: boolean;
 } {
-  const queuedAhead = useStoreSelector((snapshot) =>
-    Math.max(
-      0,
-      (snapshot.queues.get(sessionId) ?? []).findIndex((row) => row.id === messageId),
-    ),
-  );
+  // A queued row counts only its predecessors; a draft competes with the
+  // whole raw queue, including any outgoing head hidden from the panel.
+  const queueCount = useStoreSelector((snapshot) => {
+    const queue = snapshot.queues.get(sessionId) ?? [];
+    return queuedMessageId === undefined
+      ? queue.length
+      : Math.max(0, queue.findIndex((row) => row.id === queuedMessageId));
+  });
   const queuePaused = useStoreSelector(
     (snapshot) => snapshot.sessions.find((session) => session.id === sessionId)?.paused ?? false,
   );
@@ -188,7 +190,7 @@ export function useQueuedDeliveryActionState(
   );
   const queueConnected = useConnected();
   return {
-    queuedAhead,
+    queueCount,
     queuePaused,
     queueSteerCapable,
     queueWrapUpCapable,

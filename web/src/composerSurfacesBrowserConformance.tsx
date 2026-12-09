@@ -15,7 +15,8 @@ import { bindProductSyncPrincipal } from "./productSyncIdentity";
 import { managementEntryFixture } from "./providerManagement.fixture";
 import { loadProviderCatalog, resetProviderCatalog } from "./providerCatalogRegistry";
 import { isMac } from "./platform";
-import type { SessionMeta } from "./protocol";
+import type { ContentBlock, SessionMeta, WireQueued } from "./protocol";
+import { confirmedPending } from "./store";
 import type { SessionCacheMetricsResponse } from "./cacheMetricsApi";
 import { baseResponse, makeTurn } from "./sessionCacheMetrics.fixture";
 import { PREFERENCES_CHANGED } from "./aboutPreferences";
@@ -56,9 +57,23 @@ const dialogTitled = (text: string) =>
 /** The fixture sessions as the Controller broadcasts them; a test
  *  republishes them with another context reading. */
 let fixtureSessions: SessionMeta[] = [];
+let fixtureTurnId = "fixture-turn";
+let fixtureDraftWrapUpSupported = true;
+
+interface FixtureCommand {
+  type: string;
+  session_id?: string;
+  id?: string;
+  cmid?: string;
+  text?: string;
+  content?: ContentBlock[];
+  front?: boolean;
+  wrap_up?: boolean;
+  wrap_up_target?: { worker_epoch: string; turn_id: string };
+}
 
 function installFakes(
-  sent: { type: string; session_id?: string }[],
+  sent: FixtureCommand[],
   cachePreview?: () => SessionCacheMetricsResponse,
 ): void {
   const now = Date.now();
@@ -83,6 +98,9 @@ function installFakes(
   const other = { ...session, id: OTHER, title: "Destination session", status: "exited", forked_from: SESSION, updated_at_ms: now - 30_000 } as SessionMeta;
   fixtureSessions = cachePreview ? [session] : [session, other];
   let queueVersion = 0;
+  let queueValue: { queue: WireQueued[]; drafts: WireQueued[] } = { queue: [], drafts: [] };
+  fixtureTurnId = "fixture-turn";
+  fixtureDraftWrapUpSupported = true;
   class FixtureSocket {
     static OPEN = 1;
     static CONNECTING = 0;
@@ -103,10 +121,15 @@ function installFakes(
       }, 20);
     }
     publish(message: unknown) {
+      const patch = message as { type: string; state?: string; version?: number; value?: typeof queueValue };
+      if (patch.type === "sync_patch" && patch.state === `queue:${SESSION}` && patch.value && patch.version !== undefined) {
+        queueVersion = patch.version;
+        queueValue = patch.value;
+      }
       this.onmessage?.({ data: JSON.stringify(message) });
     }
     send(data: string) {
-      const frame = JSON.parse(data) as { type: string; session_id?: string; cmid?: string; text?: string; content?: unknown };
+      const frame = JSON.parse(data) as FixtureCommand;
       sent.push(frame);
       // Acknowledge a saved draft the way the Controller does, so the row
       // leaves "Saving…" and offers its actions.
@@ -119,6 +142,23 @@ function installFakes(
             value: { queue: [], drafts: [{ id: frame.cmid, text: frame.text, content: frame.content, cmid: frame.cmid }] },
             confirmed: [frame.cmid],
           }), 10);
+      }
+      // A draft delivery activates its existing server ID; acknowledge the
+      // same transition and preserve the queue order, not a new Composer send.
+      if (frame.type === "activate_draft" && frame.cmid) {
+        const source = queueValue.drafts.find(row => row.id === frame.id && !row.schedule);
+        if (!source) return;
+        const promoted = { ...source, id: `activated-${source.id}`, cmid: frame.cmid };
+        setTimeout(() => this.publish({
+          type: "sync_patch",
+          state: `queue:${frame.session_id}`,
+          version: queueVersion + 1,
+          confirmed: [frame.cmid],
+          value: {
+            queue: frame.front ? [promoted, ...queueValue.queue] : [...queueValue.queue, promoted],
+            drafts: queueValue.drafts.filter(row => row.id !== source.id),
+          },
+        }), 10);
       }
     }
     close() {
@@ -188,12 +228,13 @@ function installFakes(
     if (url.pathname.endsWith("/delivery-options")) {
       const session = fixtureSessions.find(session => url.pathname.includes(session.id));
       return Response.json({
-        target: { worker_epoch: "fixture-worker", turn_id: "fixture-turn" },
+        target: { worker_epoch: "fixture-worker", turn_id: fixtureTurnId },
         steer: !!session?.supports_current_turn,
         wrap_up_steering: !!session?.wrap_up_steering,
         wrap_up_queued_supported: true,
+        wrap_up_draft_supported: fixtureDraftWrapUpSupported,
         controls: { version: 1, next_checkpoint: cachePreview !== undefined },
-        status: cachePreview ? session?.status ?? "running" : "busy", paused: false, hold: null,
+        status: session?.status ?? "busy", paused: !!session?.paused, hold: null,
         policy: { mode: "next_turn", revision: 0 },
       });
     }
@@ -243,7 +284,7 @@ export async function mountPromptChromePreview() {
     context_used: 62_000,
     recent_turns: [makeTurn({ turn_end_seq: 16880, cached_input_share: 0.768 })],
   });
-  const sent: { type: string; session_id?: string }[] = [];
+  const sent: FixtureCommand[] = [];
   installFakes(sent, () => cache);
   resetProviderCatalog();
   await loadProviderCatalog();
@@ -332,8 +373,11 @@ const draftText = (container: HTMLElement): string => {
   const editor = editorIn(container);
   return editor instanceof HTMLTextAreaElement ? editor.value : editor?.textContent ?? "";
 };
-async function typeDraft(container: HTMLElement, text: string): Promise<void> {
-  const editor = await until(() => editorIn(container), "composer editor");
+async function focusFixtureComposer(container: HTMLElement): Promise<void> {
+  const editor = await until(() => {
+    const current = editorIn(container);
+    return current && current.getClientRects().length > 0 && current;
+  }, "visible composer editor");
   editor.focus();
   if (document.activeElement?.matches("[data-vim-command-sink]")) {
     document.activeElement.dispatchEvent(
@@ -344,6 +388,9 @@ async function typeDraft(container: HTMLElement, text: string): Promise<void> {
       "insert mode focus",
     );
   }
+}
+async function typeDraft(container: HTMLElement, text: string): Promise<void> {
+  await focusFixtureComposer(container);
   document.execCommand("selectAll");
   document.execCommand("insertText", false, text);
   await until(() => draftText(container).includes(text), "typed draft");
@@ -578,7 +625,7 @@ export async function renderTranscriptTailPreview(): Promise<unknown> {
 /** Trusted-key flow (tools/cdp-keyboard-acceptance.ts `surfaces`): the same
  *  fakes and Desktop App, with sent frames exposed for the runner. */
 export async function mountComposerSurfacesKeyboardAcceptance(): Promise<void> {
-  const sent: { type: string; session_id?: string }[] = [];
+  const sent: FixtureCommand[] = [];
   (globalThis as { __surfaceSent?: typeof sent }).__surfaceSent = sent;
   installFakes(sent);
   resetProviderCatalog();
@@ -663,8 +710,201 @@ async function compactionMeter(surface: "desktop" | "touch"): Promise<string> {
   return `${surface === "desktop" ? "Desktop" : "Mobile"} context meter shows unknown after a compaction until the next usage report`;
 }
 
+const mobileDraftRow = (panel: HTMLElement, text: string) =>
+  [...panel.querySelectorAll<HTMLElement>("[data-mobile-pending-row]")]
+    .find(row => row.textContent?.includes(text));
+
+async function openMobileDraftMenu(row: HTMLElement): Promise<HTMLElement> {
+  (await until(() => row.querySelector<HTMLButtonElement>('[aria-label="draft actions"]'), "draft overflow")).click();
+  return until(() => document.querySelector<HTMLElement>('[role="menu"]'), "draft overflow menu");
+}
+
+async function closeMenu(): Promise<void> {
+  [...document.querySelectorAll<HTMLElement>(".MuiBackdrop-root")].at(-1)?.click();
+  await gone(() => document.querySelector('[role="menu"]'), "menu");
+}
+
+async function checkScheduledMobileDraft(row: HTMLElement): Promise<void> {
+  check(!row.querySelector('[data-desktop-item-action="default"], [data-desktop-item-action="edit"], [data-desktop-item-action="copy"]'),
+    "Legacy schedule has no primary delivery, edit or copy action");
+  check(row.querySelector('[data-pending-content-action="schedule"]')?.textContent?.includes("Scheduled"), "Legacy schedule remains readable");
+  row.querySelector<HTMLElement>("[data-pending-edit-target]")?.click();
+  await delay(40);
+  check(!row.querySelector("[data-mobile-pending-editor]"), "Legacy schedule is read-only");
+  const menu = await openMobileDraftMenu(row);
+  const actions = [...menu.querySelectorAll('[role="menuitem"]')];
+  check(actions.length === 1 && actions[0]?.textContent?.trim() === "Remove", "Legacy schedule offers only Remove");
+  await closeMenu();
+}
+
+async function copyPendingDraft(row: HTMLElement, desktop = false): Promise<void> {
+  if (desktop) {
+    row.focus();
+    (await until(() => row.querySelector<HTMLElement>('[data-desktop-item-action="copy"]'), "Desktop copy action")).click();
+  } else {
+    const menu = await openMobileDraftMenu(row);
+    const actions = [...menu.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+    check(actions.map(action => action.textContent?.trim()).join("|") === "Edit|Copy to composer|Remove",
+      "Mobile draft overflow has Edit, Copy to composer and Remove");
+    actions[1]!.click();
+    await gone(() => document.querySelector('[role="menu"]'), "draft overflow menu");
+  }
+}
+
+async function clearFixtureComposer(container: HTMLElement): Promise<void> {
+  await focusFixtureComposer(container);
+  document.execCommand("selectAll");
+  document.execCommand("delete");
+  await until(() => draftText(container).trim() === "", "empty normal prompt");
+}
+
+/** Commit a stationary touch, including the case where WebKit drops Click. */
+function tapDraftDelivery(button: HTMLElement): void {
+  const rect = button.getBoundingClientRect();
+  check(rect.width >= 44 && rect.height >= 44, "Mobile primary delivery retains a 44px touch target");
+  for (const type of ["pointerdown", "pointerup"]) {
+    button.dispatchEvent(new PointerEvent(type, {
+      pointerId: 17, pointerType: "touch", isPrimary: true, bubbles: true, cancelable: true,
+      clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2,
+    }));
+  }
+}
+
+async function checkMobileDraftDelivery(container: HTMLElement, sent: FixtureCommand[]): Promise<string> {
+  check(liveSocket, "Fixture socket");
+  const initialSessions = fixtureSessions;
+  const wireRow = (id: string, text: string): WireQueued => ({
+    id, text, content: [{ type: "text", text }], origin: { kind: "owner" },
+  });
+  const parked = wireRow("legacy-draft", "Recovered legacy prompt");
+  const scheduled = {
+    ...wireRow("legacy-schedule", "Legacy scheduled prompt"),
+    schedule: { fire_at_ms: Date.now() + 3_600_000, delivery: "back" as const },
+  };
+  const prior = { ...wireRow("waiting", "Already queued"), cmid: "waiting-created" };
+  const publish = (version: number, queue: WireQueued[], drafts: WireQueued[]) =>
+    liveSocket!.publish({ type: "sync_patch", state: `queue:${SESSION}`, version, confirmed: [], resync: true, value: { queue, drafts } });
+  const setSession = (update: Partial<SessionMeta>) => {
+    fixtureSessions = fixtureSessions.map(session => session.id === SESSION ? { ...session, ...update } : session);
+    liveSocket!.publish({ type: "sessions", sessions: fixtureSessions });
+  };
+  const row = async (message: WireQueued) => {
+    const panel = await until(() => container.querySelector<HTMLElement>('[data-mobile-pending-panel="draft"]'), "draft panel");
+    const expand = panel.querySelector<HTMLElement>('[data-mobile-pending-header] button[aria-expanded]');
+    check(expand, "draft disclosure");
+    if (expand.getAttribute("aria-expanded") === "false") expand.click();
+    return until(() => panel.querySelector('[data-mobile-pending-scrollport]') && mobileDraftRow(panel, message.text), message.text);
+  };
+  const primary = (row: HTMLElement) => {
+    const button = row.querySelector<HTMLButtonElement>('[data-desktop-item-action="default"]');
+    check(button?.querySelector('[data-testid="SendIcon"]'), "The primary draft action is Send, not Load copy");
+    return button!;
+  };
+  const openDelivery = async (message: WireQueued) => {
+    const draft = await row(message);
+    const button = await until(() => {
+      const button = primary(draft);
+      return !button.disabled && button;
+    }, "draft delivery available");
+    check(button.getAttribute("aria-haspopup") === "menu", "Busy or nonempty Queue opens delivery choices");
+    tapDraftDelivery(button);
+    const picker = await until(() => document.querySelector<HTMLElement>('[data-delivery-picker]'), "draft delivery picker");
+    await until(() => picker.getAttribute("aria-busy") === "false", "fresh draft delivery options");
+    return picker;
+  };
+  const choice = (picker: HTMLElement, id: string) =>
+    picker.querySelector<HTMLElement>(`[data-delivery-command="${id}"]:not([aria-disabled=true])`);
+  const activations = () => sent.filter(frame => frame.type === "activate_draft");
+  const confirmPromotion = async (source: WireQueued, front: boolean, count: number) => {
+    await until(() => activations().length === count, `activate ${source.id}`);
+    const command = activations().at(-1)!;
+    check(command.id === source.id && command.session_id === SESSION && Boolean(command.front) === front && command.cmid,
+      "Delivery activates the original server draft ID with the chosen ordering");
+    await until(() => confirmedPending(SESSION)?.queue.some(item => item.cmid === command.cmid) &&
+      !confirmedPending(SESSION)?.drafts.some(item => item.id === source.id), "confirmed promotion");
+    return command;
+  };
+
+  setSession({ status: "busy", supports_current_turn: true, wrap_up_steering: false, paused: false });
+  publish(100, [prior], [parked, scheduled]);
+  await checkScheduledMobileDraft(await row(scheduled));
+  const originalText = draftText(container);
+  check(originalText.trim(), "The Composer already has unsent text");
+  await copyPendingDraft(await row(parked));
+  await until(() => document.body.textContent?.includes("Save or clear the current Composer draft before loading this message."), "nonempty Composer protection");
+  check(draftText(container) === originalText, "Copy does not overwrite a nonempty Composer");
+  await clearFixtureComposer(container);
+  await copyPendingDraft(await row(parked));
+  await until(() => draftText(container).includes(parked.text), "copied draft in Composer");
+  check(confirmedPending(SESSION)?.drafts.some(item => item.id === parked.id), "Copy leaves the original draft intact");
+  await typeDraft(container, "Independent unsent prompt");
+  check(activations().length === 0, "Recovery never activates the draft");
+
+  // Busy with an existing queue: promote the original ahead of the old head.
+  const picker = await openDelivery(parked);
+  for (const id of ["steer", "next", "front", "pause"])
+    check(choice(picker, id), `Draft picker exposes ${id}`);
+  check(activations().length === 0, "Opening delivery is not itself a mutation");
+  choice(picker, "front")!.click();
+  await confirmPromotion(parked, true, 1);
+  check(confirmedPending(SESSION)?.queue.map(item => item.text).join("|") === `${parked.text}|${prior.text}`, "Queue first places the promoted draft first");
+  check(draftText(container).includes("Independent unsent prompt"), "Direct delivery never replaces Composer text");
+
+  // The Mobile staged-draft picker must honor the draft-specific wrap-up
+  // capability and the same turn fence as Desktop, not fresh-prompt policy.
+  const wrap = wireRow("wrap-draft", "Wrap-up draft prompt");
+  publish(200, [prior], [wrap, scheduled]);
+  fixtureDraftWrapUpSupported = false;
+  setSession({ supports_current_turn: false, wrap_up_steering: true });
+  const unsupported = await openDelivery(wrap);
+  check(!choice(unsupported, "wrap_up"), "Old Controller cannot wrap up a staged draft");
+  await closeMenu();
+  fixtureDraftWrapUpSupported = true;
+  const stale = await openDelivery(wrap);
+  check(choice(stale, "wrap_up"), "Owner draft can wrap up on a supporting worker");
+  fixtureTurnId = "replacement-turn";
+  choice(stale, "wrap_up")!.click();
+  await until(() => document.body.textContent?.includes("The active turn changed."), "stale turn rejected");
+  check(activations().length === 1 && confirmedPending(SESSION)?.drafts.some(item => item.id === wrap.id), "Stale target leaves the draft in place");
+  const fresh = await openDelivery(wrap);
+  choice(fresh, "wrap_up")!.click();
+  const wrapped = await confirmPromotion(wrap, true, 2);
+  check(wrapped.wrap_up && wrapped.wrap_up_target?.turn_id === fixtureTurnId, "Wrap-up activates with its exact validated turn");
+
+  const idle = wireRow("idle-draft", "Idle direct draft prompt");
+  setSession({ status: "running", supports_current_turn: true, wrap_up_steering: false });
+  publish(300, [prior], [idle, scheduled]);
+  const queuedIdle = await openDelivery(idle);
+  check(choice(queuedIdle, "next") && choice(queuedIdle, "front"), "An idle session with queued messages still offers ordering");
+  await closeMenu();
+  setSession({ paused: true });
+  publish(400, [], [idle, scheduled]);
+  const pausedIdle = await openDelivery(idle);
+  check(choice(pausedIdle, "next")?.textContent?.includes("Queue stays paused"), "Paused drain does not masquerade as Send now");
+  await closeMenu();
+  setSession({ paused: false });
+  const idleRow = await row(idle);
+  const direct = await until(() => {
+    const button = idleRow.querySelector<HTMLButtonElement>('[data-desktop-item-action="default"]');
+    return button && button.getAttribute("aria-haspopup") !== "menu" && button;
+  }, "idle direct Send");
+  check(direct.querySelector('[data-testid="SendIcon"]'), "Idle draft has Send primary");
+  tapDraftDelivery(direct);
+  // A paired compatibility click must not deliver twice.
+  direct.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+  await confirmPromotion(idle, false, 3);
+  check(!document.querySelector('[data-delivery-picker]'), "Idle direct Send needs no picker");
+  check(draftText(container).includes("Independent unsent prompt"), "Idle Send retains Composer text");
+  check(!sent.some(frame => ["move_draft", "add_draft", "schedule_draft", "remove_draft", "submit"].includes(frame.type)), "Delivery uses activation, not copy/send/delete or retired actions");
+
+  fixtureSessions = initialSessions;
+  liveSocket.publish({ type: "sessions", sessions: fixtureSessions });
+  publish(500, [], []);
+  return "Mobile drafts: Send promotes the original directly or via Queue first / target-fenced wrap-up; Copy protects the Composer; scheduled rows offer only Remove";
+}
+
 export async function runComposerSurfacesBrowserConformance(): Promise<string[]> {
-  const sent: { type: string; session_id?: string }[] = [];
+  const sent: FixtureCommand[] = [];
   installFakes(sent);
   resetProviderCatalog();
   await loadProviderCatalog();
@@ -774,27 +1014,7 @@ export async function runComposerSurfacesBrowserConformance(): Promise<string[]>
   await gone(toolbarSheet, "toolbar options sheet");
   passed.push("Mobile toolbar options open from the format row and Close dismisses them");
 
-  // Persisted rows are legacy recovery content, not delivery actions.
-  check(liveSocket, "Fixture socket");
-  liveSocket.publish({
-    type: "sync_patch", state: `queue:${SESSION}`, version: 100, confirmed: [], resync: true,
-    value: { queue: [], drafts: [
-      { id: "legacy-draft", text: "Recovered legacy prompt", content: [{ type: "text", text: "Recovered legacy prompt" }] },
-      { id: "legacy-schedule", text: "Legacy scheduled prompt", content: [{ type: "text", text: "Legacy scheduled prompt" }],
-        schedule: { fire_at_ms: Date.now() + 3_600_000, delivery: "back" } },
-    ] },
-  });
-  const legacy = await until(() => mobile.container.querySelector<HTMLElement>('[data-mobile-pending-panel="draft"]'), "legacy recovered drafts");
-  const expand = legacy.querySelector<HTMLElement>('[data-mobile-pending-header] button[aria-expanded]');
-  check(expand, "legacy disclosure");
-  if (expand.getAttribute("aria-expanded") === "false") expand.click();
-  await until(() => legacy.querySelector('[data-mobile-pending-scrollport]'), "expanded legacy recovery");
-  await until(() => legacy.textContent?.includes("Legacy scheduled prompt"), "legacy schedule preview");
-  check(!legacy.querySelector("[aria-label='send draft'], [aria-label='Move to another session…']"), "No legacy draft delivery actions");
-  check(legacy.textContent?.includes("Scheduled"), "Legacy schedule remains readable");
-  check(!sent.some(frame => ["move_draft", "activate_draft", "add_draft", "schedule_draft"].includes(frame.type)), "No retired mutations sent");
-  passed.push("Mobile legacy parked and scheduled rows render without transfer or send actions");
-  liveSocket?.publish({ type: "sync_patch", state: `queue:${SESSION}`, version: 101, confirmed: [], resync: true, value: { queue: [], drafts: [] } });
+  passed.push(await checkMobileDraftDelivery(mobile.container, sent));
   mobile.root.unmount();
   mobile.container.remove();
 
@@ -1205,14 +1425,14 @@ export async function runPrunedPromptConformance(
   surface: "desktop" | "touch",
   observe: (stage: string) => Promise<void> = async () => {},
 ): Promise<string[]> {
-  const sent: { type: string; session_id?: string }[] = [];
+  const sent: FixtureCommand[] = [];
   installFakes(sent);
   resetProviderCatalog();
   await loadProviderCatalog();
   const { root, container } = mount(surface, surface === "desktop" ? "1280px" : "390px");
   const desktop = surface === "desktop";
   const results: string[] = [];
-  const retired = /schedule send|schedule prompt|save as (session )?draft|new (session )?draft|send draft|enqueue draft|move to session|copy to session/i;
+  const retired = /schedule send|schedule prompt|save as (session )?draft|new (session )?draft|enqueue draft|move to session|copy to session/i;
   const assertClean = (scope: ParentNode) => {
     for (const button of scope.querySelectorAll<HTMLElement>("button, [role=menuitem]")) {
       check(!retired.test(button.getAttribute("aria-label") ?? button.textContent ?? ""), "Retired action remains: " + button.outerHTML.slice(0, 200));
@@ -1249,7 +1469,7 @@ export async function runPrunedPromptConformance(
     results.push("No retired delivery action in the normal prompt or secondary chrome");
 
     // Seed a live queued row to make Queue first meaningful, and legacy
-    // parked/scheduled rows to prove they remain readable without activation.
+    // parked/scheduled rows to exercise delivery, recovery and the read-only schedule.
     check(liveSocket, "Fixture socket");
     liveSocket.publish({
       type: "sync_patch", state: `queue:${SESSION}`, version: 1, confirmed: [], resync: true,
@@ -1304,45 +1524,41 @@ export async function runPrunedPromptConformance(
       const scheduled = await until(() => legacy.querySelector<HTMLElement>('[data-desktop-item="legacy-scheduled"]'), "scheduled row");
       scheduled.focus();
       await delay(150);
-      check(!scheduled.querySelector('[data-desktop-item-action="default"], [data-desktop-item-action="edit"]'), "Scheduled row has no direct edit or delivery action");
+      check(!scheduled.querySelector('[data-desktop-item-action="default"], [data-desktop-item-action="edit"], [data-desktop-item-action="copy"]'), "Scheduled row has no direct edit, copy or delivery action");
       check(scheduled.querySelector('[data-desktop-item-action="remove"]'), "Scheduled row can be moved to Trash");
     } else {
-      const scheduled = [...legacy.querySelectorAll<HTMLElement>("[data-mobile-pending-row]")].find(row => row.textContent?.includes("Legacy scheduled text"));
+      const scheduled = mobileDraftRow(legacy, "Legacy scheduled text");
       check(scheduled, "Scheduled row");
-      scheduled.querySelector<HTMLElement>("[data-pending-edit-target]")?.click();
-      check(!scheduled.querySelector("[data-mobile-pending-editor]"), "Legacy schedule is read-only");
-      check(!scheduled.textContent?.includes("Load copy"), "No load action on scheduled row");
-      await until(() => scheduled.querySelector<HTMLButtonElement>('[aria-label="draft actions"]'), "scheduled recovery menu");
-      scheduled.querySelector<HTMLButtonElement>('[aria-label="draft actions"]')!.click();
-      const menu = await until(() => document.querySelector<HTMLElement>('[role="menu"]'), "legacy schedule actions");
-      const actions = [...menu.querySelectorAll('[role="menuitem"]')];
-      check(actions.length === 1 && actions[0]?.textContent?.trim() === "Remove", "Legacy schedule offers only removal");
-      [...document.querySelectorAll<HTMLElement>(".MuiBackdrop-root")].at(-1)?.click();
-      await gone(() => document.querySelector('[role="menu"]'), "scheduled recovery menu");
+      await checkScheduledMobileDraft(scheduled);
     }
     assertClean(legacy);
     await observe("recovery");
     const parked = desktop
       ? legacy.querySelector<HTMLElement>('[data-desktop-item="legacy-parked"]')
-      : [...legacy.querySelectorAll<HTMLElement>("[data-mobile-pending-row]")].find(row => row.textContent?.includes("Recovered legacy text"));
+      : mobileDraftRow(legacy, "Recovered legacy text");
     check(parked, "Parked legacy row");
-    const load = parked.querySelector<HTMLElement>('[data-desktop-item-action="default"]');
-    check(load, "Parked row can load a copy");
-    load.click();
-    await delay(120);
+    const primary = parked.querySelector<HTMLElement>('[data-desktop-item-action="default"]');
+    check(primary?.querySelector('[data-testid="SendIcon"]'), "Parked row has primary delivery");
+    await copyPendingDraft(parked, desktop);
+    await until(() => document.body.textContent?.includes("Save or clear the current Composer draft before loading this message."), "nonempty Composer protection");
     check(draftText(container).includes("Continue with the next step."), "Recovery does not overwrite a nonempty Prompt");
-    const editor = editorIn(container);
-    check(editor, "Normal prompt editor");
-    editor.focus();
-    document.execCommand("selectAll");
-    document.execCommand("delete");
-    await until(() => draftText(container).trim() === "", "empty normal prompt");
-    if (desktop) parked.focus();
-    load.click();
+    // The Desktop companion replaces (rather than sits beside) the Composer.
+    // Return to the visible editor to clear it, then reopen Drafts for Copy.
+    if (desktop) await click('[data-composer-action="companion-compose"]');
+    await clearFixtureComposer(container);
+    if (desktop) {
+      await click('[data-composer-action="companion-drafts"]');
+      await until(() => !legacy.hidden, "Desktop draft list restored");
+    }
+    const copySource = desktop
+      ? await until(() => legacy.querySelector<HTMLElement>('[data-desktop-item="legacy-parked"]'), "restored parked row")
+      : parked;
+    await copyPendingDraft(copySource, desktop);
     await until(() => draftText(container).includes("Recovered legacy text"), "recovered copy in normal prompt");
-    check(legacy.textContent?.includes("Recovered legacy text"), "Recovery leaves its source row intact");
+    check(confirmedPending(SESSION)?.drafts.some(row => row.id === "legacy-parked"), "Recovery leaves its source row intact");
     results.push("Legacy scheduled content is read-only; parked text loads as a copy without overwriting or consuming its source");
-    check(!sent.some(frame => ["add_draft", "schedule_draft", "activate_draft", "move_draft"].includes(frame.type)), "No draft delivery mutations");
+    check(!sent.some(frame => ["add_draft", "schedule_draft", "activate_draft", "move_draft"].includes(frame.type)), "Copy sends no draft delivery mutations");
+    if (!desktop) results.push(await checkMobileDraftDelivery(container, sent));
     return results;
   } finally {
     root.unmount();

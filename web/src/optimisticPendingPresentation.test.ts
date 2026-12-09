@@ -58,10 +58,30 @@ test("mobile pending delivery actions survive a dropped iOS compatibility click"
     new URL("./QueuedDeliveryAction.tsx", import.meta.url),
     "utf8",
   );
-  assertEquals(composer.match(/reliableTouch=\{!desktop\}/g)?.length, 2);
-  assert(composer.includes("loadRecoveredDraft(sessionId, message)"));
+  const draftAction = await readFile(
+    new URL("./pending/DraftDeliveryAction.tsx", import.meta.url),
+    "utf8",
+  );
+  assert(composer.includes("reliableTouch={!desktop}"));
+  assert(draftAction.includes("reliableTouch={!desktop}"));
+  assert(draftAction.includes("useReliableTouchTap<HTMLButtonElement>(open)"));
+  assert(draftAction.includes('networkAction={() => deliver(message, "back")}'));
+  assert(draftAction.includes("<DeliveryPicker"));
   assert(queuedAction.includes("networkAction={() => requestSendQueued(sessionId, message.id)}"));
   assert(queuedAction.includes("reliableTouch={!desktop}"));
+});
+
+test("confirmed draft rows reserve primary delivery and keep recovery as a secondary action", () => {
+  const actions = declarationSource(composer, "buildPendingRowPrimaryAndSecondary");
+  const scheduled = actions.slice(actions.indexOf("if (message.schedule)"), actions.indexOf("const secondary:"));
+  assert(scheduled.includes("primary: null"));
+  assertEquals([...scheduled.matchAll(/key: "(.*?)"/g)].map((match) => match[1]), ["remove"]);
+  const secondary = actions.slice(actions.indexOf("const secondary:"), actions.indexOf("let primary:"));
+  assert(secondary.includes('key: "copy"'));
+  assert(secondary.includes("loadRecoveredDraft(sessionId, message)"));
+  const primary = actions.slice(actions.indexOf("let primary:"));
+  assert(primary.includes("<DraftDeliveryAction"));
+  assert(!primary.includes("loadRecoveredDraft"));
 });
 
 test("tool UI selection uses fill instead of purple leading rails", () => {

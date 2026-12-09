@@ -3,13 +3,16 @@ import { useLayoutEffect, useRef, useState } from "react";
 import type { Attachment } from "../../attachments";
 import type { DeliveryTarget } from "../../currentTurnDelivery";
 import { cachedDeliveryOptions, readDeliveryOptionsRetrying } from "../../deliveryPolicy";
-import type { Delivery } from "../../protocol";
+import {
+  clonePendingAttachments,
+  deliverDraftRow,
+  type StagedDeliveryChoice,
+  validateStagedTurn,
+} from "../../pending/stagedRowDelivery";
 import { getConfirmedQueueEditHold } from "../../queueEditingHold";
 import {
-  activateDraft,
   currentTurnPrompt,
   notify,
-  pauseQueueConfirmed,
   reorderQueue,
   requestSendQueued,
   waitForPendingEdit,
@@ -38,7 +41,6 @@ export interface V4NewPromptCallbacks extends NewPromptCallbacks {
   onCompositionEnd?: (() => void) | undefined;
 }
 
-export type StagedDeliveryChoice = Delivery | "steer" | "wrap_up" | "pause";
 type DeliveryChoice = StagedDeliveryChoice | "save_draft";
 interface PendingCapture {
   handle: DesktopPendingBufferHandle;
@@ -47,19 +49,6 @@ interface PendingCapture {
   attachments: Attachment[];
   row: QueuedMessage;
   kind: "queued" | "draft";
-}
-
-/** Capture mutable metadata, sharing immutable string payloads. */
-export function clonePendingAttachments(attachments: readonly Attachment[]): Attachment[] {
-  return attachments.map((attachment) => ({
-    ...attachment,
-    block: {
-      ...attachment.block,
-      ...(attachment.block.resource && typeof attachment.block.resource === "object"
-        ? { resource: { ...attachment.block.resource } }
-        : {}),
-    },
-  }));
 }
 
 function capturePending(args: DesktopBufferActionsArgs): PendingCapture | null {
@@ -137,83 +126,6 @@ async function saveCapturedRow(
     return current;
   }
   return row;
-}
-
-/** Native steer consumes the original staged row on the Controller's receipt;
- * ordinary promotion uses its atomic activateDraft command (never copy/send
- * then delete). Both list and edit-buffer actions share this transition. */
-export async function deliverDraftRow(
-  sessionId: string,
-  readSource: () => QueuedMessage | null,
-  mode: StagedDeliveryChoice,
-  target?: DeliveryTarget,
-  nextCheckpoint = false,
-  {
-    activate = activateDraft,
-    steer = currentTurnPrompt,
-    pause = pauseQueueConfirmed,
-  }: {
-    activate?: typeof activateDraft;
-    steer?: typeof currentTurnPrompt;
-    pause?: typeof pauseQueueConfirmed;
-  } = {},
-): Promise<boolean> {
-  const initial = readSource();
-  if (!initial || initial.schedule) return false;
-  if (mode === "pause") await pause(sessionId);
-  // Pausing has an acknowledgement barrier; resolve the same draft again
-  // rather than activating stale content or a pre-materialization ID.
-  const row = mode === "pause" ? readSource() : initial;
-  if (!row || row.schedule) return false;
-  if (mode === "steer") {
-    // A current-turn consume requires a real server row ID.
-    if (row.id.startsWith("opt-"))
-      throw new Error("Wait for the draft to finish syncing before steering.");
-    await steer(
-      sessionId,
-      row.text,
-      clonePendingAttachments(row.attachments),
-      target,
-      nextCheckpoint,
-      {
-        kind: "draft",
-        id: row.id,
-      },
-    );
-  } else if (mode === "wrap_up") {
-    if (!target) throw new Error("Wrap up is no longer available.");
-    await activate(sessionId, row.id, { front: true, wrapUp: true, wrapUpTarget: target });
-  } else await activate(sessionId, row.id, mode === "front" ? { front: true } : undefined);
-  return true;
-}
-
-/** Resolve admission against the exact turn (captured before saving a
- * pending edit); do not steer or wrap up into a subsequent worker/turn. */
-export async function validateStagedTurn(
-  sessionId: string,
-  kind: "queued" | "draft",
-  mode: "steer" | "wrap_up",
-  target: DeliveryTarget | undefined,
-  nextCheckpoint: boolean,
-): Promise<DeliveryTarget> {
-  const options = await readDeliveryOptionsRetrying(sessionId);
-  if (
-    !target ||
-    !options.target ||
-    target.worker_epoch !== options.target.worker_epoch ||
-    target.turn_id !== options.target.turn_id
-  )
-    throw new Error("The active turn changed. Review this message before sending.");
-  if (mode === "steer") {
-    if (!options.steer || (nextCheckpoint && !options.controls.next_checkpoint))
-      throw new Error("Steer is unavailable.");
-  } else if (
-    !options.wrap_up_steering ||
-    options.paused ||
-    !(kind === "queued" ? options.wrap_up_queued_supported : options.wrap_up_draft_supported)
-  )
-    throw new Error("Wrap up is unavailable.");
-  return target;
 }
 
 async function deliverCapturedRow(

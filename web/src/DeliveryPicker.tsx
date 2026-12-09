@@ -84,7 +84,7 @@ export interface DeliveryPickerProps {
   onSaveDraft?: (() => void) | undefined;
   /** Use the Cockpit's Draft ↔ Queue lifecycle vocabulary. */
   desktopLifecycle?: boolean | undefined;
-  /** A pre-existing draft, not a fresh Owner-authored prompt. */
+  /** A pre-existing draft, not a fresh Owner-authored prompt (both surfaces). */
   stagedDraft?: boolean | undefined;
   /** A message already in the Queue: it can Steer into the current turn or
    *  move to the front; "Next turn" (it is queued) and "Send & pause" do not
@@ -129,7 +129,7 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
   const desktop = useSurfaceProfile().kind === "desktop";
   const context = useContext(DesktopPromptDeliveryContext);
   const onSaveDraft = desktop ? (props.onSaveDraft ?? context.onSaveDraft) : undefined;
-  const stagedDraft = desktop && Boolean(props.stagedDraft ?? context.stagedDraft);
+  const stagedDraft = Boolean(props.stagedDraft ?? (desktop && context.stagedDraft));
   const lifecycle =
     desktop &&
     (props.desktopLifecycle ?? context.desktopLifecycle ?? Boolean(onSaveDraft || stagedDraft));
@@ -287,7 +287,8 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
     else if (id === "next") props.onNextTurn();
     else if (id === "front" && (props.queueCount > 0 || (lifecycle && !props.queued)))
       props.onQueueFront();
-    else if (id === "pause") props.onSendAndPause();
+    else if (id === "pause" && (!stagedDraft || props.contextReady !== false))
+      props.onSendAndPause();
   };
   const commands = useRef({
     interact: (): void => {
@@ -669,14 +670,23 @@ function legacyDeliveryRows(
         </MenuItem>
       ),
     !props.queued && (
-      <MenuItem key="pause" data-delivery-command="pause" onClick={() => choose("pause")}>
+      <MenuItem
+        key="pause"
+        data-delivery-command="pause"
+        disabled={props.stagedDraft && props.contextReady === false}
+        onClick={() => choose("pause")}
+      >
         <ListItemIcon>
           <PauseCircleOutline />
         </ListItemIcon>
         <ListItemText
           primary="Send & pause"
           secondary={
-            compactIdle ? "Enqueue · queue stays paused" : "Enqueue · current turn continues"
+            props.stagedDraft && props.contextReady === false
+              ? "Resolve the pending agent context first"
+              : compactIdle
+                ? "Enqueue · queue stays paused"
+                : "Enqueue · current turn continues"
           }
         />
       </MenuItem>

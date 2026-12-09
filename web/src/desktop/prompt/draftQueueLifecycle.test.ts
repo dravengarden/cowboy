@@ -36,7 +36,8 @@ import { createStageStore } from "../stage/deviceLocalStore";
 import { promptDraft, promptEditorBinding, writePromptDraft } from "../stage/promptTargetStore";
 import { captureDesktopPrompt, finishDesktopPrompt, singlePromptTarget } from "./promptSendCapture";
 import { saveCapturedDraft } from "./usePromptSendController";
-import { deliverDraftRow, v4ToolbarPresentation } from "./usePromptBufferActions";
+import { deliverDraftRow } from "../../pending/stagedRowDelivery";
+import { v4ToolbarPresentation } from "./usePromptBufferActions";
 import {
   buildToolbarPresentation,
   type DesktopBufferActionsArgs,

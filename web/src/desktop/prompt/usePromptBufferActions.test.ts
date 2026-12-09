@@ -1,7 +1,7 @@
 import { test } from "bun:test";
 import assert from "node:assert/strict";
 import type { Attachment } from "../../attachments";
-import { clonePendingAttachments } from "./usePromptBufferActions";
+import { clonePendingAttachments } from "../../pending/stagedRowDelivery";
 
 test("pending capture isolates attachment metadata and resource payload containers", () => {
   const resource = { uri: "file:///example", blob: "a".repeat(1024 * 1024) };
