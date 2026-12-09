@@ -14,6 +14,7 @@ export function dayLabel(days: number): string {
 export function rowTitle(row: TrashRow): string {
   if (row.kind === "trash-folder") return row.folder.name;
   if (row.kind === "trash-session") return row.session.title || "Session";
+  if (row.kind === "trash-pinned-doc") return row.doc.title || "Pinned document";
   return row.draft.title || "Draft";
 }
 
@@ -35,6 +36,7 @@ export function TrashItemDetails({
   busy,
   onOpenSession,
   onOpenDraft,
+  onOpenPinnedDoc,
   onRestoreAsDraft,
   onConfirmDelete,
 }: {
@@ -47,6 +49,7 @@ export function TrashItemDetails({
   busy: boolean;
   onOpenSession: () => void;
   onOpenDraft?: (() => void) | undefined;
+  onOpenPinnedDoc?: (() => void) | undefined;
   onRestoreAsDraft: () => void;
   onConfirmDelete: () => void;
 }): React.JSX.Element {
@@ -100,6 +103,7 @@ export function TrashItemDetails({
               Restore and open
             </Button>
           )}
+        {row.kind === "trash-pinned-doc" && onOpenPinnedDoc && <Button size="small" disabled={busy} onClick={onOpenPinnedDoc}>Open snapshot</Button>}
         <Button size="small" color="error" disabled={busy} onClick={onConfirmDelete}>
           Delete permanently…
         </Button>

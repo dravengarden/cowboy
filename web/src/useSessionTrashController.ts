@@ -1,3 +1,6 @@
+import { fetchPinnedDoc, PinnedDocRequestError, type SessionPinnedDoc } from "./api/pinnedDocsApi";
+import { removePinnedDoc, updatePinnedDoc, refreshPinnedDocs } from "./pinnedDocs/library";
+import { docInTrash } from "./pinnedDocs/model";
 import { useCallback, useEffect, useState } from "react";
 import { fetchTrashPreferencesRaw, savePreferencesRaw } from "./api/sessionApi";
 import type { PurgeDraftTarget } from "./documents/repositoryPurge";
@@ -5,6 +8,7 @@ import { purgeTrashPlanOnController } from "./documents/sessionDraftTrash";
 import { draftRepository } from "./documents/store";
 import { productSessionSignal } from "./productSessionEnd";
 import { folderIsWithin, type SessionFoldersValue, sessionFolderById } from "./sessionFolders";
+import { rt } from "./store/state";
 import { restoreItems, useStoreSelector } from "./store";
 import { DEFAULT_TRASH_RETENTION_DAYS, type TrashRow, type TrashTree } from "./trashModel";
 
@@ -97,7 +101,15 @@ export function nearestLiveFolder(value: SessionFoldersValue, id: string | null)
 
 /** Restore one Trash row. Resolves once the Controller (or Draft store) agrees. */
 export async function restoreTrashRow(row: TrashRow, folders: SessionFoldersValue): Promise<void> {
-  if (row.kind === "trash-folder") return restoreItems({ folders: [row.folder.id] });
+  if (row.kind === "trash-folder") {
+    await restoreItems({ folders: [row.folder.id] });
+    refreshPinnedDocs();
+    return;
+  }
+  if (row.kind === "trash-pinned-doc") {
+    await updatePinnedDoc(row.doc.id, { trashed: false, sidebar_folder_id: nearestLiveFolder(folders, row.doc.sidebar_folder_id) ?? "" });
+    return;
+  }
   if (row.kind === "trash-session") return restoreItems({ sessions: [row.session.id] });
   const owner = draftRepository().document(row.draft.id);
   await owner.hydrate();
@@ -168,6 +180,9 @@ export async function purgeTrashRow(
       sessions,
       drafts,
     });
+    await purgeFolderPins(tree.pinnedDocs?.filter((doc) => folderIsWithin(folders, doc.sidebar_folder_id, row.folder.id)) ?? [], folders);
+  } else if (row.kind === "trash-pinned-doc") {
+    await purgeConfirmedPin(row.doc, folders, false);
   } else if (row.kind === "trash-session") {
     if (typeof row.session.trashed_at_ms !== "number") {
       throw new Error("Trash metadata is still syncing; refresh and try again.");
@@ -180,6 +195,25 @@ export async function purgeTrashRow(
   } else {
     await draftRepository().purge([draftPurgeTarget(row.draft, folders)]);
   }
+}
+
+async function purgeConfirmedPin(doc: SessionPinnedDoc, folders: SessionFoldersValue, folderAlreadyPurged: boolean) {
+  const latest = (await fetchPinnedDoc(doc.id, productSessionSignal())).doc;
+  if (!docInTrash(doc, folders) || (!folderAlreadyPurged && !docInTrash(latest, rt.state.trashFolders)) || latest.trashed_at_ms !== doc.trashed_at_ms ||
+      latest.sidebar_folder_id !== doc.sidebar_folder_id || !latest.promoted_to_sidebar)
+    throw new Error("Pinned document Trash placement changed. Refresh and confirm again.");
+  await removePinnedDoc(doc.id);
+}
+async function purgeFolderPins(docs: readonly SessionPinnedDoc[], folders: SessionFoldersValue) {
+  for (const doc of docs) {
+    try {
+      await purgeConfirmedPin(doc, folders, true);
+    } catch (error) {
+      // The Controller may already have purged the pin atomically with its folder.
+      if (!(error instanceof PinnedDocRequestError) || error.status !== 404) throw error;
+    }
+  }
+  if (docs.length) refreshPinnedDocs();
 }
 
 export function useTrashFolders(): SessionFoldersValue {
@@ -207,7 +241,8 @@ export async function emptyTrashTree(
     return { id: s.id, expected_trashed_at_ms: s.trashed_at_ms };
   });
   const folders = rootFolders.map((id) => confirmedFolderPlan(id, tree, trashFolders));
-  await purgeTrashPlanOnController({ folders, sessions, drafts });
+  if (folders.length || sessions.length || drafts.length) await purgeTrashPlanOnController({ folders, sessions, drafts });
+  await purgeFolderPins(tree.pinnedDocs ?? [], trashFolders);
 }
 
 export function useTrashStoreInputs() {

@@ -84,7 +84,7 @@ function useVisibleTabLimit(count: number) {
 /** A tab resolved against the live Sessions and Drafts. */
 export interface DesktopTabItem extends StoredDesktopTab {
   readonly title: string;
-  readonly kind: "session" | "draft";
+  readonly kind: "session" | "draft" | "pinned_doc";
   /** Status dot and Provider icon, or the Draft glyph. */
   readonly leading: ReactNode;
 }
@@ -409,7 +409,7 @@ function DesktopTabTooltipContent({
   ) : (
     <EntityTooltipWidget
       title={item.title}
-      subtitle={item.kind === "draft" ? "Draft" : "Session"}
+      subtitle={item.kind === "pinned_doc" ? "Pinned document" : item.kind === "draft" ? "Draft" : "Session"}
       leading={item.leading}
       shortcut={shortcut}
       footer={footer}

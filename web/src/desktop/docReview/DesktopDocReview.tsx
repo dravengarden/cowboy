@@ -31,6 +31,16 @@ export interface DocReviewProps extends ReviewSnapshot {
   kind: DocReviewKind;
   docPath: string;
   previousText?: string;
+  /** The host's successful explicit reload, distinct from a passive live poll. */
+  refreshGeneration?: number;
+  diskChanged?: boolean;
+  refreshPending?: boolean;
+  approvalBlockedReason?: string;
+  approvalGuardNow?: () => string | undefined;
+  originatingSessionStatus?: string | null;
+  readingRequest?: number;
+  initialReadingMode?: import("./annotations").ReadingMode;
+  onPickNotesTarget?: (compiled: string) => void;
   otherArtifactNotes?: string;
   /** The immutable originating session (null after purge). */
   sessionId?: string | null;
@@ -402,6 +412,7 @@ function DocHeader({ c, props }: { c: Controller; props: DocReviewProps }) {
           </Text>
           <Text as="div" tone="muted" truncate>
             {revision.length > 24 ? revision.slice(0, 24) + "…" : revision}
+            {props.originatingSessionStatus ? ` · Session: ${props.originatingSessionStatus}` : ""}
           </Text>
         </Box>
         {c.reviewed.spec?.derived_state && (

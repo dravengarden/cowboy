@@ -1,4 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { usePinnedDocLibrary } from "../../pinnedDocs/library";
+import { pinnedDocId } from "../../pinnedDocs/model";
+import type { SessionPinnedDoc } from "../../api/pinnedDocsApi";
 import type { DraftFlush } from "../../documents/DraftEditor";
 import type { DraftMetadata } from "../../documents/model";
 import { documentNotice } from "../../documents/DocumentNotifications";
@@ -35,6 +38,8 @@ import {
   stageLocation,
   stageSessionTab,
   uniqueVisibleSurfaces,
+  openSessionReviewTab,
+  standaloneStageKey,
 } from "./stageModel";
 
 type LayoutStore = StageStore<TilingState>;
@@ -46,6 +51,7 @@ export interface StageNavigationOptions {
   state: TilingState;
   sessions: ReadonlyMap<string, SessionMeta>;
   drafts: readonly DraftMetadata[];
+  pinnedDocs?: readonly SessionPinnedDoc[];
   pick: (id: string) => void;
   selectWorkspaceItem: (id: string) => void;
   draftBeforeLeave: React.MutableRefObject<DraftFlush>;
@@ -99,8 +105,9 @@ function sameItem(a: JumpLocation | null, b: JumpLocation | null): boolean {
  * owned by App, but stage/tab moves and Back/Forward share its jumplist. */
 export function useStageNavigation(options: StageNavigationOptions) {
   const workspace = useDesktopWorkspace();
-  const live = useRef(options);
-  live.current = options;
+  const pinnedDocs = usePinnedDocLibrary();
+  const live = useRef<StageNavigationOptions>({ ...options, pinnedDocs });
+  live.current = { ...options, pinnedDocs };
   const workspaceRef = useRef(workspace);
   workspaceRef.current = workspace;
   const epoch = useRef(0);
@@ -144,33 +151,7 @@ export function useStageNavigation(options: StageNavigationOptions) {
     if (paneId === current.tiling.get().focusedPaneId) return;
     manualUpdate((state) => focusStagePane(state, paneId));
   }
-  function focusSlot(paneId: PaneSlotId) {
-    // A lazy Code or document reader may commit after the first frame.
-    // Keep the exact tab/slot intent, and never steal a later user focus.
-    const expected = capture(live.current);
-    const generation = epoch.current;
-    const origin = document.activeElement;
-    const focus = (remaining: number) => {
-      const current = live.current;
-      if (
-        generation !== epoch.current ||
-        current.tiling.get().focusedPaneId !== paneId ||
-        !sameItem(expected, capture(current))
-      )
-        return;
-      const active = document.activeElement;
-      if (
-        remaining < 60 &&
-        active !== origin &&
-        active !== document.body &&
-        !paneElement(paneId)?.contains(active)
-      )
-        return;
-      if (!focusWorkSlot(paneId, workspaceRef.current.focusRegion) && remaining > 0)
-        requestAnimationFrame(() => focus(remaining - 1));
-    };
-    requestAnimationFrame(() => focus(60));
-  }
+  const focusSlot = (paneId: PaneSlotId) => scheduleSlotFocus(paneId, live, epoch, workspaceRef);
   async function navigateTop(key: string, prepare?: () => void): Promise<boolean> {
     const current = live.current;
     const started = ++epoch.current;
@@ -192,10 +173,10 @@ export function useStageNavigation(options: StageNavigationOptions) {
   ) => openAttentionSession(live.current, sessionId, newPane, navigateTop, focusSlot);
   async function restoreLocation(destination: JumpLocation) {
     const current = live.current;
-    if (!locationAvailable(destination, current.sessions, current.drafts)) return false;
+    if (!locationAvailable(destination, current.sessions, current.drafts, current.pinnedDocs)) return false;
     const item = locationItem(destination)!;
     return navigateTop(item.rootKey, () => {
-      if (!item.rootKey.startsWith("draft:")) {
+      if (!standaloneStageKey(item.rootKey)) {
         current
           .getLayout(item.rootKey)
           .update((state) => restoreStageLocation(state, destination, item.rootKey));
@@ -238,14 +219,72 @@ export function useStageNavigation(options: StageNavigationOptions) {
     openSession,
     restoreLocation,
     canOpenInPane:
-      !options.rootKey?.startsWith("draft:") &&
+      !standaloneStageKey(options.rootKey) &&
       options.rootKey !== null &&
       !options.sessions.get(options.rootKey)?.system &&
       availableBesideSlot(options.state) !== null,
     focusRequest: (key, sessionId) => focusStageApproval(live, key, sessionId),
     locationLabel: (target) => stageLocationLabel(live.current, target),
   };
-  return { navigation, pick, manualUpdate, focusPane, focusSlot, jump, cancelPending };
+  const openWithSession = (sessionId: string, tab: import("../stage/tilingStore").WorkPaneTab) =>
+    openSessionWithReview(live.current, sessionId, tab, navigateTop, manualUpdate, focusSlot);
+  const openReviewHere = (expectedRoot: string, sessionId: string, tab: import("../stage/tilingStore").WorkPaneTab) => {
+    if (live.current.rootKey !== expectedRoot || !sessionAvailable(live.current.sessions.get(sessionId))) return;
+    manualUpdate((state) => openSessionReviewTab(state, expectedRoot, sessionId, tab));
+    focusSlot(2);
+  };
+  return { navigation, pick, manualUpdate, focusPane, focusSlot, jump, cancelPending, openWithSession, openReviewHere };
+}
+
+function scheduleSlotFocus(
+  paneId: PaneSlotId,
+  live: React.MutableRefObject<StageNavigationOptions>,
+  epoch: React.MutableRefObject<number>,
+  workspaceRef: React.MutableRefObject<ReturnType<typeof useDesktopWorkspace>>,
+) {
+  // A lazy Code or document reader may commit after the first frame.
+  // Keep the exact tab/slot intent, and never steal a later user focus.
+  const expected = capture(live.current);
+  const generation = epoch.current;
+  const origin = document.activeElement;
+  const focus = (remaining: number) => {
+    const current = live.current;
+    if (
+      generation !== epoch.current ||
+      current.tiling.get().focusedPaneId !== paneId ||
+      !sameItem(expected, capture(current))
+    )
+      return;
+    const active = document.activeElement;
+    if (
+      remaining < 60 &&
+      active !== origin &&
+      active !== document.body &&
+      !paneElement(paneId)?.contains(active)
+    )
+      return;
+    if (!focusWorkSlot(paneId, workspaceRef.current.focusRegion) && remaining > 0)
+      requestAnimationFrame(() => focus(remaining - 1));
+  };
+  requestAnimationFrame(() => focus(60));
+}
+
+async function openSessionWithReview(
+  current: StageNavigationOptions,
+  sessionId: string,
+  tab: import("../stage/tilingStore").WorkPaneTab,
+  navigateTop: (key: string, prepare?: () => void) => Promise<boolean>,
+  manualUpdate: (reduce: (state: TilingState) => TilingState) => void,
+  focusSlot: (paneId: PaneSlotId) => void,
+) {
+  if (!sessionAvailable(current.sessions.get(sessionId))) return false;
+  const open = (state: TilingState) => openSessionReviewTab(state, sessionId, sessionId, tab);
+  if (current.rootKey === sessionId) {
+    manualUpdate(open);
+    focusSlot(2);
+    return true;
+  }
+  return navigateTop(sessionId, () => { current.getLayout(sessionId).update(open); });
 }
 
 async function openAttentionSession(
@@ -259,7 +298,7 @@ async function openAttentionSession(
   if (!sessionAvailable(session)) return false;
   if (
     current.rootKey &&
-    !current.rootKey.startsWith("draft:") &&
+    !standaloneStageKey(current.rootKey) &&
     !current.sessions.get(current.rootKey)?.system
   ) {
     const rootKey = current.rootKey;
@@ -302,7 +341,7 @@ function navigateJumplist(
   if (!from) return;
   cancelPending();
   const available = (candidate: JumpLocation) =>
-    locationAvailable(candidate, current.sessions, current.drafts);
+    locationAvailable(candidate, current.sessions, current.drafts, current.pinnedDocs);
   const result =
     direction === -1
       ? jumpBack(history.get(), from, available)
@@ -324,6 +363,7 @@ function stageLocationLabel(options: StageNavigationOptions, target: JumpLocatio
   return (
     (target.sessionId && options.sessions.get(target.sessionId)?.title) ||
     (key && options.sessions.get(key)?.title) ||
+    options.pinnedDocs?.find((doc) => doc.id === pinnedDocId(key))?.title ||
     options.drafts.find((draft) => key === `draft:${draft.id}`)?.title ||
     "previous item"
   );

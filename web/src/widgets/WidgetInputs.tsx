@@ -6,7 +6,7 @@
 // decision inputs stay inert.
 
 import { cssTint, tokenVar } from "../ui/themes/variables";
-import { createContext, lazy, Suspense, useContext, useState, type ReactNode } from "react";
+import { lazy, Suspense, useContext, useState, type ReactNode } from "react";
 import { Box, Button, Checkbox, FormControlLabel, Link, Radio, Typography } from "@mui/material";
 import CheckRounded from "@mui/icons-material/CheckRounded";
 import InsertDriveFileOutlined from "@mui/icons-material/InsertDriveFileOutlined";
@@ -22,14 +22,12 @@ import type { ConfirmTarget } from "./WidgetConfirm";
 import { requestInteraction, useWidgetInteraction } from "./widgetInteractions";
 import { WidgetLinkText } from "./WidgetLinkText";
 
+import { WidgetOpenRefContext, type OnOpenRef } from "./widgetOpenRefContext";
+export { WidgetOpenRefContext, type OnOpenRef } from "./widgetOpenRefContext";
+
 const WidgetConfirm = lazy(() => import("./WidgetConfirm"));
 
 type Of<T extends ParsedNode["type"]> = Extract<ParsedNode, { type: T }>;
-
-export type OnOpenRef = (ref: WorkspaceOpenRef) => void;
-/** The session's host owns workspace navigation. Inline and published
- * widgets can both open local refs without enabling decision inputs. */
-export const WidgetOpenRefContext = createContext<OnOpenRef | null>(null);
 
 export function widgetOpenAction(to: Ref, onOpenRef?: OnOpenRef): (() => void) | undefined {
   if (to?.kind === "url" && typeof to.url === "string" && to.url.startsWith("https:")) {

@@ -1,3 +1,4 @@
+import { MobileDocRefHost } from "../pinnedDocs/MobileDocRefHost";
 import { Box, Stack, type Theme } from "@mui/material";
 import type React from "react";
 import { lazy, Suspense } from "react";
@@ -540,6 +541,7 @@ function AppMobileSessionBody(
               }
         }
       >
+        <MobileDocRefHost sessionId={active.id}>
         <StoreTranscript
           desktopNavigation={false}
           sessionId={active.id}
@@ -560,6 +562,7 @@ function AppMobileSessionBody(
           // already ends above it. Desktop still floats.
           bottomInset={mobile ? "0px" : "var(--transcript-bottom-inset, 0px)"}
         />
+        </MobileDocRefHost>
       </Box>
       {/* Desktop still floats the composer over an absolute
                             transcript, so a flex spacer keeps the bars at the

@@ -29,7 +29,7 @@ export function useReviewApproval(input: ApprovalInput) {
   const [quickApproval, setQuickApproval] = useState<QuickApprovalIntent | null>(null);
   const pending = useRef<QuickApprovalIntent | null>(null);
   const guard = () =>
-    approvalDisabledReason({
+    props.approvalBlockedReason ?? (props.refreshPending ? "Refreshing document" : undefined) ?? approvalDisabledReason({
       path: props.docPath,
       snapshot: reviewed,
       currentStatus: reviewStatus(props),
@@ -45,7 +45,7 @@ export function useReviewApproval(input: ApprovalInput) {
   const canQuickApprove = canApprove && supportsQuickApprove;
 
   function liveReason(): string | undefined {
-    return guard() ?? (target.approvalWritableNow() ? undefined : targetReason);
+    return props.approvalGuardNow?.() ?? guard() ?? (target.approvalWritableNow() ? undefined : targetReason);
   }
   function approve() {
     if (!canApprove || pending.current || desktopCompositionActive()) return;

@@ -1,3 +1,4 @@
+import { runPinnedDocsBrowserConformance } from "../../pinnedDocs/pinnedDocsBrowserConformance";
 import { CssBaseline } from "@mui/material";
 import type { ReactNode } from "react";
 import { createRoot } from "react-dom/client";
@@ -607,6 +608,7 @@ export async function runSpecReviewBrowserConformance() {
       )),
     );
     results.push(await checkWidgetReaders(render));
+    results.push(...await runPinnedDocsBrowserConformance(render));
     return results;
   } finally {
     transport.release();

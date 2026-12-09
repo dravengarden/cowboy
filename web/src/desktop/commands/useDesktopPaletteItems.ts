@@ -1,3 +1,6 @@
+import { usePinnedDocLibrary } from "../../pinnedDocs/library";
+import { liveSidebarDocs } from "../../pinnedDocs/model";
+import { usePinnedDocSwitcher } from "../../pinnedDocs/usePinnedDocSwitcher";
 import { useMemo, useSyncExternalStore } from "react";
 import { draftRepository } from "../../documents/store";
 import { useStoreSelector } from "../../store";
@@ -8,6 +11,8 @@ import { desktopPaletteItems } from "./desktopPaletteItems";
 
 export function useDesktopPaletteItems(includeWorkspace: boolean) {
   const registry = useDesktopCommands();
+  const pinned = usePinnedDocSwitcher();
+  const allDocs = usePinnedDocLibrary();
   const sessions = useStoreSelector((snapshot) => snapshot.sessions);
   const folders = useStoreSelector((snapshot) => snapshot.trashFolders);
   const repository = draftRepository();
@@ -22,8 +27,15 @@ export function useDesktopPaletteItems(includeWorkspace: boolean) {
         sessions: includeWorkspace ? sessions : [],
         drafts: includeWorkspace ? liveDrafts(library.entries, folders) : [],
         visits,
+        sidebarDocs: includeWorkspace ? liveSidebarDocs(allDocs, folders) : [],
+        activeDocs: includeWorkspace ? pinned.docs : [],
+        preferredDocId: pinned.preferred?.id,
+        activeSpec: includeWorkspace && pinned.sessionId && pinned.changeId ? {
+          sessionId: pinned.sessionId, changeId: pinned.changeId,
+          title: pinned.spec?.title ?? pinned.changeId, ...(pinned.spec?.path ? { path: pinned.spec.path } : {}),
+        } : undefined,
       }),
-    [registry.commands, includeWorkspace, sessions, library.entries, folders, visits],
+    [registry.commands, includeWorkspace, sessions, library.entries, folders, visits, allDocs, pinned.pins, pinned.sessionId, pinned.spec],
   );
-  return { registry, items };
+  return { registry, items, openPinnedReview: pinned.open };
 }

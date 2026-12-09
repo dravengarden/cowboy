@@ -1,3 +1,4 @@
+import { SidebarPinnedDocRow } from "./SidebarPinnedDocRow";
 import { cssTint, shadeVar, tokenVar } from "../ui/themes/variables";
 import { uiSize } from "../ui/tokens/designTokens";
 import {
@@ -723,6 +724,7 @@ export function renderSessionTreeRow(
   rowKey: string,
   ctx: SessionListRowsContext,
 ): React.JSX.Element | null {
+  if (row.kind === "pinned_doc") return <SidebarPinnedDocRow key={rowKey} row={row} ctx={ctx} />;
   if (row.kind === "session-child") return <SessionListChildRow key={rowKey} row={row} ctx={ctx} />;
   if (row.kind === "session-child-overflow") {
     return <SessionListChildOverflowRow key={rowKey} row={row} rowKey={rowKey} ctx={ctx} />;

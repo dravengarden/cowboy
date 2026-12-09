@@ -1,3 +1,4 @@
+import { SidebarPinnedDocActions } from "../pinnedDocs/SidebarPinnedDocActions";
 import type React from "react";
 import { DeleteFolderToTrashShell } from "../DeleteFolderToTrash";
 import { DirectorySessionsSheet } from "../DirectorySessionsSheet";
@@ -241,6 +242,7 @@ function SessionTrashAndProjectSheets(props: SessionListOverlaysProps): React.JS
             onPick(id);
           }}
           onOpenDraft={(id): void => onPick(`draft:${id}`)}
+          onOpenPinnedDoc={(id): void => onPick(`pinned_doc:${id}`)}
         />
       )}
       {trashMenu && (
@@ -261,6 +263,7 @@ export function SessionListOverlays(props: SessionListOverlaysProps): React.JSX.
       <DesktopSessionMenu {...props} />
       <MobileFolderMenu {...props} />
       <DesktopFolderMenu {...props} />
+      <SidebarPinnedDocActions onPick={props.onPick} />
       <SessionFolderSheets {...props} />
       <SessionTrashAndProjectSheets {...props} />
     </>

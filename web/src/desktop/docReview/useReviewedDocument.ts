@@ -33,28 +33,39 @@ function rememberView(key: string, snapshot: ReviewSnapshot) {
 
 export function useReviewedDocument(props: DocReviewProps) {
   const key = reviewDocumentKey(props.docId, props.sessionId, props.docPath);
-  const [pinned, setPinned] = useState<{ snapshot: ReviewSnapshot; previous?: string }>(() => {
+  const [pinned, setPinned] = useState<{ snapshot: ReviewSnapshot; previous?: string; generation?: number }>(() => {
     const prior = previousViews.get(key);
     return {
       snapshot: props,
+      ...(props.refreshGeneration !== undefined ? { generation: props.refreshGeneration } : {}),
       ...(prior && !reviewTruncated(prior) && prior.text !== props.text
         ? { previous: prior.text }
         : {}),
     };
   });
+  // Only a completed explicit reload replaces displayed bytes. The
+  // asynchronous response may differ from the last passive observation.
+  if (props.refreshGeneration !== undefined && pinned.generation !== props.refreshGeneration) {
+    setPinned({
+      snapshot: props,
+      generation: props.refreshGeneration,
+      ...(props.previousText !== undefined ? { previous: props.previousText } :
+        !reviewTruncated(pinned.snapshot) ? { previous: pinned.snapshot.text } : {}),
+    });
+  }
   const reviewed = pinned.snapshot;
   const status = reviewStatus(props);
-  const stale = !sameReviewSnapshot(reviewed, props);
-  const canReload =
+  const stale = !!props.diskChanged || !sameReviewSnapshot(reviewed, props);
+  const canReload = !props.refreshPending && (
     status === "live"
       ? stale || Boolean(props.onRefresh)
-      : status === "unavailable" && Boolean(props.onRefresh);
+      : status === "unavailable" && Boolean(props.onRefresh));
   const canDiff = !reviewTruncated(reviewed) && !reviewTruncated(props);
   useEffect(() => rememberView(key, reviewed), [key, reviewed]);
   function reload() {
     if (!canReload) return;
     // Never overwrite the reviewed bytes as part of a poll.
-    if (status === "live" && stale)
+    if (props.refreshGeneration === undefined && status === "live" && stale)
       setPinned({
         snapshot: props,
         ...(!reviewTruncated(reviewed) ? { previous: reviewed.text } : {}),

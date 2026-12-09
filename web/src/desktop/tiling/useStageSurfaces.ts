@@ -1,3 +1,8 @@
+import { documentNotice } from "../../documents/DocumentNotifications";
+import { pinDocument } from "../../pinnedDocs/library";
+import type { CreatePinnedDoc } from "../../api/pinnedDocsApi";
+import { migrateAnnotationsToDocId } from "../docReview/annotations";
+import { showSessionReview } from "./usePinnedStageRoutes";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { fetchArtifactFile, type ArtifactFileResponse } from "../../api/artifactBrowserApi";
 import { derive } from "../../derive";
@@ -17,9 +22,9 @@ import {
   quoteTaskToPrompt,
 } from "../../tasks/taskEvents";
 import { useOptionalDesktopWorkspace } from "../DesktopWorkspaceController";
-import { useDesktopStage } from "./stageContext";
+import { useDesktopStage, useOptionalStage } from "./stageContext";
 import { useDesktopAttention } from "../attention";
-import { agentTab, sessionTab } from "./stageModel";
+import { agentTab, sessionTab, pinnedReviewTab } from "./stageModel";
 import type { PaneSlotId } from "../stage/tilingStore";
 import type { BackgroundTasks } from "../../useBackgroundTasks";
 
@@ -132,7 +137,20 @@ export function useStageMessageDoc(sessionId: string, messageId: string) {
         (row) => row.kind === "message" && `${sessionId}:${row.key}` === messageId,
       );
     return item?.kind === "message"
-      ? item.chunks.flatMap((chunk) => (chunk.type === "text" ? [chunk.text] : [])).join("")
+      ? { text: item.chunks.flatMap((chunk) => (chunk.type === "text" ? [chunk.text] : [])).join(""), messageId: item.messageId }
       : null;
   }, [timeline, messageId, sessionId]);
+}
+
+export function useStageFilePin(sessionId: string) {
+  const stage = useOptionalStage();
+  const busy = useRef(false);
+  return (input: CreatePinnedDoc, legacyPath?: string) => {
+    if (busy.current || !sessionId || !stage?.root) return;
+    busy.current = true;
+    void pinDocument(sessionId, input).then((detail) => {
+      if (legacyPath) migrateAnnotationsToDocId(sessionId, legacyPath, detail.doc.id);
+      showSessionReview(stage, sessionId, pinnedReviewTab(detail.doc.id, sessionId));
+    }).catch((error: Error) => documentNotice(error.message)).finally(() => { busy.current = false; });
+  };
 }

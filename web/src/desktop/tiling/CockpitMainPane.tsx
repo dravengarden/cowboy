@@ -1,3 +1,6 @@
+import { useEffect, useRef } from "react";
+import { pinnedDocId } from "../../pinnedDocs/model";
+import { StagePinnedDoc } from "./StagePinnedDoc";
 import { Box, Stack } from "@mui/material";
 import { DraftEditor } from "../../documents/DraftEditor";
 import { DesktopCockpitWorkspace } from "../DesktopWorkspace";
@@ -24,6 +27,8 @@ export function AppCockpitMainPaneBody({
 >) {
   const stage = useDesktopStage();
   const commands = useDesktopCommandActions();
+  const docId = pinnedDocId(stage.rootKey);
+  if (docId) return <StandalonePinnedDoc key={docId} id={docId} />;
   if (draftRouteId) {
     return (
       <Box
@@ -60,4 +65,25 @@ export function AppCockpitMainPaneBody({
       {sessionsLoaded ? <EmptyWorkspaceState onNewSession={openNewSession} /> : <LoadingState />}
     </Stack>
   );
+}
+
+function StandalonePinnedDoc({ id }: { id: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    let frame = 0;
+    let attempts = 60;
+    const active = document.activeElement;
+    const focus = () => {
+      if (document.activeElement !== active && document.activeElement !== document.body) return;
+      const reader = ref.current?.querySelector<HTMLElement>("[data-desktop-focus-default]");
+      if (reader) reader.focus({ preventScroll: true });
+      else if (--attempts > 0) frame = requestAnimationFrame(focus);
+    };
+    frame = requestAnimationFrame(focus);
+    return () => cancelAnimationFrame(frame);
+  }, [id]);
+  return <Box ref={ref} data-cockpit-standalone data-desktop-pane="conversation" tabIndex={-1}
+    sx={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0, minHeight: 0, overflow: "hidden" }}>
+    <StagePinnedDoc id={id} focused close={() => { globalThis.location.hash = ""; }} />
+  </Box>;
 }

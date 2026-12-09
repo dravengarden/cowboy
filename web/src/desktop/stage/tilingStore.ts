@@ -29,6 +29,7 @@ export type StageSurface =
         | "plan"
         | "review"
         | "doc"
+        | "pinned_doc"
         | "draft"
         | "browser"
         | "call"
@@ -36,6 +37,10 @@ export type StageSurface =
         | "artifact";
       readonly itemId: string;
       readonly sessionId?: string;
+      readonly readingRequest?: number;
+      readonly sourceRequest?: number;
+      readonly readingMode?: "en" | "bilingual" | "zh";
+      readonly line?: number;
     };
 
 export interface WorkPaneTab {
@@ -332,6 +337,7 @@ function readSurface(value: unknown): StageSurface | null {
     (kind === "plan" ||
       kind === "review" ||
       kind === "doc" ||
+      kind === "pinned_doc" ||
       kind === "draft" ||
       kind === "browser" ||
       kind === "call" ||
@@ -343,6 +349,10 @@ function readSurface(value: unknown): StageSurface | null {
       kind,
       itemId: value.itemId,
       ...(validId(value.sessionId) ? { sessionId: value.sessionId } : {}),
+      ...(typeof value.sourceRequest === "number" && Number.isSafeInteger(value.sourceRequest) ? { sourceRequest: value.sourceRequest } : {}),
+      ...(typeof value.readingRequest === "number" && Number.isSafeInteger(value.readingRequest) ? { readingRequest: value.readingRequest } : {}),
+      ...(value.readingMode === "en" || value.readingMode === "bilingual" || value.readingMode === "zh" ? { readingMode: value.readingMode } : {}),
+      ...(typeof value.line === "number" && Number.isSafeInteger(value.line) && value.line > 0 ? { line: value.line } : {}),
     };
   }
   return null;
