@@ -200,16 +200,14 @@ impl Caps {
 struct Interval {
     rows: HashMap<(u64, String), Row>,
     dropped: u64,
-    busy: u64,
-    busy_snapshot: u64,
+    drains: u64,
     unobserved: u64,
     sample: sqlite_observe::PoolSample,
 }
 impl Interval {
     fn add(&mut self, mut snap: Snapshot, caps: &mut Caps) {
         self.dropped += snap.dropped;
-        self.busy += snap.busy;
-        self.busy_snapshot += snap.busy_snapshot;
+        self.drains += 1;
         self.unobserved += snap.unobserved;
         for row in snap.rows.drain(..) {
             let mut key = (row.fingerprint, row.origin.clone());
@@ -234,7 +232,9 @@ impl Interval {
         }
         let saturated = self.sample.saturated + snap.sample.saturated;
         let max_used = self.sample.max_used.max(snap.sample.max_used);
+        let observed_seconds = self.sample.observed_seconds + snap.sample.observed_seconds;
         self.sample = snap.sample;
+        self.sample.observed_seconds = observed_seconds;
         self.sample.saturated = saturated;
         self.sample.max_used = max_used;
         let admitted = caps.reserve_outliers(snap.outliers.len());
@@ -274,15 +274,17 @@ impl Interval {
         ] {
             histogram(name, d, attrs(namespace), start, end);
         }
-        for (error, value) in [
-            ("busy", self.busy),
-            ("busy_snapshot", self.busy_snapshot),
-            ("busy_timeout", timed_out),
-        ] {
-            let mut a = attrs(namespace);
-            a.push(text("sqlite.error", error));
-            number("sqlite.busy.errors", "{error}", value, a, start, end, true);
-        }
+        let mut a = attrs(namespace);
+        a.push(text("sqlite.error", "busy_timeout"));
+        number(
+            "sqlite.busy.errors",
+            "{error}",
+            timed_out,
+            a,
+            start,
+            end,
+            true,
+        );
         let mut rows: Vec<_> = self
             .rows
             .into_values()
@@ -333,12 +335,25 @@ impl Interval {
             end,
             true,
         );
+        // The used gauge doubles as a periodic observation marker. Do not
+        // claim a full export interval when a pool started mid-window or
+        // the sampler/exporter missed scheduled observations.
+        let observed = self.drains == 5
+            && self.sample.observed_seconds == 300
+            && end > start
+            && end - start <= 301_000_000_000;
         for (state, value) in [("used", self.sample.used), ("idle", self.sample.idle)] {
             let mut a = attrs(namespace);
             a.extend([
                 text("db.client.connection.state", state),
                 text("db.client.connection.pool.name", namespace),
             ]);
+            if state == "used" {
+                a.push(text(
+                    "sqlite.observation.complete",
+                    if observed { "true" } else { "false" },
+                ));
+            }
             number(
                 "db.client.connection.count",
                 "{connection}",
@@ -378,6 +393,26 @@ impl Interval {
         }
     }
 }
+fn export_process_errors(errors: sqlite_observe::ProcessErrors, start: u64, end: u64) {
+    for (kind, count) in [
+        ("busy", errors.busy),
+        ("busy_snapshot", errors.busy_snapshot),
+    ] {
+        number(
+            "sqlite.busy.errors",
+            "{error}",
+            count,
+            vec![
+                text("db.system.name", "sqlite"),
+                text("sqlite.scope", "process"),
+                text("sqlite.error", kind),
+            ],
+            start,
+            end,
+            true,
+        );
+    }
+}
 pub(super) async fn run(directory: std::path::PathBuf) {
     let mut tick = tokio::time::interval(Duration::from_secs(60));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -386,10 +421,14 @@ pub(super) async fn run(directory: std::path::PathBuf) {
     let mut caps = Caps::load(directory.join("sqlite-observe-caps.json"));
     let mut start = now_ms() as u64 * 1_000_000;
     let mut minutes = 0u8;
+    let mut errors = sqlite_observe::ProcessErrors::default();
     loop {
         tick.tick().await;
         let at = now_ms();
         caps.advance(at);
+        let delta = sqlite_observe::drain_process_errors();
+        errors.busy += delta.busy;
+        errors.busy_snapshot += delta.busy_snapshot;
         for snap in sqlite_observe::drain() {
             intervals
                 .entry(snap.namespace.clone())
@@ -403,11 +442,75 @@ pub(super) async fn run(directory: std::path::PathBuf) {
             for (name, interval) in intervals.drain() {
                 interval.export(&name, &mut caps, start, end);
             }
+            export_process_errors(std::mem::take(&mut errors), start, end);
             start = end;
         }
     }
 }
 
+/// Return uncovered milliseconds in the requested window, from explicit
+/// successful sampler intervals rather than unrelated retained log rows.
+fn observation_gaps(rows: &[super::data::Entry], from: i64, to: i64) -> anyhow::Result<(u64, u64)> {
+    use opentelemetry_proto::tonic::collector::metrics::v1::ExportMetricsServiceRequest;
+    use prost::Message as _;
+    let mut pools = std::collections::BTreeMap::<String, Vec<(i64, i64)>>::new();
+    for row in rows {
+        let request = ExportMetricsServiceRequest::decode(row.protobuf.as_slice())?;
+        for metric in request
+            .resource_metrics
+            .into_iter()
+            .flat_map(|r| r.scope_metrics)
+            .flat_map(|s| s.metrics)
+        {
+            if let Some(Data::Gauge(gauge)) = metric.data {
+                for point in gauge.data_points {
+                    if super::data::attr(&point.attributes, "db.system.name") != "sqlite" {
+                        continue;
+                    }
+                    let ranges = pools
+                        .entry(super::data::attr(&point.attributes, "db.namespace"))
+                        .or_default();
+                    if super::data::attr(&point.attributes, "sqlite.observation.complete") != "true"
+                    {
+                        continue;
+                    }
+                    let start = i64::try_from(point.start_time_unix_nano / 1_000_000)
+                        .unwrap_or(i64::MAX)
+                        .max(from);
+                    let end = i64::try_from(point.time_unix_nano / 1_000_000)
+                        .unwrap_or(i64::MAX)
+                        .min(to);
+                    if start < end {
+                        ranges.push((start, end));
+                    }
+                }
+            }
+        }
+    }
+    let mut missing = 0;
+    let mut gap_count = 0u64;
+    if pools.is_empty() {
+        return Ok((to.abs_diff(from), 1));
+    }
+    for mut ranges in pools.into_values() {
+        ranges.sort_unstable();
+        let mut cursor = from;
+        let mut gap = 0u64;
+        for (start, end) in ranges {
+            if start > cursor {
+                gap += start.abs_diff(cursor);
+                gap_count += 1;
+            }
+            cursor = cursor.max(end);
+        }
+        if cursor < to {
+            gap += to.abs_diff(cursor);
+            gap_count += 1;
+        }
+        missing = missing.max(gap);
+    }
+    Ok((missing, gap_count))
+}
 pub(crate) fn overview(
     store: &super::SqliteStore,
     from: i64,
@@ -529,6 +632,12 @@ pub(crate) fn overview(
     let (pool, partial) = pages("db.client.connection.count")?;
     available |= !pool.is_empty();
     truncated |= partial;
+    let (gaps, gap_count) = observation_gaps(&pool, from, to)?;
+    if gaps > 0 {
+        issues.insert("sqlite_observation_intervals_missing".into());
+    }
+    result.insert("unobserved_ms".into(), json!(gaps));
+    result.insert("missing_observation_intervals".into(), json!(gap_count));
     if result["dropped"].as_f64().unwrap_or_default() > 0.0 {
         issues.insert("sqlite_outliers_dropped".into());
     }
@@ -591,6 +700,95 @@ mod tests {
         );
     }
     #[test]
+    fn sqlite_observe_overview_requires_contiguous_observed_intervals() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = super::super::SqliteStore::open(dir.path().join("logs"), true).unwrap();
+        let marker = |start: u64, end: u64, at: i64, complete: bool| {
+            let mut a = attrs("matrix");
+            a.push(text(
+                "sqlite.observation.complete",
+                if complete { "true" } else { "false" },
+            ));
+            let mut entries = super::super::capture::collect_local_entries(|| {
+                number(
+                    "db.client.connection.count",
+                    "{connection}",
+                    1,
+                    a,
+                    start * 1_000_000,
+                    end * 1_000_000,
+                    false,
+                )
+            });
+            entries[0].observed_ms = at;
+            store.append(&entries, at).unwrap();
+        };
+        marker(0, 1000, 1000, true);
+        marker(1500, 2000, 1999, true);
+        marker(1000, 1500, 1498, false);
+        let result = overview(&store, 1000, 2000).unwrap();
+        assert_eq!(result["available"], true);
+        assert_eq!(result["complete"], false);
+        assert_eq!(result["unobserved_ms"], 500);
+        assert_eq!(result["missing_observation_intervals"], 1);
+        assert!(
+            result["coverage_issues"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v == "sqlite_observation_intervals_missing")
+        );
+        marker(1000, 1500, 1499, true);
+        let result = overview(&store, 1000, 2000).unwrap();
+        assert_eq!(result["unobserved_ms"], 0);
+        assert_eq!(result["missing_observation_intervals"], 0);
+        assert_eq!(result["complete"], true);
+    }
+    #[test]
+    fn sqlite_observe_export_marker_requires_all_scheduled_samples() {
+        for (drains, seconds, expected) in [
+            (4, 300, "false"),
+            (5, 299, "false"),
+            (5, 300, "true"),
+            (5, 301, "false"),
+        ] {
+            let interval = Interval {
+                drains,
+                sample: sqlite_observe::PoolSample {
+                    observed_seconds: seconds,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let entries = super::super::capture::collect_local_entries(|| {
+                interval.export("matrix", &mut Caps::default(), 0, 300_000_000_000)
+            });
+            let marker = entries
+                .iter()
+                .find(|e| e.attributes.contains_key("sqlite.observation.complete"))
+                .unwrap();
+            assert_eq!(marker.attributes["sqlite.observation.complete"], expected);
+        }
+    }
+    #[test]
+    fn sqlite_observe_process_error_metrics_are_not_pool_attributed() {
+        let entries = super::super::capture::collect_local_entries(|| {
+            export_process_errors(
+                sqlite_observe::ProcessErrors {
+                    busy: 1,
+                    busy_snapshot: 2,
+                },
+                0,
+                1,
+            )
+        });
+        assert_eq!(entries.len(), 2);
+        for entry in entries {
+            assert_eq!(entry.attributes["sqlite.scope"], "process");
+            assert!(!entry.attributes.contains_key("db.namespace"));
+        }
+    }
+    #[test]
     fn sqlite_observe_concurrent_caps_reserve_once() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("caps.json");
@@ -619,6 +817,7 @@ mod tests {
                             b
                         },
                         sum_ns: 80_000_000,
+                        qualifying: u64::from(incident),
                     };
                     let rows = (0..5)
                         .map(|i| Row {
@@ -666,13 +865,12 @@ mod tests {
                             namespace: "matrix".into(),
                             rows,
                             outliers,
-                            busy: u64::from(incident),
-                            busy_snapshot: u64::from(incident),
                             sample: sqlite_observe::PoolSample {
                                 used: 2,
                                 idle: 10,
                                 saturated: u64::from(incident),
                                 max_used: 2,
+                                observed_seconds: 60,
                                 db_bytes: Some(100000),
                                 wal_bytes: Some(10000),
                                 freelist: Some(2),
@@ -682,6 +880,14 @@ mod tests {
                         &mut caps,
                     );
                     if (minute + 1).is_multiple_of(5) {
+                        export_process_errors(
+                            sqlite_observe::ProcessErrors {
+                                busy: u64::from(incident) * 5,
+                                busy_snapshot: u64::from(incident) * 5,
+                            },
+                            minute.saturating_sub(4) * 60_000_000_000,
+                            (minute + 1) * 60_000_000_000,
+                        );
                         std::mem::take(&mut interval).export(
                             "matrix",
                             &mut caps,

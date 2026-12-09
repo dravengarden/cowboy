@@ -31,10 +31,9 @@ pub fn accumulate(groups: &mut BTreeMap<String, Series>, entry: &Entry) {
     series.errors += u64::from(entry.severity >= 17);
     series.warnings += u64::from((13..17).contains(&entry.severity));
     if let Some(ms) = entry.duration_ms {
+        series.add_extrema(1, Some(ms), Some(ms), Some(ms));
         series.duration_count += 1;
         series.duration_sum_ms += ms;
-        series.duration_max_ms = series.duration_max_ms.max(ms);
-        series.duration_min_ms = Some(series.duration_min_ms.map_or(ms, |v| v.min(ms)));
         let bucket = BUCKETS
             .iter()
             .position(|upper| ms <= *upper)

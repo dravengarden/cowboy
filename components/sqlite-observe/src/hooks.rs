@@ -102,6 +102,9 @@ fn ms(ns: u64) -> f64 {
 }
 
 impl ConnState {
+    pub(crate) fn observed(&self) -> bool {
+        !self.closed.load(Acquire) && !self.disabled.load(Relaxed)
+    }
     fn fingerprint(&self, sql: &[u8]) -> (usize, Fingerprint) {
         let hash = Fingerprint::hash(sql);
         let origin = crate::origin::current();
@@ -137,10 +140,9 @@ impl ConnState {
     }
     fn finish_hold(&self, h: Hold, at: u64, last: u64) {
         let duration = at.saturating_sub(h.start);
-        self.cells[h.index].hold.add(duration);
-        if duration > 100_000_000 {
-            self.cells[h.index].interesting.store(true, Relaxed);
-        }
+        self.cells[h.index]
+            .hold
+            .add(duration, duration > 100_000_000);
         self.holder.clear(self.id);
         if duration > 500_000_000 {
             self.outlier(RawOutlier {
@@ -172,12 +174,9 @@ impl ConnState {
         let at = now();
         let exec = at.saturating_sub(s.start).saturating_sub(s.wait);
         let cell = &self.cells[s.index];
-        cell.exec.add(exec);
+        cell.exec.add(exec, false);
         if s.wait > 0 {
-            cell.wait.add(s.wait);
-            if s.wait > 50_000_000 {
-                cell.interesting.store(true, Relaxed);
-            }
+            cell.wait.add(s.wait, s.wait > 50_000_000);
         }
         // SAFETY: SQLite supplies a live statement and database during PROFILE.
         let (txn_state, readonly, autocommit) = unsafe {
@@ -213,10 +212,7 @@ impl ConnState {
                 self.finish_hold(local.hold.take().unwrap(), at, s.key.hash);
             }
         } else if autocommit && !readonly && !s.timed_out {
-            cell.hold.add(exec);
-            if exec > 100_000_000 {
-                cell.interesting.store(true, Relaxed);
-            }
+            cell.hold.add(exec, exec > 100_000_000);
             autocommit_hold = exec;
         }
         if s.wait > 1_000_000_000 || exec > 1_000_000_000 || autocommit_hold > 500_000_000 {
@@ -595,7 +591,7 @@ mod tests {
         let sampled = waiter_state.holder.read();
         holder_conn.close().await.unwrap();
         drop(holder_state);
-        crate::drain();
+        obs.drain();
         waiter_state.outlier(RawOutlier {
             kind: "wait",
             key: Fingerprint::default(),
@@ -608,10 +604,7 @@ mod tests {
             last: 0,
             timed_out: false,
         });
-        let snap = crate::drain()
-            .into_iter()
-            .find(|s| s.namespace == "retired")
-            .unwrap();
+        let snap = obs.drain();
         assert_eq!(snap.outliers[0].holder_origin, "origin");
         assert_eq!(snap.outliers[0].holder_summary, "BEGIN IMMEDIATE");
     }

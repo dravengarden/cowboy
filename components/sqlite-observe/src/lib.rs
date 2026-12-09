@@ -22,8 +22,56 @@ use std::time::Instant;
 
 static POOLS: Mutex<Vec<Weak<Observer>>> = Mutex::new(Vec::new());
 static NEXT: AtomicU64 = AtomicU64::new(1);
-static BUSY: AtomicU64 = AtomicU64::new(0);
-static SNAPSHOT: AtomicU64 = AtomicU64::new(0);
+static PROCESS_ERRORS: OnceLock<Arc<ErrorCounters>> = OnceLock::new();
+tokio::task_local! { static SCOPED_ERRORS: Arc<ErrorCounters>; }
+
+/// Driver errors have no reliable physical-connection identity at the
+/// Store boundary. Export them explicitly as process-wide observations.
+#[derive(Default)]
+pub struct ErrorCounters {
+    busy: AtomicU64,
+    snapshot: AtomicU64,
+}
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct ProcessErrors {
+    pub busy: u64,
+    pub busy_snapshot: u64,
+}
+impl ErrorCounters {
+    /// Isolate driver-error counters for a scoped verification run.
+    pub async fn scope<T>(self: &Arc<Self>, future: impl Future<Output = T>) -> T {
+        SCOPED_ERRORS.scope(self.clone(), future).await
+    }
+    pub fn drain(&self) -> ProcessErrors {
+        ProcessErrors {
+            busy: self.busy.swap(0, AcqRel),
+            busy_snapshot: self.snapshot.swap(0, AcqRel),
+        }
+    }
+    fn observe(&self, error: &sqlx::Error, timed_out: Option<bool>) {
+        match error.as_database_error().and_then(|e| e.code()).as_deref() {
+            Some("5") if timed_out == Some(false) => {
+                self.busy.fetch_add(1, Relaxed);
+            }
+            Some("517") => {
+                self.snapshot.fetch_add(1, Relaxed);
+            }
+            _ => {}
+        }
+    }
+}
+fn process_errors() -> &'static Arc<ErrorCounters> {
+    PROCESS_ERRORS.get_or_init(|| Arc::new(ErrorCounters::default()))
+}
+fn current_errors() -> Arc<ErrorCounters> {
+    SCOPED_ERRORS
+        .try_with(Arc::clone)
+        .unwrap_or_else(|_| process_errors().clone())
+}
+pub fn drain_process_errors() -> ProcessErrors {
+    process_errors().drain()
+}
+
 static EPOCH: OnceLock<Instant> = OnceLock::new();
 
 fn now() -> u64 {
@@ -67,63 +115,51 @@ pub struct Snapshot {
     pub outliers: Vec<hooks::Outlier>,
     pub dropped: u64,
     pub unobserved: u64,
-    pub busy: u64,
-    pub busy_snapshot: u64,
     pub sample: PoolSample,
 }
 
 pub fn drain() -> Vec<Snapshot> {
     let mut pools = POOLS.lock().unwrap();
     pools.retain(|p| p.strong_count() != 0);
-    let mut result = Vec::new();
-    for pool in pools.iter().filter_map(Weak::upgrade) {
+    pools
+        .iter()
+        .filter_map(Weak::upgrade)
+        .map(|p| p.drain())
+        .collect()
+}
+impl Observer {
+    pub fn drain(&self) -> Snapshot {
         let mut snapshot = Snapshot {
-            namespace: pool.namespace.clone(),
-            unobserved: pool.unobserved.swap(0, AcqRel),
+            namespace: self.namespace.clone(),
+            unobserved: self.unobserved.swap(0, AcqRel),
             ..Default::default()
         };
         {
-            let mut sample = pool.sample.lock().unwrap();
+            let mut sample = self.sample.lock().unwrap();
             snapshot.sample = sample.clone();
             sample.saturated = 0;
+            sample.observed_seconds = 0;
             sample.max_used = sample.used;
         }
         let mut conns: Vec<_> = {
-            let mut registry = pool.connections.lock().unwrap();
+            let mut registry = self.connections.lock().unwrap();
             registry.retain(|conn| conn.strong_count() > 0);
             registry.iter().filter_map(Weak::upgrade).collect()
         };
-        while let Some(conn) = pool.retired.pop() {
+        while let Some(conn) = self.retired.pop() {
             if !conns.iter().any(|c| c.id == conn.id) {
                 conns.push(conn);
             }
         }
-        snapshot.dropped += pool.retired_dropped.swap(0, AcqRel);
+        snapshot.dropped += self.retired_dropped.swap(0, AcqRel);
         for conn in &conns {
             conn.drain(&mut snapshot);
         }
-        result.push(snapshot);
+        snapshot
     }
-    if let Some(first) = result.first_mut() {
-        first.busy = BUSY.swap(0, AcqRel);
-        first.busy_snapshot = SNAPSHOT.swap(0, AcqRel);
-    }
-    result
 }
-
 pub fn observe_error(error: &sqlx::Error) {
-    observe_error_with_timeout(error, None);
-}
-fn observe_error_with_timeout(error: &sqlx::Error, timed_out: Option<bool>) {
-    match error.as_database_error().and_then(|e| e.code()).as_deref() {
-        Some("5") if timed_out == Some(false) => {
-            BUSY.fetch_add(1, Relaxed);
-        }
-        Some("517") => {
-            SNAPSHOT.fetch_add(1, Relaxed);
-        }
-        _ => {}
-    }
+    current_errors().observe(error, None);
 }
 
 #[derive(Clone, Default, serde::Serialize)]
@@ -132,12 +168,14 @@ pub struct PoolSample {
     pub idle: u64,
     pub saturated: u64,
     pub max_used: u64,
+    pub observed_seconds: u64,
     pub db_bytes: Option<u64>,
     pub wal_bytes: Option<u64>,
     pub freelist: Option<u64>,
 }
 impl PoolSample {
-    fn record(&mut self, size: u32, idle: u64, max: u32) {
+    fn record(&mut self, size: u32, idle: u64, max: u32, fully_observed: bool) {
+        self.observed_seconds += u64::from(fully_observed);
         self.idle = idle;
         self.used = u64::from(size).saturating_sub(idle);
         self.max_used = self.max_used.max(self.used);
@@ -164,9 +202,24 @@ impl Observer {
                     break;
                 }
                 let idle = pool.num_idle() as u64;
+                let size = pool.size();
+                let observed = observer
+                    .connections
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter_map(Weak::upgrade)
+                    .filter(|c| c.observed())
+                    .count();
+
                 {
                     let mut sample = observer.sample.lock().unwrap();
-                    sample.record(pool.size(), idle, pool.options().get_max_connections());
+                    sample.record(
+                        size,
+                        idle,
+                        pool.options().get_max_connections(),
+                        observed >= size as usize,
+                    );
                 }
                 seconds += 1;
                 if seconds.is_multiple_of(300) {

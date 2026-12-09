@@ -82,7 +82,12 @@ impl SqliteStore {
         };
         coverage.issues = super::super::capture::health_issues(&self.directory, query.from_ms)?;
         let start = Instant::now();
-        let mut histograms = Histograms::default();
+        let mut histograms = Histograms {
+            from_ns: u64::try_from(query.from_ms)
+                .unwrap_or_default()
+                .saturating_mul(1_000_000),
+            ..Default::default()
+        };
         let (totals, evidence) = (totals_sql(), evidence_sql());
         for segment in segments.iter().rev() {
             if start.elapsed() >= Duration::from_secs(5) {
@@ -172,14 +177,9 @@ impl Totals {
         target.count += count;
         target.errors += errors;
         target.warnings += warnings;
+        target.add_extrema(durations, self.min, self.max, self.max);
         target.duration_count += durations;
         target.duration_sum_ms += self.sum;
-        if let Some(max) = self.max {
-            target.duration_max_ms = target.duration_max_ms.max(max);
-        }
-        if let Some(min) = self.min {
-            target.duration_min_ms = Some(target.duration_min_ms.map_or(min, |v| v.min(min)));
-        }
         let mut below = 0;
         for (index, at) in self.cumulative.iter().enumerate() {
             target.duration_buckets[index] += at.saturating_sub(below);
@@ -299,14 +299,65 @@ fn segment_evidence(
 // Detail and global rows may reside in different segments, or the query
 // may select only the detail row by ID. Match the actual export interval
 // and resource identity, not merely its metric name.
+type CumulativeKey = (String, String, String, String, Vec<u8>, Vec<u8>, Vec<u8>);
+type CumulativePoint = opentelemetry_proto::tonic::metrics::v1::HistogramDataPoint;
 type HistKey = (String, String, String, String, u64, u64);
 #[derive(Default)]
 struct Histograms {
     global: std::collections::HashSet<HistKey>,
     detail: BTreeMap<HistKey, Series>,
+    cumulative: BTreeMap<CumulativeKey, Vec<CumulativePoint>>,
+    cumulative_points: usize,
+    cumulative_bytes: usize,
+    from_ns: u64,
 }
 impl Histograms {
     fn finish(self, groups: &mut BTreeMap<String, Series>, coverage: &mut Coverage) {
+        for ((service, event, _, unit, _, _, _), mut points) in self.cumulative {
+            let scale = if unit == "s" { 1000.0 } else { 1.0 };
+            let target = series(groups, &service, "metrics", &event);
+            points.sort_unstable_by_key(|p| (p.time_unix_nano, p.count));
+            let mut epoch: Option<CumulativePoint> = None;
+            let mut baseline = None;
+            for point in points {
+                if let Some(previous) = &epoch {
+                    if point.time_unix_nano == previous.time_unix_nano {
+                        if point != *previous {
+                            coverage_issue(coverage, "cumulative_histogram_conflicting_point");
+                        }
+                        continue;
+                    }
+                    let declared_reset = point.start_time_unix_nano
+                        != previous.start_time_unix_nano
+                        || point.count < previous.count;
+                    if !declared_reset && point.explicit_bounds != previous.explicit_bounds {
+                        coverage_issue(coverage, "cumulative_histogram_bounds_changed");
+                        continue;
+                    }
+                    let reset = declared_reset
+                        || point
+                            .bucket_counts
+                            .iter()
+                            .zip(&previous.bucket_counts)
+                            .any(|(a, b)| a < b);
+                    if reset {
+                        finish_epoch(target, epoch.take().unwrap(), baseline.take(), scale);
+                    }
+                } else if point.start_time_unix_nano < self.from_ns {
+                    // The first retained point is a baseline, not evidence
+                    // of activity before it. Only subsequent differences
+                    // belong to this partly observed requested range.
+                    coverage_issue(coverage, "cumulative_histogram_baseline_before_window");
+                    baseline = Some(point.clone());
+                }
+                // Per-series differences telescope to the terminal epoch
+                // point minus its baseline. A reset starts a new epoch.
+                epoch = Some(point);
+            }
+            if let Some(point) = epoch {
+                finish_epoch(target, point, baseline, scale);
+            }
+        }
         for ((service, event, namespace, instance, start, end), detail) in self.detail {
             if self.global.contains(&(
                 service.clone(),
@@ -319,12 +370,14 @@ impl Histograms {
                 continue;
             }
             let target = series(groups, &service, "metrics", &event);
+            target.add_extrema(
+                detail.duration_count,
+                detail.duration_min_ms,
+                detail.duration_max_ms,
+                detail.duration_max_upper_bound_ms,
+            );
             target.duration_count += detail.duration_count;
             target.duration_sum_ms += detail.duration_sum_ms;
-            target.duration_max_ms = target.duration_max_ms.max(detail.duration_max_ms);
-            if let Some(min) = detail.duration_min_ms {
-                target.duration_min_ms = Some(target.duration_min_ms.map_or(min, |v| v.min(min)));
-            }
             for (a, b) in target
                 .duration_buckets
                 .iter_mut()
@@ -340,17 +393,33 @@ impl Histograms {
     }
 }
 
+fn finish_epoch(
+    target: &mut Series,
+    mut point: CumulativePoint,
+    baseline: Option<CumulativePoint>,
+    scale: f64,
+) {
+    if let Some(base) = baseline {
+        point.count = point.count.saturating_sub(base.count);
+        for (a, b) in point.bucket_counts.iter_mut().zip(base.bucket_counts) {
+            *a = a.saturating_sub(b);
+        }
+        point.sum = point.sum.zip(base.sum).map(|(a, b)| a - b);
+        // Cumulative extrema cannot be subtracted.
+        point.min = None;
+        point.max = None;
+    }
+    add_histogram(target, point, scale);
+}
 fn add_histogram(
     target: &mut Series,
     point: opentelemetry_proto::tonic::metrics::v1::HistogramDataPoint,
     scale: f64,
 ) {
-    target.duration_count += point.count;
-    target.duration_sum_ms += point.sum.unwrap_or_default() * scale;
-    if let Some(min) = point.min.map(|v| v * scale) {
-        target.duration_min_ms = Some(target.duration_min_ms.map_or(min, |v| v.min(min)));
-    }
-    let mut max = point.max.map(|m| m * scale).unwrap_or_default();
+    let exact_max = point.max.map(|m| m * scale).filter(|m| m.is_finite());
+    let min = point.min.map(|m| m * scale).filter(|m| m.is_finite());
+    let mut finite_max = None::<f64>;
+    let mut overflow = false;
     for (i, n) in point
         .bucket_counts
         .iter()
@@ -367,13 +436,34 @@ fn add_histogram(
             .position(|b| upper <= *b)
             .unwrap_or(BUCKETS.len());
         target.duration_buckets[bucket] += n;
-        if point.max.is_none() && upper.is_finite() {
-            max = max.max(upper);
+        if upper.is_finite() {
+            finite_max = Some(finite_max.map_or(upper, |v| v.max(upper)));
+        } else {
+            overflow = true;
         }
     }
-    target.duration_max_ms = target.duration_max_ms.max(max);
+    let bound = exact_max.or(if overflow { None } else { finite_max });
+    target.add_extrema(point.count, min, exact_max, bound);
+    target.duration_count += point.count;
+    target.duration_sum_ms += point.sum.unwrap_or_default() * scale;
 }
 
+fn coverage_issue(coverage: &mut Coverage, issue: &str) {
+    if !coverage.issues.iter().any(|v| v == issue) {
+        coverage.issues.push(issue.into());
+    }
+}
+fn attribute_identity(attrs: &[opentelemetry_proto::tonic::common::v1::KeyValue]) -> Vec<u8> {
+    use prost::Message as _;
+    let mut keys: Vec<_> = attrs.iter().map(|attr| attr.encode_to_vec()).collect();
+    keys.sort_unstable();
+    let mut bytes = Vec::new();
+    for key in keys {
+        bytes.extend((key.len() as u64).to_le_bytes());
+        bytes.extend(key);
+    }
+    bytes
+}
 // Histogram rows retain their original protobuf. Read only metric rows, not
 // the much larger log population, and honor the same segment query deadline.
 fn segment_histograms(
@@ -409,37 +499,104 @@ fn segment_histograms(
                 .as_ref()
                 .map(|r| attr(&r.attributes, "service.instance.id"))
                 .unwrap_or_default();
-            for metric in resource.scope_metrics.into_iter().flat_map(|s| s.metrics) {
-                let Some(Data::Histogram(hist)) = metric.data else {
-                    continue;
-                };
-                let scale = match metric.unit.as_str() {
-                    "s" => 1000.0,
-                    "ms" => 1.0,
-                    _ => continue,
-                };
-                for point in hist.data_points {
-                    let key = (
-                        service.clone(),
-                        event.clone(),
-                        attr(&point.attributes, "db.namespace"),
-                        instance.clone(),
-                        point.start_time_unix_nano,
-                        point.time_unix_nano,
-                    );
-                    let detail = !attr(&point.attributes, "sqlite.fingerprint").is_empty();
-                    let target = if detail {
-                        histograms.detail.entry(key).or_insert_with(|| Series {
-                            duration_buckets: vec![0; BUCKETS.len() + 1],
-                            ..Default::default()
-                        })
-                    } else {
-                        if event.starts_with("sqlite.lock.") {
-                            histograms.global.insert(key);
-                        }
-                        series(groups, &service, "metrics", &event)
+            let resource_key = resource
+                .resource
+                .as_ref()
+                .map(|r| attribute_identity(&r.attributes))
+                .unwrap_or_default();
+            for scope in resource.scope_metrics {
+                let scope_key = scope
+                    .scope
+                    .as_ref()
+                    .map(|s| {
+                        let mut copy = s.clone();
+                        copy.attributes.sort_by(|a, b| a.key.cmp(&b.key));
+                        copy.encode_to_vec()
+                    })
+                    .unwrap_or_default();
+                for metric in scope.metrics {
+                    let Some(Data::Histogram(hist)) = metric.data else {
+                        continue;
                     };
-                    add_histogram(target, point, scale);
+                    let scale = match metric.unit.as_str() {
+                        "s" => 1000.0,
+                        "ms" => 1.0,
+                        _ => continue,
+                    };
+                    for point in hist.data_points {
+                        match hist.aggregation_temporality {
+                            2 => {
+                                if point.bucket_counts.len() != point.explicit_bounds.len() + 1
+                                    || point
+                                        .bucket_counts
+                                        .iter()
+                                        .try_fold(0u64, |a, b| a.checked_add(*b))
+                                        != Some(point.count)
+                                {
+                                    coverage_issue(
+                                        coverage,
+                                        "cumulative_histogram_invalid_buckets",
+                                    );
+                                    continue;
+                                }
+                                if point.count > 0 && point.sum.is_none() {
+                                    coverage_issue(
+                                        coverage,
+                                        "cumulative_histogram_sum_unavailable",
+                                    );
+                                }
+                                let bytes =
+                                    point.encoded_len() + resource_key.len() + scope_key.len();
+                                if histograms.cumulative_points >= 100_000
+                                    || histograms.cumulative_bytes.saturating_add(bytes)
+                                        > 16 * 1024 * 1024
+                                {
+                                    coverage_issue(coverage, "cumulative_histogram_point_limit");
+                                    coverage.truncated = true;
+                                    continue;
+                                }
+                                let key = (
+                                    service.clone(),
+                                    event.clone(),
+                                    metric.name.clone(),
+                                    metric.unit.clone(),
+                                    resource_key.clone(),
+                                    scope_key.clone(),
+                                    attribute_identity(&point.attributes),
+                                );
+                                histograms.cumulative.entry(key).or_default().push(point);
+                                histograms.cumulative_points += 1;
+                                histograms.cumulative_bytes += bytes;
+                                continue;
+                            }
+                            1 => {}
+                            _ => {
+                                coverage_issue(coverage, "histogram_temporality_unsupported");
+                                continue;
+                            }
+                        }
+                        let key = (
+                            service.clone(),
+                            event.clone(),
+                            attr(&point.attributes, "db.namespace"),
+                            instance.clone(),
+                            point.start_time_unix_nano,
+                            point.time_unix_nano,
+                        );
+                        let detail = !attr(&point.attributes, "sqlite.fingerprint").is_empty();
+                        let target = if detail {
+                            histograms.detail.entry(key).or_insert_with(|| Series {
+                                duration_buckets: vec![0; BUCKETS.len() + 1],
+                                ..Default::default()
+                            })
+                        } else {
+                            if event.starts_with("sqlite.lock.") {
+                                histograms.global.insert(key);
+                            }
+                            series(groups, &service, "metrics", &event)
+                        };
+                        add_histogram(target, point, scale);
+                    }
                 }
             }
         }

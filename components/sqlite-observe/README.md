@@ -23,7 +23,9 @@ Driver errors are inspected before anyhow conversion, so ordinary contextual
 error chains cannot hide a busy snapshot. The migration runner also walks
 its error source chain. A per-execution tracing scope carries a timeout
 marker to the SQLite worker; a code 5 is counted as busy only when the marker
-proves no handler timeout was observed. Code 517 is counted independently.
+proves no handler timeout was observed. Code 517 is counted independently. Driver errors are emitted as
+explicitly process-wide metrics, separate from pool-local handler timeouts. Test scopes
+use isolated counters, and pool drains never consume process counters.
 Without the OriginLayer (e.g. an embedding that replaces the Controller
 subscriber), code 5 is deliberately left unclassified rather than double
 counted. Implicit SQLx cleanup/rollback and internal driver statements
@@ -38,8 +40,11 @@ stderr filter suppresses slow records only on workers that have successfully
 executed a traced observed statement.
 
 The local histograms are delta observations, with approximate bucket-upper
-percentiles. Empty finite bins are coalesced only at OTLP serialization,
-retaining occupied upper bounds and the overflow bucket. A global distribution
+percentiles. The aggregate retains a threshold-crossing count inside each
+coherent histogram snapshot. Pool marker intervals are complete only when
+all scheduled drains and covered sampler seconds are present; the overview
+reports gaps and does not infer coverage from unrelated retained logs. Empty finite bins are coalesced only at OTLP
+serialization, retaining occupied upper bounds and the overflow bucket. A global distribution
 includes its detail distributions; the CLI excludes detail only when its matching
 interval and resource global point is present. Otherwise it reports partial
 coverage. Daily and minute admission reservations are serialized with a

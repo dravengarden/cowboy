@@ -186,73 +186,82 @@ mod tests {
     use anyhow::Context as _;
     #[tokio::test]
     async fn sqlite_observe_store_query_boundary_counts_snapshot_and_not_timeout_twice() {
-        let dir = tempfile::tempdir().unwrap();
-        let obs = sqlite_observe::Observer::new("scope-test".into());
-        let installer = obs.clone();
-        let options = ::sqlx::sqlite::SqliteConnectOptions::new()
-            .filename(dir.path().join("db.sqlite"))
-            .create_if_missing(true)
-            .journal_mode(::sqlx::sqlite::SqliteJournalMode::Wal);
-        let pool = ::sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(2)
-            .after_connect(move |conn, _| {
-                let obs = installer.clone();
-                Box::pin(async move {
-                    obs.install(conn).await;
-                    Ok(())
-                })
-            })
-            .connect_with(options)
-            .await
-            .unwrap();
-        let mut a = pool.acquire().await.unwrap();
-        let mut b = pool.acquire().await.unwrap();
-        query("CREATE TABLE t(x INTEGER)")
-            .execute(&mut *a)
-            .await
-            .unwrap();
-        query("BEGIN IMMEDIATE").execute(&mut *a).await.unwrap();
-        {
-            let mut guard =
-                sqlite_observe::BusyTimeoutGuard::new(&mut b, std::time::Duration::from_millis(25))
+        let errors = std::sync::Arc::new(sqlite_observe::ErrorCounters::default());
+        errors
+            .scope(async {
+                let dir = tempfile::tempdir().unwrap();
+                let obs = sqlite_observe::Observer::new("scope-test".into());
+                let installer = obs.clone();
+                let options = ::sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(dir.path().join("db.sqlite"))
+                    .create_if_missing(true)
+                    .journal_mode(::sqlx::sqlite::SqliteJournalMode::Wal);
+                let pool = ::sqlx::sqlite::SqlitePoolOptions::new()
+                    .max_connections(2)
+                    .after_connect(move |conn, _| {
+                        let obs = installer.clone();
+                        Box::pin(async move {
+                            obs.install(conn).await;
+                            Ok(())
+                        })
+                    })
+                    .connect_with(options)
                     .await
                     .unwrap();
-            let err = query("INSERT INTO t VALUES (1)")
-                .execute(&mut **guard.connection())
-                .await
-                .context("store write failed")
-                .unwrap_err();
-            assert!(err.chain().any(|e| e.downcast_ref::<Error>().is_some()));
-        }
-        query("COMMIT").execute(&mut *a).await.unwrap();
-        query("INSERT INTO t VALUES (1)")
-            .execute(&mut *a)
-            .await
-            .unwrap();
-        query("BEGIN").execute(&mut *b).await.unwrap();
-        query("SELECT x FROM t").fetch_all(&mut *b).await.unwrap();
-        query("UPDATE t SET x=2").execute(&mut *a).await.unwrap();
-        let err = query("UPDATE t SET x=3")
-            .execute(&mut *b)
-            .await
-            .context("deferred transaction")
-            .unwrap_err();
-        assert_eq!(
-            err.downcast_ref::<Error>()
-                .unwrap()
-                .as_database_error()
-                .unwrap()
-                .code()
-                .as_deref(),
-            Some("517")
-        );
-        let snap = sqlite_observe::drain()
-            .into_iter()
-            .find(|s| s.namespace == "scope-test")
-            .unwrap();
-        assert_eq!(snap.busy_snapshot, 1);
-        assert_eq!(snap.busy, 0);
-        assert_eq!(snap.rows.iter().map(|r| r.timed_out).sum::<u64>(), 1);
+                let mut a = pool.acquire().await.unwrap();
+                let mut b = pool.acquire().await.unwrap();
+                query("CREATE TABLE t(x INTEGER)")
+                    .execute(&mut *a)
+                    .await
+                    .unwrap();
+                query("BEGIN IMMEDIATE").execute(&mut *a).await.unwrap();
+                {
+                    let mut guard = sqlite_observe::BusyTimeoutGuard::new(
+                        &mut b,
+                        std::time::Duration::from_millis(25),
+                    )
+                    .await
+                    .unwrap();
+                    let err = query("INSERT INTO t VALUES (1)")
+                        .execute(&mut **guard.connection())
+                        .await
+                        .context("store write failed")
+                        .unwrap_err();
+                    assert!(err.chain().any(|e| e.downcast_ref::<Error>().is_some()));
+                }
+                query("COMMIT").execute(&mut *a).await.unwrap();
+                query("INSERT INTO t VALUES (1)")
+                    .execute(&mut *a)
+                    .await
+                    .unwrap();
+                query("BEGIN").execute(&mut *b).await.unwrap();
+                query("SELECT x FROM t").fetch_all(&mut *b).await.unwrap();
+                query("UPDATE t SET x=2").execute(&mut *a).await.unwrap();
+                let err = query("UPDATE t SET x=3")
+                    .execute(&mut *b)
+                    .await
+                    .context("deferred transaction")
+                    .unwrap_err();
+                assert_eq!(
+                    err.downcast_ref::<Error>()
+                        .unwrap()
+                        .as_database_error()
+                        .unwrap()
+                        .code()
+                        .as_deref(),
+                    Some("517")
+                );
+                let snap = obs.drain();
+                assert_eq!(
+                    errors.drain(),
+                    sqlite_observe::ProcessErrors {
+                        busy: 0,
+                        busy_snapshot: 1
+                    }
+                );
+                assert_eq!(snap.rows.iter().map(|r| r.timed_out).sum::<u64>(), 1);
+            })
+            .await;
     }
 }
 

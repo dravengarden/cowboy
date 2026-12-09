@@ -90,77 +90,82 @@ async fn sqlite_observe_transaction_state_and_idle() {
 
 #[tokio::test]
 async fn sqlite_observe_contention_and_snapshot() {
-    use tracing_subscriber::prelude::*;
-    let _default =
-        tracing::subscriber::set_default(tracing_subscriber::registry().with(OriginLayer));
-    let file = std::env::temp_dir().join(format!(
-        "sqlite-observe-{}-{}.db",
-        std::process::id(),
-        NEXT.fetch_add(1, Relaxed)
-    ));
-    let options = SqliteConnectOptions::new()
-        .filename(&file)
-        .create_if_missing(true)
-        .journal_mode(SqliteJournalMode::Wal)
-        .busy_timeout(Duration::from_secs(15));
-    let obs = Observer::new("contention".into());
-    let mut a = sqlx::SqliteConnection::connect_with(&options)
-        .await
-        .unwrap();
-    let mut b = sqlx::SqliteConnection::connect_with(&options)
-        .await
-        .unwrap();
-    obs.install(&mut a).await;
-    obs.install(&mut b).await;
-    execute(&mut a, "CREATE TABLE t (x INTEGER)").await;
-    snapshot(&obs);
-    execute(&mut a, "BEGIN IMMEDIATE").await;
-    let held = holder(&obs);
-    let release = async {
-        tokio::time::sleep(Duration::from_millis(1100)).await;
-        execute(&mut a, "COMMIT").await;
-    };
-    let waiter = execute(&mut b, "INSERT INTO t VALUES (1)");
-    tokio::join!(release, waiter);
-    let snap = snapshot(&obs);
-    let wait = snap.outliers.iter().find(|o| o.kind == "wait").unwrap();
-    assert_eq!(wait.holder_connection, held.connection);
-    assert_eq!(wait.holder_fingerprint, held.fingerprint);
-    assert!(wait.wait_ms >= 1000.0);
-    execute(&mut a, "BEGIN IMMEDIATE").await;
-    let state = obs.connections.lock().unwrap()[1].upgrade().unwrap();
-    state.timeout.store(25, Relaxed);
-    let prior_busy = BUSY.load(Relaxed);
-    let error = ErrorScope::new()
-        .run(sqlx::query("INSERT INTO t VALUES (2)").execute(&mut b))
-        .await
-        .unwrap_err();
-    assert_eq!(BUSY.load(Relaxed), prior_busy);
-    assert_eq!(
-        error.as_database_error().unwrap().code().as_deref(),
-        Some("5")
-    );
-    let snap = snapshot(&obs);
-    assert_eq!(snap.rows.iter().map(|r| r.timed_out).sum::<u64>(), 1);
-    assert_eq!(snap.rows.iter().map(|r| r.hold.count()).sum::<u64>(), 0);
-    assert_eq!(holder(&obs).connection, held.connection);
-    execute(&mut a, "COMMIT").await;
-    execute(&mut b, "BEGIN").await;
-    execute(&mut b, "SELECT x FROM t").await;
-    execute(&mut a, "UPDATE t SET x=3").await;
-    let prior = SNAPSHOT.load(Relaxed);
-    let error = ErrorScope::new()
-        .run(sqlx::query("UPDATE t SET x=4").execute(&mut b))
-        .await
-        .unwrap_err();
-    assert_eq!(
-        error.as_database_error().unwrap().code().as_deref(),
-        Some("517")
-    );
-    assert_eq!(SNAPSHOT.load(Relaxed), prior + 1);
-    a.close().await.unwrap();
-    b.close().await.unwrap();
-    std::fs::remove_file(file).unwrap();
+    let errors = Arc::new(ErrorCounters::default());
+    errors
+        .scope(async {
+            use tracing_subscriber::prelude::*;
+            let _default =
+                tracing::subscriber::set_default(tracing_subscriber::registry().with(OriginLayer));
+            let file = std::env::temp_dir().join(format!(
+                "sqlite-observe-{}-{}.db",
+                std::process::id(),
+                NEXT.fetch_add(1, Relaxed)
+            ));
+            let options = SqliteConnectOptions::new()
+                .filename(&file)
+                .create_if_missing(true)
+                .journal_mode(SqliteJournalMode::Wal)
+                .busy_timeout(Duration::from_secs(15));
+            let obs = Observer::new("contention".into());
+            let mut a = sqlx::SqliteConnection::connect_with(&options)
+                .await
+                .unwrap();
+            let mut b = sqlx::SqliteConnection::connect_with(&options)
+                .await
+                .unwrap();
+            obs.install(&mut a).await;
+            obs.install(&mut b).await;
+            execute(&mut a, "CREATE TABLE t (x INTEGER)").await;
+            snapshot(&obs);
+            execute(&mut a, "BEGIN IMMEDIATE").await;
+            let held = holder(&obs);
+            let release = async {
+                tokio::time::sleep(Duration::from_millis(1100)).await;
+                execute(&mut a, "COMMIT").await;
+            };
+            let waiter = execute(&mut b, "INSERT INTO t VALUES (1)");
+            tokio::join!(release, waiter);
+            let snap = snapshot(&obs);
+            let wait = snap.outliers.iter().find(|o| o.kind == "wait").unwrap();
+            assert_eq!(wait.holder_connection, held.connection);
+            assert_eq!(wait.holder_fingerprint, held.fingerprint);
+            assert!(wait.wait_ms >= 1000.0);
+            execute(&mut a, "BEGIN IMMEDIATE").await;
+            let state = obs.connections.lock().unwrap()[1].upgrade().unwrap();
+            state.timeout.store(25, Relaxed);
+            let prior_busy = errors.busy.load(Relaxed);
+            let error = ErrorScope::new()
+                .run(sqlx::query("INSERT INTO t VALUES (2)").execute(&mut b))
+                .await
+                .unwrap_err();
+            assert_eq!(errors.busy.load(Relaxed), prior_busy);
+            assert_eq!(
+                error.as_database_error().unwrap().code().as_deref(),
+                Some("5")
+            );
+            let snap = snapshot(&obs);
+            assert_eq!(snap.rows.iter().map(|r| r.timed_out).sum::<u64>(), 1);
+            assert_eq!(snap.rows.iter().map(|r| r.hold.count()).sum::<u64>(), 0);
+            assert_eq!(holder(&obs).connection, held.connection);
+            execute(&mut a, "COMMIT").await;
+            execute(&mut b, "BEGIN").await;
+            execute(&mut b, "SELECT x FROM t").await;
+            execute(&mut a, "UPDATE t SET x=3").await;
+            let prior = errors.snapshot.load(Relaxed);
+            let error = ErrorScope::new()
+                .run(sqlx::query("UPDATE t SET x=4").execute(&mut b))
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error.as_database_error().unwrap().code().as_deref(),
+                Some("517")
+            );
+            assert_eq!(errors.snapshot.load(Relaxed), prior + 1);
+            a.close().await.unwrap();
+            b.close().await.unwrap();
+            std::fs::remove_file(file).unwrap();
+        })
+        .await;
 }
 
 #[tokio::test]
@@ -480,12 +485,13 @@ async fn sqlite_observe_returning_never_publishes_phantom_holder() {
 #[test]
 fn sqlite_observe_saturation_requires_full_pool() {
     let mut sample = PoolSample::default();
-    sample.record(0, 0, 12);
-    sample.record(1, 0, 12);
-    sample.record(12, 1, 12);
+    sample.record(0, 0, 12, true);
+    sample.record(1, 0, 12, false);
+    sample.record(12, 1, 12, true);
     assert_eq!(sample.saturated, 0);
-    sample.record(12, 0, 12);
+    sample.record(12, 0, 12, true);
     assert_eq!(sample.saturated, 1);
+    assert_eq!(sample.observed_seconds, 3);
 }
 
 #[test]
@@ -521,50 +527,74 @@ fn sqlite_observe_slow_filter_only_on_observed_worker() {
 
 #[tokio::test]
 async fn sqlite_observe_busy_without_handler_is_counted() {
-    use tracing_subscriber::prelude::*;
-    let _default =
-        tracing::subscriber::set_default(tracing_subscriber::registry().with(OriginLayer));
-    let file = std::env::temp_dir().join(format!(
-        "sqlite-observe-deadlock-{}-{}.db",
-        std::process::id(),
-        NEXT.fetch_add(1, Relaxed)
-    ));
-    let options = SqliteConnectOptions::new()
-        .filename(&file)
-        .create_if_missing(true)
-        .journal_mode(SqliteJournalMode::Delete);
-    let obs = Observer::new("busy".into());
-    let mut a = sqlx::SqliteConnection::connect_with(&options)
-        .await
-        .unwrap();
-    let mut b = sqlx::SqliteConnection::connect_with(&options)
-        .await
-        .unwrap();
-    obs.install(&mut a).await;
-    obs.install(&mut b).await;
-    execute(&mut a, "CREATE TABLE t(x INTEGER)").await;
-    execute(&mut a, "INSERT INTO t VALUES(1)").await;
-    execute(&mut a, "BEGIN").await;
-    execute(&mut a, "SELECT x FROM t").await;
-    execute(&mut b, "BEGIN IMMEDIATE").await;
-    execute(&mut b, "UPDATE t SET x=2").await;
-    let prior = BUSY.load(Relaxed);
-    let error = ErrorScope::new()
-        .run(sqlx::query("UPDATE t SET x=3").execute(&mut a))
-        .await
-        .unwrap_err();
+    let errors = Arc::new(ErrorCounters::default());
+    errors
+        .scope(async {
+            use tracing_subscriber::prelude::*;
+            let _default =
+                tracing::subscriber::set_default(tracing_subscriber::registry().with(OriginLayer));
+            let file = std::env::temp_dir().join(format!(
+                "sqlite-observe-deadlock-{}-{}.db",
+                std::process::id(),
+                NEXT.fetch_add(1, Relaxed)
+            ));
+            let options = SqliteConnectOptions::new()
+                .filename(&file)
+                .create_if_missing(true)
+                .journal_mode(SqliteJournalMode::Delete);
+            let obs = Observer::new("busy".into());
+            let mut a = sqlx::SqliteConnection::connect_with(&options)
+                .await
+                .unwrap();
+            let mut b = sqlx::SqliteConnection::connect_with(&options)
+                .await
+                .unwrap();
+            obs.install(&mut a).await;
+            obs.install(&mut b).await;
+            execute(&mut a, "CREATE TABLE t(x INTEGER)").await;
+            execute(&mut a, "INSERT INTO t VALUES(1)").await;
+            execute(&mut a, "BEGIN").await;
+            execute(&mut a, "SELECT x FROM t").await;
+            execute(&mut b, "BEGIN IMMEDIATE").await;
+            execute(&mut b, "UPDATE t SET x=2").await;
+            let prior = errors.busy.load(Relaxed);
+            let error = ErrorScope::new()
+                .run(sqlx::query("UPDATE t SET x=3").execute(&mut a))
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error.as_database_error().unwrap().code().as_deref(),
+                Some("5")
+            );
+            assert_eq!(errors.busy.load(Relaxed), prior + 1);
+            assert_eq!(
+                snapshot(&obs).rows.iter().map(|r| r.timed_out).sum::<u64>(),
+                0
+            );
+            execute(&mut a, "ROLLBACK").await;
+            execute(&mut b, "ROLLBACK").await;
+            a.close().await.unwrap();
+            b.close().await.unwrap();
+            std::fs::remove_file(file).unwrap();
+        })
+        .await;
+}
+
+#[test]
+fn sqlite_observe_process_counters_are_not_drained_with_pools() {
+    let errors = ErrorCounters::default();
+    errors.busy.store(2, Relaxed);
+    errors.snapshot.store(3, Relaxed);
+    let a = Observer::new("a".into());
+    let b = Observer::new("b".into());
+    a.drain();
+    b.drain();
     assert_eq!(
-        error.as_database_error().unwrap().code().as_deref(),
-        Some("5")
+        errors.drain(),
+        ProcessErrors {
+            busy: 2,
+            busy_snapshot: 3
+        }
     );
-    assert_eq!(BUSY.load(Relaxed), prior + 1);
-    assert_eq!(
-        snapshot(&obs).rows.iter().map(|r| r.timed_out).sum::<u64>(),
-        0
-    );
-    execute(&mut a, "ROLLBACK").await;
-    execute(&mut b, "ROLLBACK").await;
-    a.close().await.unwrap();
-    b.close().await.unwrap();
-    std::fs::remove_file(file).unwrap();
+    assert_eq!(errors.drain(), ProcessErrors::default());
 }

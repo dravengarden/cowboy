@@ -40,6 +40,7 @@ pub(crate) fn mark_timeout() {
 pub struct ErrorScope {
     span: tracing::Span,
     timeout: Option<Arc<AtomicBool>>,
+    errors: Arc<crate::ErrorCounters>,
 }
 impl ErrorScope {
     pub fn new() -> Self {
@@ -48,13 +49,17 @@ impl ErrorScope {
             let _entered = span.enter();
             ORIGINS.with(|s| s.borrow().last().and_then(|e| e.timeout.clone()))
         };
-        Self { span, timeout }
+        Self {
+            span,
+            timeout,
+            errors: crate::current_errors(),
+        }
     }
     pub fn enter(&self) -> tracing::span::Entered<'_> {
         self.span.enter()
     }
     pub fn observe(&self, error: &sqlx::Error) {
-        crate::observe_error_with_timeout(
+        self.errors.observe(
             error,
             self.timeout.as_ref().map(|m| m.load(Ordering::Acquire)),
         );

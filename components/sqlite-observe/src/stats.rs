@@ -1,7 +1,7 @@
 use serde::Serialize;
 use std::sync::{
     Mutex, OnceLock,
-    atomic::{AtomicBool, AtomicU64, Ordering::*},
+    atomic::{AtomicU64, Ordering::*},
 };
 
 pub const BUCKETS: usize = 48;
@@ -12,6 +12,7 @@ pub(crate) struct Histogram {
     previous: Mutex<Distribution>,
     buckets: [AtomicU64; BUCKETS],
     sum: AtomicU64,
+    qualifying: AtomicU64,
 }
 impl Default for Histogram {
     fn default() -> Self {
@@ -20,17 +21,21 @@ impl Default for Histogram {
             previous: Mutex::new(Distribution::default()),
             buckets: std::array::from_fn(|_| AtomicU64::new(0)),
             sum: AtomicU64::new(0),
+            qualifying: AtomicU64::new(0),
         }
     }
 }
 impl Histogram {
-    pub fn add(&self, ns: u64) {
+    pub fn add(&self, ns: u64, qualifies: bool) {
         let i = (64 - ns.leading_zeros()).saturating_sub(1) as usize;
         // One SQLite worker writes; a bounded cumulative read never blocks it.
         self.seq.fetch_add(1, Relaxed);
         std::sync::atomic::fence(Release);
         self.buckets[i.min(BUCKETS - 1)].fetch_add(1, Relaxed);
         self.sum.fetch_add(ns, Relaxed);
+        if qualifies {
+            self.qualifying.fetch_add(1, Relaxed);
+        }
         self.seq.fetch_add(1, Release);
     }
     fn try_drain(&self) -> Option<Distribution> {
@@ -43,6 +48,7 @@ impl Histogram {
             let current = Distribution {
                 buckets: self.buckets.iter().map(|v| v.load(Relaxed)).collect(),
                 sum_ns: self.sum.load(Relaxed),
+                qualifying: self.qualifying.load(Relaxed),
             };
             std::sync::atomic::fence(Acquire);
             if self.seq.load(Relaxed) != seq {
@@ -56,6 +62,7 @@ impl Histogram {
                     .map(|(i, v)| v.wrapping_sub(prior.buckets.get(i).copied().unwrap_or_default()))
                     .collect(),
                 sum_ns: current.sum_ns.wrapping_sub(prior.sum_ns),
+                qualifying: current.qualifying.wrapping_sub(prior.qualifying),
             };
             *prior = current;
             return Some(delta);
@@ -73,6 +80,7 @@ impl Histogram {
 pub struct Distribution {
     pub buckets: Vec<u64>,
     pub sum_ns: u64,
+    pub qualifying: u64,
 }
 impl Distribution {
     pub fn count(&self) -> u64 {
@@ -84,6 +92,7 @@ impl Distribution {
             *a += b;
         }
         self.sum_ns += other.sum_ns;
+        self.qualifying += other.qualifying;
     }
 }
 
@@ -146,7 +155,6 @@ pub(crate) struct Cell {
     pub hold: Histogram,
     pub exec: Histogram,
     pub timed_out: AtomicU64,
-    pub interesting: AtomicBool,
 }
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Row {
@@ -162,14 +170,10 @@ pub struct Row {
 impl Cell {
     pub fn drain(&self) -> Row {
         let k = self.key.get().copied().unwrap_or_default();
-        let wait = self.wait.try_drain();
-        let hold = self.hold.try_drain();
-        let exec = self.exec.try_drain();
-        let interesting = if wait.is_some() && hold.is_some() && exec.is_some() {
-            self.interesting.swap(false, AcqRel)
-        } else {
-            self.interesting.load(Acquire)
-        };
+        let wait = self.wait.try_drain().unwrap_or_default();
+        let hold = self.hold.try_drain().unwrap_or_default();
+        let exec = self.exec.try_drain().unwrap_or_default();
+        let interesting = wait.qualifying > 0 || hold.qualifying > 0 || exec.qualifying > 0;
         Row {
             fingerprint: k.hash,
             summary: if k.hash == 0 {
@@ -178,9 +182,9 @@ impl Cell {
                 label(&k.summary)
             },
             origin: label(&k.origin),
-            wait: wait.unwrap_or_default(),
-            hold: hold.unwrap_or_default(),
-            exec: exec.unwrap_or_default(),
+            wait,
+            hold,
+            exec,
             timed_out: self.timed_out.swap(0, AcqRel),
             interesting,
         }
@@ -190,6 +194,18 @@ impl Cell {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicBool;
+    #[test]
+    fn sqlite_observe_qualifying_sample_stays_with_delta() {
+        let cell = Cell::default();
+        cell.wait.add(1, false);
+        assert!(!cell.drain().interesting);
+        cell.wait.add(80_000_000, true);
+        let row = cell.drain();
+        assert_eq!(row.wait.count(), 1);
+        assert!(row.interesting);
+        assert!(!cell.drain().interesting);
+    }
     #[test]
     fn sqlite_observe_histogram_drains_coherent_deltas() {
         let histogram = Histogram::default();
@@ -197,7 +213,7 @@ mod tests {
         std::thread::scope(|scope| {
             scope.spawn(|| {
                 for _ in 0..100000 {
-                    histogram.add(137);
+                    histogram.add(137, true);
                 }
                 done.store(true, Release);
             });
@@ -205,10 +221,12 @@ mod tests {
             while !done.load(Acquire) {
                 let d = histogram.drain();
                 assert_eq!(d.sum_ns, d.count() * 137);
+                assert_eq!(d.qualifying, d.count());
                 count += d.count();
             }
             let d = histogram.drain();
             assert_eq!(d.sum_ns, d.count() * 137);
+            assert_eq!(d.qualifying, d.count());
             assert_eq!(count + d.count(), 100000);
         });
     }

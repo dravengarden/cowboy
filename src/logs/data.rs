@@ -725,7 +725,10 @@ pub struct Series {
     pub warnings: u64,
     pub duration_count: u64,
     pub duration_sum_ms: f64,
-    pub duration_max_ms: f64,
+    pub duration_max_ms: Option<f64>,
+    /// Finite upper bound if every contributing observation has one.
+    #[serde(default)]
+    pub duration_max_upper_bound_ms: Option<f64>,
     #[serde(default)]
     pub duration_min_ms: Option<f64>,
     pub p50_ms: Option<f64>,
@@ -735,6 +738,31 @@ pub struct Series {
     pub evidence_ids: Vec<String>,
     #[serde(default)]
     pub failure_evidence_ids: Vec<String>,
+}
+impl Series {
+    pub(super) fn add_extrema(
+        &mut self,
+        count: u64,
+        min: Option<f64>,
+        max: Option<f64>,
+        upper: Option<f64>,
+    ) {
+        if count == 0 {
+            return;
+        }
+        if self.duration_count == 0 {
+            self.duration_min_ms = min;
+            self.duration_max_ms = max;
+            self.duration_max_upper_bound_ms = upper;
+        } else {
+            self.duration_min_ms = self.duration_min_ms.zip(min).map(|(a, b)| a.min(b));
+            self.duration_max_ms = self.duration_max_ms.zip(max).map(|(a, b)| a.max(b));
+            self.duration_max_upper_bound_ms = self
+                .duration_max_upper_bound_ms
+                .zip(upper)
+                .map(|(a, b)| a.max(b));
+        }
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Metrics {
