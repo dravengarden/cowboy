@@ -1,9 +1,9 @@
-# Matrix 100% Clio-Native Observability, `/matrix:perf` Meta Skill, and Read-Only Perf & Bugs Dashboard
+# Matrix Clio-Native Observability, `/matrix:perf` Meta Skill, and Read-Only Perf & Bugs Dashboard
 
-- **Status**: Draft (pending Opus Max design review)
+- **Status**: Revision 2 (resolving all 15 findings from Opus Max design review `call-f8aftwtv`; pending Round 2 verification)
 - **Scope**: Matrix (`cowboy`) Controller, MCP Skills catalog, Web Desktop + Mobile UI, and Phase 2 Frontend Performance Gates
-- **Depends on**: [`docs/frontend-performance-budgets.md`](../frontend-performance-budgets.md), [`docs/design/cowboy-mcp-skills.md`](cowboy-mcp-skills.md)
-- **Non-goals**: Retiring Hawk host-level VictoriaMetrics/VictoriaLogs for other NixOS services (tracked separately after Matrix is Clio-native), Pillar 1 (`/matrix:upgrade`), and Pillar 3 (`/matrix:evals`).
+- **Depends on**: [`docs/frontend-performance-budgets.md`](../frontend-performance-budgets.md), [`docs/client-opentelemetry.md`](../client-opentelemetry.md), [`docs/design/cowboy-mcp-skills.md`](cowboy-mcp-skills.md)
+- **Non-goals**: Retiring Hawk host-level VictoriaMetrics/VictoriaLogs for non-Matrix NixOS services (tracked separately in §8), expanding `frontend_performance_scope` beyond already-accepted `desktop-blink` without device receipts, Pillar 1 (`/matrix:upgrade`), and Pillar 3 (`/matrix:evals`).
 
 ---
 
@@ -11,24 +11,25 @@
 
 This plan executes **Pillar 2** of Matrix's three-pillar meta workflow architecture (`upgrade`, `perf` & bug tracking, `evals`):
 
-1. **100% Clio-Native Observability for Matrix (Zero Victoria Dependency)**
-   - Matrix relies exclusively on its local-first, dual-cap auto-rotated Clio-format stores (`frontend-performance` `SqliteStore`, `ui-logs` Clio `LogFs`, `logs` `SqliteStore`, plus `matrix.sqlite3` `runtime_incidents` and `diagnostic_logs`).
-   - Close the sole remaining client perf gap currently dependent on external metrics export: ingest client main-thread stalls / long tasks (`cowboy.client.performance.main_thread_stall.duration`) directly into the local Clio `frontend-performance` store with closed `engine` (`blink`/`webkit`/`gecko`/`other`) and `milestone` (`boot`/`active`) labels.
-   - Expand `telemetry.frontend_performance_scope` to support `"all"` alongside `"off"` and `"desktop-blink"` so Mobile and WebKit/Gecko surfaces can be captured into the same bounded 16 MiB store without changing defaults on existing installs.
-   - **Zero blocking Clio upstream changes required**: Clio v0.3.0 already supports `query`, `agg`, `metrics`, `stats`, `tail`, `maintain`, `serve`, `trace`, and `webhook`; Matrix Controller reads its own local stores directly in bounded Rust with short-TTL single-flight caching (no subprocess spawning, no external daemon hop).
+1. **Clio-Native Frontend Performance & UI Bug Observability for Matrix**
+   - Matrix's frontend performance and UI bug workflows operate exclusively on its local-first, dual-cap auto-rotated Clio-format stores (`frontend-performance` `SqliteStore`, `ui-logs` Clio `LogFs`, `logs` `SqliteStore`, plus `matrix.sqlite3` `runtime_incidents` and `diagnostic_logs`).
+   - Close the sole remaining `PERF-PROD-*` dependency on VictoriaMetrics: add local-only `cowboy.client.performance.main_thread_stall.duration` (with closed `engine` + `milestone` ∈ `["boot", "active", "end"]`) to the existing `PerformanceMonitor` + `src/otlp.rs` local-only pipeline so Desktop Blink main-thread stalls land directly in `/var/lib/matrix/frontend-performance`.
+   - **Keep `telemetry.frontend_performance_scope` strictly closed (`"off" | "desktop-blink"`)** in this rollout: do NOT introduce an open `"all"` scope that would bypass per-population A/B overhead receipts, physical-device WebKit acceptance (`docs/frontend-performance-budgets.md` §5, `docs/client-opentelemetry.md` §2), or Controller rollback compatibility (`service.toml` schema). Future closed scopes (e.g., `"desktop-webkit"`, `"mobile-webkit"`) remain separate receipt-gated rollouts.
+   - **Zero blocking Clio upstream changes required**: Matrix Controller reads its own `SqliteStore` and `ui-logs` files directly in bounded Rust with shared locks and short-TTL single-flight caching (streaming any rotated `seg-*.jsonl.zst` via bounded `zstd -dc`, zero `Cargo.lock` / Nix offline-build churn).
 
 2. **Canonical `/matrix:*` Skills Prefix & `/matrix:perf` Meta Skill over Matrix MCP**
    - Standardize all Matrix MCP slash commands on canonical **`/matrix:<id>`** (for existing `review`, `prepare-delegation`, `dispatch-plan`, new **`/matrix:perf`**, and future `/matrix:upgrade`, `/matrix:evals`).
-   - Preserve **`/cowboy:<id>`** as a silent backwards-compatible input alias in Composer expansion so existing user habits, prompts, and tests continue to work without breakage.
-   - Embed built-in **`perf`** skill (`src/cowboy_skills_catalog/perf/SKILL.md`) with typed `PerfSkillConfig` in `SkillsPreferences`, enabling any agent across any Provider/Machine to diagnose performance regressions and UI bugs end-to-end via Matrix MCP.
+   - Preserve **`/cowboy:<id>`** as a silent backwards-compatible input alias in Composer expansion and slash-command guard handling so existing prompts and workflows never break.
+   - Embed built-in **`perf`** skill (`src/cowboy_skills_catalog/perf/SKILL.md`) using read-only built-in config defaults (never writing `"perf"` into the `"skills"` preference scope, guaranteeing 100% lossless Controller rollback without breaking `"review"`/`"delegation"` decoding).
 
 3. **Unified Strictly Read-Only Observability, Performance & Bugs GUI (Desktop + Mobile)**
-   - Consolidate scattered Logs (`UsageLogs`), Runtime Metrics (`ServiceStorageInfoSection`/`ClientStorageInfoSection`), Telemetry status, Frontend Performance SLOs, and UI Bugs/Anomalies into **one unified read-only Observability & Performance view** on Desktop and Mobile.
-   - **Zero mutation controls in GUI**: no config editors, no telemetry binding/recovery mutation buttons inside the dashboard. AI owns all mutations via CLI/MCP; the GUI focuses strictly on crisp visualization and one-click **"Copy `/matrix:perf` diagnostic prompt"** handoff to an AI session.
+   - Consolidate Logs (`UsageLogs`), Runtime Metrics (`ServiceStorageInfoSection`/`ClientStorageInfoSection`), Frontend Performance SLOs, UI Bugs/Anomalies, and Clio Storage Health into **one unified read-only Observability & Performance view** on Desktop and Mobile.
+   - **Strictly read-only**: zero mutation controls, zero config editing forms, zero telemetry recovery buttons inside the dashboard. AI owns all mutations via CLI/MCP; the GUI focuses on visualization and one-click **"Copy `/matrix:perf` diagnostic prompt"** clipboard handoff.
+   - **Operator access boundary**: all new overview and UI-anomaly routes are classified `RouteAuth::ProductOrAdminOperator` (matching `/api/metrics`, `/api/logs`, and `/api/observability/incidents`); non-operators see a clean read-only access notice with zero data leakage.
 
 4. **Phase 2 Quantitative Performance Gates (`docs/frontend-performance-budgets.md`)**
-   - Upgrade the Lab harness (`desktopPerfBrowserFixture.tsx` + `tools/desktop-perf-profile.ts`) with a 500-session profile, unprofiled verdict pass, `/proc/loadavg` + PSI noise detection, warm vs network `switch` cohorts, 4 new scenarios (`sidebar-nav`, `sidebar-menu`, `sidebar-drag`, `restore-deadlock`), and machine-readable `cowboy.desktop-perf-budget/v1` receipts.
-   - Add deterministic static AST ratchets (`tools/check-perf-antipatterns.ts`) and a contract-ID check (`web/src/frontendPerformanceContracts.test.ts` + `web/perf-waivers.json`) wired into `just check-compact`.
+   - Align the Lab harness (`desktopPerfBrowserFixture.tsx` + `tools/desktop-perf-profile.ts`) verbatim with `docs/frontend-performance-budgets.md` §3 (`SESSIONS = 500` with 120/80/80/220 distribution, all 6 existing + 4 Phase 2 scenarios = 10 total, `K >= 5` trials, unprofiled verdict pass, pre+post per-scenario `/proc/loadavg >= 4` + CPU PSI noise gate, warm vs network `switch` cohorts, `cowboy.desktop-perf-budget/v1` receipt).
+   - Add zero-new-dependency ESTree AST static anti-pattern ratchet (`tools/check-perf-antipatterns.ts` using locked `prettier/plugins/typescript.mjs` + `web/perf-waivers.json`) and active-test contract-ID audit (`tools/frontend-performance-contracts.test.ts` covering `PERF-CI-01..13`), wired into `just check-compact`.
 
 ---
 
@@ -40,250 +41,227 @@ This plan executes **Pillar 2** of Matrix's three-pillar meta workflow architect
 |---|---|---|
 | `Skill::slash_command()` (`src/cowboy_skills_catalog.rs`) | `format!("/matrix:{}", self.id)` | — |
 | `Skill::directory_entry()` & `Skill::load()` | `"slash_command": "/matrix:<id>"`, `"legacy_slash_commands": ["/cowboy:<id>"]` | — |
-| Composer expansion (`web/src/integration/cowboySkillExpansion.ts`) | Recognizes `/matrix:<id>` | Also accepts `/cowboy:<id>` identically |
+| Composer expansion (`web/src/integration/cowboySkillExpansion.ts`) | Recognizes `/matrix:<id>` | Accepts `/cowboy:<id>` identically |
 | `prepareUserPrompt` (`web/src/composer/slashCommandIntent.ts`) | Passes known `/matrix:<id>` unguarded | Passes known `/cowboy:<id>` unguarded; guards unknown `/matrix:*` and `/cowboy:*` |
 | `CowboyIntegrationSettings.tsx` | Displays `/matrix:<skill>` (with subtle note that `/cowboy:<skill>` aliases remain supported) | — |
 
-- `skill://<id>/SKILL.md`, `cowboy://skills/<id>/config`, and MCP tool names (`matrix_read`, `cowboy_read`, `matrix.skills.load`) remain 100% backwards-compatible.
-- `MAX_LOAD_BYTES = 14_336` continues to be enforced by unit tests for every built-in skill including `perf`.
+- `skill://<id>/SKILL.md`, `cowboy://skills/<id>/config`, and MCP tool/API surfaces remain 100% backwards-compatible.
+- Update `SkillId`, `SkillGroup`, `PerfSkillConfig`, and `SKILLS_SDK` in `components/server-runtime/src/agent_api.rs` (`SkillId` adds `"perf"`, `SkillGroup` adds `"perf"`).
+- Update unit tests in `src/cowboy_skills_catalog.rs` (`SKILLS.len() == 4`, `MAX_LOAD_BYTES = 14_336` verified for all 4 skills), `src/agent_mcp/skills/tests.rs` (if asserting count/slash commands), `web/src/integration/cowboySkills.test.ts`, and `web/src/composer/slashCommandIntent.test.ts`.
 
-### 2.2 Built-In `perf` Skill (`id = "perf"`, `config_group = "perf"`)
+### 2.2 Rollback-Safe Built-In `perf` Skill (`id = "perf"`, `config_group = "perf"`)
 
-- **Embedded body**: `src/cowboy_skills_catalog/perf/SKILL.md` (concise, `< 6 KiB` raw Markdown so encoded JSON response stays well under `14_336` bytes).
-- **Typed configuration (`PerfSkillConfig`)** in `components/store/src/store/preferences/skills.rs`:
-  ```rust
-  #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-  #[serde(deny_unknown_fields)]
-  pub struct PerfSkillConfig {
-      #[serde(default = "default_perf_window")]
-      pub default_window: String, // "1h" | "24h" | "7d" | "30d" (default "24h")
-      #[serde(default = "default_perf_surface")]
-      pub default_surface: String, // "all" | "desktop" | "mobile" (default "all")
-      #[serde(default = "default_true")]
-      pub include_lab_checks: bool, // default true
-  }
-  ```
-  - Wired into `SkillsPreferences` (`pub perf: Option<PerfSkillConfig>`), `defaults()`, `choices()`, `decode()`, `migrated()`, `config()`, `config_view()`, `persisted_values()`, `valid_patch()`, and `components/server-runtime/src/server/cowboy_skills.rs` (`directory()`).
-  - Existing persisted `skills` preference envelopes that only contain `review` and/or `delegation` continue to decode cleanly (`perf: None` -> defaults applied).
-- **`/matrix:perf` workflow encoded in `SKILL.md`**:
-  1. Load live config from `matrix.skills.load("perf")` (never guess defaults; user prompt always overrides config).
+- **Embedded body**: `src/cowboy_skills_catalog/perf/SKILL.md` (`< 6 KiB` raw Markdown so encoded `skills.load("perf")` stays well below `14_336` bytes).
+- **Zero-persistence rollback-safe config**:
+  - `perf` exposes a typed, immutable built-in configuration (`PerfSkillConfig`: `{ "default_window": "24h", "default_surface": "all", "include_lab_checks": true }`) without ever writing a `"perf"` key into the `"skills"` preference scope!
+  - In `components/store/src/store/preferences/skills.rs`:
+    - `SkillsPreferences::decode()` keeps the `"skills"` persisted envelope strictly `"review" | "delegation"`.
+    - `SkillsPreferences::migrated("perf")` returns `Some(true)`; `SkillsPreferences::config("perf")` returns `Some(json!(PerfSkillConfig::default()))`; `SkillsPreferences::config_view("perf")` returns `Some(...)` with `routing_source: "skills"`, `read_only: true`.
+    - `defaults()` includes `"perf": PerfSkillConfig::default()`; `valid_patch()` continues rejecting `"perf"` writes so no client can ever corrupt the `"skills"` DB row and break rollback to an earlier Controller (`components/store/src/store/preferences/skills.rs:340`).
+    - `components/server-runtime/src/server/cowboy_skills.rs` (`directory()`) includes `"perf"` in `migrated` (`true`) and `configs`, and `CowboyIntegrationSettings.tsx` renders `perf` in the skills catalog as a read-only built-in skill (no mutation form).
+- **`/matrix:perf` workflow encoded in `SKILL.md`** (using exact Matrix control-plane `{ query: { ... } }` envelope per `components/server-agent-api/src/server/agent_api/control/validation.rs:81-96`):
+  1. Call `matrix.skills.load("perf")` once; user prompt overrides always take precedence over defaults.
   2. Read live Clio-native signals via Matrix MCP:
-     - `matrix.control.read("diagnostics.observability_overview", { window })`
-     - `matrix.control.read("diagnostics.ui_anomalies", { window, domain?, code?, trace_id?, limit })`
-     - `matrix.control.read("diagnostics.incidents", {})` and `diagnostics.logs` when correlating backend/runtime faults.
+     - `matrix.control.read("diagnostics.observability_overview", { query: { window: "24h" } })`
+     - `matrix.control.read("diagnostics.ui_anomalies", { query: { window: "24h", limit: 30 } })` (with optional `domain`, `code`, `level`, `trace_id` inside `query`)
+     - `matrix.control.read("diagnostics.incidents", {})` and `matrix.control.read("diagnostics.logs", { query: { window: "24h", severity: "error" } })` when correlating backend/runtime faults.
   3. Evaluate against `docs/frontend-performance-budgets.md`:
-     - Respect statistical validity rules: require `samples >= 20` and `delivery_ratio >= 0.80` before treating a RUM p95 bucket as authoritative; explicitly distinguish `insufficient_samples`, `incomplete_coverage`, `truncated`, `warn`, and `breach`.
-  4. Reproduce in an isolated worktree (`just desktop-perf-profile` after verifying `/proc/loadavg` noise thresholds, or targeted unit/browser test).
+     - Treat RUM `p95_upper_ms` as actionable only when `coverage_status === "valid"` (`delivery_ratio >= 0.80`), `truncated === false`, and `sample_count >= 20`.
+     - Recognize exact closed `budget_status` values: `"pass" | "warn" | "breach" | "insufficient_samples" | "incomplete" | "observed"`.
+  4. Reproduce in an isolated worktree (`just desktop-perf-profile` honoring host-noise `loadavg < 4` gates, or targeted unit/browser tests).
   5. Implement root-cause fix + add a permanent `ci-count` regression lock (`PERF-CI-*`).
-  6. Verify with `nix develop -c env RUST_TEST_THREADS=4 just check-compact` (plus targeted before/after measurement), merge, and deploy.
+  6. Verify with `nix develop -c env RUST_TEST_THREADS=4 just check-compact`, verify before/after evidence, merge, and deploy.
 
 ---
 
-## 3. Track B — 100% Clio-Native Observability Backend & Matrix MCP
+## 3. Track B — Clio-Native Observability Backend, `main_thread_stall`, & Matrix MCP
 
-### 3.1 Closing the Last Victoria Gap: Local Clio Main-Thread Stall Histogram
+### 3.1 Cohesive `main_thread_stall` Instrument (Controller + Web + Docs + Fixture in W1-B)
 
-- **New local-only OTLP instrument** in `src/otlp.rs` & `src/otlp/controller/frontend_performance.rs`:
-  - Name: `cowboy.client.performance.main_thread_stall.duration` (unit `"s"`, explicit bounds `frontend_performance::BOUNDS`).
-  - Allowed milestones: `["boot", "active"]` (plus `"coverage"` when `point.count == 0`, matching all other frontend-performance instruments).
-  - Reuses `frontend_performance::sanitize()` identically (closed `platform`, `surface`, `engine` ∈ `["blink", "webkit", "gecko", "other"]`, `build`, monotonic delivery counters, hashed `page` for deduplication only).
-  - Routed automatically through `Request::local_only() == Ok(true)` into `/var/lib/matrix/frontend-performance` (`SqliteStore`, 30d / 16 MiB dual-cap auto-rotation) — never exported to VictoriaMetrics.
-- **Scope expansion (`telemetry.frontend_performance_scope`)**:
-  - Update `src/config/schema.rs` allowed values for `telemetry.frontend_performance_scope` from `["off", "desktop-blink"]` to `["off", "desktop-blink", "all"]`.
-  - Add `frontend_performance_scope_mode(&state.service_config)`:
-    - `"off"` → refuse pilot ingestion (`403`, unchanged)
-    - `"desktop-blink"` → enforce `allows_desktop_blink` (unchanged)
-    - `"all"` → admit any valid closed `(platform, surface, engine)` point sanitized by `frontend_performance::sanitize`
-  - Expose `"frontend_performance_scope"` (`"off" | "desktop-blink" | "all"`) and `"frontend_performance_capabilities": ["main_thread_stall_v1"]` in `/api/auth/status` (`components/server-auth/src/server/product_auth_api/login.rs`) so Web clients gate `main_thread_stall` emission on Controller support (strict Controller-before-Web skew safety per `docs/frontend-performance-budgets.md` §5.1).
-  - Legacy `cowboy.client.long_tasks` / `cowboy.client.long_task.duration` remain admitted by `src/otlp.rs` for backwards compatibility with older cached Web bundles during rollout.
+To satisfy `tools/frontend-performance-contract_test.ts` (`PERF-ST-04`) within Wave 1 with zero cross-wave breakage and full Controller-before-Web rollout safety:
 
-### 3.2 Shared Bounded Read & Aggregation Engine (`src/observability_overview.rs`)
+1. **Shared machine-readable thresholds (`contracts/frontend-performance-budgets.json`)**:
+   - Single JSON file holding production §4.2 Desktop Blink thresholds (`pass_p95_ms`, `warn_p95_ms`, `breach_p95_ms` per `(operation, milestone, source)`) and Lab §3.2 thresholds, embedded into Rust via `include_str!` and imported directly by TS tools/tests.
+2. **Controller OTLP admission (`src/otlp.rs` + `src/otlp/controller/frontend_performance.rs`)**:
+   - Register `pub const MAIN_THREAD_STALL_DURATION: &str = "cowboy.client.performance.main_thread_stall.duration";` inside `performance_milestones(...)` with milestones **`&["boot", "active", "end"]`** (satisfying `PerformanceMonitor`'s invariant that every completed sample emits `"end"` AND `frontend-performance-contract_test.ts:143`!).
+   - Automatically inherits `Request::local_only() == Ok(true)`, strict `frontend_performance::sanitize()`, `BOUNDS`, monotonic delivery counters, hashed `page`, and `allows_desktop_performance` (single metric, non-empty data points, required closed `engine`, `count <= 16`).
+   - Expose `"frontend_performance_capabilities": ["main_thread_stall_v1"]` in `/api/auth/status` (`components/server-auth/src/server/product_auth_api/login.rs`) alongside existing `"frontend_performance_scope": "off" | "desktop-blink"`.
+   - Keep `telemetry.frontend_performance_scope` closed (`["off", "desktop-blink"]`) — zero `service.toml` rollback incompatibility!
+3. **Web `PerformanceMonitor` + Capability-Gated Emission (owned by W1-B)**:
+   - Register `"main_thread_stall"` in `web/src/services/performanceMonitor.ts` (`metric: "cowboy.client.performance.main_thread_stall.duration"`, `milestones: { boot: "boot", active: "active" }`).
+   - Update `web/src/auth/authTypes.ts` to parse optional `frontend_performance_capabilities?: string[]`.
+   - In `web/src/observability.ts` (`installPerformanceObservers()`): when `frontend_performance_capabilities` includes `"main_thread_stall_v1"` AND pilot policy admits the session, record observed `longtask` / fallback stall durations via `PerformanceMonitor` (`main_thread_stall` with phase milestone `"boot"` during first 10s after `navigationStart` or `"active"` thereafter, ending with `"end"` at the measured stall duration). Keep legacy `reportClientMetric("long_task_*")` gated off when local Clio `main_thread_stall_v1` is active (preventing duplicate reporting while older Controllers still receive legacy signals).
+4. **Docs & Contract Fixture Parity (owned by W1-B)**:
+   - Add the `main_thread_stall` operation row to `docs/client-opentelemetry.md` referencing `desktop-viewport`.
+   - Exercise `main_thread_stall` in `web/src/desktopViewportBrowserConformance.tsx` so `tools/frontend-performance-contract_test.ts` passes 100% inside Wave 1!
+   - Update `.agents/skills/frontend-performance/SKILL.md` to query Matrix's Clio-native `diagnostics.observability_overview` / `diagnostics.ui_anomalies` instead of VictoriaMetrics.
 
-Add a single Rust module shared by HTTP handlers and MCP `agent_api/control.rs` so GUI and `/matrix:perf` always read the **exact same data and budget verdicts**:
+### 3.2 `SqliteStore` Concurrency & Non-Blocking Reads (`src/logs/storage.rs` & `append.rs`)
 
-#### A. Store Access & Health Handles
-- Pass read-only clone of `Option<crate::logs::SqliteStore>` (the `frontend-performance` store already opened in `components/server/src/server.rs`) and `ui_logs_dir: Option<PathBuf>` (exposed from `UiLogWriter`) + `logs_dir: PathBuf` into `AppState`.
-- Expose `UiLogWriter::dir(&self) -> Option<&Path>` and `UiLogWriter::policy(&self) -> &UiLogPolicy` plus `UiLogHealth::maintenance_runs()` / `maintenance_failures()`.
+Fix the write-drop hazard identified in design review:
+- Add `lock_shared(&self)` (`fs2::FileExt::try_lock_shared`, 200ms wait) in `src/logs/storage.rs` and use it in `SqliteStore::query_with_deadline(..., deadline: Duration)` (keeping existing `query(...)` delegating with `Duration::from_secs(5)`).
+- Exclusive `lock(create)` stays strictly on mutations (`append`, `configure`, `maintain`/rotation).
+- In `src/logs/storage/append.rs`, retry `Busy` up to 3 times with bounded short backoff (`50ms`–`150ms`) so brief concurrent read/rotation locks never drop acknowledged OTLP batches.
+- Expose read-only `SqliteStore::summary(&self) -> Result<StoreSummary>` returning `bytes_used`, `segment_count`, `policy`, `expired_records`, `capacity_evicted_segments`, and `maintained_ms`.
 
-#### B. Bounded Frontend Performance Aggregation (`frontend-performance` `SqliteStore`)
-- Reads records in `[now_ms - window_ms, now_ms]` from `SqliteStore` using `SqliteStore::query` with:
-  - Hard SQLite progress deadline `<= 2.0s`
-  - Hard page/record scan cap (`<= 64` pages × `128` rows = `8,192` histogram records per read); if hit, marks `performance.truncated = true` and appends `"scan_cap_reached"` to `performance.issues`.
-- Implements exact Rust parity with `tools/frontend-performance-report.ts` and `tools/frontend-performance-delivery.ts`:
-  - Tracks per-population `(platform, surface, engine, build)` delivery coverage (`begun`, `ended`, `dropped_active`, `dropped_buffer`, `sequence` gap detection, deduplication by `(page_hash, sequence)` — **never outputs `page` hashes or owner hashes in any response**).
-  - Aggregates histogram bucket counts strictly by closed group key `(operation, milestone, surface, engine, source)`.
-  - Computes exact histogram bucket upper-bound quantiles `p50_upper_ms`, `p95_upper_ms`, `p99_upper_ms`, `sample_count`, `delivery_ratio`.
-  - Computes compact time-bucketed trend points (`<= 24` buckets across the window: e.g. 5-min buckets for `1h`, hourly for `24h`, daily for `7d`/`30d`) with `(bucket_start_ms, sample_count, p95_upper_ms)` for inline SVG sparklines.
-  - Evaluates SLO status directly against `docs/frontend-performance-budgets.md` §3 thresholds:
-    - If `truncated` or `coverage_status == "incomplete"` (`delivery_ratio < 0.80`) → `budget_status = "incomplete"` (never green `pass`!).
-    - Else if `sample_count < 20` → `budget_status = "insufficient_samples"`.
-    - Else compare `p95_upper_ms` against canonical `pass` / `warn` / `breach` thresholds for the `(operation, milestone, surface, source)` tuple (for operations without a hard RUM threshold yet, emit `budget_status = "observed"`).
-- **Privacy / Aggregate-Only Invariant**: Response structs contain ONLY closed enum dimensions, bucketed counts/quantiles, and sanitized build tags (`/^cowboy-v[0-9]{1,16}$/` or `"unknown"`). Raw `page` hashes, client IDs, and owner IDs are stripped during aggregation and never serialized.
+### 3.3 Shared Bounded Read & Aggregation Engine (`src/observability_overview.rs`)
 
-#### C. Bounded UI Anomalies & Bugs Reader (`src/ui_logs.rs` read module)
-- Reads Clio `LogFs` segments in `<data_dir>/ui-logs/` (`active.jsonl` plus rotated `*.jsonl` and `*.jsonl.zst` files, ordered newest-first by filename/mtime, skipping files older than `now_ms - window_ms`).
-- **Strict bounds**:
-  - Wall-clock deadline: `1.5s`
-  - Max decompressed bytes scanned: `32 MiB`
-  - Max lines scanned: `50,000`
-  - Max returned recent anomaly rows: `limit.clamp(1, 100)` (default `40` in overview, `50` in drill-down)
-  - If any cap stops scanning early, sets `truncated: true` and surfaces the exact cap reason (`"time_budget"` | `"byte_budget"` | `"line_budget"`).
-- **Principal isolation**:
-  - In `product_auth_enabled` mode, computes `expected_owner = owner_short_hash(&principal)` and filters `ui-logs` records strictly to `record.fields.owner_hash == expected_owner` (matching how `UiLogWriter::submit` writes `owner_hash`!).
-  - In local single-user mode (`!product_auth_enabled`), includes local records.
-- **Anomaly classification**:
-  - Selects events where `level ∈ {"warn", "error"}` OR `code` contains `.anomaly.` OR `code ∈ {"transcript.viewport_restore.timeout", "transcript.viewport_restore.offset_fallback", "device_challenge_failed", "websocket_device_proof_failed"}`.
-  - Derives closed `domain` from `code` prefix (`transcript`, `richtext`, `draft`, `queue`, `delivery`, `network`, `other`).
-  - Produces:
-    1. `by_code`: top `<= 32` grouped counts (`code`, `domain`, `level`, `count`, `last_seen_ms`, `surfaces`).
-    2. `recent`: bounded sanitized rows (`ts_ms`, `level`, `domain`, `code`, `surface`, `platform`, `build`, `trace_id`, `msg` truncated `<= 160` bytes — never raw prompt/code text).
-  - Also merges `store.runtime_incidents(200)` (filtered to window & principal scope where applicable) and `diagnostic_logs` warning/error counts in the window into the overview `bugs_summary`.
+Single Rust module used by both HTTP routes and MCP `agent_api/control.rs`, backed by read-only handles on `AppState` (`components/server-runtime/src/server/state.rs` + wired in `components/server/src/server.rs`): `frontend_performance_store: Option<crate::logs::SqliteStore>`, `logs_dir: PathBuf`, `ui_logs` (`dir()` / `policy()` / `health()`), and `observability_cache: Arc<ObservabilityOverviewCache>`.
 
-#### D. Clio Storage & Runtime Health Summary
-- Reports read-only storage & auto-rotation telemetry for all local Clio/SQLite stores:
-  - `frontend_performance`: `available`, `bytes_used`, `max_bytes`, `retain_seconds`, `segment_count`, `expired_records`, `capacity_evicted_segments`, `accepted`, `refused`, `errors`.
-  - `ui_logs`: `available`, `bytes_used`, `max_bytes`, `retain_seconds`, `segment_count`, `accepted_events`, `dropped_batches`, `write_failures`, `maintenance_runs`, `maintenance_failures`.
-  - `controller_logs`: `available`, `bytes_used`, `max_bytes`, `retain_seconds`, `segment_count`, `capacity_evicted_segments`.
-  - `database`: `db_bytes`, `events_rows`, `sessions_live`, `sessions_deleted`, `daemon_rss_bytes`, `cgroup_memory_bytes`.
-  - `pilot`: `enabled`, `scope` (`"off" | "desktop-blink" | "all"`).
+#### A. Unified Closed Request & Response Schema
+- **Window enum (unified across overview, ui-anomalies, PerfSkillConfig, and GUI)**: `"1h" | "24h" | "7d"` (default `"24h"`).
+- **Closed status vocabularies**:
+  - `coverage_status`: `"valid" | "incomplete" | "no_data"`
+  - `budget_status`: `"pass" | "warn" | "breach" | "insufficient_samples" | "incomplete" | "observed"`
+- **Closed `ui-logs` enums (matching `src/ui_logs.rs:454-480` verbatim)**:
+  - `level`: `"warning" | "error" | "critical"`
+  - `domain`: `"transcript" | "richtext" | "draft" | "queue" | "delivery" | "network"`
 
-#### E. Single-Flight 10-Second Cache & Concurrency Protection
-- `ObservabilityOverviewCache` stored on `AppState`:
-  - Keyed by `(principal_scope_hash, window_key)` (bounded LRU max 16 entries, TTL `10s`).
-  - Uses per-key in-flight coalescing (`tokio::sync::watch` or `Arc<tokio::sync::Mutex<...>>` + `spawn_blocking` for SQLite/zstd disk I/O so Tokio async worker threads are NEVER blocked!).
-  - Supports `?refresh=1` only as a rate-limited cache bypass (at most once per `3s` per key) so clicking Refresh in the GUI feels responsive while preventing I/O storms.
-  - Cancelled/errored reads are never cached.
+#### B. Per-(Operation × UTC Day) Frontend Performance Aggregation
+- Scans `frontend-performance` `SqliteStore` **per `(operation, UTC day)`** (up to `8,192` records per operation-day, matching `tools/frontend-performance-report.ts:14-16,325-333`, with `1.5s` per-query SQLite deadline via `query_with_deadline` inside `tokio::task::spawn_blocking`).
+- **Immutable past-day cache**: Finalized UTC days (`day_end_ms < current_utc_day_start_ms`) are cached in an in-memory bounded LRU (`<= 64` entries) so `7d` queries scan only today's active UTC day plus cached past days — never exhausting a global scan cap and never dropping early trend buckets!
+- **Exact grouping & delivery coverage parity** with `tools/frontend-performance-report.ts`:
+  - Groups strictly by closed `(operation, milestone, platform, surface, engine, build, source, outcome)`.
+  - Deduplicates per `(page_hash, sequence)` and computes population delivery coverage `(platform, surface, engine, build)` internally — **never serializes `page`, `owner`, or raw client IDs**.
+  - Evaluates SLO `budget_status` strictly on **`outcome == "completed"`** and Desktop Blink population against `contracts/frontend-performance-budgets.json` (§4.2 thresholds); other outcomes/populations emit `budget_status = "observed"`.
+  - Computes compact trend points (`<= 12` buckets across the window: `[bucket_start_ms, sample_count, p95_upper_ms]`) returned only when `include_trends=true` (GUI passes `include_trends=true`; default/MCP omits trend arrays to stay well under `<= 10 KiB` inline!).
+  - Adds a **golden parity test** comparing Rust `observability_overview` output against `tools/frontend-performance-report.ts` on identical fixture data.
 
-### 3.3 Exact HTTP & Matrix MCP Surface + Coverage Registration
+#### C. Bounded UI Anomalies Reader (`src/ui_logs.rs`)
+- Reads `<data_dir>/ui-logs/`:
+  - Plain NDJSON (`active.jsonl`, `active.prev.jsonl`, uncompressed `seg-*.jsonl`): read directly in Rust via `BufReader<File>` (newest-first).
+  - Compressed `seg-*.jsonl.zst`: stream-decompressed via bounded `zstd -dc -- <path>` (`Stdio::piped()`, hard `32 MiB` byte cap, hard `1.5s` deadline, `child.kill()` + `child.wait()` on cap/deadline; if `zstd` is unavailable, skips `.zst` files cleanly and sets `truncated: true`, `issues: ["zstd_unavailable"]`).
+- **Strict fail-closed owner scoping**:
+  - Reads `fields.owner` (NOT `fields.owner_hash` — matching `src/ui_logs.rs:555`!).
+  - When `product_auth_enabled` is true and the caller is a `ProductOperator` (non-Admin), strictly requires `record.fields.owner == owner_short_hash(&principal)` and **skips any record missing `fields.owner`**. `AdminOperator` may read across owners.
+- **Honest retention reporting** (accounting for degraded `active.jsonl` + `active.prev.jsonl` layout):
+  - Tracks `oldest_record_ms: Option<i64>` across inspected segments, `degraded_layout: bool` (`active.prev.jsonl` exists), and `retention_limited: bool` (`degraded_layout || oldest_record_ms.is_some_and(|t| t > window_start_ms)`).
+  - Selects anomaly records where `level ∈ {"warning", "error", "critical"}` OR `code` contains `.anomaly.` OR `code ∈ {"transcript.viewport_restore.timeout", "transcript.viewport_restore.offset_fallback"}`.
+  - Derives closed `domain` strictly from the 6 admitted prefixes (`transcript`, `richtext`, `draft`, `queue`, `delivery`, `network`).
+  - Caps: wall-clock `1.5s`, decompressed bytes `32 MiB`, lines `50,000`; sets `truncated: true` + explicit reason if any cap triggers.
 
-| HTTP Route (`components/server-runtime/src/server/observability_api.rs`) | Matrix MCP Operation (`components/server-runtime/src/agent_api/control.rs`) | Query / Arguments | Read-Only |
-|---|---|---|---|
-| `GET /api/observability/overview` | `diagnostics.observability_overview` | `{ window?: "1h" \| "24h" \| "7d" \| "30d", surface?: "all" \| "desktop" \| "mobile", engine?: "all" \| "blink" \| "webkit" \| "gecko" \| "other", refresh?: boolean }` | Yes |
-| `GET /api/observability/ui-anomalies` | `diagnostics.ui_anomalies` | `{ window?: "1h" \| "24h" \| "7d", domain?: string, code?: string, trace_id?: string, level?: "warn" \| "error", limit?: number }` | Yes |
+#### D. Clio Storage & Runtime Health + Unfiltered Single-Flight Cache
+- Reports actual measured `bytes_used`, `segment_count`, `policy`, `degraded_layout`, `oldest_record_ms`, and health counters (`accepted`, `refused`, `dropped`, `errors`, `evictions`, `maintenance_runs`, `maintenance_failures`) for `frontend-performance`, `ui-logs`, `controller-logs`, plus DB/RSS/cgroup memory and read-only `pilot` status (`enabled`, `scope`).
+- **Cache key correctness**: `ObservabilityOverviewCache` (TTL `10s`, bounded LRU `<= 16` entries, single-flight coalescing via `spawn_blocking`, rate-limited `refresh=true` at most once per `3s`, errors never cached) caches the **unfiltered** aggregate keyed by `(principal_scope_key, window)` and applies `surface`/`engine` filtering **after** cache lookup so changing filters never returns stale mismatched rows!
+
+### 3.4 HTTP Routes, Authorization (`ProductOrAdminOperator`), & Matrix MCP Parity
+
+| HTTP Route (`components/server-routes/src/lib.rs`) | Auth Policy (`http_policy.rs`) | Matrix MCP Operation (`agent_api/control.rs`) | Query Parameters (`input.query`) | Payload Cap |
+|---|---|---|---|---|
+| `GET /api/observability/overview` | `RouteAuth::ProductOrAdminOperator` | `diagnostics.observability_overview` | `{ window?: "1h"\|"24h"\|"7d", surface?: "all"\|"desktop"\|"mobile", engine?: "all"\|"blink"\|"webkit"\|"gecko"\|"other", include_trends?: boolean, refresh?: boolean }` | `<= 24` SLO rows, `<= 20` anomaly code rollups, `<= 10` recent incidents (`<= 10 KiB` without trends) |
+| `GET /api/observability/ui-anomalies` | `RouteAuth::ProductOrAdminOperator` | `diagnostics.ui_anomalies` | `{ window?: "1h"\|"24h"\|"7d", domain?: "transcript"\|"richtext"\|"draft"\|"queue"\|"delivery"\|"network", code?: string, level?: "warning"\|"error"\|"critical", trace_id?: string, limit?: 1..=50 }` | Default `limit=30`, max `50` (`<= 12 KiB`) |
 
 - Both HTTP routes return `Cache-Control: no-store`.
-- Both routes and MCP operations MUST be registered in `contracts/agent-api-coverage.json` (`product_api_and_commands_must_be_covered_or_have_an_owned_exception` gate) and documented in `matrix_read({ help: "diagnostics" })` / control help strings.
-- MCP responses respect `<= 16 KiB` inline budget: `diagnostics.observability_overview` caps `recent_anomalies` to `<= 15` items and `slos` to active closed groups (`<= 48` rows); `diagnostics.ui_anomalies` defaults `limit` to `30` (clamped `1..=100`).
+- Register both in `components/server-auth/src/server/http_policy.rs` (same arm as `/api/metrics`, `/api/logs`, `/api/observability/incidents`) with explicit unit tests verifying Viewer/Member gets `403` and ProductOperator/AdminOperator gets `200`.
+- Register both in `components/server-runtime/src/agent_api/control.rs`, `components/server-agent-api/src/server/agent_api/control.rs` (+ `control_tests.rs`), and `contracts/agent-api-coverage.json`.
 
 ---
 
 ## 4. Track C — Unified Strictly Read-Only Observability, Performance & Bugs GUI
 
-### 4.1 Design Principles & Non-Mutation Contract
-- **Strictly read-only**: Zero config forms, zero toggles, zero reset/clear/recovery buttons, zero POST/PUT/PATCH/DELETE calls from `web/src/observability/`.
-- **AI Handoff (Clipboard Only)**: Each breaching/warn SLO row and each anomaly/incident row includes a lightweight **"Copy `/matrix:perf`"** button that copies a structured, self-contained diagnostic prompt to the clipboard, e.g.:
-  ```text
-  /matrix:perf Investigate session.switch (milestone=end, surface=desktop, engine=blink, window=24h): p95_upper=300ms (budget <=200ms), samples=42, coverage=97%. Start with diagnostics.observability_overview and diagnostics.ui_anomalies.
-  ```
-  or for an anomaly:
-  ```text
-  /matrix:perf Investigate UI anomaly transcript.viewport_restore.timeout (domain=transcript, surface=desktop, build=cowboy-v..., trace_id=s:sess-...). Start with diagnostics.ui_anomalies({ trace_id: "s:sess-..." }).
-  ```
-- **Zero-overhead when closed**: No background polling; fetches `GET /api/observability/overview` only when the user opens Observability & Performance (and refetches on explicit Refresh or window/filter change).
-- **Zero new dependencies**: Built strictly with existing `web/src/ui/primitives` (`Text`, `Action`, `Notice`, `Stack`, `StatusGlyph`, `useUiTokens`), `UI_RADIUS`/`UI_TYPE`/`UI_WEIGHT`, and lightweight inline SVG sparklines (`role="img"` with accessible `aria-label`, honoring `prefers-reduced-motion`).
+### 4.1 Layered Architecture & Non-Mutation Contract
+- **Strict 4-layer UI boundaries (`tools/check-ui-boundaries.ts`)**:
+  - Layer 0 pure HTTP: `web/src/api/observabilityApi.ts` (zero React, zero `@mui/*`, zero `store` imports).
+  - Layer 2 controller hook: `web/src/observability/useObservabilityDashboard.ts` (`.ts` file calling Layer 0 API, managing window/filter/tab state, handling `403` operator-only state cleanly, zero background polling when closed).
+  - Layer 3 pure React views (`.tsx` files in `web/src/observability/`): receive props / call Layer 2 hook only; zero `fetch(`, zero direct `api/*` or `store/*` imports.
+- **Strictly read-only**: Zero mutation forms, zero toggles, zero recovery/clear buttons, zero POST/PUT/PATCH/DELETE calls.
+- **Clipboard-Only AI Handoff**: Every breaching/warn SLO row and every anomaly/incident row includes a **"Copy `/matrix:perf`"** button copying a self-contained prompt referencing the exact MCP `{ query: { ... } }` parameters:
+  - SLO handoff: `/matrix:perf Investigate session.switch (milestone=end, surface=desktop, engine=blink, build=cowboy-v..., window=24h): p95_upper=300ms, samples=42, coverage=97%. Read diagnostics.observability_overview({ query: { window: "24h" } }).`
+  - Anomaly handoff: `/matrix:perf Investigate UI anomaly transcript.viewport_restore.timeout (domain=transcript, surface=desktop, build=cowboy-v..., trace_id=s:sess-...). Read diagnostics.ui_anomalies({ query: { window: "24h", trace_id: "s:sess-..." } }).`
 
-### 4.2 Unified 4-Tab Information Architecture (`web/src/observability/`)
+### 4.2 Unified 4-Tab Read-Only Surface (`web/src/observability/`)
 
-Create `web/src/observability/`:
-- `observabilityApi.ts` — typed client & response parser for `/api/observability/overview` and `/api/observability/ui-anomalies`, plus prompt builder `buildPerfHandoffPrompt()`.
-- `ObservabilityDashboard.tsx` — unified responsive shell (`compact?: boolean` for Mobile, desktop-dense layout for Desktop) with header bar (window selector `1h` / `24h` / `7d` / `30d`, explicit Refresh button, `truncated` / `cached_at` indicator) and 4 read-only sub-views:
-  1. **Performance (`PerformanceSloPanel.tsx`)**:
-     - Summary KPI strip (Active Pilot Scope pill, Passing SLOs, Warn/Breach count, Main-Thread Stall p95).
-     - Filter pills: Surface (`All`, `Desktop`, `Mobile`), Engine (`All`, `Blink`, `WebKit`, `Gecko`).
-     - SLO table: Operation / Milestone, Surface & Engine, Samples, Delivery Coverage %, p50 / p95 / p99 upper bounds, Budget target, Status badge (`Pass` / `Warn` / `Breach` / `Incomplete` / `Insufficient` / `Observed`), inline SVG trend sparkline, **"Copy `/matrix:perf`"** action.
-     - Explicit banner when `truncated === true` or `pilot.enabled === false` (never renders misleading green status!).
-  2. **Bugs & Anomalies (`BugsAnomaliesPanel.tsx`)**:
-     - Grouped anomaly summary chips by code/domain (`viewport_restore`, `scroll`, `delivery`, `richtext`, `draft`, `queue`, `network`, `runtime_incident`).
-     - Domain & severity filter controls (client-side + server drill-down via `/api/observability/ui-anomalies`).
-     - Bounded recent anomaly feed (`<= 40` rows) showing timestamp, severity pill, code, surface/build, trace ID badge, redacted summary, and **"Copy `/matrix:perf`"** action.
-     - Runtime incidents list (from `overview.incidents` / `/api/observability/incidents`) integrated in the same feed with clear source badge (`ui-log` vs `incident`).
-  3. **Diagnostic Logs (`UsageLogs`)**:
-     - Embeds existing read-only `UsageLogs` component (keeps all existing filter, detail expansion, and copy capabilities intact).
-  4. **Storage & Health (`ClioStorageHealthPanel.tsx`)**:
-     - Read-only Clio capacity meters (`CapacityMeter` / `MetricFacts`) for `frontend-performance` (16 MiB cap, 30d), `ui-logs` (64 MiB zstd cap, 14d), `controller-logs`, `matrix.sqlite3` DB + daemon RSS/cgroup memory, and Client IDB/localStorage (`ClientStorageInfoSection`).
-     - Read-only Pilot & Telemetry status card showing active scope, accepted/dropped/evicted counters, and a clear note: *"Observability settings and remediation are managed by AI via `/matrix:perf` and Matrix CLI/MCP."*
+1. **Performance (`PerformanceSloPanel.tsx`)**:
+   - Summary KPI strip (Pilot scope pill, Passing SLOs, Warn/Breach count, Main-Thread Stall p95).
+   - Surface (`All`/`Desktop`/`Mobile`) & Engine (`All`/`Blink`/`WebKit`/`Gecko`) filter pills + Window (`1h`/`24h`/`7d`) selector + explicit Refresh.
+   - SLO table showing Operation/Milestone, Population (`surface`/`engine`/`build`), Samples, Delivery Coverage %, p50/p95/p99 upper bounds, Budget target, Status badge (`Pass`/`Warn`/`Breach`/`Insufficient`/`Incomplete`/`Observed`), lightweight inline SVG sparkline (`role="img"`, honoring `prefers-reduced-motion`), and **"Copy `/matrix:perf`"**.
+   - Explicit notice when `truncated === true`, `pilot.enabled === false`, or HTTP `403` (operator-only empty state).
+2. **Bugs & Anomalies (`BugsAnomaliesPanel.tsx`)**:
+   - Domain chips matching the exact 6 backend domains (`transcript`, `richtext`, `draft`, `queue`, `delivery`, `network`) plus `incidents` tab/badge for `runtime_incidents`.
+   - Severity filter (`All` / `warning` / `error` / `critical`), retention-coverage banner when `retention_limited === true` showing `oldest_record_ms`.
+   - Bounded recent list (`<= 50` rows) with timestamp, severity badge, domain/code, surface/build, trace ID badge, redacted summary, and **"Copy `/matrix:perf`"**.
+3. **Diagnostic Logs (`UsageLogs`)**:
+   - Embeds existing read-only `UsageLogs` viewer cleanly inside the same surface.
+4. **Storage & Health (`ClioStorageHealthPanel.tsx`)**:
+   - Read-only capacity & rotation cards displaying **actual measured** bytes, segment counts, `oldest_record_ms`, degraded-layout indicator (`active.prev.jsonl`), and eviction/drop/error counters for `frontend-performance`, `ui-logs`, `controller-logs`, `matrix.sqlite3` DB + daemon RSS/cgroup, and `ClientStorageInfoSection`.
+   - Read-only Pilot & Telemetry status card with note: *"Observability settings and remediation are managed by AI via `/matrix:perf` and Matrix CLI/MCP."*
 
-### 4.3 Navigation Integration (Desktop & Mobile)
-
-- **Desktop Cockpit v4 Settings (`web/src/desktop/controlCenterTabs.ts`, `DesktopSettingsCenter.tsx`, `OperationalSections.tsx`, `UsageQuotasSection.tsx`, `settingsSearch.ts`)**:
-  - Add dedicated top-level section **"Observability & Performance"** in `SETTINGS_V4_SECTIONS` (between `"Usage & Quotas"` and `"Account, Security & Diagnostics"`).
-  - Route legacy `ControlCenterTab` `"logs"` straight to `"Observability & Performance"` (opening the Logs sub-view by default when entered via `"logs"`, and Performance sub-view by default otherwise).
-  - Keep `UsageQuotasSection` focused on accounts, quota meters, and credits (remove duplicate inline `UsageLogs` card from Usage & Quotas so Logs lives in one canonical place).
-  - Keep `AccountDiagnostics` (`Section8Account`, `Experiments`, `SessionMaintenancePanel`, `TelemetryBindingPanel`, `CodeBuffer*`) intact so existing operator recovery & telemetry binding unit/browser tests remain 100% green while everyday observability/metrics/logs/perf/bugs live cleanly in the unified read-only **"Observability & Performance"** section!
+### 4.3 Desktop & Mobile Navigation Integration
+- **Desktop Settings v4 (`web/src/desktop/controlCenterTabs.ts`, `DesktopSettingsCenter.tsx`, `OperationalSections.tsx`, `UsageQuotasSection.tsx`, `settingsSearch.ts`)**:
+  - Add top-level section **"Observability & Performance"** in `SETTINGS_V4_SECTIONS` (between `"Usage & Quotas"` and `"Account, Security & Diagnostics"`).
+  - Route legacy `ControlCenterTab` `"logs"` straight to `"Observability & Performance"` (initial sub-tab `"logs"`).
+  - Remove duplicate inline `UsageLogs` card from `UsageQuotasSection` so Logs lives in one canonical read-only dashboard.
+  - Keep `AccountDiagnostics` (`Section8Account`, `Experiments`, `SessionMaintenancePanel`, `TelemetryBindingPanel`, `CodeBuffer*`) untouched so existing operator recovery & telemetry binding unit/browser tests remain 100% green.
 - **Mobile Settings (`web/src/settings/MobileSettingsRoutesView.tsx`, `DesktopSettingsPrimitives.tsx`, `MobileSettingsNavigation.tsx`)**:
-  - Add `"observability"` route (`title="Observability & Performance"`, `description="Clio performance SLOs, UI anomalies, logs, and storage"`) rendering `<ObservabilityDashboard compact />`.
-  - Keep existing `"logs"` route ID valid (rendering `<ObservabilityDashboard compact initialTab="logs" />`) so deep links and existing mobile navigation tests remain backwards-compatible.
-- **Client Main-Thread Stall Emission (`web/src/observability.ts`, `web/src/mainThreadStalls.ts`, `web/src/services/performanceMonitor.ts`, `web/src/auth/authTypes.ts`)**:
-  - Update `authTypes.ts` and `frontendPerformancePolicy.ts` to recognize `frontend_performance_scope: "off" | "desktop-blink" | "all"` and `frontend_performance_capabilities?: string[]`.
-  - When Controller advertises `"main_thread_stall_v1"` AND pilot policy allows the current surface/engine, record `longtask` / fallback stall durations into `PerformanceMonitor` as `main_thread_stall` with milestone `"boot"` (first 10s after navigation start) or `"active"` (thereafter), reusing the existing zero-overhead buffered OTLP histogram pipeline (`cowboy.client.performance.main_thread_stall.duration`).
+  - Add `"observability"` route rendering `<ObservabilityDashboard compact />`.
+  - Keep legacy `"logs"` route ID valid (rendering `<ObservabilityDashboard compact initialTab="logs" />`).
 
 ---
 
 ## 5. Track D — Phase 2 Automated Performance Gates (`docs/frontend-performance-budgets.md`)
 
-1. **500-Session Perf Fixture (`web/src/desktopPerfBrowserFixture.tsx`)**:
-   - Preserve `?sessions=250` as default so existing A/B comparisons remain apples-to-apples; support `?sessions=500` (and `?transcriptRows=200`) for budget verification.
-   - Add deterministic fixture hooks for 4 new scenarios: `sidebar-nav` (30 rapid `j`/`k` keystrokes), `sidebar-menu` (open/close context menus across 10 rows), `sidebar-drag` (pointer move across 15 rows in reorder mode), and `restore-deadlock` (unreachable oldest-edge anchor restore verifying bounded `<= 1,500ms` mask dismissal).
-2. **Two-Pass Noise-Aware Lab Harness (`tools/desktop-perf-profile.ts`)**:
-   - **Pass 1 (unprofiled)**: runs all 10 scenarios (`switch-warm`, `switch-network`, `stream`, `scroll`, `scroll-follow`, `new-from`, `sidebar-nav`, `sidebar-menu`, `sidebar-drag`, `restore-deadlock`) with V8 CPU profiler OFF — authoritative source for budget verdicts.
-   - **Pass 2 (CPU profiled, optional `--profile`)**: collects V8 hotspots for attribution without contaminating Pass 1 timings.
-   - **Host-noise gate**: reads `/proc/loadavg` and `/proc/pressure/cpu` before and after Pass 1; if `loadavg1m > 0.75 * os.cpus().length` or CPU PSI `some avg10 > 5.0`, emits `verdict: "invalid"` with `noise_reason` instead of a bogus pass/fail.
-   - Emits `cowboy.desktop-perf-budget/v1` JSON receipt (`schema`, `verdict`, `host_noise`, `sessions`, `scenarios[]` with `p50_ms`, `p95_ms`, `max_long_task_ms`, `budget_ms`, `status`).
-3. **Static AST Ratchet (`tools/check-perf-antipatterns.ts` + `web/perf-waivers.json`)**:
-   - Uses the repository's existing TypeScript Compiler API (`typescript` already installed in `web/node_modules`) — zero new dependencies!
-   - **`PERF-ST-01`**: Flags DOM layout-forcing property/method reads (`getBoundingClientRect`, `getClientRects`, `offsetTop`, `offsetHeight`, `offsetWidth`, `scrollHeight`, `scrollWidth`, `clientHeight`, `clientWidth`, `getComputedStyle`) inside `.sort(...)` or `.toSorted(...)` callbacks in `web/src/**` (excluding `*.test.ts*` and explicit waivers).
-   - **`PERF-ST-02`**: Tracks `height`/`max-height` CSS transitions and MUI `<Collapse>` usages in `web/src/**` against a non-increasing baseline in `web/perf-waivers.json` (any new unwaived occurrence fails CI; removing occurrences requires ratcheting the baseline down or passes with a note).
-   - **`web/perf-waivers.json`**: Schema-validated list of grandfathered/justified waivers (`id`, `rule`, `file`, `reason`, `expires_on`).
-4. **Contract-ID Regression Audit (`web/src/frontendPerformanceContracts.test.ts`)**:
-   - **`PERF-ST-03`**: Parses all `PERF-CI-*` IDs declared in `docs/frontend-performance-budgets.md` and verifies each ID appears in at least one active `*.test.ts*` file under `web/src/`, preventing silent deletion of `ci-count` regression locks.
-5. **`justfile` Integration**:
-   - Add `perf-antipattern-check` recipe (`bun tools/check-perf-antipatterns.ts`) and wire it into `just structure-check` / `just check-compact`.
+1. **500-Session Fixture & Exact 10-Scenario Parity (`web/src/desktopPerfBrowserFixture.tsx`, `tools/desktop-perf-profile.ts`)**:
+   - Preserve `?sessions=250` default for A/B backwards compatibility; add `?sessions=500` with exact **120 / 80 / 80 / 220 unfoldered** multi-folder distribution (`docs/frontend-performance-budgets.md` §3.1).
+   - Keep **all 6 existing scenarios** (`idle`, `churn`, `stream`, `switch`, `type`, `new-from`) AND add the **4 Phase 2 scenarios** (`sidebar-nav`, `sidebar-menu`, `sidebar-drag`, `restore-deadlock`) = **10 total scenarios**.
+   - Split `switch` into pre-warmed (`memory`/`replica`) cohort and network cohort (net of synthetic `delay(30)`), capturing `PerformanceMonitor` `shell` & `first_screen` marks.
+   - Run **Pass 1 unprofiled** (`K >= 5` trials per scenario, configurable `--trials`, default 5) for authoritative budget verdicts, and optional **Pass 2 CPU-profiled** (`--profile`) for V8 hotspot attribution only.
+   - Sample `/proc/loadavg` and `/proc/pressure/cpu` **before AND after every scenario**; if `loadavg1m >= 4.0` or CPU PSI `some avg10 > 5.0` on any scenario, mark receipt `verdict: "invalid"` with exact per-scenario noise telemetry (never bogus `pass`/`fail`!).
+   - Emit `cowboy.desktop-perf-budget/v1` JSON receipt containing `schema`, `revision_sha`, `sessions`, `trials_per_scenario`, `verdict`, `host_noise` (per-scenario pre+post), `scenarios[]` (raw trial arrays + medians/p95s), and per-`PERF-LAB-01..10` verdicts sourced from `contracts/frontend-performance-budgets.json`.
+2. **Zero-Dep ESTree Static Anti-Pattern Ratchet (`tools/check-perf-antipatterns.ts` + `web/perf-waivers.json`)**:
+   - Uses locked `prettier/plugins/typescript.mjs` (`ts.parsers.typescript.parse(...)`, zero new dependencies, verified in Bun) across **all of `web/src/`** (excluding `*.test.ts*`):
+   - **`PERF-ST-01` (baseline `0`, zero waivers)**: Flags ALL 15 layout-forcing APIs from `docs/frontend-performance-budgets.md:146` (`getBoundingClientRect`, `getClientRects`, `getComputedStyle`, `offsetTop`, `offsetLeft`, `offsetWidth`, `offsetHeight`, `offsetParent`, `clientWidth`, `clientHeight`, `scrollTop`, `scrollHeight`, `innerText`, `focus`, `scrollIntoView`) inside `.sort()` / `.toSorted()` callbacks **and same-file named comparator helper functions**.
+   - **`PERF-ST-02` (non-increasing baseline)**: Flags CSS `transition`/`transitionProperty` animating `height`/`max-height` and MUI `<Collapse>` usage against `web/perf-waivers.json` using the exact normative waiver schema `{ rule_id, scope, reason, owner, expires }` (`docs/frontend-performance-budgets.md:242-244`), rejecting expired waivers or any new unwaived occurrence.
+3. **Contract-ID Audit (`tools/frontend-performance-contracts.test.ts` — `PERF-ST-03`)**:
+   - Placed in `tools/` (alongside `tools/frontend-performance-contract_test.ts`) so `cowboy-web-check` (`flake.nix` `web-test-src`) never fails trying to read `docs/` outside `web/`.
+   - Parses every `PERF-CI-*` ID from `docs/frontend-performance-budgets.md` §2.1–§2.2, verifies each ID appears in an **active (non-`test.skip`, non-`test.todo`) test title** in its listed enforcing `*.test.ts*` file(s), and **rejects orphan `PERF-CI-*` IDs** in test titles that are not in the spec!
+   - W1-D updates `docs/frontend-performance-budgets.md` (`PERF-CI-02` test path, `PERF-ST-03` test path, `PERF-PROD-05` Clio `main_thread_stall` alignment) and tags the exact active test titles in the enforcing `*.test.ts` files with `[PERF-CI-01]`..`[PERF-CI-13]` so Wave 1 `check-compact` passes green on day 1!
+4. **`justfile` Wiring**:
+   - Add `perf-antipattern-check` (`bun tools/check-perf-antipatterns.ts`) and include `tools/frontend-performance-contracts.test.ts` in `just check-compact` / tool tests.
 
 ---
 
-## 6. Execution Plan & Orthogonal Delegation Waves
+## 6. Execution Plan & Strictly Disjoint Delegation Waves
 
-All tasks are designed with **strictly disjoint file ownership** so Wave 1 runs in parallel via `sessions.delegate` (`codex/sol-6-2-medium`, or `sol-6-2-max` for Track B's Rust+OTLP+SQLite+zstd backend) with zero merge conflicts.
+Every file below belongs to **at most one task in Wave 1** (verified disjoint).
 
 ### Wave 1 (3 Parallel Sol Executors — Base = Latest `origin/main`)
 
-| Task | Executor Preset | Owned Paths (Strict) | Key Verification |
+| Task | Executor Preset | Strictly Owned Paths | Verification |
 |---|---|---|---|
-| **W1-A: `/matrix:*` Prefix & `/matrix:perf` Skill** | `codex/sol-6-2-medium` | `src/cowboy_skills_catalog.rs`, `src/cowboy_skills_catalog/perf/SKILL.md`, `components/store/src/store/preferences/skills.rs`, `components/server-runtime/src/server/cowboy_skills.rs`, `web/src/integration/cowboySkillExpansion.ts`, `web/src/integration/CowboyIntegrationSettings.tsx`, `web/src/composer/slashCommandIntent.ts`, and their direct unit tests | `cargo test` for skills/preferences/mcp + `just typecheck` + `just test-web` (skills + slashCommandIntent tests) |
-| **W1-B: Clio-Native Observability Backend & MCP** | `codex/sol-6-2-max` | `src/otlp.rs`, `src/otlp/controller/frontend_performance.rs`, `src/config/schema.rs`, `src/ui_logs.rs`, `src/observability.rs`, `src/observability_overview.rs` (new), `components/server/src/server.rs`, `components/server-runtime/src/server/observability_api.rs`, `components/server-runtime/src/server/routes.rs`, `components/server-runtime/src/agent_api/control.rs`, `components/server-auth/src/server/product_auth_api/login.rs`, `contracts/agent-api-coverage.json` | `cargo test` for otlp/ui_logs/observability_overview/agent_api_coverage + `just check-compact` |
-| **W1-D: Phase 2 Perf Gates & 500-Session Harness** | `codex/sol-6-2-medium` | `web/src/desktopPerfBrowserFixture.tsx`, `tools/desktop-perf-profile.ts`, `tools/check-perf-antipatterns.ts` (new), `web/perf-waivers.json` (new), `web/src/frontendPerformanceContracts.test.ts` (new), `justfile` | `bun tools/check-perf-antipatterns.ts`, `just typecheck`, `just structure-check`, `just test-web`, live `desktop-perf-profile` run verifying `cowboy.desktop-perf-budget/v1` receipt |
+| **W1-A: `/matrix:*` Prefix & `/matrix:perf` Skill** | `codex/sol-6-2-medium` | `src/cowboy_skills_catalog.rs`, `src/cowboy_skills_catalog/perf/SKILL.md` (new), `src/agent_mcp/skills/tests.rs`, `components/store/src/store/preferences/skills.rs`, `components/server-runtime/src/server/cowboy_skills.rs`, `components/server-runtime/src/agent_api.rs`, `web/src/integration/cowboySkillExpansion.ts`, `web/src/integration/CowboyIntegrationSettings.tsx`, `web/src/integration/cowboySkills.test.ts`, `web/src/composer/slashCommandIntent.ts`, `web/src/composer/slashCommandIntent.test.ts` | `cargo test` (skills/preferences/mcp), `just typecheck`, `just structure-check`, `just test-web` (skills + slashCommandIntent + integration) |
+| **W1-B: Clio-Native Observability Backend, `main_thread_stall`, & MCP** | `codex/sol-6-2-max` | `contracts/frontend-performance-budgets.json` (new), `contracts/agent-api-coverage.json`, `src/otlp.rs`, `src/otlp/controller/frontend_performance.rs`, `src/ui_logs.rs`, `src/logs/storage.rs`, `src/logs/storage/append.rs`, `src/observability.rs`, `src/observability_overview.rs` (new), `components/server/src/server.rs`, `components/server-routes/src/lib.rs`, `components/server-runtime/src/server/state.rs`, `components/server-runtime/src/server/observability_api.rs`, `components/server-runtime/src/agent_api/control.rs`, `components/server-agent-api/src/server/agent_api/control.rs`, `components/server-agent-api/src/server/agent_api/control_tests.rs`, `components/server-auth/src/server/http_policy.rs`, `components/server-auth/src/server/product_auth_api/login.rs`, `web/src/services/performanceMonitor.ts`, `web/src/observability.ts`, `web/src/mainThreadStalls.ts`, `web/src/auth/authTypes.ts`, `web/src/desktopViewportBrowserConformance.tsx`, `tools/frontend-performance-contract_test.ts`, `docs/client-opentelemetry.md`, `.agents/skills/frontend-performance/SKILL.md` | `cargo test` (otlp, ui_logs, logs::storage, observability_overview, http_policy, agent_api coverage, golden parity), `bun test tools/frontend-performance-contract_test.ts`, `just check-compact` |
+| **W1-D: Phase 2 Perf Gates, AST Ratchet, & 500-Session Harness** | `codex/sol-6-2-medium` | `web/src/desktopPerfBrowserFixture.tsx`, `tools/desktop-perf-profile.ts`, `tools/check-perf-antipatterns.ts` (new), `web/perf-waivers.json` (new), `tools/frontend-performance-contracts.test.ts` (new), `justfile`, `docs/frontend-performance-budgets.md`, and `[PERF-CI-01..13]` test-title tags only in the §2.1–§2.2 enforcing test files (`web/src/sessionTree.test.ts`, `web/src/sessions/SessionListRows.test.ts`, `web/src/ui/primitives/ContextDock.test.ts`, `web/src/ui/tooltip/LayerTTooltip.test.ts`, `web/src/desktop/tiling/DesktopCockpitShell.test.ts`, `web/src/desktop/attention/useDesktopAttentionController.test.ts`, `web/src/SessionDestinationTree.test.ts`, `web/src/SessionContextPicker.test.ts`, `web/src/desktop/commands/desktopCommandHelpers.test.ts`, `web/src/desktop/commands/desktopSurfaceKeydown.test.ts`, `web/src/desktop/commands/desktopKeyOwnership.test.ts`, `web/src/desktop/desktopLayerFocusStore.test.ts`, `web/src/transcript/useTranscriptAnchorEffects.test.ts`, `web/src/transcriptScrollPerf.test.ts`, `web/src/MermaidDiagram.test.ts`, `web/src/transcriptSessionCache.test.ts`, `web/src/replica.test.ts`, `web/src/deliveryPolicy.test.ts`) | `bun tools/check-perf-antipatterns.ts`, `bun test tools/frontend-performance-contracts.test.ts`, `just typecheck`, `just structure-check`, `just test-web`, live `desktop-perf-profile` run verifying `cowboy.desktop-perf-budget/v1` receipt |
 
 **Wave 1 Integration Gate**:
-- Cherry-pick/merge W1-A, W1-B, W1-D sequentially into integration worktree on top of fresh `origin/main`.
+- Integrate W1-A, W1-B, W1-D cleanly onto fresh `origin/main` (note: W1-D can read `contracts/frontend-performance-budgets.json` if present or share defaults, and after Wave 1 merge wire exact shared JSON constants if needed).
 - Run full `nix develop -c env RUST_TEST_THREADS=4 just check-compact` (must exit 0).
 
 ### Wave 2 (1 Sol Executor — Base = Integrated Wave 1 Commit)
 
-| Task | Executor Preset | Owned Paths (Strict) | Key Verification |
+| Task | Executor Preset | Strictly Owned Paths | Verification |
 |---|---|---|---|
-| **W2-C: Unified Read-Only Observability GUI & Client Stall Emission** | `codex/sol-6-2-max` | `web/src/observability/**` (new), `web/src/auth/authTypes.ts`, `web/src/frontendPerformancePolicy.ts`, `web/src/observability.ts`, `web/src/mainThreadStalls.ts`, `web/src/services/performanceMonitor.ts`, `web/src/desktop/controlCenterTabs.ts`, `web/src/settings/v4/DesktopSettingsCenter.tsx`, `web/src/settings/v4/OperationalSections.tsx`, `web/src/settings/v4/UsageQuotasSection.tsx`, `web/src/settings/v4/settingsSearch.ts`, `web/src/settings/MobileSettingsRoutesView.tsx`, `web/src/settings/DesktopSettingsPrimitives.tsx`, `web/src/MobileSettingsNavigation.tsx`, plus unit & browser conformance tests | `just typecheck`, `just structure-check`, `(cd web && bun run lint)`, `just test-web`, `just build-web`, live Chromium verification in both Light & Dark themes (Desktop + Mobile viewports) confirming zero console errors, zero mutation buttons, working SLO/Anomalies/Logs/Storage tabs, and working `/matrix:perf` clipboard handoff |
+| **W2-C: Unified Read-Only Observability, Performance & Bugs GUI** | `codex/sol-6-2-max` | `web/src/api/observabilityApi.ts` (new), `web/src/observability/**` (new), `web/src/desktop/controlCenterTabs.ts`, `web/src/settings/v4/DesktopSettingsCenter.tsx`, `web/src/settings/v4/OperationalSections.tsx`, `web/src/settings/v4/UsageQuotasSection.tsx`, `web/src/settings/v4/settingsSearch.ts`, `web/src/settings/MobileSettingsRoutesView.tsx`, `web/src/settings/DesktopSettingsPrimitives.tsx`, `web/src/MobileSettingsNavigation.tsx`, plus unit & browser conformance tests | `just typecheck`, `just structure-check`, `(cd web && bun run lint)`, `just test-web`, `just build-web`, live Chromium verification in Light & Dark themes (Desktop + Mobile viewports) verifying zero console errors, zero mutation buttons, `403` empty state, working 4 tabs, and `/matrix:perf` clipboard handoff |
 
 ---
 
 ## 7. Rollout & Verification Sequence (Controller-Before-Web)
 
-Because W1-B adds new Controller HTTP routes, MCP operations, `main_thread_stall` OTLP admission, and `frontend_performance_scope: "all"`, deployment MUST follow strict **Controller-first** ordering:
-
-1. Final integration on fresh `origin/main`, run full `nix develop -c env RUST_TEST_THREADS=4 just check-compact` (exit 0) + `just build-web`, and push `origin/main`.
-2. Verify zero active delegated sessions or managed reviews before restarting Controller.
+1. Integrate Wave 2 onto fresh `origin/main`, run full `nix develop -c env RUST_TEST_THREADS=4 just check-compact` (exit 0) + `just build-web`, and push `origin/main`.
+2. Confirm zero active delegated sessions or managed reviews before restarting Controller.
 3. Build `nix build .#cowboy-controller-release`, run `cowboy serve --check-startup-admission` against live `/var/lib/matrix/matrix.sqlite3` and rollback target.
-4. Activate `cowboy-controller-release`; wait for `matrix.service` `active/running`, `http://127.0.0.1:3333/healthz == ok`, receipt `outcome == succeeded`, and smoke-check:
-   - `GET /api/observability/overview?window=24h` (authenticated) returns valid Clio-native JSON.
-   - `matrix.skills.load("perf")` returns `/matrix:perf` with valid digest and config.
-   - `matrix.control.read("diagnostics.observability_overview", { window: "24h" })` returns matching aggregate JSON.
-5. Build and activate `cowboy-web-release`; wait for `hawk-matrix-web-activate.service` completion, verify `/var/lib/hawk-component-deployments/cowboy-web/current.json` (`outcome: succeeded`, `published: true`), `/version` hash update, and `/sw.js`.
-6. Optionally switch Hawk's live `telemetry.frontend_performance_scope` from `"desktop-blink"` to `"all"` via `configuration.service_set` (live reload, zero restart) so Mobile + WebKit/Gecko telemetry begins flowing immediately into `/var/lib/matrix/frontend-performance`.
+4. Activate `cowboy-controller-release`; verify `matrix.service` `active/running`, `http://127.0.0.1:3333/healthz == ok`, receipt `outcome == succeeded`, and smoke-check:
+   - `GET /api/observability/overview?window=24h` (authenticated Operator) returns valid Clio-native JSON; unauthenticated / non-operator returns `401`/`403`.
+   - `matrix.skills.load("perf")` returns `/matrix:perf` with valid digest and read-only config.
+   - `matrix.control.read("diagnostics.observability_overview", { query: { window: "24h" } })` returns matching aggregate JSON (`<= 16 KiB`).
+5. Build and activate `cowboy-web-release`; verify `/var/lib/hawk-component-deployments/cowboy-web/current.json` (`outcome: succeeded`, `published: true`), `/version` hash update, `/sw.js`, and live Desktop + Mobile Observability & Performance UI in Light & Dark themes.
+6. **Hawk pilot scope stays on already-approved `desktop-blink`**: zero `service.toml` mutation and 100% safe rollback. Any future expansion (`desktop-webkit`, `mobile-webkit`) requires its own device/A/B overhead receipt and explicit pre-rollback `cowboy config check --scope service` verification.
+7. **Machine-side MCP discovery note**: Controller + Web rollout immediately activates `/matrix:perf` via Composer slash expansion, `matrix.skills.load("perf")`, `matrix.skills.config("perf")`, and `Settings → Matrix Integration`. Native Machine-side `skills/list` / `prompts/list` / `resources/read skill://perf/...` discovery updates automatically on the next `cowboy-workers` / Machine component rollout.
 
 ---
 
 ## 8. Non-Blocking Follow-Up: Fleet-Wide Victoria Retirement
 
-Once Matrix is 100% Clio-native under this plan, Matrix itself has **zero runtime dependency on VictoriaMetrics or VictoriaLogs**. Retiring Hawk's host-level `victoriametrics.service` and `victorialogs.service` for other NixOS daemons (Argus, Stormbird, Vector/journald) is a separate Columbus infrastructure follow-up requiring:
-1. Auditing remaining Hawk consumers (`machines/hawk/nixos/` Vector sinks, Prometheus scrape targets, Argus/Stormbird dashboards).
-2. Adding lightweight time-bucketed metric rollup (`clio metrics --step`) to Clio CLI if host-level Prometheus scrape dashboards need multi-day step aggregation.
-3. Migrating Vector's journald sink to Clio `LogFs` or retaining journald+Clio directly before disabling Victoria units in NixOS.
+Under this plan, Matrix's frontend performance SLOs (`PERF-PROD-01..05`), UI bug/anomaly triage, and `/matrix:perf` workflows are **Clio-native with zero Victoria dependency**. Retiring Hawk's host-level `victoriametrics.service` and `victorialogs.service` remains a separate Columbus infrastructure follow-up requiring:
+1. Adding a visible-session-hours denominator to Clio frontend-performance reporting if per-hour stall rates (beyond `p95` duration + active sample counts) are needed for fleet-wide SLA rollups.
+2. Auditing and migrating non-Matrix Hawk consumers (Argus, Stormbird, Vector/journald, legacy pre-rollout browser bundles emitting `long_tasks`).
+3. Adding lightweight time-bucketed metric rollup (`clio metrics --step`) to Clio CLI if host-level systemd/exporter scrape dashboards need multi-day step aggregation.
