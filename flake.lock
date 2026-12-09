@@ -629,6 +629,52 @@
         ]
       },
       "locked": {
+        "lastModified": 1796175192,
+        "narHash": "sha256-d8qIKGkIP8anX4Dxs6Gl52vVsl+sMqxdC0MPa89nKrs=",
+        "owner": "dravengarden",
+        "repo": "blitz-mcp",
+        "rev": "393a8d0acea7a865b2d2771277d3f4e36acbc302",
+        "type": "github"
+      },
+      "original": {
+        "owner": "dravengarden",
+        "repo": "blitz-mcp",
+        "rev": "393a8d0acea7a865b2d2771277d3f4e36acbc302",
+        "type": "github"
+      }
+    },
+    "blitz-mcp_26": {
+      "inputs": {
+        "nixpkgs": [
+          "cowboy-workers",
+          "cowboy-workers",
+          "cowboy-workers",
+          "cowboy-workers",
+          "cowboy-workers",
+          "cowboy-workers",
+          "cowboy-workers",
+          "cowboy-workers",
+          "cowboy-workers",
+          "cowboy-workers",
+          "cowboy-workers",
+          "cowboy-workers",
+          "cowboy-workers",
+          "cowboy-workers",
+          "cowboy-workers",
+          "cowboy-workers",
+          "cowboy-workers",
+          "cowboy-workers",
+          "cowboy-workers",
+          "cowboy-workers",
+          "cowboy-workers",
+          "cowboy-workers",
+          "cowboy-workers",
+          "cowboy-workers",
+          "cowboy-workers",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
         "lastModified": 1796137034,
         "narHash": "sha256-t7X7g4FUEeateHVhu6jPOSrcZN0+kj8/ap4VUl7LfSY=",
         "owner": "dravengarden",
@@ -811,17 +857,17 @@
         ]
       },
       "locked": {
-        "lastModified": 1796175192,
-        "narHash": "sha256-d8qIKGkIP8anX4Dxs6Gl52vVsl+sMqxdC0MPa89nKrs=",
+        "lastModified": 1796621050,
+        "narHash": "sha256-lf6H5Re5AAqVcyAeUtSOVxc8Va57JVpz4VDPC9v9Srg=",
         "owner": "dravengarden",
         "repo": "blitz-mcp",
-        "rev": "393a8d0acea7a865b2d2771277d3f4e36acbc302",
+        "rev": "09a6b08d5f2859eabc66e355703757f11b1cfe04",
         "type": "github"
       },
       "original": {
         "owner": "dravengarden",
         "repo": "blitz-mcp",
-        "rev": "393a8d0acea7a865b2d2771277d3f4e36acbc302",
+        "rev": "09a6b08d5f2859eabc66e355703757f11b1cfe04",
         "type": "github"
       }
     },
@@ -829,21 +875,21 @@
       "inputs": {
         "blitz-mcp": "blitz-mcp_2",
         "cowboy-workers": "cowboy-workers_2",
-        "crane": "crane_34",
-        "nixpkgs": "nixpkgs_73",
-        "rust-overlay": "rust-overlay_73"
+        "crane": "crane_35",
+        "nixpkgs": "nixpkgs_74",
+        "rust-overlay": "rust-overlay_74"
       },
       "locked": {
-        "lastModified": 1796786596,
-        "narHash": "sha256-jR5e3A3FFvMPw8BoXFXsD1npI9JZ1IFHJskh4v6m6nE=",
+        "lastModified": 1796791596,
+        "narHash": "sha256-G6LA7Dxi7gKJt1HIy2+EjZt+x3YD2gZvVoJZ9L00UJo=",
         "ref": "refs/heads/main",
-        "rev": "96b7569561dfa5f978c975c884a63def40a19348",
-        "revCount": 8350,
+        "rev": "fc0f6d8006d8414e9f0a7fb3197cdb92e48d119a",
+        "revCount": 8360,
         "type": "git",
         "url": "ssh://git@github.com/dravengarden/matrix.git"
       },
       "original": {
-        "rev": "96b7569561dfa5f978c975c884a63def40a19348",
+        "rev": "fc0f6d8006d8414e9f0a7fb3197cdb92e48d119a",
         "type": "git",
         "url": "ssh://git@github.com/dravengarden/matrix.git"
       }
@@ -852,6 +898,29 @@
       "inputs": {
         "blitz-mcp": "blitz-mcp_11",
         "cowboy-workers": "cowboy-workers_11",
+        "crane": "crane_26",
+        "nixpkgs": "nixpkgs_65",
+        "rust-overlay": "rust-overlay_65"
+      },
+      "locked": {
+        "lastModified": 1796566433,
+        "narHash": "sha256-5gppFW4qluEE8qJdfTISIVvtlKbzlb1MrV3fgEzPHQU=",
+        "ref": "refs/heads/main",
+        "rev": "9b7bdcc2cdbd3edea1c2dfb5a46596c473e98331",
+        "revCount": 7929,
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      },
+      "original": {
+        "rev": "9b7bdcc2cdbd3edea1c2dfb5a46596c473e98331",
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      }
+    },
+    "cowboy-workers_11": {
+      "inputs": {
+        "blitz-mcp": "blitz-mcp_12",
+        "cowboy-workers": "cowboy-workers_12",
         "crane": "crane_25",
         "nixpkgs": "nixpkgs_64",
         "rust-overlay": "rust-overlay_64"
@@ -871,10 +940,10 @@
         "url": "ssh://git@github.com/dravengarden/cowboy.git"
       }
     },
-    "cowboy-workers_11": {
+    "cowboy-workers_12": {
       "inputs": {
-        "blitz-mcp": "blitz-mcp_12",
-        "cowboy-workers": "cowboy-workers_12",
+        "blitz-mcp": "blitz-mcp_13",
+        "cowboy-workers": "cowboy-workers_13",
         "crane": "crane_24",
         "nixpkgs": "nixpkgs_63",
         "rust-overlay": "rust-overlay_63"
@@ -894,10 +963,10 @@
         "url": "ssh://git@github.com/dravengarden/cowboy.git"
       }
     },
-    "cowboy-workers_12": {
+    "cowboy-workers_13": {
       "inputs": {
-        "blitz-mcp": "blitz-mcp_13",
-        "cowboy-workers": "cowboy-workers_13",
+        "blitz-mcp": "blitz-mcp_14",
+        "cowboy-workers": "cowboy-workers_14",
         "crane": "crane_23",
         "nixpkgs": "nixpkgs_62",
         "rust-overlay": "rust-overlay_62"
@@ -917,10 +986,10 @@
         "url": "ssh://git@github.com/dravengarden/cowboy.git"
       }
     },
-    "cowboy-workers_13": {
+    "cowboy-workers_14": {
       "inputs": {
-        "blitz-mcp": "blitz-mcp_14",
-        "cowboy-workers": "cowboy-workers_14",
+        "blitz-mcp": "blitz-mcp_15",
+        "cowboy-workers": "cowboy-workers_15",
         "crane": "crane_22",
         "nixpkgs": "nixpkgs_61",
         "rust-overlay": "rust-overlay_61"
@@ -940,10 +1009,10 @@
         "url": "ssh://git@github.com/dravengarden/cowboy.git"
       }
     },
-    "cowboy-workers_14": {
+    "cowboy-workers_15": {
       "inputs": {
-        "blitz-mcp": "blitz-mcp_15",
-        "cowboy-workers": "cowboy-workers_15",
+        "blitz-mcp": "blitz-mcp_16",
+        "cowboy-workers": "cowboy-workers_16",
         "crane": "crane_21",
         "nixpkgs": "nixpkgs_60",
         "rust-overlay": "rust-overlay_60"
@@ -963,10 +1032,10 @@
         "url": "ssh://git@github.com/dravengarden/cowboy.git"
       }
     },
-    "cowboy-workers_15": {
+    "cowboy-workers_16": {
       "inputs": {
-        "blitz-mcp": "blitz-mcp_16",
-        "cowboy-workers": "cowboy-workers_16",
+        "blitz-mcp": "blitz-mcp_17",
+        "cowboy-workers": "cowboy-workers_17",
         "crane": "crane_20",
         "nixpkgs": "nixpkgs_59",
         "rust-overlay": "rust-overlay_59"
@@ -986,10 +1055,10 @@
         "url": "ssh://git@github.com/dravengarden/cowboy.git"
       }
     },
-    "cowboy-workers_16": {
+    "cowboy-workers_17": {
       "inputs": {
-        "blitz-mcp": "blitz-mcp_17",
-        "cowboy-workers": "cowboy-workers_17",
+        "blitz-mcp": "blitz-mcp_18",
+        "cowboy-workers": "cowboy-workers_18",
         "crane": "crane_19",
         "nixpkgs": "nixpkgs_58",
         "rust-overlay": "rust-overlay_58"
@@ -1009,10 +1078,10 @@
         "url": "ssh://git@github.com/dravengarden/cowboy.git"
       }
     },
-    "cowboy-workers_17": {
+    "cowboy-workers_18": {
       "inputs": {
-        "blitz-mcp": "blitz-mcp_18",
-        "cowboy-workers": "cowboy-workers_18",
+        "blitz-mcp": "blitz-mcp_19",
+        "cowboy-workers": "cowboy-workers_19",
         "crane": "crane_18",
         "nixpkgs": "nixpkgs_57",
         "rust-overlay": "rust-overlay_57"
@@ -1032,10 +1101,10 @@
         "url": "ssh://git@github.com/dravengarden/cowboy.git"
       }
     },
-    "cowboy-workers_18": {
+    "cowboy-workers_19": {
       "inputs": {
-        "blitz-mcp": "blitz-mcp_19",
-        "cowboy-workers": "cowboy-workers_19",
+        "blitz-mcp": "blitz-mcp_20",
+        "cowboy-workers": "cowboy-workers_20",
         "crane": "crane_17",
         "nixpkgs": "nixpkgs_56",
         "rust-overlay": "rust-overlay_56"
@@ -1055,10 +1124,33 @@
         "url": "ssh://git@github.com/dravengarden/cowboy.git"
       }
     },
-    "cowboy-workers_19": {
+    "cowboy-workers_2": {
       "inputs": {
-        "blitz-mcp": "blitz-mcp_20",
-        "cowboy-workers": "cowboy-workers_20",
+        "blitz-mcp": "blitz-mcp_3",
+        "cowboy-workers": "cowboy-workers_3",
+        "crane": "crane_34",
+        "nixpkgs": "nixpkgs_73",
+        "rust-overlay": "rust-overlay_73"
+      },
+      "locked": {
+        "lastModified": 1796786596,
+        "narHash": "sha256-jR5e3A3FFvMPw8BoXFXsD1npI9JZ1IFHJskh4v6m6nE=",
+        "ref": "refs/heads/main",
+        "rev": "96b7569561dfa5f978c975c884a63def40a19348",
+        "revCount": 8350,
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/matrix.git"
+      },
+      "original": {
+        "rev": "96b7569561dfa5f978c975c884a63def40a19348",
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/matrix.git"
+      }
+    },
+    "cowboy-workers_20": {
+      "inputs": {
+        "blitz-mcp": "blitz-mcp_21",
+        "cowboy-workers": "cowboy-workers_21",
         "crane": "crane_16",
         "nixpkgs": "nixpkgs_55",
         "rust-overlay": "rust-overlay_55"
@@ -1078,33 +1170,10 @@
         "url": "ssh://git@github.com/dravengarden/cowboy.git"
       }
     },
-    "cowboy-workers_2": {
+    "cowboy-workers_21": {
       "inputs": {
-        "blitz-mcp": "blitz-mcp_3",
-        "cowboy-workers": "cowboy-workers_3",
-        "crane": "crane_33",
-        "nixpkgs": "nixpkgs_72",
-        "rust-overlay": "rust-overlay_72"
-      },
-      "locked": {
-        "lastModified": 1796766935,
-        "narHash": "sha256-DRG47nPXdsqHTJx7uuhXoTPMqQvVOZmtgUhbQovfitY=",
-        "ref": "refs/heads/main",
-        "rev": "429a3c27ef8cd6c41df45d51bc82e2621cd44068",
-        "revCount": 8338,
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/matrix.git"
-      },
-      "original": {
-        "rev": "429a3c27ef8cd6c41df45d51bc82e2621cd44068",
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/matrix.git"
-      }
-    },
-    "cowboy-workers_20": {
-      "inputs": {
-        "blitz-mcp": "blitz-mcp_21",
-        "cowboy-workers": "cowboy-workers_21",
+        "blitz-mcp": "blitz-mcp_22",
+        "cowboy-workers": "cowboy-workers_22",
         "crane": "crane_15",
         "nixpkgs": "nixpkgs_54",
         "rust-overlay": "rust-overlay_54"
@@ -1124,10 +1193,10 @@
         "url": "ssh://git@github.com/dravengarden/cowboy.git"
       }
     },
-    "cowboy-workers_21": {
+    "cowboy-workers_22": {
       "inputs": {
-        "blitz-mcp": "blitz-mcp_22",
-        "cowboy-workers": "cowboy-workers_22",
+        "blitz-mcp": "blitz-mcp_23",
+        "cowboy-workers": "cowboy-workers_23",
         "crane": "crane_14",
         "nixpkgs": "nixpkgs_53",
         "rust-overlay": "rust-overlay_53"
@@ -1147,10 +1216,10 @@
         "url": "ssh://git@github.com/dravengarden/cowboy.git"
       }
     },
-    "cowboy-workers_22": {
+    "cowboy-workers_23": {
       "inputs": {
-        "blitz-mcp": "blitz-mcp_23",
-        "cowboy-workers": "cowboy-workers_23",
+        "blitz-mcp": "blitz-mcp_24",
+        "cowboy-workers": "cowboy-workers_24",
         "crane": "crane_13",
         "nixpkgs": "nixpkgs_52",
         "rust-overlay": "rust-overlay_52"
@@ -1170,10 +1239,10 @@
         "url": "ssh://git@github.com/dravengarden/cowboy.git"
       }
     },
-    "cowboy-workers_23": {
+    "cowboy-workers_24": {
       "inputs": {
-        "blitz-mcp": "blitz-mcp_24",
-        "cowboy-workers": "cowboy-workers_24",
+        "blitz-mcp": "blitz-mcp_25",
+        "cowboy-workers": "cowboy-workers_25",
         "crane": "crane_12",
         "nixpkgs": "nixpkgs_51",
         "rust-overlay": "rust-overlay_51"
@@ -1193,10 +1262,10 @@
         "url": "ssh://git@github.com/dravengarden/cowboy.git"
       }
     },
-    "cowboy-workers_24": {
+    "cowboy-workers_25": {
       "inputs": {
-        "blitz-mcp": "blitz-mcp_25",
-        "cowboy-workers": "cowboy-workers_25",
+        "blitz-mcp": "blitz-mcp_26",
+        "cowboy-workers": "cowboy-workers_26",
         "crane": "crane_11",
         "nixpkgs": "nixpkgs_50",
         "rust-overlay": "rust-overlay_50"
@@ -1216,9 +1285,9 @@
         "url": "ssh://git@github.com/dravengarden/cowboy.git"
       }
     },
-    "cowboy-workers_25": {
+    "cowboy-workers_26": {
       "inputs": {
-        "cowboy-workers": "cowboy-workers_26",
+        "cowboy-workers": "cowboy-workers_27",
         "crane": "crane_10",
         "nixpkgs": "nixpkgs_49",
         "rust-overlay": "rust-overlay_49"
@@ -1238,9 +1307,9 @@
         "url": "ssh://git@github.com/dravengarden/cowboy.git"
       }
     },
-    "cowboy-workers_26": {
+    "cowboy-workers_27": {
       "inputs": {
-        "cowboy-workers": "cowboy-workers_27",
+        "cowboy-workers": "cowboy-workers_28",
         "crane": "crane_9",
         "nixpkgs": "nixpkgs_48",
         "rust-overlay": "rust-overlay_48"
@@ -1260,9 +1329,9 @@
         "url": "ssh://git@github.com/dravengarden/cowboy.git"
       }
     },
-    "cowboy-workers_27": {
+    "cowboy-workers_28": {
       "inputs": {
-        "cowboy-workers": "cowboy-workers_28",
+        "cowboy-workers": "cowboy-workers_29",
         "crane": "crane_8",
         "nixpkgs": "nixpkgs_47",
         "rust-overlay": "rust-overlay_47"
@@ -1282,9 +1351,9 @@
         "url": "ssh://git@github.com/dravengarden/cowboy.git"
       }
     },
-    "cowboy-workers_28": {
+    "cowboy-workers_29": {
       "inputs": {
-        "cowboy-workers": "cowboy-workers_29",
+        "cowboy-workers": "cowboy-workers_30",
         "crane": "crane_7",
         "nixpkgs": "nixpkgs_46",
         "rust-overlay": "rust-overlay_46"
@@ -1304,9 +1373,32 @@
         "url": "ssh://git@github.com/dravengarden/cowboy.git"
       }
     },
-    "cowboy-workers_29": {
+    "cowboy-workers_3": {
       "inputs": {
-        "cowboy-workers": "cowboy-workers_30",
+        "blitz-mcp": "blitz-mcp_4",
+        "cowboy-workers": "cowboy-workers_4",
+        "crane": "crane_33",
+        "nixpkgs": "nixpkgs_72",
+        "rust-overlay": "rust-overlay_72"
+      },
+      "locked": {
+        "lastModified": 1796766935,
+        "narHash": "sha256-DRG47nPXdsqHTJx7uuhXoTPMqQvVOZmtgUhbQovfitY=",
+        "ref": "refs/heads/main",
+        "rev": "429a3c27ef8cd6c41df45d51bc82e2621cd44068",
+        "revCount": 8338,
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/matrix.git"
+      },
+      "original": {
+        "rev": "429a3c27ef8cd6c41df45d51bc82e2621cd44068",
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/matrix.git"
+      }
+    },
+    "cowboy-workers_30": {
+      "inputs": {
+        "cowboy-workers": "cowboy-workers_31",
         "crane": "crane_6",
         "nixpkgs": "nixpkgs_45",
         "rust-overlay": "rust-overlay_45"
@@ -1326,32 +1418,9 @@
         "url": "ssh://git@github.com/dravengarden/cowboy.git"
       }
     },
-    "cowboy-workers_3": {
+    "cowboy-workers_31": {
       "inputs": {
-        "blitz-mcp": "blitz-mcp_4",
-        "cowboy-workers": "cowboy-workers_4",
-        "crane": "crane_32",
-        "nixpkgs": "nixpkgs_71",
-        "rust-overlay": "rust-overlay_71"
-      },
-      "locked": {
-        "lastModified": 1796735289,
-        "narHash": "sha256-92+8mpgKLV8kE79ilqQnm6cPKurFjGXnhZ25Gz7qI94=",
-        "ref": "refs/heads/main",
-        "rev": "aaaf66621dc9bdcd03e33784fb574b7481e55216",
-        "revCount": 8318,
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/matrix.git"
-      },
-      "original": {
-        "rev": "aaaf66621dc9bdcd03e33784fb574b7481e55216",
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/matrix.git"
-      }
-    },
-    "cowboy-workers_30": {
-      "inputs": {
-        "cowboy-workers": "cowboy-workers_31",
+        "cowboy-workers": "cowboy-workers_32",
         "crane": "crane_5",
         "nixpkgs": "nixpkgs_44",
         "rust-overlay": "rust-overlay_44"
@@ -1371,9 +1440,9 @@
         "url": "ssh://git@github.com/dravengarden/cowboy.git"
       }
     },
-    "cowboy-workers_31": {
+    "cowboy-workers_32": {
       "inputs": {
-        "cowboy-workers": "cowboy-workers_32",
+        "cowboy-workers": "cowboy-workers_33",
         "crane": "crane_4",
         "nixpkgs": "nixpkgs_43",
         "rust-overlay": "rust-overlay_43"
@@ -1393,9 +1462,9 @@
         "url": "ssh://git@github.com/dravengarden/cowboy.git"
       }
     },
-    "cowboy-workers_32": {
+    "cowboy-workers_33": {
       "inputs": {
-        "cowboy-workers": "cowboy-workers_33",
+        "cowboy-workers": "cowboy-workers_34",
         "crane": "crane_3",
         "nixpkgs": "nixpkgs_42",
         "rust-overlay": "rust-overlay_42"
@@ -1415,9 +1484,9 @@
         "url": "ssh://git@github.com/dravengarden/cowboy.git"
       }
     },
-    "cowboy-workers_33": {
+    "cowboy-workers_34": {
       "inputs": {
-        "cowboy-workers": "cowboy-workers_34",
+        "cowboy-workers": "cowboy-workers_35",
         "crane": "crane_2",
         "nixpkgs": "nixpkgs_41",
         "rust-overlay": "rust-overlay_41"
@@ -1437,9 +1506,9 @@
         "url": "ssh://git@github.com/dravengarden/cowboy.git"
       }
     },
-    "cowboy-workers_34": {
+    "cowboy-workers_35": {
       "inputs": {
-        "cowboy-workers": "cowboy-workers_35",
+        "cowboy-workers": "cowboy-workers_36",
         "crane": "crane",
         "nixpkgs": "nixpkgs_40",
         "rust-overlay": "rust-overlay_40"
@@ -1459,9 +1528,9 @@
         "url": "ssh://git@github.com/dravengarden/cowboy.git"
       }
     },
-    "cowboy-workers_35": {
+    "cowboy-workers_36": {
       "inputs": {
-        "cowboy-workers": "cowboy-workers_36",
+        "cowboy-workers": "cowboy-workers_37",
         "nixpkgs": "nixpkgs_39",
         "rust-overlay": "rust-overlay_39"
       },
@@ -1480,9 +1549,9 @@
         "url": "ssh://git@github.com/dravengarden/cowboy.git"
       }
     },
-    "cowboy-workers_36": {
+    "cowboy-workers_37": {
       "inputs": {
-        "cowboy-workers": "cowboy-workers_37",
+        "cowboy-workers": "cowboy-workers_38",
         "nixpkgs": "nixpkgs_38",
         "rust-overlay": "rust-overlay_38"
       },
@@ -1501,9 +1570,9 @@
         "url": "ssh://git@github.com/dravengarden/cowboy.git"
       }
     },
-    "cowboy-workers_37": {
+    "cowboy-workers_38": {
       "inputs": {
-        "cowboy-workers": "cowboy-workers_38",
+        "cowboy-workers": "cowboy-workers_39",
         "nixpkgs": "nixpkgs_37",
         "rust-overlay": "rust-overlay_37"
       },
@@ -1522,9 +1591,9 @@
         "url": "ssh://git@github.com/dravengarden/cowboy.git"
       }
     },
-    "cowboy-workers_38": {
+    "cowboy-workers_39": {
       "inputs": {
-        "cowboy-workers": "cowboy-workers_39",
+        "cowboy-workers": "cowboy-workers_40",
         "nixpkgs": "nixpkgs_36",
         "rust-overlay": "rust-overlay_36"
       },
@@ -1543,9 +1612,32 @@
         "url": "ssh://git@github.com/dravengarden/cowboy.git"
       }
     },
-    "cowboy-workers_39": {
+    "cowboy-workers_4": {
       "inputs": {
-        "cowboy-workers": "cowboy-workers_40",
+        "blitz-mcp": "blitz-mcp_5",
+        "cowboy-workers": "cowboy-workers_5",
+        "crane": "crane_32",
+        "nixpkgs": "nixpkgs_71",
+        "rust-overlay": "rust-overlay_71"
+      },
+      "locked": {
+        "lastModified": 1796735289,
+        "narHash": "sha256-92+8mpgKLV8kE79ilqQnm6cPKurFjGXnhZ25Gz7qI94=",
+        "ref": "refs/heads/main",
+        "rev": "aaaf66621dc9bdcd03e33784fb574b7481e55216",
+        "revCount": 8318,
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/matrix.git"
+      },
+      "original": {
+        "rev": "aaaf66621dc9bdcd03e33784fb574b7481e55216",
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/matrix.git"
+      }
+    },
+    "cowboy-workers_40": {
+      "inputs": {
+        "cowboy-workers": "cowboy-workers_41",
         "nixpkgs": "nixpkgs_35",
         "rust-overlay": "rust-overlay_35"
       },
@@ -1564,10 +1656,199 @@
         "url": "ssh://git@github.com/dravengarden/cowboy.git"
       }
     },
-    "cowboy-workers_4": {
+    "cowboy-workers_41": {
       "inputs": {
-        "blitz-mcp": "blitz-mcp_5",
-        "cowboy-workers": "cowboy-workers_5",
+        "cowboy-workers": "cowboy-workers_42",
+        "nixpkgs": "nixpkgs_34",
+        "rust-overlay": "rust-overlay_34"
+      },
+      "locked": {
+        "lastModified": 1794959601,
+        "narHash": "sha256-S01Fesg+nrCTiFuCKjznkA9aNBmlvflmWmianCZz0JU=",
+        "ref": "refs/heads/main",
+        "rev": "1d90b1b1bdf491baf5d76cb52d523a52409acf23",
+        "revCount": 6214,
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      },
+      "original": {
+        "rev": "1d90b1b1bdf491baf5d76cb52d523a52409acf23",
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      }
+    },
+    "cowboy-workers_42": {
+      "inputs": {
+        "cowboy-workers": "cowboy-workers_43",
+        "nixpkgs": "nixpkgs_33",
+        "rust-overlay": "rust-overlay_33"
+      },
+      "locked": {
+        "lastModified": 1794197174,
+        "narHash": "sha256-e4Au/rQFtOy7+y2S4YFuTRYfqupaf5EiUFJW3QxpaAU=",
+        "ref": "refs/heads/main",
+        "rev": "84e0e6838e040fdb1db9c740dd8d75b1f3268960",
+        "revCount": 5971,
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      },
+      "original": {
+        "rev": "84e0e6838e040fdb1db9c740dd8d75b1f3268960",
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      }
+    },
+    "cowboy-workers_43": {
+      "inputs": {
+        "cowboy-workers": "cowboy-workers_44",
+        "nixpkgs": "nixpkgs_32",
+        "rust-overlay": "rust-overlay_32"
+      },
+      "locked": {
+        "lastModified": 1794179305,
+        "narHash": "sha256-gBh/XSq19N9LxTjjVXjZ9q3kc8itJA1HxcBCkVPaWl4=",
+        "ref": "refs/heads/main",
+        "rev": "4bd86bc1e6f6b4c58413a1a8eff33fb43a1e2102",
+        "revCount": 5924,
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      },
+      "original": {
+        "rev": "4bd86bc1e6f6b4c58413a1a8eff33fb43a1e2102",
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      }
+    },
+    "cowboy-workers_44": {
+      "inputs": {
+        "cowboy-workers": "cowboy-workers_45",
+        "nixpkgs": "nixpkgs_31",
+        "rust-overlay": "rust-overlay_31"
+      },
+      "locked": {
+        "lastModified": 1794148497,
+        "narHash": "sha256-zfq0ESdPwXF5K3hX9BnELsIIOWtVtwLoWNSRb/hO7IU=",
+        "ref": "refs/heads/main",
+        "rev": "5a18b63e0116ab04628d48d8fdc1a4f6ad2d9d1a",
+        "revCount": 5851,
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      },
+      "original": {
+        "rev": "5a18b63e0116ab04628d48d8fdc1a4f6ad2d9d1a",
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      }
+    },
+    "cowboy-workers_45": {
+      "inputs": {
+        "cowboy-workers": "cowboy-workers_46",
+        "nixpkgs": "nixpkgs_30",
+        "rust-overlay": "rust-overlay_30"
+      },
+      "locked": {
+        "lastModified": 1794139795,
+        "narHash": "sha256-s75BB9reXS6TITprQzkRTNogFZW3Gx+1oDmFpc9LzX8=",
+        "ref": "refs/heads/main",
+        "rev": "bad05ba7cec7f92526c9f7bee294676fb269cb12",
+        "revCount": 5813,
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      },
+      "original": {
+        "rev": "bad05ba7cec7f92526c9f7bee294676fb269cb12",
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      }
+    },
+    "cowboy-workers_46": {
+      "inputs": {
+        "cowboy-workers": "cowboy-workers_47",
+        "nixpkgs": "nixpkgs_29",
+        "rust-overlay": "rust-overlay_29"
+      },
+      "locked": {
+        "lastModified": 1794060356,
+        "narHash": "sha256-6qB3hPt3Uv7NHDj4W/ybpfqr5TW8wmsPrPgzTgs42xc=",
+        "ref": "refs/heads/main",
+        "rev": "a9b8d77b04dc5ba840b6c127e48f72217b0d3521",
+        "revCount": 5749,
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      },
+      "original": {
+        "rev": "a9b8d77b04dc5ba840b6c127e48f72217b0d3521",
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      }
+    },
+    "cowboy-workers_47": {
+      "inputs": {
+        "cowboy-workers": "cowboy-workers_48",
+        "nixpkgs": "nixpkgs_28",
+        "rust-overlay": "rust-overlay_28"
+      },
+      "locked": {
+        "lastModified": 1793977034,
+        "narHash": "sha256-NmxkbkA406PO82TpJw3E2IMVpZyS4zupGo5eZQO/sXQ=",
+        "ref": "refs/heads/main",
+        "rev": "2b154933ef0313f2590acf4a3ce0ab41fd1d68ea",
+        "revCount": 5709,
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      },
+      "original": {
+        "rev": "2b154933ef0313f2590acf4a3ce0ab41fd1d68ea",
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      }
+    },
+    "cowboy-workers_48": {
+      "inputs": {
+        "cowboy-workers": "cowboy-workers_49",
+        "nixpkgs": "nixpkgs_27",
+        "rust-overlay": "rust-overlay_27"
+      },
+      "locked": {
+        "lastModified": 1793931653,
+        "narHash": "sha256-8tnerp3eA8sZ5e7KCKFLQkgFbRfMMlFzzOcJTmKgPM8=",
+        "ref": "refs/heads/main",
+        "rev": "bc6efdbea7c7224bfce6b5d63dd2183524f69ec3",
+        "revCount": 5504,
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      },
+      "original": {
+        "rev": "bc6efdbea7c7224bfce6b5d63dd2183524f69ec3",
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      }
+    },
+    "cowboy-workers_49": {
+      "inputs": {
+        "cowboy-workers": "cowboy-workers_50",
+        "nixpkgs": "nixpkgs_26",
+        "rust-overlay": "rust-overlay_26"
+      },
+      "locked": {
+        "lastModified": 1793859646,
+        "narHash": "sha256-yKkq6XU8Xpux6diQIVkl06QqOfTNd1V/5K/3FLgCNko=",
+        "ref": "refs/heads/main",
+        "rev": "82ff6af8a81f205d0a4ef1469e0614e6dfa6b2a9",
+        "revCount": 5378,
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      },
+      "original": {
+        "rev": "82ff6af8a81f205d0a4ef1469e0614e6dfa6b2a9",
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      }
+    },
+    "cowboy-workers_5": {
+      "inputs": {
+        "blitz-mcp": "blitz-mcp_6",
+        "cowboy-workers": "cowboy-workers_6",
         "crane": "crane_31",
         "nixpkgs": "nixpkgs_70",
         "rust-overlay": "rust-overlay_70"
@@ -1587,198 +1868,9 @@
         "url": "ssh://git@github.com/dravengarden/matrix.git"
       }
     },
-    "cowboy-workers_40": {
+    "cowboy-workers_50": {
       "inputs": {
-        "cowboy-workers": "cowboy-workers_41",
-        "nixpkgs": "nixpkgs_34",
-        "rust-overlay": "rust-overlay_34"
-      },
-      "locked": {
-        "lastModified": 1794959601,
-        "narHash": "sha256-S01Fesg+nrCTiFuCKjznkA9aNBmlvflmWmianCZz0JU=",
-        "ref": "refs/heads/main",
-        "rev": "1d90b1b1bdf491baf5d76cb52d523a52409acf23",
-        "revCount": 6214,
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      },
-      "original": {
-        "rev": "1d90b1b1bdf491baf5d76cb52d523a52409acf23",
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      }
-    },
-    "cowboy-workers_41": {
-      "inputs": {
-        "cowboy-workers": "cowboy-workers_42",
-        "nixpkgs": "nixpkgs_33",
-        "rust-overlay": "rust-overlay_33"
-      },
-      "locked": {
-        "lastModified": 1794197174,
-        "narHash": "sha256-e4Au/rQFtOy7+y2S4YFuTRYfqupaf5EiUFJW3QxpaAU=",
-        "ref": "refs/heads/main",
-        "rev": "84e0e6838e040fdb1db9c740dd8d75b1f3268960",
-        "revCount": 5971,
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      },
-      "original": {
-        "rev": "84e0e6838e040fdb1db9c740dd8d75b1f3268960",
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      }
-    },
-    "cowboy-workers_42": {
-      "inputs": {
-        "cowboy-workers": "cowboy-workers_43",
-        "nixpkgs": "nixpkgs_32",
-        "rust-overlay": "rust-overlay_32"
-      },
-      "locked": {
-        "lastModified": 1794179305,
-        "narHash": "sha256-gBh/XSq19N9LxTjjVXjZ9q3kc8itJA1HxcBCkVPaWl4=",
-        "ref": "refs/heads/main",
-        "rev": "4bd86bc1e6f6b4c58413a1a8eff33fb43a1e2102",
-        "revCount": 5924,
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      },
-      "original": {
-        "rev": "4bd86bc1e6f6b4c58413a1a8eff33fb43a1e2102",
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      }
-    },
-    "cowboy-workers_43": {
-      "inputs": {
-        "cowboy-workers": "cowboy-workers_44",
-        "nixpkgs": "nixpkgs_31",
-        "rust-overlay": "rust-overlay_31"
-      },
-      "locked": {
-        "lastModified": 1794148497,
-        "narHash": "sha256-zfq0ESdPwXF5K3hX9BnELsIIOWtVtwLoWNSRb/hO7IU=",
-        "ref": "refs/heads/main",
-        "rev": "5a18b63e0116ab04628d48d8fdc1a4f6ad2d9d1a",
-        "revCount": 5851,
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      },
-      "original": {
-        "rev": "5a18b63e0116ab04628d48d8fdc1a4f6ad2d9d1a",
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      }
-    },
-    "cowboy-workers_44": {
-      "inputs": {
-        "cowboy-workers": "cowboy-workers_45",
-        "nixpkgs": "nixpkgs_30",
-        "rust-overlay": "rust-overlay_30"
-      },
-      "locked": {
-        "lastModified": 1794139795,
-        "narHash": "sha256-s75BB9reXS6TITprQzkRTNogFZW3Gx+1oDmFpc9LzX8=",
-        "ref": "refs/heads/main",
-        "rev": "bad05ba7cec7f92526c9f7bee294676fb269cb12",
-        "revCount": 5813,
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      },
-      "original": {
-        "rev": "bad05ba7cec7f92526c9f7bee294676fb269cb12",
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      }
-    },
-    "cowboy-workers_45": {
-      "inputs": {
-        "cowboy-workers": "cowboy-workers_46",
-        "nixpkgs": "nixpkgs_29",
-        "rust-overlay": "rust-overlay_29"
-      },
-      "locked": {
-        "lastModified": 1794060356,
-        "narHash": "sha256-6qB3hPt3Uv7NHDj4W/ybpfqr5TW8wmsPrPgzTgs42xc=",
-        "ref": "refs/heads/main",
-        "rev": "a9b8d77b04dc5ba840b6c127e48f72217b0d3521",
-        "revCount": 5749,
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      },
-      "original": {
-        "rev": "a9b8d77b04dc5ba840b6c127e48f72217b0d3521",
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      }
-    },
-    "cowboy-workers_46": {
-      "inputs": {
-        "cowboy-workers": "cowboy-workers_47",
-        "nixpkgs": "nixpkgs_28",
-        "rust-overlay": "rust-overlay_28"
-      },
-      "locked": {
-        "lastModified": 1793977034,
-        "narHash": "sha256-NmxkbkA406PO82TpJw3E2IMVpZyS4zupGo5eZQO/sXQ=",
-        "ref": "refs/heads/main",
-        "rev": "2b154933ef0313f2590acf4a3ce0ab41fd1d68ea",
-        "revCount": 5709,
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      },
-      "original": {
-        "rev": "2b154933ef0313f2590acf4a3ce0ab41fd1d68ea",
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      }
-    },
-    "cowboy-workers_47": {
-      "inputs": {
-        "cowboy-workers": "cowboy-workers_48",
-        "nixpkgs": "nixpkgs_27",
-        "rust-overlay": "rust-overlay_27"
-      },
-      "locked": {
-        "lastModified": 1793931653,
-        "narHash": "sha256-8tnerp3eA8sZ5e7KCKFLQkgFbRfMMlFzzOcJTmKgPM8=",
-        "ref": "refs/heads/main",
-        "rev": "bc6efdbea7c7224bfce6b5d63dd2183524f69ec3",
-        "revCount": 5504,
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      },
-      "original": {
-        "rev": "bc6efdbea7c7224bfce6b5d63dd2183524f69ec3",
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      }
-    },
-    "cowboy-workers_48": {
-      "inputs": {
-        "cowboy-workers": "cowboy-workers_49",
-        "nixpkgs": "nixpkgs_26",
-        "rust-overlay": "rust-overlay_26"
-      },
-      "locked": {
-        "lastModified": 1793859646,
-        "narHash": "sha256-yKkq6XU8Xpux6diQIVkl06QqOfTNd1V/5K/3FLgCNko=",
-        "ref": "refs/heads/main",
-        "rev": "82ff6af8a81f205d0a4ef1469e0614e6dfa6b2a9",
-        "revCount": 5378,
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      },
-      "original": {
-        "rev": "82ff6af8a81f205d0a4ef1469e0614e6dfa6b2a9",
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      }
-    },
-    "cowboy-workers_49": {
-      "inputs": {
-        "cowboy-workers": "cowboy-workers_50",
+        "cowboy-workers": "cowboy-workers_51",
         "nixpkgs": "nixpkgs_25",
         "rust-overlay": "rust-overlay_25"
       },
@@ -1797,10 +1889,199 @@
         "url": "ssh://git@github.com/dravengarden/cowboy.git"
       }
     },
-    "cowboy-workers_5": {
+    "cowboy-workers_51": {
       "inputs": {
-        "blitz-mcp": "blitz-mcp_6",
-        "cowboy-workers": "cowboy-workers_6",
+        "cowboy-workers": "cowboy-workers_52",
+        "nixpkgs": "nixpkgs_24",
+        "rust-overlay": "rust-overlay_24"
+      },
+      "locked": {
+        "lastModified": 1793417650,
+        "narHash": "sha256-uXNnnBLl9FPJJFALr0DgG2if5zoX4mxQ/YkAN3Xyo9k=",
+        "ref": "refs/heads/main",
+        "rev": "14f582f9dceec2b77aba0cb5b8af12793dddde5e",
+        "revCount": 5129,
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      },
+      "original": {
+        "rev": "14f582f9dceec2b77aba0cb5b8af12793dddde5e",
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      }
+    },
+    "cowboy-workers_52": {
+      "inputs": {
+        "cowboy-workers": "cowboy-workers_53",
+        "nixpkgs": "nixpkgs_23",
+        "rust-overlay": "rust-overlay_23"
+      },
+      "locked": {
+        "lastModified": 1793354525,
+        "narHash": "sha256-09WRxme5Poo3KS786FRbMoLzUildScNh/TtCnJaTt24=",
+        "ref": "refs/heads/main",
+        "rev": "da27c88bb0dc56e44c9cd28c113655f7700c2a88",
+        "revCount": 5092,
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      },
+      "original": {
+        "rev": "da27c88bb0dc56e44c9cd28c113655f7700c2a88",
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      }
+    },
+    "cowboy-workers_53": {
+      "inputs": {
+        "cowboy-workers": "cowboy-workers_54",
+        "nixpkgs": "nixpkgs_22",
+        "rust-overlay": "rust-overlay_22"
+      },
+      "locked": {
+        "lastModified": 1793344011,
+        "narHash": "sha256-0wjPwNMBxj5yb39CdO20ckw7JxMvLttlfjjo2yBlfpo=",
+        "ref": "refs/heads/main",
+        "rev": "3aaef93d531c5378a89feaff3635a9c214502ab5",
+        "revCount": 5085,
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      },
+      "original": {
+        "rev": "3aaef93d531c5378a89feaff3635a9c214502ab5",
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      }
+    },
+    "cowboy-workers_54": {
+      "inputs": {
+        "cowboy-workers": "cowboy-workers_55",
+        "nixpkgs": "nixpkgs_21",
+        "rust-overlay": "rust-overlay_21"
+      },
+      "locked": {
+        "lastModified": 1793318177,
+        "narHash": "sha256-VPYXqrJK0evTXeBPdQCWx2ofkoenL0/Rs70km4qBHJ4=",
+        "ref": "refs/heads/main",
+        "rev": "14e6425b96b58745d798af335468c0d0859e7406",
+        "revCount": 5071,
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      },
+      "original": {
+        "rev": "14e6425b96b58745d798af335468c0d0859e7406",
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      }
+    },
+    "cowboy-workers_55": {
+      "inputs": {
+        "cowboy-workers": "cowboy-workers_56",
+        "nixpkgs": "nixpkgs_20",
+        "rust-overlay": "rust-overlay_20"
+      },
+      "locked": {
+        "lastModified": 1792651998,
+        "narHash": "sha256-+SxPXZYj8oWcld3R6x2DbKlvdSvoAr+NAlmq6kv/7p8=",
+        "ref": "refs/heads/main",
+        "rev": "753fd866150274feb44d6a13e6afa4f265618959",
+        "revCount": 4895,
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      },
+      "original": {
+        "rev": "753fd866150274feb44d6a13e6afa4f265618959",
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      }
+    },
+    "cowboy-workers_56": {
+      "inputs": {
+        "cowboy-workers": "cowboy-workers_57",
+        "nixpkgs": "nixpkgs_19",
+        "rust-overlay": "rust-overlay_19"
+      },
+      "locked": {
+        "lastModified": 1792513949,
+        "narHash": "sha256-QznO7QMfs3wmLHZ3av3i0lfHUHDD9t/7j0L+ydTqlVQ=",
+        "ref": "refs/heads/main",
+        "rev": "f9e60358062a102799aa2d6df98e94fbae7e9a38",
+        "revCount": 4842,
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      },
+      "original": {
+        "rev": "f9e60358062a102799aa2d6df98e94fbae7e9a38",
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      }
+    },
+    "cowboy-workers_57": {
+      "inputs": {
+        "cowboy-workers": "cowboy-workers_58",
+        "nixpkgs": "nixpkgs_18",
+        "rust-overlay": "rust-overlay_18"
+      },
+      "locked": {
+        "lastModified": 1792451912,
+        "narHash": "sha256-er0s0p4QAeQBdYMWgRJqsCgYbzbIZj6dlAH4pp1EJzE=",
+        "ref": "refs/heads/main",
+        "rev": "ae4fac7424441e1784158cd4596078c563f87c49",
+        "revCount": 4793,
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      },
+      "original": {
+        "rev": "ae4fac7424441e1784158cd4596078c563f87c49",
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      }
+    },
+    "cowboy-workers_58": {
+      "inputs": {
+        "cowboy-workers": "cowboy-workers_59",
+        "nixpkgs": "nixpkgs_17",
+        "rust-overlay": "rust-overlay_17"
+      },
+      "locked": {
+        "lastModified": 1792389786,
+        "narHash": "sha256-ajmYpshseyMIj4Db7daPh5BTsZCE22LXqmORiMh4iRo=",
+        "ref": "refs/heads/main",
+        "rev": "3d05d10e1c5eab4af199f28f826da7f18dc0735d",
+        "revCount": 4763,
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      },
+      "original": {
+        "rev": "3d05d10e1c5eab4af199f28f826da7f18dc0735d",
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      }
+    },
+    "cowboy-workers_59": {
+      "inputs": {
+        "cowboy-workers": "cowboy-workers_60",
+        "nixpkgs": "nixpkgs_16",
+        "rust-overlay": "rust-overlay_16"
+      },
+      "locked": {
+        "lastModified": 1792342654,
+        "narHash": "sha256-1sRgldvO7I54JzWmk1QzFuMgjjBw8YgEhwZo2HAiU/Y=",
+        "ref": "refs/heads/main",
+        "rev": "caf3652aed49a096cf1d97d193c8978564de92f2",
+        "revCount": 4735,
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      },
+      "original": {
+        "rev": "caf3652aed49a096cf1d97d193c8978564de92f2",
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      }
+    },
+    "cowboy-workers_6": {
+      "inputs": {
+        "blitz-mcp": "blitz-mcp_7",
+        "cowboy-workers": "cowboy-workers_7",
         "crane": "crane_30",
         "nixpkgs": "nixpkgs_69",
         "rust-overlay": "rust-overlay_69"
@@ -1820,198 +2101,9 @@
         "url": "ssh://git@github.com/dravengarden/matrix.git"
       }
     },
-    "cowboy-workers_50": {
+    "cowboy-workers_60": {
       "inputs": {
-        "cowboy-workers": "cowboy-workers_51",
-        "nixpkgs": "nixpkgs_24",
-        "rust-overlay": "rust-overlay_24"
-      },
-      "locked": {
-        "lastModified": 1793417650,
-        "narHash": "sha256-uXNnnBLl9FPJJFALr0DgG2if5zoX4mxQ/YkAN3Xyo9k=",
-        "ref": "refs/heads/main",
-        "rev": "14f582f9dceec2b77aba0cb5b8af12793dddde5e",
-        "revCount": 5129,
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      },
-      "original": {
-        "rev": "14f582f9dceec2b77aba0cb5b8af12793dddde5e",
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      }
-    },
-    "cowboy-workers_51": {
-      "inputs": {
-        "cowboy-workers": "cowboy-workers_52",
-        "nixpkgs": "nixpkgs_23",
-        "rust-overlay": "rust-overlay_23"
-      },
-      "locked": {
-        "lastModified": 1793354525,
-        "narHash": "sha256-09WRxme5Poo3KS786FRbMoLzUildScNh/TtCnJaTt24=",
-        "ref": "refs/heads/main",
-        "rev": "da27c88bb0dc56e44c9cd28c113655f7700c2a88",
-        "revCount": 5092,
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      },
-      "original": {
-        "rev": "da27c88bb0dc56e44c9cd28c113655f7700c2a88",
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      }
-    },
-    "cowboy-workers_52": {
-      "inputs": {
-        "cowboy-workers": "cowboy-workers_53",
-        "nixpkgs": "nixpkgs_22",
-        "rust-overlay": "rust-overlay_22"
-      },
-      "locked": {
-        "lastModified": 1793344011,
-        "narHash": "sha256-0wjPwNMBxj5yb39CdO20ckw7JxMvLttlfjjo2yBlfpo=",
-        "ref": "refs/heads/main",
-        "rev": "3aaef93d531c5378a89feaff3635a9c214502ab5",
-        "revCount": 5085,
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      },
-      "original": {
-        "rev": "3aaef93d531c5378a89feaff3635a9c214502ab5",
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      }
-    },
-    "cowboy-workers_53": {
-      "inputs": {
-        "cowboy-workers": "cowboy-workers_54",
-        "nixpkgs": "nixpkgs_21",
-        "rust-overlay": "rust-overlay_21"
-      },
-      "locked": {
-        "lastModified": 1793318177,
-        "narHash": "sha256-VPYXqrJK0evTXeBPdQCWx2ofkoenL0/Rs70km4qBHJ4=",
-        "ref": "refs/heads/main",
-        "rev": "14e6425b96b58745d798af335468c0d0859e7406",
-        "revCount": 5071,
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      },
-      "original": {
-        "rev": "14e6425b96b58745d798af335468c0d0859e7406",
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      }
-    },
-    "cowboy-workers_54": {
-      "inputs": {
-        "cowboy-workers": "cowboy-workers_55",
-        "nixpkgs": "nixpkgs_20",
-        "rust-overlay": "rust-overlay_20"
-      },
-      "locked": {
-        "lastModified": 1792651998,
-        "narHash": "sha256-+SxPXZYj8oWcld3R6x2DbKlvdSvoAr+NAlmq6kv/7p8=",
-        "ref": "refs/heads/main",
-        "rev": "753fd866150274feb44d6a13e6afa4f265618959",
-        "revCount": 4895,
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      },
-      "original": {
-        "rev": "753fd866150274feb44d6a13e6afa4f265618959",
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      }
-    },
-    "cowboy-workers_55": {
-      "inputs": {
-        "cowboy-workers": "cowboy-workers_56",
-        "nixpkgs": "nixpkgs_19",
-        "rust-overlay": "rust-overlay_19"
-      },
-      "locked": {
-        "lastModified": 1792513949,
-        "narHash": "sha256-QznO7QMfs3wmLHZ3av3i0lfHUHDD9t/7j0L+ydTqlVQ=",
-        "ref": "refs/heads/main",
-        "rev": "f9e60358062a102799aa2d6df98e94fbae7e9a38",
-        "revCount": 4842,
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      },
-      "original": {
-        "rev": "f9e60358062a102799aa2d6df98e94fbae7e9a38",
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      }
-    },
-    "cowboy-workers_56": {
-      "inputs": {
-        "cowboy-workers": "cowboy-workers_57",
-        "nixpkgs": "nixpkgs_18",
-        "rust-overlay": "rust-overlay_18"
-      },
-      "locked": {
-        "lastModified": 1792451912,
-        "narHash": "sha256-er0s0p4QAeQBdYMWgRJqsCgYbzbIZj6dlAH4pp1EJzE=",
-        "ref": "refs/heads/main",
-        "rev": "ae4fac7424441e1784158cd4596078c563f87c49",
-        "revCount": 4793,
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      },
-      "original": {
-        "rev": "ae4fac7424441e1784158cd4596078c563f87c49",
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      }
-    },
-    "cowboy-workers_57": {
-      "inputs": {
-        "cowboy-workers": "cowboy-workers_58",
-        "nixpkgs": "nixpkgs_17",
-        "rust-overlay": "rust-overlay_17"
-      },
-      "locked": {
-        "lastModified": 1792389786,
-        "narHash": "sha256-ajmYpshseyMIj4Db7daPh5BTsZCE22LXqmORiMh4iRo=",
-        "ref": "refs/heads/main",
-        "rev": "3d05d10e1c5eab4af199f28f826da7f18dc0735d",
-        "revCount": 4763,
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      },
-      "original": {
-        "rev": "3d05d10e1c5eab4af199f28f826da7f18dc0735d",
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      }
-    },
-    "cowboy-workers_58": {
-      "inputs": {
-        "cowboy-workers": "cowboy-workers_59",
-        "nixpkgs": "nixpkgs_16",
-        "rust-overlay": "rust-overlay_16"
-      },
-      "locked": {
-        "lastModified": 1792342654,
-        "narHash": "sha256-1sRgldvO7I54JzWmk1QzFuMgjjBw8YgEhwZo2HAiU/Y=",
-        "ref": "refs/heads/main",
-        "rev": "caf3652aed49a096cf1d97d193c8978564de92f2",
-        "revCount": 4735,
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      },
-      "original": {
-        "rev": "caf3652aed49a096cf1d97d193c8978564de92f2",
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      }
-    },
-    "cowboy-workers_59": {
-      "inputs": {
-        "cowboy-workers": "cowboy-workers_60",
+        "cowboy-workers": "cowboy-workers_61",
         "nixpkgs": "nixpkgs_15",
         "rust-overlay": "rust-overlay_15"
       },
@@ -2030,10 +2122,199 @@
         "url": "ssh://git@github.com/dravengarden/cowboy.git"
       }
     },
-    "cowboy-workers_6": {
+    "cowboy-workers_61": {
       "inputs": {
-        "blitz-mcp": "blitz-mcp_7",
-        "cowboy-workers": "cowboy-workers_7",
+        "cowboy-workers": "cowboy-workers_62",
+        "nixpkgs": "nixpkgs_14",
+        "rust-overlay": "rust-overlay_14"
+      },
+      "locked": {
+        "lastModified": 1792288705,
+        "narHash": "sha256-8Xla/p+aLwylHfQMauzPkQBK8xU+ATDLFBvs5k7TuHo=",
+        "ref": "refs/heads/main",
+        "rev": "2ccb2a564f5067e5d293297ddc21545b802e2068",
+        "revCount": 4659,
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      },
+      "original": {
+        "rev": "2ccb2a564f5067e5d293297ddc21545b802e2068",
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      }
+    },
+    "cowboy-workers_62": {
+      "inputs": {
+        "cowboy-workers": "cowboy-workers_63",
+        "nixpkgs": "nixpkgs_13",
+        "rust-overlay": "rust-overlay_13"
+      },
+      "locked": {
+        "lastModified": 1792163277,
+        "narHash": "sha256-7hWi2mzTrHCoDCWcGA2NIbgYNTezos+ei2djUe0HiyU=",
+        "ref": "refs/heads/main",
+        "rev": "79af7493081b3c6ed8a7a65bc3329a0d92c530ad",
+        "revCount": 4559,
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      },
+      "original": {
+        "rev": "79af7493081b3c6ed8a7a65bc3329a0d92c530ad",
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      }
+    },
+    "cowboy-workers_63": {
+      "inputs": {
+        "cowboy-workers": "cowboy-workers_64",
+        "nixpkgs": "nixpkgs_12",
+        "rust-overlay": "rust-overlay_12"
+      },
+      "locked": {
+        "lastModified": 1791692666,
+        "narHash": "sha256-F5F/zWLnfvvMeF/VB/Td7BHCQz25qHrVh5FitSzH/e4=",
+        "ref": "refs/heads/main",
+        "rev": "7bf125ce42e4d31e870417ff41b3e6e1f3ba643e",
+        "revCount": 4351,
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      },
+      "original": {
+        "rev": "7bf125ce42e4d31e870417ff41b3e6e1f3ba643e",
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      }
+    },
+    "cowboy-workers_64": {
+      "inputs": {
+        "cowboy-workers": "cowboy-workers_65",
+        "nixpkgs": "nixpkgs_11",
+        "rust-overlay": "rust-overlay_11"
+      },
+      "locked": {
+        "lastModified": 1791589584,
+        "narHash": "sha256-iyqdtW8OAgjJVmE6Jbi4MNf9KfnrTmEDZeQa75MOtP8=",
+        "ref": "refs/heads/main",
+        "rev": "042f79854c9a0af80921e4d74a4743ed0db28d97",
+        "revCount": 4243,
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      },
+      "original": {
+        "rev": "042f79854c9a0af80921e4d74a4743ed0db28d97",
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      }
+    },
+    "cowboy-workers_65": {
+      "inputs": {
+        "cowboy-workers": "cowboy-workers_66",
+        "nixpkgs": "nixpkgs_10",
+        "rust-overlay": "rust-overlay_10"
+      },
+      "locked": {
+        "lastModified": 1791547432,
+        "narHash": "sha256-vkfG0Joj2AGbbefipBjwiK61i+084zhrI6geKJzZ/yw=",
+        "ref": "refs/heads/main",
+        "rev": "fcbb5fa1ce5dbf88789d5f011e03c7cbe1ecda1c",
+        "revCount": 4219,
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      },
+      "original": {
+        "rev": "fcbb5fa1ce5dbf88789d5f011e03c7cbe1ecda1c",
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      }
+    },
+    "cowboy-workers_66": {
+      "inputs": {
+        "cowboy-workers": "cowboy-workers_67",
+        "nixpkgs": "nixpkgs_9",
+        "rust-overlay": "rust-overlay_9"
+      },
+      "locked": {
+        "lastModified": 1791534686,
+        "narHash": "sha256-Jlp/C9izwxLe6wr3Z3vwxxaL8VyQR86fEqpt9hQwJ4E=",
+        "ref": "refs/heads/main",
+        "rev": "8c530c061a029ab062d17a19e0c88fdb8eb10a5c",
+        "revCount": 4203,
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      },
+      "original": {
+        "rev": "8c530c061a029ab062d17a19e0c88fdb8eb10a5c",
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      }
+    },
+    "cowboy-workers_67": {
+      "inputs": {
+        "cowboy-workers": "cowboy-workers_68",
+        "nixpkgs": "nixpkgs_8",
+        "rust-overlay": "rust-overlay_8"
+      },
+      "locked": {
+        "lastModified": 1791509324,
+        "narHash": "sha256-cbicd/5F4AC/2+BmhUpCpYLuCbMFMgRxaUbFGpu/Ae0=",
+        "ref": "refs/heads/main",
+        "rev": "d2e5e752b5f4c8531d07f2cf8907a5bc07f1893a",
+        "revCount": 4176,
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      },
+      "original": {
+        "rev": "d2e5e752b5f4c8531d07f2cf8907a5bc07f1893a",
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      }
+    },
+    "cowboy-workers_68": {
+      "inputs": {
+        "cowboy-workers": "cowboy-workers_69",
+        "nixpkgs": "nixpkgs_7",
+        "rust-overlay": "rust-overlay_7"
+      },
+      "locked": {
+        "lastModified": 1791318861,
+        "narHash": "sha256-gAtrIRLvD/Iu6FE8Th9hvgLOpNB0BrH6L4P82SjJZgM=",
+        "ref": "refs/heads/main",
+        "rev": "abf08c88126a5ad39b8e4be467217264032ed931",
+        "revCount": 4092,
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      },
+      "original": {
+        "rev": "abf08c88126a5ad39b8e4be467217264032ed931",
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      }
+    },
+    "cowboy-workers_69": {
+      "inputs": {
+        "cowboy-workers": "cowboy-workers_70",
+        "nixpkgs": "nixpkgs_6",
+        "rust-overlay": "rust-overlay_6"
+      },
+      "locked": {
+        "lastModified": 1791281135,
+        "narHash": "sha256-BdLWfQ7dbDaWXIr71s+Tn24BwVI7NZWqPi2lq/+0IfI=",
+        "ref": "refs/heads/main",
+        "rev": "5b3547a6ce171fb6398fa7683d05fa9479cd33d8",
+        "revCount": 4050,
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      },
+      "original": {
+        "rev": "5b3547a6ce171fb6398fa7683d05fa9479cd33d8",
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      }
+    },
+    "cowboy-workers_7": {
+      "inputs": {
+        "blitz-mcp": "blitz-mcp_8",
+        "cowboy-workers": "cowboy-workers_8",
         "crane": "crane_29",
         "nixpkgs": "nixpkgs_68",
         "rust-overlay": "rust-overlay_68"
@@ -2053,198 +2334,9 @@
         "url": "ssh://git@github.com/dravengarden/cowboy.git"
       }
     },
-    "cowboy-workers_60": {
+    "cowboy-workers_70": {
       "inputs": {
-        "cowboy-workers": "cowboy-workers_61",
-        "nixpkgs": "nixpkgs_14",
-        "rust-overlay": "rust-overlay_14"
-      },
-      "locked": {
-        "lastModified": 1792288705,
-        "narHash": "sha256-8Xla/p+aLwylHfQMauzPkQBK8xU+ATDLFBvs5k7TuHo=",
-        "ref": "refs/heads/main",
-        "rev": "2ccb2a564f5067e5d293297ddc21545b802e2068",
-        "revCount": 4659,
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      },
-      "original": {
-        "rev": "2ccb2a564f5067e5d293297ddc21545b802e2068",
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      }
-    },
-    "cowboy-workers_61": {
-      "inputs": {
-        "cowboy-workers": "cowboy-workers_62",
-        "nixpkgs": "nixpkgs_13",
-        "rust-overlay": "rust-overlay_13"
-      },
-      "locked": {
-        "lastModified": 1792163277,
-        "narHash": "sha256-7hWi2mzTrHCoDCWcGA2NIbgYNTezos+ei2djUe0HiyU=",
-        "ref": "refs/heads/main",
-        "rev": "79af7493081b3c6ed8a7a65bc3329a0d92c530ad",
-        "revCount": 4559,
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      },
-      "original": {
-        "rev": "79af7493081b3c6ed8a7a65bc3329a0d92c530ad",
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      }
-    },
-    "cowboy-workers_62": {
-      "inputs": {
-        "cowboy-workers": "cowboy-workers_63",
-        "nixpkgs": "nixpkgs_12",
-        "rust-overlay": "rust-overlay_12"
-      },
-      "locked": {
-        "lastModified": 1791692666,
-        "narHash": "sha256-F5F/zWLnfvvMeF/VB/Td7BHCQz25qHrVh5FitSzH/e4=",
-        "ref": "refs/heads/main",
-        "rev": "7bf125ce42e4d31e870417ff41b3e6e1f3ba643e",
-        "revCount": 4351,
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      },
-      "original": {
-        "rev": "7bf125ce42e4d31e870417ff41b3e6e1f3ba643e",
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      }
-    },
-    "cowboy-workers_63": {
-      "inputs": {
-        "cowboy-workers": "cowboy-workers_64",
-        "nixpkgs": "nixpkgs_11",
-        "rust-overlay": "rust-overlay_11"
-      },
-      "locked": {
-        "lastModified": 1791589584,
-        "narHash": "sha256-iyqdtW8OAgjJVmE6Jbi4MNf9KfnrTmEDZeQa75MOtP8=",
-        "ref": "refs/heads/main",
-        "rev": "042f79854c9a0af80921e4d74a4743ed0db28d97",
-        "revCount": 4243,
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      },
-      "original": {
-        "rev": "042f79854c9a0af80921e4d74a4743ed0db28d97",
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      }
-    },
-    "cowboy-workers_64": {
-      "inputs": {
-        "cowboy-workers": "cowboy-workers_65",
-        "nixpkgs": "nixpkgs_10",
-        "rust-overlay": "rust-overlay_10"
-      },
-      "locked": {
-        "lastModified": 1791547432,
-        "narHash": "sha256-vkfG0Joj2AGbbefipBjwiK61i+084zhrI6geKJzZ/yw=",
-        "ref": "refs/heads/main",
-        "rev": "fcbb5fa1ce5dbf88789d5f011e03c7cbe1ecda1c",
-        "revCount": 4219,
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      },
-      "original": {
-        "rev": "fcbb5fa1ce5dbf88789d5f011e03c7cbe1ecda1c",
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      }
-    },
-    "cowboy-workers_65": {
-      "inputs": {
-        "cowboy-workers": "cowboy-workers_66",
-        "nixpkgs": "nixpkgs_9",
-        "rust-overlay": "rust-overlay_9"
-      },
-      "locked": {
-        "lastModified": 1791534686,
-        "narHash": "sha256-Jlp/C9izwxLe6wr3Z3vwxxaL8VyQR86fEqpt9hQwJ4E=",
-        "ref": "refs/heads/main",
-        "rev": "8c530c061a029ab062d17a19e0c88fdb8eb10a5c",
-        "revCount": 4203,
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      },
-      "original": {
-        "rev": "8c530c061a029ab062d17a19e0c88fdb8eb10a5c",
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      }
-    },
-    "cowboy-workers_66": {
-      "inputs": {
-        "cowboy-workers": "cowboy-workers_67",
-        "nixpkgs": "nixpkgs_8",
-        "rust-overlay": "rust-overlay_8"
-      },
-      "locked": {
-        "lastModified": 1791509324,
-        "narHash": "sha256-cbicd/5F4AC/2+BmhUpCpYLuCbMFMgRxaUbFGpu/Ae0=",
-        "ref": "refs/heads/main",
-        "rev": "d2e5e752b5f4c8531d07f2cf8907a5bc07f1893a",
-        "revCount": 4176,
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      },
-      "original": {
-        "rev": "d2e5e752b5f4c8531d07f2cf8907a5bc07f1893a",
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      }
-    },
-    "cowboy-workers_67": {
-      "inputs": {
-        "cowboy-workers": "cowboy-workers_68",
-        "nixpkgs": "nixpkgs_7",
-        "rust-overlay": "rust-overlay_7"
-      },
-      "locked": {
-        "lastModified": 1791318861,
-        "narHash": "sha256-gAtrIRLvD/Iu6FE8Th9hvgLOpNB0BrH6L4P82SjJZgM=",
-        "ref": "refs/heads/main",
-        "rev": "abf08c88126a5ad39b8e4be467217264032ed931",
-        "revCount": 4092,
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      },
-      "original": {
-        "rev": "abf08c88126a5ad39b8e4be467217264032ed931",
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      }
-    },
-    "cowboy-workers_68": {
-      "inputs": {
-        "cowboy-workers": "cowboy-workers_69",
-        "nixpkgs": "nixpkgs_6",
-        "rust-overlay": "rust-overlay_6"
-      },
-      "locked": {
-        "lastModified": 1791281135,
-        "narHash": "sha256-BdLWfQ7dbDaWXIr71s+Tn24BwVI7NZWqPi2lq/+0IfI=",
-        "ref": "refs/heads/main",
-        "rev": "5b3547a6ce171fb6398fa7683d05fa9479cd33d8",
-        "revCount": 4050,
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      },
-      "original": {
-        "rev": "5b3547a6ce171fb6398fa7683d05fa9479cd33d8",
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      }
-    },
-    "cowboy-workers_69": {
-      "inputs": {
-        "cowboy-workers": "cowboy-workers_70",
+        "cowboy-workers": "cowboy-workers_71",
         "nixpkgs": "nixpkgs_5",
         "rust-overlay": "rust-overlay_5"
       },
@@ -2263,32 +2355,9 @@
         "url": "ssh://git@github.com/dravengarden/cowboy.git"
       }
     },
-    "cowboy-workers_7": {
+    "cowboy-workers_71": {
       "inputs": {
-        "blitz-mcp": "blitz-mcp_8",
-        "cowboy-workers": "cowboy-workers_8",
-        "crane": "crane_28",
-        "nixpkgs": "nixpkgs_67",
-        "rust-overlay": "rust-overlay_67"
-      },
-      "locked": {
-        "lastModified": 1796635411,
-        "narHash": "sha256-rkwmawBSQOpAOV9MLZ2MMkd1AAz/3VljNdcsrhUjSD4=",
-        "ref": "refs/heads/main",
-        "rev": "146c0fa37f393b6d0fe6839d424d750440aa56e8",
-        "revCount": 8155,
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      },
-      "original": {
-        "rev": "146c0fa37f393b6d0fe6839d424d750440aa56e8",
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      }
-    },
-    "cowboy-workers_70": {
-      "inputs": {
-        "cowboy-workers": "cowboy-workers_71",
+        "cowboy-workers": "cowboy-workers_72",
         "nixpkgs": "nixpkgs_4",
         "rust-overlay": "rust-overlay_4"
       },
@@ -2307,9 +2376,9 @@
         "url": "ssh://git@github.com/dravengarden/cowboy.git"
       }
     },
-    "cowboy-workers_71": {
+    "cowboy-workers_72": {
       "inputs": {
-        "cowboy-workers": "cowboy-workers_72",
+        "cowboy-workers": "cowboy-workers_73",
         "nixpkgs": "nixpkgs_3",
         "rust-overlay": "rust-overlay_3"
       },
@@ -2328,9 +2397,9 @@
         "url": "ssh://git@github.com/dravengarden/cowboy.git"
       }
     },
-    "cowboy-workers_72": {
+    "cowboy-workers_73": {
       "inputs": {
-        "cowboy-workers": "cowboy-workers_73",
+        "cowboy-workers": "cowboy-workers_74",
         "nixpkgs": "nixpkgs_2",
         "rust-overlay": "rust-overlay_2"
       },
@@ -2349,7 +2418,7 @@
         "type": "github"
       }
     },
-    "cowboy-workers_73": {
+    "cowboy-workers_74": {
       "inputs": {
         "nixpkgs": "nixpkgs",
         "rust-overlay": "rust-overlay"
@@ -2373,6 +2442,29 @@
       "inputs": {
         "blitz-mcp": "blitz-mcp_9",
         "cowboy-workers": "cowboy-workers_9",
+        "crane": "crane_28",
+        "nixpkgs": "nixpkgs_67",
+        "rust-overlay": "rust-overlay_67"
+      },
+      "locked": {
+        "lastModified": 1796635411,
+        "narHash": "sha256-rkwmawBSQOpAOV9MLZ2MMkd1AAz/3VljNdcsrhUjSD4=",
+        "ref": "refs/heads/main",
+        "rev": "146c0fa37f393b6d0fe6839d424d750440aa56e8",
+        "revCount": 8155,
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      },
+      "original": {
+        "rev": "146c0fa37f393b6d0fe6839d424d750440aa56e8",
+        "type": "git",
+        "url": "ssh://git@github.com/dravengarden/cowboy.git"
+      }
+    },
+    "cowboy-workers_9": {
+      "inputs": {
+        "blitz-mcp": "blitz-mcp_10",
+        "cowboy-workers": "cowboy-workers_10",
         "crane": "crane_27",
         "nixpkgs": "nixpkgs_66",
         "rust-overlay": "rust-overlay_66"
@@ -2388,29 +2480,6 @@
       },
       "original": {
         "rev": "5965d5e2e2ab1aa8d2338448b6c984916be23d9e",
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      }
-    },
-    "cowboy-workers_9": {
-      "inputs": {
-        "blitz-mcp": "blitz-mcp_10",
-        "cowboy-workers": "cowboy-workers_10",
-        "crane": "crane_26",
-        "nixpkgs": "nixpkgs_65",
-        "rust-overlay": "rust-overlay_65"
-      },
-      "locked": {
-        "lastModified": 1796566433,
-        "narHash": "sha256-5gppFW4qluEE8qJdfTISIVvtlKbzlb1MrV3fgEzPHQU=",
-        "ref": "refs/heads/main",
-        "rev": "9b7bdcc2cdbd3edea1c2dfb5a46596c473e98331",
-        "revCount": 7929,
-        "type": "git",
-        "url": "ssh://git@github.com/dravengarden/cowboy.git"
-      },
-      "original": {
-        "rev": "9b7bdcc2cdbd3edea1c2dfb5a46596c473e98331",
         "type": "git",
         "url": "ssh://git@github.com/dravengarden/cowboy.git"
       }
@@ -2836,6 +2905,21 @@
       }
     },
     "crane_35": {
+      "locked": {
+        "lastModified": 1784248371,
+        "narHash": "sha256-0l0Y4D4wbZhp1Oi6h8OpbLtIm/4FN88oCf54MK2ZgiM=",
+        "owner": "ipetkov",
+        "repo": "crane",
+        "rev": "f7d151ec0bf52cf9662e2f59d7bea28588c2f070",
+        "type": "github"
+      },
+      "original": {
+        "owner": "ipetkov",
+        "repo": "crane",
+        "type": "github"
+      }
+    },
+    "crane_36": {
       "locked": {
         "lastModified": 1784248371,
         "narHash": "sha256-0l0Y4D4wbZhp1Oi6h8OpbLtIm/4FN88oCf54MK2ZgiM=",
@@ -4092,6 +4176,22 @@
         "type": "github"
       }
     },
+    "nixpkgs_75": {
+      "locked": {
+        "lastModified": 1779560665,
+        "narHash": "sha256-tpyBcxPpcQb8ukyNF7DoCwfSY3VPsxHoYwj00Cayv5o=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "64c08a7ca051951c8eae34e3e3cb1e202fe36786",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "ref": "nixos-unstable",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
     "nixpkgs_8": {
       "locked": {
         "lastModified": 1779560665,
@@ -4128,14 +4228,15 @@
       "inputs": {
         "blitz-mcp": "blitz-mcp",
         "cowboy-workers": "cowboy-workers",
-        "crane": "crane_35",
-        "nixpkgs": "nixpkgs_74",
-        "rust-overlay": "rust-overlay_74"
+        "crane": "crane_36",
+        "nixpkgs": "nixpkgs_75",
+        "rust-overlay": "rust-overlay_75"
       }
     },
     "rust-overlay": {
       "inputs": {
         "nixpkgs": [
+          "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
@@ -4293,6 +4394,7 @@
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
+          "cowboy-workers",
           "nixpkgs"
         ]
       },
@@ -4313,6 +4415,7 @@
     "rust-overlay_11": {
       "inputs": {
         "nixpkgs": [
+          "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
@@ -4458,6 +4561,7 @@
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
+          "cowboy-workers",
           "nixpkgs"
         ]
       },
@@ -4478,6 +4582,7 @@
     "rust-overlay_13": {
       "inputs": {
         "nixpkgs": [
+          "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
@@ -4619,6 +4724,7 @@
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
+          "cowboy-workers",
           "nixpkgs"
         ]
       },
@@ -4639,6 +4745,7 @@
     "rust-overlay_15": {
       "inputs": {
         "nixpkgs": [
+          "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
@@ -4776,6 +4883,7 @@
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
+          "cowboy-workers",
           "nixpkgs"
         ]
       },
@@ -4796,6 +4904,7 @@
     "rust-overlay_17": {
       "inputs": {
         "nixpkgs": [
+          "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
@@ -4929,6 +5038,7 @@
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
+          "cowboy-workers",
           "nixpkgs"
         ]
       },
@@ -4949,6 +5059,7 @@
     "rust-overlay_19": {
       "inputs": {
         "nixpkgs": [
+          "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
@@ -5096,6 +5207,7 @@
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
+          "cowboy-workers",
           "nixpkgs"
         ]
       },
@@ -5116,6 +5228,7 @@
     "rust-overlay_20": {
       "inputs": {
         "nixpkgs": [
+          "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
@@ -5243,6 +5356,7 @@
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
+          "cowboy-workers",
           "nixpkgs"
         ]
       },
@@ -5263,6 +5377,7 @@
     "rust-overlay_22": {
       "inputs": {
         "nixpkgs": [
+          "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
@@ -5386,6 +5501,7 @@
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
+          "cowboy-workers",
           "nixpkgs"
         ]
       },
@@ -5406,6 +5522,7 @@
     "rust-overlay_24": {
       "inputs": {
         "nixpkgs": [
+          "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
@@ -5525,6 +5642,7 @@
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
+          "cowboy-workers",
           "nixpkgs"
         ]
       },
@@ -5545,6 +5663,7 @@
     "rust-overlay_26": {
       "inputs": {
         "nixpkgs": [
+          "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
@@ -5660,6 +5779,7 @@
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
+          "cowboy-workers",
           "nixpkgs"
         ]
       },
@@ -5726,6 +5846,7 @@
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
+          "cowboy-workers",
           "nixpkgs"
         ]
       },
@@ -5746,6 +5867,7 @@
     "rust-overlay_29": {
       "inputs": {
         "nixpkgs": [
+          "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
@@ -5882,6 +6004,7 @@
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
+          "cowboy-workers",
           "nixpkgs"
         ]
       },
@@ -5902,6 +6025,7 @@
     "rust-overlay_30": {
       "inputs": {
         "nixpkgs": [
+          "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
@@ -6009,6 +6133,7 @@
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
+          "cowboy-workers",
           "nixpkgs"
         ]
       },
@@ -6029,6 +6154,7 @@
     "rust-overlay_32": {
       "inputs": {
         "nixpkgs": [
+          "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
@@ -6132,6 +6258,7 @@
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
+          "cowboy-workers",
           "nixpkgs"
         ]
       },
@@ -6152,6 +6279,7 @@
     "rust-overlay_34": {
       "inputs": {
         "nixpkgs": [
+          "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
@@ -6251,6 +6379,7 @@
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
+          "cowboy-workers",
           "nixpkgs"
         ]
       },
@@ -6271,6 +6400,7 @@
     "rust-overlay_36": {
       "inputs": {
         "nixpkgs": [
+          "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
@@ -6366,6 +6496,7 @@
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
+          "cowboy-workers",
           "nixpkgs"
         ]
       },
@@ -6422,6 +6553,7 @@
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
+          "cowboy-workers",
           "nixpkgs"
         ]
       },
@@ -6442,6 +6574,7 @@
     "rust-overlay_39": {
       "inputs": {
         "nixpkgs": [
+          "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
@@ -6567,6 +6700,7 @@
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
+          "cowboy-workers",
           "nixpkgs"
         ]
       },
@@ -6587,6 +6721,7 @@
     "rust-overlay_40": {
       "inputs": {
         "nixpkgs": [
+          "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
@@ -6674,6 +6809,7 @@
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
+          "cowboy-workers",
           "nixpkgs"
         ]
       },
@@ -6694,6 +6830,7 @@
     "rust-overlay_42": {
       "inputs": {
         "nixpkgs": [
+          "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
@@ -6777,6 +6914,7 @@
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
+          "cowboy-workers",
           "nixpkgs"
         ]
       },
@@ -6797,6 +6935,7 @@
     "rust-overlay_44": {
       "inputs": {
         "nixpkgs": [
+          "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
@@ -6876,6 +7015,7 @@
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
+          "cowboy-workers",
           "nixpkgs"
         ]
       },
@@ -6896,6 +7036,7 @@
     "rust-overlay_46": {
       "inputs": {
         "nixpkgs": [
+          "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
@@ -6971,6 +7112,7 @@
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
+          "cowboy-workers",
           "nixpkgs"
         ]
       },
@@ -7017,6 +7159,7 @@
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
+          "cowboy-workers",
           "nixpkgs"
         ]
       },
@@ -7037,6 +7180,7 @@
     "rust-overlay_49": {
       "inputs": {
         "nixpkgs": [
+          "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
@@ -7151,6 +7295,7 @@
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
+          "cowboy-workers",
           "nixpkgs"
         ]
       },
@@ -7171,6 +7316,7 @@
     "rust-overlay_50": {
       "inputs": {
         "nixpkgs": [
+          "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
@@ -7238,6 +7384,7 @@
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
+          "cowboy-workers",
           "nixpkgs"
         ]
       },
@@ -7258,6 +7405,7 @@
     "rust-overlay_52": {
       "inputs": {
         "nixpkgs": [
+          "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
@@ -7321,6 +7469,7 @@
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
+          "cowboy-workers",
           "nixpkgs"
         ]
       },
@@ -7341,6 +7490,7 @@
     "rust-overlay_54": {
       "inputs": {
         "nixpkgs": [
+          "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
@@ -7400,6 +7550,7 @@
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
+          "cowboy-workers",
           "nixpkgs"
         ]
       },
@@ -7420,6 +7571,7 @@
     "rust-overlay_56": {
       "inputs": {
         "nixpkgs": [
+          "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
@@ -7475,6 +7627,7 @@
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
+          "cowboy-workers",
           "nixpkgs"
         ]
       },
@@ -7511,6 +7664,7 @@
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
+          "cowboy-workers",
           "nixpkgs"
         ]
       },
@@ -7531,6 +7685,7 @@
     "rust-overlay_59": {
       "inputs": {
         "nixpkgs": [
+          "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
@@ -7634,6 +7789,7 @@
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
+          "cowboy-workers",
           "nixpkgs"
         ]
       },
@@ -7654,6 +7810,7 @@
     "rust-overlay_60": {
       "inputs": {
         "nixpkgs": [
+          "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
@@ -7701,6 +7858,7 @@
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
+          "cowboy-workers",
           "nixpkgs"
         ]
       },
@@ -7721,6 +7879,7 @@
     "rust-overlay_62": {
       "inputs": {
         "nixpkgs": [
+          "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
@@ -7764,6 +7923,7 @@
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
+          "cowboy-workers",
           "nixpkgs"
         ]
       },
@@ -7784,6 +7944,7 @@
     "rust-overlay_64": {
       "inputs": {
         "nixpkgs": [
+          "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
@@ -7823,6 +7984,7 @@
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
+          "cowboy-workers",
           "nixpkgs"
         ]
       },
@@ -7843,6 +8005,7 @@
     "rust-overlay_66": {
       "inputs": {
         "nixpkgs": [
+          "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
@@ -7878,6 +8041,7 @@
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
+          "cowboy-workers",
           "nixpkgs"
         ]
       },
@@ -7904,6 +8068,7 @@
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
+          "cowboy-workers",
           "nixpkgs"
         ]
       },
@@ -7924,6 +8089,7 @@
     "rust-overlay_69": {
       "inputs": {
         "nixpkgs": [
+          "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
@@ -8016,6 +8182,7 @@
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
+          "cowboy-workers",
           "nixpkgs"
         ]
       },
@@ -8036,6 +8203,7 @@
     "rust-overlay_70": {
       "inputs": {
         "nixpkgs": [
+          "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
@@ -8063,6 +8231,7 @@
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
+          "cowboy-workers",
           "nixpkgs"
         ]
       },
@@ -8083,6 +8252,7 @@
     "rust-overlay_72": {
       "inputs": {
         "nixpkgs": [
+          "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
           "nixpkgs"
@@ -8106,6 +8276,7 @@
       "inputs": {
         "nixpkgs": [
           "cowboy-workers",
+          "cowboy-workers",
           "nixpkgs"
         ]
       },
@@ -8124,6 +8295,27 @@
       }
     },
     "rust-overlay_74": {
+      "inputs": {
+        "nixpkgs": [
+          "cowboy-workers",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1790756160,
+        "narHash": "sha256-NPs4nNLxCpho3Ctj8O7t/bzmX0zR8r0zndKghAFEz5U=",
+        "owner": "oxalica",
+        "repo": "rust-overlay",
+        "rev": "ed3a19fd0439ed618ec5fe1e12f0ba69a8be38b5",
+        "type": "github"
+      },
+      "original": {
+        "owner": "oxalica",
+        "repo": "rust-overlay",
+        "type": "github"
+      }
+    },
+    "rust-overlay_75": {
       "inputs": {
         "nixpkgs": [
           "nixpkgs"
@@ -8212,6 +8404,7 @@
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
+          "cowboy-workers",
           "nixpkgs"
         ]
       },
@@ -8232,6 +8425,7 @@
     "rust-overlay_9": {
       "inputs": {
         "nixpkgs": [
+          "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
           "cowboy-workers",
