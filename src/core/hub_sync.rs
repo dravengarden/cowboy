@@ -2,6 +2,37 @@
 
 use super::*;
 
+fn parse_workspace_order(args: &serde_json::Value) -> Result<Vec<String>, String> {
+    let values = args
+        .get("order")
+        .and_then(serde_json::Value::as_array)
+        .ok_or("workspace order is missing")?;
+    if values.len() > 12000 {
+        return Err("workspace order is too large".to_owned());
+    }
+    let mut order = Vec::new();
+    for value in values {
+        let key = value.as_str().ok_or("invalid workspace item")?;
+        let valid = key
+            .strip_prefix("draft:")
+            .or_else(|| key.strip_prefix("session:"))
+            .or_else(|| key.strip_prefix("pinned_doc:"));
+        if valid.is_none_or(|id| {
+            id.is_empty()
+                || id.len() > 160
+                || !id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        }) {
+            return Err("invalid workspace item".to_owned());
+        }
+        if !order.iter().any(|existing| existing == key) {
+            order.push(key.to_owned());
+        }
+    }
+    Ok(order)
+}
+
 impl Hub {
     /// A session title as every rename accepts it: trimmed and not empty.
     ///
@@ -589,39 +620,10 @@ impl Hub {
             },
         }
         let op = match (state, name) {
-            ("workspace-order", "reorder") => {
-                let values = args
-                    .get("order")
-                    .and_then(serde_json::Value::as_array)
-                    .ok_or("workspace order is missing")?;
-                if values.len() > 12000 {
-                    return Err("workspace order is too large".to_owned());
-                }
-                let mut order = Vec::new();
-                for value in values {
-                    let key = value.as_str().ok_or("invalid workspace item")?;
-                    let valid = key
-                        .strip_prefix("draft:")
-                        .or_else(|| key.strip_prefix("session:"))
-                        .or_else(|| key.strip_prefix("pinned_doc:"));
-                    if valid.is_none_or(|id| {
-                        id.is_empty()
-                            || id.len() > 160
-                            || !id
-                                .bytes()
-                                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-                    }) {
-                        return Err("invalid workspace item".to_owned());
-                    }
-                    if !order.iter().any(|existing| existing == key) {
-                        order.push(key.to_owned());
-                    }
-                }
-                Op::WorkspaceOrder {
-                    owner: actor.user_id.clone().unwrap_or_default(),
-                    order,
-                }
-            }
+            ("workspace-order", "reorder") => Op::WorkspaceOrder {
+                owner: actor.user_id.clone().unwrap_or_default(),
+                order: parse_workspace_order(args)?,
+            },
             ("title", "rename") => {
                 let session_id = args
                     .get("session_id")
