@@ -27,12 +27,14 @@ mod inline;
 mod pending;
 mod recovery;
 mod registry;
+#[cfg(test)]
+mod startup_failure_tests;
 mod wave;
 
 pub use inline::{Wait, reply_handed_off};
 pub use recovery::recover;
 pub(super) use recovery::recoverable_codex_watches;
-use recovery::{SavedReminder, Terminal};
+use recovery::{SavedReminder, Terminal, initial_startup_failure_revision};
 use tokio::time::Instant as DeadlineClock;
 
 pub(super) use advisories::machine_offline;
@@ -209,9 +211,6 @@ pub async fn after_create(
     mut receipt: Value,
     wait: &mut Wait,
 ) -> Value {
-    let Some(slot) = slot else {
-        return receipt;
-    };
     let created = receipt["http_status"]
         .as_u64()
         .is_some_and(|status| (200..300).contains(&status));
@@ -220,6 +219,12 @@ pub async fn after_create(
         .filter(|_| created)
         .map(str::to_owned)
     else {
+        return receipt;
+    };
+    if state.hub.note_superseded_startup_failures(sender, &target) {
+        session_trash::reap_startup_failures(state, Some(sender)).await;
+    }
+    let Some(slot) = slot else {
         return receipt;
     };
     // The creation handler names the exact id it gave the first prompt; the
@@ -634,11 +639,20 @@ async fn watch_prompt(
         // crash has lasted, instead of holding the watch for a day.
         crashed_since = (progress == PromptProgress::Queued && status == Some(Status::Crashed))
             .then(|| crashed_since.unwrap_or(now));
-        let outcome = match crashed_since {
-            Some(since) if now.duration_since(since) >= CRASHED_QUEUED_AFTER => {
-                Ok(Outcome::Stopped(Status::Crashed))
+        let outcome = if initial_startup_failure_revision(&state.hub, &watch.record).is_some()
+            && (progress == PromptProgress::Unknown
+                || state.hub.session_is_trashed(&watch.record.target))
+        {
+            // A superseded launch in Trash cannot run its retained queue.
+            // Still deliver the original failure, not a withdrawal or silence.
+            Ok(Outcome::Stopped(Status::Crashed))
+        } else {
+            match crashed_since {
+                Some(since) if now.duration_since(since) >= CRASHED_QUEUED_AFTER => {
+                    Ok(Outcome::Stopped(Status::Crashed))
+                }
+                _ => settle(progress.clone(), ran, status),
             }
-            _ => settle(progress.clone(), ran, status),
         };
         match outcome {
             Ok(outcome) => {
@@ -1282,7 +1296,11 @@ async fn completion(
     let terminal = if let Some(detail) = detail {
         Terminal::refused(key, text, detail)
     } else {
-        Terminal::notice(key, text)
+        Terminal::notice(key, text).with_startup_failure(
+            matches!(outcome, Outcome::Stopped(Status::Crashed))
+                .then(|| initial_startup_failure_revision(&state.hub, record))
+                .flatten(),
+        )
     };
     Ok((terminal, Some(result)))
 }

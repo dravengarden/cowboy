@@ -257,7 +257,7 @@ impl Hub {
         context_allows: impl FnOnce(Option<&str>) -> bool,
     ) -> DrainDecision {
         // A trashed session holds its queue until it is restored.
-        if s.meta.trashed_at_ms.is_some() {
+        if s.trash_pending || s.meta.trashed_at_ms.is_some() {
             return DrainDecision::Trashed;
         }
         if !Self::ready(s, allow_revive) {
@@ -313,6 +313,8 @@ impl Hub {
             s.meta.status == Status::Running
         };
         can && !s.in_flight
+            && !s.trash_pending
+            && s.meta.trashed_at_ms.is_none()
             && s.dispatch_pending.is_none()
             && s.delivery_hold.is_none()
             && !s.clear_pending
@@ -838,6 +840,9 @@ impl Hub {
         {
             let mut sessions = self.inner.sessions.lock();
             let s = sessions.get_mut(session_id)?;
+            if self.reject_reserved_trash_mutation(s, cmid.as_deref()) {
+                return None;
+            }
             let context_allows = self.context_allows_dispatch(session_id, cmid.as_deref());
             duplicate = cmid
                 .as_deref()
@@ -976,6 +981,9 @@ impl Hub {
             let Some(s) = sessions.get_mut(session_id) else {
                 return false;
             };
+            if self.reject_reserved_trash_mutation(s, None) {
+                return false;
+            }
             if s.cancel_handoff_pending {
                 return false;
             }
@@ -1129,6 +1137,9 @@ impl Hub {
             let Some(s) = sessions.get_mut(session_id) else {
                 return;
             };
+            if self.reject_reserved_trash_mutation(s, None) {
+                return;
+            }
             if s.steer_reservations.values().any(|r| r.row_id == id) {
                 return;
             }
@@ -1377,6 +1388,9 @@ impl Hub {
             let Some(s) = sessions.get_mut(session_id) else {
                 return 0;
             };
+            if id.is_some() && self.reject_reserved_trash_mutation(s, None) {
+                return 0;
+            }
             s.editing_epoch = s.editing_epoch.wrapping_add(1);
             s.editing = id;
             s.editing_token = s.editing.as_ref().and(token);

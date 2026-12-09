@@ -5,6 +5,39 @@ use super::{Event, Hub, Status, WorkerSnapshot};
 
 pub(super) const RESTART_DETAIL: &str = "turn cut off by a cowboy restart — it never finished";
 
+/// Restore the Controller status from an observed runtime, otherwise use
+/// the persisted lifecycle and its bounded missing-Busy recovery behavior.
+pub(super) fn restored_status(
+    persisted: Status,
+    runtime: Option<&WorkerSnapshot>,
+    defer_missing_busy: bool,
+) -> Status {
+    use crate::runtime_wire::WorkerState;
+    match runtime.map(|worker| worker.state) {
+        Some(WorkerState::Starting) => Status::Starting,
+        Some(WorkerState::Running) => Status::Running,
+        Some(WorkerState::Busy) => Status::Busy,
+        Some(WorkerState::Draining) => {
+            if runtime.is_some_and(|worker| worker.current_turn_id.is_some()) {
+                Status::Busy
+            } else {
+                Status::Running
+            }
+        }
+        Some(WorkerState::Exited) => Status::Exited,
+        Some(WorkerState::Crashed) => Status::Crashed,
+        None => match persisted {
+            // No detached owner survived: preserve the original
+            // restart-recovery behavior unless production startup
+            // is still inside its bounded runtime reconnect window.
+            Status::Busy if defer_missing_busy => Status::Busy,
+            Status::Busy => Status::Interrupted,
+            Status::Exited | Status::Crashed | Status::Interrupted => persisted,
+            Status::Running | Status::Starting => Status::Exited,
+        },
+    }
+}
+
 impl Hub {
     /// Finalize persisted Busy sessions whose detached owner did not reconnect
     /// within the server's bounded grace period. Returns exactly the sessions

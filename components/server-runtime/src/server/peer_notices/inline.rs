@@ -205,6 +205,7 @@ impl Window {
             detail,
             batch_cmid,
             batch_members,
+            startup_failure_seq,
         } = terminal
         else {
             return terminal;
@@ -220,6 +221,7 @@ impl Window {
                 detail,
                 batch_cmid,
                 batch_members,
+                startup_failure_seq,
             };
         }
         let record = &watch.record;
@@ -229,6 +231,7 @@ impl Window {
             detail,
             batch_cmid,
             batch_members,
+            startup_failure_seq,
             text: format!(
                 "{text}\nThis result may already have been returned inline to your call {operation}; ignore it if you saw it."
             ),
@@ -283,6 +286,7 @@ impl Window {
             .await;
         delivery.registry.inline_handoffs.lock().remove(&key);
         if confirmed {
+            recovery::arm_startup_cleanup(delivery.hub, record, startup_failure_seq, None);
             Terminal::Discard
         } else {
             fallback

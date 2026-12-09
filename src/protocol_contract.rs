@@ -135,6 +135,7 @@ fn session_meta_sidebar_parent_fields_are_optional_on_the_wire() {
         "parent_session_id",
         "parent_relation",
         "delegation_task_id",
+        "startup_failed",
         "sidebar_detached",
     ] {
         assert!(legacy.get(field).is_none(), "{field}");
@@ -143,6 +144,7 @@ fn session_meta_sidebar_parent_fields_are_optional_on_the_wire() {
     assert!(restored.parent_session_id.is_none());
     assert!(restored.parent_relation.is_none());
     assert!(restored.delegation_task_id.is_none());
+    assert!(!restored.startup_failed);
     assert!(!restored.sidebar_detached);
 
     meta.parent_session_id = Some("planner".into());
@@ -159,6 +161,16 @@ fn session_meta_sidebar_parent_fields_are_optional_on_the_wire() {
     let restored: crate::model::SessionMeta = serde_json::from_value(wire).unwrap();
     assert_eq!(restored.parent_relation, meta.parent_relation);
     assert!(restored.sidebar_detached);
+    meta.forked_from = None;
+    meta.status = crate::core::Status::Crashed;
+    meta.startup_failed = true;
+    let wire = serde_json::to_value(meta.clone().for_client()).unwrap();
+    assert_eq!(wire["startup_failed"], true);
+    assert!(
+        serde_json::from_value::<crate::model::SessionMeta>(wire)
+            .unwrap()
+            .startup_failed
+    );
     meta.parent_relation = Some(SessionParentRelation::Spawned);
     assert_eq!(
         serde_json::to_value(meta).unwrap()["parent_relation"],
@@ -265,6 +277,7 @@ fn sample_session_meta() -> crate::model::SessionMeta {
         parent_session_id: None,
         parent_relation: None,
         delegation_task_id: None,
+        startup_failed: false,
         sidebar_detached: false,
         trigger: None,
         id: "sess-1".to_owned(),

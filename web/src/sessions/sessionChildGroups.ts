@@ -17,6 +17,9 @@ function eligible(session: SessionMeta): boolean {
 }
 
 export function childBucket(session: SessionMeta, calls: ReadonlySet<string>): number {
+  // No turn was interrupted and there is no result or input to act on.
+  // Keep the shell inspectable behind completed work, even if it is newer.
+  if (session.startup_failed) return 3;
   const attention = session.attention;
   if (
     session.status === "busy" ||

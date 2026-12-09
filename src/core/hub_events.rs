@@ -346,7 +346,8 @@ impl Hub {
             let inputs_changed =
                 s.pending_actions.observe(&event) || matches!(event, Event::Lifecycle { .. });
             let attention = s.pending_actions.summary();
-            let attention_changed = s.meta.attention != attention;
+            let attention_changed =
+                s.observe_startup_history(&event) || s.meta.attention != attention;
             s.meta.attention = attention;
             s.next_seq += 1;
             if let Some(boundary) = context_rollover::HistoryBoundary::from_event(&event) {
@@ -475,6 +476,15 @@ impl Hub {
                 s.unpersisted_min_seq
                     .map_or(seq, |existing| existing.min(seq)),
             );
+        }
+        if matches!(
+            envelope.event,
+            Event::Lifecycle {
+                status: Status::Crashed,
+                ..
+            }
+        ) {
+            self.checkpoint_startup_history(s);
         }
         if let Some(completion) = turn_completion {
             let _ = tx.send(StoreWrite::RecordTurnCompletion(completion));

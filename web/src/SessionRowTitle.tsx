@@ -44,7 +44,7 @@ import { useSessionModelOption } from "./useSessionMetaStore";
 import type { useSortable } from "./useSortable";
 import { useLiveAwaiting } from "./usePeerWatches";
 import type { SessionAwaiting, SessionMeta } from "./protocol";
-import { StatusDot, statusLabel } from "./SessionStatusDot";
+import { STARTUP_FAILURE_LABEL, StatusDot, statusLabel } from "./SessionStatusDot";
 import { ProviderIcon } from "./ProviderIcon";
 import { SessionCallsBadge, SessionCallsBadgeView } from "./SessionCallsBadge";
 import { SessionCacheGlyph, SessionCacheGlyphView } from "./SessionOfflineBadges";
@@ -82,6 +82,7 @@ export function SessionRowTitleView({
     <Stack direction="row" spacing={0.75} alignItems="center" sx={{ minWidth: 0 }}>
       <StatusDot
         status={s.status}
+        startupFailed={s.startup_failed}
         awaiting={s.awaiting}
         backgroundTasks={s.background_tasks}
         passiveBackgroundTasks={s.passive_background_tasks}
@@ -118,6 +119,7 @@ export function SessionRowTitle({
     <Stack direction="row" spacing={0.75} alignItems="center" sx={{ minWidth: 0 }}>
       <StatusDot
         status={s.status}
+        startupFailed={s.startup_failed}
         awaiting={awaiting}
         backgroundTasks={s.background_tasks}
         passiveBackgroundTasks={s.passive_background_tasks}
@@ -145,6 +147,7 @@ export function SessionRailStatus({ session }: { session: SessionMeta }): React.
   return (
     <StatusDot
       status={session.status}
+      startupFailed={session.startup_failed}
       awaiting={awaiting}
       backgroundTasks={session.background_tasks}
       passiveBackgroundTasks={session.passive_background_tasks}
@@ -180,8 +183,10 @@ export function SessionIdentityTooltip({
   childSummary?: SessionChildSummary | undefined;
 }) {
   const machine = sessionMachinePresentation(session);
-  const status = statusLabel(session.status);
-  const tone = attention
+  const status = session.startup_failed ? STARTUP_FAILURE_LABEL : statusLabel(session.status);
+  const tone = session.startup_failed
+    ? "neutral"
+    : attention
     ? "warning"
     : session.status === "busy"
       ? "accent"
@@ -322,6 +327,7 @@ export function DesktopSessionRowTitle({
     <StatusDot
       desktop
       status={s.status}
+      startupFailed={s.startup_failed}
       awaiting={facts.awaiting}
       backgroundTasks={s.background_tasks}
       passiveBackgroundTasks={s.passive_background_tasks}

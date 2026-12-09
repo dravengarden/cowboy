@@ -148,11 +148,11 @@ export function useSessionHasPendingCallApproval(sessionId: string): boolean {
 
 /** Folded rows select only the count belonging to their own children. */
 export function usePendingChildCallApprovals(
-  children: readonly { id: string }[] | undefined,
+  children: readonly { id: string; startup_failed?: boolean }[] | undefined,
 ): number {
   return useSyncExternalStore(
     subscribe,
-    () => children?.reduce((count, child) => count + Number(entries.has(child.id)), 0) ?? 0,
+    () => children?.reduce((count, child) => count + Number(!child.startup_failed && entries.has(child.id)), 0) ?? 0,
     () => 0,
   );
 }

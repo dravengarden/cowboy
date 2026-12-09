@@ -30,7 +30,7 @@ export function useDesktopSessionRowFacts({
   const awaiting = useLiveAwaiting(session.awaiting);
   const call = useSessionHasPendingCallApproval(session.id);
   const childCalls = usePendingChildCallApprovals(foldedChildren);
-  const childInputs = foldedChildren?.reduce((count, child) => count +
+  const childInputs = foldedChildren?.reduce((count, child) => child.startup_failed ? count : count +
     (child.attention?.approvals ?? 0) + (child.attention?.questions ?? 0) +
     (child.attention?.other ?? 0), 0) ?? 0;
   const inputs = Math.max(awaiting?.inputs ?? 0, childInputs + childCalls);

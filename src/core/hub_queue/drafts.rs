@@ -199,6 +199,9 @@ impl Hub {
             let Some(s) = sessions.get_mut(session_id) else {
                 return;
             };
+            if self.reject_reserved_trash_mutation(s, cmid.as_deref()) {
+                return;
+            }
             duplicate = cmid
                 .as_deref()
                 .filter(|c| s.drafts.iter().any(|m| m.cmid.as_deref() == Some(*c)))
@@ -267,6 +270,9 @@ impl Hub {
             let Some(s) = sessions.get_mut(session_id) else {
                 return;
             };
+            if self.reject_reserved_trash_mutation(s, cmid.as_deref()) {
+                return;
+            }
             let pos = id
                 .as_deref()
                 .and_then(|i| s.drafts.iter().position(|m| m.id == i))
@@ -662,6 +668,12 @@ impl Hub {
         let mover = crate::prompt_origin::DeliveryOrigin::from_caller(caller);
         let scheduled = {
             let mut sessions = self.inner.sessions.lock();
+            if sessions
+                .get(to)
+                .is_some_and(|dst| self.reject_reserved_trash_mutation(dst, None))
+            {
+                return;
+            }
             let Some(mut msg) = (if sessions.contains_key(to) {
                 sessions.get_mut(from).and_then(|s| {
                     if s.activating_recovery_drafts.contains(id)

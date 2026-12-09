@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Box, CircularProgress, Tooltip } from "@mui/material";
 import type { SxProps, Theme } from "@mui/material";
-import { Circle, Schedule } from "@mui/icons-material";
+import { Circle, ErrorOutline, Schedule } from "@mui/icons-material";
 import type { ProviderUpdate, SessionAwaiting, Status } from "./protocol";
 import {
   backgroundProviderUpdateLabel,
@@ -12,6 +12,7 @@ import {
 } from "./backgroundActivity";
 import { LoadingMark } from "./ui";
 import { LayerTTooltip } from "./ui/tooltip/LayerTTooltip";
+import { tokenVar } from "./ui/themes/variables";
 import { UI_ICON } from "./ui/tokens/designTokens";
 import { glyphSize } from "./surface/desktopSize";
 
@@ -70,6 +71,26 @@ export function statusLabel(s: Status): string {
   }
 }
 
+export const STARTUP_FAILURE_LABEL = "Failed to start before first turn";
+
+/** A failed launch is inspectable history, not a pending owner action. */
+export function StartupFailureGlyph({ desktop = false }: { desktop?: boolean }) {
+  const TooltipSlot = desktop ? LayerTTooltip : Tooltip;
+  return (
+    <TooltipSlot title={STARTUP_FAILURE_LABEL} enterDelay={300}>
+      <ErrorOutline
+        titleAccess={STARTUP_FAILURE_LABEL}
+        data-session-startup-failed="true"
+        sx={{
+          fontSize: desktop ? UI_ICON.sm : "0.95rem",
+          flexShrink: 0,
+          color: tokenVar("text.muted"),
+        }}
+      />
+    </TooltipSlot>
+  );
+}
+
 // One status indicator, shared by the header and the sidebar list so the
 // "green = ready, theme = working, grey = dormant" code reads identically everywhere. The
 // dot encodes state by color; the tooltip + aria-label spell it out for hover and
@@ -77,6 +98,7 @@ export function statusLabel(s: Status): string {
 // the surrounding chrome).
 export function StatusDot({
   status,
+  startupFailed,
   awaiting,
   backgroundTasks,
   passiveBackgroundTasks,
@@ -87,6 +109,7 @@ export function StatusDot({
 }: {
   desktop?: boolean;
   status: Status;
+  startupFailed?: boolean | undefined;
   awaiting?: SessionAwaiting | undefined;
   backgroundTasks?: number | undefined;
   passiveBackgroundTasks?: number | undefined;
@@ -94,6 +117,7 @@ export function StatusDot({
   resourceWait?: string | undefined;
   sx?: SxProps<Theme>;
 }): React.JSX.Element {
+  if (startupFailed) return <StartupFailureGlyph desktop={desktop} />;
   const TooltipSlot = desktop ? LayerTTooltip : Tooltip;
   const extra = Array.isArray(sx) ? sx : sx ? [sx] : [];
   const delegated =

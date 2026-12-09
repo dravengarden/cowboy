@@ -88,6 +88,10 @@ pub const SESSION_CREATED_BY_PREFIX: &str = "session_created_by:";
 pub const DELEGATION_TASK_PREFIX: &str = "delegation_task:";
 /// Owner's presentation-only sidebar detach preference; the session id follows.
 pub const SESSION_SIDEBAR_DETACHED_PREFIX: &str = "session_sidebar_detached:";
+/// Exclusive event sequence through which a failed launch observed no turn.
+pub const SESSION_STARTUP_HISTORY_PREFIX: &str = "session_startup_history:";
+/// Initial peer failure notice to check before retiring an unused child.
+pub const SESSION_STARTUP_CLEANUP_PREFIX: &str = "session_startup_cleanup:";
 /// The creator's messages that started call-budget turns in this session,
 /// newest last; the session id follows.
 pub const SESSION_TURN_GRANTS_PREFIX: &str = "session_turn_grants:";
@@ -196,6 +200,8 @@ pub const SESSION_STATE_PREFIXES: &[&str] = &[
     SESSION_CREATED_BY_PREFIX,
     DELEGATION_TASK_PREFIX,
     SESSION_SIDEBAR_DETACHED_PREFIX,
+    SESSION_STARTUP_HISTORY_PREFIX,
+    SESSION_STARTUP_CLEANUP_PREFIX,
     SESSION_TURN_GRANTS_PREFIX,
     SESSION_OWNER_TURN_LOST_PREFIX,
     SESSION_CONFIG_REVERT_PREFIX,
@@ -249,6 +255,8 @@ pub fn is_persisted_setting_key(key: &str) -> bool {
             SESSION_CREATED_BY_PREFIX,
             DELEGATION_TASK_PREFIX,
             SESSION_SIDEBAR_DETACHED_PREFIX,
+            SESSION_STARTUP_HISTORY_PREFIX,
+            SESSION_STARTUP_CLEANUP_PREFIX,
             SESSION_TURN_GRANTS_PREFIX,
             SESSION_OWNER_TURN_LOST_PREFIX,
             SESSION_PROVIDER_AUTO_UPDATE_PREFIX,
@@ -316,6 +324,8 @@ pub fn examples() -> Vec<String> {
         format!("{SESSION_CREATED_BY_PREFIX}sess-1"),
         format!("{DELEGATION_TASK_PREFIX}sess-1"),
         format!("{SESSION_SIDEBAR_DETACHED_PREFIX}sess-1"),
+        format!("{SESSION_STARTUP_HISTORY_PREFIX}sess-1"),
+        format!("{SESSION_STARTUP_CLEANUP_PREFIX}sess-1"),
         format!("{SESSION_TURN_GRANTS_PREFIX}sess-1"),
         format!("{SESSION_OWNER_TURN_LOST_PREFIX}sess-1"),
         format!("{SESSION_PROVIDER_AUTO_UPDATE_PREFIX}sess-1"),
@@ -360,6 +370,8 @@ mod tests {
             SESSION_CREATED_BY_PREFIX,
             DELEGATION_TASK_PREFIX,
             SESSION_SIDEBAR_DETACHED_PREFIX,
+            SESSION_STARTUP_HISTORY_PREFIX,
+            SESSION_STARTUP_CLEANUP_PREFIX,
             SESSION_TURN_GRANTS_PREFIX,
             SESSION_OWNER_TURN_LOST_PREFIX,
             SESSION_PROVIDER_AUTO_UPDATE_PREFIX,

@@ -26,6 +26,7 @@ import { providerName } from "../providerPresentation";
 import { sessionExecution, sessionMachinePresentation } from "../sessionExecution";
 import { sessionDisplayDirectory } from "../sessionProject";
 import type { SessionMeta } from "../protocol";
+import { STARTUP_FAILURE_LABEL } from "../SessionStatusDot";
 import { ProviderIcon } from "../ProviderIcon";
 import { sessionProviderUpdate } from "../providerUpdateOffer";
 import {
@@ -119,7 +120,12 @@ export function desktopSessionFacts(
       icon: <PauseCircleOutlineOutlined />,
     });
   if (session.status === "crashed")
-    badges.push({ id: "crashed", label: "Crashed", tone: "error", icon: <ErrorOutline /> });
+    badges.push({
+      id: "crashed",
+      label: session.startup_failed ? STARTUP_FAILURE_LABEL : "Crashed",
+      tone: session.startup_failed ? "neutral" : "error",
+      icon: <ErrorOutline />,
+    });
   if (facts.uncached)
     badges.push({
       id: "offline",

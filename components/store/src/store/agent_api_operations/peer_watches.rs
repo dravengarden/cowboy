@@ -179,6 +179,56 @@ impl Store {
         }
     }
 
+    /// Cold proof for failed-launch cleanup. Unlike the watch's result read,
+    /// this needs neither assistant text nor tool facts, and a later completed
+    /// turn also qualifies after an interrupted notice turn.
+    pub async fn startup_notice_consumed(&self, sender: &str, cmid: &str) -> Result<bool> {
+        macro_rules! consumed {
+            ($db:expr, $cmid:literal, $update:literal, $actor:literal, $source:literal, $kind:literal, $reason:literal) => {
+                sqlx::query_scalar(concat!(
+                    "SELECT EXISTS (SELECT 1 FROM events WHERE session_id=$1 AND ",
+                    $kind,
+                    "='turn_end' AND lower(replace(",
+                    $reason,
+                    ", '_', '')) IN ('endturn','done') ",
+                    "AND seq > (SELECT MIN(seq) FROM events WHERE session_id=$1 AND ",
+                    $cmid,
+                    "=$2 AND ",
+                    $update,
+                    "='user_message_chunk' AND ",
+                    $actor,
+                    "='cowboy' AND ",
+                    $source,
+                    "='session_notice'))"
+                ))
+                .bind(sender)
+                .bind(cmid)
+                .fetch_one(&$db.pool)
+                .await?
+            };
+        }
+        Ok(match &self.backend {
+            StorageBackend::Postgres(db) => consumed!(
+                db,
+                "payload->>'cmid'",
+                "payload->'update'->>'sessionUpdate'",
+                "payload->'update'->'promptOrigin'->>'actor'",
+                "payload->'update'->'promptOrigin'->>'source'",
+                "payload->>'kind'",
+                "payload->>'stop_reason'"
+            ),
+            StorageBackend::Sqlite(db) => consumed!(
+                db,
+                "json_extract(payload,'$.cmid')",
+                "json_extract(payload,'$.update.sessionUpdate')",
+                "json_extract(payload,'$.update.promptOrigin.actor')",
+                "json_extract(payload,'$.update.promptOrigin.source')",
+                "json_extract(payload,'$.kind')",
+                "json_extract(payload,'$.stop_reason')"
+            ),
+        })
+    }
+
     pub async fn peer_watches_before_generation(&self, generation: &str) -> Result<Vec<PeerWatch>> {
         let sql = "SELECT sender,target,prompt,owner,kind,started_at_ms,generation,sender_created_at_ms,target_created_at_ms,terminal,reminders FROM peer_watches WHERE generation <> $1 ORDER BY started_at_ms,sender,target,prompt,generation";
         macro_rules! list {

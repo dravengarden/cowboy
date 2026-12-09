@@ -437,3 +437,41 @@ test("folder activity counts only waiting background tasks as working", () => {
     ]), { working, attention: 0, live: 1 - working });
   }
 });
+
+test("startup failures are dormant in folder summaries and reveal only when requested", () => {
+  const parent = session("parent", "exited", "cowboy");
+  const failed: SessionMeta = {
+    ...session("failed", "crashed", "cowboy"),
+    parent_session_id: parent.id,
+    startup_failed: true,
+    created_at_ms: 999,
+    attention: { approvals: 1, questions: 1 },
+  };
+  const done = Array.from({ length: 5 }, (_, i) => ({
+    ...session(`done-${i}`, "exited", "cowboy"),
+    parent_session_id: parent.id,
+  }));
+  const rows = [parent, failed, ...done];
+  const options = { expandedParents: new Set([parent.id]), callApprovalSessionIds: new Set([failed.id]) };
+  const tree = buildSessionTree(rows, value, new Set(), [], [], options);
+  const folder = tree.rows.find((row) => row.kind === "folder" && row.folder.id === "f-cowboy");
+  assertEquals(folder?.activity, { working: 0, attention: 0, live: 0 });
+  assertEquals(folder?.status, "exited");
+  assertEquals(tree.childSummaries.get(parent.id), { tasks: 6, forks: 0, active: 0, attention: 0 });
+  assertEquals(tree.rows.some((row) => row.kind === "session-child" && row.session.id === failed.id), false);
+  assertEquals(tree.rows.find((row) => row.kind === "session-child-overflow")?.hiddenCount, 1);
+
+  const revealed = buildSessionTree(rows, value, new Set(), [], [], { activeId: failed.id });
+  const failure = revealed.rows.find((row) => row.kind === "session-child" && row.session.id === failed.id);
+  assertEquals(failure?.kind === "session-child" && failure.needsAttention, false);
+  assertEquals(sessionActivity([failed, ...done]), { working: 0, attention: 0, live: 0 });
+  const realCrash = { ...failed, startup_failed: false, attention: { approvals: 0, questions: 0 } };
+  const withCrash = buildSessionTree([parent, realCrash, ...done], value, new Set(), [], [], {
+    expandedParents: new Set([parent.id]),
+  });
+  assertEquals(withCrash.childSummaries.get(parent.id)?.attention, 1);
+  assertEquals(withCrash.rows.find((row) => row.kind === "folder" && row.folder.id === "f-cowboy")?.activity.attention, 1);
+  const firstChild = withCrash.rows.find((row) => row.kind === "session-child");
+  assertEquals(firstChild?.kind === "session-child" && firstChild.session.id, failed.id);
+  assertEquals(firstChild?.kind === "session-child" && firstChild.needsAttention, true);
+});

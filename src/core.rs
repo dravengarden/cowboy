@@ -96,6 +96,8 @@ pub use clear_conversation::{ClearCommit, ClearEpoch};
 pub use runtime_epoch_fence::RuntimeEpoch;
 mod runtime_reconciliation;
 mod session_trash;
+mod startup_failure;
+pub use startup_failure::StartupFailureCleanup;
 mod session_triggers;
 mod worker_background;
 pub use code_scope::{CodeReadScope, SessionCodeScope};
@@ -560,6 +562,8 @@ struct DispatchedPrompt {
 struct Session {
     worker_background: worker_background::WorkerBackground,
     trash_pending: bool,
+    /// Monotonic proof that no turn has begun in this session lifetime.
+    startup_history_only: bool,
     pending_actions: session_attention::PendingActions,
     meta: SessionMeta,
     usage_evidence: Option<context_rollover::UsageEvidence>,
@@ -2307,31 +2311,20 @@ impl Hub {
                     ))
                     .and_then(|value| value.as_bool())
                     .unwrap_or(false);
+                let startup_history_only = self.restored_startup_history(
+                    &meta,
+                    &log,
+                    event_count,
+                    reached_start,
+                    next_seq,
+                );
                 let runtime = live.get(id.as_str()).copied();
                 let was_busy = meta.status == Status::Busy && runtime.is_none();
-                meta.status = match runtime.map(|worker| worker.state) {
-                    Some(WorkerState::Starting) => Status::Starting,
-                    Some(WorkerState::Running) => Status::Running,
-                    Some(WorkerState::Busy) => Status::Busy,
-                    Some(WorkerState::Draining) => {
-                        if runtime.is_some_and(|worker| worker.current_turn_id.is_some()) {
-                            Status::Busy
-                        } else {
-                            Status::Running
-                        }
-                    }
-                    Some(WorkerState::Exited) => Status::Exited,
-                    Some(WorkerState::Crashed) => Status::Crashed,
-                    None => match meta.status {
-                        // No detached owner survived: preserve the original
-                        // restart-recovery behavior unless production startup
-                        // is still inside its bounded runtime reconnect window.
-                        Status::Busy if defer_missing_busy => Status::Busy,
-                        Status::Busy => Status::Interrupted,
-                        Status::Exited | Status::Crashed | Status::Interrupted => meta.status,
-                        Status::Running | Status::Starting => Status::Exited,
-                    },
-                };
+                meta.status = runtime_reconciliation::restored_status(
+                    meta.status,
+                    runtime,
+                    defer_missing_busy,
+                );
                 worker_background::restore_native_thread(&mut meta, runtime);
                 if was_busy {
                     if defer_missing_busy {
@@ -2343,6 +2336,8 @@ impl Hub {
                 if healed || removed_legacy_continuation {
                     pending_dirty.push(id.clone());
                 }
+                let startup_history_only =
+                    startup_history_only && !startup_failure::turn_status(meta.status);
                 let history_boundary =
                     context_rollover::HistoryBoundary::from_log(&log, reached_start);
                 let log_bytes = session_attention::prepare_restored_log(
@@ -2363,6 +2358,7 @@ impl Hub {
                             runtime, &mut meta,
                         ),
                         trash_pending: false,
+                        startup_history_only,
                         pending_actions: session_attention::PendingActions::restored(
                             &log, runtime, &mut meta,
                         ),
@@ -2629,6 +2625,7 @@ impl Hub {
         let s = sessions.get(session_id)?;
         let mut meta = s.meta.clone();
         meta.worker_pinned = s.worker_background.worker_pinned();
+        meta.startup_failed = s.startup_failed();
         Some(SessionInfo {
             meta,
             event_count: s.event_count,
@@ -2947,6 +2944,7 @@ impl Hub {
             parent_session_id: None,
             parent_relation: None,
             delegation_task_id: None,
+            startup_failed: false,
             sidebar_detached: false,
             trigger: None,
             id: id.clone(),
@@ -3033,6 +3031,7 @@ impl Hub {
                 Session {
                     worker_background: Default::default(),
                     trash_pending: false,
+                    startup_history_only: !startup_failure::turn_status(meta.status),
                     pending_actions: session_attention::PendingActions::default(),
                     meta: meta.clone(),
                     code_incarnation: code_scope::CodeIncarnation::default(),
@@ -3770,6 +3769,7 @@ impl Hub {
                 self.update_exit_revive_flags(session_id, s, was, status, detail.as_deref());
             s.meta.recoverable_live_worker = false;
             s.meta.status = status;
+            s.startup_history_only &= !startup_failure::turn_status(status);
             (settled_update, auto_revive_exit)
         };
         let (settled_update, auto_revive_exit) = settled_update;

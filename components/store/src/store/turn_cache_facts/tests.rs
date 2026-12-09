@@ -28,6 +28,7 @@ fn sample_meta(id: &str, owner: &str, provider: &str, account: &str) -> SessionM
         parent_session_id: None,
         parent_relation: None,
         delegation_task_id: None,
+        startup_failed: false,
         sidebar_detached: false,
         trigger: None,
         id: id.to_owned(),

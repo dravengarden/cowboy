@@ -27,6 +27,7 @@ pub struct Trashed {
 pub struct PendingTrash {
     pub result: Trashed,
     pub pins: Vec<(String, Option<String>)>,
+    pub startup_failure: Option<crate::store::StartupFailureTrashCheck>,
     candidate: Option<crate::session_folders::SessionFolders>,
     folders_by_owner: Vec<(FolderOwner, Vec<crate::session_folders::SessionFolder>)>,
     now_ms: i64,
@@ -123,6 +124,33 @@ impl Hub {
             .is_some_and(|session| session.trash_pending || session.meta.trashed_at_ms.is_some())
     }
 
+    /// Close the last ingress race: a caller may have passed the server's
+    /// Trash admission right before we reserved the row. Its new explicit
+    /// mutation must not land behind the SQL check for unused child work.
+    /// Call while holding the session lock, before accepting the mutation.
+    pub(super) fn reject_reserved_trash_mutation(
+        &self,
+        session: &super::Session,
+        cmid: Option<&str>,
+    ) -> bool {
+        if !session.trash_pending {
+            return false;
+        }
+        if let Some(cmid) = cmid {
+            self.command_result(
+                &session.meta.id,
+                cmid,
+                super::CommandOutcome::Rejected,
+                TRASHED_SESSION_REFUSAL,
+            );
+        }
+        self.broadcast_error(
+            Some(session.meta.id.clone()),
+            TRASHED_SESSION_REFUSAL.into(),
+        );
+        true
+    }
+
     /// Move sessions and folders to Trash at `now_ms`, atomically. A folder
     /// takes every live folder below it and every session filed anywhere in
     /// it, each pinned to its current folder so the structure survives a later
@@ -150,9 +178,33 @@ impl Hub {
         session_ids: &[String],
         now_ms: i64,
     ) -> Result<PendingTrash, String> {
+        self.reserve_trash_items_inner(actor, folder_ids, session_ids, now_ms, None)
+    }
+
+    /// Same reversible Trash transaction, with stricter automatic admission.
+    /// The failure observation's sequence fences a concurrent retry, even
+    /// one that already crashed again while this cleanup was awaiting I/O.
+    pub fn reserve_startup_failure_trash(
+        &self,
+        actor: &FolderActor,
+        session_id: &str,
+        next_seq: u64,
+        now_ms: i64,
+    ) -> Result<PendingTrash, String> {
+        self.reserve_trash_items_inner(actor, &[], &[session_id.to_owned()], now_ms, Some(next_seq))
+    }
+
+    fn reserve_trash_items_inner(
+        &self,
+        actor: &FolderActor,
+        folder_ids: &[String],
+        session_ids: &[String],
+        now_ms: i64,
+        startup_failure_seq: Option<u64>,
+    ) -> Result<PendingTrash, String> {
         let _guard = self.inner.sync_apply_gate.lock();
         let fence = self.begin_folder_tx()?;
-        let (result, pins, folders_by_owner, candidate) = {
+        let (result, pins, folders_by_owner, candidate, startup_failure) = {
             let mut sessions = self.inner.sessions.lock();
             let folders = self.inner.folders.lock();
             let mut candidate = folders.clone();
@@ -198,6 +250,7 @@ impl Hub {
                     }
                 }
             }
+            let mut startup_failure = None;
             for (id, _) in &targets {
                 let session = &sessions[id];
                 if !actor.sees_all && session.meta.owner_user_id != actor.user_id {
@@ -205,6 +258,24 @@ impl Hub {
                 }
                 if let Some(reason) = trash_refusal(&session.meta, session.in_flight) {
                     return Err(format!("\"{}\" {reason}", session.meta.title));
+                }
+                if let Some(next_seq) = startup_failure_seq {
+                    if session.next_seq != next_seq
+                        || !session.can_auto_trash_startup_failure()
+                        || !self.startup_cleanup_is_current(session, next_seq)
+                        || self
+                            .inner
+                            .notice_claims
+                            .lock()
+                            .in_flight_pending_commits
+                            .contains_key(id)
+                    {
+                        return Err("Child no longer qualifies for failed-launch cleanup".into());
+                    }
+                    startup_failure = Some(crate::store::StartupFailureTrashCheck::new(
+                        next_seq,
+                        &session.queue,
+                    ));
                 }
             }
             for (id, _) in &targets {
@@ -232,11 +303,13 @@ impl Hub {
                 pins,
                 folders_by_owner,
                 candidate,
+                startup_failure,
             )
         };
         Ok(PendingTrash {
             result,
             pins,
+            startup_failure,
             folders_by_owner,
             candidate: Some(candidate),
             now_ms,
@@ -353,6 +426,7 @@ impl Hub {
             for id in &targets {
                 if let Some(session) = sessions.get_mut(id) {
                     session.meta.trashed_at_ms = None;
+                    self.suppress_restored_startup_cleanup(session);
                 }
             }
             *folders = candidate;

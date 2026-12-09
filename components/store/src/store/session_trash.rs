@@ -2,6 +2,35 @@ use anyhow::Result;
 
 use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
 
+/// Exact pending-work / history snapshot captured by the Hub's automatic
+/// Trash reservation. Recheck under the existing SQL session-row lock after
+/// the write-behind barrier, rather than trusting a stale sidebar snapshot.
+pub struct StartupFailureTrashCheck {
+    next_seq: u64,
+    queue: serde_json::Value,
+}
+
+impl StartupFailureTrashCheck {
+    pub fn new(next_seq: u64, queue: &[crate::model::QueuedMessage]) -> Self {
+        let mut queue = serde_json::to_value(queue).expect("queue serializes");
+        super::strip_nul(&mut queue);
+        Self { next_seq, queue }
+    }
+
+    fn matches(
+        &self,
+        status: &str,
+        next_seq: i64,
+        queue: &serde_json::Value,
+        drafts: &serde_json::Value,
+    ) -> bool {
+        status == "crashed"
+            && u64::try_from(next_seq).ok() == Some(self.next_seq)
+            && queue == &self.queue
+            && drafts.as_array().is_some_and(Vec::is_empty)
+    }
+}
+
 impl Store {
     /// Commit the entire reversible move with the same session locks that
     /// protect durable task admission.
@@ -12,15 +41,29 @@ impl Store {
         pins: &[(String, Option<String>)],
         now: i64,
     ) -> Result<bool> {
+        self.trash_idle_sessions_checked(sessions, folders, pins, now, None)
+            .await
+    }
+
+    pub async fn trash_idle_sessions_checked(
+        &self,
+        sessions: &[String],
+        folders: &[String],
+        pins: &[(String, Option<String>)],
+        now: i64,
+        startup_failure: Option<&StartupFailureTrashCheck>,
+    ) -> Result<bool> {
         let mut sessions = sessions.to_vec();
         sessions.sort_unstable();
         sessions.dedup();
         match &self.backend {
             StorageBackend::Postgres(db) => {
-                db.trash_idle_sessions(&sessions, folders, pins, now).await
+                db.trash_idle_sessions(&sessions, folders, pins, now, startup_failure)
+                    .await
             }
             StorageBackend::Sqlite(db) => {
-                db.trash_idle_sessions(&sessions, folders, pins, now).await
+                db.trash_idle_sessions(&sessions, folders, pins, now, startup_failure)
+                    .await
             }
         }
     }
@@ -31,6 +74,7 @@ macro_rules! queries {
         impl $backend {
             async fn trash_idle_sessions(
                 &self, sessions: &[String], folders: &[String], pins: &[(String, Option<String>)], now: i64,
+                startup_failure: Option<&StartupFailureTrashCheck>,
             ) -> Result<bool> {
                 let mut tx = self.pool.begin_with($begin).await?;
                 for id in sessions {
@@ -39,6 +83,14 @@ macro_rules! queries {
                         $deleted, " IS NULL", $for_update,
                     )).bind(id).fetch_optional(&mut *tx).await?;
                     if found.is_none() { return Ok(false); }
+                    if let Some(check) = startup_failure {
+                        let (status, next_seq, queue, drafts): (String, i64, serde_json::Value, serde_json::Value) =
+                            sqlx::query_as("SELECT status, next_seq, queue, drafts FROM sessions WHERE id = $1")
+                                .bind(id).fetch_one(&mut *tx).await?;
+                        if !check.matches(&status, next_seq, &queue, &drafts) {
+                            return Ok(false);
+                        }
+                    }
                 }
                 // PG takes fresh snapshots for these reads after the row lock
                 // waits. SQLite serializes all writers via BEGIN IMMEDIATE.

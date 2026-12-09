@@ -131,3 +131,37 @@ test("passive-only children belong to the idle bucket", () => {
     }), new Set()), bucket);
   }
 });
+
+test("failed first launches follow completed tasks and never consume urgent slots", () => {
+  const children = [
+    session("failed", {
+      status: "crashed",
+      startup_failed: true,
+      created_at_ms: 100,
+      attention: { approvals: 1, questions: 1, other: 1 },
+    }),
+    session("crashed", { status: "crashed", created_at_ms: 1 }),
+    ...Array.from({ length: 5 }, (_, i) =>
+      session(`done-${i}`, { status: "exited", created_at_ms: i + 2 }),
+    ),
+  ].map((child) => ({ ...child, parent_session_id: "root" }));
+  const calls = new Set(["failed"]);
+  const ordered = groupSessionChildren([session("root"), ...children], new Map(), calls)
+    .childrenByParent.get("root")!;
+  assertEquals(ordered.map((child) => child.id), [
+    "crashed", "done-4", "done-3", "done-2", "done-1", "done-0", "failed",
+  ]);
+  assertEquals(childBucket(children[0]!, calls), 3);
+  assertEquals(childBucket(children[1]!, calls), 1);
+  assertEquals(summarizeSessionChildren(ordered, calls), { tasks: 7, forks: 0, active: 0, attention: 1 });
+  assertEquals(visibleSessionChildren(children, calls, false).visible.map((child) => child.id),
+    ordered.slice(0, 5).map((child) => child.id));
+  const selected = visibleSessionChildren(children, calls, false, "failed");
+  assertEquals(selected.hiddenCount, 1);
+  assertEquals(selected.visible.at(-1)?.id, "failed");
+  assertEquals(visibleSessionChildren(children, calls, true).visible.at(-1)?.id, "failed");
+
+  // Once the Controller clears the projection, real crashes retain their
+  // normal place and attention semantics.
+  assertEquals(childBucket(session("retried", { status: "crashed" }), new Set()), 1);
+});

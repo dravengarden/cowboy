@@ -6,6 +6,8 @@
 use super::*;
 use crate::session_folders::FolderActor;
 use std::collections::HashSet;
+mod startup_failures;
+pub(super) use startup_failures::reap_startup_failures;
 
 pub const TRASHED_REFUSAL: &str = crate::core::TRASHED_SESSION_REFUSAL;
 
@@ -68,7 +70,7 @@ pub async fn trash(
 ) -> Result<(), String> {
     let actor = trash_actor(state, principal)?;
     mutable_sessions(state, principal, session_ids)?;
-    let trashed = move_to_trash(state, &actor, folder_ids, session_ids, wall_ms()).await?;
+    let trashed = move_to_trash(state, &actor, folder_ids, session_ids, wall_ms(), None).await?;
     for session_id in &trashed.sessions {
         // Best effort: a refusal only means the worker stays idle until the
         // permanent deletion stops it; nothing can wake it meanwhile.
@@ -92,12 +94,22 @@ async fn move_to_trash(
     folders: &[String],
     sessions: &[String],
     now: i64,
+    startup_failure_seq: Option<u64>,
 ) -> Result<crate::core::Trashed, String> {
-    let reservation = state
-        .hub
-        .reserve_trash_items(actor, folders, sessions, now)?;
+    let reservation = match startup_failure_seq {
+        Some(next_seq) => {
+            state
+                .hub
+                .reserve_startup_failure_trash(actor, &sessions[0], next_seq, now)?
+        }
+        None => state
+            .hub
+            .reserve_trash_items(actor, folders, sessions, now)?,
+    };
     for id in &reservation.result.sessions {
-        if state.supervisor.has_live_worker(id) && state.hub.worker_pins(id) != Some(0) {
+        if state.supervisor.has_live_worker(id)
+            && (startup_failure_seq.is_some() || state.hub.worker_pins(id) != Some(0))
+        {
             return Err(
                 "This session has background work or its worker has not reported task state."
                     .into(),
@@ -114,11 +126,12 @@ async fn move_to_trash(
             return Err("Pending session metadata could not be persisted before Trash.".into());
         }
         let moved = store
-            .trash_idle_sessions(
+            .trash_idle_sessions_checked(
                 &reservation.result.sessions,
                 &reservation.result.folders,
                 &reservation.pins,
                 now,
+                reservation.startup_failure.as_ref(),
             )
             .await
             .map_err(|error| {
@@ -334,11 +347,33 @@ pub fn delete_now(state: &Arc<AppState>, session_id: &str) -> Result<(), String>
 
 /// Delete Trash past each owner's retention, then the folders it emptied.
 pub async fn run_retention(state: Arc<AppState>) {
-    tokio::time::sleep(RETENTION_DELAY).await;
-    let mut tick = tokio::time::interval(RETENTION_INTERVAL);
+    let mut tick = tokio::time::interval_at(
+        tokio::time::Instant::now() + RETENTION_DELAY,
+        RETENTION_INTERVAL,
+    );
+    let mut shutdown = state.shutdown.clone();
+    let mut events = state.hub.subscribe();
     loop {
-        tick.tick().await;
-        retention_pass(&state, wall_ms()).await;
+        if *shutdown.borrow() {
+            return;
+        }
+        tokio::select! {
+            _ = tick.tick() => retention_pass(&state, wall_ms()).await,
+            frame = events.recv() => match frame {
+                Ok(frame) => {
+                    if let Outbound::Event { envelope } = frame.outbound()
+                        && matches!(&envelope.event, Event::TurnEnd { .. })
+                    {
+                        reap_startup_failures(&state, Some(&envelope.session_id)).await;
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    // The durable intent and periodic pass recover missed turns.
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            },
+            changed = shutdown.changed() => { if changed.is_err() { return; } },
+        }
     }
 }
 
@@ -374,6 +409,7 @@ async fn retention_days(
 /// trashed again) meanwhile is never deleted.
 pub async fn retention_pass(state: &Arc<AppState>, now_ms: i64) {
     const DAY_MS: i64 = 86_400_000;
+    reap_startup_failures(state, None).await;
     for session_id in state.hub.expired_trigger_sessions(now_ms) {
         if let Ok(trashed) = move_to_trash(
             state,
@@ -381,6 +417,7 @@ pub async fn retention_pass(state: &Arc<AppState>, now_ms: i64) {
             &[],
             std::slice::from_ref(&session_id),
             now_ms,
+            None,
         )
         .await
         {

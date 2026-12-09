@@ -31,6 +31,7 @@ if (
   suite !== "desktop-composer" &&
   suite !== "session-move" &&
   suite !== "session-fold" &&
+  suite !== "startup-failed" &&
   suite !== "composer-surfaces" &&
   suite !== "draft-documents" &&
   suite !== "keyboard-acceptance" &&
@@ -96,6 +97,7 @@ await build({
         suite === "desktop-composer" ||
         suite === "session-move" ||
         suite === "session-fold" ||
+        suite === "startup-failed" ||
         suite === "composer-surfaces" ||
         suite === "draft-documents" ||
         suite === "keyboard-acceptance" ||
@@ -164,6 +166,7 @@ await build({
     suite === "desktop-composer" ||
     suite === "session-move" ||
     suite === "session-fold" ||
+    suite === "startup-failed" ||
     suite === "composer-surfaces" ||
     suite === "draft-documents" ||
     suite === "keyboard-acceptance" ||
@@ -237,7 +240,8 @@ await build({
                                                       ? "../web/src/desktop/keyboardAcceptanceFixture.tsx"
                                                       : suite === "draft-documents"
                                                         ? "../web/src/draftDocumentsBrowserConformance.tsx"
-                                                        : suite === "session-fold"
+                                                        : suite === "session-fold" ||
+                                                            suite === "startup-failed"
                                                           ? "../web/src/sessionFoldBrowserConformance.tsx"
                                                           : suite === "session-move"
                                                             ? "../web/src/sessionMoveBrowserConformance.tsx"

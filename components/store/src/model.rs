@@ -276,6 +276,10 @@ pub struct SessionMeta {
     pub parent_relation: Option<SessionParentRelation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delegation_task_id: Option<String>,
+    /// A delegated/spawned session crashed without ever starting a turn.
+    /// Controller-derived from lifetime history, not the current queue length.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub startup_failed: bool,
     /// Owner's sidebar preference, persisted as `session_sidebar_detached:`.
     /// Detaching never changes the underlying lineage or delegation contract.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

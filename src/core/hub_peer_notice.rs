@@ -149,6 +149,9 @@ impl Hub {
         let Some(s) = sessions.get(session_id) else {
             return PromptProgress::Gone;
         };
+        if self.initial_prompt_auto_trashed(s, cmid) {
+            return PromptProgress::Stopped(Status::Crashed);
+        }
         if s.queue.iter().any(|m| m.cmid.as_deref() == Some(cmid)) {
             return PromptProgress::Queued;
         }

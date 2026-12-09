@@ -390,21 +390,26 @@ impl Batch {
         };
         if !self.confirmed {
             if let Some(cmid) = &self.cmid {
-                if !store.has_peer_notice_echo(self.sender(), cmid).await? {
-                    if !self.tagged {
-                        for notice in &mut self.notices {
-                            notice.terminal.set_batch(cmid, &self.members);
-                            recovery::save_terminal(store, &notice.record, &notice.terminal)
-                                .await?;
-                        }
-                        self.tagged = true;
+                if !store.has_peer_notice_echo(self.sender(), cmid).await? && !self.tagged {
+                    for notice in &mut self.notices {
+                        notice.terminal.set_batch(cmid, &self.members);
+                        recovery::save_terminal(store, &notice.record, &notice.terminal).await?;
                     }
-                    recovery::enqueue_confirmed_batch(state, store, &self.notices, cmid).await?;
+                    self.tagged = true;
                 }
+                recovery::enqueue_confirmed_batch(state, store, &self.notices, cmid).await?;
             } else {
                 let notice = &self.notices[0];
                 let (key, text) = notice.key_text();
-                recovery::enqueue_confirmed(state, store, &notice.record, key, text).await?;
+                recovery::enqueue_confirmed(
+                    state,
+                    store,
+                    &notice.record,
+                    key,
+                    text,
+                    notice.terminal.startup_failure_seq(),
+                )
+                .await?;
             }
             self.confirmed = true;
         }
@@ -424,6 +429,14 @@ impl Batch {
             return;
         }
         if let Some(cmid) = &self.cmid {
+            for notice in &notices {
+                recovery::arm_startup_cleanup(
+                    &state.hub,
+                    &notice.record,
+                    notice.terminal.startup_failure_seq(),
+                    Some(cmid),
+                );
+            }
             let key = cmid
                 .strip_prefix(crate::agent_model::PEER_NOTICE_PREFIX)
                 .expect("wave cmid");
@@ -432,6 +445,13 @@ impl Batch {
                 .submit_peer_notice(self.sender(), key, combined_text(&notices));
         } else {
             let (key, text) = notices[0].key_text();
+            let cmid = format!("{}{key}", crate::agent_model::PEER_NOTICE_PREFIX);
+            recovery::arm_startup_cleanup(
+                &state.hub,
+                &notices[0].record,
+                notices[0].terminal.startup_failure_seq(),
+                Some(&cmid),
+            );
             state
                 .hub
                 .submit_peer_notice(self.sender(), key, text.to_owned());

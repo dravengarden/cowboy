@@ -48,6 +48,91 @@ function makeChildFoldFixtureSessions(): SessionMeta[] {
   ];
 }
 
+function renderFoldList(
+  root: ReturnType<typeof createRoot>,
+  onPick: (id: string) => void,
+  rows: SessionMeta[],
+  activeId: string,
+  desktop: boolean,
+): void {
+  flushSync(() =>
+    root.render(
+      <BrowserProductTheme>
+        <CssBaseline />
+        <SurfaceProvider>
+          <Box sx={{ width: desktop ? 340 : 375, height: 640 }}>
+            <SessionList
+              sessions={rows}
+              drafts={[]}
+              activeId={activeId}
+              onDraftAction={() => {}}
+              onPick={onPick}
+              onNew={() => {}}
+              onRequestDelete={() => {}}
+              onRequestInfo={() => {}}
+              onRequestReload={() => {}}
+              onRequestRename={() => {}}
+              loaded
+              desktop={desktop}
+            />
+          </Box>
+        </SurfaceProvider>
+      </BrowserProductTheme>,
+    ),
+  );
+}
+
+async function checkStartupFailedChildRows(
+  host: HTMLElement,
+  renderList: (rows: SessionMeta[], activeId: string, desktop: boolean) => void,
+): Promise<void> {
+  for (const desktop of [true, false]) {
+    const parent = desktop ? "launch-parent-desktop" : "launch-parent-mobile";
+    const failed = `${parent}-failed`;
+    const base: SessionMeta = { id: parent, title: "Planner", provider: "codex", cwd: "/tmp/f", status: "exited" };
+    const rows: SessionMeta[] = [
+      ...Array.from({ length: 5 }, (_, i): SessionMeta => ({
+        ...base, id: `${parent}-done-${i}`, title: `Finished task ${i}`, parent_session_id: parent,
+        created_at_ms: i + 1,
+      })),
+      {
+        ...base, id: failed, title: "Launch failed", parent_session_id: parent, status: "crashed",
+        startup_failed: true, created_at_ms: 99,
+      },
+      base,
+    ];
+    const pill = () => host.querySelector<HTMLElement>(`[data-session-child-fold="${parent}"]`);
+    const overflow = () => host.querySelector<HTMLElement>(`[data-session-child-overflow="${parent}"]`);
+    const failure = () => host.querySelector<HTMLElement>(`[data-session-child-row="${failed}"]`);
+    renderList(rows, parent, desktop);
+    await tick();
+    check(pill()?.dataset.sessionChildFoldTone === "idle", "failed launch turned the fold pill amber");
+    flushSync(() => pill()!.click());
+    await tick();
+    check(!failure(), "failed launch displaced a completed child in the first five slots");
+    check(overflow()?.textContent?.includes("Show 1 more"), "failed launch missing behind overflow");
+    flushSync(() => overflow()!.click());
+    await tick();
+    const glyph = failure()?.querySelector("[data-session-startup-failed]");
+    check(glyph?.textContent?.includes("Failed to start before first turn"), "muted failure glyph missing");
+    check(!failure()?.querySelector("[data-session-child-glyph='attention']"), "failed launch painted an amber clipboard");
+    check(!failure()?.hasAttribute("data-session-child-attention"), "failed launch marked as needing attention");
+    flushSync(() => overflow()!.click());
+    await tick();
+    renderList(rows, failed, desktop);
+    await tick();
+    check(failure() !== null, "selected failed launch was not auto-revealed");
+    renderList(rows.map((row) => row.id === failed ? { ...row, startup_failed: false } : row), parent, desktop);
+    await tick();
+    check(pill()?.dataset.sessionChildFoldTone === "warning", "a real crashed turn lost its warning");
+    if (pill()?.getAttribute("aria-expanded") === "false") {
+      flushSync(() => pill()!.click());
+      await tick();
+    }
+    check(failure()?.querySelector("[data-session-child-glyph='attention']"), "a real crashed turn lost its attention glyph");
+  }
+}
+
 async function checkSessionChildFolding(): Promise<void> {
   const storageKey = "cowboy:session-children:expanded";
   const previousStorage = localStorage.getItem(storageKey);
@@ -73,31 +158,7 @@ async function checkSessionChildFolding(): Promise<void> {
   };
   globalThis.addEventListener("cowboy:reveal-delegated-inputs", onReveal);
   const renderList = (rows: SessionMeta[], activeId: string, desktop: boolean): void =>
-    flushSync(() =>
-      root.render(
-        <BrowserProductTheme>
-          <CssBaseline />
-          <SurfaceProvider>
-            <Box sx={{ width: desktop ? 340 : 375, height: 640 }}>
-              <SessionList
-                sessions={rows}
-                drafts={[]}
-                activeId={activeId}
-                onDraftAction={() => {}}
-                onPick={(id) => { picked.push(id); }}
-                onNew={() => {}}
-                onRequestDelete={() => {}}
-                onRequestInfo={() => {}}
-                onRequestReload={() => {}}
-                onRequestRename={() => {}}
-                loaded
-                desktop={desktop}
-              />
-            </Box>
-          </SurfaceProvider>
-        </BrowserProductTheme>,
-      ),
-    );
+    renderFoldList(root, (id) => { picked.push(id); }, rows, activeId, desktop);
   const childIds = (): string[] =>
     [...host.querySelectorAll<HTMLElement>("[data-session-child-row]")].map(
       (el) => el.dataset.sessionChildRow ?? "",
@@ -246,6 +307,7 @@ async function checkSessionChildFolding(): Promise<void> {
       inboxPicked[0] === "parent-main" && revealed.includes("parent-main"),
       `attention routing failed: picked=${JSON.stringify(inboxPicked)} revealed=${JSON.stringify(revealed)}`,
     );
+
   } finally {
     globalThis.removeEventListener("cowboy:reveal-delegated-inputs", onReveal);
     globalThis.fetch = originalFetch;
@@ -256,12 +318,35 @@ async function checkSessionChildFolding(): Promise<void> {
   }
 }
 
+/** Isolated acceptance of the failed-launch lifecycle projection on both
+ * products, using exactly the normal SessionList and product theme. */
+export async function runStartupFailedChildRowsBrowserConformance(): Promise<string[]> {
+  const storageKey = "cowboy:session-children:expanded";
+  const previousStorage = localStorage.getItem(storageKey);
+  localStorage.removeItem(storageKey);
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await checkStartupFailedChildRows(host, (rows, activeId, desktop) => {
+      renderFoldList(root, () => {}, rows, activeId, desktop);
+    });
+    return ["Desktop startup failure folding", "Mobile startup failure folding"];
+  } finally {
+    root.unmount();
+    host.remove();
+    if (previousStorage === null) localStorage.removeItem(storageKey);
+    else localStorage.setItem(storageKey, previousStorage);
+  }
+}
+
 /** Real fold hook, tree projection and action island; isolated data. */
 export async function runSessionFoldBrowserConformance(): Promise<string[]> {
   const sidebar = await checkDesktopSidebarRows();
   await runFolderCreationBrowserChecks();
   await checkSessionAttention();
   await checkSessionChildFolding();
+  await runStartupFailedChildRowsBrowserConformance();
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);

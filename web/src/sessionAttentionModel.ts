@@ -16,7 +16,7 @@ export function sessionAttentionLabel(
   call = false,
   inputs = 0,
 ): string | null {
-  if (session.trashed_at_ms !== undefined || session.closing) return null;
+  if (session.trashed_at_ms !== undefined || session.closing || session.startup_failed) return null;
   const own = ownAttentionLabel(session, call);
   if (inputs <= 0) return own;
   if (own) return `${own} · ${String(inputs)} sub-task input${inputs === 1 ? "" : "s"}`;
@@ -32,7 +32,7 @@ export function foldedPendingAttention(
   callApprovalSessionIds: ReadonlySet<string>,
   overlap?: number,
 ): number {
-  const folded = children.reduce((count, child) => count +
+  const folded = children.reduce((count, child) => child.startup_failed ? count : count +
     (child.attention?.approvals ?? 0) + (child.attention?.questions ?? 0) +
     (child.attention?.other ?? 0) + Number(callApprovalSessionIds.has(child.id)), 0);
   const watched = session.awaiting?.inputs ?? 0;

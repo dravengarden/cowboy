@@ -155,7 +155,9 @@ impl Hub {
             return;
         }
         let before = projection_roots(&sessions, id);
-        projection.apply(&mut sessions.get_mut(id).expect("locked session").meta);
+        let session = sessions.get_mut(id).expect("locked session");
+        projection.apply(&mut session.meta);
+        self.checkpoint_startup_history(session);
         self.publish_sidebar_projection(&sessions, id, before);
     }
 
@@ -235,7 +237,11 @@ impl Hub {
                         .is_some_and(|ancestor| ancestor.id == root)
                     && folder(child) == parent_folder
             })
-            .cloned()
+            .map(|meta| {
+                let mut meta = meta.clone();
+                meta.startup_failed = sessions[&meta.id].startup_failed();
+                meta
+            })
             .collect()
     }
 

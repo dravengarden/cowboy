@@ -212,6 +212,8 @@ export interface SessionMeta {
   parent_session_id?: string;
   parent_relation?: "delegation" | "spawned";
   delegation_task_id?: string;
+  /** A delegated/spawned child crashed before its first turn. */
+  startup_failed?: boolean;
   sidebar_detached?: boolean;
   awaiting?: SessionAwaiting;
   /** Live human requests, independent of read state and transcript hydration. */

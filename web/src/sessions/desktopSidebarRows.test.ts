@@ -11,7 +11,7 @@ import {
 import { StatusDot } from "../SessionStatusDot";
 import { accountIdentity } from "../accountIdentity";
 import { loadProviderCatalog, resetProviderCatalog } from "../providerCatalogRegistry";
-import { buildSessionTree, type FolderRow } from "../sessionTree";
+import { buildSessionTree, type FolderRow, type SessionChildRow } from "../sessionTree";
 import { UI_RADIUS, uiSize } from "../ui/tokens/designTokens";
 import { desktopItemFocusBoxShadow } from "../desktop/DesktopEmbeddedControl";
 import {
@@ -31,6 +31,7 @@ import { compactDesktopSessionMeta, compactSessionModelLabel } from "./desktopSe
 import { FolderActivityBadges } from "./SessionListBadges";
 import { DesktopSessionFactLine, desktopSessionFacts } from "./DesktopSessionRowFacts";
 import { SessionChildFoldBadge } from "./SessionListChildRows";
+import { ChildLeadingGlyph, DesktopChildLeadingGlyph } from "./SessionChildGlyphs";
 import { buildSessionListRowStyles, desktopInsetRowSx } from "./sessionListRowStyles";
 import { desktopSidebarListSx } from "./desktopSidebarListSx";
 import {
@@ -598,5 +599,26 @@ test("passive daemons retain the total hourglass badge but not the waiting spinn
       status: "running", desktop: true, backgroundTasks: total, passiveBackgroundTasks: passive,
     }));
     assertEquals(markup.includes('data-session-activity="true"'), total > passive);
+  }
+});
+
+test("both child glyphs distinguish a failed launch from a running-turn crash", () => {
+  for (const Glyph of [ChildLeadingGlyph, DesktopChildLeadingGlyph]) {
+    const row: SessionChildRow = {
+      kind: "session-child",
+      session: { ...quietSidebarSession, status: "crashed", startup_failed: true },
+      parentId: "parent", relation: "delegation", needsAttention: false, depth: 1, folder: null,
+    };
+    const failed = renderToStaticMarkup(createElement(Glyph, { row }));
+    assertStringIncludes(failed, 'data-session-startup-failed="true"');
+    assertStringIncludes(failed, "Failed to start before first turn");
+    assertStringIncludes(failed, "var(--cb-text-muted)");
+    assert(!failed.includes('data-session-child-glyph="attention"'));
+    assert(!failed.includes("PendingActionsOutlined"));
+    const crashed = renderToStaticMarkup(createElement(Glyph, {
+      row: { ...row, needsAttention: true, session: { ...row.session, startup_failed: false } },
+    }));
+    assertStringIncludes(crashed, 'data-session-child-glyph="attention"');
+    assert(!crashed.includes("data-session-startup-failed"));
   }
 });

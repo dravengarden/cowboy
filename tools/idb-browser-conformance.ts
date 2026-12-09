@@ -39,6 +39,7 @@ if (
   suite !== "desktop-composer" &&
   suite !== "session-move" &&
   suite !== "session-fold" &&
+  suite !== "startup-failed" &&
   suite !== "draft-documents" &&
   suite !== "editor-plugin-sandbox" &&
   suite !== "managed-calls" &&
@@ -82,8 +83,10 @@ const legacyEntry =
                           ? "runEditorPluginSandboxBrowserConformance"
                           : suite === "draft-documents"
                             ? "runDraftDocumentsBrowserConformance"
-                            : suite === "session-fold"
-                              ? "runSessionFoldBrowserConformance"
+                            : suite === "session-fold" || suite === "startup-failed"
+                              ? suite === "startup-failed"
+                                ? "runStartupFailedChildRowsBrowserConformance"
+                                : "runSessionFoldBrowserConformance"
                               : suite === "session-move"
                                 ? "runSessionMoveBrowserConformance"
                                 : suite === "desktop-composer"
@@ -306,8 +309,10 @@ await fetch("/report/${token}", { method: "POST", body: JSON.stringify(result) }
                   ? 9
                   : suite === "dormant-session"
                     ? 32
-                    : suite === "session-fold"
-                      ? 9
+                    : suite === "session-fold" || suite === "startup-failed"
+                      ? suite === "startup-failed"
+                        ? 2
+                        : 9
                       : suite === "managed-calls"
                         ? 16
                         : suite === "info-metrics"

@@ -20,6 +20,9 @@ pub(super) enum Terminal {
         outcome: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
+        /// Exact failed-launch revision when this initial watch observed it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        startup_failure_seq: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         batch_cmid: Option<String>,
         /// Membership is recorded before enqueueing so a crash partway
@@ -36,6 +39,7 @@ impl Terminal {
             text,
             outcome: None,
             detail: None,
+            startup_failure_seq: None,
             batch_cmid: None,
             batch_members: Vec::new(),
         }
@@ -47,8 +51,30 @@ impl Terminal {
             text,
             outcome: Some("refused".into()),
             detail: Some(detail.to_owned()),
+            startup_failure_seq: None,
             batch_cmid: None,
             batch_members: Vec::new(),
+        }
+    }
+
+    pub(super) fn with_startup_failure(mut self, seq: Option<u64>) -> Self {
+        if let Self::Notice {
+            startup_failure_seq,
+            ..
+        } = &mut self
+        {
+            *startup_failure_seq = seq;
+        }
+        self
+    }
+
+    pub(super) fn startup_failure_seq(&self) -> Option<u64> {
+        match self {
+            Self::Notice {
+                startup_failure_seq,
+                ..
+            } => *startup_failure_seq,
+            Self::Discard => None,
         }
     }
 
@@ -177,15 +203,36 @@ fn matches_session_births(
         }
 }
 
+pub(super) fn initial_startup_failure_revision(hub: &Hub, record: &PeerWatch) -> Option<u64> {
+    if record.kind != "create"
+        || !crate::runtime_wire::delegation_goal::is_creation_prompt(
+            &record.target,
+            Some(&record.prompt),
+        )
+    {
+        return None;
+    }
+    hub.startup_failure_revision(&record.target, &record.sender, record.owner.as_deref())
+}
+
 pub(super) async fn enqueue_confirmed(
     state: &AppState,
     store: &Store,
     record: &PeerWatch,
     key: &str,
     text: &str,
+    startup_failure_seq: Option<u64>,
 ) -> anyhow::Result<()> {
     let commit = state.hub.pending_commit_lock(&record.sender).await;
     if deliverable_title(&state.hub, record).is_none() {
+        return Ok(());
+    }
+    if !same_recovered_sessions(store, &state.hub, record).await? {
+        return Ok(());
+    }
+    let cmid = format!("{}{key}", crate::agent_model::PEER_NOTICE_PREFIX);
+    arm_startup_cleanup(&state.hub, record, startup_failure_seq, Some(&cmid));
+    if store.has_peer_notice_echo(&record.sender, &cmid).await? {
         return Ok(());
     }
     if state
@@ -193,12 +240,6 @@ pub(super) async fn enqueue_confirmed(
         .session_runtime_reconciliation_pending(&record.sender)
     {
         anyhow::bail!("peer notice sender is still reconciling");
-    }
-    let cmid = format!("{}{key}", crate::agent_model::PEER_NOTICE_PREFIX);
-    if store.has_peer_notice_echo(&record.sender, &cmid).await?
-        || !same_recovered_sessions(store, &state.hub, record).await?
-    {
-        return Ok(());
     }
     queue_confirmed(state, record, &cmid, text, commit).await
 }
@@ -213,12 +254,6 @@ pub(super) async fn enqueue_confirmed_batch(
 ) -> anyhow::Result<()> {
     let sender = &notices[0].record.sender;
     let commit = state.hub.pending_commit_lock(sender).await;
-    if store.has_peer_notice_echo(sender, cmid).await? {
-        return Ok(());
-    }
-    if state.hub.session_runtime_reconciliation_pending(sender) {
-        anyhow::bail!("peer notice sender is still reconciling");
-    }
     let mut valid = Vec::new();
     for notice in notices {
         if same_recovered_sessions(store, &state.hub, &notice.record).await? {
@@ -229,8 +264,42 @@ pub(super) async fn enqueue_confirmed_batch(
     let Some(first) = valid.first() else {
         return Ok(());
     };
+    for notice in &valid {
+        arm_startup_cleanup(
+            &state.hub,
+            &notice.record,
+            notice.terminal.startup_failure_seq(),
+            Some(cmid),
+        );
+    }
+    if store.has_peer_notice_echo(sender, cmid).await? {
+        return Ok(());
+    }
+    if state.hub.session_runtime_reconciliation_pending(sender) {
+        anyhow::bail!("peer notice sender is still reconciling");
+    }
     let text = wave::combined_text(&valid);
     queue_confirmed(state, &first.record, cmid, &text, commit).await
+}
+
+/// Record the cleanup intent ahead of the actual notice queue write. This
+/// must not gate delivery: if the child changed or cleanup is unsafe, the
+/// parent is still entitled to the watch outcome.
+pub(super) fn arm_startup_cleanup(
+    hub: &Hub,
+    record: &PeerWatch,
+    seq: Option<u64>,
+    cmid: Option<&str>,
+) {
+    if let Some(seq) = seq {
+        hub.note_startup_failure_cleanup(
+            &record.target,
+            &record.sender,
+            record.owner.as_deref(),
+            seq,
+            cmid,
+        );
+    }
 }
 
 async fn queue_confirmed(
@@ -349,6 +418,7 @@ impl RecoveryJob {
                 key,
                 text,
                 batch_cmid,
+                startup_failure_seq,
                 ..
             } = terminal
             {
@@ -356,7 +426,8 @@ impl RecoveryJob {
                     .as_deref()
                     .and_then(|cmid| cmid.strip_prefix(crate::agent_model::PEER_NOTICE_PREFIX))
                     .unwrap_or(&key);
-                enqueue_confirmed(state, store, &self.record, key, &text).await?;
+                enqueue_confirmed(state, store, &self.record, key, &text, startup_failure_seq)
+                    .await?;
             }
             self.confirmed = true;
         }
@@ -389,6 +460,9 @@ pub(super) async fn finish_live(
         return;
     }
     registration.hide();
+    // An inline reply is armed only after the recipient's successful turn
+    // was confirmed; unlike a queued notice, it has no transcript cmid.
+    session_trash::reap_startup_failures(state, Some(&record.sender)).await;
     let Some(store) = &state.store else {
         return;
     };
@@ -610,7 +684,16 @@ async fn recover_active(
         record: record.clone(),
         grace: None,
     };
-    match restart_action(resolved.progress, elapsed) {
+    let action = if initial_startup_failure_revision(&state.hub, record).is_some()
+        && (matches!(resolved.progress, PromptProgress::Unknown)
+            || state.hub.session_is_trashed(&record.target)
+            || elapsed >= MAX_WATCH)
+    {
+        RestartAction::Finished(Outcome::Stopped(Status::Crashed))
+    } else {
+        restart_action(resolved.progress, elapsed)
+    };
+    match action {
         RestartAction::Watch { remaining, ran } => {
             let Ok(Some(slot)) = reserve() else {
                 return ActiveRecovery::Deferred;

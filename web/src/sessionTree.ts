@@ -97,12 +97,13 @@ export interface SessionChildFoldOptions {
 }
 
 export function sessionActivity(
-  sessions: readonly Pick<SessionMeta, "status" | "background_tasks" | "passive_background_tasks">[],
+  sessions: readonly Pick<SessionMeta, "status" | "background_tasks" | "passive_background_tasks" | "startup_failed">[],
 ): FolderActivity {
   let working = 0;
   let attention = 0;
   let live = 0;
-  for (const { status, background_tasks, passive_background_tasks } of sessions) {
+  for (const { status, background_tasks, passive_background_tasks, startup_failed } of sessions) {
+    if (startup_failed) continue;
     if (status === "busy" || waitingOnBackground(status, background_tasks, passive_background_tasks)) {
       working++;
     } else if (status === "crashed" || status === "interrupted") attention++;
@@ -116,6 +117,7 @@ function foldedFolderActivity(sessions: readonly SessionMeta[], calls: ReadonlyS
   let attention = 0;
   let live = 0;
   for (const session of sessions) {
+    if (session.startup_failed) continue;
     const bucket = childBucket(session, calls);
     const liveAttention =
       (session.attention?.approvals ?? 0) + (session.attention?.questions ?? 0) > 0;
@@ -297,7 +299,7 @@ export function buildSessionTree(
               (!!container && folderAncestors(value, container).includes(folder.id))
             );
           }).length,
-        status: mostUrgentStatus(below.map((session) => session.status)),
+        status: mostUrgentStatus(below.map((session) => session.startup_failed ? "exited" : session.status)),
         activity: options ? foldedFolderActivity(below, calls) : sessionActivity(below),
       });
       if (!expanded) continue;
@@ -347,8 +349,9 @@ export function buildSessionTree(
       for (const session of visible) rows.push({
         kind: "session-child", session, parentId: id, relation: childRelation(session),
         needsAttention:
-          childBucket(session, calls) === 1 ||
-          (session.attention?.approvals ?? 0) + (session.attention?.questions ?? 0) > 0,
+          !session.startup_failed &&
+          (childBucket(session, calls) === 1 ||
+            (session.attention?.approvals ?? 0) + (session.attention?.questions ?? 0) > 0),
         depth: depth + 1, folder: parent,
       });
       if (hiddenCount || (expandedAll && canCollapse)) rows.push({

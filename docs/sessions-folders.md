@@ -585,6 +585,22 @@ run (execution environment stop, then the 3-day storage purge).
   move, place, rename, bind and defaults refuse it) and binds no project, so
   a new session of its project lands at the top level, and another folder may
   take the project meanwhile.
+- A delegated or spawned child that crashes before its first turn is an
+  unused launch, not an interrupted task. Both sidebars fold it after
+  completed children, exclude it from attention summaries, and show a
+  muted "Failed to start before first turn" indicator when revealed. The
+  Controller uses lifetime event evidence (including a durable startup
+  prefix checkpoint); incomplete legacy history is treated conservatively
+  as an ordinary crash.
+- The Controller moves that exact failed launch to reversible Trash when
+  its parent creates a replacement for the same non-empty delegation task,
+  or after the parent consumes its initial failure notice and completes a
+  turn. It checks for no prior work, worker pins, pending edits, drafts or
+  other queued/dispatched messages at admission, and rechecks the durable
+  pending snapshot in the Trash transaction. The original undelivered
+  creation prompt, transcript, folder placement and failure notice survive;
+  the queue cannot run in Trash. Explicit Restore suppresses cleanup from
+  the same failure until a new launch attempt.
 - Moving a folder to Trash takes every live folder below it and every session
   filed anywhere in it, atomically, and pins each one to its folder so a
   later project rebinding cannot scatter the structure. All-or-nothing: one

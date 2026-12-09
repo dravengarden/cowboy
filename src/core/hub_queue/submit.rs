@@ -138,6 +138,13 @@ impl Hub {
             let Some(s) = sessions.get_mut(session_id) else {
                 return false;
             };
+            if !matches!(
+                &initiator,
+                crate::prompt_origin::DeliveryOrigin::Cowboy { .. }
+            ) && self.reject_reserved_trash_mutation(s, cmid.as_deref())
+            {
+                return false;
+            }
             // Idempotent on cmid: a retry whose original landed in the queue, was
             // handed to a worker, or already echoed into the transcript must not
             // run again. The reconnecting client resends every unconfirmed submit.
