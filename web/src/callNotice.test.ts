@@ -16,6 +16,11 @@ test("a titled notice keeps nested parentheses in its title", () => {
   expect(notice && callNoticeStateLabel(notice)).toBe("Done");
 });
 
+test("current and legacy completion envelopes parse identically", () => {
+  expect(parseCallNotice(done.replace("[Cowboy]", "[Matrix]"))).toEqual(parseCallNotice(done));
+  expect(parseCallNotice("[Matrix] Managed call call-7k3m9p2x finished: completed.")?.callId).toBe("call-7k3m9p2x");
+});
+
 test("untitled and failed notices carry the error code", () => {
   const notice = parseCallNotice(
     "[Cowboy] Managed call call-1 finished: failed, error provider_unavailable. Read it with cowboy_read: x",

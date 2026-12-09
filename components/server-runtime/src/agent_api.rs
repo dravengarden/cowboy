@@ -1,4 +1,4 @@
-//! Agent API: Cowboy's own capabilities exposed to the agent of a session as
+//! Agent API: Matrix's own capabilities exposed to the agent of a session as
 //! a token-frugal MCP surface (see `docs/agent-api.md`).
 //!
 //! The agent reaches it through the parent-scoped managed-call gateway that
@@ -220,7 +220,7 @@ pub const ACCOUNTS_SDK: &str = r#"// Account metadata and explicit native login.
 // account_id,machine_id,provider_version,generation_digest,method}}).
 // Discover the exact installed release/method first. Native login needs current user intent.
 // Returns request_id/provider_id and status active|completed|inactive|cancelling|unknown|not_started.
-// continue_url opens the existing login in Cowboy for the owner to enter the authorization code.
+// continue_url opens the existing login in Matrix for the owner to enter the authorization code.
 // No credentials; starts no login. Keep the original MCP operation for receipts/cancel.
 // Receipt: matrix_receipt({domain:"logins",operation}); same parent session only.
 // A durable dispatch reservation never permits redispatch on replay, even after restart.
@@ -236,7 +236,7 @@ pub const ACCOUNTS_SDK: &str = r#"// Account metadata and explicit native login.
 // accounts.browser(account_id,machine_id?): Machine browser state (machine_id keeps the read on that Machine); lifecycle via control.apply accounts.browser_* naming that machine_id.
 // A retired legacy card's browser key (no account) with a retained placement can be read, stopped and reset, never opened.
 // Shared browser: list().browser_shares is {share_id,label,deleting,members:{member,family,account_id}[]}[]
-// and browser_share_families is Cowboy's static family table {version,providers} (never the
+// and browser_share_families is Matrix's static family table {version,providers} (never the
 // catalog; anything outside it: browser_share_family_unknown). A share holds at most ONE member per family
 // (browser_share_family_conflict: two Claude or two OpenAI accounts never share; a family whose member
 // left stays bound until a confirmed reset: browser_share_family_bound; antigravity is family google, so
@@ -282,7 +282,7 @@ export type AccountChange =
 // Replace the whole label map; it never creates an identity or changes credentials/admission.
 // Machine and account are independent. Defaults apply to future sessions only.
 // Disable does not log out or stop existing sessions. Change its default first.
-// Explicit permanent Cowboy revocation: accounts.revoke {account_id,expected_revision}.
+// Explicit permanent Matrix revocation: accounts.revoke {account_id,expected_revision}.
 // Fences new access and stops/cleans this account on all Machines; never cancels the vendor subscription.
 // Reuse the original operation/input after uncertainty. Metadata update cannot start revocation.
 // Read accounts.revocation_status(account_id) for durable completion and exact missing evidence.
@@ -949,12 +949,12 @@ export interface Cowboy{skills:{
 }}
 // Explicit invocation only. load returns immutable skill text and live owner config together; reuse it.
 // If read loaded only Markdown, read config separately; preferences_unavailable means stop, not guess.
-// Config is owner-only through Settings > Cowboy Integration. Controller admission rules still apply.
+// Config is owner-only through Settings > Matrix Integration. Controller admission rules still apply.
 "#;
 
 /// Complete `automations` declarations and action signatures; discovered on demand.
 const AUTOMATIONS_TYPES: &str = r#"
-// Cowboy Automations (docs/automations.md).
+// Matrix Automations (docs/automations.md).
 // Reads (all replies bounded <= 16 KiB):
 // - matrix.automations.list({include_archived?}) -> {enabled,colocated_trusted_unattended_enabled,automations[]}
 // - matrix.automations.get(id_or_slug,{file?,offset?,chars?}) -> {automation,active_revision_summary,pending_revision_summary,recent_runs[],file_window?}
@@ -983,7 +983,7 @@ export type BgRead = {command_id:string;status:BgCommand["status"];cleanup_state
 // Read-only (no side effects): matrix.commands.list({state?,limit?}) -> {commands:BgCommand[]}; matrix.commands.read(command_id,{offset?,max_bytes?}) -> BgRead.
 // Actions via matrix_execute:
 // - commands.start (requires operation): {command:string,cwd?:string,timeout_seconds?:number} -> {command_id,status,deadline_ms,notice_armed,replayed}.
-//   Completion delivers a [Cowboy] notice into the session automatically; on outcome_unknown, check matrix_receipt({domain:"commands",operation}).
+//   Completion delivers a [Matrix] notice into the session automatically; on outcome_unknown, check matrix_receipt({domain:"commands",operation}).
 // - commands.read (no operation): {command_id:string,offset?:number,max_bytes?:number,wait_seconds?:number,wait_ms?:number} -> BgRead (long-polls up to 30s; withdraws pending terminal notice).
 // - commands.stop (requires operation): {command_id:string,reason?:string} -> BgCommand.
 "#;
@@ -1113,7 +1113,7 @@ const WIDGETS_TRANSPORT: &str = r##"
 // A widget is a JSON document drawn as one row of this transcript; a later write
 // replaces the row in place. Prose stays Markdown: publish only a table/status you will update,
 // an image, or a decision with fixed options. A person's tap arrives as their next user message,
-// composed by Cowboy: `Widget #w3 “<title>” (revision 2): <button label>` or
+// composed by Matrix: `Widget #w3 “<title>” (revision 2): <button label>` or
 // `Widget #w3 “<title>” (revision 2), <choice label>: <option labels joined "; ">`. Inputs sharing a
 // `group` (or a lone input) take one decision, then stay inert until you change that input's labels.
 // matrix_execute({action:"widgets.publish",operation,arguments:{widget_id?:Id,document:WidgetDocument}})
@@ -1133,7 +1133,7 @@ type Tone = "neutral"|"info"|"success"|"warning"|"error"|"running";
 type Ref = {kind:"url";url:string /* https: only */}|{kind:"file";path:string;line?:number};
 type Cell = string|number|boolean|null|{v:string|number|boolean|null;tone?:Tone;to?:Ref};
 // Img: {kind:"file";path} = a .png/.jpg/.gif/.webp file (≤ 8 MiB) in your worktree, relative or absolute inside
-// it; Cowboy reads it on write (save images there first) | {kind:"event";seq;index?} = the index-th image
+// it; Matrix reads it on write (save images there first) | {kind:"event";seq;index?} = the index-th image
 // (default 0) of this session's event seq (for a tool call span from session.events(), either its starting `seq`
 // or completion `to` works) | {kind:"artifact";url:"/api/artifacts/<sha256>.<ext>"} | {kind:"data";mime:"image/png";
 // base64} (≤ 8 KiB, ≤ 256×256, only for bytes you wrote yourself). Never retype base64 from a file or tool output:
@@ -1382,7 +1382,7 @@ mod tests {
                 "{topic} should cost less than half of full read help"
             );
             eprintln!(
-                "Cowboy {topic} help: {} UTF-8 bytes; full read help: {}",
+                "Matrix {topic} help: {} UTF-8 bytes; full read help: {}",
                 types.len(),
                 SDK.len()
             );

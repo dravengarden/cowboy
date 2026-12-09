@@ -207,8 +207,8 @@ pub async fn run_foreground(report: &RegisterReport) -> Result<()> {
     let status = tokio::process::Command::new(&report.launcher)
         .status()
         .await
-        .with_context(|| format!("starting Cowboy Machine from {}", report.launcher.display()))?;
-    anyhow::ensure!(status.success(), "Cowboy Machine exited with {status}");
+        .with_context(|| format!("starting Matrix Machine from {}", report.launcher.display()))?;
+    anyhow::ensure!(status.success(), "Matrix Machine exited with {status}");
     Ok(())
 }
 
@@ -228,7 +228,7 @@ fn companion_binary(machine: &Path, name: &str) -> PathBuf {
 }
 
 fn normalize_controller_url(origin: &str) -> Result<String> {
-    let url = url::Url::parse(origin).context("invalid Cowboy origin")?;
+    let url = url::Url::parse(origin).context("invalid Matrix origin")?;
     let host = url.host_str().unwrap_or_default();
     let loopback = matches!(host, "localhost" | "127.0.0.1" | "::1");
     anyhow::ensure!(
@@ -251,15 +251,15 @@ async fn fetch_service_id(controller_url: &str) -> Result<String> {
         .get(endpoint)
         .send()
         .await
-        .context("contacting Cowboy Service")?
+        .context("contacting Matrix Service")?
         .error_for_status()
-        .context("Cowboy Service identity request rejected")?
+        .context("Matrix Service identity request rejected")?
         .json::<MachineServiceResponse>()
         .await
-        .context("decoding Cowboy Service identity")?;
+        .context("decoding Matrix Service identity")?;
     anyhow::ensure!(
         crate::service_identity::valid_service_id(&response.service_id),
-        "Cowboy Service returned an invalid identity"
+        "Matrix Service returned an invalid identity"
     );
     Ok(response.service_id)
 }
@@ -319,7 +319,7 @@ fn prepare_install_from_bundle(
     validate_scalar(&args.controller_url)?;
     anyhow::ensure!(
         crate::service_identity::valid_service_id(&args.service_id),
-        "invalid Cowboy Service id"
+        "invalid Matrix Service id"
     );
     if let Some(machine_id) = &args.machine_id {
         validate_scalar(machine_id)?;

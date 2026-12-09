@@ -290,7 +290,7 @@ fn handle_deferred_approvals(
                 .unwrap_or("restricted preset call");
             let preset = call.preset.as_deref().unwrap_or("astra-max");
             let text = format!(
-                "[Cowboy] Owner declined {preset} approval for operation {} ({title}). Fall back to Sol Max (omit preset) instead of retrying {preset}.",
+                "[Matrix] Owner declined {preset} approval for operation {} ({title}). Fall back to Sol Max (omit preset) instead of retrying {preset}.",
                 call.request.request_id
             );
             state.hub.submit_automatic(
@@ -364,7 +364,7 @@ fn handle_deferred_approvals(
                 state.hub.submit_automatic(
                     &parent,
                     format!(
-                        "[Cowboy] Owner approved {preset_name} for operation {op_id}, but the call could not start ({detail})."
+                        "[Matrix] Owner approved {preset_name} for operation {op_id}, but the call could not start ({detail})."
                     ),
                     format!("call-approval-failed:{}", call.approval_id),
                     "managed_call",

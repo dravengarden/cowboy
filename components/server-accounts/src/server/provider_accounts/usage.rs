@@ -477,7 +477,7 @@ fn error_message(code: &str) -> &str {
             "The account is blocked; unblock it before querying usage."
         }
         "account_busy" | "native_usage_busy" | "machine_usage_busy" => {
-            "This Machine is busy. Cowboy will retry the usage query automatically."
+            "This Machine is busy. Matrix will retry the usage query automatically."
         }
         "broker_capability_missing" => {
             "The Machine no longer advertises this account's required serialized admission."
@@ -492,10 +492,10 @@ fn error_message(code: &str) -> &str {
             "The installed Provider cannot query this native login. Check its Machine installation."
         }
         "native_usage_profile_changed" | "account_binding_changed" => {
-            "This account's login changed. Cowboy will query the current login."
+            "This account's login changed. Matrix will query the current login."
         }
         "native_usage_collector_failed" => {
-            "The native quota query failed. Cowboy will retry automatically."
+            "The native quota query failed. Matrix will retry automatically."
         }
         "portable_credentials_required" => {
             "Sign in or enter this account's API key in Settings → Subscriptions to query its usage."
@@ -504,16 +504,16 @@ fn error_message(code: &str) -> &str {
             "No connected Machine can query this account's usage. Usage will refresh when one reconnects."
         }
         "portable_usage_replica_pending" => {
-            "The Machine has not received this account's current credentials yet. Cowboy will retry automatically."
+            "The Machine has not received this account's current credentials yet. Matrix will retry automatically."
         }
         "portable_usage_authentication_required" => {
             "This account's sign-in needs renewal. Sign in again in Settings → Subscriptions to refresh usage."
         }
         "portable_usage_busy" => {
-            "This account's credentials are being updated. Cowboy will retry the usage query automatically."
+            "This account's credentials are being updated. Matrix will retry the usage query automatically."
         }
         "native_usage_throttled" | "portable_usage_throttled" => {
-            "The Provider asked Cowboy to slow down. Usage will refresh later."
+            "The Provider asked Matrix to slow down. Usage will refresh later."
         }
         "portable_usage_refresh_unsupported" => {
             "This Provider's installed usage collector could renew the account's sign-in, so it is not run for this account. A Provider update that never renews during usage queries enables it."
@@ -522,10 +522,10 @@ fn error_message(code: &str) -> &str {
             "The installed Provider cannot query this account's usage. Check its Machine installation."
         }
         "portable_usage_collector_failed" | "portable_usage_temporarily_unavailable" => {
-            "The account quota query failed. Cowboy will retry automatically."
+            "The account quota query failed. Matrix will retry automatically."
         }
         "native_usage_location_unsupported" => {
-            "Google does not report quota for this account's location. Sessions may still work; Cowboy checks again rarely."
+            "Google does not report quota for this account's location. Sessions may still work; Matrix checks again rarely."
         }
         "usage_admission_unavailable" => {
             "Usage collection is paused. The Service admission ledger needs repair and a restart."
@@ -534,7 +534,7 @@ fn error_message(code: &str) -> &str {
             "This account's Provider does not offer usage resets."
         }
         "usage_reset_paced" => {
-            "Usage requests to this Provider are paced; no reset was sent. Cowboy now holds the Provider for this reset; send it again when the wait ends."
+            "Usage requests to this Provider are paced; no reset was sent. Matrix now holds the Provider for this reset; send it again when the wait ends."
         }
         "native_reset_outcome_unknown" | "reset_outcome_unknown" => {
             "The reset outcome is unknown. Check credits before trying again."
@@ -548,7 +548,7 @@ fn error_message(code: &str) -> &str {
             "The confirmed reset is invalid. Refresh usage and confirm again."
         }
         "portable_reset_identity_required" => {
-            "Sign in to this account again before using its resets: Cowboy has not verified which subscription it is."
+            "Sign in to this account again before using its resets: Matrix has not verified which subscription it is."
         }
         "reset_authentication_required" => {
             "This account's sign-in needs renewal before a reset can be used."
@@ -556,7 +556,7 @@ fn error_message(code: &str) -> &str {
         "reset_credit_changed" => "The available reset changed. Refresh usage and confirm again.",
         "reset_unavailable" => "No reset is currently usable for this account.",
         "reset_refused" => "The Provider refused this reset; no reset was sent.",
-        _ => "Account usage could not be refreshed. Cowboy will retry automatically.",
+        _ => "Account usage could not be refreshed. Matrix will retry automatically.",
     }
 }
 

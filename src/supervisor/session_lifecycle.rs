@@ -15,7 +15,7 @@ impl Supervisor {
 
     /// Validate a session's persisted cwd before any operation that may reuse a
     /// worker. A migrated cwd or crashed worker fences and replaces exactly that
-    /// session's worker; the Cowboy id and native agent session id remain
+    /// session's worker; the Matrix id and native agent session id remain
     /// unchanged. Recycling crashed workers is important when a checkout was
     /// replaced at the same pathname: the metadata still looks valid while the
     /// old app-server process holds the deleted directory inode.
@@ -189,7 +189,7 @@ impl Supervisor {
     /// Reconcile and recycle every session rooted in a Columbus project after
     /// its checkout was replaced. This is the migration fence for the case
     /// where the pathname stayed stable but a running worker still owns the old
-    /// directory inode. It preserves Cowboy and native agent session ids.
+    /// directory inode. It preserves Matrix and native agent session ids.
     pub fn reconcile_project_sessions(
         &self,
         project: &str,
@@ -199,7 +199,7 @@ impl Supervisor {
         let columbus = self.workspace_root.join("columbus");
         current_project_checkout(&columbus, project).ok_or_else(|| {
             format!(
-                "cannot reconcile Cowboy sessions for Columbus project {project:?}: no usable current checkout; run `harness-cli --root {} project path {project}` first",
+                "cannot reconcile Matrix sessions for Columbus project {project:?}: no usable current checkout; run `harness-cli --root {} project path {project}` first",
                 columbus.display()
             )
         })?;
@@ -221,7 +221,7 @@ impl Supervisor {
             .collect();
         if !active.is_empty() {
             return Err(format!(
-                "cannot migrate Columbus project {project:?} while Cowboy sessions are active: {}. Wait for those turns to finish and retry the migration",
+                "cannot migrate Columbus project {project:?} while Matrix sessions are active: {}. Wait for those turns to finish and retry the migration",
                 active.join(", ")
             ));
         }

@@ -286,7 +286,7 @@ pub struct Args {
     #[arg(long, default_value = "cowboy-acp-worker")]
     worker_command: PathBuf,
     /// Optional bootstrap generation. Production leaves this empty and lets
-    /// the active Cowboy controller declare the desired generation + exact
+    /// the active Matrix controller declare the desired generation + exact
     /// worker executable over IPC.
     #[arg(long, default_value = "")]
     desired_generation: String,
@@ -297,14 +297,14 @@ pub struct Args {
     // 360 s worst case so the Machine host never preempts the phase-aware error.
     #[arg(long, default_value_t = 375)]
     worker_ready_timeout_seconds: u64,
-    /// Cowboy controller base URL.
+    /// Matrix controller base URL.
     #[arg(
         long,
         env = crate::config::compat::env_name("MATRIX_MACHINE_CONTROLLER_URL", "COWBOY_MACHINE_CONTROLLER_URL"),
         required_unless_present_any = ["provider_usage_status", "check_telemetry_writer_policy", "cache_runtime_artifact", "complete_absent_uninstall", "check_portable_session_deletion"]
     )]
     controller_url: Option<String>,
-    /// Stable identity of the Cowboy Service that owns this local namespace.
+    /// Stable identity of the Matrix Service that owns this local namespace.
     #[arg(long, env = crate::config::compat::env_name("MATRIX_MACHINE_SERVICE_ID", "COWBOY_MACHINE_SERVICE_ID"))]
     service_id: Option<String>,
     /// Enable protocol-ten durable uninstall only after a journal-reader
@@ -401,10 +401,10 @@ pub struct Args {
     /// Ed25519/OpenSSH public key allowed to sign managed component artifacts.
     #[arg(long, env = crate::config::compat::env_name("MATRIX_MACHINE_ARTIFACT_PUBLIC_KEY", "COWBOY_MACHINE_ARTIFACT_PUBLIC_KEY"))]
     artifact_public_key: Option<PathBuf>,
-    /// Unix socket of the Cowboy-managed versioned Zed adapter payload.
+    /// Unix socket of the Matrix-managed versioned Zed adapter payload.
     #[arg(long, env = crate::config::compat::env_name("MATRIX_MACHINE_ZED_ADAPTER_SOCKET", "COWBOY_MACHINE_ZED_ADAPTER_SOCKET"))]
     zed_adapter_socket: Option<PathBuf>,
-    /// Unix socket of the Cowboy-managed filesystem/Git adapter payload.
+    /// Unix socket of the Matrix-managed filesystem/Git adapter payload.
     #[arg(long, env = crate::config::compat::env_name("MATRIX_MACHINE_CODE_ADAPTER_SOCKET", "COWBOY_MACHINE_CODE_ADAPTER_SOCKET"))]
     code_adapter_socket: Option<PathBuf>,
     /// Maximum detached ACP sessions accepted by this Machine. Overrides the
@@ -651,7 +651,7 @@ async fn run_args(args: Args) -> anyhow::Result<()> {
     if let Some(service_id) = args.service_id.as_deref() {
         anyhow::ensure!(
             crate::service_identity::valid_service_id(service_id),
-            "invalid Cowboy Service id"
+            "invalid Matrix Service id"
         );
     }
     let identity = MachineIdentity::load_or_create(&args.state_dir)?;
@@ -1174,7 +1174,7 @@ fn default_display_name() -> String {
     std::env::var("HOSTNAME")
         .ok()
         .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| "Cowboy Machine".to_owned())
+        .unwrap_or_else(|| "Matrix Machine".to_owned())
 }
 
 async fn enroll(
@@ -1206,7 +1206,7 @@ async fn enroll(
     if let Some(expected) = expected_service_id {
         anyhow::ensure!(
             response.service_id == expected,
-            "Cowboy Service identity changed during enrollment"
+            "Matrix Service identity changed during enrollment"
         );
     }
     tracing::info!(
@@ -2474,7 +2474,7 @@ async fn probe_zed_inventory(socket: Option<&std::path::Path>) -> ComponentInven
         rollback_generation: None,
         active_leases: 0,
         auth: None,
-        detail: Some("Cowboy Zed adapter is not configured".to_owned()),
+        detail: Some("Matrix Zed adapter is not configured".to_owned()),
         update: None,
         superseded_by: None,
     };
@@ -2500,7 +2500,7 @@ async fn probe_zed_inventory(socket: Option<&std::path::Path>) -> ComponentInven
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or_default()
                 .to_owned();
-            component.detail = Some("Cowboy isolated Zed integration".to_owned());
+            component.detail = Some("Matrix isolated Zed integration".to_owned());
         }
         Ok(Ok(_)) => {
             component.state = ComponentState::Failed;
@@ -3507,14 +3507,14 @@ async fn run_login(
         },
         account_label: None,
         detail: if service_ready {
-            Some("login completed; promoting credentials to Cowboy Service".to_owned())
+            Some("login completed; promoting credentials to Matrix Service".to_owned())
         } else if let Some(error) = cleanup_error {
             Some(format!("temporary credential cleanup failed: {error:#}"))
         } else if !signed_in {
             Some(status.err().map_or("provider login did not complete", |error| error.detail()).to_owned())
         } else {
             candidate.err().map_or_else(|| Some("credential candidate could not be queued for Service promotion".into()), |error| Some(format!(
-                "login completed but credentials could not be promoted to Cowboy Service scope: {error:#}"
+                "login completed but credentials could not be promoted to Matrix Service scope: {error:#}"
             )))
         },
     });
@@ -3621,7 +3621,7 @@ async fn run_secret_input_login(
         },
         account_label: None,
         detail: if service_ready {
-            Some("credential accepted; promoting it to Cowboy Service".to_owned())
+            Some("credential accepted; promoting it to Matrix Service".to_owned())
         } else {
             candidate.err().map(|error| error.to_string())
         },

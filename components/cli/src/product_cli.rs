@@ -837,7 +837,7 @@ pub async fn run_api(args: ApiArgs) -> Result<()> {
 pub async fn run_send(args: SendArgs) -> Result<()> {
     let client = Client::new(&args.connect)?;
     let command: Inbound =
-        serde_json::from_str(&args.command).context("not a Cowboy WebSocket command")?;
+        serde_json::from_str(&args.command).context("not a Matrix WebSocket command")?;
     client.send(&command).await?;
     println!("sent");
     Ok(())

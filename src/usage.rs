@@ -413,7 +413,7 @@ impl UsageService {
 
     /// Let the signed collector add Provider-owned, data-only projections to
     /// an activity response. A missing or incompatible transform degrades to
-    /// the generic Cowboy aggregate instead of breaking the activity surface.
+    /// the generic Matrix aggregate instead of breaking the activity surface.
     pub async fn decorate_activity(&self, provider: &str, activity: Value) -> Value {
         let bindings = self.bindings.current();
         let Some(binding) = bindings.iter().find(|binding| {
@@ -1148,7 +1148,7 @@ fn public_usage_error(
             format!("{product} usage is temporarily unavailable. Showing the last update.")
         }
         UsageFailureKind::Transient => {
-            format!("{product} usage is temporarily unavailable. Cowboy will retry automatically.")
+            format!("{product} usage is temporarily unavailable. Matrix will retry automatically.")
         }
         UsageFailureKind::Authentication => binding
             .and_then(|candidate| candidate.error_auth.clone())
@@ -1156,7 +1156,7 @@ fn public_usage_error(
         UsageFailureKind::Configuration => binding
             .and_then(|candidate| candidate.error_config.clone())
             .unwrap_or_else(|| {
-                format!("{product} usage is not configured on this Cowboy Service.")
+                format!("{product} usage is not configured on this Matrix Service.")
             }),
         UsageFailureKind::Other => binding
             .and_then(|candidate| candidate.error_fetch.clone())
@@ -1526,7 +1526,7 @@ async fn collector_activity(store: Option<&crate::store::Store>, account: &str) 
             "availableAgents": [],
             "summary": null,
             "coverage": { "producers": [] },
-            "unavailableReason": "Cowboy persistence is disabled",
+            "unavailableReason": "Matrix persistence is disabled",
         });
     };
     match store.provider_usage_summary(account, 14, 30).await {
@@ -1540,7 +1540,7 @@ async fn collector_activity(store: Option<&crate::store::Store>, account: &str) 
                 "availableAgents": [],
                 "summary": null,
                 "coverage": { "producers": [] },
-                "telemetryError": "Cowboy request telemetry is unavailable",
+                "telemetryError": "Matrix request telemetry is unavailable",
             })
         }
     }

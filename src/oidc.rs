@@ -626,7 +626,7 @@ impl OidcProvider {
         let redirect = exact_https_url(&document.redirect_uri)?;
         anyhow::ensure!(
             redirect.path() == "/api/auth/oidc/callback" && redirect.query().is_none(),
-            "OIDC redirect_uri must use the fixed Cowboy callback"
+            "OIDC redirect_uri must use the fixed Matrix callback"
         );
         anyhow::ensure!(
             document.client_private_key_file.is_absolute(),
@@ -1773,13 +1773,13 @@ fn validate_post_logout_redirect_uri(value: &str, login_redirect: &Url) -> Resul
     let url = exact_https_url(value)?;
     anyhow::ensure!(
         url.path() == "/api/auth/logout/complete" && url.query().is_none(),
-        "OIDC post-logout redirect must use the fixed Cowboy completion path"
+        "OIDC post-logout redirect must use the fixed Matrix completion path"
     );
     anyhow::ensure!(
         url.scheme() == login_redirect.scheme()
             && url.host_str() == login_redirect.host_str()
             && url.port_or_known_default() == login_redirect.port_or_known_default(),
-        "OIDC post-logout redirect must use the Cowboy login callback origin"
+        "OIDC post-logout redirect must use the Matrix login callback origin"
     );
     Ok(url)
 }

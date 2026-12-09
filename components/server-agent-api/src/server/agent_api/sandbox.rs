@@ -1,4 +1,4 @@
-//! Contained read-program execution powered exclusively by the Cowboy sandbox
+//! Contained read-program execution powered exclusively by the Matrix sandbox
 //! (`workerd` + `esbuild` + `bwrap` + `cowboy-sandbox-supervisor` with seccomp-BPF,
 //! delegated cgroup v2, and denied-egress self-checks). Fails closed whenever
 //! Blitz tools are missing, incomplete, unresolvable, or fail startup checks;
@@ -172,7 +172,7 @@ impl<T: Send + Sync + 'static> RetryablePool<T> {
                                 let pool = Arc::new(val);
                                 *guard = PoolState::Ready(Arc::clone(&pool));
                                 tracing::info!(
-                                    "Agent sandbox engine: Cowboy sandbox (workerd+seccomp+cgroup)"
+                                    "Agent sandbox engine: Matrix sandbox (workerd+seccomp+cgroup)"
                                 );
                                 let _ = tx.send(PoolOutcome::Ready(pool));
                             }

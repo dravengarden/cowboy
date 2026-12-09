@@ -606,7 +606,7 @@ async fn reconcile_workflows_with_targets(
                                     output_truncated: false,
                                     target_cleanup_confirmed: true,
                                     notice_text: format!(
-                                        "[Cowboy] Workflow {} interrupted (Target unit absent)",
+                                        "[Matrix] Workflow {} interrupted (Target unit absent)",
                                         wf.workflow_id
                                     ),
                                     current_boot_id: current_boot_id().to_owned(),

@@ -30,7 +30,7 @@ pub async fn plugin_install_compatibility(
         Err(_) => {
             return Ok(Some(cowboy_plugin_sdk::PluginCompatibilityProblem::new(
                 cowboy_plugin_sdk::PluginCompatibilityCode::CapabilityInventoryInvalid,
-                "Cowboy Machine reported an invalid Plugin capability inventory. Update Cowboy Machine before installing or upgrading Plugins.",
+                "Matrix Machine reported an invalid Plugin capability inventory. Update Matrix Machine before installing or upgrading Plugins.",
             )));
         }
     };
@@ -79,7 +79,7 @@ pub async fn agent_plugin_install_compatibility(
             return Ok(Some(
                 cowboy_provider_sdk::ProviderCompatibilityProblem::new(
                     cowboy_provider_sdk::ProviderCompatibilityCode::CapabilityInventoryInvalid,
-                    "Cowboy Machine reported an invalid Provider capability inventory. Update Cowboy Machine before installing or upgrading Providers.",
+                    "Matrix Machine reported an invalid Provider capability inventory. Update Matrix Machine before installing or upgrading Providers.",
                 ),
             ));
         }

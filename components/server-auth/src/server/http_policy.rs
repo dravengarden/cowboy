@@ -835,7 +835,7 @@ pub fn external_passkey_error_response(error: &anyhow::Error) -> Response {
         (
             StatusCode::UNAUTHORIZED,
             "passkey_session_changed",
-            "This Cowboy session changed. Start Passkey verification again.",
+            "This Matrix session changed. Start Passkey verification again.",
         )
     } else if detail.contains("PKCE mismatch") {
         (

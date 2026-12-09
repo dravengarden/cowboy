@@ -83,7 +83,7 @@ async fn native_prepare_reply(
     let command = if colocated {
         Some(
             cli.and_then(local_cli_command)
-                .context("colocated MCP requires a verified local Cowboy CLI")?,
+                .context("colocated MCP requires a verified local Matrix CLI")?,
         )
     } else {
         None

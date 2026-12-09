@@ -541,13 +541,13 @@ pub fn resolve_scheduling_auth_generation(
     }
     let provider_id = &installed.plugin_id;
     let service_auth = service_auth.ok_or_else(|| {
-        format!("Provider {provider_id:?} is not authenticated at Cowboy Service scope")
+        format!("Provider {provider_id:?} is not authenticated at Matrix Service scope")
     })?;
     if service_auth.authentication_state
         != crate::provider_service::ServiceAuthenticationState::Ready
     {
         return Err(format!(
-            "Provider {provider_id:?} authentication is not ready at Cowboy Service scope"
+            "Provider {provider_id:?} authentication is not ready at Matrix Service scope"
         ));
     }
     if installed.replica_state != crate::machine_protocol::ProviderReplicaState::Current

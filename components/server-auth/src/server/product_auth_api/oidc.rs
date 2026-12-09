@@ -54,7 +54,7 @@ async fn start_oidc_authorization(
         return missing_store();
     };
     if instance_needs_setup(state).await {
-        return (StatusCode::CONFLICT, "complete Cowboy account setup first").into_response();
+        return (StatusCode::CONFLICT, "complete Matrix account setup first").into_response();
     }
     let user = match store.user_by_username(provider.account()).await {
         Ok(Some(user)) if user.disabled_at_ms.is_none() => user,

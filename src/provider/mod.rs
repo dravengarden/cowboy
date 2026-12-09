@@ -1133,7 +1133,7 @@ pub fn provider_auth_required_detail(provider_id: &str, session_can_rebind: bool
         )
     } else {
         format!(
-            "{prefix}{name} credentials expired or were rejected. Reconnect the same {name} account in Settings > Providers, then retry this session. Cowboy will reload its credentials without replacing the established session; switching accounts requires a new session."
+            "{prefix}{name} credentials expired or were rejected. Reconnect the same {name} account in Settings > Providers, then retry this session. Matrix will reload its credentials without replacing the established session; switching accounts requires a new session."
         )
     }
 }

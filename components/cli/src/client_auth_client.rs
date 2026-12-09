@@ -1,4 +1,4 @@
-//! Durable browser-authorized credentials for non-browser Cowboy clients.
+//! Durable browser-authorized credentials for non-browser Matrix clients.
 //!
 //! A client keeps a local Ed25519 key and rotating refresh token in a private
 //! file. The server receives only the public key and hashes of refresh tokens.
@@ -220,7 +220,7 @@ impl DeviceCredentialManager {
                 .timeout(Duration::from_secs(30))
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
-                .context("building Cowboy device-auth HTTP client")?,
+                .context("building Matrix device-auth HTTP client")?,
             cached: RwLock::new(None),
             pending_approval: parking_lot::Mutex::new(None),
         })
@@ -238,7 +238,7 @@ impl DeviceCredentialManager {
                 .header(reqwest::header::CACHE_CONTROL, "no-cache")
                 .send()
                 .await
-                .context("validating Cowboy device login")?;
+                .context("validating Matrix device login")?;
             if response.status() == StatusCode::UNAUTHORIZED && attempt == 0 {
                 // Access grants are ephemeral across Controller restarts. Reuse
                 // the owned rotating-refresh path, including its process lock.
@@ -247,7 +247,7 @@ impl DeviceCredentialManager {
             }
             ensure!(
                 response.status().is_success(),
-                "Cowboy device login validation failed with {}",
+                "Matrix device login validation failed with {}",
                 response.status()
             );
             return Ok(());
@@ -333,16 +333,16 @@ impl DeviceCredentialManager {
             .header(reqwest::header::CACHE_CONTROL, "no-cache")
             .send()
             .await
-            .context("checking Cowboy login policy")?;
+            .context("checking Matrix login policy")?;
         ensure!(
             response.status().is_success(),
-            "Cowboy login policy check failed with {}",
+            "Matrix login policy check failed with {}",
             response.status()
         );
         let status = response
             .json::<serde_json::Value>()
             .await
-            .context("decoding Cowboy login policy")?;
+            .context("decoding Matrix login policy")?;
         Ok(status.pointer("/me/auth_enabled") == Some(&serde_json::Value::Bool(false)))
     }
 
@@ -364,7 +364,7 @@ impl DeviceCredentialManager {
         let response = request
             .send()
             .await
-            .context("refreshing Cowboy device login")?;
+            .context("refreshing Matrix device login")?;
         if matches!(
             response.status(),
             StatusCode::UNAUTHORIZED | StatusCode::GONE
@@ -373,16 +373,16 @@ impl DeviceCredentialManager {
         }
         ensure!(
             response.status().is_success(),
-            "Cowboy device refresh failed with {}",
+            "Matrix device refresh failed with {}",
             response.status()
         );
         let tokens = response
             .json::<crate::client_auth::DeviceTokenResponse>()
             .await
-            .context("decoding Cowboy device refresh")?;
+            .context("decoding Matrix device refresh")?;
         ensure!(
             tokens.device_id == stored.device_id,
-            "Cowboy refreshed the wrong device"
+            "Matrix refreshed the wrong device"
         );
         Ok(RefreshOutcome::Credential(StoredDeviceCredential {
             version: CREDENTIAL_VERSION,
@@ -509,13 +509,13 @@ impl DeviceCredentialManager {
         let response = bounded_auth_json(response).await?;
         let device_id = response["device_id"]
             .as_str()
-            .context("missing Cowboy device ID")?;
+            .context("missing Matrix device ID")?;
         let token = response["access_token"]
             .as_str()
-            .context("missing Cowboy access token")?;
+            .context("missing Matrix access token")?;
         let expiry = response["access_expires_at_ms"]
             .as_i64()
-            .context("missing Cowboy expiry")?;
+            .context("missing Matrix expiry")?;
         ensure!(
             response["schema"] == "dravengarden.cowboy.cardea-device-token/v1"
                 && crate::client_auth::valid_device_id(device_id)
@@ -523,7 +523,7 @@ impl DeviceCredentialManager {
                 && expiry > now_ms()
                 && expiry <= now_ms() + 300_000
                 && (stored.device_id.is_empty() || stored.device_id == device_id),
-            "invalid Cowboy device response"
+            "invalid Matrix device response"
         );
         Ok(StoredDeviceCredential {
             version: CREDENTIAL_VERSION,
@@ -552,19 +552,19 @@ impl DeviceCredentialManager {
             })
             .send()
             .await
-            .context("starting Cowboy device authorization")?;
+            .context("starting Matrix device authorization")?;
         ensure!(
             response.status().is_success(),
-            "Cowboy device authorization failed with {}",
+            "Matrix device authorization failed with {}",
             response.status()
         );
         let started = response
             .json::<crate::client_auth::StartAuthorizationResponse>()
             .await
-            .context("decoding Cowboy device authorization")?;
+            .context("decoding Matrix device authorization")?;
         let verification_url = resolve_verification_url(&self.base_url, &started.verification_url)?;
         eprintln!(
-            "Cowboy needs your approval to sign in to {}.",
+            "Matrix needs your approval to sign in to {}.",
             self.base_url.origin().ascii_serialization()
         );
         let fingerprint =
@@ -594,16 +594,16 @@ impl DeviceCredentialManager {
             .json(&exchange)
             .send()
             .await
-            .context("completing Cowboy device authorization")?;
+            .context("completing Matrix device authorization")?;
         ensure!(
             response.status().is_success(),
-            "Cowboy device authorization exchange failed with {}",
+            "Matrix device authorization exchange failed with {}",
             response.status()
         );
         let tokens = response
             .json::<crate::client_auth::DeviceTokenResponse>()
             .await
-            .context("decoding Cowboy device credentials")?;
+            .context("decoding Matrix device credentials")?;
         Ok(StoredDeviceCredential {
             version: CREDENTIAL_VERSION,
             origin: self.base_url.to_string(),
@@ -633,10 +633,10 @@ impl DeviceCredentialManager {
             "ws"
         };
         url.set_scheme(scheme)
-            .map_err(|()| anyhow!("could not build Cowboy authorization WebSocket URL"))?;
+            .map_err(|()| anyhow!("could not build Matrix authorization WebSocket URL"))?;
         let (mut socket, _) = connect_async(url.as_str())
             .await
-            .context("connecting Cowboy authorization notifications")?;
+            .context("connecting Matrix authorization notifications")?;
         socket
             .send(Message::Text(
                 serde_json::to_string(&crate::client_auth::AuthorizationEventsHandshake {
@@ -646,18 +646,18 @@ impl DeviceCredentialManager {
                 .into(),
             ))
             .await
-            .context("sending Cowboy authorization handshake")?;
+            .context("sending Matrix authorization handshake")?;
         let wait = async {
             while let Some(message) = socket.next().await {
-                match message.context("reading Cowboy authorization notification")? {
+                match message.context("reading Matrix authorization notification")? {
                     Message::Text(text) => {
                         let status = serde_json::from_str::<
                             crate::client_auth::AuthorizationEventStatus,
                         >(text.as_str())?;
                         match status.status.as_str() {
                             "approved" => return Ok(()),
-                            "denied" => bail!("Cowboy device authorization was denied"),
-                            "unavailable" => bail!("Cowboy device authorization expired"),
+                            "denied" => bail!("Matrix device authorization was denied"),
+                            "unavailable" => bail!("Matrix device authorization expired"),
                             _ => {}
                         }
                     }
@@ -666,7 +666,7 @@ impl DeviceCredentialManager {
                     Message::Pong(_) | Message::Binary(_) | Message::Frame(_) => {}
                 }
             }
-            bail!("Cowboy device authorization closed before approval")
+            bail!("Matrix device authorization closed before approval")
         };
         let remaining_ms = expires_at_ms
             .saturating_sub(now_ms())
@@ -676,7 +676,7 @@ impl DeviceCredentialManager {
             wait,
         )
         .await
-        .context("Cowboy device authorization timed out")??;
+        .context("Matrix device authorization timed out")??;
         Ok(())
     }
 }
@@ -696,7 +696,7 @@ fn credential_access_is_usable(
 }
 
 pub fn normalized_base_url(input: &str) -> Result<Url> {
-    let mut url = Url::parse(input).with_context(|| format!("invalid Cowboy URL {input:?}"))?;
+    let mut url = Url::parse(input).with_context(|| format!("invalid Matrix URL {input:?}"))?;
     validate_base_url(&url)?;
     url.set_query(None);
     url.set_fragment(None);
@@ -709,16 +709,16 @@ pub fn normalized_base_url(input: &str) -> Result<Url> {
 fn validate_base_url(url: &Url) -> Result<()> {
     ensure!(
         matches!(url.scheme(), "http" | "https"),
-        "Cowboy URL must use HTTP or HTTPS"
+        "Matrix URL must use HTTP or HTTPS"
     );
     ensure!(
         url.username().is_empty() && url.password().is_none(),
-        "Cowboy URL cannot contain credentials"
+        "Matrix URL cannot contain credentials"
     );
     let loopback = url_is_loopback(url);
     ensure!(
         url.scheme() == "https" || loopback,
-        "remote Cowboy login requires HTTPS"
+        "remote Matrix login requires HTTPS"
     );
     Ok(())
 }
@@ -735,21 +735,21 @@ fn url_is_loopback(url: &Url) -> bool {
 fn resolve_verification_url(base_url: &Url, advertised: &str) -> Result<Url> {
     let verification_url = base_url
         .join(advertised)
-        .context("resolving Cowboy authorization URL")?;
+        .context("resolving Matrix authorization URL")?;
     ensure!(
         verification_url.username().is_empty() && verification_url.password().is_none(),
-        "Cowboy authorization URL cannot contain credentials"
+        "Matrix authorization URL cannot contain credentials"
     );
     let same_origin = verification_url.origin() == base_url.origin();
     ensure!(
         same_origin || (url_is_loopback(base_url) && verification_url.scheme() == "https"),
-        "Cowboy returned an untrusted authorization origin"
+        "Matrix returned an untrusted authorization origin"
     );
     ensure!(
         verification_url.path().ends_with("/auth/device")
             && verification_url.query().is_none()
             && verification_url.fragment().is_some(),
-        "Cowboy returned an invalid authorization URL"
+        "Matrix returned an invalid authorization URL"
     );
     Ok(verification_url)
 }
@@ -761,7 +761,7 @@ pub fn logged_in_origins(state_dir: Option<PathBuf>) -> Result<Vec<String>> {
     let entries = match std::fs::read_dir(&state_dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(error).context("reading Cowboy login directory"),
+        Err(error) => return Err(error).context("reading Matrix login directory"),
     };
     let mut origins = Vec::new();
     for entry in entries {
@@ -811,16 +811,16 @@ fn normalize_local_name(name: &str) -> Result<String> {
 
 fn prepare_private_directory(path: &Path) -> Result<()> {
     std::fs::create_dir_all(path)
-        .with_context(|| format!("creating Cowboy credential directory {}", path.display()))?;
+        .with_context(|| format!("creating Matrix credential directory {}", path.display()))?;
     let metadata = std::fs::symlink_metadata(path)
-        .with_context(|| format!("inspecting Cowboy credential directory {}", path.display()))?;
+        .with_context(|| format!("inspecting Matrix credential directory {}", path.display()))?;
     ensure!(
         metadata.is_dir() && !metadata.file_type().is_symlink(),
-        "Cowboy credential directory must be a real directory"
+        "Matrix credential directory must be a real directory"
     );
     #[cfg(unix)]
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
-        .with_context(|| format!("protecting Cowboy credential directory {}", path.display()))?;
+        .with_context(|| format!("protecting Matrix credential directory {}", path.display()))?;
     Ok(())
 }
 
@@ -839,7 +839,7 @@ fn open_lock_file(path: &Path) -> Result<File> {
         .write(true)
         .create(true)
         .open(path)
-        .with_context(|| format!("opening Cowboy credential lock {}", path.display()))?;
+        .with_context(|| format!("opening Matrix credential lock {}", path.display()))?;
     assert_private_file(&file, path)?;
     Ok(file)
 }
@@ -853,11 +853,11 @@ async fn acquire_credential_lock(path: &Path) -> Result<CredentialLock> {
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                 ensure!(
                     tokio::time::Instant::now() < deadline,
-                    "timed out waiting for another Cowboy login"
+                    "timed out waiting for another Matrix login"
                 );
                 tokio::time::sleep(LOCK_RETRY).await;
             }
-            Err(error) => return Err(error).context("locking Cowboy credentials"),
+            Err(error) => return Err(error).context("locking Matrix credentials"),
         }
     }
 }
@@ -876,18 +876,18 @@ fn load_credential(path: &Path) -> Result<Option<StoredDeviceCredential>> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => {
             return Err(error)
-                .with_context(|| format!("opening Cowboy credentials {}", path.display()));
+                .with_context(|| format!("opening Matrix credentials {}", path.display()));
         }
     };
     assert_private_file(&file, path)?;
     ensure!(
         file.metadata()?.len() <= MAX_CREDENTIAL_BYTES,
-        "Cowboy credential file is too large"
+        "Matrix credential file is too large"
     );
     let mut contents = String::new();
     file.read_to_string(&mut contents)?;
     serde_json::from_str(&contents)
-        .with_context(|| format!("decoding Cowboy credentials {}", path.display()))
+        .with_context(|| format!("decoding Matrix credentials {}", path.display()))
         .map(Some)
 }
 
@@ -911,7 +911,7 @@ async fn bounded_auth_json(mut response: reqwest::Response) -> Result<serde_json
 fn save_credential(path: &Path, credential: &StoredDeviceCredential) -> Result<()> {
     let parent = path
         .parent()
-        .context("Cowboy credential path has no parent")?;
+        .context("Matrix credential path has no parent")?;
     prepare_private_directory(parent)?;
     let random_suffix = crate::client_auth::new_code_verifier()?;
     let temporary = path.with_extension(format!(
@@ -923,13 +923,13 @@ fn save_credential(path: &Path, credential: &StoredDeviceCredential) -> Result<(
         .write(true)
         .create_new(true)
         .open(&temporary)
-        .with_context(|| format!("creating Cowboy credential file {}", temporary.display()))?;
+        .with_context(|| format!("creating Matrix credential file {}", temporary.display()))?;
     let bytes = serde_json::to_vec_pretty(credential)?;
     file.write_all(&bytes)?;
     file.write_all(b"\n")?;
     file.sync_all()?;
     std::fs::rename(&temporary, path)
-        .with_context(|| format!("installing Cowboy credentials {}", path.display()))?;
+        .with_context(|| format!("installing Matrix credentials {}", path.display()))?;
     if let Ok(directory) = File::open(parent) {
         let _ = directory.sync_all();
     }
@@ -940,13 +940,13 @@ fn assert_private_file(file: &File, path: &Path) -> Result<()> {
     let metadata = file.metadata()?;
     ensure!(
         metadata.is_file(),
-        "Cowboy credential path {} is not a file",
+        "Matrix credential path {} is not a file",
         path.display()
     );
     #[cfg(unix)]
     ensure!(
         metadata.permissions().mode() & 0o077 == 0,
-        "Cowboy credential file {} must not be accessible by group or others",
+        "Matrix credential file {} must not be accessible by group or others",
         path.display()
     );
     Ok(())

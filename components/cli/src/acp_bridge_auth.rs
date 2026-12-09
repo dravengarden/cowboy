@@ -8,7 +8,7 @@ pub(super) fn approval_required_message(
     pending: &crate::client_auth_client::PendingApproval,
 ) -> String {
     format!(
-        "Cowboy is waiting for you to approve this computer. Open {} in a browser, check that \
+        "Matrix is waiting for you to approve this computer. Open {} in a browser, check that \
          the client fingerprint is {}, approve it, then try again.",
         pending.url, pending.fingerprint
     )
@@ -30,7 +30,7 @@ pub(super) fn websocket_auth_rejected(error: &WsError) -> bool {
 }
 
 pub(super) fn daemon_auth_rejection_message(context: &str) -> String {
-    format!("{context}. Run `cowboy login <Cowboy URL>` and try again.")
+    format!("{context}. Run `matrix login <Matrix URL>` and try again.")
 }
 
 pub(super) fn daemon_auth_rejected(error: &anyhow::Error) -> bool {

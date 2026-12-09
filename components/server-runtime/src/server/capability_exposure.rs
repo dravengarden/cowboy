@@ -213,11 +213,11 @@ pub fn refusal(capability: Capability, meta: &SessionMeta) -> (&'static str, &'s
         ),
         Capability::Commands => (
             "capability_disabled",
-            "Cowboy background commands are disabled for this session.",
+            "Matrix background commands are disabled for this session.",
         ),
         Capability::Subagents => (
             "capability_disabled",
-            "Cowboy subagents are disabled for this session.",
+            "Matrix subagents are disabled for this session.",
         ),
         Capability::Swarm => ("capability_disabled", "Swarm is disabled for this session."),
         Capability::Workflows => (
@@ -226,11 +226,11 @@ pub fn refusal(capability: Capability, meta: &SessionMeta) -> (&'static str, &'s
         ),
         Capability::CodeReads => (
             "capability_disabled",
-            "Cowboy code reads are disabled for this session.",
+            "Matrix code reads are disabled for this session.",
         ),
         Capability::CodeChecks => (
             "capability_disabled",
-            "Cowboy code checks are disabled for this session.",
+            "Matrix code checks are disabled for this session.",
         ),
         Capability::CodeExtras => (
             "native_search_preferred",
@@ -625,7 +625,7 @@ fn capability_exposure_code_checks_refusal() {
         refusal(Capability::CodeChecks, &meta),
         (
             "capability_disabled",
-            "Cowboy code checks are disabled for this session."
+            "Matrix code checks are disabled for this session."
         )
     );
 }

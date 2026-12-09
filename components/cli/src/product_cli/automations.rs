@@ -1,11 +1,11 @@
-//! CLI for Cowboy Automations (`docs/automations.md`).
+//! CLI for Matrix Automations (`docs/automations.md`).
 //!
 //! Offline authoring commands (`init`, `schema`, `check`) operate locally with
 //! zero code execution. Server-backed commands use this computer's `cowboy login`
 //! over the authenticated HTTP API. Approval-sensitive mutations (`apply --approve`,
 //! `approve`, `reject`, `resume`, `archive`) NEVER bypass the human browser
 //! approval boundary: they create a short-lived single-use challenge and print
-//! the Cowboy browser URL for interactive completion.
+//! the Matrix browser URL for interactive completion.
 
 use std::path::{Path, PathBuf};
 
@@ -668,7 +668,7 @@ fn format_challenge_text(v: &Value) -> String {
     let action = challenge["action"].as_str().unwrap_or("approve");
     let expires = challenge["expires_at_ms"].as_i64().unwrap_or(0);
     format!(
-        "Human browser approval required for `{action}`.\nOpen this URL in your authenticated Cowboy browser session (expires_at_ms={expires}):\n  {url}"
+        "Human browser approval required for `{action}`.\nOpen this URL in your authenticated Matrix browser session (expires_at_ms={expires}):\n  {url}"
     )
 }
 

@@ -148,7 +148,7 @@ impl Delegate {
         let title = compact_field(&self.title, 160);
         let paths = compact_field(paths, 650);
         let objective = format!(
-            "Complete Cowboy delegation {task}: {title}. Owned paths: {paths} (follow the exact initial brief). \
+            "Complete Matrix delegation {task}: {title}. Owned paths: {paths} (follow the exact initial brief). \
              Implement only the brief, test and run its verification, integrate the latest default branch, re-run verification, and commit on this session's branch. \
              Report once with a terminal STATUS: done or STATUS: done_with_concerns and EVIDENCE. \
              If externally blocked or human input/approval is required, stop with STATUS: blocked or STATUS: needs_context, QUESTION and EVIDENCE for the planner; do not ask the human or start approval/login/reviews. Wait for your background commands."
@@ -221,7 +221,7 @@ impl Delegate {
             EXECUTOR_CONTRACT_V3
         };
         let mut prompt = format!(
-            "{contract}\n\n[Cowboy delegation] task {task} from {} ({}); owned paths: {paths}\n\n",
+            "{contract}\n\n[Matrix delegation] task {task} from {} ({}); owned paths: {paths}\n\n",
             parent.id,
             json!(parent.title)
         );
@@ -873,7 +873,7 @@ mod tests {
         assert_eq!(
             prompt,
             format!(
-                "{EXECUTOR_CONTRACT_V3_GOAL}\n\n[Cowboy delegation] task t3 from planner (\"Plan\"); owned paths: src/core.rs\n\nThe brief."
+                "{EXECUTOR_CONTRACT_V3_GOAL}\n\n[Matrix delegation] task t3 from planner (\"Plan\"); owned paths: src/core.rs\n\nThe brief."
             )
         );
         input["base"] = json!({"branch":"main"});
@@ -882,7 +882,7 @@ mod tests {
         assert_eq!(
             prompt,
             format!(
-                "{EXECUTOR_CONTRACT_V3_GOAL}\n\n[Cowboy delegation] task t3 from planner (\"Plan\"); owned paths: src/core.rs\n\nFirst, before anything else: git fetch origin main && git merge --no-edit FETCH_HEAD\nIf this step fails, report STATUS: blocked without resolving unrelated code.\n\nThe brief."
+                "{EXECUTOR_CONTRACT_V3_GOAL}\n\n[Matrix delegation] task t3 from planner (\"Plan\"); owned paths: src/core.rs\n\nFirst, before anything else: git fetch origin main && git merge --no-edit FETCH_HEAD\nIf this step fails, report STATUS: blocked without resolving unrelated code.\n\nThe brief."
             )
         );
         input["task_id"] = json!("a/b");

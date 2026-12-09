@@ -366,9 +366,9 @@ async fn expand(state: &AppState, store: &Store, now: i64) -> anyhow::Result<()>
 /// for session names.
 fn copy(category: Category, count: usize, incident: bool) -> (String, &'static str) {
     let title = match (category, count) {
-        (Category::Input, 1) => "Cowboy needs your input".to_owned(),
+        (Category::Input, 1) => "Matrix needs your input".to_owned(),
         (Category::Input, _) => format!("{count} requests need your input"),
-        (Category::Failure, 1) if incident => "Cowboy session error".to_owned(),
+        (Category::Failure, 1) if incident => "Matrix session error".to_owned(),
         (Category::Failure, 1) => "A task failed".to_owned(),
         (Category::Failure, _) => format!("{count} tasks failed"),
         (Category::Completion, 1) => "A task finished".to_owned(),

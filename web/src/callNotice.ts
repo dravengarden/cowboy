@@ -1,4 +1,4 @@
-// The parent-session notice Cowboy queues when an opted-in managed call ends
+// The parent-session notice Matrix queues when an opted-in managed call ends
 // (components/server/src/server/managed_calls/runner.rs `call_notice`). Its
 // text is an instruction for the agent; people only need which call ended and
 // how. Parsing stays tolerant: an unrecognised notice keeps the generic note.
@@ -41,7 +41,7 @@ export function callNoticeStateLabel(notice: CallNotice): string {
   return notice.error ? `${base} · ${notice.error.replace(/_/g, " ")}` : base;
 }
 
-/** A queued row is a callback only when Cowboy queued it (its cmid) and the
+/** A queued row is a callback only when Matrix queued it (its cmid) and the
  *  text still has the notice shape; an edited notice falls back to text. */
 export function pendingCallNotice(row: { cmid?: string | undefined; text: string }): CallNotice | null {
   return isCallNoticeCmid(row.cmid) ? parseCallNotice(row.text) : null;

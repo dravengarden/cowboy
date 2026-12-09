@@ -336,7 +336,7 @@ async fn submit(
         if !announced {
             announced = true;
             eprintln!(
-                "Agent calls are off for this Cowboy session; waiting for the user to allow this call in Cowboy..."
+                "Agent calls are off for this Matrix session; waiting for the user to allow this call in Matrix..."
             );
         }
         tokio::time::sleep(APPROVAL_POLL).await;
@@ -345,7 +345,7 @@ async fn submit(
         // Nobody answered in time; the same request may simply be run again.
         value["request_id"] = json!(request_id);
         value["hint"] = json!(
-            "The user has not allowed this call yet. They can allow it from the prompt in Cowboy or turn on Agent calls in the session's Tools; rerun the same command afterwards."
+            "The user has not allowed this call yet. They can allow it from the prompt in Matrix or turn on Agent calls in the session's Tools; rerun the same command afterwards."
         );
     }
     if value.pointer("/error/admission").and_then(Value::as_str) == Some("unknown") {
@@ -389,7 +389,7 @@ pub struct ReviewArgs {
     #[arg(long)]
     design: bool,
     /// The user asked for this review: if the session's reviews are off, ask
-    /// them in Cowboy and wait for the answer instead of skipping.
+    /// them in Matrix and wait for the answer instead of skipping.
     #[arg(long)]
     ask: bool,
     /// Reviewer agent; Auto lets the session's Tools choose. Antigravity runs
@@ -405,7 +405,7 @@ pub struct ReviewArgs {
     /// `routine` (single-round per task, no fix-confirm loops) follows the Settings review effort.
     #[arg(long, value_parser = ["routine", "high"])]
     risk: Option<String>,
-    /// Return once the review is admitted. Cowboy queues one notice into
+    /// Return once the review is admitted. Matrix queues one notice into
     /// this session when it ends; end your turn, then read
     /// `cowboy call result <call_id>`. Use this when a shell command cannot
     /// wait for a whole review.

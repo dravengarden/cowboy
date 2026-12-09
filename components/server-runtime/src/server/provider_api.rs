@@ -132,7 +132,7 @@ pub async fn api_provider_auth_logout(
         None => {
             return (
                 StatusCode::BAD_REQUEST,
-                "Provider is not authenticated at Cowboy Service scope",
+                "Provider is not authenticated at Matrix Service scope",
             )
                 .into_response();
         }
