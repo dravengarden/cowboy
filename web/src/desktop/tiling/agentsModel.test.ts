@@ -2,6 +2,7 @@ import { test } from "bun:test";
 import { strict as assert } from "node:assert";
 import type { SessionMeta } from "../../protocol";
 import type { TaskSummary } from "../../backgroundTasks";
+import { observedRow } from "../../tasks/observedTaskFixture.test-support";
 import type { TaskRow } from "../../api/sessionTasks";
 import {
   agentDetailAt,
@@ -45,6 +46,7 @@ function task(key: string, extra: Partial<TaskSummary> = {}): TaskSummary {
       reconciledBy: null,
       reconciledAt: null,
     },
+    unified: observedRow({ kind: "subagent", child_session_id: key, output_capability: "transcript" }),
     ...extra,
   };
 }
@@ -229,69 +231,16 @@ test("live approvals override stale watch attention and clear without a status c
   );
 });
 
-test("structured observed kinds override schedule aliases and time follows the supplied clock", () => {
-  const observed = (extra: Partial<TaskRow> = {}) => task("native", {
-    group: "active",
-    chip: "Running",
-    subtitle: "",
-    unified: {
-      task_id: "native",
-      aliases: ["schedule:legacy"],
-      kind: "tool",
-      entity_type: "task",
-      source: "direct_native_observed",
-      status: "running",
-      needs_user_action: false,
-      outcome_detail: null,
-      reporting_freshness: "live",
-      title: "Reminder",
-      command_preview: null,
-      started_at_ms: 1000,
-      ended_at_ms: null,
-      updated_at_ms: 3000,
-      stop_capability: "none",
-      output_capability: "none",
-      output_total_bytes: null,
-      child_session_id: null,
-      anchor_seq: null,
-      delivery_worker_epoch: null,
-      delivery_turn_id: null,
-      turn_seq: null,
-      assignment_generation: null,
-      ...extra,
-    },
-  });
-  const project = (task: TaskSummary, now: number) =>
-    projectAgents("root", [], [task], new Set(), false, now)[0]!;
-  const timer = observed({ task_kind: "timer", due_at_ms: 45000 });
-  assert.equal(project({ ...timer, subtitle: "Check build" }, 3000).detail, "Scheduled timer · in 42s · Check build");
-  const structural = projectAgents("root", [], [timer], new Set(), false, null)[0]!;
-  assert.equal(structural.detail, "Scheduled timer");
-  assert.equal(agentDetailAt(structural, 3000), "Scheduled timer · in 42s");
-  assert.equal(agentDetailAt(structural, 44000), "Scheduled timer · in 1s");
-  assert.equal(structural.detail, "Scheduled timer");
-  assert.equal(project(timer, 44000).detail, "Scheduled timer · in 1s");
-  for (const now of [45000, 46000]) {
-    const row = project(timer, now);
-    assert.equal(row.detail, "Scheduled timer · Due · awaiting confirmation");
-    assert.equal(row.section, "running");
-    assert.equal(row.finishedMarker, undefined);
-  }
-  for (const [task_kind, label] of [
-    ["cron", "Scheduled cron"], ["command", "Background command"],
-    ["daemon", "Background daemon"],
-    ["workflow", "Workflow"], ["subagent", "Subagent"], ["swarm", "Swarm"],
-  ] as const) {
-    const running = observed({ task_kind });
-    assert.equal(project(running, 5000).detail, `${label} · 4s`);
-    assert.equal(project(running, 6000).detail, `${label} · 5s`);
-  }
-  const legacy = observed({ started_at_ms: null });
-  assert.equal(project(legacy, 6000).detail, "Scheduled timer");
-  assert.equal(project(observed({ task_kind: null, started_at_ms: null, aliases: [] }), 6000).detail, "");
-  const finished = { ...observed({ task_kind: "timer", status: "done", ended_at_ms: 4000, due_at_ms: 45000 }), group: "done" as const };
-  assert.equal(project(finished, 50000).detail, "Scheduled timer · 3s");
-  assert.equal(project(finished, 60000).detail, "Scheduled timer · 3s");
+test("only observed tasks with conversation-bearing identity enter the strip", () => {
+  const input = (kind: TaskRow["kind"], task_kind: TaskRow["task_kind"], child_session_id: string | null = null) =>
+    task(String(task_kind), { unified: observedRow({ kind, task_kind, child_session_id, output_capability: child_session_id ? "transcript" : "none" }) });
+  const rows = projectAgents("root", [], [
+    input("tool", "timer"), input("command", "command"), input("tool", "daemon"),
+    input("tool", "workflow"), input("subagent", "subagent"), input("subagent", "swarm", "child"),
+    task("approval", {source: "approval", unified: observedRow()}),
+  ]);
+  assert.deepEqual(rows.map(row => row.key), ["task:root:swarm"]);
+  assert.equal(agentDetailAt(rows[0]!, 3000).includes("Swarm"), true);
 });
 
 test("idle children with only passive daemons are settled, not working", () => {

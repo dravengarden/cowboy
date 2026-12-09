@@ -1,3 +1,4 @@
+import { revealBackgroundWork } from "../../backgroundWorkNavigation";
 import type { MutableRefObject } from "react";
 import { OPEN_BACKGROUND_TASKS_EVENT } from "../../backgroundTaskInspectorState";
 import { activeTasksSessionId, sessionTasksAvailability } from "../../tasks/taskEvents";
@@ -555,14 +556,16 @@ function promptCommands(live: MutableRefObject<CommandHostState>): DesktopComman
     },
     {
       id: "prompt.focusCalls",
-      title: "Open Background Tasks",
-      description: "Show and focus the session's Background Tasks view in the work pane",
+      title: "Reveal Background Tasks",
+      description: "Reveal the transcript Background dock, or open the inspector when the dock is absent",
       group: "Prompt",
       sequence: desktopLeaderSequence(DESKTOP_WORKSPACE_KEYS.focusCalls),
-      when: () => sessionTasksAvailability().hasTasks || desktopTasksShown(),
+      when: () => Boolean(document.querySelector("[data-background-work-dock]")) || sessionTasksAvailability().hasTasks || desktopTasksShown(),
       disabledReason: "This session has no background tasks",
       consumeWhenDisabled: true,
       run: () => {
+        const reader = document.activeElement?.closest("[data-ui-conversation-reader]");
+        if (revealBackgroundWork(reader ? null : activeTasksSessionId(), reader ?? document)) return;
         globalThis.dispatchEvent(
           new CustomEvent(OPEN_BACKGROUND_TASKS_EVENT, {
             detail: { sessionId: activeTasksSessionId() },

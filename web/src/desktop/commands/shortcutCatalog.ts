@@ -63,7 +63,7 @@ export const NAVIGATION: ShortcutRow[] = [
       "From the Conversation or its bound Prompt, including the editor; both confirm first",
   },
   { keys: [DESKTOP_FOCUS_PLAN_SHORTCUT], title: "Focus Plan" },
-  { keys: [DESKTOP_FOCUS_CALLS_SHORTCUT], title: "Open the running call, or open or close Calls" },
+  { keys: [DESKTOP_FOCUS_CALLS_SHORTCUT], title: "Reveal Background dock; open inspector when no dock exists" },
   { keys: [DESKTOP_SHORTCUTS.focusConversation], title: "Focus Conversation Log" },
   { keys: [DESKTOP_SHORTCUTS.focusTopbar], title: "Focus Top Bar" },
   {

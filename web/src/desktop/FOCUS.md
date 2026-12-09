@@ -130,7 +130,7 @@ and in a queued-message editor), and the focused one runs.
 | `␣T` + `R/U/A/N/L/T/F` | Top bar group: run config, usage, verify, Provider update (only while one is available), reload; `T` focuses the bar; `F` forks the Prompt target into a side session |
 | `␣L` `␣Q` `␣D` | Toggle/focus Plan, Queue, Drafts (`␣L`, `␣Q`, and `␣D` toggle their panel open/closed symmetrically; `␣D` exists only when recovered drafts are present) |
 | `␣V` | Show the code Review in the work pane and focus it; while Review is shown, `␣V` is the Review group (`␣VV` focuses Review) |
-| `␣G` | Open Background tasks: the subagents and calls this session started |
+| `␣G` | Reveal and unfold Background work at the transcript tail; if no dock exists, open the inspector |
 | `␣W` + `W/R` | Window group: cycle regions, Resize mode |
 | `␣W` + `N/L/T/P` | New work-pane tab, layout menu, Prompt target menu, Plan as tab |
 | `␣Z` + `S/P/C/Z/A` | Fold group: fold Sessions / Prompt / Conversation, Zoom/restore focused pane, expand all panes |
@@ -1749,4 +1749,4 @@ these keys beside itself for its current mode (Normal: `J` body, `I` edit,
 `Esc` back; Insert: `Esc` normal, `↵` body). Every action is also in the
 Command Palette.
 
-The legacy `ManagedCallsDock` and `calls_dock_legacy` preference are retired; ␣G opens Tasks.
+The legacy `ManagedCallsDock` and `calls_dock_legacy` preference are retired; ␣G reveals the transcript Background dock (including from its aggregate chip); use Open all for the inspector. If the dock is absent, ␣G opens Tasks directly.

@@ -1,3 +1,5 @@
+import { BackgroundToolDetails, useBackgroundToolOutput } from "../BackgroundToolDetails";
+import { toolOrigin, toolOnlyTask } from "../backgroundWorkModel";
 import { compactModelDisplayLabel } from "../modelPresentation";
 // Result-first task reader shared by Desktop Work Pane Tasks and Mobile Reader.
 
@@ -310,7 +312,7 @@ export interface TaskResultReaderProps {
   bottomInset?: string | undefined;
 }
 
-export function TaskResultReader({ sessionId, task, background, subagentTranscript, desktop, live = true, mode, onModeChange, onAnswerApproval, onLocate, onOpenOriginTool, onQuoted, onQuoteRequest, onOpenChildSession, stopTrigger, onStopTriggerConsumed, bottomInset }: TaskResultReaderProps): React.JSX.Element {
+function ConversationTaskResultReader({ sessionId, task, background, subagentTranscript, desktop, live = true, mode, onModeChange, onAnswerApproval, onLocate, onOpenOriginTool, onQuoted, onQuoteRequest, onOpenChildSession, stopTrigger, onStopTriggerConsumed, bottomInset }: TaskResultReaderProps): React.JSX.Element {
   const hasConversation = task.source === "call" || (task.source === "subagent" && subagentTranscript.observed);
   const controlled = mode !== undefined;
   const [internalMode, setInternalMode] = useState<{ key: string; mode: TaskReaderViewMode }>(() => ({ key: task.key, mode: defaultReaderMode(task, subagentTranscript.observed) }));
@@ -423,4 +425,16 @@ export function TaskResultReader({ sessionId, task, background, subagentTranscri
       <SubagentStopConfirm open={stopGuard.open} title={stopGuard.pending?.task.title ?? task.title} noun={(stopGuard.pending?.task.source ?? task.source) === "call" ? "call" : "subagent"} onClose={stopGuard.close} onConfirm={stopGuard.confirm} />
     </Box>
   );
+}
+
+export function TaskResultReader(props: TaskResultReaderProps): React.JSX.Element {
+  return toolOnlyTask(props.task) ? <ToolTaskResultReader key={props.task.key} {...props} /> : <ConversationTaskResultReader {...props} />;
+}
+
+function ToolTaskResultReader({ sessionId, task, background, desktop, live = true, onLocate, bottomInset, stopTrigger, onStopTriggerConsumed, onQuoted }: TaskResultReaderProps) {
+  const output = useBackgroundToolOutput(sessionId, task);
+  return <Box data-task-reader={task.key} data-task-reader-mode="result" sx={{ flex: 1, minHeight: 0, overflowY: "auto", p: 1, pb: bottomInset ?? (desktop ? 2 : "var(--cowboy-sheet-dock-clearance, 88px)") }}>
+    <BackgroundToolDetails sessionId={sessionId} task={task} origin={toolOrigin(task, background.items)} output={output} onLocate={onLocate} live={live} stopTrigger={stopTrigger} onStopTriggerConsumed={onStopTriggerConsumed} onQuoted={onQuoted} />
+    <ScrollEdges />
+  </Box>;
 }

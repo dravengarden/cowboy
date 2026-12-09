@@ -473,3 +473,24 @@ evidence reports `ended (exit status unknown)` with freshness `unreported`.
 | MCP Tasks | Later; observe already-authorized tasks through the owning integration |
 | Write-enabled capabilities | Out of the first release |
 | Calls dock removal | Retired; Tasks is the sole product surface |
+
+
+### Conversational agents and tool-only work
+
+The Desktop Agents strip is a conversation selector: attached sessions, forks,
+managed child transcripts and native subagent transcripts only. Shell commands,
+monitors and scheduled waits stay in Background (also on Mobile). Select a
+tool-only row to inspect its command and available execution facts in place;
+Mobile uses a bounded sheet. One peek is open at a time. Stream-capable rows
+reserve a last-output line and coalesce output paint to at most twice per second.
+The peek tails up to twenty lines and stops following when the reader scrolls up.
+The inspector remains the full retained-output reader. Native-only observations
+show known facts and a capability badge, not an empty terminal; cwd, model and
+machine from session metadata are session context, not independently reported
+command facts. Exit information comes from the source outcome, never a guessed
+status. Stop uses the existing identity-bound grant and confirmation.
+
+The floating Desktop transcript dock reserves a stable aggregate slot for
+running, attention and failed work. It is hidden at zero. Space G reveals and
+unfolds the Background dock at the transcript tail; Open all opens the inspector.
+If there is no visible dock, Space G opens the inspector directly.
