@@ -1283,7 +1283,7 @@ export function mountBackgroundToolPreview() {
         <CssBaseline />
         <Box sx={{ height: "100vh", p: 2, display: "flex", gap: 2 }}>
           <Box data-ui-conversation-reader sx={{ flex: 1, minWidth: 0, position: "relative", border: 1, borderColor: "divider" }}>
-            <Box sx={{ height: "100%", overflow: "auto", pb: 6, display: "flex", flexDirection: "column-reverse", "& > *": {flexShrink: 0} }}>
+            <Box sx={{ height: "100%", overflow: "auto", pb: 6, scrollPaddingBottom: "60px", display: "flex", flexDirection: "column-reverse", "& > *": {flexShrink: 0} }}>
               <BackgroundTasksBarView sessionId="s" desktop tasks={zero ? [] : tasks} />
               <Box sx={{ height: 900, p: 2, display: "flex", flexDirection: "column", justifyContent: "flex-end", gap: 2 }}><Box>Run the workspace tests and report the status.</Box><Box sx={{ color: "text.secondary" }}>I started the native build and the remote verification job. Both are running in the background.</Box></Box>
             </Box>

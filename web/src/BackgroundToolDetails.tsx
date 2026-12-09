@@ -18,6 +18,7 @@ import {
   outputTail,
   workTime,
 } from "./backgroundWorkModel";
+import { outputAtTail } from "./tasks/outputPresentation";
 import { useTaskOutput } from "./tasks/useTaskOutput";
 import { useBoundStopConfirm } from "./tasks/useBoundStopConfirm";
 import { isTaskEnded } from "./tasks/taskTree";
@@ -59,7 +60,7 @@ function TailOutput({ text, peek }: { text: string; peek: boolean }) {
       data-background-output-tail
       onScroll={(event) => {
         const node = event.currentTarget;
-        const atTail = node.scrollHeight - node.scrollTop - node.clientHeight <= 4;
+        const atTail = outputAtTail(node.scrollHeight, node.scrollTop, node.clientHeight);
         if (following.current !== atTail) {
           following.current = atTail;
           setHeld(atTail ? null : visible);

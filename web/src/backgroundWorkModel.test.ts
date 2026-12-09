@@ -107,6 +107,7 @@ test("command preview skips setup but retains the raw command and known exit", (
   const item = backgroundWorkItem(task!);
   assert.equal(item.command, command);
   assert.equal(commandPreview(command), "make test ↵ echo done");
+  assert.equal(commandPreview("bash -lc 'export PATH=/bin:$PATH\n\ncd /work\nmake test'"), "make test");
   assert.equal(item.exit, "exit 2");
   assert.equal(outputTail("first\nlast\n", 1), "last");
   assert.equal(

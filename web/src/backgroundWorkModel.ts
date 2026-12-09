@@ -1,6 +1,6 @@
 import type { RenderItem } from "./derive";
 import { callConversationId, elapsedLabel } from "./managedCalls";
-import { flattenShellCommandText } from "./tools/shellPreview";
+import { extractRawShellCommand, flattenShellCommandText, unwrapShellLauncher } from "./tools/shellPreview";
 import type { TaskSummary } from "./backgroundTaskSummaries";
 import { compactModelDisplayLabel } from "./modelPresentation";
 
@@ -42,12 +42,7 @@ export function toolCommand(
   task: TaskSummary,
   origin?: ReturnType<typeof toolOrigin>,
 ): string | undefined {
-  const input = origin?.rawInput;
-  const command =
-    input && typeof input === "object" ? (input as Record<string, unknown>)["command"] : undefined;
-  return typeof command === "string" && command.trim()
-    ? command
-    : (task.unified?.command_preview ?? undefined);
+  return extractRawShellCommand(origin?.rawInput) ?? task.unified?.command_preview ?? undefined;
 }
 
 export function workPreview(item: BackgroundWorkItem): string {
@@ -62,10 +57,10 @@ export function workPreview(item: BackgroundWorkItem): string {
 }
 
 export function commandPreview(command: string): string {
-  const lines = command.trim().split(/\r?\n/);
+  const lines = unwrapShellLauncher(command).trim().split(/\r?\n/);
   while (
     lines.length > 1 &&
-    /^(?:export\s+PATH=|set\s+-[a-z]*[eu][a-z]*(?:\s+pipefail)?|cd\s+)[^;&|]*$/u.test(
+    /^(?:\s*$|(?:export\s+PATH=|set\s+-[a-z]*[eu][a-z]*(?:\s+pipefail)?|cd\s+)[^;&|]*$)/u.test(
       lines[0]!.trim(),
     )
   )

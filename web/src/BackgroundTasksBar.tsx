@@ -48,6 +48,11 @@ const seenWork = persisted<string[]>("cowboy:background-work:seen", [], {
   },
 });
 
+function markWorkSeen(sessionId: string, item: BackgroundWorkItem | undefined): void {
+  if (item?.finishedAtMs === undefined) return;
+  seenWork.set([...seenWork.get(), JSON.stringify([sessionId, item.key, String(item.finishedAtMs)])].slice(-500));
+}
+
 function useBackgroundWorkCounts(sessionId: string, tasks: readonly TaskSummary[], activity: number) {
   const acknowledged = useAcknowledgements(sessionId);
   const seen = useStore(seenWork);
@@ -136,7 +141,7 @@ export function BackgroundTasksBarView({
         <Box data-ui-row key={item.key}>
           {item.toolOnly ? (
             <DockToolRow sessionId={sessionId} task={tasks.find(task => task.key === item.key)!} item={item} desktop={desktop} now={time} transcriptItems={transcriptItems}
-              expanded={peekKey === item.key} onToggle={() => setPeekKey(key => key === item.key ? null : item.key)} />
+              expanded={peekKey === item.key} onToggle={() => { markWorkSeen(sessionId, items.find(candidate => candidate.key === peekKey)); setPeekKey(key => key === item.key ? null : item.key); }} />
           ) : <BackgroundWorkRow
             item={item}
             desktop={desktop}
@@ -144,13 +149,7 @@ export function BackgroundTasksBarView({
             onOpen={(event) => {
               const task = tasks.find((candidate) => candidate.key === item.key);
               if (task) acknowledgeTask(sessionId, task);
-              if (item.finishedAtMs !== undefined)
-                seenWork.set(
-                  [
-                    ...seenWork.get(),
-                    JSON.stringify([sessionId, item.key, String(item.finishedAtMs)]),
-                  ].slice(-500),
-                );
+              markWorkSeen(sessionId, item);
               if (item.open.kind === "session") onSelectSession(item.open.id);
               else openBackgroundTask(sessionId, item.key, "bar", event.currentTarget);
             }}

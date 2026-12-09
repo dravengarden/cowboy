@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { readSessionTaskOutput } from "../api/sessionTasks";
 import { send } from "../store";
+import { createOutputPublisher } from "./outputPresentation";
 
 const MAX_TEXT = 256 * 1024;
 
@@ -15,20 +16,14 @@ export function useTaskOutput(sessionId: string, taskId: string, active: boolean
     let pending = false;
     let desired = 0;
     let reset = false;
-    let latest = {text: "", error: null as string | null, loaded: false};
-    setState(latest);
-    let publishTimer: ReturnType<typeof setTimeout> | undefined;
-    const update = (change: (previous: typeof latest) => typeof latest) => {
-      latest = change(latest);
-      if (!interval) setState(latest);
-      else if (publishTimer === undefined) {
-        publishTimer = setTimeout(() => {
-          publishTimer = undefined;
-          setState(latest);
-        }, interval);
-      }
-    };
-    lifetime.signal.addEventListener("abort", () => clearTimeout(publishTimer), {once: true});
+    const initial = {text: "", error: null as string | null, loaded: false};
+    setState(initial);
+    const publisher = createOutputPublisher(initial, setState, interval, {
+      start: (callback, delay) => setTimeout(callback, delay),
+      cancel: (timer) => clearTimeout(timer),
+    });
+    const update = publisher.update;
+    lifetime.signal.addEventListener("abort", publisher.close, {once: true});
 
     const pull = (): void => {
       if (pending || lifetime.signal.aborted) return;
