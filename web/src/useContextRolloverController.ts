@@ -11,6 +11,21 @@ import type { DeepseekCacheProtectionStatus } from "./ComposerSheet";
 import { formatIdleMinutesLabel } from "./contextRolloverPreferences";
 import { expectHttpOk } from "./httpResponse";
 
+export interface ColdResumeEstimate {
+  likely_cold: boolean;
+  threshold_minutes: number | null;
+  context_tokens: number;
+  context_stale: boolean;
+}
+
+export type RenewalBlocker =
+  | "fork"
+  | "background"
+  | "live_worker"
+  | "no_preset"
+  | "disabled"
+  | "ineligible";
+
 /** `GET /api/sessions/{id}/context-rollover` (src/context_rollover.rs). */
 export interface ContextRolloverView {
   policy: {
@@ -28,6 +43,8 @@ export interface ContextRolloverView {
   recommended_idle_minutes?: number | null;
   policy_restricted?: boolean;
   restriction?: string | null;
+  cold_resume_estimate?: ColdResumeEstimate | null;
+  renewal_blocked_by?: RenewalBlocker | null;
 }
 
 export interface ContextRolloverCaptionContext {
@@ -39,6 +56,38 @@ export interface ContextRolloverCaptionContext {
 
 function contextRolloverUrl(sessionId: string): string {
   return `/api/sessions/${encodeURIComponent(sessionId)}/context-rollover`;
+}
+
+export function coldResumeWarningCaption(view: ContextRolloverView): string | null {
+  const estimate = view.cold_resume_estimate;
+  if (!estimate?.likely_cold || view.due) return null;
+  const prefix = `Cache likely cold (~${Math.round(estimate.context_tokens / 1_000)}k tokens): `;
+  switch (view.renewal_blocked_by) {
+    case "disabled":
+      return (
+        prefix +
+        "automatic renewal is off, so your next message will re-send the full context uncached."
+      );
+    case "no_preset":
+      return (
+        prefix +
+        "automatic renewal has no idle preset for this Provider (enable in Settings → Agent to avoid cold re-sends)."
+      );
+    case "fork":
+      return (
+        prefix +
+        "native forks keep inherited history in the native thread, so the next message will resume uncached."
+      );
+    case "background":
+      return prefix + "active background tasks are blocking automatic renewal.";
+    case "live_worker":
+      return prefix + "the active worker cannot hibernate yet, so automatic renewal is waiting.";
+    default:
+      return (
+        prefix +
+        "automatic renewal is unavailable, so the next message may re-send the context uncached."
+      );
+  }
 }
 
 export function contextRolloverCaption(

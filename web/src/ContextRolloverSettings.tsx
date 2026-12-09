@@ -1,6 +1,7 @@
 import { Button, Stack, Switch, Typography } from "@mui/material";
 import type { DeepseekCacheProtectionStatus } from "./ComposerSheet";
 import {
+  coldResumeWarningCaption,
   type ContextRolloverCaptionContext,
   contextRolloverCaption,
   type ContextRolloverView,
@@ -34,6 +35,7 @@ export function ContextRolloverSettings({
 }): React.JSX.Element | null {
   const { view, saving, save } = useContextRolloverController(sessionId, onPolicyChange);
   if (!view) return null;
+  const coldWarning = coldResumeWarningCaption(view);
   if (view.policy_restricted || view.policy.idle_minutes === null) {
     return (
       <Stack spacing={0.25} sx={{ pt: 0.5 }}>
@@ -48,6 +50,15 @@ export function ContextRolloverSettings({
             handoffSupported,
           })}
         </Typography>
+        {coldWarning !== null && (
+          <Typography
+            variant="caption"
+            color="warning.main"
+            data-cold-resume-warning={view.renewal_blocked_by ?? "unknown"}
+          >
+            {coldWarning}
+          </Typography>
+        )}
       </Stack>
     );
   }
@@ -66,6 +77,15 @@ export function ContextRolloverSettings({
       <Typography variant="caption" color={view.due ? "warning.main" : "text.secondary"}>
         {contextRolloverCaption(view, { dormant, pendingWork, keepaliveStatus, handoffSupported })}
       </Typography>
+      {coldWarning !== null && (
+        <Typography
+          variant="caption"
+          color="warning.main"
+          data-cold-resume-warning={view.renewal_blocked_by ?? "unknown"}
+        >
+          {coldWarning}
+        </Typography>
+      )}
       {view.policy.session_override !== null && (
         <Button
           size="small"
