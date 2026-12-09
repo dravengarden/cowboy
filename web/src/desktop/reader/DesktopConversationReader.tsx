@@ -45,10 +45,10 @@ import {
   Progress,
   UI_RADIUS,
   UI_TYPE,
-  uiFocusItemSx,
   uiSize,
   useUiTokens,
 } from "../../ui";
+import { transcriptReaderCursorSx } from "../desktopFocusPrimitives";
 import { DesktopCommandContext } from "../commands/commandRegistryStore";
 import { desktopShortcutCaps } from "../commands/DesktopKeycap";
 import { DesktopExclusiveLayerContext } from "../commands/desktopLayerState";
@@ -103,7 +103,6 @@ export function DesktopConversationReader({
   ...props
 }: DesktopConversationReaderProps) {
   const reader = useDesktopReaderController(props, onMessageAction, paneId, onOpenReply);
-  const tokens = useUiTokens();
   const layerLive = useContext(DesktopExclusiveLayerContext) === null;
   const ownsEscape = reader.cursor !== null && reader.inScope && layerLive;
   const [clearance, setClearance] = useState(DOCK_CLEARANCE);
@@ -171,11 +170,7 @@ export function DesktopConversationReader({
               minWidth: 0,
               fontSize: UI_TYPE.lg,
               lineHeight: 1.6,
-              '&& [data-reader-focused-message="true"]': {
-                ...uiFocusItemSx(false, reader.inScope && layerLive),
-                bgcolor: tokens.accent.focusFill,
-                borderRadius: `${UI_RADIUS.panel}px`,
-              },
+              ...transcriptReaderCursorSx(reader.inScope && layerLive),
             }}
           >
             <DesktopModal open={reader.reply !== null} onClose={reader.closeReply} title="Message">
