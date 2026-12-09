@@ -704,12 +704,28 @@ mod tests {
             for chunk in entries.chunks(256) {
                 store.append(chunk, now_ms()).unwrap();
             }
-            let physical: u64 = std::fs::read_dir(&dir)
-                .unwrap()
-                .filter_map(|e| e.ok())
-                .filter(|e| e.file_name().to_string_lossy().starts_with("otel-"))
-                .map(|e| e.metadata().unwrap().len())
-                .sum();
+            let mut physical = 0u64;
+            let mut stored = 0usize;
+            for file in std::fs::read_dir(&dir).unwrap().map(|entry| entry.unwrap()) {
+                if file.file_name().to_string_lossy().starts_with("otel-")
+                    && file.path().extension().is_some_and(|e| e == "sqlite")
+                {
+                    physical += file.metadata().unwrap().len();
+                    let db = rusqlite::Connection::open_with_flags(
+                        file.path(),
+                        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+                    )
+                    .unwrap();
+                    stored += db
+                        .query_row(
+                            "SELECT coalesce(sum(length(protobuf)+length(body)),0) FROM entries",
+                            [],
+                            |r| r.get::<_, usize>(0),
+                        )
+                        .unwrap();
+                }
+            }
+            assert_eq!(stored, bytes, "all serialized rows must be retained");
             eprintln!(
                 "SQLite volume incident={incident}: {} rows, {bytes} serialized bytes, {physical} physical bytes",
                 entries.len()

@@ -455,9 +455,16 @@ async fn sqlite_observe_returning_never_publishes_phantom_holder() {
                 .await
                 .unwrap();
         }
+        assert_eq!(
+            holder(&obs).connection,
+            0,
+            "RETURNING itself must not publish a holder"
+        );
+        tokio::time::sleep(Duration::from_millis(510)).await;
         execute(&mut conn, "SELECT x FROM t").await;
         assert_eq!(holder(&obs).connection, 0);
         let snap = snapshot(&obs);
+        assert!(snap.outliers.iter().all(|o| o.idle_ms == 0.0));
         assert_eq!(
             snap.rows
                 .iter()
