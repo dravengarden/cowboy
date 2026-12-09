@@ -4,7 +4,6 @@ import { desktopImeOwnsKey } from "../desktop/commands/imeShortcut";
 import {
   DESKTOP_MOVE_PICK_EVENT,
   DESKTOP_SESSION_JUMP_EVENT,
-  desktopPickLabels,
 } from "../desktop/commands/sessionJump";
 import { workspaceCommandKey } from "../desktop/commands/workspaceCommandKey";
 import type { DraftMetadata } from "../documents/model";
@@ -14,7 +13,6 @@ import { sessionDrawerTargetScroll } from "../mobileDrawerMotion";
 import type { SessionMeta } from "../protocol";
 import type { useSessionFoldControl } from "../SessionFoldControl";
 import {
-  folderAncestors,
   type SessionFolder,
   type SessionFoldersValue,
   sessionFolderById,
@@ -23,11 +21,10 @@ import { SESSION_FOLDER_CREATED_EVENT, type SessionFolderCreated } from "../Sess
 import { requestPickSession } from "../sessionPickRequest";
 import { openSessionSettings, requestNewFrom } from "../sessionSettingsOpen";
 import type { useTrashTree } from "../SessionTrash";
-import { folderIdFromRowKey, type SessionTree, type SessionTreeRow } from "../sessionTree";
+import { folderIdFromRowKey, type SessionTree } from "../sessionTree";
 import { notify, organizeSessionsByProject } from "../store";
 import { TRASH_ROOT_KEY, type TrashRow } from "../trashModel";
 import { useSessionDeleteFocusRestore } from "./useSessionDeleteFocusRestore";
-import type { MovePickSubject } from "./SessionListChrome";
 import type { FolderNamePrompt } from "./SessionListOverlays";
 
 export type SessionRowCommand =
@@ -69,45 +66,6 @@ export const SESSION_ROW_EVENTS: Readonly<Record<string, SessionRowCommand>> = {
   "cowboy:desktop-rename": "rename",
   "cowboy:desktop-toggle-children": "toggleChildren",
 };
-
-export function computeMoveTargets({
-  movePicking,
-  movePick,
-  sessionFolders,
-  drafts,
-  tree,
-  listRows,
-}: {
-  movePicking: boolean;
-  movePick: MovePickSubject | null;
-  sessionFolders: SessionFoldersValue;
-  drafts: readonly DraftMetadata[];
-  tree: SessionTree;
-  listRows: readonly SessionTreeRow[];
-}): readonly { folder: string | null; label: string }[] {
-  if (!movePicking || !movePick) return [];
-  const excluded = new Set<string>();
-  let current: string | null;
-  if (movePick.kind === "folder") {
-    excluded.add(movePick.id);
-    for (const candidate of sessionFolders.folders) {
-      if (folderAncestors(sessionFolders, candidate.id).includes(movePick.id)) {
-        excluded.add(candidate.id);
-      }
-    }
-    current = sessionFolderById(sessionFolders, movePick.id)?.parent ?? null;
-  } else if (movePick.kind === "draft") {
-    current = drafts.find((entry) => entry.id === movePick.id)?.parent_id ?? null;
-  } else {
-    current = tree.folderOf.get(movePick.id) ?? null;
-  }
-  const folders = [
-    null,
-    ...listRows.flatMap((row) => (row.kind === "folder" ? [row.folder.id] : [])),
-  ].filter((folder) => folder !== current && !(folder !== null && excluded.has(folder)));
-  const labels = desktopPickLabels(folders.length);
-  return folders.map((folder, index) => ({ folder, label: labels[index]! }));
-}
 
 export interface SessionListCommandContext {
   desktop: boolean;

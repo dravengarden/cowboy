@@ -300,6 +300,16 @@ export function desktopStatusLineLayerReading(
     };
   }
   const kind = layer.kind.toUpperCase();
+  if (layer.id === DESKTOP_LEADER_FOCUS_ID && layer.label === "Move pick") {
+    return {
+      layer,
+      modeLabel: "MOVE",
+      modeTooltip: "File into a folder",
+      paneLabel: "SESSIONS",
+      regionSegment: null,
+      regionTooltip: "Move pick",
+    };
+  }
   if (layer.kind === "leader") {
     const group = leaderLayer?.startsWith("group:")
       ? leaderLayer.slice(6)

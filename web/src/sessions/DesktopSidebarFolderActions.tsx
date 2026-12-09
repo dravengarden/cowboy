@@ -112,7 +112,12 @@ export function DesktopSidebarFolderActions({
           minHeight: uiSize(22),
         }}
       >
-        <FolderActivityBadges activity={row.activity} total={row.sessionCount} desktop />
+        <FolderActivityBadges
+          activity={row.activity}
+          total={row.sessionCount}
+          desktop
+          inert={movePicking}
+        />
       </Box>
       <ContextDock
         label={`${row.folder.name} actions`}

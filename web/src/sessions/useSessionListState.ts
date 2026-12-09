@@ -1,3 +1,4 @@
+import { computeMoveTargets, movePickCurrentFolder, movePickKeyIntent } from "./movePickTargets";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { useCallApprovalSessionIds } from "../callApproval";
@@ -53,7 +54,6 @@ import { groupSessionChildren } from "./sessionChildGroups";
 import type { MovePickSubject } from "./SessionListChrome";
 import type { FolderNamePrompt } from "./SessionListOverlays";
 import { useSessionChildFold } from "./useSessionChildFold";
-import { computeMoveTargets } from "./useSessionListCommands";
 
 export const NO_COLLAPSED_FOLDERS: ReadonlySet<string> = new Set();
 
@@ -229,18 +229,12 @@ function useSessionListMovePickActions({
     moveItem({ kind: subject.kind, id: subject.id }, folder);
   };
   const onMovePickKey = (detail: { key: string; pending: boolean }): void => {
-    if (detail.key === "Backspace") {
-      setMovePrefix("");
-      detail.pending = true;
+    const intent = movePickKeyIntent(moveTargets, movePrefix, detail.key);
+    if (intent.kind === "choose") {
+      performMove(intent.folder);
       return;
     }
-    const typed = movePrefix + detail.key.toLowerCase();
-    const hit = moveTargets.find((target) => target.label === typed);
-    if (hit) {
-      performMove(hit.folder);
-      return;
-    }
-    if (moveTargets.some((target) => target.label.startsWith(typed))) setMovePrefix(typed);
+    setMovePrefix(intent.prefix);
     detail.pending = true;
   };
   const onMovePickKeyRef = useRef(onMovePickKey);
@@ -700,6 +694,9 @@ export function useSessionListState({
     rowKeys,
     rowByKey,
     moveLabelOf,
+    moveCurrentFolder: movePick
+      ? movePickCurrentFolder(movePick, sessionFolders, drafts, tree)
+      : undefined,
     expandedParentIds,
     toggleChildExpanded,
     toggleChildShowAll,

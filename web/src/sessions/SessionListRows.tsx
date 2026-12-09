@@ -1,3 +1,6 @@
+import { MOVE_CHEVRON_WIDTH, MovePickCurrentCaption } from "./SessionMovePickRows";
+import { uiHoverRow } from "../ui/primitives/hoverStyles";
+import { useUiTokens } from "../ui/primitives/useUiTokens";
 import { cssTint, shadeVar, tokenVar } from "../ui/themes/variables";
 import { uiSize } from "../ui/tokens/designTokens";
 import {
@@ -61,6 +64,7 @@ export interface SessionListRowsContext {
   setPinned: (pinned: boolean) => void;
   movePicking: boolean;
   movePrefix: string;
+  moveCurrentFolder?: string | null | undefined;
   moveLabelOf: (folder: string | null) => string | undefined;
   performMove: (folder: string | null) => void;
   sessionLabelsShown: boolean;
@@ -158,6 +162,7 @@ export function folderRowDependencies(
     ctx.movePicking,
     ctx.movePrefix,
     ctx.moveLabelOf(f.id),
+    ctx.moveCurrentFolder === f.id,
     ctx.dropHighlight(row, rowKey),
     sidebarSortableMemoKey(sortable, rowKey, desktop),
     ctx.folderMenu?.folder.id === f.id,
@@ -252,6 +257,8 @@ export function DesktopFolderActionsWithHint({
 function FolderRowContent({ row, rowKey, ctx, live }: FolderContentProps): React.JSX.Element {
   const f = row.folder;
   const { styles, sortable, desktop } = ctx;
+  const tokens = useUiTokens();
+  const destination = ctx.movePicking && ctx.moveLabelOf(f.id) !== undefined;
   return (
     <ReliableListItemButton
       disableRipple={desktop}
@@ -266,14 +273,7 @@ function FolderRowContent({ row, rowKey, ctx, live }: FolderContentProps): React
       data-move-pick-dim={
         ctx.movePicking && ctx.moveLabelOf(f.id) === undefined ? "true" : undefined
       }
-      onPointerDown={
-        ctx.movePicking && ctx.moveLabelOf(f.id) !== undefined
-          ? (event): void => {
-              event.preventDefault();
-              live.current.performMove(f.id);
-            }
-          : undefined
-      }
+      aria-disabled={ctx.movePicking && !destination ? true : undefined}
       data-drop-target={ctx.dropHighlight(row, rowKey) === "header" ? "true" : undefined}
       aria-expanded={row.expanded}
       ref={sortable.registerItem(rowKey)}
@@ -303,10 +303,15 @@ function FolderRowContent({ row, rowKey, ctx, live }: FolderContentProps): React
           .then(() => live.current.revealMovedRow(`draft:${id}`, f.id))
           .catch((error: Error) => documentNotice(error.message));
       }}
-      onActivate={(): void => live.current.setFolderCollapsed([f.id], row.expanded)}
+      onActivate={(): void => {
+        if (!ctx.movePicking) live.current.setFolderCollapsed([f.id], row.expanded);
+        else if (destination) live.current.performMove(f.id);
+      }}
       sx={
         desktop
-          ? undefined
+          ? destination
+            ? uiHoverRow(tokens, false)
+            : undefined
           : {
               ...styles.flushRowSx,
               ...styles.treeGuideSx(row.depth),
@@ -323,16 +328,13 @@ function FolderRowContent({ row, rowKey, ctx, live }: FolderContentProps): React
             }
       }
     >
-      {ctx.movePicking && ctx.moveLabelOf(f.id) !== undefined && (
-        <MovePickLabel label={ctx.moveLabelOf(f.id)!} typed={ctx.movePrefix} />
-      )}
       <FolderRowIdentity row={row} ctx={ctx} live={live} />
       {desktop ? (
         <DesktopFolderActionsWithHint
           row={row}
           folders={ctx.sessionFolders}
           canCreate={ctx.allowNewSession && Boolean(ctx.onNewInFolder)}
-          movePicking={false}
+          movePicking={ctx.movePicking}
           getFolders={() => live.current.sessionFolders}
           onNew={() => live.current.onNewInFolder?.(f.id)}
           onMenu={(el) => ctx.setFolderMenu({ folder: f, el })}
@@ -341,6 +343,7 @@ function FolderRowContent({ row, rowKey, ctx, live }: FolderContentProps): React
       ) : (
         <SessionFolderRowTrailing row={row} ctx={ctx} />
       )}
+      {ctx.movePicking && ctx.moveCurrentFolder === f.id && <MovePickCurrentCaption />}
     </ReliableListItemButton>
   );
 }
@@ -351,6 +354,7 @@ function FolderRowIdentity({ row, ctx, live }: Pick<FolderContentProps, "row" | 
     <SessionFolderTitle
       row={row}
       desktop={desktop}
+      movePicking={ctx.movePicking}
       sessions={ctx.sessions}
       folders={ctx.sessionFolders}
       onPick={(id) => ctx.rowLive.current.onPick(id)}
@@ -361,9 +365,9 @@ function FolderRowIdentity({ row, ctx, live }: Pick<FolderContentProps, "row" | 
     <>
       <Box
         className="cowboy-session-grip cowboy-folder-chevron"
-        aria-hidden
+        aria-hidden={!ctx.movePicking}
         sx={{
-          width: desktop ? uiSize(13.5) : desktopSize(44),
+          width: desktop ? MOVE_CHEVRON_WIDTH : desktopSize(44),
           height: desktop ? uiSize(13.5) : desktopSize(44),
           flexShrink: 0,
           display: "grid",
@@ -371,7 +375,11 @@ function FolderRowIdentity({ row, ctx, live }: Pick<FolderContentProps, "row" | 
           color: "text.secondary",
         }}
       >
-        {desktop ? (
+        {ctx.movePicking ? (
+          ctx.moveLabelOf(row.folder.id) && (
+            <MovePickLabel label={ctx.moveLabelOf(row.folder.id)!} typed={ctx.movePrefix} />
+          )
+        ) : desktop ? (
           <ExpandMoreOutlined
             sx={{ fontSize: uiSize(13.5), transform: row.expanded ? undefined : "rotate(-90deg)" }}
           />
@@ -552,6 +560,7 @@ export function sessionRowDependencies(
     pulse === undefined ? null : (pulse as { animation?: string }).animation,
     ctx.accounts,
     ctx.mobileDrawer,
+    ctx.movePicking,
     childSummary?.tasks ?? 0,
     childSummary?.forks ?? 0,
     childSummary?.active ?? 0,
@@ -691,7 +700,7 @@ function SessionRowContent({
         desktop ? (): void => clearTimeout(ctx.hoverPrefetchTimer.current) : undefined
       }
       onActivate={(): void => {
-        if (deleting) return;
+        if (deleting || ctx.movePicking) return;
         ctx.setPinned(false);
         ctx.rowLive.current.onPick(s.id);
       }}
@@ -771,7 +780,9 @@ export function renderSessionTreeRow(
         selected={ctx.activeId === `draft:${row.draft.id}`}
         sortable={ctx.sortable}
         desktop={ctx.desktop}
-        onPick={() => ctx.onPick(`draft:${row.draft.id}`)}
+        onPick={() => {
+          if (!ctx.movePicking) ctx.onPick(`draft:${row.draft.id}`);
+        }}
         onAction={ctx.onDraftAction}
         sx={{
           ...ctx.styles.flushRowSx,
