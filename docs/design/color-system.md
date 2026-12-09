@@ -47,6 +47,7 @@ on, `bg` = tinted fill, `border` = tinted edge, `solid` = strong fill,
 | `text` | `primary`, `secondary`, `muted`, `disabled`, `placeholder`, `inverse`, `link`, `linkHover` |
 | `accent` | `solid`, `solidHover`, `onSolid`, `fg` (accent text/glyphs on surfaces), `bg`, `border`, `focusFill`, `focusHalo` |
 | `status.{neutral,info,success,warning,error}` | `fg`, `bg`, `border`, `solid`, `onSolid` |
+| `thought` | `solid`, `fg`, `bg`, `border`, `shimmer` (reasoning surfaces: ThoughtCard wash, bottom-edge sweep, bulb/step indicator, current-step wash, streaming text crest) |
 | `focus` | `ring` (keyboard focus outline) |
 | `selection` | `bg`, `fg` (text selection) |
 | `highlight` | `match`, `matchActive` (search hits), `mention` |
@@ -77,6 +78,7 @@ interface ThemeDefinition {
     text: string; textMuted: string; border: string;
     accent: string;
     info: string; success: string; warning: string; error: string;
+    thought: string;             // native reasoning hue, apart from accent
     syntax: Record<SyntaxKey, string>;
     ansi: Record<AnsiKey, string>;  // 16 colours
   };
@@ -101,6 +103,14 @@ OKLCH so steps look even across hues):
   `bg`/`border` = accent at 15/36% (dark) or 9/28% (light);
   `onSolid` = the better of canvas and white by contrast.
 - `status.*` from the palette colour exactly as `accent`.
+- `thought.*` from the palette `thought` hue: `solid` = palette colour,
+  `bg`/`border` = 15/36% (dark) or 12/28% (light), `fg` lightened/darkened to
+  4.5:1 on panel, elevated and its own `bg`, `shimmer` = `fg` stepped ±0.07–0.08
+  OKLCH L (lighter on dark, deeper on light) at the same floor. Each theme picks
+  a hue from its own lineage (Matrix seafoam jade, Lilac iris-slate, Rosé Pine
+  foam, Everforest blue, Catppuccin sapphire, …), chromatic and at least
+  ΔE 0.06 from `accent`. Thought surfaces never use `status.info` or Provider
+  brand accents; the Provider mark keeps its own asset colours.
 - `diff.added` from `success`, `removed` from `error`, `modified` from
   `info`: `bg` 12%/9%, `word` 26%/20%, `gutter` solid, `fg` = text.
 - `editor.*` from canvas/panel/text/accent; `terminal.*` from `ansi`.
@@ -123,6 +133,7 @@ contrast matrix.
 | `accent.fg`, `text.link` on canvas, subtle, panel and elevated | 4.5:1 |
 | `status.*.fg` on panel and elevated | 4.5:1 |
 | `status.*.fg` on its own `bg` | 4.5:1 |
+| `thought.fg`, `thought.shimmer` on panel, elevated and `thought.bg` | 4.5:1 |
 | `accent.onSolid` / `status.*.onSolid` on `solid` | 4.5:1 |
 | `focus.ring`, `border.focus` against canvas and panel | 3:1 |
 | `syntax.*` (except `comment`, `punctuation`) on `editor.background` | 4.5:1 |

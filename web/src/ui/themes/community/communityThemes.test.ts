@@ -411,6 +411,20 @@ describe("theme definitions", () => {
   });
 });
 
+describe("thought palette", () => {
+  test("every theme declares a thought hue that clears the decorative floor", () => {
+    // `thought.solid` only tints washes and sweeps; text uses the resolved
+    // `thought.fg`/`thought.shimmer`, which the resolver matrix holds at 4.5:1.
+    for (const theme of THEMES) {
+      expect(theme.palette.thought, theme.id).toMatch(HEX);
+      expect(theme.palette.thought, theme.id).not.toBe(theme.palette.accent);
+      const resolved = resolveTheme(theme).nested.thought;
+      expect(contrast(resolved.fg, theme.palette.panel), theme.id).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(resolved.shimmer, theme.palette.panel), theme.id).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+});
+
 describe("palette contrast", () => {
   const pairs = THEMES.flatMap(measure);
 

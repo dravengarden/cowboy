@@ -31,6 +31,7 @@ export const LILAC_GARDEN_DARK: ThemeDefinition = {
     success: "#34d399",
     warning: "#fbbf24",
     error: "#f87171",
+    thought: "#8ea8dc", // misty iris-slate, cooler than the lilac accent
     syntax: {
       comment: "#767688",
       keyword: "#c4a7f7",
@@ -96,6 +97,7 @@ export const LILAC_GARDEN_LIGHT: ThemeDefinition = {
     success: "#15803d",
     warning: "#b45309",
     error: "#dc2626",
+    thought: "#43649e", // iris slate, cooler than the lilac accent
     syntax: {
       comment: "#7a7a8a",
       keyword: "#7048c0",

@@ -38,6 +38,7 @@ export const ROSE_PINE_MAIN: ThemeDefinition = {
     success: "#31748f",
     warning: "#f6c177",
     error: "#eb6f92",
+    thought: "#9ccfd8", // Rosé Pine foam
     syntax: {
       comment: "#908caa",
       keyword: "#31748f",
@@ -104,6 +105,7 @@ export const ROSE_PINE_MOON: ThemeDefinition = {
     success: "#3e8fb0",
     warning: "#f6c177",
     error: "#eb6f92",
+    thought: "#9ccfd8", // Rosé Pine foam
     syntax: {
       comment: "#908caa",
       keyword: "#3e8fb0",
@@ -171,6 +173,7 @@ export const ROSE_PINE_DAWN: ThemeDefinition = {
     // adjusted from #ea9d34 for 3:1 on panel
     warning: "#c98217",
     error: "#b4637a",
+    thought: "#56949f", // Rosé Pine foam
     syntax: {
       comment: "#797593",
       keyword: "#286983",

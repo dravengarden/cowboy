@@ -1,4 +1,4 @@
-import { cssTint, shadeVar } from "./ui/themes/variables";
+import { cssTint, shadeVar, tokenVar } from "./ui/themes/variables";
 import { type Theme } from "@mui/material/styles";
 import type { ProviderUiManifest, UiNode } from "@cowboy/provider-ui";
 import { UI_RADIUS } from "./ui/tokens/designTokens";
@@ -114,21 +114,24 @@ export function manifestUsesLevitation(manifest?: ProviderUiManifest): boolean {
   return nodeUsesLevitation(manifest?.ui.surfaces.loading);
 }
 
-// Calm cerulean-sky blue for thought surfaces so reasoning stays visually
-// distinct from neutral completed tool cards and plain assistant prose.
-const THOUGHT_TONE = "var(--cb-status-info-solid)";
-const THOUGHT_TONE_STRONG = "var(--cb-status-info-fg)";
+// Each theme owns a native reasoning hue (`thought.*`, see
+// docs/design/color-system.md §2) that keeps thought surfaces distinct from
+// neutral tool cards, plain prose and the interactive accent without clashing
+// with the theme the way a fixed `status.info` blue does.
+const THOUGHT_TONE = tokenVar("thought.solid");
+const THOUGHT_TONE_STRONG = tokenVar("thought.shimmer");
+const THOUGHT_FG = tokenVar("thought.fg");
 
 // Single-curve transition with identical 2-layer shadow parity across states
 // so streaming -> settled glides smoothly with 0px layout shift and zero flash.
 const THOUGHT_SURFACE_TRANSITION =
   "background-color 320ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 320ms cubic-bezier(0.22, 1, 0.36, 1)";
 
-/** Borderless sky-blue tonal surface for transcript thought rows:
- *  - While streaming: slightly brighter cerulean tint, soft luminous blue glow,
+/** Borderless theme-native tonal surface for transcript thought rows:
+ *  - While streaming: slightly brighter `thought` tint, soft luminous glow,
  *    and a paint-only bottom-edge luminous light sweep (`::after`) along the
  *    bottom growth edge with no visible static border.
- *  - When settled: retains the calm, borderless sky-blue tint (`91%` dark /
+ *  - When settled: retains the calm, borderless `thought` tint (`91%` dark /
  *    `94.5%` light) with subtle elevation shadow matching completed cards. */
 export function thoughtCardSurfaceSx(
   streaming: boolean,
@@ -150,8 +153,8 @@ export function thoughtCardSurfaceSx(
   if (streaming) {
     const runningSurface = `color-mix(in oklch, ${fill} ${dark ? 86 : 88}%, ${THOUGHT_TONE})`;
     const runningShadow = dark
-      ? "0 2px 12px color-mix(in oklch, var(--cb-status-info-solid) 24%, transparent), inset 0 1px 0 color-mix(in oklch, var(--cb-status-info-fg) 10%, transparent)"
-      : "0 2px 10px color-mix(in oklch, var(--cb-status-info-solid) 14%, transparent), 0 1px 3px color-mix(in oklch, var(--cb-status-info-solid) 8%, transparent)";
+      ? `0 2px 12px ${cssTint(THOUGHT_TONE, 0.24)}, inset 0 1px 0 ${cssTint(THOUGHT_FG, 0.1)}`
+      : `0 2px 10px ${cssTint(THOUGHT_TONE, 0.14)}, 0 1px 3px ${cssTint(THOUGHT_TONE, 0.08)}`;
 
     return {
       ...baseMotion,
@@ -163,8 +166,8 @@ export function thoughtCardSurfaceSx(
 
   const settledBg = `color-mix(in oklch, ${fill} ${dark ? 91 : 94.5}%, ${THOUGHT_TONE})`;
   const settledShadow = dark
-    ? `0 1px 3px ${cssTint(shadeVar(theme.palette.mode), 0.28)}, inset 0 1px 0 color-mix(in oklch, var(--cb-status-info-fg) 8%, transparent)`
-    : "0 2px 6px color-mix(in oklch, var(--cb-status-info-solid) 5.5%, transparent), 0 1px 2px color-mix(in oklch, var(--cb-text-primary) 4%, transparent)";
+    ? `0 1px 3px ${cssTint(shadeVar(theme.palette.mode), 0.28)}, inset 0 1px 0 ${cssTint(THOUGHT_FG, 0.08)}`
+    : `0 2px 6px ${cssTint(THOUGHT_TONE, 0.055)}, 0 1px 2px color-mix(in oklch, var(--cb-text-primary) 4%, transparent)`;
 
   return {
     ...baseMotion,

@@ -24,7 +24,7 @@ test("thought surface hoists its sweep keyframe once into MuiCssBaseline and sta
   assertEquals(codeOnly.includes('"antigravity"'), false);
 });
 
-test("thought cards stay borderless with semantic info tint and bottom-edge luminous loading", () => {
+test("thought cards stay borderless with the theme-owned thought tint and bottom-edge luminous loading", () => {
   for (const mode of ["light", "dark"] as const) {
     const theme = createTheme({ palette: { mode } });
     for (const levitate of [false, true]) {
@@ -33,14 +33,19 @@ test("thought cards stay borderless with semantic info tint and bottom-edge lumi
 
       assertEquals(active["border"], "none");
       assertEquals(settled["border"], "none");
-      assert(String(active["bgcolor"]).includes("var(--cb-status-info-solid)"));
-      assert(String(settled["bgcolor"]).includes("var(--cb-status-info-solid)"));
+      assert(String(active["bgcolor"]).includes("var(--cb-thought-solid)"));
+      assert(String(settled["bgcolor"]).includes("var(--cb-thought-solid)"));
+      for (const surface of [active, settled])
+        assertEquals(JSON.stringify(surface).includes("status-info"), false);
+      assert(String(active["boxShadow"]).includes("var(--cb-thought-solid)"));
       assertEquals("&::before" in active, false);
       assertEquals("&::before" in settled, false);
       assertEquals("&::after" in settled, false);
       assert("&::after" in active);
 
       const edge = active["&::after"] as Record<string, unknown>;
+      assert(String(edge["backgroundImage"]).includes("var(--cb-thought-solid)"));
+      if (mode === "dark") assert(String(edge["backgroundImage"]).includes("var(--cb-thought-shimmer)"));
       assertEquals(edge["bottom"], 0);
       assertEquals("top" in edge, false);
       assertEquals(edge["backgroundSize"], "340% 2px, 340% 100%");
