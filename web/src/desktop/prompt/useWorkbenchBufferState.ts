@@ -229,7 +229,10 @@ export function useWorkbenchCanvasKeys({
   return useCallback(
     (event: React.KeyboardEvent): void => {
       const native = event.nativeEvent;
-      if (desktopImeOwnsKey(native)) return;
+      if (desktopImeOwnsKey(native)) {
+        clearPromptChord(chordTrackerRef.current);
+        return;
+      }
       if (
         native.metaKey || native.ctrlKey || native.altKey ||
         (!(native.target as Element | null)?.matches?.("[data-vim-command-sink]") &&
@@ -318,10 +321,10 @@ function useBufferFocusTransitions(
       requestAnimationFrame(() => {
         if (!mounted.current || transition.current !== mark) return;
         workspace.focusRegion("prompt.composer");
-        if (insertAfter)
-          requestAnimationFrame(() => {
-            if (mounted.current && transition.current === mark) requestDesktopEditorInsert();
-          });
+        // New Prompt stays mounted during pending edits. Once the switched
+        // buffer is visible, focus its current Vim owner and enter Insert in
+        // the same handoff, without a later refocus racing the next key.
+        if (insertAfter) requestDesktopEditorInsert();
       });
     },
     [workspace, sessionId, returnToCompose],

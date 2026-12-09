@@ -79,7 +79,19 @@ export function desktopKeyIntent(
   event: DesktopKeyIntentEvent,
   { composing = desktopCompositionActive() }: { composing?: boolean } = {},
 ): DesktopKeyIntent {
-  if (event.isComposing || composing) return IME;
+  // A CM6 command sink cannot host marked text. Some CJK IMEs still mark
+  // its physical keys isComposing/229. The tracked composition lifecycle,
+  // not that per-key label, is authoritative there (including the commit hold).
+  if (
+    composing ||
+    (event.isComposing &&
+      !(
+        typeof Element !== "undefined" &&
+        event.target instanceof Element &&
+        event.target.matches("[data-vim-command-sink]")
+      ))
+  )
+    return IME;
   const key = physicalCommandKey(event);
   const modified = event.metaKey || event.ctrlKey || event.altKey;
   if (modified) return { owner: "command", key, modified };

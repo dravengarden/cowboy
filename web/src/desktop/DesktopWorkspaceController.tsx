@@ -23,7 +23,10 @@ import {
   stagePaneId,
 } from "./desktopFocusResolution";
 import type { PaneSlotId } from "./stage/tilingStore";
-import { DESKTOP_EXCLUSIVE_LAYER_SELECTOR } from "./commands/desktopKeyOwnership";
+import {
+  composerEditableFocusTarget,
+  DESKTOP_EXCLUSIVE_LAYER_SELECTOR,
+} from "./commands/desktopKeyOwnership";
 import {
   restoreLegacyCollapsedPane,
   useDesktopPaneCollapseActions,
@@ -116,7 +119,7 @@ function syncDesktopPaneChrome(focusedPane: DesktopPane, focusedRegion: string |
   }
 }
 
-function focusElement(element: HTMLElement | null): void {
+export function focusElement(element: HTMLElement | null): void {
   if (!element) return;
   const collapsedToggle = element.querySelector<HTMLElement>(
     "button[aria-label='Expand plan'], button[aria-label='expand']",
@@ -138,11 +141,10 @@ function focusElement(element: HTMLElement | null): void {
     element.dataset.desktopRegion === "prompt.composer"
       ? activeDesktopComposerScope(element)
       : null;
-  const composerCommandSink = composerScope
-    ? composerScope.querySelector<HTMLElement>("[data-vim-command-sink]")
-    : null;
+  const composerCommandSink =
+    composerScope?.querySelector<HTMLElement>("[data-vim-command-sink]") ?? null;
   const composer = composerScope
-    ? composerScope.querySelector<HTMLElement>(".cm-content[contenteditable='true']")
+    ? composerEditableFocusTarget(composerScope, composerCommandSink)
     : null;
   const planToggle =
     element.dataset.desktopRegion === "prompt.plan"

@@ -6,6 +6,7 @@ import type { EditorView } from "@codemirror/view";
 import type { ReactCodeMirrorRef } from "@uiw/react-codemirror";
 import type React from "react";
 import type { Attachment } from "../attachments";
+import { composerEditableFocusTarget } from "../desktop/commands/desktopKeyOwnership";
 import { vimEscapeBelongsToApp } from "../desktop/vim/vimEscapeOwnership";
 import { textChanges } from "../documents/textMerge";
 import {
@@ -51,6 +52,19 @@ export interface ComposerEditorHandleDeps {
   runViewCommand: (command: MarkdownEditCommand, userEvent?: string) => void;
 }
 
+function focusComposerView(view: EditorView | undefined): void {
+  if (!view) return;
+  const sink = view.dom.querySelector<HTMLElement>("[data-vim-command-sink]");
+  if (sink && !composerEditableFocusTarget(view.dom, sink)) {
+    sink.focus({ preventScroll: true });
+  } else if (
+    !sink ||
+    (!view.compositionStarted && !view.composing && view.root.activeElement !== view.contentDOM)
+  ) {
+    view.focus();
+  }
+}
+
 function buildCmImageAndClearMethods(
   deps: ComposerEditorHandleDeps,
 ): Pick<
@@ -87,7 +101,7 @@ function buildCmImageAndClearMethods(
           scrollIntoView: true,
           userEvent: "input.paste",
         });
-        view.focus();
+        focusComposerView(view);
       });
     },
     refreshImages: (): void => {
@@ -150,7 +164,7 @@ function buildCmFormatMethods(
                 head: from + before.length + sel.length,
               },
       });
-      view.focus();
+      focusComposerView(view);
     },
     toggleWrap: (marker: string): void => {
       const command = inlineFormatCommand(marker);
@@ -187,14 +201,14 @@ function buildCmFormatMethods(
       const view = cmRef.current?.view;
       if (view) {
         undo(view);
-        view.focus();
+        focusComposerView(view);
       }
     },
     redo: (): void => {
       const view = cmRef.current?.view;
       if (view) {
         redo(view);
-        view.focus();
+        focusComposerView(view);
       }
     },
   };
@@ -220,7 +234,7 @@ export function buildComposerEditorHandle(deps: ComposerEditorHandleDeps): Compo
     afterTouchComposition,
   } = deps;
   return {
-    focus: (): void => cmRef.current?.view?.focus(),
+    focus: (): void => focusComposerView(cmRef.current?.view),
     hasFocus: (): boolean => cmRef.current?.view?.hasFocus ?? false,
     revealSelection: (): void => {
       const view = cmRef.current?.view;
@@ -283,7 +297,7 @@ export function buildComposerEditorHandle(deps: ComposerEditorHandleDeps): Compo
         selection: { anchor: clamp(selection.anchor), head: clamp(selection.head) },
         scrollIntoView: true,
       });
-      view.focus();
+      focusComposerView(view);
     },
     escapeBelongsToApp: (): boolean => {
       const view = cmRef.current?.view;
@@ -297,7 +311,7 @@ export function buildComposerEditorHandle(deps: ComposerEditorHandleDeps): Compo
       if (!view) return;
       const end = view.state.doc.length;
       view.dispatch({ selection: { anchor: end } });
-      view.focus();
+      focusComposerView(view);
     },
     insertTrigger: (ch: string): void => {
       const view = cmRef.current?.view;
@@ -307,7 +321,7 @@ export function buildComposerEditorHandle(deps: ComposerEditorHandleDeps): Compo
         changes: { from: pos, insert: ch },
         selection: { anchor: pos + ch.length },
       });
-      view.focus();
+      focusComposerView(view);
       startCompletion(view);
     },
     insertText: (text: string, capturedSelection?: ComposerEditorSelection): void => {
@@ -340,7 +354,7 @@ export function buildComposerEditorHandle(deps: ComposerEditorHandleDeps): Compo
           headAfter: view.state.selection.main.head,
           docLenAfter: view.state.doc.length,
         });
-        view.focus();
+        focusComposerView(view);
       });
     },
     consumeSelectedSlashCommand: (): string | null => {

@@ -346,16 +346,19 @@ here says otherwise.
     active without a candidate window. Composition-triggered auto-Insert remains a
     fallback if editable focus is reached by an unusual input path. This module is
     dynamically imported only by the Desktop composer; Mobile must neither load it
-    nor acquire Desktop Vim/IME behavior. Insert commands that move/edit before the
-    mode transition (`a/A/o/O/s/S/C/R` and change operators) must focus CodeMirror
-    before dispatch. After the transition, resubmit the CM selection on the next
-    animation frame, then restore the native Selection from CM6's `requestMeasure`
-    queue. If `view.domAtPos(head)` still returns `contentDOM`, retry across at most
-    two animation frames; in particular `o/O` create an empty line whose DOM can
-    land after the first frame, otherwise leaving the browser selection on the
-    content root instead of the new `<div class="cm-line"><br></div>` and making
-    the caret intermittently invisible. Apply this stabilization to every direct
-    Insert command, not an `o/O` special case.
+    nor acquire Desktop Vim/IME behavior. **Issue #7 (Desktop v4):** a
+    visible Normal block cursor with pinyin accumulating below an image was
+    a split-owner bug, not a keyboard-layout or widget bug. Composer/workspace
+    focus uses the mounted command sink's synchronous mode, never the global
+    status line or a delayed content-focus repair. Normal/Visual handoff also
+    clears any native Selection still in that editable (macOS may otherwise
+    follow the stale Selection into it). Run Vim's Insert/change command
+    with the sink still focused; Vim signals Insert before setting its final
+    logical selection. After the command returns, focus CM6 once, then verify
+    the native caret round-trips to the final CM6 head. If a block/atomic widget
+    maps to the content root, prefer a real adjacent line at the exact same
+    document position. Structural commands can retry after layout at most
+    twice, only before the first native-input epoch changes.
     The sink is keyboard focus within the editor, so it adds
     `.cm-vim-command-focused`: Normal uses the solid theme-accent block. The block
     cursor is paint, never layout: the empty-document placeholder and the first
@@ -382,9 +385,9 @@ here says otherwise.
     a fast `i` followed immediately by pinyin can start native marked text after
     the command's RAF was queued but before `compositionstart` reaches JS. That
     stale RAF then rewrites Selection and leaves underlined romanization frozen.
-    Plain `i/I/a/A/R` only focus the content once; reserve deferred DOM/caret
-    stabilization for structural commands (`o/O/s/S/C` and change operators)
-    that can create an empty line, with composition guards at every phase. A
+    Plain `i/I/a/A/R` synchronize the caret in the handoff; reserve deferred
+    repair for a missing exact DOM anchor and structural commands
+    (`o/O/s/S/C` and change operators), with composition guards at every phase. A
     composition guard by itself is still racy: on macOS the first physical IME
     key can reach the contenteditable before `compositionstart`. Structural
     repair therefore captures a native-input epoch; any later content keydown,
@@ -405,50 +408,37 @@ here says otherwise.
     before `.cm-editor.cm-focused` settles, especially on an auto-continued
     Markdown list where the logical and decorated DOM positions differ. The
     Desktop Vim runtime must synchronously toggle `.cm-vim-native-caret` from
-    its actual `insertMode`; the theme hides only the stale Vim cursor layer
-    under that class. Do not add `.cm-focused` as a fallback: Desktop workspace
-    focus restoration deliberately focuses `.cm-content` before the
-    Normal-mode sink takes ownership, and the fallback hides the block cursor
-    while upstream Vim has already made the native caret transparent.
+    its actual `insertMode` (or native composition); the theme hides only the
+    stale Vim cursor layer under that class. CM6 rewrites root attributes on
+    focus/layout updates, so the runtime also supplies the cursor classes
+    through `EditorView.editorAttributes`. Do not use `.cm-focused` as a
+    fallback or as a mode signal.
     Command-sink Normal/Visual states remove the class and retain their block
     cursor and custom Visual decorations. Never solve this by hiding the native
     caret or adding `drawSelection()`—both break IME ownership. Status: fixed in
     cowboy-v1401 with a cursor-owner contract test; the browser-focus fallback
     regression was removed in cowboy-v1544.
 
-    Focus calls are also ownership changes. A direct Insert command may focus
-    CodeMirror before Vim applies its logical selection, but the following Vim
-    mode-change callback and post-command synchronization must detect that
-    `contentDOM` already owns focus and become no-ops. Re-focusing the same
-    editable two or three times is enough for the first macOS pinyin key to land
-    between focus/Selection writes, leaving underlined marked text visible with
-    a dead input channel. The Desktop global command layer must additionally
-    bypass every key while either the event or the shared IME lifecycle reports
-    composition (including legacy keyCode 229), and discard armed focus chords.
+    Focus calls are also ownership changes. Every Normal/Visual focus request
+    goes directly to the non-editable sink. Raw `.cm-content` focus (CM6
+    autofocusing/toolbar/pointer/command-line return) is reconciled in the
+    native focus event, never a microtask or CM6's 10ms focusChanged timer.
+    The mouse selection path completes the same synchronous handoff after
+    CM6's mousedown handler, which can blur the newly focused sink. Vim's
+    command-line input remains a separate owner until it closes. Once Insert
+    owns the native caret, avoid repeated focus/Selection writes, including
+    from delayed layout callbacks. A real `compositionstart` or marked
+    `beforeinput` delivered to contentDOM must reconcile to Insert regardless
+    of the region's possibly stale `data-desktop-focused` marker; do not
+    refocus or repair Selection after native input starts. A genuinely active
+    IME (including the post-commit hold) still wins every Desktop key; an idle
+    `Process`/229/`isComposing` label on the non-editable Vim sink does not.
+    Keep Normal's actual physical command handling and Visual selection paint.
 
-    The Normal-mode handoff from `.cm-content` to the sink must be driven by the
-    native `focus` event on `contentDOM`, never by CM6's `update.focusChanged`.
-    CM6 reports focus from a 10ms timer that compares `hasFocus` with the last
-    notified state. A Session switch hands focus to the new Prompt through
-    several rAF paths (row focus, Prompt focus, region restoration). A second
-    `.cm-content` focus inside that window, after the sink took it once, makes
-    the pending blur report see "still focused": no update is dispatched, and
-    the editable keeps focus in Normal. The first `i`
-    after the switch reached macOS as editable input and opened the candidate
-    window; every later `i` worked because Escape re-ran the handoff. The
-    focus listener defers its mode check to a microtask, so a direct Insert
-    command that focuses `contentDOM` before entering Insert in the same keydown
-    keeps the editable. `tools/cdp-keyboard-acceptance.ts` step 1b refocuses
-    twice 14ms apart and requires the next trusted `i` to reach the sink.
-
-    An empty document needs one synchronous exception to the "plain `i` has no
-    deferred stabilization" rule. CM6 renders an empty `.cm-line` with placeholder
-    widgets plus a `<br>`, but focusing `contentDOM` can leave the browser Selection
-    on the content root. The editor is then correctly in Insert mode with native
-    caret color enabled, yet there is no paintable caret anchor. During the same
-    command-sink keydown, after Vim enters Insert, collapse Selection to offset 0
-    of that existing empty `.cm-line`. This is synchronous and precedes any later
-    native/IME key; do not turn it into a RAF or apply it to non-empty documents.
+    An empty editor must have a paintable native caret on its real
+    `.cm-line`, not a stale content-root Selection. The insert handoff checks
+    the exact logical position for both empty and non-empty documents; never
+    collapse Selection into a non-editable widget or unrelated text.
 
     macOS can emit a transient `blur`/`focusout` while its candidate window still
     owns marked text, before `compositionend`. Never clear the Desktop runtime's
@@ -3411,7 +3401,12 @@ intact. When a configured `inoremap <seq> <Esc>` completes, CodeMirror blurs
 and bounces focus), waits for `compositionend` and CM6's DOM flush, restores
 the exact pre-composition slice `[from, doc.length - tailLen]`, exits Insert
 via `<Esc>`, and clears `nativeCompositionEndedAt` so the next Normal key works
-immediately. Mobile/iOS touch editors do not load this module, and physical
+immediately. The abort moves focus before publishing Normal; if the IME omitted
+or delayed compositionend and CM6 still reports composition, send a compositionend
+notification to CM6 after the explicit blur, then restore the slice and clear the
+stale editable Selection synchronously. If a candidate-window blur left BODY
+focused, restore the sink only while that editor's region still owns focus.
+Do not detach the editor or toggle `contenteditable`. Mobile/iOS touch editors do not load this module, and physical
 iPhone issue #69 is untouched; macOS WeType/Pinyin live spot-check still
 depends on the host OS IME beyond CDP `Input.imeSetComposition`.
 Keep `physicalKeys` (`keydown`) and `compositionText` (`compositionupdate`) on

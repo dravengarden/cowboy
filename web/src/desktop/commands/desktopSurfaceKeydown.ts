@@ -26,7 +26,6 @@ import {
 import { focusAdjacentOutsideRegion, isInteractiveControl } from "./modalGuard";
 import { isTextEditingTarget, matchesShortcut, parseShortcut } from "./shortcut";
 import { workspaceCommandKey } from "./workspaceCommandKey";
-import { getVimMode } from "../../vimModeStore";
 import { vimSinkAwaitsInput } from "../vim/vimSinkInput";
 import { getTopDesktopFocusLayer } from "../desktopLayerFocusStore";
 import { inOwnKeysRegion, isEditableTarget, regionClaimsKey } from "./desktopKeyOwnership";
@@ -109,7 +108,7 @@ export function observeSpatialHintG(
     !inOwnKeysRegion(event.target) &&
     !regionClaimsKey(event.target, key) &&
     (!sink ||
-      (getVimMode() === "normal" &&
+      (target?.getAttribute("data-vim-mode") === "normal" &&
         target?.closest("[data-desktop-region]")?.getAttribute("data-desktop-focused") ===
           "true")) &&
     !document.querySelector("[data-desktop-hint-layer]");
