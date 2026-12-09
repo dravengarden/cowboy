@@ -1,3 +1,6 @@
+import type { SessionPinnedDoc } from "../../api/pinnedDocsApi";
+import { pinnedDocKey } from "../../pinnedDocs/model";
+import type { ReviewPick } from "../../pinnedDocs/usePinnedDocSwitcher";
 import type { DraftMetadata } from "../../documents/model";
 import type { SessionMeta } from "../../protocol";
 import { sessionProjectLabel } from "../../sessionProject";
@@ -8,6 +11,7 @@ import { desktopCommandShortcut, desktopLeaderLabel, DESKTOP_WORKSPACE_PREFIX } 
 
 export type DesktopPaletteItem = FuzzyPickerItem & { readonly available: boolean } & (
     | { readonly kind: "workspace"; readonly key: string }
+    | { readonly kind: "review"; readonly pick: ReviewPick; readonly priority: number }
     | { readonly kind: "command"; readonly command: DesktopCommand }
   );
 
@@ -16,14 +20,39 @@ export function desktopPaletteItems({
   sessions,
   drafts,
   visits,
+  sidebarDocs = [],
+  activeDocs = [],
+  preferredDocId,
+  activeSpec,
 }: {
   commands: readonly DesktopCommand[];
   sessions: readonly SessionMeta[];
   drafts: readonly DraftMetadata[];
   visits: readonly DesktopVisit[];
+  sidebarDocs?: readonly SessionPinnedDoc[];
+  activeDocs?: readonly SessionPinnedDoc[];
+  preferredDocId?: string | undefined;
+  activeSpec?: { sessionId: string; changeId: string; path?: string; title: string } | undefined;
 }): DesktopPaletteItem[] {
   const recent = new Map(visits.map((visit) => [visit.key, visit.at]));
   const items: DesktopPaletteItem[] = [];
+  if (activeSpec) items.push({
+    kind: "review", pick: activeSpec, priority: 2, available: true, id: `spec-review:${activeSpec.sessionId}:${activeSpec.changeId}`,
+    scope: "docs", title: activeSpec.title, category: "Active spec", subtitle: activeSpec.path ?? activeSpec.changeId, lastUsedAt: 0,
+  });
+  for (const doc of activeDocs) {
+    if (!doc.session_id || doc.status !== "active" || doc.trashed_at_ms != null) continue;
+    items.push({
+      kind: "review", pick: { sessionId: doc.session_id, docId: doc.id }, priority: doc.id === preferredDocId ? 2 : 1,
+      available: true, id: `review:${doc.id}`, title: doc.title, scope: "docs", category: "Pinned review",
+      subtitle: doc.workspace_path ?? doc.revision_label, lastUsedAt: doc.updated_at_ms,
+    });
+  }
+  for (const doc of sidebarDocs) {
+    const key = pinnedDocKey(doc.id);
+    items.push({ kind: "workspace", key, id: key, available: true, scope: "docs", title: doc.title,
+      category: "Pinned document", subtitle: "Open standalone", lastUsedAt: recent.get(key) ?? doc.updated_at_ms });
+  }
   for (const session of sessions) {
     if (session.trashed_at_ms !== undefined || session.closing) continue;
     items.push({
@@ -82,4 +111,9 @@ export function desktopPaletteItems({
     });
   }
   return items;
+}
+
+export function comparePalettePriority(a: DesktopPaletteItem, b: DesktopPaletteItem): number {
+  return Number(b.available) - Number(a.available) ||
+    (b.kind === "review" ? b.priority : 0) - (a.kind === "review" ? a.priority : 0);
 }

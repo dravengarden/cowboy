@@ -33,6 +33,7 @@ function trashDeleteConfirmationCopy(row: TrashRow): string {
   if (row.kind === "trash-folder") {
     return `The folder, its subfolders and the ${String(row.itemCount)} items inside are deleted now. This cannot be undone.`;
   }
+  if (row.kind === "trash-pinned-doc") return "The pinned document and retained snapshots are deleted now. Its source is not deleted. This cannot be undone.";
   if (row.kind === "trash-draft") {
     return "The draft and its recovery history are deleted now. This cannot be undone.";
   }
@@ -50,6 +51,7 @@ function TrashItemSheetBody({
   busy,
   onOpenSession,
   onOpenDraft,
+  onOpenPinnedDoc,
   onRestoreAsDraft,
   onConfirmDelete,
 }: {
@@ -63,6 +65,7 @@ function TrashItemSheetBody({
   busy: boolean;
   onOpenSession: () => void;
   onOpenDraft: (() => void) | undefined;
+  onOpenPinnedDoc?: (() => void) | undefined;
   onRestoreAsDraft: () => void;
   onConfirmDelete: () => void;
 }): React.JSX.Element {
@@ -84,6 +87,7 @@ function TrashItemSheetBody({
       busy={busy}
       onOpenSession={onOpenSession}
       onOpenDraft={onOpenDraft}
+      onOpenPinnedDoc={onOpenPinnedDoc}
       onRestoreAsDraft={onRestoreAsDraft}
       onConfirmDelete={onConfirmDelete}
     />
@@ -154,6 +158,7 @@ export function TrashItemSheet({
   onClose,
   onOpenSession,
   onOpenDraft,
+  onOpenPinnedDoc,
 }: {
   row: TrashRow;
   tree: TrashTree;
@@ -162,6 +167,7 @@ export function TrashItemSheet({
   onClose: () => void;
   onOpenSession: (id: string) => void;
   onOpenDraft?: ((id: string) => void) | undefined;
+  onOpenPinnedDoc?: ((id: string) => void) | undefined;
 }): React.JSX.Element {
   const folders = useTrashFolders();
   const liveSourceSession = useTrashLiveSourceSession(row);
@@ -220,6 +226,7 @@ export function TrashItemSheet({
             ? row.folder.parent
             : row.kind === "trash-draft"
               ? (row.draft.parent_id ?? null)
+              : row.kind === "trash-pinned-doc" ? row.doc.sidebar_folder_id || null
               : (folders.placement[row.session.id] ?? null),
         ),
       )
@@ -259,6 +266,7 @@ export function TrashItemSheet({
                 () => onOpenSession(row.session.id),
               );
           }}
+          onOpenPinnedDoc={row.kind === "trash-pinned-doc" && onOpenPinnedDoc ? () => { onClose(); onOpenPinnedDoc(row.doc.id); } : undefined}
           onOpenDraft={
             row.kind === "trash-draft" && onOpenDraft
               ? (): void =>
@@ -357,7 +365,7 @@ export function TrashMenuSheet({
       >
         {confirming ? (
           <Typography variant="body2" color="text.secondary">
-            {`${String(count)} sessions, ${String(tree.drafts.length)} drafts and ${String(tree.folders.length)} folders are deleted now. This cannot be undone.`}
+            {`${String(count)} sessions, ${String(tree.drafts.length)} drafts, ${String(tree.pinnedDocs?.length ?? 0)} pinned documents and ${String(tree.folders.length)} folders are deleted now. This cannot be undone.`}
           </Typography>
         ) : (
           <Stack spacing={2}>

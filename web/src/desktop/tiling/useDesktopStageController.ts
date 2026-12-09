@@ -33,6 +33,7 @@ import {
   visibleSessionPanes,
   uniqueVisibleSurfaces,
   writableSession,
+  standaloneStageKey,
 } from "./stageModel";
 import { usePromptBinding } from "./usePromptBinding";
 import { useStageGeometry } from "./useStageGeometry";
@@ -57,7 +58,7 @@ function useLayoutStore(rootKey: string | null) {
       store = createTilingStore(key);
       store.update((state) =>
         uniqueVisibleSurfaces(
-          initializeStage(state, key.startsWith("draft:") || key === "__empty__" ? null : key),
+          initializeStage(state, standaloneStageKey(key) || key === "__empty__" ? null : key),
         ),
       );
       stores.current.set(key, store);

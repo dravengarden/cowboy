@@ -1,3 +1,5 @@
+import { usePinnedDocLibrary } from "../../pinnedDocs/library";
+import { liveSidebarDocs } from "../../pinnedDocs/model";
 import { useMemo } from "react";
 import { useAppRailFolderSlice } from "../../app/useAppChromeStore";
 import { buildSessionTree, displayedSessionOrder } from "../../sessionTree";
@@ -10,6 +12,7 @@ import { useDesktopStage } from "./stageContext";
 export function useCockpitNavigator(onNew: () => void) {
   const stage = useDesktopStage();
   const { railFolders, railTrashFolders, workspaceOrder } = useAppRailFolderSlice();
+  const pinnedDocs = usePinnedDocLibrary();
   const groups = useMemo(() => {
     if (stage.geometry.railW === 0) return [];
     const sessions = displayedSessionOrder([...stage.sessions.values()]);
@@ -19,6 +22,8 @@ export function useCockpitNavigator(onNew: () => void) {
       NO_COLLAPSED_FOLDERS,
       liveDrafts(stage.drafts, railTrashFolders),
       workspaceOrder,
+      undefined,
+      liveSidebarDocs(pinnedDocs, railTrashFolders),
     ).rows;
     return sessionsRailGroups(rows, stage.rootKey);
   }, [
@@ -28,7 +33,7 @@ export function useCockpitNavigator(onNew: () => void) {
     stage.rootKey,
     railFolders,
     railTrashFolders,
-    workspaceOrder,
+    workspaceOrder, pinnedDocs,
   ]);
   function create(kind: NavigatorCreateKind) {
     if (kind === "session") onNew();

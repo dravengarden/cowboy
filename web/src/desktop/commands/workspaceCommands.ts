@@ -29,6 +29,7 @@ import {
 export interface CommandHostState {
   workspace: ReturnType<typeof useDesktopWorkspace>;
   draftOpen: boolean;
+  moveFocusedPinnedDoc?: () => boolean;
   onNewSession: () => void;
   onOpenSettings: () => void;
   recent: readonly DesktopRecentItem[];
@@ -248,12 +249,12 @@ function sessionCommands(live: MutableRefObject<CommandHostState>): DesktopComma
     },
     {
       id: "session.moveToFolder",
-      title: "Move Session to Folder…",
-      description: "File the selected (or current) session into a folder",
+      title: "Move workspace item to Folder…",
+      description: "File the focused session, Draft or pinned document into a folder",
       group: "Session",
       sequence: desktopLeaderSequence(DESKTOP_WORKSPACE_KEYS.sessionsMove),
       when: sessionsListMounted,
-      run: () => dispatchSessionFolders("move"),
+      run: () => { if (!live.current.moveFocusedPinnedDoc?.()) dispatchSessionFolders("move"); },
     },
     {
       id: "session.folders.organize",

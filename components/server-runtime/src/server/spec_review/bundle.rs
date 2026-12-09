@@ -3,7 +3,7 @@
 
 use super::{
     model::{Bundle, Evaluation, FileResponse, change_dir, change_id},
-    read::{ReadError, Reader, changed_paths, clean_path},
+    read::{ReadError, Reader, TextFile, changed_paths, clean_path},
     vasco::Vasco,
 };
 use cowboy::code_review::CodeTreePage;
@@ -18,7 +18,7 @@ const MAX_BUNDLE_FILES: usize = 512;
 const MAX_BUNDLE_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Default)]
-pub(super) struct Inventory {
+pub(in crate::server) struct Inventory {
     pub vasco_version: Option<String>,
     pub diagnostics: Vec<String>,
     pub present_changes: BTreeSet<String>,
@@ -106,7 +106,7 @@ impl Paths {
     }
 }
 
-pub(super) async fn inventory(
+pub(in crate::server) async fn inventory(
     reader: &Reader<'_>,
     vasco: &Vasco,
     session: &str,
@@ -249,7 +249,7 @@ async fn collect_file(
     Ok(())
 }
 
-pub(super) async fn spec_file(
+pub(in crate::server) async fn spec_file(
     reader: &Reader<'_>,
     vasco: &Vasco,
     session: &str,
@@ -259,19 +259,64 @@ pub(super) async fn spec_file(
         require_configured_living_path(reader, vasco, session, &path).await?;
     }
     let snapshot = reader.text(&path).await?;
+    describe_file(reader, vasco, session, path, &snapshot, false).await
+}
+
+/// Describe the exact pre-read Markdown passed to the pin writer. The
+/// companion/config evaluation is shared with ordinary Spec Inspection.
+pub(in crate::server) async fn pinned_spec_file(
+    reader: &Reader<'_>,
+    vasco: &Vasco,
+    session: &str,
+    path: String,
+    validate_scope: bool,
+) -> Result<(FileResponse, TextFile), ReadError> {
+    if validate_scope && !path.starts_with("specs/") {
+        // A missing configuration is not proof that this file was removed.
+        require_configured_living_path(reader, vasco, session, &path)
+            .await
+            .map_err(|error| {
+                if error == ReadError::NotFound {
+                    ReadError::LocalUnavailable
+                } else {
+                    error
+                }
+            })?;
+    }
+    let snapshot = reader.pinned_text(&path).await?;
+    let file = describe_file(reader, vasco, session, path, &snapshot, true)
+        .await
+        .map_err(|error| {
+            if error == ReadError::NotFound {
+                ReadError::Changed
+            } else {
+                error
+            }
+        })?;
+    Ok((file, snapshot))
+}
+
+async fn describe_file(
+    reader: &Reader<'_>,
+    vasco: &Vasco,
+    session: &str,
+    path: String,
+    snapshot: &TextFile,
+    verify_lifetime: bool,
+) -> Result<FileResponse, ReadError> {
     let mut file = FileResponse {
         path,
         truncated: snapshot.truncated,
         ..Default::default()
     };
     if !snapshot.truncated {
-        file.blob_oid = reader.file_oid(&file.path, &snapshot).await?;
+        file.blob_oid = reader.file_oid(&file.path, snapshot).await?;
     }
-    file.text = snapshot.text;
+    file.text.clone_from(&snapshot.text);
     if file.truncated {
         return Ok(file);
     }
-    if let Some(evaluation) = evaluate_file(reader, vasco, session, &file).await?
+    if let Some(evaluation) = evaluate_file(reader, vasco, session, &file, verify_lifetime).await?
         && let Some(change) = evaluation.change_for_file(&file.path)
     {
         file.digest = Some(change.digest.clone());
@@ -328,6 +373,7 @@ async fn evaluate_file(
     vasco: &Vasco,
     session: &str,
     file: &FileResponse,
+    verify_lifetime: bool,
 ) -> Result<Option<Arc<Evaluation>>, ReadError> {
     let Some(dir) = change_dir(&file.path) else {
         return Ok(None);
@@ -345,25 +391,36 @@ async fn evaluate_file(
         return Ok(None);
     }
     let counterpart = match reader.text(&companion).await {
-        Ok(file) if !file.truncated => file.text,
+        Ok(file) if !file.truncated => file,
         Ok(_) | Err(ReadError::NotFound | ReadError::NotText | ReadError::TooLarge) => {
             return Ok(None);
         }
         Err(error) => return Err(error),
     };
     let mut bundle = Bundle::default();
-    bundle.files.insert(companion, counterpart);
+    bundle
+        .files
+        .insert(companion.clone(), counterpart.text.clone());
     // The evaluator sees the exact reviewed bytes, not a second read of
     // spec.md. Its digest is inseparable from this response's snapshot.
     bundle.files.insert(file.path.clone(), file.text.clone());
-    match reader.text(CONFIG).await {
+    let config = match reader.text(CONFIG).await {
         Ok(config) if !config.truncated => {
-            bundle.files.insert(CONFIG.into(), config.text);
+            bundle.files.insert(CONFIG.into(), config.text.clone());
+            Some(config)
         }
         Ok(_) | Err(ReadError::NotText | ReadError::TooLarge) => return Ok(None),
-        Err(ReadError::NotFound) => {}
+        Err(ReadError::NotFound) => None,
         Err(error) => return Err(error),
-    }
+    };
     let head = head(reader).await?;
-    Ok(vasco.evaluate(session, head.as_deref(), &bundle).await.ok())
+    let evaluation = vasco.evaluate(session, head.as_deref(), &bundle).await.ok();
+    if verify_lifetime {
+        reader.verify_text(&companion, &counterpart).await?;
+        match config {
+            Some(config) => reader.verify_text(CONFIG, &config).await?,
+            None => reader.verify_missing(CONFIG).await?,
+        }
+    }
+    Ok(evaluation)
 }

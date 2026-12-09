@@ -1,3 +1,4 @@
+import { moveFolderPinsForTrash } from "./pinnedDocs/folderTrash";
 import { ScrollEdges } from "@cowboy/app-shell";
 // Delete a folder that may hold sessions or drafts (docs/sessions-folders.md#trash).
 // The folder, its subfolders and every checked item go to Trash together and
@@ -25,7 +26,7 @@ import { desktopSize } from "./surface/desktopSize";
 interface PlanItem {
   readonly key: string;
   readonly id: string;
-  readonly kind: "session" | "draft";
+  readonly kind: "session" | "draft" | "pinned_doc";
   readonly title: string;
   readonly path: string;
   readonly working: boolean;
@@ -44,6 +45,10 @@ function planItems(plan: FolderDeletePlan): PlanItem[] {
       title: entry.session.title || "Session",
       path: entry.path,
       working: entry.working,
+    })),
+    ...(plan.pinnedDocs ?? []).map((entry): PlanItem => ({
+      key: `pinned_doc:${entry.doc.id}`, id: entry.doc.id, kind: "pinned_doc", title: entry.doc.title,
+      path: entry.path, working: false,
     })),
     ...plan.drafts.map((entry): PlanItem => ({
       key: `draft:${entry.draft.id}`,
@@ -99,7 +104,7 @@ function FolderDeleteItemList({
                 slotProps={{ input: { "aria-label": `Delete ${item.title}` } }}
                 sx={{ flexShrink: 0 }}
               />
-              {item.kind === "draft"
+              {item.kind !== "session"
                 ? <DescriptionOutlined sx={{ fontSize: "1.1rem", color: "text.secondary", flexShrink: 0 }} />
                 : <ChatBubbleOutline sx={{ fontSize: "1.1rem", color: "text.secondary", flexShrink: 0 }} />}
               <Box sx={{ minWidth: 0, flex: 1 }}>
@@ -150,6 +155,7 @@ export function DeleteFolderToTrashShell(
         await owner.change({ type: "move", parent_id: destination });
         await owner.whenSynced();
       }
+      await moveFolderPinsForTrash(plan.pinnedDocs ?? [], new Set(keptItems.filter((entry) => entry.kind === "pinned_doc").map((entry) => entry.id)), destination);
       await trashFolderKeeping(
         folder.id,
         keptItems.filter((entry) => entry.kind === "session").map((entry) => entry.id),
@@ -174,6 +180,7 @@ export function DeleteFolderToTrashShell(
       return next;
     });
   const contents = [
+    ...(plan.pinnedDocs?.length ? [count(plan.pinnedDocs.length, "pinned document")] : []),
     plan.sessions.length ? count(plan.sessions.length, "session") : null,
     plan.drafts.length ? count(plan.drafts.length, "Draft") : null,
     plan.subfolders ? count(plan.subfolders, "subfolder") : null,
@@ -237,7 +244,7 @@ export function DeleteFolderToTrashShell(
               onClick={(): void => {
                 if (busy) return;
                 setBusy(true);
-                void trashFolderOnlyOnController(folder.id)
+                void moveFolderPinsForTrash((plan.pinnedDocs ?? []).filter((entry) => entry.doc.sidebar_folder_id === folder.id), new Set((plan.pinnedDocs ?? []).map((entry) => entry.doc.id)), destination).then(() => trashFolderOnlyOnController(folder.id))
                   .then((delta) => {
                     onClose();
                     recordUndo(`"${folder.name}" moved to Trash; contents kept in ${destinationName}`, [{

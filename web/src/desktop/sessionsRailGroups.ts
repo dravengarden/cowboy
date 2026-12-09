@@ -3,6 +3,8 @@
 // top-level folder plus one for unfiled sessions, each carrying live counts.
 // Opening an entry lists its sessions (and subfolders) with real titles.
 
+import type { SessionPinnedDoc } from "../api/pinnedDocsApi";
+import { pinnedDocKey } from "../pinnedDocs/model";
 import type { DraftMetadata } from "../documents/model";
 import type { SessionMeta } from "../protocol";
 import {
@@ -20,6 +22,7 @@ export interface RailGroupSection {
   readonly depth: number;
   readonly sessions: readonly SessionMeta[];
   readonly drafts?: readonly DraftMetadata[];
+  readonly pinnedDocs?: readonly SessionPinnedDoc[];
 }
 
 export interface RailGroup {
@@ -42,6 +45,7 @@ interface MutableSection {
   depth: number;
   sessions: SessionMeta[];
   drafts: DraftMetadata[];
+  pinnedDocs?: SessionPinnedDoc[];
 }
 
 /**
@@ -56,6 +60,7 @@ export function sessionsRailGroups(
   const groups: RailGroup[] = [];
   const unfiled: SessionMeta[] = [];
   const unfiledDrafts: DraftMetadata[] = [];
+  const unfiledDocs: SessionPinnedDoc[] = [];
   let open:
     | {
       id: string;
@@ -78,11 +83,12 @@ export function sessionsRailGroups(
       // only when it holds sessions.
       sections: sections.filter((section) =>
         section.title !== null || section.sessions.length > 0 ||
-        section.drafts.length > 0
+        section.drafts.length > 0 || !!section.pinnedDocs?.length
       ),
       current: sections.some((section) =>
         section.sessions.some((session) => session.id === activeId) ||
-        section.drafts.some((draft) => `draft:${draft.id}` === activeId)
+        section.drafts.some((draft) => `draft:${draft.id}` === activeId) ||
+        section.pinnedDocs?.some((doc) => pinnedDocKey(doc.id) === activeId)
       ),
     });
     open = null;
@@ -112,6 +118,7 @@ export function sessionsRailGroups(
         };
       } else {
         if (row.kind === "draft") unfiledDrafts.push(row.draft);
+        else if (row.kind === "pinned_doc") unfiledDocs.push(row.doc);
         else unfiled.push(row.session);
       }
       continue;
@@ -131,26 +138,28 @@ export function sessionsRailGroups(
       ) ??
         open.sections[0];
       if (row.kind === "draft") section?.drafts.push(row.draft);
+      else if (row.kind === "pinned_doc") { if (section) (section.pinnedDocs ??= []).push(row.doc); }
       else section?.sessions.push(row.session);
     }
   }
   close();
-  if (unfiled.length > 0 || unfiledDrafts.length > 0) {
+  if (unfiled.length > 0 || unfiledDrafts.length > 0 || unfiledDocs.length > 0) {
     groups.push({
       id: UNFILED_RAIL_GROUP,
       kind: "unfiled",
       name: groups.length > 0 ? "Top level" : "Workspace",
       activity: sessionActivity(unfiled),
-      sessionCount: unfiled.length + unfiledDrafts.length,
+      sessionCount: unfiled.length + unfiledDrafts.length + unfiledDocs.length,
       sections: [{
         folder: null,
         title: null,
         depth: 0,
         sessions: unfiled,
         drafts: unfiledDrafts,
+        ...(unfiledDocs.length ? { pinnedDocs: unfiledDocs } : {}),
       }],
       current: unfiled.some((session) => session.id === activeId) ||
-        unfiledDrafts.some((draft) => `draft:${draft.id}` === activeId),
+        unfiledDrafts.some((draft) => `draft:${draft.id}` === activeId) || unfiledDocs.some((doc) => pinnedDocKey(doc.id) === activeId),
     });
   }
   return groups;

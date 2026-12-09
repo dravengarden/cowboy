@@ -71,6 +71,8 @@ pub const READ_OPERATIONS: &[&str] = &[
     "configuration.read",
     "documents.list",
     "documents.read",
+    "docs.list",
+    "docs.read",
     "widgets.list",
     "widgets.read",
     "commands.list",
@@ -124,6 +126,7 @@ pub const INVOKE_OPERATIONS: &[&str] = &[
     "code.check",
     "code.post_edit",
     "documents.mutate",
+    "docs.present",
     "widgets.publish",
     "widgets.update",
     "commands.start",
@@ -356,8 +359,9 @@ export type DraftChange =
   | {type:"write";body:string;attachments:unknown[]} // explicit replacement
   | {type:"rename";title:string} | {type:"move";parent_id:string|null}
   | {type:"trash"} | {type:"restore"};
+// docs.present: help("docs").
 // widgets.* & commands.*: help("widgets") / help("commands").
-// matrix_receipt({domain:"calls"|"documents"|"widgets"|"commands"|"preferences"|"control",operation}) needs no sandbox.
+// matrix_receipt({domain:"calls"|"documents"|"docs"|"widgets"|"commands"|"preferences"|"control",operation}) needs no sandbox.
 // Call admission returns call_id/state; read calls.result (running/failed/partial is never clean).
 // Document receipt returns committed + document_id, or unknown. Replay never edits twice.
 "#;
@@ -372,6 +376,7 @@ pub const HELP_TOPICS: &[&str] = &[
     "machines",
     "configuration",
     "documents",
+    "docs",
     "widgets",
     "widgets.json_render",
     "commands",
@@ -594,7 +599,7 @@ fn single_help(topic: &str, exposure: &HelpExposure) -> Option<serde_json::Value
     let topic = match topic.split_once('.') {
         Some(("widgets", "json_render" | "json-render")) => "widgets.json_render",
         Some((
-            namespace @ ("accounts" | "preferences" | "skills" | "superagent" | "commands"
+            namespace @ ("docs" | "accounts" | "preferences" | "skills" | "superagent" | "commands"
             | "automations" | "code" | "subagents" | "swarm" | "workflows"),
             _,
         )) => namespace,
@@ -642,6 +647,9 @@ fn single_help(topic: &str, exposure: &HelpExposure) -> Option<serde_json::Value
         }
         "documents" => Some(
             json!({"api":API_VERSION,"types":([SDK_HEADER,TEXT_TYPES,DOCUMENTS_SDK].concat())}),
+        ),
+        "docs" => Some(
+            json!({"api":API_VERSION,"types":([SDK_HEADER,TEXT_TYPES,DOCS_TOPIC_SDK,DOCS_ACTION].concat())}),
         ),
         "code" => Some(
             json!({"api":API_VERSION,"types":([SDK_HEADER, CODE_COMMON_SDK, if exposure.code_reads { CODE_READS_TYPES } else { "" }, if exposure.code_extras { CODE_EXTRAS_TYPES } else { "" }].concat())}),
@@ -691,6 +699,8 @@ pub fn revision() -> &'static str {
             WIDGETS_TYPES,
             WIDGETS_JSON_RENDER,
             WIDGET_NODE_FIELDS,
+            DOCS_TOPIC_SDK,
+            DOCS_ACTION,
             COMMANDS_TYPES,
             SUBAGENTS_TYPES,
             WORKFLOWS_TYPES,
@@ -752,7 +762,7 @@ export interface Cowboy {
 TEXT_TYPES: r#"
 export type TextWindow = { offset?: number; chars?: number }; // Unicode scalars; default1000, max4000
 export type TextRange = { offset: number; next: number | null; total: number };
-// text_window_required: pass {offset:0}; unwindowed large reads fail.
+// Large text: {offset:0}.
 "#,
 SESSION_VIEW: r#"
 export type SessionView = {id:string;title:string;provider:string;provider_version:string;
@@ -897,7 +907,9 @@ export type Document=DocumentMeta&{body:string;attachments:number;range:TextRang
 export interface Cowboy{documents: {//owner's Drafts;id order;last id resumes,default50/max200
 list(q?:{after?:string;limit?:number;include_deleted?:boolean}):Promise<DocumentMeta[]>;
 read(id:string,q?:TextWindow&{include_deleted?:boolean}):Promise<Document>}}
-// body_revision change: restart paging; page_required: {limit:50}.
+// body_revision changed: restart paging; use limit:50.
+"#,
+DOCS_SDK: r#"export interface Cowboy{docs: {list():CodeP;read(id:string,q?:TextWindow):CodeP}}
 "#,
 WIDGETS_SDK: r#"export interface Cowboy{widgets: {list(q?:any):CodeP;read(id:string,q?:TextWindow):CodeP}}//help("widgets")
 "#,
@@ -1110,6 +1122,20 @@ export interface CodeApi { // passive counts over files this session tracked; ne
 // code.summary().deliveries: recent post-edit deliveries {id,route,files,state,reason,at_ms}.
 "#;
 
+const DOCS_TOPIC_SDK: &str = r#"export interface Cowboy{docs:{
+list():Promise<{docs:PinnedDoc[];active_spec_id:string|null;specs:unknown}>;
+read(doc_id:string,q?:TextWindow):Promise<{doc:PinnedDoc;state:"live"|"unavailable"|"closed_in_git"|"removed"|"deleted_draft"|"detached";text:string;range:TextRange;disk_changed:boolean;snapshot_truncated:boolean;spec:unknown}>}}
+type PinnedDoc={id:string;session_id:string|null;title:string;source_kind:"vasco_spec"|"workspace_file"|"session_message"|"draft_ref";workspace_path:string|null;change_id:string|null;message_id:string|null;presented_by:"agent"|"human";revision_label:string;spec_digest:string|null};
+"#;
+
+const DOCS_ACTION: &str = r#"// Present Git specs, workspace docs and reviewable Markdown plans via docs.present instead of copying into standalone Drafts.
+// matrix_execute({action:"docs.present",operation,arguments:{source:{kind:"vasco_spec"|"workspace_file"|"session_message",path?,change_id?,message_id?,revision_label?},title?,summary?,request_feedback?:boolean,update_doc_id?}}).
+// Vasco: path to spec.md or change_id; workspace_file: path; session_message: durable native message ID or "<session>:<first event seq>".
+// Controller derives digest/state and captures source bytes; title/summary are display text. No human active-spec pin is changed.
+// Receipt: matrix_receipt({domain:"docs",operation}); committed pin and card ("committed"|"refused"|"cleared") are independent.
+// Replay identical operation/input; a pending receipt never authorizes a second presentation. Read text with {offset,chars}.
+"#;
+
 /// Write side and document model of `widgets`; only in `help("widgets")`.
 const WIDGETS_TRANSPORT: &str = r##"
 // A widget is a JSON document drawn as one row of this transcript; a later write
@@ -1132,7 +1158,7 @@ const WIDGETS_TRANSPORT: &str = r##"
 const WIDGET_NODE_FIELDS: &str = r##"
 type Id = string; // [A-Za-z0-9_-]{1,64}
 type Tone = "neutral"|"info"|"success"|"warning"|"error"|"running";
-type Ref = {kind:"url";url:string /* https: only */}|{kind:"file";path:string;line?:number};
+type Ref = {kind:"url";url:string /* https: only */}|{kind:"file";path:string;line?:number}|{kind:"pinned_doc";doc_id:string};
 type Cell = string|number|boolean|null|{v:string|number|boolean|null;tone?:Tone;to?:Ref};
 // Img: {kind:"file";path} = a .png/.jpg/.gif/.webp file (≤ 8 MiB) in your worktree, relative or absolute inside
 // it; Matrix reads it on write (save images there first) | {kind:"event";seq;index?} = the index-th image

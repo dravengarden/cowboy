@@ -153,7 +153,7 @@ function ArtifactFileRows({
             {entry.specGroup && (
               <Text tone="muted" truncate>
                 {entry.specGroup}
-                {entry.specState ? ` · ${entry.specState}` : ""} · {entry.path}
+                {entry.specState ? ` · ${entry.specState}` : ""} · {entry.pinnedDocId ? "Review tab" : entry.path}
               </Text>
             )}
           </Stack>
@@ -187,6 +187,7 @@ function ArtifactFiles({ c }: { c: Controller }) {
   const [cursorPath, setCursorPath] = useState<string | null>(null);
   const selected =
     c.entries.find((entry) => entry.path === cursorPath) ??
+    (c.switcher && c.entries[0]?.pinnedDocId ? c.entries[0] : undefined) ??
     c.entries.find((entry) => entry.path === c.browser.path) ??
     c.entries[0];
   const cursor = selected ? c.entries.indexOf(selected) : 0;
@@ -357,6 +358,7 @@ function ArtifactPreview({ c, focused }: { c: Controller; focused: boolean }) {
           sessionId={c.browser.sessionId}
           focused={focused}
           onRefresh={c.browser.retry}
+          {...(c.pinFile ? { onPin: c.pinFile } : {})}
           onOpenPath={c.openPath}
           resolveRef={c.browser.resolveRef}
           copy={c.browser.target.copy}

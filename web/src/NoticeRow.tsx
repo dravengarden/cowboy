@@ -11,6 +11,7 @@ import { UI_RADIUS } from "./ui/tokens/designTokens";
 import { LIFECYCLE_ICON_SX, LIFECYCLE_ROW_SX } from "./TranscriptItems";
 import { parseWidgetValue } from "./widgets/widgetDocument";
 
+const PinnedDocCard = lazy(() => import("./pinnedDocs/PinnedDocCard").then((mod) => ({ default: mod.PinnedDocCard })));
 const WidgetView = lazy(() => import("./widgets/WidgetView"));
 
 type Notice = Extract<RenderItem, { kind: "notice" }>;
@@ -55,6 +56,7 @@ export function NoticeRow({
 }): React.JSX.Element {
   const widget = item.widget;
   const parsed = useMemo(() => (widget ? parseWidgetValue(widget.document) : null), [widget]);
+  if (item.docCard) return <Suspense fallback={<PlainNotice item={item} />}><PinnedDocCard card={item.docCard} readOnly={readOnly || item.docCard.session_id !== sessionId} /></Suspense>;
   if (!widget || !parsed?.ok) return <PlainNotice item={item} />;
   return (
     <Box data-widget-row={widget.handle} data-widget-state={widget.stateVersion}>

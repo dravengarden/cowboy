@@ -18,6 +18,9 @@ import { type Theme } from "@mui/material/styles";
 import Check from "@mui/icons-material/Check";
 import Code from "@mui/icons-material/Code";
 import ContentCopy from "@mui/icons-material/ContentCopy";
+import PushPinOutlined from "@mui/icons-material/PushPinOutlined";
+import { usePinnedDocHost } from "./pinnedDocs/hostContext";
+import { usePinMessageAction } from "./pinnedDocs/usePinMessageAction";
 import ReplyOutlined from "@mui/icons-material/ReplyOutlined";
 import TextFields from "@mui/icons-material/TextFields";
 import {
@@ -211,6 +214,7 @@ function DesktopMessageDock({
   forkPoint,
   forkEligible: suppliedForkEligible,
   readOnly,
+  pin,
 }: {
   item: Extract<RenderItem, { kind: "message" }>;
   copyable: boolean;
@@ -220,6 +224,7 @@ function DesktopMessageDock({
   forkPoint?: TurnForkPoint | undefined;
   forkEligible?: boolean | undefined;
   readOnly: boolean;
+  pin?: (() => void) | undefined;
 }) {
   const forkEligible = useMessageForkEligible(originSessionId, forkPoint, suppliedForkEligible);
   const openReply = useContext(DesktopMessageReplyContext);
@@ -257,10 +262,11 @@ function DesktopMessageDock({
         onInvoke: () => openReply(`${originSessionId}:${key}`, key),
       });
     }
+    if (pin) actions.push({ key: "P", label: "Pin to Review Tab", icon: <PushPinOutlined />, onInvoke: pin });
     return actions;
   }, [
     copyable, copiedKind, onCopy, forkEligible, forkPoint, originSessionId,
-    canReply, openReply, key, hasText, selectText,
+    canReply, openReply, key, hasText, selectText, pin,
   ]);
   return (
     <ContextDock
@@ -279,11 +285,13 @@ function MobileFloatingCopyPill({
   y,
   copiedKind,
   onCopy,
+  onPin,
 }: {
   x: number;
   y: number;
   copiedKind: MessageCopyMode | null;
   onCopy: (mode: MessageCopyMode) => void;
+  onPin?: () => void;
 }): React.JSX.Element | null {
   const pillRef = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState<{ w: number; h: number }>({ w: 204, h: 40 });
@@ -297,10 +305,11 @@ function MobileFloatingCopyPill({
     if (w > 0 && h > 0 && (w !== size.w || h !== size.h)) {
       setSize({ w, h });
     }
-  }, [copiedKind, size.h, size.w]);
+  }, [copiedKind, size.h, size.w, onPin]);
 
   const copyTap = useReliableTouchTap<HTMLButtonElement>(() => onCopy("rich"));
   const mdTap = useReliableTouchTap<HTMLButtonElement>(() => onCopy("markdown"));
+  const pinTap = useReliableTouchTap<HTMLButtonElement>(() => onPin?.());
 
   if (typeof document === "undefined") return null;
   const vv = globalThis.visualViewport;
@@ -388,6 +397,7 @@ function MobileFloatingCopyPill({
       >
         {mdDone ? "Copied MD" : "Markdown"}
       </Button>
+      {onPin && <><HairlineDivider mobile /><Button size="small" color="inherit" aria-label="Pin to Review Tab" startIcon={<PushPinOutlined />} {...pinTap} sx={pillButtonSx(false, true)}>Pin</Button></>}
     </Box>,
     document.body,
   );
@@ -589,6 +599,8 @@ export function MessageWithActions({
 }): React.JSX.Element {
   const copyable = streaming ? null : extractCopyableMessage(item);
   const copyId = `${sessionId}:${readOnly ? "anc:" : ""}${item.key}`;
+  const host = usePinnedDocHost();
+  const pin = usePinMessageAction(host, item, streaming || readOnly, sessionId);
 
   const mobileActive = useSyncExternalStore(
     desktop ? subscribeNoop : subscribeMobileMessageActions,
@@ -648,6 +660,7 @@ export function MessageWithActions({
           originSessionId={sessionId}
           forkPoint={allowFork ? forkPoint : undefined}
           forkEligible={suppliedForkEligible}
+          pin={pin}
         />
       )}
       {mobileOpen && mobileActive && (
@@ -655,6 +668,7 @@ export function MessageWithActions({
           x={mobileActive.x}
           y={mobileActive.y}
           copiedKind={copiedKind}
+          {...(pin ? { onPin: () => { closeMobileMessageActions(copyId); pin(); } } : {})}
           onCopy={(mode): void => {
             void runCopy(mode);
           }}

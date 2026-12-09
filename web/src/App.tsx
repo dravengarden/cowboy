@@ -27,6 +27,7 @@ import {
     mobilePeekRestLayerSx,
     mobilePresentationMovingRootSx,
 } from "./mobilePresentationMotion";
+import { MobilePinnedDocSheetHost } from "./pinnedDocs/MobilePinnedDocSheetHost";
 import { PriorSendDecisionSheet } from "./PriorSendDecisionSheet";
 import { CURRENT_ROW_FILL } from "./SessionList";
 import type { Mode as ThemeMode } from "./theme";
@@ -121,7 +122,7 @@ export function App({
             pendingCreatedSession={layout.pendingCreatedSession}
             drafts={layout.draftLibrary.entries}
             onDraftAction={(action) => flushSync(() => layout.setDraftAction(action))}
-            activeId={layout.draftRoute.id ? `draft:${layout.draftRoute.id}` : nav.active?.id ?? null}
+            activeId={nav.workspaceItemKey}
             onPick={sessionFx.pick}
             onNew={layout.openNewSession}
             onNewInFolder={(folder): void => {
@@ -407,6 +408,7 @@ export function App({
                 </Stack>
             </Box>
 
+            <MobilePinnedDocSheetHost />
             {dialogs}
             </>
             )}

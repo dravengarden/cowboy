@@ -3,6 +3,8 @@
 // lists the rest. Keys are workspace item keys: a session id or
 // `draft:<id>`. Per device and never synced; Mobile does not record it.
 
+import { pinnedDocId } from "../pinnedDocs/model";
+import type { SessionPinnedDoc } from "../api/pinnedDocsApi";
 import { useSyncExternalStore } from "react";
 import type { DraftMetadata } from "../documents/model";
 import type { SessionMeta, Status } from "../protocol";
@@ -29,7 +31,7 @@ export interface DesktopVisit {
 
 export interface DesktopRecentItem {
   readonly key: string;
-  readonly kind: "session" | "draft";
+  readonly kind: "session" | "draft" | "pinned_doc";
   readonly title: string;
   readonly detail: string;
   readonly at: number;
@@ -56,6 +58,7 @@ export function desktopRecentItems(
   sessions: readonly SessionMeta[],
   drafts: readonly DraftMetadata[],
   limit = DESKTOP_RECENT_SHOWN,
+  docs: readonly SessionPinnedDoc[] = [],
 ): DesktopRecentItem[] {
   const sessionById = new Map(sessions.map((session) => [session.id, session]));
   const draftById = new Map(
@@ -67,6 +70,12 @@ export function desktopRecentItems(
   for (const visit of visits) {
     if (items.length >= limit) break;
     if (visit.key === currentKey) continue;
+    const id = pinnedDocId(visit.key);
+    if (id) {
+      const doc = docs.find((entry) => entry.id === id);
+      if (doc) items.push({ key: visit.key, kind: "pinned_doc", title: doc.title, detail: "Pinned document", at: visit.at });
+      continue;
+    }
     if (visit.key.startsWith("draft:")) {
       const draft = draftById.get(visit.key.slice("draft:".length));
       if (!draft) continue;
@@ -140,7 +149,7 @@ export function currentDesktopVisitKey(): string | null {
 
 function initialLocation(key: string): JumpLocation {
   return {
-    sessionId: key.startsWith("draft:") ? null : key,
+    sessionId: key.startsWith("draft:") || pinnedDocId(key) ? null : key,
     paneId: null,
     itemId: key,
     scrollTop: 0,

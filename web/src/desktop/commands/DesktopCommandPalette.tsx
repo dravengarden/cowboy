@@ -30,7 +30,7 @@ import {
 } from "../../ui/workbench/fuzzyPickerSearch";
 import { firstSelectablePaletteIndex, stepPaletteSelection } from "./commandPaletteModel";
 import { isBrowserChord } from "./desktopKeyOwnership";
-import type { DesktopPaletteItem } from "./desktopPaletteItems";
+import { comparePalettePriority, type DesktopPaletteItem } from "./desktopPaletteItems";
 import { DesktopShortcut } from "./DesktopKeycap";
 import { desktopImeOwnsKey, shortcutKey } from "./imeShortcut";
 import {
@@ -299,7 +299,7 @@ export function DesktopCommandPalette({
   onOpenItem?: ((key: string) => void) | undefined;
   initialScope?: "all" | "sessions";
 }): React.JSX.Element {
-  const { registry, items } = useDesktopPaletteItems(!!onOpenItem);
+  const { registry, items, openPinnedReview } = useDesktopPaletteItems(!!onOpenItem);
   const [query, setQuery] = useState("");
   const [scope, setScope] = useState<string>(initialScope);
   useEffect(() => setScope(initialScope), [initialScope]);
@@ -317,7 +317,7 @@ export function DesktopCommandPalette({
     () =>
       found.results
         .map((result) => result.item.payload)
-        .sort((a, b) => Number(b.available) - Number(a.available)),
+        .sort(comparePalettePriority),
     [found],
   );
   useEffect(() => {
@@ -333,6 +333,12 @@ export function DesktopCommandPalette({
   }, [entries, selected]);
   const run = (item: DesktopPaletteItem): void => {
     if (!item.available || !items.includes(item)) return;
+    if (item.kind === "review") {
+      rememberUse(item.id, Date.now());
+      onClose();
+      void openPinnedReview(item.pick);
+      return;
+    }
     if (item.kind === "workspace") {
       rememberUse(item.id, Date.now());
       onClose();

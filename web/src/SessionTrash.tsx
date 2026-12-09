@@ -1,3 +1,4 @@
+import { usePinnedDocLibrary } from "./pinnedDocs/library";
 import { dayLabel, rowTitle } from "./TrashItemDetails";
 // Sessions Trash chrome (docs/sessions-folders.md#trash), shared by the Mobile
 // drawer and the Desktop rail. The Trash is one container pinned after the
@@ -88,6 +89,7 @@ export function useTrashTree(
   retentionDays: number,
 ): TrashTree {
   const { sessions, liveSessions, folders } = useTrashStoreInputs();
+  const pinnedDocs = usePinnedDocLibrary();
   const sessionTitles = useMemo(() => {
     const map = new Map<string, string>();
     for (const s of liveSessions) map.set(s.id, s.title || "Session");
@@ -95,8 +97,8 @@ export function useTrashTree(
     return map;
   }, [liveSessions, sessions]);
   return useMemo(
-    () => buildTrashTree(sessions, folders, drafts, expanded, retentionDays, sessionTitles),
-    [sessions, folders, drafts, expanded, retentionDays, sessionTitles],
+    () => buildTrashTree(sessions, folders, drafts, expanded, retentionDays, sessionTitles, pinnedDocs),
+    [sessions, folders, drafts, expanded, retentionDays, sessionTitles, pinnedDocs],
   );
 }
 
@@ -213,7 +215,7 @@ function SessionTrashRow({
             {row.kind === "trash-folder" ||
             (row.kind === "trash-draft" && row.draft.kind === "folder") ? (
               <FolderOutlined sx={iconSx} />
-            ) : row.kind === "trash-draft" ? (
+            ) : row.kind === "trash-draft" || row.kind === "trash-pinned-doc" ? (
               <DescriptionOutlined sx={iconSx} />
             ) : (
               <ChatBubbleOutline sx={iconSx} />
@@ -336,7 +338,7 @@ export function SessionTrashSection({
       {open && tree.rows.length === 0 && (
         <Box sx={[rowSx(1) as object, { py: 1, color: "text.disabled" }]}>
           <Typography variant="caption" sx={{ fontStyle: "italic" }}>
-            Trash is empty. Deleted sessions, drafts and folders stay here for{" "}
+            Trash is empty. Deleted sessions, documents and folders stay here for{" "}
             {dayLabel(retentionDays)}.
           </Typography>
         </Box>

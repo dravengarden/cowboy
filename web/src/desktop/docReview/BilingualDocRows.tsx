@@ -9,7 +9,10 @@ import { blockId, blockTranslation } from "./translationModel";
 import type { DocumentBlock } from "./blockSegmenter";
 import type { ReadingMode } from "./annotations";
 
-type Controller = ReturnType<typeof useDocReviewController>;
+type ReviewController = ReturnType<typeof useDocReviewController>;
+type Controller = Pick<ReviewController, "viewport" | "translation" | "parsed" | "blocks" | "reviewed" | "current" | "move"> & {
+  reading: Pick<ReviewController["reading"], "mode">;
+};
 function DocBlock({
   block,
   c,

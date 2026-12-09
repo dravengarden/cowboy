@@ -730,23 +730,25 @@ pub(in crate::store) async fn purge_deleted_pg(
         }
     }
 
-    let actually_purged: Vec<String> = if purging.is_empty() {
+    let actually_purged: Vec<(String, Option<String>)> = if purging.is_empty() {
         Vec::new()
     } else {
         let delete_sql = format!(
             "DELETE FROM sessions WHERE id = ANY($1::text[]) \
              AND deleted_at IS NOT NULL \
              AND COALESCE(purge_after_at, deleted_at + make_interval(days => $2::int)) < now() \
-             {PG_PURGE_GUARDS_SQL} RETURNING id"
+             {PG_PURGE_GUARDS_SQL} RETURNING id, owner_user_id"
         );
-        sqlx::query_scalar(&delete_sql)
+        sqlx::query_as(&delete_sql)
             .bind(&purging)
             .bind(days)
             .fetch_all(&mut *tx)
             .await
             .context("purge soft-deleted sessions")?
     };
-    for session_id in &actually_purged {
+    crate::store::session_pinned_docs::purge_session_pins_pg(&mut tx, &actually_purged, now_ms)
+        .await?;
+    for (session_id, _) in &actually_purged {
         if let Some(scope) = native_scopes.get(session_id) {
             crate::store::native_conversation_purges::writers::enqueue_purged_session_scope_pg(
                 &mut tx, scope, now_ms,
@@ -761,7 +763,12 @@ pub(in crate::store) async fn purge_deleted_pg(
             "UPDATE session_duplicate_receipts SET state = 'deleted', updated_at_ms = $2 \
              WHERE destination_session_id = ANY($1::text[]) AND state <> 'deleted'",
         )
-        .bind(&actually_purged)
+        .bind(
+            actually_purged
+                .iter()
+                .map(|(id, _)| id.clone())
+                .collect::<Vec<_>>(),
+        )
         .bind(now_ms)
         .execute(&mut *tx)
         .await

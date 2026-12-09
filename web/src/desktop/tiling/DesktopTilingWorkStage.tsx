@@ -18,6 +18,8 @@ import { useBranchRelationCount } from "../../lineage/useLineageBranchStore";
 import { useDesktopCommand } from "../commands/commandRegistryStore";
 import { desktopLeaderSequence, DESKTOP_WORKSPACE_KEYS } from "../commands/workspaceShortcuts";
 import { DesktopStageSplitter } from "./DesktopStageSplitter";
+import { DesktopDocRefHost } from "../../pinnedDocs/DocRefHost";
+import { StagePinnedDoc } from "./StagePinnedDoc";
 import { StageArtifactPane, StageDraftReader } from "./StageArtifactPane";
 import { StageTaskPane } from "./StageTaskPane";
 import { writableSession } from "./stageModel";
@@ -38,6 +40,7 @@ const DesktopReviewView = lazy(async () => {
 
 export function surfaceKey(surface: StageSurface | null | undefined): string {
   if (!surface) return "";
+  if (surface.kind === "pinned_doc") return `pinned_doc:${surface.itemId}`;
   const session = surface.sessionId ?? "";
   return surface.kind === "session"
     ? `session:${session}`
@@ -123,6 +126,7 @@ const StageReader = memo(function StageReader({
   );
   return (
     <ComposerRecovery.Provider value={!session.system}>
+      <DesktopDocRefHost sessionId={session.id}>
       <DesktopConversationReader
         {...props}
         paneId={paneId}
@@ -130,6 +134,7 @@ const StageReader = memo(function StageReader({
         onOpenBranches={writable || relationCount > 0 ? () => onOpenBranches(session.id) : undefined}
         lifecycle={lifecycle}
       />
+      </DesktopDocRefHost>
       {writable && !promptOwns && <PromptSessionConfirm data={confirmation} />}
       {writable && providerUpdateOpen && providerUpdate && (
         <ProviderUpdateDialog
@@ -189,6 +194,7 @@ function TileContent({
         />
       </Stack>
     );
+  if (surface.kind === "pinned_doc") return <StagePinnedDoc id={surface.itemId} focused={stage.state.focusedPaneId === pane.id} {...(surface.readingMode ? { mode: surface.readingMode } : {})} {...(surface.readingRequest !== undefined ? { readingRequest: surface.readingRequest } : {})} close={() => stage.closeTab(pane.id, pane.activeTabId!)} />;
   if (surface.kind === "draft") return <StageDraftReader id={surface.itemId} paneId={pane.id} />;
   if (!session) return <Notice tone="warning">This session is no longer available.</Notice>;
   switch (surface.kind) {
@@ -199,7 +205,9 @@ function TileContent({
       // Never render that ambient reader under another session's tab.
       return session.id === stage.root?.id ? (
         <Suspense fallback={null}>
-          <DesktopReviewView active />
+          <DesktopReviewView active {...(surface.itemId.startsWith("file:") ? {
+            sourceRef: { sessionId: session.id, path: surface.itemId.slice("file:".length), ...(surface.sourceRequest !== undefined ? { request: surface.sourceRequest } : {}), ...(surface.line !== undefined ? { line: surface.line } : {}) },
+          } : {})} />
         </Suspense>
       ) : (
         <Notice tone="neutral">Open this session as a top-level tab for Code Review.</Notice>

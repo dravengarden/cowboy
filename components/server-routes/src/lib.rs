@@ -612,6 +612,7 @@ fn session_tool_routes(state: &AppState) -> Router<Arc<AppState>> {
             cowboy_server_accounts::server::routes::session_acknowledge_routes()
                 .with_state(Arc::clone(&state.accounts)),
         )
+        .merge(pinned_docs::routes())
         .merge(mcp_bindings::routes())
         .merge(swarms::http::routes())
         .merge(workflows::http::routes())

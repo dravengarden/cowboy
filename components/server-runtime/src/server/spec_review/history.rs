@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, HashSet};
 
 const MAX_HISTORY_PAGES: usize = 8;
 
-pub(super) async fn closed_snapshot(
+pub(in crate::server) async fn closed_snapshot(
     reader: &Reader<'_>,
     id: &str,
     expected_head: Option<&str>,
@@ -82,6 +82,20 @@ pub(super) async fn closed_snapshot(
         }
     }
     Err("Closing commit is outside the bounded Session history scan".into())
+}
+
+/// A previously observed closing commit is sticky. Read only that verified
+/// checkpoint for optional Living Spec targets, not a new ancestry search.
+pub(in crate::server) async fn snapshot_at(
+    reader: &Reader<'_>,
+    id: &str,
+    commit: &str,
+) -> Result<ClosedSpecSnapshot, String> {
+    let detail = reader.commit(commit).await.map_err(ReadError::message)?;
+    if !has_close_trailer(&detail.message, id) {
+        return Err("Stored closing commit no longer available".into());
+    }
+    archive(reader, id, detail).await
 }
 
 /// Only an exact value in the final, structured trailer paragraph counts.

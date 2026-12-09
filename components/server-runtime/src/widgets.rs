@@ -164,6 +164,21 @@ fn reference(value: Option<&Value>, path: &str) -> Checked {
                 "only https: links are allowed",
             )),
         },
+        Some("pinned_doc") => match map.get("doc_id").and_then(Value::as_str) {
+            Some(id)
+                if cowboy::model::short_id::is_prefixed_crockford(
+                    id,
+                    "doc",
+                    cowboy::model::short_id::TIER_M,
+                ) =>
+            {
+                Ok(())
+            }
+            _ => Err(Invalid::at(
+                &format!("{path}.doc_id"),
+                "expected doc- followed by 8 lowercase Crockford characters",
+            )),
+        },
         Some("session" | "file" | "document" | "call" | "artifact") => Ok(()),
         _ => Err(Invalid::at(
             &format!("{path}.kind"),
@@ -561,6 +576,14 @@ fn json_depth(value: &Value) -> usize {
 /// The first violated rule, addressed by path.
 pub fn validate(document: &Value) -> Result<(), Invalid> {
     let map = object(document, "document")?;
+    if map.contains_key("_cowboy")
+        || map.get("kind").and_then(Value::as_str) == Some("_cowboy.doc_card")
+    {
+        return Err(Invalid::at(
+            "document",
+            "Controller-owned notices are not widget documents",
+        ));
+    }
     if map.get("schema").and_then(Value::as_str) != Some(SCHEMA) {
         // Name every other missing required field too: a stub document
         // otherwise learns them one refusal at a time.
@@ -845,6 +868,34 @@ mod tests {
     #[test]
     fn a_contract_example_validates() {
         validate(&approval()).unwrap();
+    }
+
+    #[test]
+    fn pinned_doc_reference_is_validated_for_links_buttons_and_cells() {
+        let reference = json!({"kind":"pinned_doc","doc_id":"doc-0123abcd"});
+        let mut widget = approval();
+        widget["root"]["actions"][0]["action"] = json!({"kind":"open","to":reference});
+        validate(&widget).unwrap();
+        for bad in [
+            json!(null),
+            json!("doc-0123abc"),
+            json!("doc-0123abci"),
+            json!("doc-0123ABCD"),
+            json!("widget-0123abcd"),
+        ] {
+            widget["root"]["actions"][0]["action"]["to"]["doc_id"] = bad;
+            assert_eq!(
+                validate(&widget).unwrap_err().path,
+                "root.actions[0].action.to.doc_id"
+            );
+        }
+        widget["root"] = json!({"type":"link","label":"Review","to":reference});
+        validate(&widget).unwrap();
+        widget["root"] =
+            json!({"type":"table","columns":["Plan"],"rows":[[{"v":"Open","to":reference}]]});
+        validate(&widget).unwrap();
+        widget["root"]["rows"][0][0]["to"] = json!({"kind":"pinned_doc"});
+        assert!(validate(&widget).is_err());
     }
 
     #[test]

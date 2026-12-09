@@ -62,6 +62,20 @@ async fn run_trash_folder_only(
             )
         })?;
     // Publish in Hub memory ONLY after the single SQL transaction committed.
+    // A folder-only delete keeps the folder as an undo target, but no
+    // promoted pin should be left inside it. Preserve each pin's Trash state.
+    if let Err(error) = store
+        .clear_sidebar_folder_for_pinned_docs(
+            delta.owner.as_deref().unwrap_or("local"),
+            &folder_id,
+            now,
+        )
+        .await
+    {
+        // The folder transaction is already committed. Its eventual permanent
+        // removal also runs this cleanup in the ordered folder writer.
+        tracing::warn!(%error, folder = %folder_id, "clear pinned doc folder after Trash");
+    }
     state.hub.commit_folder_tx(candidate);
     for (doc_owner, doc) in &outcome.moved_draft_docs {
         state.hub.announce_draft(doc_owner, super::metadata(doc));

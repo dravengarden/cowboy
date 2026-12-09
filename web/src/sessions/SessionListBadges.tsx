@@ -214,7 +214,8 @@ export function SessionProjectionBadge({
 // fallback key handler. See docs/sessions-folders.md and desktop/FOCUS.md.
 /** The item a Move pick files (FOCUS.md "Move pick"). */
 export interface MovePickSubject {
-  readonly kind: "session" | "folder" | "draft";
+  readonly kind: "session" | "folder" | "draft" | "pinned_doc";
+  readonly currentFolder?: string | null | undefined;
   readonly id: string;
   /** Its Sessions-tree row key. */
   readonly key: string;

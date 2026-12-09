@@ -18,6 +18,14 @@ pub struct Fixture {
 
 impl Fixture {
     pub async fn new(agent_api: Arc<dyn agent_api_bridge::AgentApiBridge>) -> Self {
+        Self::with_hub(agent_api, Hub::new(), "capability-test").await
+    }
+
+    pub async fn with_hub(
+        agent_api: Arc<dyn agent_api_bridge::AgentApiBridge>,
+        hub: Hub,
+        service: &str,
+    ) -> Self {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let root = tempfile::tempdir().unwrap();
         let path = root.path();
@@ -49,7 +57,6 @@ impl Fixture {
             )
             .await
             .unwrap();
-        let hub = Hub::new();
         let service_config = Handle::new(Config::defaults(Scope::Service));
         let runtime_router = RuntimeRouter::new();
         let machine_control = Arc::new(MachineControl::default());
@@ -84,7 +91,7 @@ impl Fixture {
             runtime_router.clone(),
         ));
         let state = AppState::build(state::AppStateInputs {
-            service_id: "capability-test".into(),
+            service_id: service.into(),
             service_config_path: path.join("service.toml"),
             service_config,
             hub,
@@ -100,12 +107,9 @@ impl Fixture {
             plugin_storage,
             provider_catalog,
             provider_auth: provider_accounts::retirement::open_provider_auth(path).unwrap(),
-            telemetry_binding_fence: crate::telemetry_binding::LegacyFence::recover(
-                None,
-                "capability-test",
-            )
-            .await
-            .unwrap(),
+            telemetry_binding_fence: crate::telemetry_binding::LegacyFence::recover(None, service)
+                .await
+                .unwrap(),
             telemetry_writer_admission: None,
             plugin_lifecycle_fences: Arc::default(),
             desired_machine_components: desired_components,

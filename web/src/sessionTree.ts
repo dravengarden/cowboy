@@ -1,3 +1,5 @@
+import type { SessionPinnedDoc } from "./api/pinnedDocsApi";
+import { pinnedDocKey } from "./pinnedDocs/model";
 import { childBucket, childRelation, groupSessionChildren, summarizeSessionChildren, visibleSessionChildren } from "./sessions/sessionChildGroups";
 import type { SessionChildRelation } from "./protocol";
 import { isManagedChild } from "./managedCalls";
@@ -67,6 +69,12 @@ export interface DraftRow {
   readonly depth: number;
   readonly folder: string | null;
 }
+export interface PinnedDocRow {
+  readonly kind: "pinned_doc";
+  readonly doc: SessionPinnedDoc;
+  readonly depth: number;
+  readonly folder: string | null;
+}
 export interface SessionChildRow {
   kind: "session-child";
   session: SessionMeta;
@@ -86,7 +94,7 @@ export interface SessionChildOverflowRow {
   folder: string | null;
 }
 
-export type LegacySessionTreeRow = FolderRow | SessionRow | DraftRow | EmptyFolderRow;
+export type LegacySessionTreeRow = FolderRow | SessionRow | DraftRow | PinnedDocRow | EmptyFolderRow;
 export type SessionTreeRow = LegacySessionTreeRow | SessionChildRow | SessionChildOverflowRow;
 
 export interface SessionChildFoldOptions {
@@ -241,6 +249,7 @@ export function buildSessionTree(
   drafts: readonly DraftMetadata[] = [],
   order: readonly string[] = [],
   options?: SessionChildFoldOptions,
+  pinnedDocs: readonly SessionPinnedDoc[] = [],
 ): SessionTree {
   const ids = new Set(value.folders.map((folder) => folder.id));
   const folderParentOf = (folder: SessionFolder): string | null =>
@@ -274,6 +283,8 @@ export function buildSessionTree(
   for (const folder of children.get(null) ?? []) summarize(folder.id);
 
   const liveDrafts = drafts.filter((draft) => !draft.deleted && draft.kind === "document");
+  const liveDocs = pinnedDocs.filter((doc) => doc.promoted_to_sidebar && doc.trashed_at_ms == null);
+  for (const doc of liveDocs) folderOf.set(pinnedDocKey(doc.id), ids.has(doc.sidebar_folder_id) ? doc.sidebar_folder_id : null);
   for (const draft of liveDrafts) {
     folderOf.set(
       `draft:${draft.id}`,
@@ -292,13 +303,10 @@ export function buildSessionTree(
         expanded,
         sessionCount:
           below.length +
-          liveDrafts.filter((draft) => {
-            const container = folderOf.get(`draft:${draft.id}`);
-            return (
-              container === folder.id ||
-              (!!container && folderAncestors(value, container).includes(folder.id))
-            );
-          }).length,
+          countDocumentsBelow(folder.id, folderOf, value, [
+            ...liveDrafts.map((draft) => `draft:${draft.id}`),
+            ...liveDocs.map((doc) => pinnedDocKey(doc.id)),
+          ]),
         status: mostUrgentStatus(below.map((session) => session.startup_failed ? "exited" : session.status)),
         activity: options ? foldedFolderActivity(below, calls) : sessionActivity(below),
       });
@@ -309,7 +317,10 @@ export function buildSessionTree(
         rows.push({ kind: "empty", folder: folder.id, depth: depth + 1 });
       }
     }
-    const items: (SessionRow | DraftRow)[] = [
+    const items: (SessionRow | DraftRow | PinnedDocRow)[] = [
+      ...liveDocs.filter((doc) => folderOf.get(pinnedDocKey(doc.id)) === parent)
+        .sort((a, b) => b.updated_at_ms - a.updated_at_ms || a.id.localeCompare(b.id))
+        .map((doc): PinnedDocRow => ({ kind: "pinned_doc", doc, depth, folder: parent })),
       ...liveDrafts
         .filter((draft) => folderOf.get(`draft:${draft.id}`) === parent)
         .sort((a, b) => a.id.localeCompare(b.id))
@@ -334,8 +345,8 @@ export function buildSessionTree(
     // Unseen newly-created resources lead; explicit order persists across devices.
     items.sort(
       (a, b) =>
-        (ranks.get(a.kind === "draft" ? `draft:${a.draft.id}` : `session:${a.session.id}`) ?? -1) -
-        (ranks.get(b.kind === "draft" ? `draft:${b.draft.id}` : `session:${b.session.id}`) ?? -1),
+        (ranks.get(workspaceOrderKey(a)) ?? -1) -
+        (ranks.get(workspaceOrderKey(b)) ?? -1),
     );
     for (const item of items) {
       rows.push(item);
@@ -364,8 +375,20 @@ export function buildSessionTree(
   return { rows, folderOf, parentOf, childrenByParent, childSummaries };
 }
 
+function countDocumentsBelow(folder: string, folderOf: ReadonlyMap<string, string | null>, value: SessionFoldersValue, keys: string[]) {
+  return keys.filter((key) => {
+    const container = folderOf.get(key);
+    return container === folder || (!!container && folderAncestors(value, container).includes(folder));
+  }).length;
+}
+
+export function workspaceOrderKey(row: SessionRow | DraftRow | PinnedDocRow): string {
+  return row.kind === "session" ? `session:${row.session.id}` : sessionTreeRowKey(row);
+}
+
 /** Stable list key of a row: the session id, `folder:<id>` or `empty:<id>`. */
 export function sessionTreeRowKey(row: SessionTreeRow): string {
+  if (row.kind === "pinned_doc") return pinnedDocKey(row.doc.id);
   if (row.kind === "session-child-overflow") return `child-overflow:${row.parentId}`;
   return row.kind === "folder"
     ? `folder:${row.folder.id}`
