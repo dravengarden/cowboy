@@ -25,7 +25,7 @@ test("the remote Machine browser viewer owns every key while focused", async () 
   // prefix, Space and the modal leader can claim the key.
   const router = await readDesktopCommandProviderSource();
   const start = router.indexOf("const onKeyDown = (event: KeyboardEvent): void => {");
-  const bypass = router.indexOf("if (remoteViewerOwnsKey(event)) return;", start);
+  const bypass = router.indexOf("if (remoteViewerOwnsKey(event) || event.defaultPrevented)", start);
   assertEquals(start >= 0 && bypass > start, true);
   for (const later of [
     "handleInputVimKey(event)",

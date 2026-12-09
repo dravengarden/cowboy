@@ -1,3 +1,4 @@
+import { desktopCommandShortcut } from "./workspaceShortcuts";
 import { Box, Typography, Unstable_TrapFocus as FocusTrap } from "@mui/material";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ModalLayer, Overlay } from "../../ui";
@@ -130,10 +131,10 @@ function DesktopShortcutsDialogContent({ onClose }: { onClose: () => void }): Re
             (!command.contexts || command.contexts.includes(workspace.focusedPane)) &&
             (!command.regions ||
               (!!workspace.focusedRegion && command.regions.includes(workspace.focusedRegion))) &&
-            Boolean(command.shortcut || command.sequence?.length),
+            Boolean(command.shortcut || command.sequence?.length || command.vimSequence?.length),
         )
         .map((command) => ({
-          keys: [command.shortcut ?? command.sequence!.join(" → ")],
+          keys: [desktopCommandShortcut(command)!],
           title: command.title,
           ...(command.description ? { description: command.description } : {}),
         })),

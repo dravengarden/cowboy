@@ -1,3 +1,4 @@
+import { desktopCommandShortcut } from "./workspaceShortcuts";
 import { ScrollEdges } from "@cowboy/app-shell";
 import {
   Box,
@@ -254,9 +255,9 @@ function PaletteList({
                   : (item.subtitle ?? item.category)
               }
             />
-            {item.kind === "command" && (item.command.shortcut || item.command.sequence) && (
+            {item.kind === "command" && desktopCommandShortcut(item.command) && (
               <DesktopShortcut
-                shortcut={item.command.shortcut ?? item.command.sequence?.join(" → ") ?? ""}
+                shortcut={desktopCommandShortcut(item.command) ?? ""}
                 availability={item.available ? "available" : "inactive"}
               />
             )}

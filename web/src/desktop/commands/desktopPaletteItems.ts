@@ -1,3 +1,4 @@
+import { desktopCommandShortcut } from "./workspaceShortcuts";
 import type { DraftMetadata } from "../../documents/model";
 import type { SessionMeta } from "../../protocol";
 import { sessionProjectLabel } from "../../sessionProject";
@@ -66,7 +67,7 @@ export function desktopPaletteItems({
     const shortcut =
       sequence?.[0] === DESKTOP_WORKSPACE_PREFIX && sequence.length > 1
         ? desktopLeaderLabel(sequence.slice(1).join(""))
-        : command.shortcut;
+        : desktopCommandShortcut(command);
     items.push({
       kind: "command",
       available: command.when?.() !== false,

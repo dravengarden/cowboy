@@ -1,0 +1,506 @@
+import { CssBaseline } from "@mui/material";
+import { createRoot } from "react-dom/client";
+import { flushSync } from "react-dom";
+import { BrowserProductTheme } from "../../browserProductTheme";
+import { SurfaceProvider } from "../../surface/SurfaceProfile";
+import { DesktopWorkspaceProvider } from "../DesktopWorkspaceController";
+import { DesktopCommandProvider } from "../commands/DesktopCommandProvider";
+import { DesktopArtifactBrowser } from "../artifacts/DesktopArtifactBrowser";
+import { createNoopServices, ServicesProvider } from "../../services";
+import { getDraft } from "../../draftStore";
+import { annotationKey } from "./annotations";
+import type { SpecFileSnapshot, SpecReviewIndex } from "../../api/specReviewApi";
+import type { TranslationBlock } from "../../api/docTranslationApi";
+import type { ArtifactTreeEntry } from "../../api/artifactBrowserApi";
+
+const SESSION = "fixture-spec-review";
+const DIR = "specs/changes/chg-k9m2p4-reader";
+const PATH = DIR + "/spec.md";
+const META = DIR + "/spec.ts";
+const DIGEST = "sha256:" + "a".repeat(64);
+const NEW_DIGEST = "sha256:" + "b".repeat(64);
+const OID = "c".repeat(40);
+const TEXT = [
+  "# Spec review",
+  "",
+  "The canonical EN passage MUST remain visible.",
+  "",
+  "## Implementation",
+  "",
+  "| Header | Count |",
+  "| --- | --- |",
+  "| First | 1 |",
+  "",
+  "```js",
+  "const opaque = 1;",
+  "```",
+  "",
+  "- Verified-by: `check:structure-check`",
+  "",
+  "Longer content. ".repeat(35),
+  "",
+  "The final English requirement.",
+].join("\n");
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+function check(condition: unknown, message: string): asserts condition {
+  if (!condition) throw new Error(message);
+}
+async function until(condition: () => boolean, message: string) {
+  const start = performance.now();
+  while (!condition()) {
+    if (performance.now() - start > 6000) throw new Error(message);
+    await sleep(25);
+  }
+}
+function button(name: string): HTMLButtonElement {
+  const result = [...document.querySelectorAll<HTMLButtonElement>("button")].find((el) =>
+    el.textContent?.trim().startsWith(name),
+  );
+  check(result, `Missing button: ${name}`);
+  return result;
+}
+function press(key: string, init: KeyboardEventInit = {}) {
+  const event = new KeyboardEvent("keydown", {
+    key,
+    code: /^[a-z]$/i.test(key)
+      ? `Key${key.toUpperCase()}`
+      : key === "["
+        ? "BracketLeft"
+        : key === "]"
+          ? "BracketRight"
+          : key === " "
+            ? "Space"
+            : key,
+    shiftKey: /^[A-Z]$/.test(key),
+    bubbles: true,
+    cancelable: true,
+    ...init,
+  });
+  flushSync(() => (document.activeElement ?? document.body).dispatchEvent(event));
+  return event.defaultPrevented;
+}
+const entry = (path: string): ArtifactTreeEntry => ({
+  path,
+  name: path.split("/").at(-1)!,
+  kind: "file",
+  size: null,
+  mtime_ms: null,
+  mime_hint: null,
+});
+function fixtureTransport() {
+  let digest = DIGEST;
+  let text = TEXT;
+  let pinned: string | null = "chg-k9m2p4";
+  let amended = false;
+  let closed = false;
+  let blobReads = 0;
+  const batches: TranslationBlock[][] = [];
+  let failure = true;
+  let unverified = true;
+  let pending: (() => void) | undefined;
+  let hold = false;
+  function index(): SpecReviewIndex {
+    const change = {
+      id: "chg-k9m2p4",
+      title: "Reader",
+      kind: "feature",
+      areas: ["ui"],
+      targets: ["specs/ui/reader.md"],
+      dir: DIR,
+      path: PATH,
+      state: amended ? ("Amended" as const) : ("Draft" as const),
+      digest,
+      touched: true,
+    };
+    return {
+      available: true,
+      vasco_version: "1",
+      diagnostic: null,
+      pinned_spec_id: pinned,
+      active_spec_id: pinned ?? change.id,
+      active_changes: closed ? [] : [change],
+      worktree_changes: closed ? [] : [change],
+      living_specs: [{ path: "specs/ui/reader.md", title: "Living reader", areas: ["ui"] }],
+      closed_snapshot: closed
+        ? { chg_id: change.id, commit_sha: OID, spec_md: text, spec_ts: "export default {}" }
+        : null,
+    };
+  }
+  const transport: typeof fetch = async (input, init) => {
+    const url = new URL(String(input), location.origin);
+    if (url.pathname.endsWith("/specs/pin")) {
+      pinned = JSON.parse(String(init?.body)).active_spec_id;
+      return Response.json({ active_spec_id: pinned, pinned_spec_id: pinned });
+    }
+    if (url.pathname.endsWith("/specs")) return Response.json(index());
+    if (url.pathname.endsWith("/specs/file")) {
+      const path = url.searchParams.get("path")!;
+      const snapshot: SpecFileSnapshot = {
+        path,
+        text: path === META ? "export default { title: 'Reader' }" : text,
+        digest,
+        blob_oid: OID,
+        truncated: false,
+        spec_meta: {
+          id: "chg-k9m2p4",
+          title: "Reader",
+          kind: "feature",
+          areas: ["ui"],
+          targets: ["specs/ui/reader.md"],
+          refs: ["columbus:chg-123456"],
+        },
+        derived_state: amended ? "Amended" : "Draft",
+        approved_blob: amended ? OID : null,
+      };
+      return Response.json(snapshot);
+    }
+    if (url.pathname.includes("/specs/blob/")) {
+      blobReads++;
+      return Response.json({ text: "# Last approved", oid: OID, truncated: false });
+    }
+    if (url.pathname.endsWith("/artifacts/tree"))
+      return Response.json({
+        root: url.searchParams.get("root"),
+        entries: closed ? [] : [entry(PATH), entry(META)],
+        truncated: false,
+        total_count: 2,
+      });
+    if (url.pathname.endsWith("/doc-translation/blocks")) {
+      const { blocks } = JSON.parse(String(init?.body)) as { blocks: TranslationBlock[] };
+      batches.push(blocks);
+      if (hold) {
+        await new Promise<void>((resolve) => {
+          pending = resolve;
+        });
+        hold = false;
+      } else await sleep(25);
+      return Response.json({
+        provider_model: "fixture/translator",
+        results: blocks.map((block) => {
+          const failed = failure && block.en_markdown.includes("canonical EN passage");
+          if (failed) failure = false;
+          const unver = unverified && block.en_markdown.includes("## Implementation");
+          if (unver) unverified = false;
+          return {
+            id: block.id,
+            block_hash: block.block_hash,
+            status: failed ? "failed" : unver ? "unverified" : "verified",
+            translated_md: failed
+              ? undefined
+              : "中文翻译 " +
+                block.en_markdown +
+                (block.en_markdown === "# Spec review" ? " 较长的中文内容".repeat(90) : ""),
+          };
+        }),
+      });
+    }
+    return Response.json({ error: "Fixture route not available" }, { status: 404 });
+  };
+  return {
+    transport,
+    batches,
+    blobReads: () => blobReads,
+    pinned: () => pinned,
+    hold: () => {
+      hold = true;
+    },
+    waiting: () => pending !== undefined,
+    release: () => {
+      pending?.();
+      pending = undefined;
+    },
+    amend: () => {
+      amended = true;
+      digest = NEW_DIGEST;
+      text = TEXT.replace("remain visible", "remain clearly visible");
+    },
+    close: () => {
+      closed = true;
+    },
+  };
+}
+
+function focusDoc() {
+  const doc = document.querySelector<HTMLElement>("[data-ui-doc-review]");
+  check(doc, "Doc reader missing");
+  doc.focus({ preventScroll: true });
+  return doc;
+}
+const mode = () =>
+  document.querySelector("[data-ui-doc-review]")?.getAttribute("data-doc-reading-mode");
+const row = (index: number) =>
+  document.querySelector<HTMLElement>(`[data-doc-block-index="${index}"]`)!;
+function firstVisible(scroller: HTMLElement) {
+  const top = scroller.getBoundingClientRect().top;
+  return [...scroller.querySelectorAll<HTMLElement>("[data-doc-block-index]")].find(
+    (el) => el.getBoundingClientRect().bottom > top,
+  );
+}
+const approve = () => button("Approve");
+
+async function checkReader(transport: ReturnType<typeof fixtureTransport>, host: HTMLElement) {
+  await until(() => Boolean(row(0) && row(4)), "Active spec did not open");
+  focusDoc();
+  await sleep(100);
+  check(mode() === "en" && transport.batches.length === 0, "EN must not translate");
+  check(
+    document.querySelectorAll("[data-doc-block-kind=code]").length === 1,
+    "Code must render once",
+  );
+  check(press("]") && press("]"), "Heading sequence unhandled");
+  check(row(2).dataset.docCurrent === "true", "]] did not move to the next heading");
+  press("[");
+  press("[");
+  check(row(0).dataset.docCurrent === "true", "[[ did not move to the previous heading");
+  check(!press("t", { isComposing: true }) && mode() === "en", "IME must retain t");
+
+  transport.hold();
+  press("t");
+  await until(
+    () => transport.waiting() && mode() === "bilingual",
+    "Visible translation did not dispatch",
+  );
+  const scroller = document.querySelector<HTMLElement>(
+    "[data-ui-doc-review] [data-cockpit-reader-scroll]",
+  )!;
+  await until(
+    () =>
+      getComputedStyle(
+        row(0).querySelector<HTMLElement>("[data-doc-pair]")!,
+      ).gridTemplateColumns.split(" ").length === 2,
+    "Wide comparison not paired",
+  );
+  // A pending above-viewport translation changes row height after scrolling.
+  scroller.scrollTop = row(2).offsetTop - row(0).offsetTop;
+  await sleep(100);
+  const anchor = firstVisible(scroller);
+  check(anchor, "No scroll anchor");
+  const top = anchor.getBoundingClientRect().top;
+  transport.release();
+  await until(
+    () => document.body.textContent?.includes("fixture/translator") ?? false,
+    "Translation did not hydrate",
+  );
+  await sleep(80);
+  check(
+    Math.abs(anchor.getBoundingClientRect().top - top) < 5,
+    "Hydration moved the reading anchor",
+  );
+  check(
+    transport.batches.flat().every((b) => !b.en_markdown.includes("const opaque")),
+    "Opaque code was translated",
+  );
+
+  host.style.width = "680px";
+  await until(
+    () =>
+      getComputedStyle(
+        row(0).querySelector<HTMLElement>("[data-doc-pair]")!,
+      ).gridTemplateColumns.split(" ").length === 1,
+    "Narrow comparison not interleaved",
+  );
+  check(row(3).querySelectorAll("table").length === 1, "GFM table was detached");
+  check(
+    row(3).querySelectorAll("thead tr").length === 2,
+    "Narrow table headers are not aligned/interleaved",
+  );
+  focusDoc();
+  press("T");
+  check(mode() === "en", "T did not restore English");
+  press("T");
+  check(mode() === "bilingual", "T lost preferred translated mode");
+  press("t");
+  check(mode() === "zh" && approve().disabled, "ZH with failed/pending blocks must not approve");
+  press("g");
+  press("g");
+  press("j");
+  press("R");
+  await until(
+    () => !row(1).textContent?.includes("Translation failed"),
+    "R did not retry the failed block",
+  );
+  press("j");
+  await until(
+    () => row(2).textContent?.includes("Unverified") ?? false,
+    "Unverified status not shown",
+  );
+  const inspect = [...row(2).querySelectorAll<HTMLButtonElement>("button")].find(
+    (el) => el.textContent?.trim() === "EN",
+  );
+  check(inspect, "Unverified translation has no English inspect toggle");
+  inspect.click();
+  check(row(2).textContent?.includes("Implementation"), "Canonical English inspect missing");
+  focusDoc();
+  press("R");
+  await until(() => !row(2).textContent?.includes("Unverified"), "Unverified retry failed");
+  // Walk the full document to hydrate offscreen blocks and all table rows.
+  for (let i = 0; i < 9; i++) {
+    press("j");
+    await sleep(90);
+  }
+  await until(() => !approve().disabled, "Verified ZH review did not enable approval");
+  press("Enter", { ctrlKey: true, shiftKey: true });
+  check(
+    getDraft(SESSION).text.includes(`--digest=${DIGEST}`) &&
+      getDraft(SESSION).text.includes("verified Chinese machine translation"),
+    "Approval did not stage the pinned digest",
+  );
+  return [
+    "EN zero calls and opaque source once",
+    "wide/narrow synchronized rows and table",
+    "scroll anchoring and viewport dispatch",
+    "case-sensitive Vim, retry and verified ZH approval",
+  ];
+}
+
+async function checkSnapshot(transport: ReturnType<typeof fixtureTransport>) {
+  focusDoc();
+  press("g");
+  press("g");
+  press("j");
+  press("c");
+  await until(() => Boolean(document.querySelector("textarea")), "Comment editor missing");
+  const field = document.querySelector<HTMLTextAreaElement>("textarea")!;
+  const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+  flushSync(() => {
+    setter.call(field, "请澄清");
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  button("Add").click();
+  await until(
+    () => Boolean(localStorage.getItem(annotationKey(SESSION, PATH))?.includes("请澄清")),
+    "Note not persisted",
+  );
+  check(
+    localStorage.getItem(annotationKey(SESSION, PATH))?.includes("canonical EN passage"),
+    "Note lost canonical EN quote",
+  );
+
+  transport.amend();
+  button("Refresh").click();
+  await until(
+    () => document.body.textContent?.includes("Spec changed on disk") ?? false,
+    "Stale spec banner missing",
+  );
+  check(
+    approve().disabled && row(1).textContent?.includes("remain visible"),
+    "Poll replaced reviewed text or allowed stale approval",
+  );
+  focusDoc();
+  press("D");
+  await until(
+    () =>
+      transport.blobReads() > 0 && Boolean(document.body.textContent?.includes("Approved blob")),
+    "D did not load approved blob",
+  );
+  button("Review latest").click();
+  await until(
+    () => Boolean(row(1)?.textContent?.includes("clearly visible")),
+    "Explicit reload did not replace reviewed snapshot",
+  );
+  check(document.body.textContent?.includes("请澄清"), "Note disappeared across revisions");
+
+  focusDoc();
+  press(" ");
+  press("F");
+  await until(
+    () => document.activeElement?.closest('[aria-label="Artifact files"]') !== null,
+    "Unified switcher did not focus files",
+  );
+  const option = [...document.querySelectorAll<HTMLElement>("[data-artifact-file-option]")].find(
+    (el) => el.textContent?.includes("spec.ts"),
+  );
+  check(option, "Metadata entry missing");
+  option.click();
+  await until(
+    () =>
+      Boolean(
+        document.body.textContent?.includes("Areas") &&
+          document.body.textContent?.includes("Amended"),
+      ),
+    "Spec metadata card missing",
+  );
+  const preview = document.querySelector<HTMLElement>('[aria-label="Artifact preview"]')!;
+  preview.focus();
+  press("r");
+  await until(
+    () => document.body.textContent?.includes("export default") ?? false,
+    "r did not toggle raw metadata",
+  );
+  button("Unpin spec").click();
+  await until(() => transport.pinned() === null, "Unpin did not reach Controller");
+  await until(
+    () =>
+      Boolean(
+        [...document.querySelectorAll("button")].find((el) =>
+          el.textContent?.trim().startsWith("Pin spec"),
+        ),
+      ),
+    "Pin receipt not reflected in switcher",
+  );
+  button("Pin spec").click();
+  await until(() => transport.pinned() === "chg-k9m2p4", "Pin did not reach Controller");
+  transport.close();
+  button("Refresh").click();
+  await until(
+    () => Boolean(document.body.textContent?.includes("Closed")),
+    "Closed snapshot absent from index",
+  );
+  preview.focus();
+  press(" ");
+  press("F");
+  await until(
+    () => document.activeElement?.closest('[aria-label="Artifact files"]') !== null,
+    "Closed spec picker did not open",
+  );
+  const closed = [...document.querySelectorAll<HTMLElement>("[data-artifact-file-option]")].find(
+    (el) => el.textContent?.includes("Closed"),
+  );
+  check(closed, "Closed spec entry unavailable");
+  closed.click();
+  await until(
+    () => Boolean(document.body.textContent?.includes("Closed in")),
+    "Closed archived snapshot banner missing",
+  );
+  check(approve().disabled, "Closed snapshot must not approve");
+  return [
+    "persistent canonical annotations",
+    "stale approval guard and approved-blob diff",
+    "unified switcher, metadata, persisted pin and closed snapshot",
+  ];
+}
+
+export async function runSpecReviewBrowserConformance() {
+  const original = globalThis.fetch;
+  const transport = fixtureTransport();
+  globalThis.fetch = transport.transport;
+  const host = document.createElement("div");
+  host.style.cssText = "display:flex;width:1340px;height:650px;min-height:0";
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    flushSync(() =>
+      root.render(
+        <SurfaceProvider>
+          <BrowserProductTheme>
+            <CssBaseline />
+            <ServicesProvider services={createNoopServices()}>
+              <DesktopWorkspaceProvider>
+                <DesktopCommandProvider>
+                  <DesktopArtifactBrowser sessionId={SESSION} root="" focused />
+                </DesktopCommandProvider>
+              </DesktopWorkspaceProvider>
+            </ServicesProvider>
+          </BrowserProductTheme>
+        </SurfaceProvider>,
+      ),
+    );
+    return [...(await checkReader(transport, host)), ...(await checkSnapshot(transport))];
+  } finally {
+    transport.release();
+    flushSync(() => root.unmount());
+    host.remove();
+    globalThis.fetch = original;
+  }
+}

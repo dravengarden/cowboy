@@ -53,6 +53,7 @@ import {
   regionMotionAllowed,
 } from "./desktopCommandHelpers";
 import { dispatchDesktopCommandPostIme } from "./desktopLeaderKeydown";
+import { createScopedVimDispatcher, installVimSequenceReset } from "./scopedVimCommands";
 import {
   codeMirrorOwnsPrintableKey,
   remoteViewerOwnsKey,
@@ -153,6 +154,26 @@ function leaderSpaceKeyUpHandler(
   };
 }
 
+function bindCommandKeyEvents(
+  onKeyDown: (event: KeyboardEvent) => void,
+  onKeyUp: (event: KeyboardEvent) => void,
+  clearVim: () => void,
+  itemChord: React.MutableRefObject<number | null>,
+) {
+  globalThis.addEventListener("keydown", onKeyDown, true);
+  globalThis.addEventListener("keyup", onKeyUp, true);
+  const resetVim = installVimSequenceReset(clearVim);
+  return () => {
+    globalThis.removeEventListener("keydown", onKeyDown, true);
+    globalThis.removeEventListener("keyup", onKeyUp, true);
+    resetVim();
+    if (itemChord.current !== null) {
+      globalThis.clearTimeout(itemChord.current);
+      itemChord.current = null;
+    }
+  };
+}
+
 function useDesktopCommandKeydownBridge(args: DesktopCommandKeydownBridgeArgs): void {
   const {
     workspaceRef,
@@ -164,9 +185,13 @@ function useDesktopCommandKeydownBridge(args: DesktopCommandKeydownBridgeArgs): 
     handlersRef,
   } = args;
   useEffect(() => {
+    const vim = createScopedVimDispatcher();
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (remoteViewerOwnsKey(event)) return;
-      if (event.defaultPrevented) return;
+      if (event.ctrlKey || event.metaKey || event.altKey) vim.clear();
+      if (remoteViewerOwnsKey(event) || event.defaultPrevented) {
+        vim.clear();
+        return;
+      }
       const workspace = workspaceRef.current;
       const { clearPendingJumpChord, clearWorkspaceCommand } = handlersRef.current;
       const { eventElement, normalCommandSink, vimSinkRegionFocused, textEditorOwnsKey } =
@@ -178,6 +203,7 @@ function useDesktopCommandKeydownBridge(args: DesktopCommandKeydownBridgeArgs): 
       // Locking the editor for an armed leader makes it a command surface.
       // It never overrides the classifier once the input method owns a key.
       if (desktopImeOwnsKey(event)) {
+        vim.clear();
         if (
           desktopShouldBlockStaleVimSink({
             targetIsVimSink: normalCommandSink,
@@ -204,6 +230,7 @@ function useDesktopCommandKeydownBridge(args: DesktopCommandKeydownBridgeArgs): 
       const layers = exclusiveLayers();
       const top = layers.at(-1);
       const overlayOwnsKeys = top !== undefined;
+      if (overlayOwnsKeys || textEditorOwnsKey || workspace.mode !== "normal" || workspace.selectedSplitter !== null) vim.clear();
       // Browser/OS chords are never translated into modal motions or label
       // continuations. Only registered matching workspace semantics (Save,
       // Reload etc.) may take one, and never behind a layer.
@@ -276,6 +303,7 @@ function useDesktopCommandKeydownBridge(args: DesktopCommandKeydownBridgeArgs): 
       dispatchDesktopCommandPostIme({
         ...args,
         ...handlersRef.current,
+        vim,
         event,
         workspace,
         normalCommandSink,
@@ -284,17 +312,7 @@ function useDesktopCommandKeydownBridge(args: DesktopCommandKeydownBridgeArgs): 
         overlayOwnsKeys,
       });
     };
-    const onKeyUp = leaderSpaceKeyUpHandler(swallowSpaceKeyUp);
-    globalThis.addEventListener("keydown", onKeyDown, true);
-    globalThis.addEventListener("keyup", onKeyUp, true);
-    return () => {
-      globalThis.removeEventListener("keydown", onKeyDown, true);
-      globalThis.removeEventListener("keyup", onKeyUp, true);
-      if (itemChord.current !== null) {
-        globalThis.clearTimeout(itemChord.current);
-        itemChord.current = null;
-      }
-    };
+    return bindCommandKeyEvents(onKeyDown, leaderSpaceKeyUpHandler(swallowSpaceKeyUp), vim.clear, itemChord);
   }, []);
 }
 

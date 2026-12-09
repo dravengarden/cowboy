@@ -1,17 +1,13 @@
 import { Box, Stack } from "@mui/material";
 import { Action, Notice, Text, uiSize } from "../../ui";
 import { DesktopArtifactBrowser } from "../artifacts";
-import { ArtifactViewer } from "../artifacts/ArtifactViewers";
-import { artifactRevision, textRevision } from "../artifacts/artifactModel";
+import { WorkspaceArtifactReader } from "../artifacts/WorkspaceArtifactReader";
+import { textRevision } from "../artifacts/artifactModel";
 import { DesktopDocReview } from "../docReview";
-import {
-  useDraftDocument,
-  usePlanSurface,
-  useStageDocumentFile,
-  useStageMessageDoc,
-} from "./useStageSurfaces";
+import { useDraftDocument, usePlanSurface, useStageMessageDoc } from "./useStageSurfaces";
 import { useDesktopStage } from "./stageContext";
 import { useState } from "react";
+import { useServices } from "../../services";
 
 interface ArtifactPaneProps {
   sessionId: string;
@@ -41,6 +37,7 @@ export function StageArtifactPane(props: ArtifactPaneProps) {
         key={`${props.sessionId}:${props.root}`}
         sessionId={props.sessionId}
         path={props.root}
+        paneId={props.paneId}
         focused={focused}
       />
     );
@@ -136,33 +133,30 @@ function StageDocumentFile({
   sessionId,
   path,
   focused,
+  paneId,
 }: {
   sessionId: string;
   path: string;
   focused: boolean;
+  paneId: ArtifactPaneProps["paneId"];
 }) {
-  const result = useStageDocumentFile(sessionId, path);
-  const file = result?.value;
-  if (result?.error) return <Notice tone="error">{result.error}</Notice>;
-  if (!file) return <Text tone="muted">Loading document…</Text>;
-  if (file.encoding !== "utf8")
-    return (
-      <Box data-cockpit-reader-scroll sx={{ flex: 1, minHeight: 0, overflow: "auto" }}>
-        <ArtifactViewer file={file} />
-      </Box>
-    );
+  const stage = useDesktopStage();
+  const { clipboard } = useServices();
   return (
-    <Stack sx={{ flex: 1, minWidth: 0, minHeight: 0 }}>
-      {file.truncated && <Notice tone="warning">Preview truncated</Notice>}
-      <DesktopDocReview
-        kind="workspace_file"
-        docPath={`${sessionId}:${file.path}`}
-        revision={artifactRevision(file)}
-        text={file.text}
-        sessionId={sessionId}
-        focused={focused}
-      />
-    </Stack>
+    <WorkspaceArtifactReader
+      sessionId={sessionId}
+      path={path}
+      focused={focused}
+      copy={(text) => {
+        void clipboard.copyText(text);
+      }}
+      onOpenPath={(next) =>
+        stage.showTab(paneId, {
+          id: `doc:${sessionId}:${next}`,
+          surface: { kind: "doc", sessionId, itemId: next },
+        })
+      }
+    />
   );
 }
 

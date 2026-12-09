@@ -4,6 +4,7 @@ export interface RegisteredShortcut {
   id: string;
   shortcut?: string;
   sequence?: readonly string[];
+  vimSequence?: readonly string[];
   contexts?: readonly string[];
   regions?: readonly string[];
   /** Session and Draft pages are never mounted together. */
@@ -77,6 +78,15 @@ function isBareProductLetter(shortcut: string): boolean {
  * global letters need a prefix, overlapping direct chords cannot shadow one
  * another, and a leader continuation runs exactly one command in any scope.
  */
+function overlapsVimPrefix(vim: RegisteredShortcut, direct: RegisteredShortcut): boolean {
+  const key = vim.vimSequence?.[0];
+  if (!key || !direct.shortcut) return false;
+  const stroke = parseShortcut(direct.shortcut);
+  return !stroke.ctrl && !stroke.mod && !stroke.alt &&
+    key.toLowerCase() === stroke.key &&
+    (!stroke.shift || key === key.toUpperCase());
+}
+
 export function shortcutRegistrationConflict(
   command: RegisteredShortcut,
   registered: Iterable<RegisteredShortcut>,
@@ -85,8 +95,27 @@ export function shortcutRegistrationConflict(
     return `${command.shortcut} is a forbidden global bare product letter`;
   }
 
+  if (command.vimSequence && (
+    !command.regions?.length ||
+    !command.regions.every((region) => region === "cockpit.doc" || region === "cockpit.artifact") ||
+    !command.vimSequence.length ||
+    !command.vimSequence.every((key) => /^[a-zA-Z[\]-]$/.test(key))
+  )) {
+    return "Vim sequences require bare, case-sensitive keys in a cockpit review region";
+  }
+
   for (const existing of registered) {
     if (existing.id === command.id) continue;
+    if (scopesOverlap(command, existing) &&
+        (overlapsVimPrefix(command, existing) || overlapsVimPrefix(existing, command))) {
+      return `Vim prefix overlaps ${existing.id}`;
+    }
+    if (command.vimSequence && existing.vimSequence && scopesOverlap(command, existing)) {
+      const length = Math.min(command.vimSequence.length, existing.vimSequence.length);
+      if (command.vimSequence.slice(0, length).every((key, i) => key === existing.vimSequence![i])) {
+        return `Vim sequence ${command.vimSequence.join("")} overlaps ${existing.id}`;
+      }
+    }
     if (
       command.shortcut &&
       existing.shortcut &&

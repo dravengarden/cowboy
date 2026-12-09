@@ -1,8 +1,9 @@
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { isEditableTarget } from "../commands/desktopKeyOwnership";
 import { shortcutKey } from "../commands/imeShortcut";
+import { desktopCompositionActive } from "../commands/keyIntent";
 import { useOptionalDesktopWorkspace } from "../DesktopWorkspaceController";
-import { useReviewCommands } from "../docReview/useReviewCommands";
+import { reviewCommand, reviewLeader } from "../docReview/useReviewCommands";
 import { compileArtifactNotes } from "./artifactModel";
 import { useArtifactBrowserController } from "./useArtifactBrowserController";
 
@@ -12,7 +13,7 @@ export function useArtifactPaneController(sessionId: string, root: string, focus
   const inScope = focused && (!workspace || workspace.focusedRegion === "cockpit.artifact");
   const files = useRef<HTMLDivElement>(null);
   const viewer = useRef<HTMLDivElement>(null);
-  const chord = useRef("");
+  const focusViewer = useRef<string | null>(null);
   const [switcher, setSwitcher] = useState(false);
   const [more, setMore] = useState<HTMLElement | null>(null);
   const moreRef = useRef<HTMLButtonElement>(null);
@@ -20,61 +21,87 @@ export function useArtifactPaneController(sessionId: string, root: string, focus
   const [comment, setComment] = useState<string | null>(null);
   const compiled = compileArtifactNotes(browser.notes);
   const entries = browser.entries.filter((e) =>
-    e.name.toLowerCase().includes(filter.toLowerCase()),
+    `${e.name} ${e.path} ${e.specGroup ?? ""} ${e.specState ?? ""} ${e.specId ?? ""}`
+      .toLowerCase()
+      .includes(filter.toLowerCase()),
   );
-  const file = browser.preview?.value;
+  const preview = browser.preview?.value;
+  const file = preview?.file;
+  const markdown = file?.encoding === "utf8" && /\.md$/i.test(file.name);
+  const included = Object.fromEntries(
+    Object.entries(browser.notes).filter(([path]) => path !== browser.path),
+  );
+  const otherNotes = compileArtifactNotes(included);
   function step(direction: number) {
-    const list = browser.entries.filter((e) => e.kind === "file");
+    const list = browser.localEntries.filter((e) => e.kind === "file");
     const index = list.findIndex((e) => e.path === browser.path);
     const next = list[Math.max(0, Math.min(list.length - 1, index + direction))];
-    if (next) browser.selectFile(next.path);
+    if (next) {
+      focusViewer.current = next.path;
+      browser.selectFile(next.path);
+    }
   }
   const reveal = () => {
     setSwitcher(true);
+    focusViewer.current = null;
     requestAnimationFrame(() => files.current?.focus());
   };
-  const closeFiles = () => {
+  const closeFiles = (nextPath = browser.path) => {
     setSwitcher(false);
-    requestAnimationFrame(() => viewer.current?.focus());
+    focusViewer.current = nextPath;
+    requestAnimationFrame(() => {
+      const owner =
+        viewer.current?.querySelector<HTMLElement>("[data-desktop-focus-default]") ??
+        viewer.current;
+      owner?.focus();
+      if (file?.path === nextPath) focusViewer.current = null;
+    });
   };
-  const stage = () => browser.target.stage(compiled);
+  useLayoutEffect(() => {
+    if (!focused || !file || focusViewer.current !== file.path) return;
+    const owner =
+      viewer.current?.querySelector<HTMLElement>("[data-desktop-focus-default]") ?? viewer.current;
+    owner?.focus({ preventScroll: true });
+    focusViewer.current = null;
+  }, [file, focused]);
+  const stage = () => {
+    if (!desktopCompositionActive()) browser.target.stage(compiled);
+  };
   const copy = () => {
     if (compiled) browser.target.copy(compiled);
   };
-  useReviewCommands("cockpit.artifact", { files: reveal, copy }, focused);
   function onKeyDown(e: React.KeyboardEvent) {
     const key = shortcutKey(e.nativeEvent);
-    // The search and comment fields have their own shortcut scope.
-    if (key === null || e.defaultPrevented || isEditableTarget(e.target)) return;
-    if ((e.metaKey || e.ctrlKey) && !e.altKey && key === "Enter") {
-      e.preventDefault();
-      e.stopPropagation();
-      stage();
+    // Existing pane Tab navigation; text editors and IME retain their keys.
+    if (
+      key === null ||
+      e.defaultPrevented ||
+      isEditableTarget(e.target) ||
+      e.metaKey ||
+      e.ctrlKey ||
+      e.altKey
+    )
       return;
-    }
-    if (e.metaKey || e.ctrlKey || e.altKey) return;
-    const inFiles = files.current?.contains(e.target as Node);
     if (key === "Tab") {
-      if (inFiles) closeFiles();
+      if (files.current?.contains(e.target as Node)) closeFiles();
       else reveal();
-    } else if (key === "[") chord.current = "[";
-    else if (key === "]") chord.current = "]";
-    else if (key === "f" && chord.current) {
-      step(chord.current === "[" ? -1 : 1);
-      chord.current = "";
-    } else if (key === "-") reveal();
-    else if (key === "m" && inFiles) setMore(moreRef.current);
-    else if (key === "c" && !inFiles && file) setComment("");
-    else if (key === "j" && inFiles) step(1);
-    else if (key === "k" && inFiles) step(-1);
-    else if (key === "Escape" && switcher) closeFiles();
-    else {
-      chord.current = "";
-      return;
-    }
+    } else if (key === "Escape" && switcher) closeFiles();
+    else return;
     e.preventDefault();
     e.stopPropagation();
   }
+  const commands = artifactPaneCommands({
+    reveal,
+    step,
+    more: () => setMore(moreRef.current),
+    comment: () => setComment(""),
+    copy,
+    stage,
+    canComment: Boolean(file && !markdown),
+    canCopy: Boolean(compiled),
+    canStage: Boolean(compiled && browser.target.target && comment === null),
+    commenting: comment !== null,
+  });
   return {
     browser,
     inScope,
@@ -93,26 +120,87 @@ export function useArtifactPaneController(sessionId: string, root: string, focus
     compiled,
     entries,
     file,
+    preview,
+    markdown,
+    otherNotes,
     onKeyDown,
     stage,
     copy,
+    commands,
+    openPath: (path: string) => {
+      browser.selectFile(path);
+      closeFiles(path);
+    },
     select: (entry: (typeof entries)[number]) => {
       if (entry.kind === "dir") {
         setFilter("");
         browser.selectDirectory(entry.path);
       } else {
         browser.selectFile(entry.path);
-        closeFiles();
+        closeFiles(entry.path);
       }
     },
     addNote: () => {
-      if (comment === null) return;
-      browser.addNote(
-        file?.name ?? "",
-        file?.encoding === "utf8" ? file.text.slice(0, 1000) : (file?.name ?? ""),
-        comment,
-      );
+      if (comment === null || desktopCompositionActive()) return;
+      void browser.addNote(preview, comment);
       setComment(null);
     },
   };
+}
+
+function artifactPaneCommands(a: {
+  reveal: () => void;
+  step: (direction: number) => void;
+  more: () => void;
+  comment: () => void;
+  copy: () => void;
+  stage: () => void;
+  canComment: boolean;
+  canCopy: boolean;
+  canStage: boolean;
+  commenting: boolean;
+}) {
+  const both = (
+    id: string,
+    title: string,
+    binding: Parameters<typeof reviewCommand>[3],
+    run: () => void,
+  ) => ({
+    ...reviewCommand("cockpit.artifact", id, title, binding, run),
+    regions: ["cockpit.artifact", "cockpit.doc"],
+  });
+  return [
+    both("files", "Switch spec or artifact file", reviewLeader("F"), a.reveal),
+    both("previousFile", "Previous artifact file", { vimSequence: ["[", "f"] }, () => a.step(-1)),
+    both("nextFile", "Next artifact file", { vimSequence: ["]", "f"] }, () => a.step(1)),
+    both("revealFiles", "Reveal artifact files", { vimSequence: ["-"] }, a.reveal),
+    reviewCommand("cockpit.artifact", "more", "Artifact actions", { vimSequence: ["m"] }, a.more),
+    reviewCommand(
+      "cockpit.artifact",
+      "comment",
+      "Annotate artifact file",
+      { vimSequence: ["c"] },
+      a.comment,
+      () => a.canComment,
+    ),
+    reviewCommand(
+      "cockpit.artifact",
+      "copyNotes",
+      "Copy artifact notes",
+      reviewLeader("Y"),
+      a.copy,
+      () => a.canCopy,
+    ),
+    {
+      ...reviewCommand(
+        "cockpit.artifact",
+        "stageNotes",
+        "Stage artifact notes",
+        { shortcut: "Mod+Enter" },
+        a.stage,
+        () => a.canStage,
+      ),
+      consumeWhenDisabled: !a.commenting,
+    },
+  ];
 }
