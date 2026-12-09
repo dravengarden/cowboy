@@ -1,4 +1,4 @@
-import { useCallback, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 import {
   createPinnedDoc,
   fetchPinnedDocs,
@@ -131,6 +131,26 @@ export function usePinnedDocLibraryReady() {
 
 export function useSessionPinnedDocs(id?: string | null) {
   return useResource(id ? sessionResource(id) : undefined, EMPTY_SESSION_PINS);
+}
+
+/** A root work strip can retain reviews from several folded conversations.
+ * Observe only the owners of its open pins, with shared resource polling. */
+export function useSessionPinnedDocLists(ids: readonly string[]) {
+  const key = JSON.stringify([...new Set(ids)].sort());
+  const resources = useMemo(() => (JSON.parse(key) as string[]).map(sessionResource), [key]);
+  const subscribe = useCallback((listener: Listener) => {
+    const releases = resources.map((entry) => observe(entry, listener));
+    return () => releases.forEach((release) => release());
+  }, [resources]);
+  const get = useMemo(() => {
+    let values = resources.map((entry) => entry.value);
+    return () => {
+      if (resources.some((entry, index) => entry.value !== values[index]))
+        values = resources.map((entry) => entry.value);
+      return values;
+    };
+  }, [resources]);
+  return useSyncExternalStore(subscribe, get, get);
 }
 
 export function knownPinnedDoc(id: string): SessionPinnedDoc | undefined {

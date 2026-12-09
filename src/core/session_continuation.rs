@@ -94,17 +94,26 @@ impl Hub {
         setting_value: serde_json::Value,
         mut guard: HandoffCancelGuard,
     ) {
-        {
-            let mut settings = self.inner.settings.lock();
-            settings.insert(setting_key, setting_value);
-            settings.remove(&format!(
-                "{}{session_id}",
-                settings_keys::SESSION_CONTINUED_FROM_PREFIX
-            ));
-        }
         self.remove_auth_parent(session_id);
         let snapshot = {
             let mut sessions = self.inner.sessions.lock();
+            let before = super::session_parent::sidebar_roots(&sessions);
+            {
+                let mut settings = self.inner.settings.lock();
+                settings.insert(setting_key, setting_value);
+                settings.remove(&format!(
+                    "{}{session_id}",
+                    settings_keys::SESSION_CONTINUED_FROM_PREFIX
+                ));
+            }
+            // The destination could have been deleted after SQL committed
+            // cancellation but before this in-memory projection was reached.
+            let forgot_purged = self
+                .inner
+                .purged_sidebar_continuations
+                .lock()
+                .remove(session_id)
+                .is_some();
             let mut claims = self.inner.notice_claims.lock();
             let result = if let Some(s) = sessions.get_mut(session_id) {
                 if let Some(pos) = s.queue.iter().position(|m| m.cmid.as_deref() == Some(cmid)) {
@@ -125,13 +134,14 @@ impl Hub {
                 None
             };
             guard.released = true;
+            drop(claims);
+            if forgot_purged || result.as_ref().is_some_and(|(_, _, cleared)| *cleared) {
+                self.reproject_sidebar_parents(&mut sessions, before, Some(session_id));
+            }
             result
         };
-        if let Some((queue, drafts, cleared_continued)) = snapshot {
+        if let Some((queue, drafts, _)) = snapshot {
             self.broadcast_pending_snapshot(session_id, &queue, &drafts);
-            if cleared_continued {
-                self.broadcast_session(session_id);
-            }
         }
         self.try_drain(session_id);
     }
@@ -510,6 +520,7 @@ impl Hub {
             {
                 if cancelled {
                     self.set_setting(key(&meta.id), serde_json::Value::Null);
+                    self.set_continued_from(&meta.id, None);
                 } else {
                     self.set_continued_from(&meta.id, Some(source));
                 }
@@ -518,6 +529,7 @@ impl Hub {
                 self.project_handoff_resumed(&meta.id, true);
             }
         }
+        self.restore_sidebar_parents(&[]);
     }
 
     /// Keep working in a handed-off source beside its continuation, or (on a

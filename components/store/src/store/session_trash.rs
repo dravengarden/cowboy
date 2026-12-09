@@ -1,5 +1,7 @@
+use crate::model::settings_keys::SESSION_TRASHED_WITH_PREFIX;
 use crate::store::observed_sql as sql;
 use anyhow::Result;
+use std::collections::HashMap;
 
 use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
 
@@ -32,6 +34,14 @@ impl StartupFailureTrashCheck {
     }
 }
 
+/// Which part of the atomic idle-only Trash transaction refused the move.
+#[derive(Debug, PartialEq, Eq)]
+pub enum TrashIdleResult {
+    Moved,
+    SessionRefused(String),
+    FolderChanged,
+}
+
 impl Store {
     /// Commit the entire reversible move with the same session locks that
     /// protect durable task admission.
@@ -54,16 +64,55 @@ impl Store {
         now: i64,
         startup_failure: Option<&StartupFailureTrashCheck>,
     ) -> Result<bool> {
+        Ok(self
+            .trash_idle_sessions_with_cascade(sessions, folders, pins, now, startup_failure, &[])
+            .await?
+            == TrashIdleResult::Moved)
+    }
+
+    pub async fn trash_idle_sessions_with_cascade(
+        &self,
+        sessions: &[String],
+        folders: &[String],
+        pins: &[(String, Option<String>)],
+        now: i64,
+        startup_failure: Option<&StartupFailureTrashCheck>,
+        cascade: &[(String, String)],
+    ) -> Result<TrashIdleResult> {
         let mut sessions = sessions.to_vec();
         sessions.sort_unstable();
         sessions.dedup();
         match &self.backend {
             StorageBackend::Postgres(db) => {
-                db.trash_idle_sessions(&sessions, folders, pins, now, startup_failure)
+                db.trash_idle_sessions(&sessions, folders, pins, now, startup_failure, cascade)
                     .await
             }
             StorageBackend::Sqlite(db) => {
-                db.trash_idle_sessions(&sessions, folders, pins, now, startup_failure)
+                db.trash_idle_sessions(&sessions, folders, pins, now, startup_failure, cascade)
+                    .await
+            }
+        }
+    }
+
+    /// Record a whole Trash/restore batch and its membership in one SQL
+    /// transaction. Restore removes membership even when only a child is
+    /// restored, so later purge of the original root cannot reach it.
+    pub async fn set_sessions_trashed_with_cascade(
+        &self,
+        sessions: &[String],
+        trashed_at_ms: Option<i64>,
+        cascade: &[(String, String)],
+    ) -> Result<()> {
+        let mut sessions = sessions.to_vec();
+        sessions.sort_unstable();
+        sessions.dedup();
+        match &self.backend {
+            StorageBackend::Postgres(db) => {
+                db.set_sessions_trashed(&sessions, trashed_at_ms, cascade)
+                    .await
+            }
+            StorageBackend::Sqlite(db) => {
+                db.set_sessions_trashed(&sessions, trashed_at_ms, cascade)
                     .await
             }
         }
@@ -71,25 +120,26 @@ impl Store {
 }
 
 macro_rules! queries {
-    ($backend:ty, $begin:literal, $for_update:literal, $deleted:literal, $updated:literal) => {
+    ($backend:ty, $database:ty, $begin:literal, $for_update:literal, $deleted:literal, $updated:literal, $time_column:literal, $time:literal) => {
         impl $backend {
             async fn trash_idle_sessions(
                 &self, sessions: &[String], folders: &[String], pins: &[(String, Option<String>)], now: i64,
                 startup_failure: Option<&StartupFailureTrashCheck>,
-            ) -> Result<bool> {
+                cascade: &[(String, String)],
+            ) -> Result<TrashIdleResult> {
                 let mut tx = sql::begin_with(&self.pool, $begin).await?;
                 for id in sessions {
                     let found: Option<String> = sql::query_scalar(concat!(
                         "SELECT id FROM sessions WHERE id = $1 AND trashed_at_ms IS NULL AND ",
                         $deleted, " IS NULL", $for_update,
                     )).bind(id).fetch_optional(&mut *tx).await?;
-                    if found.is_none() { return Ok(false); }
+                    if found.is_none() { return Ok(TrashIdleResult::SessionRefused(id.clone())); }
                     if let Some(check) = startup_failure {
                         let (status, next_seq, queue, drafts): (String, i64, serde_json::Value, serde_json::Value) =
                             sql::query_as("SELECT status, next_seq, queue, drafts FROM sessions WHERE id = $1")
                                 .bind(id).fetch_one(&mut *tx).await?;
                         if !check.matches(&status, next_seq, &queue, &drafts) {
-                            return Ok(false);
+                            return Ok(TrashIdleResult::SessionRefused(id.clone()));
                         }
                     }
                 }
@@ -106,13 +156,9 @@ macro_rules! queries {
                          OR EXISTS(SELECT 1 FROM workflows WHERE parent_session_id = $1
                            AND (state IN ('starting','running','cancelling') OR cleanup_state <> 'confirmed'))",
                     ).bind(id).fetch_one(&mut *tx).await?;
-                    if active { return Ok(false); }
+                    if active { return Ok(TrashIdleResult::SessionRefused(id.clone())); }
                 }
-                for id in sessions {
-                    sql::query(concat!(
-                        "UPDATE sessions SET trashed_at_ms = $2, ", $updated, " WHERE id = $1"
-                    )).bind(id).bind(now).execute(&mut *tx).await?;
-                }
+                Self::write_trash_state(&mut tx, sessions, Some(now), cascade).await?;
                 for (id, folder) in pins {
                     sql::query(concat!(
                         "UPDATE sessions SET folder_id = $2, ", $updated, " WHERE id = $1"
@@ -123,25 +169,67 @@ macro_rules! queries {
                         "UPDATE session_folders SET trashed_at_ms = $2, ", $updated,
                         " WHERE id = $1 AND trashed_at_ms IS NULL"
                     )).bind(folder).bind(now).execute(&mut *tx).await?;
-                    if updated.rows_affected() != 1 { return Ok(false); }
+                    if updated.rows_affected() != 1 { return Ok(TrashIdleResult::FolderChanged); }
                 }
                 sql::commit(tx).await?;
-                Ok(true)
+                Ok(TrashIdleResult::Moved)
+            }
+
+            async fn set_sessions_trashed(
+                &self, sessions: &[String], trashed_at_ms: Option<i64>, cascade: &[(String, String)],
+            ) -> Result<()> {
+                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                Self::write_trash_state(&mut tx, sessions, trashed_at_ms, cascade).await?;
+                sql::commit(tx).await?;
+                Ok(())
+            }
+
+            async fn write_trash_state(
+                tx: &mut sqlx::Transaction<'_, $database>, sessions: &[String],
+                trashed_at_ms: Option<i64>, cascade: &[(String, String)],
+            ) -> Result<()> {
+                let memberships: HashMap<_, _> = cascade.iter().map(|(child, root)| (child.as_str(), root)).collect();
+                for id in sessions {
+                    let updated = sql::query(concat!(
+                        "UPDATE sessions SET trashed_at_ms = $2, ", $updated,
+                        " WHERE id = $1 AND ", $deleted, " IS NULL",
+                    )).bind(id).bind(trashed_at_ms).execute(&mut **tx).await?;
+                    let key = format!("{SESSION_TRASHED_WITH_PREFIX}{id}");
+                    if let Some(root) = memberships.get(id.as_str())
+                        && trashed_at_ms.is_some()
+                        && updated.rows_affected() == 1
+                    {
+                        let value = serde_json::json!({"root": root, "trashed_at_ms": trashed_at_ms});
+                        sql::query(concat!(
+                            "INSERT INTO settings(key, value, ", $time_column, ") VALUES ($1, $2, ", $time, ") ",
+                            "ON CONFLICT (key) DO UPDATE SET value = excluded.value, ", $updated,
+                        )).bind(&key).bind(value).execute(&mut **tx).await?;
+                    } else {
+                        sql::query("DELETE FROM settings WHERE key = $1").bind(&key).execute(&mut **tx).await?;
+                    }
+                }
+                Ok(())
             }
         }
     };
 }
 queries!(
     PostgresStorage,
+    sqlx::Postgres,
     "BEGIN",
     " FOR UPDATE",
     "deleted_at",
-    "updated_at = now()"
+    "updated_at = now()",
+    "updated_at",
+    "now()"
 );
 queries!(
     SqliteStorage,
+    sqlx::Sqlite,
     "BEGIN IMMEDIATE",
     "",
     "deleted_at_ms",
-    "updated_at_ms = CAST(unixepoch('subsec') * 1000 AS INTEGER)"
+    "updated_at_ms = CAST(unixepoch('subsec') * 1000 AS INTEGER)",
+    "updated_at_ms",
+    "CAST(unixepoch('subsec') * 1000 AS INTEGER)"
 );

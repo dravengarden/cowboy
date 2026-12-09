@@ -133,6 +133,8 @@ fn session_meta_sidebar_parent_fields_are_optional_on_the_wire() {
     let legacy = serde_json::to_value(&meta).unwrap();
     for field in [
         "parent_session_id",
+        "sidebar_parent_id",
+        "trashed_with",
         "parent_relation",
         "delegation_task_id",
         "startup_failed",
@@ -142,24 +144,32 @@ fn session_meta_sidebar_parent_fields_are_optional_on_the_wire() {
     }
     let restored: crate::model::SessionMeta = serde_json::from_value(legacy).unwrap();
     assert!(restored.parent_session_id.is_none());
+    assert!(restored.sidebar_parent_id.is_none());
+    assert!(restored.trashed_with.is_none());
     assert!(restored.parent_relation.is_none());
     assert!(restored.delegation_task_id.is_none());
     assert!(!restored.startup_failed);
     assert!(!restored.sidebar_detached);
 
     meta.parent_session_id = Some("planner".into());
+    meta.sidebar_parent_id = Some("continuation".into());
+    meta.trashed_with = Some("batch-root".into());
     meta.parent_relation = Some(SessionParentRelation::Delegation);
     meta.delegation_task_id = Some("t1".into());
     meta.sidebar_detached = true;
     meta.forked_from = Some("fork-source".into());
     let wire = serde_json::to_value(meta.clone().for_client()).unwrap();
     assert_eq!(wire["parent_session_id"], "planner");
+    assert_eq!(wire["sidebar_parent_id"], "continuation");
+    assert_eq!(wire["trashed_with"], "batch-root");
     assert_eq!(wire["parent_relation"], "delegation");
     assert_eq!(wire["delegation_task_id"], "t1");
     assert_eq!(wire["sidebar_detached"], true);
     assert_eq!(wire["forked_from"], "fork-source");
     let restored: crate::model::SessionMeta = serde_json::from_value(wire).unwrap();
     assert_eq!(restored.parent_relation, meta.parent_relation);
+    assert_eq!(restored.sidebar_parent_id, meta.sidebar_parent_id);
+    assert_eq!(restored.trashed_with, meta.trashed_with);
     assert!(restored.sidebar_detached);
     meta.forked_from = None;
     meta.status = crate::core::Status::Crashed;
@@ -275,6 +285,8 @@ fn sample_session_meta() -> crate::model::SessionMeta {
         handoff_resumed: false,
         forked_from: None,
         parent_session_id: None,
+        sidebar_parent_id: None,
+        trashed_with: None,
         parent_relation: None,
         delegation_task_id: None,
         startup_failed: false,

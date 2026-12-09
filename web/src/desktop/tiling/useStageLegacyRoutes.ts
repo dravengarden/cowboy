@@ -13,8 +13,9 @@ import {
 } from "../review/desktopWorkView";
 import { MOBILE_OPEN_PRODUCT_EVENT, mobileProductFromEvent } from "../../mobile/appPagerMotion";
 import { useDesktopWorkspace } from "../DesktopWorkspaceController";
+import { useOptionalAgentsGroup } from "./agentsContext";
 import { useDesktopStage } from "./stageContext";
-import { sessionTab } from "./stageModel";
+import { stageSessionTab } from "./stageModel";
 import { useDesktopAttention } from "../attention";
 import { LOCATE_TASK_EVENT, OPEN_TASK_ORIGIN_TOOL_EVENT } from "../../tasks/taskEvents";
 import { toggleTranscriptProjection } from "./useStageSurfaces";
@@ -25,8 +26,9 @@ export function useStageLegacyRoutes() {
   const workspace = useDesktopWorkspace();
   const inspector = useInspectorState();
   const root = stage.root?.id;
-  const stageRef = useRef({ stage, attention, workspace });
-  stageRef.current = { stage, attention, workspace };
+  const agents = useOptionalAgentsGroup();
+  const stageRef = useRef({ stage, attention, workspace, agents });
+  stageRef.current = { stage, attention, workspace, agents };
 
   const showReview = () => {
     const { stage, attention } = stageRef.current;
@@ -42,15 +44,20 @@ export function useStageLegacyRoutes() {
     if (!stage.root) return;
     attention?.cancelAutoReturn();
     const sessionId = id ?? stage.focusedTab?.surface.sessionId ?? stage.root.id;
-    stage.showTab(stage.state.focusedPaneId, sessionTab(sessionId, stage.root.id));
+    const session = stage.sessions.get(sessionId);
+    if (session) stage.showTab(stage.state.focusedPaneId, stageSessionTab(stage.state, session, stage.root.id, stage.parents));
   };
   const showTasks = (parent: string, key: string | null) => {
-    const { stage, attention } = stageRef.current;
+    const { stage, attention, agents } = stageRef.current;
     if (!stage.root || !stage.sessions.has(parent)) return;
     attention?.cancelAutoReturn();
+    // The inspector is the single home for tool-only work. A task selection
+    // is retained in inspectorState, not represented by a second stage tab.
+    const conversation = key && agents?.parentId === parent &&
+      agents.all.some(agent => agent.task?.key === key);
     stage.showTab(stage.state.focusedPaneId, {
-      id: key ? `agents:task:${parent}:${key}` : `tasks:${parent}:all`,
-      surface: { kind: "tasks", itemId: key ?? "all", sessionId: parent },
+      id: conversation ? `agents:task:${parent}:${key}` : `tasks:${parent}:all`,
+      surface: { kind: "tasks", itemId: conversation ? key : "all", sessionId: parent },
     });
   };
   useReviewOpenRequest(root, () => {

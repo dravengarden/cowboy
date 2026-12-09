@@ -1,6 +1,7 @@
 import { usePinnedDocLibrary } from "../../pinnedDocs/library";
 import { liveSidebarDocs } from "../../pinnedDocs/model";
 import { usePinnedDocSwitcher } from "../../pinnedDocs/usePinnedDocSwitcher";
+import { sidebarSessionParents } from "../../sessionTree";
 import { useMemo, useSyncExternalStore } from "react";
 import { draftRepository } from "../../documents/store";
 import { useStoreSelector } from "../../store";
@@ -14,6 +15,8 @@ export function useDesktopPaletteItems(includeWorkspace: boolean) {
   const pinned = usePinnedDocSwitcher();
   const allDocs = usePinnedDocLibrary();
   const sessions = useStoreSelector((snapshot) => snapshot.sessions);
+  const sessionFolders = useStoreSelector((snapshot) => snapshot.sessionFolders);
+  const parents = useMemo(() => sidebarSessionParents(sessions, sessionFolders), [sessions, sessionFolders]);
   const folders = useStoreSelector((snapshot) => snapshot.trashFolders);
   const repository = draftRepository();
   // The application already owns the refresh lifecycle. A picker only
@@ -25,6 +28,7 @@ export function useDesktopPaletteItems(includeWorkspace: boolean) {
       desktopPaletteItems({
         commands: registry.commands,
         sessions: includeWorkspace ? sessions : [],
+        parents,
         drafts: includeWorkspace ? liveDrafts(library.entries, folders) : [],
         visits,
         sidebarDocs: includeWorkspace ? liveSidebarDocs(allDocs, folders) : [],
@@ -35,7 +39,7 @@ export function useDesktopPaletteItems(includeWorkspace: boolean) {
           title: pinned.spec?.title ?? pinned.changeId, ...(pinned.spec?.path ? { path: pinned.spec.path } : {}),
         } : undefined,
       }),
-    [registry.commands, includeWorkspace, sessions, library.entries, folders, visits, allDocs, pinned.pins, pinned.sessionId, pinned.spec],
+    [registry.commands, includeWorkspace, sessions, parents, library.entries, folders, visits, allDocs, pinned.pins, pinned.sessionId, pinned.spec],
   );
   return { registry, items, openPinnedReview: pinned.open };
 }

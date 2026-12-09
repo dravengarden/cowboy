@@ -1,3 +1,4 @@
+import { toolOnlyTask } from "../backgroundWorkModel";
 // Mobile Background Tasks surface (390x844 iOS PWA):
 // 1-tap content-height Triage Peek -> same-host Reader + 1-tap bottom worker switcher.
 
@@ -84,8 +85,8 @@ function MobileReaderDock({ tasks, selected, mode, hasConversation, onClose, onS
             <DockActionButton label="Chat" ariaLabel="Close" dataAttr="data-mobile-tasks-chat" icon={<ChatBubbleOutline />} onClick={onClose} />
             <DockActionButton label="All" dataAttr="data-mobile-tasks-all" icon={<FormatListBulleted />} onClick={onShowPeek} />
             {hasConversation && <DockActionButton label={mode === "transcript" ? "Result" : "Log"} dataAttr="data-mobile-tasks-toggle-log" active={mode === "transcript"} icon={mode === "transcript" ? <SubjectOutlined /> : <TerminalOutlined />} onClick={onToggleLog} />}
-            <DockActionButton label="Info" dataAttr="data-mobile-tasks-info" active={mode === "info"} icon={<InfoOutlined />} onClick={onToggleInfo} />
-            <DockActionButton label="Quote" dataAttr="data-mobile-tasks-quote" icon={<FormatQuoteOutlined />} onClick={onQuote} />
+            {!toolOnlyTask(selected) && <DockActionButton label="Info" dataAttr="data-mobile-tasks-info" active={mode === "info"} icon={<InfoOutlined />} onClick={onToggleInfo} />}
+            {!toolOnlyTask(selected) && <DockActionButton label="Quote" dataAttr="data-mobile-tasks-quote" icon={<FormatQuoteOutlined />} onClick={onQuote} />}
           </Stack>
         </FloatingActionIsland>
       </Box>
@@ -298,7 +299,7 @@ export function MobileTasksSheet({ sessionId, background, onOpenTool }: { sessio
             </Stack>
           )
           : (
-            <TaskResultReader sessionId={sessionId} task={nav.selected!} background={background} subagentTranscript={subagentTranscript} desktop={false} mode={effectiveMode} onModeChange={(next): void => { if (next === "info") nav.toggleInfo(); else nav.setContentMode(next); }} onAnswerApproval={(): void => answerApproval(nav.selected!)} onOpenOriginTool={onOpenTool ? (toolKey): void => { nav.close(); onOpenTool(toolKey); } : undefined} onOpenChildSession={nav.openChildSession} onQuoteRequest={quoteSelected} bottomInset="var(--cowboy-sheet-dock-clearance, 108px)" />
+            <TaskResultReader sessionId={sessionId} task={nav.selected!} background={background} subagentTranscript={subagentTranscript} desktop={false} mode={effectiveMode} onModeChange={(next): void => { if (next === "info") nav.toggleInfo(); else nav.setContentMode(next); }} onAnswerApproval={(): void => answerApproval(nav.selected!)} onOpenOriginTool={onOpenTool ? (toolKey): void => { nav.close(); onOpenTool(toolKey); } : undefined} onOpenChildSession={nav.openChildSession} onQuoteRequest={quoteSelected} onQuoted={nav.close} bottomInset="var(--cowboy-sheet-dock-clearance, 108px)" />
           )}
       </Box>
     </Sheet>

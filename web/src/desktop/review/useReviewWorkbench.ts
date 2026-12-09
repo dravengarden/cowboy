@@ -148,9 +148,9 @@ function useDocumentOpeners(
 }
 
 /** Everything the Desktop Review workbench reads and does, without layout. */
-export function useReviewWorkbench(active: boolean) {
+export function useReviewWorkbench(active: boolean, sourceSessionId?: string) {
   const workspace = useDesktopWorkspace();
-  const context = useDesktopReviewContext();
+  const context = useDesktopReviewContext(sourceSessionId);
   const target = context.target;
   const settings = useReviewSettings();
   const changes = useDesktopReviewChanges(target?.sessionId, context.stateKey, context.synced.comparison, active);

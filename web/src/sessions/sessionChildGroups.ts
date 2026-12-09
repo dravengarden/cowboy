@@ -2,17 +2,64 @@ import { waitingBackgroundTasks } from "../backgroundActivity";
 import { isManagedChild } from "../managedCalls";
 import { isTriggerSession } from "../triggerModel";
 import type { SessionMeta, SessionChildRelation } from "../protocol";
+import { effectiveSessionFolder, projectFolderIndex, type SessionFoldersValue } from "../sessionFolders";
+
+/** The Controller resolves Replace chains once; the original creator and
+ * fork lineage remain available for provenance and their own operations. */
+export function sidebarParentId(session: SessionMeta | undefined): string | undefined {
+  return session?.sidebar_parent_id ?? session?.parent_session_id ?? session?.forked_from;
+}
 
 export function childRelation(session: SessionMeta): SessionChildRelation {
   return session.parent_session_id ? (session.parent_relation ?? "spawned") : "forked";
 }
 
-function eligible(session: SessionMeta): boolean {
+export function eligibleSidebarSession(session: SessionMeta): boolean {
+  const binding = session.execution_binding as { phase?: unknown } | undefined;
   return (
     !isManagedChild(session) &&
     !isTriggerSession(session) &&
+    binding?.phase !== "automation_run" &&
+    !session.swarm_member_id &&
     session.trashed_at_ms === undefined &&
     !session.closing
+  );
+}
+
+/** Walk surviving ancestors, returning the root; cycles never fold. No
+ * path allocation on the hot Sessions-list grouping path. */
+function walkParents(
+  child: SessionMeta,
+  byId: ReadonlyMap<string, SessionMeta>,
+  visit?: (parent: SessionMeta) => void,
+): SessionMeta | undefined {
+  if (child.sidebar_detached) return undefined;
+  const seen = new Set([child.id]);
+  let current = child;
+  let root: SessionMeta | undefined;
+  for (;;) {
+    const parent = byId.get(sidebarParentId(current) ?? "");
+    if (!parent || parent.owner_user_id !== child.owner_user_id) return root;
+    if (seen.has(parent.id)) return undefined;
+    seen.add(parent.id);
+    visit?.(parent);
+    current = root = parent;
+    // Detachment cuts the parent's own link, not its subtree.
+    if (parent.sidebar_detached) return root;
+  }
+}
+
+function sharesSidebarFolder(
+  child: SessionMeta,
+  root: SessionMeta,
+  folderOf: ReadonlyMap<string, string | null>,
+  explicitPlacements?: Readonly<Record<string, string>>,
+): boolean {
+  // Split only explicitly filed children; an unplaced child follows its
+  // parent's folder even if its own project would auto-file it elsewhere.
+  return (
+    (explicitPlacements !== undefined && !Object.hasOwn(explicitPlacements, child.id)) ||
+    folderOf.get(root.id) === folderOf.get(child.id)
   );
 }
 
@@ -54,30 +101,12 @@ export function groupSessionChildren(
   calls: ReadonlySet<string> = new Set(),
   explicitPlacements?: Readonly<Record<string, string>>,
 ) {
-  const byId = new Map(sessions.filter(eligible).map((session) => [session.id, session]));
+  const byId = new Map(sessions.filter(eligibleSidebarSession).map((session) => [session.id, session]));
   const parentOf = new Map<string, string>();
   const childrenByParent = new Map<string, SessionMeta[]>();
   for (const child of byId.values()) {
-    let root = child;
-    const seen = new Set([child.id]);
-    while (!root.sidebar_detached) {
-      const parent = byId.get(root.parent_session_id ?? root.forked_from ?? "");
-      if (!parent) break;
-      if (seen.has(parent.id)) {
-        root = child;
-        break;
-      }
-      seen.add(parent.id);
-      root = parent;
-    }
-    if (root === child) continue;
-    // Only split a child out of its parent when the user explicitly placed it
-    // into a different folder. Cross-project spawns (e.g. columbus -> cowboy)
-    // or moving a parent into a folder keep unplaced children folded under
-    // their parent instead of spilling them into the outer sidebar.
-    const respectFolderMismatch =
-      explicitPlacements === undefined || Object.hasOwn(explicitPlacements, child.id);
-    if (respectFolderMismatch && folderOf.get(root.id) !== folderOf.get(child.id)) continue;
+    const root = walkParents(child, byId);
+    if (!root || !sharesSidebarFolder(child, root, folderOf, explicitPlacements)) continue;
     parentOf.set(child.id, root.id);
     const children = childrenByParent.get(root.id) ?? [];
     children.push(child);
@@ -87,6 +116,49 @@ export function groupSessionChildren(
     childrenByParent.set(parent, orderedChildren(children, calls));
   }
   return { parentOf, childrenByParent };
+}
+
+/** Count the exact live subtree the session Trash confirmation describes.
+ * A nested selection still includes its descendants even though the sidebar
+ * presents the whole group flattened under its root. */
+export function sidebarDescendantCount(
+  rootId: string,
+  sessions: readonly SessionMeta[],
+  folders: SessionFoldersValue,
+): number {
+  const byId = new Map(sessions.filter(eligibleSidebarSession).map((session) => [session.id, session]));
+  const projects = projectFolderIndex(folders);
+  const folderOf = new Map([...byId.values()].map((session) => [
+    session.id, effectiveSessionFolder(session, folders, projects),
+  ]));
+  let count = 0;
+  for (const child of byId.values()) {
+    let descendant = false;
+    const root = walkParents(child, byId, (ancestor) => {
+      if (ancestor.id === rootId) descendant = true;
+    });
+    if (root && descendant && sharesSidebarFolder(child, root, folderOf, folders.placement)) count++;
+  }
+  return count;
+}
+
+/** Delete-now and retention use the durable Trash membership, not a
+ * relationship that may have changed since the original move. */
+export function trashedDescendantCount(root: SessionMeta, sessions: readonly SessionMeta[]): number {
+  return sessions.filter((session) =>
+    session.trashed_at_ms !== undefined &&
+    session.trashed_at_ms === root.trashed_at_ms &&
+    session.trashed_with === root.id &&
+    session.owner_user_id === root.owner_user_id
+  ).length;
+}
+
+export function subSessionLabel(count: number): string {
+  return `${count} sub-session${count === 1 ? "" : "s"}`;
+}
+
+export function sessionTrashSubject(title: string, count: number): string {
+  return `“${title || "Untitled session"}”${count > 0 ? ` and its ${subSessionLabel(count)}` : ""}`;
 }
 
 export function summarizeSessionChildren(

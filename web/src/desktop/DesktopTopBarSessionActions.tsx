@@ -172,13 +172,13 @@ export function DesktopTopBarSessionActions({
               data-desktop-topbar-action="update"
               data-provider-update-scheduled={providerUpdate.when_idle || undefined}
               size="small"
-              color="info"
+              color="primary"
               variant="outlined"
               startIcon={
                 providerUpdate.when_idle ? (
-                  <Schedule sx={{ ...desktopEmbeddedControlIconSx(), color: "info.main" }} />
+                  <Schedule sx={{ ...desktopEmbeddedControlIconSx(), color: tokenVar("accent.fg") }} />
                 ) : (
-                  <Upgrade sx={{ ...desktopEmbeddedControlIconSx(), color: "info.main" }} />
+                  <Upgrade sx={{ ...desktopEmbeddedControlIconSx(), color: tokenVar("accent.fg") }} />
                 )
               }
               aria-label={
@@ -192,12 +192,12 @@ export function DesktopTopBarSessionActions({
                   open: updateOpen,
                   minWidth: density === "full" ? 104 : ACTION_ICON_WIDTH_PX,
                 }),
-                color: "info.main",
-                borderColor: cssTint(tokenVar("status.info.solid"), 0.45),
-                bgcolor: cssTint(tokenVar("status.info.solid"), 0.08),
+                color: tokenVar("accent.fg"),
+                borderColor: cssTint(tokenVar("accent.solid"), 0.45),
+                bgcolor: cssTint(tokenVar("accent.solid"), 0.08),
                 "&:hover": {
-                  borderColor: "info.main",
-                  bgcolor: cssTint(tokenVar("status.info.solid"), 0.14),
+                  borderColor: tokenVar("accent.fg"),
+                  bgcolor: cssTint(tokenVar("accent.solid"), 0.14),
                 },
               }}
             >

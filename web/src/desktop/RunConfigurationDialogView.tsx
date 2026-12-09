@@ -19,7 +19,6 @@ import {
   RunConfigPaneCaption,
   type RunConfigPaneId,
 } from "./runConfig/RunConfigPane";
-import { RunConfigReplaceCard } from "./runConfig/RunConfigReplaceCard";
 import { optionShortcut } from "./runConfigOptions";
 
 // DOM order is pane order. The short panes stack in the left column; the
@@ -137,6 +136,8 @@ export interface RunConfigurationDialogViewProps {
   cacheSummary?: string | undefined;
   cacheOpen?: boolean | undefined;
   onToggleCache?: (() => void) | undefined;
+  contextFooter?: ReactNode;
+  replaceOpen?: boolean | undefined;
   onReplace?: (() => void) | undefined;
   replaceDisabled?: boolean | undefined;
   forkOnly?: boolean | undefined;
@@ -237,6 +238,7 @@ export function RunConfigurationDialogView(
     cacheOpen,
     onToggleCache,
     onReplace,
+    replaceOpen, contextFooter,
     replaceDisabled = false,
     forkOnly = false,
   } = props;
@@ -271,6 +273,7 @@ export function RunConfigurationDialogView(
       cacheOpen={cacheOpen}
       onToggleCache={onToggleCache}
       onReplace={onReplace}
+      replaceOpen={replaceOpen}
       replaceDisabled={replaceDisabled}
       replaceShortcutActive={replaceShortcutActive}
       forkOnly={forkOnly}
@@ -320,16 +323,7 @@ export function RunConfigurationDialogView(
               after="linking rebuilds the cache"
             />
           }
-          footer={
-            onReplace && (
-              <RunConfigReplaceCard
-                forkOnly={forkOnly}
-                disabled={replaceDisabled}
-                shortcutActive={replaceShortcutActive}
-                onOpen={onReplace}
-              />
-            )
-          }
+          footer={contextFooter}
         >
           {contextContent}
         </RunConfigPane>

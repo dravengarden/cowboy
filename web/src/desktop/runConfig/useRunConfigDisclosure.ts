@@ -2,7 +2,6 @@ import { type RefObject, useCallback, useEffect, useRef, useState } from "react"
 import type { SessionSettingsFocus } from "../../sessionSettingsOpen";
 import { focusModalStop, modalStops } from "../commands/modalNavigation";
 
-const REPLACE_DISCLOSURE = "[data-session-new-from-section] > button[aria-expanded]";
 const CONTEXT_PANE = "[data-config-pane='context']";
 
 export function useRunConfigDisclosure(
@@ -11,6 +10,8 @@ export function useRunConfigDisclosure(
 ) {
   const [cacheOpen, setCacheOpen] = useState(initialFocus === "cache");
   const frame = useRef(0);
+  const [replaceOpen, setReplaceOpen] = useState(false);
+  const disclosureRef = useRef<(() => void) | null>(null);
   const reveal = useCallback(
     (selector: string): void => {
       cancelAnimationFrame(frame.current);
@@ -45,13 +46,9 @@ export function useRunConfigDisclosure(
     if (!cacheOpen) reveal("[data-prompt-cache-card]");
   };
   const openReplace = (): void => {
-    const toggle = panelRef.current?.querySelector<HTMLButtonElement>(REPLACE_DISCLOSURE);
-    if (!toggle || toggle.disabled) return;
-    // Reuse the shared disclosure's exact onClick, including its pending
-    // fork-point state. Never dispatch a new session request or mount a
-    // parallel form. R on an already-open form returns the cursor to it.
-    if (toggle.getAttribute("aria-expanded") !== "true") toggle.click();
-    reveal("[data-new-session-editor]");
+    disclosureRef.current?.();
+    if (!replaceOpen) reveal("[data-new-session-editor]");
+    else reveal("[data-context-picker-inline]");
   };
-  return { cacheOpen, toggleCache, openReplace };
+  return { cacheOpen, toggleCache, openReplace, replaceOpen, setReplaceOpen, disclosureRef };
 }

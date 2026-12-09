@@ -1,4 +1,5 @@
-import { List, Stack, type Theme, Typography } from "@mui/material";
+import { MovePickRootRow, movePickRowStyles } from "./sessions/SessionMovePickRows";
+import { List, Stack, Typography } from "@mui/material";
 import type React from "react";
 import { useMemo, useRef } from "react";
 import { desktopScrollbarSx } from "./desktop/desktopScrollbar";
@@ -96,15 +97,7 @@ function buildSessionListSx({
   movePick: MovePickSubject | null;
 }): Record<string, unknown> {
   return {
-    ...(movePicking && movePick
-      ? {
-          "& [data-move-pick-dim='true']": { opacity: 0.4 },
-          [`& [data-desktop-item="${CSS.escape(movePick.key)}"]`]: {
-            outline: (theme: Theme) => `2px dashed ${theme.palette.primary.main}`,
-            outlineOffset: -2,
-          },
-        }
-      : {}),
+    ...(movePicking && movePick ? movePickRowStyles(movePick) : {}),
     flex: 1,
     overflowY: "auto",
     pt: mobileDrawer ? "calc(var(--cowboy-system-top-clearance, 0px) + 20px)" : undefined,
@@ -177,6 +170,7 @@ function buildSessionListRowsContext(params: {
     setPinned: state.setPinned,
     movePicking: state.movePicking,
     movePrefix: state.movePrefix,
+    moveCurrentFolder: state.moveCurrentFolder,
     moveLabelOf: state.moveLabelOf,
     performMove: state.performMove,
     sessionLabelsShown: state.sessionLabelsShown,
@@ -429,9 +423,6 @@ export function SessionList({
         listRef={listRef}
         movePicking={state.movePicking}
         movePick={state.movePick}
-        movePrefix={state.movePrefix}
-        moveLabelOf={state.moveLabelOf}
-        performMove={state.performMove}
         pinned={state.pinned}
         fold={fold}
         runFoldersAction={runFoldersAction}
@@ -458,6 +449,13 @@ export function SessionList({
         sx={listSx}
       >
         {mobileDrawer && <SessionsSyncedCaption />}
+        {state.movePicking && (
+          <MovePickRootRow
+            label={state.moveLabelOf(null)}
+            typed={state.movePrefix}
+            onChoose={() => state.performMove(null)}
+          />
+        )}
         {ordering.sortable.order.map((rowKey) => {
           const row = state.rowByKey.get(rowKey);
           return row ? renderSessionTreeRow(row, rowKey, rowsCtx) : null;

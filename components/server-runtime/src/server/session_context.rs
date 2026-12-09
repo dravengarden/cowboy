@@ -1086,7 +1086,7 @@ async fn retire_source(
     {
         "Background work was still running, so it stayed out of Trash.".to_owned()
     } else {
-        match super::session_trash::trash(state, principal, &[], &[id.to_owned()]).await {
+        match super::session_trash::retire(state, principal, id).await {
             Ok(()) => String::new(),
             Err(reason) => {
                 tracing::info!(session = %id, %reason, "handed-off session stayed out of Trash");
@@ -1175,6 +1175,243 @@ pub async fn continue_here(
 mod tests {
     use super::*;
 
+    // Exercise the real admission, carrier claim and dispatch-provenance
+    // boundaries shared by Replace, Linked Fork and native Fork. No provider
+    // process is required to replay the resulting worker content blocks.
+    #[tokio::test]
+    async fn first_handoff_and_fork_prompts_keep_owner_dispatch_and_attachments() {
+        use crate::prompt_origin::{DeliveryOrigin, RequestCaller};
+        use serde_json::json;
+
+        let fixture = super::super::peer_notices::tests::fixture().await;
+        let state = &fixture.state;
+        let hub = &state.hub;
+        let store = state.store.as_ref().unwrap();
+        fixture.add("echo-source", "codex", false).await;
+        let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+        hub.set_dispatch_tx(tx);
+        let content = vec![
+            json!({"type":"image","mimeType":"image/png","data":"AQID"}),
+            json!({"type":"text","text":"first question"}),
+            json!({"type":"image","mimeType":"image/png","data":"BAUG"}),
+            json!({"type":"text","text":"second question"}),
+        ];
+        for provider in ["claude-code", "codex", "antigravity"] {
+            for split in [false, true] {
+                for mode in ["replace", "linked", "fork", "fork-from-turn"] {
+                    if mode.starts_with("fork") && provider == "antigravity" {
+                        continue; // Antigravity has Linked Fork, not native ACP fork.
+                    }
+                    let id = format!("{provider}-{split}-{mode}");
+                    let cmid = format!("context-{id}");
+                    let meta = fixture.add(&id, provider, split).await;
+                    assert_eq!(meta.execution_binding.is_some(), split);
+                    hub.set_status(&id, Status::Exited, None);
+                    stage_first_echo_destination(state, &id, &cmid, mode).await;
+                    if mode == "replace" {
+                        hub.submit_context(
+                            &id,
+                            String::new(),
+                            content.clone(),
+                            cmid.clone(),
+                            &RequestCaller::Person,
+                        );
+                    } else {
+                        hub.submit(
+                            &id,
+                            String::new(),
+                            content.clone(),
+                            Some(cmid.clone()),
+                            &RequestCaller::Person,
+                        );
+                    }
+                    let req = rx.try_recv().expect("one admitted first prompt");
+                    assert_eq!(req.session_id, id);
+                    assert_eq!(req.cmid.as_deref(), Some(cmid.as_str()));
+                    assert_eq!(req.dispatch_origin, DeliveryOrigin::Owner);
+                    assert_eq!(req.trigger, DeliveryOrigin::Owner);
+                    claim_carrier(state, &id, req.cmid.as_deref())
+                        .await
+                        .unwrap();
+                    let (dispatched_cmid, _) =
+                        super::super::background_jobs::record_dispatch_provenance_in(
+                            hub,
+                            Some(store),
+                            &id,
+                            req.cmid.clone(),
+                            req.dispatch_origin.clone(),
+                            req.trigger.clone(),
+                        )
+                        .await
+                        .unwrap();
+                    assert_eq!(dispatched_cmid, cmid);
+                    assert_eq!(
+                        store
+                            .prompt_dispatch(&id, &cmid)
+                            .await
+                            .unwrap()
+                            .unwrap()
+                            .origin,
+                        DeliveryOrigin::Owner
+                    );
+                    let blocks = crate::session_context::prompt_content(
+                        hub,
+                        &id,
+                        Some(&cmid),
+                        build_prompt_blocks(&req.text, &req.content).unwrap(),
+                    )
+                    .unwrap();
+                    let context_carrier = matches!(mode, "replace" | "linked");
+                    assert_eq!(blocks.len(), content.len() + usize::from(context_carrier));
+                    if context_carrier {
+                        assert!(crate::prompt_origin::is_linked_session_preamble(&blocks[0]));
+                    }
+                    assert_eq!(&blocks[usize::from(context_carrier)..], content);
+                    assert_first_echo_projection(hub, &id, &cmid, provider, &blocks);
+                    assert!(rx.try_recv().is_err(), "no second dispatch");
+                }
+            }
+        }
+    }
+
+    async fn stage_first_echo_destination(state: &AppState, id: &str, cmid: &str, mode: &str) {
+        let hub = &state.hub;
+        match mode {
+            "replace" => {
+                hub.set_continued_from(id, Some("echo-source".into()));
+                // The exact context installed by deliver() before
+                // admitting the bootstrap via submit_context.
+                save(
+                    state,
+                    id,
+                    &Context {
+                        revision: 2,
+                        applied_revision: 2,
+                        delivery: Some(Delivery {
+                            operation: id.to_owned(),
+                            session_id: id.to_owned(),
+                            state: "preparing".into(),
+                            ..Default::default()
+                        }),
+                        injection: Some(Injection {
+                            cmid: cmid.to_owned(),
+                            follows_first_prompt: true,
+                            sources: vec![Source {
+                                session_id: "echo-source".into(),
+                                before: 1,
+                            }],
+                        }),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            }
+            "linked" => {
+                hub.set_forked_from(id, Some("echo-source".into()));
+                // The parked cutoff a linked fork promotes on its
+                // first ordinary composer dispatch.
+                save(
+                    state,
+                    id,
+                    &Context {
+                        revision: 1,
+                        applied_revision: 1,
+                        sources: vec!["echo-source".into()],
+                        waiting: vec![Link {
+                            session_id: "echo-source".into(),
+                            before: 1,
+                            title: "Source".into(),
+                        }],
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            }
+            _ => {
+                use crate::core::{ForkRecord, ForkState};
+                let record = ForkRecord {
+                    source_session_id: "echo-source".into(),
+                    source_agent_session_id: "source-thread".into(),
+                    message_id: (mode == "fork-from-turn").then(|| "source-answer".into()),
+                    point: None,
+                    before_seq: Some(1),
+                    source_context_generation: None,
+                    config: None,
+                    operation: id.to_owned(),
+                    state: ForkState::Staging,
+                };
+                hub.stage_fork(id, &record);
+                hub.open_fork(id, &record, "Source");
+                hub.activate_native_fork(id);
+            }
+        }
+    }
+
+    fn assert_first_echo_projection(
+        hub: &Hub,
+        id: &str,
+        cmid: &str,
+        provider: &str,
+        blocks: &[serde_json::Value],
+    ) {
+        use serde_json::json;
+        // This is the count armed by Supervisor immediately before
+        // handing off CoreCommand::Prompt (including the digest).
+        hub.set_pending_echo_blocks(id, cmid, blocks.len());
+        for status in [Status::Starting, Status::Running, Status::Busy] {
+            hub.set_status(id, status, None);
+            hub.project_streamed_runtime_status(id, status, None);
+        }
+        for (i, block) in blocks.iter().enumerate() {
+            hub.push_tagged_from_worker(
+                id,
+                crate::core::Event::Update {
+                    update: json!({"sessionUpdate":"user_message_chunk", "content":block}),
+                },
+                (i == 0).then(|| cmid.to_owned()),
+            );
+            hub.project_runtime_status(id, Status::Busy, None);
+        }
+        let mut remaining = blocks.to_vec();
+        for block in blocks {
+            let mut replay = json!({"sessionUpdate":"user_message_chunk","messageId":"first-native","content":block});
+            crate::prompt_origin::annotate_inbound_user_prompt(&mut replay, provider);
+            if !crate::prompt_origin::take_matching_inbound_prompt_echo(&replay, &mut remaining) {
+                hub.push_tagged_from_worker(
+                    id,
+                    crate::core::Event::Update { update: replay },
+                    None,
+                );
+            }
+        }
+        assert!(remaining.is_empty());
+        let (log, _) = hub.snapshot(id).unwrap();
+        let prompts: Vec<_> = log
+            .iter()
+            .filter_map(|env| match &env.event {
+                crate::core::Event::Update { update }
+                    if update["sessionUpdate"] == "user_message_chunk" =>
+                {
+                    Some((env, update))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(prompts.len(), blocks.len());
+        assert_eq!(prompts[0].0.cmid.as_deref(), Some(cmid));
+        for (index, (_, update)) in prompts.iter().enumerate() {
+            assert_eq!(
+                update["promptOrigin"],
+                json!({"actor":"human","source":"composer"}),
+                "{id}"
+            );
+            assert!(update.get("autoResumed").is_none(), "{id}");
+            assert_eq!(update["content"], blocks[index], "{id}");
+        }
+    }
+
     #[test]
     fn only_a_running_injection_holds_a_new_agent() {
         let context = |injection: serde_json::Value| -> Context {
@@ -1204,6 +1441,41 @@ mod tests {
         assert!(continuation_blocked(0, true, Status::Running));
         assert!(continuation_blocked(0, false, Status::Busy));
         assert!(continuation_blocked(0, false, Status::Starting));
+    }
+
+    #[tokio::test]
+    async fn retire_source_does_not_trash_or_block_on_its_busy_subsession() {
+        let fixture = super::super::peer_notices::tests::fixture().await;
+        let state = &fixture.state;
+        for id in ["old", "new", "child"] {
+            fixture.add(id, "codex", false).await;
+        }
+        state.hub.set_setting(
+            "delegation_task:child".into(),
+            serde_json::json!({"planner":"old", "task_id":"t1"}),
+        );
+        state.hub.refresh_session_sidebar_meta("child");
+        state.hub.set_continued_from("new", Some("old".into()));
+        state.hub.set_status("child", Status::Busy, None);
+        let principal = ProductPrincipal {
+            user_id: super::super::capability_exposure::test_support::OWNER_ID.into(),
+            username: "owner".into(),
+            role: crate::admin::AdminRole::Owner,
+        };
+        let mut context = Context::default();
+        let mut delivery = Delivery {
+            session_id: "new".into(),
+            state: "accepted".into(),
+            ..Delivery::default()
+        };
+        retire_source(state, &principal, "old", &mut context, &mut delivery).await;
+        assert!(delivery.source_trashed, "{:?}", delivery.source_kept);
+        assert!(state.hub.session_is_trashed("old"));
+        assert!(!state.hub.session_is_trashed("child"));
+        let child = state.hub.session_info("child").unwrap().meta;
+        assert_eq!(child.parent_session_id.as_deref(), Some("old"));
+        assert_eq!(child.sidebar_parent_id.as_deref(), Some("new"));
+        assert!(child.trashed_with.is_none());
     }
 
     #[tokio::test]

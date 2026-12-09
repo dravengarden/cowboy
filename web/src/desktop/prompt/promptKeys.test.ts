@@ -86,3 +86,15 @@ test("queue order excludes native receipts and never reorders an unconfirmed row
   assert.equal(reorderedPending(rows, "two", 1), null);
   assert.equal(reorderedPending(rows, "native", 1), null);
 });
+
+test("wrong-target confirmation requires fresh Mod+Enter or M, never plain Enter or Space", () => {
+  const action = (key: string, code: string, extras: Partial<KeyboardEvent> = {}) =>
+    confirmKey(event(key, code, extras), undefined, null, "M").action;
+  assert.equal(action("Enter", "Enter", mod), "confirm");
+  assert.equal(action("Enter", "Enter", { ...mod, repeat: true }), null);
+  assert.equal(action("Enter", "Enter"), null);
+  assert.equal(action(" ", "Space"), null);
+  assert.equal(action("m", "KeyM"), "alternative");
+  assert.equal(action("m", "KeyM", mod), null);
+  assert.equal(action("Escape", "Escape"), "cancel");
+});

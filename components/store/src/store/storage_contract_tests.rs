@@ -7,6 +7,7 @@ mod clear_agent_session;
 mod prompt_dispatches;
 mod rollover_observation;
 mod test_support;
+mod trash_cascade;
 mod widget_clears;
 
 pub(super) use super::fixtures::session;

@@ -1,6 +1,7 @@
 import { knownPinnedDoc, updatePinnedDoc, usePinnedDocLibrary } from "../pinnedDocs/library";
 import { liveSidebarDocs, pinnedDocId } from "../pinnedDocs/model";
 import type { SessionPinnedDoc } from "../api/pinnedDocsApi";
+import { computeMoveTargets, movePickCurrentFolder, movePickKeyIntent } from "./movePickTargets";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { useCallApprovalSessionIds } from "../callApproval";
@@ -56,7 +57,6 @@ import { groupSessionChildren } from "./sessionChildGroups";
 import type { MovePickSubject } from "./SessionListChrome";
 import type { FolderNamePrompt } from "./SessionListOverlays";
 import { useSessionChildFold } from "./useSessionChildFold";
-import { computeMoveTargets } from "./useSessionListCommands";
 
 export const NO_COLLAPSED_FOLDERS: ReadonlySet<string> = new Set();
 
@@ -242,18 +242,12 @@ function useSessionListMovePickActions({
     moveItem({ kind: subject.kind, id: subject.id }, folder);
   };
   const onMovePickKey = (detail: { key: string; pending: boolean }): void => {
-    if (detail.key === "Backspace") {
-      setMovePrefix("");
-      detail.pending = true;
+    const intent = movePickKeyIntent(moveTargets, movePrefix, detail.key);
+    if (intent.kind === "choose") {
+      performMove(intent.folder);
       return;
     }
-    const typed = movePrefix + detail.key.toLowerCase();
-    const hit = moveTargets.find((target) => target.label === typed);
-    if (hit) {
-      performMove(hit.folder);
-      return;
-    }
-    if (moveTargets.some((target) => target.label.startsWith(typed))) setMovePrefix(typed);
+    setMovePrefix(intent.prefix);
     detail.pending = true;
   };
   const onMovePickKeyRef = useRef(onMovePickKey);
@@ -583,6 +577,21 @@ function usePinnedRowAttributes(
   }, [desktop, pinned, rowKeys, listRef]);
 }
 
+function useSessionListTrashState(drafts: readonly DraftMetadata[], connected: boolean) {
+  const trashFolders = useStoreSelector((snapshot) => snapshot.trashFolders);
+  const treeDrafts = useMemo(() => liveDrafts(drafts, trashFolders), [drafts, trashFolders]);
+  const docs = usePinnedDocLibrary();
+  const treeDocs = useMemo(() => liveSidebarDocs(docs, trashFolders), [docs, trashFolders]);
+  const [trashExpanded, toggleTrash] = useTrashExpanded();
+  const trashRetention = useTrashRetention(connected);
+  const trashTree = useTrashTree(drafts, trashExpanded, trashRetention.days);
+  const trashNow = useMinuteClock(
+    trashExpanded.has(TRASH_ROOT_KEY) ||
+      (trashTree.soonest !== null && trashTree.soonest - Date.now() < TRASH_URGENT_MS),
+  );
+  return { treeDrafts, treeDocs, trashExpanded, toggleTrash, trashRetention, trashTree, trashNow };
+}
+
 export function useSessionListState({
   sessions,
   drafts,
@@ -611,17 +620,8 @@ export function useSessionListState({
   const byId = useMemo(() => new Map(sessions.map((s) => [s.id, s])), [sessions]);
   const sessionFolders = useStoreSelector((snapshot) => snapshot.sessionFolders);
   const [collapsed, setCollapsed] = useCollapsedSessionFolders();
-  const trashFolders = useStoreSelector((snapshot) => snapshot.trashFolders);
-  const treeDrafts = useMemo(() => liveDrafts(drafts, trashFolders), [drafts, trashFolders]);
-  const docs = usePinnedDocLibrary();
-  const treeDocs = useMemo(() => liveSidebarDocs(docs, trashFolders), [docs, trashFolders]);
-  const [trashExpanded, toggleTrash] = useTrashExpanded();
-  const trashRetention = useTrashRetention(connected);
-  const trashTree = useTrashTree(drafts, trashExpanded, trashRetention.days);
-  const trashNow = useMinuteClock(
-    trashExpanded.has(TRASH_ROOT_KEY) ||
-      (trashTree.soonest !== null && trashTree.soonest - Date.now() < TRASH_URGENT_MS),
-  );
+  const trash = useSessionListTrashState(drafts, connected);
+  const { treeDrafts, treeDocs } = trash;
   const {
     displayedSessions,
     jumpLabels,
@@ -704,12 +704,7 @@ export function useSessionListState({
     sessionFolders,
     collapsed,
     setCollapsed,
-    treeDrafts,
-    trashExpanded,
-    toggleTrash,
-    trashRetention,
-    trashTree,
-    trashNow,
+    ...trash,
     displayedSessions,
     jumpLabels,
     sessionLabelsShown,
@@ -720,6 +715,9 @@ export function useSessionListState({
     rowKeys,
     rowByKey,
     moveLabelOf,
+    moveCurrentFolder: movePick
+      ? movePickCurrentFolder(movePick, sessionFolders, drafts, tree)
+      : undefined,
     expandedParentIds,
     toggleChildExpanded,
     toggleChildShowAll,

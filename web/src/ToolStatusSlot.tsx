@@ -1,7 +1,7 @@
 import { cssTint, tokenVar } from "./ui/themes/variables";
 import { Box, CircularProgress } from "@mui/material";
 import { type Theme } from "@mui/material/styles";
-import { CheckCircleOutline, ErrorOutline, WarningAmberRounded } from "@mui/icons-material";
+import { CheckCircleOutline, ErrorRounded, WarningRounded } from "@mui/icons-material";
 
 export const TOOL_STATUS_SLOT_SX = {
   width: "1.05em",
@@ -13,7 +13,13 @@ export const TOOL_STATUS_SLOT_SX = {
   transition: "color 280ms ease-out",
 } as const;
 
-export const TOOL_STATUS_ICON_SX = { fontSize: "0.95em", flexShrink: 0 } as const;
+export const TOOL_STATUS_ICON_SX = {
+  fontSize: "0.95em",
+  flexShrink: 0,
+  // SVG glyphs can retain their authored colour when the card's fill is
+  // replaced by the system canvas. Use its ink, retaining distinct shapes.
+  "@media (forced-colors: active)": { color: "CanvasText" },
+} as const;
 
 export const TOOL_PENDING_DOT_SX = (theme: Theme) => ({
   width: 6,
@@ -38,7 +44,7 @@ export const TOOL_SPINNER_MOBILE_SX = {
 } as const;
 
 /** Unified trailing status icon slot for collapsed tool cards.
- *  Keeps constant circular outline geometry across pending -> in_progress ->
+ *  Keeps constant slot geometry across pending -> in_progress ->
  *  completed/failed/interrupted so text never shifts or reflows on change.
  *  Both `in_progress` and `pending` render the active loading ring because
  *  providers such as Claude Code execute tools directly from `pending` without
@@ -64,18 +70,16 @@ export function ToolStatusSlot({
           sx={desktop ? undefined : TOOL_SPINNER_MOBILE_SX}
         />
       ) : failed ? (
-        <ErrorOutline
-          color="error"
+        <ErrorRounded
           aria-hidden
           data-tool-status-glyph="failed"
-          sx={TOOL_STATUS_ICON_SX}
+          sx={{ ...TOOL_STATUS_ICON_SX, color: tokenVar("status.error.fg") }}
         />
       ) : interrupted ? (
-        <WarningAmberRounded
-          color="warning"
+        <WarningRounded
           aria-hidden
           data-tool-status-glyph="interrupted"
-          sx={TOOL_STATUS_ICON_SX}
+          sx={{ ...TOOL_STATUS_ICON_SX, color: tokenVar("status.warning.fg") }}
         />
       ) : status === "completed" ? (
         <CheckCircleOutline

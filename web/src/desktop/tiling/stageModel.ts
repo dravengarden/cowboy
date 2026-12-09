@@ -1,6 +1,8 @@
 import { pinnedDocId, pinnedDocKey } from "../../pinnedDocs/model";
 import type { SessionPinnedDoc } from "../../api/pinnedDocsApi";
+import { desktopRootKey } from "../desktopTabWorkingSet";
 import type { SessionMeta } from "../../protocol";
+import { eligibleSidebarSession, sidebarParentId } from "../../sessions/sessionChildGroups";
 import { managedChildParent } from "../../managedCalls";
 import type { DraftMetadata } from "../../documents/model";
 import {
@@ -30,18 +32,17 @@ export function writableSession(session: SessionMeta | undefined): boolean {
   return sessionAvailable(session) && !session.system && managedChildParent(session) === null;
 }
 
-export function attachedAgentSession(session: SessionMeta, rootId: string) {
+export function attachedAgentSession(session: SessionMeta, rootId: string, parents?: ReadonlyMap<string, string>) {
+  if (parents) return managedChildParent(session) === null && session.id !== rootId && desktopRootKey(session.id, parents) === rootId;
   return (
-    !session.sidebar_detached &&
-    managedChildParent(session) === null &&
-    (session.parent_session_id === rootId || session.forked_from === rootId)
+    eligibleSidebarSession(session) && !session.sidebar_detached && sidebarParentId(session) === rootId
   );
 }
 
 /** An attention jump to an attached child is still an Agents selection,
  * including its existing pin, not a second unrelated work tab. */
-export function stageSessionTab(state: TilingState, session: SessionMeta, rootId: string) {
-  return attachedAgentSession(session, rootId)
+export function stageSessionTab(state: TilingState, session: SessionMeta, rootId: string, parents?: ReadonlyMap<string, string>) {
+  return attachedAgentSession(session, rootId, parents)
     ? agentTab(state, `session:${session.id}`, { kind: "session", sessionId: session.id })
     : sessionTab(session.id, rootId);
 }
@@ -97,16 +98,24 @@ export function showWorkTab(state: TilingState, paneId: PaneSlotId, tab: WorkPan
 export function openSessionReviewTab(
   state: TilingState,
   rootId: string,
-  sessionId: string,
+  session: SessionMeta,
   tab: WorkPaneTab,
+  parents?: ReadonlyMap<string, string>,
 ): TilingState {
-  const origin = state.slots.flatMap((pane) => pane.tabs).find(
-    (candidate) => candidate.surface.kind === "session" && candidate.surface.sessionId === sessionId,
-  ) ?? sessionTab(sessionId, rootId);
+  // A folded child keeps its Agents identity (and any existing pin) even
+  // when the split is opened from a standalone document, before that child's
+  // conversation has ever been selected in the root's work layout.
+  const existing = state.slots.flatMap((pane) => pane.tabs).find(
+    (candidate) => candidate.surface.kind === "session" && candidate.surface.sessionId === session.id,
+  );
+  const origin = session.id === rootId || attachedAgentSession(session, rootId, parents)
+    ? stageSessionTab(state, session, rootId, parents)
+    : existing ?? sessionTab(session.id, rootId);
   let next = setTilingPreset(state, "1x2");
   for (const slot of next.slots) {
     for (const candidate of slot.tabs) {
-      if ((slot.id !== 1 && candidate.id === origin.id) ||
+      if ((surfaceKey(candidate.surface) === surfaceKey(origin.surface) &&
+            (slot.id !== 1 || candidate.id !== origin.id)) ||
           (slot.id !== 2 && (candidate.id === tab.id ||
             exclusiveSurfaceKey(candidate.surface) === exclusiveSurfaceKey(tab.surface)))) {
         next = closePaneTab(next, slot.id, candidate.id);
@@ -345,6 +354,30 @@ export function locationItem(
   return rootKey ? { rootKey, tab: null } : null;
 }
 
+/** Previous versions could record a folded conversation as a top item. Keep
+ * its inner document/tab identity and scroll position when jumping to it in
+ * the real sidebar root. Standalone documents keep their own workspace key. */
+export function rootedStageLocation(
+  location: JumpLocation,
+  parents: ReadonlyMap<string, string>,
+): JumpLocation {
+  const item = locationItem(location);
+  if (!item) return location;
+  const rootKey = desktopRootKey(item.rootKey, parents);
+  if (rootKey === item.rootKey) return location;
+  let tab = item.tab;
+  if (tab?.surface.kind === "session" && tab.id === MAIN_TAB)
+    tab = sessionTab(tab.surface.sessionId, rootKey);
+  else if (!tab && !location.itemId?.startsWith(LOCATION_PREFIX))
+    tab = sessionTab(location.sessionId ?? item.rootKey, rootKey);
+  return {
+    ...location,
+    itemId: LOCATION_PREFIX + JSON.stringify({ rootKey, tab }),
+    sessionId: tab?.surface.kind === "session" ? tab.surface.sessionId : null,
+    paneId: location.paneId ?? 1,
+  };
+}
+
 export function locationAvailable(
   location: JumpLocation,
   sessions: ReadonlyMap<string, SessionMeta>,
@@ -368,6 +401,8 @@ export function restoreStageLocation(
   state: TilingState,
   location: JumpLocation,
   rootId: string,
+  sessions?: ReadonlyMap<string, SessionMeta>,
+  parents?: ReadonlyMap<string, string>,
 ): TilingState {
   const paneId = location.paneId ?? 1;
   const item = locationItem(location);
@@ -384,7 +419,12 @@ export function restoreStageLocation(
       paneId,
     );
   }
-  const tab = item.tab ?? sessionTab(location.sessionId ?? rootId, rootId);
+  let tab = item.tab ?? sessionTab(location.sessionId ?? rootId, rootId);
+  if (tab.surface.kind === "session" && tab.id === `session:${tab.surface.sessionId}`) {
+    const session = sessions?.get(tab.surface.sessionId);
+    if (session && attachedAgentSession(session, rootId, parents))
+      tab = stageSessionTab(state, session, rootId, parents);
+  }
   // Restore the exact slot. If another active slot already shows this
   // reader, the focused destination wins but the other slot keeps its tabs.
   return uniqueVisibleSurfaces(focusStagePane(openPaneTab(next, paneId, tab), paneId));

@@ -1,5 +1,5 @@
 import { cssTint, tokenVar, shadeVar } from "./ui/themes/variables";
-import { UI_FONT_FAMILY, UI_RADIUS, UI_TYPE, UI_TYPE_STEPS, uiTypeEm } from "./ui/tokens/designTokens";
+import { UI_FONT_FAMILY, UI_RADIUS, UI_TYPE, UI_WEIGHT, UI_ICON, UI_BORDER, uiSize } from "./ui/tokens/designTokens";
 import { MessageWithActions } from "./MessageActions";
 import { ContextDock } from "./ui/primitives/ContextDock";
 import { EntityTooltipWidget } from "./ui/tooltip/TooltipWidgets";
@@ -9,7 +9,7 @@ import { NoticeRow } from "./NoticeRow";
 import { ScrollEdges } from "@cowboy/app-shell";
 import { glyphSize } from "./surface/desktopSize";
 import { memo, useCallback, useMemo } from "react";
-import { Box, keyframes, Paper, Stack, Typography } from "@mui/material";
+import { Box, keyframes, Paper, Typography } from "@mui/material";
 import { type Theme } from "@mui/material/styles";
 import { TRANSCRIPT_INLINE_FOCUS_SURFACE_SX } from "./desktop/desktopFocusPrimitives";
 import { shortcutKey } from "./desktop/commands/imeShortcut";
@@ -21,9 +21,10 @@ import { ThoughtCard } from "./ThoughtCard";
 import { applySendImagePreviews } from "./sendImagePreviews";
 import { PutBackButton } from "./PutBackButton";
 import { isRefusedInput } from "./turnRecovery";
-import { toolCopyText, mcpHeading, mcpIdentity, mcpPresentationIdentity } from "./tools/presentation";
-import { extractRawShellCommand } from "./tools/shellPreview";
-import { renderBreakablePath, ShellCommandPreview } from "./tools/ShellCommandPreview";
+import { summarizeToolRow, toolTooltipRows } from "./tools/rowSummary";
+import { ShellCommandPreview } from "./tools/ShellCommandPreview";
+import { useUiTokens } from "./ui/primitives/useUiTokens";
+import { uiHoverRow } from "./ui/primitives/hoverStyles";
 import { type ContentChunk, isHumanPrompt, type PromptOrigin, type RenderItem } from "./derive";
 import { prettifyCrashDetail } from "./crashDetail";
 import { PromptOriginNote } from "./PromptOriginNote";
@@ -34,7 +35,7 @@ import { transcriptLifecycleLabel } from "./transcriptLoadingPresentation";
 import { useReliableTouchTap } from "./useReliableTouchTap";
 import { toolIcon } from "./ToolDetailsBrowser";
 import { ToolStatusSlot } from "./ToolStatusSlot";
-import { toolBreathSx, toolCardIconColor, toolCardStatusSx } from "./toolBreath";
+import { toolAdverseTone, toolBreathSx, toolCardIconColor, toolCardStatusSx } from "./toolBreath";
 
 export { shimmer } from "./transcript/TranscriptBubbleViews";
 
@@ -123,42 +124,37 @@ export function toolStatusTone(
 // zoom. plate={false}: chat images are screenshots/photos, not white-bg figures
 // that need a frame.
 const RELATIVE_STYLE: React.CSSProperties = { position: "relative" };
-const FLEX_MIN_ZERO_STYLE: React.CSSProperties = { flex: 1, minWidth: 0 };
-const TOOL_HEADER_PLAIN_SX = { position: "relative", zIndex: 1, pl: 1.25, pr: 0.75, py: 0.875, cursor: "default" } as const;
-const TOOL_HEADER_DETAIL_SX = { position: "relative", zIndex: 1, pl: 1.25, pr: 0.75, py: 0.875, cursor: "pointer", "&:hover": { bgcolor: "action.hover" } } as const;
-const TOOL_HEADER_DESKTOP_SX = {
-  position: "relative", zIndex: 1, pl: 1.25, pr: 0.75, py: 0.875, cursor: "pointer", "&:hover": { bgcolor: "action.hover" }, outline: "none", "&:focus-visible": { bgcolor: "action.focus" },
+const TOOL_ELLIPSIS_SX = { minWidth: 0, overflow: "hidden", whiteSpace: "nowrap", textOverflow: "ellipsis" } as const;
+// Reserve T7's physical perimeter in every row, without changing T9's
+// measured padding or minimum hit area at any root font size.
+const TOOL_HEADER_PADDING_SX = {
+  px: `calc(${uiSize(8)} - 1px)`,
+  py: `calc(${uiSize(3)} - 1px)`,
 } as const;
-const TOOL_TITLE_CLAMP_BASE: React.CSSProperties = {
-  display: "-webkit-box", WebkitBoxOrient: "vertical", overflow: "hidden", fontSize: "inherit", lineHeight: 1.43, overflowWrap: "anywhere", wordBreak: "normal",
-};
-// Every tool row title sits one step (`md`) under the `lg` transcript text:
-// paths/commands in the shared mono face, MCP titles as UI labels (never the
-// reading serif).
-const TOOL_TITLE_FONT_SIZE = uiTypeEm(UI_TYPE_STEPS[2], UI_TYPE_STEPS[4]);
-const TOOL_TITLE_STYLE_CACHE = new Map<string, React.CSSProperties>();
-function toolTitleStyle(mono: boolean, maxLines: number): React.CSSProperties {
-  const key = `${mono ? 1 : 0}:${maxLines}`;
-  let cached = TOOL_TITLE_STYLE_CACHE.get(key);
-  if (!cached) {
-    cached = Object.freeze({
-      ...TOOL_TITLE_CLAMP_BASE,
-      WebkitLineClamp: maxLines,
-      ...(mono
-        ? { fontSize: TOOL_TITLE_FONT_SIZE, fontFamily: UI_FONT_FAMILY.mono }
-        : { fontSize: TOOL_TITLE_FONT_SIZE, fontFamily: UI_FONT_FAMILY.ui }),
-    });
-    TOOL_TITLE_STYLE_CACHE.set(key, cached);
-  }
-  return cached;
-}
-const TOOL_ICON_TOP_STYLE: React.CSSProperties = { display: "inline-flex", alignItems: "center", height: "1.23em", flexShrink: 0, alignSelf: "flex-start" };
-const TOOL_ICON_CENTER_STYLE: React.CSSProperties = { display: "inline-flex", alignItems: "center", flexShrink: 0 };
-const TOOL_SUBTITLE_SX = {
-  display: "-webkit-box", WebkitBoxOrient: "vertical", WebkitLineClamp: 2, overflow: "hidden",
-  overflowWrap: "anywhere", wordBreak: "normal",
-  fontFamily: UI_FONT_FAMILY.mono,
+const TOOL_ROW_GRID = {
+  display: "grid", alignItems: "center", columnGap: uiSize(7), rowGap: 0,
+  ...TOOL_HEADER_PADDING_SX, position: "relative", zIndex: 1,
+  fontFamily: UI_FONT_FAMILY.ui, fontSize: UI_TYPE.base, minWidth: 0,
 } as const;
+const TOOL_DESKTOP_GRID = {
+  gridTemplateColumns: `${UI_ICON.md} minmax(0, max-content) minmax(0, 1fr) minmax(0, max-content) 1.05em 1.125em`,
+  gridTemplateAreas: '"icon title args result status arrow" "error error error error error error"',
+  minHeight: `calc(${uiSize(30)} - 2px)`,
+  gridTemplateRows: "minmax(0, 1fr) auto",
+  "& [data-tool-result]": { maxWidth: uiSize(170) },
+  "@container tool-row (max-width: 40rem)": {
+    gridTemplateColumns: `${UI_ICON.md} minmax(0, max-content) minmax(0, 1fr) 1.05em 1.125em`,
+    gridTemplateAreas: '"icon title args status arrow" "error error error error error"',
+    "& [data-tool-result]": { display: "none" },
+  },
+} as const;
+const TOOL_MOBILE_GRID = {
+  gridTemplateColumns: `${UI_ICON.md} minmax(0, 1fr) minmax(0, max-content) 1.05em 1.125em`,
+  gridTemplateAreas: '"icon title title status arrow" "args args result result arrow" "error error error error error"',
+  minHeight: 42,
+  "& [data-tool-result]": { maxWidth: uiSize(110) },
+} as const;
+const TOOL_ARGS_SX = { gridArea: "args", minWidth: 0, color: "text.secondary", fontFamily: UI_FONT_FAMILY.mono, fontSize: UI_TYPE.xs } as const;
 const TOOL_CHEVRON_SX = { transform: "rotate(-90deg)", fontSize: "1.125em", color: "text.secondary", opacity: 0.55, flexShrink: 0, mr: -0.25, transition: "color 280ms ease-out" } as const;
 const TOOL_CHEVRON_ACTIVE_SX = { ...TOOL_CHEVRON_SX, color: "primary.main", opacity: 0.8 } as const;
 const toolCardIconSxCache = new Map<string, (theme: Theme) => Record<string, unknown>>();
@@ -171,8 +167,8 @@ function toolCardIconSx(status: string): (theme: Theme) => Record<string, unknow
   return cached;
 }
 const toolCardSxCache = new Map<string, (theme: Theme) => Record<string, unknown>>();
-function toolCardPaperSx(status: string, running: boolean, desktop: boolean): (theme: Theme) => Record<string, unknown> {
-  const key = `${status}:${running ? 1 : 0}:${desktop ? 1 : 0}`;
+function toolCardPaperSx(status: string, running: boolean, desktop: boolean, grouped: boolean): (theme: Theme) => Record<string, unknown> {
+  const key = `${status}:${running ? 1 : 0}:${desktop ? 1 : 0}:${grouped ? 1 : 0}`;
   let cached = toolCardSxCache.get(key);
   if (!cached) {
     cached = (theme: Theme) => ({
@@ -181,7 +177,10 @@ function toolCardPaperSx(status: string, running: boolean, desktop: boolean): (t
       overflow: "hidden",
       ...toolBreathSx(running, theme),
       ...toolCardStatusSx(status, theme),
-      borderRadius: desktop ? `${UI_RADIUS.control}px` : 1,
+      containerType: "inline-size",
+      containerName: "tool-row",
+      borderRadius: grouped ? 0 : uiSize(UI_RADIUS.control),
+      ...(grouped && { boxShadow: "none" }),
     });
     toolCardSxCache.set(key, cached);
   }
@@ -326,19 +325,45 @@ export const LIFECYCLE_ICON_SX = { fontSize: "1.5em", flexShrink: 0 } as const;
  * @ux-role view
  * @ux-usage Transcript tool calls; onOpen opens the tool details.
  */
+export function ToolRunCard({ children }: { children: React.ReactNode }): React.JSX.Element {
+  return (
+    <Paper elevation={0} data-transcript-tool-run sx={(theme) => ({
+      ...toolCardStatusSx("completed", theme),
+      // The perimeter belongs to the individual rows, not the run's wrapper.
+      border: "none",
+      // No outer margin: the history recycler sums each measured row.
+      // Adjacent prose/notice wrappers already supply inter-item clearance.
+      display: "flex", flexDirection: "column-reverse", overflow: "hidden",
+      borderRadius: uiSize(UI_RADIUS.control),
+      "& > * + *": { borderBottom: UI_BORDER.subtle },
+      "& > :first-child > [data-tool-status]": {
+        borderBottomLeftRadius: uiSize(UI_RADIUS.control),
+        borderBottomRightRadius: uiSize(UI_RADIUS.control),
+      },
+      "& > :last-child > [data-tool-status]": {
+        borderTopLeftRadius: uiSize(UI_RADIUS.control),
+        borderTopRightRadius: uiSize(UI_RADIUS.control),
+      },
+    })}>{children}</Paper>
+  );
+}
+
 export function ToolCard({
   item,
   desktop,
   selected,
   onOpen,
+  grouped = false,
 }: {
   item: Extract<RenderItem, { kind: "tool" }>;
   desktop: boolean;
   selected: boolean;
   onOpen: (key: string) => void;
+  grouped?: boolean;
 }): React.JSX.Element {
-  const mcp = mcpIdentity(item.toolName, item.rawInput, item.title);
-  const hasDetail = item.rawInput !== undefined || item.content !== undefined || mcp !== null;
+  const summary = useMemo(() => summarizeToolRow(item), [item]);
+  const tokens = useUiTokens();
+  const hasDetail = item.rawInput !== undefined || item.content !== undefined || summary.mcp !== null;
   const openDetail = useCallback((): void => {
     if (hasDetail) onOpen(item.key);
   }, [hasDetail, onOpen, item.key]);
@@ -346,91 +371,63 @@ export function ToolCard({
   const openTap = useReliableTouchTap<HTMLDivElement>(openDetail);
   const running = item.status === "in_progress" || item.status === "pending";
   const statusLabel = toolStatusLabel(item.status);
-  const shellCommand = !mcp && item.toolKind === "execute"
-    ? extractRawShellCommand(item.rawInput)
-    : null;
-  // Non-shell headers stay single-line; shell calls render the flattened raw
-  // command synchronously via ShellCommandPreview so boilerplate first lines
-  // like `set -e` or `cd ...` no longer hide the actual command.
-  const headerTitle = mcp ? mcpHeading(mcp) : (item.title || "").split("\n")[0] || item.title;
-  const dockTooltip = useMemo(() => (
-      <EntityTooltipWidget
-        title={headerTitle || "Tool"}
-        rows={[
-          { label: "Status", value: statusLabel },
-          ...(shellCommand ? [{ label: "Command", value: shellCommand, mono: true }] : []),
-        ]}
-      />
-  ), [headerTitle, statusLabel, shellCommand]);
+  const adverse = toolAdverseTone(item.status);
+  const dockTooltip = useCallback(() => (
+    <EntityTooltipWidget title={summary.title} rows={[
+      { label: "Status", value: statusLabel },
+      ...toolTooltipRows(item, summary),
+    ]} />
+  ), [item, summary, statusLabel]);
+  const pathSplit = Math.max(summary.path.lastIndexOf("/"), summary.path.lastIndexOf("\\"));
   return (
     <Paper
       elevation={0}
       data-tool-status={item.status}
       data-transcript-focus-surface="true"
-      sx={toolCardPaperSx(item.status, running, desktop)}
+      sx={toolCardPaperSx(item.status, running, desktop, grouped)}
     >
-      <Stack
-        {...(hasDetail
-          ? {
-            ...openTap,
-            role: "button",
-            tabIndex: desktop ? -1 : 0,
-            "data-haptic": "selection",
-            "aria-expanded": selected,
-            "aria-haspopup": "dialog" as const,
-            "aria-label": `${headerTitle || "Tool"} · ${statusLabel}`,
-            title: desktop ? undefined : statusLabel,
-            onKeyDown: (event: React.KeyboardEvent<HTMLDivElement>): void => {
-              const key = shortcutKey(event.nativeEvent);
-              if (key === "Enter" || key === " ") {
-                event.preventDefault();
-                openDetail();
-              }
-            },
-          }
-          : { title: statusLabel })}
-        {...(hasDetail ? { "data-desktop-item-action": "default" } : {})}
-        {...(desktop && hasDetail
-          ? {
-            "data-desktop-widget-toggle": "tool",
-          }
-          : {})}
-        direction="row"
-        spacing={0.875}
-        alignItems="center"
-        sx={!hasDetail
-          ? TOOL_HEADER_PLAIN_SX
-          : desktop
-          ? TOOL_HEADER_DESKTOP_SX
-          : TOOL_HEADER_DETAIL_SX}
+      <Box
+        {...(hasDetail ? {
+          ...openTap, role: "button", tabIndex: desktop ? -1 : 0,
+          "data-haptic": "selection", "aria-expanded": selected,
+          "aria-haspopup": "dialog" as const,
+          "aria-label": `${summary.title} · ${statusLabel}`,
+          "data-desktop-item-action": "default",
+          ...(desktop && { "data-desktop-widget-toggle": "tool" }),
+          onKeyDown: (event: React.KeyboardEvent<HTMLDivElement>): void => {
+            const key = shortcutKey(event.nativeEvent);
+            if (key === "Enter" || key === " ") {
+              event.preventDefault();
+              openDetail();
+            }
+          },
+        } : { role: "group", "aria-label": `${summary.title} · ${statusLabel}` })}
+        sx={{
+          ...TOOL_ROW_GRID, ...(desktop ? TOOL_DESKTOP_GRID : TOOL_MOBILE_GRID),
+          ...(hasDetail && { cursor: "pointer", ...uiHoverRow(tokens, selected), outline: "none", "&:focus-visible": { bgcolor: tokens.surface.hover } }),
+        }}
       >
-        <Box
-          component="span"
-          data-tool-icon
-          style={mcp ? TOOL_ICON_CENTER_STYLE : TOOL_ICON_TOP_STYLE}
-          sx={toolCardIconSx(item.status)}
-        >
-          {toolIcon(mcp ? "mcp" : item.toolKind, true)}
+        <Box component="span" data-tool-icon sx={(theme) => ({ gridArea: "icon", display: "inline-flex", alignItems: "center", "& svg": { fontSize: UI_ICON.md }, ...toolCardIconSx(item.status)(theme) })}>
+          {toolIcon(summary.mcp ? "mcp" : item.toolKind, true)}
         </Box>
-        <div style={FLEX_MIN_ZERO_STYLE}>
-          {shellCommand
-            ? <ShellCommandPreview command={shellCommand} maxLines={desktop ? 2 : 3} fontSize={TOOL_TITLE_FONT_SIZE} />
-            : (
-              <div data-tool-title-lines={String(mcp ? 1 : desktop ? 2 : 3)} style={toolTitleStyle(!mcp, mcp ? 1 : desktop ? 2 : 3)}>
-                {mcp ? headerTitle : renderBreakablePath(headerTitle)}
-              </div>
-            )}
-          {mcp && (
-            <Typography variant="caption" color="text.secondary" sx={TOOL_SUBTITLE_SX}>
-              {mcpPresentationIdentity(mcp).split(":")[0]} · {renderBreakablePath(toolCopyText({ title: mcp.tool, toolName: item.toolName, rawInput: item.rawInput }).split("\n")[0] ?? "")}
-            </Typography>
-          )}
-        </div>
-        <ToolStatusSlot status={item.status} desktop={desktop} />
-        {hasDetail && (
-          <ExpandMore sx={running ? TOOL_CHEVRON_ACTIVE_SX : TOOL_CHEVRON_SX} />
-        )}
-      </Stack>
+        <Box data-tool-title sx={{ ...TOOL_ELLIPSIS_SX, gridArea: "title", fontWeight: UI_WEIGHT.medium, maxWidth: desktop ? `min(${uiSize(220)}, 45cqw)` : undefined }}>{summary.title}</Box>
+        <Box sx={{ ...TOOL_ARGS_SX, ...(adverse && { color: tokenVar(`status.${adverse}.fg`) }) }} data-tool-args>
+          {summary.shell
+            ? <ShellCommandPreview command={summary.shell} maxLines={desktop ? 2 : 3} fontSize={UI_TYPE.xs} />
+            : <Box sx={{ display: "flex", minWidth: 0, whiteSpace: "nowrap", overflow: "hidden" }}>
+                {summary.path && <>
+                  <Box component="span" sx={{ ...TOOL_ELLIPSIS_SX, direction: "rtl", textAlign: "left" }}>{summary.path.slice(0, pathSplit + 1)}</Box>
+                  <Box component="span" sx={{ ...TOOL_ELLIPSIS_SX, flexShrink: 0, maxWidth: "60%", fontWeight: UI_WEIGHT.strong }}>{summary.path.slice(pathSplit + 1)}</Box>
+                  {summary.args && " · "}
+                </>}
+                <Box component="span" sx={{ ...TOOL_ELLIPSIS_SX, ...(summary.path && { flexShrink: 0, maxWidth: "35%" }) }}>{summary.args}</Box>
+              </Box>}
+        </Box>
+        <Box data-tool-result sx={{ ...TOOL_ELLIPSIS_SX, gridArea: "result", fontSize: UI_TYPE.xs, color: adverse ? tokenVar(`status.${adverse}.fg`) : summary.result.startsWith("rejected") ? tokenVar("status.error.fg") : "text.secondary" }}>{summary.result}</Box>
+        <Box sx={{ gridArea: "status", display: "inline-flex" }}><ToolStatusSlot status={item.status} desktop={desktop} /></Box>
+        {hasDetail && <Box sx={{ gridArea: "arrow", display: "inline-flex" }}><ExpandMore sx={running ? TOOL_CHEVRON_ACTIVE_SX : TOOL_CHEVRON_SX} /></Box>}
+        {summary.error && <Box data-tool-error sx={{ ...TOOL_ELLIPSIS_SX, gridArea: "error", fontSize: UI_TYPE.xs, color: tokenVar("status.error.fg") }}>{summary.error}</Box>}
+      </Box>
       {desktop && hasDetail && (
         <ContextDock
           label="Tool row actions"
@@ -465,6 +462,7 @@ type ItemViewProps = {
   providerDigest?: string | undefined;
   desktop: boolean;
   selectedToolKey: string | null;
+  groupedTool?: boolean;
   onOpenTool: (key: string) => void;
   /** Background-task summaries for subagent and Call anchor rows. */
   tasks?: Pick<BackgroundTasks, "byKey" | "callsObservedAt" | "unresolvedCalls"> | undefined;
@@ -489,6 +487,7 @@ export const ItemView = memo(function ItemView({
   providerDigest,
   desktop,
   selectedToolKey,
+  groupedTool,
   onOpenTool,
   tasks,
   stops,
@@ -520,6 +519,7 @@ export const ItemView = memo(function ItemView({
           desktop={desktop}
           selected={selectedToolKey === item.key}
           onOpen={onOpenTool}
+          grouped={groupedTool ?? false}
         />
       );
     case "permission":

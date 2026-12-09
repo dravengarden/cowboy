@@ -43,7 +43,7 @@ export const VITESSE_DARK: ThemeDefinition = {
     success: "#4d9375",
     warning: "#d4976c",
     error: "#cb7676",
-    thought: "#5eaab5", // Vitesse cyan
+    thought: "#4c7663", // muted accent-family reasoning hue
     syntax: {
       comment: "#687668",
       keyword: "#4d9375",
@@ -109,7 +109,7 @@ export const VITESSE_LIGHT: ThemeDefinition = {
     success: "#1e754f",
     warning: "#a65e2b",
     error: "#ab5959",
-    thought: "#2993a3", // Vitesse cyan
+    thought: "#27523c", // muted accent-family reasoning hue
     syntax: {
       // adjusted from #a0ada0 for 3:1 on canvas
       comment: "#8b978b",

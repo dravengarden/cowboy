@@ -326,7 +326,12 @@ function useDesktopLeaderDismissal(
   useEffect(() => {
     installNativeCompositionTracker();
     const dismiss = (event: Event): void => {
-      if (event.target instanceof Element && event.target.closest("[data-desktop-leader-menu]")) {
+      if (
+        event.target instanceof Element &&
+        (event.target.closest("[data-desktop-leader-menu]") ||
+          (event.type === "pointerdown" &&
+            event.target.closest("[data-move-pick-strip], [data-move-picking]")))
+      ) {
         return;
       }
       if (

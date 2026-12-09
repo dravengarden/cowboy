@@ -13,6 +13,8 @@ import {
 } from "../../ui";
 import { desktopShortcutCaps } from "../commands/DesktopKeycap";
 import { desktopCompositionActive } from "../commands/keyIntent";
+import { usePromptDestination } from "./nonMainSend";
+import { ProviderIcon } from "../../ProviderIcon";
 import { desktopLeaderLabel } from "../commands/workspaceShortcuts";
 
 export interface PromptChipSpec {
@@ -69,6 +71,8 @@ export function PromptChip({
 } & Omit<ButtonBaseProps, "onClick" | "disabled" | "children" | "ref"> & {
     ref?: React.Ref<HTMLButtonElement> | undefined;
   }) {
+  const destination = usePromptDestination();
+  const target = idForSend(spec, destination);
   const { id, label, icon, reading, tone = "neutral", active, disabled, onClick } = spec;
   const tokens = useUiTokens();
   const keys = keyLabel ?? promptKey(spec);
@@ -95,8 +99,10 @@ export function PromptChip({
       {...button}
       data-composer-action={rowAction ? undefined : id}
       data-ui-chrome-action={tone === "error" ? "danger" : tone}
-      aria-label={label}
-      title={keys ? `${label} · ${keys}` : label}
+      aria-label={target ? `Send to ${target.title} · ${label}` : label}
+      title={
+        target ? `Send to ${target.title} · ${keys ?? ""}` : keys ? `${label} · ${keys}` : label
+      }
       aria-pressed={button["aria-pressed"] ?? (active || undefined)}
       aria-expanded={spec.dropdown ? spec.dropdown === "open" : button["aria-expanded"]}
       aria-haspopup={spec.dropdown ? "menu" : button["aria-haspopup"]}
@@ -161,13 +167,30 @@ export function PromptChip({
           },
         }}
       >
-        {icon}
+        {target ? (
+          <ProviderIcon
+            provider={target.provider}
+            providerVersion={target.provider_version}
+            providerDigest={target.provider_generation_digest}
+            fontSize="inherit"
+          />
+        ) : (
+          icon
+        )}
         {reading && (
           <Box component="span" sx={{ lineHeight: 1, fontVariantNumeric: "tabular-nums" }}>
             {reading}
           </Box>
         )}
       </Box>
+      {target && (
+        <Box
+          component="span"
+          sx={{ maxWidth: uiSize(100), overflow: "hidden", textOverflow: "ellipsis" }}
+        >
+          Send to {target.title}
+        </Box>
+      )}
       {spec.text && <Box component="span">{spec.text}</Box>}
       {spec.dropdown && <DropdownCaret open={spec.dropdown === "open"} />}
       {keys && (
@@ -181,4 +204,10 @@ export function PromptChip({
       {spec.opens && <OpensChevron />}
     </ButtonBase>
   );
+}
+
+function idForSend(spec: PromptChipSpec, destination: ReturnType<typeof usePromptDestination>) {
+  return spec.id === "send" && spec.dropdown && destination?.target?.id !== destination?.main.id
+    ? destination?.target
+    : undefined;
 }

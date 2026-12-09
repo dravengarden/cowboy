@@ -167,3 +167,13 @@ test("real active sessions precede passive native tool observations even when se
     ["approval", "child"],
   );
 });
+
+test("each fold mode reserves Main before any inline agent, including a selected child", () => {
+  for (const fold of ["none", "secondary", "all"] as const) {
+    const fixed = 100 + 104 + (fold === "all" ? 96 : fold === "secondary" ? 132 : 168);
+    const limit = computeInlineAgentLimit({ stripWidth: fixed + 115, otherTabCount: 0, otherTabFloor: 0, fold });
+    assert.equal(limit, 0);
+    const rows = [agent("child", "running")];
+    assert.deepEqual(selectInlineAgentRows({ rows, pinnedKeys: new Set(), activeKey: "child", maxInline: limit }), { inline: [], foldedCount: 1 });
+  }
+});

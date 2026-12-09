@@ -43,7 +43,7 @@ export const AYU_DARK: ThemeDefinition = {
     success: "#70bf56",
     warning: "#e6b450",
     error: "#d95757",
-    thought: "#95e6cb", // Ayu teal
+    thought: "#be9f65", // muted accent-family reasoning hue
     syntax: {
       comment: "#5a6673",
       keyword: "#ff8f40",
@@ -110,7 +110,7 @@ export const AYU_MIRAGE: ThemeDefinition = {
     success: "#87d96c",
     warning: "#ffcc66",
     error: "#ff6666",
-    thought: "#95e6cb", // Ayu teal
+    thought: "#d6b67a", // muted accent-family reasoning hue
     syntax: {
       comment: "#6e7c8f",
       keyword: "#ffa659",
@@ -180,7 +180,7 @@ export const AYU_LIGHT: ThemeDefinition = {
     // adjusted from #f29718 for 3:1 on panel
     warning: "#cd7d02",
     error: "#e65050",
-    thought: "#4cbf99", // Ayu teal
+    thought: "#a3713b", // muted accent-family reasoning hue
     syntax: {
       // adjusted from #adaeb1 for 3:1 on canvas
       comment: "#919295",

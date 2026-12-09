@@ -42,12 +42,14 @@ export interface DesktopReviewContext {
   readonly choice: string | undefined;
 }
 
-export function useDesktopReviewContext(): DesktopReviewContext {
+export function useDesktopReviewContext(sourceSessionId?: string): DesktopReviewContext {
   const binding = useActiveWorkspaceBinding();
   const sessions = useStoreSelector((snapshot) => snapshot.sessions);
   const machines = useStoreSelector((snapshot) => snapshot.machines);
   const folders = useStoreSelector((snapshot) => snapshot.sessionFolders);
-  const session = sessions.find((item) => item.id === binding?.sessionId);
+  // Explicit workspace-file refs retain their originating session even when
+  // that conversation lives in a parent's Desktop layout.
+  const session = sessions.find((item) => item.id === (sourceSessionId ?? binding?.sessionId));
   const own = useMobileReviewState(session?.id);
   const choice = useReviewContextChoice(session?.id);
   const ready = useStoreSelector((snapshot) =>

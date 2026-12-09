@@ -1,3 +1,4 @@
+import { MOVE_CHEVRON_WIDTH } from "./SessionMovePickRows";
 import { desktopInsetRowSx } from "./sessionListRowStyles";
 import { cssTint, shadeVar, tokenVar } from "../ui/themes/variables";
 import type { Theme } from "@mui/material";
@@ -56,7 +57,7 @@ export function desktopSidebarListSx(pinned: boolean): Record<string, unknown> {
     "& .cowboy-session-grip": { mx: 0 },
     "& .cowboy-session-grip-slot": { width: uiSize(15), height: uiSize(24) },
     "& .cowboy-session-actions": { ml: uiSize(2), mr: 0 },
-    "& .cowboy-folder-chevron": { width: uiSize(13.5), height: uiSize(13.5), mx: 0 },
+    "& .cowboy-folder-chevron": { width: MOVE_CHEVRON_WIDTH, height: uiSize(13.5), mx: 0 },
     "& .cowboy-session-grip .MuiSvgIcon-root, & .cowboy-session-actions .MuiSvgIcon-root": {
       fontSize: UI_ICON.sm,
     },

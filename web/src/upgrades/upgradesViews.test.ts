@@ -95,7 +95,7 @@ test("auth-sync history is informational; failure/fence handoff carries the orig
   };
   const auth = row("operation-auth-pending-02");
   assert.match(auth, /Auth sync pending/);
-  assert.match(auth, /data-ui-status-badge="info"/);
+  assert.match(auth, /data-ui-status-badge="neutral"><span>Auth sync pending<\/span>/);
   assert.doesNotMatch(
     auth,
     /Needs attention|plugins\.recovery_assessment|aria-label="Copy \/matrix:upgrade"/,

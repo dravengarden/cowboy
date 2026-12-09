@@ -368,8 +368,8 @@ test("Desktop detail header removes the repeated provider but keeps full tool id
     ["completed", "success"],
     ["failed", "error"],
     ["interrupted", "warning"],
-    ["in_progress", "info"],
-    ["pending", "info"],
+    ["in_progress", "accent"],
+    ["pending", "accent"],
   ] as const;
   for (const mode of ["light", "dark"] as const) {
     for (const [status, tone] of states) {
@@ -382,7 +382,7 @@ test("Desktop detail header removes the repeated provider but keeps full tool id
       assert(!markup.includes("MuiChip-root") && !markup.includes("MuiChip-outlined"));
       assert(markup.includes(`aria-label="${toolStatusLabel(status)}"`));
       const badge = stylesFor(html, /<span\b[^>]*role="note"[^>]*>/);
-      assert(badge.includes(`background-color:var(--cb-status-${tone}-bg)`));
+      assert(badge.includes(`background-color:var(--cb-${tone === "accent" ? "accent" : `status-${tone}`}-bg)`));
       assert(!/(?:^|[;{])border(?:-width|-style)?:/.test(badge), "badge has no outline");
       assert(badge.includes(`height:${uiSize(16)}`));
       if (status === "in_progress" || status === "pending") {

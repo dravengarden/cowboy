@@ -14,6 +14,12 @@ test("MUI concrete colours and CSS aliases consume the same complete theme", () 
     expect(theme.palette.text.primary).toBe(t.text.primary);
     expect(theme.palette.primary.main).toBe(t.accent.solid);
     expect(theme.palette.primary.contrastText).toBe(t.accent.onSolid);
+    expect(theme.palette.primary.light).toBe(def.appearance === "dark" ? t.accent.solidHover : t.accent.fg);
+    expect(theme.palette.secondary.main).toBe(t.accent.solid);
+    expect(theme.palette.secondary.light).toBe(theme.palette.primary.light);
+    expect(theme.palette.info.main).toBe(t.status.info.solid);
+    expect(theme.palette.info.light).toBe(def.appearance === "dark" ? t.status.info.fg : t.status.info.solid);
+    expect(theme.palette.info.dark).toBe(def.appearance === "dark" ? t.status.info.solid : t.status.info.fg);
     expect(theme.palette.success.main).toBe(t.status.success.solid);
     expect(theme.palette.divider).toBe(t.border.default);
     expect(theme.palette.action.selected).toBe(t.element.selected);

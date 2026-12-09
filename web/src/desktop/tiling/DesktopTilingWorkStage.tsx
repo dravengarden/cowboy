@@ -23,6 +23,7 @@ import { StagePinnedDoc } from "./StagePinnedDoc";
 import { StageArtifactPane, StageDraftReader } from "./StageArtifactPane";
 import { StageTaskPane } from "./StageTaskPane";
 import { writableSession } from "./stageModel";
+import { desktopRootKey } from "../desktopTabWorkingSet";
 import {
   requestPromptClear,
   requestPromptCompact,
@@ -200,18 +201,22 @@ function TileContent({
   switch (surface.kind) {
     case "session":
       return <SessionTile session={session} paneId={pane.id} onOpenBranches={onOpenBranches} />;
-    case "review":
-      // The current Review controller still binds to the top-level worktree.
-      // Never render that ambient reader under another session's tab.
-      return session.id === stage.root?.id ? (
+    case "review": {
+      const source = surface.itemId.startsWith("file:");
+      // Ordinary Review is ambient to Main. A file ref has an explicit
+      // origin and may read an attached child's worktree in the root layout.
+      // Never substitute Main's checkout for a child's ref.
+      return session.id === stage.root?.id ||
+        (source && desktopRootKey(session.id, stage.parents) === stage.root?.id) ? (
         <Suspense fallback={null}>
-          <DesktopReviewView active {...(surface.itemId.startsWith("file:") ? {
+          <DesktopReviewView active {...(source ? {
             sourceRef: { sessionId: session.id, path: surface.itemId.slice("file:".length), ...(surface.sourceRequest !== undefined ? { request: surface.sourceRequest } : {}), ...(surface.line !== undefined ? { line: surface.line } : {}) },
           } : {})} />
         </Suspense>
       ) : (
-        <Notice tone="neutral">Open this session as a top-level tab for Code Review.</Notice>
+        <Notice tone="neutral">Choose this session’s worktree in the root’s Code Review.</Notice>
       );
+    }
     case "plan":
       return <StageArtifactPane sessionId={session.id} paneId={pane.id} root="" plan />;
     case "artifact":

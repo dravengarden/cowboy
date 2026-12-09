@@ -1,6 +1,7 @@
 import type { SessionPinnedDoc } from "../../api/pinnedDocsApi";
 import { pinnedDocKey } from "../../pinnedDocs/model";
 import type { ReviewPick } from "../../pinnedDocs/usePinnedDocSwitcher";
+import { isManagedChild } from "../../managedCalls";
 import type { DraftMetadata } from "../../documents/model";
 import type { SessionMeta } from "../../protocol";
 import { sessionProjectLabel } from "../../sessionProject";
@@ -24,6 +25,7 @@ export function desktopPaletteItems({
   activeDocs = [],
   preferredDocId,
   activeSpec,
+  parents,
 }: {
   commands: readonly DesktopCommand[];
   sessions: readonly SessionMeta[];
@@ -33,6 +35,7 @@ export function desktopPaletteItems({
   activeDocs?: readonly SessionPinnedDoc[];
   preferredDocId?: string | undefined;
   activeSpec?: { sessionId: string; changeId: string; path?: string; title: string } | undefined;
+  parents?: ReadonlyMap<string, string>;
 }): DesktopPaletteItem[] {
   const recent = new Map(visits.map((visit) => [visit.key, visit.at]));
   const items: DesktopPaletteItem[] = [];
@@ -54,7 +57,7 @@ export function desktopPaletteItems({
       category: "Pinned document", subtitle: "Open standalone", lastUsedAt: recent.get(key) ?? doc.updated_at_ms });
   }
   for (const session of sessions) {
-    if (session.trashed_at_ms !== undefined || session.closing) continue;
+    if (session.trashed_at_ms !== undefined || session.closing || parents?.has(session.id) || isManagedChild(session)) continue;
     items.push({
       kind: "workspace",
       available: true,

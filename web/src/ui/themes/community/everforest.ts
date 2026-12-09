@@ -41,7 +41,7 @@ export const EVERFOREST_DARK: ThemeDefinition = {
     success: "#a7c080",
     warning: "#dbbc7f",
     error: "#e67e80",
-    thought: "#7fbbb3", // Everforest blue (sage aqua)
+    thought: "#93a37c", // muted accent-family reasoning hue
     syntax: {
       comment: "#859289",
       keyword: "#e67e80",
@@ -114,7 +114,7 @@ export const EVERFOREST_LIGHT: ThemeDefinition = {
     warning: "#b28116",
     // adjusted from #f85552 for 3:1 on panel
     error: "#f24f4d",
-    thought: "#35a77c", // Everforest aqua
+    thought: "#6e7a38", // muted accent-family reasoning hue
     syntax: {
       // adjusted from #939f91 for 3:1 on canvas
       comment: "#859183",

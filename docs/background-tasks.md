@@ -308,9 +308,10 @@ subagent → its former card body (`SubagentDetail`); call → `CallConversation
 - `web/src/TaskRow.tsx`: icon, title, live action or verdict/outcome subtitle
   (`web/src/tasks/taskTree.ts`), optional Stop, chip last; minimum (not fixed)
   height; nested `(+N)`; warning dot when descendants need attention. Opening
-  never expands the transcript (T14).
+  opens the conversational reader (T14); tool-only Background dock rows
+  instead toggle a single inline facts/output peek.
 - **Desktop (`web/src/tasks/DesktopTasksView.tsx`)**: non-modal third Work Pane
-  tab (`Conversation ␣C | Review ␣V | Tasks ␣G`) beside the live parent Prompt,
+  inspector beside the live parent Prompt,
   adapting to the Work Pane's measured width (compact full-width reader +
   top worker switcher strip below 900 px; side-by-side 236 px tree roster +
   reader from 900 px). `Esc` unwinds Info or filters without leaving Tasks;
@@ -338,18 +339,30 @@ subagent → its former card body (`SubagentDetail`); call → `CallConversation
 ### 6.3 Persistent zero-waste entry (entry lifetime vs. status lifetime)
 
 Task history keeps the entry reachable; live work and attention decorate it
-with counts/badges, and zero tasks removes the entry and its slot entirely.
-- **Desktop**: `Tasks ␣G` tab in `DesktopWorkViewTabs` replaces the Composer
-  stack bar (saving ~28 px per active session). Plain tab for quiet completed
-  history; compact badge for active, needs-you or unseen failure.
+with counts/badges. The transcript aggregate reserves its chrome slot even
+when all counts are zero; the chip itself is then hidden.
+- **Desktop**: the PaneControlDock aggregate chip displays active, attention
+  and failed work. The Background inspector retains quiet task history; the
+  Agents strip is reserved for conversational children.
 - **Mobile**: `web/src/tasks/MobileSessionActivityButton.tsx` combines
   Branches & lineage with Background tasks inside the Composer's ordinary
   scrollable action track (no right-edge pin, no divider border, zero extra
   rows; a subtle 7 px tonal dot replaces numeric pills and vanishes when work
   is quiet). Tapping opens `MobileTasksSheet` directly to the relevant section
   or a calm segmented switcher (`Tasks` / `Branches`) when both exist.
-  `web/src/BackgroundTasksBar.tsx` remains for standalone fixtures and legacy
-  reference.
+- **Transcript tail (both surfaces)**: `BackgroundTasksBar` is the Background
+  work dock, replacing the delegation wait caption. The pure
+  `backgroundWorkModel.ts` projection classifies delegated executors, managed
+  calls/reviews, approvals, subagents and observed commands/automations. The
+  dock and inspector roster share the same row, compact model and elapsed
+  labels. The header counts working, owner attention, failures and recent
+  completion (two minutes); queued and interrupted observations are distinct.
+  Open all retains the Tasks inspector; Space G instead reveals and unfolds
+  this dock (or opens the inspector directly if no dock is present). Desktop
+  defaults to a compact folded header above three tasks unless attention is
+  required; expanded lists cap at five rows. Mobile rows have 44px touch
+  targets and a separate metadata line. Owner inputs remain in the transcript;
+  opening an executor goes through normal session selection.
 
 #### Retired rollback switch
 
@@ -360,8 +373,9 @@ Mobile drill-in without a rollback path.
 
 ### 6.4 Keyboard, focus, Mobile
 
-- Desktop: `Tab` selects a row (Conversation widget), `Enter`/`l` opens the
-  inspector at its key, `x` opens Stop; `␣G` opens the inspector. Inside it:
+- Desktop: `Tab` selects a row, and `Enter` toggles the tool-only dock peek
+  or opens a conversational task. The peek header provides Stop only with a
+  current grant. `␣G` reveals the dock; Open all opens the inspector. Inside it:
   `j/k` and `[`/`]` move the selection, `o` opens a Call's conversation,
   `Shift+L` locates the row, `x` Stop, `Esc`/`h` closes. Closing restores
   focus to the originating row, or the composer from the bar. Single keys are
@@ -463,3 +477,24 @@ evidence reports `ended (exit status unknown)` with freshness `unreported`.
 | MCP Tasks | Later; observe already-authorized tasks through the owning integration |
 | Write-enabled capabilities | Out of the first release |
 | Calls dock removal | Retired; Tasks is the sole product surface |
+
+
+### Conversational agents and tool-only work
+
+The Desktop Agents strip is a conversation selector: attached sessions, forks,
+managed child transcripts and native subagent transcripts only. Shell commands,
+monitors and scheduled waits stay in Background (also on Mobile). Select a
+tool-only row to inspect its command and available execution facts in place;
+Mobile uses a bounded sheet. One peek is open at a time. Stream-capable rows
+reserve a last-output line and coalesce output paint to at most twice per second.
+The peek tails up to twenty lines and stops following when the reader scrolls up.
+The inspector remains the full retained-output reader. Native-only observations
+show known facts and a capability badge, not an empty terminal; cwd, model and
+machine from session metadata are session context, not independently reported
+command facts. Exit information comes from the source outcome, never a guessed
+status. Stop uses the existing identity-bound grant and confirmation.
+
+The floating Desktop transcript dock reserves a stable aggregate slot for
+running, attention and failed work. It is hidden at zero. Space G reveals and
+unfolds the Background dock at the transcript tail; Open all opens the inspector.
+If there is no visible dock, Space G opens the inspector directly.

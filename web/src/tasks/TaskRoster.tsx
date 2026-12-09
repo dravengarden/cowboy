@@ -1,3 +1,5 @@
+import { BackgroundWorkRow } from "../BackgroundWorkRow";
+import { backgroundWorkItem } from "../backgroundWorkModel";
 // Real parentKey tree roster shared by Desktop Work Pane Tasks and Mobile Triage Peek.
 
 import { cssTint, tokenVar } from "../ui/themes/variables";
@@ -5,18 +7,14 @@ import { useMemo } from "react";
 import {
   Box,
   Button,
-  ButtonBase,
   Chip,
   IconButton,
   Stack,
   Typography,
 } from "@mui/material";
 import {
-  AccountTreeOutlined,
-  CallSplitOutlined,
   ChevronRight,
   ExpandMore,
-  PendingActionsOutlined,
 } from "@mui/icons-material";
 import {
   TASK_SECTION_LABEL,
@@ -27,32 +25,14 @@ import { CallCleanup } from "../CallCleanup";
 import { desktopItemFocusBoxShadow } from "../desktop/desktopFocusPrimitives";
 import type { ManagedCallSummary } from "../managedCalls";
 import { usePresentationClock } from "./presentationClock";
-import { ProviderIcon } from "../ProviderIcon";
-import { taskToneColor } from "../SubagentCard";
-import { glyphSize } from "../surface/desktopSize";
-import { TaskChip, TaskStatusSlot, taskTone } from "../TaskRow";
 import {
   buildTaskForest,
   flattenTaskSections,
   type FlatTaskRow,
-  taskHeadline,
   taskNeedsPresentationClock,
-  taskTimeLabel,
 } from "./taskTree";
 
-function sourceIcon(source: TaskSummary["source"]) {
-  if (source === "call") return CallSplitOutlined;
-  if (source === "approval") return PendingActionsOutlined;
-  return AccountTreeOutlined;
-}
-
-function RosterRowContent({
-  row,
-  selected,
-  desktop,
-  now,
-  onSelect,
-}: {
+function RosterRowContent({ row, selected, desktop, now, onSelect }: {
   row: FlatTaskRow;
   selected: boolean;
   desktop: boolean;
@@ -60,65 +40,10 @@ function RosterRowContent({
   onSelect: (key: string) => void;
 }): React.JSX.Element {
   const { task, collapsed, descendantCount, descendantAttention } = row;
-  const Icon = sourceIcon(task.source);
-  const tone = taskTone(task.group);
-  const headline = taskHeadline(task);
-  const elapsed = taskTimeLabel(task, now);
-  const observedTime = task.unified && !task.call && !task.watch ? elapsed : null;
-  return (
-    <ButtonBase
-      role="option"
-      aria-selected={selected}
-      data-task-option={task.key}
-      data-desktop-item={desktop ? "true" : undefined}
-      data-desktop-current={desktop && selected ? "true" : undefined}
-      onClick={(): void => onSelect(task.key)}
-      sx={{
-        width: "100%",
-        minWidth: 0,
-        display: "flex",
-        flexDirection: "column",
-        alignItems: "stretch",
-        gap: 0.35,
-        px: desktop ? 1 : 1.25,
-        py: desktop ? 0.65 : 0.9,
-        minHeight: desktop ? 44 : 54,
-        borderRadius: "inherit",
-        textAlign: "left",
-        "&:hover, &:focus-visible": { bgcolor: "action.hover" },
-      }}
-    >
-      <Stack direction="row" spacing={0.75} alignItems="center" sx={{ width: "100%", minWidth: 0 }}>
-        {task.watch
-          ? <ProviderIcon provider={task.watch.provider} providerVersion={task.watch.providerVersion} providerDigest={task.watch.providerDigest} sx={{ fontSize: glyphSize(16), flexShrink: 0 }} />
-          : <Icon sx={(theme) => ({ fontSize: glyphSize(16), color: taskToneColor(tone, theme), flexShrink: 0 })} /> }
-        <Typography variant="body2" noWrap sx={{ flex: 1, minWidth: 0, fontWeight: selected ? 700 : 620, fontSize: desktop ? "0.8125rem" : "0.875rem" }}>
-          {task.title}
-          {collapsed && descendantCount > 0 && (
-            <Box component="span" sx={{ color: "text.secondary", fontWeight: 500 }}>{` (+${String(descendantCount)})`}</Box>
-          )}
-        </Typography>
-        {collapsed && descendantAttention > 0 && (
-          <Box component="span" data-task-folded-attention={descendantAttention} aria-label={`${String(descendantAttention)} nested task needs attention`} sx={{ width: 7, height: 7, borderRadius: "50%", bgcolor: "warning.main", flexShrink: 0 }} />
-        )}
-        {elapsed && !observedTime && (
-          <Typography variant="caption" sx={{ color: "text.secondary", flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>
-            {elapsed}
-          </Typography>
-        )}
-        {task.watch && task.group === "active"
-          ? <TaskStatusSlot task={task} desktop={desktop} />
-          : <TaskChip task={task} compact />}
-      </Stack>
-      {observedTime && <Typography variant="caption" color="text.secondary" sx={{ pl: 2.75, fontVariantNumeric: "tabular-nums" }}>{observedTime}</Typography>}
-      <Stack direction="row" spacing={0.75} alignItems="center" sx={{ minWidth: 0, pl: 2.75 }}>
-        <Typography variant="caption" noWrap data-task-headline sx={{ flex: 1, minWidth: 0, color: task.group === "failed" ? "error.main" : task.group === "needs_you" ? "warning.main" : "text.secondary" }}>
-          {headline}
-        </Typography>
-        {task.health && <Typography variant="caption" color="warning.main" sx={{ flexShrink: 0 }}>{task.health}</Typography>}
-      </Stack>
-    </ButtonBase>
-  );
+  return <BackgroundWorkRow item={backgroundWorkItem(task)} desktop={desktop} now={now}
+    roster selected={selected} onOpen={() => onSelect(task.key)}
+    suffix={<>{collapsed && descendantCount > 0 && ` (+${descendantCount})`}{collapsed && descendantAttention > 0 && <Box component="span" data-task-folded-attention={descendantAttention} sx={{ color: "warning.main" }}> !</Box>}</>}
+  />;
 }
 
 function RosterRow({
@@ -175,6 +100,7 @@ function RosterRow({
         </IconButton>
       )}
       <Box
+        data-ui-row
         sx={(theme) => ({
           flex: 1,
           minWidth: 0,

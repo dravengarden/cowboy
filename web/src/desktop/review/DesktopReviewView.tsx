@@ -551,7 +551,7 @@ function ReviewToolbar({ navigatorShown, streamMode, inspectorShown, onNavigator
 }
 
 export function DesktopReviewView({ active, sourceRef }: { active: boolean; sourceRef?: SourceRef }): React.JSX.Element {
-  const review = useReviewWorkbench(active);
+  const review = useReviewWorkbench(active, sourceRef?.sessionId);
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
   const width = useElementWidth(root);
   const compact = width > 0 && width < COMPACT_WIDTH;
