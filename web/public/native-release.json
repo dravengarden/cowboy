@@ -8,7 +8,7 @@
   "channels": [
     {
       "kind": "testflight",
-      "url": "https://testflight.apple.com/",
+      "url": "https://testflight.apple.com/v1/app/6844318823",
       "label": "Open TestFlight"
     }
   ]

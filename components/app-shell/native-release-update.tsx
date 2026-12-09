@@ -58,7 +58,7 @@ type TauriGlobal = {
   core?: { invoke?: (command: string, args?: Record<string, unknown>) => Promise<unknown> };
 };
 
-const UPDATE_PROTOCOLS = new Set(["https:", "itms-apps:"]);
+const UPDATE_PROTOCOLS = new Set(["https:", "itms-apps:", "itms-beta:"]);
 
 function tauri(): TauriGlobal | undefined {
   return (globalThis as { __TAURI__?: TauriGlobal }).__TAURI__;
@@ -235,7 +235,9 @@ export function NativeReleaseUpdatePrompt({
             </Typography>
           )}
           <Typography variant="caption" color="text.secondary">
-            The store will open so you can review and install the update manually.
+            {channel.kind === "testflight"
+              ? "TestFlight will open so you can review and install the update manually."
+              : "The App Store will open so you can review and install the update manually."}
           </Typography>
           {openError && <Alert severity="error">Could not open the update destination. Please open the store manually.</Alert>}
         </Stack>
