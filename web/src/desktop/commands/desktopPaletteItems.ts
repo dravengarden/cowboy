@@ -4,7 +4,7 @@ import { sessionProjectLabel } from "../../sessionProject";
 import type { FuzzyPickerItem } from "../../ui/workbench/FuzzyPicker";
 import type { DesktopVisit } from "../sessionVisits";
 import type { DesktopCommand } from "./desktopCommandHelpers";
-import { desktopLeaderLabel, DESKTOP_WORKSPACE_PREFIX } from "./workspaceShortcuts";
+import { desktopCommandShortcut, desktopLeaderLabel, DESKTOP_WORKSPACE_PREFIX } from "./workspaceShortcuts";
 
 export type DesktopPaletteItem = FuzzyPickerItem & { readonly available: boolean } & (
     | { readonly kind: "workspace"; readonly key: string }
@@ -66,7 +66,7 @@ export function desktopPaletteItems({
     const shortcut =
       sequence?.[0] === DESKTOP_WORKSPACE_PREFIX && sequence.length > 1
         ? desktopLeaderLabel(sequence.slice(1).join(""))
-        : command.shortcut;
+        : desktopCommandShortcut(command);
     items.push({
       kind: "command",
       available: command.when?.() !== false,

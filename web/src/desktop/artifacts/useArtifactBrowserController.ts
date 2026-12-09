@@ -1,118 +1,133 @@
-import { useEffect, useState } from "react";
-import {
-  fetchArtifactFile,
-  fetchArtifactTree,
-  type ArtifactFileResponse,
-  type ArtifactTreeResponse,
-} from "../../api/artifactBrowserApi";
+import { useEffect, useRef, useState } from "react";
+import { fetchArtifactTree } from "../../api/artifactBrowserApi";
+import { fetchSpecIndex, pinSpec } from "../../api/specReviewApi";
 import { useReviewTarget } from "../docReview/useDocReviewController";
 import { lowPriorityInterval } from "../../network/bandwidth";
-import { artifactRevision, orderEntries, type ArtifactNotes } from "./artifactModel";
+import { orderEntries } from "./artifactModel";
+import {
+  indexSpecEntries,
+  mergeSpecEntries,
+  orphanedArtifactEntries,
+  resolveSpecReference,
+} from "./specArtifactModel";
+import { useArtifactNotes } from "./useArtifactNotes";
+import { useArtifactPreview, useArtifactRead } from "./useArtifactRead";
 
-function useArtifactRead<T>(key: string, read: (signal: AbortSignal) => Promise<T>, epoch: number) {
-  const [result, setResult] = useState<{ key: string; value?: T; error?: string }>();
-  useEffect(() => {
-    if (!key) return;
-    const abort = new AbortController();
-    void read(abort.signal)
-      .then((value) => {
-        if (!abort.signal.aborted) setResult({ key, value });
-      })
-      .catch((error: unknown) => {
-        if (!abort.signal.aborted) setResult({ key, error: String(error) });
-      });
-    return () => abort.abort();
-  }, [key, epoch]);
-  return result?.key === key ? result : undefined;
-}
 export function useArtifactBrowserController(sessionId: string, root: string) {
   const [directory, setDirectory] = useState(root);
   const [path, setPath] = useState("");
   const [epoch, refresh] = useState(0);
-  const tree = useArtifactRead<ArtifactTreeResponse>(
+  const [pinPending, setPinPending] = useState(false);
+  const [pinError, setPinError] = useState<string>();
+  const remembered = useRef(new Set<string>());
+  const indexRead = useArtifactRead(
+    sessionId,
+    (signal) => fetchSpecIndex(sessionId, signal),
+    epoch,
+  );
+  const index = indexRead?.value;
+  const tree = useArtifactRead(
     JSON.stringify([sessionId, directory]),
-    (s) => fetchArtifactTree(sessionId, directory, s),
+    (signal) => fetchArtifactTree(sessionId, directory, signal),
     epoch,
   );
-  const preview = useArtifactRead<ArtifactFileResponse>(
-    path ? JSON.stringify([sessionId, path]) : "",
-    (s) => fetchArtifactFile(sessionId, path, 512 * 1024, s),
-    epoch,
-  );
+  const preview = useArtifactPreview(sessionId, path, index, epoch);
   const target = useReviewTarget(sessionId);
-  const key = "cowboy:artifact-notes:v1:" + JSON.stringify([sessionId, root]);
-  const [notesState, setNotes] = useState<{ key: string; notes: ArtifactNotes }>(() => ({
-    key,
-    notes: readNotes(key),
-  }));
-  const notes = notesState.key === key ? notesState.notes : readNotes(key);
-  const entries = orderEntries(tree?.value?.entries ?? []);
+  for (const change of index?.active_changes ?? []) remembered.current.add(change.path);
+  const notesModel = useArtifactNotes(sessionId, root, [
+    path,
+    ...remembered.current,
+    ...(index?.living_specs.map((s) => s.path) ?? []),
+  ]);
+  const specEntries = indexSpecEntries(index, [
+    ...remembered.current,
+    ...Object.keys(notesModel.notes),
+  ]);
+  const localEntries = orderEntries(tree?.value?.entries ?? []);
+  const present = mergeSpecEntries(specEntries, localEntries);
+  const missing = orphanedArtifactEntries(
+    directory,
+    present,
+    Object.keys(notesModel.notes),
+    Boolean(tree?.value && !tree.value.truncated && !tree.error),
+  );
+  const entries = [...present, ...missing];
+  const initial = useRef(true);
+  useEffect(() => lowPriorityInterval(() => refresh((n) => n + 1), 5000), []);
   useEffect(() => {
-    return lowPriorityInterval(() => refresh((n) => n + 1), 5000);
-  }, []);
-  useEffect(() => {
+    initial.current = true;
     setDirectory(root);
     setPath("");
   }, [root, sessionId]);
-  useEffect(() => {
-    if (!path && entries.some((e) => e.kind === "file"))
-      setPath(entries.find((e) => e.kind === "file")!.path);
-  }, [tree, path]);
-  function updateNotes(next: ArtifactNotes) {
-    try {
-      localStorage.setItem(key, JSON.stringify(next));
-    } catch {
-      /* Storage denied. */
-    }
-    setNotes({ key, notes: next });
+  function selectFile(next: string) {
+    initial.current = false;
+    setPath(next);
+    const parent = next.split("/").slice(0, -1).join("/");
+    if (directory !== parent) setDirectory(parent);
   }
+  useEffect(() => {
+    if (path) return;
+    // The session-pinned or worktree-active spec wins first opening. Do not
+    // switch away from a file the reviewer already opened when a poll lands.
+    if (initial.current && !indexRead) return;
+    const active =
+      initial.current && (!root || root.startsWith("specs"))
+        ? specEntries.find((e) => e.specId === index?.active_spec_id)
+        : undefined;
+    const next = active ?? localEntries.find((e) => e.kind === "file");
+    if (next) selectFile(next.path);
+  }, [path, indexRead, tree]);
+  const activeSpec =
+    specEntries.find((entry) => entry.path === path) ??
+    specEntries.find((entry) => entry.path.replace(/\/spec\.md$/, "/spec.ts") === path);
+  const togglePin = async () => {
+    if (!activeSpec?.specId || pinPending) return;
+    setPinPending(true);
+    setPinError(undefined);
+    try {
+      await pinSpec(
+        sessionId,
+        index?.pinned_spec_id === activeSpec.specId ? null : activeSpec.specId,
+      );
+      refresh((n) => n + 1);
+    } catch (error) {
+      setPinError(String(error));
+    } finally {
+      setPinPending(false);
+    }
+  };
   return {
+    sessionId,
     directory,
     path,
     tree,
     preview,
     entries,
-    notes,
+    localEntries,
+    index,
+    indexError: indexRead?.error,
+    notes: notesModel.notes,
     target,
-    selectFile: setPath,
+    activeSpec,
+    pinPending,
+    pinError,
+    togglePin,
+    resolveRef: (ref: string) => resolveSpecReference(index, ref),
+    selectFile,
     selectDirectory: (next: string) => {
+      initial.current = false;
       setDirectory(next);
       setPath("");
     },
     parent: () => {
-      if (directory !== root) {
+      initial.current = false;
+      if (directory) {
         setDirectory(directory.split("/").slice(0, -1).join("/"));
         setPath("");
       }
     },
     retry: () => refresh((n) => n + 1),
-    addNote: (section: string, quote: string, comment: string) => {
-      const file = preview?.value;
-      if (!file || !comment.trim()) return;
-      const revision = artifactRevision(file);
-      const old = notes[file.path];
-      updateNotes({
-        ...notes,
-        [file.path]: {
-          revision,
-          notes: [
-            ...(old?.notes ?? []),
-            { id: crypto.randomUUID(), section, quote, comment, resolved: false },
-          ],
-        },
-      });
-    },
-    removeNote: (file: string, id: string) => {
-      const old = notes[file];
-      if (old)
-        updateNotes({ ...notes, [file]: { ...old, notes: old.notes.filter((n) => n.id !== id) } });
-    },
+    addNote: (file: NonNullable<typeof preview>["value"], comment: string) =>
+      file ? notesModel.add(file.file, comment) : Promise.resolve(),
   };
-}
-function readNotes(key: string): ArtifactNotes {
-  try {
-    return JSON.parse(localStorage.getItem(key) ?? "{}") as ArtifactNotes;
-  } catch {
-    return {};
-  }
 }

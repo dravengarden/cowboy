@@ -445,3 +445,14 @@ export function desktopWorkspaceSequenceOwnsKey(
   if (matchesDesktopWorkspacePrefix(event, mac)) return true;
   return armed && desktopWorkspaceContinuationKey(event, mac) !== null;
 }
+
+/** Display both registered grammars without reinterpreting a Vim prefix as a leader. */
+export function desktopCommandShortcut(command: {
+  shortcut?: string;
+  sequence?: readonly string[];
+  vimSequence?: readonly string[];
+}): string | undefined {
+  return command.shortcut ??
+    command.vimSequence?.map(key => /^[A-Z]$/.test(key) ? `Shift+${key}` : key).join(" → ") ??
+    command.sequence?.join(" → ");
+}

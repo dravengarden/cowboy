@@ -5,6 +5,7 @@ import { compileReviewText } from "../docReview/annotations";
 export type ViewerKind =
   | "markdown"
   | "metadata"
+  | "specMetadata"
   | "image"
   | "json"
   | "log"
@@ -21,6 +22,7 @@ export function viewerKind(file: ArtifactFileResponse): ViewerKind {
   if (file.encoding !== "utf8") return "binary";
   if (/\.md$/i.test(file.name)) return "markdown";
   if (file.name === "item.ts") return "metadata";
+  if (file.name === "spec.ts" && file.path.startsWith("specs/changes/")) return "specMetadata";
   if (/\.jsonl?$/i.test(file.name)) return "json";
   if (/\.(log|txt)$/i.test(file.name)) return "log";
   if (/\.(diff|patch)$/i.test(file.name)) return "diff";
@@ -38,7 +40,8 @@ export function textRevision(text: string): string {
   return (hash >>> 0).toString(16);
 }
 export function orderEntries(entries: readonly ArtifactTreeEntry[]) {
-  const rank = (e: ArtifactTreeEntry) => (/\.md$/i.test(e.name) ? 0 : e.name === "item.ts" ? 1 : 2);
+  const rank = (e: ArtifactTreeEntry) =>
+    /\.md$/i.test(e.name) ? 0 : e.name === "item.ts" || e.name === "spec.ts" ? 1 : 2;
   return [...entries].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
 }
 export type ArtifactNotes = Record<string, { revision: string; notes: ReviewNote[] }>;

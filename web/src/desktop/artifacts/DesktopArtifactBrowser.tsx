@@ -23,7 +23,9 @@ import {
   inputPickerMotionDelta,
   inputPickerMotionKey,
 } from "../commands/inputPickerNavigation";
-import { ArtifactViewer } from "./ArtifactViewers";
+import { Markdown } from "../../Markdown";
+import { WorkspaceArtifactContent } from "./WorkspaceArtifactReader";
+import { ReviewCommands } from "../docReview/useReviewCommands";
 import { useArtifactPaneController } from "./useArtifactPaneController";
 
 type Controller = ReturnType<typeof useArtifactPaneController>;
@@ -48,6 +50,19 @@ function ArtifactHeader({ c }: { c: Controller }) {
         Parent
       </Action>
       <Action onClick={c.browser.retry}>Refresh</Action>
+      {c.browser.activeSpec?.specId && (
+        <Action
+          pending={c.browser.pinPending}
+          active={c.browser.activeSpec.specId === c.browser.index?.pinned_spec_id}
+          onClick={() => {
+            void c.browser.togglePin();
+          }}
+        >
+          {c.browser.activeSpec.specId === c.browser.index?.pinned_spec_id
+            ? "Unpin spec"
+            : "Pin spec"}
+        </Action>
+      )}
       <ButtonBase
         ref={c.moreRef}
         aria-label="More artifact actions"
@@ -94,6 +109,12 @@ function ArtifactFileRows({
   const tokens = useUiTokens();
   return (
     <>
+      {c.browser.index?.diagnostic && (
+        <Notice compact tone="neutral">
+          {c.browser.index.diagnostic}
+        </Notice>
+      )}
+      {c.browser.pinError && <Notice tone="warning">{c.browser.pinError}</Notice>}
       {c.browser.tree?.error && <Notice tone="error">{c.browser.tree.error}</Notice>}
       {!c.browser.tree && <Text tone="muted">Loading directory…</Text>}
       {c.entries.map((entry, index) => (
@@ -124,7 +145,18 @@ function ArtifactFileRows({
           ) : (
             <DescriptionOutlined fontSize="small" />
           )}
-          <Text truncate>{entry.name}</Text>
+          <Stack sx={{ minWidth: 0, flex: 1 }}>
+            <Text truncate sx={entry.missing ? { textDecoration: "line-through" } : undefined}>
+              {entry.name}
+            </Text>
+            {entry.missing && <Text tone="muted">Orphaned notes</Text>}
+            {entry.specGroup && (
+              <Text tone="muted" truncate>
+                {entry.specGroup}
+                {entry.specState ? ` · ${entry.specState}` : ""} · {entry.path}
+              </Text>
+            )}
+          </Stack>
           <Box sx={{ flex: 1 }} />
           <Text tone="muted">
             {c.browser.notes[entry.path]?.notes.length
@@ -251,7 +283,7 @@ function ArtifactFiles({ c }: { c: Controller }) {
       <InputPickerSearchBar
         sx={{ m: uiSize(6) }}
         inputRef={searchRef}
-        placeholder="Filter files"
+        placeholder="Find specs or files"
         value={c.filter}
         onChange={(e) => {
           c.setFilter(e.target.value);
@@ -259,7 +291,7 @@ function ArtifactFiles({ c }: { c: Controller }) {
         }}
         inputProps={{
           role: "combobox",
-          "aria-label": "Filter files",
+          "aria-label": "Find specs or files",
           "aria-expanded": true,
           "aria-controls": `${id}-files`,
           "aria-activedescendant": selected ? rowId(cursor) : undefined,
@@ -292,27 +324,47 @@ function ArtifactFiles({ c }: { c: Controller }) {
   );
 }
 
-function ArtifactPreview({ c }: { c: Controller }) {
-  const file = c.file;
+function ArtifactPreview({ c, focused }: { c: Controller; focused: boolean }) {
   return (
-    <Box
+    <Stack
       ref={c.viewer}
-      data-cockpit-reader-scroll
-      tabIndex={0}
+      tabIndex={c.markdown ? -1 : 0}
       aria-label="Artifact preview"
-      sx={{ flex: 1, minWidth: 0, overflow: "auto", p: 1 }}
+      sx={{ flex: 1, minWidth: 0, minHeight: 0, overflow: "hidden" }}
     >
-      {c.browser.preview?.error ? (
-        <Notice tone="error">{c.browser.preview.error}</Notice>
-      ) : !file ? (
-        <Text tone="muted">{c.browser.path ? "Loading file…" : "Choose a file to read"}</Text>
+      {!c.preview ? (
+        c.browser.preview?.error ? (
+          <Stack gap={1} sx={{ p: 1, overflow: "auto" }}>
+            <Notice tone="error">{c.browser.preview.error}</Notice>
+            {(c.browser.notes[c.browser.path]?.notes ?? []).map((note) => (
+              <Stack key={note.id} gap={0.5}>
+                <Text tone="warning">Orphaned · {note.section}</Text>
+                <Markdown text={note.comment} />
+                <Box component="details">
+                  <summary>Canonical quote</summary>
+                  <Markdown text={note.quote} />
+                </Box>
+              </Stack>
+            ))}
+          </Stack>
+        ) : (
+          <Text tone="muted">{c.browser.path ? "Loading file…" : "Choose a file to read"}</Text>
+        )
       ) : (
-        <>
-          {file.truncated && <Notice tone="warning">Preview truncated</Notice>}
-          <ArtifactViewer key={file.path} file={file} />
-        </>
+        <WorkspaceArtifactContent
+          key={c.preview.file.path}
+          preview={c.preview}
+          sessionId={c.browser.sessionId}
+          focused={focused}
+          onRefresh={c.browser.retry}
+          onOpenPath={c.openPath}
+          resolveRef={c.browser.resolveRef}
+          copy={c.browser.target.copy}
+          otherNotes={c.otherNotes}
+          {...(c.browser.preview?.error ? { error: c.browser.preview.error } : {})}
+        />
       )}
-    </Box>
+    </Stack>
   );
 }
 
@@ -381,7 +433,7 @@ function ArtifactNotesBar({ c }: { c: Controller }) {
   );
 }
 
-export function DesktopArtifactBrowser({
+function ArtifactBrowserSurface({
   sessionId,
   root,
   focused = true,
@@ -409,13 +461,18 @@ export function DesktopArtifactBrowser({
         }}
         onKeyDown={c.onKeyDown}
       >
+        <ReviewCommands enabled={focused} commands={c.commands} />
         <ArtifactHeader c={c} />
         <Stack direction="row" sx={{ flex: 1, minHeight: 0, position: "relative" }}>
           <ArtifactFiles c={c} />
-          <ArtifactPreview c={c} />
+          <ArtifactPreview c={c} focused={focused} />
         </Stack>
-        <ArtifactNotesBar c={c} />
+        {!c.markdown && <ArtifactNotesBar c={c} />}
       </Stack>
     </KeyScope>
   );
+}
+
+export function DesktopArtifactBrowser(props: Parameters<typeof ArtifactBrowserSurface>[0]) {
+  return <ArtifactBrowserSurface key={JSON.stringify([props.sessionId, props.root])} {...props} />;
 }

@@ -59,7 +59,8 @@ plus a viewer chosen by file type, never a single Markdown page.
 
 | Type | Viewer | Notes |
 |---|---|---|
-| `*.md` | The existing doc reader (sections, `c` comment, notes rail, `D` diff vs last view) | Section notes anchor to `file#section` |
+| `*.md` | Block-paired Doc Review (EN / Bilingual / ZH, `c` annotation, `D` diff) | Canonical English block anchors; amended specs compare with the approved blob |
+| `spec.ts` | Vasco metadata card: Draft / Approved / Amended, kind, areas, targets, refs; `r` raw | Derived state and approval digest come from Controller inspection |
 | `item.ts` | **Metadata card**: title, recipe, projects (chips), created, id; `r` toggles raw TypeScript | Never shown as bare code by default |
 | images | Image viewer: fit / 100 % (`z`), filmstrip of sibling images (`[` `]`), notes on a point | Reuses the lightbox |
 | `*.json` / `*.jsonl` | Tree with fold (`za`), path breadcrumb, `y` copies the JSON path | Large files virtualised |
@@ -74,9 +75,9 @@ Every viewer uses the semantic theme tokens and the type scale (L66).
 
 | Where | Keys |
 |---|---|
-| Anywhere in the pane | `Tab` / `⇧Tab` switches the Files and Viewer regions (inside this pane; `⌃H`/`⌃L` still move between panes) · `␣F` quick-open a file in this artifact (fuzzy, frecency) · `[f` / `]f` previous / next file without leaving the viewer · `-` reveals the current file in Files (vim-vinegar) |
+| Anywhere in the pane | `Tab` / `⇧Tab` switches the Files and Viewer regions (inside this pane; `⌃H`/`⌃L` still move between panes) · `␣F` quick-open pinned/active/Living Specs or an artifact file · `[f` / `]f` previous / next file without leaving the viewer · `-` reveals the current file in Files (vim-vinegar) |
 | Files | `j` `k` move · `gg` `G` ends · `l` / `↵` open (folder: expand) · `h` collapse / go to parent · `/` filter (fuzzy; while typing, the field owns `Esc` and the pane's `Esc` dims) · `y` copy path · `o` open in editor › |
-| Viewer | The viewer's own keymap (doc reader `j/k` section, `c` comment, `n/N` note …) |
+| Viewer | The viewer's own keymap (doc reader `j/k` block, `[[/]]` heading, `c` comment, `n/N` note, `t/T` translation, `R` retry) |
 | Notes bar | `␣Y` copy all notes (L43) · `⌘↵` send to Prompt |
 
 - Keycaps of the unfocused region render inactive (L70).
@@ -87,8 +88,11 @@ Every viewer uses the semantic theme tokens and the type scale (L66).
 
 - **Empty artifact.** Metadata only: the metadata card plus "No document yet".
 - **Live writes.** A file the agent writes while the artifact is open gets `●`
-  and a "updated by Codex · just now" line. The open viewer updates in place;
-  the scroll position and notes are kept.
+  and an "updated by Codex · just now" line. Non-Markdown previews update in
+  place. Markdown review retains the reviewed snapshot (including the
+  Controller's canonical spec digest); a newer disk revision shows a
+  diff/reload banner and disables approval until explicitly reloaded.
+  Notes persist by session and path and re-anchor to canonical English blocks.
 - **Missing or removed file.** The row is struck through, its notes stay
   readable and are marked orphaned.
 - **Large directory** (more than 200 files): folders start collapsed; the

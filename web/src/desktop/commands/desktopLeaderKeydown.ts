@@ -1,4 +1,5 @@
 import type React from "react";
+import type { createScopedVimDispatcher } from "./scopedVimCommands";
 import {
   adjacentDesktopSplitter,
   DESKTOP_SPLITTER_ADJUST_EVENT,
@@ -80,6 +81,7 @@ export interface LeaderKeydownContext {
 }
 
 export interface PostImeDispatchArgs {
+  vim: ReturnType<typeof createScopedVimDispatcher>;
   event: KeyboardEvent;
   workspace: ReturnType<typeof useDesktopWorkspace>;
   commands: React.MutableRefObject<Map<string, DesktopCommand>>;
@@ -107,6 +109,7 @@ export function dispatchDesktopCommandPostIme(args: PostImeDispatchArgs): void {
     event,
     workspace,
     commands,
+    vim,
     itemChord,
     viewChord,
     pendingJumpChord,
@@ -146,6 +149,7 @@ export function dispatchDesktopCommandPostIme(args: PostImeDispatchArgs): void {
     return;
   }
   if (matchesDesktopWorkspacePrefix(event) && workspace.selectedSplitter === null) {
+    vim.clear();
     event.preventDefault();
     event.stopImmediatePropagation();
     clearPendingJumpChord();
@@ -162,6 +166,7 @@ export function dispatchDesktopCommandPostIme(args: PostImeDispatchArgs): void {
     !nativeToggleOwnsSpace(event.target) &&
     !isKeyOwnedElsewhere(event, { appLevelKey: "Space", layerChecked: true })
   ) {
+    vim.clear();
     event.preventDefault();
     event.stopImmediatePropagation();
     swallowSpaceKeyUp.current = true;
@@ -171,6 +176,11 @@ export function dispatchDesktopCommandPostIme(args: PostImeDispatchArgs): void {
   }
   if (leaderArmed.current && handleLeaderArmedKeyDown(leaderCtx)) return;
   if (handleSplitterKeyDown(event, workspace)) return;
+  if (workspace.mode === "normal" && !textEditorOwnsKey && !pendingJumpChord.current &&
+      vim.feed(event, commands.current.values(), workspace.focusedPane, workspace.focusedRegion)) {
+    clearPendingJumpChord();
+    return;
+  }
   // The leader is the only global dispatcher. A focused own-region or
   // explicitly claimed key wins over the generic list/reader shortcuts.
   if (

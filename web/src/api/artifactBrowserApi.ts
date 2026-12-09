@@ -91,3 +91,24 @@ export function fetchArtifactFile(
   if (maxBytes !== undefined) query.set("max_bytes", String(maxBytes));
   return artifactJson(sessionId, "file", query, signal);
 }
+
+/** Render a Controller-provided Markdown or metadata snapshot through the
+ * existing artifact viewers without a second, potentially different file read. */
+export function artifactTextSnapshot(
+  path: string,
+  text: string,
+  truncated: boolean,
+): ArtifactFileResponse {
+  const name = path.split("/").at(-1) ?? path;
+  return {
+    kind: "file",
+    path,
+    name,
+    encoding: "utf8",
+    text,
+    truncated,
+    size: null,
+    mtime_ms: null,
+    mime_hint: name.endsWith(".md") ? "text/markdown" : "text/typescript",
+  };
+}
