@@ -1,6 +1,7 @@
 import { useCallApprovalSessionIds } from "../../callApproval";
 import { useStoreSelector } from "../../store";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { sidebarParentId } from "../../sessions/sessionChildGroups";
 import { setSessionSidebarDetached } from "../../api/sessionDetachApi";
 import { useBackgroundTasks, type BackgroundTasks } from "../../useBackgroundTasks";
 import { notify, currentSessions } from "../../store";
@@ -32,7 +33,7 @@ export function detachableSession(
     writableSession(session) &&
     !session.swarm_member_id &&
     !session.sidebar_detached &&
-    (session.parent_session_id || session.forked_from)
+    sidebarParentId(session)
     ? session
     : null;
 }
@@ -51,7 +52,7 @@ export function useStageDetach(stage: DesktopStageController) {
         !writableSession(current) ||
         current.swarm_member_id ||
         current.sidebar_detached ||
-        !(current.parent_session_id || current.forked_from) ||
+        !sidebarParentId(current) ||
         inFlight.current.has(id)
       )
         return;

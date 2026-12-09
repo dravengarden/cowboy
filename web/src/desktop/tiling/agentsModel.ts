@@ -1,3 +1,4 @@
+import { childRelation } from "../../sessions/sessionChildGroups";
 import { waitingBackgroundTasks } from "../../backgroundActivity";
 import { sessionCanWait } from "../attention/attentionRequests";
 import type { TaskSummary } from "../../backgroundTasks";
@@ -75,9 +76,9 @@ function sessionAgent(
   watch?: TaskSummary,
   now: number | null = Date.now(),
 ): StageAgent {
-  const relation = session.forked_from
+  const relation = childRelation(session) === "forked"
     ? "Fork"
-    : session.parent_relation === "delegation"
+    : childRelation(session) === "delegation"
       ? "Delegation"
       : "Worker";
   const live = sessionSection(session, calls);

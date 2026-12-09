@@ -4,6 +4,11 @@ import type { SessionMeta } from "../protocol";
 import {
   childBucket,
   groupSessionChildren,
+  sidebarDescendantCount,
+  sidebarParentId,
+  childRelation,
+  sessionTrashSubject,
+  trashedDescendantCount,
   summarizeSessionChildren,
   visibleSessionChildren,
 } from "./sessionChildGroups";
@@ -164,4 +169,70 @@ test("failed first launches follow completed tasks and never consume urgent slot
   // Once the Controller clears the projection, real crashes retain their
   // normal place and attention semantics.
   assertEquals(childBucket(session("retried", { status: "crashed" }), new Set()), 1);
+});
+
+
+test("fold under the server-resolved Replace parent even when original sources are hidden or purged", () => {
+  const sessions = [
+    session("old", { trashed_at_ms: 1 }),
+    session("current", { continued_from: "purged" }),
+    session("delegated", {
+      parent_session_id: "old", sidebar_parent_id: "current", parent_relation: "delegation",
+    }),
+    session("fork", { forked_from: "purged", sidebar_parent_id: "current" }),
+    session("nested", { parent_session_id: "delegated" }),
+    session("detached", { parent_session_id: "old", sidebar_parent_id: "current", sidebar_detached: true }),
+    session("foreign", { parent_session_id: "current", owner_user_id: "other" }),
+    session("managed", { parent_session_id: "current", execution_binding: { schema: 1, phase: "managed_child", parent_session_id: "current" } }),
+    session("trigger", { parent_session_id: "current", origin: "api", title: "[External Intake: fixture]" }),
+    session("filed-away", { parent_session_id: "current" }),
+  ];
+  const folders = {
+    folders: [{ id: "elsewhere", name: "Elsewhere", parent: null, position: 0, project: null }],
+    placement: { "filed-away": "elsewhere" },
+  };
+  const folderOf = new Map(sessions.map((s) => [s.id, s.id === "filed-away" ? "elsewhere" : null]));
+  assertEquals([...groupSessionChildren(sessions, folderOf, new Set(), folders.placement).parentOf], [
+    ["delegated", "current"], ["fork", "current"], ["nested", "current"],
+  ]);
+  assertEquals(sidebarDescendantCount("current", sessions, folders), 3);
+  assertEquals(sidebarDescendantCount("delegated", sessions, folders), 1);
+  assertEquals(sidebarDescendantCount("old", sessions, folders), 0);
+  assertEquals(sidebarParentId(sessions[2]), "current");
+  assertEquals(childRelation(sessions[2]!), "delegation");
+  assertEquals(childRelation(sessions[3]!), "forked");
+  assertEquals(sessionTrashSubject("Current", 3), "“Current” and its 3 sub-sessions");
+  assertEquals(sessionTrashSubject("Current", 1), "“Current” and its 1 sub-session");
+
+  // Once the original is restored the controller drops the override.
+  const restored = sessions.map((s) => s.id === "old"
+    ? session("old")
+    : s.id === "delegated"
+      ? session("delegated", { parent_session_id: "old", parent_relation: "delegation" })
+      : s);
+  assertEquals(sidebarDescendantCount("old", restored, folders), 2);
+});
+
+test("Trash confirmation counts only still-trashed original batch members", () => {
+  const root = session("root", { trashed_at_ms: 8 });
+  const members = [
+    session("with", { trashed_at_ms: 8, trashed_with: "root" }),
+    session("independent", { parent_session_id: "root", trashed_at_ms: 8 }),
+    session("restored", { parent_session_id: "root" }),
+    session("foreign", { owner_user_id: "other", trashed_at_ms: 8, trashed_with: "root" }),
+  ];
+  assertEquals(trashedDescendantCount(root, [root, ...members]), 1);
+});
+
+
+test("detaching a group preserves its own nested sub-sessions on both surfaces", () => {
+  const sessions = [
+    session("old"),
+    session("detached", { parent_session_id: "old", sidebar_detached: true }),
+    session("child", { parent_session_id: "detached" }),
+  ];
+  const folders = { folders: [], placement: {} };
+  assertEquals([...groupSessionChildren(sessions, new Map()).parentOf], [["child", "detached"]]);
+  assertEquals(sidebarDescendantCount("old", sessions, folders), 0);
+  assertEquals(sidebarDescendantCount("detached", sessions, folders), 1);
 });

@@ -1,5 +1,6 @@
 import { desktopRootKey } from "../desktopTabWorkingSet";
 import type { SessionMeta } from "../../protocol";
+import { eligibleSidebarSession, sidebarParentId } from "../../sessions/sessionChildGroups";
 import { managedChildParent } from "../../managedCalls";
 import type { DraftMetadata } from "../../documents/model";
 import {
@@ -32,9 +33,7 @@ export function writableSession(session: SessionMeta | undefined): boolean {
 export function attachedAgentSession(session: SessionMeta, rootId: string, parents?: ReadonlyMap<string, string>) {
   if (parents) return managedChildParent(session) === null && session.id !== rootId && desktopRootKey(session.id, parents) === rootId;
   return (
-    !session.sidebar_detached &&
-    managedChildParent(session) === null &&
-    (session.parent_session_id === rootId || session.forked_from === rootId)
+    eligibleSidebarSession(session) && !session.sidebar_detached && sidebarParentId(session) === rootId
   );
 }
 

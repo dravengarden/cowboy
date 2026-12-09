@@ -2,9 +2,12 @@
 //!
 //! Trash is a Controller-only state: moving a session there hibernates its
 //! idle worker and keeps everything else. Permanent deletion reuses the one
-//! session-deletion lifecycle, whether requested or due to retention.
+//! session-deletion lifecycle, whether requested or due to retention. Explicit
+//! session Trash moves a sidebar subtree; Replace retirement does not.
 use super::*;
+use crate::prompt_origin::RequestCaller;
 use crate::session_folders::FolderActor;
+use crate::store::TrashIdleResult;
 use std::collections::HashSet;
 mod startup_failures;
 pub(super) use startup_failures::reap_startup_failures;
@@ -36,7 +39,7 @@ fn wall_ms() -> i64 {
 }
 
 fn mutable_sessions(
-    state: &Arc<AppState>,
+    state: &AppState,
     principal: &ProductPrincipal,
     session_ids: &[String],
 ) -> Result<(), String> {
@@ -54,13 +57,65 @@ fn mutable_sessions(
     Ok(())
 }
 
-fn trash_actor(state: &Arc<AppState>, principal: &ProductPrincipal) -> Result<FolderActor, String> {
+fn trash_actor(state: &AppState, principal: &ProductPrincipal) -> Result<FolderActor, String> {
     if !principal.can_reorder() {
         return Err("viewers cannot delete sessions".into());
     }
     Ok(folder_actor(state, principal))
 }
 
+/// An implicit cascade target must stay inside the Agent API caller's
+/// existing owner and execution-Machine boundary, just like a named target.
+/// The exact additional rows are checked at reservation/claim time (not just
+/// a preflight snapshot). This changes no creator grant or call authority.
+#[derive(Default)]
+struct CascadeAccess {
+    agent: Option<(String, Option<String>)>,
+    machine: Option<String>,
+}
+
+impl CascadeAccess {
+    fn new(state: &AppState, caller: &RequestCaller) -> Result<Self, String> {
+        let RequestCaller::Agent { session_id } = caller else {
+            return Ok(Self::default());
+        };
+        let parent = state
+            .hub
+            .session_info(session_id)
+            .ok_or("Session no longer exists")?
+            .meta;
+        let machine = parent.execution_machine().ok_or("machine_scope_denied")?;
+        Ok(Self {
+            agent: Some((session_id.clone(), parent.owner_user_id)),
+            machine: (!state.colocated_machines.contains(&machine)).then_some(machine),
+        })
+    }
+
+    fn admit(&self, meta: &crate::core::SessionMeta, interrupt: bool) -> Result<(), String> {
+        if let Some((caller, owner)) = &self.agent {
+            if interrupt && meta.id == *caller {
+                return Err("would_interrupt_caller".into());
+            }
+            if meta.system || meta.owner_user_id != *owner {
+                return Err("not allowed to change this sub-session".into());
+            }
+            if let Some(machine) = &self.machine
+                && meta.execution_machine().as_ref() != Some(machine)
+            {
+                return Err("machine_scope_denied".into());
+            }
+        }
+        Ok(())
+    }
+}
+
+enum TrashMode<'a> {
+    Explicit(&'a CascadeAccess),
+    Retirement,
+    StartupFailure(u64),
+}
+
+/// Compatibility entry for explicit user/Controller tests.
 /// Move sessions and folders to Trash, then release the idle workers.
 pub async fn trash(
     state: &Arc<AppState>,
@@ -68,9 +123,60 @@ pub async fn trash(
     folder_ids: &[String],
     session_ids: &[String],
 ) -> Result<(), String> {
+    trash_as(
+        state,
+        principal,
+        &RequestCaller::Person,
+        folder_ids,
+        session_ids,
+    )
+    .await
+}
+
+pub async fn trash_as(
+    state: &Arc<AppState>,
+    principal: &ProductPrincipal,
+    caller: &RequestCaller,
+    folder_ids: &[String],
+    session_ids: &[String],
+) -> Result<(), String> {
+    let access = CascadeAccess::new(state, caller)?;
+    trash_with_mode(
+        state,
+        principal,
+        folder_ids,
+        session_ids,
+        TrashMode::Explicit(&access),
+    )
+    .await
+}
+
+/// Replace (and cancelling its unused destination) retires only that row.
+pub async fn retire(
+    state: &AppState,
+    principal: &ProductPrincipal,
+    session_id: &str,
+) -> Result<(), String> {
+    trash_with_mode(
+        state,
+        principal,
+        &[],
+        &[session_id.to_owned()],
+        TrashMode::Retirement,
+    )
+    .await
+}
+
+async fn trash_with_mode(
+    state: &AppState,
+    principal: &ProductPrincipal,
+    folder_ids: &[String],
+    session_ids: &[String],
+    mode: TrashMode<'_>,
+) -> Result<(), String> {
     let actor = trash_actor(state, principal)?;
     mutable_sessions(state, principal, session_ids)?;
-    let trashed = move_to_trash(state, &actor, folder_ids, session_ids, wall_ms(), None).await?;
+    let trashed = move_to_trash(state, &actor, folder_ids, session_ids, wall_ms(), mode).await?;
     for session_id in &trashed.sessions {
         // Best effort: a refusal only means the worker stays idle until the
         // permanent deletion stops it; nothing can wake it meanwhile.
@@ -94,26 +200,57 @@ async fn move_to_trash(
     folders: &[String],
     sessions: &[String],
     now: i64,
-    startup_failure_seq: Option<u64>,
+    mode: TrashMode<'_>,
 ) -> Result<crate::core::Trashed, String> {
-    let reservation = match startup_failure_seq {
-        Some(next_seq) => {
+    let reservation = match mode {
+        TrashMode::StartupFailure(next_seq) => {
             state
                 .hub
                 .reserve_startup_failure_trash(actor, &sessions[0], next_seq, now)?
         }
-        None => state
+        TrashMode::Retirement => state
+            .hub
+            .reserve_retirement_trash(actor, &sessions[0], now)?,
+        TrashMode::Explicit(_) => state
             .hub
             .reserve_trash_items(actor, folders, sessions, now)?,
     };
+    let members: HashSet<_> = reservation
+        .cascade
+        .iter()
+        .map(|(id, _)| id.as_str())
+        .collect();
+    let label = |id: &str| {
+        let title = state
+            .hub
+            .session_info(id)
+            .map_or_else(|| id.to_owned(), |info| info.meta.title);
+        let prefix = if members.contains(id) {
+            "Sub-session "
+        } else {
+            ""
+        };
+        format!("{prefix}\"{title}\"")
+    };
+    if let TrashMode::Explicit(access) = mode {
+        for (id, _) in &reservation.cascade {
+            let meta = state
+                .hub
+                .session_info(id)
+                .ok_or("Sub-session no longer exists")?
+                .meta;
+            access.admit(&meta, true)?;
+        }
+    }
     for id in &reservation.result.sessions {
         if state.supervisor.has_live_worker(id)
-            && (startup_failure_seq.is_some() || state.hub.worker_pins(id) != Some(0))
+            && (matches!(mode, TrashMode::StartupFailure(_))
+                || state.hub.worker_pins(id) != Some(0))
         {
-            return Err(
-                "This session has background work or its worker has not reported task state."
-                    .into(),
-            );
+            return Err(format!(
+                "{} has background work or its worker has not reported task state.",
+                label(id)
+            ));
         }
     }
     if let Some(store) = state.store.as_ref() {
@@ -126,20 +263,30 @@ async fn move_to_trash(
             return Err("Pending session metadata could not be persisted before Trash.".into());
         }
         let moved = store
-            .trash_idle_sessions_checked(
+            .trash_idle_sessions_with_cascade(
                 &reservation.result.sessions,
                 &reservation.result.folders,
                 &reservation.pins,
                 now,
                 reservation.startup_failure.as_ref(),
+                &reservation.cascade,
             )
             .await
             .map_err(|error| {
                 tracing::warn!(%error, "reversible Trash transaction failed");
                 "Could not move items to Trash".to_owned()
             })?;
-        if !moved {
-            return Err("A session has active work or changed while moving to Trash.".into());
+        match moved {
+            TrashIdleResult::Moved => {}
+            TrashIdleResult::SessionRefused(id) => {
+                return Err(format!(
+                    "{} has active work or changed while moving to Trash.",
+                    label(&id)
+                ));
+            }
+            TrashIdleResult::FolderChanged => {
+                return Err("A folder changed while moving to Trash.".into());
+            }
         }
     }
     Ok(state
@@ -153,9 +300,30 @@ pub fn restore(
     folder_ids: &[String],
     session_ids: &[String],
 ) -> Result<(), String> {
+    restore_as(
+        state,
+        principal,
+        &RequestCaller::Person,
+        folder_ids,
+        session_ids,
+    )
+}
+
+pub fn restore_as(
+    state: &Arc<AppState>,
+    principal: &ProductPrincipal,
+    caller: &RequestCaller,
+    folder_ids: &[String],
+    session_ids: &[String],
+) -> Result<(), String> {
+    let access = CascadeAccess::new(state, caller)?;
     let actor = trash_actor(state, principal)?;
     mutable_sessions(state, principal, session_ids)?;
-    let restored = state.hub.restore_items(&actor, folder_ids, session_ids)?;
+    let restored = state
+        .hub
+        .restore_items_checked(&actor, folder_ids, session_ids, |meta| {
+            access.admit(meta, false)
+        })?;
     tracing::info!(
         sessions = restored.sessions.len(),
         folders = restored.folders.len(),
@@ -187,10 +355,12 @@ pub fn restore(
 pub fn purge(
     state: &Arc<AppState>,
     principal: &ProductPrincipal,
+    caller: &RequestCaller,
     folder_ids: &[String],
     session_ids: &[String],
 ) -> Result<(), String> {
     let actor = trash_actor(state, principal)?;
+    let access = CascadeAccess::new(state, caller)?;
     mutable_sessions(state, principal, session_ids)?;
     // Ownership of every folder, and of everything below it, is checked
     // before anything is deleted or queued for a retry.
@@ -227,6 +397,11 @@ pub fn purge(
         }
     }
     mutable_sessions(state, principal, &doomed)?;
+    for id in &doomed {
+        for member in state.hub.trashed_cascade_members(id) {
+            access.admit(&member, true)?;
+        }
+    }
     let mut first_error = None;
     for session_id in &doomed {
         if handoff_cancel_pinned(state, session_id) {
@@ -235,7 +410,7 @@ pub fn purge(
             });
             continue;
         }
-        if let Err(error) = delete_claimed(state, session_id, None) {
+        if let Err(error) = delete_claimed(state, session_id, None, &access) {
             first_error.get_or_insert(error);
         }
     }
@@ -273,41 +448,82 @@ fn folder_is_below(
     false
 }
 
-/// Permanently delete a trashed session once it is claimed: still in Trash
-/// (since `expected_trashed_at_ms`, when given) and not already closing. The
-/// claim marks it closing atomically, so a concurrent restore is refused. A
-/// session that was restored or is already being deleted is skipped.
+const HANDOFF_PINNED: &str = "Wait until the new agent starts or cancel the switch before permanently deleting the original session";
+
+/// Permanently delete a trashed session and the still-trashed members of
+/// its original cascade. Claim all of them before stopping any worker.
 fn delete_claimed(
     state: &Arc<AppState>,
     session_id: &str,
     expected_trashed_at_ms: Option<i64>,
+    access: &CascadeAccess,
 ) -> Result<(), String> {
-    if !state
-        .hub
-        .claim_trash_deletion(session_id, expected_trashed_at_ms)
+    let members = state.hub.trashed_cascade_members(session_id);
+    if handoff_cancel_pinned(state, session_id)
+        || members
+            .iter()
+            .any(|meta| handoff_cancel_pinned(state, &meta.id))
     {
-        return Ok(());
+        return Err(HANDOFF_PINNED.into());
     }
-    // Re-check after claiming deletion so a concurrent handoff starting or
-    // moving its destination to Trash cannot be orphaned by purge.
-    if handoff_cancel_pinned(state, session_id) {
-        state.hub.set_closing(session_id, false);
-        return Err(
-            "Wait until the new agent starts or cancel the switch before permanently deleting the original session"
-                .into(),
-        );
+    let claimed =
+        state
+            .hub
+            .claim_trash_deletion_batch(session_id, expected_trashed_at_ms, |meta| {
+                access.admit(meta, true)
+            })?;
+    // Re-check after claiming, fencing concurrent Restore and handoffs.
+    if claimed.iter().any(|id| handoff_cancel_pinned(state, id)) {
+        release_deletion_claims(state, &claimed);
+        return Err(HANDOFF_PINNED.into());
     }
-    let result = delete_now(state, session_id);
-    if result.is_err() {
-        state.hub.set_closing(session_id, false);
+    for (index, id) in claimed.iter().enumerate() {
+        if let Err(error) = delete_one(state, id) {
+            release_deletion_claims(state, &claimed[index..]);
+            return Err(error);
+        }
     }
-    result
+    Ok(())
+}
+
+fn release_deletion_claims(state: &AppState, claimed: &[String]) {
+    for id in claimed {
+        state.hub.set_closing(id, false);
+    }
+}
+
+/// Explicit permanent deletion on a trashed root includes its original
+/// batch. A live session skipping Trash keeps the existing single-row
+/// lifecycle; live descendants have not consented to a Trash cascade.
+pub fn delete_now(state: &Arc<AppState>, session_id: &str) -> Result<(), String> {
+    delete_as(state, session_id, &RequestCaller::Person)
+}
+
+pub fn delete_as(
+    state: &Arc<AppState>,
+    session_id: &str,
+    caller: &RequestCaller,
+) -> Result<(), String> {
+    let access = CascadeAccess::new(state, caller)?;
+    // Serialize this admission with an in-progress reversible Trash commit.
+    // In particular a live row reserved for that commit cannot be removed
+    // before its batch's SQL update finishes.
+    let _fence = state.hub.begin_folder_tx()?;
+    if state
+        .hub
+        .session_info(session_id)
+        .is_some_and(|info| info.meta.trashed_at_ms.is_some())
+    {
+        delete_claimed(state, session_id, None, &access)
+    } else {
+        delete_one(state, session_id)
+    }
 }
 
 /// The one permanent session deletion: stop the agent first (so it pushes no
 /// more events into a soon-to-be-gone Hub session), then drop Hub state and
 /// broadcast. A remote environment confirms its stop before the row goes.
-pub fn delete_now(state: &Arc<AppState>, session_id: &str) -> Result<(), String> {
+fn delete_one(state: &Arc<AppState>, session_id: &str) -> Result<(), String> {
     if handoff_cancel_pinned(state, session_id) {
         return Err(
             "Wait until the new agent starts or cancel the switch before permanently deleting the original session"
@@ -417,7 +633,7 @@ pub async fn retention_pass(state: &Arc<AppState>, now_ms: i64) {
             &[],
             std::slice::from_ref(&session_id),
             now_ms,
-            None,
+            TrashMode::Retirement,
         )
         .await
         {
@@ -463,7 +679,12 @@ pub async fn retention_pass(state: &Arc<AppState>, now_ms: i64) {
         if !expired(&owner, trashed_at_ms) || handoff_cancel_pinned(state, &session_id) {
             continue;
         }
-        match delete_claimed(state, &session_id, Some(trashed_at_ms)) {
+        match delete_claimed(
+            state,
+            &session_id,
+            Some(trashed_at_ms),
+            &CascadeAccess::default(),
+        ) {
             Ok(()) => {
                 tracing::info!(session = %session_id, "deleted session after Trash retention")
             }
@@ -542,8 +763,14 @@ pub(crate) fn validate_purge_sessions(
     let ids: Vec<String> = sessions.iter().map(|(id, _)| id.clone()).collect();
     mutable_sessions(state, principal, &ids)?;
     for (session_id, _) in sessions {
-        if handoff_cancel_pinned(state, session_id) {
-            return Err("Wait until the new agent starts or cancel the switch before permanently deleting the original session".into());
+        if handoff_cancel_pinned(state, session_id)
+            || state
+                .hub
+                .trashed_cascade_members(session_id)
+                .iter()
+                .any(|meta| handoff_cancel_pinned(state, &meta.id))
+        {
+            return Err(HANDOFF_PINNED.into());
         }
     }
     Ok(())
@@ -563,7 +790,12 @@ pub(crate) fn execute_guarded_purge(
             });
             continue;
         }
-        if let Err(error) = delete_claimed(state, session_id, Some(*expected_ts)) {
+        if let Err(error) = delete_claimed(
+            state,
+            session_id,
+            Some(*expected_ts),
+            &CascadeAccess::default(),
+        ) {
             first_error.get_or_insert(error);
         }
     }
@@ -588,6 +820,143 @@ mod tests {
     };
     use crate::provider_account::ProviderAccountId;
     use crate::runtime_wire::{CoreCommand, WorkerSnapshot};
+
+    fn owner() -> ProductPrincipal {
+        ProductPrincipal {
+            user_id: super::super::capability_exposure::test_support::OWNER_ID.into(),
+            username: "owner".into(),
+            role: crate::admin::AdminRole::Owner,
+        }
+    }
+
+    #[tokio::test]
+    async fn session_trash_cascade_survives_hub_startup_and_child_restore() {
+        let fixture = super::super::peer_notices::tests::fixture().await;
+        let state = &fixture.state;
+        let store = state.store.as_ref().unwrap();
+        for id in ["root", "child", "grandchild"] {
+            fixture.add(id, "codex", false).await;
+        }
+        for (id, parent) in [("child", "root"), ("grandchild", "child")] {
+            let key = format!("session_created_by:{id}");
+            let value = serde_json::json!(parent);
+            store.put_setting(&key, &value).await.unwrap();
+            state.hub.set_setting(key, value);
+            state.hub.refresh_session_sidebar_meta(id);
+        }
+        trash(state, &owner(), &[], &["root".into()]).await.unwrap();
+        let restarted = Hub::new();
+        super::super::restore_hub_from_store(store, &restarted)
+            .await
+            .unwrap();
+        assert_eq!(restarted.trashed_cascade_members("root").len(), 2);
+        let restored = restarted
+            .restore_items(&FolderActor::local(), &[], &["child".into()])
+            .unwrap();
+        assert_eq!(restored.sessions, ["child"]);
+        let restored = restarted
+            .restore_items(&FolderActor::local(), &[], &["root".into()])
+            .unwrap();
+        assert_eq!(restored.sessions, ["root", "grandchild"]);
+    }
+
+    #[tokio::test]
+    async fn all_session_purge_paths_delete_only_the_remaining_original_batch() {
+        for path in ["delete", "purge", "guarded", "retention"] {
+            let fixture = super::super::peer_notices::tests::fixture().await;
+            let state = &fixture.state;
+            for id in ["root", "keep", "delete-child"] {
+                fixture.add(id, "codex", false).await;
+            }
+            for id in ["keep", "delete-child"] {
+                state.hub.set_setting(
+                    format!("session_created_by:{id}"),
+                    serde_json::json!("root"),
+                );
+                state.hub.refresh_session_sidebar_meta(id);
+            }
+            trash(state, &owner(), &[], &["root".into()]).await.unwrap();
+            let at = state
+                .hub
+                .session_info("root")
+                .unwrap()
+                .meta
+                .trashed_at_ms
+                .unwrap();
+            state
+                .hub
+                .restore_items(&FolderActor::local(), &[], &["keep".into()])
+                .unwrap();
+            match path {
+                "delete" => delete_now(state, "root").unwrap(),
+                "purge" => purge(
+                    state,
+                    &owner(),
+                    &RequestCaller::Person,
+                    &[],
+                    &["root".into()],
+                )
+                .unwrap(),
+                "guarded" => {
+                    execute_guarded_purge(state, &FolderActor::local(), &[], &[("root".into(), at)])
+                        .unwrap()
+                }
+                _ => retention_pass(state, at + 31 * 86_400_000).await,
+            }
+            assert!(state.hub.session_info("root").is_none(), "{path}");
+            assert!(state.hub.session_info("delete-child").is_none(), "{path}");
+            assert!(state.hub.session_info("keep").is_some(), "{path}");
+            assert!(!state.hub.session_is_trashed("keep"), "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn agent_cascade_cannot_cross_its_execution_machine_or_trash_itself() {
+        let fixture = super::super::peer_notices::tests::fixture().await;
+        let state = &fixture.state;
+        let mut remote = fixture.add("root", "codex", false).await;
+        remote.id = "remote-agent".into();
+        remote.machine_id = "ovh".into();
+        assert!(state.hub.project_persisted_session(remote.clone()));
+        state
+            .store
+            .as_ref()
+            .unwrap()
+            .insert_session(&remote)
+            .await
+            .unwrap();
+        fixture.add("local-child", "codex", false).await;
+        state.hub.set_setting(
+            "session_created_by:local-child".into(),
+            serde_json::json!("root"),
+        );
+        state.hub.refresh_session_sidebar_meta("local-child");
+        // A local caller might target its own ancestor, but the expanded
+        // target list must not include its running conversation.
+        let err = trash_as(
+            state,
+            &owner(),
+            &RequestCaller::agent("local-child"),
+            &[],
+            &["root".into()],
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err, "would_interrupt_caller");
+        assert!(!state.hub.session_is_trashed("root"));
+        state.hub.set_setting(
+            "session_created_by:local-child".into(),
+            serde_json::json!("remote-agent"),
+        );
+        state.hub.refresh_session_sidebar_meta("local-child");
+        // Test an exact implicit target admission, distinct from the named
+        // target Machine check in the Agent API.
+        let access = CascadeAccess::new(state, &RequestCaller::agent("remote-agent")).unwrap();
+        assert_eq!(
+            access.admit(&state.hub.session_info("local-child").unwrap().meta, true),
+            Err("machine_scope_denied".into())
+        );
+    }
 
     fn colocated_binding(session_id: &str, account: &ProviderAccountId) -> ExecutionBinding {
         let pending = ColocatedPendingV1 {

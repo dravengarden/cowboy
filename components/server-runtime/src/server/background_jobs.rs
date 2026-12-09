@@ -865,9 +865,10 @@ pub async fn apply_store_write(store: &Store, write: &StoreWrite) -> anyhow::Res
         StoreWrite::SetSessionsTrashed {
             session_ids,
             trashed_at_ms,
+            cascade,
         } => {
             store
-                .set_sessions_trashed(session_ids, *trashed_at_ms)
+                .set_sessions_trashed_with_cascade(session_ids, *trashed_at_ms, cascade)
                 .await
         }
         StoreWrite::UpdateMobileReviewState { session_id, value } => {

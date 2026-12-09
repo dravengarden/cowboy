@@ -1086,7 +1086,7 @@ async fn retire_source(
     {
         "Background work was still running, so it stayed out of Trash.".to_owned()
     } else {
-        match super::session_trash::trash(state, principal, &[], &[id.to_owned()]).await {
+        match super::session_trash::retire(state, principal, id).await {
             Ok(()) => String::new(),
             Err(reason) => {
                 tracing::info!(session = %id, %reason, "handed-off session stayed out of Trash");
@@ -1204,6 +1204,41 @@ mod tests {
         assert!(continuation_blocked(0, true, Status::Running));
         assert!(continuation_blocked(0, false, Status::Busy));
         assert!(continuation_blocked(0, false, Status::Starting));
+    }
+
+    #[tokio::test]
+    async fn retire_source_does_not_trash_or_block_on_its_busy_subsession() {
+        let fixture = super::super::peer_notices::tests::fixture().await;
+        let state = &fixture.state;
+        for id in ["old", "new", "child"] {
+            fixture.add(id, "codex", false).await;
+        }
+        state.hub.set_setting(
+            "delegation_task:child".into(),
+            serde_json::json!({"planner":"old", "task_id":"t1"}),
+        );
+        state.hub.refresh_session_sidebar_meta("child");
+        state.hub.set_continued_from("new", Some("old".into()));
+        state.hub.set_status("child", Status::Busy, None);
+        let principal = ProductPrincipal {
+            user_id: super::super::capability_exposure::test_support::OWNER_ID.into(),
+            username: "owner".into(),
+            role: crate::admin::AdminRole::Owner,
+        };
+        let mut context = Context::default();
+        let mut delivery = Delivery {
+            session_id: "new".into(),
+            state: "accepted".into(),
+            ..Delivery::default()
+        };
+        retire_source(state, &principal, "old", &mut context, &mut delivery).await;
+        assert!(delivery.source_trashed, "{:?}", delivery.source_kept);
+        assert!(state.hub.session_is_trashed("old"));
+        assert!(!state.hub.session_is_trashed("child"));
+        let child = state.hub.session_info("child").unwrap().meta;
+        assert_eq!(child.parent_session_id.as_deref(), Some("old"));
+        assert_eq!(child.sidebar_parent_id.as_deref(), Some("new"));
+        assert!(child.trashed_with.is_none());
     }
 
     #[tokio::test]

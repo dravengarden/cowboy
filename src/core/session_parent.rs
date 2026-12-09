@@ -59,16 +59,24 @@ impl ParentProjection {
     }
 }
 
-fn sidebar_parent(meta: &SessionMeta) -> Option<&str> {
+fn original_parent(meta: &SessionMeta) -> Option<&str> {
     meta.parent_session_id
         .as_deref()
         .or(meta.forked_from.as_deref())
 }
 
+fn sidebar_parent(meta: &SessionMeta) -> Option<&str> {
+    meta.sidebar_parent_id
+        .as_deref()
+        .or_else(|| original_parent(meta))
+}
+
+fn hidden(meta: &SessionMeta) -> bool {
+    meta.closing || meta.trashed_at_ms.is_some()
+}
+
 fn eligible(meta: &SessionMeta) -> bool {
-    !meta.closing
-        && meta.trashed_at_ms.is_none()
-        && !meta.sidebar_detached
+    !hidden(meta)
         && !meta.is_orchestrated_child()
         && meta
             .execution_binding
@@ -81,14 +89,109 @@ fn eligible(meta: &SessionMeta) -> bool {
                 && !(meta.origin == SessionOrigin::Api && meta.title.starts_with("[External Intake:"))))
 }
 
-/// The top-most surviving eligible ancestor. A missing, detached, hidden or
-/// differently owned ancestor ends the walk; corrupt cycles never fold.
-fn root_parent<'a>(
+/// Reverse Replace links, including missing intermediate sessions. Forks and
+/// copies are not continuation edges. Live metadata wins over settings so a
+/// cancelled handoff cannot transiently attract its former source's children.
+struct Continuations<'a> {
+    next: HashMap<&'a str, Vec<&'a str>>,
+    purged: &'a HashMap<String, PurgedContinuation>,
+}
+
+pub(super) struct PurgedContinuation {
+    source: String,
+    owner: Option<String>,
+}
+
+impl<'a> Continuations<'a> {
+    fn new(
+        sessions: &'a HashMap<String, Session>,
+        settings: &'a HashMap<String, Value>,
+        purged: &'a HashMap<String, PurgedContinuation>,
+    ) -> Self {
+        let mut next: HashMap<&str, Vec<&str>> = HashMap::new();
+        for (id, session) in sessions {
+            if let Some(source) = session.meta.continued_from.as_deref() {
+                next.entry(source).or_default().push(id);
+            }
+        }
+        for (id, edge) in purged {
+            if !sessions.contains_key(id) {
+                next.entry(&edge.source).or_default().push(id);
+            }
+        }
+        for (key, value) in settings {
+            if let Some(id) = key.strip_prefix(settings_keys::SESSION_CONTINUED_FROM_PREFIX)
+                && !sessions.contains_key(id)
+                && !purged.contains_key(id)
+                && let Some(source) = value.as_str()
+            {
+                next.entry(source).or_default().push(id);
+            }
+        }
+        Self { next, purged }
+    }
+
+    /// A live original parent always wins. Otherwise take the newest live
+    /// same-owner continuation, traversing even retired or purged hops.
+    fn resolve(&self, sessions: &HashMap<String, Session>, child: &SessionMeta) -> Option<String> {
+        if !eligible(child) || child.sidebar_detached {
+            return None;
+        }
+        let original = original_parent(child)?;
+        if sessions.get(original).is_some_and(|session| {
+            session.meta.owner_user_id != child.owner_user_id || !hidden(&session.meta)
+        }) || self
+            .purged
+            .get(original)
+            .is_some_and(|edge| edge.owner != child.owner_user_id)
+        {
+            return None;
+        }
+        let mut pending = vec![original];
+        let mut seen = HashSet::new();
+        let mut newest: Option<&SessionMeta> = None;
+        while let Some(id) = pending.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            if let Some(session) = sessions.get(id) {
+                let meta = &session.meta;
+                if meta.owner_user_id != child.owner_user_id {
+                    continue;
+                }
+                if id != original
+                    && id != child.id
+                    && eligible(meta)
+                    && newest.is_none_or(|previous| {
+                        (meta.created_at_ms, &meta.id) > (previous.created_at_ms, &previous.id)
+                    })
+                {
+                    newest = Some(meta);
+                }
+            } else if self
+                .purged
+                .get(id)
+                .is_some_and(|edge| edge.owner != child.owner_user_id)
+            {
+                continue;
+            }
+            pending.extend(self.next.get(id).into_iter().flatten().copied());
+        }
+        newest.map(|meta| meta.id.clone())
+    }
+}
+
+/// Walk surviving eligible ancestors, nearest first, returning the root.
+/// A missing, hidden or differently owned ancestor ends the walk. A detached
+/// row is a new root, not a link through to its former parent; its own
+/// descendants still fold under it. Corrupt cycles never fold.
+fn walk_parents<'a>(
     sessions: &'a HashMap<String, Session>,
     child: &'a SessionMeta,
     visible: &impl Fn(&SessionMeta) -> bool,
+    mut visit: impl FnMut(&'a SessionMeta),
 ) -> Option<&'a SessionMeta> {
-    if !eligible(child) || !visible(child) {
+    if !eligible(child) || child.sidebar_detached || !visible(child) {
         return None;
     }
     let mut parent_id = sidebar_parent(child)?;
@@ -101,7 +204,11 @@ fn root_parent<'a>(
         if !seen.insert(parent.id.as_str()) {
             return None;
         }
+        visit(parent);
         root = Some(parent);
+        if parent.sidebar_detached {
+            break;
+        }
         let Some(next) = sidebar_parent(parent) else {
             break;
         };
@@ -110,37 +217,103 @@ fn root_parent<'a>(
     root
 }
 
-/// Changing this edge can also split or join the subtrees immediately below
-/// it. Invalidate their old/new roots as well as this row's own old/new root.
-fn projection_roots(sessions: &HashMap<String, Session>, changed: &str) -> HashSet<String> {
-    let Some(meta) = sessions.get(changed).map(|session| &session.meta) else {
-        return HashSet::new();
-    };
-    let mut roots: HashSet<_> = root_parent(sessions, meta, &|_| true)
-        .map(|parent| parent.id.clone())
-        .into_iter()
-        .collect();
-    for child in sessions.values().map(|session| &session.meta) {
-        if eligible(child)
-            && child.owner_user_id == meta.owner_user_id
-            && sidebar_parent(child) == Some(changed)
-        {
-            roots.insert(
-                root_parent(sessions, child, &|_| true)
-                    .unwrap_or(child)
-                    .id
-                    .clone(),
-            );
-        }
+fn root_parent<'a>(
+    sessions: &'a HashMap<String, Session>,
+    child: &'a SessionMeta,
+    visible: &impl Fn(&SessionMeta) -> bool,
+) -> Option<&'a SessionMeta> {
+    walk_parents(sessions, child, visible, |_| {})
+}
+
+/// Unplaced children follow their parent's folder; explicitly filed children
+/// only fold when they share the group's root folder (the Web uses the same
+/// rule, including explicit Global).
+fn shares_sidebar_folder(
+    folders: &crate::session_folders::SessionFolders,
+    child: &SessionMeta,
+    root: &SessionMeta,
+) -> bool {
+    if folders.placement_of(&child.id).is_none() {
+        return true;
     }
-    roots
+    let actor = crate::session_folders::FolderActor {
+        user_id: child.owner_user_id.clone(),
+        sees_all: false,
+    };
+    let folder = |meta: &SessionMeta| {
+        folders.display_folder(
+            &actor,
+            &meta.id,
+            super::session_continuation::sidebar_project(meta),
+        )
+    };
+    folder(child) == folder(root)
+}
+
+/// The explicit session selection's folded descendants, including nested
+/// sub-sessions. Overlapping selections form one batch under the outermost
+/// explicitly selected ancestor; independently moved/detached rows are kept.
+pub(super) fn sidebar_trash_members(
+    sessions: &HashMap<String, Session>,
+    folders: &crate::session_folders::SessionFolders,
+    selected: &[String],
+) -> Vec<(String, String)> {
+    if selected.is_empty() {
+        return Vec::new();
+    }
+    let selected: HashSet<_> = selected.iter().map(String::as_str).collect();
+    sessions
+        .values()
+        .filter_map(|session| {
+            let child = &session.meta;
+            let mut selected_root = None;
+            let root = walk_parents(sessions, child, &|_| true, |ancestor| {
+                if selected.contains(ancestor.id.as_str()) {
+                    selected_root = Some(ancestor);
+                }
+            })?;
+            if !shares_sidebar_folder(folders, child, root) {
+                return None;
+            }
+            let selected_root = selected_root?;
+            Some((child.id.clone(), selected_root.id.clone()))
+        })
+        .collect()
+}
+
+/// Capture old roots before a structural mutation. Only rows actually
+/// attached to an ancestor contribute peer-watch inputs.
+pub(super) fn sidebar_roots(sessions: &HashMap<String, Session>) -> HashMap<String, String> {
+    sessions
+        .values()
+        .filter_map(|session| {
+            let meta = &session.meta;
+            root_parent(sessions, meta, &|_| true).map(|root| (meta.id.clone(), root.id.clone()))
+        })
+        .collect()
 }
 
 impl Hub {
-    /// Hydrate a row before startup publishes it, using the already loaded
-    /// settings. Neither the sessions table nor lineage storage needs a change.
+    /// Hydrate the original row data from settings. Resolved parents need
+    /// the full session set and Replace graph, so startup projects them again
+    /// after restoring continuations, forks and child identities.
     pub fn hydrate_session_sidebar_meta(&self, meta: &mut SessionMeta) {
-        ParentProjection::from_settings(&meta.id, &self.inner.settings.lock()).apply(meta);
+        let settings = self.inner.settings.lock();
+        ParentProjection::from_settings(&meta.id, &settings).apply(meta);
+        // Older Controllers did not know the membership key. Reject a
+        // stale marker if one restored/re-trashed the child during rollback.
+        // Matching timestamps alone never establish membership.
+        meta.trashed_with = meta.trashed_at_ms.and_then(|at| {
+            let member = settings.get(&format!(
+                "{}{}",
+                settings_keys::SESSION_TRASHED_WITH_PREFIX,
+                meta.id
+            ))?;
+            if member["trashed_at_ms"].as_i64() != Some(at) {
+                return None;
+            }
+            member["root"].as_str().map(str::to_owned)
+        });
     }
 
     /// Once an Agent API creation records its creator/delegation, project that
@@ -154,16 +327,15 @@ impl Hub {
         if !projection.differs_from(&session.meta) {
             return;
         }
-        let before = projection_roots(&sessions, id);
+        let before = sidebar_roots(&sessions);
         let session = sessions.get_mut(id).expect("locked session");
         projection.apply(&mut session.meta);
         self.checkpoint_startup_history(session);
-        self.publish_sidebar_projection(&sessions, id, before);
+        self.reproject_sidebar_parents(&mut sessions, before, Some(id));
     }
 
     /// Adopt a detach value after the HTTP writer has persisted it. Do not
     /// enqueue a duplicate setting write: the ordered HTTP writer owns this key.
-    /// A concurrently removed session cannot acquire a new live setting.
     pub fn project_sidebar_detached(&self, id: &str, detached: bool) -> bool {
         let mut sessions = self.inner.sessions.lock();
         let Some(session) = sessions.get(id) else {
@@ -174,28 +346,164 @@ impl Hub {
             Value::Bool(detached),
         );
         if session.meta.sidebar_detached != detached {
-            let before = projection_roots(&sessions, id);
+            let before = sidebar_roots(&sessions);
             sessions
                 .get_mut(id)
                 .expect("locked session")
                 .meta
                 .sidebar_detached = detached;
-            self.publish_sidebar_projection(&sessions, id, before);
+            self.reproject_sidebar_parents(&mut sessions, before, Some(id));
         }
         true
     }
 
-    fn publish_sidebar_projection(
-        &self,
-        sessions: &HashMap<String, Session>,
-        id: &str,
-        mut before: HashSet<String>,
-    ) {
-        self.broadcast_session_locked(sessions, id);
-        before.extend(projection_roots(sessions, id));
-        for root in before {
-            self.broadcast_peer_watches_updated(&root);
+    /// Keep missing hops available in memory; the persisted incoming Replace
+    /// mark is retained on deletion. Durable lineage also recovers older
+    /// purged intermediates whose settings were removed by earlier Controllers.
+    pub(super) fn remember_purged_continuation(&self, meta: &SessionMeta) {
+        if let Some(source) = &meta.continued_from {
+            self.inner.purged_sidebar_continuations.lock().insert(
+                meta.id.clone(),
+                PurgedContinuation {
+                    source: source.clone(),
+                    owner: meta.owner_user_id.clone(),
+                },
+            );
         }
+    }
+
+    pub fn restore_sidebar_parents(&self, lineage: &[crate::store::LineageEdge]) {
+        let mut sessions = self.inner.sessions.lock();
+        {
+            let mut purged = self.inner.purged_sidebar_continuations.lock();
+            for edge in lineage {
+                if edge.hop_order == 1
+                    && edge.kind == "replace"
+                    && !sessions.contains_key(&edge.child_session_id)
+                {
+                    purged.insert(
+                        edge.child_session_id.clone(),
+                        PurgedContinuation {
+                            source: edge.parent_session_id.clone(),
+                            owner: (!edge.owner_user_id.is_empty())
+                                .then(|| edge.owner_user_id.clone()),
+                        },
+                    );
+                }
+            }
+        }
+        let before = sidebar_roots(&sessions);
+        self.reproject_sidebar_parents(&mut sessions, before, None);
+    }
+
+    /// Called under the session lock at every visibility or Replace edge
+    /// change. Publish only changed rows, and invalidate the old and new
+    /// input roots, even when the edge itself did not change (e.g. a restore).
+    pub(super) fn reproject_sidebar_parents(
+        &self,
+        sessions: &mut HashMap<String, Session>,
+        before: HashMap<String, String>,
+        primary: Option<&str>,
+    ) {
+        let mut changed = {
+            let settings = self.inner.settings.lock();
+            let purged = self.inner.purged_sidebar_continuations.lock();
+            let continuations = Continuations::new(sessions, &settings, &purged);
+            sessions
+                .values()
+                .filter_map(|session| {
+                    let meta = &session.meta;
+                    let resolved = continuations.resolve(sessions, meta);
+                    (resolved != meta.sidebar_parent_id).then(|| (meta.id.clone(), resolved))
+                })
+                .collect::<Vec<_>>()
+        };
+        for (id, parent) in &mut changed {
+            sessions
+                .get_mut(id)
+                .expect("locked session")
+                .meta
+                .sidebar_parent_id = parent.take();
+        }
+        if let Some(id) = primary {
+            self.broadcast_session_locked(sessions, id);
+        }
+        for (id, _) in &changed {
+            if Some(id.as_str()) != primary {
+                self.broadcast_session_locked(sessions, id);
+            }
+        }
+        let after = sidebar_roots(sessions);
+        let changed_ids: HashSet<_> = changed.iter().map(|(id, _)| id.as_str()).collect();
+        let mut roots = HashSet::new();
+        for id in before.keys().chain(after.keys()) {
+            if before.get(id) != after.get(id)
+                || primary == Some(id.as_str())
+                || changed_ids.contains(id.as_str())
+            {
+                roots.extend(before.get(id).into_iter().chain(after.get(id)));
+            }
+        }
+        for root in roots {
+            self.broadcast_peer_watches_updated(root);
+        }
+    }
+
+    /// Mark or restore a continuation. Only this presentation edge is
+    /// re-projected; the durable lineage and creator grants are separate.
+    pub fn set_continued_from(&self, session_id: &str, source: Option<String>) {
+        let mut sessions = self.inner.sessions.lock();
+        if sessions
+            .get(session_id)
+            .is_none_or(|s| s.meta.continued_from == source)
+        {
+            return;
+        }
+        let before = sidebar_roots(&sessions);
+        sessions
+            .get_mut(session_id)
+            .expect("locked session")
+            .meta
+            .continued_from = source;
+        self.reproject_sidebar_parents(&mut sessions, before, Some(session_id));
+    }
+
+    /// The original native/linked fork lineage remains intact even when its
+    /// sidebar parent follows a Replace.
+    pub fn set_forked_from(&self, session_id: &str, source: Option<String>) {
+        let mut sessions = self.inner.sessions.lock();
+        if sessions
+            .get(session_id)
+            .is_none_or(|s| s.meta.forked_from == source)
+        {
+            return;
+        }
+        let before = sidebar_roots(&sessions);
+        sessions
+            .get_mut(session_id)
+            .expect("locked session")
+            .meta
+            .forked_from = source;
+        self.reproject_sidebar_parents(&mut sessions, before, Some(session_id));
+    }
+
+    /// Publish whether deletion is waiting for its execution environment. A
+    /// closing parent is hidden just like a trashed one.
+    pub fn set_closing(&self, session_id: &str, closing: bool) {
+        let mut sessions = self.inner.sessions.lock();
+        if sessions
+            .get(session_id)
+            .is_none_or(|s| s.meta.closing == closing)
+        {
+            return;
+        }
+        let before = sidebar_roots(&sessions);
+        sessions
+            .get_mut(session_id)
+            .expect("locked session")
+            .meta
+            .closing = closing;
+        self.reproject_sidebar_parents(&mut sessions, before, Some(session_id));
     }
 
     /// Metadata of every ordinary child folded under this root, in list order.
@@ -214,18 +522,6 @@ impl Hub {
             return Vec::new();
         }
         let folders = self.inner.folders.lock();
-        let actor = crate::session_folders::FolderActor {
-            user_id: parent.owner_user_id.clone(),
-            sees_all: false,
-        };
-        let folder = |meta: &SessionMeta| {
-            folders.display_folder(
-                &actor,
-                &meta.id,
-                super::session_continuation::sidebar_project(meta),
-            )
-        };
-        let parent_folder = folder(parent);
         self.inner
             .order
             .lock()
@@ -235,7 +531,7 @@ impl Hub {
                 child.owner_user_id == parent.owner_user_id
                     && root_parent(&sessions, child, &visible)
                         .is_some_and(|ancestor| ancestor.id == root)
-                    && folder(child) == parent_folder
+                    && shares_sidebar_folder(&folders, child, parent)
             })
             .map(|meta| {
                 let mut meta = meta.clone();
@@ -274,14 +570,14 @@ mod tests {
         .unwrap()
     }
 
-    fn add(hub: &Hub, id: &str, owner: &str, parent: Option<&str>) {
+    pub(super) fn add(hub: &Hub, id: &str, owner: &str, parent: Option<&str>) {
         let mut child = meta(id, owner);
         child.parent_session_id = parent.map(str::to_owned);
         child.parent_relation = parent.map(|_| SessionParentRelation::Spawned);
         assert!(hub.project_persisted_session(child));
     }
 
-    fn children(hub: &Hub, root: &str) -> Vec<String> {
+    pub(super) fn children(hub: &Hub, root: &str) -> Vec<String> {
         hub.sidebar_children(root, |meta| meta.owner_user_id.as_deref() == Some("owner"))
             .into_iter()
             .map(|meta| meta.id)
@@ -396,9 +692,9 @@ mod tests {
         let mut rx = hub.subscribe();
         assert!(hub.project_sidebar_detached("child", true));
         let roots: HashSet<_> = updates(&mut rx).into_iter().collect();
-        assert_eq!(roots, HashSet::from(["root".into(), "fork".into()]));
+        assert_eq!(roots, HashSet::from(["root".into(), "child".into()]));
         assert!(children(&hub, "root").is_empty());
-        assert_eq!(children(&hub, "fork"), ["grandchild"]);
+        assert_eq!(children(&hub, "child"), ["fork", "grandchild"]);
         assert!(hub.project_sidebar_detached("child", false));
         assert_eq!(children(&hub, "root"), ["child", "fork", "grandchild"]);
     }
@@ -482,5 +778,259 @@ mod tests {
         hub.push("child", ask("q", "Detached child"));
         hub.broadcast_call_approval("child", Some(json!({})));
         assert!(updates(&mut rx).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod continuation_tests {
+    use super::{tests::*, *};
+    use crate::core::{Outbound, Status};
+    use crate::session_folders::FolderActor;
+    use serde_json::json;
+
+    fn link(hub: &Hub, id: &str, source: &str) {
+        hub.set_setting(
+            format!("{}{id}", settings_keys::SESSION_CONTINUED_FROM_PREFIX),
+            json!(source),
+        );
+        hub.set_continued_from(id, Some(source.into()));
+    }
+
+    fn created_by(hub: &Hub, id: &str, parent: &str) {
+        hub.set_setting(
+            format!("{}{id}", settings_keys::SESSION_CREATED_BY_PREFIX),
+            json!(parent),
+        );
+        hub.refresh_session_sidebar_meta(id);
+    }
+
+    fn retire(hub: &Hub, id: &str) {
+        hub.set_status(id, Status::Running, None);
+        let reserved = hub
+            .reserve_retirement_trash(&FolderActor::local(), id, 1)
+            .unwrap();
+        assert_eq!(hub.commit_reserved_trash(reserved, false).sessions, [id]);
+    }
+
+    fn resolved(hub: &Hub, id: &str) -> Option<String> {
+        hub.session_info(id).unwrap().meta.sidebar_parent_id
+    }
+
+    #[test]
+    fn replace_chain_rehomes_children_across_trash_and_purge_and_back_on_restore() {
+        let hub = Hub::new();
+        for id in ["a", "child-a", "fork-a", "b", "child-b", "c"] {
+            add(&hub, id, "owner", None);
+        }
+        created_by(&hub, "child-a", "a");
+        created_by(&hub, "child-b", "b");
+        hub.set_forked_from("fork-a", Some("a".into()));
+        link(&hub, "b", "a");
+        // A Fork and a new continuation while A is live do not move A's children.
+        assert_eq!(children(&hub, "a"), ["child-a", "fork-a"]);
+        assert_eq!(resolved(&hub, "child-a"), None);
+        let mut rx = hub.subscribe();
+        retire(&hub, "a");
+        let mut updated = HashSet::new();
+        let mut roots = HashSet::new();
+        while let Ok(frame) = rx.try_recv() {
+            match frame.outbound() {
+                Outbound::SessionUpdated { session }
+                    if session.sidebar_parent_id.as_deref() == Some("b") =>
+                {
+                    updated.insert(session.id.clone());
+                }
+                Outbound::PeerWatchesUpdated { session_id } => {
+                    roots.insert(session_id.clone());
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(updated, HashSet::from(["child-a".into(), "fork-a".into()]));
+        assert_eq!(roots, HashSet::from(["a".into(), "b".into()]));
+        assert_eq!(children(&hub, "b"), ["child-a", "fork-a", "child-b"]);
+        link(&hub, "c", "b");
+        assert_eq!(resolved(&hub, "child-a").as_deref(), Some("c"));
+        assert_eq!(resolved(&hub, "child-b"), None);
+        hub.delete_session("b");
+        assert_eq!(children(&hub, "c"), ["child-a", "fork-a", "child-b"]);
+        assert_eq!(resolved(&hub, "child-b").as_deref(), Some("c"));
+        assert_eq!(hub.setting("session_created_by:child-a"), Some(json!("a")));
+        assert_eq!(hub.setting("session_created_by:child-b"), Some(json!("b")));
+        assert_eq!(hub.setting("session_continued_from:b"), Some(json!("a")));
+        assert_eq!(
+            hub.session_info("fork-a")
+                .unwrap()
+                .meta
+                .forked_from
+                .as_deref(),
+            Some("a")
+        );
+
+        // Restart from the persistent marks, including B's missing row.
+        let restarted = Hub::new();
+        restarted.load_settings(hub.settings_snapshot().into_iter().collect());
+        for mut meta in hub.session_list() {
+            meta.continued_from = None;
+            meta.sidebar_parent_id = None;
+            restarted.hydrate_session_sidebar_meta(&mut meta);
+            assert!(restarted.project_persisted_session(meta));
+        }
+        restarted.restore_continuations();
+        assert_eq!(children(&restarted, "c"), ["child-a", "fork-a", "child-b"]);
+
+        hub.restore_items(&FolderActor::local(), &[], &["a".into()])
+            .unwrap();
+        assert_eq!(children(&hub, "a"), ["child-a", "fork-a"]);
+        assert_eq!(children(&hub, "c"), ["child-b"]);
+        hub.set_closing("a", true);
+        assert_eq!(children(&hub, "c"), ["child-a", "fork-a", "child-b"]);
+        hub.set_closing("a", false);
+        assert_eq!(children(&hub, "a"), ["child-a", "fork-a"]);
+    }
+
+    #[test]
+    fn explicit_trash_of_continuation_carries_the_rehomed_subtree() {
+        let hub = Hub::new();
+        for id in ["source", "current", "child", "nested"] {
+            add(&hub, id, "owner", None);
+            hub.set_status(id, Status::Running, None);
+        }
+        created_by(&hub, "child", "source");
+        created_by(&hub, "nested", "child");
+        link(&hub, "current", "source");
+        retire(&hub, "source");
+        let actor = FolderActor::local();
+        let moved = hub
+            .trash_items(&actor, &[], &["current".into()], 2)
+            .unwrap();
+        assert_eq!(
+            moved.sessions.into_iter().collect::<HashSet<_>>(),
+            HashSet::from(["current".into(), "child".into(), "nested".into()])
+        );
+        assert_eq!(
+            hub.setting("session_trashed_with:child"),
+            Some(json!({"root":"current", "trashed_at_ms":2}))
+        );
+        assert_eq!(
+            hub.setting("session_trashed_with:nested"),
+            Some(json!({"root":"current", "trashed_at_ms":2}))
+        );
+        hub.restore_items(&actor, &[], &["current".into()]).unwrap();
+        assert_eq!(children(&hub, "current"), ["child", "nested"]);
+        assert!(hub.session_is_trashed("source"));
+    }
+
+    #[test]
+    fn a_detached_root_still_carries_its_own_subsessions() {
+        let hub = Hub::new();
+        for id in ["original", "detached", "child"] {
+            add(&hub, id, "owner", None);
+            hub.set_status(id, Status::Running, None);
+        }
+        created_by(&hub, "detached", "original");
+        created_by(&hub, "child", "detached");
+        hub.project_sidebar_detached("detached", true);
+        assert!(children(&hub, "original").is_empty());
+        assert_eq!(children(&hub, "detached"), ["child"]);
+        let actor = FolderActor::local();
+        hub.trash_items(&actor, &[], &["original".into()], 1)
+            .unwrap();
+        assert!(!hub.session_is_trashed("detached"));
+        assert!(!hub.session_is_trashed("child"));
+        let moved = hub
+            .trash_items(&actor, &[], &["detached".into()], 2)
+            .unwrap();
+        assert_eq!(moved.sessions, ["detached", "child"]);
+        hub.restore_items(&actor, &[], &["detached".into()])
+            .unwrap();
+        assert_eq!(children(&hub, "detached"), ["child"]);
+    }
+
+    #[test]
+    fn hydration_rejects_stale_membership_after_an_older_controller_retrashed_a_row() {
+        let hub = Hub::new();
+        add(&hub, "child", "owner", None);
+        hub.load_settings(vec![(
+            "session_trashed_with:child".into(),
+            json!({"root":"root", "trashed_at_ms":10}),
+        )]);
+        let mut child = hub.session_info("child").unwrap().meta;
+        child.trashed_at_ms = Some(11);
+        hub.hydrate_session_sidebar_meta(&mut child);
+        assert!(child.trashed_with.is_none());
+        child.trashed_at_ms = Some(10);
+        hub.hydrate_session_sidebar_meta(&mut child);
+        assert_eq!(child.trashed_with.as_deref(), Some("root"));
+    }
+
+    #[test]
+    fn newest_live_continuation_is_chosen_by_creation_time() {
+        let hub = Hub::new();
+        for id in ["source", "child", "z-old", "a-new"] {
+            add(&hub, id, "owner", None);
+        }
+        created_by(&hub, "child", "source");
+        {
+            let mut sessions = hub.inner.sessions.lock();
+            sessions.get_mut("z-old").unwrap().meta.created_at_ms = Some(1);
+            sessions.get_mut("a-new").unwrap().meta.created_at_ms = Some(2);
+        }
+        link(&hub, "z-old", "source");
+        link(&hub, "a-new", "source");
+        retire(&hub, "source");
+        assert_eq!(resolved(&hub, "child").as_deref(), Some("a-new"));
+        hub.set_closing("a-new", true);
+        assert_eq!(resolved(&hub, "child").as_deref(), Some("z-old"));
+    }
+
+    #[test]
+    fn startup_heals_legacy_purged_intermediate_from_replace_lineage_only() {
+        let hub = Hub::new();
+        for (id, owner) in [
+            ("child-a", "owner"),
+            ("child-b", "owner"),
+            ("c", "owner"),
+            ("foreign", "other"),
+        ] {
+            add(&hub, id, owner, None);
+        }
+        created_by(&hub, "child-a", "a");
+        created_by(&hub, "child-b", "b");
+        link(&hub, "c", "b");
+        link(&hub, "foreign", "a");
+        // Earlier Controllers removed B's incoming setting on deletion.
+        // The durable Replace edge (not an authorization-parent lookup) can
+        // bridge it, without recreating any persisted setting.
+        let edge = crate::store::LineageEdge {
+            child_session_id: "b".into(),
+            hop_order: 1,
+            parent_session_id: "a".into(),
+            parent_is_root: true,
+            owner_user_id: "owner".into(),
+            kind: "replace".into(),
+            before_seq: 0,
+            source_title: String::new(),
+            source_provider: "codex".into(),
+            segment_id: None,
+            display_detached: true,
+            edge_version: 1,
+            created_at_ms: 1,
+        };
+        hub.restore_sidebar_parents(std::slice::from_ref(&edge));
+        assert_eq!(children(&hub, "c"), ["child-a", "child-b"]);
+        assert!(hub.setting("session_continued_from:b").is_none());
+        // A cross-owner or fork edge never attracts the old source's children.
+        let other = Hub::new();
+        for id in ["child-a", "c"] {
+            add(&other, id, "owner", None);
+        }
+        created_by(&other, "child-a", "a");
+        link(&other, "c", "b");
+        other.restore_sidebar_parents(&[crate::store::LineageEdge {
+            kind: "native_fork".into(),
+            ..edge
+        }]);
+        assert!(children(&other, "c").is_empty());
     }
 }

@@ -52,3 +52,10 @@ test("pinned workers and pinned Trash refusals open permanent deletion", async (
   await new Promise((resolve) => setTimeout(resolve, 0));
   assertEquals(fallbackTriggered, 1);
 });
+
+
+test("a blocked sub-session never offers permanent deletion of its idle parent", async () => {
+  const { isPinnedTrashRefusal } = await import("./trashModel");
+  assertEquals(isPinnedTrashRefusal(new Error('Sub-session "Child" has background work or its worker has not reported task state.')), false);
+  assertEquals(isPinnedTrashRefusal(new Error('"Parent" has background work.')), true);
+});

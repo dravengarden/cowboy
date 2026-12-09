@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef } from "react";
 import { currentCallApproval, useCallApprovalRevisions } from "../../callApproval";
 import type { Envelope, SessionMeta } from "../../protocol";
+import { sidebarParentId } from "../../sessions/sessionChildGroups";
 import { peekSession, type State, useStoreSelector } from "../../store";
 import {
   type AttentionRequest,
@@ -65,7 +66,7 @@ export function createPermissionProjection() {
       if (session.attention !== undefined) seenSummary.add(session.id);
       if (count === 0 && !visible.has(session.id)) continue;
       if (count > 0) pins.push(session.id);
-      const parentId = session.parent_session_id ?? session.forked_from;
+      const parentId = sidebarParentId(session);
       const owner = attentionOwner(
         session.id,
         session,
@@ -119,8 +120,7 @@ function sameProjection(a: PermissionProjection, b: PermissionProjection): boole
         s.closing === t.closing &&
         s.trashed_at_ms === t.trashed_at_ms &&
         s.title === t.title &&
-        s.parent_session_id === t.parent_session_id &&
-        s.forked_from === t.forked_from &&
+        sidebarParentId(s) === sidebarParentId(t) &&
         s.provider === t.provider &&
         s.provider_version === t.provider_version &&
         s.provider_generation_digest === t.provider_generation_digest &&
@@ -176,7 +176,7 @@ export function useAttentionSources(visible: readonly string[], onlySession?: st
     const approval = currentCallApproval(id, clock.now());
     if (!session || !sessionCanWait(session) || !approval || (onlySession && id !== onlySession))
       return [];
-    const parent = session.parent_session_id ?? session.forked_from;
+    const parent = sidebarParentId(session);
     const owner = attentionOwner(id, session, parent ? sessions.get(parent) : undefined);
     return [callAttention(owner, approval)];
   });

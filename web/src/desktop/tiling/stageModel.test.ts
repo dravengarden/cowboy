@@ -271,3 +271,10 @@ test("a nested or explicitly filed child uses the sidebar grouping authority", (
   assert.deepEqual(selected.slots[0]?.tabs[0], mainTab("main"));
   assert.equal(childKeyOf(stageSessionTab(state, session("worker", { parent_session_id: "main" }), "main", new Map())), null);
 });
+
+test("attention jumps use the resolved Replace parent, not the old fork or creator", () => {
+  const state = initializeStage(createTilingState(), "new");
+  const child = session("child", { forked_from: "old", sidebar_parent_id: "new" });
+  assert.equal(childKeyOf(stageSessionTab(state, child, "new")), "session:child");
+  assert.equal(childKeyOf(stageSessionTab(state, child, "old")), null);
+});

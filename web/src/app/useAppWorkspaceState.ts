@@ -31,7 +31,8 @@ import type { SessionMeta } from "../protocol";
 import { useSessionFocusLifecycle } from "../sessionFocusLifecycle";
 import { PICK_SESSION_EVENT, pickSessionDetail } from "../sessionPickRequest";
 import type { ProviderSettingsTarget, SettingsTab } from "../SettingsShell";
-import { openSession, releaseInactiveHistory, trashItems, useStoreSelector } from "../store";
+import { openSession, releaseInactiveHistory, trashItems, useStoreSelector, currentSessions, currentSessionFolders } from "../store";
+import { sidebarDescendantCount } from "../sessions/sessionChildGroups";
 export { canApplyUpdateNow } from "../store";
 import type { Mode as ThemeMode } from "../theme";
 import { retainTranscriptViewportSessions } from "../transcriptViewportStore";
@@ -104,7 +105,8 @@ export function useAppDialogAndSplitterState(args: {
   });
   const [pendingDelete, setPendingDelete] = useState<SessionMeta | null>(null);
   const requestDelete = (session: SessionMeta): void => {
-    if (surface === "desktop" || sessionIsWorking(session)) {
+    if (surface === "desktop" || sessionIsWorking(session) ||
+      sidebarDescendantCount(session.id, currentSessions(), currentSessionFolders()) > 0) {
       setPendingDelete(session);
       return;
     }
