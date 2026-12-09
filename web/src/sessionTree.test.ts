@@ -429,3 +429,11 @@ test("ordinary session switches have the same tree memo key, folded children do 
   assertEquals(activeTreeChildId(parentOf, "child"), "child");
   assertEquals(activeTreeChildId(parentOf, "another-child"), "another-child");
 });
+
+test("folder activity counts only waiting background tasks as working", () => {
+  for (const [passive, working] of [[0, 1], [1, 1], [2, 0]] as const) {
+    assertEquals(sessionActivity([
+      { status: "running", background_tasks: 2, passive_background_tasks: passive },
+    ]), { working, attention: 0, live: 1 - working });
+  }
+});

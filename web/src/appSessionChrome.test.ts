@@ -60,3 +60,15 @@ test("sameSessionQuotaInputs ignores sessions without named-account quota change
   ];
   assertEquals(sameSessionQuotaInputs(before, after), true);
 });
+
+test("sameAppChromeSessions reacts to changes in passive task count at constant total", () => {
+  const before = [session({ background_tasks: 2, passive_background_tasks: 0 })];
+  for (const passive_background_tasks of [1, 2]) {
+    assertEquals(sameAppChromeSessions(before, [session({
+      background_tasks: 2, passive_background_tasks,
+    })]), false);
+  }
+  assertEquals(sameAppChromeSessions(before, [session({
+    background_tasks: 2, passive_background_tasks: 0,
+  })]), true);
+});

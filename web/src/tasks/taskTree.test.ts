@@ -655,7 +655,7 @@ test("unified timing is projected without changing task state at the deadline", 
   assertEquals(isTaskEnded(task), false);
   assertEquals(task.group, "active");
   assertEquals(taskTabSummary([task]).activeCount, 1);
-  for (const task_kind of ["cron", "command"] as const) {
+  for (const task_kind of ["cron", "command", "daemon"] as const) {
     const elapsed = project({ ...timer, task_kind, due_at_ms: null });
     assertEquals(taskTimeLabel(elapsed, 4000), "3s");
     assertEquals(taskTimeLabel(elapsed, 6000), "5s");

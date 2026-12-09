@@ -4,7 +4,7 @@ export type TaskStatus =
   | "queued" | "starting" | "running" | "waiting_input" | "stopping"
   | "done" | "failed" | "stopped" | "expired" | "interrupted";
 
-export type ObservedTaskKind = "timer" | "cron" | "command" | "subagent" | "workflow" | "swarm";
+export type ObservedTaskKind = "timer" | "cron" | "command" | "daemon" | "subagent" | "workflow" | "swarm";
 
 export interface TaskTarget {
   turn_seq: number | null;

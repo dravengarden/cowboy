@@ -2,6 +2,7 @@ import { test } from "bun:test";
 import { assertEquals } from "../../../tools/test-assert.ts";
 import type { SessionMeta } from "../protocol";
 import {
+  childBucket,
   groupSessionChildren,
   summarizeSessionChildren,
   visibleSessionChildren,
@@ -121,4 +122,12 @@ test("working children outrank newer errors, with stable recency ordering and di
     visibleSessionChildren(children, calls, false).visible.map((child) => child.id),
     expected.slice(0, 8),
   );
+});
+
+test("passive-only children belong to the idle bucket", () => {
+  for (const [passive, bucket] of [[0, 0], [1, 0], [2, 2]] as const) {
+    assertEquals(childBucket(session("child", {
+      background_tasks: 2, passive_background_tasks: passive,
+    }), new Set()), bucket);
+  }
 });

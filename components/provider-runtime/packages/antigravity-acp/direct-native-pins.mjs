@@ -99,17 +99,22 @@ function scheduleTitle(input) {
 
 // Preserve the first observation and timer deadline across later tool updates.
 function taskMetadata(proxy, name, input, title, previous) {
+  // Only explicitly requested daemons are passive. Ordinary commands can
+  // share the daemon pin reason when they outlive their synchronous wait.
   const taskKind =
-    name === "schedule"
-      ? summary(input?.CronExpression) || previous?.taskKind === "cron"
-        ? "cron"
-        : "timer"
-      : {
-          run_command: "command",
-          invoke_subagent: "subagent",
-          run_workflow: "workflow",
-          swarm: "swarm",
-        }[name];
+    name === "run_command"
+      ? input?.IsDaemon === true || previous?.taskKind === "daemon"
+        ? "daemon"
+        : "command"
+      : name === "schedule"
+        ? summary(input?.CronExpression) || previous?.taskKind === "cron"
+          ? "cron"
+          : "timer"
+        : {
+            invoke_subagent: "subagent",
+            run_workflow: "workflow",
+            swarm: "swarm",
+          }[name];
   const startedAtMs = previous?.startedAtMs ?? Math.floor((proxy.directNativeNow ?? Date.now)());
   const seconds = taskKind === "timer" ? scheduleDurationSeconds(input) : undefined;
   const durationMs = seconds === undefined ? undefined : Math.round(seconds * 1000);

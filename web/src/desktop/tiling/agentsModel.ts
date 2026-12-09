@@ -1,3 +1,4 @@
+import { waitingBackgroundTasks } from "../../backgroundActivity";
 import { sessionCanWait } from "../attention/attentionRequests";
 import type { TaskSummary } from "../../backgroundTasks";
 import { callConversationId, managedChildParent } from "../../managedCalls";
@@ -58,7 +59,7 @@ function sessionSection(session: SessionMeta, calls: ReadonlySet<string>): Agent
     session.status === "starting" ||
     session.status === "busy" ||
     (session.awaiting?.delegations ?? 0) > 0 ||
-    (session.background_tasks ?? 0) > 0
+    waitingBackgroundTasks(session.background_tasks, session.passive_background_tasks) > 0
   )
     return "running";
   if (session.status === "crashed" || session.status === "interrupted") return "failed";
@@ -138,6 +139,7 @@ const OBSERVED_KIND_LABELS: Record<ObservedTaskKind, string> = {
   timer: "Scheduled timer",
   cron: "Scheduled cron",
   command: "Background command",
+  daemon: "Background daemon",
   workflow: "Workflow",
   subagent: "Subagent",
   swarm: "Swarm",

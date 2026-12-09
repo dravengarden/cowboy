@@ -64,10 +64,10 @@ fn redact_child(state: &AppState, principal: &ProductPrincipal, tasks: &mut [Tas
     }
 }
 
-fn active(tasks: &[TaskRow]) -> (u32, u32) {
+fn active(tasks: &[TaskRow]) -> (u32, u32, u32) {
     tasks.iter().filter(|task| task.status.is_active()).fold(
-        (0_u32, 0_u32),
-        |(any, workers), task| {
+        (0_u32, 0_u32, 0_u32),
+        |(any, workers, passive), task| {
             let worker = matches!(
                 task.source,
                 "native_acp"
@@ -78,6 +78,7 @@ fn active(tasks: &[TaskRow]) -> (u32, u32) {
             (
                 any.saturating_add(1),
                 workers.saturating_add(u32::from(worker)),
+                passive.saturating_add(u32::from(task.task_kind == Some("daemon"))),
             )
         },
     )
@@ -91,10 +92,14 @@ pub(crate) async fn refresh_session_projection(
 ) -> Option<SessionMeta> {
     let info = state.hub.session_info(session_id)?;
     if let Ok(projection) = projection::load(state, &info.meta).await {
-        let (active_count, active_workers) = active(&projection.tasks);
-        state
-            .hub
-            .project_unified_background_tasks(session_id, active_count, active_workers, false);
+        let (active_count, active_workers, passive) = active(&projection.tasks);
+        state.hub.project_unified_background_tasks(
+            session_id,
+            active_count,
+            active_workers,
+            passive,
+            false,
+        );
     }
     state.hub.session_info(session_id).map(|info| info.meta)
 }
@@ -120,7 +125,7 @@ pub async fn list(
             task.stop_capability = "none";
         }
     }
-    let (active_count, worker_rows) = active(&items);
+    let (active_count, worker_rows, _) = active(&items);
     let extra = state
         .hub
         .worker_background_level(&id)
@@ -433,11 +438,11 @@ async fn observe_once(state: &AppState, previous: &mut HashMap<String, Vec<TaskR
             }
         }
         let tasks = projection.tasks;
-        let (active, workers) = active(&tasks);
+        let (active, workers, passive) = active(&tasks);
         let changed = previous.get(&id) != Some(&tasks);
         state
             .hub
-            .project_unified_background_tasks(&id, active, workers, changed);
+            .project_unified_background_tasks(&id, active, workers, passive, changed);
         if live.contains(&id) {
             previous.insert(id, tasks);
         } else {
@@ -514,6 +519,7 @@ mod tests {
             "owner": "native",
             "tasks": [{
                 "entity_type": "tool", "task_id": "storybook", "status": "running",
+                "task_kind": "daemon",
                 "title": "Temporary Storybook", "assignment_generation": null, "outcome": null
             }],
             "observed_at_ms": 100,
@@ -584,7 +590,11 @@ mod tests {
             assert_eq!(row.status, expected, "case {index}");
             assert_eq!(row.reporting_freshness, freshness, "case {index}");
             let count = u32::from(expected.is_active());
-            assert_eq!(active(&projected.tasks), (count, count), "case {index}");
+            assert_eq!(
+                active(&projected.tasks),
+                (count, count, count),
+                "case {index}"
+            );
             assert_eq!(
                 projected.retirements.contains("old"),
                 count == 0,
@@ -593,6 +603,91 @@ mod tests {
             // GET /tasks is passive even when the projection proves retirement.
             assert!(!store.worker_task_observations(&id).await.unwrap()[0].worker_exited);
         }
+    }
+
+    #[tokio::test]
+    async fn session_tasks_count_passive_daemons_separately_without_releasing_worker_pins() {
+        let fixture = fixtures::fixture().await;
+        let state = &fixture.state;
+        let store = state.store.as_ref().unwrap();
+        let id = "passive-daemon";
+        fixture.add(id, "antigravity", false).await;
+        state.hub.set_status(id, Status::Running, None);
+        let mut worker = fixtures::worker(id, "running");
+        worker.background_tasks = Some(0);
+        worker.reports_worker_pins = true;
+        let epoch = worker.worker_epoch.clone();
+        state.hub.observe_worker_background_snapshot(&worker);
+        let runtime = RemoteRuntime::for_test(state.hub.clone(), vec![worker]);
+        runtime.connect_for_test();
+        state.runtime_router.install("hawk".into(), runtime);
+        let counts = |meta: &SessionMeta| {
+            (
+                meta.background_tasks,
+                meta.passive_background_tasks,
+                meta.worker_pinned,
+            )
+        };
+        let mut report = report();
+        assert!(
+            store
+                .observe_worker_tasks(id, &epoch, 1, &report)
+                .await
+                .unwrap()
+        );
+        let mut previous = HashMap::new();
+        observe_once(state, &mut previous).await;
+        assert_eq!(
+            counts(&state.hub.session_info(id).unwrap().meta),
+            (1, 1, true)
+        );
+        assert_eq!(previous[id][0].task_kind, Some("daemon"));
+        assert_eq!(previous[id][0].status, worker_task::Status::Running);
+
+        report.tasks.push(
+            serde_json::from_value(json!({
+                "entity_type": "tool", "task_id": "timer", "status": "running",
+                "title": "Reminder", "task_kind": "timer",
+                "assignment_generation": null, "outcome": null
+            }))
+            .unwrap(),
+        );
+        assert!(
+            store
+                .observe_worker_tasks(id, &epoch, 2, &report)
+                .await
+                .unwrap()
+        );
+        let meta = refresh_session_projection(state, id).await.unwrap();
+        assert_eq!(counts(&meta), (2, 1, true));
+
+        report.tasks[1].status = worker_task::Status::Done;
+        assert!(
+            store
+                .observe_worker_tasks(id, &epoch, 3, &report)
+                .await
+                .unwrap()
+        );
+        observe_once(state, &mut previous).await;
+        assert_eq!(
+            counts(&state.hub.session_info(id).unwrap().meta),
+            (1, 1, true)
+        );
+        report.tasks[0].status = worker_task::Status::Stopped;
+        assert!(
+            store
+                .observe_worker_tasks(id, &epoch, 4, &report)
+                .await
+                .unwrap()
+        );
+        state
+            .hub
+            .observe_worker_background_level(id, 0, Some(Some(0)));
+        observe_once(state, &mut previous).await;
+        assert_eq!(
+            counts(&state.hub.session_info(id).unwrap().meta),
+            (0, 0, false)
+        );
     }
 
     #[tokio::test]

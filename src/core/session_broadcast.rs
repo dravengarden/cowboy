@@ -532,6 +532,44 @@ mod tests {
     }
 
     #[test]
+    fn worker_background_passive_changes_broadcast_even_with_unchanged_total() {
+        let hub = Hub::new();
+        register_owned(&hub, "s1", Some("u1"));
+        let mut snapshot = super::runtime_reconciliation_tests::worker_snapshot("s1", "epoch");
+        snapshot.state = crate::runtime_wire::WorkerState::Running;
+        snapshot.current_turn_id = None;
+        snapshot.background_tasks = Some(3);
+        hub.observe_worker_background_snapshot(&snapshot);
+        let mut rx = hub.subscribe();
+
+        // Two observed tasks (one passive) plus one unobserved worker task.
+        // Only the explicitly classified daemon contributes to the passive count.
+        hub.project_unified_background_tasks("s1", 2, 2, 1, false);
+        let frame = rx.try_recv().expect("passive count delta");
+        assert!(matches!(
+            frame.outbound(),
+            Outbound::SessionUpdated { session }
+                if session.background_tasks == 3 && session.passive_background_tasks == 1
+                    && session.worker_pinned
+        ));
+        assert_eq!(
+            hub.session_list_for_client(|_| true)[0].passive_background_tasks,
+            1
+        );
+
+        hub.project_unified_background_tasks("s1", 2, 2, 0, false);
+        let frame = rx.try_recv().expect("passive count cleared delta");
+        assert!(matches!(
+            frame.outbound(),
+            Outbound::SessionUpdated { session }
+                if session.background_tasks == 3 && session.passive_background_tasks == 0
+                    && session.worker_pinned
+        ));
+        hub.project_unified_background_tasks("s1", 2, 2, 0, false);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
     fn worker_pinned_tracks_live_worker_pins_and_broadcasts_deltas() {
         use crate::runtime_wire::WorkerState;
 

@@ -1380,7 +1380,9 @@ mod tests {
         let state = &fixture.state;
         // The ledger is empty but the observer has not yet projected the
         // just-settled managed call's disappearance from the active count.
-        state.hub.project_unified_background_tasks(id, 1, 0, false);
+        state
+            .hub
+            .project_unified_background_tasks(id, 1, 0, 0, false);
         assert_eq!(state.hub.session_info(id).unwrap().meta.background_tasks, 1);
         let before = state.hub.last_event_seq(id).unwrap() + 1;
 
@@ -1438,7 +1440,9 @@ mod tests {
                 .unwrap()
         );
         // One of two tasks just settled; the other is genuinely running.
-        state.hub.project_unified_background_tasks(id, 2, 0, false);
+        state
+            .hub
+            .project_unified_background_tasks(id, 2, 0, 0, false);
         let before = state.hub.last_event_seq(id).unwrap() + 1;
 
         dispatch_call_notice(state, id).await;
@@ -2031,7 +2035,7 @@ mod tests {
         fixture
             .state
             .hub
-            .project_unified_background_tasks(id, 1, 0, false);
+            .project_unified_background_tasks(id, 1, 0, 0, false);
         let view = rollover_view_json(&fixture.state, id).await;
         assert_eq!(view["pending_work"], true);
         assert_eq!(view["due"], false);

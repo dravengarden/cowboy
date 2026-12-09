@@ -34,7 +34,7 @@ export function isSettledTrigger(session: SessionMeta): boolean {
   if (
     session.status === "busy" ||
     session.status === "starting" ||
-    waitingOnBackground(session.status, session.background_tasks)
+    waitingOnBackground(session.status, session.background_tasks, session.passive_background_tasks)
   ) {
     return false;
   }
@@ -195,7 +195,7 @@ export function summarizeTriggers(sessions: readonly SessionMeta[]): TriggerSumm
     if (
       session.status === "busy" ||
       session.status === "starting" ||
-      waitingOnBackground(session.status, session.background_tasks)
+      waitingOnBackground(session.status, session.background_tasks, session.passive_background_tasks)
     ) {
       working++;
     } else if (isAttentionTrigger(session)) {
