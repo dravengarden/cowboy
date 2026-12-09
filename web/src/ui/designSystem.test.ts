@@ -656,3 +656,18 @@ test("prompt menu renders the caret, keycap and open state in both themes", () =
     assert(markup.indexOf("data-ui-dropdown-caret") < markup.indexOf("data-ui-keycap"));
   }
 });
+
+test("Run Config Context views use the v4 row, notice and picker vocabulary", () => {
+  const fields = readFileSync(productRoot + "desktop/runConfig/ContextField.tsx", "utf8");
+  const rows = readFileSync(productRoot + "desktop/runConfig/ContextTreeRow.tsx", "utf8");
+  const picker = readFileSync(productRoot + "SessionContextPicker.tsx", "utf8");
+  const settings = readFileSync(productRoot + "desktop/runConfig/NewSessionFormLayout.tsx", "utf8");
+  for (const source of [fields, rows]) {
+    assert(!/\bfontSize\s*:\s*\d|\bborderRadius\s*:\s*\d|<Typography\b|<Alert\b|<Checkbox\b/.test(source));
+  }
+  assertStringIncludes(fields, "data-config-row");
+  assertStringIncludes(fields, "UI_RADIUS.control");
+  assertStringIncludes(rows, "MicroBadge");
+  assertStringIncludes(picker, "compact={inline}");
+  assertStringIncludes(settings, "<Notice");
+});

@@ -1,5 +1,6 @@
 import { Button, MenuItem, Stack, Typography } from "@mui/material";
 import { CockpitTextField } from "./desktop/modalCockpitViews";
+import { Notice } from "./ui/primitives/Notice";
 import { Action } from "./ui/primitives/Action";
 import { namedOnlyProvider } from "./accountControls";
 import {
@@ -16,6 +17,7 @@ export function SessionSubscription({
   desktop,
   helperText,
   cockpit = false,
+  compact = false,
 }: {
   state: ReturnType<typeof useSessionSubscription>;
   disabled: boolean;
@@ -23,6 +25,7 @@ export function SessionSubscription({
   helperText?: string | undefined;
   /** Opt in only for Desktop Create, not the other subscription forms. */
   cockpit?: boolean;
+  compact?: boolean;
 }): React.JSX.Element {
   const selectedId = state.value;
   const namedOnly = namedOnlyProvider(state.data, state.provider);
@@ -55,7 +58,9 @@ export function SessionSubscription({
         disabled={disabled || (!state.data && !state.error)}
         error={state.error || Boolean(state.data && !state.allowed && (selectedId || !choose))}
         helperText={
-          state.error
+          compact && state.error
+            ? undefined
+            : state.error
             ? "Could not load subscriptions."
             : !state.data
               ? "Loading subscriptions…"
@@ -89,7 +94,9 @@ export function SessionSubscription({
         ))}
       </CockpitTextField>
       {state.error &&
-        (cockpit ? (
+        (compact ? (
+          <Notice tone="error" compact action={<Action variant="ghost" onClick={state.retry} disabled={disabled}>Retry</Action>}>Could not load subscriptions.</Notice>
+        ) : cockpit ? (
           <Action variant="ghost" onClick={state.retry} disabled={disabled}>
             Retry
           </Action>

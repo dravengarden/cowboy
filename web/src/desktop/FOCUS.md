@@ -715,6 +715,8 @@ Context. Its panel is an exclusive region with its own keymap
 | `gg` / `G` | First / last field of the pane |
 | `1`–`9` | Apply that recommended preset (of the pane holding the cursor) |
 | `A` `M` `E` `C` `F` `P` | The option with that letter (Model opens its list) |
+| `I` `S` `W` `T` `N` `U` | Context: Installation, Subscription, Project, Fork from, Inherit, Uncommitted changes |
+| `R` | Toggle Replace / Fork from the header |
 | `Enter` | Open a Select, toggle a switch, press a button |
 | `Mod+Enter` | Apply the Agent draft; in Replace or fork, replace (`Mod+Shift+Enter` forks) |
 | `␣` | Dialog leader: a letter on every control of every pane |

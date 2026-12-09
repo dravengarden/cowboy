@@ -1,3 +1,6 @@
+import { Action, ActionTooltipWidget, Text, uiSize } from "./ui";
+import { Box, Tooltip } from "@mui/material";
+import { tokenVar } from "./ui/themes/variables";
 import { useEffect, useRef } from "react";
 import { Button, Stack } from "@mui/material";
 import { Kbd } from "./Kbd";
@@ -8,6 +11,11 @@ import { ENTER_LABEL, MOD_LABEL } from "./platform";
  *  offered) and Mod+Shift+Enter forks. */
 export function NewSessionActions({
   desktop,
+  compact = false,
+  replaceDetail,
+  forkDetail,
+  replaceReason,
+  forkReason,
   forkOnly,
   allowFork,
   canReplace,
@@ -16,17 +24,7 @@ export function NewSessionActions({
   busy,
   onReplace,
   onFork,
-}: {
-  desktop: boolean;
-  forkOnly: boolean;
-  allowFork: boolean;
-  canReplace: boolean;
-  canFork: boolean;
-  emphasizeFork?: boolean;
-  busy: boolean;
-  onReplace: () => Promise<void>;
-  onFork: () => Promise<void>;
-}): React.JSX.Element {
+}: NewSessionActionsProps): React.JSX.Element {
   const own = useRef<HTMLDivElement>(null);
   const latest = useRef({ canReplace, canFork, onReplace, onFork, forkOnly, emphasizeFork });
   latest.current = { canReplace, canFork, onReplace, onFork, forkOnly, emphasizeFork };
@@ -35,8 +33,15 @@ export function NewSessionActions({
     const onKey = (event: KeyboardEvent): void => {
       if (event.key !== "Enter" || event.isComposing || event.repeat || event.altKey) return;
       if (!(event.metaKey || event.ctrlKey)) return;
-      const form = own.current?.closest("[data-new-session-editor]");
-      if (!form || !(event.target instanceof Node) || !form.contains(event.target)) return;
+      const form =
+        own.current?.closest("[data-new-session-editor]") ??
+        own.current?.closest("[data-config-pane]")?.querySelector("[data-new-session-editor]");
+      if (
+        !form ||
+        !(event.target instanceof Node) ||
+        (!form.contains(event.target) && !own.current?.contains(event.target))
+      )
+        return;
       const current = latest.current;
       const fork = event.shiftKey || current.forkOnly || current.emphasizeFork;
       event.preventDefault();
@@ -47,6 +52,26 @@ export function NewSessionActions({
     globalThis.addEventListener("keydown", onKey, true);
     return () => globalThis.removeEventListener("keydown", onKey, true);
   }, [desktop]);
+  if (compact)
+    return (
+      <CompactSessionActions
+        {...{
+          own,
+          forkOnly,
+          emphasizeFork,
+          canFork,
+          canReplace,
+          forkDetail,
+          replaceDetail,
+          forkReason,
+          replaceReason,
+          allowFork,
+          busy,
+          onReplace,
+          onFork,
+        }}
+      />
+    );
   return (
     <Stack ref={own} direction="row" spacing={1} useFlexGap flexWrap="wrap" alignItems="center">
       {!forkOnly && (
@@ -58,7 +83,10 @@ export function NewSessionActions({
           sx={{ gap: 0.75, ...(desktop && { textTransform: "none" }) }}
         >
           {busy ? "Saving…" : "Replace this session"}
-          <Kbd keys={`${MOD_LABEL}${ENTER_LABEL}`} availability={canReplace ? "available" : "inactive"} />
+          <Kbd
+            keys={`${MOD_LABEL}${ENTER_LABEL}`}
+            availability={canReplace ? "available" : "inactive"}
+          />
         </Button>
       )}
       {allowFork && (
@@ -71,11 +99,112 @@ export function NewSessionActions({
         >
           Fork to new session
           <Kbd
-            keys={forkOnly || emphasizeFork ? `${MOD_LABEL}${ENTER_LABEL}` : `${MOD_LABEL}⇧${ENTER_LABEL}`}
+            keys={
+              forkOnly || emphasizeFork
+                ? `${MOD_LABEL}${ENTER_LABEL}`
+                : `${MOD_LABEL}⇧${ENTER_LABEL}`
+            }
             availability={canFork ? "available" : "inactive"}
           />
         </Button>
       )}
+    </Stack>
+  );
+}
+
+type NewSessionActionsProps = {
+  desktop: boolean;
+  compact?: boolean;
+  replaceDetail?: string | undefined;
+  forkDetail?: string | undefined;
+  replaceReason?: string | undefined;
+  forkReason?: string | undefined;
+  forkOnly: boolean;
+  allowFork: boolean;
+  canReplace: boolean;
+  canFork: boolean;
+  emphasizeFork?: boolean;
+  busy: boolean;
+  onReplace: () => Promise<void>;
+  onFork: () => Promise<void>;
+};
+function CompactSessionActions({
+  own,
+  forkOnly,
+  emphasizeFork = false,
+  canFork,
+  canReplace,
+  forkDetail,
+  replaceDetail,
+  forkReason,
+  replaceReason,
+  allowFork,
+  busy,
+  onReplace,
+  onFork,
+}: Omit<NewSessionActionsProps, "desktop"> & { own: React.RefObject<HTMLDivElement | null> }) {
+  const forkPrimary = forkOnly || emphasizeFork;
+  const replaceKeys = `${MOD_LABEL}${ENTER_LABEL}`;
+  const forkKeys = forkPrimary ? replaceKeys : `${MOD_LABEL}⇧${ENTER_LABEL}`;
+  const action = (fork: boolean) => {
+    const enabled = fork ? canFork : canReplace;
+    const detail = fork ? forkDetail : replaceDetail;
+    const reason = (fork ? forkReason : replaceReason) ?? "Check the target settings";
+    const keys = fork ? forkKeys : forkPrimary ? undefined : replaceKeys;
+    return (
+      <Tooltip
+        title={
+          <ActionTooltipWidget
+            title={fork ? "Fork" : "Replace"}
+            detail={detail}
+            shortcut={keys}
+            status={!enabled ? { label: reason, tone: "warning" } : undefined}
+          />
+        }
+      >
+        <Box
+          component="span"
+          data-new-session-fork-run={fork || undefined}
+          data-new-session-continue-run={!fork || undefined}
+          sx={{ display: "inline-flex" }}
+        >
+          <Action
+            variant={fork === forkPrimary ? "primary" : "secondary"}
+            disabled={!enabled}
+            shortcut={keys}
+            onClick={() => void (fork ? onFork() : onReplace())}
+          >
+            {fork ? "Fork" : busy ? "Saving…" : "Replace"}
+          </Action>
+        </Box>
+      </Tooltip>
+    );
+  };
+  return (
+    <Stack
+      ref={own}
+      data-new-session-footer
+      direction="column"
+      alignItems="stretch"
+      gap={uiSize(4)}
+      sx={{
+        px: uiSize(12),
+        py: uiSize(6),
+        borderTop: `1px solid ${tokenVar("border.subtle")}`,
+        bgcolor: tokenVar("surface.panel"),
+      }}
+    >
+      <Box sx={{ minWidth: 0 }} title={[!forkOnly && replaceDetail, allowFork && forkDetail, replaceReason, forkReason].filter(Boolean).join(" · ")}>
+        <Text role="caption" tone="muted" truncate as="div">
+          {[!forkOnly && replaceDetail, allowFork && forkDetail, replaceReason, forkReason]
+            .filter(Boolean)
+            .join(" · ")}
+        </Text>
+      </Box>
+      <Stack direction="row" justifyContent="flex-end" alignItems="center" gap={uiSize(8)}>
+        {!forkOnly && action(false)}
+        {allowFork && action(true)}
+      </Stack>
     </Stack>
   );
 }

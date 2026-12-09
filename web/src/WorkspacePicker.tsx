@@ -291,10 +291,12 @@ export function WorkspacePicker({
   hierarchyPreferenceKey,
   clearable = false,
   cockpit = false,
+  compact = false,
 }: {
   label?: string;
   clearable?: boolean;
   cockpit?: boolean;
+  compact?: boolean;
   hierarchyPreferenceKey?: string;
   entries: readonly WorkspaceEntry[];
   value: string;
@@ -443,6 +445,7 @@ export function WorkspacePicker({
         selected={selected}
         clearable={clearable && Boolean(value)}
         cockpit={cockpit}
+        compact={compact}
         open={Boolean(anchor)}
         onOpen={openPicker}
         onClear={() => choose("")}
@@ -663,12 +666,12 @@ export function WorkspacePicker({
   );
 }
 
-/** Preserve the read-only input as the combobox and Normal-mode stop. */
 function WorkspacePickerTrigger({
   label,
   selected,
   clearable,
   cockpit,
+  compact,
   open,
   onOpen,
   onClear,
@@ -677,6 +680,7 @@ function WorkspacePickerTrigger({
   selected: WorkspaceEntry | undefined;
   clearable: boolean;
   cockpit: boolean;
+  compact: boolean;
   open: boolean;
   onOpen: (anchor: HTMLElement) => void;
   onClear: () => void;
@@ -686,7 +690,7 @@ function WorkspacePickerTrigger({
       cockpit={cockpit}
       label={label}
       value={selected?.label ?? ""}
-      helperText={selected?.hidden ? `${selected.help} · Hidden` : (selected?.help ?? "")}
+      helperText={compact ? undefined : selected?.hidden ? `${selected.help} · Hidden` : (selected?.help ?? "")}
       slotProps={{
         input: {
           readOnly: true,

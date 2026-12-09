@@ -87,9 +87,7 @@ export function RunConfigPane({
           height: UI_ICON.xs,
           fontSize: UI_ICON.xs,
         },
-        "&:has([data-context-workbench='split']) > [data-run-config-replace-card]": {
-          display: "none",
-        },
+
       }}
     >
       <Box

@@ -1,3 +1,6 @@
+import { InputPickerSearchBar } from "./ui/workbench/InputPickerChrome";
+import { useUiScale, UI_HIT_TARGET, EntityTooltipWidget, uiSize } from "./ui";
+import { ContextTreeRow } from "./desktop/runConfig/ContextTreeRow";
 import {
   memo, type ReactNode, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState,
 } from "react";
@@ -182,10 +185,10 @@ export function renderPickerWindow(
   return result;
 }
 
-function destinationOffsets(rows: readonly { kind: string }[], fine: boolean): number[] {
+function destinationOffsets(rows: readonly { kind: string }[], fine: boolean, compactHeight?: number): number[] {
   const result = [0];
   for (const row of rows)
-    result.push(result.at(-1)! + (row.kind === "folder" ? (fine ? 36 : 48) : fine ? 48 : 56));
+    result.push(result.at(-1)! + (compactHeight ?? (row.kind === "folder" ? (fine ? 36 : 48) : fine ? 48 : 56)));
   return result;
 }
 
@@ -243,6 +246,7 @@ export interface SessionDestinationTreeState {
  * L/Enter toggles the row through `onPick` without leaving the tree.
  */
 export interface SessionDestinationTreeProps {
+  compact?: boolean;
   sessions: readonly SessionMeta[];
   folders: SessionFoldersValue;
   order: readonly string[];
@@ -267,6 +271,7 @@ export interface SessionDestinationTreeProps {
 }
 
 export function SessionDestinationTree({
+  compact = false,
   sessions,
   folders,
   order,
@@ -364,7 +369,8 @@ export function SessionDestinationTree({
   const activeIndex = rows.findIndex((_, index) => rowId(index) === focusId);
   const tabStop = activeIndex >= 0 ? activeIndex : targets[0] ?? -1;
   const fine = useMediaQuery("(pointer: fine) and (hover: hover)", { noSsr: true });
-  const offsets = useMemo(() => destinationOffsets(rows, fine), [rows, fine]);
+  const scale = useUiScale();
+  const offsets = useMemo(() => destinationOffsets(rows, fine, compact ? UI_HIT_TARGET.row * scale : undefined), [rows, fine, compact, scale]);
   const windowed = usePickerWindow(listRef, offsets, tabStop);
   const toggle = (id: string) =>
     setCollapsed((old) => {
@@ -496,37 +502,12 @@ export function SessionDestinationTree({
         return;
     }
   };
-  return (
-    <Stack sx={{ minHeight: 0, minWidth: 0, flex: 1 }}>
-      <TextField
-        inputRef={searchRef}
-        value={query}
-        fullWidth
-        size="small"
-        placeholder="Search sessions…"
-        onChange={(event) => {
-          setQuery(event.target.value);
-          windowed.reset();
-        }}
-        // Its Esc leaves the search for the tree, this picker's Normal.
-        data-desktop-keys="own"
-        onFocus={() => { if (onStateChange) setSearchFocused(true); }}
-        onBlur={() => { if (onStateChange) setSearchFocused(false); }}
-        sx={{ mb: 1, flexShrink: 0 }}
-        slotProps={{
-          htmlInput: {
-            "aria-label": searchLabel,
-            enterKeyHint: "search",
-          },
-          input: {
-            startAdornment: (
-              <InputAdornment position="start">
-                <Search fontSize="small" />
-              </InputAdornment>
-            ),
-          },
-        }}
-        onKeyDown={(event) => {
+  const searchProps = {
+    inputRef: searchRef, value: query, placeholder: "Search sessions…",
+    onChange: (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => { setQuery(event.target.value); windowed.reset(); },
+    onFocus: () => { if (onStateChange) setSearchFocused(true); },
+    onBlur: () => { if (onStateChange) setSearchFocused(false); },
+    onKeyDown: (event: React.KeyboardEvent) => {
           if (busy || controlMotion(event, true) || isImeKeyEvent(event.nativeEvent)) return;
           if (event.key === "Escape" && desktop) {
             // Leave Insert for the tree; a second Esc closes the modal.
@@ -542,8 +523,28 @@ export function SessionDestinationTree({
             event.stopPropagation();
             focusTarget(targets.at(-1));
           }
+        },
+  };
+  return (
+    <Stack sx={{ minHeight: 0, minWidth: 0, flex: 1 }}>
+      {compact ? <InputPickerSearchBar {...searchProps} inputProps={{ "aria-label": searchLabel, enterKeyHint: "search" }} sx={{ mb: uiSize(4) }} /> : (
+      <TextField {...searchProps} fullWidth size="small" data-desktop-keys="own"
+        sx={{ mb: 1, flexShrink: 0 }}
+        slotProps={{
+          htmlInput: {
+            "aria-label": searchLabel,
+            enterKeyHint: "search",
+          },
+          input: {
+            startAdornment: (
+              <InputAdornment position="start">
+                <Search fontSize="small" />
+              </InputAdornment>
+            ),
+          },
         }}
       />
+      )}
       <Box
         sx={[
           // The caller decides who scrolls: Desktop gives this box a height,
@@ -576,7 +577,7 @@ export function SessionDestinationTree({
               <HintTooltip
                 key={id}
                 title={
-                  folder
+                  compact ? <EntityTooltipWidget title={folder ? row.folder.name : row.session.title || "Session"} subtitle={folder ? sessionFolderLocation(folders, row.folder.id) : sessionDisplayDirectory(row.session)} rows={folder ? [] : [ { label: "Route", value: sessionMachinePresentation(row.session).description }, { label: "Account", value: sessionAccountIdentity(accounts ?? undefined, row.session).label } ]} /> : folder
                     ? sessionFolderLocation(folders, row.folder.id)
                     : `${sessionFolderLocation(folders, row.folder)}\n${sessionDisplayDirectory(
                         row.session,
@@ -596,7 +597,7 @@ export function SessionDestinationTree({
                   aria-selected={!folder && multi ? checked : undefined}
                   aria-disabled={busy || blocked || undefined}
                   tabIndex={index === tabStop ? 0 : -1}
-                  style={{ "--row-depth": row.depth, height: offsets[index + 1]! - offsets[index]! - 4 } as React.CSSProperties}
+                  style={{ "--row-depth": row.depth, height: offsets[index + 1]! - offsets[index]! - (compact ? 0 : 4) } as React.CSSProperties}
                   onFocus={() => setFocusId(id)}
                   onActivate={() => {
                     if (busy || blocked) return;
@@ -622,6 +623,7 @@ export function SessionDestinationTree({
                     [FINE]: { pl: ROW_PL.fine + "px", py: 0.25 },
                   }}
                 >
+                  {compact ? <ContextTreeRow row={row} checked={checked} accounts={accounts} /> : <>
                   <Box
                     component="span"
                     aria-hidden={folder || undefined}
@@ -659,7 +661,7 @@ export function SessionDestinationTree({
                       current={current}
                       accounts={accounts}
                     />
-                  )}
+                  )}</>}
                 </ReliableListItemButton>
               </HintTooltip>
             );
