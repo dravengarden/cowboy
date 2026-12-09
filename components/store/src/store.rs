@@ -104,6 +104,7 @@ pub use core_security::HandoffPoint;
 pub mod cache_events;
 mod plugin_installations;
 mod plugin_operations;
+pub use plugin_operations::PluginOperationPage;
 mod provider_action_reads;
 mod read_only;
 mod sqlite;

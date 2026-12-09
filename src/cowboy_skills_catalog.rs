@@ -197,6 +197,32 @@ mod tests {
     }
 
     #[test]
+    fn analytical_skills_fit_their_raw_and_encoded_load_budgets() {
+        // The immutable default configurations returned by skills.load.
+        // Test at the largest revision, including the actual metadata wrapper.
+        for (id, raw_limit, config) in [
+            (
+                "perf",
+                4096,
+                json!({"default_window":"24h","default_surface":"all","include_lab_checks":true}),
+            ),
+            (
+                "upgrade",
+                5632,
+                json!({"default_mode":"dry_run_first","canary_strategy":"controller_host_first_then_registry","preserve_busy_workers":true,"include_session_drift":true}),
+            ),
+        ] {
+            let skill = by_id(id).unwrap();
+            let load = skill.load(i64::MAX, true, &config);
+            let bytes = serde_json::to_vec(&load).unwrap().len();
+            println!("{id}: raw={} encoded={bytes}", skill.skill_md.len());
+            assert!(skill.skill_md.len() <= raw_limit);
+            assert!(bytes <= MAX_LOAD_BYTES);
+            assert!(fits_load_budget(&load));
+        }
+    }
+
+    #[test]
     fn prompts_use_a_single_load_and_preserve_an_explicit_request() {
         let review = by_id("review").unwrap();
         let prompt = review

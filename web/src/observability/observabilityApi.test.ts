@@ -89,6 +89,73 @@ test("anomaly endpoint uses exact query names, encodes trace and sends a bounded
   }
 });
 
+test("GUI presets accept additive analytical resolution without weakening the exact window and trend checks", async () => {
+  const original = globalThis.fetch;
+  const report = overviewFixture();
+  const resolved = {
+    window: {
+      from_ms: report.from_ms,
+      to_ms: report.to_ms,
+      duration_ms: report.to_ms - report.from_ms,
+      bucket_ms: 7_200_000,
+      source: "window",
+      window: "24h",
+      canonical: "24h",
+    },
+    filters: { surface: null, engine: null, build: null },
+    include_trends: true,
+  };
+  const analytical = {
+    ...report,
+    resolved_query: resolved,
+    matched_slo_rows: 25,
+    status_counts: {
+      pass: 1,
+      warn: 2,
+      breach: 1,
+      insufficient_samples: 0,
+      incomplete: 1,
+      observed: 20,
+    },
+    response_budget_exhausted: true,
+    runtime_incidents_truncated: true,
+    next_hint: "narrow build",
+  };
+  try {
+    globalThis.fetch = () => Promise.resolve(Response.json(analytical));
+    assert.deepEqual(await fetchObservabilityOverview(overviewQuery), analytical);
+    for (const malformed of [
+      { ...analytical, window: "1d" },
+      {
+        ...analytical,
+        resolved_query: { ...resolved, window: { ...resolved.window, window: "1d" } },
+      },
+      { ...analytical, slo_rows: [{ ...warnRow, trend: Array(13).fill([0, 0, null]) }] },
+    ]) {
+      globalThis.fetch = () => Promise.resolve(Response.json(malformed));
+      await assert.rejects(
+        () => fetchObservabilityOverview(overviewQuery),
+        /Unsupported or incomplete/,
+      );
+    }
+    const ui = {
+      ...anomaliesFixture(),
+      next_cursor: "opaque",
+      resolved_query: { ...resolved, include_trends: undefined, limit: 30 },
+    };
+    // Anomaly and overview fixtures have their own actual observation bounds.
+    ui.resolved_query.window = { ...resolved.window, from_ms: ui.from_ms, to_ms: ui.to_ms };
+    globalThis.fetch = () => Promise.resolve(Response.json(ui));
+    const result = await fetchUiAnomalies({ window: "24h" });
+    assert.equal(result.next_cursor, "opaque");
+    globalThis.fetch = () =>
+      Promise.resolve(Response.json({ ...ui, next_cursor: "a".repeat(257) }));
+    await assert.rejects(() => fetchUiAnomalies({ window: "24h" }), /Unsupported or incomplete/);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
 test("403 is distinguishable on both reads and does not parse the denied response", async () => {
   const original = globalThis.fetch;
   globalThis.fetch = () =>

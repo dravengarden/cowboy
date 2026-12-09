@@ -34,6 +34,8 @@ pub use cowboy_store::agent_model;
 #[cfg(feature = "full")]
 pub mod agent_sink;
 #[cfg(feature = "full")]
+pub mod analytical_query;
+#[cfg(feature = "full")]
 pub use cowboy_store::artifacts;
 #[cfg(feature = "full")]
 pub mod auth_plugins;

@@ -1,7 +1,7 @@
 # Matrix Analytical MCP Query Contract — Balancing Expressiveness and Agent Safety
 
 - **Status**: Revision 3 (Approved — zero `critical`/`high` findings after 2 Opus Max design review rounds: resolved all 12 Round 1 findings `call-vvfghwkd` and all 4 Round 2 polish items + `HourCache` dedup note `call-49k5zaqz`)
-- **Scope**: Shared analytical query primitives (`src/analytical_query.rs`: `TimeRangeQuery`, scalar CSV multi-filters, echoed `resolved_query`, fixed `<= 280`-char validation errors), upgrades to `diagnostics.observability_overview` & `diagnostics.ui_anomalies` (`/matrix:perf`), normative contract in `docs/agent-api.md` for migrated analytical endpoints (plus non-normative Phase 2 alignment notes for Pillar 1 `upgrade_overview` and Pillar 3 `evals`)
+- **Scope**: Shared analytical query primitives (`src/analytical_query.rs`: `TimeRangeQuery`, scalar CSV multi-filters, echoed `resolved_query`, fixed `<= 280`-char validation errors), upgrades to `diagnostics.observability_overview` & `diagnostics.ui_anomalies` (`/matrix:perf`), normative contract in `docs/agent-api.md` for migrated analytical endpoints (including Phase 2 alignment of Pillar 1 `upgrade_overview` and guidance for future Pillar 3 `evals`)
 - **Depends on**: [`docs/design/matrix-observability-perf-and-bugs-plan.md`](matrix-observability-perf-and-bugs-plan.md), [`docs/agent-api.md`](../agent-api.md), [`components/server-agent-api/src/server/agent_api/control/validation.rs`](../../components/server-agent-api/src/server/agent_api/control/validation.rs)
 - **Non-goals**:
   - Exposing arbitrary SQL, LogsQL, or unrestricted raw-table queries over MCP.
@@ -45,7 +45,7 @@ In live usage of `/matrix:perf`, a user asked for performance over the **"past 2
 
 ### 1.2 The Balance: Expressive Typed Queries + Server-Owned Semantics + Self-Correcting Guardrails
 
-Every **migrated** Matrix analytical MCP read endpoint (`diagnostics.observability_overview`, `diagnostics.ui_anomalies`, and future `diagnostics.upgrade_overview` / `/matrix:evals`) follows **5 normative rules** (legacy `diagnostics.logs`, `usage.activity`, and `accounts.cache_metrics` are explicitly listed as legacy exemptions in `docs/agent-api.md`):
+Every **migrated** Matrix analytical MCP read endpoint (`diagnostics.observability_overview`, `diagnostics.ui_anomalies`, `diagnostics.upgrade_overview`, and future `/matrix:evals`) follows **5 normative rules** (legacy `diagnostics.logs`, `usage.activity`, and `accounts.cache_metrics` are explicitly listed as legacy exemptions in `docs/agent-api.md`):
 
 1. **Flexible, bounded time grammar (`window` OR `from_ms`/`to_ms`)**: Accepts arbitrary bounded durations (`5m..=30d`, e.g. `15m`, `2h`, `6h`, `48h`, `14d`) AND exact `[from_ms, to_ms]` ranges while staying 100% compatible with GUI presets `"1h" | "24h" | "7d"`.
 2. **Scalar CSV multi-value filters + deterministic keyset pagination (never free-form SQL)**: Compatible with `validation.rs:121-131` and `serde_urlencoded` (`Query<T>`), using closed enums / bounded tokens (`<= 16` items) so agents never escape to raw storage scans.
@@ -181,11 +181,26 @@ pub const CLOSE_GRACE_MS: i64 = 10_000;             // safely exceeds worst-case
   - **Emit `next_cursor` whenever `omitted_items > 0`** (derived from the last actually returned item AFTER `fit_response`'s 12 KiB trim, so trimmed pages paginate cleanly without skipping rows!).
   - **Segment time-window pruning (`src/ui_logs.rs`)**: bound file scanning using each segment's time metadata widened by client clock skew — stop scanning older files once a file's newest possible timestamp (`segment_end` or `mtime + 5m`) precedes `from_ms`, and skip files whose oldest possible timestamp (`segment_start - 7d`) exceeds `to_ms`. Narrowing `[from_ms, to_ms]` therefore genuinely reduces scan work so narrower recent ranges complete cleanly; if a single active range still exceeds `1.5s` / `32 MiB` / `50,000` lines (`next_cursor == null && truncated == true`), report the scan-horizon limit honestly rather than looping.
 
-### 3.3 Non-Normative Phase 2 Alignment for Pillar 1 (`diagnostics.upgrade_overview`)
+### 3.3 Phase 2 Alignment for Pillar 1 (`diagnostics.upgrade_overview`)
 
-*(Tracked separately; applied only after Pillar 1 `src/upgrade_overview.rs` merges onto `main`.)*
-- Reuse `src/analytical_query.rs` for CSV multi-filters (`machines`, `plugins`, `drift_status`, `layers` — keeping singular `machine`/`plugin` aliases), `resolved_query` echo, and `next_hint`.
-- **Immutable cursor key**: If adding `operations_cursor` pagination over `plugin_install_operations` / `plugin_uninstall_operations`, key strictly on immutable **`(created_at_ms DESC, operation_id DESC)`** (never mutable `updated_at_ms`) so in-flight operations progressing between pages are never skipped or duplicated.
+Pillar 1 has merged to `main`; the implementation includes this alignment.
+- Reuse `src/analytical_query.rs` for scalar CSV multi-filters (`machines`,
+  `plugins`, `drift_status`, `layers` = fleet,plugins,components,sessions,operations),
+  `resolved_query` echo and `next_hint`. Keep singular machine/plugin aliases
+  (reject simultaneous singular/plural). Fleet summary and live unresolved
+  counts are computed before view filters. Layer selection keeps the summary;
+  Plugin/Component layers retain their Machine headers.
+- Use `operations_from_ms` / `operations_to_ms` with the shared explicit range
+  validation. Preserve the GUI's default retained-history timeline when
+  omitted. History is selected in the journal before limiting, independently
+  from the cached unfiltered fleet snapshot and live unresolved attention.
+- **Immutable cursor key**: order by `(created_at_ms DESC, operation_id DESC)`,
+  never mutable updated_at_ms. Journal kind breaks only an exact cross-journal
+  pair tie (IDs are primary keys within each journal). Bind the page to
+  authenticated scope and normalized history target filters; pin the time
+  bounds. Emit `operations_next_cursor` from the last retained row after compact
+  trimming; trim only the history suffix so continuation cannot skip a row.
+  Existing full GUI parameters remain valid.
 
 ### 3.4 Skills & Normative Documentation Updates
 
@@ -194,7 +209,7 @@ pub const CLOSE_GRACE_MS: i64 = 10_000;             // safely exceeds worst-case
   - Update the RUM evidence gate to require `local_query_complete == true`, `coverage_status == "valid"`, and `sample_count >= 20` (not `truncated == false`, which response trimming or UI logs can set independently).
   - Explicit anti-bypass rule: **use `diagnostics.observability_overview` and `diagnostics.ui_anomalies` for all `5m..=30d` time ranges and comparisons; never hand-read raw `/var/lib/matrix/frontend-performance` or `ui-logs` files on disk unless diagnosing a confirmed Controller reader bug.**
 - **`docs/agent-api.md`**:
-  - Add the normative **"Analytical Read Query Contract"** section documenting the 5 rules for migrated analytical endpoints (`observability_overview`, `ui_anomalies`, future `upgrade_overview` and `evals`) and explicitly listing legacy exemptions (`diagnostics.logs`, `usage.activity`, `accounts.cache_metrics`).
+  - Add the normative **"Analytical Read Query Contract"** section documenting the 5 rules for migrated analytical endpoints (`observability_overview`, `ui_anomalies`, `upgrade_overview`, future `evals`) and explicitly listing legacy exemptions (`diagnostics.logs`, `usage.activity`, `accounts.cache_metrics`).
 
 ---
 
