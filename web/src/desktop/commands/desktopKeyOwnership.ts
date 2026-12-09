@@ -1,3 +1,4 @@
+import type { EditorView } from "@codemirror/view";
 import { isMac } from "../../platform";
 import { EXCLUSIVE_LAYER_SELECTOR } from "../../ui/primitives/KeyScope";
 import { chromeShortcutConflict, INTENTIONAL_CHROME_VIM_OVERRIDES } from "./chromeShortcutPolicy";
@@ -46,6 +47,69 @@ export function isEditableTarget(target: EventTarget | null): boolean {
     );
   }
   return !!element.closest("[contenteditable='true'], [contenteditable=''], [role='textbox']");
+}
+
+/** Use the mounted editor's mode, not the status line's active buffer. A
+ * Normal/Visual editor must never acquire editable focus on a region hop. */
+export function composerEditableFocusTarget(
+  scope: ParentNode,
+  sink: HTMLElement | null,
+): HTMLElement | null {
+  if (sink) {
+    const editor = sink.closest(".cm-editor");
+    return sink.dataset.vimMode === "insert"
+      ? (editor?.querySelector<HTMLElement>(".cm-content") ?? null)
+      : null;
+  }
+  return scope.querySelector<HTMLElement>(".cm-content[contenteditable='true']");
+}
+
+/** Restore an exact, paintable native caret after a completed Vim command.
+ *  CM6's focus() normally does this already. Check the round-trip rather than
+ *  blindly selecting a DOM point in or beside an atomic widget. */
+export function syncNativeInsertCaret(view: EditorView): boolean {
+  if (view.root.activeElement !== view.contentDOM || view.compositionStarted || view.composing)
+    return false;
+  const main = view.state.selection.main;
+  if (!main.empty) return true; // Preserve CM6's native range selection.
+  const selection = view.dom.ownerDocument.getSelection();
+  if (!selection) return false;
+  const exact = (node: Node | null, offset: number): boolean => {
+    if (!node || node === view.contentDOM || !view.contentDOM.contains(node)) return false;
+    const element = node instanceof Element ? node : node.parentElement;
+    if (element?.closest("[contenteditable='false']")) return false;
+    try {
+      return view.posAtDOM(node, offset) === main.head;
+    } catch {
+      return false;
+    }
+  };
+  if (selection.isCollapsed && exact(selection.focusNode, selection.focusOffset)) return true;
+  const side = main.assoc || 1;
+  for (const bias of [side, side === 1 ? -1 : 1] as const) {
+    const point = view.domAtPos(main.head, bias);
+    if (exact(point.node, point.offset)) {
+      selection.collapse(point.node, point.offset);
+      return true;
+    }
+    // A block widget can map to a content-root child boundary. Prefer an
+    // adjacent real line at that same document position, not the widget.
+    if (point.node === view.contentDOM) {
+      for (const [line, offset] of [
+        [point.node.childNodes[point.offset], 0],
+        [
+          point.node.childNodes[point.offset - 1],
+          point.node.childNodes[point.offset - 1]?.childNodes.length ?? 0,
+        ],
+      ] as const) {
+        if (line instanceof Element && line.matches(".cm-line") && exact(line, offset)) {
+          selection.collapse(line, offset);
+          return true;
+        }
+      }
+    }
+  }
+  return false;
 }
 
 export function nativeToggleOwnsSpace(target: EventTarget | null): boolean {

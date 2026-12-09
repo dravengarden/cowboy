@@ -32,6 +32,30 @@ test("mobile new session actions stay in the non-overlay sheet footer", () => {
   assertEquals(dialog.includes("title={dialogTitle}"), true);
 });
 
+test("Create's v4 presentation is an explicit Desktop-only opt-in", () => {
+  const dialog = declarationSource(appSource, "CreateDialog");
+  assertEquals(dialog.includes('const desktop = useSurfaceProfile().kind === "desktop"'), true);
+  const desktopReturn = dialog.slice(
+    dialog.indexOf("    if (desktop) {"),
+    dialog.indexOf("    if (navbarAtBottom && !desktop)"),
+  );
+  assertEquals(desktopReturn.includes("<CreateSessionDesktopForm"), true);
+  assertEquals(desktopReturn.includes("onClose={creating ? (): void => {} : closeLevel}"), true);
+  assertEquals(desktopReturn.includes("onCreate={create}"), true);
+  assertEquals(desktopReturn.includes("{discardSheet}"), true);
+  assertEquals(desktopReturn.includes("Cancel"), false);
+  for (const picker of [
+    "WorkspacePicker",
+    "AiInstallationPicker",
+    "SessionPresetPicker",
+    "SessionSubscription",
+    "SessionContextPicker",
+    "FolderCreationDefaults",
+  ]) {
+    assertEquals(new RegExp(`<${picker}\\s+cockpit=\\{desktop\\}`).test(dialog), true, picker);
+  }
+});
+
 test("new session navigation precedes Machine preparation completion", () => {
   const created = appSource.indexOf("onCreated={(session): void => {");
   const active = appSource.indexOf("setActiveId(session.id);", created);

@@ -67,7 +67,7 @@ test("accent text is measured on its own composited tint (D-03)", () => {
   expect(checkContrast(dim)).toContainEqual(
     expect.objectContaining({ fg: "keycap.activeFg", bg: "keycap.activeBg" }),
   );
-  expect(resolveTheme(MATRIX_DARK).tokens["accent.fg"]).toBe("#3ecf97");
-  expect(resolveTheme(MATRIX_LIGHT).tokens["accent.fg"]).toBe("#06704d");
+  expect(resolveTheme(MATRIX_DARK).tokens["accent.fg"]).toBe("#3ccf8a");
+  expect(resolveTheme(MATRIX_LIGHT).tokens["accent.fg"]).toBe("#0a6f47");
   expect(resolveTheme(LILAC_GARDEN_DARK).tokens["accent.fg"]).toBe("#b99af3");
 });

@@ -3,12 +3,7 @@
 // status line segment stays the always-present indicator; this strip is where
 // the eyes are when writing and sending, so a lasting outage is visible there.
 
-import {
-  relativeAge,
-  type SyncPhase,
-  type SyncStatus,
-  syncStatusLabel,
-} from "../syncStatus";
+import { relativeAge, type SyncPhase, type SyncStatus, syncStatusLabel } from "../syncStatus";
 
 export interface ConnectionNotice {
   readonly tone: "warning" | "success";
@@ -46,6 +41,29 @@ function hintFor(phase: SyncPhase): string | null {
   }
 }
 
+export function connectionRetryCountdown(status: SyncStatus, now: number): string | null {
+  return status.retryAt !== undefined && status.retryAt > now
+    ? `Retrying in ${String(Math.ceil((status.retryAt - now) / 1000))} s`
+    : null;
+}
+
+/** Longer diagnostics never belong in the toast's changing detail line. */
+export function connectionDiagnosticMeta(status: SyncStatus, now: number): string {
+  const meta: string[] = [];
+  const countdown = connectionRetryCountdown(status, now);
+  if (countdown !== null) meta.push(countdown);
+  const synced = relativeAge(status.lastLiveAt, now);
+  if (synced !== null) meta.push(`last synced ${synced}`);
+  const pending = status.outbox.pending;
+  meta.push(
+    pending > 0
+      ? `${String(pending)} ${pending === 1 ? "message" : "messages"} will send automatically`
+      : "messages you write are saved and send automatically",
+  );
+  const joined = meta.join(" · ");
+  return joined.charAt(0).toUpperCase() + joined.slice(1);
+}
+
 /**
  * @param presented the debounced phase from `presentedSyncPhase`, so a
  * reconnect blip never flashes the strip.
@@ -65,39 +83,21 @@ export function connectionNotice(
       canRetry: false,
     };
   }
-  if (
-    presented === null || !NOTICE_PHASES.has(presented) ||
-    presented !== status.phase
-  ) {
+  if (presented === null || !NOTICE_PHASES.has(presented) || presented !== status.phase) {
     return null;
   }
-  const title = status.phase === "unreachable"
-    ? "Can't reach Matrix server"
-    : status.phase === "offline"
-    ? "Offline"
-    : syncStatusLabel(status, now) ?? "Reconnecting…";
-  const meta: string[] = [];
-  const countdown = status.retryAt !== undefined && status.retryAt > now + 1_000
-    ? `Retrying in ${String(Math.ceil((status.retryAt - now) / 1000))} s`
-    : null;
-  if (countdown !== null) meta.push(countdown);
-  const synced = relativeAge(status.lastLiveAt, now);
-  if (synced !== null) meta.push(`last synced ${synced}`);
-  const pending = status.outbox.pending;
-  meta.push(
-    pending > 0
-      ? `${String(pending)} ${
-        pending === 1 ? "message" : "messages"
-      } will send automatically`
-      : "messages you write are saved and send automatically",
-  );
-  const joined = meta.join(" · ");
+  const title =
+    status.phase === "unreachable"
+      ? "Can't reach Matrix server"
+      : status.phase === "offline"
+        ? "Offline"
+        : (syncStatusLabel(status, now) ?? "Reconnecting…");
   return {
     tone: "warning",
     title,
     hint: hintFor(status.phase),
-    meta: joined.charAt(0).toUpperCase() + joined.slice(1),
-    countdown,
+    meta: connectionDiagnosticMeta(status, now),
+    countdown: connectionRetryCountdown(status, now),
     canRetry: true,
   };
 }

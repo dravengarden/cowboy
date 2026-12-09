@@ -1,5 +1,5 @@
-import { Box, ButtonBase } from "@mui/material";
-import { useState } from "react";
+import { Box } from "@mui/material";
+import { useRef, useState } from "react";
 import { QueueDeliverySettings } from "../../QueueDeliverySettings";
 import { PromptModalRoot } from "./PromptConfirmModal";
 import { usePromptConfirmKeys } from "./usePromptConfirmKeys";
@@ -20,19 +20,17 @@ import {
 } from "@mui/icons-material";
 import type { QueuedMessage } from "../../store/types";
 import { DeliveryPicker } from "../../DeliveryPicker";
-import { MessagePreview } from "../../MessagePreview";
+import { stripImageTokens } from "../../attachments";
 import { QueuedAttachmentChips } from "../../QueuedAttachmentChips";
 import { fireLabel } from "../../scheduleTime";
 import { isOwnerAuthoredRow } from "../../wrapUpDelivery";
 import {
-  Keycap,
   KeyScope,
   Notice,
   Overlay,
   StatusGlyph,
   Text,
   UI_RADIUS,
-  uiFocusControlChromeSx,
   uiFocusItemSx,
   uiSize,
   useUiTokens,
@@ -52,7 +50,7 @@ import {
   type PendingListProps,
   usePendingListController,
 } from "./usePendingListController";
-import { guardToolbarClick, PromptChip } from "./PromptChip";
+import { PromptChip } from "./PromptChip";
 
 type Controller = ReturnType<typeof usePendingListController>;
 function RowAction({
@@ -60,7 +58,6 @@ function RowAction({
   title,
   keys,
   icon,
-  text,
   onClick,
   disabled = false,
 }: {
@@ -68,51 +65,27 @@ function RowAction({
   title: string;
   keys: string;
   icon: React.ReactNode;
-  text?: string;
   onClick: (el: HTMLElement) => void;
   disabled?: boolean | undefined;
 }) {
-  const tokens = useUiTokens();
+  const ref = useRef<HTMLButtonElement>(null);
   return (
-    <ButtonBase
+    <PromptChip
+      ref={ref}
       data-desktop-item-action={id}
-      aria-label={title}
-      title={title}
-      disabled={disabled}
-      onPointerDown={(event) => {
-        if (event.button === 0) event.preventDefault();
+      rowAction
+      keyLabel={keys}
+      spec={{
+        id,
+        label: title,
+        icon,
+        tone: id === "default" ? "primary" : "neutral",
+        disabled,
+        onClick: () => {
+          if (ref.current) onClick(ref.current);
+        },
       }}
-      onClick={(event) => {
-        guardToolbarClick(event);
-        if (event.defaultPrevented) return;
-        event.stopPropagation();
-        onClick(event.currentTarget);
-      }}
-      sx={{
-        gap: uiSize(3),
-        flexShrink: 0,
-        minWidth: uiSize(28),
-        minHeight: uiSize(28),
-        px: uiSize(3),
-        color: tokens.text.secondary,
-        borderRadius: `${UI_RADIUS.control}px`,
-        "&:hover": { bgcolor: tokens.surface.hover, color: tokens.text.primary },
-        ...uiFocusControlChromeSx(true),
-        "& svg": { fontSize: uiSize(13.5) },
-        "& [data-row-action-key]": { display: "none" },
-        "[data-desktop-item]:focus-within & [data-row-action-key]": { display: "inline-flex" },
-      }}
-    >
-      {icon}
-      {text && (
-        <Text role="micro" tone="secondary">
-          {text}
-        </Text>
-      )}
-      <Box component="span" data-row-action-key>
-        <Keycap keys={keys} size="xs" state={disabled ? "inactive" : "available"} />
-      </Box>
-    </ButtonBase>
+    />
   );
 }
 
@@ -185,7 +158,6 @@ function PendingRowActions({
           }
           keys="S"
           icon={<Send />}
-          text={queued && props.nextAgentContext ? "Use in Composer" : "Deliver…"}
           disabled={unavailable}
           onClick={(el) => ctrl.primary(row, el)}
         />
@@ -243,7 +215,6 @@ function PendingRowActions({
             title="Back to Draft"
             keys="D"
             icon={<Undo />}
-            text="Back to Draft"
             disabled={!editable || unavailable}
             onClick={() => ctrl.returnToDrafts(row)}
           />
@@ -261,7 +232,7 @@ function PendingRowActions({
   );
 }
 
-function PendingBadge({ label, tone, dot = false }: QueueRowBadge & { dot?: boolean }) {
+function PendingBadge({ label, tone }: QueueRowBadge) {
   const tokens = useUiTokens();
   const colors =
     tone === "warning"
@@ -289,18 +260,6 @@ function PendingBadge({ label, tone, dot = false }: QueueRowBadge & { dot?: bool
         flexShrink: 0,
       }}
     >
-      {dot && (
-        <Box
-          component="span"
-          aria-hidden
-          sx={{
-            width: uiSize(5),
-            height: uiSize(5),
-            borderRadius: "50%",
-            bgcolor: tokens.tones.success.fg,
-          }}
-        />
-      )}
       {label}
     </Box>
   );
@@ -324,20 +283,40 @@ function PendingRowExpanded({
         "[data-desktop-item]:focus-within &, [data-desktop-item]:hover &": { display: "flex" },
       }}
     >
+      {stripImageTokens(row.text).trim() && (
+        <Box data-pending-row-body onDoubleClick={() => ctrl.edit(row, "insert")}>
+          <Text
+            role="body"
+            as="div"
+            sx={{
+              display: "-webkit-box",
+              WebkitBoxOrient: "vertical",
+              WebkitLineClamp: 4,
+              overflow: "hidden",
+              overflowWrap: "anywhere",
+              whiteSpace: "pre-wrap",
+              minWidth: 0,
+            }}
+          >
+            {stripImageTokens(row.text).trim()}
+          </Text>
+        </Box>
+      )}
+      {row.attachments.length > 0 && (
+        <QueuedAttachmentChips attachments={row.attachments} compact />
+      )}
       <Box
+        data-pending-row-footer
         sx={{
-          maxHeight: "8rem",
-          minWidth: 0,
-          width: "100%",
-          overflowX: "hidden",
-          overflowY: "auto",
-          ...desktopScrollbarSx,
+          display: "flex",
+          alignItems: "center",
+          gap: uiSize(5),
+          flexWrap: "wrap",
+          borderTop: "1px solid",
+          borderColor: "divider",
+          pt: uiSize(5),
         }}
       >
-        {row.text.trim() && <MessagePreview text={row.text} attachments={row.attachments} />}
-        {row.attachments.length > 0 && <QueuedAttachmentChips attachments={row.attachments} />}
-      </Box>
-      <Box sx={{ display: "flex", alignItems: "center", gap: uiSize(2), flexWrap: "wrap" }}>
         <PendingRowActions row={row} props={props} ctrl={ctrl} />
       </Box>
     </Box>
@@ -394,7 +373,9 @@ function PendingRow({
         minHeight: uiSize(32),
         borderRadius: `${UI_RADIUS.control}px`,
         ...uiFocusItemSx(true, false),
-        bgcolor: editing ? tokens.accent.softBg : undefined,
+        bgcolor: editing ? tokens.accent.softBg : tokens.surface.panel,
+        border: `1px solid ${tokens.border.subtle}`,
+        mb: uiSize(4),
         "&:focus, &:focus-within": {
           bgcolor: tokens.accent.softBg,
           ...uiFocusItemSx(true),
@@ -431,7 +412,18 @@ function PendingRow({
           }}
           onDoubleClick={() => ctrl.edit(row, "insert")}
         >
-          <Text role="body" as="div" truncate sx={{ display: "block", maxWidth: "100%" }}>
+          <Text
+            role="body"
+            as="div"
+            truncate
+            sx={{
+              display: "block",
+              maxWidth: "100%",
+              "[data-desktop-item]:focus-within &, [data-desktop-item]:hover &": {
+                display: stripImageTokens(row.text).trim() ? "none" : "block",
+              },
+            }}
+          >
             {firstLinePreview(row.text)}
           </Text>
           {row.schedule && (
@@ -452,7 +444,12 @@ function PendingRow({
             gap: uiSize(3),
           }}
         >
-          {queueRowBadges(row, index === undefined ? undefined : index + (props.queueHeadOffset ?? 0), props.paused, held).map((badge) => (
+          {queueRowBadges(
+            row,
+            index === undefined ? undefined : index + (props.queueHeadOffset ?? 0),
+            props.paused,
+            held,
+          ).map((badge) => (
             <PendingBadge key={badge.label} {...badge} />
           ))}
         </Box>
@@ -523,19 +520,15 @@ function QueueDrainStrip({ props, ctrl }: { props: PendingListProps; ctrl: Contr
         borderBottom: `1px solid ${tokens.border.subtle}`,
       }}
     >
-      <PendingBadge
-        label={ctrl.drain.label}
-        tone={props.paused ? "warning" : "neutral"}
-        dot={!props.paused}
-      />
+      <Box data-queue-badge={ctrl.drain.label} sx={{ display: "flex", alignItems: "center" }}>
+        <StatusGlyph status={props.paused ? "interrupted" : "waiting"} label={ctrl.drain.label} />
+      </Box>
       <PromptChip
         spec={{
           id: "queue-pause",
           label: props.paused ? "Resume drain" : "Pause drain",
           icon: props.paused ? <PlayArrow /> : <Pause />,
-          text: props.paused ? "Resume drain" : "Pause drain",
           shortcut: "P",
-          ghost: true,
           active: props.paused,
           disabled: !ctrl.connected,
           onClick: ctrl.togglePause,
@@ -547,7 +540,6 @@ function QueueDrainStrip({ props, ctrl }: { props: PendingListProps; ctrl: Contr
             id: "queue-step",
             label: "Send #1 now · keep drain paused",
             icon: <Send />,
-            text: "Step 1",
             path: "TS",
             disabled: !ctrl.connected || ctrl.stepPending || !!props.nextAgentContext,
             onClick: ctrl.stepOne,
@@ -559,6 +551,7 @@ function QueueDrainStrip({ props, ctrl }: { props: PendingListProps; ctrl: Contr
 }
 
 function PendingListHeader({ props, ctrl }: { props: PendingListProps; ctrl: Controller }) {
+  const tokens = useUiTokens();
   const [settings, setSettings] = useState(false);
   const queued = props.kind === "queued";
   const summary = pendingSummary(props, ctrl);
@@ -569,8 +562,10 @@ function PendingListHeader({ props, ctrl }: { props: PendingListProps; ctrl: Con
         gap: uiSize(2),
         alignItems: "center",
         minWidth: 0,
-        minHeight: uiSize(28),
-        px: uiSize(2),
+        minHeight: uiSize(32),
+        flexShrink: 0,
+        px: uiSize(6),
+        borderBottom: `1px solid ${tokens.border.subtle}`,
         "& [data-composer-action]": { flexShrink: 0 },
       }}
     >
@@ -595,7 +590,6 @@ function PendingListHeader({ props, ctrl }: { props: PendingListProps; ctrl: Con
               label: "Queue delivery",
               icon: <SettingsOutlined />,
               path: "TD",
-              ghost: true,
               onClick: () => setSettings(true),
             }}
           />
@@ -610,7 +604,6 @@ function PendingListHeader({ props, ctrl }: { props: PendingListProps; ctrl: Con
               label: queued ? "Clear queue" : "Trash all",
               icon: <DeleteOutline />,
               path: "TC",
-              ghost: true,
               disabled: !!props.activeEditId || (queued && props.items.some((r) => r.currentTurn)),
               onClick: ctrl.openClear,
             }}
@@ -623,7 +616,6 @@ function PendingListHeader({ props, ctrl }: { props: PendingListProps; ctrl: Con
               label: "Release delivery hold",
               icon: <LockOpenOutlined />,
               path: "TH",
-              ghost: true,
               onClick: ctrl.releaseNativeHold,
             }}
           />
@@ -674,9 +666,10 @@ function PendingListDialogs({ props, ctrl }: { props: PendingListProps; ctrl: Co
             queued
               ? Math.max(
                   0,
-                  (props.queueHeadOffset ?? 0) + props.items
-                    .filter((row) => !row.currentTurn)
-                    .findIndex((row) => row.id === delivery.row.id),
+                  (props.queueHeadOffset ?? 0) +
+                    props.items
+                      .filter((row) => !row.currentTurn)
+                      .findIndex((row) => row.id === delivery.row.id),
                 )
               : (props.queueCount ?? 0)
           }

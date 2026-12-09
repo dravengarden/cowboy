@@ -16,11 +16,12 @@ import { useReliableTouchTap } from "./useReliableTouchTap";
 import type { FolderDefaults } from "./folderDefaults";
 import { FolderDefaultsSheet } from "./FolderDefaultsSheet";
 import { createSessionFolder, removeSessionFolder, setSessionFolderDefault } from "./store";
-import { SurfaceProvider } from "./surface/SurfaceProfile";
+import { SurfaceContext, SurfaceProvider } from "./surface/SurfaceProfile";
+import { classifySurface } from "./surface/profile";
 import { bindProductSyncPrincipal } from "./productSyncIdentity";
 import { productSyncDatabase } from "./productSyncDatabase";
 import { runDirectoryUxBrowserChecks } from "./directoryUxBrowserChecks";
-import { runNewSessionDefaultsBrowserChecks } from "./newSessionDefaultsBrowserChecks";
+import { assertCreateFieldChrome, runNewSessionDefaultsBrowserChecks } from "./newSessionDefaultsBrowserChecks";
 export { renderDirectoryUxPreview } from "./directoryUxBrowserChecks";
 
 export async function runProjectPlacementBrowserConformance(): Promise<
@@ -138,6 +139,7 @@ export async function runProjectPlacementBrowserConformance(): Promise<
   let current: ReturnType<typeof useProjectPlacement> | undefined;
   let directoryDefaults: FolderDefaults = {};
   let harnessKey = 0;
+  let cockpitFields = false;
   function Harness({ inventory, open }: { inventory: MachineSummary[]; open: boolean }) {
     // Preserve authoritative worker occupancy even when session metadata has
     // not arrived. A full Machine must still allow creating dormant sessions.
@@ -153,6 +155,7 @@ export async function runProjectPlacementBrowserConformance(): Promise<
     return (
       <>
         <WorkspacePicker
+          cockpit={cockpitFields}
           label="Project"
           entries={placement.projects}
           value={placement.project?.value ?? ""}
@@ -162,6 +165,7 @@ export async function runProjectPlacementBrowserConformance(): Promise<
           onChange={placement.selectProject}
         />
         <AiInstallationPicker
+          cockpit={cockpitFields}
           installations={placement.installations}
           value={placement.installation?.value ?? ""}
           onChange={placement.selectInstallation}
@@ -176,7 +180,11 @@ export async function runProjectPlacementBrowserConformance(): Promise<
         <StrictMode>
           <BrowserProductTheme>
             <CssBaseline />
-            <Harness key={harnessKey} inventory={inventory} open={open} />
+            <SurfaceContext.Provider value={cockpitFields ? classifySurface({
+              finePointer: true, hover: true, tabletWidth: false, touchCapable: false, desktopHost: true,
+            }) : null}>
+              <Harness key={harnessKey} inventory={inventory} open={open} />
+            </SurfaceContext.Provider>
           </BrowserProductTheme>
         </StrictMode>,
       )
@@ -263,22 +271,26 @@ export async function runProjectPlacementBrowserConformance(): Promise<
       );
     };
     checkAlignment();
-    for (const width of [320, 375, 720]) {
-      container.style.width = `${width}px`;
-      render(
-        machines.map((m) =>
-          m.id === "ovh"
-            ? { ...m, display_name: `OVH ${"long-machine-name".repeat(10)}` }
-            : m
-        ),
-      );
-      checkAlignment();
-      const name = field().querySelector<HTMLElement>(".MuiTypography-root")!;
-      check(
-        name.scrollWidth > name.clientWidth &&
-          getComputedStyle(name).textOverflow === "ellipsis",
-        "long selected names truncate within mobile and desktop widths",
-      );
+    for (const cockpit of [false, true]) {
+      cockpitFields = cockpit;
+      for (const width of [320, 375, 720]) {
+        container.style.width = `${width}px`;
+        render(
+          machines.map((m) =>
+            m.id === "ovh"
+              ? { ...m, display_name: `OVH ${"long-machine-name".repeat(10)}` }
+              : m
+          ),
+        );
+        checkAlignment();
+        assertCreateFieldChrome(container, cockpit);
+        const name = field().querySelector<HTMLElement>(".MuiTypography-root")!;
+        check(
+          name.scrollWidth > name.clientWidth &&
+            getComputedStyle(name).textOverflow === "ellipsis",
+          "long selected names truncate within legacy and Desktop Create fields",
+        );
+      }
     }
     container.style.width = "360px";
     render();
@@ -311,6 +323,9 @@ export async function runProjectPlacementBrowserConformance(): Promise<
         current.installation?.provider === "claude-code",
       "Claude remains selectable on an AI Machine without projects",
     );
+    // The remaining suite exercises the older, touch-style workspace popup.
+    cockpitFields = false;
+    render();
     check(
       container.querySelector("label")?.textContent === "Project",
       "project presentation",
@@ -560,7 +575,7 @@ export async function runProjectPlacementBrowserConformance(): Promise<
       "runtime without mirror directories",
       "Codex and Claude selectable at full worker capacity",
       "compact selected AI icon and label share one row",
-      "long AI labels fit mobile and desktop fields",
+      "long AI labels fit legacy and v4 Desktop Create fields",
       "cross-target readiness isolation",
       "late reply ignored",
       "failure without local fallback",

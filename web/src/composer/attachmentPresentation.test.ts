@@ -168,15 +168,12 @@ test("attachment-only pending rows retain a full content edit target", () => {
     queuedAttachmentSource.includes('data-pending-content-action="attachment-preview"'),
     true,
   );
-  assertEquals(
-    queuedAttachmentSource.includes(
-      'sx={{ display: "inline-flex", flexWrap: "wrap", gap: 0.5, mt: 0.5 }}',
-    ),
-    true,
-  );
+  assertEquals(queuedAttachmentSource.includes('flexWrap: compact ? "nowrap" : "wrap"'), true);
   assertEquals(composerSource.includes("const pendingEditTap = useReliableTouchTap"), true);
   assertEquals(
-    composerSource.includes("data-pending-edit-target\n        {...(!message.schedule && pendingEditTap)}"),
+    composerSource.includes(
+      "data-pending-edit-target\n        {...(!message.schedule && pendingEditTap)}",
+    ),
     true,
   );
   assertEquals(composerSource.includes("suppressPendingEditTap"), true);
@@ -189,5 +186,16 @@ test("attachment-only pending rows retain a full content edit target", () => {
     true,
   );
   assertEquals(composerSource.includes('data-pending-content-action="row-actions"'), true);
-  assertEquals(composerSource.includes('cursor: message.schedule ? "default" : touchInput ? "pointer" : "text"'), true);
+  assertEquals(
+    composerSource.includes(
+      'cursor: message.schedule ? "default" : touchInput ? "pointer" : "text"',
+    ),
+    true,
+  );
+});
+
+test("desktop parked attachments use a bounded strip without changing mobile wrapping", () => {
+  assertEquals(queuedAttachmentSource.includes('overflowX: "auto"'), true);
+  assertEquals(queuedAttachmentSource.includes("height: compact ? uiSize(32) : 38"), true);
+  assertEquals(queuedAttachmentSource.includes("a.compact === b.compact"), true);
 });

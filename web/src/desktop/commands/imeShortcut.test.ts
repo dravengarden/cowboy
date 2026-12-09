@@ -134,8 +134,18 @@ test("an idle CJK source cannot disable a shortcut on dialog chrome", () => {
   assertEquals(shortcutKey(key({ key: "Dead", code: "KeyJ" })), "j");
 });
 
-test("the Vim Normal sink resolves IME-labelled keys physically", () => {
-  assertEquals(desktopImeOwnsKey(key({ ...IDLE_CJK, target: VIM_SINK })), false);
+test("the Vim Normal sink resolves IME-labelled j/k physically even with a stale isComposing bit", () => {
+  for (const [code, physical] of [
+    ["KeyJ", "j"],
+    ["KeyK", "k"],
+    ["Escape", "Escape"],
+  ]) {
+    for (const isComposing of [false, true]) {
+      const event = key({ ...IDLE_CJK, target: VIM_SINK, code, isComposing });
+      assertEquals(desktopImeOwnsKey(event), false);
+      assertEquals(shortcutKey(event), physical);
+    }
+  }
 });
 
 test("text fields and real compositions keep IME keys", () => {
@@ -143,7 +153,7 @@ test("text fields and real compositions keep IME keys", () => {
     key({ ...IDLE_CJK, target: INPUT }),
     key({ key: "Dead", target: INPUT }),
     key({ isComposing: true }),
-    key({ isComposing: true, target: VIM_SINK }),
+    key({ isComposing: true, target: INPUT }),
   ]) {
     assertEquals(desktopImeOwnsKey(event), true);
     assertEquals(shortcutKey(event), null);
@@ -175,6 +185,8 @@ test("idle CJK physical Control motions and Mod chords work from editable fields
 test("native and editor composition suppress both bare shortcuts and chords through the commit hold", () => {
   const events = [
     key({ ...IDLE_CJK, code: "Space" }),
+    key({ ...IDLE_CJK, code: "KeyJ", target: VIM_SINK }),
+    key({ ...IDLE_CJK, code: "KeyK", target: VIM_SINK, isComposing: true }),
     key({ ...IDLE_CJK, code: "KeyJ", ctrlKey: true, target: INPUT }),
     key({ ...IDLE_CJK, code: "Enter", metaKey: true, target: INPUT }),
     key({ code: "Escape", key: "Escape" }),
@@ -199,7 +211,7 @@ test("native and editor composition suppress both bare shortcuts and chords thro
     verifyIme();
     clock.mockReturnValue(20_000 + IME_COMPOSITION_END_HOLD_MS);
     for (const event of events) assertEquals(desktopImeOwnsKey(event), false);
-    assertEquals(events.map(shortcutKey), [" ", "j", "Enter", "Escape"]);
+    assertEquals(events.map(shortcutKey), [" ", "j", "k", "j", "Enter", "Escape"]);
   } finally {
     clock.mockRestore();
   }

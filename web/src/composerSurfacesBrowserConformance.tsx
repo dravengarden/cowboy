@@ -335,6 +335,15 @@ const draftText = (container: HTMLElement): string => {
 async function typeDraft(container: HTMLElement, text: string): Promise<void> {
   const editor = await until(() => editorIn(container), "composer editor");
   editor.focus();
+  if (document.activeElement?.matches("[data-vim-command-sink]")) {
+    document.activeElement.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "i", code: "KeyI", bubbles: true, cancelable: true }),
+    );
+    await until(
+      () => document.activeElement === editor || editor.contains(document.activeElement),
+      "insert mode focus",
+    );
+  }
   document.execCommand("selectAll");
   document.execCommand("insertText", false, text);
   await until(() => draftText(container).includes(text), "typed draft");

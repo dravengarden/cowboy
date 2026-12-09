@@ -6,17 +6,20 @@ import {
   messageBubbleBorderRadius,
   messageBubbleLayoutSx,
   messageBubbleSurfaceSx,
+  userBubbleBorderColor,
+  userBubbleFadeColor,
 } from "./messageBubble.ts";
+import { USER_BUBBLE_MARKDOWN_SX } from "./markdown/markdownStyles.ts";
 import { readTranscriptSource } from "./appSource.test.ts";
 
-test("only the speaker-side bottom corner is the small radius", () => {
+test("both speakers use the control radius", () => {
   assertEquals(
     messageBubbleBorderRadius("user"),
-    "12px 12px 4px 12px",
+    "6px",
   );
   assertEquals(
     messageBubbleBorderRadius("assistant"),
-    "12px 12px 12px 4px",
+    "6px",
   );
 });
 
@@ -64,16 +67,44 @@ test("a sent screenshot or file does not stretch the user bubble", async () => {
   assertEquals(chip.includes('maxWidth: "min(360px, 100%)"'), false);
 });
 
-test("dark mode user bubble uses deep primary-tinted surface with light text instead of pastel primary fill", () => {
-  const dark = createTheme({ palette: { mode: "dark" } });
-  const light = createTheme({ palette: { mode: "light" } });
-  const darkUser = messageBubbleSurfaceSx("user", dark);
-  const lightUser = messageBubbleSurfaceSx("user", light);
-  assertEquals(darkUser["color"], "text.primary");
-  assert(String(darkUser["bgcolor"]).includes("color-mix(in oklch"));
-  assert(String(darkUser["bgcolor"]).includes("var(--cb-surface-canvas)"));
-  assert(String(darkUser["bgcolor"]).includes("var(--cb-accent-solid)"));
-  assertEquals(darkUser["border"], "1px solid");
-  assertEquals(lightUser["bgcolor"], "primary.main");
-  assertEquals(lightUser["color"], "primary.contrastText");
+test("user bubbles share a semantic tint, primary ink and matching collapse fade", () => {
+  for (const mode of ["light", "dark"] as const) {
+    const theme = createTheme({ palette: { mode } });
+    const user = messageBubbleSurfaceSx("user", theme);
+    assertEquals(user.color, "text.primary");
+    assertEquals(user.bgcolor, userBubbleFadeColor(theme));
+    assert(String(user.bgcolor).includes("var(--cb-surface-panel)"));
+    assert(String(user.bgcolor).includes("var(--cb-accent-solid)"));
+    assertEquals(user.border, "1px solid");
+    assertEquals(user.borderColor, userBubbleBorderColor(theme));
+    assert(String(user.borderColor).startsWith("color-mix(in oklch, var(--cb-accent-solid)"));
+    assert(String(user.boxShadow).includes("var(--cb-shadow-control)"));
+    assertEquals(messageBubbleSurfaceSx("user", theme, true).borderColor, "error.main");
+  }
+});
+
+test("confirmed and optimistic user content uses non-inverted ink", async () => {
+  const transcript = await readTranscriptSource();
+  assertEquals(transcript.match(/invert=\{false\}/g)?.length, 4);
+  assertEquals(transcript.includes("invert={mine && human}"), false);
+  assertEquals(transcript.includes("shrink invert />"), false);
+});
+
+test("markdown inside the user bubble never nests a second bordered accent box", () => {
+  for (const mode of ["light", "dark"] as const) {
+    const theme = createTheme({ palette: { mode } });
+    const user = messageBubbleSurfaceSx("user", theme);
+    // `&&` outranks the Markdown root's inline-code and quote rules.
+    assertEquals(user["&&"], USER_BUBBLE_MARKDOWN_SX);
+    assert(String(userBubbleFadeColor(theme)).includes(mode === "dark" ? "91%" : "94%"));
+  }
+  const code = USER_BUBBLE_MARKDOWN_SX["& [data-md-inline-code='true']"];
+  const quote = USER_BUBBLE_MARKDOWN_SX["& [data-md-quote='true']"];
+  assertEquals(code.border, "none");
+  assertEquals(quote.border, "none");
+  assertEquals(code.color, "var(--cb-text-primary)");
+  for (const fill of [code.bgcolor, quote.bgcolor]) {
+    assert(fill.startsWith("color-mix(in oklch, var(--cb-text-primary)"));
+    assertEquals(fill.includes("accent"), false);
+  }
 });

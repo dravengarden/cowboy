@@ -1,15 +1,11 @@
-import {
-  Box,
-  ListItemIcon,
-  MenuItem,
-  TextField,
-  Typography,
-} from "@mui/material";
+import { Box, ListItemIcon, MenuItem, Typography } from "@mui/material";
 import type { ProviderCatalogEntry } from "@cowboy/provider-ui";
 import { machineCapacityLabel } from "./machineCapacity";
 import type { MachineSummary } from "./protocol";
 import { ProviderIcon } from "./ProviderIcon";
 import { HintTooltip } from "./HintTooltip";
+import { CockpitTextField } from "./desktop/modalCockpitViews";
+import { uiSize } from "./ui/tokens/designTokens";
 
 interface Installation {
   value: string;
@@ -33,15 +29,15 @@ export function AiInstallationPicker({
   value,
   onChange,
   helperText,
+  cockpit = false,
 }: {
   installations: readonly Installation[];
   value: string;
   onChange: (value: string) => void;
   helperText: string;
+  cockpit?: boolean;
 }): React.JSX.Element {
-  const selected = installations.find((installation) =>
-    installation.value === value
-  );
+  const selected = installations.find((installation) => installation.value === value);
   const icon = (installation: Installation) => (
     <ProviderIcon
       provider={installation.provider}
@@ -52,7 +48,8 @@ export function AiInstallationPicker({
     />
   );
   return (
-    <TextField
+    <CockpitTextField
+      cockpit={cockpit}
       select
       label="AI installation"
       value={value}
@@ -66,7 +63,7 @@ export function AiInstallationPicker({
                 sx={{
                   display: "flex",
                   alignItems: "center",
-                  gap: 1.25,
+                  gap: cockpit ? uiSize(6) : 1.25,
                   minWidth: 0,
                 }}
               >
@@ -88,13 +85,17 @@ export function AiInstallationPicker({
           disabled={installation.full}
           sx={{
             alignItems: "center",
-            minHeight: 44,
-            py: 1,
+            minHeight: cockpit ? uiSize(32) : 44,
+            py: cockpit ? uiSize(4) : 1,
             whiteSpace: "normal",
           }}
         >
           <ListItemIcon
-            sx={{ width: 36, minWidth: 36, justifyContent: "center" }}
+            sx={{
+              width: cockpit ? uiSize(28) : 36,
+              minWidth: cockpit ? uiSize(28) : 36,
+              justifyContent: "center",
+            }}
           >
             {icon(installation)}
           </ListItemIcon>
@@ -108,6 +109,6 @@ export function AiInstallationPicker({
           </Box>
         </MenuItem>
       ))}
-    </TextField>
+    </CockpitTextField>
   );
 }

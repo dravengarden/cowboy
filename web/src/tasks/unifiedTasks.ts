@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useSyncExternalStore } from "react";
-import { type SessionTasks, type TaskRow, type TaskStatus, listSessionTasks, taskStopTarget } from "../api/sessionTasks";
+import { type ObservedTaskKind, type SessionTasks, type TaskRow, type TaskStatus, listSessionTasks, taskStopTarget } from "../api/sessionTasks";
 import type { TaskSummary } from "../backgroundTaskSummaries";
 import { subscribeConnectionGeneration } from "../clientConnection";
 import { elapsedLabel } from "../managedCalls";
@@ -112,6 +112,37 @@ const STATUS: Record<TaskStatus, {group: DisplayGroup; chip: string}> = {
   interrupted: {group: "failed", chip: "Interrupted"},
 };
 
+const OBSERVED_KIND_LABELS: Record<ObservedTaskKind, string> = {
+  timer: "Scheduled timer",
+  cron: "Scheduled cron",
+  command: "Background command",
+  daemon: "Background daemon",
+  workflow: "Workflow",
+  subagent: "Subagent",
+  swarm: "Swarm",
+};
+
+function hasScheduleId(row: TaskRow): boolean {
+  return [row.task_id, ...row.aliases].some((id) => id.startsWith("schedule:"));
+}
+
+export function observedTaskKindLabel(row: TaskRow): string | null {
+  if (row.source !== "direct_native_observed") return null;
+  return row.task_kind ? OBSERVED_KIND_LABELS[row.task_kind] : hasScheduleId(row) ? "Scheduled timer" : null;
+}
+
+export function displayObservedTaskTitle(row: TaskRow): string {
+  if (row.source !== "direct_native_observed" || (row.task_kind !== "timer" && !hasScheduleId(row))) return row.title;
+  if (!/^\d+$/.test(row.title.trim())) return row.title;
+  const seconds = Number(row.title);
+  if (!Number.isInteger(seconds) || seconds <= 0 || seconds > 86400 * 365) return row.title;
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor(seconds / 60) % 60;
+  const remainder = seconds % 60;
+  const duration = [hours && `${hours}h`, minutes && `${minutes}m`, remainder && `${remainder}s`].filter(Boolean).join(" ");
+  return `Timer ${duration}`;
+}
+
 function summary(row: TaskRow, prior: TaskSummary | undefined): TaskSummary {
   const status = STATUS[row.status];
   const stale = row.reporting_freshness === "stale";
@@ -120,7 +151,7 @@ function summary(row: TaskRow, prior: TaskSummary | undefined): TaskSummary {
   return {
     key: prior?.key ?? row.task_id,
     source,
-    title: row.title,
+    title: displayObservedTaskTitle(row),
     subtitle: row.command_preview === row.title ? "" : row.command_preview ?? prior?.subtitle ?? "",
     group: stale ? "not_reporting" : status.group,
     chip: stale ? "Not reporting" : status.chip,

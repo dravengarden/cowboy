@@ -37,6 +37,8 @@ test("common Command shortcuts require matching product semantics", () => {
   assertEquals(macShortcutConflict("session.stop", "Mod+."), null);
   assertEquals(macShortcutConflict("workspace.prefix", "Mod+K"), null);
   assertEquals(macShortcutConflict("update.reload", "Mod+R"), null);
+  assertEquals(macShortcutConflict("undo.notice", "Mod+Z"), null);
+  assertThrows(() => assertMacShortcutAllowed("unrelated", "Mod+Z"));
   assertThrows(() => assertMacShortcutAllowed("unrelated", "Mod+R"));
   assertThrows(() => assertMacShortcutAllowed("composer.more", "Mod+."));
   assertThrows(() => assertMacShortcutAllowed("unrelated", "Mod+S"));

@@ -1,4 +1,5 @@
-import { ListItemText, MenuItem, TextField } from "@mui/material";
+import { ListItemText, MenuItem } from "@mui/material";
+import { CockpitTextField } from "./desktop/modalCockpitViews";
 import type { SessionPreset } from "./newSessionPreset";
 import { presetDetail } from "./runConfigPresets";
 
@@ -10,6 +11,7 @@ export function SessionPresetPicker({
   helperText,
   defaultLabel = "Agent default",
   disabled = false,
+  cockpit = false,
 }: {
   provider: string;
   presets: readonly SessionPreset[];
@@ -18,9 +20,11 @@ export function SessionPresetPicker({
   helperText: string;
   defaultLabel?: string;
   disabled?: boolean;
+  cockpit?: boolean;
 }): React.JSX.Element {
   return (
-    <TextField
+    <CockpitTextField
+      cockpit={cockpit}
       select
       label="Model and reasoning preset"
       disabled={disabled}
@@ -53,7 +57,6 @@ export function SessionPresetPicker({
           />
         </MenuItem>
       ))}
-    </TextField>
+    </CockpitTextField>
   );
 }
-

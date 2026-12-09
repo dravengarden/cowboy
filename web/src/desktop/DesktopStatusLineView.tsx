@@ -232,6 +232,8 @@ export interface DesktopStatusLineViewProps {
   syncTooltip: string;
   syncLive: boolean;
   syncPhase?: SyncPhase | undefined;
+  /** Independent outbox attention, not part of WebSocket health. */
+  heldMessages?: React.ReactNode;
   onRetrySync?: (() => void) | undefined;
   onOpenCommands?: (() => void) | undefined;
   /** Legacy embedding prop; the shortcut guide is reached through Commands or its chord. */
@@ -344,7 +346,8 @@ function StatusLineSyncSlot({
   | "onRetrySync"
 >) {
   const reload = fenced ? onReload : undefined;
-  const retry = !fenced && !syncLive ? onRetrySync : undefined;
+  const live = syncPhase === undefined ? syncLive : syncPhase === "live";
+  const retry = !fenced && !live ? onRetrySync : undefined;
   const error = fenced || (syncPhase !== undefined && shellSyncTone(syncPhase) === "error");
   return (
     <Stack
@@ -395,7 +398,7 @@ function StatusLineSyncSlot({
                   width: uiSize(7),
                   height: uiSize(7),
                   borderRadius: "50%",
-                  bgcolor: syncLive ? "currentColor" : "transparent",
+                  bgcolor: live ? "currentColor" : "transparent",
                   border: "1px solid currentColor",
                   boxSizing: "border-box",
                   flexShrink: 0,
@@ -710,6 +713,7 @@ export function DesktopStatusLineView(props: DesktopStatusLineViewProps): React.
                 covered={!!props.focusLayer && props.focusLayer.kind !== "leader"}
               />
             )}
+            {props.heldMessages}
             <StatusLineSyncSlot {...props} />
             <StatusLineCommands {...props} />
           </>

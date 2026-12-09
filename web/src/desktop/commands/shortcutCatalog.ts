@@ -283,6 +283,11 @@ export const DIRECT_ACTIONS: ShortcutRow[] = [
       "1–9 open a row at once; J/K move, L or Enter open, H or Esc close. It opens on the previous item",
   },
   {
+    keys: [DESKTOP_SHORTCUTS.undoNotice],
+    title: "Undo the active notification",
+    description: "Only outside text fields and editors. Inside an editor, Undo stays native.",
+  },
+  {
     keys: [DESKTOP_SHORTCUTS.undoHistory],
     title: "Undo history: changes from the last 24 hours you can still undo",
   },

@@ -254,7 +254,7 @@ export const MessageBubble = memo(function MessageBubble({
     <div key={i} style={RELATIVE_STYLE}>
       <ChunkView
         chunk={c}
-        invert={mine && human}
+        invert={false}
         shrink={mine && human}
         streaming={!!streaming && i === lastChunkIdx}
         previewLinks={!!previewLinks && !mine && i === lastChunkIdx}
@@ -265,7 +265,7 @@ export const MessageBubble = memo(function MessageBubble({
     </div>
   ));
   // Non-human user-role prompts (historical Matrix continuation/schedule, agent runtime)
-  // stay on the timeline but never use the primary-filled human bubble.
+  // stay on the timeline but never use the accent-tinted human bubble.
   if (mine && origin && !human) {
     return (
       <PromptOriginNote

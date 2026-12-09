@@ -61,6 +61,26 @@ async function settle(): Promise<void> {
   }
 }
 
+function isPluginsCatalogRequest(input: RequestInfo | URL): boolean {
+  const url = typeof input === "string"
+    ? input
+    : input instanceof URL
+    ? input.pathname
+    : input.url;
+  return url === "/api/plugins" || url.endsWith("/api/plugins");
+}
+
+function pluginsFetch(
+  onPlugins: () => Promise<Response>,
+): typeof fetch {
+  return ((input: RequestInfo | URL) => {
+    if (!isPluginsCatalogRequest(input)) {
+      return Promise.resolve(new Response(null, { status: 204 }));
+    }
+    return onPlugins();
+  }) as typeof fetch;
+}
+
 test("a Provider release installed after the Catalog read refreshes the Catalog once", async () => {
   const previous = globalThis.fetch;
   const old = entry("3.19.5", digest("a"));
@@ -69,10 +89,10 @@ test("a Provider release installed after the Catalog read refreshes the Catalog 
   let reads = 0;
   resetProviderCatalog();
   try {
-    globalThis.fetch = () => {
+    globalThis.fetch = pluginsFetch(() => {
       reads++;
       return Promise.resolve(Response.json(served));
-    };
+    });
     await loadProviderCatalog();
     assertEquals(reads, 1);
 
@@ -106,12 +126,12 @@ test("an identity the Service Catalog still lacks is not re-read on every snapsh
   let reads = 0;
   resetProviderCatalog();
   try {
-    globalThis.fetch = () => {
+    globalThis.fetch = pluginsFetch(() => {
       reads++;
       return Promise.resolve(
         Response.json(catalog([entry("3.19.5", digest("a"))])),
       );
-    };
+    });
     await loadProviderCatalog();
     const orphan = [installed("0.0.1", digest("c"))];
     reconcileProviderCatalog(orphan);
@@ -133,26 +153,26 @@ test("a snapshot during an in-flight read is judged against that read", async ()
   let reads = 0;
   resetProviderCatalog();
   try {
-    globalThis.fetch = () => {
+    globalThis.fetch = pluginsFetch(() => {
       reads++;
       return Promise.resolve(
         Response.json(catalog([entry("3.19.5", digest("a"))])),
       );
-    };
+    });
     await loadProviderCatalog();
     const delayed = Promise.withResolvers<Response>();
-    globalThis.fetch = () => {
+    globalThis.fetch = pluginsFetch(() => {
       reads++;
       return delayed.promise;
-    };
+    });
     const inFlight = loadProviderCatalog(true);
     reconcileProviderCatalog([installed("3.19.6", digest("b"))]);
-    globalThis.fetch = () => {
+    globalThis.fetch = pluginsFetch(() => {
       reads++;
       return Promise.resolve(
         Response.json(catalog([entry("3.19.5", digest("a")), fresh])),
       );
-    };
+    });
     // The in-flight read predates the install and lacks 3.19.6.
     delayed.resolve(Response.json(catalog([entry("3.19.5", digest("a"))])));
     await inFlight;
@@ -173,10 +193,10 @@ test("a tab that has not read the Catalog does not read it for inventory", async
   let reads = 0;
   resetProviderCatalog();
   try {
-    globalThis.fetch = () => {
+    globalThis.fetch = pluginsFetch(() => {
       reads++;
       return Promise.resolve(Response.json(catalog([])));
-    };
+    });
     reconcileProviderCatalog([installed("3.19.6", digest("b"))]);
     await settle();
     assertEquals(reads, 0);
@@ -191,7 +211,7 @@ test("Catalog read and cache-metrics sync maintain the live cache-impact policy"
   resetProviderCatalog();
   try {
     assertEquals(peekCacheImpactPolicy(), null);
-    globalThis.fetch = () =>
+    globalThis.fetch = pluginsFetch(() =>
       Promise.resolve(
         Response.json({
           ...catalog([]),
@@ -200,7 +220,8 @@ test("Catalog read and cache-metrics sync maintain the live cache-impact policy"
             breaking_options: [],
           },
         }),
-      );
+      ),
+    );
     await loadProviderCatalog();
     assertEquals(peekCacheImpactPolicy(), {
       preserving_options: ["claude-code:effort"],

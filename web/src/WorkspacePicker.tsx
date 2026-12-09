@@ -9,6 +9,9 @@ import {
 } from "./desktop/commands/inputPickerNavigation";
 import { useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { SurfaceContext } from "./surface/SurfaceProfile";
+import { CockpitTextField } from "./desktop/modalCockpitViews";
+import { Action } from "./ui/primitives/Action";
+import { DropdownCaret } from "./ui/primitives/DropdownCaret";
 import { useUiTokens } from "./ui/primitives/useUiTokens";
 import { type CowboyUiTokens, uiSize } from "./ui/tokens/designTokens";
 import {
@@ -287,9 +290,11 @@ export function WorkspacePicker({
   onDefaultChange,
   hierarchyPreferenceKey,
   clearable = false,
+  cockpit = false,
 }: {
   label?: string;
   clearable?: boolean;
+  cockpit?: boolean;
   hierarchyPreferenceKey?: string;
   entries: readonly WorkspaceEntry[];
   value: string;
@@ -433,73 +438,49 @@ export function WorkspacePicker({
     });
   return (
     <>
-      <TextField
+      <WorkspacePickerTrigger
         label={label}
-        value={selected?.label ?? ""}
-        helperText={selected?.hidden ? `${selected.help} · Hidden` : (selected?.help ?? "")}
-        slotProps={{
-          input: {
-            readOnly: true,
-            endAdornment: (
-              <InputAdornment position="end">
-                {clearable && value && (
-                  <HintTooltip title="Clear selection">
-                    <IconButton
-                      aria-label={`Clear ${label}`}
-                      size="small"
-                      sx={{ minWidth: 44, minHeight: 44 }}
-                      onKeyDown={(event) => event.stopPropagation()}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        choose("");
-                      }}
-                    >
-                      <Close fontSize="small" />
-                    </IconButton>
-                  </HintTooltip>
-                )}
-                <ExpandMore />
-              </InputAdornment>
-            ),
-          },
-          htmlInput: {
-            role: "combobox",
-            "aria-expanded": Boolean(anchor),
-            "aria-haspopup": "menu",
-            "aria-controls": anchor ? "workspace-picker-menu" : undefined,
-            style: { cursor: "pointer" },
-          },
-        }}
-        onClick={(event) => {
-          openPicker(event.currentTarget);
-        }}
-        onKeyDown={(event) => {
-          const key = shortcutKey(event.nativeEvent);
-          if (key !== null && ["Enter", " ", "ArrowDown"].includes(key)) {
-            event.preventDefault();
-            event.stopPropagation();
-            openPicker(event.currentTarget);
-          }
-        }}
+        selected={selected}
+        clearable={clearable && Boolean(value)}
+        cockpit={cockpit}
+        open={Boolean(anchor)}
+        onOpen={openPicker}
+        onClear={() => choose("")}
       />
       {onDefaultChange && (
-        <Stack direction="row" alignItems="center" flexWrap="wrap" sx={{ gap: 1, mt: -0.5 }}>
+        <Stack
+          direction="row"
+          alignItems="center"
+          flexWrap="wrap"
+          sx={{ gap: cockpit ? uiSize(4) : 1, mt: cockpit ? 0 : -0.5 }}
+        >
           <Typography variant="caption" color="text.secondary" sx={{ mr: "auto" }}>
             Default:{" "}
             {entries.find((entry) => entry.value === defaultValue)?.label ??
               (configuredDefault ? "Unavailable — choose another project" : "Automatic")}{" "}
             · this device
           </Typography>
-          {selected && selected.value !== defaultValue && (
-            <Button size="small" onClick={() => onDefaultChange(selected.value)}>
-              Use as default
-            </Button>
-          )}
-          {configuredDefault && (
-            <Button size="small" color="inherit" onClick={() => onDefaultChange("")}>
-              Reset default
-            </Button>
-          )}
+          {selected &&
+            selected.value !== defaultValue &&
+            (cockpit ? (
+              <Action variant="ghost" onClick={() => onDefaultChange(selected.value)}>
+                Use as default
+              </Action>
+            ) : (
+              <Button size="small" onClick={() => onDefaultChange(selected.value)}>
+                Use as default
+              </Button>
+            ))}
+          {configuredDefault &&
+            (cockpit ? (
+              <Action variant="ghost" onClick={() => onDefaultChange("")}>
+                Reset default
+              </Action>
+            ) : (
+              <Button size="small" color="inherit" onClick={() => onDefaultChange("")}>
+                Reset default
+              </Button>
+            ))}
         </Stack>
       )}
       <Popover
@@ -679,6 +660,81 @@ export function WorkspacePicker({
         )}
       </Popover>
     </>
+  );
+}
+
+/** Preserve the read-only input as the combobox and Normal-mode stop. */
+function WorkspacePickerTrigger({
+  label,
+  selected,
+  clearable,
+  cockpit,
+  open,
+  onOpen,
+  onClear,
+}: {
+  label: string;
+  selected: WorkspaceEntry | undefined;
+  clearable: boolean;
+  cockpit: boolean;
+  open: boolean;
+  onOpen: (anchor: HTMLElement) => void;
+  onClear: () => void;
+}) {
+  return (
+    <CockpitTextField
+      cockpit={cockpit}
+      label={label}
+      value={selected?.label ?? ""}
+      helperText={selected?.hidden ? `${selected.help} · Hidden` : (selected?.help ?? "")}
+      slotProps={{
+        input: {
+          readOnly: true,
+          endAdornment: (
+            <InputAdornment position="end">
+              {clearable && (
+                <HintTooltip title="Clear selection">
+                  <IconButton
+                    aria-label={`Clear ${label}`}
+                    size="small"
+                    sx={{
+                      minWidth: cockpit ? uiSize(28) : 44,
+                      minHeight: cockpit ? uiSize(28) : 44,
+                    }}
+                    onKeyDown={(event) => event.stopPropagation()}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onClear();
+                    }}
+                  >
+                    <Close fontSize="small" />
+                  </IconButton>
+                </HintTooltip>
+              )}
+              {cockpit ? <DropdownCaret open={open} /> : <ExpandMore />}
+            </InputAdornment>
+          ),
+        },
+        htmlInput: {
+          role: "combobox",
+          "aria-expanded": open,
+          "aria-haspopup": "menu",
+          "aria-controls": open ? "workspace-picker-menu" : undefined,
+          style: { cursor: "pointer" },
+        },
+      }}
+      onClick={(event) => {
+        onOpen(event.currentTarget);
+      }}
+      onKeyDown={(event) => {
+        const key = shortcutKey(event.nativeEvent);
+        if (key !== null && ["Enter", " ", "ArrowDown"].includes(key)) {
+          event.preventDefault();
+          event.stopPropagation();
+          onOpen(event.currentTarget);
+        }
+      }}
+    />
   );
 }
 

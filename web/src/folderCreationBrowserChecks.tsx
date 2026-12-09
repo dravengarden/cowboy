@@ -238,7 +238,11 @@ export async function runFolderCreationBrowserChecks(): Promise<void> {
         fixture.snapshot().folders.length === count,
         "editing defaults does not create a partial folder",
       );
-      await click(button("Cancel"));
+      const dismissCreate = () =>
+        mobile
+          ? button("Cancel")
+          : document.querySelector<HTMLButtonElement>('button[aria-label^="Close "]');
+      await click(dismissCreate());
       check(
         name().value === "Stormbird" && button("Keep editing"),
         "cancel asks before discarding an edited folder",
@@ -248,7 +252,7 @@ export async function runFolderCreationBrowserChecks(): Promise<void> {
         name().value === "Stormbird" && Number(fixture.created.length) === 0,
         "keep editing returns to the unchanged form",
       );
-      await click(button("Cancel"));
+      await click(dismissCreate());
       await click(button("Discard"));
       check(
         Number(fixture.created.length) === 0,

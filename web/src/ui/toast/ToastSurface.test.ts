@@ -143,6 +143,50 @@ test("a plain transient message keeps its dismiss in the compact headline row", 
   assert.ok(!html.includes("data-ui-toast-actions"));
 });
 
+test("all toast actions are control-radius chips, including inline and rich dismissals", () => {
+  for (const actions of [
+    [{ label: "Retry", kind: "primary", onClick: noop }],
+    [
+      { label: "Undo", kind: "primary", onClick: noop },
+      { label: "Undo history", kind: "secondary", onClick: noop },
+    ],
+  ] as const) {
+    const html = render(
+      h(ToastSurface, { variant: "warning", title: "Notice", actions, onDismiss: noop }),
+    );
+    assert.match(html, /border-radius:6px/);
+    assert.doesNotMatch(html, /border-radius:999px/);
+    assert.match(html, /aria-label="Dismiss"/);
+  }
+});
+
+test("a foreign key claim dims only the action's cap, while blocked actions always dim it", () => {
+  const paint = (shortcutState: "available" | "active" | "inactive", pending = false) =>
+    render(
+      h(ToastSurface, {
+        variant: "success",
+        title: "Moved to Trash",
+        actions: [
+          {
+            label: "Undo",
+            kind: "primary",
+            shortcut: "Ctrl+Z",
+            shortcutState,
+            pending,
+            onClick: noop,
+          },
+        ],
+      }),
+    );
+  assert.match(paint("available"), /aria-label="Ctrl\+Z" data-shortcut-state="available"/);
+  const inactive = paint("inactive");
+  assert.match(inactive, /aria-label="Ctrl\+Z" data-shortcut-state="inactive"/);
+  assert.doesNotMatch(inactive, /<button[^>]*\sdisabled=""/);
+  const pending = paint("active", true);
+  assert.match(pending, /aria-label="Ctrl\+Z" data-shortcut-state="inactive"/);
+  assert.match(pending, /<button[^>]*\sdisabled=""/);
+});
+
 function memoryStorage(): KvStorage {
   const values = new Map<string, string>();
   return {

@@ -144,16 +144,18 @@ mark that would fall under 3:1 against the current surface sits on a neutral
 
 ## 6. Themes
 
-Default: **Matrix** (dark + light) — a comfortable daily-use Matrix palette
-(matte obsidian-pine dark surfaces and eucalyptus-porcelain light surfaces with
-calm phosphor jade accents, tuned to clear every contrast floor without harsh
-neon glare). The former lilac/violet default ships alongside it as **Lilac
-Garden**, followed by community themes with upstream lineage and licence
-recorded in `source`:
+Default: **Matrix Operator** (dark + light, ids `matrix-dark` / `matrix-light`)
+— derived from the N1 Mini-Console mark with cool graphite chassis surfaces,
+emerald-to-mint phosphor accents, and a distinct leaf/olive success tone so
+selection and passing status never collide. Two sibling Matrix variants ship
+alongside it — **Matrix Rain** (warm CRT pine + phosphor green & amber) and
+**Matrix Construct** (neutral stone + quiet jade-teal) — followed by **Lilac
+Garden** (the former lilac/violet default) and community themes with upstream
+lineage and licence recorded in `source`:
 
 | Family | Variants |
 |---|---|
-| Matrix | Dark, Light (default) |
+| Matrix | Operator Dark & Light (default), Rain Dark & Light, Construct Dark & Light |
 | Lilac Garden | Dark, Light |
 | One | Dark, Light (Atom / Zed) |
 | GitHub | Dark, Dark Dimmed, Light |

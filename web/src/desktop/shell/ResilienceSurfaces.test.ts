@@ -6,9 +6,18 @@ import { DesktopShellResilienceHost } from "../DesktopShellResilienceHost";
 import { DesktopTabStripView } from "../DesktopTabStripMenus";
 import { ConnectionNoticeStrip } from "../ConnectionNoticeStrip";
 import { DesktopPriorSendModal, DesktopUncertainEffectModal } from "./ResilienceSurfaces";
-import { shellConnectionNotice } from "./resilienceModel";
-import type { SyncStatus } from "../../syncStatus";
-import { AppErrorSnackbar } from "../../app/AppDialogsHost";
+import {
+  desktopConnectionPresentation,
+  shellConnectionNotice,
+  type DesktopConnectionPresentation,
+} from "./resilienceModel";
+import {
+  SYNC_PRESENTATION_DEBOUNCE_MS,
+  SYNC_RECOVERED_FLASH_MS,
+  type SyncStatus,
+} from "../../syncStatus";
+import { AppErrorSnackbar, isRedundantConnectionError } from "../../app/AppDialogsHost";
+import { NETWORK_FAILURE_MESSAGE } from "../../actionErrorMessage";
 
 const noop = () => {};
 const messages = [
@@ -120,6 +129,8 @@ test("fenced connection exposes reload, never a sync retry target", () => {
         meta: null,
         countdown: null,
         canRetry: false,
+        detail: "Reload required",
+        glyph: "failed",
       },
       fenced: true,
       onRetry: noop,
@@ -150,7 +161,110 @@ test("Desktop outages, degraded waits and recovery share the semantic notificati
     assert.equal(notice.title, title);
     assert.equal(html.includes("data-desktop-sync-retry"), phase !== "live");
     assert.ok(html.includes('data-ui-toast-persistent="true"'));
+    assert.ok(html.includes(`data-ui-status-glyph="${notice.glyph}"`));
+    assert.ok(html.includes("font-variant-numeric:tabular-nums"));
+    assert.ok(html.includes("white-space:nowrap"));
+    assert.ok(!html.includes("CloudOffOutlinedIcon"));
+    if (notice.hint) assert.ok(!html.includes(notice.hint));
   }
+});
+
+test("one Desktop outage presentation latches across attempts/backoff and recovers even with held rows", () => {
+  let presented: DesktopConnectionPresentation = null;
+  const advance = (status: Partial<SyncStatus>, now: number) => {
+    const current: SyncStatus = {
+      phase: "connecting",
+      since: 1000,
+      updateReady: false,
+      outbox: { pending: 2, held: 1, sessions: ["other"] },
+      ...status,
+    };
+    presented = desktopConnectionPresentation(current, presented, now);
+    return shellConnectionNotice(current, presented, now);
+  };
+  assert.equal(advance({}, 1000 + SYNC_PRESENTATION_DEBOUNCE_MS - 1), null);
+  const backoff = advance({ phase: "unreachable", retryAt: 16_000 }, 3000)!;
+  assert.equal(backoff.detail, "Retrying in 13 s");
+  assert.equal(backoff.glyph, "waiting");
+  // The countdown keeps its last second; a fresh phase cannot re-debounce.
+  assert.equal(
+    advance({ phase: "unreachable", retryAt: 16_000 }, 15_999)?.detail,
+    "Retrying in 1 s",
+  );
+  const attempting = advance({ phase: "connecting", since: 16_000 }, 16_000)!;
+  assert.equal(attempting.detail, "Retrying now…");
+  assert.equal(attempting.glyph, "running");
+  const again = advance({ phase: "unreachable", since: 16_250, retryAt: 29_250 }, 16_250)!;
+  assert.equal(again.detail, "Retrying in 13 s");
+  const recoveredAt = 18_000;
+  const recovered = advance({ phase: "live", since: recoveredAt }, recoveredAt)!;
+  assert.equal(recovered.title, "Reconnected");
+  assert.equal(recovered.glyph, "done");
+  assert.equal(recovered.canRetry, false);
+  assert.equal(
+    advance({ phase: "live", since: recoveredAt }, recoveredAt + SYNC_RECOVERED_FLASH_MS - 1)
+      ?.title,
+    "Reconnected",
+  );
+  assert.equal(
+    advance({ phase: "live", since: recoveredAt }, recoveredAt + SYNC_RECOVERED_FLASH_MS),
+    null,
+  );
+  assert.equal(advance({ phase: "connecting", since: 40_000 }, 40_100), null);
+});
+
+test("the disconnect toast detail stays short and generic errors are consumed only for an outage", () => {
+  const status: SyncStatus = {
+    phase: "unreachable",
+    since: 0,
+    retryAt: 15_000,
+    outbox: { pending: 1, held: 0, sessions: ["s"] },
+    updateReady: false,
+  };
+  const backoff = shellConnectionNotice(status, "unreachable", 2000)!;
+  const attempting = shellConnectionNotice({ ...status, retryAt: 2000 }, "unreachable", 2000)!;
+  for (const notice of [backoff, attempting]) {
+    const html = render(h(ConnectionNoticeStrip, { notice, onRetry: noop }));
+    assert.match(html, /data-desktop-connection-detail/);
+    assert.ok(html.includes(notice.detail));
+    assert.ok(!html.includes(notice.hint!));
+    assert.ok(!html.includes("will send automatically"));
+    assert.match(html, /width:min\([^;]+, min\(440px/);
+  }
+  for (const phase of [
+    "connecting",
+    "offline",
+    "unreachable",
+    "waiting",
+    "degraded",
+    "fenced",
+  ] as const) {
+    for (const message of [
+      "Connection lost",
+      "Failed to fetch",
+      "TypeError: Failed to fetch",
+      "NetworkError when attempting to fetch resource.",
+      NETWORK_FAILURE_MESSAGE,
+    ]) {
+      const notice = { seq: 1, message };
+      assert.equal(isRedundantConnectionError(notice, phase, false), true);
+      assert.equal(isRedundantConnectionError(notice, phase, true), false);
+      assert.equal(isRedundantConnectionError({ ...notice, sessionId: "s" }, phase, false), false);
+    }
+    for (const message of [
+      "Provider sign-in expired",
+      "Could not save draft: connection lost",
+      "Needs a connection to stop this subagent.",
+      "Retry limit reached",
+    ]) {
+      assert.equal(isRedundantConnectionError({ seq: 2, message }, phase, false), false);
+    }
+  }
+  for (const phase of ["live", "auth_required"] as const)
+    assert.equal(
+      isRedundantConnectionError({ seq: 1, message: "Network error" }, phase, false),
+      false,
+    );
 });
 
 test("update notification keeps the build in metadata, not headline or detail", () => {

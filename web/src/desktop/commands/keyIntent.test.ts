@@ -221,3 +221,23 @@ test("physical keys cover the number row without breaking shifted symbols", () =
   assert.equal(physicalCommandKey({ code: "Digit1", key: "Process", shiftKey: true }), "!");
   assert.equal(physicalCommandKey({ code: "KeyG", key: "Process", shiftKey: true }), "G");
 });
+
+test("only the non-editable Vim command sink discounts an idle isComposing marker", () => {
+  for (const code of ["KeyJ", "KeyK", "Escape"]) {
+    const marker = { ...IDLE_CJK, isComposing: true };
+    assert.deepEqual(desktopKeyIntent(key(code, { ...marker, target: VIM_SINK() }), idle), {
+      owner: "command",
+      key: physicalCommandKey(key(code)),
+      modified: false,
+    });
+    for (const field of [INPUT(), BUTTON(), target(".cm-content", "[contenteditable='true']")])
+      assert.deepEqual(desktopKeyIntent(key(code, { ...marker, target: field }), idle), {
+        owner: "ime",
+      });
+    // A true native/CM6 composition or its commit hold wins even at the sink.
+    assert.deepEqual(
+      desktopKeyIntent(key(code, { ...marker, target: VIM_SINK() }), { composing: true }),
+      { owner: "ime" },
+    );
+  }
+});

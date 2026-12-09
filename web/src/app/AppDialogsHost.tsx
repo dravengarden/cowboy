@@ -52,6 +52,10 @@ import { useSurfaceProfile } from "../surface/SurfaceProfile";
 import type { Mode as ThemeMode } from "../theme";
 import { useDialogInputFocus } from "../useDialogInputFocus";
 import type { SettingsControllerHandle } from "./AppWorkspacePrimitives";
+import { useSyncStatus } from "./useAppChromeStore";
+import { isDesktopConnectionOutage } from "../desktop/shell/resilienceModel";
+import type { SyncPhase } from "../syncStatus";
+import { isFetchFailure, NETWORK_FAILURE_MESSAGE } from "../actionErrorMessage";
 
 export const SettingsController = memo(
   forwardRef<
@@ -270,6 +274,33 @@ type AppNotice = Omit<ErrorNotice, "severity"> & {
   severity?: "error" | "warning" | "info" | "success";
 };
 
+/** ErrorNotice has no transport-origin tag. Match only bare, global network
+ * copy that the outage card already explains, never errors naming an action
+ * or a session (e.g. "Could not save draft: connection lost"). */
+export function isRedundantConnectionError(
+  notice: AppNotice | null | undefined,
+  phase: SyncPhase,
+  providerAuth: boolean,
+): boolean {
+  if (
+    !notice ||
+    !isDesktopConnectionOutage(phase) ||
+    providerAuth ||
+    notice.sessionId !== undefined ||
+    notice.severity === "info" ||
+    notice.severity === "success"
+  )
+    return false;
+  const message = notice.message.trim().replace(/^(?:TypeError|Error):\s*/i, "");
+  return (
+    message === NETWORK_FAILURE_MESSAGE ||
+    isFetchFailure(new TypeError(message)) ||
+    /^(?:(?:the )?(?:matrix |network |websocket )?connection (?:lost|closed|failed|reset|disconnected|error)|network error|websocket (?:failed|closed|disconnected|error)|disconnected|offline|(?:failed to connect to|disconnected from) matrix(?: server)?)\.?$/i.test(
+      message,
+    )
+  );
+}
+
 export interface AppDialogsHostProps {
   mobile: boolean;
   navbarAtBottom: boolean;
@@ -311,7 +342,7 @@ export interface AppDialogsHostProps {
   ) => void;
 }
 
-export function AppErrorSnackbar(props: {
+interface AppErrorSnackbarProps {
   mobile: boolean;
   errorOpen: boolean;
   lastError: AppNotice | null | undefined;
@@ -322,10 +353,28 @@ export function AppErrorSnackbar(props: {
     section?: SettingsProductFocus,
     providerTarget?: ProviderSettingsTarget,
   ) => void;
-}): React.JSX.Element | null {
-  const { mobile, errorOpen, lastError, setShownErrorSeq, providerAuthShortcut, openSettings } =
-    props;
-  if (!errorOpen) return null;
+}
+
+export function AppErrorSnackbar(props: AppErrorSnackbarProps): React.JSX.Element | null {
+  if (!props.errorOpen) return null;
+  return props.mobile ? <AppErrorNotice {...props} /> : <DesktopAppErrorNotice {...props} />;
+}
+
+function DesktopAppErrorNotice(props: AppErrorSnackbarProps) {
+  const { phase } = useSyncStatus();
+  const { lastError, providerAuthShortcut, setShownErrorSeq } = props;
+  const suppressed = isRedundantConnectionError(lastError, phase, providerAuthShortcut !== null);
+  const seq = suppressed ? lastError?.seq : undefined;
+  useEffect(() => {
+    // Consume the redundant notice, rather than letting stale disconnect
+    // copy resurface over the Reconnected card when the socket goes live.
+    if (seq !== undefined) setShownErrorSeq((previous) => Math.max(previous, seq));
+  }, [seq, setShownErrorSeq]);
+  return suppressed ? null : <AppErrorNotice {...props} />;
+}
+
+function AppErrorNotice(props: AppErrorSnackbarProps): React.JSX.Element {
+  const { mobile, lastError, setShownErrorSeq, providerAuthShortcut, openSettings } = props;
   const dismiss = (): void => setShownErrorSeq(lastError?.seq ?? 0);
   const authenticate = providerAuthShortcut
     ? () => {

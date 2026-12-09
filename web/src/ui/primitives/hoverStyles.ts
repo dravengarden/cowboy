@@ -13,7 +13,7 @@ function hoverPaint(paint: { bgcolor: string; color?: string; borderColor?: stri
 
 export function uiHoverControl(
   tokens: CowboyUiTokens,
-  tone: "neutral" | "primary" | "danger" = "neutral",
+  tone: "neutral" | "primary" | "danger" | "warning" = "neutral",
   selected = false,
 ) {
   if (tone === "primary") {
@@ -23,11 +23,12 @@ export function uiHoverControl(
       color: tokens.accent.contrastText,
     });
   }
-  if (tone === "danger") {
+  if (tone === "danger" || tone === "warning") {
+    const status = tokens.tones[tone === "danger" ? "error" : "warning"];
     return hoverPaint({
-      bgcolor: `color-mix(in oklch, ${tokens.tones.error.solid} 16%, ${tokens.tones.error.bg})`,
-      borderColor: tokens.tones.error.solid,
-      color: tokens.tones.error.fg,
+      bgcolor: `color-mix(in oklch, ${status.solid} 16%, ${status.bg})`,
+      borderColor: status.solid,
+      color: status.fg,
     });
   }
   return hoverPaint({

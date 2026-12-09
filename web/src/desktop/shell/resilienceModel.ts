@@ -1,5 +1,16 @@
-import { connectionNotice, type ConnectionNotice } from "../connectionNotice";
-import { syncStatusLabel, type SyncPhase, type SyncStatus } from "../../syncStatus";
+import {
+  connectionDiagnosticMeta,
+  connectionNotice,
+  connectionRetryCountdown,
+  type ConnectionNotice,
+} from "../connectionNotice";
+import {
+  SYNC_PRESENTATION_DEBOUNCE_MS,
+  SYNC_RECOVERED_FLASH_MS,
+  type SyncPhase,
+  type SyncStatus,
+} from "../../syncStatus";
+import type { GlyphStatus } from "../../ui/primitives/StatusGlyph";
 export type UpdatePhase =
   | "downloading"
   | "countdown"
@@ -108,31 +119,93 @@ export function shellSyncTone(phase: SyncPhase): "success" | "warning" | "error"
   }
 }
 
+/** Sign-in owns a separate decision surface. All other non-live phases
+ * belong to the same Desktop outage, including a reconnect in progress. */
+export function isDesktopConnectionOutage(phase: SyncPhase): boolean {
+  return phase !== "live" && phase !== "auth_required";
+}
+
+export type DesktopConnectionPresentation = SyncPhase | "recovered" | null;
+
+/** Debounce only entry into Layer N. Once visible, changing transport
+ * phases (including returning to backoff) cannot tear down the card.
+ * Recovery is independent of held deliveries and has a precise deadline. */
+export function desktopConnectionPresentation(
+  status: SyncStatus,
+  previous: DesktopConnectionPresentation,
+  now: number,
+): DesktopConnectionPresentation {
+  if (status.phase === "live") {
+    return previous !== null && now - status.since < SYNC_RECOVERED_FLASH_MS ? "recovered" : null;
+  }
+  if (!isDesktopConnectionOutage(status.phase)) return null;
+  return previous !== null || now - status.since >= SYNC_PRESENTATION_DEBOUNCE_MS
+    ? status.phase
+    : null;
+}
+
+type ShellConnectionBase = Omit<ConnectionNotice, "tone"> & {
+  tone: ConnectionNotice["tone"] | "error";
+};
+
+export interface ShellConnectionNotice extends ShellConnectionBase {
+  /** Exactly one short line, even while transitioning to success. */
+  detail: string;
+  glyph: GlyphStatus;
+}
+
+function connectionToastReading(
+  presented: SyncPhase | "recovered",
+  countdown: string | null,
+): Pick<ShellConnectionNotice, "detail" | "glyph"> {
+  switch (presented) {
+    case "recovered":
+      return { detail: "Connection restored", glyph: "done" };
+    case "connecting":
+    case "unreachable":
+      return { detail: countdown ?? "Retrying now…", glyph: countdown ? "waiting" : "running" };
+    case "offline":
+      return { detail: "Waiting for network", glyph: "failed" };
+    case "waiting":
+      return { detail: "Retrying automatically", glyph: "waiting" };
+    case "degraded":
+      return { detail: "Waiting for heartbeat", glyph: "waiting" };
+    default:
+      return { detail: "Reload required", glyph: "failed" };
+  }
+}
+
 export function shellConnectionNotice(
   status: SyncStatus,
-  presented: SyncPhase | "recovered" | null,
+  presented: DesktopConnectionPresentation,
   now: number,
-): (Omit<ConnectionNotice, "tone"> & { tone: ConnectionNotice["tone"] | "error" }) | null {
-  if (presented === "fenced")
-    return {
-      tone: "error",
-      title: "Stale authority",
-      hint: "Reload to reconnect to the current authority.",
-      meta: null,
-      countdown: null,
-      canRetry: false,
-    };
-  if (presented === "connecting")
-    return {
-      tone: "warning",
-      title: syncStatusLabel(status, now) ?? "Reconnecting…",
-      hint: null,
-      meta: null,
-      countdown: null,
-      canRetry: true,
-    };
-  const notice = connectionNotice(status, presented, now);
-  return notice && presented !== null && presented !== "recovered"
-    ? { ...notice, tone: shellSyncTone(presented) }
-    : notice;
+): ShellConnectionNotice | null {
+  if (presented === null) return null;
+  const notice: ConnectionNotice | null =
+    presented === "fenced"
+      ? {
+          tone: "warning",
+          title: "Stale authority",
+          hint: "Reload to reconnect to the current authority.",
+          meta: null,
+          countdown: null,
+          canRetry: false,
+        }
+      : presented === "connecting"
+        ? {
+            tone: "warning",
+            title: "Reconnecting…",
+            hint: "Trying to reach Matrix.",
+            meta: connectionDiagnosticMeta(status, now),
+            countdown: connectionRetryCountdown(status, now),
+            canRetry: true,
+          }
+        : connectionNotice(status, presented, now);
+  return notice
+    ? {
+        ...notice,
+        tone: presented === "recovered" ? "success" : shellSyncTone(presented),
+        ...connectionToastReading(presented, notice.countdown),
+      }
+    : null;
 }

@@ -15,8 +15,8 @@ export interface ChromeActionProps {
   /** A caller with a rich hover hint can suppress the native title. */
   nativeTitle?: boolean | undefined;
   icon: ReactNode;
-  /** Leader slot or chord drawn inside the control (FOCUS.md: every control shows its key). */
-  shortcut: string;
+  /** Leader slot or chord, if bound. Unbound controls use native button focus. */
+  shortcut?: string | undefined;
   onClick: () => void;
   /** Pressed/open state (tinted fill, never an outline). */
   active?: boolean | undefined;
@@ -32,10 +32,11 @@ export interface ChromeActionProps {
   scope?: KeyScopeKind | undefined;
   /**
    * `neutral` (default) chrome chip; `primary` = the one solid accent action of
-   * a bar (Send); `danger` = an armed stop/destructive action. Every tone has
+   * a bar (Send); `danger` = an armed stop/destructive action;
+   * `warning` = actionable attention. Every tone has
    * the same height, radius and padding — only colour changes.
    */
-  tone?: "neutral" | "primary" | "danger" | undefined;
+  tone?: "neutral" | "primary" | "danger" | "warning" | undefined;
   disabled?: boolean | undefined;
   /** Opens a modal, inspector or detail view: ends with the one `OpensChevron` (L68). */
   opens?: boolean | undefined;
@@ -43,6 +44,8 @@ export interface ChromeActionProps {
   dropdown?: boolean | "open" | undefined;
   /** Shed the visible keycap when the containing toolbar narrows; shortcut stays in aria-label and tooltip. */
   hideKeycap?: boolean | undefined;
+  /** An anchored detail popup may expose its controlled open state. */
+  popup?: { id: string; open: boolean } | undefined;
 }
 
 /**
@@ -68,16 +71,19 @@ export function ChromeAction({
   opens = false,
   dropdown,
   hideKeycap = false,
+  popup,
 }: ChromeActionProps): React.JSX.Element {
   const tokens = useUiTokens();
+  const showKeycap = Boolean(shortcut && !hideKeycap);
+  const status = tone === "danger" ? tokens.tones.error : tokens.tones.warning;
   const palette =
     tone === "primary"
       ? { bg: tokens.accent.main, border: tokens.accent.main, fg: tokens.accent.contrastText }
-      : tone === "danger"
+      : tone === "danger" || tone === "warning"
         ? {
-            bg: tokens.tones.error.bg,
-            border: tokens.tones.error.border,
-            fg: tokens.tones.error.fg,
+            bg: status.bg,
+            border: status.border,
+            fg: status.fg,
           }
         : active
           ? { bg: tokens.accent.softBg, border: tokens.accent.softBorder, fg: tokens.accent.fg }
@@ -88,9 +94,12 @@ export function ChromeAction({
             };
   return (
     <ButtonBase
-      aria-label={`${label} (${shortcut})`}
-      aria-pressed={active || undefined}
-      title={nativeTitle ? `${label} · ${shortcut}` : undefined}
+      aria-label={shortcut ? `${label} (${shortcut})` : label}
+      aria-pressed={popup ? undefined : active || undefined}
+      aria-haspopup={popup ? "dialog" : undefined}
+      aria-expanded={popup?.open}
+      aria-controls={popup?.open ? popup.id : undefined}
+      title={nativeTitle ? (shortcut ? `${label} · ${shortcut}` : label) : undefined}
       data-ui-chrome-action={tone}
       disabled={disabled}
       onClick={(event) => {
@@ -105,8 +114,8 @@ export function ChromeAction({
         height: uiSize(24),
         // L36: drawn as the 24px chip, hit as ≥ 28px.
         ...uiHitSlop(24),
-        pl: hideKeycap ? uiSize(5) : uiSize(6),
-        pr: hideKeycap ? uiSize(5) : uiSize(3),
+        pl: showKeycap ? uiSize(6) : uiSize(5),
+        pr: showKeycap ? uiSize(3) : uiSize(5),
         borderRadius: `${String(UI_RADIUS.control)}px`,
         bgcolor: palette.bg,
         border: `1px solid ${palette.border}`,
@@ -149,7 +158,7 @@ export function ChromeAction({
       </Box>
       {text ? <span>{text}</span> : null}
       {dropdown ? <DropdownCaret open={dropdown === "open"} /> : null}
-      {!hideKeycap ? (
+      {showKeycap && shortcut ? (
         <Keycap
           keys={shortcut}
           size="xs"

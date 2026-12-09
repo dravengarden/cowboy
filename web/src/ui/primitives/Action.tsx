@@ -12,7 +12,7 @@ import {
   UI_CHIP_LABEL,
   uiHitSlop,
 } from "../tokens/designTokens";
-import { Keycap } from "./Keycap";
+import { Keycap, type KeycapState } from "./Keycap";
 import { uiFocusControlChromeSx, uiFocusTransition } from "./focusStyles";
 import { uiHoverControl, uiHoverGhost } from "./hoverStyles";
 import type { KeyScopeKind } from "./KeyScope";
@@ -28,6 +28,8 @@ export interface ActionProps {
   icon?: ReactNode | undefined;
   trailingIcon?: ReactNode | undefined;
   shortcut?: string | undefined;
+  /** A foreign key owner can dim a shortcut without disabling the button. */
+  shortcutState?: KeycapState | undefined;
   /** Where `shortcut` fires (L70); omit for the glyph-based default. */
   shortcutScope?: KeyScopeKind | undefined;
   active?: boolean | undefined;
@@ -94,6 +96,7 @@ export function Action({
   icon,
   trailingIcon,
   shortcut,
+  shortcutState,
   shortcutScope,
   active = false,
   pending = false,
@@ -201,7 +204,7 @@ export function Action({
           surface={variant === "primary" ? "onSolid" : "default"}
           scope={shortcutScope}
           // A blocked button's key does nothing (FOCUS.md: disabled ⇒ inactive).
-          state={isBlocked ? "inactive" : active ? "active" : "available"}
+          state={isBlocked ? "inactive" : (shortcutState ?? (active ? "active" : "available"))}
         />
       ) : null}
     </ButtonBase>

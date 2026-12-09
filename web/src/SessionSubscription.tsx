@@ -1,4 +1,6 @@
-import { Button, MenuItem, Stack, TextField, Typography } from "@mui/material";
+import { Button, MenuItem, Stack, Typography } from "@mui/material";
+import { CockpitTextField } from "./desktop/modalCockpitViews";
+import { Action } from "./ui/primitives/Action";
 import { namedOnlyProvider } from "./accountControls";
 import {
   noDefaultAccount,
@@ -13,11 +15,14 @@ export function SessionSubscription({
   disabled,
   desktop,
   helperText,
+  cockpit = false,
 }: {
   state: ReturnType<typeof useSessionSubscription>;
   disabled: boolean;
   desktop: boolean;
   helperText?: string | undefined;
+  /** Opt in only for Desktop Create, not the other subscription forms. */
+  cockpit?: boolean;
 }): React.JSX.Element {
   const selectedId = state.value;
   const namedOnly = namedOnlyProvider(state.data, state.provider);
@@ -36,7 +41,8 @@ export function SessionSubscription({
       : "Loading subscriptions…";
   return (
     <Stack spacing={0.5} data-session-subscription>
-      <TextField
+      <CockpitTextField
+        cockpit={cockpit}
         select
         fullWidth
         size={desktop ? "small" : "medium"}
@@ -81,12 +87,17 @@ export function SessionSubscription({
             </Stack>
           </MenuItem>
         ))}
-      </TextField>
-      {state.error && (
-        <Button onClick={state.retry} disabled={disabled}>
-          Retry
-        </Button>
-      )}
+      </CockpitTextField>
+      {state.error &&
+        (cockpit ? (
+          <Action variant="ghost" onClick={state.retry} disabled={disabled}>
+            Retry
+          </Action>
+        ) : (
+          <Button onClick={state.retry} disabled={disabled}>
+            Retry
+          </Button>
+        ))}
     </Stack>
   );
 }

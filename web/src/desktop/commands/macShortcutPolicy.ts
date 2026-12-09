@@ -16,6 +16,8 @@ const SEMANTIC_MAC_SHORTCUTS = new Map<string, ReadonlySet<string>>([
   ["mod+k", new Set(["workspace.prefix"])],
   // Reloading into the ready new version is the app's Reload itself.
   ["mod+r", new Set(["update.reload"])],
+  // The active Undo notice is the native Undo semantic outside text editors.
+  ["mod+z", new Set(["undo.notice"])],
 ]);
 
 const RESERVED_MAC_SHORTCUTS = new Map<string, string>([

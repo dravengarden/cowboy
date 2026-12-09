@@ -9,6 +9,7 @@ import {
   transcriptShown,
 } from "../review/conversationViewCommands";
 import { openUndoHistory } from "../../UndoHistorySheet";
+import { undoNoticeYieldsToFocus } from "../../documents/DocumentNotifications";
 import { legacyJumplistCommands } from "../stage/legacyJumplistCommands";
 import type { DesktopRecentItem } from "../sessionVisits";
 import { preferredDesktopSplitter, visibleDesktopSplitterIds } from "../desktopSplitterKeyboard";
@@ -105,6 +106,27 @@ function clickFocusedItemAction(action: "default" | "edit"): void {
     ?.click();
 }
 
+function availableUndoNoticeButton(): HTMLButtonElement | null {
+  if (undoNoticeYieldsToFocus(globalThis.document?.activeElement)) return null;
+  return (
+    globalThis.document?.querySelector<HTMLButtonElement>(
+      "[data-desktop-undo-notice] button:not(:disabled)",
+    ) ?? null
+  );
+}
+
+/** Native Undo has a workspace meaning only for the visible, actionable
+ * Undo offer. The router still yields to editors, IME and exclusive layers. */
+export const undoNoticeCommand: DesktopCommand = {
+  id: "undo.notice",
+  title: "Undo latest change",
+  description: "Undo the active notification when focus is outside an editor",
+  group: "Session",
+  shortcut: DESKTOP_SHORTCUTS.undoNotice,
+  when: () => availableUndoNoticeButton() !== null,
+  run: () => availableUndoNoticeButton()?.click(),
+};
+
 function discoveryCommands(live: MutableRefObject<CommandHostState>): DesktopCommand[] {
   return [
     {
@@ -179,6 +201,7 @@ function discoveryCommands(live: MutableRefObject<CommandHostState>): DesktopCom
       when: () => !!live.current.onOpenRecent,
       run: () => live.current.openRecentDialog(),
     },
+    undoNoticeCommand,
     {
       id: "undo.history",
       title: "Undo history…",

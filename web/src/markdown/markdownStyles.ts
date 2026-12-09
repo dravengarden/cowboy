@@ -3,6 +3,7 @@ import { glyphSize } from "../surface/desktopSize";
 import { CSS_TOKENS as colors, cssTint, tokenVar } from "../ui/themes/variables";
 import {
   UI_FONT_FAMILY,
+  UI_RADIUS,
   UI_TYPE_STEPS,
   UI_WEIGHT,
   uiSize,
@@ -39,7 +40,7 @@ export const MARKDOWN_BASE_SX = {
   "& [data-md-inline-code='true']": {
     px: "0.4em",
     py: "0.06em",
-    borderRadius: "5px",
+    borderRadius: `${UI_RADIUS.inset}px`,
     fontSize: MARKDOWN_CODE_FONT_SIZE,
     fontFamily: UI_FONT_FAMILY.mono,
     wordBreak: "break-word",
@@ -77,6 +78,27 @@ export const MARKDOWN_SURFACE_SX = (_theme: Theme) => ({
   },
 });
 
+/**
+ * Markdown inside the sent user bubble. The bubble is already a tinted
+ * card, so nested code and quotes must not draw a second bordered accent
+ * box inside it: inline code is a borderless neutral ink wash in full
+ * primary ink, and a quote is a quieter wash of the same ink (never a side
+ * stripe, L9). Both are translucent `text.primary`, so they read the same
+ * on every theme's bubble tint, Dark or Light.
+ */
+export const USER_BUBBLE_MARKDOWN_SX = {
+  "& [data-md-inline-code='true']": {
+    bgcolor: `color-mix(in oklch, ${tokenVar("text.primary")} 8%, transparent)`,
+    border: "none",
+    color: tokenVar("text.primary"),
+  },
+  "& [data-md-quote='true']": {
+    bgcolor: `color-mix(in oklch, ${tokenVar("text.primary")} 5%, transparent)`,
+    border: "none",
+    color: tokenVar("text.secondary"),
+  },
+} as const;
+
 export const MARKDOWN_INVERT_SX = {
   ...MARKDOWN_BASE_SX,
   "& [data-md-inline-code='true']": {
@@ -104,3 +126,21 @@ export const MARKDOWN_INVERT_SX = {
 /// Default export so `React.lazy(() => import('./MarkdownImpl'))` works.
 /// Don't import this directly — go through `./Markdown` which provides a
 /// Suspense fallback so the heavy syntax-highlighter chunk loads on demand.
+
+/** The copy control is a sibling of the scroller, never inside its viewport. */
+export const CODE_TRAILING_SLOT_SX = {
+  display: "flex",
+  alignItems: "center",
+  minWidth: 0,
+  gap: 0.5,
+  pr: 0.75,
+  bgcolor: colors.editor.background,
+  borderRadius: `${UI_RADIUS.control}px`,
+  "& pre": { flex: "1 1 auto", minWidth: 0 },
+} as const;
+
+export const CODE_COPY_SURFACE_SX = {
+  borderRadius: `${UI_RADIUS.inset}px`,
+  bgcolor: colors.surface.elevated,
+  flexShrink: 0,
+} as const;

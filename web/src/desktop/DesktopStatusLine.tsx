@@ -20,8 +20,15 @@ import {
   useHeldDeliveries,
   useSyncStatus,
 } from "./useDesktopStoreControllers";
-import { attentionCount, syncStatusDetail, syncStatusLabel, withHeld } from "../syncStatus";
+import {
+  type HeldSession,
+  syncStatusDetail,
+  syncStatusLabel,
+  type SyncStatus,
+  withHeld,
+} from "../syncStatus";
 import { shellSyncTone } from "./shell/resilienceModel";
+import { HeldMessagesStatus } from "./HeldMessagesPopover";
 import { useVimMode } from "../vimModeStore";
 import { useVimSetting } from "../vimSetting";
 // The single status-line / toolbar prompt-buffer status updates live.
@@ -53,9 +60,6 @@ export interface RegionHint {
   priority?: "high";
   claimHint?: boolean;
 }
-
-// Desktop keeps the segment informational; only Mobile offers "Hide reminder".
-const NO_ACKNOWLEDGED: ReadonlySet<string> = new Set();
 
 // Single-Home Shortcut Hint contract (docs/design-system-spec.md §3.2):
 // Only pure keyboard motions and verbs with no visible button keycap belong in
@@ -473,22 +477,50 @@ export function statusImeBadge(ime: ReturnType<typeof useImeStatus>) {
     : null;
 }
 
+export function statusLineSyncReading(
+  rawSync: SyncStatus,
+  held: readonly HeldSession[],
+  sessionId: string | undefined,
+  now: number,
+) {
+  // Held rows of this pane's session already show their failure in place;
+  // only other sessions belong in the independent attention popup.
+  const heldSessions = held.filter((session) => session.id !== sessionId && session.ids.length > 0);
+  const sync = withHeld(rawSync, 0);
+  return {
+    heldSessions,
+    syncLabel: syncStatusLabel(sync, now) ?? "LIVE",
+    syncPhase: sync.phase,
+    syncColor: `${shellSyncTone(sync.phase)}.main`,
+    syncTooltip: syncStatusDetail(sync, now),
+    syncLive: sync.phase === "live",
+    fenced: sync.phase === "fenced",
+  };
+}
+
 function useStatusLineSync(sessionId: string | undefined) {
   const rawSync = useSyncStatus();
   const held = useHeldDeliveries();
-  // Held rows of this pane's session already show their failure in place;
-  // the segment points only at the ones the user is not looking at.
-  const sync = withHeld(rawSync, attentionCount(held.sessions, sessionId ?? "", NO_ACKNOWLEDGED));
-  const syncLive = sync.phase === "live" && sync.outbox.held === 0;
-  const [now, setNow] = useState(() => Date.now());
+  const [, tick] = useState(0);
+  const syncLive = rawSync.phase === "live";
   useEffect(() => {
     if (syncLive) return undefined;
-    const timer = globalThis.setInterval(() => setNow(Date.now()), 1000);
+    const timer = globalThis.setInterval(() => tick((value) => value + 1), 1000);
     return () => globalThis.clearInterval(timer);
   }, [syncLive]);
-  const syncLabel = syncStatusLabel(sync, now) ?? "LIVE";
-  const syncTone = shellSyncTone(sync.phase);
-  return { rawSync, sync, syncLive, now, syncLabel, syncTone };
+  const { heldSessions, ...reading } = statusLineSyncReading(
+    rawSync,
+    held.sessions,
+    sessionId,
+    Date.now(),
+  );
+  return {
+    ...reading,
+    onRetrySync: syncLive || reading.fenced ? undefined : retrySyncNow,
+    onReload: () => globalThis.location.reload(),
+    heldMessages:
+      heldSessions.length > 0 ? <HeldMessagesStatus sessions={heldSessions} /> : undefined,
+  };
 }
 function statusLineMode(
   workspace: ReturnType<typeof useDesktopWorkspace>,
@@ -541,7 +573,7 @@ export const DesktopStatusLine = memo(function DesktopStatusLine({
   const macro = useVimMacroRecording();
   const workView = useDesktopWorkViewState();
   const projection = useExploreSessionState(sessionId ?? "").projection;
-  const { rawSync, sync, syncLive, now, syncLabel, syncTone } = useStatusLineSync(sessionId);
+  const syncReading = useStatusLineSync(sessionId);
   const { promptEditorContext, resizingLayout, workspaceCommandMode, effectiveMode } =
     statusLineMode(workspace, vimEnabled, vimMode);
   const transcriptVim =
@@ -587,14 +619,14 @@ export const DesktopStatusLine = memo(function DesktopStatusLine({
   return (
     <DesktopStatusLineView
       countPrefix={
-        transcriptVim
-          ? `${transcriptVim.count || ""}${transcriptVim.pending ?? ""}`
-          : countPrefix
+        transcriptVim ? `${transcriptVim.count || ""}${transcriptVim.pending ?? ""}` : countPrefix
       }
       focusLayer={layerReading?.layer}
       modeLabel={
         layerReading?.modeLabel ??
-        (transcriptVim ? TRANSCRIPT_VIM_MODE_LABEL[transcriptVim.mode] : effectiveMode.toUpperCase())
+        (transcriptVim
+          ? TRANSCRIPT_VIM_MODE_LABEL[transcriptVim.mode]
+          : effectiveMode.toUpperCase())
       }
       modeTooltip={
         layerReading?.modeTooltip ??
@@ -620,16 +652,7 @@ export const DesktopStatusLine = memo(function DesktopStatusLine({
       onOpenUsage={() => {
         commands.execute("topbar.usage", { anyScope: true });
       }}
-      syncLabel={syncLabel}
-      syncPhase={sync.phase}
-      syncColor={
-        sync.phase === "live" && sync.outbox.held > 0 ? "warning.main" : `${syncTone}.main`
-      }
-      syncTooltip={syncStatusDetail(sync, now)}
-      syncLive={syncLive}
-      onRetrySync={rawSync.phase === "fenced" ? undefined : (): void => retrySyncNow()}
-      fenced={rawSync.phase === "fenced"}
-      onReload={() => globalThis.location.reload()}
+      {...syncReading}
       onOpenCommands={(): void => {
         commands.execute("commandPalette.open");
       }}

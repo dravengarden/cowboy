@@ -10,11 +10,12 @@ import {
 function fakeKey(
   key: string,
   code: string,
-  opts: { shiftKey?: boolean; onSink?: boolean } = {},
+  opts: { shiftKey?: boolean; onSink?: boolean; mode?: "normal" | "visual" } = {},
 ): KeyboardEvent {
   const target = {
-    matches: (sel: string) =>
-      opts.onSink === true && sel === "[data-vim-command-sink]",
+    matches: (sel: string) => opts.onSink === true && sel === "[data-vim-command-sink]",
+    getAttribute: (name: string) =>
+      opts.onSink && name === "data-vim-mode" ? (opts.mode ?? "normal") : null,
   };
   return {
     key,
@@ -124,4 +125,56 @@ test("Vim Normal [q/]q cycles send order and ZZ/ZQ saves or discards buffer", ()
   assertEquals(esc, { consumed: true });
   assertEquals(tracker.prefix, null);
   clearPromptChord(tracker);
+});
+
+test("empty-prompt k uses the active sink's real mode, not a stale buffer status", () => {
+  setVimMode("insert");
+  const tracker = createPromptChordTracker();
+  try {
+    assertEquals(
+      evaluatePromptCanvasKey({
+        event: fakeKey("Process", "KeyK", { onSink: true }),
+        tracker,
+        isNewPrompt: true,
+        isEmpty: true,
+        hasCompletionOpen: false,
+        canRecallLast: true,
+        canCycleQueue: true,
+      }),
+      { consumed: true, action: { kind: "recall-last-pending" } },
+    );
+    assertEquals(
+      evaluatePromptCanvasKey({
+        event: fakeKey("Process", "KeyK"),
+        tracker,
+        isNewPrompt: true,
+        isEmpty: true,
+        hasCompletionOpen: false,
+        canRecallLast: true,
+        canCycleQueue: true,
+      }),
+      { consumed: false },
+    );
+  } finally {
+    clearPromptChord(tracker);
+    setVimMode("normal");
+  }
+});
+
+test("Visual motions do not recall the last pending prompt", () => {
+  const tracker = createPromptChordTracker();
+  for (const code of ["KeyK", "ArrowUp"]) {
+    assertEquals(
+      evaluatePromptCanvasKey({
+        event: fakeKey("Process", code, { onSink: true, mode: "visual" }),
+        tracker,
+        isNewPrompt: true,
+        isEmpty: true,
+        hasCompletionOpen: false,
+        canRecallLast: true,
+        canCycleQueue: true,
+      }),
+      { consumed: false },
+    );
+  }
 });

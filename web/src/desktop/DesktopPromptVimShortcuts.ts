@@ -1,6 +1,4 @@
-import { desktopImeOwnsKey } from "./commands/imeShortcut";
-import { workspaceCommandKey } from "./commands/workspaceCommandKey";
-import { getVimMode } from "../vimModeStore";
+import { shortcutKey } from "./commands/imeShortcut";
 import { vimSinkAwaitsInput } from "./vim/vimSinkInput";
 
 export type PromptChordKind = "[" | "]" | "Z";
@@ -31,10 +29,7 @@ export function clearPromptChord(tracker: PromptChordTracker): void {
   tracker.prefix = null;
 }
 
-function armPromptChord(
-  tracker: PromptChordTracker,
-  prefix: PromptChordKind,
-): void {
+function armPromptChord(tracker: PromptChordTracker, prefix: PromptChordKind): void {
   clearPromptChord(tracker);
   tracker.prefix = prefix;
   tracker.timer = globalThis.setTimeout(() => {
@@ -67,22 +62,25 @@ export function evaluatePromptCanvasKey({
   canRecallLast: boolean;
   canCycleQueue: boolean;
 }): { consumed: boolean; action?: PromptVimAction } {
-  if (desktopImeOwnsKey(event)) return { consumed: false };
-  if (event.metaKey || event.ctrlKey || event.altKey) {
+  const key = shortcutKey(event);
+  if (key === null || event.metaKey || event.ctrlKey || event.altKey) {
     clearPromptChord(tracker);
     return { consumed: false };
   }
-  const target = event.target && typeof (event.target as Element).matches === "function"
-    ? (event.target as Element)
-    : null;
+  const target =
+    event.target && typeof (event.target as Element).matches === "function"
+      ? (event.target as Element)
+      : null;
   const onSink = Boolean(target?.matches("[data-vim-command-sink]"));
   const awaitsInput = typeof Element !== "undefined" && vimSinkAwaitsInput(target);
-  const inPlainNormal = onSink && getVimMode() === "normal" && !awaitsInput;
+  const inPlainNormal =
+    onSink && target?.getAttribute("data-vim-mode") === "normal" && !awaitsInput;
 
   // Empty New Prompt recall: ↑ in Insert/non-Vim, or k in plain Normal.
   if (isNewPrompt && isEmpty && !hasCompletionOpen && canRecallLast) {
-    const isRecallKey = (!event.shiftKey && event.key === "ArrowUp") ||
-      (inPlainNormal && !event.shiftKey && event.code === "KeyK");
+    const isRecallKey =
+      !event.shiftKey &&
+      (onSink ? inPlainNormal && (key === "ArrowUp" || key === "k") : event.key === "ArrowUp");
     if (isRecallKey) {
       clearPromptChord(tracker);
       return { consumed: true, action: { kind: "recall-last-pending" } };
@@ -94,11 +92,10 @@ export function evaluatePromptCanvasKey({
     return { consumed: false };
   }
 
-  const key = workspaceCommandKey(event);
   if (tracker.prefix !== null) {
     const prefix = tracker.prefix;
     clearPromptChord(tracker);
-    if (event.key === "Escape") {
+    if (key === "Escape") {
       return { consumed: true };
     }
     if (prefix === "[" && key === "q" && canCycleQueue) {

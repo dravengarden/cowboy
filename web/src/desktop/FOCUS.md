@@ -69,7 +69,11 @@ learning Matrix; a new feature only picks which ones it uses.
    Labels are scoped to one list or one modal, appear only while armed and
    are painted by `DesktopHintLayer`; there is no page-wide hint layer.
 6. **Direct chords.** Only established semantics: `Mod+Enter` send/confirm,
-   `Mod+S` save, `Mod+.` stop, `Mod+Shift+P` palette, `Mod+/` help.
+   `Mod+S` save, `Mod+Z` Undo for a live notification outside text editors,
+   `Mod+.` stop, `Mod+Shift+P` palette, `Mod+/` help. While an input,
+   Composer or Draft editor owns focus (including Vim Normal), its own Undo
+   keeps the key and the toast's cap dims. The Undo button is still clickable;
+   `␣SU` opens Undo history even after the notice expires.
 
 Components declare commands through `useDesktopCommand` (with a `sequence`
 for leader keys) and draw slots with `LeaderKeycap`/`DesktopShortcut`; they
@@ -1399,8 +1403,10 @@ and installed PWAs. Every registered command must pass both checked-in audits:
   established semantic or is a standard Vim reader motion in an exclusively
   owned context. The current browser exceptions are `Ctrl/Cmd+S` Save pending/document edits and
   Conversation `Ctrl+D/U/F/B`, window motion and the scoped
-  Input-with-Options Control motions; macOS additionally treats `Cmd+.` Stop
-  as a matching native-style semantic action. Additions require an explicit
+  Input-with-Options Control motions. `Mod+Z` is native Undo in text
+  editors; only an enabled Undo notification outside those editors claims
+  it (`undo.notice`, also admitted by the macOS audit). macOS additionally
+  treats `Cmd+.` Stop as a matching native-style semantic action. Additions require an explicit
   policy entry, tests, visible help, and an update to this section.
 - When Matrix has no command, do not swallow the event. Chrome Find, Open,
   Downloads, view-source, and other browser behavior must continue to work.
