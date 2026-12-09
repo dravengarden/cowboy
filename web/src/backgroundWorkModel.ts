@@ -1,5 +1,93 @@
+import type { RenderItem } from "./derive";
+import { callConversationId, elapsedLabel } from "./managedCalls";
+import { extractRawShellCommand, flattenShellCommandText, unwrapShellLauncher } from "./tools/shellPreview";
 import type { TaskSummary } from "./backgroundTaskSummaries";
 import { compactModelDisplayLabel } from "./modelPresentation";
+
+/** Only transcript-bearing tasks belong to the conversational stage. */
+export function taskHasConversation(task: TaskSummary): boolean {
+  if (task.watch) return Boolean(task.watch.target);
+  if (task.call) return Boolean(callConversationId(task.call));
+  if (task.unified?.kind === "command" || task.unified?.kind === "tool") return false;
+  if (task.unified?.child_session_id) return true;
+  if (
+    task.unified?.kind === "subagent" &&
+    task.unified.output_capability === "transcript" &&
+    task.subagent
+  )
+    return true;
+  return (
+    task.source === "subagent" &&
+    Boolean(task.subagent) &&
+    (!task.unified || task.unified.output_capability === "transcript")
+  );
+}
+
+export function toolOnlyTask(task: TaskSummary): boolean {
+  return !taskHasConversation(task) && task.source !== "approval";
+}
+
+export function toolOrigin(task: TaskSummary, items: readonly RenderItem[]) {
+  const row = task.unified;
+  if (!row) return undefined;
+  const matches = items.filter(
+    (item): item is Extract<RenderItem, { kind: "tool" }> =>
+      item.kind === "tool" &&
+      (item.key === String(task.anchorSeq) || row.aliases.includes(item.id)),
+  );
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+export function toolCommand(
+  task: TaskSummary,
+  origin?: ReturnType<typeof toolOrigin>,
+): string | undefined {
+  return extractRawShellCommand(origin?.rawInput) ?? task.unified?.command_preview ?? undefined;
+}
+
+export function workPreview(item: BackgroundWorkItem): string {
+  return item.kind === "command"
+    ? commandPreview(item.command ?? item.title)
+    : [
+        item.title,
+        item.command && item.command !== item.title ? commandPreview(item.command) : undefined,
+      ]
+        .filter(Boolean)
+        .join(" · ");
+}
+
+export function commandPreview(command: string): string {
+  const lines = unwrapShellLauncher(command).trim().split(/\r?\n/);
+  while (
+    lines.length > 1 &&
+    /^(?:\s*$|(?:export\s+PATH=|set\s+-[a-z]*[eu][a-z]*(?:\s+pipefail)?|cd\s+)[^;&|]*$)/u.test(
+      lines[0]!.trim(),
+    )
+  )
+    lines.shift();
+  return flattenShellCommandText(lines.join("\n"));
+}
+
+export function outputTail(text: string, count = 20): string {
+  return text.trimEnd().split(/\r?\n/).slice(-count).join("\n");
+}
+
+export function taskExit(task: TaskSummary): string | undefined {
+  const match = /\bexit(?:[ _]status|[ _]code)?\s*[:=]?\s*(-?\d+)\b/i.exec(
+    task.unified?.outcome_detail ?? "",
+  );
+  return match ? "exit " + match[1] : undefined;
+}
+
+export function backgroundCounts(items: readonly BackgroundWorkItem[], activity = 0) {
+  return {
+    running:
+      items.filter((item) => item.status === "running" || item.status === "queued").length ||
+      (items.length === 0 ? activity : 0),
+    attention: items.filter((item) => item.status === "needs_you").length,
+    failed: items.filter((item) => item.status === "failed").length,
+  };
+}
 
 export type WorkStatus = "needs_you" | "failed" | "running" | "queued" | "done" | "interrupted";
 export type WorkKind =
@@ -31,6 +119,9 @@ export interface BackgroundWorkItem {
   verdict?: string | undefined;
   findings?: number | undefined;
   diagnostic: string;
+  toolOnly?: boolean;
+  command?: string | undefined;
+  exit?: string | undefined;
   open: { kind: "session" | "call"; id: string } | { kind: "task"; key: string };
 }
 
@@ -70,6 +161,9 @@ export function backgroundWorkItem(task: TaskSummary): BackgroundWorkItem {
     key: task.key,
     kind: kindOf(task),
     title: watch?.taskId || task.title,
+    toolOnly: toolOnlyTask(task),
+    command: toolCommand(task),
+    exit: taskExit(task),
     status,
     attentionReason:
       status === "needs_you"
@@ -89,6 +183,9 @@ export function backgroundWorkItem(task: TaskSummary): BackgroundWorkItem {
       watch?.startedAt ?? unified?.started_at_ms ?? call?.started_at_ms ?? call?.created_at_ms,
     finishedAtMs:
       unified?.ended_at_ms ??
+      (unified && ["done", "failed", "stopped", "expired", "interrupted"].includes(unified.status)
+        ? unified.updated_at_ms
+        : undefined) ??
       call?.finished_at_ms ??
       (call && ["completed", "failed", "cancelled"].includes(call.state)
         ? call.updated_at_ms
@@ -145,6 +242,7 @@ export function workTime(item: BackgroundWorkItem, now: number): string {
     (["done", "failed", "interrupted"].includes(item.status) && item.finishedAtMs === undefined)
   )
     return "";
+  if (item.toolOnly) return elapsedLabel(item.startedAtMs, item.finishedAtMs ?? now);
   const minutes = Math.max(0, Math.floor(((item.finishedAtMs ?? now) - item.startedAtMs) / 60_000));
   if (minutes >= 1440) return Math.floor(minutes / 1440) + "d";
   if (minutes >= 60) return Math.floor(minutes / 60) + "h";

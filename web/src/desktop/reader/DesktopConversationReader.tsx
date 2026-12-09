@@ -1,3 +1,4 @@
+import { BackgroundWorkChip } from "./BackgroundWorkChip";
 import {
   ArrowDownwardOutlined,
   AutoStoriesOutlined,
@@ -746,6 +747,7 @@ export function FollowBar({
             onClick={onClick}
           />
           <LifecycleControls lifecycle={lifecycle} inScope={inScope} />
+          <BackgroundWorkChip />
         </KeyLayerGate>
       </PaneControlDock>
     </Box>

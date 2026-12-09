@@ -1,20 +1,29 @@
 import { useEffect, useState } from "react";
 import { readSessionTaskOutput } from "../api/sessionTasks";
 import { send } from "../store";
+import { createOutputPublisher } from "./outputPresentation";
 
 const MAX_TEXT = 256 * 1024;
 
-export function useTaskOutput(sessionId: string, taskId: string, active: boolean) {
+export function useTaskOutput(sessionId: string, taskId: string, active: boolean, enabled = true, interval = 0) {
   const [state, setState] = useState<{text: string; error: string | null; loaded: boolean}>({
     text: "", error: null, loaded: false,
   });
   useEffect(() => {
+    if (!enabled) return;
     const lifetime = new AbortController();
     let offset = 0;
     let pending = false;
     let desired = 0;
     let reset = false;
-    setState({text: "", error: null, loaded: false});
+    const initial = {text: "", error: null as string | null, loaded: false};
+    setState(initial);
+    const publisher = createOutputPublisher(initial, setState, interval, {
+      start: (callback, delay) => setTimeout(callback, delay),
+      cancel: (timer) => clearTimeout(timer),
+    });
+    const update = publisher.update;
+    lifetime.signal.addEventListener("abort", publisher.close, {once: true});
 
     const pull = (): void => {
       if (pending || lifetime.signal.aborted) return;
@@ -28,7 +37,7 @@ export function useTaskOutput(sessionId: string, taskId: string, active: boolean
         offset = page.next_offset;
         desired = Math.max(desired, page.total_bytes);
         if (page.output_evicted || offset <= previousOffset) desired = offset;
-        setState((previous) => ({
+        update((previous) => ({
           text: ((replaced || page.output_evicted ? "" : previous.text) + page.output).slice(-MAX_TEXT),
           error: null,
           loaded: true,
@@ -36,7 +45,7 @@ export function useTaskOutput(sessionId: string, taskId: string, active: boolean
       }).catch((error: unknown) => {
         if (lifetime.signal.aborted) return;
         desired = offset;
-        setState((previous) => ({
+        update((previous) => ({
           ...previous, error: error instanceof Error ? error.message : "Task output unavailable",
         }));
       }).finally(() => {
@@ -66,6 +75,6 @@ export function useTaskOutput(sessionId: string, taskId: string, active: boolean
       globalThis.clearInterval(timer);
       globalThis.removeEventListener("cowboy:session-task-output-available", onProgress);
     };
-  }, [sessionId, taskId, active]);
+  }, [sessionId, taskId, active, enabled, interval]);
   return state;
 }

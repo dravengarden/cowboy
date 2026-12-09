@@ -1,3 +1,4 @@
+import { toolOnlyTask } from "../../backgroundWorkModel";
 import {
   AddRounded,
   CodeOutlined,
@@ -283,10 +284,15 @@ export function WorkTabStripContent({ pane, width, stripRef }: {
   const tabs = pane.tabs.filter(
     (tab) => tab.id !== MAIN_TAB && !tab.id.startsWith(AGENT_TAB_PREFIX),
   );
+  const agents = useAgentsGroup();
+  const isToolTab = (tab: WorkPaneTab) => {
+    const task = tab.surface.kind === "tasks" && tab.surface.sessionId === agents.parentId ? agents.background.byKey.get(tab.surface.itemId) : undefined;
+    return !!task && toolOnlyTask(task);
+  };
   const pinned = stage.state.slots.flatMap((slot) =>
-    slot.tabs.filter((tab) => tab.id.startsWith(PINNED_AGENT_PREFIX)),
+    slot.tabs.filter((tab) => tab.id.startsWith(PINNED_AGENT_PREFIX) && !isToolTab(tab)),
   );
-  const unique = [...new Map([...tabs, ...pinned].map((tab) => [tab.id, tab])).values()];
+  const unique = [...new Map([...tabs.filter(tab => !isToolTab(tab)), ...pinned].map((tab) => [tab.id, tab])).values()];
   const pinnedKeys = new Set(pinned.map((tab) => tab.id.slice(PINNED_AGENT_PREFIX.length)));
   const tabFloor = unique.length > 1 ? 194 : unique.length ? 132 : 0;
   const compact = width - tabFloor < 520;

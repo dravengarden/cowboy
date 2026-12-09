@@ -1,3 +1,5 @@
+import { revealBackgroundWork } from "../../backgroundWorkNavigation";
+import { openBackgroundTask } from "../../backgroundTaskInspectorState";
 import { focusedSubagentStop, SUBAGENT_STOP_KEY } from "../../subagents";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useDesktopCommandActions, type DesktopCommand } from "../commands/DesktopCommandProvider";
@@ -214,6 +216,12 @@ function tilingCommands(live: Live): DesktopCommand[] {
   });
 }
 
+function revealStageBackgroundWork(stage: Live["current"]["stage"]): void {
+  const id = stage.focusedTab?.surface.sessionId ?? stage.root?.id;
+  const pane = document.querySelector(`[data-desktop-stage-pane="${CSS.escape(String(stage.state.focusedPaneId))}"]`);
+  if (id && !revealBackgroundWork(id, pane ?? document)) openBackgroundTask(id, null, "command");
+}
+
 function buildCockpitCommands(
   live: Live,
   host: React.MutableRefObject<CommandHostState>,
@@ -325,9 +333,9 @@ function buildCockpitCommands(
     ),
     leaderCommand(
       "prompt.focusCalls",
-      "Open Agents",
+      "Reveal Background Work",
       DESKTOP_WORKSPACE_KEYS.focusCalls,
-      () => s().setAgentsPane(s().state.focusedPaneId),
+      () => revealStageBackgroundWork(s()),
       session,
     ),
     leaderCommand(

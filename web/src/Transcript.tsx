@@ -1,3 +1,4 @@
+import { BackgroundWorkOverlay } from "./BackgroundTasksBar";
 // Paged transcript. One row per canonical `RenderItem`; every row remains in
 // normal layout so native scroll anchoring can track streamed markdown / code
 // blocks / images as they grow.
@@ -314,7 +315,7 @@ export function Transcript({
     <TranscriptFrame
       desktopNavigation={desktopNavigation}
       topInset={topInset}
-      viewportOverlay={viewportOverlay}
+      viewportOverlay={viewportOverlay && <BackgroundWorkOverlay sessionId={sessionId} tasks={pres.background.tasks} activity={pres.background.backgroundActivity}>{viewportOverlay}</BackgroundWorkOverlay>}
       footer={
         statusBar &&
         emptyPresentation?.kind !== "blocked" &&

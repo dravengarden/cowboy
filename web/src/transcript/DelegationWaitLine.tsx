@@ -35,6 +35,7 @@ export function BackgroundWorkDock({
       sessionId={sessionId}
       desktop={desktop}
       tasks={background.tasks}
+      transcriptItems={background.items}
       backgroundActivity={background.backgroundActivity}
       containerRef={container}
       hasInputs={inputs.length > 0}

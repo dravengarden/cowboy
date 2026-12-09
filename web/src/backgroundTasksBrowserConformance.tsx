@@ -1,3 +1,11 @@
+import { commitSessions } from "./store/workspace";
+import { rt, flushNotify } from "./store/state";
+import { observedRow, observedSnapshot } from "./tasks/observedTaskFixture.test-support";
+import { EMPTY_TRANSCRIPT } from "./observedTranscript";
+import { BackgroundWorkOverlay } from "./BackgroundTasksBar";
+import { BackgroundWorkChip } from "./desktop/reader/BackgroundWorkChip";
+import { PaneControlDock } from "./ui/workbench/PaneControlDock";
+import { TaskResultReader } from "./tasks/TaskResultReader";
 /** Background tasks (docs/background-tasks.md §7) in a real browser: compact
  *  rows, the inspector (Desktop Dialog / Mobile cover Sheet), the one-line
  *  bar, keyboard and focus, Mobile Back navigation and deep links, Stop
@@ -1231,4 +1239,74 @@ export function renderBackgroundTasksPreview(desktop: boolean, open: string | nu
       </BrowserProductTheme>
     </SurfaceContext.Provider>,
   );
+}
+
+/** Isolated T10 visual/interaction fixture: the real dock, overlay chip and
+ * task reader share the same observed/stream-offset projection. */
+export function mountBackgroundToolPreview() {
+  const native = observedRow({
+    task_id: "native-command",
+    title: "Background Bash",
+    task_kind: "command",
+    command_preview: "export PATH=/bin:$PATH\nset -euo pipefail\ncd /work\nmake test\necho done",
+    started_at_ms: Date.now() - 75_000,
+  });
+  const command = observedRow({
+    task_id: "remote-command", kind: "command", source: "target_bg_command",
+    title: "Remote Bash", task_kind: "command", command_preview: "nix build",
+    started_at_ms: Date.now() - 25_000, output_capability: "stream_offset",
+    stop_capability: "supported",
+  });
+  let text = Array.from({length: 28}, (_, i) => "Building dependency " + (i + 1)).join("\n") + "\n";
+  let zero = false;
+  let detail = false;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = ((input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes("/tasks/remote-command/output?")) {
+      const offset = Number(new URL(url, location.href).searchParams.get("offset") ?? 0);
+      return Promise.resolve(Response.json({output: text.slice(offset), next_offset: text.length, total_bytes: text.length, output_evicted: false}));
+    }
+    return originalFetch(input);
+  }) as typeof fetch;
+  rt.rawSessions = [{id: "s", provider: "claude", title: "Build workspace", status: "busy", cwd: "/work", machine_id: "hawk"}];
+  commitSessions();
+  flushNotify();
+  const background = backgroundOf([], []);
+  const tasks = mergeUnifiedTasks([], {...observedSnapshot(native), items: [native, command]});
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const render = () => flushSync(() => root.render(
+    <SurfaceContext.Provider value={DESKTOP}>
+      <BrowserProductTheme>
+        <CssBaseline />
+        <Box sx={{ height: "100vh", p: 2, display: "flex", gap: 2 }}>
+          <Box data-ui-conversation-reader sx={{ flex: 1, minWidth: 0, position: "relative", border: 1, borderColor: "divider" }}>
+            <Box sx={{ height: "100%", overflow: "auto", pb: 6, scrollPaddingBottom: "60px", display: "flex", flexDirection: "column-reverse", "& > *": {flexShrink: 0} }}>
+              <BackgroundTasksBarView sessionId="s" desktop tasks={zero ? [] : tasks} />
+              <Box sx={{ height: 900, p: 2, display: "flex", flexDirection: "column", justifyContent: "flex-end", gap: 2 }}><Box>Run the workspace tests and report the status.</Box><Box sx={{ color: "text.secondary" }}>I started the native build and the remote verification job. Both are running in the background.</Box></Box>
+            </Box>
+            <BackgroundWorkOverlay sessionId="s" tasks={zero ? [] : tasks} activity={0}>
+              <PaneControlDock><span data-fixture-control>−/31 M · V · T · F</span><BackgroundWorkChip /><span data-fixture-clear>clear</span></PaneControlDock>
+            </BackgroundWorkOverlay>
+          </Box>
+          {detail && <Box sx={{ flex: 1, display: "flex", minWidth: 0, border: 1, borderColor: "divider" }}>
+            <TaskResultReader sessionId="s" desktop task={tasks[0]!} background={background}
+              subagentTranscript={{transcript: EMPTY_TRANSCRIPT, loaded: true, observed: false, loadEarlier: () => {}}}
+              onAnswerApproval={() => {}} />
+          </Box>}
+        </Box>
+      </BrowserProductTheme>
+    </SurfaceContext.Provider>,
+  ));
+  render();
+  return {
+    append(line: string) {
+      text += line + "\n";
+      window.dispatchEvent(new CustomEvent("cowboy:session-task-output-available", {detail: {sessionId: "s", taskId: "remote-command", totalBytes: text.length, outputEvicted: false}}));
+    },
+    showDetail(value = true) { detail = value; render(); },
+    setZero(value: boolean) { zero = value; render(); },
+  };
 }

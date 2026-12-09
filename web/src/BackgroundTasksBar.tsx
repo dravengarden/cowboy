@@ -1,14 +1,23 @@
 import { Box, ButtonBase } from "@mui/material";
 import { ExpandLess, ExpandMore, ListAltOutlined } from "@mui/icons-material";
 import { persisted, useStore } from "@cowboy/state-store";
-import type { ReactNode, RefObject } from "react";
+import { useState, useLayoutEffect, useRef, type ReactNode, type RefObject } from "react";
 import {
   backgroundWorkItems,
+  backgroundCounts,
+  outputTail,
+  toolOrigin,
+  toolCommand,
   workNeedsClock,
   type BackgroundWorkItem,
 } from "./backgroundWorkModel";
+import type { RenderItem } from "./derive";
 import type { TaskSummary } from "./backgroundTaskSummaries";
 import { acknowledgeTask, useAcknowledgements } from "./backgroundTaskSummaries";
+import { BackgroundWorkCountsContext } from "./backgroundWorkNavigation";
+import { Sheet } from "./Sheet";
+import { BackgroundToolDetails, useBackgroundToolOutput } from "./BackgroundToolDetails";
+import { useSessionById, useSessionModelOption } from "./useSessionMetaStore";
 import { BackgroundWorkRow } from "./BackgroundWorkRow";
 import { openBackgroundTask } from "./backgroundTaskInspectorState";
 import { openDelegatedTask } from "./delegation/useDelegatedInputs";
@@ -39,10 +48,30 @@ const seenWork = persisted<string[]>("cowboy:background-work:seen", [], {
   },
 });
 
+function markWorkSeen(sessionId: string, item: BackgroundWorkItem | undefined): void {
+  if (item?.finishedAtMs === undefined) return;
+  seenWork.set([...seenWork.get(), JSON.stringify([sessionId, item.key, String(item.finishedAtMs)])].slice(-500));
+}
+
+function useBackgroundWorkCounts(sessionId: string, tasks: readonly TaskSummary[], activity: number) {
+  const acknowledged = useAcknowledgements(sessionId);
+  const seen = useStore(seenWork);
+  return backgroundCounts(backgroundWorkItems(tasks, Date.now(), (key, marker) =>
+    acknowledged(key, marker) || seen.includes(JSON.stringify([sessionId, key, marker]))), activity);
+}
+
+export function BackgroundWorkOverlay({sessionId, tasks, activity, children}: {
+  sessionId: string; tasks: readonly TaskSummary[]; activity: number; children: ReactNode;
+}) {
+  const counts = useBackgroundWorkCounts(sessionId, tasks, activity);
+  return <BackgroundWorkCountsContext.Provider value={counts}>{children}</BackgroundWorkCountsContext.Provider>;
+}
+
 export function BackgroundTasksBarView({
   sessionId,
   desktop,
   tasks,
+  transcriptItems = [],
   backgroundActivity = 0,
   now,
   onSelectSession = openDelegatedTask,
@@ -54,6 +83,7 @@ export function BackgroundTasksBarView({
   sessionId: string;
   desktop: boolean;
   tasks: readonly TaskSummary[];
+  transcriptItems?: readonly RenderItem[];
   backgroundActivity?: number;
   now?: number;
   onSelectSession?: (id: string) => void;
@@ -62,6 +92,7 @@ export function BackgroundTasksBarView({
   hasInputs?: boolean;
   containerRef?: RefObject<HTMLDivElement | null>;
 }): React.JSX.Element | null {
+  const [peekKey, setPeekKey] = useState<string | null>(null);
   const clock = usePresentationClock(
     now === undefined && tasks.some((task) => workNeedsClock(task, Date.now())),
   );
@@ -108,24 +139,21 @@ export function BackgroundTasksBarView({
       />
       {shown.map((item) => (
         <Box data-ui-row key={item.key}>
-          <BackgroundWorkRow
+          {item.toolOnly ? (
+            <DockToolRow sessionId={sessionId} task={tasks.find(task => task.key === item.key)!} item={item} desktop={desktop} now={time} transcriptItems={transcriptItems}
+              expanded={peekKey === item.key} onToggle={() => { markWorkSeen(sessionId, items.find(candidate => candidate.key === peekKey)); setPeekKey(key => key === item.key ? null : item.key); }} />
+          ) : <BackgroundWorkRow
             item={item}
             desktop={desktop}
             now={time}
             onOpen={(event) => {
               const task = tasks.find((candidate) => candidate.key === item.key);
               if (task) acknowledgeTask(sessionId, task);
-              if (item.finishedAtMs !== undefined)
-                seenWork.set(
-                  [
-                    ...seenWork.get(),
-                    JSON.stringify([sessionId, item.key, String(item.finishedAtMs)]),
-                  ].slice(-500),
-                );
+              markWorkSeen(sessionId, item);
               if (item.open.kind === "session") onSelectSession(item.open.id);
               else openBackgroundTask(sessionId, item.key, "bar", event.currentTarget);
             }}
-          />
+          />}
           {item.open.kind === "session" &&
           shown.find(
             (candidate) =>
@@ -144,6 +172,29 @@ export function BackgroundTasksBarView({
       {renderRemainingInputs?.(shown)}
     </Box>
   );
+}
+
+function DockToolRow({ sessionId, task, item, desktop, now, expanded, onToggle, transcriptItems }: {
+  sessionId: string; task: TaskSummary; item: BackgroundWorkItem; desktop: boolean; now: number; expanded: boolean; onToggle: () => void; transcriptItems: readonly RenderItem[];
+}) {
+  const session = useSessionById(sessionId);
+  const model = useSessionModelOption(sessionId);
+  const output = useBackgroundToolOutput(sessionId, task);
+  const origin = toolOrigin(task, transcriptItems);
+  const rowRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (desktop && expanded) rowRef.current?.scrollIntoView({block: "nearest"});
+  }, [desktop, expanded]);
+  return <Box ref={rowRef}>
+    <BackgroundWorkRow item={{ ...item, command: toolCommand(task, origin), provider: session?.provider, model, route: item.route === session?.machine_id ? undefined : item.route }}
+      desktop={desktop} now={now} expanded={expanded} onOpen={onToggle}
+      reserveOutput={task.unified?.output_capability === "stream_offset" && item.status === "running"}
+      lastLine={outputTail(output.text, 1)} />
+    {expanded && (desktop ? <BackgroundToolDetails sessionId={sessionId} task={task} origin={origin} output={output} peek /> :
+      <Sheet open onClose={onToggle} title={item.title} forceSheet portal detent maxHeight="min(70dvh, 520px)">
+        <BackgroundToolDetails sessionId={sessionId} task={task} origin={origin} output={output} peek onOpenInspector={onToggle} onQuoted={onToggle} />
+      </Sheet>)}
+  </Box>;
 }
 
 const WORK_COUNTS = [
@@ -270,7 +321,6 @@ function DockHeader({
                 </Box>
               }
               icon={<ListAltOutlined />}
-              shortcut="␣G"
               onClick={() => openAll()}
             />
           </Box>

@@ -295,7 +295,7 @@ function AgentsFlyout({
           )}
           {agents.rows.length === 0 && (
             <Text tone="muted" sx={{ p: uiSize(8) }}>
-              No child agents or background tasks.
+              No conversational child agents.
             </Text>
           )}
           <Stack direction="row" flexWrap="wrap" gap={uiSize(4)} sx={{ p: uiSize(5) }}>
@@ -508,7 +508,6 @@ export function AgentsSummaryTooltip({
           : []),
       ]}
       footer="Open Agents"
-      shortcut="␣G"
     />
   );
 }
@@ -576,7 +575,6 @@ export function DesktopAgentsGroup({
             appearance="ghost"
             icon={<GroupsOutlined />}
             text={foldedCount > 0 ? <AgentsFoldedBadges counts={counts} /> : undefined}
-            shortcut="␣G"
             active={active}
             dropdown={open ? "open" : true}
             onClick={() => {

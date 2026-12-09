@@ -1,3 +1,4 @@
+import { taskHasConversation } from "../../backgroundWorkModel";
 import { childRelation } from "../../sessions/sessionChildGroups";
 import { waitingBackgroundTasks } from "../../backgroundActivity";
 import { sessionCanWait } from "../attention/attentionRequests";
@@ -209,10 +210,12 @@ export function projectAgents(
   const accounted = new Set<string>();
   const rows: StageAgent[] = [];
   for (const task of tasks) {
+    if (!taskHasConversation(task)) continue;
     const watched =
       task.watch?.target ??
       (task.source !== "call" ? (task.unified?.child_session_id ?? undefined) : undefined);
     const session = watched ? bySession.get(watched) : undefined;
+    if (task.watch && !session) continue;
     if (session && managedChildParent(session) === null) {
       if (accounted.has(session.id) || session.sidebar_detached || session.id === parent) continue;
       accounted.add(session.id);
