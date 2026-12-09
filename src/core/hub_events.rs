@@ -111,6 +111,42 @@ fn estimated_session_meta_bytes(meta: &SessionMeta) -> usize {
     size
 }
 
+/// The same live phase is reported by optimistic revive, a worker's status
+/// event and its snapshot (and both TurnStarted and Status::Busy). All still
+/// participate in runtime reconciliation, but are one transcript fact.
+/// Repeated terminal statuses can carry new failure/cleanup evidence; leave
+/// those alone. A new turn after TurnEnd is a new Busy edge.
+fn repeated_live_lifecycle(log: &[Envelope], event: &Event) -> bool {
+    let Event::Lifecycle {
+        status: status @ (Status::Starting | Status::Running | Status::Busy),
+        detail,
+    } = event
+    else {
+        return false;
+    };
+    log.iter().rev().find_map(|env| match &env.event {
+        Event::Lifecycle {
+            status: previous,
+            detail: previous_detail,
+        } => Some(previous == status && previous_detail == detail),
+        Event::TurnEnd { .. } => Some(false),
+        _ => None,
+    }) == Some(true)
+}
+
+impl Session {
+    /// Clear the canonical hot tail and its in-progress echo/replay together.
+    /// No echo from the discarded context can match the next context.
+    pub(super) fn clear_transcript_tail(&mut self) {
+        self.log.clear();
+        self.history_boundary = context_rollover::HistoryBoundary::Known(None);
+        self.log_bytes = 0;
+        self.event_count = 0;
+        self.reached_start = true;
+        self.active_echo = None;
+    }
+}
+
 fn estimated_outbound_bytes(outbound: &Outbound) -> usize {
     match outbound {
         Outbound::Event { envelope } => estimated_envelope_bytes(envelope),
@@ -313,6 +349,12 @@ impl Hub {
             {
                 return false;
             }
+            // Suppress repeats before assigning a sequence or touching the
+            // active echo. In particular, a Busy snapshot between the tagged
+            // preamble and the next content block is not a new turn boundary.
+            if repeated_live_lifecycle(&s.log, &event) {
+                return false;
+            }
             let seq = s.next_seq;
             let mut subagent_ending = None;
             if let (Some(child), Event::Update { update }) = (&subagent_child, &event) {
@@ -321,7 +363,9 @@ impl Hub {
                     None => return false,
                 }
             }
-            Self::annotate_dispatched_prompt(s, &mut event, &mut cmid, from_worker);
+            if !Self::annotate_dispatched_prompt(s, &mut event, &mut cmid, from_worker) {
+                return false;
+            }
             // A permission answered on two devices at once resolves once. The
             // second answer is the same fact: the first row stays and no
             // duplicate is appended (docs/offline-first-sync.md, conflict 7).
@@ -366,34 +410,7 @@ impl Hub {
                 event,
                 cmid,
             };
-            // A send begins one turn at its first chunk, however many blocks follow.
-            if Self::is_owner_envelope_for_session(s, &envelope)
-                && !s
-                    .log
-                    .last()
-                    .is_some_and(|prev| Self::is_owner_envelope_for_session(s, prev))
-            {
-                s.owner_turn_seq = Some(seq);
-            }
-            if is_user_message_chunk(&envelope)
-                && let Some(cmid) = envelope.cmid.as_deref()
-            {
-                if let Some(dispatched) =
-                    s.dispatched_cmids.iter_mut().find(|seen| seen.cmid == cmid)
-                {
-                    // The bounded hot transcript can evict this echo before a
-                    // disconnected sender retries. Keep delivery evidence for as
-                    // long as its dispatch record still prevents re-execution.
-                    dispatched.echoed = true;
-                }
-                if s.durable_handoff_head
-                    .as_ref()
-                    .is_some_and(|(_, row)| row.cmid.as_deref() == Some(cmid))
-                {
-                    s.durable_handoff_head = None;
-                    cleared_handoff = true;
-                }
-            }
+            cleared_handoff |= Self::note_projected_prompt(s, &envelope);
             if let Some(canonical) = self.inner.history_reducer.lock().reduce(envelope.clone()) {
                 if subagent_child.is_some() {
                     subagent_anchor = Some(canonical.seq);

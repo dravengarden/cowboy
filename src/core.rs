@@ -675,8 +675,8 @@ struct Session {
     /// Single-use pending worker echoes `(origin, expected_blocks)`.
     pending_echoes: HashMap<String, (crate::prompt_origin::DeliveryOrigin, usize)>,
     pending_echo_order: VecDeque<String>,
-    /// Active contiguous `user_message_chunk` echo `(cmid, origin, remaining)`.
-    active_echo: Option<(Option<String>, crate::prompt_origin::DeliveryOrigin, usize)>,
+    /// The active, bounded dispatch echo (including its linked-context replay).
+    active_echo: Option<hub_dispatch_origin::ActiveEcho>,
     restored_last_event_at_ms: Option<i64>,
     pending_retired_dispatches: Vec<String>,
     committed_parked_cmids: VecDeque<String>,
@@ -3650,11 +3650,7 @@ impl Hub {
             };
             self.inner.restart_interrupted.lock().remove(session_id);
             session.lifecycle_epoch = session.lifecycle_epoch.wrapping_add(1);
-            session.log.clear();
-            session.history_boundary = context_rollover::HistoryBoundary::Known(None);
-            session.log_bytes = 0;
-            session.event_count = 0;
-            session.reached_start = true;
+            session.clear_transcript_tail();
             self.inner.history_reducer.lock().clear_session(session_id);
         }
         if let Some(ledger) = self.inner.background.lock().get_mut(session_id) {

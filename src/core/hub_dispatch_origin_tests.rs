@@ -831,3 +831,179 @@ async fn worker_cannot_replay_echoed_owner_cmid_or_append_excess_untagged_blocks
         Some(owner_turn_before_replay)
     );
 }
+
+#[test]
+fn linked_first_prompt_echo_budget_survives_repeated_busy_and_suppresses_native_replay() {
+    let hub = Hub::new();
+    let id = "context-destination";
+    let cmid = "context-operation";
+    hub.create_local_session(
+        id.into(),
+        "claude-code".into(),
+        "/tmp".into(),
+        id.into(),
+        SessionOrigin::Web,
+        false,
+    );
+    let root = tempfile::tempdir().unwrap();
+    hub.set_artifacts(crate::artifacts::ArtifactStore::new(root.path().into()).unwrap());
+    let blocks = vec![
+        json!({"type":"text","text":"<system-reminder>\nLinked Matrix sessions: []\nDigest\n</system-reminder>"}),
+        json!({"type":"image","mimeType":"image/png","data":base64::Engine::encode(&base64::engine::general_purpose::STANDARD, vec![1_u8; 40_000])}),
+        json!({"type":"text","text":"first"}),
+        json!({"type":"image","mimeType":"image/png","data":base64::Engine::encode(&base64::engine::general_purpose::STANDARD, vec![2_u8; 40_000])}),
+        json!({"type":"text","text":"second"}),
+    ];
+    hub.record_prompt_dispatch(
+        id,
+        cmid.into(),
+        DeliveryOrigin::Owner,
+        DeliveryOrigin::Owner,
+        100,
+    );
+    hub.set_pending_echo_blocks(id, cmid, blocks.len());
+    assert!(hub.store_prompt_images(&blocks));
+    let digests: Vec<_> = blocks
+        .iter()
+        .filter_map(|b| crate::artifacts::large_image_digest(b.get("data")?.as_str()?))
+        .collect();
+    let update =
+        |block: &serde_json::Value| json!({"sessionUpdate":"user_message_chunk","content":block});
+    for status in [Status::Starting, Status::Running, Status::Busy] {
+        hub.set_status(id, status, None);
+        hub.project_streamed_runtime_status(id, status, None);
+    }
+    for (index, block) in blocks.iter().enumerate() {
+        let mut echo = update(block);
+        crate::artifacts::reference_echoed_image(&mut echo, &digests);
+        hub.push_tagged_from_worker(
+            id,
+            Event::Update { update: echo },
+            (index == 0).then(|| cmid.into()),
+        );
+        // The split runtime may project an unchanged Busy snapshot between
+        // the tagged digest and the authored image/text blocks.
+        hub.project_runtime_status(id, Status::Busy, None);
+    }
+    hub.push_tagged_from_worker(
+        id,
+        Event::Update {
+            update: json!({"sessionUpdate":"available_commands_update","availableCommands":[]}),
+        },
+        None,
+    );
+    // Previously retained workers replayed the native message (including the
+    // digest marked agent/runtime) because their expected head was the digest.
+    for block in &blocks {
+        let mut replay = update(block);
+        replay["messageId"] = json!("native-first-prompt");
+        crate::prompt_origin::annotate_inbound_user_prompt(&mut replay, "claude-code");
+        hub.push_tagged_from_worker(id, Event::Update { update: replay }, None);
+    }
+    let (log, _) = hub.snapshot(id).unwrap();
+    let statuses: Vec<_> = log
+        .iter()
+        .filter_map(|entry| match entry.event {
+            Event::Lifecycle { status, .. } => Some(status),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(statuses, [Status::Starting, Status::Running, Status::Busy]);
+    let chunks: Vec<_> = log
+        .iter()
+        .filter(|entry| is_user_message_chunk(entry))
+        .collect();
+    assert_eq!(chunks.len(), blocks.len(), "only one recorded prompt");
+    assert_eq!(chunks[0].cmid.as_deref(), Some(cmid));
+    assert!(chunks[1..].iter().all(|entry| entry.cmid.is_none()));
+    assert!(chunks.iter().all(|entry| {
+        Hub::is_owner_envelope_for_session(&hub.inner.sessions.lock()[id], entry)
+    }));
+    assert_eq!(
+        hub.newest_owner_turn_in_retained_log(id)
+            .unwrap()
+            .newest_match,
+        Some(chunks[0].seq),
+    );
+    for index in [1, 3] {
+        let Event::Update { update } = &chunks[index].event else {
+            panic!("image update")
+        };
+        assert!(
+            update["content"]["url"]
+                .as_str()
+                .unwrap()
+                .starts_with("/api/artifacts/")
+        );
+        assert!(update.get("autoResumed").is_none());
+    }
+    // The native duplicate spent only its own replay budget. Neither a
+    // historical cmid nor an excess identical untagged block can be owner.
+    for tag in [None, Some(cmid.into())] {
+        hub.push_tagged_from_worker(
+            id,
+            Event::Update {
+                update: update(&blocks[1]),
+            },
+            tag,
+        );
+    }
+    let (log, _) = hub.snapshot(id).unwrap();
+    let excess: Vec<_> = log
+        .iter()
+        .filter(|entry| is_user_message_chunk(entry))
+        .skip(blocks.len())
+        .collect();
+    assert_eq!(excess.len(), 2);
+    for entry in excess {
+        assert!(entry.cmid.is_none());
+        let Event::Update { update } = &entry.event else {
+            panic!("worker update")
+        };
+        assert_eq!(update["promptOrigin"]["source"], "unverified_worker");
+    }
+}
+
+#[test]
+fn a_new_turn_or_cleared_history_cannot_inherit_a_linked_echo_budget() {
+    for clear in [false, true] {
+        let (hub, _) = hub_session("boundary");
+        let id = "boundary";
+        let cmid = "context-boundary";
+        hub.record_prompt_dispatch(
+            id,
+            cmid.into(),
+            DeliveryOrigin::Owner,
+            DeliveryOrigin::Owner,
+            1,
+        );
+        hub.set_pending_echo_blocks(id, cmid, 2);
+        hub.set_status(id, Status::Busy, None);
+        hub.note_turn_started(id, "original");
+        let preamble = json!({
+            "sessionUpdate":"user_message_chunk",
+            "content":{"type":"text","text":"<system-reminder>\nLinked Matrix sessions: []\n</system-reminder>"}
+        });
+        let body = json!({"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"original ask"}});
+        hub.push_tagged_from_worker(id, Event::Update { update: preamble }, Some(cmid.into()));
+        if clear {
+            hub.push_tagged_from_worker(
+                id,
+                Event::Update {
+                    update: body.clone(),
+                },
+                None,
+            );
+            hub.clear_transcript(id);
+        } else {
+            // Same projected Busy, but a different actual turn.
+            hub.note_turn_started(id, "replacement");
+        }
+        hub.push_tagged_from_worker(id, Event::Update { update: body }, None);
+        let chunks = user_chunks(&hub, id);
+        assert_eq!(
+            chunks.last().unwrap().1["promptOrigin"]["source"],
+            "unverified_worker"
+        );
+    }
+}

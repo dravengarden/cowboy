@@ -280,24 +280,90 @@ pub fn user_content_equiv(left: &Value, right: &Value) -> bool {
     }
 }
 
+/// A context carrier transports its generated digest as a separate leading
+/// block. Some agents echo it (classified as agent/runtime); others omit it.
+/// It must not obstruct matching the following authored blocks.
+pub fn is_linked_session_preamble(block: &Value) -> bool {
+    block.get("type").and_then(Value::as_str) == Some("text")
+        && block
+            .get("text")
+            .and_then(Value::as_str)
+            .is_some_and(|text| {
+                (text.starts_with("<system-reminder>\nLinked Matrix sessions: ")
+                    || text.starts_with("<system-reminder>\nLinked Cowboy sessions: "))
+                    && text.ends_with("</system-reminder>")
+            })
+}
+
 /// Drop an inbound `user_message_chunk` that replays a prompt Cowboy already
-/// echoed. Runtime injections are stamped with `promptOrigin` first and stay.
+/// echoed. Unrelated runtime injections stay, even amid a prompt replay.
 /// Returns true when `remaining` consumed the matching echoed block.
 pub fn take_matching_inbound_prompt_echo(update: &Value, remaining: &mut Vec<Value>) -> bool {
+    take_matching_prompt_echo(update, remaining, user_content_equiv)
+}
+
+/// The Controller compares already externalized blocks. Unlike the ACP
+/// client's data-vs-URL normalization, it must not equate different images
+/// just because both are images. Used only for the current, verified echo of
+/// a context carrier (including workers predating the ACP-side fix).
+pub fn take_matching_projected_prompt_echo(update: &Value, remaining: &mut Vec<Value>) -> bool {
+    take_matching_prompt_echo(update, remaining, |left, right| {
+        if left.get("type").and_then(Value::as_str) == Some("image")
+            && right.get("type").and_then(Value::as_str) == Some("image")
+        {
+            let (left_data, left_url) = image_payload(left);
+            let (right_data, right_url) = image_payload(right);
+            return if left_data.is_some() && right_data.is_some() {
+                left_data == right_data
+            } else {
+                left_url.is_some() && left_url == right_url
+            };
+        }
+        user_content_equiv(left, right)
+    })
+}
+
+fn take_matching_prompt_echo(
+    update: &Value,
+    remaining: &mut Vec<Value>,
+    equivalent: impl Fn(&Value, &Value) -> bool,
+) -> bool {
     if update.get("sessionUpdate").and_then(Value::as_str) != Some("user_message_chunk") {
-        return false;
-    }
-    if update.get("promptOrigin").is_some() {
         return false;
     }
     let Some(content) = update.get("content") else {
         return false;
     };
-    if remaining
-        .first()
-        .is_some_and(|expected| user_content_equiv(expected, content))
+    // The runtime annotation comes *before* replay matching. An annotated
+    // digest identical to an outstanding generated block is still our echo,
+    // not a second runtime injection. Never consume unrelated stamped chunks.
+    let is_preamble = is_linked_session_preamble(content);
+    if update.get("promptOrigin").is_some()
+        && !(is_preamble
+            && update
+                .pointer("/promptOrigin/actor")
+                .and_then(Value::as_str)
+                == Some("agent")
+            && update
+                .pointer("/promptOrigin/source")
+                .and_then(Value::as_str)
+                == Some("runtime"))
     {
-        remaining.remove(0);
+        return false;
+    }
+    let skipped = if is_preamble {
+        0
+    } else {
+        remaining
+            .iter()
+            .take_while(|block| is_linked_session_preamble(block))
+            .count()
+    };
+    if remaining
+        .get(skipped)
+        .is_some_and(|expected| equivalent(expected, content))
+    {
+        remaining.drain(..=skipped);
         return true;
     }
     false
@@ -734,6 +800,84 @@ mod tests {
         annotate_inbound_user_prompt(&mut update, "grok");
         assert!(!take_matching_inbound_prompt_echo(&update, &mut remaining));
         assert_eq!(remaining.len(), 1);
+    }
+
+    #[test]
+    fn context_carrier_replay_matches_with_or_without_the_generated_digest() {
+        let digest = serde_json::json!({
+            "type": "text",
+            "text": "<system-reminder>\nLinked Matrix sessions: []\nRead the source digest.\n</system-reminder>"
+        });
+        let owner_blocks = [
+            serde_json::json!({"type": "image", "mimeType": "image/jpeg", "data": "AQID"}),
+            serde_json::json!({"type": "text", "text": "first screenshot"}),
+            serde_json::json!({"type": "image", "mimeType": "image/png", "data": "BAUG"}),
+            serde_json::json!({"type": "text", "text": "second screenshot"}),
+        ];
+        let echo = |block: &Value| {
+            let mut update = serde_json::json!({
+                "sessionUpdate": "user_message_chunk",
+                "messageId": "native-message",
+                "content": block
+            });
+            annotate_inbound_user_prompt(&mut update, "claude-code");
+            update
+        };
+        for echoes_digest in [true, false] {
+            let mut remaining = vec![digest.clone()];
+            remaining.extend(owner_blocks.iter().cloned());
+            // A different runtime reminder cannot spend the carrier's first
+            // slot or its image/text slots.
+            let unrelated = echo(&serde_json::json!({
+                "type": "text", "text": "<system-reminder>other runtime notice</system-reminder>"
+            }));
+            assert!(!take_matching_inbound_prompt_echo(
+                &unrelated,
+                &mut remaining
+            ));
+            assert_eq!(remaining.len(), 5);
+            if echoes_digest {
+                let replay = echo(&digest);
+                assert_eq!(replay["promptOrigin"]["source"], "runtime");
+                assert!(take_matching_inbound_prompt_echo(&replay, &mut remaining));
+                assert_eq!(remaining.len(), owner_blocks.len());
+            }
+            for block in &owner_blocks {
+                assert!(take_matching_inbound_prompt_echo(
+                    &echo(block),
+                    &mut remaining
+                ));
+            }
+            assert!(remaining.is_empty());
+            // Exhausted authorization cannot hide a subsequent user chunk.
+            assert!(!take_matching_inbound_prompt_echo(
+                &echo(&owner_blocks[0]),
+                &mut remaining
+            ));
+        }
+    }
+
+    #[test]
+    fn projected_context_replay_requires_the_exact_artifact() {
+        let mut remaining = vec![
+            serde_json::json!({"type": "text", "text": "<system-reminder>\nLinked Matrix sessions: []\n</system-reminder>"}),
+            serde_json::json!({"type": "image", "url": "/api/artifacts/one.png"}),
+        ];
+        let different = serde_json::json!({
+            "sessionUpdate": "user_message_chunk",
+            "content": {"type": "image", "url": "/api/artifacts/two.png"}
+        });
+        assert!(!take_matching_projected_prompt_echo(
+            &different,
+            &mut remaining
+        ));
+        assert_eq!(remaining.len(), 2);
+        let exact = serde_json::json!({
+            "sessionUpdate": "user_message_chunk",
+            "content": {"type": "image", "url": "/api/artifacts/one.png"}
+        });
+        assert!(take_matching_projected_prompt_echo(&exact, &mut remaining));
+        assert!(remaining.is_empty());
     }
 
     #[test]
