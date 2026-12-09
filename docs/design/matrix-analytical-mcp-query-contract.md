@@ -1,12 +1,30 @@
 # Matrix Analytical MCP Query Contract — Balancing Expressiveness and Agent Safety
 
-- **Status**: Draft (Revision 1 — ready for Opus Max design review)
-- **Scope**: Shared analytical query primitives (`TimeRangeQuery`, comma-separated typed multi-filters, echoed `resolved_query`, fixed self-correcting errors), upgrades to `diagnostics.observability_overview` & `diagnostics.ui_anomalies` (`/matrix:perf`), alignment for `diagnostics.upgrade_overview` (`/matrix:upgrade`), and normative query contract in `docs/agent-api.md` for future Pillar 3 (`/matrix:evals`)
+- **Status**: Revision 2 (addresses all 10 Round 1 Opus Max findings from `call-vvfghwkd`: 3 high, 5 medium, 2 low; ready for Round 2 verification)
+- **Scope**: Shared analytical query primitives (`src/analytical_query.rs`: `TimeRangeQuery`, scalar CSV multi-filters, echoed `resolved_query`, fixed `<= 280`-char validation errors), upgrades to `diagnostics.observability_overview` & `diagnostics.ui_anomalies` (`/matrix:perf`), normative contract in `docs/agent-api.md` for migrated analytical endpoints (plus non-normative Phase 2 alignment notes for Pillar 1 `upgrade_overview` and Pillar 3 `evals`)
 - **Depends on**: [`docs/design/matrix-observability-perf-and-bugs-plan.md`](matrix-observability-perf-and-bugs-plan.md), [`docs/agent-api.md`](../agent-api.md), [`components/server-agent-api/src/server/agent_api/control/validation.rs`](../../components/server-agent-api/src/server/agent_api/control/validation.rs)
 - **Non-goals**:
   - Exposing arbitrary SQL, LogsQL, or unrestricted raw-table queries over MCP.
-  - Breaking existing Web GUI requests (`GET /api/observability/overview?window=24h&include_trends=true`, `GET /api/observability/ui-anomalies?window=24h&limit=30`) or existing `ObservabilityOverview` TypeScript response fields.
-  - Modifying `validation.rs` to accept nested JSON arrays in `query` (multi-value filters use Matrix's existing scalar comma-separated wire format, matching `usage.activity`).
+  - Breaking existing Web GUI requests (`GET /api/observability/overview?window=24h&surface=all&engine=all&include_trends=true`, `GET /api/observability/ui-anomalies?window=24h&limit=30`) or existing `ObservabilityOverview` TypeScript validators (`web/src/api/observabilityApi.ts`).
+  - Deferring low-value / high-trap knobs (`bucket`, `include_observed`, `compare_previous` cross-build heuristics): agents already express arbitrary comparisons with two exact `[from_ms, to_ms]` calls + `build` filter, and exclude `observed` via `budget_status=pass,warn,breach`.
+  - Retroactively breaking legacy endpoints (`diagnostics.logs`, `usage.activity`, `accounts.cache_metrics`), which remain documented as legacy exemptions in `docs/agent-api.md`.
+
+---
+
+## 0. Review Record (Round 1 → Revision 2, `call-vvfghwkd`, Opus Max)
+
+| # | Severity | Finding summary | Resolution |
+|---|---|---|---|
+| R1-1 | high | `OverviewCache` keyed on `(scope, duration_ms)` served `window: "1d"` or >12 trend points to GUI (`observabilityApi.ts` rejects `window !== requested` and `trend.length > 12`); compatibility test omitted `surface=all&engine=all` | Deferred custom `bucket` (auto always `<= 12` buckets); `OverviewCache` caches ONLY the 3 exact GUI presets (`1h`, `24h`, `7d`) with auto buckets; `view()` stamps `window` and `resolved_query` from the caller's request; added collision test (`window=1d` followed by exact GUI `?window=24h&surface=all&engine=all&include_trends=true`) |
+| R1-2 | high | Cohort filters (`budget_status`, `operation`, `build`) made top-level `coverage_status` tautological and ran after the newest-8-builds / 512-group rollup caps | Compute top-level `coverage_status`, `local_query_complete`, and per-`budget_status` counts over `(scope, surface, engine)` BEFORE `operation`/`milestone`/`build`/`budget_status` filtering; return `matched_slo_rows` separately; apply `operation` and `build` BEFORE rollup caps on uncached filtered queries |
+| R1-3 | high | `ui_anomalies` file/line position cursor contradicted actual `(ts_ms DESC, code ASC)` order, forward file scan, rotation rename, and `fit_response` 12 KiB trimming | Replaced with content-based keyset cursor `(ts_ms DESC, id DESC, line_hash DESC)` encoded as base64url `{ ts_ms, id, line_hash, from_ms, to_ms, filter_hash }`, pinning page 1's `[from_ms, to_ms]`; emit `next_cursor` whenever `omitted_items > 0` (even when `fit_response` trims below `limit`) |
+| R1-4 | medium | `SCAN_TIME` applied per day-run rather than per request; 30d scans held global `HourCache` lock and evicted 24h/7d dashboard hours; uncached explicit ranges lost reader-permit & rate-limit protection | Threaded ONE per-request deadline (`1.5s`) and ONE point budget (`65_536`) through `window_evidence`; released `HourCache` lock during SQLite I/O; populated `HourCache` ONLY for closed hours within the 7-day dashboard horizon; kept all uncached requests under `try_acquire` reader semaphore + per-scope rate limit |
+| R1-5 | medium | Proposed `{"error":"invalid_argument","message":...}` body lost guidance on MCP `control.read` (which forwards `error` string under locked `http_400`, capped at 300 chars), and `#[serde(flatten)]` breaks `serde_urlencoded` + `deny_unknown_fields` | Return fixed non-echoing guidance directly as `{"error": "<message <= 280 chars>"}` (forwarded verbatim under `http_400`); deserialize raw `Option<String>` fields inline per endpoint (no `#[serde(flatten)]`) and map Axum `QueryRejection` to a fixed `<= 280`-char message |
+| R1-6 | medium | `compare_previous` rarely matched across deploys (multi-build windows) and `delta_p95_ms` was distorted by quantized histogram bounds | Deferred `compare_previous`; agents compare any two exact windows cleanly with two `[from_ms, to_ms]` calls + `build` filter, observing exact bucket upper bounds without misleading deltas |
+| R1-7 | medium | `runtime_incidents` fetched only newest 200 rows and filtered `[from_ms, to_ms]` in memory, silently truncating historical ranges | Query `runtime_incidents` by `[from_ms, to_ms]` with `LIMIT + 1` lookahead (or emit explicit `issues: ["runtime_incidents_truncated"]` when the fetched floor is newer than `from_ms`) |
+| R1-8 | medium | §3.3 / Track 2 targeted `upgrade_overview` (not yet merged to `main`) and keyed its cursor on mutable `updated_at_ms` | Scoped §3.3 as **non-normative Phase 2 guidance** (applied after Pillar 1 merges), keying `operations_cursor` on immutable `(created_at_ms DESC, operation_id DESC)` |
+| R1-9 | low | Trend bucket step table stopped at `1d` (undefined for `13d..30d`); closed-hour check `next <= now` could race a ~300ms SQLite append lock | Added `2d`, `3d`, `7d` to auto step table (always `<= 12` buckets for `5m..30d`, explicit `ceil` right edge, tested at `13d`/`25d`/`30d`); added `CLOSE_GRACE_MS = 2_000` (`next + 2_000 <= now_ms`) before marking an hour `closed` |
+| R1-10 | low | Skew tolerance (`1m`) differed from `ui_logs` (`5m`), normative scope conflicted with legacy `diagnostics.logs`/`usage.activity`, and `ui_anomalies` `surface` omitted `tablet`/`other` | Aligned `MAX_FUTURE_SKEW_MS = 5 * 60_000` (5 min), scoped normative contract to migrated analytical endpoints (listing legacy exemptions), and accepted `desktop,mobile,tablet,other` for `ui_anomalies` `surface` |
 
 ---
 
@@ -14,25 +32,23 @@
 
 ### 1.1 Observed Failure Mode
 
-In live usage of `/matrix:perf`, a user asked for performance over the **"past 2 hours"**. Because `diagnostics.observability_overview` and `diagnostics.ui_anomalies` hard-coded a 3-value GUI enum (`window: "1h" | "24h" | "7d"`), the agent could not express a 2-hour window and fell back to reading raw Clio files on disk and recomputing metrics manually.
-
-**Key lesson**: Over-rigid, GUI-shaped APIs *increase* rather than reduce agent error rates. When a curated interface cannot express ordinary analytical questions ("past 2h", "yesterday 14:00–16:00", "compare before vs after deploy", "filter to `session.switch` on build X", "next page of anomalies"), a capable agent bypasses the API and hand-parses raw storage — losing deduplication (`(page_hash, sequence)`), delivery coverage (`delivery_ratio >= 0.80`), `outcome == "completed"` gating, owner scoping, and privacy sanitization.
+In live usage of `/matrix:perf`, a user asked for performance over the **"past 2 hours"**. Because `diagnostics.observability_overview` and `diagnostics.ui_anomalies` hard-coded a 3-value GUI enum (`window: "1h" | "24h" | "7d"`), the agent fell back to reading raw Clio files on disk and recomputing metrics manually — losing `(page_hash, sequence)` deduplication, `delivery_ratio >= 0.80` coverage gating, `outcome == "completed"`, owner isolation, and privacy sanitization.
 
 ### 1.2 The Balance: Expressive Typed Queries + Server-Owned Semantics + Self-Correcting Guardrails
 
-Every Matrix analytical/diagnostic MCP read endpoint follows **5 normative rules**:
+Every **migrated** Matrix analytical MCP read endpoint (`diagnostics.observability_overview`, `diagnostics.ui_anomalies`, and future `diagnostics.upgrade_overview` / `/matrix:evals`) follows **5 normative rules** (legacy `diagnostics.logs`, `usage.activity`, and `accounts.cache_metrics` are explicitly listed as legacy exemptions in `docs/agent-api.md`):
 
-1. **Flexible, bounded time grammar (`window` OR `from_ms`/`to_ms`)**: Supports arbitrary bounded durations (`5m..=30d`, e.g. `15m`, `2h`, `6h`, `48h`, `14d`) AND exact `[from_ms, to_ms]` ranges, while remaining 100% backwards-compatible with GUI presets `"1h" | "24h" | "7d"`.
-2. **Typed multi-value filtering & cursor pagination (never free-form SQL)**: Uses scalar comma-separated lists (`<= 16` items, closed enums / validated tokens) compatible with `validation.rs:121-131` and `serde_urlencoded` (`Query<T>`), plus opaque cursor pagination so agents never escape to disk scans.
-3. **Server owns 100% of correctness, privacy, and resource bounds**: Dedup, delivery coverage, budget evaluation, `PrincipalScope` owner isolation, zero PII / zero raw `actor` leakage, scan deadlines (`1.5s`), byte/line/point budgets, and `<= 10 KiB` default MCP inline size stay enforced server-side regardless of filter combinations.
-4. **Echoed resolution + fixed self-correcting validation errors**: Every response echoes `resolved_query` (actual `from_ms`, `to_ms`, `duration_ms`, `bucket_ms`, `source`, `filters`) so agents never suffer silent fallbacks; invalid inputs fail closed (`400 Bad Request` → MCP `invalid_argument`) with fixed non-echoing guidance stating the exact grammar and valid enums.
-5. **Minimal defaults, progressive power**: Calling with `{}` stays compact and cheap; filters, trends, `compare_previous`, and pagination are strictly opt-in.
+1. **Flexible, bounded time grammar (`window` OR `from_ms`/`to_ms`)**: Accepts arbitrary bounded durations (`5m..=30d`, e.g. `15m`, `2h`, `6h`, `48h`, `14d`) AND exact `[from_ms, to_ms]` ranges while staying 100% compatible with GUI presets `"1h" | "24h" | "7d"`.
+2. **Scalar CSV multi-value filters + deterministic keyset pagination (never free-form SQL)**: Compatible with `validation.rs:121-131` and `serde_urlencoded` (`Query<T>`), using closed enums / bounded tokens (`<= 16` items) so agents never escape to raw storage scans.
+3. **Server owns 100% of correctness, privacy, and bounded resources**: Population coverage computed before cohort filters, single per-request deadline (`1.5s`) and point cap (`65_536`), `PrincipalScope` owner isolation, zero PII, and `<= 10 KiB` default MCP inline size.
+4. **Echoed resolution + fixed `<= 280`-char validation errors**: Every response echoes `resolved_query` from the caller's request; invalid inputs return `400 Bad Request` with `{"error": "<fixed guidance <= 280 chars>"}` (forwarded verbatim by MCP `control.read` under `http_400`, never echoing untrusted input).
+5. **Minimal defaults, progressive power**: Calling `{}` stays compact and cheap; filters, trends, and pagination are strictly opt-in.
 
 ---
 
 ## 2. Shared Analytical Query Primitives (`src/analytical_query.rs`)
 
-Create a small pure Rust module `src/analytical_query.rs` (declared in `src/lib.rs`) shared by `src/observability_overview.rs`, `src/ui_logs.rs`, `src/upgrade_overview.rs`, and future analytical endpoints.
+Pure Rust module `src/analytical_query.rs` (declared in `src/lib.rs`) shared across migrated analytical endpoints.
 
 ### 2.1 Unified `TimeRangeQuery` & `ResolvedTimeRange`
 
@@ -40,23 +56,24 @@ Create a small pure Rust module `src/analytical_query.rs` (declared in `src/lib.
 pub const MIN_WINDOW_MS: i64 = 5 * 60_000;          // 5m
 pub const MAX_WINDOW_MS: i64 = 30 * 24 * 3_600_000; // 30d
 pub const MIN_RANGE_MS: i64 = 60_000;               // 1m (for explicit from_ms..to_ms)
-pub const MAX_FUTURE_SKEW_MS: i64 = 60_000;         // 1m clock skew tolerance
+pub const MAX_FUTURE_SKEW_MS: i64 = 5 * 60_000;     // 5m (matches ui_logs.rs:608-611)
+pub const CLOSE_GRACE_MS: i64 = 2_000;              // exceeds ~300ms SQLite append lock wait
 ```
 
-- **Accepted inputs** (all optional, deserialized from `Query<T>`):
-  - `window?: string` — matches `^([1-9][0-9]*)(m|h|d)$` (ASCII digits only, no leading zero, no whitespace, parsed with checked arithmetic into milliseconds within `MIN_WINDOW_MS..=MAX_WINDOW_MS`). Examples: `"5m"`, `"30m"`, `"1h"`, `"2h"`, `"6h"`, `"24h"`, `"48h"`, `"7d"`, `"30d"`.
-  - `from_ms?: i64`, `to_ms?: i64` — Unix epoch milliseconds (`>= 0`).
-- **Mutual exclusion & defaults**:
-  - Passing `window` together with either `from_ms` or `to_ms` → **`400 Bad Request`** with fixed message: `"pass either window (<N>(m|h|d), 5m..30d) or from_ms/to_ms, not both"`.
-  - Passing `to_ms` without `from_ms` → **`400 Bad Request`**: `"to_ms requires from_ms"`.
-  - Passing `from_ms` without `to_ms` → `to_ms` resolves to `now_ms`.
-  - Passing none → resolves to endpoint default (e.g. `24h`, `source: "default"`).
-  - Range validation:
-    - `from_ms < 0` or `to_ms <= from_ms` → **`400 Bad Request`**: `"from_ms must be >= 0 and strictly less than to_ms"`.
-    - `to_ms > now_ms + MAX_FUTURE_SKEW_MS` → **`400 Bad Request`**: `"to_ms cannot be in the future"`.
-    - Effective `to_ms` is clamped to `to_ms.min(now_ms)` (never scanning future timestamps).
-    - `to_ms - from_ms < MIN_RANGE_MS` or `> MAX_WINDOW_MS` → **`400 Bad Request`**: `"time range must be between 1m and 30d"`.
-- **Echoed output (`ResolvedTimeRange`)**:
+- **Inline raw deserialization (NO `#[serde(flatten)]`)**: Each endpoint's `Query<T>` struct declares optional raw `Option<String>` fields directly beside `#[serde(default, deny_unknown_fields)]` (avoiding `serde_urlencoded` + `flatten` + `deny_unknown_fields` pitfalls) and validates them through `analytical_query` helpers. Axum `QueryRejection` maps to a fixed `<= 280`-char `400` error listing accepted query field names.
+- **Accepted time inputs**:
+  - `window?: string` — matches `^([1-9][0-9]*)(m|h|d)$` within `5m..=30d` (checked arithmetic). Canonicalization for cache/echo: `60m` → `"1h"`, `24h` / `1d` / `1440m` → `"24h"`, `7d` / `168h` → `"7d"`; other durations keep canonical `<N>(m|h|d)`. **Important**: in `view()`, top-level `window` echoes the caller's validated input string (e.g. `"24h"` for GUI, `"1d"` if caller asked `"1d"`, `"custom"` for `from_ms..to_ms`) while `resolved_query.window.canonical` carries the canonical label — guaranteeing GUI `value.window === requested` never fails!
+  - `from_ms?: string` / `to_ms?: string` — parsed strictly as non-negative `i64` Unix epoch ms.
+- **Validation rules (all fixed `<= 280`-char `400` messages)**:
+  - Both `window` and `from_ms`/`to_ms` supplied → `"pass either window (<N>(m|h|d), 5m..30d) or from_ms/to_ms, not both"`.
+  - `to_ms` without `from_ms` → `"to_ms requires from_ms"`.
+  - `from_ms` without `to_ms` → `to_ms` defaults to `now_ms`.
+  - None supplied → default `"24h"` (`source: "default"`).
+  - `from_ms < 0` or `to_ms <= from_ms` → `"from_ms must be >= 0 and strictly less than to_ms"`.
+  - `to_ms > now_ms + MAX_FUTURE_SKEW_MS` → `"to_ms cannot be more than 5m in the future"`.
+  - Effective `to_ms = to_ms.min(now_ms)` (never scanning future timestamps).
+  - `effective_to - from_ms < MIN_RANGE_MS` or `> MAX_WINDOW_MS` → `"time range must be between 1m and 30d"`.
+- **Echoed `ResolvedTimeRange`**:
   ```json
   {
     "from_ms": 1796814000000,
@@ -64,43 +81,37 @@ pub const MAX_FUTURE_SKEW_MS: i64 = 60_000;         // 1m clock skew tolerance
     "duration_ms": 7200000,
     "bucket_ms": 600000,
     "source": "window",
-    "window": "2h"
+    "window": "2h",
+    "canonical": "2h"
   }
   ```
-  - Keeps existing top-level `window` string field in `ObservabilityOverview` and `UiAnomalyReport` (`"2h"` for duration windows, `"custom"` for `from_ms..to_ms`) so existing Web GUI clients remain 100% compatible without breaking.
 
-### 2.2 Comma-Separated Typed Multi-Filter Parser (`parse_csv_filter`)
+### 2.2 Comma-Separated Typed Multi-Filter Parser (`parse_csv_set`)
 
-Because `components/server-agent-api/src/server/agent_api/control/validation.rs:121-131` strictly enforces scalar `string | number | boolean` query values (matching `usage.activity`), all multi-value filters use a shared helper:
+- `parse_csv_set<T>(raw: Option<&str>, max_items: usize, parse_item: fn(&str) -> Option<T>, err: &'static str) -> Result<Option<BTreeSet<T>>, &'static str>`
+- Splits on `,`, trims ASCII whitespace, rejects empty segments (`""`, `"a,,b"`, `",a"`), deduplicates, rejects `> 16` items, and returns the fixed `<= 280`-char `err` on any invalid item.
+- For `"all"`-supporting filters (`surface`, `engine`): `"all"` alone returns `Ok(None)`; combining `"all"` with concrete values (`"all,desktop"`) returns `400`.
+- **HTTP & MCP error contract**: Handlers return `(StatusCode::BAD_REQUEST, Json(json!({"error": msg})))` with `Cache-Control: no-store`. `components/server-agent-api/src/server/agent_api/control.rs:1259-1281` ALREADY forwards the JSON `error` string verbatim under `http_400` (capped at 300 chars), so keeping every fixed message `<= 280` chars requires zero breaking changes to locked `agent_api/tests.rs` error codes!
 
-- `parse_csv_set<T>(raw: Option<&str>, max_items: usize, parse_item: fn(&str) -> Option<T>, err: &'static str) -> Result<Option<BTreeSet<T>>, QueryValidationError>`
-- Rules:
-  - `None` → `Ok(None)` (unfiltered).
-  - Splits on `,`, trims ASCII whitespace, rejects empty segments (`""`, `"a,,b"`, `",a"`), deduplicates into `BTreeSet<T>`, rejects `> max_items` (`max_items = 16`), rejects any unknown enum/invalid token with the fixed non-echoing `err` string (listing valid enum values).
-  - For filters that historically accepted `"all"` (`surface`, `engine`): `"all"` alone returns `Ok(None)`; combining `"all"` with concrete values (`"all,desktop"`) is rejected as ambiguous (`400 Bad Request`).
-- **Error mapping in HTTP & MCP**:
-  - HTTP handlers (`observability_api.rs`, `upgrade_api.rs`) return `(StatusCode::BAD_REQUEST, Json(json!({"error": "invalid_argument", "message": err.message()})))` with `Cache-Control: no-store`.
-  - Verify `components/server-agent-api/src/server/agent_api/control.rs` forwards `400 Bad Request` JSON `message` (bounded, fixed text — never echoing raw user input!) into `ActionError::argument(...)` so MCP callers actually see the self-correcting guidance rather than an opaque `"invalid_argument"`.
+### 2.3 Per-Request Budgets, Lock-Free I/O, & Safe Caching (`src/observability_overview.rs`)
 
-### 2.3 Dynamic Trend Bucketing & Safe `HourCache` Interaction
-
-1. **Closed-hour cache safety (`src/observability_overview.rs`)**:
-   - Update `slices(from: i64, to: i64, now_ms: i64)` (removing the `Window::Hour` hard-coded shortcut; any range `<= 1h` is naturally `1` or `2` unclosed/partial slices):
-     - Clamp `effective_to = to.min(now_ms)`.
-     - For each UTC hour slice `[cursor, next)`, mark `closed: cursor % HOUR_MS == 0 && next - cursor == HOUR_MS && next <= now_ms` (strictly `<= now_ms`, guaranteeing an active or future UTC hour can NEVER be cached in `HourCache`!).
-   - **`OverviewCache` anti-thrashing rule**:
-     - `OverviewCache` (`10s` TTL, `<= 16` entries) caches ONLY relative `window` queries (`source == "default" | "window"`), keyed by `(principal_scope_key, duration_ms)`.
-     - Explicit `[from_ms, to_ms]` range queries bypass `OverviewCache` (so arbitrary timestamps never evict hot dashboard entries) while still hitting the shared immutable `HourCache` (`256` UTC hours, covering 10.6 days!) in O(1) for every closed UTC hour inside `[from_ms, to_ms]`.
-   - **Scan ceiling for spans `> 7d` (up to `30d`)**:
-     - Keep `SCAN_TIME = 1500ms` and `WINDOW_POINTS = 65_536` unchanged as hard server-side safety guardrails! If a 30-day query exceeds `SCAN_TIME` or `WINDOW_POINTS`, it fails closed honestly by setting `truncated: true`, `issues: ["query_budget_exhausted" | "window_record_budget_exhausted"]`, withholding `pass` verdicts, and returning `next_hint` advising a narrower `window` or `from_ms`/`to_ms` range.
-2. **Human-aligned dynamic trend buckets (`choose_bucket_ms(duration_ms, requested_bucket)`)**:
-   - Allowed bucket steps: `5m`, `10m`, `15m`, `30m`, `1h`, `2h`, `6h`, `12h`, `1d`.
-   - Default auto-selection picks the smallest step from that table yielding `<= 12` buckets across `duration_ms` (preserving exact existing buckets for presets: `1h → 5m` (12 buckets), `24h → 2h` (12 buckets), `7d → 1d` (7 buckets); and e.g. `2h → 10m` (12 buckets), `6h → 30m` (12 buckets), `30d → 1d` capped at `<= 30` or `3d` → pick `3d` / allow up to `15` buckets so `30d → 2d` = 15 buckets, keeping payloads compact!).
-   - Optional `bucket?: string` (`5m|10m|15m|30m|1h|2h|6h|12h|1d`) validated so `ceil(duration_ms / bucket_ms) <= 24`; otherwise `400 Bad Request` with fixed guidance.
+1. **Closed-hour safety with commit grace**:
+   - `slices(from: i64, effective_to: i64, now_ms: i64)` marks an aligned UTC hour `[cursor, next)` `closed: true` ONLY when `cursor % HOUR_MS == 0 && next - cursor == HOUR_MS && next + CLOSE_GRACE_MS <= now_ms` (preventing race conditions with ~300ms SQLite append lock retries).
+2. **One per-request deadline & point budget**:
+   - Thread a single `deadline = Instant::now() + SCAN_TIME` (`1.5s`) and a single `remaining_points = WINDOW_POINTS` (`65_536`) across ALL slice reads in `window_evidence` (immediately breaking on deadline or point exhaustion instead of running 31 sequential `1.5s` scans for a 30-day query!).
+3. **Lock-free SQLite I/O & 7d `HourCache` horizon**:
+   - Snapshot cache hits from `HourCache` under a brief lock, **release the `HourCache` mutex during all SQLite I/O**, then re-lock briefly to insert complete closed slices.
+   - Insert into the shared `HourCache` ONLY closed hours within the **7-day dashboard horizon (`hour >= now_ms - 7 * DAY_MS`)** so a cold 30-day agent query never evicts the dashboard's hot 24h/7d working set!
+4. **Preset-only `OverviewCache` + reader-permit fairness**:
+   - `OverviewCache` (`10s` TTL, `<= 16` entries) caches **ONLY** the 3 GUI presets (`1h`, `24h`, `7d`) with unfiltered `(operation=None, build=None)` rollups, keyed strictly by `(principal_scope_key, PresetWindow)`.
+   - All custom durations (`2h`, `14d`), explicit `[from_ms, to_ms]` ranges, and pre-cap filtered queries (`operation` / `build` supplied) bypass `OverviewCache` (never evicting GUI presets or colliding with them) while STILL acquiring a reader permit via `try_acquire` and enforcing a per-scope rate limit (preventing concurrent agent queries from starving the dashboard or `ui_anomalies`).
+5. **Auto trend bucketing (`<= 12` buckets for ALL `5m..=30d`)**:
+   - Complete step table: `[5m, 10m, 15m, 30m, 1h, 2h, 6h, 12h, 1d, 2d, 3d, 7d]`.
+   - Picks the smallest step where `ceil(duration_ms / step) <= 12` (preserving exact existing buckets: `1h → 5m` (12), `24h → 2h` (12), `7d → 1d` (7); plus `2h → 10m` (12), `13d → 2d` (7), `25d → 3d` (9), `30d → 3d` (10)). Partial trailing bucket covers the inclusive right edge `[from + (n-1)*step, effective_to]`. `trend.length` is ALWAYS `<= 12`, satisfying `web/src/api/observabilityApi.ts:297` unconditionally.
 
 ---
 
-## 3. Endpoint-by-Endpoint Upgrades
+## 3. Endpoint Upgrades
 
 ### 3.1 `GET /api/observability/overview` & MCP `diagnostics.observability_overview`
 
@@ -109,29 +120,25 @@ Because `components/server-agent-api/src/server/agent_api/control/validation.rs:
 | Parameter | Type / Grammar | Default | Notes |
 |---|---|---|---|
 | `window` | `^([1-9][0-9]*)(m\|h\|d)$` (`5m..=30d`) | `"24h"` (if no `from_ms`) | Mutually exclusive with `from_ms`/`to_ms` |
-| `from_ms`, `to_ms` | Unix epoch ms | — | Exact range (`1m..=30d`, `to_ms <= now_ms`) |
+| `from_ms`, `to_ms` | Non-negative `i64` epoch ms | — | Exact range (`1m..=30d`, `to_ms <= now_ms + 5m`) |
 | `surface` | `"all"` or CSV of `desktop,mobile` | `"all"` | Backwards-compatible |
 | `engine` | `"all"` or CSV of `blink,webkit,gecko,other` | `"all"` | Backwards-compatible |
-| `operation` | CSV (`<= 16`) of known performance operations (`session.switch`, `main_thread_stall`, etc.) | all | Filters SLO cohorts post-dedup (population delivery coverage is STILL computed over the unfiltered population so `delivery_ratio` remains mathematically exact!) |
-| `milestone` | CSV (`<= 16`) of valid milestone tokens (`shell`, `first_screen`, `boot`, `active`, `end`, etc.) | all | Post-coverage filter |
-| `build` | CSV (`<= 16`) of build tokens (`<= 64` chars, `[A-Za-z0-9._:-]`) | all | Isolates a specific release build |
-| `budget_status` | CSV of `pass,warn,breach,insufficient_samples,incomplete,observed` | all | Lets AI ask only for `warn,breach` |
-| `include_observed` | `boolean` | `true` | `false` hides `observed`-only cohorts to shrink MCP payload |
-| `include_trends` | `boolean` | `false` | Opt-in compact trend tuples |
-| `bucket` | `5m\|10m\|15m\|30m\|1h\|2h\|6h\|12h\|1d` | auto (`<= 12` buckets) | Only affects `trend` when `include_trends=true` |
-| `compare_previous` | `boolean` | `false` | Evaluates preceding `[from - duration, from)` window |
+| `operation` | CSV (`<= 16`) of known performance operations | all | Applied **before** newest-8-builds / 512-group rollup cap |
+| `milestone` | CSV (`<= 16`) of valid milestone tokens (`<= 32` chars, `[a-z0-9_.-]`) | all | Post-coverage view filter |
+| `build` | CSV (`<= 16`) of build tokens (`<= 64` chars, `[A-Za-z0-9._:-]`) | all | Applied **before** newest-8-builds / 512-group rollup cap so historical pre-deploy builds are never dropped |
+| `budget_status` | CSV of `pass,warn,breach,insufficient_samples,incomplete,observed` | all | Post-coverage view filter (e.g. `warn,breach`) |
+| `include_trends` | `boolean` | `false` | Opt-in compact trend tuples (`<= 12` points) |
 | `refresh` | `boolean` | `false` | Rate-limited `1 / 3s` |
 
-- **Critical Correctness Invariant (Filter After Coverage)**:
-  - Population delivery coverage `(platform, surface, engine, build)` MUST always be computed from the full population points BEFORE filtering `SloRow`s by `operation`, `milestone`, or `budget_status`, so filtering to `operation=session.switch` never distorts `delivery_ratio` or `coverage_status`!
-- **`compare_previous=true` Semantics (Honest, Fail-Closed)**:
-  - Runs the exact same `window_evidence` + `HourCache` aggregation on `[from - duration_ms, from)` (subject to a combined scan budget `2 * SCAN_TIME` = `3.0s`, rejecting `compare_previous=true` when `duration_ms > 7d` to prevent runaway scans, with fixed `400` message `"compare_previous supports ranges up to 7d"`).
-  - Joins baseline cohorts by exact `(operation, milestone, platform, surface, engine, build, source, outcome)` — OR when `build` changed between deployments, also matches same `(operation, milestone, platform, surface, engine, source, outcome)` when unambiguous (single build per window), clearly tagging `match: "exact_build" | "cross_build"` + `baseline_build`!
-  - Populates `delta_p95_ms` ONLY when BOTH current and baseline cohorts have `coverage_status == "valid"` and `sample_count >= min_samples`; otherwise `delta_p95_ms: null` with explicit `comparison_status: "comparable" | "baseline_incomplete" | "baseline_insufficient_samples" | "baseline_missing" | "current_unreliable"`. Never fabricates a regression/improvement delta from incomplete data!
-- **Response Additions (Additive, 100% Backwards-Compatible)**:
-  - `resolved_query: { window: ResolvedTimeRange, filters: { surface, engine, operation, milestone, build, budget_status, include_observed }, compare_previous, include_trends }`
-  - Optional `comparison?: { window: ResolvedTimeRange, truncated: boolean, issues: string[] }` when `compare_previous=true`, plus optional per-row `comparison?: { match, baseline_build?, prev_sample_count, prev_p95_upper_ms?, delta_p95_ms?, prev_budget_status, status }`.
-  - Optional `next_hint?: string` when `truncated` or `omitted_slo_rows > 0`.
+- **Two-Stage Correctness Invariant (No Tautological Coverage, No Hidden Builds)**:
+  1. **Population delivery coverage** `(platform, surface, engine, build)` is ALWAYS computed from the full unfiltered `(scope, surface, engine)` points BEFORE any `operation`/`milestone`/`build`/`budget_status` filter.
+  2. **Top-level summary truthfulness**: Top-level `coverage_status`, `local_query_complete`, and per-`budget_status` summary counts (`status_counts`) are computed over the `(scope, surface, engine)` population **BEFORE** applying `operation`/`milestone`/`build`/`budget_status` view filters — so passing `budget_status=warn,breach` NEVER turns an incomplete window into a tautological `coverage_status: "valid"`! Return `matched_slo_rows` separately alongside `omitted_slo_rows` (counting omissions strictly within the filtered set).
+  3. **Pre-cap `operation`/`build` rollup**: When `operation` or `build` is provided, filter candidate groups BEFORE enforcing the newest-8-builds-per-operation and 512-group caps (bypassing `OverviewCache`, still reusing `HourCache`), so inspecting an older build returns exact rows rather than silent empty results.
+- **Honest `runtime_incidents` for historical ranges**:
+  - Query `runtime_incidents` by `[from_ms, effective_to]` with `LIMIT 201` (or if retaining the existing `LIMIT 200` scan, compare the oldest returned incident's `occurred_at_ms` against `from_ms` and emit `issues: ["runtime_incidents_truncated"]` whenever `fetched == 200 && oldest_occurred_at_ms > from_ms` so historical ranges never silently look fault-free!).
+- **Additive Backwards-Compatible Response Fields**:
+  - Preserves every existing field (`window` stamped from request, `slos`, `ui_anomalies`, `incidents`, `storage`, `pilot`, `truncated`, `issues`, `omitted_slo_rows`).
+  - Adds `resolved_query: { window: ResolvedTimeRange, filters: { ... } }`, `matched_slo_rows: usize`, `status_counts`, and optional `next_hint?: string` when `truncated || omitted_slo_rows > 0`.
 
 ### 3.2 `GET /api/observability/ui-anomalies` & MCP `diagnostics.ui_anomalies`
 
@@ -140,55 +147,49 @@ Because `components/server-agent-api/src/server/agent_api/control/validation.rs:
 | Parameter | Type / Grammar | Default | Notes |
 |---|---|---|---|
 | `window` / `from_ms` / `to_ms` | Shared `TimeRangeQuery` (`5m..=30d`) | `"24h"` | Replaces closed 3-enum `Window` |
-| `domain` | CSV of `transcript,richtext,draft,queue,delivery,network` | all | Backwards-compatible with single value |
-| `level` | CSV of `warning,error,critical` | all | Backwards-compatible with single value |
+| `domain` | CSV of `transcript,richtext,draft,queue,delivery,network` | all | Backwards-compatible |
+| `level` | CSV of `warning,error,critical` | all | Backwards-compatible |
 | `code` | Exact anomaly code (`valid_code`) | all | Mutually exclusive with `code_prefix` (`400` if both) |
 | `code_prefix` | Bounded prefix (`1..=64` chars, `[a-z0-9._-]`) | all | E.g. `transcript.viewport_restore.` |
-| `surface` | CSV of `desktop,mobile` | all | Filters on record `fields.surface` |
-| `build` | CSV (`<= 16`) of build tokens | all | Filters on record `fields.build` |
+| `surface` | CSV of `desktop,mobile,tablet,other` | all | Matches all 4 normalized `ui_logs.rs:520-527` surfaces |
+| `build` | CSV (`<= 16`) of build tokens (`<= 64` chars) | all | Filters `fields.build` |
 | `trace_id` | Validated trace token (`<= 64` chars) | all | Existing behavior |
-| `cursor` | Opaque base64url cursor (`<= 128` chars) | none | Pagination for newest-first scan |
+| `cursor` | Opaque base64url keyset cursor (`<= 256` chars) | none | Deterministic pagination |
 | `limit` | `1..=50` | `30` | Existing cap |
 
-- **Deterministic Cursor Pagination (`src/ui_logs.rs`)**:
-  - `ui-logs` is scanned newest-first across files (`active.jsonl`, `active.prev.jsonl`, rotated `seg-*` newest-first) and newest-first within each file.
-  - Because timestamps can collide within the same millisecond, encode the opaque cursor as `v1:<observed_ms>:<file_order_key>:<line_index>` (validated strictly on decode; malformed cursor returns `400 Bad Request` `"invalid cursor; pass next_cursor from the previous response"`).
-  - Return `next_cursor: Option<String>` whenever `items.len() == limit` and more matching rows exist within the scan budget, plus `resolved_query` echoing applied window/filters.
-  - Note: because `active.jsonl` appends live, a cursor anchored to an older line remains monotonic and duplicate-free (strictly older than the cursor position); if the cursor's segment rotated out, gracefully resume at the oldest timestamp `< cursor.observed_ms` and note `issues: ["cursor_segment_rotated"]`.
+- **Deterministic Content-Keyset Pagination (`src/ui_logs.rs`)**:
+  - Order matching records globally by **`(ts_ms DESC, id DESC, line_hash DESC)`** where `id` is the persisted record ID (`ui-{ts}-{seq}`, `ui_logs.rs:662`) and `line_hash` is a deterministic 64-bit hash of the raw JSONL line (breaking any `seq` reset ties across Controller restarts).
+  - Encode opaque base64url cursor `{ v: 1, ts_ms, id, line_hash, from_ms, to_ms, filter_hash }` (following `decode_log_cursor` in `observability_api.rs:460-473`):
+    - Pins page 1's `[from_ms, to_ms]` across subsequent pages so live rolling time never shifts boundaries.
+    - Binds `filter_hash` to `(principal_scope_key, normalized filters)`; mismatched scope/filter or malformed cursor returns `400` (`"invalid cursor or cursor does not match current query filters"`).
+    - Keeps records strictly after the cursor key `(ts_ms, id, line_hash) < (cursor.ts_ms, cursor.id, cursor.line_hash)` — 100% immune to `active.jsonl` rotation and same-millisecond batch ties!
+  - **Emit `next_cursor` whenever `omitted_items > 0`** (derived from the last actually returned item AFTER `fit_response`'s 12 KiB trim, so trimmed pages paginate cleanly without skipping rows!).
+  - Explicitly document in `docs/agent-api.md` and `perf/SKILL.md`: `next_cursor == null && truncated == true` means the `1.5s` / `32 MiB` / `50,000`-line scan budget horizon was reached, NOT end of data (narrow `from_ms`/`to_ms` or filters to continue).
 
-### 3.3 Alignment with Pillar 1: `GET /api/upgrades/overview` & MCP `diagnostics.upgrade_overview`
+### 3.3 Non-Normative Phase 2 Alignment for Pillar 1 (`diagnostics.upgrade_overview`)
 
-Apply the exact same analytical query conventions to `diagnostics.upgrade_overview` (avoiding drift between Pillar 1 and Pillar 2):
+*(Tracked separately; applied only after Pillar 1 `src/upgrade_overview.rs` merges onto `main`.)*
+- Reuse `src/analytical_query.rs` for CSV multi-filters (`machines`, `plugins`, `drift_status`, `layers` — keeping singular `machine`/`plugin` aliases), `resolved_query` echo, and `next_hint`.
+- **Immutable cursor key**: If adding `operations_cursor` pagination over `plugin_install_operations` / `plugin_uninstall_operations`, key strictly on immutable **`(created_at_ms DESC, operation_id DESC)`** (never mutable `updated_at_ms`) so in-flight operations progressing between pages are never skipped or duplicated.
 
-- Multi-value CSV filters (while keeping singular `machine` / `plugin` accepted as aliases, rejecting simultaneous singular+plural with `400`):
-  - `machines` (CSV `<= 16` machine IDs)
-  - `plugins` (CSV `<= 16` plugin IDs)
-  - `drift_status` (CSV of closed `drift_status` enum values)
-  - `layers` (CSV of `fleet,plugins,components,sessions,operations` — lets an agent request ONLY `layers=plugins,operations` without paying tokens for components/sessions!)
-- Operations timeline range & pagination:
-  - `operations_from_ms`, `operations_to_ms` (reusing `TimeRangeQuery` validation), `operations_limit` (`1..=50`), `operations_cursor` (`v1:<updated_at_ms>:<operation_id>`, returning `operations_next_cursor`).
-- Always echo `resolved_query` and include `next_hint` whenever `truncated === true` (e.g. `"narrow with machines=... or layers=plugins"`).
+### 3.4 Skills & Normative Documentation Updates
 
-### 3.4 Skills & Documentation Updates
-
-- **`src/cowboy_skills_catalog/perf/SKILL.md`** (keep `< 4 KiB` raw, well within `MAX_LOAD_BYTES = 14_336`):
-  - Document flexible `window` (`"30m"`, `"2h"`, `"6h"`, `"7d"`), `from_ms`/`to_ms`, CSV multi-filters (`operation`, `build`, `budget_status`, `code_prefix`), `compare_previous: true`, and `cursor` pagination.
-  - Add explicit anti-bypass rule: **use `diagnostics.observability_overview` and `diagnostics.ui_anomalies` for all time ranges (`5m..=30d`) and comparisons; do NOT manually query raw `/var/lib/matrix/frontend-performance` or `ui-logs` files on disk unless debugging a confirmed Controller reader defect.**
+- **`src/cowboy_skills_catalog/perf/SKILL.md`** (`<= 4 KiB` raw, well within `MAX_LOAD_BYTES = 14_336`):
+  - Document flexible `window` (`"30m"`, `"2h"`, `"6h"`, `"14d"`), `from_ms`/`to_ms`, CSV multi-filters (`operation`, `build`, `budget_status`, `code_prefix`, `surface`), two-call window comparisons, and `cursor` pagination.
+  - Explicit anti-bypass rule: **use `diagnostics.observability_overview` and `diagnostics.ui_anomalies` for all `5m..=30d` time ranges and comparisons; never hand-read raw `/var/lib/matrix/frontend-performance` or `ui-logs` files on disk unless diagnosing a confirmed Controller reader bug.**
 - **`docs/agent-api.md`**:
-  - Add a normative **"Analytical Read Query Contract"** section specifying the 5 rules (`TimeRangeQuery`, CSV multi-filters, server-owned semantics, echoed `resolved_query`, fixed non-echoing `400` errors + `next_hint`) so Pillar 3 (`/matrix:evals`) and all future analytical MCP endpoints inherit one uniform contract.
+  - Add the normative **"Analytical Read Query Contract"** section documenting the 5 rules for migrated analytical endpoints (`observability_overview`, `ui_anomalies`, future `upgrade_overview` and `evals`) and explicitly listing legacy exemptions (`diagnostics.logs`, `usage.activity`, `accounts.cache_metrics`).
 
 ---
 
-## 4. Implementation & Verification Plan (2 Disjoint Tracks)
+## 4. Implementation & Verification Plan (Single Cohesive Track on `main`)
 
-1. **Track 1 — Shared `analytical_query.rs` + `/matrix:perf` Backend & Skill**:
-   - Files: `src/lib.rs`, `src/analytical_query.rs` (new), `src/observability_overview.rs`, `src/ui_logs.rs`, `components/server-runtime/src/server/observability_api.rs`, `components/server-runtime/src/agent_api/control.rs`, `components/server-agent-api/src/server/agent_api/control.rs` (+ `control_tests.rs`, verifying `400` error message forwarding), `src/cowboy_skills_catalog/perf/SKILL.md`, `src/cowboy_skills_catalog.rs` (budget check), `docs/agent-api.md`.
-   - Verification:
-     - `TimeRangeQuery` unit tests (`2h`, `15m`, `30d`, `from_ms..to_ms`, mutual-exclusion `400`, future `to_ms` rejection, `HourCache` never caching active/future hour).
-     - Coverage invariance test: filtering by `operation=session.switch` produces identical `delivery_ratio` and `coverage_status` as the unfiltered population.
-     - `compare_previous=true` unit tests: comparable delta, `baseline_incomplete` (`delta_p95_ms == None`), `cross_build` matching, `> 7d` rejection.
-     - `ui_anomalies` CSV multi-filter, `code_prefix`, `surface`/`build`, and multi-page `cursor` pagination (zero duplicates, zero skipped rows on same-ms collisions, graceful segment-rotation handling).
-     - Backwards-compatibility test: existing GUI query strings (`?window=24h&include_trends=true`, `?window=24h&limit=30`) produce identical schema + additive `resolved_query`.
-     - MCP `400` self-correcting error forwarding test in `control_tests.rs` (fixed guidance preserved, untrusted input never echoed).
-2. **Track 2 — `diagnostics.upgrade_overview` Alignment**:
-   - Applied directly during Pillar 1 Wave 1 integration (or immediately on top of W1-B): wire `src/analytical_query.rs` into `src/upgrade_overview.rs` (`machines`/`plugins`/`drift_status`/`layers` CSV filters, `operations_from_ms`/`to_ms`/`cursor`, `resolved_query`, `next_hint`).
+- **Owned files**: `src/lib.rs`, `src/analytical_query.rs` (new), `src/observability_overview.rs`, `src/ui_logs.rs`, `components/server-runtime/src/server/observability_api.rs`, `components/server-runtime/src/agent_api/control.rs`, `components/server-agent-api/src/server/agent_api/control_tests.rs`, `src/cowboy_skills_catalog/perf/SKILL.md`, `src/cowboy_skills_catalog.rs`, `docs/agent-api.md`, `docs/INDEX.md`.
+- **Verification**:
+  - `TimeRangeQuery` unit tests: `"2h"`, `"15m"`, `"13d"`, `"25d"`, `"30d"`, `from_ms..to_ms`, mutual-exclusion `400`, future skew `> 5m` `400`, `CLOSE_GRACE_MS = 2_000` closed-hour guard, single per-request deadline + 7d `HourCache` horizon preservation.
+  - **GUI compatibility & cache-collision test**: send `window=1d` followed immediately by exact GUI `?window=24h&surface=all&engine=all&include_trends=true`, verifying `value.window === "24h"`, `trend.length <= 12`, and zero `OverviewCache` cross-contamination.
+  - **Coverage & pre-cap invariance tests**: filtering `budget_status=warn,breach` preserves unfiltered population `coverage_status` (`incomplete` stays `incomplete`); filtering `build=<older-than-8th-build>` returns exact rows instead of `no_data`.
+  - **`runtime_incidents` historical truncation test**: explicit older range past 200th incident emits `runtime_incidents_truncated` (or fetches exact bounded range).
+  - **`ui_anomalies` keyset pagination tests**: multi-page scan across same-ms batch ties, simulated `active.jsonl` rotation between pages, `fit_response` 12 KiB trim (`omitted_items > 0` → emits `next_cursor`), `surface=desktop,mobile,tablet,other`, `code_prefix`, and mismatched-filter cursor `400`.
+  - **MCP `http_400` fixed-guidance test** in `control_tests.rs`: verifies `<= 280`-char fixed error reaches the MCP caller verbatim without echoing raw input, including Axum `QueryRejection` for unknown fields.
+  - Full `nix develop -c env RUST_TEST_THREADS=4 just check-compact` + `just docs-index-check`.
