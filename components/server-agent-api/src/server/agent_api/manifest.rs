@@ -116,6 +116,7 @@ fn action_meta(name: &str) -> (&'static str, bool, bool, bool) {
         op if op.starts_with("workflows.") => ("workflows", false, false, true),
         "control.apply" => ("control", true, false, true),
         "documents.mutate" => ("documents", false, false, false),
+        "docs.present" => ("docs", false, false, false),
         "widgets.publish" | "widgets.update" => ("widgets", false, false, false),
         "preferences.update" => ("preferences", false, false, false),
         "superagent.follow_up" | "superagent.propose" => ("superagent", false, true, true),

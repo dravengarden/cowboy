@@ -7,7 +7,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-pub(super) struct SpecChangeSummary {
+pub(in crate::server) struct SpecChangeSummary {
     pub id: String,
     pub title: String,
     pub kind: String,
@@ -22,7 +22,7 @@ pub(super) struct SpecChangeSummary {
 }
 
 #[derive(Clone, Debug, Serialize)]
-pub(super) struct LivingSpecSummary {
+pub(in crate::server) struct LivingSpecSummary {
     pub path: String,
     pub title: String,
     pub areas: Vec<String>,
@@ -31,7 +31,7 @@ pub(super) struct LivingSpecSummary {
 }
 
 #[derive(Clone, Debug, Serialize)]
-pub(super) struct ClosedSpecSnapshot {
+pub(in crate::server) struct ClosedSpecSnapshot {
     pub chg_id: String,
     /// The closing commit, not its checkpoint parent.
     pub commit_sha: String,
@@ -40,7 +40,7 @@ pub(super) struct ClosedSpecSnapshot {
 }
 
 #[derive(Default, Serialize)]
-pub(super) struct Inspection {
+pub(in crate::server) struct Inspection {
     pub available: bool,
     pub vasco_version: Option<String>,
     pub diagnostic: Option<String>,
@@ -78,7 +78,7 @@ impl Inspection {
 }
 
 #[derive(Default, Serialize)]
-pub(super) struct FileResponse {
+pub(in crate::server) struct FileResponse {
     pub path: String,
     pub text: String,
     /// A canonical *change package* digest. Living specs, invalid metadata
@@ -92,7 +92,7 @@ pub(super) struct FileResponse {
 }
 
 #[derive(Serialize)]
-pub(super) struct BlobResponse {
+pub(in crate::server) struct BlobResponse {
     pub oid: String,
     pub text: String,
     pub truncated: bool,
@@ -100,13 +100,13 @@ pub(super) struct BlobResponse {
 
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct Bundle {
+pub(in crate::server) struct Bundle {
     pub files: BTreeMap<String, String>,
     pub touched_paths: Vec<String>,
 }
 
 #[derive(Deserialize)]
-pub(super) struct Evaluation {
+pub(in crate::server) struct Evaluation {
     pub index: EvaluatedIndex,
     pub status: Vec<SpecChangeSummary>,
     pub diagnostics: Vec<Diagnostic>,
@@ -114,14 +114,14 @@ pub(super) struct Evaluation {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct EvaluatedIndex {
+pub(in crate::server) struct EvaluatedIndex {
     pub config: Config,
     changes: Vec<EvaluatedChange>,
     living_specs: Vec<EvaluatedLivingSpec>,
 }
 
 #[derive(Deserialize)]
-pub(super) struct Config {
+pub(in crate::server) struct Config {
     #[serde(default)]
     areas: BTreeMap<String, Area>,
 }
@@ -141,7 +141,7 @@ impl Config {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct EvaluatedChange {
+pub(in crate::server) struct EvaluatedChange {
     pub markdown_path: String,
     pub metadata_path: String,
     pub meta: Value,
@@ -160,7 +160,7 @@ struct EvaluatedLivingSpec {
 }
 
 #[derive(Deserialize)]
-pub(super) struct Diagnostic {
+pub(in crate::server) struct Diagnostic {
     code: String,
     pub file: String,
     pub message: String,
@@ -209,7 +209,7 @@ impl Evaluation {
     }
 }
 
-pub(super) fn valid_change_id(id: &str) -> bool {
+pub(in crate::server) fn valid_change_id(id: &str) -> bool {
     id.strip_prefix("chg-").is_some_and(|id| {
         id.len() == 6
             && id
@@ -219,7 +219,7 @@ pub(super) fn valid_change_id(id: &str) -> bool {
 }
 
 // Same directory identity as Vasco's contract, not a fuzzy substring match.
-pub(super) fn change_id(dir: &str) -> Option<&str> {
+pub(in crate::server) fn change_id(dir: &str) -> Option<&str> {
     let name = dir.strip_prefix("specs/changes/")?;
     let id = name.get(..10)?;
     let slug = name.get(10..)?.strip_prefix('-')?;
@@ -233,7 +233,7 @@ pub(super) fn change_id(dir: &str) -> Option<&str> {
     .then_some(id)
 }
 
-pub(super) fn change_dir(path: &str) -> Option<&str> {
+pub(in crate::server) fn change_dir(path: &str) -> Option<&str> {
     let rest = path.strip_prefix("specs/changes/")?;
     let (name, _) = rest.split_once('/')?;
     let dir = &path[..("specs/changes/".len() + name.len())];

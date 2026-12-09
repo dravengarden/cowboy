@@ -17,12 +17,12 @@ use cowboy::{
 use cowboy_server_code::server::remote_code_request;
 use std::collections::BTreeSet;
 
-pub(super) const MAX_FILE_BYTES: usize = 4 * 1024 * 1024;
+pub(in crate::server) const MAX_FILE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_TEXT_PAGES: usize = 2 * (MAX_FILE_BYTES / FILE_PAGE_BYTES) + 2;
-pub(super) const TREE_LIMIT: usize = 500;
+pub(in crate::server) const TREE_LIMIT: usize = 500;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ReadError {
+pub(in crate::server) enum ReadError {
     NotFound,
     InvalidPath,
     Changed,
@@ -83,7 +83,7 @@ impl IntoResponse for ReadError {
 
 /// Do not admit Git internals, aliases, traversal or Code's aggregate
 /// projects projection. Every child is validated again before using it.
-pub(super) fn clean_path(path: &str) -> bool {
+pub(in crate::server) fn clean_path(path: &str) -> bool {
     !path.is_empty()
         && path.len() <= 4096
         && !path.contains('\\')
@@ -95,11 +95,82 @@ pub(super) fn clean_path(path: &str) -> bool {
         && !matches!(path.split('/').next(), Some("projects"))
 }
 
-pub(super) fn full_oid(oid: &str) -> bool {
+pub(in crate::server) fn full_oid(oid: &str) -> bool {
     matches!(oid.len(), 40 | 64) && oid.bytes().all(|ch| ch.is_ascii_hexdigit())
 }
 
-pub(super) struct Reader<'a> {
+// Pinned-doc state classification is qualified against Protocol 70; the
+// lower session-code transport floor alone does not admit that contract.
+const PINNED_DOC_PROTOCOL_FLOOR: u16 = 70;
+
+/// A non-HTTP caller (REST pin or the authenticated parent MCP domain) has
+/// already checked its exact Session owner. Observe that Session's physical
+/// route, never resolve a workspace alias or fall back to a Controller path.
+pub(in crate::server) async fn observe_session(
+    state: &CodeState,
+    owner: &str,
+    session: &str,
+) -> Result<ResolvedCodeContext, ReadError> {
+    let scope = super::code_reads::session::resolve(
+        &state.hub,
+        &state.machine_control,
+        &state.service_id,
+        session,
+    )
+    .ok_or(ReadError::RemoteUnavailable)?;
+    let mut context = ResolvedCodeContext {
+        cwd: scope.cwd().to_owned(),
+        scope,
+    };
+    let CodeReadScope::Session(scope) = &context.scope else {
+        return Err(ReadError::RemoteUnavailable);
+    };
+    if scope.session().owner_user_id() != Some(owner) {
+        return Err(ReadError::Changed);
+    }
+    if let Some(connection) = scope.connection()
+        && !state
+            .machine_control
+            .connection_protocol(scope.session().machine_id())
+            .is_some_and(|(current, protocol)| {
+                connection.same(&current) && protocol >= PINNED_DOC_PROTOCOL_FLOOR
+            })
+    {
+        return Err(ReadError::RemoteUnavailable);
+    }
+    // Refuse old remote protocols before asking for an observation.
+    Reader::new(state, &context)?;
+    let CodeReadScope::Session(scope) = &mut context.scope else {
+        unreachable!("resolved a Session scope")
+    };
+    state
+        .machine_control
+        .observe_session_read_root(scope)
+        .await
+        .map_err(|_| ReadError::RemoteUnavailable)?;
+    verify_session(state, &context).await?;
+    Ok(context)
+}
+
+pub(in crate::server) async fn verify_session(
+    state: &CodeState,
+    context: &ResolvedCodeContext,
+) -> Result<(), ReadError> {
+    let CodeReadScope::Session(scope) = &context.scope else {
+        return Err(ReadError::Changed);
+    };
+    if !state
+        .machine_control
+        .session_read_root_is_current(scope)
+        .await
+        || !super::code_reads::session::current(&state.hub, &state.machine_control, scope)
+    {
+        return Err(ReadError::Changed);
+    }
+    Ok(())
+}
+
+pub(in crate::server) struct Reader<'a> {
     state: &'a CodeState,
     context: &'a ResolvedCodeContext,
     local: bool,
@@ -238,9 +309,86 @@ impl<'a> Reader<'a> {
             let Some(cursor) = file.push(page)? else {
                 return Ok(file);
             };
-            page = self.file_page(path, Some(cursor)).await?;
+            page = self
+                .file_page(path, Some(cursor))
+                .await
+                .map_err(after_observation)?;
         }
         Err(ReadError::Incomplete)
+    }
+
+    /// A pinned snapshot keeps a UTF-8 prefix up to the durable cap, even
+    /// when the physical adapter reports a larger file. Every page belongs
+    /// to the same revision; do not turn a mid-read disappearance into an
+    /// authoritative not-found observation.
+    pub async fn pinned_text(&self, path: &str) -> Result<TextFile, ReadError> {
+        if !clean_path(path) {
+            return Err(ReadError::InvalidPath);
+        }
+        let mut page = self.file_page(path, None).await?;
+        let mut file = TextFile {
+            text: String::new(),
+            revision: page.revision.clone(),
+            size: page.size,
+            truncated: page.size > MAX_FILE_BYTES as u64 || page.limited,
+        };
+        let limited = page.limited;
+        for _ in 0..MAX_TEXT_PAGES {
+            if page.revision != file.revision || page.size != file.size || page.limited != limited {
+                return Err(ReadError::Changed);
+            }
+            let next = file.text.len().saturating_add(page.text.len());
+            if next as u64 > file.size || (page.text.is_empty() && page.next_cursor.is_some()) {
+                return Err(ReadError::Changed);
+            }
+            if let Some(cursor) = &page.next_cursor {
+                if !page.truncated
+                    || parse_file_cursor(cursor).ok() != Some((file.revision.as_str(), next))
+                {
+                    return Err(ReadError::Changed);
+                }
+            } else if (!file.truncated && (page.truncated || next as u64 != file.size))
+                || (file.truncated && next < MAX_FILE_BYTES && (next as u64) < file.size)
+            {
+                return Err(ReadError::Changed);
+            }
+            file.text.push_str(&page.text);
+            if file.text.len() >= MAX_FILE_BYTES {
+                file.text
+                    .truncate(file.text.floor_char_boundary(MAX_FILE_BYTES));
+                return Ok(file);
+            }
+            let Some(cursor) = page.next_cursor else {
+                return Ok(file);
+            };
+            page = self
+                .file_page(path, Some(cursor))
+                .await
+                .map_err(after_observation)?;
+        }
+        Err(ReadError::Incomplete)
+    }
+
+    pub async fn verify_missing(&self, path: &str) -> Result<(), ReadError> {
+        match self.file_page(path, None).await {
+            Err(ReadError::NotFound) => Ok(()),
+            Ok(_) => Err(ReadError::Changed),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub async fn verify_text(&self, path: &str, file: &TextFile) -> Result<(), ReadError> {
+        let page = self
+            .file_page(path, None)
+            .await
+            .map_err(after_observation)?;
+        if file.revision != page.revision
+            || file.size != page.size
+            || !file.text.starts_with(&page.text)
+        {
+            return Err(ReadError::Changed);
+        }
+        Ok(())
     }
 
     /// FileBlob and CommitDiff are already part of Protocol 70's read plane.
@@ -261,13 +409,7 @@ impl<'a> Reader<'a> {
         if blob.path != path || !full_oid(&blob.oid) {
             return Err(self.unavailable());
         }
-        let page = self.file_page(path, None).await?;
-        if file.revision != page.revision
-            || file.size != page.size
-            || !file.text.starts_with(&page.text)
-        {
-            return Err(ReadError::Changed);
-        }
+        self.verify_text(path, file).await?;
         Ok(Some(blob.oid))
     }
 
@@ -349,6 +491,14 @@ impl<'a> Reader<'a> {
     }
 }
 
+fn after_observation(error: ReadError) -> ReadError {
+    if error == ReadError::NotFound {
+        ReadError::Changed
+    } else {
+        error
+    }
+}
+
 fn local_request(cwd: &str, operation: CodeOperation) -> Result<CodeAdapterResponse, String> {
     let provider = LocalCodeProvider::new(cwd);
     Ok(match operation {
@@ -376,7 +526,7 @@ fn local_request(cwd: &str, operation: CodeOperation) -> Result<CodeAdapterRespo
     })
 }
 
-pub(super) struct TextFile {
+pub(in crate::server) struct TextFile {
     pub text: String,
     revision: String,
     size: u64,
@@ -410,7 +560,7 @@ impl TextFile {
 }
 
 #[derive(Default)]
-pub(super) struct ChangedPaths {
+pub(in crate::server) struct ChangedPaths {
     pub head: Option<String>,
     pub paths: BTreeSet<String>,
     pub truncated: bool,
@@ -431,7 +581,9 @@ impl ChangedPaths {
     }
 }
 
-pub(super) async fn changed_paths(reader: &Reader<'_>) -> Result<ChangedPaths, ReadError> {
+pub(in crate::server) async fn changed_paths(
+    reader: &Reader<'_>,
+) -> Result<ChangedPaths, ReadError> {
     let worktree = match reader.changes(None).await {
         Ok(changes) => changes,
         Err(ReadError::NotRepository) => {
