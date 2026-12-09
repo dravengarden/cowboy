@@ -1480,12 +1480,12 @@ test("overlapping one-shot timers share one wakeup and never expire a recurring 
   assert.equal(f.timers.size, 0);
 });
 
-test("an overdue one-shot timer stays pinned until its registration completes", async (t) => {
+test("a late-approved one-shot timer stays pinned until duration + grace after registration completes", async (t) => {
   let now = FIXTURE_NOW;
   const f = await proxyFixture(t, { now: () => now });
   await f.open("default");
   await f.prompt();
-  await f.tool("timer", "schedule", { DurationSeconds: 1 }, "in_progress");
+  await f.tool("timer", "schedule", { DurationSeconds: 1 }, "pending");
   await f.result("prompt", { stopReason: "end_turn" });
   now += 10_000;
   settleDirectNativeActivity(f.proxy, f.sessionId);
@@ -1495,6 +1495,19 @@ test("an overdue one-shot timer stays pinned until its registration completes", 
   assert.equal(f.proxy.directNativeTimerHandle, undefined);
   assert.equal(f.timers.size, 0);
   await f.update("tool_call_update", { toolCallId: "timer", status: "completed" });
+  assert.equal(f.task("schedule:timer").status, "running");
+  assert.deepEqual([...f.proxy.directNativePinReasons], ["schedule"]);
+  assert.equal(f.proxy.directNativePinned, true);
+  assert.equal(f.activity().state, "active");
+  assert.equal(f.activity().knownCount, null);
+  assert.equal(f.proxy.directNativeTimerHandle.delay, 6_000);
+  assert.equal(f.timers.size, 1);
+  now += 5_999;
+  settleDirectNativeActivity(f.proxy, f.sessionId);
+  assert.equal(f.task("schedule:timer").status, "running");
+  assert.equal(f.proxy.directNativePinned, true);
+  now += 1;
+  f.fireTimer();
   assert.equal(f.task("schedule:timer").status, "done");
   assert.equal(f.proxy.directNativePinReasons.size, 0);
   assert.equal(f.proxy.directNativePinned, false);

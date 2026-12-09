@@ -230,6 +230,8 @@ function rememberTask(proxy, key, entry) {
     previous.task.dueAtMs === entry.task.dueAtMs &&
     previous.task.detail === entry.task.detail &&
     previous.nativeTaskId === entry.nativeTaskId &&
+    previous.durationMs === entry.durationMs &&
+    previous.registeredAtMs === entry.registeredAtMs &&
     previous.createdRev === entry.createdRev
   ) {
     return;
@@ -298,12 +300,23 @@ function observeTask(proxy, handle, sessionId, id, name, rawInput, update, previ
       : undefined) ??
     (reason && status === "completed" ? "running" : (TERMINAL.get(status) ?? "running"));
   const title = taskTitle(name, rawInput) ?? previous?.task.title ?? fallback;
+  const durationSeconds = name === "schedule" ? scheduleDurationSeconds(rawInput) : undefined;
+  const durationMs =
+    previous?.durationMs ??
+    (durationSeconds === undefined ? undefined : Math.round(durationSeconds * 1000));
+  const registeredAtMs =
+    previous?.registeredAtMs ??
+    (name === "schedule" && status === "completed"
+      ? Math.floor((proxy.directNativeNow ?? Date.now)())
+      : undefined);
   rememberTask(proxy, handle, {
     handle,
     name,
     reason,
     sessionId,
     nativeTaskId: learnedId,
+    durationMs,
+    registeredAtMs,
     createdRev: nextObservation(proxy),
     task: {
       entityType,
@@ -627,7 +640,16 @@ function oneShotTimerExpiry(proxy, sessionId, entry) {
     Number.isFinite(entry.task.dueAtMs) &&
     !proxy.directNativeOpenTools.has(entry.handle)
   ) {
-    return entry.task.dueAtMs + (proxy.directNativeTimerGraceMs ?? DEFAULT_ONE_SHOT_TIMER_GRACE_MS);
+    const registrationDeadline =
+      typeof entry.registeredAtMs === "number" &&
+      typeof entry.durationMs === "number" &&
+      Number.isSafeInteger(entry.registeredAtMs + entry.durationMs)
+        ? entry.registeredAtMs + entry.durationMs
+        : entry.task.dueAtMs;
+    return (
+      Math.max(entry.task.dueAtMs, registrationDeadline) +
+      (proxy.directNativeTimerGraceMs ?? DEFAULT_ONE_SHOT_TIMER_GRACE_MS)
+    );
   }
 }
 
