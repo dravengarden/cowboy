@@ -24,7 +24,8 @@ export interface AnchoredReviewNote extends ReviewNote {
 
 export const ANNOTATIONS_CHANGED = "cowboy:doc-review:changed";
 const prefix = (sessionId: string) => `cowboy:doc-review:v2:${sessionId}:`;
-export const annotationKey = (sessionId: string, docPath: string) => prefix(sessionId) + docPath;
+export const annotationKey = (sessionId: string, docPath: string, docId?: string) =>
+  docId ? `cowboy:doc-review:v3:doc:${docId}` : prefix(sessionId) + docPath;
 
 function isNote(n: unknown): n is ReviewNote {
   if (!n || typeof n !== "object") return false;
@@ -106,14 +107,24 @@ export function readAnnotations(key: string): ReviewNote[] {
   }
 }
 
-export function readDocumentNotes(sessionId: string, docPath: string): ReviewNote[] {
-  const key = annotationKey(sessionId, docPath);
+export function readDocumentNotes(
+  sessionId: string,
+  docPath: string,
+  docId?: string,
+): ReviewNote[] {
+  const key = annotationKey(sessionId, docPath, docId);
   try {
-    if (localStorage.getItem(key) !== null) return readAnnotations(key);
+    // A pinned document never falls back to a possibly unrelated path.
+    if (docId || localStorage.getItem(key) !== null) return readAnnotations(key);
     return migrateLegacy(sessionId, docPath);
   } catch {
     return [];
   }
+}
+
+function annotationsChanged(key: string): void {
+  if (typeof window !== "undefined")
+    window.dispatchEvent(new CustomEvent(ANNOTATIONS_CHANGED, { detail: key }));
 }
 
 export function writeAnnotations(key: string, notes: readonly ReviewNote[]): void {
@@ -122,8 +133,31 @@ export function writeAnnotations(key: string, notes: readonly ReviewNote[]): voi
   } catch {
     /* Storage unavailable. */
   }
-  if (typeof window !== "undefined")
-    window.dispatchEvent(new CustomEvent(ANNOTATIONS_CHANGED, { detail: key }));
+  annotationsChanged(key);
+}
+
+/** Move the legacy path notes on pin, once. Preserve edits already made at
+ * the destination and only retire the source after the destination is saved.
+ * An empty v2 record suppresses the fallback to older v1 revision notes. */
+export function migrateAnnotationsToDocId(sessionId: string, docPath: string, docId: string): void {
+  if (!sessionId || sessionId === "unbound" || !docId) return;
+  const source = annotationKey(sessionId, docPath);
+  const destination = annotationKey(sessionId, docPath, docId);
+  let saved = false;
+  try {
+    const legacy = readDocumentNotes(sessionId, docPath);
+    const merged = new Map(legacy.map((note) => [note.id, note]));
+    for (const note of readAnnotations(destination)) merged.set(note.id, note);
+    localStorage.setItem(destination, JSON.stringify([...merged.values()]));
+    saved = true;
+    if (legacy.length) localStorage.setItem(source, "[]");
+  } catch {
+    /* If storage is full/unavailable, never discard the unsent path notes. */
+  }
+  if (saved) {
+    annotationsChanged(destination);
+    annotationsChanged(source);
+  }
 }
 
 export function readSessionNotes(sessionId: string): Record<string, ReviewNote[]> {
@@ -132,7 +166,10 @@ export function readSessionNotes(sessionId: string): Record<string, ReviewNote[]
   try {
     for (let i = 0; i < localStorage.length; i++) {
       const key = localStorage.key(i);
-      if (key?.startsWith(start)) notes[key.slice(start.length)] = readAnnotations(key);
+      if (key?.startsWith(start)) {
+        const pending = readAnnotations(key);
+        if (pending.length) notes[key.slice(start.length)] = pending;
+      }
     }
   } catch {
     /* Storage unavailable. */
@@ -185,10 +222,23 @@ export function boundedTranslatedQuote(text: string): string {
   return text.length > 1200 ? text.slice(0, 1200) + "…" : text;
 }
 
+export interface ReviewProvenance {
+  docId?: string;
+  sessionId?: string | null;
+}
+
+export function reviewProvenanceText(provenance: ReviewProvenance): string {
+  return [
+    ...(provenance.docId ? [`doc_id: ${provenance.docId}`] : []),
+    `Originating session: ${provenance.sessionId ?? "deleted or unavailable"}`,
+  ].join(" · ");
+}
+
 export function compileReviewText(
   path: string,
   revision: string,
   notes: readonly ReviewNote[],
+  provenance?: ReviewProvenance,
 ): string {
   const pending = notes.filter((n) => !n.resolved);
   if (!pending.length) return "";
@@ -198,6 +248,7 @@ export function compileReviewText(
   return [
     ...(directive ? [directive] : []),
     `## Review of ${path} @ ${revision}`,
+    ...(provenance ? [reviewProvenanceText(provenance)] : []),
     ...pending.map((n, i) =>
       [
         `### ${i + 1}. ${n.section}${"orphaned" in n && n.orphaned ? " (orphaned — original passage)" : ""}`,

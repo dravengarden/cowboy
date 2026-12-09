@@ -1,13 +1,22 @@
 import { CssBaseline } from "@mui/material";
+import type { ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { BrowserProductTheme } from "../../browserProductTheme";
-import { SurfaceProvider } from "../../surface/SurfaceProfile";
+import { SurfaceScope } from "../../surface/SurfaceProfile";
+import { classifySurface } from "../../surface/profile";
 import { DesktopWorkspaceProvider } from "../DesktopWorkspaceController";
 import { DesktopCommandProvider } from "../commands/DesktopCommandProvider";
 import { DesktopArtifactBrowser } from "../artifacts/DesktopArtifactBrowser";
 import { createNoopServices, ServicesProvider } from "../../services";
 import { getDraft } from "../../draftStore";
+import type { SessionMeta } from "../../protocol";
+import { rt, setInteractiveState } from "../../store/state";
+import { DesktopDocReview } from "./DesktopDocReview";
+import { runPinnedReviewBrowserConformance } from "./pinnedReviewBrowserConformance";
+import { FileNode, LinkNode, WidgetOpenRefContext } from "../../widgets/WidgetInputs";
+import { parseWidgetValue, type WorkspaceOpenRef } from "../../widgets/widgetDocument";
+import WidgetView from "../../widgets/WidgetView";
 import { annotationKey } from "./annotations";
 import type { SpecFileSnapshot, SpecReviewIndex } from "../../api/specReviewApi";
 import type { TranslationBlock } from "../../api/docTranslationApi";
@@ -394,7 +403,9 @@ async function checkSnapshot(transport: ReturnType<typeof fixtureTransport>) {
       transport.blobReads() > 0 && Boolean(document.body.textContent?.includes("Approved blob")),
     "D did not load approved blob",
   );
-  button("Review latest").click();
+  focusDoc();
+  press("g");
+  press("R");
   await until(
     () => Boolean(row(1)?.textContent?.includes("clearly visible")),
     "Explicit reload did not replace reviewed snapshot",
@@ -469,7 +480,7 @@ async function checkSnapshot(transport: ReturnType<typeof fixtureTransport>) {
   check(closed, "Closed spec entry unavailable");
   closed.click();
   await until(
-    () => Boolean(document.body.textContent?.includes("Closed in")),
+    () => Boolean(document.body.textContent?.includes("Closed · Archived")),
     "Closed archived snapshot banner missing",
   );
   check(approve().disabled, "Closed snapshot must not approve");
@@ -480,36 +491,130 @@ async function checkSnapshot(transport: ReturnType<typeof fixtureTransport>) {
   ];
 }
 
+async function checkWidgetReaders(render: (child: ReactNode) => void) {
+  const pinned: WorkspaceOpenRef = { kind: "pinned_doc", doc_id: "doc-k9m2p4vt" };
+  const file: WorkspaceOpenRef = { kind: "file", path: "src/reader.ts", line: 17 };
+  const parsed = parseWidgetValue({
+    schema: "cowboy.widget/1",
+    title: "Review refs",
+    root: {
+      type: "stack",
+      children: [
+        {
+          type: "button",
+          id: "doc",
+          label: "Open pinned doc",
+          action: { kind: "open", to: pinned },
+        },
+        {
+          type: "button",
+          id: "file",
+          label: "Open workspace file",
+          action: { kind: "open", to: file },
+        },
+      ],
+    },
+  });
+  check(parsed.ok, "Reader-first widget did not parse");
+  const opened: WorkspaceOpenRef[] = [];
+  render(
+    <WidgetOpenRefContext.Provider value={(ref) => opened.push(ref)}>
+      <WidgetView document={parsed.document} />
+      <LinkNode node={{ type: "link", label: "Pinned review link", to: pinned }} />
+      <FileNode node={{ type: "file", path: file.path, line: file.line! }} />
+    </WidgetOpenRefContext.Provider>,
+  );
+  await until(
+    () => Boolean(document.querySelector('[data-widget-button="doc"]')),
+    "Widget open controls missing",
+  );
+  for (const label of [
+    "Open pinned doc",
+    "Open workspace file",
+    "Pinned review link",
+    "src/reader.ts",
+  ]) {
+    const control = button(label);
+    check(!control.disabled, label + " was inert with host opener");
+    control.click();
+  }
+  check(
+    JSON.stringify(opened) === JSON.stringify([pinned, file, pinned, file]),
+    "Widget local refs did not reach reader callback intact",
+  );
+  return "Reader-first widget buttons and reference leaf components dispatch local file and pinned-doc refs";
+}
+
 export async function runSpecReviewBrowserConformance() {
   const original = globalThis.fetch;
+  const prior = {
+    state: rt.state,
+    presented: rt.presentedState,
+    abandoned: rt.productSessionAbandoned,
+  };
   const transport = fixtureTransport();
   globalThis.fetch = transport.transport;
+  rt.productSessionAbandoned = true;
+  const session: SessionMeta = {
+    id: SESSION,
+    title: "Spec review fixture",
+    cwd: "/fixture",
+    provider: "codex",
+    status: "running",
+  };
+  flushSync(() =>
+    setInteractiveState({
+      ...rt.state,
+      sessionsLoaded: true,
+      sessions: [session],
+      sessionsById: new Map([[SESSION, session]]),
+    }),
+  );
+  const desktop = classifySurface({
+    finePointer: true,
+    hover: true,
+    tabletWidth: true,
+    touchCapable: false,
+    desktopHost: true,
+  });
   const host = document.createElement("div");
   host.style.cssText = "display:flex;width:1340px;height:650px;min-height:0";
   document.body.append(host);
   const root = createRoot(host);
-  try {
+  function render(child: ReactNode) {
     flushSync(() =>
       root.render(
-        <SurfaceProvider>
+        <SurfaceScope profile={desktop}>
           <BrowserProductTheme>
             <CssBaseline />
             <ServicesProvider services={createNoopServices()}>
               <DesktopWorkspaceProvider>
-                <DesktopCommandProvider>
-                  <DesktopArtifactBrowser sessionId={SESSION} root="" focused />
-                </DesktopCommandProvider>
+                <DesktopCommandProvider>{child}</DesktopCommandProvider>
               </DesktopWorkspaceProvider>
             </ServicesProvider>
           </BrowserProductTheme>
-        </SurfaceProvider>,
+        </SurfaceScope>,
       ),
     );
-    return [...(await checkReader(transport, host)), ...(await checkSnapshot(transport))];
+  }
+  try {
+    render(<DesktopArtifactBrowser sessionId={SESSION} root="" focused />);
+    const results = [...(await checkReader(transport, host)), ...(await checkSnapshot(transport))];
+    host.style.width = "1340px";
+    results.push(
+      ...(await runPinnedReviewBrowserConformance((props) =>
+        render(<DesktopDocReview {...props} />),
+      )),
+    );
+    results.push(await checkWidgetReaders(render));
+    return results;
   } finally {
     transport.release();
     flushSync(() => root.unmount());
     host.remove();
     globalThis.fetch = original;
+    rt.productSessionAbandoned = prior.abandoned;
+    rt.state = prior.state;
+    rt.presentedState = prior.presented;
   }
 }

@@ -7,7 +7,9 @@
 import { strictJson } from "../../../contracts/strict-json.ts";
 import {
   LABEL_PATTERN,
+  type Action,
   type Node,
+  type Ref as ContractRef,
   WIDGET_ID_PATTERN,
   WIDGET_LIMITS,
   WIDGET_SCHEMA,
@@ -23,11 +25,25 @@ export type UnsupportedNode = {
 
 type Containers = Extract<Node, { children: Node[] }>;
 type WithParsedChildren<T> = Omit<T, "children"> & { children: ParsedNode[] };
+// Reader-first: accept the new reference before any producer publishes it.
+// Keep the remaining v1 reference kinds (including the currently inert ones).
+export type Ref = ContractRef | { kind: "pinned_doc"; doc_id: string };
+export type WorkspaceOpenRef = Extract<Ref, { kind: "file" | "pinned_doc" }>;
+type RefNode = Extract<Node, { type: "button" | "link" }>;
+type ParsedButton = Omit<Extract<Node, { type: "button" }>, "action"> & {
+  action: Exclude<Action, { kind: "open" }> | { kind: "open"; to: Ref };
+};
+type ParsedLink = Omit<Extract<Node, { type: "link" }>, "to"> & { to: Ref };
+type ParsedCard = Omit<WithParsedChildren<Extract<Node, { type: "card" }>>, "actions"> & {
+  actions?: ParsedButton[];
+};
 export type ParsedNode =
-  | Exclude<Node, Containers>
+  | Exclude<Node, Containers | RefNode>
+  | ParsedButton
+  | ParsedLink
   | WithParsedChildren<Extract<Node, { type: "stack" }>>
   | WithParsedChildren<Extract<Node, { type: "section" }>>
-  | WithParsedChildren<Extract<Node, { type: "card" }>>
+  | ParsedCard
   | UnsupportedNode;
 
 export type ParsedDocument = Omit<WidgetDocument, "root"> & { root: ParsedNode };
@@ -78,6 +94,68 @@ function line(value: unknown, path: string, max: number, optional = false): void
   text(value, path, max, optional);
   if (typeof value === "string" && (!LABEL_PATTERN.test(value) || !value.trim())) {
     fail(path, "must be one printable line");
+  }
+}
+
+function fileLine(value: unknown, path: string): void {
+  if (
+    value !== undefined &&
+    (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1)
+  )
+    fail(path, "expected a positive line number");
+}
+
+/** File refs are workspace-relative data, never URLs or host filesystem
+ * addresses. The host still authorizes/resolves the path in its session. */
+function workspacePath(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length <= 1024 &&
+    Boolean(value.trim()) &&
+    LABEL_PATTERN.test(value) &&
+    !value.startsWith("/") &&
+    !value.includes("\\") &&
+    !/^[a-z][a-z0-9+.-]*:/i.test(value) &&
+    !value.split("/").includes("..")
+  );
+}
+
+function pinnedDocId(value: unknown): value is string {
+  return typeof value === "string" && WIDGET_ID_PATTERN.test(value);
+}
+
+/** Also used by the controls defensively (published, cached or inline). */
+export function isWorkspaceOpenRef(value: unknown): value is WorkspaceOpenRef {
+  if (!isObject(value)) return false;
+  if (value["kind"] === "pinned_doc") return pinnedDocId(value["doc_id"]);
+  const line = value["line"];
+  return (
+    value["kind"] === "file" &&
+    workspacePath(value["path"]) &&
+    (line === undefined || (typeof line === "number" && Number.isSafeInteger(line) && line >= 1))
+  );
+}
+
+function reference(value: unknown, path: string): void {
+  if (!isObject(value)) fail(path, "expected a reference");
+  switch (value["kind"]) {
+    case "url":
+      if (typeof value["url"] !== "string") fail(`${path}.url`, "expected text");
+      return;
+    case "file":
+      if (!workspacePath(value["path"])) fail(`${path}.path`, "expected a workspace-relative path");
+      return fileLine(value["line"], `${path}.line`);
+    case "pinned_doc":
+      if (!pinnedDocId(value["doc_id"])) fail(`${path}.doc_id`, "expected a document identifier");
+      return;
+    // These v1 references are still displayed as inert text.
+    case "session":
+    case "document":
+    case "call":
+    case "artifact":
+      return;
+    default:
+      fail(`${path}.kind`, "unknown reference kind");
   }
 }
 
@@ -169,10 +247,10 @@ function leaf(node: Record<string, unknown>, type: string, path: string, budget:
     }
     case "link":
       line(node["label"], `${path}.label`, WIDGET_LIMITS.labelChars);
-      if (!isObject(node["to"])) fail(`${path}.to`, "expected a reference");
-      return;
+      return reference(node["to"], `${path}.to`);
     case "file":
-      return text(node["path"], `${path}.path`, 1024);
+      text(node["path"], `${path}.path`, 1024);
+      return fileLine(node["line"], `${path}.line`);
     case "status":
       line(node["label"], `${path}.label`, WIDGET_LIMITS.labelChars);
       if (!TONES.has(String(node["tone"]))) fail(`${path}.tone`, "unknown tone");
@@ -224,14 +302,7 @@ function leaf(node: Record<string, unknown>, type: string, path: string, budget:
           fail(`${path}.action.kind`, "expected prompt, copy or open");
         }
         if (kind === "copy") text(action["text"], `${path}.action.text`, 8 * 1024);
-        if (kind === "open") {
-          const to = action["to"];
-          if (!isObject(to) || typeof to["kind"] !== "string")
-            fail(`${path}.action.to`, "required");
-          if (to["kind"] === "url" && typeof to["url"] !== "string") {
-            fail(`${path}.action.to.url`, "expected text");
-          }
-        }
+        if (kind === "open") reference(action["to"], `${path}.action.to`);
       }
       return;
     case "choice": {

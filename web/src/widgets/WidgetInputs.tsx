@@ -6,18 +6,121 @@
 // decision inputs stay inert.
 
 import { cssTint, tokenVar } from "../ui/themes/variables";
-import { lazy, Suspense, useState } from "react";
-import { Box, Button, Checkbox, FormControlLabel, Radio, Typography } from "@mui/material";
+import { createContext, lazy, Suspense, useContext, useState, type ReactNode } from "react";
+import { Box, Button, Checkbox, FormControlLabel, Link, Radio, Typography } from "@mui/material";
 import CheckRounded from "@mui/icons-material/CheckRounded";
+import InsertDriveFileOutlined from "@mui/icons-material/InsertDriveFileOutlined";
 import { WIDGET_LIMITS } from "../../../contracts/widget-v1.ts";
 import { openExternalUrl, safeExternalUrl } from "../openExternal";
-import type { ParsedNode } from "./widgetDocument";
+import {
+  isWorkspaceOpenRef,
+  type ParsedNode,
+  type Ref,
+  type WorkspaceOpenRef,
+} from "./widgetDocument";
 import type { ConfirmTarget } from "./WidgetConfirm";
 import { requestInteraction, useWidgetInteraction } from "./widgetInteractions";
+import { WidgetLinkText } from "./WidgetLinkText";
 
 const WidgetConfirm = lazy(() => import("./WidgetConfirm"));
 
 type Of<T extends ParsedNode["type"]> = Extract<ParsedNode, { type: T }>;
+
+export type OnOpenRef = (ref: WorkspaceOpenRef) => void;
+/** The session's host owns workspace navigation. Inline and published
+ * widgets can both open local refs without enabling decision inputs. */
+export const WidgetOpenRefContext = createContext<OnOpenRef | null>(null);
+
+export function widgetOpenAction(to: Ref, onOpenRef?: OnOpenRef): (() => void) | undefined {
+  if (to?.kind === "url" && typeof to.url === "string" && to.url.startsWith("https:")) {
+    const url = safeExternalUrl(to.url);
+    return url ? () => openExternalUrl(url) : undefined;
+  }
+  if (onOpenRef && isWorkspaceOpenRef(to)) return () => onOpenRef(to);
+  return undefined;
+}
+
+function useOpenRef(onOpenRef?: OnOpenRef): OnOpenRef | undefined {
+  const inherited = useContext(WidgetOpenRefContext);
+  return onOpenRef ?? inherited ?? undefined;
+}
+
+function RefText({
+  to,
+  children,
+  onOpenRef,
+}: {
+  to: Ref;
+  children: ReactNode;
+  onOpenRef?: OnOpenRef;
+}) {
+  const handler = useOpenRef(onOpenRef);
+  if (to.kind === "url") return <WidgetLinkText url={to.url}>{children}</WidgetLinkText>;
+  const open = widgetOpenAction(to, handler);
+  return open ? (
+    <Link
+      component="button"
+      type="button"
+      underline="hover"
+      onClick={open}
+      sx={{ textAlign: "left", font: "inherit" }}
+    >
+      {children}
+    </Link>
+  ) : (
+    <>{children}</>
+  );
+}
+
+/** Reference-aware leaf views for the widget renderer. They share the same
+ * optional local navigation context as the open button. */
+export function LinkNode({ node, onOpenRef }: { node: Of<"link">; onOpenRef?: OnOpenRef }) {
+  return (
+    <Typography variant="body2">
+      <RefText to={node.to} {...(onOpenRef ? { onOpenRef } : {})}>
+        {node.label}
+      </RefText>
+    </Typography>
+  );
+}
+
+export function FileNode({ node, onOpenRef }: { node: Of<"file">; onOpenRef?: OnOpenRef }) {
+  const to: WorkspaceOpenRef = {
+    kind: "file",
+    path: node.path,
+    ...(node.line !== undefined ? { line: node.line } : {}),
+  };
+  return (
+    <RefText to={to} {...(onOpenRef ? { onOpenRef } : {})}>
+      <Box
+        component="span"
+        sx={{
+          display: "inline-flex",
+          gap: 0.5,
+          alignItems: "center",
+          fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+          fontSize: "0.85em",
+          border: 1,
+          borderColor: "divider",
+          borderRadius: 1,
+          px: 0.75,
+          py: 0.25,
+          maxWidth: "100%",
+          overflowWrap: "anywhere",
+        }}
+      >
+        <InsertDriveFileOutlined sx={{ fontSize: "1.1em" }} />
+        {node.path}
+        {node.line ? `:${node.line}` : ""}
+        {node.summary ? (
+          <Box component="span" sx={{ color: "text.secondary", fontFamily: "inherit" }}>
+            {` — ${node.summary}`}
+          </Box>
+        ) : null}
+      </Box>
+    </RefText>
+  );
+}
 
 /** Preview, confirm and send one decision of input `nodeId`. */
 function useDecision(nodeId: string, agentNote: string | undefined, destructive: boolean) {
@@ -85,30 +188,30 @@ function ErrorNote({ text }: { text: string | null }): React.JSX.Element | null 
   ) : null;
 }
 
-function ButtonInput({ node }: { node: Of<"button"> }): React.JSX.Element {
+function ButtonInput({
+  node,
+  onOpenRef,
+}: {
+  node: Of<"button">;
+  onOpenRef?: OnOpenRef;
+}): React.JSX.Element {
   const flow = useDecision(node.id, node.confirm, node.variant === "destructive");
   const [copied, setCopied] = useState(false);
+  const handler = useOpenRef(onOpenRef);
   const action = node.action;
-  // Defensive: the validator checks `to`, and a bad target must not crash.
-  const target =
-    action.kind === "open" ? (action.to as unknown as Record<string, unknown> | null) : null;
-  const openUrl =
-    target?.["kind"] === "url" &&
-    typeof target["url"] === "string" &&
-    target["url"].startsWith("https:")
-      ? safeExternalUrl(target["url"])
-      : null;
-  const local = action.kind === "copy" || openUrl !== null;
+  const open = action.kind === "open" ? widgetOpenAction(action.to, handler) : undefined;
+  const local = action.kind === "copy" || open !== undefined;
   const enabled = !node.disabled && (local || (action.kind === "prompt" && flow.live));
   const chosen = flow.decided?.chosen === true || flow.sent;
   const onClick = (): void => {
+    if (!enabled || flow.pending) return;
     if (action.kind === "copy") {
       void navigator.clipboard?.writeText(action.text).then(() => {
         setCopied(true);
         setTimeout(() => setCopied(false), 1800);
       });
-    } else if (openUrl) {
-      openExternalUrl(openUrl);
+    } else if (action.kind === "open") {
+      open?.();
     } else {
       void flow.start([]);
     }
@@ -125,7 +228,11 @@ function ButtonInput({ node }: { node: Of<"button"> }): React.JSX.Element {
         color={node.variant === "destructive" ? "error" : "primary"}
         startIcon={chosen ? <CheckRounded /> : undefined}
         title={
-          enabled || chosen || flow.decided ? undefined : "Read-only widget: reply in the composer"
+          enabled || chosen || flow.decided
+            ? undefined
+            : action.kind === "open"
+              ? "Open target unavailable"
+              : "Read-only widget: reply in the composer"
         }
         onClick={onClick}
         sx={{
@@ -207,7 +314,9 @@ function ChoiceInput({ node }: { node: Of<"choice"> }): React.JSX.Element {
                   : cssTint(tokenVar("surface.panel"), 0.6),
                 transition: "background-color 120ms ease, border-color 120ms ease",
                 "@media (hover: hover)": {
-                  "&:hover": disabled ? {} : { borderColor: cssTint(tokenVar("accent.solid"), 0.4) },
+                  "&:hover": disabled
+                    ? {}
+                    : { borderColor: cssTint(tokenVar("accent.solid"), 0.4) },
                 },
                 "& .MuiFormControlLabel-label": { flex: 1, minWidth: 0 },
                 "& .MuiRadio-root, & .MuiCheckbox-root": {
@@ -299,8 +408,16 @@ function inputSignature(node: Of<"button"> | Of<"choice">): string {
   );
 }
 
-export function ButtonNode({ node }: { node: Of<"button"> }): React.JSX.Element {
-  return <ButtonInput key={inputSignature(node)} node={node} />;
+export function ButtonNode({
+  node,
+  onOpenRef,
+}: {
+  node: Of<"button">;
+  onOpenRef?: OnOpenRef;
+}): React.JSX.Element {
+  return (
+    <ButtonInput key={inputSignature(node)} node={node} {...(onOpenRef ? { onOpenRef } : {})} />
+  );
 }
 
 export function ChoiceNode({ node }: { node: Of<"choice"> }): React.JSX.Element {

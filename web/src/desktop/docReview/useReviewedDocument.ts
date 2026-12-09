@@ -2,7 +2,13 @@ import { useEffect, useMemo, useState } from "react";
 import { fetchSpecBlob } from "../../api/specReviewApi";
 import { hashDocument, parseDocument, type SegmentedDocument } from "./blockSegmenter";
 import type { DocReviewProps } from "./DesktopDocReview";
-import { sameReviewSnapshot, type ReviewSnapshot } from "./reviewSnapshot";
+import {
+  reviewDocumentKey,
+  reviewStatus,
+  reviewTruncated,
+  sameReviewSnapshot,
+  type ReviewSnapshot,
+} from "./reviewSnapshot";
 
 // Read-only, bounded per-device view history for D on Drafts and ordinary
 // Markdown. Never a source of approval digests, never persisted to storage.
@@ -13,7 +19,11 @@ function rememberView(key: string, snapshot: ReviewSnapshot) {
   previousViews.delete(key);
   // Retain text/revision only; package metadata/digest is always from the
   // currently fetched response.
-  previousViews.set(key, { text: snapshot.text, revision: snapshot.revision });
+  previousViews.set(key, {
+    text: snapshot.text,
+    revision: snapshot.revision,
+    truncated: reviewTruncated(snapshot),
+  });
   while (previousViews.size > MAX_PREVIOUS_VIEWS) {
     const oldest = previousViews.keys().next().value;
     if (oldest === undefined) break;
@@ -22,27 +32,44 @@ function rememberView(key: string, snapshot: ReviewSnapshot) {
 }
 
 export function useReviewedDocument(props: DocReviewProps) {
-  const key = JSON.stringify([props.sessionId, props.docPath]);
+  const key = reviewDocumentKey(props.docId, props.sessionId, props.docPath);
   const [pinned, setPinned] = useState<{ snapshot: ReviewSnapshot; previous?: string }>(() => {
     const prior = previousViews.get(key);
     return {
       snapshot: props,
-      ...(prior && prior.text !== props.text ? { previous: prior.text } : {}),
+      ...(prior && !reviewTruncated(prior) && prior.text !== props.text
+        ? { previous: prior.text }
+        : {}),
     };
   });
   const reviewed = pinned.snapshot;
+  const status = reviewStatus(props);
   const stale = !sameReviewSnapshot(reviewed, props);
+  const canReload =
+    status === "live"
+      ? stale || Boolean(props.onRefresh)
+      : status === "unavailable" && Boolean(props.onRefresh);
+  const canDiff = !reviewTruncated(reviewed) && !reviewTruncated(props);
   useEffect(() => rememberView(key, reviewed), [key, reviewed]);
   function reload() {
-    if (props.error) {
-      props.onRefresh?.();
-      return;
-    }
+    if (!canReload) return;
     // Never overwrite the reviewed bytes as part of a poll.
-    if (stale) setPinned({ snapshot: props, previous: reviewed.text });
+    if (status === "live" && stale)
+      setPinned({
+        snapshot: props,
+        ...(!reviewTruncated(reviewed) ? { previous: reviewed.text } : {}),
+      });
     props.onRefresh?.();
   }
-  return { reviewed, stale, reload, previousText: pinned.previous ?? props.previousText };
+  return {
+    reviewed,
+    status,
+    stale,
+    canReload,
+    canDiff,
+    reload,
+    previousText: pinned.previous ?? props.previousText,
+  };
 }
 
 export function useSegmentedDocument(text: string, frontmatter: boolean) {
