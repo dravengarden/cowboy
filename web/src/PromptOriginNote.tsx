@@ -1,3 +1,4 @@
+import { UI_RADIUS } from "./ui/tokens/designTokens";
 import { desktopSize, glyphSize } from "./surface/desktopSize";
 import { useState } from "react";
 import { Box, Button, Stack, Typography, useTheme } from "@mui/material";
@@ -55,7 +56,8 @@ function CowboyOriginNote({
           width: "100%",
           px: 1.25,
           py: 0.75,
-          borderRadius: 1.5,
+          borderRadius: `${UI_RADIUS.control}px`,
+          border: `1px solid ${theme.palette.divider}`,
           bgcolor: theme.palette.background.paper,
           boxShadow: theme.palette.mode === "dark"
             ? "0 1px 3px color-mix(in oklch, var(--cb-surface-canvas) 28%, transparent), inset 0 1px 0 var(--cb-border-specular)"
@@ -124,7 +126,7 @@ function AgentOriginNote({
         sx={(theme) => ({
           px: 1.25,
           py: 0.875,
-          borderRadius: 1,
+          borderRadius: `${UI_RADIUS.control}px`,
           bgcolor: theme.palette.background.paper,
           boxShadow: theme.palette.mode === "dark"
             ? "0 1px 3px color-mix(in oklch, var(--cb-surface-canvas) 28%, transparent), inset 0 1px 0 var(--cb-border-specular)"
@@ -246,7 +248,7 @@ export function PromptOriginNote({
           py: 0.25,
           // The sole child is the CallNoticeLine card. Keep Desktop's
           // spacing outside the marked surface and match its radius.
-          "[data-desktop-item] &": { display: "flex", py: 0, my: 0.25, borderRadius: 1 },
+          "[data-desktop-item] &": { display: "flex", py: 0, my: 0.25, borderRadius: `${UI_RADIUS.control}px`, "& > [data-call-notice]": { borderRadius: "inherit" } },
         }}
       >
         <CallNoticeLine notice={notice} />

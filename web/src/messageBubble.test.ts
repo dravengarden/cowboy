@@ -11,6 +11,7 @@ import {
 } from "./messageBubble.ts";
 import { USER_BUBBLE_MARKDOWN_SX } from "./markdown/markdownStyles.ts";
 import { readTranscriptSource } from "./appSource.test.ts";
+import { compactingCardSurfaceSx } from "./thoughtSurface";
 
 test("both speakers use the control radius", () => {
   assertEquals(
@@ -107,4 +108,10 @@ test("markdown inside the user bubble never nests a second bordered accent box",
     assert(fill.startsWith("color-mix(in oklch, var(--cb-text-primary)"));
     assertEquals(fill.includes("accent"), false);
   }
+});
+
+test("compacting cards retain the desktop control radius and mobile radius", () => {
+  const theme = createTheme();
+  assertEquals(compactingCardSurfaceSx(true, theme.palette.primary.main, theme, true)["borderRadius"], "6px");
+  assertEquals(compactingCardSurfaceSx(false, theme.palette.primary.main, theme, false)["borderRadius"], "12px");
 });
