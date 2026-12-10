@@ -54,6 +54,11 @@ Phase 3 staged migration; do not add new dated plan/design files under `docs/`.
 - [Matrix MCP contract](domains/agent-api/mcp-contract.md) — Read before changing Matrix MCP discovery, bounded reads, effect admission, receipts or agent-facing identity.
 - [Skills, capabilities and bindings](domains/agent-api/skills-and-bindings.md) — Read before changing native-first capability discovery, built-in skills, agent tool policy, MCP bindings or local Operator access.
 
+## specs/domains/code-workspace
+
+- [Code Review and owned buffers](domains/code-workspace/code-and-buffers.md) — Read before changing code reads, Review diffs, language intelligence or native buffer ownership.
+- [Workspace placement, preparation and artifacts](domains/code-workspace/workspaces-and-artifacts.md) — Read before changing Machine workspace discovery, project placement, session worktree preparation or artifact browsing.
+
 ## specs/domains/execution
 
 - [Scheduled automations](domains/execution/automations.md) — Read before changing scheduled run admission, dispatch, stopping or automation recovery.
@@ -64,5 +69,12 @@ Phase 3 staged migration; do not add new dated plan/design files under `docs/`.
 ## specs/ui
 
 - [Spec review](ui/spec-review.md) — Review session-scoped spec inspection, immutable snapshots, annotation identity and approval when changing the document reader.
+
+## specs/ui/web
+
+- [Background work and navigation](ui/web/background-work-and-navigation.md) — Read before changing task summaries, reconnect reconciliation, background traffic or new-session navigation.
+- [Composer, transcript and mobile spatial presentation](ui/web/composer-transcript-and-mobile.md) — Read before changing editor presentation, transcript scroll ownership, mobile drawers, keyboard geometry or shared sheet primitives.
+- [Desktop cockpit and keyboard ownership](ui/web/desktop-cockpit-and-shortcuts.md) — Read before changing Desktop tabs, focus layers, region shortcuts, Vim prompt keys or splitters.
+- [Shell continuity and deterministic performance](ui/web/shell-continuity-and-perf.md) — Read before changing boot, update coordination, layout continuity, shared design tokens or frontend performance gates.
 
 <!-- vasco:auto-index:end -->
