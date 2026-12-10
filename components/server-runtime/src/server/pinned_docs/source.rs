@@ -1,6 +1,7 @@
 //! Normalize a source reference before any read. The client never supplies
 //! content, digest, revision provenance or Vasco state.
 
+use super::resources::{PluginResourceRef, ResolvedResource};
 use super::*;
 use crate::store::draft_documents::DraftKind;
 use spec_review::model::{FileResponse, change_dir, change_id, valid_change_id};
@@ -52,6 +53,10 @@ impl SourceInput {
                 "Supply only the source fields for the selected kind",
             ));
         }
+        self.legacy_source().validate(agent)
+    }
+
+    fn legacy_source(&self) -> Source {
         let kind = match self.kind {
             SourceKindInput::VascoSpec => PinnedDocSourceKind::VascoSpec,
             SourceKindInput::WorkspaceFile => PinnedDocSourceKind::WorkspaceFile,
@@ -65,49 +70,60 @@ impl SourceInput {
             change_id: self.change_id.clone(),
             message_id: self.message_id.clone(),
             draft_id: self.draft_id.clone(),
+            resource: None,
             revision_label: self.revision_label.clone(),
         }
-        .validate(agent)
     }
 
-    pub async fn resolve(self, agent: bool) -> Result<Source> {
+    pub async fn resolve(
+        self,
+        state: &AppState,
+        meta: &SessionMeta,
+        agent: bool,
+    ) -> Result<Source> {
         self.validate_shape(agent)?;
-        if self.kind == SourceKindInput::Resource {
-            let uri = self.uri.as_deref().unwrap_or_default();
-            let resolved = super::resources::resolve_resource_uri(uri).await?;
-            let source = Source {
-                kind: resolved.kind,
-                path: Some(resolved.path),
-                change_id: resolved.change_id,
-                message_id: None,
-                draft_id: None,
-                revision_label: self.revision_label,
-            };
-            source.validate(agent)?;
-            return Ok(source);
+        if self.kind != SourceKindInput::Resource {
+            return Ok(self.legacy_source());
         }
-        let kind = match self.kind {
-            SourceKindInput::VascoSpec => PinnedDocSourceKind::VascoSpec,
-            SourceKindInput::WorkspaceFile => PinnedDocSourceKind::WorkspaceFile,
-            SourceKindInput::SessionMessage => PinnedDocSourceKind::SessionMessage,
-            SourceKindInput::DraftRef => PinnedDocSourceKind::DraftRef,
-            SourceKindInput::Resource => unreachable!(),
+        let active =
+            resources::for_session_recognizers(&state.code, &state.plugin_catalog, &meta.id).await;
+        let resolved =
+            resources::resolve_resource_uri(&active, self.uri.as_deref().unwrap_or_default())?;
+        let (kind, path, change_id, resource) = match resolved {
+            ResolvedResource::WorkspaceFile(path) => {
+                (PinnedDocSourceKind::WorkspaceFile, Some(path), None, None)
+            }
+            ResolvedResource::Spec { path, change_id } => (
+                PinnedDocSourceKind::VascoSpec,
+                Some(path),
+                Some(change_id),
+                None,
+            ),
+            ResolvedResource::Plugin(resource) => (
+                PinnedDocSourceKind::PluginResource,
+                None,
+                None,
+                Some(resource),
+            ),
         };
-        Ok(Source {
+        let source = Source {
             kind,
-            path: self.path,
-            change_id: self.change_id,
-            message_id: self.message_id,
-            draft_id: self.draft_id,
+            path,
+            change_id,
+            message_id: None,
+            draft_id: None,
+            resource,
             revision_label: self.revision_label,
-        })
+        };
+        source.validate(agent)?;
+        Ok(source)
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug)]
 pub(super) struct Source {
     pub kind: PinnedDocSourceKind,
+    pub resource: Option<PluginResourceRef>,
     pub path: Option<String>,
     pub change_id: Option<String>,
     pub message_id: Option<String>,
@@ -119,6 +135,17 @@ impl Source {
     pub fn from_doc(doc: &SessionPinnedDoc) -> Self {
         Self {
             kind: doc.source_kind,
+            resource: doc
+                .resource_plugin_id
+                .as_ref()
+                .zip(doc.resource_kind.as_ref())
+                .zip(doc.resource_uri.as_ref().zip(doc.resource_key.as_ref()))
+                .map(|((plugin_id, kind), (uri, key))| PluginResourceRef {
+                    plugin_id: plugin_id.clone(),
+                    kind: kind.clone(),
+                    uri: uri.clone(),
+                    key: key.clone(),
+                }),
             path: doc.workspace_path.clone(),
             change_id: doc.change_id.clone(),
             message_id: doc.message_id.clone(),
@@ -147,7 +174,13 @@ impl Source {
                     && self.change_id.is_none()
                     && self.draft_id.is_none()
             }
-            PluginResource => false,
+            PluginResource => {
+                self.resource.is_some()
+                    && self.path.is_none()
+                    && self.change_id.is_none()
+                    && self.message_id.is_none()
+                    && self.draft_id.is_none()
+            }
             DraftRef => {
                 !agent
                     && self.draft_id.is_some()
@@ -156,7 +189,7 @@ impl Source {
                     && self.message_id.is_none()
             }
         };
-        if !valid {
+        if !valid || (self.kind != PluginResource && self.resource.is_some()) {
             return Err(Failure::invalid(
                 "Supply only the source fields for the selected kind",
             ));
@@ -259,6 +292,9 @@ pub(super) async fn capture(
         PinnedDocSourceKind::VascoSpec | PinnedDocSourceKind::WorkspaceFile => {
             workspace::capture(state, meta, &mut source).await?
         }
+        PinnedDocSourceKind::PluginResource => {
+            resource_snapshot::capture(state, meta, &mut source).await?
+        }
         _ => observe_non_file(state, owner, &meta.id, &source)
             .await?
             .into_new_pin()?,
@@ -359,6 +395,17 @@ pub(super) fn input(
         (Some(_), PinnedDocPresentedBy::Agent) => PinnedDocTitleSource::Agent,
         (None, _) => PinnedDocTitleSource::Controller,
     };
+    let (resource_plugin_id, resource_kind, resource_uri, resource_key) = source
+        .resource
+        .map(|resource| {
+            (
+                Some(resource.plugin_id),
+                Some(resource.kind),
+                Some(resource.uri),
+                Some(resource.key),
+            )
+        })
+        .unwrap_or_default();
     PinnedDocInput {
         presented_by,
         source_kind: source.kind,
@@ -369,10 +416,10 @@ pub(super) fn input(
         workspace_path: source.path,
         message_id: source.message_id,
         draft_id: source.draft_id,
-        resource_plugin_id: None,
-        resource_kind: None,
-        resource_uri: None,
-        resource_key: None,
+        resource_plugin_id,
+        resource_kind,
+        resource_uri,
+        resource_key,
         request_feedback,
         revision: live.revision.clone(),
     }

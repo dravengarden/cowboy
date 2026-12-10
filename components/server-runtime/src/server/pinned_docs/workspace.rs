@@ -2,6 +2,7 @@
 //! the Controller checkout nor an advertised stable workspace can substitute
 //! for an offline Machine or a replaced root.
 
+use super::resources::{self, ReviewDriver};
 use super::source::{Live, Observation, Source, display_title};
 use super::*;
 use spec_review::{
@@ -167,10 +168,41 @@ pub(super) async fn capture(
     let context = observe_session(&state.code, owner, &meta.id).await?;
     let reader = Reader::new(&state.code, &context)?;
     let machine = machine_of(&context)?;
+    let driver = if source.kind == PinnedDocSourceKind::VascoSpec {
+        let active = resources::for_machine(&state.code, &state.plugin_catalog, &machine).await;
+        Some(active.spec_driver(source.path.as_deref())?.clone())
+    } else {
+        None
+    };
     let path = resolve_path(&reader, source).await?;
-    let live = live_file(&reader, &meta.id, machine, source, path, true).await;
+    require_current_driver(state, &machine, &path, driver.as_ref()).await?;
+    let live = live_file(
+        &reader,
+        &meta.id,
+        machine.clone(),
+        source,
+        path.clone(),
+        true,
+    )
+    .await;
+    require_current_driver(state, &machine, &path, driver.as_ref()).await?;
     verify_session(&state.code, &context).await?;
     Ok(live?)
+}
+
+async fn require_current_driver(
+    state: &AppState,
+    machine: &str,
+    path: &str,
+    driver: Option<&ReviewDriver>,
+) -> Result<()> {
+    if let Some(driver) = driver {
+        let active = resources::for_machine(&state.code, &state.plugin_catalog, machine).await;
+        if active.spec_driver(Some(path))? != driver {
+            return Err(Failure::conflict("Spec review driver changed"));
+        }
+    }
+    Ok(())
 }
 
 fn machine_of(context: &super::super::ResolvedCodeContext) -> Result<String> {
@@ -218,10 +250,32 @@ async fn observe_inner(
         .path
         .as_ref()
         .ok_or("Pinned workspace path is missing")?;
-    let live = live_file(&reader, session, machine, &source, path.clone(), false).await;
+    let driver = if doc.source_kind == PinnedDocSourceKind::VascoSpec {
+        let active = resources::for_machine(&state.code, &state.plugin_catalog, &machine).await;
+        Some(
+            active
+                .spec_driver(Some(path))
+                .map_err(|error| error.message)?
+                .clone(),
+        )
+    } else {
+        None
+    };
+    let live = live_file(
+        &reader,
+        session,
+        machine.clone(),
+        &source,
+        path.clone(),
+        false,
+    )
+    .await;
     let result = match live {
         Ok(live) => Observation::Live(Box::new(live)),
         Err(ReadError::NotFound) if doc.source_kind == PinnedDocSourceKind::VascoSpec => {
+            require_current_driver(state, &machine, path, driver.as_ref())
+                .await
+                .map_err(|error| error.message)?;
             closed_or_removed(&reader, doc, session, path).await?
         }
         Err(ReadError::NotFound) => Observation::Missing,
@@ -233,6 +287,9 @@ async fn observe_inner(
             .await
             .map_err(ReadError::message)?;
     }
+    require_current_driver(state, &machine, path, driver.as_ref())
+        .await
+        .map_err(|error| error.message)?;
     verify_session(&state.code, &context)
         .await
         .map_err(ReadError::message)?;

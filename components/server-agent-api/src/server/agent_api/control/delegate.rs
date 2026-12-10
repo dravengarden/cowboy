@@ -5,22 +5,22 @@ use crate::runtime_wire::delegation_goal::{DelegationGoal, MAX_GOAL_TOKEN_BUDGET
 use cowboy_provider_sdk::{CodexDelegationConfig, DelegationRuntimeProfile, DelegationWebSearch};
 use web::sol_delegation::gate;
 
-/// Version 2 (2026-12-05): executors wait for background commands they started
-/// with their own tools; version 1 pointed them at Cowboy's commands.read.
-pub(super) const EXECUTOR_CONTRACT_V3: &str = "Deliver, in one turn: implement, test, run the verification, integrate the latest default branch and re-run the verification, then commit on this session's branch with a clear message and report once.
+/// Version 4: reviewable resources use the generic docs.present protocol
+/// and planner-relayed approval, independent of installed review plugins.
+pub(super) const EXECUTOR_CONTRACT_V4: &str = "Deliver, in one turn: implement, test, run the verification, integrate the latest default branch and re-run the verification, then commit on this session's branch with a clear message and report once.
 End EVERY turn with these lines:
 STATUS: done | done_with_concerns | blocked | needs_context
 QUESTION: <only for needs_context/blocked: one concrete decision, with options>
 EVIDENCE: <commit hashes, commands run and their result>
-Stop with needs_context only for the cases the brief lists. Decide everything else yourself. You talk only to the planner: never ask the human, and never start a login, authorization or approval flow (including ask:true); if one is needed, stop with needs_context naming what the planner must arrange. Only when the brief or repository policy requires human approval of a reviewable document, spec or URL, present it with docs.present (request_feedback:true; presenting is not asking the human), then stop with needs_context naming the doc_id. When the planner relays an explicit approval citing doc_id and digest, execute the approved step.
+Stop with needs_context only for the cases the brief lists. Decide everything else yourself. You talk only to the planner: never ask the human, and never start a login, authorization or approval flow (including ask:true); if one is needed, stop with needs_context naming what the planner must arrange. Only when the brief or repository policy requires human approval of a reviewable deliverable (document, spec or URL), present it via docs.present with request_feedback:true (discover the active review guidance in help:docs). Presentation is not asking the human; then stop with needs_context naming the doc_id. Execute the approved step only when the planner relays explicit approval citing that doc_id and digest.
 Finish within your turn: wait for any background command you started in this turn instead of ending the turn. Do not start reviews (review.start / calls.start): the task is complete as specified.";
 
-pub(super) const EXECUTOR_CONTRACT_V3_GOAL: &str = "Complete this delegated task autonomously across as many turns as needed: implement, test, run the verification, integrate the latest default branch and re-run the verification, then commit on this session's branch with a clear message and report once.
+pub(super) const EXECUTOR_CONTRACT_V4_GOAL: &str = "Complete this delegated task autonomously across as many turns as needed: implement, test, run the verification, integrate the latest default branch and re-run the verification, then commit on this session's branch with a clear message and report once.
 End the task with these lines in the terminal report only (do not emit a terminal STATUS on intermediate turns):
 STATUS: done | done_with_concerns | blocked | needs_context
 QUESTION: <only for needs_context/blocked: one concrete decision, with options>
 EVIDENCE: <commit hashes, commands run and their result>
-Stop with needs_context only for the cases the brief lists. Decide everything else yourself. You talk only to the planner: never ask the human, and never start a login, authorization or approval flow (including ask:true); if one is needed, stop with needs_context naming what the planner must arrange. Only when the brief or repository policy requires human approval of a reviewable document, spec or URL, present it with docs.present (request_feedback:true; presenting is not asking the human), then stop with needs_context naming the doc_id. When the planner relays an explicit approval citing doc_id and digest, execute the approved step.
+Stop with needs_context only for the cases the brief lists. Decide everything else yourself. You talk only to the planner: never ask the human, and never start a login, authorization or approval flow (including ask:true); if one is needed, stop with needs_context naming what the planner must arrange. Only when the brief or repository policy requires human approval of a reviewable deliverable (document, spec or URL), present it via docs.present with request_feedback:true (discover the active review guidance in help:docs). Presentation is not asking the human; then stop with needs_context naming the doc_id. Execute the approved step only when the planner relays explicit approval citing that doc_id and digest.
 Finish within your turn: wait for any background command you started in this turn instead of ending the turn. Do not start reviews (review.start / calls.start): the task is complete as specified.";
 
 #[derive(Deserialize)]
@@ -238,9 +238,9 @@ impl Delegate {
         )))?;
         let launch = request.launch(provider)?;
         let contract = if goal.is_some() {
-            EXECUTOR_CONTRACT_V3_GOAL
+            EXECUTOR_CONTRACT_V4_GOAL
         } else {
-            EXECUTOR_CONTRACT_V3
+            EXECUTOR_CONTRACT_V4
         };
         let mut prompt = format!(
             "{contract}\n\n[Matrix delegation] task {task} from {} ({}); owned paths: {paths}\n\n",
@@ -266,7 +266,7 @@ impl Delegate {
             create["wait_ms_before_async"] = json!(wait);
         }
         let mut setting = json!({"task_id":task,"owns":request.owns,"planner":parent.id,
-            "base":request.base,"contract":"v3","preset":preset,"goal_mode":goal.is_some()});
+            "base":request.base,"contract":"v4","preset":preset,"goal_mode":goal.is_some()});
         let mut routing = json!(request.routing());
         if let Some(risk) = request.risk {
             routing["risk"] = json!(risk);
@@ -1141,10 +1141,16 @@ mod tests {
     }
 
     #[test]
-    fn delegate_contract_v3_is_pinned() {
+    fn delegate_contract_v4_is_pinned() {
         assert_eq!(
-            crate::admin::hex_sha256(EXECUTOR_CONTRACT_V3.as_bytes()),
-            "758924db492dfbc048316bfec80b8d7ad67700abc53076c50527a724346a8039"
+            [
+                crate::admin::hex_sha256(EXECUTOR_CONTRACT_V4.as_bytes()),
+                crate::admin::hex_sha256(EXECUTOR_CONTRACT_V4_GOAL.as_bytes()),
+            ],
+            [
+                "6e670ec1c626a0094dbfb24626465da101516dbb2bd45ed1a0a9b53058f827c7",
+                "91fb92607f1b260d29ae34ed78e173ff0d649c07bbe71e2917ce9417aacd13ab",
+            ]
         );
     }
 
@@ -1205,7 +1211,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             without_goal,
-            json!({"task_id":"t3","owns":["src/core.rs"],"planner":"planner","contract":"v3","base":null,
+            json!({"task_id":"t3","owns":["src/core.rs"],"planner":"planner","contract":"v4","base":null,
                 "preset":"codex/sol-max","goal_mode":true,"delegation_launch":{"profile":"executor_v1"}})
         );
         let goal: DelegationGoal = serde_json::from_value(goal).unwrap();
@@ -1232,7 +1238,7 @@ mod tests {
         assert_eq!(
             prompt,
             format!(
-                "{EXECUTOR_CONTRACT_V3_GOAL}\n\n[Matrix delegation] task t3 from planner (\"Plan\"); owned paths: src/core.rs\n\nThe brief."
+                "{EXECUTOR_CONTRACT_V4_GOAL}\n\n[Matrix delegation] task t3 from planner (\"Plan\"); owned paths: src/core.rs\n\nThe brief."
             )
         );
         input["base"] = json!({"branch":"main"});
@@ -1241,7 +1247,7 @@ mod tests {
         assert_eq!(
             prompt,
             format!(
-                "{EXECUTOR_CONTRACT_V3_GOAL}\n\n[Matrix delegation] task t3 from planner (\"Plan\"); owned paths: src/core.rs\n\nFirst, before anything else: git fetch origin main && git merge --no-edit FETCH_HEAD\nIf this step fails, report STATUS: blocked without resolving unrelated code.\n\nThe brief."
+                "{EXECUTOR_CONTRACT_V4_GOAL}\n\n[Matrix delegation] task t3 from planner (\"Plan\"); owned paths: src/core.rs\n\nFirst, before anything else: git fetch origin main && git merge --no-edit FETCH_HEAD\nIf this step fails, report STATUS: blocked without resolving unrelated code.\n\nThe brief."
             )
         );
         input["task_id"] = json!("a/b");
@@ -1263,24 +1269,25 @@ mod tests {
             web::capability_exposure::test_support::register(&hub, "planner", "codex", false);
         let actor = crate::session_folders::FolderActor::local();
         for (preset, goal_mode, contract) in [
-            ("codex/sol-max", None, EXECUTOR_CONTRACT_V3_GOAL),
-            ("codex/sol-max", Some(true), EXECUTOR_CONTRACT_V3_GOAL),
-            ("codex/sol-max", Some(false), EXECUTOR_CONTRACT_V3),
-            ("claude-code/opus-high", None, EXECUTOR_CONTRACT_V3),
-            ("claude-code/opus-high", Some(false), EXECUTOR_CONTRACT_V3),
+            ("codex/sol-max", None, EXECUTOR_CONTRACT_V4_GOAL),
+            ("codex/sol-max", Some(true), EXECUTOR_CONTRACT_V4_GOAL),
+            ("codex/sol-max", Some(false), EXECUTOR_CONTRACT_V4),
+            ("claude-code/opus-high", None, EXECUTOR_CONTRACT_V4),
+            ("claude-code/opus-high", Some(false), EXECUTOR_CONTRACT_V4),
         ] {
             let (create, setting) = Delegate::prepare(&hub, &actor, &parent, json!({
                 "preset":preset,"title":"Executor","task_id":"t","brief":"Work.","goal_mode":goal_mode,
             })).unwrap();
             let prompt = create["body"]["initial_prompt"].as_str().unwrap();
             assert!(prompt.starts_with(contract));
-            assert_eq!(setting["goal_mode"], contract == EXECUTOR_CONTRACT_V3_GOAL);
+            assert_eq!(setting["contract"], "v4");
+            assert_eq!(setting["goal_mode"], contract == EXECUTOR_CONTRACT_V4_GOAL);
         }
         // Both versions retain exactly the same terminal report and stopping rules.
         let footer = |contract: &'static str| contract.split_once("STATUS: done").unwrap().1;
         assert_eq!(
-            footer(EXECUTOR_CONTRACT_V3_GOAL),
-            footer(EXECUTOR_CONTRACT_V3)
+            footer(EXECUTOR_CONTRACT_V4_GOAL),
+            footer(EXECUTOR_CONTRACT_V4)
         );
     }
 

@@ -24,6 +24,7 @@ mod detail;
 pub(super) mod folders;
 mod http;
 mod message;
+mod resource_snapshot;
 pub(super) mod resources;
 mod source;
 #[cfg(test)]
@@ -247,6 +248,10 @@ async fn inspection(
     id: &str,
     full: bool,
 ) -> Result<spec_review::model::Inspection> {
+    let active = resources::for_session(&state.code, &state.plugin_catalog, id).await;
+    if !active.has_spec_driver() {
+        return Ok(spec_review::model::Inspection::default());
+    }
     let service = spec_review::shared_service();
     let mut inspection = service
         .selection(state.store.as_ref(), id, Some(owner))
@@ -255,20 +260,59 @@ async fn inspection(
     if full || inspection.active_spec_id.is_none() {
         let result = async {
             let context = spec_review::read::observe_session(&state.code, owner, id).await?;
+            let super::CodeReadScope::Session(scope) = &context.scope else {
+                return Err(spec_review::read::ReadError::Changed);
+            };
+            if !resources::for_machine(
+                &state.code,
+                &state.plugin_catalog,
+                scope.session().machine_id(),
+            )
+            .await
+            .has_spec_driver()
+            {
+                inspection = spec_review::model::Inspection::default();
+                return Ok(());
+            }
             let reader = spec_review::read::Reader::new(&state.code, &context)?;
             spec_review::inspect(&service.vasco, &reader, id, &mut inspection).await;
+            if !resources::for_machine(
+                &state.code,
+                &state.plugin_catalog,
+                scope.session().machine_id(),
+            )
+            .await
+            .has_spec_driver()
+            {
+                inspection = spec_review::model::Inspection::default();
+            }
             spec_review::read::verify_session(&state.code, &context).await
         }
         .await;
         if let Err(error) = result {
-            // Never return bytes/metadata from a superseded physical route.
-            inspection = service
-                .selection(state.store.as_ref(), id, Some(owner))
-                .await?;
-            inspection.diagnose(error.message());
+            // Never return bytes/metadata from a superseded physical route,
+            // or an explicit selection whose plugin was retired.
+            inspection = if resources::for_session(&state.code, &state.plugin_catalog, id)
+                .await
+                .has_spec_driver()
+            {
+                let mut selection = service
+                    .selection(state.store.as_ref(), id, Some(owner))
+                    .await?;
+                selection.diagnose(error.message());
+                selection
+            } else {
+                spec_review::model::Inspection::default()
+            };
         }
+    } else if !resources::for_session(&state.code, &state.plugin_catalog, id)
+        .await
+        .has_spec_driver()
+    {
+        inspection = spec_review::model::Inspection::default();
     }
     session(state, owner, id)?;
+
     Ok(inspection)
 }
 
@@ -350,4 +394,20 @@ async fn agent_owner(state: &AppState, meta: &SessionMeta, write: bool) -> Resul
         }
     }
     Ok(owner)
+}
+
+/// Live help appendix. Static MCP discovery never implies an installation.
+pub async fn review_guidance(state: &AppState, meta: &SessionMeta) -> Vec<String> {
+    let Ok(owner) = agent_owner(state, meta, false).await else {
+        return Vec::new();
+    };
+    let active =
+        resources::for_session_recognizers(&state.code, &state.plugin_catalog, &meta.id).await;
+    if !agent_owner(state, meta, false)
+        .await
+        .is_ok_and(|current| current == owner)
+    {
+        return Vec::new();
+    }
+    active.guidance().map(str::to_owned).collect()
 }

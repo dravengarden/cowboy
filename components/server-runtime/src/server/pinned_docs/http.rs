@@ -1,7 +1,7 @@
 //! Product routes. The original credential and exact doc/session owner are
 //! checked at admission and before returning buffered or newly captured text.
 
-use super::source::{Source, check_label};
+use super::source::{SourceInput, SourceKindInput, check_label};
 use super::*;
 use crate::store::NullableFieldUpdate;
 use axum::{
@@ -112,13 +112,24 @@ async fn list_delegated_reviews(
     Ok(no_store_json(StatusCode::OK, value))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecognizerQuery {
+    session_id: Option<String>,
+}
+
 async fn list_recognizers(
     State(state): State<Arc<AppState>>,
     authority: Authority,
+    Query(query): Query<RecognizerQuery>,
 ) -> Result<Response> {
     let owner = authority.owner(&state, false).await?;
-    let value = resources::advertised_recognizers_response().await;
-    authority.recheck(&state, &owner, None, false).await?;
+    let value =
+        resources::advertised_recognizers_response(&state, &owner, query.session_id.as_deref())
+            .await?;
+    authority
+        .recheck(&state, &owner, query.session_id.as_deref(), false)
+        .await?;
     Ok(no_store_json(StatusCode::OK, value))
 }
 
@@ -157,7 +168,10 @@ async fn list_sidebar(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Create {
-    source_kind: PinnedDocSourceKind,
+    source: Option<SourceInput>,
+    #[serde(alias = "kind")]
+    source_kind: Option<SourceKindInput>,
+    uri: Option<String>,
     path: Option<String>,
     change_id: Option<String>,
     message_id: Option<String>,
@@ -174,15 +188,36 @@ async fn create(
 ) -> Result<Response> {
     let owner = authority.owner(&state, true).await?;
     let meta = session_for_pin(&state, &owner, &id)?;
-    let source = Source {
-        kind: request.source_kind,
-        path: request.path,
-        change_id: request.change_id,
-        message_id: request.message_id,
-        draft_id: request.draft_id,
-        revision_label: request.revision_label,
+    let input = match request.source {
+        Some(source)
+            if request.source_kind.is_none()
+                && request.uri.is_none()
+                && request.path.is_none()
+                && request.change_id.is_none()
+                && request.message_id.is_none()
+                && request.draft_id.is_none()
+                && request.revision_label.is_none() =>
+        {
+            source
+        }
+        Some(_) => {
+            return Err(Failure::invalid(
+                "Supply either source or the legacy flat source fields",
+            ));
+        }
+        None => SourceInput {
+            kind: request
+                .source_kind
+                .ok_or_else(|| Failure::invalid("Missing document source"))?,
+            path: request.path,
+            uri: request.uri,
+            change_id: request.change_id,
+            message_id: request.message_id,
+            draft_id: request.draft_id,
+            revision_label: request.revision_label,
+        },
     };
-    source.validate(false)?;
+    let source = input.resolve(&state, &meta, false).await?;
     check_label(
         request.title.as_deref(),
         256,

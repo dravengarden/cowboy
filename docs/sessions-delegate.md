@@ -52,14 +52,21 @@ own output tokens). This action makes those steps deterministic.
    preferences cannot expand that scope. The chosen runtime is passed explicitly
    to session creation; directory runtime defaults do not replace it.
 2. **Compose `initial_prompt`** deterministically:
-   - the executor contract, a versioned constant (`EXECUTOR_CONTRACT_V3`
-     since 2026-12-05) with the contract block of the `dispatch-plan` skill
+   - the executor contract, a versioned constant (`EXECUTOR_CONTRACT_V4`
+     or `EXECUTOR_CONTRACT_V4_GOAL` for a goal-enabled executor) in sync with
+     the `dispatch-plan` skill
      (STATUS / QUESTION / EVIDENCE lines, stop only for listed cases, finish
      within the turn, no reviews, integrate latest default branch and
-     re-verify, commit, report once). Version 3 adds that executors talk only
-     to the planner: they never ask the human or start a login, authorization
-     or approval flow, and report `needs_context` instead. Version 2 tells executors to wait for
-     background commands they started with their own tools; version 1 named
+     re-verify, commit, report once; goal-enabled executors report STATUS only
+     on their terminal turn). Version 4 requires presenting reviewable
+     deliverables via `docs.present` with `request_feedback:true` when the brief
+     or repository policy requires human approval. Discover active plugin
+     guidance with `help:docs`, stop with `needs_context` naming the `doc_id`,
+     and execute only explicit planner-relayed approval citing that ID and
+     digest. Presentation is not asking the human. Version 3 added that
+     executors talk only to the planner: they never ask the human or start a
+     login, authorization or approval flow, and report `needs_context` instead.
+     Version 2 tells executors to wait for background commands they started with their own tools; version 1 named
      Matrix's `commands.read`, which native-first defaults no longer offer to
      Codex and Claude executors. The constant comes first so executors on
      the same Provider and model share an identical prompt prefix;
@@ -89,7 +96,7 @@ own output tokens). This action makes those steps deterministic.
    The chosen executor preset stays intact and paid cache keepalive consent
    is never inherited.
 4. **Record** a session setting `delegation_task:<child>` =
-   `{task_id, owns, planner, base, contract: "v3", shared_calls}` written with
+   `{task_id, owns, planner, base, contract: "v4", shared_calls}` written with
    the creator link, readable through `sessions.info` (`delegation` field) and
    shown as the task id in the Tasks pane watch row.
 5. **Shared call reads.** `calls.result` / `calls.inspect` from the child
