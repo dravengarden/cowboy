@@ -77,7 +77,12 @@ export default defineSpecConfig({
         "components/server-runtime/src/server/automations/**",
         "components/server-runtime/src/server/automations.rs",
       ],
-      specs: [],
+      specs: [
+        "specs/domains/execution/automations.md",
+        "specs/domains/execution/managed-calls-and-delegation.md",
+        "specs/domains/execution/turns-steering-and-recovery.md",
+        "specs/domains/execution/worker-and-machine-lifecycle.md",
+      ],
       requireSpec: false,
     },
     "providers": {
@@ -128,7 +133,11 @@ export default defineSpecConfig({
         "components/machine/src/account_admission/**",
         "components/machine/src/account_admission.rs",
       ],
-      specs: [],
+      specs: [
+        "specs/domains/accounts/provider-accounts-and-isolation.md",
+        "specs/domains/accounts/product-auth-and-security.md",
+        "specs/domains/accounts/preferences-and-controls.md",
+      ],
       requireSpec: false,
     },
     "state": {
@@ -153,7 +162,12 @@ export default defineSpecConfig({
         "components/server-runtime/src/server/client_ws/**",
         "components/server-runtime/src/server/client_ws.rs",
       ],
-      specs: [],
+      specs: [
+        "specs/domains/durable-store.md",
+        "specs/domains/session-deletion-lifecycle.md",
+        "specs/domains/client-state-sync.md",
+        "specs/domains/memory-integration.md",
+      ],
       requireSpec: false,
     },
     "agent-api": {
@@ -173,7 +187,10 @@ export default defineSpecConfig({
         "src/cowboy_skills_catalog/**",
         "src/cowboy_skills_catalog.rs",
       ],
-      specs: [],
+      specs: [
+        "specs/domains/agent-api/mcp-contract.md",
+        "specs/domains/agent-api/skills-and-bindings.md",
+      ],
       requireSpec: false,
     },
     "code-workspace": {

@@ -1,0 +1,240 @@
+---
+description: Read before changing Session Trash, restore, retention, permanent deletion, or the Machine deletion journal, incarnation and writer admission.
+---
+
+# Session deletion lifecycle
+
+Deletion has three layers that must not be collapsed:
+
+1. Reversible Controller Trash.
+2. One permanent-deletion path that stops execution, then soft-deletes the row.
+3. Hard purge of soft-deleted storage.
+
+Machine-side terminal state is a separate durable namespace with its own
+writer admission. User-facing Trash behaviour is described in
+`docs/sessions-folders.md#trash`. Store migration and CAS rules are in
+[Durable store](durable-store.md).
+
+### req-6d2x7a: Trash is reversible and accepts no work
+
+Trash is Controller-only state. The row, transcript, queue, Drafts, worktree,
+native thread and folder placement are kept.
+
+- A trashed session never launches, resumes or reloads a worker, and never
+  drains its queue. Prompt submission is refused with 409.
+- Moving to Trash hibernates its idle worker.
+- Only items already in Trash can be deleted permanently through purge. A
+  live session can be deleted directly only as a single row.
+
+- Verified-by: `test:src/core/session_trash.rs::purge_waits_for_sessions_still_in_a_folder`
+- Verified-by: `test:components/server-runtime/src/server/session_trash.rs::all_session_purge_paths_delete_only_the_remaining_original_batch`
+
+### req-6d2x7b: The Trash move is atomic and idle-only
+
+A working session refuses the move because hibernating it would lose work.
+This covers a busy or in-flight turn, native background tasks, a pinned
+colocated worker, or any running background command, subagent, managed call
+or workflow. One working member refuses the whole batch.
+
+- The write-behind barrier flushes first. One SQL transaction then rechecks
+  every row (PostgreSQL `FOR UPDATE`, SQLite `BEGIN IMMEDIATE`). Any refusal
+  returns before commit and changes nothing.
+- Trash and task admission serialize: they never both succeed.
+- A crashed system session may be trashed; a non-crashed system session or
+  an orchestrated child may not.
+
+- Verified-by: `test:src/core/session_trash.rs::a_working_session_refuses_the_whole_move`
+- Verified-by: `test:src/core/session_trash.rs::crashed_system_session_can_move_to_trash_while_non_crashed_is_refused`
+- Verified-by: `test:components/server-runtime/src/server/session_trash.rs::colocated_pinned_session_refuses_trash_exposes_worker_pinned_and_deletes_permanently`
+- Verified-by: `test:components/server-runtime/src/server/session_trash.rs::unpinned_colocated_worker_clears_worker_pinned_and_moves_to_trash`
+- Verified-by: `test:components/store/src/store/background_commands/tests.rs::sqlite_task_admission_racing_trash`
+- Verified-by: `test:components/store/src/store/storage_contract_tests/trash_cascade.rs::sqlite_trash_cascade_membership_is_atomic`
+
+### req-6d2x7c: Explicit Trash carries a recorded cascade
+
+Explicitly trashing a session carries its sidebar descendants. Each member
+records `session_trashed_with:<child>` (root plus Trash epoch) in the same
+transaction.
+
+- Excluded from the cascade: other owners, managed-call children,
+  orchestrated children and Trigger runs.
+- Replace retirement, startup-failure cleanup and automatic retirement move
+  only the retired row.
+- Membership requires a matching root, epoch and owner. Timestamps alone
+  never establish it.
+- Restoring a child alone clears its membership. A later independent Trash
+  does not rejoin the old batch.
+- Membership survives Hub restart.
+
+- Verified-by: `test:src/core/session_trash.rs::explicit_session_cascade_refuses_busy_child_then_restores_the_whole_batch`
+- Verified-by: `test:src/core/session_trash.rs::independent_restore_and_retrash_do_not_join_the_old_purge_batch`
+- Verified-by: `test:src/core/session_trash.rs::cascade_respects_owner_managed_and_orchestrated_child_lifecycles`
+- Verified-by: `test:components/server-runtime/src/server/session_trash.rs::session_trash_cascade_survives_hub_startup_and_child_restore`
+
+### req-6d2x7d: Restore places items in live ancestors
+
+- A folder restores with everything below it.
+- A root restores its remaining batch.
+- An item whose parent is gone or still in Trash goes to the nearest live
+  ancestor, or the top level.
+- Restored sessions stay asleep until opened and sent work.
+- Restore is refused while a permanent-deletion claim or a folder
+  transaction holds the item. It never reports success for a session that
+  is about to vanish.
+
+- Verified-by: `test:src/core/session_trash.rs::a_folder_takes_its_subtree_and_restores_in_place`
+- Verified-by: `test:src/core/session_trash.rs::a_session_restores_to_the_nearest_live_folder`
+- Verified-by: `test:src/core/session_trash.rs::a_claimed_deletion_refuses_restore_and_a_stale_claim_is_skipped`
+- Verified-by: `test:src/core/session_trash.rs::folder_only_trash_fence_and_exact_undo_preserve_unrelated_items`
+
+### req-6d2x7e: Permanent deletion is one claimed lifecycle
+
+All permanent deletion goes through one claim-then-delete path: explicit
+purge, `delete_session`, retention and a trashed root's cascade.
+
+- The claim is taken under the Hub lock and marks each member `closing`
+  (children first, root last). It is valid only if the item is still in Trash
+  at the exact `trashed_at_ms` it was judged by.
+- The agent is stopped before Hub state is dropped. A remote session is
+  deleted only after its execution environment confirms the stop; a failed
+  stop keeps the session for retry.
+- Deletion is refused while a cancellable handoff still points back to the
+  source. This is rechecked after claiming.
+
+- Verified-by: `test:components/server-runtime/src/server/session_trash.rs::all_session_purge_paths_delete_only_the_remaining_original_batch`
+- Verified-by: `test:src/core/session_trash.rs::a_claimed_deletion_refuses_restore_and_a_stale_claim_is_skipped`
+
+### req-6d2x7f: Retention never deletes early
+
+Retention is the owner's `trash.retention_days`: 1–365, default 30. A missing
+or malformed value uses the default. A deadline is
+`trashed_at + retention`.
+
+- The sweep starts 2 minutes after boot so Machines can confirm stops, then
+  runs every 60 s.
+- An owner whose preference read fails is skipped, never swept with the
+  default.
+- Soft-deleted rows are hard-purged after 3 days (`PURGE_RETENTION_DAYS`).
+  Soft deletion itself never queues native purge work.
+
+- Verified-by: `test:components/store/src/store/native_conversation_purges/tests.rs::h1_soft_delete_retains_conversation_until_hard_purge_and_uninstall_completes`
+
+### req-6d2x7g: Caller scope for Trash and purge
+
+- Viewers cannot trash, restore or delete.
+- Every named item and purge target requires mutate permission on its owner.
+  Folder subtrees are checked before anything is deleted.
+- An agent caller cannot include its own session. Implicit cascade members
+  must share the owner and stay on the caller's execution Machine unless that
+  Machine is colocated.
+
+- Verified-by: `test:components/server-runtime/src/server/session_trash.rs::agent_cascade_cannot_cross_its_execution_machine_or_trash_itself`
+
+### req-6d2x7h: Machine deletion journal is a terminal fence
+
+`deletions.json` is a closed schema-1 record owned by one Machine and
+Service. It holds at most 4096 IDs in 4 MiB.
+
+- `mark_deleted` requires an admitted writer, is idempotent and never evicts
+  when the budget is full.
+- A committed ID refuses `EnsureSession` and worker reconnect.
+- A storage failure poisons the journal and fences later writes. The outcome
+  is never reported as committed. An acknowledged delete survives SIGKILL.
+- A foreign owner, another schema, unknown fields, duplicates and corrupt
+  records are never adopted.
+
+- Verified-by: `test:components/machine/src/machine_broker/deletions.rs::committed_terminal_ids_survive_close_and_read_only_reopen`
+- Verified-by: `test:components/machine/src/machine_broker/deletions.rs::another_owner_or_corrupt_record_cannot_be_adopted`
+- Verified-by: `test:components/machine/src/machine_broker/deletions.rs::duplicate_ids_and_oversized_records_are_refused`
+- Verified-by: `test:components/machine/src/machine_broker/deletions.rs::storage_failure_fences_further_writes_without_claiming_commit`
+- Verified-by: `test:components/machine/src/machine_broker/deletions.rs::uncommitted_staging_is_never_replayed_and_record_budget_never_evicts`
+- Verified-by: `test:components/machine/src/machine_broker/tests/deletion_process.rs::acknowledged_delete_survives_sigkill_and_a_second_reader_death`
+
+### req-6d2x7j: Durable namespaces commit in fixed stages
+
+The deletion, incarnation and cleanup namespaces share one mechanism.
+
+| Rule | Detail |
+|---|---|
+| Links | `O_NOFOLLOW`. A linked or special-file input refuses before any lock or record change |
+| Owner | One exclusive `.lock` per namespace. A replaced root or lock (dev/ino change) ends admission |
+| Reads | Regular files only, size-bounded |
+| Commit | Stage `.pending-*`, fsync, rename, fsync the directory. Staging is never read back or replayed |
+| Failure | The result stays unconfirmed and is never rolled back |
+
+- Verified-by: `test:components/machine/src/machine_broker/namespace.rs::commit_publishes_through_the_four_stages_in_order`
+- Verified-by: `test:components/machine/src/machine_broker/namespace.rs::reads_are_bounded_regular_and_unlinked`
+- Verified-by: `test:components/machine/src/machine_broker/namespace.rs::refusals_name_the_dataset_and_a_second_owner_is_refused`
+- Verified-by: `test:components/machine/src/machine_broker/tests/deletion_process.rs::sigkill_at_each_write_boundary_reopens_without_replaying_staging`
+
+### req-6d2x7k: Incarnations and cleanups defer to the journal
+
+- Incarnations: `mint` is idempotent, `rotate` raises the epoch, `end`
+  removes the record. Writes need the admitted writer. The deletion journal
+  is authoritative over incarnation records.
+- Cleanup continuations are advisory and carry no deletion authority. The
+  first nomination is kept. They open only on an admitted deletion writer,
+  and an open failure is non-fatal.
+- Runtime cleanup replays only durably deleted IDs.
+
+- Verified-by: `test:components/machine/src/machine_broker/incarnations.rs::writer_mints_once_rotates_with_a_higher_epoch_and_ends`
+- Verified-by: `test:components/machine/src/machine_broker/incarnations.rs::a_reader_returns_existing_lineages_but_never_mutates`
+- Verified-by: `test:components/machine/src/machine_broker/cleanups.rs::nominations_survive_reopen_and_retire_individually`
+- Verified-by: `test:components/machine/src/machine_broker/deleted_session_cleanup.rs::execution_runtime_cleanup_replays_only_durably_deleted_ids`
+
+### req-6d2x7m: Writer admission is compile-time and closed
+
+A runtime variable can never enable a writer. The capability is selected only
+at build time (`COWBOY_SESSION_DELETION_WRITER_BUILD=schema1`). A default
+build is read-only, with no authority reads or namespace effects.
+
+- Admission requires a release `source.json` with:
+  - component `cowboy`, lane `machine`, the exact repository and 40-hex
+    revision;
+  - not dirty, not a bootstrap build;
+  - a reader-1/writer-1 journal declaration.
+- The running executable must be the selected one. Authority files must be
+  root-owned and not group/world-writable. The floor must bind this Machine
+  and this exact dataset path.
+- The incarnation writer additionally requires the deletion writer.
+
+- Verified-by: `test:src/session_deletion_admission/owner_writer.rs::default_build_stays_read_only_without_authority_or_namespace_effects`
+- Verified-by: `test:src/session_deletion_admission/owner_writer.rs::source_requires_exact_clean_machine_writer_revision`
+- Verified-by: `test:src/session_deletion_admission/owner_writer.rs::floor_is_closed_and_binds_machine_and_exact_dataset`
+- Verified-by: `test:src/session_deletion_admission/owner_writer.rs::incarnation_declaration_selects_each_writer_and_stays_closed`
+- Verified-by: `test:src/session_deletion_admission/owner_writer.rs::authority_read_rejects_links_special_files_size_and_mutable_permissions`
+
+### req-6d2x7n: Committed state blocks replacement and bootstrap
+
+- Bootstrap and portable host selection refuse any committed `deletions.json`
+  entry (file, directory or dangling link). An absent or staging-only
+  namespace is read-only and allowed.
+- The portable reader floor is monotonic. The first validated floor is
+  retained and never overwritten, repaired, removed or advanced. Installation
+  refuses if any floor entry exists.
+
+- Verified-by: `test:src/session_deletion_admission.rs::absent_empty_and_staging_only_namespaces_are_read_only`
+- Verified-by: `test:src/session_deletion_admission.rs::every_committed_entry_and_invalid_namespace_refuses_without_changes`
+- Verified-by: `test:src/session_deletion_admission/reader_floor.rs::floor_is_closed_bounded_and_never_repaired`
+- Verified-by: `test:src/session_deletion_admission/reader_floor.rs::first_floor_is_retained_and_absent_reads_create_nothing`
+- Verified-by: `test:src/session_deletion_admission/reader_floor.rs::every_floor_entry_refuses_installation_without_writes`
+
+### req-6d2x7p: Native conversation purge is a fenced outbox
+
+Native conversations of hard-purged sessions are removed through a durable
+outbox row whose `operation_id` is derived deterministically from Machine,
+Provider, account, source session and native ID.
+
+- A claim moves the row to `purging` only after rechecking every reference.
+  Pinned rows wait in non-terminal `deferred`.
+- An expired claim is reconciled under the same operation ID, never a new
+  one.
+- Settle, release and backoff compare `expected_attempts`, so a stale attempt
+  cannot release a newer claim.
+- A writer attaching a native ID that is already `purging` gets a terminal
+  conflict.
+- Completed rows are pruned after 7 days, and only once the source session is
+  gone.
+
+- Verified-by: `test:components/store/src/store/native_conversation_purges/tests.rs::h4_transactional_purging_claim_blocks_reference_writers_until_reconciled`
+- Verified-by: `test:components/store/src/store/native_conversation_purges/tests.rs::sqlite_r4_f5_prune_retains_completed_row_while_source_session_survives`
