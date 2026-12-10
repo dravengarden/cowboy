@@ -211,7 +211,7 @@ mod tests {
         let event = Envelope {
             session_id: id.to_owned(),
             seq: 0,
-            cmid: Some("cmid".into()),
+            cmid: Some("client-cmid".into()),
             event: Event::Update {
                 update: serde_json::json!({"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"hello"}}),
             },
@@ -249,6 +249,18 @@ mod tests {
         );
         assert!(one.unwrap() && two.unwrap());
         assert_eq!(reads.load(Ordering::Relaxed), 1);
+        assert!(hub.is_cmid_known_in_hub(id, "client-cmid"));
+        assert_eq!(
+            hub.inner
+                .residency_metrics
+                .hydrations
+                .load(Ordering::Relaxed),
+            1
+        );
+        assert_eq!(
+            hub.inner.residency_metrics.joined.load(Ordering::Relaxed),
+            1
+        );
         let actual = hub.snapshot(id).unwrap();
         let expected = expected.snapshot(id).unwrap();
         assert_eq!(actual.1, expected.1);
@@ -256,5 +268,93 @@ mod tests {
             serde_json::to_value(actual.0).unwrap(),
             serde_json::to_value(expected.0).unwrap()
         );
+    }
+
+    fn cold_hub(id: &str) -> Hub {
+        let hub = Hub::new();
+        let mut cold = super::super::runtime_reconciliation_tests::restored_busy(id);
+        cold.meta.status = Status::Exited;
+        cold.log.clear();
+        cold.event_count = 0;
+        cold.next_seq = 0;
+        cold.reached_start = true;
+        hub.restore_reconciling_runtime_with_cold_tails(vec![cold], &HashSet::from([id.into()]));
+        hub
+    }
+
+    fn empty_tail() -> crate::store::RestoreTail {
+        crate::store::RestoreTail {
+            events: Vec::new(),
+            reached_start: true,
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_or_cancelled_hydration_can_retry_and_delete_fences_install() {
+        let id = "cold";
+        let hub = cold_hub(id);
+        assert!(
+            hub.ensure_resident_with(id, |_| async { anyhow::bail!("read failed") })
+                .await
+                .is_err()
+        );
+        assert!(hub.snapshot(id).is_none());
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let mut load = Box::pin(hub.ensure_resident_with(id, |_| async {
+            started_tx.send(()).unwrap();
+            std::future::pending::<anyhow::Result<crate::store::RestoreTail>>().await
+        }));
+        tokio::select! {
+            result = &mut load => panic!("load unexpectedly completed: {}", result.is_ok()),
+            result = started_rx => result.unwrap(),
+        }
+        drop(load);
+        assert!(
+            hub.ensure_resident_with(id, |_| async { Ok(empty_tail()) })
+                .await
+                .unwrap()
+        );
+        assert!(hub.snapshot(id).is_some());
+
+        let hub = cold_hub(id);
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let (loaded, ()) = tokio::join!(
+            hub.ensure_resident_with(id, |_| async {
+                started_tx.send(()).unwrap();
+                release_rx.await.unwrap();
+                Ok(empty_tail())
+            }),
+            async {
+                started_rx.await.unwrap();
+                assert!(hub.delete_session(id));
+                release_tx.send(()).unwrap();
+            }
+        );
+        assert!(!loaded.unwrap());
+        assert!(hub.session_info(id).is_none());
+    }
+
+    #[test]
+    fn cold_drafts_still_take_part_in_global_id_repair() {
+        let mut live = super::super::runtime_reconciliation_tests::restored_busy("live");
+        let mut cold = super::super::runtime_reconciliation_tests::restored_busy("cold");
+        cold.meta.status = Status::Exited;
+        cold.log.clear();
+        let draft: crate::core::QueuedMessage =
+            serde_json::from_value(serde_json::json!({"id":"qid-duplicate","text":"draft"}))
+                .unwrap();
+        live.drafts = vec![draft.clone()];
+        cold.drafts = vec![draft];
+        let hub = Hub::new();
+        hub.restore_reconciling_runtime_with_cold_tails(
+            vec![live, cold],
+            &HashSet::from(["cold".into()]),
+        );
+        let (_, live) = hub.queue_and_drafts("live", |_| true).unwrap();
+        let (_, cold) = hub.queue_and_drafts("cold", |_| true).unwrap();
+        assert_eq!(live[0].id, "qid-duplicate");
+        assert_ne!(live[0].id, cold[0].id);
+        assert!(hub.snapshot("cold").is_none());
     }
 }
