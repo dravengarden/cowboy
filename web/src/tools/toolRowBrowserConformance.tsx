@@ -1,6 +1,7 @@
 import { Box, CssBaseline } from "@mui/material";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
+import { verifyRowCenter } from "./rowCenterBrowserAssertions";
 import { BrowserProductTheme } from "../browserProductTheme";
 import { TranscriptRowsList } from "../transcript/TranscriptContent";
 import type { RenderItem } from "../derive";
@@ -271,6 +272,12 @@ export function mountToolDensityFixture() {
       ),
     );
   };
+  function verifyCenters() {
+    for (const row of host.querySelectorAll("[data-tool-status]")) {
+      verifyRowCenter(row, "[data-tool-status-glyph]");
+      verifyRowCenter(row, '[data-testid="ExpandMoreIcon"]');
+    }
+  }
   function measure(desktop: boolean, rootPx: number) {
     const scroller = host.querySelector<HTMLElement>("[data-density-scroller]")!;
     const rows = [...scroller.querySelectorAll<HTMLElement>("[data-key]")];
@@ -302,6 +309,7 @@ export function mountToolDensityFixture() {
       "status slots do not align",
     );
     verifyAdverseRows(scroller);
+    verifyCenters();
     const error = rows.find((row) => row.dataset.key === "11")!.querySelector("[data-tool-error]")!;
     check(
       error.textContent?.includes("missing workspace dependency"),
@@ -355,6 +363,7 @@ export function mountToolDensityFixture() {
     return { height, readHeight, rowCount: rows.length, rowsPer1080: rows.length * 1080 / height };
   }
   function measureRepeatedTools(desktop: boolean, rootPx: number) {
+    verifyCenters();
     const check = (condition: unknown, message: string) => {
       if (!condition) throw new Error(message);
     };
@@ -530,7 +539,7 @@ export function mountToolDensityFixture() {
       "group absorbed newly failed child");
     return { tailRenders: counts.TranscriptToolRow, groupCount: header().dataset.toolGroupCount };
   }
-  return { render, measure, verifyStreamingToolRuns, measureRepeatedTools, verifyGroupedStreaming, dispose,
+  return { render, measure, verifyCenters, verifyStreamingToolRuns, measureRepeatedTools, verifyGroupedStreaming, dispose,
     renderRepeatedTools: (desktop: boolean, rootPx: number, width: number) => render(desktop, rootPx, width, repeatedCalls),
   };
 }
@@ -545,6 +554,10 @@ export function runToolRowBrowserConformance(): string[] {
       const width = desktop ? 700 : 390;
       fixture.render(desktop, 13, width);
       fixture.measure(desktop, 13);
+      for (const rootPx of [10.4, 15.6, 26]) {
+        fixture.render(desktop, rootPx, width);
+        fixture.verifyCenters();
+      }
       fixture.renderRepeatedTools(desktop, 13, width);
       fixture.measureRepeatedTools(desktop, 13);
       fixture.verifyStreamingToolRuns(desktop);

@@ -46,7 +46,9 @@ import type { ManagedCallSummary } from "./managedCalls";
 import type { AcpUpdate, Envelope } from "./protocol";
 import { classifySurface } from "./surface/profile";
 import { SurfaceContext } from "./surface/SurfaceProfile";
-import { TaskRow } from "./TaskRow";
+import { PendingCallRow, TaskRow } from "./TaskRow";
+import { CallNoticeLine } from "./CallNoticeLine";
+import { verifyRowCenter } from "./tools/rowCenterBrowserAssertions";
 import {
   type BackgroundTasks,
   requestTaskStop,
@@ -250,6 +252,36 @@ export async function runBackgroundTasksBrowserConformance(observe?: (state: str
   };
   try {
     const background = backgroundOf(TIMELINE, [call()]);
+
+    // The flex-based task and notice cards share the status slot with tool
+    // rows. Assert their actual glyphs at both surface sizes and text scales.
+    for (const desktop of [true, false]) {
+      surface = desktop ? DESKTOP : MOBILE;
+      for (const scale of ["100%", "200%"]) {
+        document.documentElement.style.fontSize = scale;
+        render(
+          <Stack sx={{ width: desktop ? 760 : 390 }}>
+            {background.tasks.map((task) => <Row key={task.key} task={task} desktop={desktop} send={send} />)}
+            {(["waiting", "stopped"] as const).map((group) => (
+              <Row key={group} task={{ ...background.tasks[0]!, key: group, group }} desktop={desktop} send={send} />
+            ))}
+            <PendingCallRow desktop={desktop} />
+            {["completed", "failed", "cancelled"].map((state) => (
+              <CallNoticeLine key={state} notice={{ callId: state, title: "Fixture call", state, error: null }} />
+            ))}
+          </Stack>,
+        );
+        for (const row of container.querySelectorAll("[data-task-row]")) {
+          verifyRowCenter(row, "[data-task-status-slot] > :first-child");
+          verifyRowCenter(row, '[data-testid="ChevronRightIcon"]');
+        }
+        for (const row of container.querySelectorAll("[data-call-notice]")) {
+          verifyRowCenter(row, "span > span > svg");
+          verifyRowCenter(row, '[data-testid="ChevronRightIcon"]');
+        }
+        verifyRowCenter(container.querySelector("[data-call-row-pending]")!, "[data-tool-status-glyph]");
+      }
+    }
 
     // 1. Rows: one per anchor, chip last, nested count, no inline expansion;
     // T14: opening and closing details changes neither the row rect nor the

@@ -141,7 +141,8 @@ const TOOL_ROW_GRID = {
   ...TOOL_HEADER_PADDING_SX, position: "relative", zIndex: 1,
   fontFamily: UI_FONT_FAMILY.ui, fontSize: UI_TYPE.sm, minWidth: 0,
   gridTemplateColumns: `${UI_ICON.md} minmax(0, 1fr) minmax(0, max-content) ${uiSize(13.125)} ${uiSize(14.0625)}`,
-  gridTemplateAreas: '"icon summary result status arrow" "error error error error error"',
+  // Status and disclosure span the diagnostic line as well as the summary.
+  gridTemplateAreas: '"icon summary result status arrow" "error error error status arrow"',
   gridTemplateRows: "auto auto",
 } as const;
 const TOOL_DESKTOP_GRID = {
@@ -149,7 +150,7 @@ const TOOL_DESKTOP_GRID = {
   "& [data-tool-result]": { maxWidth: uiSize(170) },
   "@container tool-row (max-width: 40rem)": {
     gridTemplateColumns: `${UI_ICON.md} minmax(0, 1fr) ${uiSize(13.125)} ${uiSize(14.0625)}`,
-    gridTemplateAreas: '"icon summary status arrow" "error error error error"',
+    gridTemplateAreas: '"icon summary status arrow" "error error status arrow"',
     "& [data-tool-result]": { display: "none" },
   },
 } as const;
