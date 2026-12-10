@@ -1,6 +1,6 @@
 # Explore transcript projection
 
-Status: product and interaction design  
+Status: product and interaction design
 Scope: Matrix web, iPhone, iPad, and Desktop
 Non-goal: changing ACP history, the native Codex thread, or the existing History UI
 

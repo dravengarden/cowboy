@@ -88,4 +88,3 @@ together; they resume on their next prompt with Claude Code 3.20.18. The five
 busy workers were retained and move at their turn boundary. A session's
 self-started cycles become steerable once it runs both the new worker and
 3.20.18. No live paid inference was used for acceptance.
-

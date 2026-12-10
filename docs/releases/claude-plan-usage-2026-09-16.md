@@ -63,7 +63,7 @@ The current Controller revision is the implementation commit above.
 `no-store`. Hawk reconnected with the same `worker-3a889de3bf203a2378b8` generation.
 
 Evidence is retained in
-`/home/draven/tmp/cowboy-claude-usage-research-20260916/`, including the complete
+`$HAWK_HOME/tmp/cowboy-claude-usage-research-20260916/`, including the complete
 gate log, Linux/Mac receipts, Catalog-reader checks, public URL verification and
 Controller activation receipt. Temporary remote probe files were removed.
 

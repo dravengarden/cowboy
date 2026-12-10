@@ -1,7 +1,7 @@
 # Unified Multi-Provider Prompt Cache Strategy (Antigravity, Claude Code, Codex)
 
-**Status:** Approved revision incorporating Claude Opus Max design review (`call-49rxtv1g`) and owner policy decisions (2026-12-09)  
-**Base commit:** `b66db1f25dd25dc00337802eec9bc3b92a61bbff` (`origin/main`)  
+**Status:** Approved revision incorporating Claude Opus Max design review (`call-49rxtv1g`) and owner policy decisions (2026-12-09)
+**Base commit:** `b66db1f25dd25dc00337802eec9bc3b92a61bbff` (`origin/main`)
 **Scope:** Prompt-cache preservation, cold-wake cost control, and first-request observability across `antigravity`, `claude-code`, and `codex`.
 
 ---

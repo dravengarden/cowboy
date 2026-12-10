@@ -371,7 +371,7 @@ Implemented in `components/machine/src/execution_host/user_mcp.rs`:
         record `processId` in `self.processes` for `reap_unattended()`),
         inserting `(processId -> UserMcpProcess { server_name, start_state: Pending(rx) })`
         into `self.user_mcp.active_processes`, and sending native `process/start`
-        (`cwd = file:///tmp/cowboy-user-mcp-<uid>/<incarnation>`,
+        (`cwd = a file URI for /tmp/cowboy-user-mcp-<uid>/<incarnation>`,
         `argv = [logical_executable, ...args]`, `envPolicy = { inherit: "none", set: ... }`,
         `tty: false`, `pipeStdin: true`, `arg0: null`) on `self.writer`
         **WITHOUT** calling `wire::with_call_context`. Release `self.user_mcp`.
