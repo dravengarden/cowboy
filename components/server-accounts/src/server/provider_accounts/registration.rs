@@ -219,9 +219,8 @@ pub(crate) fn build_session_enrollment_input(
 /// runtime Machine, target launch-context delivery support (unavailable on
 /// Antigravity / execution-bound sessions whose keeper starts `cowboy mcp`
 /// without experiment overrides), and verified launch-CLI shim capability.
-/// Matrix surfaces require a configured, connected memory home Machine and
-/// runtime Machine satisfying the relay floor (`41+` for `legacy_hybrid`; `62+`
-/// for `direct_v1`, plus home `71+` for unified `direct_v2`).
+/// New memory experiments require Zion's unified direct surface (runtime 62+
+/// and home 71+). Historical assignments remain readable but cannot enroll new sessions.
 #[allow(clippy::fn_params_excessive_bools)]
 fn endpoint_readiness_for_protocols(
     runtime_protocol: Option<u16>,
@@ -233,8 +232,7 @@ fn endpoint_readiness_for_protocols(
     cowboy_mcp_shim_verified: bool,
 ) -> std::collections::BTreeMap<String, crate::store::experiments::EndpointReadiness> {
     use crate::machine_protocol::{
-        EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION, MEMORY_RELAY_PROTOCOL_VERSION,
-        UNIFIED_MATRIX_SURFACE_PROTOCOL_VERSION,
+        EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION, UNIFIED_MATRIX_SURFACE_PROTOCOL_VERSION,
     };
     use crate::store::experiments::EndpointReadiness;
 
@@ -295,27 +293,18 @@ fn endpoint_readiness_for_protocols(
     };
 
     readiness.insert(
-        "matrix_mcp:legacy_hybrid".to_owned(),
-        matrix_readiness(MEMORY_RELAY_PROTOCOL_VERSION, MEMORY_RELAY_PROTOCOL_VERSION),
-    );
-    readiness.insert(
-        "matrix_mcp:direct_v1".to_owned(),
-        matrix_readiness(
-            EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION,
-            EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION,
-        ),
-    );
-    readiness.insert(
         "matrix_mcp:direct_v2".to_owned(),
         matrix_readiness(
             EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION,
             UNIFIED_MATRIX_SURFACE_PROTOCOL_VERSION,
         ),
     );
-    readiness.insert(
-        "matrix_mcp:blitz_lean".to_owned(),
-        EndpointReadiness::unavailable("retired_matrix_surface"),
-    );
+    for retired in ["legacy_hybrid", "direct_v1", "blitz_lean"] {
+        readiness.insert(
+            format!("matrix_mcp:{retired}"),
+            EndpointReadiness::unavailable("retired_matrix_surface"),
+        );
+    }
     readiness
 }
 
@@ -539,8 +528,7 @@ mod tests {
             WORKFLOWS_PROTOCOL_VERSION,
         };
 
-        // Pre-62 runtime (e.g. OVH protocol 59) allows baseline v1_current and legacy_hybrid,
-        // while marking v2_compact, direct_v1, and blitz_lean unavailable pre-hash.
+        // Pre-62 runtime allows baseline v1_current, not v2_compact or direct_v2.
         let legacy_runtime = super::endpoint_readiness_for_protocols(
             Some(SWARM_LAUNCH_POLICY_PROTOCOL_VERSION),
             true,
@@ -556,16 +544,15 @@ mod tests {
             legacy_runtime["cowboy_mcp:v2_compact"].reason.as_deref(),
             Some("machine_protocol_upgrade_required")
         );
-        assert!(legacy_runtime["matrix_mcp:legacy_hybrid"].ready);
-        assert!(!legacy_runtime["matrix_mcp:direct_v1"].ready);
+        assert!(!legacy_runtime["matrix_mcp:direct_v2"].ready);
         assert_eq!(
-            legacy_runtime["matrix_mcp:direct_v1"].reason.as_deref(),
+            legacy_runtime["matrix_mcp:direct_v2"].reason.as_deref(),
             Some("machine_protocol_upgrade_required")
         );
         assert!(!legacy_runtime["matrix_mcp:blitz_lean"].ready);
 
         // Protocol-62 Antigravity / execution-bound session cannot deliver v2_compact
-        // through the target keeper yet, while keeping baseline v1_current and Matrix ready.
+        // through the target keeper yet; home protocol is too old for direct_v2.
         let sandboxed_target = super::endpoint_readiness_for_protocols(
             Some(EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION),
             true,
@@ -581,7 +568,7 @@ mod tests {
             sandboxed_target["cowboy_mcp:v2_compact"].reason.as_deref(),
             Some("execution_target_mcp_profile_unsupported")
         );
-        assert!(sandboxed_target["matrix_mcp:direct_v1"].ready);
+        assert!(!sandboxed_target["matrix_mcp:direct_v2"].ready);
         assert!(!sandboxed_target["matrix_mcp:blitz_lean"].ready);
 
         // Protocol-62 runtime without verified launch-CLI shim attestation keeps
@@ -601,7 +588,7 @@ mod tests {
             unverified_shim["cowboy_mcp:v2_compact"].reason.as_deref(),
             Some("cowboy_mcp_shim_capability_unverified")
         );
-        assert!(unverified_shim["matrix_mcp:direct_v1"].ready);
+        assert!(!unverified_shim["matrix_mcp:direct_v2"].ready);
 
         // Protocol-62 runtime with verified shim + pre-62 memory home Machine:
         // cowboy_mcp v2_compact is ready, while non-baseline Matrix surfaces fail readiness.
@@ -615,10 +602,9 @@ mod tests {
             true,
         );
         assert!(legacy_home["cowboy_mcp:v2_compact"].ready);
-        assert!(legacy_home["matrix_mcp:legacy_hybrid"].ready);
-        assert!(!legacy_home["matrix_mcp:direct_v1"].ready);
+        assert!(!legacy_home["matrix_mcp:direct_v2"].ready);
         assert_eq!(
-            legacy_home["matrix_mcp:direct_v1"].reason.as_deref(),
+            legacy_home["matrix_mcp:direct_v2"].reason.as_deref(),
             Some("memory_home_machine_protocol_upgrade_required")
         );
         assert!(!legacy_home["matrix_mcp:blitz_lean"].ready);
@@ -634,8 +620,7 @@ mod tests {
             true,
         );
         assert!(disconnected_home["cowboy_mcp:v2_compact"].ready);
-        assert!(!disconnected_home["matrix_mcp:legacy_hybrid"].ready);
-        assert!(!disconnected_home["matrix_mcp:direct_v1"].ready);
+        assert!(!disconnected_home["matrix_mcp:direct_v2"].ready);
 
         let unconfigured_home = super::endpoint_readiness_for_protocols(
             Some(EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION),
@@ -647,10 +632,9 @@ mod tests {
             true,
         );
         assert!(unconfigured_home["cowboy_mcp:v2_compact"].ready);
-        assert!(!unconfigured_home["matrix_mcp:legacy_hybrid"].ready);
-        assert!(!unconfigured_home["matrix_mcp:direct_v1"].ready);
+        assert!(!unconfigured_home["matrix_mcp:direct_v2"].ready);
 
-        // Pre-relay protocol (< 41) on either runtime or home blocks even legacy Matrix.
+        // Pre-relay protocol (< 41) on either runtime or home blocks direct_v2.
         let pre_relay_home = super::endpoint_readiness_for_protocols(
             Some(EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION),
             true,
@@ -660,9 +644,9 @@ mod tests {
             false,
             true,
         );
-        assert!(!pre_relay_home["matrix_mcp:legacy_hybrid"].ready);
+        assert!(!pre_relay_home["matrix_mcp:direct_v2"].ready);
         assert_eq!(
-            pre_relay_home["matrix_mcp:legacy_hybrid"].reason.as_deref(),
+            pre_relay_home["matrix_mcp:direct_v2"].reason.as_deref(),
             Some("memory_home_machine_protocol_upgrade_required")
         );
         let pre_relay_runtime = super::endpoint_readiness_for_protocols(
@@ -674,15 +658,13 @@ mod tests {
             false,
             true,
         );
-        assert!(!pre_relay_runtime["matrix_mcp:legacy_hybrid"].ready);
+        assert!(!pre_relay_runtime["matrix_mcp:direct_v2"].ready);
         assert_eq!(
-            pre_relay_runtime["matrix_mcp:legacy_hybrid"]
-                .reason
-                .as_deref(),
+            pre_relay_runtime["matrix_mcp:direct_v2"].reason.as_deref(),
             Some("machine_protocol_upgrade_required")
         );
 
-        // Protocol 62 + verified shim + protocol-62/70 home unlocks direct_v1, while direct_v2
+        // Protocol 62 + verified shim + protocol-62/70 home still gates direct_v2, which
         // remains gated until the memory home Machine speaks protocol 71.
         let home_62 = super::endpoint_readiness_for_protocols(
             Some(EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION),
@@ -693,14 +675,13 @@ mod tests {
             false,
             true,
         );
-        assert!(home_62["matrix_mcp:direct_v1"].ready);
         assert!(!home_62["matrix_mcp:direct_v2"].ready);
         assert_eq!(
             home_62["matrix_mcp:direct_v2"].reason.as_deref(),
             Some("memory_home_machine_protocol_upgrade_required")
         );
 
-        // Protocol-71 home unlocks both direct_v1 and direct_v2.
+        // Protocol-71 home unlocks only direct_v2.
         let upgraded = super::endpoint_readiness_for_protocols(
             Some(EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION),
             true,
@@ -714,17 +695,21 @@ mod tests {
             "cowboy_mcp:default",
             "cowboy_mcp:v1_current",
             "cowboy_mcp:v2_compact",
-            "matrix_mcp:legacy_hybrid",
-            "matrix_mcp:direct_v1",
             "matrix_mcp:direct_v2",
         ] {
             assert!(upgraded[key].ready, "expected {key} ready");
         }
-        assert!(!upgraded["matrix_mcp:blitz_lean"].ready);
-        assert_eq!(
-            upgraded["matrix_mcp:blitz_lean"].reason.as_deref(),
-            Some("retired_matrix_surface")
-        );
+        for key in [
+            "matrix_mcp:legacy_hybrid",
+            "matrix_mcp:direct_v1",
+            "matrix_mcp:blitz_lean",
+        ] {
+            assert!(!upgraded[key].ready);
+            assert_eq!(
+                upgraded[key].reason.as_deref(),
+                Some("retired_matrix_surface")
+            );
+        }
     }
 
     #[test]
@@ -741,17 +726,11 @@ mod tests {
             false,
         );
         assert!(memory_disabled["cowboy_mcp:v1_current"].ready);
-        for key in [
-            "matrix_mcp:legacy_hybrid",
-            "matrix_mcp:direct_v1",
-            "matrix_mcp:direct_v2",
-        ] {
-            assert!(!memory_disabled[key].ready, "expected {key} blocked");
-            assert_eq!(
-                memory_disabled[key].reason.as_deref(),
-                Some("session_memory_tools_disabled")
-            );
-        }
+        assert!(!memory_disabled["matrix_mcp:direct_v2"].ready);
+        assert_eq!(
+            memory_disabled["matrix_mcp:direct_v2"].reason.as_deref(),
+            Some("session_memory_tools_disabled")
+        );
         assert!(!memory_disabled["matrix_mcp:blitz_lean"].ready);
         assert_eq!(
             memory_disabled["matrix_mcp:blitz_lean"].reason.as_deref(),
@@ -768,17 +747,11 @@ mod tests {
             false,
         );
         assert!(no_backend["cowboy_mcp:v1_current"].ready);
-        for key in [
-            "matrix_mcp:legacy_hybrid",
-            "matrix_mcp:direct_v1",
-            "matrix_mcp:direct_v2",
-        ] {
-            assert!(!no_backend[key].ready, "expected {key} blocked");
-            assert_eq!(
-                no_backend[key].reason.as_deref(),
-                Some("memory_backend_unavailable")
-            );
-        }
+        assert!(!no_backend["matrix_mcp:direct_v2"].ready);
+        assert_eq!(
+            no_backend["matrix_mcp:direct_v2"].reason.as_deref(),
+            Some("memory_backend_unavailable")
+        );
         assert!(!no_backend["matrix_mcp:blitz_lean"].ready);
         assert_eq!(
             no_backend["matrix_mcp:blitz_lean"].reason.as_deref(),

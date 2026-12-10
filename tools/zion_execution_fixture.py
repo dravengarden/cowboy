@@ -70,6 +70,10 @@ class ZionService:
                        stdout=subprocess.DEVNULL, check=True, timeout=30)
         access = json.loads((instance / ".zion" / "access.json").read_text())
         self.clients = {client["provider"]: client for client in access["clients"]}
+        self.storage_schema = json.loads((instance / "instance.json").read_text())["storage_schema"]
+        self.version = json.loads(subprocess.check_output(
+            [*command, "version"], env=environment, cwd=root, timeout=30,
+            stdin=subprocess.DEVNULL))["version"]
         self.endpoint = f"http://127.0.0.1:{self.port}"
         self.process = subprocess.Popen(
             [*command, "serve", "--instance", str(instance), "--bind", "127.0.0.1",
@@ -98,13 +102,14 @@ class ZionService:
             self.process = None
             atexit.unregister(self.close)
 
-    def http(self, method, path, *, headers=None, body=None):
+    def http(self, method, path, *, headers=None, body=None, expected_status=200):
         # HTTPConnection stays on the fixture loopback; no proxy or redirect.
         connection = HTTPConnection("127.0.0.1", self.port, timeout=5)
         try:
             connection.request(method, path, body, headers or {})
             response = connection.getresponse()
-            require(response.status == 200, f"Zion fixture {path} returned HTTP {response.status}")
+            require(response.status == expected_status,
+                    f"Zion fixture {path} returned HTTP {response.status}, expected {expected_status}")
             return json.loads(response.read())
         finally:
             connection.close()

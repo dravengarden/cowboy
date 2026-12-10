@@ -70,7 +70,7 @@ impl Default for DiscoveryScope {
         Self {
             home_instance_id: "default".to_owned(),
             serving_version_digest: "default".to_owned(),
-            surface_id: "legacy_hybrid".to_owned(),
+            surface_id: "direct_v2".to_owned(),
             capability_scope_digest: "default".to_owned(),
         }
     }
@@ -96,9 +96,7 @@ fn discovery_key_scoped(path: &str, scope: &DiscoveryScope, message: &Value) -> 
     let is_default_scope = scope.home_instance_id == "default"
         && scope.serving_version_digest == "default"
         && scope.capability_scope_digest == "default";
-    if is_default_scope && path == "/mcp" && scope.surface_id == "legacy_hybrid" {
-        Some(base)
-    } else if is_default_scope {
+    if is_default_scope {
         Some(format!("{path}:{}:{base}", scope.surface_id))
     } else {
         Some(format!(
@@ -108,13 +106,6 @@ fn discovery_key_scoped(path: &str, scope: &DiscoveryScope, message: &Value) -> 
             scope.surface_id,
             scope.capability_scope_digest
         ))
-    }
-}
-
-fn surface_from_path(path: &str) -> &'static str {
-    match path {
-        "/mcp" | "/mcp/direct" => "direct_v2",
-        _ => "legacy_hybrid",
     }
 }
 
@@ -142,11 +133,7 @@ impl McpDiscovery {
     }
 
     fn learn(&mut self, path: &str, request: &Value, reply: &str) -> bool {
-        let scope = DiscoveryScope {
-            surface_id: surface_from_path(path).to_owned(),
-            ..DiscoveryScope::default()
-        };
-        self.learn_scoped(path, &scope, request, reply)
+        path == "/mcp" && self.learn_scoped(path, &DiscoveryScope::default(), request, reply)
     }
 
     /// Stand in for an unavailable backend during client startup.
@@ -172,7 +159,7 @@ impl McpDiscovery {
                 body: json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string(),
             });
         }
-        // Legacy `/mcp` refuses `server/discover` unless cached; clients then use `initialize`.
+        // Without cached discovery, let clients fall back to initialize.
         if method == "server/discover" {
             return Some(Response {
                 status: 400,
@@ -188,11 +175,10 @@ impl McpDiscovery {
     }
 
     fn answer(&self, path: &str, request: &Value) -> Option<Response> {
-        let scope = DiscoveryScope {
-            surface_id: surface_from_path(path).to_owned(),
-            ..DiscoveryScope::default()
-        };
-        self.answer_scoped(path, &scope, request)
+        if path != "/mcp" {
+            return None;
+        }
+        self.answer_scoped(path, &DiscoveryScope::default(), request)
     }
 
     /// Immediately evict all cached discovery entries (e.g., on capability
@@ -360,12 +346,10 @@ impl MemoryRelay {
         })
     }
 
-    /// Bind a session's authoritative memory MCP surface path (e.g., `/mcp/direct`)
-    /// so signed provider adapters posting to `/mcp` route and cache on the bound surface.
+    /// Normalize retained direct descriptors to Zion's only MCP path.
+    /// Keep the retired Blitz binding solely to refuse it, never to route it.
     pub fn register_session_mcp_path(&self, session: &str, mcp_path: Option<&str>) {
-        let bound = mcp_path
-            .filter(|path| matches!(*path, "/mcp" | "/mcp/direct" | "/mcp/blitz"))
-            .map(str::to_owned);
+        let bound = mcp_path.and_then(retained_mcp_path).map(str::to_owned);
         self.session_mcp_paths
             .lock()
             .insert(session.to_owned(), bound);
@@ -390,7 +374,7 @@ impl MemoryRelay {
                 doc.get("memory")?
                     .get("mcp_path")?
                     .as_str()
-                    .filter(|path| matches!(*path, "/mcp" | "/mcp/direct" | "/mcp/blitz"))
+                    .and_then(retained_mcp_path)
                     .map(str::to_owned)
             });
         if descriptor.exists() {
@@ -517,6 +501,15 @@ impl MemoryRelay {
     }
 }
 
+// Historical session descriptors may outlive their Provider generation.
+fn retained_mcp_path(path: &str) -> Option<&'static str> {
+    match path {
+        "/mcp" | "/mcp/direct" => Some("/mcp"),
+        "/mcp/blitz" => Some("/mcp/blitz"),
+        _ => None,
+    }
+}
+
 async fn serve(
     State(relay): State<Arc<MemoryRelay>>,
     method: Method,
@@ -540,6 +533,11 @@ async fn serve(
         return StatusCode::BAD_REQUEST.into_response();
     };
     let raw_path = uri.path();
+    // The loopback API exposes only Zion's canonical route. Old Machine-wire
+    // requests are handled separately, not as an HTTP alias.
+    if raw_path == "/mcp/direct" {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     let effective_path = if raw_path == "/mcp" {
         relay
             .bound_mcp_path(&session)
@@ -551,11 +549,7 @@ async fn serve(
         return (StatusCode::GONE, "retired_matrix_surface").into_response();
     }
     let request = Request {
-        path: if effective_path == "/mcp/direct" {
-            "/mcp".to_owned()
-        } else {
-            effective_path
-        },
+        path: effective_path,
         body: text,
         headers: MCP_HEADERS
             .iter()
@@ -1143,11 +1137,11 @@ mod tests {
             &json!({"method": "tools/list"}),
             r#"{"result":{"tools":[{"name":"memory_search"}]}}"#,
         );
-        relay.discovery.lock().learn(
+        assert!(!relay.discovery.lock().learn(
             "/mcp/blitz",
             &json!({"method": "tools/list"}),
             r#"{"result":{"tools":[{"name":"status"},{"name":"read"}]}}"#,
-        );
+        ));
         let blitz_req = Request {
             path: "/mcp/blitz".to_owned(),
             body: r#"{"id":7,"method":"tools/list"}"#.to_owned(),
@@ -1201,11 +1195,11 @@ mod tests {
             &json!({"method": "tools/list"}),
             r#"{"result":{"tools":[{"name":"memory_search"},{"name":"memory_get"}]}}"#,
         );
-        relay.discovery.lock().learn(
+        assert!(!relay.discovery.lock().learn(
             "/mcp/direct",
             &json!({"method": "tools/list"}),
             r#"{"result":{"tools":[{"name":"memory_search"},{"name":"memory_get"}]}}"#,
-        );
+        ));
         let direct_req = Request {
             path: "/mcp/direct".to_owned(),
             body: r#"{"id":11,"method":"tools/list"}"#.to_owned(),
@@ -1224,13 +1218,13 @@ mod tests {
         let scope_v1 = DiscoveryScope {
             home_instance_id: "inst-a".to_owned(),
             serving_version_digest: "sha256:aaa".to_owned(),
-            surface_id: "legacy_hybrid".to_owned(),
+            surface_id: "direct_v2".to_owned(),
             capability_scope_digest: "sha256:cap1".to_owned(),
         };
         let scope_v2 = DiscoveryScope {
             home_instance_id: "inst-a".to_owned(),
             serving_version_digest: "sha256:bbb".to_owned(),
-            surface_id: "legacy_hybrid".to_owned(),
+            surface_id: "direct_v2".to_owned(),
             capability_scope_digest: "sha256:cap1".to_owned(),
         };
         let req_msg = json!({"id": 12, "method": "tools/list"});
@@ -1270,7 +1264,7 @@ mod tests {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let _uplink = relay.attach(tx);
 
-        // 1. Registered in-memory surface binding routes POST /mcp -> /mcp/direct.
+        // 1. Retained direct binding is normalized to POST /mcp at registration.
         relay.register_session_mcp_path("sess-mem", Some("/mcp/direct"));
         let token_mem = relay.token("sess-mem");
         let _ = rustls::crypto::ring::default_provider().install_default();
@@ -1307,6 +1301,15 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp1.status(), 200);
+        assert_eq!(relay.bound_mcp_path("sess-mem").as_deref(), Some("/mcp"));
+        let retired = client
+            .post(format!("{endpoint}/mcp/direct"))
+            .bearer_auth(&token_mem)
+            .body("{}")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(retired.status(), 404);
 
         // 2. Retained session without in-memory registration reloads mcp_path from disk descriptor.
         let sessions_dir = root.path().join("extensions").join("sessions");
@@ -1325,6 +1328,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp2.status(), 200);
+        assert_eq!(relay.bound_mcp_path("sess-disk").as_deref(), Some("/mcp"));
 
         let seen_paths = responder.await.unwrap();
         assert_eq!(seen_paths, vec!["/mcp", "/mcp"]);

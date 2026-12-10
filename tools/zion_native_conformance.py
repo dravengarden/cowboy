@@ -140,13 +140,28 @@ def main():
         root = Path(directory)
         service = ZionService(args.zion_binary, root)
         try:
-            checks = run_native(args, root, service)
+            require(service.storage_schema == 3, "Zion schema-3 fixture instance required")
+            binding = {"project": "fixture", "machine": "fixture-host", "session": "route-probe"}
+            headers = {
+                "Content-Type": "application/json",
+                "Authorization": "Bearer " + service.clients["codex"]["token"],
+                "X-Zion-Binding": json.dumps(binding),
+            }
+            initialize = json.dumps({
+                "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": {"protocolVersion": "2025-11-25"},
+            })
+            service.http("POST", "/mcp", headers=headers, body=initialize)
+            for path in ("/mcp/direct", "/mcp/blitz"):
+                service.http("POST", path, headers=headers, body=initialize, expected_status=404)
+            checks = ["zion_schema_3_and_canonical_mcp_route_only", *run_native(args, root, service)]
         finally:
             service.close()
 
     report = {"schema": "cowboy.zion-native-conformance/v1", "accepted": True,
               "retrieval_mode": "memory_get", "mcp_server": "zion",
               "backend_binary": str(args.zion_binary.resolve()),
+              "backend_version": service.version, "storage_schema": service.storage_schema,
               "checks": checks, "not_checked": ["remote execution placement", "live model quality", "native-memory baseline"]}
     args.receipt.parent.mkdir(parents=True, exist_ok=True)
     with args.receipt.open("x") as receipt:

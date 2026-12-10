@@ -32,7 +32,7 @@
 
   # Public Zion source for offline native conformance; no transitive flake inputs.
   inputs.zion = {
-    url = "github:dravengarden/zion/3865312b96b5701ecdf9e4bccbda6d2326fe636e";
+    url = "github:dravengarden/zion/5d7210fb773b8ad2b3897c320611d7daadbbf4c6";
     flake = false;
   };
 
