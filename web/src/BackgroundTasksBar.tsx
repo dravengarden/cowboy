@@ -1,4 +1,4 @@
-import { Box, ButtonBase, CircularProgress, Tooltip, alpha } from "@mui/material";
+import { Box, ButtonBase, CircularProgress, Tooltip } from "@mui/material";
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import {
   backgroundLineItems,
@@ -23,7 +23,9 @@ import { useBoundStopConfirm } from "./tasks/useBoundStopConfirm";
 import { SubagentStopConfirm } from "./SubagentCard";
 import { openBackgroundLineAgents } from "./backgroundWorkNavigation";
 import { Keycap } from "./ui/primitives/Keycap";
-import { UI_TOUCH_TARGET } from "./ui/tokens/designTokens";
+import { tokenVar } from "./ui/themes/variables";
+import { uiFocusItemSx } from "./ui/primitives/focusStyles";
+import { uiSize, UI_TOUCH_TARGET } from "./ui/tokens/designTokens";
 
 const GAP = 4;
 const keySx = {
@@ -96,7 +98,11 @@ function LineContent({
   return (
     <>
       {item.kind === "running" ? (
-        <CircularProgress size={12} thickness={5} sx={{ flexShrink: 0, color: "text.secondary" }} />
+        <CircularProgress
+          size={uiSize(12)}
+          thickness={5}
+          sx={{ flexShrink: 0, color: "text.secondary" }}
+        />
       ) : (
         <Box
           component="span"
@@ -162,13 +168,10 @@ function chipSx(desktop: boolean, attention: boolean) {
     borderRadius: "4px",
     font: "inherit",
     textAlign: "left",
-    bgcolor: attention
-      ? (theme: import("@mui/material").Theme) => alpha(theme.palette.warning.main, 0.15)
-      : "transparent",
+    bgcolor: attention ? tokenVar("status.warning.bg") : "transparent",
     "&:focus": {
       bgcolor: "action.focus",
-      boxShadow: (theme: import("@mui/material").Theme) =>
-        `inset 0 0 0 1px ${theme.palette.primary.main}`,
+      ...uiFocusItemSx(true),
     },
   } as const;
 }
