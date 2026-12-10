@@ -302,10 +302,23 @@ function useNavigatorView(
   return { view, onViewChange: props.onViewChange ?? setLocalView };
 }
 
+function renderNavigatorRows({
+  state,
+  ordering,
+  rowsCtx,
+  rowsLive,
+  attention,
+}: ReturnType<typeof useNavigatorState>) {
+  const desktopRows = rowsCtx.desktop ? { live: rowsLive, attention } : undefined;
+  return ordering.sortable.order.map((rowKey) => {
+    const row = state.rowByKey.get(rowKey);
+    return row ? renderSessionTreeRow(row, rowKey, rowsCtx, desktopRows) : null;
+  });
+}
+
 export function DesktopNavigator(props: DesktopNavigatorProps): React.JSX.Element {
   const controller = useNavigatorState(props);
-  const { state, listRef, fold, ordering, styles, rowsCtx, runRowCommand, runFoldersAction } =
-    controller;
+  const { state, listRef, fold, ordering, styles, runRowCommand, runFoldersAction } = controller;
   const { view, onViewChange } = useNavigatorView(props, listRef);
   const {
     sessions,
@@ -399,11 +412,7 @@ export function DesktopNavigator(props: DesktopNavigatorProps): React.JSX.Elemen
               onChoose={() => state.performMove(null)}
             />
           )}
-          {(view === "workspace" || state.movePicking) &&
-            ordering.sortable.order.map((rowKey) => {
-              const row = state.rowByKey.get(rowKey);
-              return row ? renderSessionTreeRow(row, rowKey, rowsCtx) : null;
-            })}
+          {(view === "workspace" || state.movePicking) && renderNavigatorRows(controller)}
           {loaded && !state.movePicking && (
             <>
               {view === "automations" && (
