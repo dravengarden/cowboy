@@ -526,7 +526,9 @@ attention README) is a follow-up (§12).
   change ("after").
 - Desktop states: question with three described options, a default, a note
   and a countdown, cursor on option 2; two-question form (single + multi)
-  with an open preview; URL question; writes permission with a multi-line
+  with an open preview; a four-question form taller than the card's bound
+  (its body scrolls, the action bar stays in view); URL question; writes
+  permission with a multi-line
   command and five answers, `1 of 3 waiting`; production permission;
   read-only row; change course open; call approval; unavailable; Peek
   framing; Context framing; busy answer with a notice; widget report (card,
@@ -619,3 +621,21 @@ attention README) is a follow-up (§12).
 - Mobile widget and document buttons retain MUI's small-button component; the
   local coarse-pointer rule keeps the required physical 44 px minimum above
   the theme's generic 40 px small-button floor.
+- Desktop's native fullscreen guard (`desktopNativeEscapeGuard.ts`) cancels
+  every plain Escape in capture before React sees it. The widget form and the
+  Peek handler therefore treat a cancelled Escape as unhandled (the
+  transcript reader's rule) and ignore keys from portalled layers by DOM
+  containment. Browser fixtures install the guard the way `DesktopApp` does,
+  from a parent effect after the command provider's listener.
+- A request card keeps its action bar in view: a Desktop form body is the
+  card's one shrinkable child (`data-widget-scroll-body`, at most
+  `min(50vh, 420px)`, with `ScrollEdges`), and a plain question's prose is
+  bounded like the evidence well. Header, evidence and action bar keep their
+  size.
+- A required note row draws the required mark as its field's end adornment
+  and marks the input `aria-required`.
+- Published nodes: a data status pill shrinks and ellipsizes inside its card;
+  rendered Markdown does not use `pre-wrap` (the renderer keeps newline text
+  between blocks); bars set `transition: none`; a section hides only its own
+  summary glyph; nested cards follow their stack's `align` (only top-level
+  frames align to the start).

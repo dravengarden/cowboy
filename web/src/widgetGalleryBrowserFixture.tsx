@@ -46,6 +46,7 @@ export const states = {
   desktop: [
     "question",
     "two-questions",
+    "long-form",
     "url",
     "writes",
     "production",
@@ -174,6 +175,30 @@ const twoQuestions = {
   },
 };
 
+const describedOptions = (prefix: string) =>
+  ["Keep", "Split", "Move", "Drop"].map((title, index) => ({
+    const: `${prefix}-${index}`,
+    title: `${title} the ${prefix} step`,
+    description: `What happens to the ${prefix} step when you choose ${title.toLowerCase()}.`,
+  }));
+
+/** Four described questions: taller than the card's bound, so the body must
+ *  scroll while the action bar stays in view. */
+const longForm = {
+  ...simpleQuestion,
+  message: "Plan the remaining release steps before continuing.",
+  requestedSchema: {
+    type: "object",
+    properties: Object.fromEntries(
+      ["build", "tests", "docs", "deploy"].map((step) => [
+        step,
+        { type: "string", title: `What about ${step}?`, oneOf: describedOptions(step) },
+      ]),
+    ),
+    required: ["build", "tests", "docs", "deploy"],
+  },
+};
+
 function question(state: string): PendingPermission {
   const payload =
     state === "url"
@@ -185,7 +210,9 @@ function question(state: string): PendingPermission {
         }
       : state === "two-questions"
         ? twoQuestions
-        : simpleQuestion;
+        : state === "long-form"
+          ? longForm
+          : simpleQuestion;
   const elicitation = elicitationOf({ _cowboy: { elicitation: payload } });
   if (!elicitation) throw new Error("invalid gallery question");
   return {
@@ -270,7 +297,7 @@ function DesktopRequest({ state }: { state: string }) {
       </DesktopAttentionProvider>
     );
   }
-  const item = ["question", "two-questions", "url", "context"].includes(state)
+  const item = ["question", "two-questions", "long-form", "url", "context"].includes(state)
     ? question(state)
     : permission(state);
   const request =
@@ -666,6 +693,15 @@ async function prepareState(surface: Surface, state: string) {
   }
   if (state === "peek" && !document.querySelector("[data-desktop-attention-peek]")) {
     throw new Error("Peek gallery state did not open");
+  }
+  if (state === "long-form") {
+    const card = document.querySelector<HTMLElement>("[data-desktop-approval-dock]");
+    const body = card?.querySelector<HTMLElement>("[data-widget-scroll-body]");
+    const decline = card?.querySelector<HTMLElement>('[data-desktop-approval-kind="reject_once"]');
+    if (!card || !body || !decline) throw new Error("long-form gallery state did not render");
+    if (body.scrollHeight <= body.clientHeight) throw new Error("long form did not overflow");
+    if (decline.getBoundingClientRect().bottom > card.getBoundingClientRect().bottom)
+      throw new Error("long form pushed the action bar out of the card");
   }
 }
 

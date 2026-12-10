@@ -385,7 +385,13 @@ function ApprovalDockFrame({
                 overflow: "hidden",
                 gap: uiSize(6),
               }
-            : { maxHeight: "min(58vh, 520px)", overflowY: "auto", "& > *": { flexShrink: 0 } }),
+            : {
+                maxHeight: "min(58vh, 520px)",
+                overflowY: "auto",
+                // Only a marked body (a long form) shrinks and scrolls inside
+                // the bound; header, evidence and the action bar keep their size.
+                "& > :not([data-widget-scroll-body])": { flexShrink: 0 },
+              }),
         }}
       >
         {children}

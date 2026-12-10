@@ -134,16 +134,20 @@ export function elicitationChoiceOf(optionId: string | null): string | null {
   return optionId.startsWith(`${ELICITATION_ACCEPT}:`) ? ELICITATION_ACCEPT : optionId;
 }
 
-function RequiredTitle({ field }: { field: ElicitationField }) {
+function RequiredMark() {
   const tokens = useUiTokens();
+  return (
+    <Box component="span" aria-hidden sx={{ color: tokens.tones.error.fg, ml: uiSize(2) }}>
+      *
+    </Box>
+  );
+}
+
+function RequiredTitle({ field }: { field: ElicitationField }) {
   return (
     <>
       {field.title}
-      {field.required ? (
-        <Box component="span" aria-hidden sx={{ color: tokens.tones.error.fg, ml: uiSize(2) }}>
-          *
-        </Box>
-      ) : null}
+      {field.required ? <RequiredMark /> : null}
     </>
   );
 }
@@ -253,7 +257,10 @@ function TextAnswer({
       minRows={1}
       maxRows={note ? 4 : 6}
       placeholder={note ? [field.title, field.description].filter(Boolean).join(" — ") : undefined}
+      // A note has no heading, so a required one carries its mark itself.
+      endAdornment={note && field.required ? <RequiredMark /> : undefined}
       inputProps={{
+        ...(field.required ? { "aria-required": true } : {}),
         ...(desktop ? { "data-desktop-vim": "off" } : {}),
         ...(focusDefault ? { "data-desktop-focus-default": "" } : {}),
       }}
@@ -488,6 +495,9 @@ export function ElicitationFields({
     <Box
       ref={formRef}
       data-elicitation={elicitation.mode}
+      // Desktop: the card's one shrinkable body, so a long form scrolls here
+      // and the action bar stays visible under the card's height bound.
+      {...(desktop ? { "data-widget-scroll-body": "" } : {})}
       sx={{
         display: "flex",
         flexDirection: "column",
@@ -495,7 +505,7 @@ export function ElicitationFields({
         gap: uiSize(UI_SPACE.sm),
         fontFamily: UI_FONT_FAMILY.ui,
         ...(desktop
-          ? { flexShrink: 0 }
+          ? { flex: "0 1 auto", minHeight: 0, maxHeight: "min(50vh, 420px)", overflowY: "auto" }
           : {
               maxHeight: shrinkable
                 ? "min(420px, max(120px, calc((100dvh - var(--kb-inset, 0px)) / 2)))"
@@ -540,7 +550,7 @@ export function ElicitationFields({
           desktop={desktop}
         />
       )}
-      {!desktop ? <ScrollEdges /> : null}
+      <ScrollEdges />
     </Box>
   );
 }

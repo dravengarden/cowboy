@@ -1,3 +1,4 @@
+import { ScrollEdges } from "@cowboy/app-shell";
 import { UnfoldLessRounded, UnfoldMoreRounded } from "@mui/icons-material";
 import { Box } from "@mui/material";
 import { type ReactNode, useEffect, useRef, useState } from "react";
@@ -86,7 +87,11 @@ export function ApprovalUnfold({
 export function ApprovalEvidence({ subject, shell = true }: { subject: string; shell?: boolean }) {
   if (!shell)
     return (
-      <Box data-desktop-approval-subject="">
+      <Box
+        data-desktop-approval-subject=""
+        // A long question keeps the action bar in view, as the evidence well does.
+        sx={{ maxHeight: `min(30vh, ${uiSize(260)})`, overflowY: "auto", minWidth: 0 }}
+      >
         <Text
           role="body"
           as="div"
@@ -94,6 +99,7 @@ export function ApprovalEvidence({ subject, shell = true }: { subject: string; s
         >
           {subject}
         </Text>
+        <ScrollEdges />
       </Box>
     );
   return (
