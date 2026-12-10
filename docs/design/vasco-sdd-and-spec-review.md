@@ -1,6 +1,6 @@
 # Vasco Spec-Driven Development (SDD) & Matrix Read-Only Spec Review / Bilingual Reader
 
-Status: Revision 3 — Finalized after Opus Max Round 1 & Round 2 Design Reviews (2026-12-09; 0 Critical/High remaining)  
+Status: Revision 3 — Finalized after Opus Max Round 1 & Round 2 Design Reviews (2026-12-09; 0 Critical/High remaining)
 Owners: `dravengarden/vasco` (Phase 1 core engine, DSL, CLI, provider plugin) & Matrix (`web/` + Controller/Machine, Phase 2 Desktop IDE review, session binding & optional bilingual reading layer)
 
 ---

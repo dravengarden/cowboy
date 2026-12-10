@@ -156,12 +156,12 @@ the complete exact Catalog, publish GitHub through `just plugin-publish` to
 both existing Catalog roots, refresh and verify the exact public artifact and
 Catalog compatibility. Do not substitute a component profile for the cold host
 floor. Machine installation remains a separate exact-version user operation
-under the [canonical release skill](../../.agents/skills/release-cowboy-plugin/SKILL.md).
+under the [canonical release skill](../upgrades/plugin-publication.md).
 
 ## Evidence and limits
 
 Bounded evidence and logs are retained at
-`/home/draven/tmp/cowboy-workspace-extensions-20260929`. No credentials were copied.
+`$HAWK_HOME/tmp/cowboy-workspace-extensions-20260929`. No credentials were copied.
 
 | Receipt | SHA-256 |
 | --- | --- |
@@ -197,7 +197,7 @@ The exact composite digest above is `ready`, and downloading the package
 through the public HTTPS authority with explicit loopback origin routing
 reproduces its package SHA-256. No installation was submitted.
 
-Create-only evidence is under `/home/draven/tmp/cowboy-upgrades-20260930`:
+Create-only evidence is under `$HAWK_HOME/tmp/cowboy-upgrades-20260930`:
 `github-controller-readers.json`, `github-machine-readers.json`,
 `github-host-floor-binding.json`, `github-catalog-readers.json`,
 `github-public-artifacts.json` and `github-catalog-visible.json`.

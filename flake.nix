@@ -26,7 +26,7 @@
 
   # Pinned Vasco SDD & workspace CLI (API v3 with DocGraph, schema, check/fix, doc mv).
   inputs.vasco = {
-    url = "github:dravengarden/vasco/27001c17ef4ac85a675dcefd6d0d504734df92d9";
+    url = "github:dravengarden/vasco/134d21fb6309e546d8526443d593bba9376ed2ee";
     inputs.nixpkgs.follows = "nixpkgs";
   };
 

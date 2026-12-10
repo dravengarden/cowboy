@@ -31,7 +31,7 @@ or signed Plugin publication.
 
 The clean isolated Columbus transaction source was
 `42b3845233ebba35874fdc712c19a5400eb05876` at
-`/home/draven/worktrees/columbus/cowboy-controller-recovery-20260912`.
+`$HAWK_HOME/worktrees/columbus/cowboy-controller-recovery-20260912`.
 The owned `cowboy-controller-activate <release> '' candidate` recipe dispatched
 transaction `1789217851647506348-e3e4dacef704`.
 

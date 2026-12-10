@@ -89,7 +89,7 @@ The 33 recorded AIR initialize fixtures again advertise
 
 ## Verification
 
-Receipts and logs are under `/srv/storage/fast0/agent/tmp/codex-deps-2026-11-17/`;
+Receipts and logs are under `$FAST0_ROOT/agent/tmp/codex-deps-2026-11-17/`;
 the accepted 0.166.0 receipts carry a `-0.166.0` suffix.
 Every fixture used scripted loopback APIs and fake credentials; no real model
 request was made. `tools/remote_impact.py --base HEAD~1` selected exactly the

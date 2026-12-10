@@ -1,8 +1,8 @@
 # Mobile spatial presentation
 
-Status: **core product requirement**  
+Status: **core product requirement**
 Scope: Matrix Mobile PWA — Sessions/Review drawers, product pager, Transcript
-paint budget, Code Review, composer chrome, and iOS hit-testing  
+paint budget, Code Review, composer chrome, and iOS hit-testing
 Non-goal: Desktop workspace layout, CM6 IME/caret (see
 [`web/src/mdlive/PITFALLS.md`](../web/src/mdlive/PITFALLS.md)), or Provider
 package UI

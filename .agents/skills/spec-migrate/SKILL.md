@@ -33,28 +33,34 @@ Follow `paths.conventions` / `exemplars.md`; if paths are absent, never scan arb
   active change packages without explicit user approval, and never invent
   `Verified-by:` anchors for untested requirements.
 
-## Stage 0 — Pre-flight and scaffold
+## Preflight (no repository edits)
 
-1. Verify `vasco version --format=json` reports `spec-v1` in `features` (use
-   the repo's pinned dev shell or system `vasco`). Confirm `git status` is
-   clean in an isolated worktree.
-2. Run `vasco spec init` (or scaffold `specs/README.md` and
-   `specs/vasco-spec.ts` without modifying root `vasco.config.ts`).
-3. Propose an initial module `areas` map in `specs/vasco-spec.ts` matching
-   actual code boundaries, with `bloatLimits` (`maxLines: 300`,
-   `maxReqs: 25`) and `requireSpec: false` initially so unmigrated areas are
-   not blocked prematurely.
-4. Add a concise note to the repo's `AGENTS.md` stating that new specs and
-   design changes belong under `specs/` (do not add new dated plan/design
-   files under `docs/`).
-5. Run `vasco spec check` and the repository's existing verification gate;
-   commit Stage 0 cleanly.
+1. Verify `vasco version --format=json` reports API 3 and `spec-v1` (use
+   the repo's pinned dev shell or an installed Vasco). Check for
+   `doc-graph-v1` for read-only navigation before any spec scaffold exists.
+2. Confirm a clean, isolated branch or worktree and identify the repository's
+   existing verification gate. Read its existing guidance and toolchain pins.
+3. If the repository needs a Vasco pin, propose adding it to its existing
+   dev shell (see the generic flake snippet in `examples/README.md`); do not
+   alter the toolchain or create `specs/` yet.
 
-## Stage 1 — Read-only inventory and triage (Approval gate 1)
+## Stage 1 — Read-only audit and triage
 
-Inspect existing `docs/`, source modules, and tests without
-editing them, then present a concise migration plan for explicit user
-approval:
+Inspect existing Markdown, source modules, and tests without editing them.
+With `doc-graph-v1`, start with:
+
+- `vasco doc find --scope=docs --format=json` to inventory non-spec Markdown.
+  Use `--in=headings`, `--in=frontmatter`, and `--text=<term>` to narrow it.
+- `vasco doc outline <file>` and `vasco doc show <path#slug> --span-only`
+  to locate sections before reading their exact source.
+- `vasco doc refs <path-or-symbol>` to identify incoming links, requirement
+  deltas, declared targets and verification anchors before moving anything.
+- If specs already exist, also use `vasco doc find --scope=specs` and
+  `vasco spec index`. The DocGraph is navigation, not SDD validation.
+
+These commands do not need spec initialization. If the feature is absent,
+use the repository's Git-tracked Markdown and native read/search tools.
+Triage the inventory into:
 
 - **Bucket A — Migrate to Living Specs (`specs/{architecture,domains,ui}/`):**
   still-valid contracts, boundaries, and behavioral requirements.
@@ -65,26 +71,53 @@ approval:
 - **Bucket D — Outdated / do not migrate:** superseded brainstorms, dated
   execution plans, and historical postmortems.
 
-Include in the plan:
+Include in the proposed plan:
 - Proposed `specs/vasco-spec.ts` `areas` and target Living Spec file paths.
 - Legacy requirement IDs or anchors that must remain searchable as aliases
   (for example `RFC-001`).
-- Ordered small batches (1–2 high-value modules per batch).
+- Ordered small batches (1–2 high-value modules per batch) and the baseline
+  verification gate/evidence.
+- Any needed toolchain pin and the scaffold paths; keep all enforcement
+  opt-in initially.
 
-Do not draft Living Specs or alter existing docs until the user approves the
-inventory, area map, and batch order.
+## Approval gate — approve the inventory before scaffolding
 
-## Stage 2 — Evidence-backed batch migration
+Present the concise inventory, area map, scaffold and batch order to the
+user for explicit approval. Do not create `specs/`, change root guidance,
+draft Living Specs, pin new tools, or alter existing docs before approval.
 
-Execute one approved batch (1–2 modules) at a time:
+## Stage 2 — Scaffold (after approval)
+
+1. Run `vasco spec init` (or scaffold `specs/README.md` and
+   `specs/vasco-spec.ts` without modifying root `vasco.config.ts`).
+2. Add the approved module `areas` map matching actual source boundaries,
+   with default `bloatLimits` (`maxLines: 300`, `maxReqs: 25`) and
+   `requireSpec: false` initially. Repositories may tighten these limits
+   in `specs/vasco-spec.ts`. For unmigrated areas use `specs: []` until
+   there is a real Living Spec or active target to register.
+3. If approved, add the Vasco pin to the existing dev shell and commit its
+   lockfile; do not replace the owning language toolchain.
+4. Add a concise note to the repo's `AGENTS.md` stating that new specs and
+   design changes belong under `specs/` (do not add new dated plan/design
+   files under `docs/`).
+5. Run `vasco spec check` and the repository's existing verification gate;
+   commit the scaffold cleanly before starting the first batch.
+
+## Batch 1 — Evidence-backed migration (repeat for later batches)
+
+Execute the first approved batch (1–2 modules), then repeat this sequence
+for each later approved batch:
 
 1. Read the bucket-A source docs together with the owning source files and
    test suites. List any doc-vs-code contradictions for the user to resolve
    before finalizing the spec.
 2. Author concise English Living Specs (`specs/{architecture,domains,ui}/`
    and `specs/decisions/`):
+   - Follow `authoring-for-agents.md` under `paths.conventions` when
+     available; otherwise continue with the repository's guidance.
    - Stay within `bloatLimits` (`maxLines`, `maxReqs`); split large domains
-     by cohesion rather than creating monoliths.
+     by cohesion rather than creating monoliths. Register the new files
+     in the corresponding area as part of the batch.
    - Preserve legacy IDs as aliases so existing references remain queryable.
    - Attach `Verified-by:` only to real, verified tests, stories, or checks.
      Leave genuinely untested requirements unanchored so `vasco spec audit`
@@ -92,7 +125,7 @@ Execute one approved batch (1–2 modules) at a time:
 3. Run `vasco spec check` and the repository's verification gate.
 4. Present the batch for user review (using read-only review when available) and incorporate feedback before committing.
 
-## Stage 3 — Legacy source cutover (Approval gate 2)
+## Stage 3 — Legacy source cutover (separate approval gate)
 
 Eliminate dual sources of truth safely after each batch is committed:
 
@@ -108,9 +141,13 @@ Eliminate dual sources of truth safely after each batch is committed:
 Tighten enforcement only after Living Specs prove stable in daily use:
 
 1. Wire `vasco spec check` into the repository's standard verification gate
-   so committed specs stay valid.
+   so committed specs stay valid. Inspect `vasco spec audit` and
+   `vasco doc find --in=requirements --unverified` before tightening it.
 2. Flip `requireSpec: true` per stabilized `area` in `specs/vasco-spec.ts`
-   rather than enabling it repo-wide on day one.
+   rather than enabling it repo-wide on day one. It warns about matching
+   multi-file/contract changes without an active change; `--strict` makes
+   warnings fail the gate. Resolve existing warnings before using strict
+   checks and keep unmigrated areas opted out.
 3. Add `vasco spec check-diff <base>..HEAD` once active work flows through
    `specs/changes/` and `Vasco-Closed:` / `Vasco-Sync:` trailers.
 4. Run `vasco spec audit` after rollout to review remaining unverified

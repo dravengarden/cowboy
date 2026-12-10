@@ -164,14 +164,15 @@ local host Operator. Project requests are bound to the Service, Machine and
 original authenticated connection. An older Machine rejects registry requests
 before dispatch; its advertised roots remain usable until it is upgraded.
 
-Examples on a Controller with host delegation already enabled:
+Examples on a Controller with host delegation already enabled (set
+`COLUMBUS_ROOT` to the absolute Columbus checkout path on Hawk):
 
 ```sh
 cowboy operator machines
 cowboy operator projects --machine hawk
-cowboy operator project-discover --machine hawk --root /home/draven/columbus
+cowboy operator project-discover --machine hawk --root "$COLUMBUS_ROOT"
 cowboy operator project-register --machine hawk --revision <observed-revision> \
-  --id cowboy --name columbus/cowboy --path /home/draven/columbus/projects/cowboy
+  --id cowboy --name columbus/cowboy --path "$COLUMBUS_ROOT/projects/cowboy"
 cowboy operator project-policies
 cowboy operator set-project-policy --machine ovh --file ovh-policy.json
 ```

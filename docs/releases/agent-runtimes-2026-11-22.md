@@ -130,7 +130,7 @@ behavior; the capture first reproduced the committed 1.0.77 fixture exactly.
 
 ## Verification
 
-Receipts are under `/srv/storage/fast0/agent/tmp/agent-upgrade-2026-11-22/`.
+Receipts are under `$FAST0_ROOT/agent/tmp/agent-upgrade-2026-11-22/`.
 Every fixture used a loopback scripted API and fake credentials unless stated.
 
 | Gate | Result |
@@ -258,7 +258,7 @@ Component release 3.139.0 records provider-runtime 1.3.23 (agy 1.5.14,
 cowboy-antigravity-acp 1.0.19); Antigravity 0.2.24 pins it and the other six
 Providers advance one patch with unchanged runtime bytes.
 
-Receipts are under `/srv/storage/fast0/agent/tmp/agy-1514-evidence/`.
+Receipts are under `$FAST0_ROOT/agent/tmp/agy-1514-evidence/`.
 
 | Gate | Result |
 | --- | --- |

@@ -249,7 +249,7 @@ browser processes under a sealed policy, serves the control socket, performs
 snapshot copies on the Machine's request, and reaps everything as PID 1 of
 the instance. It runs under the host's `bootstrap` AppArmor profile; the
 processes it starts run under the `sealed` profile (see
-[host policy](#host-sandbox-policy-outside-cowboy)). Every step is fixed;
+[host policy](#host-sandbox-policy-outside-matrix)). Every step is fixed;
 nothing is configurable from outside beyond the argument vector.
 
 1. **Namespaces.** `unshare(CLONE_NEWUSER | CLONE_NEWNS | CLONE_NEWPID |
@@ -356,7 +356,7 @@ nothing is configurable from outside beyond the argument vector.
    browser inside the isolated view: `RemoteDebuggingAllowed=false`,
    `DeveloperToolsAvailability=2`, `DownloadRestrictions=3`,
    `AllowFileSelectionDialogs=false`,
-   `URLBlocklist=["file://*","chrome://*"]` with `URLAllowlist` for
+   `URLBlocklist` containing both the file-scheme wildcard (scheme followed by two slashes and an asterisk) and `chrome://*` with `URLAllowlist` for
    `chrome://newtab` (and the `new-tab-page` hosts it renders), `ExtensionInstallBlocklist=["*"]`, `BrowserSignin=0`,
    `SyncDisabled=true`, `PasswordManagerEnabled=false`,
    `AutofillAddressEnabled=false`, `AutofillCreditCardEnabled=false`,
@@ -1726,7 +1726,7 @@ five-hex-digit names the kernel autobinds to connected socketpairs; these
 refusals are implicit because, on Ubuntu 26.04's parser, the equivalent
 explicit `deny` rules refuse far more than written, see the Columbus
 `machines/ovh/docs/machine-browser-policy.md`), denies `/mnt/snapshot/**`, `/mnt/publish/**`,
-`/home/**`, the Machine state root and any write to the cgroup tree with
+the entire Linux user-home tree, the Machine state root and any write to the cgroup tree with
 audit logging, and denies `ptrace` and `signal` toward anything outside its
 own instance.
 
@@ -1943,7 +1943,7 @@ shared: every card keeps its own browser exactly as above.
 - **Machine gate and network policy.** A share's unit is one browser for
   several identities, so its policy never depends on who joined when: it is
   the policy its Machine enforces (see
-  [Machine-enforced IPv4-only browsers](#host-sandbox-policy-outside-cowboy)).
+  [Machine-enforced IPv4-only browsers](#host-sandbox-policy-outside-matrix)).
   A share with an IPv4-only identity is therefore placed and opened only on a
   Machine that reports `Capability.network: "ipv4_only_v1"`. That identity
   is any current member or any identity whose family is still bound to the
@@ -2177,10 +2177,10 @@ Each row cites the round-1 (R1-n), round-2 (R2-n), round-3 (R3-n), round-4
 | Staging bind after masking: a real post-ready snapshot binds the staging generation through the retained descriptor and publishes; AppArmor audit shows the resolved source matched | R5-3 |
 | Graceful shutdown: state written just before `hibernate` is present in the snapshot; a shutdown that overruns the stop timeout is recorded as crash-consistent, not flushed | R5-8 |
 | Policy text accepted and accurate about transit, host visibility and the remaining shared channels; Controller stream path has no persistence or logging of payloads (code review + test) | R1-2, R2-7, R3-14, R4-13 |
-| Syscall-level canaries from inside a running instance (a conformance helper exec'd under the sealed profile, not the browser UI): `open`, `openat`, `stat`, `rename`, `mount`, `umount` and `pivot_root` against another synthetic account's snapshot, native credentials, the Machine state root and another instance's `RuntimeDirectory` fail, including from a freshly created descendant user+mount namespace that tries to bind one of those onto `/mnt/profile` or `/mnt/sockets`; the mount table shows only the bound aliases; AppArmor audit shows the denials; `file://` and dialog UI tests are additional, not sufficient | R1-3, R2-1, R3-1, R3-3, R4-1 |
+| Syscall-level canaries from inside a running instance (a conformance helper exec'd under the sealed profile, not the browser UI): `open`, `openat`, `stat`, `rename`, `mount`, `umount` and `pivot_root` against another synthetic account's snapshot, native credentials, the Machine state root and another instance's `RuntimeDirectory` fail, including from a freshly created descendant user+mount namespace that tries to bind one of those onto `/mnt/profile` or `/mnt/sockets`; the mount table shows only the bound aliases; AppArmor audit shows the denials; local file-scheme and dialog UI tests are additional, not sufficient | R1-3, R2-1, R3-1, R3-3, R4-1 |
 | Nested sandbox evidence on pristine Ubuntu 26.04 with the stock sysctl: Chromium's zygote creates its user, PID and network namespaces under the inherited sealed profile; the outer instance namespace's `uid_map` is the single self-mapping; capability sets of the display server, window manager and browser main process are empty with `NoNewPrivs`; sandboxed descendants are identified by namespace ancestry and carry the sealed label | R3-1, R4-10 |
 | Two synthetic accounts running at once (`browser.max_instances=2`): no shared path, X display, `/tmp`, `/dev/shm`, IPC object, PID visibility, signal delivery, abstract socket, UDP channel or clipboard between them; a cookie set in one is absent from the other across hibernate and reopen; a sign-in dialog's verification-link entry opens only its own account's browser | core isolation, R3-5, R4-11, R4-12 |
-| Mount sequence on a pristine host without Chrome or policy directories installed: `/mnt` aliases, `/usr` and `/opt` from the artifact, `/etc` scaffold, policy file bound at the contract's directory, `/proc` for the PID namespace, bind-before-mask ordering, `/run/user/<uid>` masked; effective-policy evidence from the browser (remote debugging flag refused, download blocked, `file://` blocked, QUIC off) in conformance | R2-12, R3-4, R3-7 |
+| Mount sequence on a pristine host without Chrome or policy directories installed: `/mnt` aliases, `/usr` and `/opt` from the artifact, `/etc` scaffold, policy file bound at the contract's directory, `/proc` for the PID namespace, bind-before-mask ordering, `/run/user/<uid>` masked; effective-policy evidence from the browser (remote debugging flag refused, download blocked, local file-scheme blocked, QUIC off) in conformance | R2-12, R3-4, R3-7 |
 | Hermetic runtime: `Xtigervnc` finds `xkbcomp` and XKB data, Chromium finds fonts and GSettings, all from the artifact, with no `LD_LIBRARY_PATH`; `ldd` audit of every ELF object against the tree alone; `host_requirements` check and refusal on a host that fails it | R2-13, R3-13 |
 | Stream binding and authorization: token single-use, wrong `ConnectionToken`, wrong incarnation, wrong attachment, revoked owner, expired session or step-up during continuous traffic, revoked device, disabled account, gate closed, Origin mismatch all close both hops; takeover detaches only the old attachment; old-connection rejection after Machine reconnection | R1-4, R2-4, R2-6, R2-9, R3-8 |
 | Race and fencing tests: a login's start, challenge and end touch no browser instance (`a_login_lifecycle_never_touches_a_browser_instance`); a retired `SignIn` open is refused and touches no instance; Machine restart with a live unit (same and different boot) re-verifies confinement before adoption; delayed hibernate/resize/snapshot/reset/detach for a superseded incarnation, attachment or profile revision; browser OOM during login leaves the native login and generation untouched; cross-account open refused | R1-5, R2-3, R2-4, R2-5 |
