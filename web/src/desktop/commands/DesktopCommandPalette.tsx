@@ -1,314 +1,155 @@
-import { desktopCommandShortcut } from "./workspaceShortcuts";
-import { ScrollEdges } from "@cowboy/app-shell";
-import {
-  Box,
-  List,
-  ListItemButton,
-  ListItemText,
-  Typography,
-  Unstable_TrapFocus as FocusTrap,
-} from "@mui/material";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { Box } from "@mui/material";
 import { createPortal } from "react-dom";
-import { uiSize } from "../../ui/tokens/designTokens";
-import { useUiTokens } from "../../ui/primitives/useUiTokens";
-import { InputPickerSearchBar, inputPickerRowSx } from "../../ui/workbench/InputPickerChrome";
-import { useProgressiveRows } from "../../ui/workbench/FuzzyPickerViews";
-import {
-  Overlay,
-  ModalLayer,
-  useModalCockpit,
-  type ModalCockpitFocus,
-} from "../../ui/workbench/Overlay";
-import { ModalPane, modalPaneActive } from "../modalCockpitViews";
-import { modalItemPaint } from "../modalCockpit";
-import { SegmentedTabs } from "../../SegmentedTabs";
-import {
-  createPickerSearch,
-  loadFrecency,
-  rememberUse,
-} from "../../ui/workbench/fuzzyPickerSearch";
-import { firstSelectablePaletteIndex, stepPaletteSelection } from "./commandPaletteModel";
+import { CompactFuzzyPicker, type CompactPickerMode } from "../../ui/workbench/FuzzyPickerCompact";
+import { rememberUse } from "../../ui/workbench/fuzzyPickerSearch";
+import type { InputPickerHint } from "../../ui/workbench/InputPickerChrome";
+import { ModalLayer } from "../../ui/workbench/Overlay";
 import { isBrowserChord } from "./desktopKeyOwnership";
-import { comparePalettePriority, type DesktopPaletteItem } from "./desktopPaletteItems";
-import { DesktopShortcut } from "./DesktopKeycap";
+import type { DesktopPaletteItem } from "./desktopPaletteItems";
+import { DesktopPalettePreview, paletteRowColumns, PaletteHint } from "./DesktopPalettePreview";
 import { desktopImeOwnsKey, shortcutKey } from "./imeShortcut";
 import {
   consumeInputPickerKey,
   inputPickerMotionDelta,
   inputPickerMotionKey,
 } from "./inputPickerNavigation";
+import { PALETTE_SCOPES } from "./paletteResults";
 import { useDesktopPaletteItems } from "./useDesktopPaletteItems";
-import { popupListChordMotion } from "./menuNavigation";
-
-interface PaletteControls {
-  readonly entries: readonly DesktopPaletteItem[];
-  readonly query: string;
-  readonly selected: number;
-  readonly listId: string;
-  readonly go: { current: number | null };
-  setQuery: (query: string) => void;
-  setSelected: React.Dispatch<React.SetStateAction<number>>;
-  run: (item: DesktopPaletteItem) => void;
-}
+import { paletteBranch, usePaletteBranches } from "./usePalettePreview";
+import { usePaletteNavigation, type PaletteControls } from "./usePaletteNavigation";
 
 function handlePaletteKeyDown(
   event: React.KeyboardEvent<HTMLDivElement>,
-  { entries, query, selected, go, setQuery, setSelected, run }: PaletteControls,
-  onClose: () => void,
+  controls: PaletteControls,
 ): void {
   if (event.defaultPrevented) return;
   const native = event.nativeEvent;
   if (desktopImeOwnsKey(native)) {
-    go.current = null;
     event.stopPropagation();
     return;
   }
-  const move = (delta: number) =>
-    setSelected((value) => {
-      // Skip unavailable commands on each step, including during paging.
-      for (let step = 0; step < Math.abs(delta); step++) {
-        value = stepPaletteSelection(entries, value, delta > 0 ? 1 : -1);
-      }
-      return value;
-    });
-  const activate = () => {
-    const item = entries[selected];
-    if (!event.repeat && item?.available) run(item);
-  };
+  const key = shortcutKey(native);
+  if (key === null) return;
+  const consume = () => consumeInputPickerKey(event);
+  const modified = event.ctrlKey || event.metaKey || event.altKey;
+  const bare = !modified && !event.shiftKey;
+  const ctrlNav = event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
+  if (controls.mode === "insert" && ctrlNav && key === "[") {
+    consume();
+    if (!event.repeat) controls.normal();
+    return;
+  }
   const motion = inputPickerMotionKey(native);
   if (!motion && isBrowserChord(native)) return;
-  const fromSearch = event.target instanceof HTMLInputElement;
-  const ctrlNav = event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
-  // Keep native macOS Ctrl+N/P as aliases of Ctrl+J/K. Browser policy leaves
-  // New Window and Print to Chrome on Windows/Linux.
+  if (bare && key === "Escape") {
+    consume();
+    if (event.repeat) return;
+    controls.pendingG.current = 0;
+    if (controls.mode === "labels") controls.cancelLabels();
+    else controls.onClose(); // FOCUS.md launcher exception: one Esc closes from search.
+    return;
+  }
+  // Label continuations are not list motions or command shortcuts.
+  if (controls.mode === "labels" && !modified) {
+    if (["Shift", "Control", "Alt", "Meta", "AltGraph"].includes(key)) return;
+    consume();
+    if (!event.repeat) controls.label(key);
+    return;
+  }
+  // Retain the native macOS Ctrl+N/P aliases (Chrome owns them on other OSs).
+  const fromSearch = controls.mode === "insert";
   const down = ctrlNav && (event.code === "KeyJ" || event.code === "KeyN");
   const up = ctrlNav && (event.code === "KeyK" || event.code === "KeyP");
   if (motion || (fromSearch && (down || up))) {
-    go.current = null;
-    consumeInputPickerKey(event);
+    consume();
+    controls.pendingG.current = 0;
+    if (controls.mode === "labels") controls.cancelLabels();
     if (motion === "h") {
-      if (event.repeat) return;
-      if (query) setQuery("");
-      else onClose();
-    } else if (motion === "l") activate();
-    else if (down || up) move(down ? 1 : -1);
-    else if (motion) move(inputPickerMotionDelta(motion));
+      if (!event.repeat) {
+        if (controls.query) controls.clearQuery();
+        else controls.onClose();
+      }
+    } else if (motion === "l") {
+      if (!event.repeat) controls.activate();
+    } else if (down || up) controls.move(down ? 1 : -1);
+    else if (motion) controls.move(inputPickerMotionDelta(motion, controls.halfPage()));
     return;
   }
-  const key = shortcutKey(native);
-  const bare = !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
-  if (bare && key === "Escape") {
-    consumeInputPickerKey(event);
-    if (!event.repeat) onClose();
+  // Tab is a scope cycle, not a second focus grammar for the tab bar.
+  if (!modified && key === "Tab") {
+    consume();
+    controls.pendingG.current = 0;
+    controls.cycle(event.shiftKey ? -1 : 1);
     return;
   }
-  const inResults =
-    event.target instanceof Element && !!event.target.closest("[data-modal-pane='results']");
-  if (!fromSearch && !inResults) return;
-  const alias = popupListChordMotion(native, go, { search: fromSearch });
-  if (inResults && (alias === "g" || alias === "Home" || alias === "End")) {
-    consumeInputPickerKey(event);
-    if (alias === "Home") setSelected(firstSelectablePaletteIndex(entries));
-    else if (alias === "End") {
-      const last = entries.findLastIndex((entry) => entry.available);
-      setSelected(last < 0 ? Math.max(0, entries.length - 1) : last);
-    }
+  if (key === "Enter" && !event.altKey && !event.shiftKey) {
+    consume();
+    if (!event.repeat) controls.activate();
     return;
   }
-  if (inResults && bare && key === "h") {
-    consumeInputPickerKey(event);
-    if (!event.repeat) onClose();
+  if (modified) return;
+  if (key === "ArrowDown" || key === "ArrowUp") {
+    consume();
+    controls.move(key === "ArrowDown" ? 1 : -1);
     return;
   }
-  if (bare && (key === "ArrowDown" || (inResults && key === "j"))) {
-    consumeInputPickerKey(event);
-    move(1);
-  } else if (bare && (key === "ArrowUp" || (inResults && key === "k"))) {
-    consumeInputPickerKey(event);
-    move(-1);
-  } else if (
-    (key === "Enter" || (inResults && bare && key === "l")) &&
-    !event.altKey &&
-    !event.shiftKey
-  ) {
-    consumeInputPickerKey(event);
-    activate();
-  } else if (inResults && bare && key === "/") {
-    consumeInputPickerKey(event);
-    event.currentTarget
-      .querySelector<HTMLInputElement>("[data-modal-pane='search'] input")
-      ?.focus();
+  if (controls.mode !== "normal") return;
+  if (["Shift", "Control", "Alt", "Meta", "AltGraph"].includes(key)) return;
+  const gArmed = controls.pendingG.current > 0 && Date.now() - controls.pendingG.current < 1000;
+  controls.pendingG.current = 0;
+  if (gArmed) {
+    consume();
+    if (key === "g" && !event.repeat) controls.end(false);
+    return;
+  }
+  if (bare && key === "g") {
+    consume();
+    if (!event.repeat) controls.pendingG.current = Date.now();
+  } else if (key === "G") {
+    consume();
+    controls.end(true);
+  } else if (key === "j" || key === "k") {
+    consume();
+    controls.move(key === "j" ? 1 : -1);
+  } else if (bare && key === "h") {
+    consume();
+    if (!event.repeat) controls.onClose();
+  } else if (bare && key === "l") {
+    consume();
+    if (!event.repeat) controls.activate();
+  } else if (bare && (key === "/" || key === "i" || key === "a")) {
+    consume();
+    if (!event.repeat) controls.insert();
+  } else if (bare && key === "'") {
+    consume();
+    if (!event.repeat) controls.armLabels();
+  } else if (bare && /^[1-5]$/.test(key)) {
+    consume();
+    if (!event.repeat) controls.scope(Number(key) - 1);
   }
 }
 
-function PaletteSearch({
-  entries,
-  query,
-  selected,
-  listId,
-  setQuery,
-}: Pick<
-  PaletteControls,
-  "entries" | "query" | "selected" | "listId" | "setQuery"
->): React.JSX.Element {
-  const input = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    const frame = requestAnimationFrame(() => input.current?.focus());
-    return () => cancelAnimationFrame(frame);
-  }, []);
-  return (
-    <ModalPane
-      pane="search"
-      label="Filter"
-      order={0}
-      entry="input"
-      entryMode="input"
-      sx={{ p: uiSize(5), flexShrink: 0 }}
-    >
-      <InputPickerSearchBar
-        inputRef={input}
-        autoFocus
-        fullWidth
-        value={query}
-        onChange={(event) => setQuery(event.target.value)}
-        placeholder="Search sessions, docs, commands and settings…"
-        inputProps={{
-          "aria-label": "Search",
-          "data-desktop-vim": "off",
-          "data-desktop-escape": "close",
-          "data-desktop-claims": "j k d u",
-          "aria-controls": listId,
-          "aria-activedescendant": entries[selected] ? `${listId}-${selected}` : undefined,
-        }}
-        sx={{ minWidth: 0 }}
-      />
-    </ModalPane>
-  );
-}
-
-function PaletteList({
-  entries,
-  query,
-  selected,
-  listId,
-  setSelected,
-  run,
-}: PaletteControls): React.JSX.Element {
-  const tokens = useUiTokens();
-  const focused = modalPaneActive(useModalCockpit(), "results");
-  const list = useRef<HTMLUListElement>(null);
-  const { limit, onScroll } = useProgressiveRows(query, selected);
-  const lastPointer = useRef<{ x: number; y: number } | null>(null);
-  useEffect(() => {
-    list.current
-      ?.querySelector<HTMLElement>(`[data-palette-index="${String(selected)}"]`)
-      ?.scrollIntoView({ block: "nearest" });
-  }, [selected, entries.length]);
-  return (
-    <ModalPane
-      pane="results"
-      label="Results"
-      order={2}
-      entry="self"
-      id={listId}
-      role="listbox"
-      aria-label="Search results"
-      aria-activedescendant={entries[selected]?.available ? `${listId}-${selected}` : undefined}
-      sx={{ display: "flex", flexDirection: "column", overflow: "hidden", minHeight: uiSize(80) }}
-    >
-      <List
-        ref={list}
-        onScroll={onScroll}
-        role="presentation"
-        dense
-        sx={{ maxHeight: "min(52vh, 460px)", overflowY: "auto", px: uiSize(6), py: uiSize(5) }}
-      >
-        {entries.length === 0 && (
-          <Typography
-            data-palette-empty
-            variant="body2"
-            color="text.secondary"
-            sx={{ px: 1.5, py: 3, textAlign: "center" }}
-          >
-            {query.trim() ? `No items match “${query.trim()}”.` : "No items available."}
-          </Typography>
-        )}
-        {entries.slice(0, limit).map((item, index) => (
-          <ListItemButton
-            disableRipple
-            key={item.id}
-            id={`${listId}-${index}`}
-            data-palette-index={index}
-            role="option"
-            aria-selected={item.available && index === selected}
-            tabIndex={-1}
-            data-modal-cursor={focused && index === selected && item.available ? "true" : undefined}
-            selected={item.available && index === selected}
-            disabled={!item.available}
-            onMouseMove={(event) => {
-              if (!item.available) return;
-              const prev = lastPointer.current;
-              if (prev?.x === event.clientX && prev.y === event.clientY) return;
-              lastPointer.current = { x: event.clientX, y: event.clientY };
-              setSelected(index);
-            }}
-            onClick={() => run(item)}
-            onFocus={() => setSelected(index)}
-            sx={{
-              ...inputPickerRowSx(tokens, index === selected && item.available),
-              ...modalItemPaint(
-                tokens,
-                focused && index === selected && item.available,
-                index === selected && item.available,
-              ),
-            }}
-          >
-            <ListItemText
-              primary={item.title}
-              secondary={
-                !item.available && item.kind === "command"
-                  ? typeof item.command.disabledReason === "function"
-                    ? item.command.disabledReason()
-                    : (item.command.disabledReason ?? "Unavailable")
-                  : (item.subtitle ?? item.category)
-              }
-            />
-            {item.kind === "command" && desktopCommandShortcut(item.command) && (
-              <DesktopShortcut
-                shortcut={desktopCommandShortcut(item.command) ?? ""}
-                availability={item.available ? "available" : "inactive"}
-              />
-            )}
-          </ListItemButton>
-        ))}
-        <ScrollEdges />
-      </List>
-    </ModalPane>
-  );
-}
-
-const PALETTE_SCOPES = [
-  { value: "all", label: "All" },
-  { value: "sessions", label: "Sessions" },
-  { value: "docs", label: "Docs" },
-  { value: "commands", label: "Commands" },
-  { value: "settings", label: "Settings" },
-] as const;
-
-function paletteHints(focus: ModalCockpitFocus) {
-  if (focus.pane === "scope") return [{ keys: "h/l", label: "Scope" }];
+function paletteHints(mode: CompactPickerMode, query: string): InputPickerHint[] {
+  if (mode === "labels") return [{ keys: "Esc", label: "Cancel labels" }];
   return [
-    { keys: focus.pane === "search" ? "⌃J/K" : "j/k", label: "Move" },
+    { keys: mode === "insert" ? "⌃J/K" : "j/k", label: "Move" },
     { keys: "⌃D/U", label: "Half page" },
-    { keys: focus.pane === "search" ? "↵" : "l/↵", label: "Run" },
-    ...(focus.pane === "results" ? [{ keys: "/", label: "Filter" }] : []),
+    { keys: "Tab", label: "Scope" },
+    { keys: "⌃H", label: query ? "Clear" : "Close" },
+    ...(mode === "normal" ? [{ keys: "h", label: "Close" }] : []),
+    { keys: mode === "insert" ? "↵/⌃L" : "l/↵", label: "Run" },
+    ...(mode === "insert"
+      ? [{ keys: "⌃[", label: "Normal" }]
+      : [
+          { keys: "/", label: "Search" },
+          { keys: "'", label: "Label rows" },
+        ]),
   ];
 }
 
-/** One global fuzzy search, including the old command-only embedding: live
- * rows use the shared picker ranking (pinyin, facets, scope prefixes, MRU).
- * ModalLayer's own KeyClaim/KeyLayerGate govern the exclusive layer. */
+/** Product controller for the shared compact fuzzy picker. The same source
+ * and execution checks are used by all palette entry points including Recent,
+ * explicit commands, and the session-switch fallback. */
 export function DesktopCommandPalette({
   onClose,
   onOpenItem,
@@ -319,117 +160,76 @@ export function DesktopCommandPalette({
   initialScope?: "all" | "sessions";
 }): React.JSX.Element {
   const { registry, items, openPinnedReview } = useDesktopPaletteItems(!!onOpenItem);
-  const [query, setQuery] = useState("");
-  const [scope, setScope] = useState<string>(initialScope);
-  useEffect(() => setScope(initialScope), [initialScope]);
-  const [selected, setSelected] = useState(0);
-  const listId = useId();
-  const go = useRef<number | null>(null);
-  const openedAt = useRef(Date.now());
-  const frecency = useMemo(() => loadFrecency(), []);
-  const search = useMemo(
-    () => createPickerSearch(items, { now: openedAt.current, frecency }),
-    [items, frecency],
-  );
-  const found = useMemo(() => search(query, scope), [search, query, scope]);
-  const activeScope = found.prefixTab ?? scope;
-  const entries = useMemo(
-    () =>
-      found.results
-        .map((result) => result.item.payload)
-        .sort(comparePalettePriority),
-    [found],
-  );
-  useEffect(() => {
-    go.current = null;
-    setSelected(firstSelectablePaletteIndex(entries));
-  }, [query, scope]); // Re-anchor search, not every live update.
-  useEffect(() => {
-    if (
-      !entries[selected] ||
-      (!entries[selected].available && entries.some((entry) => entry.available))
-    ) {
-      setSelected(firstSelectablePaletteIndex(entries));
-    }
-  }, [entries, selected]);
   const run = (item: DesktopPaletteItem): void => {
     if (!item.available || !items.includes(item)) return;
     if (item.kind === "review") {
       rememberUse(item.id, Date.now());
       onClose();
       void openPinnedReview(item.pick);
-      return;
-    }
-    if (item.kind === "workspace") {
+    } else if (item.kind === "workspace") {
       rememberUse(item.id, Date.now());
       onClose();
       onOpenItem?.(item.key);
-      return;
-    }
-    // Stale command rows (e.g. a changed permission request) cannot execute.
-    if (registry.list().find((command) => command.id === item.command.id) !== item.command) return;
-    if (registry.execute(item.command.id, { anyScope: true })) {
+    } else if (
+      registry.list().find((command) => command.id === item.command.id) === item.command &&
+      registry.execute(item.command.id, { anyScope: true })
+    ) {
+      // Stale command identities never execute; registry rechecks availability.
       rememberUse(item.id, Date.now());
       onClose();
     }
   };
-  const controls = { entries, query, selected, listId, go, setQuery, setSelected, run };
-  const scopeLabel =
-    PALETTE_SCOPES.find((option) => option.value === activeScope)?.label ?? activeScope;
-  const changeScope = (next: string) => {
-    setScope(next);
-    if (found.prefixTab) setQuery(query.slice(1).trimStart());
-  };
+  const nav = usePaletteNavigation(items, initialScope, run, onClose);
+  const branches = usePaletteBranches(nav.current?.session);
   return createPortal(
     <Box
       data-desktop-palette=""
       sx={{ position: "fixed", inset: 0, zIndex: (theme) => theme.zIndex.modal + 1 }}
     >
       <ModalLayer onDismiss={onClose} closeOnEscape>
-        <FocusTrap open>
-          <Box tabIndex={-1} sx={{ minHeight: 0, maxWidth: "100%", outline: "none" }}>
-            <Overlay
-              intent="picker"
-              title="Search"
-              subtitle="@ sessions · # docs · > commands · : settings"
-              bodyPadding={false}
-              onClose={onClose}
-              shortcuts={paletteHints}
-              statusDetail={`${scopeLabel} · ${entries.length} results`}
-            >
-              <Box
-                data-desktop-modal-keys="own"
-                data-desktop-keys="own"
-                onKeyDownCapture={(event) => handlePaletteKeyDown(event, controls, onClose)}
-                sx={{
-                  display: "flex",
-                  flexDirection: "column",
-                  minHeight: 0,
-                  gap: uiSize(6),
-                  p: uiSize(8),
-                }}
-              >
-                <PaletteSearch {...controls} />
-                <ModalPane
-                  pane="scope"
-                  label="Scope"
-                  order={1}
-                  entry="[aria-selected='true']"
-                  sx={{ p: uiSize(4), overflowX: "auto", flexShrink: 0 }}
-                >
-                  <SegmentedTabs
-                    value={activeScope}
-                    onChange={changeScope}
-                    aria-label="Search scope"
-                    vimKeys
-                    options={PALETTE_SCOPES}
-                  />
-                </ModalPane>
-                <PaletteList {...controls} />
-              </Box>
-            </Overlay>
-          </Box>
-        </FocusTrap>
+        <CompactFuzzyPicker
+          state={nav.found}
+          scopes={PALETTE_SCOPES}
+          scope={nav.scope}
+          query={nav.query}
+          resetKey={nav.resetKey}
+          mode={nav.mode}
+          entries={nav.entries}
+          activeIndex={nav.selected}
+          total={items.length}
+          labels={nav.labels}
+          rootRef={nav.rootRef}
+          inputRef={nav.inputRef}
+          listRef={nav.listRef}
+          hints={paletteHints(nav.mode, nav.query)}
+          Hint={PaletteHint}
+          available={(item) => item.available}
+          columns={(item) =>
+            paletteRowColumns(
+              item,
+              nav.openedAt,
+              item.session ? paletteBranch(branches, item.session) : undefined,
+            )
+          }
+          renderPreview={(result) => (
+            <DesktopPalettePreview
+              result={result}
+              now={nav.openedAt}
+              branch={
+                nav.current?.session ? paletteBranch(branches, nav.current.session) : undefined
+              }
+            />
+          )}
+          onKeyDown={(event) => handlePaletteKeyDown(event, nav.controls)}
+          onQueryChange={nav.changeQuery}
+          onScopeChange={nav.changeScope}
+          onInputFocus={nav.inputFocus}
+          onInputBlur={nav.inputBlur}
+          onHover={nav.choose}
+          onSelect={run}
+          onClose={onClose}
+          onScrollCancelLabels={nav.cancelLabelsOnScroll}
+        />
       </ModalLayer>
     </Box>,
     document.body,

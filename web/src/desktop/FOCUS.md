@@ -673,7 +673,8 @@ for the current mode in its footer (`DesktopModalKeyHint`). The one exception is
 only purpose is typing a query, the Command Palette: its search is marked
 `data-desktop-escape="close"` (and `data-desktop-vim="off"`), arrows move
 the highlight, `Enter` runs and a single `Esc` closes, as in every
-command palette.
+command palette. `Ctrl-[` explicitly enters its Normal list mode without
+closing the launcher (see [Command Palette](#command-palette)).
 
 ### Create
 
@@ -1302,6 +1303,38 @@ The Desktop-only shortcut dialog opens from the status-line shortcut slot or
 `Mod+/`; `Mod+Shift+P` opens the all-command palette. Workspace destinations use
 the single platform prefix documented above. No global product action uses a
 bare letter, colon, question mark, comma, or backslash.
+
+### Command Palette
+
+The global palette uses the shared compact fuzzy picker, not a mini-cockpit
+of nested modal panes. One search/scope line holds five counted scopes
+(All, Sessions, Docs, Commands, Settings); the row grid and preview keep a
+fixed modal footprint across scope and query changes. All starts with Recent
+and active review picks, then groups the remaining items without duplicates;
+with a query, the best matching group leads and the shared fuzzy/frecency
+score ranks inside each group. The wide preview is a read-only context pane;
+it never opens a Session or starts a language adapter. The narrow picker
+keeps the icon, title and status; secondary columns yield to actual list width.
+
+- Opens in **Insert**, with the native search caret and IME composition intact.
+  `Ctrl-J/K` moves the list cursor without moving the caret; `Ctrl-D/U` pages,
+  `Ctrl-H` clears a query (closes if empty), `Ctrl-L` / `Enter` runs the cursor.
+  `@/#/>/:` prefix Sessions/Docs/Commands/Settings; ordinary terms, pinyin,
+  and the shared `p: m: a: f: is: k:` facets remain searchable.
+- `Tab` / `Shift-Tab` cycle scopes in either mode; explicit scope choices
+  replace a query prefix without discarding the remaining terms.
+- `Ctrl-[` moves from Insert into **Normal** on the results; `j/k` and arrows
+  move, `gg/G` jump to the ends, `l/Enter` runs, `h` closes, `/` (or `i/a`) returns to
+  search. The scope caps `1–5` choose a scope directly in Normal.
+- `'` in Normal assigns letters to visible available rows in list order.
+  Their reserved trailing slots appear only while armed. A label moves the
+  cursor to its row; it never executes a command. `Esc` cancels labels first;
+  otherwise the palette retains the launcher's single-`Esc` close.
+- Unavailable commands remain inspectable with a reason but never execute
+  and are skipped by ordinary movement while an available result exists.
+  Command shortcut caps in results are references, not extra live bindings
+  behind the exclusive modal. The compact footer only names local motions;
+  the close control owns the ordinary `Esc` cap.
 
 Desktop does not reserve bare `F` for a page-wide target overlay. Focus moves
 through the workspace prefix, native focus, contextual Vim motions, and the

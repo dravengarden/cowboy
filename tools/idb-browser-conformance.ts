@@ -15,6 +15,7 @@ if (themeMode !== "light" && themeMode !== "dark") {
   throw new Error("unknown theme mode");
 }
 if (
+  suite !== "desktop-palette" &&
   suite !== "delegation" &&
   suite !== "idb" &&
   suite !== "idb-outbox" &&
@@ -133,11 +134,13 @@ const legacyEntry =
                                                                         ? "runReviewRecoveryBrowserConformance"
                                                                         : "runProviderManagementBrowserConformance";
 const entry =
-  suite === "delegation"
-    ? "runDelegationBrowserConformance"
-    : suite === "option-popups"
-      ? "runOptionPopupBrowserConformance"
-      : legacyEntry;
+  suite === "desktop-palette"
+    ? "runDesktopPaletteBrowserConformance"
+    : suite === "delegation"
+      ? "runDelegationBrowserConformance"
+      : suite === "option-popups"
+        ? "runOptionPopupBrowserConformance"
+        : legacyEntry;
 if (!browser?.startsWith("/nix/store/") || (!browser.endsWith("/bin/firefox") && !chromium)) {
   throw new Error("pass an absolute pinned /nix/store browser /bin/firefox or /bin/chromium path");
 }
@@ -240,6 +243,9 @@ await fetch("/report/${token}", { method: "POST", body: JSON.stringify(result) }
   });
   const environment = {
     MOZ_HEADLESS: "1",
+    ...(suite === "desktop-palette"
+      ? { MOZ_HEADLESS_WIDTH: "1200", MOZ_HEADLESS_HEIGHT: "1050" }
+      : {}),
     MOZ_CRASHREPORTER_DISABLE: "1",
     MOZ_NO_REMOTE: "1",
     XDG_CACHE_HOME: `${temporary}/cache`,
@@ -263,7 +269,7 @@ await fetch("/report/${token}", { method: "POST", body: JSON.stringify(result) }
           "--disable-gpu",
           // Match headless Firefox's 1366x768 Desktop viewport so both engines
           // exercise the same layout branch.
-          "--window-size=1366,768",
+          suite === "desktop-palette" ? "--window-size=1200,1050" : "--window-size=1366,768",
           "--no-first-run",
           "--no-default-browser-check",
           "--disable-background-networking",
@@ -367,7 +373,9 @@ await fetch("/report/${token}", { method: "POST", body: JSON.stringify(result) }
                                                                     ? 17
                                                                     : suite === "delegation"
                                                                       ? 17
-                                                                      : 6) ||
+                                                                      : suite === "desktop-palette"
+                                                                        ? 8
+                                                                        : 6) ||
     !result.tests.every((test) => typeof test === "string")
   ) {
     throw new Error(`browser conformance failed: ${JSON.stringify(result)}`);
