@@ -1,3 +1,5 @@
+import { UI_MOTION } from "./ui/tokens/designTokens";
+import { LoadingMark } from "./ui/primitives/StatusBadge";
 import { desktopSize } from "./surface/desktopSize";
 import {
   type ReactNode,
@@ -98,24 +100,25 @@ export function useNetworkActionState(): NetworkActionState {
   return { pending, progress, run };
 }
 
-function ProgressOverlay(
+// Mount only while actually visible: idle controls must not keep a hidden
+// animated ring alive, particularly in lists of network action buttons.
+export function ProgressOverlay(
   { visible, size }: { visible: boolean; size: number },
-): React.JSX.Element {
+): React.JSX.Element | null {
+  if (!visible) return null;
   return (
-    <CircularProgress
+    <Box
       aria-hidden
-      size={typeof size === "number" ? desktopSize(size) : size}
-      thickness={4.5}
       sx={{
         position: "absolute",
         inset: 0,
-        m: "auto",
-        opacity: visible ? 1 : 0,
-        transform: visible ? "scale(1)" : "scale(0.82)",
-        transition: "opacity 160ms ease, transform 160ms ease",
+        display: "grid",
+        placeItems: "center",
         pointerEvents: "none",
       }}
-    />
+    >
+      <LoadingMark size={size} decorative />
+    </Box>
   );
 }
 
@@ -141,12 +144,16 @@ export function DelayedNetworkProgress(
       color={color}
       sx={{
         opacity: 0,
-        animation: `cowboy-network-progress-in 160ms ease ${
+        animation: `cowboy-network-progress-in ${UI_MOTION.fast} ${
           String(NETWORK_PROGRESS_DELAY_MS)
         }ms forwards`,
         "@keyframes cowboy-network-progress-in": {
           from: { opacity: 0, transform: "scale(0.82)" },
           to: { opacity: 1, transform: "scale(1)" },
+        },
+        "@media (prefers-reduced-motion: reduce)": {
+          animation: `cowboy-network-progress-still 0ms ${NETWORK_PROGRESS_DELAY_MS}ms forwards`,
+          "@keyframes cowboy-network-progress-still": { to: { opacity: 1 } },
         },
       }}
     />
@@ -186,7 +193,8 @@ export function NetworkButton(
         // buttons (decisionShelf.ts) — this sx would otherwise replace the
         // transition the shelf sets on it.
         transition:
-          "opacity 120ms ease, background-color 120ms ease, color 120ms ease, box-shadow 150ms ease, transform 150ms ease",
+          `opacity ${UI_MOTION.instant}, background-color ${UI_MOTION.instant}, color ${UI_MOTION.instant}, box-shadow ${UI_MOTION.fast}, transform ${UI_MOTION.fast}`,
+        "@media (prefers-reduced-motion: reduce)": { transition: "none" },
         ...(state.pending && { opacity: 0.58 }),
         ...(state.progress && { "& .MuiButton-startIcon": { opacity: 0 } }),
         ...sx,
@@ -243,7 +251,8 @@ export function NetworkIconButton({
       sx={{
         position: "relative",
         transition:
-          "opacity 120ms ease, background-color 120ms ease, color 120ms ease",
+          `opacity ${UI_MOTION.instant}, background-color ${UI_MOTION.instant}, color ${UI_MOTION.instant}`,
+        "@media (prefers-reduced-motion: reduce)": { transition: "none" },
         ...(state.pending && { opacity: 0.52 }),
         ...sx,
       }}

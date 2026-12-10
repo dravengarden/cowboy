@@ -5,7 +5,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { createTheme, ThemeProvider } from "@mui/material/styles";
 import { assert, assertEquals } from "../../tools/test-assert.ts";
 import { toolBreathSx, toolCardIconColor, toolCardStatusSx } from "./toolBreath.ts";
-import { ToolStatusSlot } from "./ToolStatusSlot.tsx";
+import { UI_MOTION } from "./ui/tokens/designTokens";
+import { TOOL_STATUS_SLOT_SX, ToolStatusSlot } from "./ToolStatusSlot.tsx";
 import { ToolStatusChip } from "./tools/ToolStatusChip.tsx";
 
 const source = await readFile(new URL("./toolBreath.ts", import.meta.url), "utf8");
@@ -77,7 +78,10 @@ test("only a running card animates, completed cards stay neutral, and statuses s
       assertEquals(style["border"], "1px solid transparent");
       assertEquals(String(style["boxShadow"]).includes("3px 0"), false);
       assertEquals(String(style["boxShadow"]).includes("0 0 0 1px"), false);
-      assert(String(style["transition"]).includes("background-color"));
+      assertEquals(style["transition"], `background-color ${UI_MOTION.fast}, border-color ${UI_MOTION.fast}, box-shadow ${UI_MOTION.fast}`);
+      const reduced = style["@media (prefers-reduced-motion: reduce)"] as Record<string, unknown>;
+      assertEquals(reduced.animation, "none");
+      assertEquals(reduced.transition, "none");
     }
 
     // Completed cards stay clean neutral paper (no green fill), while running
@@ -136,4 +140,13 @@ test("ToolStatusSlot and ToolStatusChip render a loading spinner for both in_pro
   assert(pendingChip.includes("Pending"));
   assert(pendingChip.includes("MuiCircularProgress-svg"));
   assert(items.includes("sx={running ? TOOL_CHEVRON_ACTIVE_SX : TOOL_CHEVRON_SX}"));
+});
+
+test("compact tool and task status changes use instant motion and respect reduced motion", async () => {
+  assertEquals(TOOL_STATUS_SLOT_SX.transition, `color ${UI_MOTION.instant}`);
+  assertEquals(TOOL_STATUS_SLOT_SX["@media (prefers-reduced-motion: reduce)"].transition, "none");
+  for (const text of [items, await readFile(new URL("./TaskRow.tsx", import.meta.url), "utf8")]) {
+    assert(!text.includes("color 280ms"));
+    assert(text.includes('transition: `color ${UI_MOTION.instant}`'));
+  }
 });

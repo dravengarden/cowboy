@@ -1,6 +1,7 @@
 import { cssTint, tokenVar, shadeVar } from "./ui/themes/variables";
 import { keyframes } from "@mui/material";
 import { type Theme } from "@mui/material/styles";
+import { UI_MOTION } from "./ui/tokens/designTokens";
 import { bottomEdgeLoadingSx } from "./thoughtSurface";
 
 // A tool card breathes while its call is in flight. Every animation here MUST
@@ -20,7 +21,7 @@ const breath = keyframes`
 // avoids unregistered `color-mix()` CSS vars inside keyframes so iOS WebKit
 // interpolates running -> settled without discrete flashes or double-paints.
 const SURFACE_TRANSITION =
-  "background-color 320ms cubic-bezier(0.22, 1, 0.36, 1), border-color 320ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 320ms cubic-bezier(0.22, 1, 0.36, 1)";
+  `background-color ${UI_MOTION.fast}, border-color ${UI_MOTION.fast}, box-shadow ${UI_MOTION.fast}`;
 
 /** The card's fill, plus its breathing while `running`. */
 export function toolBreathSx(running: boolean, theme: Theme) {
