@@ -14,7 +14,7 @@ import {
   callNoticeTone,
 } from "./callNotice";
 import { toolCardIconColor, toolCardStatusSx } from "./toolBreath";
-import { TOOL_STATUS_ICON_SX, TOOL_STATUS_SLOT_SX } from "./ToolStatusSlot";
+import { TOOL_STATUS_ICON_SX, TOOL_STATUS_SLOT_SX, TOOL_TRAILING_SX } from "./ToolStatusSlot";
 
 export { pendingCallNotice } from "./callNotice";
 
@@ -130,12 +130,7 @@ export function CallNoticeLine({
       </Box>
       <Box
         component="span"
-        sx={{
-          display: "inline-flex",
-          alignItems: "center",
-          gap: 0.625,
-          flexShrink: 0,
-        }}
+        sx={TOOL_TRAILING_SX}
       >
         <Box component="span" sx={TOOL_STATUS_SLOT_SX}>
           <StatusIcon

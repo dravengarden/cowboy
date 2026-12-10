@@ -4,12 +4,22 @@ import { Box, CircularProgress } from "@mui/material";
 import { type Theme } from "@mui/material/styles";
 import { CheckCircleOutline, ErrorRounded, WarningRounded } from "@mui/icons-material";
 
+/** Shared trailing cluster geometry, independent of the text baseline. */
+export const TOOL_TRAILING_SX = {
+  display: "inline-flex",
+  alignItems: "center",
+  alignSelf: "center",
+  gap: 0.625,
+  flexShrink: 0,
+} as const;
+
 export const TOOL_STATUS_SLOT_SX = {
   width: "1.05em",
   height: "1.05em",
   display: "inline-flex",
   alignItems: "center",
   justifyContent: "center",
+  alignSelf: "center",
   flexShrink: 0,
   transition: `color ${UI_MOTION.instant}`,
   "@media (prefers-reduced-motion: reduce)": { transition: "none" },
