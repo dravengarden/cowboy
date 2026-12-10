@@ -2,6 +2,7 @@ import type React from "react";
 import { useMemo, useRef } from "react";
 import type { WorkspaceDraftAction } from "../../documents/WorkspaceDraft";
 import type { SessionMeta } from "../../protocol";
+import { sameAppChromeSessions } from "../../sessionIdentity";
 import { useSessionFoldControl } from "../../SessionFoldControl";
 import type { SessionListRowsContext } from "../../sessions/SessionListRows";
 import { buildSessionListRowStyles } from "../../sessions/sessionListRowStyles";
@@ -168,7 +169,36 @@ export function useNavigatorState({
     onNewInFolder,
   });
 
-  return { state, listRef, fold, ordering, styles, rowsCtx, runRowCommand, runFoldersAction };
+  // Row chrome may bail out for many frames; event handlers must still use
+  // the latest navigation tree and actions. Attention has its own provider
+  // below the list so that it cannot invalidate the row wrappers.
+  const rowsLive = useRef(rowsCtx);
+  rowsLive.current = rowsCtx;
+  const attentionSessions = useRef(sessions);
+  if (!sameAppChromeSessions(attentionSessions.current, sessions)) {
+    attentionSessions.current = sessions;
+  }
+  const attentionSnapshot = attentionSessions.current;
+  const attention = useMemo(
+    () => ({
+      sessions: attentionSnapshot,
+      folders: rowsCtx.sessionFolders,
+      onPick: (id: string) => rowsLive.current.onPick(id),
+    }),
+    [attentionSnapshot, rowsCtx.sessionFolders],
+  );
+  return {
+    state,
+    listRef,
+    fold,
+    ordering,
+    styles,
+    rowsCtx,
+    rowsLive,
+    attention,
+    runRowCommand,
+    runFoldersAction,
+  };
 }
 
 function useNavigatorCommands({
