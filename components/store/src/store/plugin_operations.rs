@@ -185,13 +185,23 @@ macro_rules! dispatch {
 /// A refusal established before the uninstall intent INSERT. No Machine
 /// effect or durable operation can have originated from this attempt.
 #[derive(Debug)]
-pub struct UninstallPreEffectRefusal(pub &'static str);
+pub struct UninstallPreEffectRefusal(pub String);
 impl std::fmt::Display for UninstallPreEffectRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.0)
+        f.write_str(&self.0)
     }
 }
 impl std::error::Error for UninstallPreEffectRefusal {}
+
+fn pre_intent_refusal(error: anyhow::Error) -> anyhow::Error {
+    // Every failure before COMMIT is known not to have durably created this
+    // intent: the uncommitted transaction rolls back, even on connection loss.
+    if error.is::<UninstallPreEffectRefusal>() {
+        error
+    } else {
+        UninstallPreEffectRefusal(error.to_string()).into()
+    }
+}
 
 impl Store {
     #[cfg(any(test, feature = "test-support"))]
@@ -208,16 +218,20 @@ impl Store {
         intent: &UninstallIntent,
         check_impact: bool,
     ) -> Result<()> {
-        intent.validate()?;
-        ensure!(
-            intent.expires_at_ms >= chrono::Utc::now().timestamp_millis(),
-            "uninstall approval expired"
-        );
-        let document = serde_json::to_string(intent)?;
-        ensure!(
-            document.len() <= MAX_INTENT_BYTES,
-            "uninstall intent exceeds its budget"
-        );
+        let document = (|| -> Result<String> {
+            intent.validate()?;
+            ensure!(
+                intent.expires_at_ms >= chrono::Utc::now().timestamp_millis(),
+                "uninstall approval expired"
+            );
+            let document = serde_json::to_string(intent)?;
+            ensure!(
+                document.len() <= MAX_INTENT_BYTES,
+                "uninstall intent exceeds its budget"
+            );
+            Ok(document)
+        })()
+        .map_err(pre_intent_refusal)?;
         dispatch!(
             self,
             begin_plugin_uninstall(intent, &document, check_impact)
@@ -403,18 +417,19 @@ macro_rules! implement_journal {
             }
 
             async fn begin_plugin_uninstall(&self, intent: &UninstallIntent, document: &str, check_impact: bool) -> Result<()> {
+                let tx = async {
                 let mut tx = sql::begin(&self.pool).await?;
                 sql::query($durability).execute(&mut *tx).await?;
                 sql::query($lock).execute(&mut *tx).await?;
                 let advances: Vec<(serde_json::Value,serde_json::Value)> = sql::query_as("SELECT a.from_agent,a.to_agent FROM session_agent_advances a JOIN sessions s ON s.id=a.session_id WHERE s.machine_id=$1 AND a.phase NOT IN ('committed','aborted')").bind(&intent.machine_id).fetch_all(&mut *tx).await?;
                 if advances.iter().any(|(from,to)| from["provider"]==intent.plugin_id || to["provider"]==intent.plugin_id) {
-                    return Err(UninstallPreEffectRefusal("Session agent advance pending").into());
+                    return Err(UninstallPreEffectRefusal("Session agent advance pending".into()).into());
                 }
                 if check_impact {
                     let mut ids: Vec<String> = sql::query_scalar(concat!("SELECT id FROM sessions WHERE machine_id=$1 AND provider=$2 AND ", $not_deleted)).bind(&intent.machine_id).bind(&intent.plugin_id).fetch_all(&mut *tx).await?;
                     ids.sort();
                     if ids != intent.session_ids {
-                        return Err(UninstallPreEffectRefusal("Uninstall impact changed; refresh the plan").into());
+                        return Err(UninstallPreEffectRefusal("Uninstall impact changed; refresh the plan".into()).into());
                     }
                 }
 
@@ -434,6 +449,9 @@ macro_rules! implement_journal {
                 .bind(document).bind(format!("{:x}", sha2::Sha256::digest(document.as_bytes())))
                 .bind(now).bind(MAX_OPERATIONS).execute(&mut *tx).await?;
                 ensure!(inserted.rows_affected() == 1, "uninstall journal capacity exhausted; retained evidence requires review");
+                Ok(tx)
+                }.await.map_err(pre_intent_refusal)?;
+                // Only COMMIT can leave an ambiguous durable outcome.
                 sql::commit(tx).await.context("committing uninstall intent")
             }
 

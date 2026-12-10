@@ -523,6 +523,10 @@ struct Broker {
     /// on macOS where per-session systemd units are unavailable. Entries are
     /// removed only by the task that reaps the matching child PID.
     direct_worker_pids: Arc<Mutex<HashMap<String, u32>>>,
+    // A predecessor can launch without updating the persisted owner. Only
+    // a launch or authenticated adoption observed by this broker establishes
+    // its Direct ownership era for new advances.
+    direct_agent_observations: Mutex<HashSet<String>>,
     /// Independent from the leader PID: failure or task abortion retains this
     /// fence until the owned cgroup's empty observation has been confirmed.
     direct_worker_trees: Arc<Mutex<HashSet<String>>>,
@@ -590,6 +594,7 @@ impl Broker {
             unhealthy_generations: Mutex::new(HashMap::new()),
             healthy_generations: Mutex::new(HashSet::new()),
             direct_worker_pids: Arc::new(Mutex::new(HashMap::new())),
+            direct_agent_observations: Mutex::default(),
             direct_worker_trees: Arc::new(Mutex::new(HashSet::new())),
             previous_generation: Mutex::new(None),
             generation_commands: Mutex::new(generation_commands),

@@ -752,6 +752,54 @@ async fn pending_advance_refusal_releases_uninstall_fence_without_operation() {
         .phase_agent_advance(&key, "advance", "planned", "aborted", None)
         .await
         .unwrap();
+    // Each failure is before COMMIT, including a statement returning zero
+    // rows. A failed attempt must not strand an in-memory-only operation.
+    let mut expired = intent.clone();
+    expired.expires_at_ms = 1;
+    assert_pre_intent_fence_released(&store, &fences, &slot, &expired).await;
+    for (break_sql, restore_sql) in [
+        (
+            "ALTER TABLE session_agent_advances RENAME TO broken_advances",
+            "ALTER TABLE broken_advances RENAME TO session_agent_advances",
+        ),
+        (
+            "ALTER TABLE sessions RENAME COLUMN provider TO broken_provider",
+            "ALTER TABLE sessions RENAME COLUMN broken_provider TO provider",
+        ),
+        (
+            "CREATE TRIGGER refuse_uninstall_intent BEFORE INSERT ON plugin_uninstall_operations BEGIN SELECT RAISE(IGNORE); END",
+            "DROP TRIGGER refuse_uninstall_intent",
+        ),
+    ] {
+        store.execute_for_test(break_sql).await.unwrap();
+        assert_pre_intent_fence_released(&store, &fences, &slot, &intent).await;
+        store.execute_for_test(restore_sql).await.unwrap();
+    }
     let mut retry = OperationFence::acquire(&fences, slot).unwrap();
     retry.begin(&store, &intent).await.unwrap();
+}
+
+async fn assert_pre_intent_fence_released(
+    store: &Store,
+    fences: &PluginLifecycleFences,
+    slot: &(String, String),
+    intent: &UninstallIntent,
+) {
+    let mut fence = OperationFence::acquire(fences, slot.clone()).unwrap();
+    assert!(
+        fence
+            .begin(store, intent)
+            .await
+            .unwrap_err()
+            .is::<crate::store::UninstallPreEffectRefusal>()
+    );
+    drop(fence);
+    assert!(!fences.read().contains_key(slot));
+    assert!(
+        store
+            .plugin_uninstall_operation(&intent.operation_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }

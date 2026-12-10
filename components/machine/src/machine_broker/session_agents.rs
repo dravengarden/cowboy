@@ -2,6 +2,62 @@
 
 use super::Broker;
 
+fn verify_registration_owner(
+    owner: &crate::machine_plugins::session_agents::LaunchOwner,
+    peer_pid: Option<u32>,
+) -> Result<()> {
+    ensure!(
+        owner
+            .boot
+            .zip(crate::boot_identity::current()?)
+            .is_none_or(|(old, now)| old == now),
+        "worker belongs to a previous boot"
+    );
+    ensure!(
+        owner
+            .pid
+            .zip(peer_pid)
+            .is_none_or(|(expected, actual)| expected == actual),
+        "worker process owner changed"
+    );
+    Ok(())
+}
+
+async fn observe_adopted_direct_exit(
+    broker: std::sync::Weak<Broker>,
+    mut owner: crate::machine_plugins::session_agents::LaunchOwner,
+    pid: u32,
+) {
+    loop {
+        let Some(broker) = broker.upgrade() else {
+            return;
+        };
+        {
+            let mut workers = broker.direct_worker_pids.lock();
+            if workers.get(&owner.session_id) != Some(&pid) {
+                return;
+            }
+            if !super::direct_worker_group_exists(pid) {
+                let store = &broker.args.provider_store;
+                match store.agent_launch_owner(&owner.session_id) {
+                    Ok(Some(current))
+                        if current.epoch == owner.epoch && current.pid == Some(pid) =>
+                    {
+                        owner.exited = true;
+                        if store.persist_agent_launch_owner(&owner).is_ok() {
+                            workers.remove(&owner.session_id);
+                            return;
+                        }
+                    }
+                    _ => return, // never retire a different durable owner
+                }
+            }
+        }
+        drop(broker);
+        tokio::time::sleep(super::DIRECT_WORKER_EXIT_POLL_INTERVAL).await;
+    }
+}
+
 impl Broker {
     pub(super) fn admitted_snapshot_for_peer(
         &self,
@@ -148,6 +204,9 @@ impl Broker {
         pid: Option<u32>,
     ) {
         if let Some(pid) = pid {
+            self.direct_agent_observations
+                .lock()
+                .insert(owner.session_id.clone());
             owner.pid = Some(pid);
             if let Err(error) = self.args.provider_store.persist_agent_launch_owner(owner) {
                 tracing::error!(%error, "Direct launch PID receipt unconfirmed");
@@ -218,7 +277,7 @@ impl Broker {
     /// Before registering a predecessor peer, bind its authenticated socket
     /// PID to the actual process-group or unit owner under the lifecycle gate.
     pub(super) async fn adopt_agent_registration(
-        &self,
+        self: &Arc<Self>,
         session: &str,
         epoch: &str,
         peer_pid: Option<u32>,
@@ -229,35 +288,33 @@ impl Broker {
         );
         let store = &self.args.provider_store;
         let key = store.current_agent_key(session)?;
+        if self.args.spawn_mode == SpawnMode::Direct {
+            // No await while the PID lock is held. If crossing from systemd,
+            // prove that exact old record's unit gone and recheck on entry.
+            let previous = store.agent_launch_owner(session)?;
+            let inactive = if let Some(owner) = previous.filter(|owner| !owner.direct) {
+                let unit = format!("{}.service", worker_unit_name(&self.args.socket, session));
+                ensure!(
+                    super::systemd_exit::unit_inactive(&unit).await?,
+                    "previous worker unit exit unconfirmed"
+                );
+                Some(owner.epoch)
+            } else {
+                None
+            };
+            return self.adopt_direct_registration(
+                &key,
+                epoch,
+                peer_pid,
+                inactive.as_deref(),
+                || {},
+            );
+        }
         let owner = store.agent_launch_owner(session)?;
         if let Some(owner) = owner.as_ref().filter(|owner| {
             !owner.exited && owner.agent_no == key.agent_no() && owner.epoch == epoch
         }) {
-            ensure!(
-                owner
-                    .boot
-                    .zip(crate::boot_identity::current()?)
-                    .is_none_or(|(old, now)| old == now),
-                "worker belongs to a previous boot"
-            );
-            ensure!(
-                owner
-                    .pid
-                    .zip(peer_pid)
-                    .is_none_or(|(expected, actual)| expected == actual),
-                "worker process owner changed"
-            );
-            // A broker crash between spawn and recording the child PID is
-            // recoverable from the authenticated peer's process group.
-            if owner.direct
-                && owner.pid.is_none()
-                && let Some(pid) = peer_pid
-            {
-                self.verify_direct_registration_pid(session, pid)?;
-                let mut recovered = owner.clone();
-                recovered.pid = Some(pid);
-                store.persist_agent_launch_owner(&recovered)?;
-            }
+            verify_registration_owner(owner, peer_pid)?;
             return Ok(());
         }
         ensure!(
@@ -265,50 +322,105 @@ impl Broker {
             "worker has no verified agent launch"
         );
         let pid = peer_pid.context("legacy worker process ownership unavailable")?;
-        let direct = self.args.spawn_mode == SpawnMode::Direct;
         if owner.as_ref().is_some_and(|owner| owner.direct) {
+            let _workers = self.direct_worker_pids.lock();
             self.confirm_direct_launch_absence(session)?;
-        } else if direct && owner.is_some() {
-            let unit = format!("{}.service", worker_unit_name(&self.args.socket, session));
-            ensure!(
-                super::systemd_exit::unit_inactive(&unit).await?,
-                "previous worker unit exit unconfirmed"
-            );
         }
-        if direct {
-            self.verify_direct_registration_pid(session, pid)?;
-        } else {
-            let unit = format!("{}.service", worker_unit_name(&self.args.socket, session));
-            ensure!(
-                super::systemd_exit::unit_owns_worker(&unit, pid).await?,
-                "legacy worker unit owner unconfirmed"
-            );
-        }
+        let unit = format!("{}.service", worker_unit_name(&self.args.socket, session));
+        ensure!(
+            super::systemd_exit::unit_owns_worker(&unit, pid).await?,
+            "legacy worker unit owner unconfirmed"
+        );
         store.persist_agent_launch_owner(&crate::machine_plugins::session_agents::LaunchOwner {
             session_id: session.into(),
             agent_no: 1,
             epoch: epoch.into(),
-            direct,
+            direct: false,
             boot: crate::boot_identity::current()?,
             pid: Some(pid),
             exited: false,
         })
     }
 
-    fn verify_direct_registration_pid(&self, session: &str, pid: u32) -> Result<()> {
+    fn adopt_direct_registration(
+        self: &Arc<Self>,
+        key: &SessionAgentKey,
+        epoch: &str,
+        peer_pid: Option<u32>,
+        inactive_unit_epoch: Option<&str>,
+        before_persist: impl FnOnce(),
+    ) -> Result<()> {
+        let session = key.session_id();
+        let store = &self.args.provider_store;
+        // Launch persistence + spawn and child reaping use this same lock.
+        // Read the owner only after taking it; do not publish from a stale read.
+        let mut workers = self.direct_worker_pids.lock();
+        let previous = store.agent_launch_owner(session)?;
+        let matching = previous.as_ref().filter(|owner| {
+            owner.direct
+                && !owner.exited
+                && owner.agent_no == key.agent_no()
+                && owner.epoch == epoch
+        });
+        let pid = peer_pid
+            .or_else(|| matching.and_then(|owner| owner.pid))
+            .context("Direct worker process ownership unavailable")?;
+        ensure!(
+            workers.get(session).is_none_or(|known| *known == pid),
+            "Direct process owner changed"
+        );
         let actual =
             rustix::process::Pid::from_raw(i32::try_from(pid)?).context("invalid worker pid")?;
         ensure!(
             rustix::process::getpgid(Some(actual))? == actual,
             "Direct worker is not its process group owner"
         );
-        ensure!(
-            self.direct_worker_pids
-                .lock()
-                .get(session)
-                .is_none_or(|known| *known == pid),
-            "Direct process owner changed"
-        );
+        let owner = if let Some(owner) = matching {
+            verify_registration_owner(owner, peer_pid)?;
+            let mut owner = owner.clone();
+            owner.pid = Some(pid);
+            owner
+        } else {
+            ensure!(
+                !workers.contains_key(session),
+                "replacement launch already owns Direct worker"
+            );
+            ensure!(
+                key.agent_no() == 1 && store.session_agent_journal(key)?.current.is_none(),
+                "worker has no verified agent launch"
+            );
+            if let Some(previous) = &previous {
+                if previous.direct {
+                    self.confirm_direct_launch_absence(session)?;
+                } else {
+                    ensure!(
+                        inactive_unit_epoch == Some(previous.epoch.as_str()),
+                        "previous unit ownership changed"
+                    );
+                }
+            }
+            crate::machine_plugins::session_agents::LaunchOwner {
+                session_id: session.into(),
+                agent_no: key.agent_no(),
+                epoch: epoch.into(),
+                direct: true,
+                boot: crate::boot_identity::current()?,
+                pid: Some(pid),
+                exited: false,
+            }
+        };
+        before_persist();
+        store.persist_agent_launch_owner(&owner)?;
+        self.direct_agent_observations.lock().insert(session.into());
+        if workers.insert(session.into(), pid).is_none() {
+            // An adopted worker has no Child reaper in this broker. Install a
+            // group-exit observer before returning its live PID to stop/replace.
+            tokio::spawn(observe_adopted_direct_exit(
+                Arc::downgrade(self),
+                owner,
+                pid,
+            ));
+        }
         Ok(())
     }
 
@@ -386,8 +498,10 @@ impl Broker {
         let exit = store.account_worker_exit(key)?;
         if self.args.spawn_mode == SpawnMode::Direct {
             ensure!(
-                store.agent_launch_owner(session)?.is_some()
-                    || exit.as_ref().is_some_and(|exit| exit.tree_exited),
+                (self.direct_agent_observations.lock().contains(session)
+                    && store.agent_launch_owner(session)?.is_some())
+                    || (!from.provider_account_id.is_default()
+                        && exit.as_ref().is_some_and(|exit| exit.tree_exited)),
                 "legacy Direct worker absence unconfirmed"
             );
         }
@@ -678,6 +792,10 @@ mod tests {
                 .unwrap();
         }
         broker
+            .direct_agent_observations
+            .lock()
+            .insert("fixture".into());
+        broker
             .advance_session_agent("fixture".into(), op.into(), from, to)
             .await
             .unwrap()
@@ -816,7 +934,17 @@ mod tests {
                 .pid,
             replacement.id()
         );
+        let pid = replacement.id().unwrap();
         replacement.kill().await.unwrap();
+        assert!(
+            super::super::wait_for_direct_worker_exit(
+                &second.direct_worker_pids,
+                "fixture",
+                pid,
+                Duration::from_secs(2)
+            )
+            .await
+        );
         assert!(matches!(
             second
                 .advance_session_agent("fixture".into(), "after-exit".into(), from, to)
@@ -824,6 +952,169 @@ mod tests {
                 .unwrap(),
             Outcome::Advanced { .. }
         ));
+    }
+
+    fn test_direct_child() -> tokio::process::Child {
+        let mut command = tokio::process::Command::new("sleep");
+        command.arg("60").kill_on_drop(true).process_group(0);
+        command.spawn().unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn legacy_adoption_serializes_verify_and_publish_against_replacement_launch() {
+        let root = tempfile::tempdir().unwrap();
+        let broker = broker(root.path());
+        let mut legacy = test_direct_child();
+        let pid = legacy.id().unwrap();
+        let (verified_tx, verified_rx) = tokio::sync::oneshot::channel();
+        let (resume_tx, resume_rx) = std::sync::mpsc::channel();
+        let adopter = Arc::clone(&broker);
+        let adoption = tokio::task::spawn_blocking(move || {
+            adopter.adopt_direct_registration(
+                &SessionAgentKey::new("fixture", 1),
+                "legacy",
+                Some(pid),
+                None,
+                || {
+                    assert!(adopter.direct_worker_pids.try_lock().is_none());
+                    verified_tx.send(()).unwrap();
+                    resume_rx.recv().unwrap();
+                },
+            )
+        });
+        verified_rx.await.unwrap();
+        let replacement_broker = Arc::clone(&broker);
+        let replacement = tokio::spawn(async move {
+            let session = declaration(&agent(1, Default::default()));
+            replacement_broker
+                .launch_worker_process(
+                    &session,
+                    tokio::process::Command::new("/bin/false"),
+                    None,
+                    None,
+                    None,
+                )
+                .await
+        });
+        tokio::task::yield_now().await;
+        assert!(!replacement.is_finished());
+        resume_tx.send(()).unwrap();
+        adoption.await.unwrap().unwrap();
+        assert!(replacement.await.unwrap().is_err());
+        assert_eq!(
+            broker
+                .args
+                .provider_store
+                .agent_launch_owner("fixture")
+                .unwrap()
+                .unwrap()
+                .epoch,
+            "legacy"
+        );
+        legacy.kill().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn rollback_gap_refuses_advance_until_current_direct_owner_exits() {
+        let root = tempfile::tempdir().unwrap();
+        let first = broker(root.path());
+        let mut old = test_direct_child();
+        let old_pid = old.id().unwrap();
+        first
+            .adopt_agent_registration("fixture", "before-rollback", Some(old_pid))
+            .await
+            .unwrap();
+        old.kill().await.unwrap();
+        assert!(
+            super::super::wait_for_direct_worker_exit(
+                &first.direct_worker_pids,
+                "fixture",
+                old_pid,
+                Duration::from_secs(2)
+            )
+            .await
+        );
+        drop(first);
+        // A predecessor starts a fresh process without updating launch ownership.
+        let mut legacy = test_direct_child();
+        let next = broker(root.path());
+        let from = agent(1, Default::default());
+        let to = agent(2, Default::default());
+        assert!(
+            next.args
+                .provider_store
+                .agent_launch_owner("fixture")
+                .unwrap()
+                .unwrap()
+                .exited
+        );
+        assert!(matches!(
+            next.advance_session_agent("fixture".into(), "gap".into(), from.clone(), to.clone())
+                .await
+                .unwrap(),
+            Outcome::Refused { .. }
+        ));
+        let pid = legacy.id().unwrap();
+        next.adopt_agent_registration("fixture", "after-rollback", Some(pid))
+            .await
+            .unwrap();
+        legacy.kill().await.unwrap();
+        assert!(
+            super::super::wait_for_direct_worker_exit(
+                &next.direct_worker_pids,
+                "fixture",
+                pid,
+                Duration::from_secs(2)
+            )
+            .await
+        );
+        assert!(matches!(
+            next.advance_session_agent("fixture".into(), "safe".into(), from, to)
+                .await
+                .unwrap(),
+            Outcome::Advanced { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn adopted_direct_peer_disconnect_is_stopped_and_reconciled_before_replacement() {
+        let root = tempfile::tempdir().unwrap();
+        let broker = broker(root.path());
+        let child = test_direct_child();
+        let pid = child.id().unwrap();
+        broker
+            .adopt_agent_registration("fixture", "adopted", Some(pid))
+            .await
+            .unwrap();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        broker
+            .register_worker(WorkerRegistration {
+                session_id: "fixture".into(),
+                epoch: "adopted".into(),
+                generation: "fixture".into(),
+                executable: None,
+                fallback_for: None,
+                connection_id: 1,
+                tx,
+            })
+            .unwrap();
+        broker.remove_worker("fixture", 1).unwrap();
+        let mut child = child;
+        let wait = tokio::spawn(async move { child.wait().await.unwrap() });
+        let session = declaration(&agent(1, Default::default()));
+        broker.await_previous_direct_worker(&session).await.unwrap();
+        wait.await.unwrap();
+        assert!(!broker.direct_worker_pids.lock().contains_key("fixture"));
+        assert!(
+            broker
+                .args
+                .provider_store
+                .agent_launch_owner("fixture")
+                .unwrap()
+                .unwrap()
+                .exited
+        );
+        assert!(!super::super::direct_worker_group_exists(pid));
     }
 
     #[tokio::test]
