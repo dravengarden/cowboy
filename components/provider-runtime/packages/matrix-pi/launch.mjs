@@ -1,4 +1,4 @@
-// Vendored from dravengarden/matrix-pi@c8ece8f (just bundle): packages/acp-adapter/src/main.ts.
+// Vendored from dravengarden/matrix-pi@f07476c (just bundle): packages/acp-adapter/src/main.ts.
 // Do not edit here; change matrix-pi and re-vendor.
 
 // packages/acp-adapter/src/main.ts
@@ -101,8 +101,9 @@ function prepareAgentDir(agentDir, deepseekBaseUrl) {
 
 // packages/acp-adapter/src/session.ts
 import { randomUUID } from "node:crypto";
-import { mkdirSync as mkdirSync2 } from "node:fs";
-import { delimiter, dirname, join as join2 } from "node:path";
+import { mkdirSync as mkdirSync2, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, dirname as dirname2, join as join2 } from "node:path";
 import { RpcClient } from "@earendil-works/pi-coding-agent";
 
 // packages/protocol/src/config.ts
@@ -312,12 +313,17 @@ function mapEvent(event, cwd) {
 }
 var TurnUsage = class {
   #rows = /* @__PURE__ */ new Map();
+  #cacheWrite = 0;
+  #observed = false;
   /** Records the final usage of one assistant message (`message_end`). */
   add(model, usage) {
     const u = record(usage);
     const num = (key) => typeof u[key] === "number" ? u[key] : 0;
     const cached = num("cacheRead");
-    const input = num("input") + cached + num("cacheWrite");
+    const write = num("cacheWrite");
+    const input = num("input") + cached + write;
+    this.#cacheWrite += write;
+    this.#observed = true;
     const output = num("output");
     const row = this.#rows.get(model) ?? {
       totalTokens: 0,
@@ -330,6 +336,28 @@ var TurnUsage = class {
     row.cachedInputTokens += cached;
     row.totalTokens += input + output;
     this.#rows.set(model, row);
+  }
+  /**
+   * Inclusive input (fresh + cache read + cache write), so Matrix can reconcile the counts. `undefined`
+   * when no assistant message reported usage.
+   */
+  acpUsage() {
+    if (!this.#observed) return void 0;
+    let input = 0;
+    let output = 0;
+    let cached = 0;
+    for (const row of this.#rows.values()) {
+      input += row.inputTokens;
+      output += row.outputTokens;
+      cached += row.cachedInputTokens;
+    }
+    return {
+      totalTokens: input + output,
+      inputTokens: input,
+      outputTokens: output,
+      cachedReadTokens: cached,
+      cachedWriteTokens: this.#cacheWrite
+    };
   }
   meta() {
     return {
@@ -438,6 +466,7 @@ function parseRecallBlock(text) {
 
 // packages/acp-adapter/src/side-channel.ts
 import { rmSync } from "node:fs";
+import { basename, dirname } from "node:path";
 import { createServer } from "node:net";
 var SideChannelServer = class _SideChannelServer {
   #server;
@@ -504,6 +533,8 @@ var SideChannelServer = class _SideChannelServer {
     this.#socket?.destroy();
     this.#server.close();
     rmSync(this.#path, { force: true });
+    const parent = dirname(this.#path);
+    if (basename(parent).startsWith("mpi-")) rmSync(parent, { recursive: true, force: true });
   }
   #accept(socket) {
     if (this.#socket !== void 0) {
@@ -536,6 +567,15 @@ var SideChannelServer = class _SideChannelServer {
 var HELLO_TIMEOUT_MS = 15e3;
 var ACCEPT_TIMEOUT_MS = 5e3;
 var REFUSAL_GRACE_MS = 2e3;
+var MAX_SOCKET_PATH = 100;
+function sideChannelPath(base = tmpdir()) {
+  for (const root of [base, "/tmp"]) {
+    const candidate = join2(root, "mpi-XXXXXX", "s.sock");
+    if (Buffer.byteLength(candidate) > MAX_SOCKET_PATH) continue;
+    return join2(mkdtempSync(join2(root, "mpi-")), "s.sock");
+  }
+  throw new Error("matrix-pi: no directory short enough for the side-channel socket");
+}
 function prepareInput(blocks) {
   const texts = [];
   const images = [];
@@ -583,10 +623,8 @@ var PiSession = class _PiSession {
   static async start(settings, cwd, resumeId) {
     const launchId = randomUUID();
     const sessionsDir = join2(settings.stateDir, "sessions");
-    const socketsDir = join2(settings.stateDir, "sockets");
     mkdirSync2(sessionsDir, { recursive: true, mode: 448 });
-    mkdirSync2(socketsDir, { recursive: true, mode: 448 });
-    const socket = join2(socketsDir, `${launchId}.sock`);
+    const socket = sideChannelPath();
     const channel = await SideChannelServer.listen(socket, launchId);
     const [provider, ...modelParts] = settings.model.split("/");
     const args = [
@@ -608,7 +646,7 @@ var PiSession = class _PiSession {
         ...settings.env,
         // RpcClient spawns `node` by name; Matrix runtimes start this adapter by absolute path
         // without Node on PATH, so expose the running interpreter first.
-        PATH: [dirname(process.execPath), process.env.PATH ?? ""].filter(Boolean).join(delimiter),
+        PATH: [dirname2(process.execPath), process.env.PATH ?? ""].filter(Boolean).join(delimiter),
         PI_OFFLINE: "1",
         [CONFIG_ENV]: serializeConfig({
           v: 1,
@@ -696,6 +734,16 @@ var PiSession = class _PiSession {
     this.#readState(await this.#client.getState());
     return this.configOptions();
   }
+  /** Sends ACP `usage_update` (context used / window) so Matrix shows session context. */
+  async #reportContext(turn) {
+    const usage = turn.lastAssistant?.usage;
+    if (usage === void 0) return;
+    const used = (usage.input ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0) + (usage.output ?? 0);
+    const state = await this.#client.getState().catch(() => void 0);
+    const size = state?.model?.contextWindow;
+    if (size === void 0 || size <= 0) return;
+    turn.notify({ sessionUpdate: "usage_update", used, size });
+  }
   #readState(state) {
     this.#model = state.model === void 0 ? "" : `${state.model.provider}/${state.model.id}`;
     this.#effort = state.thinkingLevel;
@@ -725,7 +773,12 @@ var PiSession = class _PiSession {
         aborted = await settled;
       }
       if (turn.refusal !== void 0) throw new Error(turn.refusal);
-      return { stopReason: stopReason(aborted, turn.lastAssistant), meta: usage.meta() };
+      await this.#reportContext(turn);
+      return {
+        stopReason: stopReason(aborted, turn.lastAssistant),
+        usage: usage.acpUsage(),
+        meta: usage.meta()
+      };
     } finally {
       this.#turn = void 0;
     }
@@ -791,7 +844,7 @@ function stopReason(aborted, last) {
 
 // packages/acp-adapter/src/agent.ts
 var ADAPTER_NAME = "matrix-pi-acp";
-var ADAPTER_VERSION = "0.1.0";
+var ADAPTER_VERSION = "0.1.2";
 function parseSteering(raw) {
   const params = raw ?? {};
   if (typeof params.sessionId !== "string" || !Array.isArray(params.prompt)) {
@@ -842,7 +895,11 @@ function createAgent(settings, start = PiSession.start) {
       void client.notify("session/update", { sessionId: params.sessionId, update });
     };
     const result = await session.prompt(params.prompt, notify);
-    return { stopReason: result.stopReason, _meta: result.meta };
+    return {
+      stopReason: result.stopReason,
+      ...result.usage === void 0 ? {} : { usage: result.usage },
+      _meta: result.meta
+    };
   }).onRequest("session/set_config_option", async ({ params }) => {
     if (typeof params.value !== "string") throw new Error("matrix-pi: unsupported config value");
     const configOptions = await lookup(params.sessionId).configure(params.configId, params.value);
@@ -863,7 +920,7 @@ function createAgent(settings, start = PiSession.start) {
 
 // packages/acp-adapter/src/settings.ts
 import { homedir } from "node:os";
-import { dirname as dirname2, join as join3 } from "node:path";
+import { dirname as dirname3, join as join3 } from "node:path";
 import { fileURLToPath } from "node:url";
 function locateExtension() {
   try {
@@ -887,7 +944,7 @@ function settingsFromEnv(env = process.env) {
   const stateDir = env.MATRIX_PI_STATE_DIR ?? join3(stateHome, "matrix-pi");
   const deepseekBaseUrl = env.MATRIX_PI_DEEPSEEK_BASE_URL ?? env.DEEPSEEK_BASE_URL;
   return {
-    piCli: join3(dirname2(piPackage), "bundle", "cli.js"),
+    piCli: join3(dirname3(piPackage), "bundle", "cli.js"),
     extension,
     agentDir: env.MATRIX_PI_AGENT_DIR ?? (deepseekBaseUrl === void 0 ? void 0 : join3(stateDir, "agent")),
     stateDir,
