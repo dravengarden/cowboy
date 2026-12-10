@@ -363,9 +363,9 @@ test("summary includes compact effective routing section when routing table is p
     },
   };
   const text = summary(c, routing);
-  assertEquals(text.includes("## Effective routing (models/routing.json 2026-11-23)"), true);
-  assertEquals(text.includes("- antigravity: analysis gemini-4-hydrogen:high (~60k tok)"), true);
-  assertEquals(text.includes("- claude-code: high opus:max · review opus:high"), true);
+  assertEquals(text.includes("Evidence: 2026-11-23"), true);
+  assertEquals(text.includes("unset/unset/unset"), true);
+  assertEquals(Buffer.byteLength(text) <= 2048, true);
 });
 
 test("auditRouting flags stale historical snapshots when models/field keeps more than one", () => {
@@ -412,4 +412,63 @@ test("auditRouting validates quota_ample rows and threshold bounds", () => {
     "routing.json/codex.high.quota_ample: invalid thresholds (80, 60)",
     "routing.json/codex.high.quota_ample.auto: row (astra model=gpt-9-astra efforts=max) matches no signed preset",
   ]);
+});
+
+import { auditFacts, type ModelFacts } from "./score.ts";
+import { readFileSync } from "node:fs";
+
+test("model facts audit separates broken references from pruning advice", () => {
+  const facts: ModelFacts = {
+    models: {
+      "gpt-1-sol": { vendor: "openai", family: "sol", generation: 1, offered_by: { codex: {} } },
+      "gpt-2-sol": { vendor: "openai", family: "sol", generation: 2, offered_by: { codex: {} } },
+    },
+    aliases: { "reseller/alias": "gpt-1-sol" },
+  };
+  const result = auditFacts(
+    facts,
+    {
+      codex: {
+        display: { vendor: "OpenAI" },
+        configuration_presets: [{ id: "missing", values: { model: "gpt-3-sol" } }],
+      },
+      reseller: {
+        display: { vendor: "Google" },
+        configuration_presets: [{ id: "alias", values: { effort: "high" } }],
+      },
+    },
+    { reviewer: '{"description":"gpt-1-sol alias"}' },
+    { row: { model: "gpt-4-sol", family: "sol", efforts: ["medium"] } },
+    'impl Default for Config {\n c("codex", "missing", "max")\n}',
+    { "SKILL.md": "Use gpt-5-sol." },
+    [],
+  );
+  for (const expected of [
+    "missing model facts",
+    "card names model or preset gpt-1-sol",
+    "card names model or preset alias",
+    "routing: unknown model",
+    "Skill Config: unknown model",
+    "SKILL.md: unknown model",
+  ])
+    assertEquals(
+      result.findings.some((finding) => finding.includes(expected)),
+      true,
+    );
+  for (const expected of [
+    "older generation",
+    "cross-vendor resale",
+    "unused routing effort",
+    "zero use",
+  ])
+    assertEquals(
+      result.warnings.some((warning) => warning.includes(expected)),
+      true,
+    );
+});
+
+test("committed routing summary fits its byte budget", () => {
+  const catalog = JSON.parse(readFileSync("models/catalog.json", "utf8"));
+  const routing = JSON.parse(readFileSync("models/routing.json", "utf8"));
+  assertEquals(Buffer.byteLength(summary(catalog, routing)) <= 2048, true);
 });

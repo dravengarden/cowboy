@@ -205,7 +205,7 @@ function RunConfigurationWorkbenchDemo() {
             <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap>
               <Chip size="small" label="chrome-devtools" color="primary" variant="outlined" />
               <Chip size="small" label="ios-sim" color="primary" variant="outlined" />
-              <Chip size="small" label="matrix-memory" color="primary" variant="outlined" />
+              <Chip size="small" label="zion-memory" color="primary" variant="outlined" />
               <Chip size="small" label="cowboy-mcp" color="primary" variant="outlined" />
             </Stack>
           </Stack>

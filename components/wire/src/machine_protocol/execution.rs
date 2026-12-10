@@ -67,6 +67,11 @@ pub enum Action {
     PreflightManagedRound {
         preflight: Box<ManagedRoundPreflight>,
     },
+    InspectRiskProfile {
+        cwd: String,
+        root: Option<String>,
+        base: Option<String>,
+    },
     DeliverManagedArtifact {
         delivery: Box<crate::managed_calls::media::Delivery>,
     },
@@ -179,6 +184,7 @@ impl Action {
                 | Self::RevokeCallGateway { .. }
                 | Self::PrepareManagedRound { .. }
                 | Self::PreflightManagedRound { .. }
+                | Self::InspectRiskProfile { .. }
                 | Self::DeliverManagedArtifact { .. }
                 | Self::CloseManagedChild { .. }
                 | Self::PrepareManagedEnvironment { .. }
@@ -213,6 +219,7 @@ impl std::fmt::Debug for Request {
             Action::RevokeCallGateway { .. } => "ManagedCallGatewayRevoke",
             Action::PrepareManagedRound { .. } => "ManagedRoundPrepare",
             Action::PreflightManagedRound { .. } => "ManagedRoundPreflight",
+            Action::InspectRiskProfile { .. } => "InspectRiskProfile",
             Action::DeliverManagedArtifact { .. } => "ManagedArtifactDeliver",
             Action::CloseManagedChild { .. } => "ManagedChildClose",
             Action::PrepareManagedEnvironment { .. } => "ManagedEnvironmentPrepare",
@@ -256,6 +263,14 @@ pub enum Response {
     ManagedRoundPreflight {
         refused: Option<String>,
     },
+    InspectRiskProfile {
+        status: ProfileStatus,
+        base: Option<Profile>,
+        head: Option<Profile>,
+        changed_paths: Vec<String>,
+        truncated: bool,
+        error: Option<String>,
+    },
     AutomationPrepared {
         prepared: AutomationPreparedV1,
     },
@@ -298,6 +313,7 @@ impl std::fmt::Debug for Response {
             Self::ManagedArtifact { .. } => "ManagedArtifactDelivered",
             Self::ManagedRoundRefused { .. } => "ManagedRoundRefused",
             Self::ManagedRoundPreflight { .. } => "ManagedRoundPreflight",
+            Self::InspectRiskProfile { .. } => "InspectRiskProfile",
             Self::AutomationPrepared { .. } => "AutomationRunPrepared",
             Self::AutomationRefused { .. } => "AutomationRunRefused",
             Self::AutomationStopped { .. } => "AutomationRunStopped",
@@ -389,4 +405,46 @@ mod tests {
             assert_eq!(serde_json::to_value(event).unwrap(), wire);
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProfileStatus {
+    Present,
+    Absent,
+    Invalid,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Class {
+    Routine,
+    Elevated,
+    Critical,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Category {
+    SecurityCompromise,
+    IrreversibleDestruction,
+    BlastRadius,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Profile {
+    pub schema: u16,
+    #[serde(default, rename = "rule")]
+    pub rules: Vec<Rule>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rule {
+    pub paths: Vec<String>,
+    pub class: Class,
+    pub category: Option<Category>,
+    #[serde(default)]
+    pub traits: Vec<String>,
 }

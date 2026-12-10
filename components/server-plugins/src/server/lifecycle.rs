@@ -39,8 +39,14 @@ pub async fn plugin_install_compatibility(
         "architecture": machine.architecture,
     }))
     .map_err(|error| format!("Machine Plugin platform is invalid: {error}"))?;
-    let (_, requirements) = crate::plugin_catalog::desired_plugin_compatibility(desired)
+    let (package, requirements) = crate::plugin_catalog::desired_plugin_compatibility(desired)
         .map_err(|error| format!("Catalog Plugin release is invalid: {error}"))?;
+    if let Err(error) = package.validate_memory_backend_for_use() {
+        return Ok(Some(cowboy_plugin_sdk::PluginCompatibilityProblem::new(
+            cowboy_plugin_sdk::PluginCompatibilityCode::ReleaseContractInvalid,
+            error.to_string(),
+        )));
+    }
     Ok(contracts.compatibility_problem(
         &requirements,
         &desired.release.plugin_id,

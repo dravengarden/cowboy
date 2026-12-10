@@ -15,7 +15,7 @@ pub(super) const COMPACTIONS: usize = 32;
 /// Content-free 16-hex-char partial launch signature over worker-known
 /// structural inputs before adapter-side tool collision resolution (provider,
 /// signed version/generation, system/placement profile, sorted MCP binding
-/// names, and presence booleans for Matrix memory / call context / execution
+/// names, and presence booleans for Zion memory / call context / execution
 /// descriptor attachments). Never hashes prompts, paths, or credential values.
 pub(super) fn compute_launch_prefix_fingerprint(args: &WorkerArgs, spec: &LaunchSpec) -> String {
     let mut hasher = Sha256::new();
@@ -50,19 +50,10 @@ pub(super) fn compute_launch_prefix_fingerprint(args: &WorkerArgs, spec: &Launch
             .filter(|v| !v.is_empty())
     };
     let extensions_path = effective("COWBOY_SESSION_EXTENSIONS");
-    let (has_memory, ext_has_mcp) = match extensions_path
+    let (has_memory, ext_has_mcp) = extensions_path
         .as_deref()
         .and_then(inspect_session_extensions_flags)
-    {
-        // When the session extensions descriptor is present, it is authoritative
-        // and supersedes legacy COWBOY_MATRIX_CONFIG (matching launcher precedence).
-        Some((ext_memory, ext_mcp)) => (ext_memory, ext_mcp),
-        None => (
-            effective("COWBOY_MATRIX_CONFIG").is_some()
-                || spec.env.keys().any(|k| k.starts_with("COWBOY_MEMORY_")),
-            false,
-        ),
-    };
+        .unwrap_or((false, false));
     let has_call_ctx = effective("COWBOY_CALL_CONTEXT").is_some();
     let has_exec_desc = effective("COWBOY_EXECUTION_DESCRIPTOR").is_some();
     hasher.update([
@@ -97,10 +88,8 @@ fn inspect_session_extensions_flags(path: &str) -> Option<(bool, bool)> {
         return None;
     }
     let json: Value = serde_json::from_slice(&buf).ok()?;
-    let has_memory = json
-        .get("memory")
-        .or_else(|| json.get("matrix"))
-        .is_some_and(|v| !v.is_null());
+    let has_memory =
+        json["memory"]["plugin"]["id"] == "zion" && json["memory"]["protocol"] == "zion_http_v1";
     let has_mcp = json
         .get("mcp")
         .is_some_and(|v| !v.is_null() && v.as_array().is_none_or(|a| !a.is_empty()));

@@ -65,9 +65,11 @@ pub use in_flight_prompts::{
 pub mod colocated_binding;
 pub mod colocated_recovery;
 mod managed_calls;
+mod memory_settings_migration;
 mod passkey_step_up;
 pub mod prompt_dispatches;
 mod provider_reload;
+pub mod route_receipts;
 pub mod serialized_requirements;
 mod session_trash;
 pub use session_trash::{StartupFailureTrashCheck, TrashIdleResult};
@@ -1340,7 +1342,8 @@ impl Store {
     }
 
     pub async fn migrate(&self) -> Result<()> {
-        dispatch_storage!(self, migrate())
+        dispatch_storage!(self, migrate())?;
+        memory_settings_migration::run(self).await
     }
 
     #[must_use]

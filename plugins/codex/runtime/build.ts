@@ -156,12 +156,12 @@ try {
       `${targetRoot}/app/memory.mjs`,
       (await readFile(`${root}/memory.mjs`, "utf8")).replace(
         "@cowboy/memory-client",
-        "./matrix-client.mjs",
+        "./zion-client.mjs",
       ),
     );
     await copyFile(
       `${repository}/components/memory-client/index.mjs`,
-      `${targetRoot}/app/matrix-client.mjs`,
+      `${targetRoot}/app/zion-client.mjs`,
     );
     await rm(`${targetRoot}/bin/cowboy-configured-cli`);
     await writeFile(
@@ -200,7 +200,7 @@ try {
       execution_connection_sha256: await sha256(`${targetRoot}/app/execution-connection.mjs`),
       mcp_process_bridge_sha256: await sha256(`${targetRoot}/app/execution-mcp.mjs`),
       glue_lock_sha256: await sha256(`${root}/package-lock.json`),
-      memory_client_sha256: await sha256(`${targetRoot}/app/matrix-client.mjs`),
+      memory_client_sha256: await sha256(`${targetRoot}/app/zion-client.mjs`),
       execution_bridge_sha256: await sha256(`${targetRoot}/app/cowboy-execution.mjs`),
       bundle_sha256: await sha256(`${sourceRoot}/dist/index.js`),
     };

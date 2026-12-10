@@ -74,7 +74,7 @@ and the `cowboy-experiments` agent skill.
        store query (`effective_session_experiment_admission`), requires exact
        closed-vocabulary `(surface_id, mcp_path)` targets on assigned rows, omits
        `surface_id` only for verified `legacy_hybrid` on `/mcp`, allows verified
-       unassigned `/mcp` and `/mcp/blitz` through unchanged, and returns non-cacheable
+       unassigned `/mcp` through unchanged, refuses retired Blitz requests, and returns non-cacheable
        HTTP `403` for all admission, safety-fence, target-validation, surface-binding,
        and home-upgrade refusals so the runtime Machine never serves
        `cached_outage_fallback`. Upgraded protocol-62+ Machines accept `MemoryRelay` /
@@ -83,10 +83,10 @@ and the `cowboy-experiments` agent skill.
        upgrades remain wire-compatible with pre-62 Controllers.
      - Pre-hash enrollment readiness (`registration.rs` + `experiments/queries.rs`)
        verifies endpoint readiness and per-arm delivery compatibility before hashing
-       (zero SRM bias): Matrix surfaces require session `memory_tools` enabled, an
-       active `MemoryBackend` plugin on the runtime Machine, a configured memory home
-       Machine, and protocol 41+ (`legacy_hybrid`) or protocol 62+ on both runtime
-       and home Machines (`direct_v1`, `blitz_lean`); baseline `cowboy_mcp:v1_current`
+       (zero SRM bias): new memory experiments require session `memory_tools` enabled,
+       an active Zion plugin on the runtime Machine, a configured memory home
+       Machine, runtime protocol 62+ and home protocol 71+ (`direct_v2`);
+       legacy arms are unavailable for new enrollment. Baseline `cowboy_mcp:v1_current`
        (including weaker `<= 0.1.0` semver shim floors) stays eligible across mixed
        generations, while non-baseline `cowboy_mcp` arms (`v2_compact`, custom
        `features`, or stricter `> 0.1.0` `min_shim_version`) remain fail-closed until
@@ -102,11 +102,13 @@ and the `cowboy-experiments` agent skill.
      implemented across `src/agent_mcp.rs`,
      `components/server-agent-api/src/server/agent_api/experiments_runtime.rs`,
      and `result_window.rs`.
-   - **`matrix_mcp` layer**: selects `legacy_hybrid` (`/mcp`), `direct_v1`
-     (`/mcp/direct`, 4-tool DirectOnly surface), or `blitz_lean` (`/mcp/blitz`),
-     with surface-isolated discovery caches (`surface_id` + `mcp_path`) across
-     `session_extensions.rs`, `memory_relay.rs`, and
-     `components/memory-client/index.mjs`.
+   - **`matrix_mcp` layer**: Zion 0.5 exposes only `direct_v2` (`/mcp`, four
+     memory tools). Retained `legacy_hybrid` and `direct_v1` assignments keep
+     their historical identifiers for recovery and mixed-generation wire
+     delivery; their paths normalize to `/mcp` before reaching Zion.
+     Retired `blitz_lean` assignments are refused, not remapped to a different
+     tool inventory. The loopback relay serves no legacy direct HTTP alias,
+     and only canonical discovery answers enter its cache.
 
 3. **Operator-owned host floors (`OperatorHostOnly`)**:
    - All `experiments.*` keys in `cowboy-service.toml` (`src/config/schema.rs`,

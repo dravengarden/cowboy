@@ -241,10 +241,8 @@ export async function sessionMcpServers(
   { extensions, managed, memory, probe, controlPlaneName = "cowboy" },
 ) {
   if (managed) return [];
-  const reserved = ["zion", "matrix"].includes(memory) ? ["zion", "matrix"] : [memory];
-  // A retained legacy Matrix memory binding keeps its own name. In that
-  // case the old control-plane name remains unambiguous.
-  const name = memory === "matrix" ? "cowboy" : controlPlaneName;
+  const reserved = memory ? ["zion"] : [];
+  const name = controlPlaneName;
   const bindings = await prepareMcpBindings(extensions, {
     managed: Boolean(managed),
     servers: [...entries.map((entry) => entry.name), "cowboy", name, ...reserved],

@@ -1,15 +1,11 @@
-// Matrix memory for an Antigravity session: the same client, recall and
+// Zion memory for an Antigravity session: the same client, recall and
 // learning a Claude or Codex session uses (`@cowboy/memory-client`), with
 // its relay requests carried by the worker (`cowboy/memory`) because the
 // account unit reaches no host loopback service. The relay's address and
 // credential stay with the worker; the token here is a placeholder the
 // worker replaces.
 import { join } from "node:path";
-import {
-  callGuidance as renderCallGuidance,
-  MatrixClient,
-  publicText,
-} from "@cowboy/memory-client";
+import { callGuidance as renderCallGuidance, ZionClient, publicText } from "@cowboy/memory-client";
 
 const RECALL_BUDGET_MS = 5000;
 /** Per tool observation and per turn, before the client's own budget. */
@@ -59,9 +55,9 @@ export async function openMemory(connection, summary, { home, cwd, disableRecall
   const memory = summary?.memory;
   const session = summary?.session;
   const enableRecall = !disableRecall && memory?.enable_recall === true;
-  if (!memory || !(enableRecall || memory.observe)) return null;
+  if (memory?.server_name !== "zion" || !(enableRecall || memory.observe)) return null;
   if (typeof session !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(session)) return null;
-  return await MatrixClient.open(
+  return await ZionClient.open(
     {
       provider: "antigravity",
       relay: true,
@@ -69,7 +65,7 @@ export async function openMemory(connection, summary, { home, cwd, disableRecall
       token: "bridged",
       state_dir: join(home, ".cache", "cowboy-memory", session),
       projects: [],
-      server: memory.server_name ?? "matrix",
+      server: "zion",
       // Memory's tools are the worker's; this only names them in recall.
       tools: memory.tools === true ? ["memory_put"] : [],
       enableTools: memory.tools === true,

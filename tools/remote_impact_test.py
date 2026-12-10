@@ -2,16 +2,19 @@ import json
 import os
 from pathlib import Path
 import re
+import socket
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import Mock
 
 from claude_native_behavior_probe import stable
 from execution_claude_worker_conformance import PHASES
-from remote_impact import imports, impact, pinned_changes
 from execution_environment_probe import ProbeFailure
-from zion_execution_fixture import ZionFixture, MEMORY_TOOLS, LEGACY_TOOLS, memory_source, write_binding
-from zion_native_conformance import valid_tool_inventory
+from remote_impact import imports, impact, pinned_changes
+from zion_execution_fixture import ZionFixture, ZionService, MEMORY_TOOLS, write_binding
+from zion_native_conformance import check_claude_inventory, valid_tool_inventory
+from plugin_runtime_conformance import closed_environment
 
 ROOT = Path(__file__).resolve().parent.parent
 CHECK_MAP = json.loads((ROOT / "tools/remote_check_map.json").read_text())
@@ -89,13 +92,11 @@ class ImpactTest(unittest.TestCase):
         selected = suites(["components/memory-client/index.mjs"])
         self.assertEqual(set(selected), {"claude-remote-check", "claude-worker", "codex-worker", "zion-native"})
 
-    def test_memory_fixture_aliases_select_both_worker_and_native_gates(self):
-        for path in ["tools/zion_execution_fixture.py", "tools/matrix_execution_fixture.py",
-                     "plugins/zion/contract.json", "plugins/matrix/contract.json"]:
+    def test_zion_fixture_selects_both_worker_and_native_gates(self):
+        for path in ["tools/zion_execution_fixture.py", "plugins/zion/contract.json"]:
             selected = suites([path])
             self.assertEqual(set(selected), {"claude-worker", "codex-worker", "zion-native"}, path)
-        for path in ["tools/zion_native_conformance.py", "tools/matrix_native_conformance.py"]:
-            self.assertEqual(set(suites([path])), {"zion-native"}, path)
+        self.assertEqual(set(suites(["tools/zion_native_conformance.py"])), {"zion-native"})
 
     def test_the_keeper_binary_runs_every_keeper_suite(self):
         self.assertEqual(set(suites(["components/machine/src/bin/cowboy-execution-host.rs"])), {
@@ -150,36 +151,100 @@ class ImpactTest(unittest.TestCase):
 
 
 class MemoryFixtureTest(unittest.TestCase):
-    def test_backend_source_is_explicit_and_unambiguous(self):
-        self.assertEqual(memory_source({"zion_source": "/fixture/zion"}), ("zion", "/fixture/zion"))
-        self.assertEqual(memory_source({"matrix_source": "/fixture/matrix"}), ("matrix", "/fixture/matrix"))
-        with self.assertRaises(ProbeFailure):
-            memory_source({"zion_source": "/fixture/zion", "matrix_source": "/fixture/matrix"})
+    def test_memory_fixture_is_optional(self):
         disabled = ZionFixture({}, None, None, "codex", {})
         self.assertFalse(disabled.enabled)
         self.assertEqual(disabled.allowed_tools, set())
         self.assertEqual(disabled.accept([]), [])
 
-    def test_zion_binding_exercises_canonical_private_lookup(self):
+    def test_retired_matrix_source_is_rejected_even_with_zion(self):
+        for inputs in [{"matrix_source": "/old"},
+                       {"matrix_source": "/old", "zion_source": "/new"},
+                       {"matrix_source": None}]:
+            with self.subTest(inputs=inputs):
+                with self.assertRaisesRegex(ProbeFailure, "matrix_source is retired.*zion_source"):
+                    ZionFixture(inputs, None, None, "claude", {})
+
+    def test_claude_memory_acceptance_requires_the_scripted_native_retrieval_history(self):
+        fixture = ZionFixture({}, None, None, "claude", {})
+        fixture.enabled = True
+        fixture.marker = "ZION_REMOTE_PROOF"
+        fixture.before = 0
+        fixture.service = Mock()
+        native_history = [
+            {"messages": [{"content": fixture.marker}]},
+            {"messages": [{"content": [{"type": "tool_result", "content": fixture.marker}]}]},
+        ]
+        checks = fixture.accept(native_history)
+        self.assertEqual(checks, ["zion_memory_uses_runtime_service_with_bound_target_scope",
+                                  "zion_remote_turns_are_durably_captured"])
+        fixture.service.wait_for_capture.assert_called_once_with(0)
+        # The subsequent ACP probe only scripts Bash, not memory_get. Its
+        # history must not be passed to the first turn's memory assertion.
+        with self.assertRaisesRegex(ProbeFailure, "Remote memory tool returned no scoped data"):
+            fixture.accept([native_history[0],
+                            {"messages": [{"content": [{"type": "tool_result", "content": "acp-once"}]}]}])
+
+    def test_zion_binding_exercises_canonical_private_lookup_and_descriptor(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             environment = {"XDG_CONFIG_HOME": str(root / "config")}
             config = {"schema": 1, "provider": "codex"}
-            path = write_binding(environment, root, "zion", "codex", config)
+            path = write_binding(environment, "codex", config)
             self.assertEqual(path, root / "config/cowboy/memory/zion/codex.json")
             self.assertEqual(json.loads(path.read_text()), config)
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
-            self.assertNotIn("COWBOY_MATRIX_CONFIG", environment)
-            legacy = write_binding(environment, root, "matrix", "claude", {"schema": 1, "provider": "claude"})
-            self.assertEqual(environment["COWBOY_MATRIX_CONFIG"], str(legacy))
-            self.assertEqual(legacy.stat().st_mode & 0o777, 0o600)
+            descriptor = Path(environment["COWBOY_SESSION_EXTENSIONS"])
+            self.assertEqual(descriptor.stat().st_mode & 0o777, 0o600)
+            memory = json.loads(descriptor.read_text())["memory"]
+            self.assertEqual(memory["plugin"]["id"], "zion")
+            self.assertEqual(memory["protocol"], "zion_http_v1")
+            self.assertEqual(memory["tools"], list(MEMORY_TOOLS))
+            self.assertTrue(memory["enable_tools"] and memory["enable_recall"] and memory["observe"])
 
     def test_zion_requires_exactly_the_four_declared_tools(self):
-        self.assertTrue(valid_tool_inventory("zion", MEMORY_TOOLS))
-        self.assertFalse(valid_tool_inventory("zion", LEGACY_TOOLS))
-        self.assertFalse(valid_tool_inventory("zion", MEMORY_TOOLS[:-1]))
-        self.assertTrue(valid_tool_inventory("matrix", LEGACY_TOOLS, extended=True))
-        self.assertTrue(valid_tool_inventory("matrix", MEMORY_TOOLS))
+        self.assertTrue(valid_tool_inventory(MEMORY_TOOLS))
+        self.assertFalse(valid_tool_inventory((*MEMORY_TOOLS, "memory_read")))
+        self.assertFalse(valid_tool_inventory(MEMORY_TOOLS[:-1]))
+
+    def test_claude_inventory_checks_all_zion_tools_and_retired_namespaces(self):
+        names = ["mcp__zion__" + name for name in MEMORY_TOOLS]
+
+        def requests(tools):
+            return [{"tools": [{"name": tool} for tool in tools]}]
+
+        check_claude_inventory(requests(names + ["Bash", "mcp__matrix__matrix_read", "mcp__matrix__cowboy_status"]))
+        for invalid in [names[:-1], names + ["mcp__zion__status"],
+                        names + ["mcp__matrix__memory_get"], names + ["mcp__matrix__status"],
+                        names + ["mcp__blitz__read"], names + ["mcp__other__memory_search"]]:
+            with self.subTest(tools=invalid):
+                with self.assertRaises(ProbeFailure):
+                    check_claude_inventory(requests(invalid))
+
+    @unittest.skipUnless(os.environ.get("ZION_FIXTURE_BINARY") and
+                         [name for _, name in socket.if_nameindex()] == ["lo"],
+                         "requires a compiled Zion binary and loopback namespace")
+    def test_rust_zion_fixture_seeds_shared_memory_and_captures_turns(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            service = ZionService(os.environ["ZION_FIXTURE_BINARY"], root)
+            try:
+                marker = "The fixture release uses memory marker ZION-FIXTURE-619."
+                record_id = service.seed("codex", "fixture-host", marker)
+                binding = {"project": "fixture", "machine": "fixture-host", "session": "claude-fixture"}
+                record = service.call("get", "claude", binding, {"id": record_id})
+                self.assertIn(marker, record["body"])
+                found = service.call("context", "claude", binding, {"query": "fixture release memory marker"})
+                self.assertIn(marker, found["text"])
+                environment = closed_environment(root / "claude-home")
+                service.enroll(environment, "claude", [{"path": str(root), "machine": "fixture-host", "project": "fixture"}])
+                self.assertEqual(service.captured_turns(), 0)
+                service.call("observe", "claude", binding, {
+                    "turn": "learn", "events": [{"id": "source", "role": "user", "text": marker}],
+                })
+                service.wait_for_capture(0)
+            finally:
+                service.close()
 
 
 class PinnedChangesTest(unittest.TestCase):
@@ -214,6 +279,20 @@ class PinnedChangesTest(unittest.TestCase):
         self.assertEqual(self.compare(path, base, {"version": "1", "runtime": {"dependencies": [1], "entrypoint": "b"}}),
                          ([], [path]))
 
+    def test_zion_pin_only_change_selects_zion_native(self):
+        path = "flake.lock"
+        before = {"nodes": {"zion": {"locked": {"rev": "old"}}, "other": {"locked": {"rev": "same"}}}}
+        after = {"nodes": {**before["nodes"], "zion": {"locked": {"rev": "new"}}}}
+        native, manifests = self.compare(path, before, after)
+        self.assertEqual(native, ["zion"])
+        self.assertEqual(manifests, [])
+        selected = suites([path], native_changed=native, manifests_changed=manifests)
+        self.assertIn({"native": ["zion"]}, selected["zion-native"]["because"])
+        other = {"nodes": {**before["nodes"], "other": {"locked": {"rev": "new"}}}}
+        native, manifests = self.compare(path, before, other)
+        self.assertEqual(native, [])
+        self.assertNotIn("zion-native", suites([path], native_changed=native, manifests_changed=manifests))
+
 
 class CheckMapTest(unittest.TestCase):
     def test_claude_phases_match_the_conformance_harness(self):
@@ -237,20 +316,35 @@ class CheckMapTest(unittest.TestCase):
         for entry in named:
             self.assertTrue((ROOT / entry).exists() or list(ROOT.glob(entry + "*")), entry)
 
-    def test_zion_native_recipe_source_and_override(self):
+    def test_zion_native_recipe_builds_pinned_or_explicit_source_before_unshare(self):
         with tempfile.TemporaryDirectory() as directory:
-            # Capture the namespace launch without needing native artifacts.
-            stub = Path(directory) / "unshare"
-            stub.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
-            stub.chmod(0o755)
-            env = dict(os.environ, PATH=f"{directory}:{os.environ['PATH']}",
-                       ZION_SOURCE_DEFAULT="/pinned source")
-            for args, source in [(["/native root", "/receipt"], "/pinned source"),
-                                 (["/explicit source", "/native root", "/receipt"], "/explicit source")]:
+            root = Path(directory)
+            pinned = root / "pinned source"
+            explicit = root / "explicit source"
+            binary = root / "result/bin/zion"
+            for path in (pinned, explicit, binary.parent):
+                path.mkdir(parents=True)
+            binary.write_text("#!/bin/sh\nexit 0\n")
+            binary.chmod(0o755)
+            # The build logs its source argument, then prints the fake result
+            # path. The namespace launch must receive the built executable.
+            nix = root / "nix"
+            nix.write_text('#!/bin/sh\nprintf "%s\n" "$@" >> "$BUILD_LOG"\nprintf "%s\n" "$BUILD_RESULT"\n')
+            unshare = root / "unshare"
+            unshare.write_text('#!/bin/sh\ntest -s "$BUILD_LOG" || exit 1\nprintf "%s\n" "$@"\n')
+            for stub in (nix, unshare):
+                stub.chmod(0o755)
+            log = root / "build.log"
+            env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}",
+                       ZION_SOURCE_DEFAULT=str(pinned), BUILD_LOG=str(log), BUILD_RESULT=str(binary.parent.parent))
+            for args, source in [(["/native root", "/receipt"], pinned),
+                                 ([str(explicit), "/native root", "/receipt"], explicit)]:
+                log.unlink(missing_ok=True)
                 result = subprocess.run(["just", "zion-native-conformance", *args],
                                         cwd=ROOT, env=env, check=True, capture_output=True, text=True)
+                self.assertEqual(log.read_text().splitlines(), ["build", "--no-link", "--print-out-paths", f"path:{source}#zion"])
                 self.assertEqual(result.stdout.splitlines()[-6:],
-                                 ["--zion-source", source, "--native-root", "/native root",
+                                 ["--zion-binary", str(binary), "--native-root", "/native root",
                                   "--receipt", "/receipt"])
 
     def test_every_command_names_an_existing_recipe(self):

@@ -49,15 +49,34 @@ struct CallInput {
     fresh: bool,
     #[serde(default)]
     notify: bool,
-    /// `routine` or `high` on review.start, or on a calls.start review or
+    /// Declared risk class (or legacy high) on review.start, or on a calls.start review or
     /// design_review (a continued round declares its own tier).
     #[serde(default)]
     risk: Option<String>,
+    role: Option<String>,
+    category: Option<String>,
+    paths: Option<Vec<String>>,
+    traits: Option<Vec<String>>,
+    escalated_from: Option<String>,
+    escalation_trigger: Option<String>,
     /// Explicitly request one-time owner approval in Cowboy UI when a
     /// restricted preset (such as Codex `astra-max`) was not already requested
     /// by the user.
     #[serde(default)]
     ask: bool,
+}
+
+impl CallInput {
+    fn routing(&self) -> crate::managed_calls::review::RoutingMetadata {
+        crate::managed_calls::review::RoutingMetadata {
+            role: self.role.clone(),
+            category: self.category.clone(),
+            paths: self.paths.clone(),
+            traits: self.traits.clone(),
+            escalated_from: self.escalated_from.clone(),
+            escalation_trigger: self.escalation_trigger.clone(),
+        }
+    }
 }
 
 const SESSIONS_ALONE: &str = "sessions makes a fresh analysis call over recorded history only; omit purpose (or pass analysis), capability, child_session_id, files and root";
@@ -107,6 +126,12 @@ const CALL_INPUT_KEYS: &[&str] = &[
     "fresh",
     "notify",
     "risk",
+    "role",
+    "category",
+    "paths",
+    "traits",
+    "escalated_from",
+    "escalation_trigger",
     "ask",
 ];
 
@@ -178,19 +203,20 @@ fn context_fault(files: &[String], root: Option<&str>) -> Option<&'static str> {
 
 /// The request purpose. A context ask (`sessions`) is only ever a fresh
 /// analysis over recorded history.
-/// `routine` or `high`, on review.start or a calls.start review or design
+/// Risk classes on review.start or a calls.start review or design
 /// review (a continued round declares its own tier).
 fn check_risk(input: &CallInput, review: bool) -> Result<(), CallRefusal> {
-    let Some(risk) = input.risk.as_deref() else {
+    input
+        .routing()
+        .validate(input.risk.as_deref(), input.reason.as_deref())
+        .map_err(refuse)?;
+    let Some(_risk) = input.risk.as_deref() else {
         return Ok(());
     };
     if !review && !matches!(input.purpose.as_deref(), Some("review" | "design_review")) {
         return Err(refuse(
             "risk belongs to review.start or a calls.start review or design_review",
         ));
-    }
-    if !matches!(risk, "routine" | "high") {
-        return Err(refuse("risk must be routine or high"));
     }
     Ok(())
 }
@@ -272,6 +298,7 @@ struct CallBuildPolicy {
     continued_antigravity: bool,
     replayed_output: Option<crate::managed_calls::OutputFormat>,
     replayed_instruction: Option<String>,
+    replayed_without_class: bool,
 }
 
 #[cfg(test)]
@@ -471,7 +498,15 @@ fn call_action_from_input(
     }
     let purpose = call_purpose(&input, review)?;
     let instruction = build_instruction(&mut input, review, &purpose, policy)?;
-    let mut labels = std::collections::BTreeMap::new();
+    let mut labels = input.routing().labels(input.risk.as_deref());
+    if input.risk.is_none() && matches!(purpose.as_str(), "review" | "design_review") {
+        labels.insert(crate::managed_calls::review::CLASS, "routine".into());
+    }
+    if policy.replayed_without_class
+        && matches!(input.risk.as_deref(), None | Some("routine" | "high"))
+    {
+        labels.remove(crate::managed_calls::review::CLASS);
+    }
     if let Some(title) = input.title {
         labels.insert("title", display_label(&title));
     }
@@ -480,9 +515,6 @@ fn call_action_from_input(
     }
     if input.notify {
         labels.insert(crate::managed_calls::review::NOTIFY, "parent".to_owned());
-    }
-    if let Some(risk) = input.risk {
-        labels.insert(crate::managed_calls::review::RISK, risk);
     }
     let bound_review = input.task.is_some() && input.base.is_some();
     if let (Some(task), Some(base)) = (input.task, input.base) {
@@ -498,14 +530,16 @@ fn call_action_from_input(
         Some(child) => json!({"mode":"continue","child_session_id":child}),
         None => json!({"mode":"fresh"}),
     };
+    let mut document = json!({
+        "schema":1,"request_id":operation,"purpose":purpose,"instruction":instruction,
+        "context":{"scope":"current-worktree","files":input.files,"root":input.root,"sessions":input.sessions},
+        "access":"read-only","conversation":conversation,"labels":labels,"output":output
+    });
+    if let Some(paths) = input.paths {
+        document["routing"] = json!({"paths":paths});
+    }
     let request = Request::parse(
-        serde_json::to_string(&json!({
-            "schema":1,"request_id":operation,"purpose":purpose,"instruction":instruction,
-            "context":{"scope":"current-worktree","files":input.files,"root":input.root,"sessions":input.sessions},
-            "access":"read-only","conversation":conversation,"labels":labels,"output":output
-        }))
-        .map_err(|_| refuse("arguments could not be encoded"))?
-        .as_bytes(),
+        &serde_json::to_vec(&document).map_err(|_| refuse("arguments could not be encoded"))?,
     )
     .map_err(|error| input_refusal(&error))?;
     let action = Action::Start {
@@ -817,13 +851,14 @@ async fn call_build_policy(
     } else {
         false
     };
-    let (replayed_output, replayed_instruction) =
+    let (replayed_output, replayed_instruction, replayed_without_class) =
         replayed_review_input(state, meta, ledger, action, input, operation).await?;
     Ok(CallBuildPolicy {
         allow_antigravity_auto,
         continued_antigravity,
         replayed_output,
         replayed_instruction,
+        replayed_without_class,
     })
 }
 
@@ -834,24 +869,31 @@ async fn replayed_review_input(
     action: &str,
     input: &CallInput,
     operation: &str,
-) -> Result<(Option<crate::managed_calls::OutputFormat>, Option<String>), &'static str> {
+) -> Result<
+    (
+        Option<crate::managed_calls::OutputFormat>,
+        Option<String>,
+        bool,
+    ),
+    &'static str,
+> {
     if action != "review.start"
         && !matches!(input.purpose.as_deref(), Some("review" | "design_review"))
     {
-        return Ok((None, None));
+        return Ok((None, None, false));
     }
     let Some(original) = ledger.observe(operation).await.map_err(|_| "capacity")? else {
-        return Ok((None, None));
+        return Ok((None, None, false));
     };
     let Some(store) = state.store.as_ref() else {
-        return Ok((None, None));
+        return Ok((None, None, false));
     };
     let Some(stored) = store
         .managed_call_input(&meta.id, &original.call_id)
         .await
         .map_err(|_| "capacity")?
     else {
-        return Ok((None, None));
+        return Ok((None, None, false));
     };
     let output = if is_unbound_auto_review(action, input)
         && original.selection.as_deref() == Some(super::super::agent_tools::AUTO)
@@ -868,7 +910,13 @@ async fn replayed_review_input(
     } else {
         None
     };
-    Ok((output, Some(stored.instruction)))
+    Ok((
+        output,
+        Some(stored.instruction),
+        !stored
+            .labels
+            .contains_key(crate::managed_calls::review::CLASS),
+    ))
 }
 
 /// Start a call from MCP arguments: build the request, pin a context ask's
@@ -2053,6 +2101,53 @@ mod tests {
             document_operation("a", "one"),
             document_operation("a", "two")
         );
+    }
+
+    #[test]
+    fn legacy_review_replay_does_not_add_class_label() {
+        let policy = CallBuildPolicy {
+            replayed_without_class: true,
+            ..Default::default()
+        };
+        let Action::Start { request, .. } = call_action_with_policy(
+            "review.start",
+            json!({"risk":"high","reason":"concrete"}),
+            "op",
+            &policy,
+        )
+        .unwrap() else {
+            panic!()
+        };
+        assert_eq!(request.labels["review_risk"], "high");
+        assert!(!request.labels.contains_key("review_class"));
+    }
+
+    #[test]
+    fn routing_metadata_is_validated_and_preserves_legacy_risk() {
+        for args in [
+            json!({"risk":"critical","reason":"concrete"}),
+            json!({"risk":"critical","category":"blast_radius","reason":" "}),
+            json!({"role":"unknown"}),
+            json!({"paths":["/absolute"]}),
+            json!({"paths":["dir/../file"]}),
+        ] {
+            assert!(call_action("review.start", args, "op").is_err());
+        }
+        for (risk, category, legacy, class) in [
+            ("elevated", None, "routine", "elevated"),
+            ("high", None, "high", "elevated"),
+            ("high", Some("blast_radius"), "high", "critical"),
+            ("critical", Some("blast_radius"), "high", "critical"),
+        ] {
+            let Action::Start { request, .. } = call_action("review.start",
+                json!({"risk":risk,"category":category,"reason":"concrete","role":"reviewer","paths":["src/lib.rs"],"traits":["rust","durability"],"escalated_from":"call-1","escalation_trigger":"blocked"}),
+                "op").unwrap() else { panic!() };
+            assert_eq!(request.labels["review_risk"], legacy);
+            assert_eq!(request.labels["review_class"], class);
+            assert_eq!(request.labels["route_role"], "reviewer");
+            assert_eq!(request.labels["route_traits"], "rust,durability");
+            assert_eq!(request.routing.unwrap().paths, ["src/lib.rs"]);
+        }
     }
 
     #[test]

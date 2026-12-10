@@ -246,6 +246,7 @@ fn execution_protocol(action: &execution::Action) -> u16 {
             MCP_TRANSPORT_PROTOCOL_VERSION
         }
         execution::Action::PreflightManagedRound { .. } => MANAGED_PREFLIGHT_PROTOCOL_VERSION,
+        execution::Action::InspectRiskProfile { .. } => RISK_PROFILE_PROTOCOL_VERSION,
         _ if action.automation_execution() => AUTOMATION_EXECUTION_PROTOCOL_VERSION,
         _ if action.managed_call() => MANAGED_CALL_PROTOCOL_VERSION,
         _ => EXECUTION_ENVIRONMENT_PROTOCOL_VERSION,

@@ -333,6 +333,7 @@ fn verify(arguments: &[std::ffi::OsString]) -> Result<()> {
 }
 
 fn reject_retired_authoring_policies(package: &PluginPackage) -> Result<()> {
+    package.validate_memory_backend_for_use()?;
     if let PluginPayload::AgentProvider(provider) = &package.payload {
         ensure!(
             provider.manifest.runtime.isolation
@@ -657,6 +658,40 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retired_matrix_package_verifies_but_cannot_be_built_or_signed() {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/retired-matrix");
+        let artifact = fixture.join("matrix.cowboy-plugin");
+        let release = fixture.join("matrix.release.json");
+        verify(&[
+            artifact.clone().into_os_string(),
+            release.clone().into_os_string(),
+            fixture.join("publisher.pub").into_os_string(),
+        ])
+        .unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let package = PluginPackage::from_bytes(&std::fs::read(&artifact).unwrap()).unwrap();
+        write_json_atomic(&temp.path().join("plugin.json"), &package.manifest).unwrap();
+        let PluginPayload::MemoryBackend(contract) = &package.payload else {
+            panic!("historical memory backend fixture");
+        };
+        write_json_atomic(&temp.path().join("contract.json"), contract).unwrap();
+        let output = temp.path().join("new.cowboy-plugin");
+        let error = build(&[temp.path().into(), output.clone().into_os_string()])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("use Zion instead"), "{error}");
+        assert!(!output.exists());
+        let error = sign(&[
+            artifact.into_os_string(),
+            release.into_os_string(),
+            temp.path().join("unused.key").into_os_string(),
+        ])
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("use Zion instead"), "{error}");
+    }
 
     fn release() -> PluginRelease {
         PluginRelease {

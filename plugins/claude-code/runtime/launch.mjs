@@ -49,7 +49,7 @@ import {
   claudeObservation,
   claudePrompt,
   localMemoryNative,
-  MatrixClient,
+  ZionClient,
   memoryConfiguration,
   memoryToolNames,
   sessionExtensions,
@@ -1525,8 +1525,7 @@ async function native(args) {
     extensions = await sessionExtensions();
     memoryConfigured = managed ? null : await memoryConfiguration("claude", { extensions });
     // A reserved name leaves the session without memory, like any other fault.
-    if (memoryConfigured?.server === "cowboy") memoryConfigured = null;
-    memory = managed ? null : await MatrixClient.open(memoryConfigured, descriptor);
+    memory = managed ? null : await ZionClient.open(memoryConfigured, descriptor);
     if (memory) {
       const nativeCall = tools.nativeCall.bind(tools);
       tools.nativeCall = async (tool, input, call) => {
@@ -1628,7 +1627,7 @@ async function native(args) {
     const mcpEntries = await sessionMcpServers(mcp.entries, {
       extensions,
       managed,
-      memory: memory?.tools ? memoryConfigured.server : undefined,
+      memory: memory?.tools === true,
       controlPlaneName: "matrix",
       probe: (argv) => {
         tools.connection.assertAgentCli(argv[0]);

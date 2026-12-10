@@ -59,6 +59,8 @@ pub struct Request {
     pub output: OutputFormat,
     #[serde(default)]
     pub labels: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing: Option<review::RoutingPaths>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -233,8 +235,25 @@ pub fn relative_file(value: &str) -> bool {
             .all(|part| !matches!(part, "" | "." | ".."))
 }
 
+pub const MAX_LABELS: usize = 14; // Eight existing labels plus six routing labels.
+
 pub fn valid_labels(labels: &BTreeMap<String, String>) -> bool {
-    labels.len() <= 8
+    labels.len() <= MAX_LABELS
+        && labels
+            .keys()
+            .filter(|key| {
+                !matches!(
+                    key.as_str(),
+                    "review_class"
+                        | "route_role"
+                        | "review_category"
+                        | "route_traits"
+                        | "escalated_from"
+                        | "escalation_trigger"
+                )
+            })
+            .count()
+            <= 8
         && labels.iter().all(|(key, value)| {
             valid_id(key)
                 && key.len() <= 32
@@ -280,7 +299,11 @@ impl Request {
         {
             return Err(InputError::InvalidInstruction);
         }
-        if self.context.files.len() > 32
+        if self
+            .routing
+            .as_ref()
+            .is_some_and(|routing| !review::valid_paths(&routing.paths))
+            || self.context.files.len() > 32
             || self
                 .context
                 .root
@@ -302,7 +325,7 @@ impl Request {
         {
             return Err(InputError::InvalidConversation);
         }
-        if !valid_labels(&self.labels) {
+        if !valid_labels(&self.labels) || !review::valid_routing_labels(&self.labels) {
             return Err(InputError::InvalidLabels);
         }
         if !self.output.validate() {

@@ -180,6 +180,8 @@ pub struct DelegationSkillConfig {
     pub executors: Executors,
     pub explicit_only: Vec<Candidate>,
     pub keep_in_planner: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keep: Vec<String>,
     pub quota_min_remaining_percent: u8,
     pub default_max_parallel: u8,
     pub availability_fallback: String,
@@ -208,6 +210,7 @@ impl Default for DelegationSkillConfig {
                 ],
             },
             explicit_only: vec![c("codex", "astra", "*"), c("claude-code", "fable", "*")],
+            keep: vec![],
             keep_in_planner: strings(&[
                 "visual_ui_ux_design",
                 "product_and_scope_decisions",
@@ -278,6 +281,13 @@ impl ReviewSkillConfig {
     }
 }
 
+fn valid_preset_part(part: &str) -> bool {
+    (1..=64).contains(&part.len())
+        && part
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
 impl DelegationSkillConfig {
     fn valid(&self) -> bool {
         valid_candidates(&self.explicit_only, Purpose::Delegation, true)
@@ -288,6 +298,12 @@ impl DelegationSkillConfig {
             ]
             .into_iter()
             .all(|tier| valid_tier(tier, Purpose::Delegation, &self.explicit_only))
+            && unique(&self.keep, 12)
+            && self.keep.iter().all(|s| {
+                s.split_once('/').is_some_and(|(provider, preset)| {
+                    valid_preset_part(provider) && valid_preset_part(preset)
+                })
+            })
             && valid_slugs(&self.keep_in_planner)
             && self.quota_min_remaining_percent <= 100
             && (1..=12).contains(&self.default_max_parallel)
@@ -574,6 +590,21 @@ pub(super) mod tests {
             revision: i64::MAX,
             values: writable_defaults(),
         }
+    }
+
+    #[test]
+    fn delegation_keep_is_bounded_unique_and_backwards_compatible() {
+        let mut config: DelegationSkillConfig =
+            serde_json::from_value(defaults()["delegation"].clone()).unwrap();
+        assert!(config.keep.is_empty());
+        config.keep = vec!["codex/sol-6-2-max".into()];
+        assert!(config.valid());
+        config.keep.push(config.keep[0].clone());
+        assert!(!config.valid());
+        config.keep = vec!["missing-slash".into()];
+        assert!(!config.valid());
+        config.keep = (0..13).map(|i| format!("codex/preset-{i}")).collect();
+        assert!(!config.valid());
     }
 
     #[test]

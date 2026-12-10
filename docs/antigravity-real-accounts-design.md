@@ -765,7 +765,7 @@ independent layer.
 
 An Antigravity session gets what a Claude or Codex session on the same
 runtime gets: Matrix MCP (with managed calls), the folder's MCP bindings
-(Suger, ...) and Matrix memory (recall, learning and its tools). The worker,
+(Suger, ...) and Zion memory (recall, learning and its tools). The worker,
 not the confined proxy, runs and admits all of it (first review: call
 `call-a72162e8a6fca973f1a15f84`).
 

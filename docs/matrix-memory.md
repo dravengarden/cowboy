@@ -1,8 +1,7 @@
 # Zion Provider integration
 
-Source contract for standard Codex 3.3.2 and Claude 3.4.7, extended to every
-Agent and Machine by the [Machine relay](#every-machine-and-every-agent).
-Upstream native CLI, ACP and authentication versions are unchanged. Installation
+Zion is Matrix's optional long-term memory integration for every Agent and
+Machine, including through the [Machine relay](#every-machine-and-every-agent). Installation
 and native runtime acceptance are separate release receipts, not implied by
 this document.
 
@@ -10,10 +9,22 @@ this document.
 For offline native conformance, Matrix pins its public source in the flake lock.
 Run `nix develop -c just zion-native-conformance <native-root> <new-receipt>`
 with the packaged native artifacts; an explicit source path can precede those
-two arguments to test another checkout. The pinned public release is Rust;
-the current native conformance fixture still expects the historical Python
-service layout. A Rust fixture adapter is required before a full native
-conformance receipt can be produced using the default source.
+two arguments to test another checkout. The recipe builds that exact source
+with `nix build .#zion` before entering the loopback-only namespace, initializes
+a disposable instance using the Rust binary, and exercises its HTTP API with
+scripted model responses and explicit session descriptors. The optional native
+worker fixture accepts `zion_source` in its input JSON and builds it before
+isolation too.
+
+For the native-root fixture, extract the Linux x86_64 runtime archives built by
+`just agent-plugin-runtime-build codex <base>` and
+`just agent-plugin-runtime-build claude-code <base>` into `codex`, `codex-adapter`,
+`claude` and `claude-adapter` subdirectories (native CLI and adapter archive,
+respectively). Verify the bytes against their `runtime-artifacts.json` bindings.
+Place each adapter's separately packaged `node` component at `runtime/node`
+under its adapter root, preserving the executable bit and digest. Both probes
+and turns then use the packaged entrypoints and Node runtime, not the shell's
+build-tool version of Node.
 
 ## Reliability contract
 
@@ -35,7 +46,7 @@ stall the session.
 
 ## Every Machine and every Agent
 
-The `zion` Plugin (legacy `matrix` is also supported) is the opt-in on the Machine that runs the Provider. A
+The `zion` Plugin is the opt-in on the Machine that runs the Provider. A
 Machine with a local binding (below) talks to Zion directly. Any other Machine
 serves a loopback endpoint with Zion's own routes, named with a per-session
 token in the session descriptor. The Machine sends each request over its
@@ -55,45 +66,45 @@ the Provider's grant.
 |---|---|---|
 | Claude | Plugin adapter | `claude` |
 | Codex | Plugin adapter | `codex` |
+| Antigravity | Plugin adapter / worker relay | `antigravity` |
 | Grok | ACP worker | `grok` |
 | DeepSeek Harness | ACP worker | `deepseek-harness` |
 | Claude DeepSeek | ACP worker | `claude-deepseek` |
 | Codex DeepSeek | ACP worker | `codex-deepseek` |
 
-The ACP worker declares Zion through ACP `mcpServers` (Grok defers these tools
+Antigravity uses Zion through the worker bridge for split execution and its
+Machine relay for colocated execution. The ACP worker declares Zion through ACP `mcpServers` (Grok defers these tools
 behind `search_tool`, so its recall says how to reach them), prepends recall to the
 prompt, and observes the session's own updates. Each client has its own
 credential and private provider scope and shares user, project and machine
 scopes with the others. Its home binding is
-`$XDG_CONFIG_HOME/cowboy/memory/zion/<client>.json` on the home Machine, with the legacy `memory/matrix/<client>.json` path still accepted.
+`$XDG_CONFIG_HOME/cowboy/memory/zion/<client>.json` on the home Machine.
 
 The relay requires Machine protocol 41 on the runtime and home Machines. Sessions
 started before their Machine's upgrade keep their previous behavior.
 
 ## Bindings
 
-Zion is the first-party `zion` memory-backend Plugin (legacy ID `matrix`) (Codex 3.4.7 and
-Claude 3.19.36 onward, see [session extension Plugins](session-extension-plugins.md)).
+Zion is the first-party `zion` memory-backend Plugin with protocol
+`zion_http_v1` (see [session extension Plugins](session-extension-plugins.md)).
 Installing it on the Machine that runs the Provider and enabling Memory in the
 session's Tools settings is the opt-in. The Machine passes a private
 session-extension descriptor; the Provider then reads the private binding at
-`$XDG_CONFIG_HOME/cowboy/memory/zion/codex.json` or `claude.json`, falling back to the legacy `memory/matrix/` directory, and for
-compatibility the host user's `.config/matrix/<provider>.json`. With a
-descriptor, the Memory tools and Automatic recall switches decide whether the
-MCP tools are exposed and whether context is recalled before each turn.
-Without one (a Machine older than session extensions) the host enrollment
-applies with both on. Every file must be a private regular file owned by that
-runtime user; controlled launchers can select `COWBOY_MATRIX_CONFIG` for the
-legacy path. This is memory enrollment, never a Provider authentication
-projection. Isolated variants never load these files.
+`$XDG_CONFIG_HOME/cowboy/memory/zion/<client>.json` (the default configuration
+home is `~/.config`). The Memory tools and Automatic recall switches decide
+whether MCP tools are exposed and context is recalled before each turn.
+Without a valid descriptor naming Zion, the session has no Zion memory.
+Every binding file must be a private regular file owned by the runtime user,
+mode 0600. This is memory enrollment, never a Provider authentication projection.
+Isolated variants never load another Provider's binding.
 
 ```json
 {
   "schema": 1,
   "provider": "codex",
   "endpoint": "http://127.0.0.1:7331",
-  "token": "PROVISION_A_PRIVATE_MATRIX_CLIENT_TOKEN",
-  "state_dir": "$OVH_HOME/.local/state/matrix-delivery",
+  "token": "PROVISION_A_PRIVATE_ZION_CLIENT_TOKEN",
+  "state_dir": "$OVH_HOME/.local/state/zion-delivery",
   "projects": [
     {"workspace": "cowboy", "machine": "hawk", "project": "cowboy"},
     {"workspace": "cowboy", "machine": "falcon", "project": "cowboy"},
@@ -115,7 +126,7 @@ MCP and recalls bounded memory before each turn. It captures public completed
 messages, command results and file changes. Its existing execution bridge still
 owns every remote filesystem/process operation.
 
-Claude's remote Mods facade allows only the seven exact Zion MCP tools
+Claude's remote Mods facade allows only the four exact Zion MCP tools
 alongside existing target tools. Its input bridge retrieves fresh context before
 each user turn, including after compaction; native cached project instructions
 are not used for dynamic recall. Zion calls run on OVH;
@@ -139,27 +150,50 @@ correction/forgetting, resume/compaction, outage delivery, scope isolation and
 the existing packaged execution gates. A synthetic extraction or client test
 alone does not establish native acceptance or improvement over built-in memory.
 
-Zion 0.3.0 retains the original `memory_search`, `memory_get`, `memory_put`
-and `memory_forget` tools, adding `memory_read`, `memory_execute` and
-`memory_receipt`. `memory_execute` accepts permissive TS or JS, compiles inside
-the service and runs a fresh contained V8 instance. The model-facing SDK remains
-strictly typed and runtime inputs remain validated. It can compose scoped reads,
-staged atomic writes and lazy shell processing in one call. Shell runs against
-private scratch files on the Zion host; target project commands continue to
-use Matrix's execution tools. The direct query path avoids sandbox startup.
+The MCP server name is `zion`; the only memory tools are `memory_search`,
+`memory_get`, `memory_put` and `memory_forget`. Native tool names are qualified
+as `mcp__zion__<tool>`. Requests go to `/mcp` and use `X-Zion-Binding`,
+including when the home Machine supplies the authoritative binding. Zion
+returns typed short memory IDs (`mem-xxxxxxxx`) and resource URIs under
+`zion://`; Matrix treats these as backend-owned identifiers. Follow resource
+links with `resources/read`. Zion's own environment uses `ZION_*`, including
+`ZION_SESSION_BINDING`; Matrix's private session-extension descriptor remains
+`COWBOY_SESSION_EXTENSIONS`.
 
-Codex discovers the new MCP tools dynamically. Claude 3.4.7 allows the three
-additional exact names; arbitrary Zion-prefixed names remain refused.
-Existing workers retain their signed generation, so the new Claude routing
-applies to new sessions. The old Python read-only code path remains compatible.
-Zion's draft protocol support retains older native-client negotiation.
-Both packaged native clients and Remote execution passed the
-[CodeAct acceptance](releases/matrix-codeact-2026-10-05.md).
+## Upgrading to Zion-only memory
 
-The independently versioned [Zion performance contract][matrix-performance]
-and [CodeAct contract][matrix-codeact] own the draft pin, SDK, sandbox limits,
-private metrics, benchmark method and weekly feedback review. Zion product
-activation is separate from Matrix Controller and Machine activation.
+The former memory Plugin ID `matrix` is retired. Before upgrading the
+Controller, Machines and Provider generations:
 
-[matrix-performance]: https://github.com/dravengarden/matrix/blob/main/docs/performance.md
-[matrix-codeact]: https://github.com/dravengarden/matrix/blob/main/docs/codeact-runtime.md
+- Uninstall the old memory Plugin through the signed Plugin lifecycle.
+  Retained signed packages remain readable for inventory and retirement,
+  including after the upgrade, but cannot be installed or enrolled anew.
+  Replace its desired entries in
+  `machine-plugins.json` (or the host's equivalent declaration) with the
+  released `zion` Plugin. Remove old memory Plugin Catalog entries through
+  the normal publication/retirement workflow; no live state files are edited
+  by this source change.
+- Move each old `$XDG_CONFIG_HOME/cowboy/memory/matrix/*.json` binding to
+  `$XDG_CONFIG_HOME/cowboy/memory/zion/`. For a still older standalone
+  `~/.config/matrix/<provider>.json` enrollment, move it to the same canonical
+  Zion binding directory. Preserve owner, mode 0600, credentials, project
+  mappings and the referenced delivery state directory. Resolve any existing
+  destination conflicts explicitly rather than replacing an enrollment.
+- Remove standalone/native MCP configurations that mounted the old memory
+  server and obsolete environment overrides; Matrix no longer uses them.
+  Do not remove the separate Matrix control-plane MCP server.
+- Deploy the compatible Zion release, including its storage/ID migration,
+  alongside the new Matrix sources and signed Provider/Plugin generations.
+  Reload sessions to pick up the new generation; an existing process is
+  not retrofitted. A retained Zion session mounted on the Machine-private
+  `/mcp/direct` URL continues to work across Machine restarts; the relay and
+  descriptor readers normalize it to `/mcp`, never a retired Zion route.
+  The Controller and Web must upgrade together: Tools
+  documents now use only `memory`, and a transactional startup migration
+  renames stored switches and rebinds matching calls-per-turn limits without
+  changing their values.
+
+The pinned Zion source in Matrix's flake remains the current public commit
+until the independent Zion release lands. Historical release receipts and
+experiment telemetry describe the versions that produced them, not additional
+supported backend surfaces.

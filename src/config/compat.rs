@@ -1,6 +1,6 @@
 //! Transition wiring only. Callers name both control-plane variables
-//! explicitly: never translate an entire environment (Zion and its legacy
-//! Matrix memory bindings have an independent namespace).
+//! explicitly: never translate an entire environment (Zion memory has an
+//! independent namespace).
 
 use std::ffi::OsString;
 use std::path::PathBuf;

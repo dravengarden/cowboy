@@ -1947,7 +1947,7 @@ def main():
         client.close(); client = None
         native_requests = len(api.requests)
         title_requests = len(api.title_requests)
-        memory.accept(api.requests)
+        checks.extend(memory.accept(api.requests))
         api.close()
 
         # Drive the actual bundled ACP adapter, not just its private CLI shim.
@@ -2060,7 +2060,6 @@ def main():
             finally:
                 failed.close()
             checks.append(label + "_denies_without_native_fallback")
-        checks.extend(memory.accept(api.requests))
         receipt = {
             "schema": "cowboy.claude-execution-worker-conformance/v1", "accepted": False, "checks": checks,
             "scope": "full" if selected == set(PHASES) else "incremental", "phases": sorted(selected),

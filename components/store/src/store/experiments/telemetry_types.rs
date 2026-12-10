@@ -197,6 +197,7 @@ pub const fn inner_call_bucket(count: usize) -> &'static str {
 #[must_use]
 pub fn normalize_inner_op(raw: &str) -> &'static str {
     match raw {
+        "models.resolve" => "models.resolve",
         "none" | "" => "none",
         "calls.result" => "calls.result",
         "calls.start" => "calls.start",

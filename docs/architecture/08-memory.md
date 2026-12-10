@@ -8,7 +8,7 @@ and checkpointing. It is a separate product and filesystem instance repository,
 not a Matrix database table or Controller endpoint. Native agents still own
 their conversation history, compaction, authentication and execution.
 
-Memory is available to every Agent on every Machine that has the `zion` (or legacy `matrix`)
+Memory is available to every Agent on every Machine that has the `zion`
 Plugin active, and it is never required: see [the reliability
 contract](../matrix-memory.md#reliability-contract). The standard Codex and
 Claude signed adapters disable native automatic memory, recall bounded
@@ -18,7 +18,8 @@ rewrite native memory databases. Existing sessions retain their recorded Plugin
 generation; publication cannot retrofit a running process. Grok, DeepSeek
 Harness and the Claude and Codex DeepSeek variants have no such adapter, so the
 ACP worker provides the same behavior for them and leaves their native memory
-as it is.
+as it is. Antigravity uses the same Zion client through its worker bridge or
+colocated Machine relay.
 
 A Machine with a local Zion binding talks to it directly. Every other Machine
 reaches the home Machine through its authenticated Matrix connection, so memory
@@ -40,5 +41,5 @@ an unavailable marker, with no stale cache or native-memory fallback.
 Completed observations remain in a private bounded outbox during outages.
 
 See [configuration and acceptance](../matrix-memory.md) and the independent
-[legacy Matrix repository](https://github.com/dravengarden/matrix). The `matrix-ovh`
+[Zion repository](https://github.com/dravengarden/zion). The Zion home
 instance owns its access configuration, memory journal and Git checkpoints.

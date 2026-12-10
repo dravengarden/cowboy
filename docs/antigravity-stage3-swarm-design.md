@@ -145,7 +145,7 @@ Therefore, Stage 3 maps all three native `workspace` modes cleanly onto existing
        - A `depth == 1` worker may fork **ONLY itself (`<self>`) or an owned helper (`spawned_by_id == self.member_id`)** — NEVER `"coordinator"` and NEVER an unrelated peer (`fork_source_forbidden`).
      - **Content Redaction**:
        - Reads the source session's durable `events` up to its latest completed turn sequence (`forked_before_seq`), projecting user messages, assistant text answers, and compact tool-call headers up to a hard cap of **`48 KiB`** UTF-8 (most recent completed turns prioritized, oldest truncated with an explicit marker).
-       - When the target worker has `enable_mcp_tools == false`, strips all MCP and Matrix memory tool-result payloads (omitting external MCP/memory data from the snapshot).
+       - When the target worker has `enable_mcp_tools == false`, strips all MCP and Zion memory tool-result payloads (omitting external MCP/memory data from the snapshot).
        - Strips any `[Swarm]` board digest blocks belonging to channels not in the target worker's visible `channels_json`.
      - Persists `forked_from_participant_id`, `forked_from_session_id`, `forked_before_seq`, `fork_mode = 'transcript_snapshot'` on `swarm_members`, injects the fenced `<forked_context>` block into Turn 1 ahead of `brief`, and returns `fork_mode: "transcript_snapshot"` in the `add` response.
 
@@ -312,13 +312,13 @@ Never rely on optional Matrix MCP to tell a Swarm worker its role or restriction
    - `cowboy-acp-worker` validates and embeds `"swarm_policy"` into the 0600 execution `descriptor`.
    - **Read-only Rust Gate**: When `swarm_policy.enable_write_tools == false`, `src/worker_execution.rs` enforces the exact same `read_only_gate::check_read_only_unit_request` as Stage 2 (refusing all mutating `fs/*`, `process/write`, and arbitrary `process/start`, while permitting `SearchFiles` `rg` and the exact readiness probe).
    - **Extension Broker Allowlist (`src/worker_execution/extension_broker.rs` + `read_only_gate.rs`)**:
-     - Always connects the `cowboy` MCP server for Swarm workers (required for board communication even when `enable_mcp_tools == false`; `agent_mcp.rs` `resources/list` / `resources/read` serves only the static `cowboy://sdk/v1` SDK doc with zero cross-session state), while skipping folder/user MCP bindings and Matrix memory when `enable_mcp_tools == false`.
+     - Always connects the `cowboy` MCP server for Swarm workers (required for board communication even when `enable_mcp_tools == false`; `agent_mcp.rs` `resources/list` / `resources/read` serves only the static `cowboy://sdk/v1` SDK doc with zero cross-session state), while skipping folder/user MCP bindings and Zion memory when `enable_mcp_tools == false`.
      - On Controller, `mcp_bindings/defaults.rs` (`defaults::apply` and `defaults::execution_machine`) AND `execution/sessions.rs:495` (`skip_mcp_defaults`) skip folder MCP defaults whenever **`meta.swarm_member_id.is_some()`** AND `!meta.swarm_policy.as_ref().map(|p| p.enable_mcp_tools).unwrap_or(false)` (fail-closed if policy missing; never affects Coordinators!).
      - Enforces `is_swarm_worker_allowed_extension_tool(depth, server, original_tool, arguments, is_memory)` on BOTH `list()` and `call_guarded()`:
        - `server == "cowboy"`: allows ONLY `matrix_status`, `matrix_read`, `matrix_receipt`, and `matrix_execute` **iff** `arguments["action"]` is a string in the static allowlist:
          - `depth == 1`: `swarm.post`, `swarm.read`, `swarm.status`, `swarm.models`, `swarm.add`, `swarm.kill`, `swarm.model`, `swarm.claim`, `swarm.complete_task`
          - `depth == 2`: `swarm.post`, `swarm.read`, `swarm.status`, `swarm.models`, `swarm.claim`, `swarm.complete_task`
-       - `server == "matrix"` / memory: read-only (`memory_search`, `memory_get`, `memory_read`) only when `enable_mcp_tools == true`.
+       - `server == "zion"` / memory: read-only (`memory_search`, `memory_get`) only when `enable_mcp_tools == true`.
        - User/folder MCP servers: allowed only when `enable_mcp_tools == true`.
        - Strips `backgroundCommands`, `orchestratorAccepted`, `durableSubagents`, `subagentWorktrees`, and `experimental` flags from `list()` capabilities on Swarm workers.
 

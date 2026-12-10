@@ -16,7 +16,7 @@ import { open, readdir } from "node:fs/promises";
 import { userInfo } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { callGuidance, MatrixClient, sessionExtensions } from "@cowboy/memory-client";
+import { callGuidance, ZionClient, sessionExtensions } from "@cowboy/memory-client";
 import { prepareMcpBindings } from "../../mcp-bindings.mjs";
 import { validDirectNativeMcpServer } from "./direct-native-policy.mjs";
 import { memoryRelay } from "./direct-native-memory-mcp.mjs";
@@ -359,7 +359,7 @@ function outboxKey(path) {
 async function nativeMemory(memory, relay, { home, cwd, extensionsPath, disableRecall = false }) {
   const enableRecall = !disableRecall && memory?.enable_recall === true;
   if (!relay || !(enableRecall || memory.observe)) return null;
-  return await MatrixClient.open(
+  return await ZionClient.open(
     {
       provider: "antigravity",
       relay: true,
@@ -432,14 +432,8 @@ export async function prepareNativeExtensions({
   }
   let guidance = "";
   const relay = memoryRelay(extensions?.memory);
-  const legacyMemory =
-    relay?.server === "matrix" && extensions.memory.enable_tools === true && relay.tools.length > 0;
   const controlPlane =
-    (environment.MATRIX_CALL_CONTEXT ?? environment.COWBOY_CALL_CONTEXT)
-      ? legacyMemory
-        ? "cowboy"
-        : "matrix"
-      : undefined;
+    (environment.MATRIX_CALL_CONTEXT ?? environment.COWBOY_CALL_CONTEXT) ? "matrix" : undefined;
   if (controlPlane) {
     servers.push({
       name: controlPlane,
@@ -480,8 +474,8 @@ export async function prepareNativeExtensions({
       env: [{ name: "COWBOY_SESSION_EXTENSIONS", value: extensionsPath }],
     });
   }
-  // Cowboy and Matrix names are intrinsically admitted. Other names
-  // (including a different installed memory backend) must appear in the hook.
+  // Core Matrix and Zion names are intrinsically admitted. Other names
+  // must appear in the hook.
   const deduped = [...new Map(servers.map((server) => [server.name, server])).values()];
   return { servers: deduped, memory, guidance, controlPlane };
 }

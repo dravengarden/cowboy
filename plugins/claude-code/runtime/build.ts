@@ -14,6 +14,7 @@ import {
 } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createClaudeBuildScratch } from "./build-scratch.ts";
 
 const root = dirname(fileURLToPath(import.meta.url));
 // One arena and a one-second dirty decay: on OVH (Node 24, a transcript-like
@@ -39,8 +40,16 @@ if (
 await mkdir(join(repository, "dist"), { recursive: true });
 const stage = await mkdtemp(join(repository, "dist", "claude-runtime-"));
 const { cacheRoot, env: environment, npmCi } = await resolveBuildContext(repository, stage);
+// The upstream tests make standalone projects under os.tmpdir(). A temp
+// directory inside Matrix's Git worktree gives those projects unintended
+// worktree membership: the native SDK's default listSessions includes other
+// worktrees' sessions. Use private host scratch, as in the Codex builder, so
+// only the repositories explicitly created by the tests affect discovery.
+let temporary: string | undefined;
 let complete = false;
 try {
+  temporary = await createClaudeBuildScratch(repository);
+  for (const key of ["TMPDIR", "TMP", "TEMP"]) environment[key] = temporary;
   const sourceRoot = `${stage}/source`;
   const adapter = JSON.parse(
     await output_of(process.execPath, [
@@ -127,7 +136,7 @@ try {
       await writeFile(
         `${destination}/app/${filename}`,
         (await readFile(`${root}/${source}`, "utf8"))
-          .replaceAll('"@cowboy/memory-client"', '"./matrix-client.mjs"')
+          .replaceAll('"@cowboy/memory-client"', '"./zion-client.mjs"')
           .replaceAll(
             '"../../../components/provider-runtime/mcp-bindings.mjs"',
             '"./mcp-bindings.mjs"',
@@ -149,9 +158,9 @@ try {
     }
     await copyFile(
       `${repository}/components/memory-client/index.mjs`,
-      `${destination}/app/matrix-client.mjs`,
+      `${destination}/app/zion-client.mjs`,
     );
-    digests["matrix-client.mjs"] = await sha256(`${destination}/app/matrix-client.mjs`);
+    digests["zion-client.mjs"] = await sha256(`${destination}/app/zion-client.mjs`);
     await copyFile(
       `${repository}/components/provider-runtime/mcp-bindings.mjs`,
       `${destination}/app/mcp-bindings.mjs`,
@@ -308,12 +317,16 @@ try {
   await writeFile(matrixPath, JSON.stringify(matrix, null, 2) + "\n");
   complete = true;
 } finally {
-  if (!complete) {
-    await rm(matrixPath).catch((error) => {
-      if (!((error as { code?: string }).code === "ENOENT")) throw error;
-    });
+  try {
+    if (!complete) {
+      await rm(matrixPath).catch((error) => {
+        if (!((error as { code?: string }).code === "ENOENT")) throw error;
+      });
+    }
+    await rm(stage, { recursive: true });
+  } finally {
+    if (temporary) await rm(temporary, { recursive: true, force: true });
   }
-  await rm(stage, { recursive: true });
 }
 
 async function run(command: string, args: string[], cwd = repository) {

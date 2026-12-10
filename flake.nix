@@ -32,7 +32,7 @@
 
   # Public Zion source for offline native conformance; no transitive flake inputs.
   inputs.zion = {
-    url = "github:dravengarden/zion/3865312b96b5701ecdf9e4bccbda6d2326fe636e";
+    url = "github:dravengarden/zion/5d7210fb773b8ad2b3897c320611d7daadbbf4c6";
     flake = false;
   };
 
@@ -192,6 +192,9 @@
         # Served by the Controller as the on-demand `models` help topic.
         ./models/summary.md
         ./models/routing.json
+        # Embedded by the Controller model catalogue and agent cards.
+        ./models/models.json
+        ./models/agents
       ] ++ codeact-runtime-files ++ server-subcrate-files;
       # Cargo loads every workspace member manifest and checks its targets, so
       # slices that never build the Controller server carry only its entry files.
@@ -661,7 +664,7 @@
         pname = "cowboy";
         version = "0.1.0";
         src = cowboy-src;
-        hash = "sha256-PfIHuXKuZJUEhYHepJR9NwWo39Rxz0VV7cBzmg8qxBk=";
+        hash = "sha256-RklomAGfJptKVqjsz1sK3E6DyjOJi/Qdoq6r97McvxM=";
         preBuild = staticCratesVendorPatch + ''
           export PATH="${cardeaVendorGit}/bin:$PATH"
         '';

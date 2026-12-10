@@ -1,19 +1,19 @@
 {
   "schema_version": 1,
   "id": "deepseek-harness",
-  "version": "1.0.108",
-  "component_release": "3.218.0",
+  "version": "1.0.109",
+  "component_release": "3.219.0",
   "publisher": "cowboy-first-party",
   "kind": "agent_provider",
   "entrypoint": "provider.json",
   "components": [
     {
       "id": "cowboy.plugin-contract",
-      "version": "1.14.0"
+      "version": "1.15.0"
     },
     {
       "id": "cowboy.plugin-sdk",
-      "version": "1.24.0"
+      "version": "1.25.1"
     },
     {
       "id": "cowboy.plugin-api",
@@ -29,7 +29,7 @@
     },
     {
       "id": "cowboy.provider-runtime",
-      "version": "1.3.85"
+      "version": "1.3.86"
     }
   ]
 }

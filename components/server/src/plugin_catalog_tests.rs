@@ -26,6 +26,47 @@ use std::sync::Arc;
 mod leases;
 mod watch_lifetime;
 
+#[test]
+fn catalog_inspects_historical_signed_matrix_memory_release() {
+    let root = tempfile::tempdir().unwrap();
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugin-sdk/testdata/retired-matrix");
+    let catalog_root = root.path().join("catalog");
+    let trust_root = catalog_root.join("trusted-publishers");
+    fs::create_dir_all(&trust_root).unwrap();
+    for name in ["matrix.cowboy-plugin", "matrix.release.json"] {
+        fs::copy(fixture.join(name), catalog_root.join(name)).unwrap();
+    }
+    fs::copy(
+        fixture.join("publisher.pub"),
+        trust_root.join("fixture-memory.pub"),
+    )
+    .unwrap();
+    let release: PluginRelease =
+        serde_json::from_slice(&fs::read(fixture.join("matrix.release.json")).unwrap()).unwrap();
+    let catalog = PluginCatalog::inspect(root.path(), Some(catalog_root)).unwrap();
+    let entry = catalog
+        .entries()
+        .into_iter()
+        .find(|entry| entry.plugin_id == "matrix")
+        .unwrap();
+    assert_eq!(entry.plugin_kind, PluginKind::MemoryBackend);
+    assert_eq!(
+        entry.artifact_digest.as_deref(),
+        Some(release.artifact_digest.as_str())
+    );
+    // Exact signed resolution still works for uninstall and retention.
+    let verified = catalog
+        .resolve_verified_exact("matrix", &release.plugin_version, &release.artifact_digest)
+        .unwrap();
+    let (package, _) = desired_plugin_compatibility(verified.desired()).unwrap();
+    let error = package
+        .validate_memory_backend_for_use()
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("use Zion instead"), "{error}");
+}
+
 fn unlock_tree(path: &Path) {
     let Ok(metadata) = fs::symlink_metadata(path) else {
         return;

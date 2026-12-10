@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Weak};
 use std::time::Duration;
 
-use anyhow::{Context as _, Result, bail, ensure};
+use anyhow::{Context as _, Result, ensure};
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, State};
@@ -70,7 +70,7 @@ impl Default for DiscoveryScope {
         Self {
             home_instance_id: "default".to_owned(),
             serving_version_digest: "default".to_owned(),
-            surface_id: "legacy_hybrid".to_owned(),
+            surface_id: "direct_v2".to_owned(),
             capability_scope_digest: "default".to_owned(),
         }
     }
@@ -96,9 +96,7 @@ fn discovery_key_scoped(path: &str, scope: &DiscoveryScope, message: &Value) -> 
     let is_default_scope = scope.home_instance_id == "default"
         && scope.serving_version_digest == "default"
         && scope.capability_scope_digest == "default";
-    if is_default_scope && path == "/mcp" && scope.surface_id == "legacy_hybrid" {
-        Some(base)
-    } else if is_default_scope {
+    if is_default_scope {
         Some(format!("{path}:{}:{base}", scope.surface_id))
     } else {
         Some(format!(
@@ -108,13 +106,6 @@ fn discovery_key_scoped(path: &str, scope: &DiscoveryScope, message: &Value) -> 
             scope.surface_id,
             scope.capability_scope_digest
         ))
-    }
-}
-
-fn surface_from_path(path: &str) -> &'static str {
-    match path {
-        "/mcp" | "/mcp/direct" => "direct_v2",
-        _ => "legacy_hybrid",
     }
 }
 
@@ -142,11 +133,7 @@ impl McpDiscovery {
     }
 
     fn learn(&mut self, path: &str, request: &Value, reply: &str) -> bool {
-        let scope = DiscoveryScope {
-            surface_id: surface_from_path(path).to_owned(),
-            ..DiscoveryScope::default()
-        };
-        self.learn_scoped(path, &scope, request, reply)
+        path == "/mcp" && self.learn_scoped(path, &DiscoveryScope::default(), request, reply)
     }
 
     /// Stand in for an unavailable backend during client startup.
@@ -172,7 +159,7 @@ impl McpDiscovery {
                 body: json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string(),
             });
         }
-        // Legacy `/mcp` refuses `server/discover` unless cached; clients then use `initialize`.
+        // Without cached discovery, let clients fall back to initialize.
         if method == "server/discover" {
             return Some(Response {
                 status: 400,
@@ -188,11 +175,10 @@ impl McpDiscovery {
     }
 
     fn answer(&self, path: &str, request: &Value) -> Option<Response> {
-        let scope = DiscoveryScope {
-            surface_id: surface_from_path(path).to_owned(),
-            ..DiscoveryScope::default()
-        };
-        self.answer_scoped(path, &scope, request)
+        if path != "/mcp" {
+            return None;
+        }
+        self.answer_scoped(path, &DiscoveryScope::default(), request)
     }
 
     /// Immediately evict all cached discovery entries (e.g., on capability
@@ -302,7 +288,7 @@ impl MemoryRelay {
         let listener = bind(persisted.port).await?;
         persisted.port = listener.local_addr()?.port();
         store(&record, &persisted)?;
-        let discovery_path = directory.join("memory-mcp-discovery.json");
+        let discovery_path = directory.join("zion-mcp-discovery.json");
         let discovery = std::fs::read(&discovery_path)
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
@@ -360,12 +346,10 @@ impl MemoryRelay {
         })
     }
 
-    /// Bind a session's authoritative memory MCP surface path (e.g., `/mcp/direct`)
-    /// so signed provider adapters posting to `/mcp` route and cache on the bound surface.
+    /// Normalize retained direct descriptors to Zion's only MCP path.
+    /// Keep the retired Blitz binding solely to refuse it, never to route it.
     pub fn register_session_mcp_path(&self, session: &str, mcp_path: Option<&str>) {
-        let bound = mcp_path
-            .filter(|path| matches!(*path, "/mcp" | "/mcp/direct" | "/mcp/blitz"))
-            .map(str::to_owned);
+        let bound = mcp_path.and_then(retained_mcp_path).map(str::to_owned);
         self.session_mcp_paths
             .lock()
             .insert(session.to_owned(), bound);
@@ -390,7 +374,7 @@ impl MemoryRelay {
                 doc.get("memory")?
                     .get("mcp_path")?
                     .as_str()
-                    .filter(|path| matches!(*path, "/mcp" | "/mcp/direct" | "/mcp/blitz"))
+                    .and_then(retained_mcp_path)
                     .map(str::to_owned)
             });
         if descriptor.exists() {
@@ -517,6 +501,15 @@ impl MemoryRelay {
     }
 }
 
+// Historical session descriptors may outlive their Provider generation.
+fn retained_mcp_path(path: &str) -> Option<&'static str> {
+    match path {
+        "/mcp" | "/mcp/direct" => Some("/mcp"),
+        "/mcp/blitz" => Some("/mcp/blitz"),
+        _ => None,
+    }
+}
+
 async fn serve(
     State(relay): State<Arc<MemoryRelay>>,
     method: Method,
@@ -540,10 +533,13 @@ async fn serve(
         return StatusCode::BAD_REQUEST.into_response();
     };
     let raw_path = uri.path();
-    let effective_path = if raw_path == "/mcp" {
+    // Retained native clients may still be mounted at the old private direct
+    // URL. Both spellings consult the session binding (including a retired
+    // Blitz binding, which is refused) and only /mcp leaves this Machine.
+    let effective_path = if matches!(raw_path, "/mcp" | "/mcp/direct") {
         relay
             .bound_mcp_path(&session)
-            .unwrap_or_else(|| raw_path.to_owned())
+            .unwrap_or_else(|| "/mcp".to_owned())
     } else {
         raw_path.to_owned()
     };
@@ -551,11 +547,7 @@ async fn serve(
         return (StatusCode::GONE, "retired_matrix_surface").into_response();
     }
     let request = Request {
-        path: if effective_path == "/mcp/direct" {
-            "/mcp".to_owned()
-        } else {
-            effective_path
-        },
+        path: effective_path,
         body: text,
         headers: MCP_HEADERS
             .iter()
@@ -646,28 +638,18 @@ fn home_binding(config: &Path, provider: &str) -> Result<HomeBinding> {
                 .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'),
         "invalid memory client"
     );
-    // One binding for both Plugin ids. A broken preferred binding is an
-    // outage, not permission to silently use a different credential.
-    for path in [
-        config.join(format!("cowboy/memory/zion/{name}.json")),
-        config.join(format!("cowboy/memory/matrix/{name}.json")),
-        config.join(format!("matrix/{name}.json")),
-    ] {
-        if let Some(bytes) = read_private(&path)? {
-            let binding: HomeBinding =
-                serde_json::from_slice(&bytes).context("parsing memory binding")?;
-            ensure!(
-                binding.schema == 1 && binding.provider == name,
-                "memory binding belongs to another client"
-            );
-            ensure!(
-                permitted_endpoint(&binding.endpoint),
-                "memory endpoint would expose its credential"
-            );
-            return Ok(binding);
-        }
-    }
-    bail!("no memory binding for {name}");
+    let path = config.join(format!("cowboy/memory/zion/{name}.json"));
+    let bytes = read_private(&path)?.with_context(|| format!("no memory binding for {name}"))?;
+    let binding: HomeBinding = serde_json::from_slice(&bytes).context("parsing memory binding")?;
+    ensure!(
+        binding.schema == 1 && binding.provider == name,
+        "memory binding belongs to another client"
+    );
+    ensure!(
+        permitted_endpoint(&binding.endpoint),
+        "memory endpoint would expose its credential"
+    );
+    Ok(binding)
 }
 
 /// HTTPS, or plain HTTP on this host only: the same rule as Provider clients.
@@ -792,17 +774,14 @@ fn backend_request(
     let client = HOME_CLIENT
         .as_ref()
         .map_err(|error| anyhow::anyhow!("{error}"))?;
-    // Both header names carry the authoritative binding, never a caller's
-    // claim. The same request works with a retained Matrix or a Zion server,
-    // with no retry of an observe or MCP mutation to negotiate the name.
+    // Only the home Machine sets Zion's authoritative binding header.
     let selected = selected.to_string();
     let mut outgoing = client
         .post(url)
         .timeout(deadline)
         .bearer_auth(&binding.token)
         .header(header::CONTENT_TYPE, "application/json")
-        .header("X-Zion-Binding", &selected)
-        .header("X-Matrix-Binding", &selected);
+        .header("X-Zion-Binding", &selected);
     for (name, value) in &request.headers {
         outgoing = outgoing.header(name, value);
     }
@@ -903,7 +882,7 @@ mod tests {
     }
 
     #[test]
-    fn memory_backend_requests_set_both_binding_headers_from_the_authoritative_identity() {
+    fn memory_backend_requests_set_only_zion_binding_from_the_authoritative_identity() {
         let home = binding(json!([{"workspace":"w","machine":"hawk","project":"p"}]));
         let session = identity(Some("w"), "hawk");
         for path in ["/v1/context", "/mcp"] {
@@ -919,7 +898,7 @@ mod tests {
             let headers = outgoing.headers();
             let selected = backend_binding(&session, "p".to_owned()).to_string();
             assert_eq!(headers["x-zion-binding"], selected);
-            assert_eq!(headers["x-matrix-binding"], selected);
+            assert!(!headers.contains_key("x-matrix-binding"));
             let body: Value =
                 serde_json::from_slice(outgoing.body().unwrap().as_bytes().unwrap()).unwrap();
             if path == "/v1/context" {
@@ -935,7 +914,7 @@ mod tests {
     }
 
     #[test]
-    fn memory_home_binding_prefers_zion_and_falls_back_only_when_absent() {
+    fn memory_home_binding_reads_only_zion() {
         let root = tempfile::tempdir().unwrap();
         let write = |directory: &str, endpoint: &str| {
             let directory = root.path().join(directory);
@@ -949,30 +928,27 @@ mod tests {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
             path
         };
-        let legacy = write("matrix", "https://legacy.example");
-        let matrix = write("cowboy/memory/matrix", "https://matrix.example");
-        let zion = write("cowboy/memory/zion", "https://zion.example");
+        write("matrix", "https://legacy.example");
+        write("cowboy/memory/matrix", "https://matrix.example");
         let resolve = || home_binding(root.path(), "codex");
+        assert!(resolve().is_err());
+        let zion = write("cowboy/memory/zion", "https://zion.example");
         assert_eq!(resolve().unwrap().endpoint, "https://zion.example");
-        // A bad canonical file does not fall through to either old binding.
+        // A bad canonical file disables memory.
         std::fs::set_permissions(&zion, std::fs::Permissions::from_mode(0o644)).unwrap();
         assert!(resolve().is_err());
         std::fs::remove_file(zion).unwrap();
-        assert_eq!(resolve().unwrap().endpoint, "https://matrix.example");
-        std::fs::remove_file(matrix).unwrap();
-        assert_eq!(resolve().unwrap().endpoint, "https://legacy.example");
+        assert!(resolve().is_err());
         // Other Providers, including isolated variants, never inherit Codex's binding.
         for provider in ["claude-code", "codex-deepseek", "claude-deepseek"] {
             assert!(home_binding(root.path(), provider).is_err());
         }
-        std::fs::remove_file(legacy).unwrap();
-        assert!(resolve().is_err());
     }
 
     #[test]
     fn claude_code_uses_its_backend_client_and_bindings_stay_private() {
         let root = tempfile::tempdir().unwrap();
-        let directory = root.path().join("cowboy/memory/matrix");
+        let directory = root.path().join("cowboy/memory/zion");
         std::fs::create_dir_all(&directory).unwrap();
         let path = directory.join("claude.json");
         let binding = |provider: &str, endpoint: &str| {
@@ -984,12 +960,12 @@ mod tests {
         // A copied credential or a plaintext remote endpoint is refused.
         for (provider, endpoint) in [
             ("codex", "http://127.0.0.1:1"),
-            ("claude", "http://matrix.example:7331"),
+            ("claude", "http://zion.example:7331"),
         ] {
             std::fs::write(&path, binding(provider, endpoint)).unwrap();
             assert!(home_binding(root.path(), "claude-code").is_err());
         }
-        std::fs::write(&path, binding("claude", "https://matrix.example")).unwrap();
+        std::fs::write(&path, binding("claude", "https://zion.example")).unwrap();
         assert!(home_binding(root.path(), "claude-code").is_ok());
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
         assert!(home_binding(root.path(), "claude-code").is_err());
@@ -1159,11 +1135,11 @@ mod tests {
             &json!({"method": "tools/list"}),
             r#"{"result":{"tools":[{"name":"memory_search"}]}}"#,
         );
-        relay.discovery.lock().learn(
+        assert!(!relay.discovery.lock().learn(
             "/mcp/blitz",
             &json!({"method": "tools/list"}),
             r#"{"result":{"tools":[{"name":"status"},{"name":"read"}]}}"#,
-        );
+        ));
         let blitz_req = Request {
             path: "/mcp/blitz".to_owned(),
             body: r#"{"id":7,"method":"tools/list"}"#.to_owned(),
@@ -1217,11 +1193,11 @@ mod tests {
             &json!({"method": "tools/list"}),
             r#"{"result":{"tools":[{"name":"memory_search"},{"name":"memory_get"}]}}"#,
         );
-        relay.discovery.lock().learn(
+        assert!(!relay.discovery.lock().learn(
             "/mcp/direct",
             &json!({"method": "tools/list"}),
             r#"{"result":{"tools":[{"name":"memory_search"},{"name":"memory_get"}]}}"#,
-        );
+        ));
         let direct_req = Request {
             path: "/mcp/direct".to_owned(),
             body: r#"{"id":11,"method":"tools/list"}"#.to_owned(),
@@ -1240,13 +1216,13 @@ mod tests {
         let scope_v1 = DiscoveryScope {
             home_instance_id: "inst-a".to_owned(),
             serving_version_digest: "sha256:aaa".to_owned(),
-            surface_id: "legacy_hybrid".to_owned(),
+            surface_id: "direct_v2".to_owned(),
             capability_scope_digest: "sha256:cap1".to_owned(),
         };
         let scope_v2 = DiscoveryScope {
             home_instance_id: "inst-a".to_owned(),
             serving_version_digest: "sha256:bbb".to_owned(),
-            surface_id: "legacy_hybrid".to_owned(),
+            surface_id: "direct_v2".to_owned(),
             capability_scope_digest: "sha256:cap1".to_owned(),
         };
         let req_msg = json!({"id": 12, "method": "tools/list"});
@@ -1279,30 +1255,53 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn bound_session_rewrites_generic_mcp_path_and_reloads_from_descriptor() {
+    #[test]
+    fn retained_direct_mcp_url_survives_machine_restart() {
         let root = tempfile::tempdir().unwrap();
-        let relay = MemoryRelay::start(root.path()).await.unwrap();
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let _uplink = relay.attach(tx);
+        let runtime = || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+        };
+        let before = runtime();
+        let (endpoint, token) = before.block_on(async {
+            let relay = MemoryRelay::start(root.path()).await.unwrap();
+            relay.register_session_mcp_path("sess-mem", Some("/mcp/direct"));
+            assert_eq!(relay.bound_mcp_path("sess-mem").as_deref(), Some("/mcp"));
+            (relay.endpoint.clone(), relay.token("sess-mem"))
+        });
+        // Dropping the runtime closes the old listener. The retained native
+        // bridge still has the old endpoint, token and /mcp/direct URL.
+        drop(before);
+        let sessions_dir = root.path().join("extensions/sessions");
+        std::fs::create_dir_all(&sessions_dir).unwrap();
+        for (session, path) in [("sess-mem", "/mcp/direct"), ("sess-blitz", "/mcp/blitz")] {
+            std::fs::write(
+                sessions_dir.join(format!("{session}.json")),
+                json!({"schema":1,"memory":{"protocol":"zion_http_v1","mcp_path":path}})
+                    .to_string(),
+            )
+            .unwrap();
+        }
 
-        // 1. Registered in-memory surface binding routes POST /mcp -> /mcp/direct.
-        relay.register_session_mcp_path("sess-mem", Some("/mcp/direct"));
-        let token_mem = relay.token("sess-mem");
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
-        let endpoint = relay.endpoint.clone();
-        let relay_reply = Arc::clone(&relay);
-        let responder = tokio::spawn(async move {
-            let mut seen_paths = Vec::new();
-            for _ in 0..2 {
-                if let Some(MachineEvent::MemoryRelayRequest {
-                    request_id,
-                    request,
-                    ..
-                }) = rx.recv().await
-                {
-                    seen_paths.push(request.path);
+        runtime().block_on(async {
+            let relay = MemoryRelay::start(root.path()).await.unwrap();
+            assert_eq!(relay.endpoint, endpoint);
+            assert_eq!(relay.token("sess-mem"), token);
+            assert!(relay.session_mcp_paths.lock().is_empty());
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let _uplink = relay.attach(tx);
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            let relay_reply = Arc::clone(&relay);
+            let responder = tokio::spawn(async move {
+                for _ in 0..2 {
+                    let Some(MachineEvent::MemoryRelayRequest {
+                        request_id, session_id, request,
+                    }) = rx.recv().await else { panic!("expected relay request") };
+                    assert_eq!(session_id, "sess-mem");
+                    assert_eq!(request.path, "/mcp");
                     relay_reply.reply(
                         &request_id,
                         Response {
@@ -1311,39 +1310,33 @@ mod tests {
                         },
                     );
                 }
+            });
+            for path in ["/mcp/direct", "/mcp"] {
+                let response = client
+                    .post(format!("{endpoint}{path}"))
+                    .bearer_auth(&token)
+                    .body(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), 200);
+                assert!(response.text().await.unwrap().contains("memory_search"));
             }
-            seen_paths
+            assert_eq!(relay.bound_mcp_path("sess-mem").as_deref(), Some("/mcp"));
+            // The private compatibility alias cannot bypass authentication or
+            // a retained retired-surface binding.
+            for (bearer, status) in [("invalid".to_owned(), 401), (relay.token("sess-blitz"), 410)] {
+                let response = client
+                    .post(format!("{endpoint}/mcp/direct"))
+                    .bearer_auth(bearer)
+                    .body("{}")
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), status);
+            }
+            responder.await.unwrap();
         });
-
-        let resp1 = client
-            .post(format!("{endpoint}/mcp"))
-            .bearer_auth(&token_mem)
-            .body(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(resp1.status(), 200);
-
-        // 2. Retained session without in-memory registration reloads mcp_path from disk descriptor.
-        let sessions_dir = root.path().join("extensions").join("sessions");
-        std::fs::create_dir_all(&sessions_dir).unwrap();
-        std::fs::write(
-            sessions_dir.join("sess-disk.json"),
-            r#"{"schema":1,"memory":{"mcp_path":"/mcp/direct","surface_id":"direct_v1"}}"#,
-        )
-        .unwrap();
-        let token_disk = relay.token("sess-disk");
-        let resp2 = client
-            .post(format!("{endpoint}/mcp"))
-            .bearer_auth(&token_disk)
-            .body(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(resp2.status(), 200);
-
-        let seen_paths = responder.await.unwrap();
-        assert_eq!(seen_paths, vec!["/mcp", "/mcp"]);
     }
 
     #[tokio::test]

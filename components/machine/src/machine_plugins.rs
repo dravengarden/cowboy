@@ -830,6 +830,7 @@ impl MachinePluginStore {
                 move || {
                     store.operations.ensure_legacy_allowed(&pid)?;
                     let (pkg, _, content) = store.verified_plugin_generation(&pid, &digest)?;
+                    pkg.validate_memory_backend_for_use()?;
                     if let Some(agent) = pkg.agent_provider()
                         && let Some(detail) = Self::account_sandbox_unavailable(agent)
                     {
@@ -5712,12 +5713,12 @@ mod tests {
                 .unwrap();
         for (id, kind, desired) in [
             (
-                "matrix",
+                "zion",
                 cowboy_plugin_sdk::PluginKind::MemoryBackend,
                 session_extension_release(
                     &publisher,
-                    include_str!("../../../plugins/matrix/plugin.json"),
-                    include_str!("../../../plugins/matrix/contract.json"),
+                    include_str!("../../../plugins/zion/plugin.json"),
+                    include_str!("../../../plugins/zion/contract.json"),
                 ),
             ),
             (
@@ -9161,17 +9162,17 @@ exit 0\n";
         store.install(&grok).await.unwrap();
         server.await.unwrap();
 
-        let matrix = session_extension_release(
+        let zion = session_extension_release(
             &publisher,
-            include_str!("../../../plugins/matrix/plugin.json"),
-            include_str!("../../../plugins/matrix/contract.json"),
+            include_str!("../../../plugins/zion/plugin.json"),
+            include_str!("../../../plugins/zion/contract.json"),
         );
-        store.install(&matrix).await.unwrap();
+        store.install(&zion).await.unwrap();
 
         let before = store.runtime_verifications.load(Ordering::Relaxed);
         let non_agent = store.inventory_non_agent().unwrap();
         assert_eq!(non_agent.len(), 1);
-        assert_eq!(non_agent[0].plugin_id, "matrix");
+        assert_eq!(non_agent[0].plugin_id, "zion");
         assert!(store.machine_browser_runtime().unwrap().is_none());
         assert_eq!(
             store.runtime_verifications.load(Ordering::Relaxed),
@@ -9204,12 +9205,12 @@ exit 0\n";
 
         // H7: deleting a non-Agent Plugin's plugin-inventory.json must fail
         // closed rather than silently hiding the broken slot.
-        let matrix_active = read_link_name(&store.plugin_root("matrix").join("active")).unwrap();
+        let zion_active = read_link_name(&store.plugin_root("zion").join("active")).unwrap();
         fs::remove_file(
             store
-                .plugin_root("matrix")
+                .plugin_root("zion")
                 .join("generations")
-                .join(&matrix_active)
+                .join(&zion_active)
                 .join("content/plugin-inventory.json"),
         )
         .unwrap();

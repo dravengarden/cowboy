@@ -181,8 +181,8 @@ fn is_control_execute(tool: &str) -> bool {
     matches!(tool, "matrix_execute" | "cowboy_execute")
 }
 
-fn is_memory_tool(server: &str, tool: &str, is_memory: bool) -> bool {
-    is_memory || server == "zion" || (server == "matrix" && tool.starts_with("memory_"))
+fn is_memory_tool(server: &str, is_memory: bool) -> bool {
+    is_memory || server == "zion"
 }
 
 /// Strict depth-1 child allowlist for extension tool calls (`channelKind == "subagent"`
@@ -193,7 +193,7 @@ pub(super) fn is_child_allowed_extension_tool(
     original_tool: &str,
     is_memory: bool,
 ) -> bool {
-    if is_memory_tool(server, original_tool, is_memory) {
+    if is_memory_tool(server, is_memory) {
         return matches!(original_tool, "memory_search" | "memory_get");
     }
     if is_control_server(server) {
@@ -214,7 +214,7 @@ pub(super) fn is_swarm_worker_allowed_list_tool(
     is_user_server: bool,
     allow_mcp: bool,
 ) -> bool {
-    if is_memory_tool(server, original_tool, is_memory) {
+    if is_memory_tool(server, is_memory) {
         return allow_mcp && matches!(original_tool, "memory_search" | "memory_get");
     }
     if is_user_server {
@@ -286,7 +286,7 @@ pub(super) fn is_workflow_agent_allowed_list_tool(
     is_user_server: bool,
     allow_mcp: bool,
 ) -> bool {
-    if is_memory_tool(server, original_tool, is_memory) {
+    if is_memory_tool(server, is_memory) {
         return allow_mcp && matches!(original_tool, "memory_search" | "memory_get");
     }
     if is_user_server {
@@ -410,40 +410,35 @@ mod tests {
             "cowboy_execute",
             false
         ));
-        for server in ["zion", "matrix"] {
-            assert!(is_child_allowed_extension_tool(
-                server,
-                "memory_search",
-                false
-            ));
-            assert!(!is_child_allowed_extension_tool(
-                server,
-                "memory_put",
-                false
-            ));
-        }
         assert!(is_child_allowed_extension_tool(
-            "matrix",
-            "memory_get",
-            true
+            "zion",
+            "memory_search",
+            false
+        ));
+        assert!(!is_child_allowed_extension_tool(
+            "zion",
+            "memory_put",
+            false
         ));
         assert!(!is_child_allowed_extension_tool(
             "matrix",
+            "memory_search",
+            false
+        ));
+        assert!(is_child_allowed_extension_tool("zion", "memory_get", true));
+        assert!(!is_child_allowed_extension_tool(
+            "zion",
             "memory_read",
             true
         ));
+        assert!(!is_child_allowed_extension_tool("zion", "memory_put", true));
         assert!(!is_child_allowed_extension_tool(
-            "matrix",
-            "memory_put",
-            true
-        ));
-        assert!(!is_child_allowed_extension_tool(
-            "matrix",
+            "zion",
             "memory_forget",
             true
         ));
         assert!(!is_child_allowed_extension_tool(
-            "matrix",
+            "zion",
             "memory_execute",
             true
         ));
@@ -474,7 +469,7 @@ mod tests {
                 assert!(!is_child_allowed_extension_tool(server, "unknown", false));
             }
         }
-        for server in ["matrix", "zion"] {
+        for server in ["zion", "custom_memory"] {
             assert!(is_child_allowed_extension_tool(
                 server,
                 "memory_search",
@@ -601,7 +596,7 @@ mod tests {
 
         // MCP gating: enable_mcp_tools=false blocks Matrix & user servers; true allows read-only Matrix & user servers.
         assert!(!is_swarm_worker_allowed_call(
-            "matrix",
+            "zion",
             "memory_search",
             true,
             false,
@@ -617,7 +612,7 @@ mod tests {
             &json!({}),
         ));
         assert!(is_swarm_worker_allowed_call(
-            "matrix",
+            "zion",
             "memory_search",
             true,
             false,
@@ -625,7 +620,7 @@ mod tests {
             &json!({}),
         ));
         assert!(!is_swarm_worker_allowed_call(
-            "matrix",
+            "zion",
             "memory_put",
             true,
             false,
