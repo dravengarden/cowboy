@@ -867,7 +867,7 @@ wire capabilities and activation receipt in the phase ledger.
    downgrade/re-upgrade. Activate and accept without claiming a future
    mutation-writer rollback floor.
 2. **Common ordering boundary before domain slices, with prerequisite
-   slices.** No common executor activation until both prerequisites
+   slices.** No common executor activation until 2a, 5a and 2b
    have independently passed; retain accepted format-compatible rollback
    targets and do not activate new durable formats until their reader/
    writer capability has separately shipped:
@@ -877,6 +877,18 @@ wire capabilities and activation receipt in the phase ledger.
      Gate on A's sustained local failure while B commits and receives
      its own admission ACK. This must precede any mandatory durable
      admission or reservation path that waits for Store commit.
+   - **5a — early negotiated flow-control prerequisite:** Ship compatible Controller support first, then the separately
+     authorized Machine maintenance release. Keep the legacy runtime path
+     unchanged until both ends advertise the new capability and the exact
+     worker epoch supports its retention contract. Negotiate per-session
+     credit and bounded durable replay/deferral; do not interpret absent
+     capability as support. A mixed-version Machine or Controller keeps the
+     old behavior and cannot enable ordered runtime admission. Test sustained
+     local failure A with healthy B events, acknowledgements and heartbeat,
+     including pressure past the old buffer limit; verify failed/lost ACK,
+     reconnect and downgrade/re-upgrade with unacknowledged rows. Preserve
+     saved executor digests and record the actual worker-pin decision and
+     component receipts. Activate 2b only after acceptance.
    - **2b — transaction-order conversion:** install the shared
      reservation primitive on the existing Hub authority (no second
      writer), then replace portable/native account admission and other
@@ -919,10 +931,10 @@ wire capabilities and activation receipt in the phase ledger.
    with failed and healthy candidates. Clear/widget common order,
    account/Session transaction conversion and writer isolation are
    already active, not assignments to this later phase.
-5. **Runtime causal ordering and flow control.** Compatibility wire support
-   first. Route demultiplexed ingress through the same authority; implement
+5b. **Runtime causal ordering.** Phase 5a flow-control compatibility
+   is already accepted before the common executor. Route demultiplexed ingress through the same authority; implement
    O/D coverage including broker B and same-sequence terminal fence,
-   and per-stream credit/deferral; shadow compare read
+   and reuse phase-5a per-stream credit/deferral; shadow compare read
    projections only, never double-apply effects. Cut over by negotiated
    generation fence, not per-frame mixing. Gate on realistic inventory,
    replay including Busy at N / broker disconnect at N / replay, Busy
@@ -954,11 +966,12 @@ for an accepted mutation-writer floor.
 | --- | --- | --- | --- | --- | --- |
 | 1 | `bdf783b3f046921e510b102df3f28b26cfdaeefc` | check-compact passed (5,804 + 1,521 Rust tests; PG/SQLite; process-local fixture and fail-closed startup) | `1796913938193619342-bdf783b3f046` | `60cab4463af2315bb7b4af89d463d77df1f787ca` (inert schema only; actual predecessor/upgrade/downgrade/re-upgrade binary cycle passed on isolated PG and SQLite) | 2026-12-10 14:56 UTC: 1,114 cold / 87 resident; hydration machine_inventory=1, errors=0; RSS 410 MiB, peak 453 MiB; restore 4,750 ms, listening 6,458 ms; all four Machines online, no admission anomaly |
 | 2a | `352409c3f7ec2b1c875f9703959fbd37ca178659` | check-compact passed (5,807 + 1,521 Rust tests; both DBs, sustained failure A / real WS withdrawal B ACK) | `1796915395717138132-352409c3f7ec` | `e108a446812d7df39bc4cf2cc5c8a427d73a562b` (actual predecessor; isolated binary downgrade/re-upgrade PG and SQLite passed against both phase 1 and actual predecessor; no new authoritative format) | 2026-12-10 15:19 UTC: 1,113 cold / 90 resident; machine_inventory=1, no other hydration/error; RSS 422 MiB, peak 456 MiB; restore 2,862 ms, listening 3,952 ms; persistence healthy, no dropped/failed/retained writes, all four Machines online, no admission anomaly |
+| 5a | pending | pending | pending | negotiated wire capability before cutover | pending |
 | 2b | not integrated or activated | blocked by transport prerequisite (see implementation disposition below) | none | unchanged; no active writer floor | no production changes |
 | 2 | pending | pending | pending | first active writer floor after acceptance | pending |
 | 3 | pending | pending | pending | accepted format capability before writes | pending |
 | 4 | pending | pending | pending | accepted format capability before writes | pending |
-| 5 | pending | pending | pending | accepted format/wire capability before writes | pending |
+| 5b | pending | pending | pending | accepted format/wire capability before writes | pending |
 | 6 | pending | pending | pending | accepted format capability before writes | pending |
 
 ## Acceptance and adversarial tests
@@ -1144,7 +1157,7 @@ the latter also passed against an isolated PostgreSQL fixture. The diagnostic
 is deliberately a reproduction, not a desired acceptance assertion.
 The experiment must not be merged or deployed as phase 2b.
 
-**Proposed route amendment (requires Machine boundary acceptance):** split
+**Approved route amendment (owner decision, 2026-12-10):** split
 phase 5 into an early compatibility prerequisite (5a) and a later causal
 ordering cutover (5b). After phase 2a, ship inert reservation plumbing only
 if useful, then ship/activate negotiated per-session credit, durable bounded
@@ -1162,11 +1175,9 @@ Leaving the old mutable projection callbacks as an independent writer
 would preserve the old transport but violate the reviewed shared-authority
 and lock-order invariant; it is not an acceptable active 2b cutover.
 Failing retained writes simply to release the lock is not acceptable either.
-The early wire capability requires Machine/worker compatibility and separate
-maintenance authorization; an executor must not silently advance that
-boundary. Phase 2b is therefore unaccepted and no experimental change is
-activated. Preserve the accepted phase-2a release while awaiting the route
-amendment.
+The owner authorized the early Machine compatibility maintenance boundary
+and Controller-first release order. Phase 2b stays inactive until phase 5a
+is accepted; the earlier experiment is not a production release.
 
 Open design decisions for the next review (not omissions of findings):
 choose the exact representation of the durable revision/receipt and
