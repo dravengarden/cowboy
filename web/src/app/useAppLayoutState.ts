@@ -155,11 +155,11 @@ function useAppMobileDrawerShell(args: {
     if (drawerOpen) settleMobileDrawerRef.current?.(false);
   });
   const [dialogOpen, setDialogOpen] = useState(false);
-  const openNewSession = (): void => {
+  const openNewSession = useCallback((): void => {
     // Preserve the in-gesture keyboard claim until Create's Title mounts.
     if (mobile) claimKeyboard();
     setDialogOpen(true);
-  };
+  }, [mobile]);
   const [pendingCreatedSession, setPendingCreatedSession] = useState<SessionMeta | null>(null);
   const settingsControllerRef = useRef<SettingsControllerHandle>(null);
   useMobileDrawerSurface({

@@ -1,7 +1,7 @@
 import { NativeReleaseUpdatePrompt } from "@cowboy/app-shell";
 import { Box, Stack } from "@mui/material";
 import { FullscreenExitOutlined } from "@mui/icons-material";
-import { Suspense, useCallback, useEffect, useMemo, type ComponentProps, type ReactNode } from "react";
+import { memo, Suspense, useCallback, useEffect, useMemo, type ComponentProps, type ReactNode } from "react";
 import type {
   useAppDraftAndLayout,
   useAppDesktopTabsAndVisits,
@@ -66,7 +66,7 @@ function CockpitTopBar({ layout, nav, ui }: ShellProps) {
   );
 }
 
-function WorkArea({ layout, ui }: ShellProps) {
+const WorkArea = memo(function WorkArea(props: ComponentProps<typeof AppCockpitMainPaneBody>) {
   const pauseKeys = useUpdatePauseKeys(useShellActions());
   return (
     <Stack
@@ -74,13 +74,7 @@ function WorkArea({ layout, ui }: ShellProps) {
       sx={{ position: "relative", flex: 1, minWidth: 0, minHeight: 0, overflow: "hidden" }}
     >
       <Suspense fallback={null}>
-        <AppCockpitMainPaneBody
-          sessionsLoaded={layout.sessionsLoaded}
-          draftRouteId={layout.draftRoute.id}
-          draftBeforeLeave={layout.draftBeforeLeave}
-          openNewSession={layout.openNewSession}
-          openSettings={ui.openSettings}
-        />
+        <AppCockpitMainPaneBody {...props} />
       </Suspense>
       {/* Transient chrome never participates in the stage's flex geometry.
           Empty overlay rails must not steal pointer input from the editor. */}
@@ -102,7 +96,7 @@ function WorkArea({ layout, ui }: ShellProps) {
       </Stack>
     </Stack>
   );
-}
+});
 
 function ResilienceRail() {
   const stage = useDesktopStage();
@@ -156,7 +150,13 @@ function CockpitContent(props: ShellProps) {
           <Suspense fallback={null}>
             <AppCockpitSidebarChrome navigator={navigator} openSettings={ui.openSettings} />
           </Suspense>
-          <WorkArea {...props} />
+          <WorkArea
+            sessionsLoaded={layout.sessionsLoaded}
+            draftRouteId={layout.draftRoute.id}
+            draftBeforeLeave={layout.draftBeforeLeave}
+            openNewSession={layout.openNewSession}
+            openSettings={ui.openSettings}
+          />
         </Box>
         <DesktopStageStatus />
         {dialogs}

@@ -417,7 +417,7 @@ function shellCommands(
       when: () => {
         const stage = live.current.stage;
         const id = activeTab(stage.tiling.get())?.surface.sessionId;
-        return !!id && stage.sessions.has(id) && !stage.sessions.get(id)?.system;
+        return !!id && stage.fleet.get().has(id) && !stage.fleet.get().get(id)?.system;
       },
       run: () => live.current.stage.reloadPane(),
     },

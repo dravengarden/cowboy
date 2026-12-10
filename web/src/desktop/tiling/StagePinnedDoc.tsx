@@ -4,12 +4,14 @@ import { usePinnedReviewActions } from "../../pinnedDocs/usePinnedReviewActions"
 import { Action, Notice, Text, uiSize } from "../../ui";
 import { DesktopModal, DesktopModalBody } from "../DesktopModal";
 import { ConfirmSheet } from "../../Sheet";
+import { useStageFleetSnapshot } from "./stageFleet";
 import { useDesktopStage } from "./stageContext";
 import { writableSession } from "./stageModel";
 import type { ReadingMode } from "../docReview/annotations";
 
 function NotesTargetPicker({ actions }: { actions: ReturnType<typeof usePinnedReviewActions> }) {
   const stage = useDesktopStage();
+  const fleet = useStageFleetSnapshot(stage.fleet);
   return (
     <DesktopModal open title="Stage review notes in…" onClose={() => actions.setNotes(null)}>
       <DesktopModalBody>
@@ -18,7 +20,7 @@ function NotesTargetPicker({ actions }: { actions: ReturnType<typeof usePinnedRe
             The notes retain their document ID and originating session. Approval cannot be
             retargeted.
           </Text>
-          {[...stage.sessions.values()].filter(writableSession).map((session) => (
+          {[...fleet.values()].filter(writableSession).map((session) => (
             <Button
               key={session.id}
               onClick={() => actions.stageNotes(session.id)}

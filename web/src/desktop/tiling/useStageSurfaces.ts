@@ -55,7 +55,7 @@ export function useStageTaskReader(
   const transcript = useSubagentTranscript(parent, task?.subagent ?? null);
   const conversation = () => {
     attention?.cancelAutoReturn();
-    const session = stage.sessions.get(parent);
+    const session = stage.fleet.get().get(parent);
     if (session) stage.showTab(paneId, stageSessionTab(stage.state, session, stage.root?.id ?? parent, stage.parents));
   };
   return task
@@ -74,7 +74,7 @@ export function useStageTaskReader(
           dispatchOpenTaskOriginTool(parent, key);
         },
         onOpenChild: (id: string) => {
-          if (stage.sessions.has(id))
+          if (stage.fleet.get().has(id))
             stage.showTab(
               paneId,
               agentTab(stage.tiling.get(), `session:${id}`, { kind: "session", sessionId: id }),

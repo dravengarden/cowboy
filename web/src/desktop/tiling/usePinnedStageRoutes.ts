@@ -18,7 +18,7 @@ export function showSessionReview(
   sessionId: string,
   tab: WorkPaneTab,
 ) {
-  if (!stage.root || !sessionAvailable(stage.sessions.get(sessionId))) return;
+  if (!stage.root || !sessionAvailable(stage.fleet.get().get(sessionId))) return;
   stage.nav.openReviewHere(stage.root.id, sessionId, tab);
 }
 
