@@ -124,7 +124,7 @@ pub async fn repair_call_anchors(hub: &Hub, store: &Store) {
             return;
         }
     };
-    for (parent, call_id) in missing {
+    'parents: for (parent, call_id) in missing {
         if hub
             .session_info(&parent)
             .is_none_or(|info| info.meta.closing)
@@ -135,6 +135,16 @@ pub async fn repair_call_anchors(hub: &Hub, store: &Store) {
             Ok(Some(record)) => record.request_id,
             _ => continue,
         };
+        loop {
+            match hub.ensure_resident(&parent).await {
+                Ok(true) => break,
+                Ok(false) => continue 'parents,
+                Err(error) => {
+                    tracing::warn!(%error, session = %parent, "Call anchor hydration unavailable; retrying");
+                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                }
+            }
+        }
         push_call_anchor(
             hub,
             &parent,

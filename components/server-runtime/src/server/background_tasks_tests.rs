@@ -31,6 +31,10 @@ struct Lifetime {
 
 impl Lifetime {
     async fn start(store: &Store) -> Self {
+        Self::start_with_cold_parent(store, false).await
+    }
+
+    async fn start_with_cold_parent(store: &Store, cold_parent: bool) -> Self {
         let health = Arc::new(PersistenceHealth::default());
         let (sink, rx) = StoreSink::channel(4096, health.clone());
         let hub = Hub::with_store(Some(sink));
@@ -46,7 +50,7 @@ impl Lifetime {
                 .await
                 .unwrap(),
         );
-        let restored = store
+        let mut restored: Vec<RestoredSession> = store
             .load_all()
             .await
             .unwrap()
@@ -66,7 +70,25 @@ impl Lifetime {
                 last_event_at_ms: ls.last_event_at_ms,
             })
             .collect();
-        hub.restore_reconciling_runtime(restored);
+        if cold_parent {
+            let parent = restored
+                .iter_mut()
+                .find(|row| row.meta.id == SESSION)
+                .unwrap();
+            parent.log.clear();
+            parent.meta.status = Status::Exited;
+            hub.set_residency_store(store.clone());
+            hub.restore_reconciling_runtime_with_cold_tails(
+                restored,
+                &std::collections::HashMap::from([(
+                    SESSION.into(),
+                    crate::core::ColdRestoreProjection::default(),
+                )]),
+            );
+            assert!(hub.snapshot(SESSION).is_none());
+        } else {
+            hub.restore_reconciling_runtime(restored);
+        }
         let (_shutdown_tx, shutdown) = watch::channel(false);
         let writer_store = store.clone();
         let writer = tokio::spawn(async move {
@@ -610,7 +632,7 @@ async fn call_anchor_repair_contract(url: &str, root: &FsPath) {
         store.calls_missing_anchor(0, 10).await.unwrap(),
         vec![(SESSION.to_owned(), "call-9".to_owned())]
     );
-    let lifetime = Lifetime::start(&store).await;
+    let lifetime = Lifetime::start_with_cold_parent(&store, true).await;
     background_tasks::repair_call_anchors(&lifetime.hub, &store).await;
     lifetime.stop().await;
     assert!(store.calls_missing_anchor(0, 10).await.unwrap().is_empty());

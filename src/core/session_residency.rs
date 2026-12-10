@@ -87,6 +87,16 @@ impl Hub {
         self.restore_impl(sessions, &[], true, cold_projections);
     }
 
+    /// A terminal broker registry entry is not a surviving runtime owner.
+    /// Only a cold shell with the same terminal status can skip admission.
+    pub fn is_cold_at_status(&self, id: &str, status: super::Status) -> bool {
+        self.inner
+            .sessions
+            .lock()
+            .get(id)
+            .is_some_and(|s| s.cold_tail.is_some() && s.meta.status == status)
+    }
+
     /// A restored Trash row can resume Provider-auth recovery once visible.
     pub fn cold_awaits_provider_recovery(&self, id: &str) -> bool {
         self.inner
@@ -236,6 +246,9 @@ impl Hub {
             for envelope in &events {
                 let _ = reducer.reduce(envelope.clone());
             }
+        }
+        if reached_start || events.iter().any(|event| super::is_user_message_chunk(event) || crate::context_rollover::is_context_boundary(event) || matches!(&event.event, super::Event::Update { update } if super::session_fork::is_fork_origin(update))) {
+            session.restored_context_has_user_message = None;
         }
         session.log = events;
         session.reached_start = reached_start;
@@ -393,6 +406,84 @@ mod tests {
         );
         assert!(!loaded.unwrap());
         assert!(hub.session_info(id).is_none());
+    }
+
+    #[tokio::test]
+    async fn cold_admission_does_not_override_trash_or_allow_clear() {
+        let id = "cold";
+        let hub = cold_hub(id);
+        let row: QueuedMessage =
+            serde_json::from_value(serde_json::json!({"id":"qid-kept","text":"keep"})).unwrap();
+        hub.inner
+            .sessions
+            .lock()
+            .get_mut(id)
+            .unwrap()
+            .queue
+            .push(row);
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let (loaded, pending) = tokio::join!(
+            hub.ensure_resident_with(id, |_| async {
+                started_tx.send(()).unwrap();
+                release_rx.await.unwrap();
+                Ok(empty_tail())
+            }),
+            async {
+                started_rx.await.unwrap();
+                let pending = hub
+                    .reserve_trash_items(
+                        &crate::session_folders::FolderActor::local(),
+                        &[],
+                        &[id.to_owned()],
+                        1,
+                    )
+                    .unwrap();
+                release_tx.send(()).unwrap();
+                pending
+            }
+        );
+        assert!(loaded.unwrap());
+        assert!(hub.begin_clear_conversation(id).is_err());
+        assert!(!hub.remove_queued(id, "qid-kept"));
+        hub.commit_reserved_trash(pending, false);
+        assert!(hub.begin_clear_conversation(id).is_err());
+        hub.submit(
+            id,
+            "new".into(),
+            vec![],
+            None,
+            &crate::prompt_origin::RequestCaller::Person,
+        );
+        assert_eq!(
+            hub.queue_and_drafts(id, |_| true).unwrap().0[0].id,
+            "qid-kept"
+        );
+    }
+
+    #[test]
+    fn cold_mutations_are_refused_without_panics_or_binding_writes() {
+        let id = "cold";
+        let hub = cold_hub(id);
+        let before = hub.session_info(id).unwrap().meta;
+        hub.push(
+            id,
+            Event::Lifecycle {
+                status: Status::Running,
+                detail: None,
+            },
+        );
+        assert!(!hub.set_status_if_revision(id, None, Status::Running, None));
+        let behavior = crate::provider_behavior::legacy_behavior(&before.provider);
+        assert!(
+            hub.begin_provider_reload(&before, "next", "digest", &behavior, false, None)
+                .is_err()
+        );
+        assert_eq!(
+            serde_json::to_value(hub.session_info(id).unwrap().meta).unwrap(),
+            serde_json::to_value(before).unwrap()
+        );
+        assert!(hub.snapshot(id).is_none());
     }
 
     #[test]

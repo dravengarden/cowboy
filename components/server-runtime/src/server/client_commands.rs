@@ -987,6 +987,9 @@ pub async fn prehandle_command(
         );
         return Some(false);
     }
+    if refuse_command(state, principal, cmd, session_id_for_err, &authored_cmid) {
+        return Some(false);
+    }
     if let Inbound::Submit {
         session_id, cmid, ..
     } = cmd

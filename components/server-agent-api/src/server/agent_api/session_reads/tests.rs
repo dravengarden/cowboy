@@ -63,8 +63,8 @@ fn session_filters_combine_exact_identity_with_unicode_metadata_search() {
     }
 }
 
-#[test]
-fn delegate_info_exposes_only_authorized_task_metadata() {
+#[tokio::test]
+async fn delegate_info_exposes_only_authorized_task_metadata() {
     let root = tempfile::tempdir().unwrap();
     let plugins = Arc::new(crate::plugin_catalog::PluginCatalog::open(root.path(), None).unwrap());
     let catalog = crate::provider_catalog::ProviderCatalog::open(root.path(), plugins).unwrap();
@@ -79,7 +79,7 @@ fn delegate_info_exposes_only_authorized_task_metadata() {
         crate::core::settings_keys::DELEGATION_TASK_PREFIX
     );
     hub.set_setting(key, delegation.clone());
-    let info = |caller| {
+    let info = async |caller| {
         read(
             &hub,
             &catalog,
@@ -87,13 +87,14 @@ fn delegate_info_exposes_only_authorized_task_metadata() {
             "sessions.info",
             json!({"id":"executor"}),
         )
+        .await
     };
-    assert_eq!(info("planner").unwrap()["delegation"], delegation);
-    assert_eq!(info("foreign"), Err("not_found".into()));
+    assert_eq!(info("planner").await.unwrap()["delegation"], delegation);
+    assert_eq!(info("foreign").await, Err("not_found".into()));
 }
 
-#[test]
-fn content_reads_share_owner_visibility_and_never_wake_a_target() {
+#[tokio::test]
+async fn content_reads_share_owner_visibility_and_never_wake_a_target() {
     let root = tempfile::tempdir().unwrap();
     let plugins = Arc::new(crate::plugin_catalog::PluginCatalog::open(root.path(), None).unwrap());
     let catalog = crate::provider_catalog::ProviderCatalog::open(root.path(), plugins).unwrap();
@@ -118,6 +119,7 @@ fn content_reads_share_owner_visibility_and_never_wake_a_target() {
         "sessions.drafts",
         json!({"session_id":"mine"}),
     )
+    .await
     .unwrap();
     assert_eq!(drafts[0]["text"], "other session draft");
     let message = read(
@@ -127,6 +129,7 @@ fn content_reads_share_owner_visibility_and_never_wake_a_target() {
         "sessions.message",
         json!({"session_id":"mine","id":drafts[0]["id"],"chars":5}),
     )
+    .await
     .unwrap();
     assert_eq!(message["text"], "other");
     assert_eq!(message["range"]["next"], 5);
@@ -137,6 +140,7 @@ fn content_reads_share_owner_visibility_and_never_wake_a_target() {
         "sessions.events",
         json!({"session_id":"mine","kinds":["agent"]}),
     )
+    .await
     .unwrap();
     assert_eq!(events["items"][0]["text"], "other session reply");
     let usage = read(
@@ -146,6 +150,7 @@ fn content_reads_share_owner_visibility_and_never_wake_a_target() {
         "sessions.usage",
         json!({"id":"mine"}),
     )
+    .await
     .unwrap();
     assert_eq!(usage["account"], Value::Null); // unknown generation never guesses an account
     assert_eq!(usage["usage"], Value::Null);
@@ -167,7 +172,7 @@ fn content_reads_share_owner_visibility_and_never_wake_a_target() {
             ("sessions.events", json!({"session_id":id})),
         ] {
             assert_eq!(
-                read(&hub, &catalog, &parent, op, args),
+                read(&hub, &catalog, &parent, op, args).await,
                 Err("not_found".into()),
                 "{id} {op}"
             );
@@ -180,7 +185,7 @@ fn content_reads_share_owner_visibility_and_never_wake_a_target() {
             &parent,
             "session.events",
             json!({"session_id":"mine"})
-        ),
+        ).await,
         Err(
             "invalid_argument: session_id is not accepted; options are after, before, limit, chars, kinds"
                 .into()
@@ -194,7 +199,8 @@ fn content_reads_share_owner_visibility_and_never_wake_a_target() {
             &parent,
             "sessions.events",
             json!({"session_id":"mine"})
-        ),
+        )
+        .await,
         Err("not_found".into())
     );
 }
@@ -240,6 +246,48 @@ async fn archived_history_is_paged_without_hydrating_or_waking_the_session() {
         .upsert_event_batch(&events, &HashMap::from([("archived".into(), 130)]))
         .await
         .unwrap();
+    let cold_hub = Hub::new();
+    let mut archived_meta = before.meta.clone();
+    archived_meta.status = crate::core::Status::Exited;
+    cold_hub.restore_reconciling_runtime_with_cold_tails(
+        vec![crate::core::RestoredSession {
+            meta: archived_meta,
+            log: vec![],
+            event_count: 130,
+            reached_start: true,
+            next_seq: 130,
+            queue: vec![],
+            drafts: vec![],
+            config_options: None,
+            config_preferences: json!({}),
+            mobile_review_state: json!({}),
+            folder_id: None,
+            last_event_at_ms: None,
+        }],
+        &HashMap::from([(
+            "archived".into(),
+            crate::core::ColdRestoreProjection::default(),
+        )]),
+    );
+    let plugins = Arc::new(crate::plugin_catalog::PluginCatalog::open(root.path(), None).unwrap());
+    let catalog = crate::provider_catalog::ProviderCatalog::open(root.path(), plugins).unwrap();
+    let query = json!({"session_id":"archived"});
+    assert_eq!(
+        read(
+            &cold_hub,
+            &catalog,
+            &parent,
+            "sessions.events",
+            query.clone()
+        )
+        .await,
+        Err("session_unavailable".into())
+    );
+    cold_hub.set_residency_store(store.clone());
+    let hot = read(&cold_hub, &catalog, &parent, "sessions.events", query)
+        .await
+        .unwrap();
+    assert!(!hot["items"].as_array().unwrap().is_empty());
     let mut args = json!({"session_id":"archived","limit":100});
     let mut all = Vec::new();
     for _ in 0..4 {
@@ -545,8 +593,8 @@ async fn sessions_event_errors_explain_json_shape_and_string_windows_clamp() {
     assert!(error.starts_with("not_found: session not found"), "{error}");
 }
 
-#[test]
-fn message_reads_steer_numeric_seq_and_missing_ids_toward_events() {
+#[tokio::test]
+async fn message_reads_steer_numeric_seq_and_missing_ids_toward_events() {
     let root = tempfile::tempdir().unwrap();
     let plugins = Arc::new(crate::plugin_catalog::PluginCatalog::open(root.path(), None).unwrap());
     let catalog = crate::provider_catalog::ProviderCatalog::open(root.path(), plugins).unwrap();
@@ -562,6 +610,7 @@ fn message_reads_steer_numeric_seq_and_missing_ids_toward_events() {
         "sessions.message",
         json!({"session_id":"mine","id":136}),
     )
+    .await
     .unwrap_err();
     assert!(
         num_err.starts_with("invalid_argument: id must be a string message_id;")
@@ -576,6 +625,7 @@ fn message_reads_steer_numeric_seq_and_missing_ids_toward_events() {
         "sessions.message",
         json!({"session_id":"mine","id":"136"}),
     )
+    .await
     .unwrap_err();
     assert!(
         missing_err.starts_with("not_found: message reads queued/draft messages")
@@ -583,6 +633,8 @@ fn message_reads_steer_numeric_seq_and_missing_ids_toward_events() {
         "{missing_err}"
     );
 
-    let self_err = read(&hub, &catalog, &parent, "session.message", json!({"id":42})).unwrap_err();
+    let self_err = read(&hub, &catalog, &parent, "session.message", json!({"id":42}))
+        .await
+        .unwrap_err();
     assert!(self_err.contains("session.event(seq,"), "{self_err}");
 }

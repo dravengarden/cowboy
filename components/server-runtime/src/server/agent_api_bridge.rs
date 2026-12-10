@@ -85,7 +85,7 @@ pub trait AgentApiBridge: Send + Sync {
     fn recover_decisions<'a>(
         &'a self,
         state: &'a Arc<AppState>,
-    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
+    ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
 }
 
 /// Push a committed widget's transcript notice. Only a write that holds its

@@ -1537,7 +1537,7 @@ pub(super) mod tests {
         fn recover_decisions<'a>(
             &'a self,
             _: &'a Arc<AppState>,
-        ) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+        ) -> std::pin::Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
             panic!("Agent API is not part of this fixture")
         }
     }

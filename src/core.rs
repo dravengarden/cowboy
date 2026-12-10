@@ -3692,10 +3692,10 @@ impl Hub {
             let Some(s) = sessions.get_mut(session_id) else {
                 return false;
             };
-            assert!(
-                s.cold_tail.is_none(),
-                "lifecycle ingress must hydrate the session first"
-            );
+            if s.cold_tail.is_some() {
+                tracing::error!(session_id, "lifecycle ingress requires resident admission");
+                return false;
+            }
             // A completed turn is reported twice: first as `TurnEnded`, then as
             // Busy -> Running. Whichever arrives first owns releasing the guard;
             // the completion latch keeps the duplicate edge from releasing the

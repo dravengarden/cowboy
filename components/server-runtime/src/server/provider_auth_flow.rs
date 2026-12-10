@@ -378,6 +378,14 @@ pub async fn apply_session_provider_reload(
     target: &ResolvedProviderGeneration,
     automatic: bool,
 ) -> Result<(), String> {
+    if !state
+        .hub
+        .ensure_resident(&meta.id)
+        .await
+        .map_err(|error| error.to_string())?
+    {
+        return Err("session no longer exists".into());
+    }
     if execution::recovery::target_proved_lost(state, meta).await {
         return Err(
             "The execution environment was lost; Reload the session or send a message to recover it, then update the Provider"
@@ -455,6 +463,14 @@ pub async fn repin_dormant_session(
     meta: &crate::core::SessionMeta,
     target: &ResolvedProviderGeneration,
 ) -> Result<(), String> {
+    if !state
+        .hub
+        .ensure_resident(&meta.id)
+        .await
+        .map_err(|error| error.to_string())?
+    {
+        return Err("session no longer exists".into());
+    }
     with_release_admission(state, meta, target, |carry| {
         state.hub.repin_dormant_provider(
             meta,

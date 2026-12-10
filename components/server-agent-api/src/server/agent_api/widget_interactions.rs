@@ -148,32 +148,42 @@ pub(super) async fn recent(
 /// its session's widget write order once the store confirms, against that
 /// generation, that it is still deliverable: a Clear since it was recorded
 /// (or one racing this recovery) keeps it out of the new transcript.
-pub(in crate::server) async fn recover_decisions(state: &AppState) {
+pub(in crate::server) async fn recover_decisions(state: &AppState) -> bool {
     let Some(store) = state.store.as_ref() else {
-        return;
+        return true;
     };
     let since = chrono::Utc::now().timestamp_millis() - RECOVERY_WINDOW_MS;
+    recover_pending_decisions(&state.hub, store, since).await
+}
+
+async fn recover_pending_decisions(
+    hub: &crate::core::Hub,
+    store: &crate::store::Store,
+    since: i64,
+) -> bool {
+    let mut settled = true;
     let pending = match store.undelivered_widget_decisions(since).await {
         Ok(pending) => pending,
         Err(error) => {
             tracing::warn!(%error, "widget decision recovery unavailable");
-            return;
+            return false;
         }
     };
     for (admission, cmid, message) in pending {
         let session_id = admission.session_id().to_owned();
-        if admissible(state, &session_id).is_err() {
+        if admissible_hub(hub, &session_id).is_err() {
             continue;
         }
-        if let Err(error) = state.hub.ensure_resident(&session_id).await {
+        if let Err(error) = hub.ensure_resident(&session_id).await {
             tracing::warn!(%error, "widget decision recovery hydration failed");
+            settled = false;
             continue;
         }
         let write = store.order_widget_write(&admission).await;
         match store.widget_prompt_deliverable(&write, &cmid).await {
             Ok(true) => {
                 tracing::info!(session = %session_id, %cmid, "re-queued an undelivered widget decision");
-                state.hub.submit(
+                hub.submit(
                     &session_id,
                     message,
                     Vec::new(),
@@ -184,9 +194,11 @@ pub(in crate::server) async fn recover_decisions(state: &AppState) {
             Ok(false) => {}
             Err(error) => {
                 tracing::warn!(session = %session_id, %error, "widget decision recovery unavailable");
+                settled = false;
             }
         }
     }
+    settled
 }
 
 /// The session may take a person's prompt right now.
@@ -210,7 +222,14 @@ pub(super) fn admissible(
     state: &AppState,
     session_id: &str,
 ) -> Result<(), (StatusCode, &'static str)> {
-    let Some(info) = state.hub.session_info(session_id) else {
+    admissible_hub(&state.hub, session_id)
+}
+
+fn admissible_hub(
+    hub: &crate::core::Hub,
+    session_id: &str,
+) -> Result<(), (StatusCode, &'static str)> {
+    let Some(info) = hub.session_info(session_id) else {
         return Err((StatusCode::NOT_FOUND, "unknown_session"));
     };
     if info.meta.system
@@ -223,7 +242,7 @@ pub(super) fn admissible(
     {
         return Err((StatusCode::CONFLICT, "session_unavailable"));
     }
-    if crate::session_context::pending(&state.hub, session_id) {
+    if crate::session_context::pending(hub, session_id) {
         return Err((StatusCode::CONFLICT, "context_pending"));
     }
     Ok(())
@@ -303,6 +322,13 @@ async fn send(
     decision: &interactions::Decision,
 ) -> Response {
     let session_id = write.session_id();
+    if !matches!(state.hub.ensure_resident(session_id).await, Ok(true)) {
+        return unavailable();
+    }
+    if let Err((status, code)) = admissible(state, session_id) {
+        return refusal(status, code, json!({}));
+    }
+
     let cmid =
         interactions::decision_cmid(session_id, &widget.widget_id, widget.revision, decision);
     let sent = || {
@@ -385,6 +411,86 @@ async fn send(
 mod tests {
     use super::*;
     use crate::prompt_origin::RequestCaller;
+
+    #[tokio::test]
+    async fn widget_recovery_retries_failed_cold_admission() {
+        let root = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::connect("sqlite::memory:", root.path().join("artifacts"))
+            .await
+            .unwrap();
+        store.migrate().await.unwrap();
+        let id = "widget-cold";
+        let seed = crate::core::Hub::new();
+        seed.create_local_session(
+            id.into(),
+            "codex".into(),
+            "/tmp".into(),
+            "fixture".into(),
+            crate::core::SessionOrigin::Api,
+            false,
+        );
+        let mut meta = seed.session_info(id).unwrap().meta;
+        meta.machine_id = "hawk".into();
+        meta.status = crate::core::Status::Exited;
+        store.insert_session(&meta).await.unwrap();
+        let hub = crate::core::Hub::new();
+        hub.restore_reconciling_runtime_with_cold_tails(
+            vec![crate::core::RestoredSession {
+                meta,
+                log: vec![],
+                event_count: 0,
+                reached_start: true,
+                next_seq: 0,
+                queue: vec![],
+                drafts: vec![],
+                config_options: None,
+                config_preferences: json!({}),
+                mobile_review_state: json!({}),
+                folder_id: None,
+                last_event_at_ms: None,
+            }],
+            &std::collections::HashMap::from([(
+                id.into(),
+                crate::core::ColdRestoreProjection::default(),
+            )]),
+        );
+        let admission = store.admit_widget_write(id).await.unwrap();
+        let write = store.order_widget_write(&admission).await;
+        let document = json!({"schema":"cowboy.widget/1","title":"T","root":{"type":"divider"}});
+        use crate::store::session_widgets::{PublishOutcome, WriteExtras};
+        assert!(matches!(
+            store
+                .publish_session_widget(&write, "w", &document, 1, WriteExtras::default())
+                .await
+                .unwrap(),
+            PublishOutcome::Committed(_)
+        ));
+        let record = StoredInteraction {
+            cmid: "widget-decision".into(),
+            revision: 1,
+            node_id: "app".into(),
+            group_key: "app".into(),
+            signature: "sig".into(),
+            labels: vec![],
+            message: "hello".into(),
+            created_at_ms: 2,
+        };
+        assert!(
+            store
+                .record_widget_interaction(&write, "w", &record)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        drop(write);
+        assert!(!recover_pending_decisions(&hub, &store, 0).await);
+        assert!(hub.snapshot(id).is_none());
+        hub.set_residency_store(store.clone());
+        assert!(recover_pending_decisions(&hub, &store, 0).await);
+        let (queue, _) = hub.queue_and_drafts(id, |_| true).unwrap();
+        assert_eq!(queue.len(), 1);
+        assert_eq!(queue[0].cmid.as_deref(), Some("widget-decision"));
+    }
 
     #[tokio::test]
     async fn widget_endpoints_require_person_caller() {
