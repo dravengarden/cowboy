@@ -1,7 +1,7 @@
 {
   "authoring_schema": 2,
   "id": "matrix-pi-deepseek",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "cowboy-first-party",
   "sdk_version": "3.9.0",
   "display": {
@@ -199,9 +199,9 @@
     "dependencies": [
       {
         "id": "matrix-pi",
-        "version": "0.1.0",
+        "version": "0.1.1",
         "source": "cowboy:components/provider-runtime/packages/matrix-pi",
-        "integrity": "sha256:56b0b9a539203e2c4f281bf317357459b24e1a051ebce6d57162861bb0c47671",
+        "integrity": "sha256:6cf66e69c62efaaf6ad6421b8000e3f4ccc0b68038f831c3e7a3eaa3e5a68509",
         "private": true
       },
       {
