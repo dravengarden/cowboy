@@ -97,7 +97,7 @@ impl Store {
                 && scope.operation_id == completion.revocation_operation,
             "invalid_native_logout_completion"
         );
-        macro_rules! record { ($db:expr, $revoked:literal) => {{
+        macro_rules! record { ($db:expr, $revoked:literal, $satisfied:path) => {{
             let mut tx = sql::begin(&$db.pool).await?;
             let locked = sqlite_observe::query_origin("provider_accounts::native_logout", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
                 .bind(owner).execute(&mut *tx)).await?;
@@ -136,15 +136,7 @@ impl Store {
             let plan = revocation.revocation.as_ref().ok_or_else(|| anyhow::anyhow!("revocation_plan_missing"))?;
             ensure!(revocation.account_id == scope.account_id && plan.logins.iter().any(|target|
                 target.operation_id == login_operation && target.machine_id == completion.machine_id), "native_logout_not_planned");
-            for target in &plan.sessions {
-                let value: Option<String> = sql::query_scalar("SELECT value FROM provider_account_stops WHERE owner_user_id=$1 AND operation_id=$2 AND session_id=$3")
-                    .bind(owner).bind(&completion.revocation_operation).bind(&target.session_id).fetch_optional(&mut *tx).await?;
-                let stopped: super::super::revocation::stops::Evidence = serde_json::from_str(
-                    &value.ok_or_else(|| anyhow::anyhow!("session_stop_unconfirmed"))?)?;
-                ensure!(stopped.account_id == scope.account_id && stopped.session_id == target.session_id
-                    && target.machine_id.as_ref() == Some(&stopped.machine_id), "session_stop_scope_mismatch");
-                stopped.require_tree_exit()?;
-            }
+            ensure!($satisfied(&mut tx, owner, &completion.revocation_operation, &revocation, plan).await?, "session_tree_exit_unconfirmed");
             let value: String = sql::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
                 .bind(owner).fetch_one(&mut *tx).await?;
             let registry: Registry = serde_json::from_str(&value)?;
@@ -166,8 +158,16 @@ impl Store {
             login
         }}; }
         Ok(match &self.backend {
-            StorageBackend::Postgres(db) => record!(db, "revoked_at"),
-            StorageBackend::Sqlite(db) => record!(db, "revoked_at_ms"),
+            StorageBackend::Postgres(db) => record!(
+                db,
+                "revoked_at",
+                super::super::revocation::agent_stops::all_satisfied_pg
+            ),
+            StorageBackend::Sqlite(db) => record!(
+                db,
+                "revoked_at_ms",
+                super::super::revocation::agent_stops::all_satisfied_sqlite
+            ),
         })
     }
 }

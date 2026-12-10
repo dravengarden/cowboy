@@ -102,6 +102,27 @@ async fn login_discovery_contract(url: &str, artifacts: &std::path::Path) {
 
 #[tokio::test]
 async fn native_logout_receipt_is_scoped_idempotent_and_survives_restart() {
+    native_logout_receipt_contract(false).await;
+}
+
+#[tokio::test]
+async fn retired_tree_proof_admits_native_logout() {
+    native_logout_receipt_contract(true).await;
+}
+
+async fn seed_retired_logout_session(store: &Store, retired: bool) {
+    if retired {
+        super::super::revocation::agent_stops::seed_stop_fixture(
+            store,
+            "login-owner",
+            "logout-revoke",
+            false,
+        )
+        .await;
+    }
+}
+
+async fn native_logout_receipt_contract(retired: bool) {
     let dir = tempfile::tempdir().unwrap();
     let url = format!(
         "sqlite://{}?mode=rwc",
@@ -177,6 +198,7 @@ async fn native_logout_receipt_is_scoped_idempotent_and_survives_restart() {
         )
         .await
         .unwrap();
+    seed_retired_logout_session(&store, retired).await;
     assert_native_logout_dispatch(&store, &completion, true).await;
     admit_native_logout_fixture(&store, &completion).await;
     assert!(

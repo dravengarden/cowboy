@@ -27,6 +27,7 @@ async fn test_sqlite_store() -> (tempfile::TempDir, Store) {
 fn agy_session(id: &str, account: &ProviderAccountId) -> SessionMeta {
     SessionMeta {
         active_agent_no: 1,
+        agent_count: 1,
         id: id.to_owned(),
         provider: "antigravity".to_owned(),
         provider_account_id: account.clone(),

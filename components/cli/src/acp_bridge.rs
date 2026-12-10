@@ -2907,6 +2907,7 @@ mod tests {
     fn fixture_session_meta() -> SessionMeta {
         SessionMeta {
             active_agent_no: 1,
+            agent_count: 1,
             continued_from: None,
             handoff_resumed: false,
             forked_from: None,

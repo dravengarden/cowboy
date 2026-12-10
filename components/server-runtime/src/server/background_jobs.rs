@@ -806,7 +806,7 @@ pub async fn apply_store_write(store: &Store, write: &StoreWrite) -> anyhow::Res
                 .await
         }
         StoreWrite::ClearAgentSession { .. } | StoreWrite::ClearEvents { .. } => {
-            clear_context(store, write).await
+            clear_context(store, write).await.map(|_| ())
         }
         StoreWrite::UpdateConfigOptions {
             session_id,
@@ -883,17 +883,19 @@ pub async fn apply_store_write(store: &Store, write: &StoreWrite) -> anyhow::Res
 
 /// Clear conversation and context resets: each is one store transaction with
 /// the restart fence of the native ids it discards.
-async fn clear_context(store: &Store, write: &StoreWrite) -> anyhow::Result<()> {
+async fn clear_context(
+    store: &Store,
+    write: &StoreWrite,
+) -> anyhow::Result<Option<serde_json::Value>> {
     match write {
         StoreWrite::ClearAgentSession {
             session_id,
             fence_key,
             fence,
-        } => {
-            store
-                .clear_agent_session_id(session_id, fence_key, fence)
-                .await
-        }
+        } => store
+            .clear_agent_session_id(session_id, fence_key, fence)
+            .await
+            .map(|_| None),
         StoreWrite::ClearEvents {
             session_id,
             calls_before_ms,
@@ -916,7 +918,6 @@ async fn clear_context(store: &Store, write: &StoreWrite) -> anyhow::Result<()> 
                     setting(cleared_worker),
                 )
                 .await
-                .map(|_| ())
         }
         _ => anyhow::bail!("not a Clear store write"),
     }

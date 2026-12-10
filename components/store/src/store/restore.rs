@@ -248,7 +248,7 @@ where
 impl PostgresStorage {
     pub(super) async fn load_restore_index(&self) -> Result<Vec<RestoreIndexRow>> {
         let session_rows: Vec<SessionRow> = sql::query_as::<_, SessionRow>(&format!(
-            "SELECT id, COALESCE((SELECT agent_no FROM session_agents WHERE session_id=sessions.id AND state='active'),1) AS active_agent_no, round(extract(epoch FROM created_at) * 1000)::bigint AS created_at_ms, provider, provider_version, provider_generation_digest, \
+            "SELECT id, COALESCE((SELECT agent_no FROM session_agents WHERE session_id=sessions.id AND state='active'),1) AS active_agent_no, (SELECT COUNT(*) FROM session_agents WHERE session_id=sessions.id) AS agent_count, round(extract(epoch FROM created_at) * 1000)::bigint AS created_at_ms, provider, provider_version, provider_generation_digest, \
              provider_account_id, provider_auth_generation, provider_behavior, machine_id, workspace_id, workspace_name, workspace_source_path, \
              execution_binding, cwd, title, origin, status, agent_session_id, \
              system, next_seq, queue, drafts, \

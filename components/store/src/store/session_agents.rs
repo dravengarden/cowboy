@@ -81,6 +81,7 @@ macro_rules! merge_fence {
             session: &str,
             key: &str,
             proposed: &serde_json::Value,
+            full_clear: bool,
         ) -> Result<serde_json::Value> {
             let old: Option<serde_json::Value> =
                 sql::query_scalar("SELECT value FROM settings WHERE key=$1")
@@ -90,15 +91,15 @@ macro_rules! merge_fence {
             let mut ids: Vec<String> = old
                 .and_then(|value| serde_json::from_value(value).ok())
                 .unwrap_or_default();
-            let roots: Vec<Option<String>> = sql::query_scalar(
-                "SELECT agent_session_id FROM session_agents WHERE session_id=$1 ORDER BY agent_no",
+            let roots: Vec<(String, Option<String>)> = sql::query_as(
+                "SELECT state, agent_session_id FROM session_agents WHERE session_id=$1 ORDER BY agent_no",
             )
             .bind(session)
             .fetch_all(&mut **tx)
             .await?;
             let capacity = 8.max(2 * roots.len());
             let proposed: Vec<String> = serde_json::from_value(proposed.clone())?;
-            for id in proposed.into_iter().chain(roots.into_iter().flatten()) {
+            for id in proposed.into_iter().chain(roots.into_iter().filter_map(|(state,id)| (full_clear || state=="active").then_some(id).flatten())) {
                 if !ids.contains(&id) {
                     ids.push(id);
                 }
@@ -382,4 +383,146 @@ fn projection_agent_column_writers_are_in_the_mirror_inventory() {
     inspect(&root, &root.join("store.rs"), &mut violations);
     scan(&root, &root.join("store"), &mut violations);
     assert!(violations.is_empty(), "{violations:?}");
+}
+
+#[cfg(test)]
+async fn advance_cannot_resurrect_cleared_native_contract(url: &str) {
+    use crate::store::fixtures::{advance_agent, session, try_advance_agent};
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::connect(url, dir.path().join("artifacts"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    for id in ["cleared-reentry", "duplicate-root"] {
+        store.insert_session(&session(id)).await.unwrap();
+        store
+            .update_agent_session_id(id, Some("root-one"))
+            .await
+            .unwrap();
+    }
+    assert!(
+        try_advance_agent(
+            &store,
+            "duplicate-root",
+            2,
+            "claude-code",
+            "default",
+            Some("root-one")
+        )
+        .await
+        .is_err()
+    );
+    advance_agent(&store, "cleared-reentry", 2, "claude-code", "default", None).await;
+    store
+        .clear_conversation(
+            "cleared-reentry",
+            i64::MAX,
+            Some((
+                "session_cleared_native:cleared-reentry",
+                &serde_json::json!([]),
+            )),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(
+        try_advance_agent(
+            &store,
+            "cleared-reentry",
+            1,
+            "codex",
+            "default",
+            Some("root-one")
+        )
+        .await
+        .is_err()
+    );
+    let rows = store.load_restore_index().await.unwrap();
+    assert_eq!(
+        rows.iter()
+            .find(|r| r.meta.id == "cleared-reentry")
+            .unwrap()
+            .meta
+            .active_agent_no,
+        2
+    );
+    assert_eq!(
+        rows.iter()
+            .find(|r| r.meta.id == "duplicate-root")
+            .unwrap()
+            .meta
+            .active_agent_no,
+        1
+    );
+}
+#[cfg(test)]
+#[tokio::test]
+async fn advance_cannot_resurrect_cleared_or_duplicate_native() {
+    advance_cannot_resurrect_cleared_native_contract("sqlite::memory:").await;
+}
+#[cfg(test)]
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
+async fn postgres_advance_cannot_resurrect_cleared_or_duplicate_native() {
+    advance_cannot_resurrect_cleared_native_contract(
+        &std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap(),
+    )
+    .await;
+}
+
+#[cfg(test)]
+async fn durable_fence_capacity_contract(url: &str) {
+    use crate::store::fixtures::{advance_agent, session};
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::connect(url, dir.path().join("artifacts"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    let id = "capacity";
+    let key = "session_cleared_native:capacity";
+    store.insert_session(&session(id)).await.unwrap();
+    store
+        .update_agent_session_id(id, Some("retired-root"))
+        .await
+        .unwrap();
+    for n in 2..=5 {
+        advance_agent(&store, id, n, "codex", "default", None).await;
+    }
+    for n in 0..12 {
+        let native = format!("root-{n}");
+        store
+            .update_agent_session_id(id, Some(&native))
+            .await
+            .unwrap();
+        store
+            .clear_agent_session_id(id, key, &serde_json::json!([native]))
+            .await
+            .unwrap();
+    }
+    let ids: Vec<String> =
+        serde_json::from_value(store.get_setting(key).await.unwrap().unwrap()).unwrap();
+    assert_eq!(
+        ids,
+        (2..12).map(|n| format!("root-{n}")).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        store.load_restore_index().await.unwrap()[0]
+            .meta
+            .agent_count,
+        5
+    );
+    // Rollover did not discard the retired agent's retained native root.
+    advance_agent(&store, id, 1, "codex", "default", Some("retired-root")).await;
+}
+#[cfg(test)]
+#[tokio::test]
+async fn rollover_fence_uses_durable_agent_count() {
+    durable_fence_capacity_contract("sqlite::memory:").await;
+}
+#[cfg(test)]
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
+async fn postgres_rollover_fence_uses_durable_agent_count() {
+    durable_fence_capacity_contract(&std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap()).await;
 }

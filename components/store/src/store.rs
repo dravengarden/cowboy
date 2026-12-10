@@ -8507,6 +8507,7 @@ impl SessionFolderRow {
 #[derive(sqlx::FromRow)]
 struct SessionRow {
     active_agent_no: i32,
+    agent_count: i64,
     id: String,
     created_at_ms: i64,
     provider: String,

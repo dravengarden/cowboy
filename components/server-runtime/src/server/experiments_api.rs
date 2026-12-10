@@ -1622,6 +1622,7 @@ profile = "v2_compact"
         // Emit one confirmed safety breach fact for the enrolled session.
         let now = chrono::Utc::now().timestamp_millis();
         let fact = ExperimentMcpCallFact {
+            agent_no: 1,
             session_id: meta.id.clone(),
             session_created_at_ms,
             producer_kind: McpProducerKind::ControllerAgentApi,

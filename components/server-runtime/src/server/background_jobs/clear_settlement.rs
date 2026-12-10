@@ -32,9 +32,9 @@ pub const CLEAR_OUTCOME_UNKNOWN: &str = "Clear outcome unknown: the store did no
 const SETTLE_ATTEMPTS: u32 = 6;
 
 /// How one attempt of the Clear's transaction ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Attempt {
-    Committed,
+    Committed(Option<serde_json::Value>),
     /// It failed before COMMIT (or was never attempted): nothing changed.
     Definite,
     /// COMMIT was sent and its reply lost.
@@ -42,9 +42,10 @@ pub(super) enum Attempt {
 }
 
 /// What the writer learned about a Clear.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum ClearOutcome {
-    Committed,
+    Committed(Option<serde_json::Value>),
+    Recovered,
     NotCommitted,
     Unknown,
 }
@@ -53,8 +54,8 @@ pub(super) enum ClearOutcome {
 /// an unconfirmed commit is not (it may have committed).
 pub(super) async fn attempt_clear(store: &Store, write: &crate::core::StoreWrite) -> Attempt {
     for attempt in 0..4 {
-        match super::apply_store_write(store, write).await {
-            Ok(()) => return Attempt::Committed,
+        match super::clear_context(store, write).await {
+            Ok(fence) => return Attempt::Committed(fence),
             Err(error) if crate::store::is_commit_unconfirmed(&error) => {
                 tracing::warn!(%error, "Clear commit unconfirmed; settling it");
                 return Attempt::Unconfirmed;
@@ -85,7 +86,7 @@ pub(super) async fn commit_clear(
         }
     };
     match attempt.await {
-        Attempt::Committed => return ClearOutcome::Committed,
+        Attempt::Committed(fence) => return ClearOutcome::Committed(fence),
         Attempt::Definite => return ClearOutcome::NotCommitted,
         Attempt::Unconfirmed => {}
     }
@@ -95,7 +96,7 @@ pub(super) async fn commit_clear(
     let mut wait = Duration::from_millis(100);
     for _ in 0..SETTLE_ATTEMPTS {
         match store.settled_widget_generation(session_id).await {
-            Ok(Some(generation)) if generation > before => return ClearOutcome::Committed,
+            Ok(Some(generation)) if generation > before => return ClearOutcome::Recovered,
             // Not advanced, or the session is gone: nothing was cleared.
             Ok(_) => return ClearOutcome::NotCommitted,
             Err(error) => {
@@ -107,6 +108,33 @@ pub(super) async fn commit_clear(
     }
     tracing::error!(session = %session_id, "Clear outcome unknown; isolating the session");
     ClearOutcome::Unknown
+}
+
+impl ClearOutcome {
+    /// A confirmed commit owns its receipt. Only uncertain commits may read
+    /// the setting again, after generation settlement established the commit.
+    pub(super) async fn fence(
+        &self,
+        recover: impl Future<Output = Option<serde_json::Value>>,
+    ) -> Option<serde_json::Value> {
+        match self {
+            Self::Committed(value) => value.clone(),
+            Self::Recovered => recover.await,
+            _ => None,
+        }
+    }
+}
+
+pub(super) async fn recovered_fence(store: &Store, key: &str) -> Option<serde_json::Value> {
+    let mut wait = Duration::from_millis(100);
+    for _ in 0..SETTLE_ATTEMPTS {
+        if let Ok(Some(value)) = store.get_setting(key).await {
+            return Some(value);
+        }
+        tokio::time::sleep(wait).await;
+        wait *= 2;
+    }
+    None
 }
 
 /// Sessions whose next committed Clear reports failure, as if its commit
@@ -163,7 +191,7 @@ mod tests {
             Attempt::Unconfirmed
         })
         .await;
-        assert_eq!(committed, ClearOutcome::Committed);
+        assert_eq!(committed, ClearOutcome::Recovered);
         assert_eq!(
             commit_clear(&store, "s", async { Attempt::Unconfirmed }).await,
             ClearOutcome::NotCommitted
@@ -173,9 +201,26 @@ mod tests {
             ClearOutcome::NotCommitted
         );
         assert_eq!(
-            commit_clear(&store, "s", async { Attempt::Committed }).await,
-            ClearOutcome::Committed
+            commit_clear(&store, "s", async { Attempt::Committed(None) }).await,
+            ClearOutcome::Committed(None)
         );
+    }
+
+    #[tokio::test]
+    async fn confirmed_clear_uses_merged_receipt_even_if_setting_read_fails() {
+        let (_dir, store) = store("confirmed").await;
+        let merged = serde_json::json!(["old-native", "cleared-native"]);
+        let outcome = commit_clear(&store, "confirmed", async {
+            Attempt::Committed(Some(merged.clone()))
+        })
+        .await;
+        assert_eq!(
+            outcome
+                .fence(async { panic!("confirmed Clear must not reread settings") })
+                .await,
+            Some(merged)
+        );
+        assert_eq!(ClearOutcome::Recovered.fence(async { None }).await, None);
     }
 
     /// Fails every write of the generation table, as a database that lets

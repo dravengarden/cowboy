@@ -228,7 +228,11 @@ pub async fn complete(
             || {
                 std::future::ready((|| {
                     current()?;
-                    runtime.readmit_account_session(session.clone(), admission.clone())
+                    runtime.readmit_account_session(
+                        &crate::session_agent_key::SessionAgentKey::new(&session.session_id, 1),
+                        session.clone(),
+                        admission.clone(),
+                    )
                 })())
             },
         )
@@ -480,7 +484,7 @@ pub async fn stop(
             // Namespace prevents collisions with account-wide revocation commands.
             runtime.quiesce_account_session(
                 &format!("migration:{operation}"),
-                &intent.request.session_id,
+                &crate::session_agent_key::SessionAgentKey::new(&intent.request.session_id, 1),
                 &intent.request.account_id,
             )
         })

@@ -2906,6 +2906,7 @@ impl Hub {
         } = registration;
         SessionMeta {
             active_agent_no: 1,
+            agent_count: 1,
             continued_from: None,
             handoff_resumed: false,
             forked_from: None,

@@ -26,7 +26,7 @@ pub fn current_evidence<'a>(current: &'a Evidence, legacy: Option<&'a Evidence>)
     legacy
         .filter(|old| {
             current.tree_exit.is_none()
-                && old.tree_exit.is_some()
+                && old.require_tree_exit().is_ok()
                 && old.account_id == current.account_id
                 && old.session_id == current.session_id
                 && old.machine_id == current.machine_id
@@ -130,7 +130,7 @@ impl Store {
 
 macro_rules! check_agents {
     ($name:ident,$db:ty) => {
-        pub(super) async fn $name(tx:&mut sqlx::Transaction<'_, $db>,owner:&str,operation:&str,receipt:&Receipt,plan:&super::Plan)->Result<bool> {
+        pub(in crate::store::provider_accounts) async fn $name(tx:&mut sqlx::Transaction<'_, $db>,owner:&str,operation:&str,receipt:&Receipt,plan:&super::Plan)->Result<bool> {
             for target in &plan.sessions {
                 anyhow::ensure!(!target.agent_nos.is_empty() && target.agent_nos.iter().all(|n|*n>0), "invalid revocation agent scope");
                 let value: Option<String> = sql::query_scalar("SELECT value FROM provider_account_stops WHERE owner_user_id=$1 AND operation_id=$2 AND session_id=$3")
@@ -141,8 +141,9 @@ macro_rules! check_agents {
                     let evidence:Option<AgentStop>=value.map(|value|serde_json::from_str(&value)).transpose()?;
                     let missing=match evidence {
                         Some(e) if e.retired()=>vec![],
-                        Some(AgentStop::Current {evidence})=>super::readiness::session_missing(receipt,target,Some(current_evidence(&evidence,stopped.as_ref()))),
-                        _=>super::readiness::session_missing(receipt,target,if *agent==1 {stopped.as_ref()} else {None}),
+                        Some(AgentStop::Current {evidence})=>super::readiness::session_missing(receipt,target,Some(current_evidence(&evidence,if *agent==1 {stopped.as_ref()} else {None}))),
+                        Some(AgentStop::Retired {..})=>return Ok(false),
+                        None=>super::readiness::session_missing(receipt,target,if *agent==1 {stopped.as_ref()} else {None}),
                     };
                     if !missing.is_empty() {return Ok(false);}
                 }
@@ -153,3 +154,69 @@ macro_rules! check_agents {
 }
 check_agents!(all_satisfied_pg, sqlx::Postgres);
 check_agents!(all_satisfied_sqlite, sqlx::Sqlite);
+
+// A historical plan may outlive all session rows. Seed its exact durable
+// receipts to exercise cleanup admission without a Machine or real logout.
+#[cfg(any(test, feature = "test-support"))]
+pub(in crate::store::provider_accounts) async fn seed_stop_fixture(
+    store: &Store,
+    owner: &str,
+    operation: &str,
+    current: bool,
+) -> (Evidence, Evidence) {
+    let mut receipt = store
+        .provider_account_receipt(owner, operation)
+        .await
+        .unwrap()
+        .unwrap();
+    let weak = Evidence {
+        account_id: receipt.account_id.clone(),
+        session_id: "historical-agent".into(),
+        machine_id: "hawk".into(),
+        recipient_fingerprint: if current {
+            "fingerprint".into()
+        } else {
+            String::new()
+        },
+        tree_exit: None,
+    };
+    let mut strong = weak.clone();
+    strong.tree_exit = Some(crate::provider_account::WorkerExitObservation {
+        request: crate::provider_account::WorkerExitRequest {
+            account_id: weak.account_id.clone(),
+            session_id: weak.session_id.clone(),
+            stop_command_id: None,
+        },
+        launch_id: uuid::Uuid::new_v4(),
+    });
+    receipt
+        .revocation
+        .as_mut()
+        .unwrap()
+        .sessions
+        .push(SessionTarget {
+            session_id: weak.session_id.clone(),
+            machine_id: Some(weak.machine_id.clone()),
+            agent_nos: vec![1],
+        });
+    let agent = if current {
+        AgentStop::Current {
+            evidence: weak.clone(),
+        }
+    } else {
+        AgentStop::Retired {
+            exit: serde_json::json!({"tree_exited":true,"stops_settled":true,"admission_released":true}),
+        }
+    };
+    let legacy = if current { &strong } else { &weak };
+    macro_rules! seed {($db:expr)=>{{
+        sql::query("UPDATE provider_account_operations SET result=$3 WHERE owner_user_id=$1 AND operation_id=$2").bind(owner).bind(operation).bind(serde_json::to_string(&receipt).unwrap()).execute(&$db.pool).await.unwrap();
+        sql::query("INSERT INTO provider_account_stops(owner_user_id,operation_id,session_id,value) VALUES ($1,$2,$3,$4)").bind(owner).bind(operation).bind(&weak.session_id).bind(serde_json::to_string(legacy).unwrap()).execute(&$db.pool).await.unwrap();
+        sql::query("INSERT INTO provider_account_agent_stops(owner_user_id,operation_id,session_id,agent_no,value) VALUES ($1,$2,$3,1,$4)").bind(owner).bind(operation).bind(&weak.session_id).bind(serde_json::to_string(&agent).unwrap()).execute(&$db.pool).await.unwrap();
+    }};}
+    match &store.backend {
+        StorageBackend::Postgres(db) => seed!(db),
+        StorageBackend::Sqlite(db) => seed!(db),
+    }
+    (weak, strong)
+}

@@ -529,3 +529,110 @@ pub async fn persisted(store: &Store) {
         grants::Phase::Committed { generation: 1 }
     );
 }
+
+async fn retired_grant_cleanup_contract(url: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::connect(url, dir.path().join("artifacts"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    let grants = fixture(&store).await;
+    store
+        .mutate_provider_accounts(
+            OWNER,
+            "revoke",
+            &Mutation {
+                expected_revision: 1,
+                change: Change::BeginRevocation {
+                    id: grants[0].1.account_id.clone(),
+                },
+            },
+        )
+        .await
+        .unwrap();
+    super::agent_stops::seed_stop_fixture(&store, OWNER, "revoke", false).await;
+    let wipe = store
+        .with_provider_local_wipe(OWNER, "revoke", "committed", |_| {
+            Ok(super::LocalWipe::Wiped { generation: 2 })
+        })
+        .await
+        .unwrap();
+    assert_eq!(wipe, super::LocalWipe::Wiped { generation: 2 });
+}
+#[tokio::test]
+async fn retired_tree_proof_admits_local_grant_cleanup() {
+    retired_grant_cleanup_contract("sqlite::memory:").await;
+}
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
+async fn postgres_retired_tree_proof_admits_local_grant_cleanup() {
+    retired_grant_cleanup_contract(&std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap()).await;
+}
+
+async fn rollback_stop_proof_contract(url: &str) {
+    use super::agent_stops::AgentStop;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::connect(url, dir.path().join("artifacts"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    let grants = fixture(&store).await;
+    store
+        .mutate_provider_accounts(
+            OWNER,
+            "revoke",
+            &Mutation {
+                expected_revision: 1,
+                change: Change::BeginRevocation {
+                    id: grants[0].1.account_id.clone(),
+                },
+            },
+        )
+        .await
+        .unwrap();
+    let (weak, strong) = super::agent_stops::seed_stop_fixture(&store, OWNER, "revoke", true).await;
+    assert_eq!(
+        store
+            .record_provider_account_stop(OWNER, "revoke", &weak, || panic!(
+                "historical proof must not require live connection"
+            ))
+            .await
+            .unwrap(),
+        strong
+    );
+    let key = crate::session_agent_key::SessionAgentKey::new(&weak.session_id, 1);
+    let Some(AgentStop::Current { evidence }) = store
+        .provider_account_agent_stop(OWNER, "revoke", &key)
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(evidence, strong);
+    let mut conflict = strong.clone();
+    conflict.tree_exit.as_mut().unwrap().launch_id = uuid::Uuid::new_v4();
+    assert!(
+        store
+            .record_provider_account_stop(OWNER, "revoke", &conflict, || panic!(
+                "conflicting proof must not dispatch"
+            ))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        store
+            .provider_account_stop(OWNER, "revoke", &weak.session_id)
+            .await
+            .unwrap(),
+        Some(strong)
+    );
+}
+#[tokio::test]
+async fn rollback_stop_proof_is_reconciled_without_downgrade() {
+    rollback_stop_proof_contract("sqlite::memory:").await;
+}
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
+async fn postgres_rollback_stop_proof_is_reconciled_without_downgrade() {
+    rollback_stop_proof_contract(&std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap()).await;
+}

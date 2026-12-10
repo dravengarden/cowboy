@@ -640,7 +640,11 @@ async fn stop_planned_session(
                 current(router, machine, &runtime, epoch),
                 "machine_connection_changed"
             );
-            runtime.quiesce_account_session(operation, session, &evidence.account_id)
+            runtime.quiesce_account_session(
+                operation,
+                &crate::session_agent_key::SessionAgentKey::new(session, 1),
+                &evidence.account_id,
+            )
         })
         .await?;
     match pending.wait(Duration::from_secs(60)).await {

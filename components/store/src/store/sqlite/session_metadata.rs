@@ -60,15 +60,19 @@ impl SqliteStorage {
     ) -> Result<Option<serde_json::Value>> {
         let mut tx = sql::immediate(&self.pool, "sessions::clear_conversation_inner").await?;
         let now = now_ms();
-        let merged = if let (Some((key, proposed)), Some(_)) = (fence, transcript) {
+        let merged = if let Some((key, proposed)) = fence {
             Some(
                 crate::store::session_agents::merge_clear_fence_sqlite(
-                    &mut tx, session_id, key, proposed,
+                    &mut tx,
+                    session_id,
+                    key,
+                    proposed,
+                    transcript.is_some(),
                 )
                 .await?,
             )
         } else {
-            fence.map(|(_, value)| value.clone())
+            None
         };
         let fence = fence
             .zip(merged.as_ref())

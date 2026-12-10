@@ -164,6 +164,7 @@ pub(super) fn restored_busy(id: &str) -> RestoredSession {
     RestoredSession {
         meta: SessionMeta {
             active_agent_no: 1,
+            agent_count: 1,
             continued_from: None,
             handoff_resumed: false,
             forked_from: None,

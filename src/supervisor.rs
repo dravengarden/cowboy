@@ -1991,7 +1991,11 @@ mod tests {
             },
         };
         let waiting = runtime
-            .readmit_account_session(declaration, admission)
+            .readmit_account_session(
+                &crate::session_agent_key::SessionAgentKey::new(&declaration.session_id, 1),
+                declaration,
+                admission,
+            )
             .unwrap();
         assert!(
             matches!(runtime.pending_for_test().as_slice(), [CoreCommand::ReadmitAccountSession { session, .. }] if session.adopt_only)

@@ -92,7 +92,7 @@ fn identity(
     state: &AppState,
     machine_id: &str,
     session_id: &str,
-) -> Result<Identity, &'static str> {
+) -> Result<(Identity, i32), &'static str> {
     let meta = state
         .hub
         .session_info(session_id)
@@ -109,13 +109,16 @@ fn identity(
         return Err("memory is off for this session");
     }
     let (machine, workspace) = session_machine_workspace(&meta)?;
-    Ok(Identity {
-        provider: meta.provider,
-        session: meta.id,
-        machine,
-        workspace,
-        surface_id: None,
-    })
+    Ok((
+        Identity {
+            provider: meta.provider,
+            session: meta.id,
+            machine,
+            workspace,
+            surface_id: None,
+        },
+        i32::try_from(meta.active_agent_no).map_err(|_| "invalid agent number")?,
+    ))
 }
 
 pub async fn handle(
@@ -128,16 +131,16 @@ pub async fn handle(
     let req_is_mcp = request.is_mcp_path();
     let req_body = request.body.clone();
     match relay(state, machine_id, session_id, request).await {
-        Ok((response, bound_assignment, effective_path)) => {
+        Ok((response, bound_assignment, effective_path, producer)) => {
             if req_is_mcp {
                 record_memory_relay_telemetry(
                     state,
-                    session_id,
                     &effective_path,
                     &req_body,
                     &response,
                     bound_assignment.as_ref(),
                     started.elapsed(),
+                    producer,
                 )
                 .await;
             }
@@ -180,25 +183,31 @@ fn refusal_response(reason: &str) -> Response {
     }
 }
 
+struct RelayProducer {
+    session_id: String,
+    provider: String,
+    agent_no: i32,
+}
+
 // The experiment layer, server kind, and event-id domain are durable
 // Matrix telemetry identifiers, independent of the Zion backend name.
 async fn record_memory_relay_telemetry(
     state: &Arc<AppState>,
-    session_id: &str,
     req_path: &str,
     req_body: &str,
     response: &Response,
     bound_assignment: Option<&crate::store::experiments::SessionExperimentAssignmentRecord>,
     elapsed: Duration,
+    producer: RelayProducer,
 ) {
     let Some(store) = state.store.as_ref() else {
         return;
     };
-    let meta = state.hub.session_info(session_id).map(|i| i.meta);
-    let provider = meta
-        .as_ref()
-        .map_or("other", |m| m.provider.as_str())
-        .to_owned();
+    let RelayProducer {
+        session_id,
+        provider,
+        agent_no,
+    } = producer;
     let msg: serde_json::Value = serde_json::from_str(req_body).unwrap_or_default();
     let rpc_method = msg["method"].as_str().unwrap_or("");
     let (tool_name, mode, inner_op) = match rpc_method {
@@ -264,7 +273,8 @@ async fn record_memory_relay_telemetry(
         None
     };
     let fact = crate::store::experiments::ExperimentMcpCallFact {
-        session_id: session_id.to_owned(),
+        agent_no,
+        session_id,
         session_created_at_ms,
         producer_kind: crate::store::experiments::McpProducerKind::MachineMemoryRelay,
         event_id,
@@ -315,11 +325,17 @@ async fn relay(
         Response,
         Option<crate::store::experiments::SessionExperimentAssignmentRecord>,
         String,
+        RelayProducer,
     ),
     &'static str,
 > {
     request.validate().map_err(|_| "invalid request")?;
-    let mut identity = identity(state, machine_id, session_id)?;
+    let (mut identity, agent_no) = identity(state, machine_id, session_id)?;
+    let producer = RelayProducer {
+        session_id: identity.session.clone(),
+        provider: identity.provider.clone(),
+        agent_no,
+    };
     if request.path == "/mcp/blitz" {
         return Err("retired_matrix_surface");
     }
@@ -394,7 +410,7 @@ async fn relay(
     };
     state.extensions.memory.pending.lock().remove(&request_id);
     let response = response.ok_or("the memory home Machine did not answer")?;
-    Ok((response, bound_assignment, effective_path))
+    Ok((response, bound_assignment, effective_path, producer))
 }
 
 /// Validate and apply a session's assigned `matrix_mcp` target to the outbound

@@ -9,6 +9,7 @@ impl SessionRow {
         let last_usage = decode_last_usage(self.last_usage, &self.id);
         SessionMeta {
             active_agent_no: u32::try_from(self.active_agent_no).unwrap_or(1),
+            agent_count: u32::try_from(self.agent_count).unwrap_or(1).max(1),
             continued_from: None,
             handoff_resumed: false,
             forked_from: None,
@@ -297,15 +298,25 @@ impl PostgresStorage {
     ) -> Result<Option<serde_json::Value>> {
         let now_ms = chrono::Utc::now().timestamp_millis();
         let mut tx = sql::begin(&self.pool).await?;
-        let merged = if let (Some((key, proposed)), Some(_)) = (fence, transcript) {
+        let merged = if let Some((key, proposed)) = fence {
+            // Serialize native-root reads with advance and projection writers;
+            // use the same session-first lock as lineage and widget writers.
+            sql::query("SELECT id FROM sessions WHERE id=$1 FOR UPDATE")
+                .bind(session_id)
+                .fetch_optional(&mut *tx)
+                .await?;
             Some(
                 crate::store::session_agents::merge_clear_fence_pg(
-                    &mut tx, session_id, key, proposed,
+                    &mut tx,
+                    session_id,
+                    key,
+                    proposed,
+                    transcript.is_some(),
                 )
                 .await?,
             )
         } else {
-            fence.map(|(_, value)| value.clone())
+            None
         };
         let fence = fence
             .zip(merged.as_ref())

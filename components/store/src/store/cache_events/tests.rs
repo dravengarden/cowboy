@@ -266,6 +266,7 @@ async fn check_backend(url: &str, artifacts: &std::path::Path) {
     let store = Store::connect(url, artifacts.to_path_buf()).await.unwrap();
     store.migrate().await.unwrap();
     let binding = Binding {
+        agent_no: 1,
         session: "session".into(),
         owner: "owner".into(),
         provider: "claude-code".into(),
@@ -367,4 +368,56 @@ async fn postgres_cache_events_contract() {
     let url = std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap();
     let temp = tempfile::tempdir().unwrap();
     check_backend(&url, temp.path()).await;
+}
+
+#[tokio::test]
+async fn delayed_cache_event_keeps_its_admitted_agent() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::connect("sqlite::memory:", dir.path().to_owned())
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    let id = "delayed-cache";
+    store
+        .insert_session(&crate::store::fixtures::session(id))
+        .await
+        .unwrap();
+    let binding = Binding {
+        agent_no: 1,
+        session: id.into(),
+        owner: "owner".into(),
+        provider: "codex".into(),
+        account: "default".into(),
+        native: None,
+        context: None,
+    };
+    let fact = binding.event(
+        "attempt:late",
+        "request_observed",
+        100,
+        &json!(request(100, 0, 100_000)),
+    );
+    crate::store::fixtures::advance_agent(&store, id, 2, "codex", "default", None).await;
+    store.record_cache_events(&[fact]).await.unwrap();
+    let rows = store
+        .heartbeat_events("owner", Some(id), 0, 200)
+        .await
+        .unwrap();
+    assert_eq!(rows[0].agent_no, 1);
+    let mut successor = binding.clone();
+    successor.agent_no = 2;
+    assert!(
+        store
+            .previous_cache_request(&successor, 101)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .previous_cache_request(&binding, 101)
+            .await
+            .unwrap()
+            .is_some()
+    );
 }
