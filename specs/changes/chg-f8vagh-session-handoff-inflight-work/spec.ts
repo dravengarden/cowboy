@@ -3,7 +3,7 @@ import { defineSpecChange } from "vasco/dsl";
 export default defineSpecChange({
   version: 1,
   id: "chg-f8vagh",
-  title: "In-flight delegated work follows an explicit session handoff",
+  title: "In-flight delegated work moves to a new session by explicit transfer",
   kind: "bug",
   areas: ["execution", "state", "agent-api", "web"],
   targets: [
