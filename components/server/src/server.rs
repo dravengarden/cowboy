@@ -267,7 +267,7 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
     let scheduler_task = start_scheduler(&hub, store.as_ref(), &runtime_health).await;
 
     let runtime_reconciliation_task =
-        spawn_runtime_reconciliation(&hub, &machine_control, &shutdown_rx);
+        spawn_runtime_reconciliation(&hub, &machine_control, &runtime_router, &shutdown_rx);
 
     tracing::info!(
         workspace = %args.workspace_root.display(),

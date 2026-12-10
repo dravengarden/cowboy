@@ -718,6 +718,116 @@ mod id_tests {
     use super::*;
     use cowboy::model::short_id::{TIER_M, is_prefixed_crockford};
 
+    #[tokio::test]
+    async fn archive_restore_handler_serializes_both_trash_reservation_orders() {
+        let (sink, mut writes) = crate::core::StoreSink::channel(
+            64,
+            Arc::new(crate::core::PersistenceHealth::default()),
+        );
+        let hub = crate::core::Hub::with_store(Some(sink));
+        let fixture =
+            crate::server::peer_notices::tests::document_fixture_with_hub(hub.clone()).await;
+        let state = fixture.state.clone();
+        let store = state.store.as_ref().unwrap().clone();
+        let session = "draft-trash-race";
+        let owner = fixture
+            .add(session, "codex", false)
+            .await
+            .owner_user_id
+            .unwrap();
+        hub.set_status(session, crate::core::Status::Exited, None);
+        hub.add_draft(
+            session,
+            "keep".into(),
+            vec![],
+            Some("draft-cmid".into()),
+            &crate::prompt_origin::RequestCaller::Person,
+        );
+        let row = hub.queue_and_drafts(session, |_| true).unwrap().1[0].clone();
+        let mut archive = Box::pin(run_archive_session_draft(
+            state.clone(),
+            store.clone(),
+            owner.clone(),
+            session.into(),
+            row.id.clone(),
+            TrashSessionDraftRequest {
+                operation_id: "archive-race".into(),
+                expected_text: row.text.clone(),
+                expected_content: row.content.clone(),
+                expected_schedule: None,
+                title: String::new(),
+                attachments: vec![],
+            },
+        ));
+        let ack = loop {
+            tokio::select! {
+                result = &mut archive => panic!("archive bypassed barrier: {result:?}"),
+                write = writes.recv() => {
+                    if let Some(crate::core::StoreWrite::Barrier { ack_id: Some(ack) }) = write { break ack; }
+                }
+            }
+        };
+        hub.store_ack_sink().complete(ack, Ok(true));
+        let archived = archive.await.unwrap();
+        let draft_id = archived["draft"]["id"].as_str().unwrap().to_owned();
+        let doc = store
+            .draft_document(&owner, &draft_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let request = || RestoreToSessionRequest {
+            operation_id: "restore-race".into(),
+            session_id: session.into(),
+            expected_revision: doc.revision,
+            expected_trashed_at_ms: doc.trashed_at_ms.unwrap(),
+        };
+        let actor = crate::session_folders::FolderActor::local();
+        let trash = hub
+            .reserve_trash_items(&actor, &[], &[session.into()], 1)
+            .unwrap();
+        let refused = run_restore_to_session(
+            state.clone(),
+            store.clone(),
+            owner.clone(),
+            draft_id.clone(),
+            request(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refused.0, StatusCode::CONFLICT);
+        assert!(
+            store
+                .draft_document(&owner, &draft_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .deleted
+        );
+        drop(trash);
+        let mut restore = Box::pin(run_restore_to_session(
+            state.clone(),
+            store.clone(),
+            owner.clone(),
+            draft_id.clone(),
+            request(),
+        ));
+        let ack = loop {
+            tokio::select! {
+                result = &mut restore => panic!("restore bypassed barrier: {result:?}"),
+                write = writes.recv() => {
+                    if let Some(crate::core::StoreWrite::Barrier { ack_id: Some(ack) }) = write { break ack; }
+                }
+            }
+        };
+        assert!(
+            hub.reserve_trash_items(&actor, &[], &[session.into()], 2)
+                .is_err()
+        );
+        hub.store_ack_sink().complete(ack, Ok(true));
+        assert!(restore.await.is_ok());
+        assert_eq!(hub.queue_and_drafts(session, |_| true).unwrap().1.len(), 1);
+    }
+
     #[test]
     fn archived_session_draft_id_is_short_and_deterministic() {
         let row = serde_json::from_value(serde_json::json!({

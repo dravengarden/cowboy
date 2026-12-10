@@ -1006,20 +1006,58 @@ async fn deliver(
         preparation_failed(&state, &id, &mut context, &mut delivery, error).await?;
         return Ok(delivery);
     }
-    // No retry ever reaches this dispatch twice: the durable intent above is
-    // observation-only, even if the process dies before recording acceptance.
-    state.hub.submit_context(
-        &target_id,
-        request.text,
-        request.content,
-        cmid,
-        &auth.caller,
-    );
-    finalize_delivery_contexts(
+    dispatch_prepared_context(
         &state,
         &auth.principal,
+        &auth.caller,
         &id,
         &target_id,
+        context,
+        target_context,
+        links,
+        delivery,
+        request,
+        cmid,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn dispatch_prepared_context(
+    state: &Arc<AppState>,
+    principal: &ProductPrincipal,
+    caller: &crate::prompt_origin::RequestCaller,
+    id: &str,
+    target_id: &str,
+    mut context: Context,
+    target_context: Context,
+    links: Vec<Link>,
+    mut delivery: Delivery,
+    request: Send,
+    cmid: String,
+) -> Result<Delivery, String> {
+    // No retry ever reaches this dispatch twice: the durable intent above is
+    // observation-only, even if the process dies before recording acceptance.
+    let admission =
+        state
+            .hub
+            .submit_context(target_id, request.text, request.content, cmid, caller);
+    if !admission.admitted() {
+        preparation_failed(
+            state,
+            id,
+            &mut context,
+            &mut delivery,
+            "The prompt was not admitted; retry with a new send id".into(),
+        )
+        .await?;
+        return Ok(delivery);
+    }
+    finalize_delivery_contexts(
+        state,
+        principal,
+        id,
+        target_id,
         context,
         target_context,
         links,
@@ -1174,6 +1212,81 @@ pub async fn continue_here(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn prepared_context_refused_by_trash_records_failure_not_acceptance() {
+        let fixture = super::super::peer_notices::tests::document_fixture().await;
+        let state = &fixture.state;
+        let id = "context-trash";
+        let owner = fixture.add(id, "codex", false).await.owner_user_id.unwrap();
+        state.hub.set_status(id, Status::Exited, None);
+        let principal = ProductPrincipal {
+            user_id: owner,
+            username: "owner".into(),
+            role: crate::admin::AdminRole::Owner,
+        };
+        let request = Send {
+            revision: 1,
+            operation: "ctx-race".into(),
+            text: "keep".into(),
+            content: vec![],
+        };
+        let delivery = Delivery {
+            operation: request.operation.clone(),
+            fingerprint: fingerprint(&request),
+            session_id: id.into(),
+            state: "preparing".into(),
+            ..Default::default()
+        };
+        let context = Context {
+            revision: 1,
+            delivery: Some(delivery.clone()),
+            ..Default::default()
+        };
+        save(state, id, &context).await.unwrap();
+        let reservation = state
+            .hub
+            .reserve_trash_items(
+                &crate::session_folders::FolderActor::local(),
+                &[],
+                &[id.into()],
+                1,
+            )
+            .unwrap();
+        let receipt = dispatch_prepared_context(
+            state,
+            &principal,
+            &crate::prompt_origin::RequestCaller::Person,
+            id,
+            id,
+            context.clone(),
+            context,
+            vec![],
+            delivery,
+            request,
+            "context-ctx-race".into(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(receipt.state, "failed");
+        assert!(
+            state
+                .hub
+                .queue_and_drafts(id, |_| true)
+                .unwrap()
+                .0
+                .is_empty()
+        );
+        assert_eq!(
+            crate::session_context::read(&state.hub, id)
+                .unwrap()
+                .delivery
+                .unwrap()
+                .state,
+            "failed"
+        );
+        drop(reservation);
+    }
 
     // Exercise the real admission, carrier claim and dispatch-provenance
     // boundaries shared by Replace, Linked Fork and native Fork. No provider

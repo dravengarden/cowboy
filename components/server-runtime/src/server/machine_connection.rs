@@ -647,7 +647,7 @@ pub async fn accept_service_auth_candidate(
         (executor.clone(), statuses)
     };
     let (statuses, replicas) = distribute_and_mark_provider_auth(state, statuses).await;
-    recover_failed_provider_sessions(state, &statuses, &replicas);
+    recover_failed_provider_sessions(state, &statuses, &replicas).await;
     usage_credentials_changed(state, &statuses);
     let mut warnings = Vec::new();
     if !statuses

@@ -191,7 +191,12 @@ impl Hub {
 
     /// Submit a managed call's prompt to its child. Client entry points refuse
     /// managed children; only the Controller-owned call runner reaches here.
-    pub fn submit_managed_prompt(&self, session_id: &str, call_id: &str, text: String) {
+    pub fn submit_managed_prompt(
+        &self,
+        session_id: &str,
+        call_id: &str,
+        text: String,
+    ) -> super::PromptAdmission {
         let cmid = format!("{MANAGED_CALL_CMID_PREFIX}{call_id}");
         let origin = crate::prompt_origin::DeliveryOrigin::cowboy("managed_call");
         self.submit_inner(
@@ -203,7 +208,7 @@ impl Hub {
             false,
             Some(origin.clone()),
             origin,
-        );
+        )
     }
 
     /// What `find` makes of a session's retained log (an event's sequence), with the

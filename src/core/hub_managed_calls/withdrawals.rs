@@ -167,6 +167,11 @@ impl Hub {
             let Some(s) = sessions.get_mut(session_id) else {
                 return OwnerQueueMutation::AppliedSync(false);
             };
+            if !matches!(op, OwnerNoticeWithdrawalOp::CancelSubmitted { .. })
+                && self.reject_reserved_trash_mutation(s, None)
+            {
+                return OwnerQueueMutation::Rejected("Session is in Trash or being trashed");
+            }
             if matches!(op, OwnerNoticeWithdrawalOp::EditQueued { .. })
                 && s.meta
                     .execution_binding

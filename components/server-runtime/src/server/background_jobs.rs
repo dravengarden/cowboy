@@ -1287,18 +1287,31 @@ pub fn recoverable_provider_auth_failure(
     crate::provider_behavior::is_provider_auth_required_error(&detail).then_some((revision, detail))
 }
 
-pub fn recover_failed_provider_sessions(
+async fn admit_provider_auth_recovery(hub: &Hub, id: &str) -> Option<((Status, u64), String)> {
+    if hub.session_is_trashed(id) {
+        return None;
+    }
+    if hub.cold_awaits_provider_recovery(id) && !matches!(hub.ensure_resident(id).await, Ok(true)) {
+        tracing::warn!(session = %id, "Provider recovery tail unavailable; retry on next reconciliation");
+        return None;
+    }
+    recoverable_provider_auth_failure(hub, id)
+}
+
+pub async fn recover_failed_provider_sessions(
     state: &AppState,
     statuses: &[crate::provider_service::ProviderAuthenticationStatus],
     replicas: &BTreeMap<String, ProviderDistributionOutcome>,
 ) -> Vec<String> {
     let mut recovered = Vec::new();
     for session in state.hub.session_list() {
-        let Some((status_revision, crash_detail)) =
-            recoverable_provider_auth_failure(&state.hub, &session.id)
-        else {
+        if !matches!(session.status, Status::Crashed | Status::Running)
+            || session.trashed_at_ms.is_some()
+            || (!state.hub.cold_awaits_provider_recovery(&session.id)
+                && recoverable_provider_auth_failure(&state.hub, &session.id).is_none())
+        {
             continue;
-        };
+        }
         let Some(status) = statuses.iter().find(|status| {
             status.provider_id == session.provider
                 && status.account_id == session.provider_account_id
@@ -1327,6 +1340,28 @@ pub fn recover_failed_provider_sessions(
         ) else {
             continue;
         };
+        let Some((status_revision, crash_detail)) =
+            admit_provider_auth_recovery(&state.hub, &session.id).await
+        else {
+            continue;
+        };
+        let scope = if session.provider_account_id.is_default() {
+            Some(Arc::clone(&state.provider_auth))
+        } else {
+            state
+                .provider_auth
+                .existing_account(&session.provider_account_id)
+        };
+        if !scope
+            .and_then(|scope| scope.status(&session.provider))
+            .is_some_and(|current| {
+                current.auth_generation == next_generation
+                    && current.authentication_state
+                        == crate::provider_service::ServiceAuthenticationState::Ready
+            })
+        {
+            continue;
+        }
         match state.hub.begin_provider_auth_recovery(
             &session.id,
             status_revision,
@@ -1410,3 +1445,72 @@ pub fn classify_interruption_detail(detail: Option<&str>) -> &'static str {
 
 #[cfg(test)]
 pub(crate) use dispatch::record_dispatch_provenance_in;
+
+#[cfg(test)]
+mod provider_residency_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn restored_provider_auth_failure_retries_unavailable_cold_tail() {
+        let root = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::connect("sqlite::memory:", root.path().join("artifacts"))
+            .await
+            .unwrap();
+        store.migrate().await.unwrap();
+        let id = "cold-auth";
+        let mut meta = crate::store::fixtures::session(id);
+        meta.status = Status::Crashed;
+        meta.trashed_at_ms = Some(1);
+        store.insert_session(&meta).await.unwrap();
+        let detail = crate::provider::provider_auth_required_detail("claude-code", true);
+        let event = crate::core::Envelope {
+            session_id: id.into(),
+            seq: 0,
+            cmid: None,
+            event: crate::core::Event::Lifecycle {
+                status: Status::Crashed,
+                detail: Some(detail.clone()),
+            },
+        };
+        store
+            .upsert_event_batch(&[event], &std::collections::HashMap::from([(id.into(), 1)]))
+            .await
+            .unwrap();
+        let hub = Hub::new();
+        hub.restore_reconciling_runtime_with_cold_tails(
+            vec![crate::core::RestoredSession {
+                meta,
+                log: vec![],
+                event_count: 1,
+                reached_start: true,
+                next_seq: 1,
+                queue: vec![],
+                drafts: vec![],
+                config_options: None,
+                config_preferences: serde_json::json!({}),
+                mobile_review_state: serde_json::Value::Null,
+                folder_id: None,
+                last_event_at_ms: None,
+            }],
+            &std::collections::HashMap::from([(
+                id.into(),
+                crate::core::ColdRestoreProjection {
+                    awaiting_provider_recovery: true,
+                    ..Default::default()
+                },
+            )]),
+        );
+        assert!(admit_provider_auth_recovery(&hub, id).await.is_none());
+        hub.restore_items(
+            &crate::session_folders::FolderActor::local(),
+            &[],
+            &[id.into()],
+        )
+        .unwrap();
+        assert!(admit_provider_auth_recovery(&hub, id).await.is_none());
+        assert!(hub.cold_awaits_provider_recovery(id));
+        hub.set_residency_store(store);
+        let (_, recovered_detail) = admit_provider_auth_recovery(&hub, id).await.unwrap();
+        assert_eq!(recovered_detail, detail);
+    }
+}

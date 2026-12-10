@@ -134,7 +134,7 @@ pub async fn adopt_shared_provider_authentication(state: &Arc<AppState>) {
         return;
     }
     let (statuses, replicas) = distribute_and_mark_provider_auth(state, adopted).await;
-    recover_failed_provider_sessions(state, &statuses, &replicas);
+    recover_failed_provider_sessions(state, &statuses, &replicas).await;
     usage_credentials_changed(state, &statuses);
 }
 

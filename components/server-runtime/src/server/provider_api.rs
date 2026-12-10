@@ -93,7 +93,7 @@ pub async fn api_provider_auth_commit(
         Err(error) => return (StatusCode::BAD_REQUEST, error.to_string()).into_response(),
     };
     let (statuses, replicas) = distribute_and_mark_provider_auth(&state, statuses).await;
-    recover_failed_provider_sessions(&state, &statuses, &replicas);
+    recover_failed_provider_sessions(&state, &statuses, &replicas).await;
     usage_credentials_changed(&state, &statuses);
     let Some(status) = statuses
         .iter()
@@ -639,7 +639,7 @@ pub async fn accept_provider_auth_refresh_candidate(
                 "promoted Machine-refreshed Provider credentials"
             );
             let (statuses, replicas) = distribute_and_mark_provider_auth(state, statuses).await;
-            recover_failed_provider_sessions(state, &statuses, &replicas);
+            recover_failed_provider_sessions(state, &statuses, &replicas).await;
             usage_credentials_changed(state, &statuses);
         }
     }

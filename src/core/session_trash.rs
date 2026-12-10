@@ -41,12 +41,27 @@ pub struct PendingTrash {
 
 impl Drop for PendingTrash {
     fn drop(&mut self) {
-        if let Some(hub) = self.fence.hub.upgrade() {
-            let mut sessions = hub.sessions.lock();
-            for id in &self.result.sessions {
-                if let Some(session) = sessions.get_mut(id) {
-                    session.trash_pending = false;
+        if let Some(inner) = self.fence.hub.upgrade() {
+            let mut due = Vec::new();
+            {
+                let mut sessions = inner.sessions.lock();
+                for id in &self.result.sessions {
+                    if let Some(session) = sessions.get_mut(id) {
+                        session.trash_pending = false;
+                        if session.meta.trashed_at_ms.is_none() {
+                            let now = chrono::Utc::now().timestamp_millis();
+                            due.extend(session.drafts.iter().filter_map(|draft| {
+                                let schedule = draft.schedule.as_ref()?;
+                                (schedule.fire_at_ms <= now)
+                                    .then(|| (id.clone(), draft.id.clone(), schedule.fire_at_ms))
+                            }));
+                        }
+                    }
                 }
+            }
+            let hub = Hub { inner };
+            for (id, draft, fire_at) in due {
+                hub.arm_draft_timer(&id, &draft, fire_at);
             }
         }
     }

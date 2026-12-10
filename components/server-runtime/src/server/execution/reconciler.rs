@@ -14,7 +14,6 @@ const MAX_RECOVERIES_PER_PASS: usize = 4;
 pub async fn run(state: Arc<AppState>) {
     // Restart recovery of admitted work also covers widget decisions whose
     // prompt never reached the transcript.
-    let mut decisions_settled = false;
     let mut shutdown = state.shutdown.clone();
     let mut tick = tokio::time::interval(PASS_INTERVAL);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -23,9 +22,7 @@ pub async fn run(state: Arc<AppState>) {
             _ = shutdown.changed() => break,
             _ = tick.tick() => {},
         }
-        if !decisions_settled {
-            decisions_settled = state.agent_api.recover_decisions(&state).await;
-        }
+        let _ = state.agent_api.recover_decisions(&state).await;
         pass(&state, &shutdown).await;
     }
 }

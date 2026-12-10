@@ -109,6 +109,62 @@ impl RestoreIndexRow {
     }
 }
 
+/// Durable boundary of a particular automation command, independently of
+/// how many events have accumulated since it was echoed.
+pub struct AutomationTurnEvidence {
+    pub echo_seq: Option<u64>,
+    pub stop_reason: Option<String>,
+    pub interrupted: bool,
+}
+
+impl Store {
+    pub async fn automation_turn_evidence(
+        &self,
+        session: &str,
+        cmid: Option<&str>,
+    ) -> Result<AutomationTurnEvidence> {
+        let query = |kind: &str, update: &str, delivery: &str, correlation: &str, reason: &str| {
+            format!(
+                "WITH echo AS (SELECT MAX(seq) AS seq FROM events WHERE session_id = $1 AND {correlation} = CAST($2 AS TEXT) AND {update} = 'user_message_chunk'), boundary AS (SELECT {kind} AS kind, {reason} AS reason FROM events WHERE session_id = $1 AND ((CAST($2 AS TEXT) IS NULL AND {kind} = 'turn_end') OR (CAST($2 AS TEXT) IS NOT NULL AND seq > (SELECT seq FROM echo) AND ({kind} = 'turn_end' OR ({update} = 'user_message_chunk' AND {correlation} <> CAST($2 AS TEXT) AND COALESCE({delivery}, '') <> 'current_turn')))) ORDER BY CASE WHEN CAST($2 AS TEXT) IS NULL THEN -seq ELSE seq END ASC LIMIT 1) SELECT echo.seq, boundary.kind, boundary.reason FROM echo LEFT JOIN boundary ON TRUE"
+            )
+        };
+        let (seq, kind, reason): (Option<i64>, Option<String>, Option<String>) = match &self.backend
+        {
+            StorageBackend::Postgres(db) => {
+                sql::query_as(&query(
+                    "payload->>'kind'",
+                    "payload->'update'->>'sessionUpdate'",
+                    "payload->'update'->'_meta'->>'cowboyDelivery'",
+                    "payload->>'cmid'",
+                    "payload->>'stop_reason'",
+                ))
+                .bind(session)
+                .bind(cmid)
+                .fetch_one(&db.pool)
+                .await?
+            }
+            StorageBackend::Sqlite(db) => {
+                sql::query_as(&query(
+                    "json_extract(payload, '$.kind')",
+                    "json_extract(payload, '$.update.sessionUpdate')",
+                    "json_extract(payload, '$.update._meta.cowboyDelivery')",
+                    "json_extract(payload, '$.cmid')",
+                    "json_extract(payload, '$.stop_reason')",
+                ))
+                .bind(session)
+                .bind(cmid)
+                .fetch_one(&db.pool)
+                .await?
+            }
+        };
+        Ok(AutomationTurnEvidence {
+            echo_seq: seq.map(u64::try_from).transpose()?,
+            interrupted: kind.as_deref().is_some_and(|kind| kind != "turn_end"),
+            stop_reason: reason,
+        })
+    }
+}
+
 impl Store {
     /// Read session metadata independently of any transcript payload. This
     /// startup API assumes the Controller's normal quiescent restore window.

@@ -1,19 +1,25 @@
 //! Welcome inventory admission and terminal placeholder reconciliation.
 use super::{
-    Arc, Duration, HashSet, Ordering, Shared, WorkerSnapshot, WorkerState, foreign_session,
-    native_admission, notice_recovery, reject_foreign_frame, snapshot, worker_status,
+    Arc, Duration, Frame, HashSet, Ordering, Shared, WorkerSnapshot, WorkerState, foreign_session,
+    highwaters, native_admission, notice_recovery, reject_foreign_frame, snapshot, worker_status,
+    worker_tasks,
 };
-use snapshot::project_snapshot_with_protocol;
+use snapshot::{project_snapshot, project_snapshot_with_protocol};
 
 pub(super) async fn update_worker_snapshots(
     shared: &Arc<Shared>,
     workers: Vec<WorkerSnapshot>,
     runtime_protocol: u16,
 ) {
+    shared.inventory_seen.store(false, Ordering::Release);
     let ids: HashSet<_> = workers
         .iter()
         .map(|worker| worker.session_id.clone())
         .collect();
+    shared
+        .pending_inventory
+        .lock()
+        .retain(|id, _| ids.contains(id));
     snapshot::observe_reset_welcome_termination(shared, &workers);
     merge_worker_snapshots_with_protocol(shared, workers, runtime_protocol).await;
     shared.workers.lock().retain(|id, _| ids.contains(id));
@@ -22,11 +28,139 @@ pub(super) async fn update_worker_snapshots(
     snapshot::reconcile_recoverable_live_workers(shared);
 }
 
+/// Never wait on cold history inside the transport pump. The pending map
+/// contains the latest inventory observation, and the hydration task only
+/// admits the tail; projection is serialized by the pump.
+pub(super) fn defer_or_skip_snapshot(
+    shared: &Arc<Shared>,
+    worker: &WorkerSnapshot,
+    protocol: u16,
+    welcome: bool,
+) -> bool {
+    if !worker.has_connected_owner()
+        && matches!(worker.state, WorkerState::Exited | WorkerState::Crashed)
+        && !worker.owns_in_flight_turn()
+        && worker.uncertain_effect.is_none()
+        && shared
+            .hub
+            .cold_terminal_matches(worker, worker_status(worker.state))
+    {
+        shared.pending_inventory.lock().remove(&worker.session_id);
+        snapshot::observe_departing_cleanup_snapshot(shared, worker);
+        snapshot::observe_crashed_sighting(shared, worker);
+        shared.workers.lock().remove(&worker.session_id);
+        return true;
+    }
+    if !shared.hub.session_is_cold(&worker.session_id) {
+        return false;
+    }
+    let id = worker.session_id.clone();
+    shared
+        .pending_inventory
+        .lock()
+        .insert(id.clone(), (worker.clone(), protocol, welcome));
+    start_tail_read(shared, &id);
+
+    true
+}
+
+/// A pending read owns no snapshot authority. The pump retains the latest
+/// observation and serializes all projections after the tail is admitted.
+pub(super) fn command_admitted(shared: &Arc<Shared>, id: &str) -> bool {
+    if shared.pending_inventory.lock().contains_key(id)
+        || shared.pending_worker_events.lock().contains_key(id)
+    {
+        return false;
+    }
+    if shared.hub.session_is_cold(id) {
+        start_tail_read(shared, id);
+        return false;
+    }
+    true
+}
+
+fn start_tail_read(shared: &Arc<Shared>, id: &str) {
+    if !shared.pending_tail_reads.lock().insert(id.to_owned()) {
+        return;
+    }
+    let shared = Arc::clone(shared);
+    let id = id.to_owned();
+    tokio::spawn(async move {
+        loop {
+            if shared.shutdown.load(Ordering::Acquire)
+                || (!shared.pending_inventory.lock().contains_key(&id)
+                    && !shared.pending_worker_events.lock().contains_key(&id)
+                    && !shared
+                        .pending
+                        .lock()
+                        .iter_with_versions()
+                        .any(|(_, _, command)| command.session_id() == Some(id.as_str())))
+            {
+                break;
+            }
+            match shared.hub.ensure_resident(&id).await {
+                Ok(_) => break,
+                Err(error) => {
+                    tracing::warn!(%error, session = %id, "worker inventory hydration unavailable; retrying independently");
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+            }
+        }
+        shared.pending_tail_reads.lock().remove(&id);
+        let _ = shared.notify.send(());
+    });
+}
+
+/// Queue only cold-session events and leave them unacknowledged. The bounded
+/// buffer avoids retaining unlimited events while a durable source is down;
+/// on overflow transport reconnects and the Machine replays the unacked rows.
+pub(super) fn defer_worker_event(
+    shared: &Arc<Shared>,
+    frame: Frame,
+) -> anyhow::Result<Option<Frame>> {
+    let Frame::WorkerEvent { session_id, .. } = &frame else {
+        return Ok(Some(frame));
+    };
+    if foreign_session(shared, session_id) {
+        return Ok(Some(frame));
+    }
+    let id = session_id.clone();
+    if !shared.hub.session_is_cold(&id)
+        && !shared.pending_inventory.lock().contains_key(&id)
+        && !shared.pending_worker_events.lock().contains_key(&id)
+    {
+        return Ok(Some(frame));
+    }
+    let mut events = shared.pending_worker_events.lock();
+    anyhow::ensure!(
+        events
+            .values()
+            .map(std::collections::VecDeque::len)
+            .sum::<usize>()
+            < 256,
+        "cold admission event buffer full; reconnect to replay unacknowledged events"
+    );
+    let bytes = serde_json::to_vec(&frame)?.len();
+    let buffered: usize = events.values().flatten().map(|(_, bytes)| *bytes).sum();
+    anyhow::ensure!(
+        buffered.saturating_add(bytes) <= 8 * 1024 * 1024,
+        "cold admission event byte budget exhausted; reconnect to replay"
+    );
+    events
+        .entry(id.clone())
+        .or_default()
+        .push_back((frame, bytes));
+    drop(events);
+    start_tail_read(shared, &id);
+    Ok(None)
+}
+
 pub(super) async fn merge_worker_snapshots_with_protocol(
     shared: &Arc<Shared>,
     workers: Vec<WorkerSnapshot>,
     runtime_protocol: u16,
 ) {
+    shared.inventory_seen.store(false, Ordering::Release);
     for worker in workers {
         if shared.shutdown.load(Ordering::Acquire) {
             return;
@@ -35,49 +169,136 @@ pub(super) async fn merge_worker_snapshots_with_protocol(
             reject_foreign_frame(shared, &worker.session_id, "worker inventory");
             continue;
         }
-        if !worker.has_connected_owner()
-            && matches!(worker.state, WorkerState::Exited | WorkerState::Crashed)
-            && !worker.owns_in_flight_turn()
-            && worker.uncertain_effect.is_none()
-            && shared
-                .hub
-                .is_cold_at_status(&worker.session_id, worker_status(worker.state))
-        {
-            snapshot::observe_departing_cleanup_snapshot(shared, &worker);
-            snapshot::observe_crashed_sighting(shared, &worker);
-            // No active owner to reconcile. A later live snapshot must still
-            // pass normal binding and native admission.
-            shared.workers.lock().remove(&worker.session_id);
+        if defer_or_skip_snapshot(shared, &worker, runtime_protocol, true) {
             continue;
         }
-        loop {
-            match shared.hub.ensure_resident(&worker.session_id).await {
-                Ok(_) => break,
-                Err(error) => {
-                    tracing::warn!(%error, session = %worker.session_id, "worker inventory hydration failed; retrying before admission");
-                    tokio::time::sleep(Duration::from_secs(2)).await;
-                    if shared.shutdown.load(Ordering::Acquire) {
-                        return;
-                    }
-                }
-            }
-        }
-        if shared.resetting.lock().contains(&worker.session_id) {
-            snapshot::record_welcome_draining_crashed_epoch(shared, &worker);
-            continue;
-        }
-        snapshot::observe_departing_cleanup_snapshot(shared, &worker);
-        snapshot::observe_crashed_sighting(shared, &worker);
-        let mut projected = false;
-        native_admission::snapshot(shared, &worker, || {
-            projected = project_snapshot_with_protocol(shared, &worker, runtime_protocol);
-        })
-        .await;
-        if projected {
-            let installed = shared.workers.lock().get(&worker.session_id).cloned();
-            if let Some(installed) = installed {
-                notice_recovery::retire_superseded_prompts_for_snapshot(shared, &installed);
-            }
+        project_welcome_snapshot(shared, &worker, runtime_protocol).await;
+        shared.pending_inventory.lock().remove(&worker.session_id);
+    }
+    shared.inventory_seen.store(true, Ordering::Release);
+}
+
+async fn project_welcome_snapshot(shared: &Arc<Shared>, worker: &WorkerSnapshot, protocol: u16) {
+    if shared.resetting.lock().contains(&worker.session_id) {
+        snapshot::record_welcome_draining_crashed_epoch(shared, worker);
+        return;
+    }
+    snapshot::observe_departing_cleanup_snapshot(shared, worker);
+    snapshot::observe_crashed_sighting(shared, worker);
+    let mut projected = false;
+    native_admission::snapshot(shared, worker, || {
+        projected = project_snapshot_with_protocol(shared, worker, protocol);
+    })
+    .await;
+    if projected {
+        let installed = shared.workers.lock().get(&worker.session_id).cloned();
+        if let Some(installed) = installed {
+            notice_recovery::retire_superseded_prompts_for_snapshot(shared, &installed);
         }
     }
+}
+
+pub(super) async fn project_standalone_snapshot(
+    shared: &Arc<Shared>,
+    worker: &WorkerSnapshot,
+) -> anyhow::Result<()> {
+    snapshot::observe_frame_snapshot(shared, worker);
+    let mut projected = false;
+    native_admission::snapshot(shared, worker, || {
+        let session_id = &worker.session_id;
+        if shared.resetting.lock().contains(session_id) {
+            if let Some((replaced, pending)) = shared.reset_replacements.lock().get_mut(session_id)
+                && worker.worker_epoch != *replaced
+                && !worker.worker_epoch.starts_with("broker-")
+                && !matches!(worker.state, WorkerState::Exited | WorkerState::Crashed)
+            {
+                *pending = Some(worker.clone());
+            }
+            return;
+        }
+        projected = project_snapshot(shared, worker);
+    })
+    .await;
+    if projected {
+        worker_tasks::record_exit_snapshot(shared, worker).await?;
+        notice_recovery::retire_superseded_prompts_for_snapshot(shared, worker);
+    }
+    shared.pending_inventory.lock().remove(&worker.session_id);
+    Ok(())
+}
+
+pub(super) async fn drain_admitted_inventory(shared: &Arc<Shared>) -> anyhow::Result<()> {
+    let ready: Vec<_> = shared
+        .pending_inventory
+        .lock()
+        .values()
+        .filter(|(worker, _, _)| !shared.hub.session_is_cold(&worker.session_id))
+        .cloned()
+        .collect();
+    for (worker, protocol, welcome) in ready {
+        if welcome {
+            project_welcome_snapshot(shared, &worker, protocol).await;
+            shared.pending_inventory.lock().remove(&worker.session_id);
+        } else {
+            project_standalone_snapshot(shared, &worker).await?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) async fn drain_ready_ingress<W: tokio::io::AsyncWrite + Unpin + Send>(
+    shared: &Arc<Shared>,
+    writer: &mut W,
+) -> anyhow::Result<()> {
+    drain_admitted_inventory(shared).await?;
+    let ids: Vec<_> = shared
+        .pending_worker_events
+        .lock()
+        .keys()
+        .cloned()
+        .collect();
+    for id in ids {
+        if shared.hub.session_is_cold(&id) || shared.pending_inventory.lock().contains_key(&id) {
+            start_tail_read(shared, &id);
+            continue;
+        }
+        let frames = shared
+            .pending_worker_events
+            .lock()
+            .get_mut(&id)
+            .map(std::mem::take)
+            .unwrap_or_default();
+        for (frame, _) in frames {
+            let Frame::WorkerEvent {
+                session_id,
+                worker_epoch,
+                runtime_seq,
+                event,
+                diagnostics,
+            } = frame
+            else {
+                continue;
+            };
+            highwaters::handle_worker_event(
+                shared,
+                session_id,
+                worker_epoch,
+                runtime_seq,
+                event,
+                diagnostics,
+                writer,
+            )
+            .await?;
+        }
+        shared.pending_worker_events.lock().remove(&id);
+    }
+    // A task exiting simultaneously with a new observation must not strand
+    // the replacement pending entry.
+    let pending: Vec<_> = shared.pending_inventory.lock().keys().cloned().collect();
+    for id in pending {
+        if shared.hub.session_is_cold(&id) {
+            start_tail_read(shared, &id);
+        }
+    }
+    Ok(())
 }

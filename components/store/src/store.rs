@@ -112,7 +112,7 @@ pub use plugin_operations::PluginOperationPage;
 mod provider_action_reads;
 mod read_only;
 mod restore;
-pub use restore::{RestoreIndexRow, RestoreTail, StartupSession};
+pub use restore::{AutomationTurnEvidence, RestoreIndexRow, RestoreTail, StartupSession};
 mod sqlite;
 pub mod task_notifications;
 mod telemetry_bindings;

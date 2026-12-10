@@ -102,25 +102,27 @@ macro_rules! update_session_pending_tx {
         let mut drafts_json = serde_json::to_value($drafts).context("serialize drafts")?;
         strip_nul(&mut queue_json);
         strip_nul(&mut drafts_json);
-        sql::query("UPDATE sessions SET queue = $1, drafts = $2, updated_at = now() WHERE id = $3")
+        let changed = sql::query("UPDATE sessions SET queue = $1, drafts = $2, updated_at = now() WHERE id = $3 AND trashed_at_ms IS NULL AND deleted_at_ms IS NULL")
             .bind(&queue_json)
             .bind(&drafts_json)
             .bind($session_id)
             .execute(&mut *$tx)
-            .await?;
+            .await?.rows_affected();
+        anyhow::ensure!(changed == 1, "session unavailable for atomic draft transfer");
     }};
     ($tx:expr, $session_id:expr, $queue:expr, $drafts:expr, $now:expr, sqlite) => {{
         let mut queue_json = serde_json::to_value($queue).context("serialize queue")?;
         let mut drafts_json = serde_json::to_value($drafts).context("serialize drafts")?;
         strip_nul(&mut queue_json);
         strip_nul(&mut drafts_json);
-        sql::query("UPDATE sessions SET queue = ?1, drafts = ?2, updated_at_ms = ?3 WHERE id = ?4")
+        let changed = sql::query("UPDATE sessions SET queue = ?1, drafts = ?2, updated_at_ms = ?3 WHERE id = ?4 AND trashed_at_ms IS NULL AND deleted_at_ms IS NULL")
             .bind(&queue_json)
             .bind(&drafts_json)
             .bind($now)
             .bind($session_id)
             .execute(&mut *$tx)
-            .await?;
+            .await?.rows_affected();
+        anyhow::ensure!(changed == 1, "session unavailable for atomic draft transfer");
     }};
 }
 

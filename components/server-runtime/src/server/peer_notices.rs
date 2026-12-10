@@ -1550,6 +1550,10 @@ pub(super) mod tests {
         Fixture::with_hub(Arc::new(UnusedAgentApi), Hub::new(), "service-test").await
     }
 
+    pub(in crate::server) async fn document_fixture_with_hub(hub: Hub) -> Fixture {
+        Fixture::with_hub(Arc::new(UnusedAgentApi), hub, "service-test").await
+    }
+
     pub(in crate::server) fn restore_loaded(hub: &Hub, loaded: LoadedSession) {
         hub.restore_reconciling_runtime(vec![RestoredSession {
             meta: loaded.meta,

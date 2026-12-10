@@ -8,7 +8,7 @@ use std::time::Duration;
 use super::super::super::AppState;
 use super::super::{ServicePolicy, now_ms};
 use super::launch::{CheckpointError, commit_machine_checkpoint, discard_and_fail};
-use super::{NOTIFY_EXPIRY_MS, load_session_history, next_slot_after_completion};
+use super::{NOTIFY_EXPIRY_MS, next_slot_after_completion};
 use crate::automations::spec::{AutomationSpecV1, UnparsedOutcomeDefault};
 use crate::automations::{AutomationOutcomeV1, ReportedOutcomeKind, parse_duration_ms};
 use crate::core::{Envelope, Event, Outbound, Status};
@@ -213,25 +213,67 @@ pub(super) async fn persisted_turn_end(
     session_id: &str,
     command_id: Option<&str>,
 ) -> anyhow::Result<Option<String>> {
-    let history = load_session_history(state, session_id, command_id).await?;
-    Ok(extract_turn_end_stop_reason(&history, command_id))
+    let history = state
+        .hub
+        .history_page(session_id, u64::MAX)
+        .map(|(rows, _, _)| rows)
+        .unwrap_or_default();
+    if let Some(reason) = extract_turn_end_stop_reason(&history, command_id) {
+        return Ok(Some(reason));
+    }
+    let Some(store) = state.store.as_ref() else {
+        return Ok(None);
+    };
+    let evidence = store
+        .automation_turn_evidence(session_id, command_id)
+        .await?;
+    if evidence.interrupted || evidence.stop_reason.is_some() {
+        return Ok(evidence.stop_reason);
+    }
+    // The durable echo can predate the bounded hot page while the turn end
+    // is still in the writer's live suffix. Combine that exact sequence
+    // boundary with the in-memory events, rather than declaring absence.
+    Ok(evidence.echo_seq.and_then(|seq| {
+        command_id.and_then(|cmid| {
+            turn_end_after(
+                &history[history.partition_point(|row| row.seq <= seq)..],
+                cmid,
+            )
+        })
+    }))
 }
 
 fn extract_turn_end_stop_reason(history: &[Envelope], command_id: Option<&str>) -> Option<String> {
-    if let Some(cmid) = command_id
-        && let Some(idx) = history
+    if let Some(cmid) = command_id {
+        let idx = history
             .iter()
-            .rposition(|env| env.cmid.as_deref() == Some(cmid))
-    {
-        return history[idx + 1..].iter().find_map(|env| match &env.event {
-            Event::TurnEnd { stop_reason, .. } => Some(stop_reason.clone()),
-            _ => None,
-        });
+            .rposition(|env| env.cmid.as_deref() == Some(cmid))?;
+        return turn_end_after(&history[idx + 1..], cmid);
     }
     history.iter().rev().find_map(|env| match &env.event {
         Event::TurnEnd { stop_reason, .. } => Some(stop_reason.clone()),
         _ => None,
     })
+}
+
+fn turn_end_after(history: &[Envelope], cmid: &str) -> Option<String> {
+    for env in history {
+        match &env.event {
+            Event::TurnEnd { stop_reason, .. } => return Some(stop_reason.clone()),
+            Event::Update { update }
+                if update["sessionUpdate"] == "user_message_chunk"
+                    && env.cmid.as_deref().is_some_and(|other| other != cmid)
+                    && update
+                        .pointer("/_meta/cowboyDelivery")
+                        .and_then(serde_json::Value::as_str)
+                        != Some("current_turn") =>
+            {
+                return None;
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
@@ -512,7 +554,7 @@ mod residency_tests {
                 crate::core::ColdRestoreProjection::default(),
             )]),
         );
-        let events = [
+        let mut events = vec![
             Envelope {
                 session_id: id.into(),
                 seq: 0,
@@ -531,8 +573,20 @@ mod residency_tests {
                 },
             },
         ];
+        events.extend((2..5000).map(|seq| Envelope {
+            session_id: id.into(),
+            seq,
+            cmid: None,
+            event: Event::Lifecycle {
+                status: Status::Exited,
+                detail: None,
+            },
+        }));
         store
-            .upsert_event_batch(&events, &std::collections::HashMap::from([(id.into(), 2)]))
+            .upsert_event_batch(
+                &events,
+                &std::collections::HashMap::from([(id.into(), 5000)]),
+            )
             .await
             .unwrap();
         assert_eq!(

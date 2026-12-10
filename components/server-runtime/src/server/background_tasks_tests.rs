@@ -35,6 +35,14 @@ impl Lifetime {
     }
 
     async fn start_with_cold_parent(store: &Store, cold_parent: bool) -> Self {
+        Self::start_with_tail_admission(store, cold_parent, true).await
+    }
+
+    async fn start_with_tail_admission(
+        store: &Store,
+        cold_parent: bool,
+        attach_store: bool,
+    ) -> Self {
         let health = Arc::new(PersistenceHealth::default());
         let (sink, rx) = StoreSink::channel(4096, health.clone());
         let hub = Hub::with_store(Some(sink));
@@ -77,7 +85,9 @@ impl Lifetime {
                 .unwrap();
             parent.log.clear();
             parent.meta.status = Status::Exited;
-            hub.set_residency_store(store.clone());
+            if attach_store {
+                hub.set_residency_store(store.clone());
+            }
             hub.restore_reconciling_runtime_with_cold_tails(
                 restored,
                 &std::collections::HashMap::from([(
@@ -678,6 +688,34 @@ async fn call_anchor_repair_contract(url: &str, root: &FsPath) {
         store.calls_missing_anchor(boundary, 2).await.unwrap().len(),
         2,
         "ended Calls after the boundary are"
+    );
+    // Let repair capture the existing admission, then make the durable Clear
+    // win while the cold-tail read is unavailable. No dismissed Call may be
+    // recreated in the new transcript when the hydration retry succeeds.
+    let lifetime = Lifetime::start_with_tail_admission(&store, true, false).await;
+    let mut repair = Box::pin(background_tasks::repair_call_anchors(&lifetime.hub, &store));
+    tokio::select! {
+        () = &mut repair => panic!("repair unexpectedly completed before hydration"),
+        () = async {
+            while !lifetime.hub.residency_prometheus().contains("cowboy_hub_hydration_errors_total 1") {
+                tokio::task::yield_now().await;
+            }
+        } => {}
+    }
+    {
+        let _order = crate::store::session_widgets::order::order_session_clear(SESSION).await;
+        store.clear_events(SESSION, i64::MAX).await.unwrap();
+    }
+    lifetime.hub.set_residency_store(store.clone());
+    tokio::time::timeout(Duration::from_secs(10), repair)
+        .await
+        .unwrap();
+    lifetime.stop().await;
+    assert!(store.calls_missing_anchor(0, 10).await.unwrap().is_empty());
+    assert!(
+        rows_of(&store, "cowboy_call_anchor", "callId", "call-old-0")
+            .await
+            .is_empty()
     );
 }
 

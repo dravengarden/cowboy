@@ -346,14 +346,21 @@ pub fn submit_command(
             // running turn so it runs next (same end-state as a queued row's
             // force-push). force_submit returns true when it queued (vs a direct
             // idle dispatch); only then, and only on a live turn, do we Cancel.
-            let queued =
-                state
-                    .hub
-                    .force_submit_once(&session_id, text, content, cmid, true, caller);
-            if queued.is_none() {
-                return ControlFlow::Break(true);
-            }
-            if queued == Some(true)
+            let queued = match state.hub.force_submit_admission(
+                &session_id,
+                text,
+                content,
+                cmid,
+                true,
+                caller,
+            ) {
+                crate::core::PromptAdmission::Accepted { interrupt } => interrupt,
+                crate::core::PromptAdmission::Duplicate => return ControlFlow::Break(true),
+                crate::core::PromptAdmission::Rejected => {
+                    return ControlFlow::Continue(Err("prompt not admitted".into()));
+                }
+            };
+            if queued
                 && matches!(
                     state.hub.status(&session_id),
                     Some(Status::Busy | Status::Starting)
@@ -374,13 +381,25 @@ pub fn submit_command(
             // "Jump to front" without interrupting: front-insert so it runs next
             // after the current turn, ahead of the rest of the queue. Same
             // front placement as force, but no Cancel.
-            let _ = state
+            if state
                 .hub
-                .force_submit(&session_id, text, content, cmid, false, caller);
-            Ok(())
+                .force_submit_admission(&session_id, text, content, cmid, false, caller)
+                .admitted()
+            {
+                Ok(())
+            } else {
+                Err("prompt not admitted".into())
+            }
         } else {
-            state.hub.submit(&session_id, text, content, cmid, caller);
-            Ok(())
+            if state
+                .hub
+                .submit(&session_id, text, content, cmid, caller)
+                .admitted()
+            {
+                Ok(())
+            } else {
+                Err("prompt not admitted".into())
+            }
         }
     })
 }
@@ -1492,5 +1511,105 @@ mod send_now_expiry_tests {
             Some(now - HELD_SEND_REPLAY_HORIZON_MS - 1),
             now
         ));
+    }
+}
+
+#[cfg(test)]
+mod residency_trash_tests {
+    use super::*;
+    #[tokio::test]
+    async fn websocket_queue_withdrawal_revalidates_trash_after_pending_commit_lock() {
+        let fixture = crate::server::peer_notices::tests::document_fixture().await;
+        let state = &fixture.state;
+        let id = "queue-trash-race";
+        fixture.add(id, "codex", false).await;
+        state.hub.set_status(id, Status::Exited, None);
+        assert!(
+            state
+                .hub
+                .submit(
+                    id,
+                    "keep".into(),
+                    vec![],
+                    Some("queue-cmid".into()),
+                    &crate::prompt_origin::RequestCaller::Person
+                )
+                .admitted()
+        );
+        let hold = state.hub.pending_commit_lock(id).await;
+        let cmd = Inbound::ClearQueue {
+            session_id: id.into(),
+        };
+        let cmid = None;
+        let mut handler = Box::pin(try_commit_owner_notice_withdrawal(state, &cmd, &cmid));
+        tokio::select! {
+            result = &mut handler => panic!("withdrawal bypassed lock: {result:?}"),
+            () = tokio::task::yield_now() => {}
+        }
+        let trash = state
+            .hub
+            .reserve_trash_items(
+                &crate::session_folders::FolderActor::local(),
+                &[],
+                &[id.into()],
+                1,
+            )
+            .unwrap();
+        drop(hold);
+        assert_eq!(handler.await, Some(false));
+        assert_eq!(state.hub.queue_and_drafts(id, |_| true).unwrap().0.len(), 1);
+        let cancel = Inbound::CancelSubmitted {
+            session_id: id.into(),
+            cmid: "queue-cmid".into(),
+        };
+        assert_eq!(
+            try_commit_owner_notice_withdrawal(state, &cancel, &None).await,
+            Some(true)
+        );
+        assert!(
+            state
+                .hub
+                .queue_and_drafts(id, |_| true)
+                .unwrap()
+                .0
+                .is_empty()
+        );
+        drop(trash);
+        assert!(
+            state
+                .hub
+                .submit(
+                    id,
+                    "next".into(),
+                    vec![],
+                    Some("next-cmid".into()),
+                    &crate::prompt_origin::RequestCaller::Person
+                )
+                .admitted()
+        );
+
+        assert_eq!(
+            try_commit_owner_notice_withdrawal(state, &cmd, &cmid).await,
+            Some(true)
+        );
+        assert!(
+            state
+                .hub
+                .queue_and_drafts(id, |_| true)
+                .unwrap()
+                .0
+                .is_empty()
+        );
+        assert!(
+            state
+                .hub
+                .reserve_trash_items(
+                    &crate::session_folders::FolderActor::local(),
+                    &[],
+                    &[id.into()],
+                    2
+                )
+                .is_ok()
+        );
     }
 }

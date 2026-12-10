@@ -141,6 +141,10 @@ pub struct Shared {
     /// for another Machine's session. `None` only in test harnesses.
     machine_id: Option<String>,
     hub: Hub,
+    inventory_seen: AtomicBool,
+    pending_inventory: Mutex<HashMap<String, (WorkerSnapshot, u16, bool)>>,
+    pending_tail_reads: Mutex<HashSet<String>>,
+    pending_worker_events: Mutex<HashMap<String, VecDeque<(Frame, usize)>>>,
     pending: Mutex<PendingCommands>,
     steering: Mutex<HashMap<(String, String), oneshot::Sender<String>>>,
     /// The Machine starts a `native_fork` launch with `session/fork`; an
@@ -345,6 +349,10 @@ impl RemoteRuntime {
                 socket,
                 machine_id: Some(machine_id),
                 hub,
+                inventory_seen: AtomicBool::new(false),
+                pending_inventory: Mutex::new(HashMap::new()),
+                pending_tail_reads: Mutex::new(HashSet::new()),
+                pending_worker_events: Mutex::new(HashMap::new()),
                 pending: Mutex::new(PendingCommands::default()),
                 steering: Mutex::new(HashMap::new()),
                 native_fork_protocol: machine_protocol
@@ -430,6 +438,10 @@ impl RemoteRuntime {
                 socket: bootstrap.socket.clone(),
                 machine_id: None,
                 hub,
+                inventory_seen: AtomicBool::new(false),
+                pending_inventory: Mutex::new(HashMap::new()),
+                pending_tail_reads: Mutex::new(HashSet::new()),
+                pending_worker_events: Mutex::new(HashMap::new()),
                 pending: Mutex::new(PendingCommands::default()),
                 steering: Mutex::new(HashMap::new()),
                 native_fork_protocol: true,
@@ -713,6 +725,14 @@ impl RemoteRuntime {
     #[must_use]
     pub fn connected(&self) -> bool {
         self.shared.connected.load(Ordering::Acquire)
+    }
+
+    /// Connection age alone cannot prove a surviving worker is absent.
+    pub fn inventory_settled(&self) -> bool {
+        self.connected()
+            && self.shared.inventory_seen.load(Ordering::Acquire)
+            && self.shared.pending_inventory.lock().is_empty()
+            && self.shared.pending_worker_events.lock().is_empty()
     }
 
     /// Negotiated runtime broker protocol (zero before the first handshake).
@@ -1905,6 +1925,9 @@ async fn connection_manager(
         {
             tracing::warn!(error = %error, "Machine broker connection dropped");
         }
+        shared.inventory_seen.store(false, Ordering::Release);
+        shared.pending_worker_events.lock().clear();
+        shared.pending_inventory.lock().clear();
         notice_recovery::set_connected(&shared, false);
         if shared.shutdown.load(Ordering::Acquire) {
             return;
@@ -1944,6 +1967,7 @@ async fn connected(
         if shared.shutdown.load(Ordering::Acquire) {
             return Ok(());
         }
+        inventory::drain_ready_ingress(shared, &mut writer).await?;
         handle_frame(shared, frame, &mut writer).await?;
     }
     send_pending(shared, &mut writer).await?;
@@ -1959,6 +1983,7 @@ async fn connected(
                     return Ok(());
                 }
                 last_broker_frame = tokio::time::Instant::now();
+                inventory::drain_ready_ingress(shared, &mut writer).await?;
                 handle_frame(shared, frame, &mut writer).await?;
             }
             notified = notify_rx.recv() => {
@@ -1968,12 +1993,15 @@ async fn connected(
                 if notified.is_none() {
                     anyhow::bail!("runtime command channel closed");
                 }
+                inventory::drain_ready_ingress(shared, &mut writer).await?;
                 send_pending(shared, &mut writer).await?;
             }
             _ = heartbeat.tick() => {
                 if last_broker_frame.elapsed() > Duration::from_secs(35) {
                     anyhow::bail!("Machine broker heartbeat timed out");
                 }
+                inventory::drain_ready_ingress(shared, &mut writer).await?;
+                send_pending(shared, &mut writer).await?;
                 write_broker_frame(&mut writer, &Frame::Heartbeat).await?;
             }
         }
@@ -2000,6 +2028,12 @@ async fn send_pending<W: tokio::io::AsyncWrite + Unpin + Send>(
             }
             _ => None,
         };
+        if let Some(id) = command.session_id()
+            && !inventory::command_admitted(shared, id)
+        {
+            deferred.insert(id.to_owned());
+            continue;
+        }
         if !can_send_pending_command(
             shared,
             writer,
@@ -2012,11 +2046,6 @@ async fn send_pending<W: tokio::io::AsyncWrite + Unpin + Send>(
         .await?
         {
             continue;
-        }
-        // A queued runtime operation (including dormant account quiesce)
-        // may emit a lifecycle edge. Admit its tail before the wire effect.
-        if let Some(id) = command.session_id() {
-            shared.hub.ensure_resident(id).await?;
         }
         let Some(mut command) =
             reset_admission::current(shared, &key, version, command, &mut deferred)
@@ -2381,6 +2410,9 @@ async fn handle_frame<W: tokio::io::AsyncWrite + Unpin + Send>(
     frame: Frame,
     writer: &mut W,
 ) -> Result<()> {
+    let Some(frame) = inventory::defer_worker_event(shared, frame)? else {
+        return Ok(());
+    };
     match frame {
         Frame::WorkerEvent {
             session_id,
@@ -2456,29 +2488,15 @@ async fn handle_frame<W: tokio::io::AsyncWrite + Unpin + Send>(
                 reject_foreign_frame(shared, &worker.session_id, "worker snapshot");
                 return Ok(());
             }
-            shared.hub.ensure_resident(&worker.session_id).await?;
-            snapshot::observe_frame_snapshot(shared, &worker);
-            let mut projected = false;
-            native_admission::snapshot(shared, &worker, || {
-                let session_id = worker.session_id.clone();
-                if shared.resetting.lock().contains(&session_id) {
-                    if let Some((replaced, pending)) =
-                        shared.reset_replacements.lock().get_mut(&session_id)
-                        && worker.worker_epoch != *replaced
-                        && !worker.worker_epoch.starts_with("broker-")
-                        && !matches!(worker.state, WorkerState::Exited | WorkerState::Crashed)
-                    {
-                        *pending = Some((*worker).clone());
-                    }
-                    return;
-                }
-                projected = project_snapshot(shared, &worker);
-            })
-            .await;
-            if projected {
-                worker_tasks::record_exit_snapshot(shared, &worker).await?;
-                notice_recovery::retire_superseded_prompts_for_snapshot(shared, &worker);
+            if inventory::defer_or_skip_snapshot(
+                shared,
+                &worker,
+                shared.protocol.load(Ordering::Acquire),
+                false,
+            ) {
+                return Ok(());
             }
+            inventory::project_standalone_snapshot(shared, &worker).await?;
         }
         Frame::CrashedWorkerDrained {
             session_id,
@@ -5820,6 +5838,7 @@ mod tests {
         let mut meta = seed.session_info("dormant").unwrap().meta;
         meta.machine_id = "hawk".into();
         meta.status = Status::Exited;
+        meta.agent_session_id = Some("agent-1".into());
         let hub = Hub::new();
         hub.restore_reconciling_runtime_with_cold_tails(
             vec![crate::core::RestoredSession {
@@ -5848,11 +5867,22 @@ mod tests {
         worker.current_turn_id = None;
         tokio::time::timeout(
             Duration::from_secs(1),
-            update_worker_snapshots(&runtime.shared, vec![worker], PROTOCOL_VERSION),
+            update_worker_snapshots(&runtime.shared, vec![worker.clone()], PROTOCOL_VERSION),
         )
         .await
         .unwrap();
         assert!(hub.snapshot("dormant").is_none());
+        handle_frame(
+            &runtime.shared,
+            Frame::Snapshot {
+                worker: Box::new(worker),
+            },
+            &mut Vec::new(),
+        )
+        .await
+        .unwrap();
+        assert!(hub.snapshot("dormant").is_none());
+
         assert!(
             hub.residency_prometheus()
                 .contains("cowboy_hub_hydration_errors_total 0")
@@ -5873,27 +5903,164 @@ mod tests {
         let mut worker = snapshot("dormant");
         worker.state = WorkerState::Running;
         worker.current_turn_id = None;
-        let mut inventory = Box::pin(update_worker_snapshots(
+        // A later surviving Busy worker must be reconciled before this
+        // unavailable cold tail is retried, and absence settlement stays fenced.
+        let mut busy_meta = hub.session_info("dormant").unwrap().meta;
+        busy_meta.id = "busy".into();
+        busy_meta.status = Status::Busy;
+        hub.restore_reconciling_runtime(vec![crate::core::RestoredSession {
+            meta: busy_meta,
+            log: vec![],
+            event_count: 0,
+            reached_start: true,
+            next_seq: 0,
+            queue: vec![],
+            drafts: vec![],
+            config_options: None,
+            config_preferences: serde_json::json!({}),
+            mobile_review_state: serde_json::Value::Null,
+            folder_id: None,
+            last_event_at_ms: None,
+        }]);
+        assert!(hub.session_runtime_reconciliation_pending("busy"));
+        runtime.shared.connected.store(true, Ordering::Release);
+        let busy = snapshot("busy");
+        update_worker_snapshots(&runtime.shared, vec![worker, busy], PROTOCOL_VERSION).await;
+        assert!(
+            runtime
+                .shared
+                .pending_inventory
+                .lock()
+                .contains_key("dormant")
+        );
+        assert!(runtime.worker_snapshot("busy").is_some());
+        assert!(!hub.session_runtime_reconciliation_pending("busy"));
+        assert_eq!(hub.status("busy"), Some(Status::Busy));
+        let mut acknowledgements = Vec::new();
+        handle_frame(
             &runtime.shared,
-            vec![worker],
-            PROTOCOL_VERSION,
-        ));
-        tokio::select! {
-            () = &mut inventory => panic!("inventory settled despite unavailable live history"),
-            () = async {
-                while !hub.residency_prometheus().contains("cowboy_hub_hydration_errors_total 1") {
-                    tokio::task::yield_now().await;
-                }
-            } => {}
-        }
+            Frame::WorkerEvent {
+                session_id: "dormant".into(),
+                worker_epoch: "epoch-1".into(),
+                runtime_seq: 5,
+                event: RuntimeEvent::Status {
+                    state: WorkerState::Running,
+                    detail: None,
+                },
+                diagnostics: vec![],
+            },
+            &mut acknowledgements,
+        )
+        .await
+        .unwrap();
+        assert!(acknowledgements.is_empty());
+        assert!(
+            runtime
+                .shared
+                .pending_worker_events
+                .lock()
+                .contains_key("dormant")
+        );
+
+        assert!(!runtime.inventory_settled());
+        assert!(
+            hub.finalize_settled_runtime_reconciliation(|_| runtime.inventory_settled())
+                .is_empty()
+        );
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !hub
+                .residency_prometheus()
+                .contains("cowboy_hub_hydration_errors_total 1")
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
         hub.set_residency_store(store);
-        tokio::time::timeout(Duration::from_secs(5), inventory)
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while hub.session_is_cold("dormant") {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        inventory::drain_ready_ingress(&runtime.shared, &mut acknowledgements)
             .await
             .unwrap();
+        assert!(!acknowledgements.is_empty());
+        assert!(runtime.inventory_settled());
+        assert!(runtime.shared.pending_inventory.lock().is_empty());
         assert!(hub.snapshot("dormant").is_some());
         assert!(
             hub.residency_prometheus()
                 .contains("cowboy_hub_hydrations_total 1")
+        );
+    }
+
+    #[tokio::test]
+    async fn terminal_snapshot_with_new_crash_detail_admits_cold_history() {
+        let root = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::connect("sqlite::memory:", root.path().join("artifacts"))
+            .await
+            .unwrap();
+        store.migrate().await.unwrap();
+        let id = "crash-cold";
+        let mut meta = crate::store::fixtures::session(id);
+        meta.status = Status::Crashed;
+        store.insert_session(&meta).await.unwrap();
+        let hub = Hub::new();
+        hub.restore_reconciling_runtime_with_cold_tails(
+            vec![crate::core::RestoredSession {
+                meta,
+                log: vec![],
+                event_count: 0,
+                reached_start: true,
+                next_seq: 0,
+                queue: vec![],
+                drafts: vec![],
+                config_options: None,
+                config_preferences: serde_json::json!({}),
+                mobile_review_state: serde_json::Value::Null,
+                folder_id: None,
+                last_event_at_ms: None,
+            }],
+            &std::collections::HashMap::from([(
+                id.into(),
+                crate::core::ColdRestoreProjection::default(),
+            )]),
+        );
+        hub.set_residency_store(store);
+        let runtime = RemoteRuntime::for_test(hub.clone(), vec![]);
+        let mut worker = snapshot(id);
+        worker.worker_epoch = format!("broker-{id}");
+        worker.state = WorkerState::Crashed;
+        worker.current_turn_id = None;
+        worker.agent_session_id = None;
+        worker.launch = None;
+        worker.exit_detail = Some("new broker crash evidence".into());
+        handle_frame(
+            &runtime.shared,
+            Frame::Snapshot {
+                worker: Box::new(worker),
+            },
+            &mut Vec::new(),
+        )
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while hub.session_is_cold(id) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        inventory::drain_admitted_inventory(&runtime.shared)
+            .await
+            .unwrap();
+        assert_eq!(
+            hub.unresolved_crash_detail(id).as_deref(),
+            Some("new broker crash evidence")
         );
     }
 

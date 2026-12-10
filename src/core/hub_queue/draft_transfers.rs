@@ -102,7 +102,7 @@ impl Hub {
         if session.meta.closing {
             return Err("Session is being deleted");
         }
-        if session.meta.trashed_at_ms.is_some() {
+        if session.trash_pending || session.meta.trashed_at_ms.is_some() {
             return Err("This session is in Trash. Restore it to continue.");
         }
         if session.meta.system {
@@ -154,7 +154,7 @@ impl Hub {
         let Some(s) = sessions.get_mut(session_id) else {
             return Err("Session no longer exists");
         };
-        if s.meta.closing || s.meta.trashed_at_ms.is_some() || s.meta.system {
+        if s.meta.closing || s.trash_pending || s.meta.trashed_at_ms.is_some() || s.meta.system {
             return Err("Session is not mutable");
         }
         let Some(pos) = s.drafts.iter().position(|m| m.id == draft_id) else {
@@ -221,7 +221,7 @@ impl Hub {
         if s.meta.closing {
             return Err("Source session is being deleted".into());
         }
-        if s.meta.trashed_at_ms.is_some() {
+        if s.trash_pending || s.meta.trashed_at_ms.is_some() {
             return Err("Source session is in Trash. Restore it first.".into());
         }
         if s.meta.system {
@@ -275,7 +275,7 @@ impl Hub {
         let Some(s) = sessions.get(&commit.session_id) else {
             return Err("Session no longer exists");
         };
-        if s.meta.closing || s.meta.trashed_at_ms.is_some() || s.meta.system {
+        if s.meta.closing || s.trash_pending || s.meta.trashed_at_ms.is_some() || s.meta.system {
             return Err("Session is no longer mutable");
         }
         let queue = s.queue.clone();

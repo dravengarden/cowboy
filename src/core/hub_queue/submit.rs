@@ -13,7 +13,234 @@ static AUTOMATION_DISPATCH_TOKENS: std::sync::LazyLock<
     parking_lot::Mutex<std::collections::HashMap<String, AutomationDispatchToken>>,
 > = std::sync::LazyLock::new(Default::default);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptAdmission {
+    Accepted { interrupt: bool },
+    Duplicate,
+    Rejected,
+}
+
+impl PromptAdmission {
+    pub fn admitted(self) -> bool {
+        !matches!(self, Self::Rejected)
+    }
+}
+
 impl Hub {
+    /// Queue-aware send: dispatch immediately when the session is idle and
+    /// nothing is queued/in-flight; otherwise append to the queue. The single
+    /// entry point the Web composer uses (the bridge/API still use `Prompt`).
+    pub fn submit(
+        &self,
+        session_id: &str,
+        text: String,
+        content: Vec<serde_json::Value>,
+        cmid: Option<String>,
+        caller: &crate::prompt_origin::RequestCaller,
+    ) -> PromptAdmission {
+        if self.reject_reserved_notice_cmid(session_id, cmid.as_deref()) {
+            return PromptAdmission::Rejected;
+        }
+        let origin = crate::prompt_origin::DeliveryOrigin::from_caller(caller);
+        let admission = self.submit_inner(
+            session_id,
+            text,
+            content,
+            cmid,
+            false,
+            false,
+            Some(origin.clone()),
+            origin,
+        );
+        if matches!(admission, PromptAdmission::Accepted { .. }) {
+            self.promote_trigger_if_person(session_id, caller);
+        }
+        admission
+    }
+
+    pub fn submit_context(
+        &self,
+        session_id: &str,
+        text: String,
+        content: Vec<serde_json::Value>,
+        cmid: String,
+        caller: &crate::prompt_origin::RequestCaller,
+    ) -> PromptAdmission {
+        let origin = crate::prompt_origin::DeliveryOrigin::from_caller(caller);
+        let admitted = self.submit_inner(
+            session_id,
+            text,
+            content,
+            Some(cmid),
+            false,
+            true,
+            Some(origin.clone()),
+            origin,
+        );
+        if matches!(admitted, PromptAdmission::Accepted { .. }) {
+            self.drain_head(session_id, true, false, Some(caller));
+        }
+        admitted
+    }
+
+    #[must_use]
+    pub fn force_submit(
+        &self,
+        session_id: &str,
+        text: String,
+        content: Vec<serde_json::Value>,
+        cmid: Option<String>,
+        interrupt_on_busy: bool,
+        caller: &crate::prompt_origin::RequestCaller,
+    ) -> bool {
+        self.force_submit_once(session_id, text, content, cmid, interrupt_on_busy, caller)
+            .unwrap_or(false)
+    }
+
+    /// `None` means no new admission: callers must not cancel or drain on replay.
+    pub fn force_submit_once(
+        &self,
+        session_id: &str,
+        text: String,
+        content: Vec<serde_json::Value>,
+        cmid: Option<String>,
+        interrupt_on_busy: bool,
+        caller: &crate::prompt_origin::RequestCaller,
+    ) -> Option<bool> {
+        match self.force_submit_admission(
+            session_id,
+            text,
+            content,
+            cmid,
+            interrupt_on_busy,
+            caller,
+        ) {
+            PromptAdmission::Accepted { interrupt } => Some(interrupt),
+            _ => None,
+        }
+    }
+
+    pub fn force_submit_admission(
+        &self,
+        session_id: &str,
+        text: String,
+        content: Vec<serde_json::Value>,
+        cmid: Option<String>,
+        interrupt_on_busy: bool,
+        caller: &crate::prompt_origin::RequestCaller,
+    ) -> PromptAdmission {
+        let origin = crate::prompt_origin::DeliveryOrigin::from_caller(caller);
+        self.force_submit_with_provenance(
+            session_id,
+            text,
+            content,
+            cmid,
+            interrupt_on_busy,
+            Some(origin.clone()),
+            origin,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::core) fn force_submit_with_provenance(
+        &self,
+        session_id: &str,
+        text: String,
+        content: Vec<serde_json::Value>,
+        cmid: Option<String>,
+        interrupt_on_busy: bool,
+        content_origin: Option<crate::prompt_origin::DeliveryOrigin>,
+        initiator: crate::prompt_origin::DeliveryOrigin,
+    ) -> PromptAdmission {
+        if self.is_managed_child(session_id)
+            || self.is_automation_run(session_id)
+            || self.reject_reserved_notice_cmid(session_id, cmid.as_deref())
+        {
+            return PromptAdmission::Rejected;
+        }
+        let dispatch_origin = crate::prompt_origin::compute_dispatch_origin(
+            content_origin.as_ref(),
+            Some(&initiator),
+        );
+        let owner_turn = dispatch_origin.is_owner();
+        let wired = self.inner.dispatch_tx.lock().is_some();
+        let mut dispatch = None;
+        let mut interrupt = false;
+        let duplicate;
+        {
+            let mut sessions = self.inner.sessions.lock();
+            let Some(s) = sessions.get_mut(session_id) else {
+                return PromptAdmission::Rejected;
+            };
+            if s.meta.closing || s.cold_tail.is_some() {
+                tracing::error!(session_id, "forced prompt requires resident admission");
+                return PromptAdmission::Rejected;
+            }
+            if self.reject_reserved_trash_mutation(s, cmid.as_deref()) {
+                return PromptAdmission::Rejected;
+            }
+            let context_allows = self.context_allows_dispatch(session_id, cmid.as_deref());
+            duplicate = cmid
+                .as_deref()
+                .filter(|c| Self::prompt_already_accepted(s, c))
+                .map(str::to_owned);
+            if duplicate.is_some() {
+                // fall through to the addressed confirmation below
+            } else if wired
+                && Self::ready(s, true)
+                && s.queue.is_empty()
+                && self.context_allows_dispatch(session_id, cmid.as_deref())
+            {
+                let dispatch_cmid = hub_dispatch_origin::ensure_dispatch_cmid(cmid);
+                s.in_flight_epoch = s.in_flight_epoch.wrapping_add(1);
+                s.in_flight = true;
+                s.dispatch_pending = Some(s.in_flight_epoch);
+                Self::note_dispatched(s, Some(&dispatch_cmid));
+                dispatch = Some(DispatchReq {
+                    ownership: DispatchOwnership::new(self, session_id, s.in_flight_epoch),
+                    session_id: session_id.to_owned(),
+                    text,
+                    content,
+                    cmid: Some(dispatch_cmid),
+                    explicit: true,
+                    origin: content_origin,
+                    initiator: Some(initiator.clone()),
+                    dispatch_origin,
+                    trigger: initiator,
+                });
+            } else {
+                let id = self.next_qid();
+                s.queue.insert(
+                    0,
+                    QueuedMessage {
+                        id,
+                        text,
+                        content,
+                        cmid,
+                        schedule: None,
+                        origin: content_origin,
+                        initiator: Some(initiator),
+                        explicit: None,
+                    },
+                );
+                self.settle_explicit_locked(session_id, s);
+                interrupt = interrupt_on_busy && context_allows;
+            }
+        }
+        if let Some(cmid) = duplicate {
+            self.confirm_delivered(session_id, &cmid);
+            return PromptAdmission::Duplicate;
+        }
+        if owner_turn {
+            self.notify_human_turn(session_id);
+        }
+        match dispatch {
+            Some(req) => self.send_dispatch(req),
+            None => self.emit_pending(session_id),
+        }
+        PromptAdmission::Accepted { interrupt }
+    }
+
     /// True when `session_id` carries a parentless `automation_run` binding
     /// (`docs/automations.md` §4.4). Ordinary ingress paths must fail closed.
     #[must_use]
@@ -98,14 +325,14 @@ impl Hub {
         front: bool,
         content_origin: Option<crate::prompt_origin::DeliveryOrigin>,
         initiator: crate::prompt_origin::DeliveryOrigin,
-    ) -> bool {
+    ) -> PromptAdmission {
         // One controller owns a managed child conversation: its parent call.
         if !managed && self.is_managed_child(session_id) {
             self.broadcast_error(
                 Some(session_id.to_owned()),
                 "This child conversation is controlled by its parent's managed call".to_owned(),
             );
-            return false;
+            return PromptAdmission::Rejected;
         }
         // One controller owns an Automation run session until explicit human handoff.
         if !managed && self.is_automation_run(session_id) {
@@ -113,7 +340,7 @@ impl Hub {
                 Some(session_id.to_owned()),
                 "This session is controlled by a Cowboy Automation run".to_owned(),
             );
-            return false;
+            return PromptAdmission::Rejected;
         }
 
         let dispatch_origin = crate::prompt_origin::compute_dispatch_origin(
@@ -123,9 +350,7 @@ impl Hub {
         // Only a verified owner submit resets the scheduler's runaway guard;
         // automation, delegated agents, legacy rows, and internal notices stay
         // in the unattended streak.
-        if dispatch_origin.is_owner() {
-            self.notify_human_turn(session_id);
-        }
+        let owner_turn = dispatch_origin.is_owner();
         let wired = self.inner.dispatch_tx.lock().is_some();
         let mut dispatch = None;
         let duplicate;
@@ -136,18 +361,18 @@ impl Hub {
         {
             let mut sessions = self.inner.sessions.lock();
             let Some(s) = sessions.get_mut(session_id) else {
-                return false;
+                return PromptAdmission::Rejected;
             };
-            if s.cold_tail.is_some() {
+            if s.meta.closing || s.cold_tail.is_some() {
                 tracing::error!(session_id, "prompt ingress requires resident admission");
-                return false;
+                return PromptAdmission::Rejected;
             }
             if !matches!(
                 &initiator,
                 crate::prompt_origin::DeliveryOrigin::Cowboy { .. }
             ) && self.reject_reserved_trash_mutation(s, cmid.as_deref())
             {
-                return false;
+                return PromptAdmission::Rejected;
             }
             // Idempotent on cmid: a retry whose original landed in the queue, was
             // handed to a worker, or already echoed into the transcript must not
@@ -225,7 +450,10 @@ impl Hub {
         );
         if let Some(cmid) = duplicate {
             self.confirm_delivered(session_id, &cmid);
-            return false;
+            return PromptAdmission::Duplicate;
+        }
+        if owner_turn {
+            self.notify_human_turn(session_id);
         }
         match dispatch {
             // Dispatched straight through — never touched a list, so no flicker
@@ -233,7 +461,7 @@ impl Hub {
             Some(req) => self.send_dispatch(req),
             None => self.emit_pending(session_id),
         }
-        true
+        PromptAdmission::Accepted { interrupt: false }
     }
 
     /// Wake a cleanly dormant (`Exited`) parent whose queue head is a

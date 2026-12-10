@@ -715,3 +715,102 @@ fn admit_idle_hibernation_gates_deepseek_keepalive_on_verified_inactive_activity
         .is_ok()
     );
 }
+
+#[test]
+fn trash_reservation_preserves_bulk_and_scheduled_drafts() {
+    let hub = session_with_queue("s");
+    hub.set_status("s", Status::Exited, None);
+    let caller = crate::prompt_origin::RequestCaller::Person;
+    hub.add_draft(
+        "s",
+        "ordinary".into(),
+        vec![],
+        Some("regular".into()),
+        &caller,
+    );
+    hub.add_draft(
+        "s",
+        "scheduled".into(),
+        vec![],
+        Some("schedule".into()),
+        &caller,
+    );
+    let (_, drafts) = hub.queue_and_drafts("s", |_| true).unwrap();
+    let scheduled = drafts
+        .iter()
+        .find(|row| row.cmid.as_deref() == Some("schedule"))
+        .unwrap()
+        .id
+        .clone();
+    {
+        let mut sessions = hub.inner.sessions.lock();
+        let row = sessions
+            .get_mut("s")
+            .unwrap()
+            .drafts
+            .iter_mut()
+            .find(|row| row.id == scheduled)
+            .unwrap();
+        row.schedule = Some(
+            serde_json::from_value(serde_json::json!({"fire_at_ms":1,"delivery":"back"})).unwrap(),
+        );
+    }
+    let actor = crate::session_folders::FolderActor::local();
+    let reservation = hub
+        .reserve_trash_items(&actor, &[], &["s".into()], 1)
+        .unwrap();
+    hub.activate_all_drafts("s", &caller);
+    hub.fire_scheduled_draft_at("s", &scheduled, Some(1));
+    let (queue, drafts) = hub.queue_and_drafts("s", |_| true).unwrap();
+    assert_eq!(queue.len(), 1);
+    assert_eq!(drafts.len(), 2);
+    assert!(
+        drafts
+            .iter()
+            .any(|row| row.id == scheduled && row.schedule.is_some())
+    );
+    drop(reservation);
+    // The first published pending snapshot is the observation barrier: an
+    // immediate Trash after that frame must see either all drafts or all
+    // admitted rows, never a removal-only intermediate state.
+    let mut frames = hub.subscribe();
+    hub.fire_scheduled_draft_at("s", &scheduled, Some(1));
+    let first_pending = std::iter::from_fn(|| frames.try_recv().ok())
+        .find_map(|frame| {
+            if let Outbound::SyncPatch { state, value, .. } = frame.outbound()
+                && state == "queue:s"
+            {
+                Some(value.clone())
+            } else {
+                None
+            }
+        })
+        .expect("scheduled pending publication");
+    assert_eq!(first_pending["queue"].as_array().unwrap().len(), 2);
+    assert_eq!(first_pending["drafts"].as_array().unwrap().len(), 1);
+    let mut frames = hub.subscribe();
+    hub.activate_all_drafts("s", &caller);
+    let first_pending = std::iter::from_fn(|| frames.try_recv().ok())
+        .find_map(|frame| {
+            if let Outbound::SyncPatch { state, value, .. } = frame.outbound()
+                && state == "queue:s"
+            {
+                Some(value.clone())
+            } else {
+                None
+            }
+        })
+        .expect("bulk pending publication");
+    assert_eq!(first_pending["queue"].as_array().unwrap().len(), 3);
+    assert!(first_pending["drafts"].as_array().unwrap().is_empty());
+    let reservation = hub
+        .reserve_trash_items(&actor, &[], &["s".into()], 2)
+        .unwrap();
+    let (queue, drafts) = hub.queue_and_drafts("s", |_| true).unwrap();
+    assert_eq!(queue.len(), 3);
+    assert!(
+        drafts.is_empty(),
+        "all draft rows moved atomically into the queue"
+    );
+    drop(reservation);
+}

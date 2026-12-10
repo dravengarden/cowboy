@@ -572,12 +572,21 @@ pub async fn api_session_prompt(
             return (StatusCode::CONFLICT, refusal).into_response();
         }
         super::colocated_preparation::retry_admitted(&state, &session_id);
-        let Some(queued) =
-            state
-                .hub
-                .force_submit_once(&session_id, req.text, req.content, cmid, true, &caller)
-        else {
-            return (StatusCode::ACCEPTED, "already accepted").into_response();
+        let queued = match state.hub.force_submit_admission(
+            &session_id,
+            req.text,
+            req.content,
+            cmid,
+            true,
+            &caller,
+        ) {
+            crate::core::PromptAdmission::Accepted { interrupt } => interrupt,
+            crate::core::PromptAdmission::Duplicate => {
+                return (StatusCode::ACCEPTED, "already accepted").into_response();
+            }
+            crate::core::PromptAdmission::Rejected => {
+                return (StatusCode::CONFLICT, "prompt not admitted").into_response();
+            }
         };
         if queued
             && matches!(
@@ -593,14 +602,22 @@ pub async fn api_session_prompt(
         }
     } else if req.front {
         super::colocated_preparation::retry_admitted(&state, &session_id);
-        let _ = state
+        if !state
             .hub
-            .force_submit(&session_id, req.text, req.content, cmid, false, &caller);
+            .force_submit_admission(&session_id, req.text, req.content, cmid, false, &caller)
+            .admitted()
+        {
+            return (StatusCode::CONFLICT, "prompt not admitted").into_response();
+        }
     } else {
         super::colocated_preparation::retry_admitted(&state, &session_id);
-        state
+        if !state
             .hub
-            .submit(&session_id, req.text, req.content, cmid, &caller);
+            .submit(&session_id, req.text, req.content, cmid, &caller)
+            .admitted()
+        {
+            return (StatusCode::CONFLICT, "prompt not admitted").into_response();
+        }
     }
     (StatusCode::ACCEPTED, "queued").into_response()
 }
@@ -2025,5 +2042,59 @@ mod tests {
             profile_err.contains("executor_v1"),
             "expected executor_v1 in error, got {profile_err}"
         );
+    }
+}
+
+#[cfg(test)]
+mod residency_prompt_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn http_prompt_admission_refusal_is_not_an_accepted_receipt() {
+        let fixture = crate::server::peer_notices::tests::document_fixture().await;
+        let state = fixture.state.clone();
+        let id = "http-prompt-trash";
+        let owner = fixture.add(id, "codex", false).await.owner_user_id.unwrap();
+        state.hub.set_status(id, Status::Exited, None);
+        let auth = || AuthenticatedProductRequest {
+            principal: ProductPrincipal {
+                user_id: owner.clone(),
+                username: "owner".into(),
+                role: crate::admin::AdminRole::Owner,
+            },
+            caller: crate::prompt_origin::RequestCaller::Person,
+            cookie_session: None,
+            device_identity: None,
+            permissions: None,
+        };
+        let reservation = state
+            .hub
+            .reserve_trash_items(
+                &crate::session_folders::FolderActor::local(),
+                &[],
+                &[id.into()],
+                1,
+            )
+            .unwrap();
+        for (front, force) in [(false, false), (true, false), (false, true)] {
+            let request: SessionPromptRequest = serde_json::from_value(serde_json::json!({"text":"keep","operation":"http-race","front":front,"force":force})).unwrap();
+            let response = api_session_prompt(
+                State(state.clone()),
+                Extension(auth()),
+                Path(id.into()),
+                Json(request),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::CONFLICT);
+        }
+        assert!(
+            state
+                .hub
+                .queue_and_drafts(id, |_| true)
+                .unwrap()
+                .0
+                .is_empty()
+        );
+        drop(reservation);
     }
 }

@@ -68,9 +68,9 @@ pub fn push_call_anchor(
     request_id: &str,
     origin: &CallOrigin,
     approval_request_id: Option<&str>,
-) {
+) -> bool {
     if !valid_id(call_id) {
-        return;
+        return false;
     }
     let mut update = json!({
         "sessionUpdate": CALL_ANCHOR_UPDATE,
@@ -81,7 +81,8 @@ pub fn push_call_anchor(
     if let Some(id) = approval_request_id {
         update["approvalRequestId"] = json!(id);
     }
-    hub.push(parent, Event::Update { update });
+    hub.push_sequenced(parent, Event::Update { update })
+        .is_some()
 }
 
 /// The newest admission when this database first ran a Controller that writes
@@ -131,6 +132,12 @@ pub async fn repair_call_anchors(hub: &Hub, store: &Store) {
         {
             continue;
         }
+        let Some(epoch) = hub.clear_epoch(&parent) else {
+            continue;
+        };
+        let Ok(admission) = store.admit_widget_write(&parent).await else {
+            continue;
+        };
         loop {
             match hub.ensure_resident(&parent).await {
                 Ok(true) => break,
@@ -141,19 +148,30 @@ pub async fn repair_call_anchors(hub: &Hub, store: &Store) {
                 }
             }
         }
+        let _order = store.order_widget_write(&admission).await;
+        if hub.clear_epoch(&parent) != Some(epoch)
+            || !matches!(store.session_widget_generation(&parent).await, Ok(generation) if generation == admission.generation())
+            || !matches!(
+                store.managed_call_dismissed(&parent, &call_id).await,
+                Ok(false)
+            )
+        {
+            continue;
+        }
         let request_id = match store.managed_call(&parent, &call_id).await {
             Ok(Some(record)) => record.request_id,
             _ => continue,
         };
-        push_call_anchor(
+        if push_call_anchor(
             hub,
             &parent,
             &call_id,
             &request_id,
             &CallOrigin::Repaired,
             None,
-        );
-        METRICS.call_anchor_repairs.fetch_add(1, Ordering::Relaxed);
+        ) {
+            METRICS.call_anchor_repairs.fetch_add(1, Ordering::Relaxed);
+        }
     }
 }
 

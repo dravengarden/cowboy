@@ -156,7 +156,10 @@ impl Hub {
             let session = sessions
                 .get_mut(session_id)
                 .ok_or_else(|| format!("unknown session {session_id:?}"))?;
-            if (session.meta.status, session.lifecycle_epoch) != expected_status_revision
+            if session.trash_pending
+                || session.meta.trashed_at_ms.is_some()
+                || session.cold_tail.is_some()
+                || (session.meta.status, session.lifecycle_epoch) != expected_status_revision
                 || unresolved_crash_detail_for_session(session) != Some(expected_crash_detail)
                 || session.meta.provider_auth_generation != Some(expected_generation)
                 || session.in_flight

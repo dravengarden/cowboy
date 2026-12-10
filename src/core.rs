@@ -59,8 +59,8 @@ mod hub_events;
 pub use hub_events::FanoutFrame;
 pub use hub_queue::{
     AutomationDispatchToken, DraftTransferReservation, InFlightDispatchCmidGuard,
-    PendingDraftTransferCommit, PendingRecoveryActivationCommit, RecoveryActivationCommitStep,
-    RecoveryActivationReservation, RecoveryReserveErr,
+    PendingDraftTransferCommit, PendingRecoveryActivationCommit, PromptAdmission,
+    RecoveryActivationCommitStep, RecoveryActivationReservation, RecoveryReserveErr,
 };
 mod hub_managed_calls;
 pub use hub_managed_calls::{

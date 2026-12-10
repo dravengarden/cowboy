@@ -385,7 +385,9 @@ impl Hub {
             return;
         }
         let now_ms = chrono::Utc::now().timestamp_millis();
-        let fired = {
+        let wired = self.inner.dispatch_tx.lock().is_some();
+        let mut dispatch = None;
+        {
             let mut sessions = self.inner.sessions.lock();
             let Some(s) = sessions.get_mut(session_id) else {
                 return;
@@ -393,7 +395,7 @@ impl Hub {
             // A trashed session keeps its scheduled Drafts unsent; they stay
             // visible (overdue) if the session is restored. Checked under the
             // lock that removes the Draft, so a concurrent Trash cannot slip in.
-            if s.meta.trashed_at_ms.is_some() {
+            if s.trash_pending || s.meta.trashed_at_ms.is_some() || s.cold_tail.is_some() {
                 return;
             }
             let Some(pos) = s.drafts.iter().position(|m| m.id == draft_id) else {
@@ -422,39 +424,17 @@ impl Hub {
                 return;
             }
             s.deferred_scheduled_drafts.retain(|id| id != draft_id);
-            Some(s.drafts.remove(pos))
-        };
-        let Some(m) = fired else {
-            return;
-        };
-        // The draft left the drafts list → refresh the pending panel and the
-        // session list (its next_schedule_ms just changed).
-        self.emit_pending(session_id);
-        self.broadcast_session(session_id);
-
-        let front = m
-            .schedule
-            .as_ref()
-            .is_some_and(|sc| sc.delivery == Delivery::Front);
-        let cmid = Some(format!("{SCHED_PREFIX}{session_id}-{draft_id}"));
-
-        // Land it in the queue. A scheduled fire ALWAYS respects a paused queue —
-        // it never bypasses the ⏸ hold — and never interrupts a live turn. It
-        // dispatches straight through ONLY when the session is idle, unpaused, and
-        // the queue is empty; otherwise it enqueues (head for Front, tail for Back)
-        // and the normal drain runs it when the queue resumes / the turn ends.
-        let wired = self.inner.dispatch_tx.lock().is_some();
-        let mut dispatch = None;
-        {
-            let mut sessions = self.inner.sessions.lock();
-            let Some(s) = sessions.get_mut(session_id) else {
-                return;
-            };
+            let cmid = Some(format!("{SCHED_PREFIX}{session_id}-{draft_id}"));
             if let Some(c) = cmid.as_deref()
                 && s.queue.iter().any(|q| q.cmid.as_deref() == Some(c))
             {
                 return;
             }
+            let m = s.drafts.remove(pos);
+            let front = m
+                .schedule
+                .as_ref()
+                .is_some_and(|sc| sc.delivery == Delivery::Front);
             let owner_scheduled = m
                 .schedule
                 .as_ref()
@@ -514,9 +494,10 @@ impl Hub {
                 }
             }
         }
-        match dispatch {
-            Some(req) => self.send_dispatch(req),
-            None => self.emit_pending(session_id),
+        self.emit_pending(session_id);
+        self.broadcast_session(session_id);
+        if let Some(req) = dispatch {
+            self.send_dispatch(req);
         }
     }
 
@@ -1294,10 +1275,11 @@ impl Hub {
         session_id: &str,
         caller: &crate::prompt_origin::RequestCaller,
     ) {
-        if self.is_managed_child(session_id) {
+        if self.is_managed_child(session_id) || self.is_automation_run(session_id) {
             return;
         }
-        let msgs = {
+        let trigger = crate::prompt_origin::DeliveryOrigin::from_caller(caller);
+        let (activated, owner_turn) = {
             let mut sessions = self.inner.sessions.lock();
             let Some(s) = sessions.get_mut(session_id) else {
                 return;
@@ -1305,62 +1287,58 @@ impl Hub {
             if s.cold_tail.is_some() || self.reject_reserved_trash_mutation(s, None) {
                 return;
             }
-            let mut kept = Vec::new();
             let mut activated = Vec::new();
-            for m in std::mem::take(&mut s.drafts) {
-                if m.id.starts_with("recovery-")
-                    || s.activating_recovery_drafts.contains(&m.id)
-                    || s.steer_reservations.values().any(|r| r.row_id == m.id)
+            let mut owner_turn = false;
+            let mut pos = 0;
+            while pos < s.drafts.len() {
+                let draft = &s.drafts[pos];
+                let cmid = draft
+                    .cmid
+                    .clone()
+                    .filter(|id| !crate::agent_model::is_reserved_call_notice_cmid(id));
+                if draft.id.starts_with("recovery-")
+                    || s.activating_recovery_drafts.contains(&draft.id)
+                    || s.steer_reservations.values().any(|r| r.row_id == draft.id)
+                    || cmid.as_deref().is_some_and(|id| {
+                        Self::prompt_already_accepted_excluding_draft(s, id, Some(pos))
+                    })
                 {
-                    kept.push(m);
-                } else {
-                    activated.push(m);
+                    pos += 1;
+                    continue;
                 }
+                let id = draft.id.clone();
+                let (scheduled, owner, _) = self.stage_regular_draft_activation(
+                    session_id,
+                    s,
+                    pos,
+                    cmid,
+                    false,
+                    trigger.clone(),
+                    false,
+                );
+                owner_turn |= owner;
+                if s.editing.as_deref() == Some(&id) {
+                    s.editing = None;
+                    s.editing_token = None;
+                }
+                s.deferred_scheduled_drafts.retain(|row| row != &id);
+                activated.push((id, scheduled));
             }
-            if s.editing
-                .as_deref()
-                .is_some_and(|id| activated.iter().any(|m| m.id == id))
-            {
-                s.editing = None;
-                s.editing_token = None;
-            }
-            let res = &s.steer_reservations;
-            let reserved = &s.activating_recovery_drafts;
-            s.deferred_scheduled_drafts.retain(|d| {
-                d.starts_with("recovery-")
-                    || reserved.contains(d)
-                    || res.values().any(|r| r.row_id == *d)
-            });
-            s.drafts = kept;
-            activated
+            (activated, owner_turn)
         };
-        if msgs.is_empty() {
+        if activated.is_empty() {
             return;
         }
-        self.emit_pending(session_id);
-        let trigger = crate::prompt_origin::DeliveryOrigin::from_caller(caller);
-        let mut had_scheduled = false;
-        for m in msgs {
-            if m.schedule.is_some() {
-                self.cancel_draft_timer(session_id, &m.id);
-                had_scheduled = true;
+        if owner_turn {
+            self.notify_human_turn(session_id);
+        }
+        for (id, scheduled) in activated {
+            if scheduled {
+                self.cancel_draft_timer(session_id, &id);
             }
-            let cmid = m
-                .cmid
-                .filter(|id| !crate::agent_model::is_reserved_call_notice_cmid(id));
-            self.submit_inner(
-                session_id,
-                m.text,
-                m.content,
-                cmid,
-                false,
-                false,
-                m.origin,
-                trigger.clone(),
-            );
         }
-        if had_scheduled {
-            self.broadcast_session(session_id);
-        }
+        self.emit_pending(session_id);
+        self.broadcast_session(session_id);
+        self.drain_head(session_id, true, false, Some(caller));
     }
 }

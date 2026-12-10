@@ -207,10 +207,15 @@ pub(super) const RUNTIME_RECONCILIATION_MACHINE_ABSENCE_LIMIT: std::time::Durati
 pub fn spawn_runtime_reconciliation(
     hub: &Hub,
     machine_control: &Arc<MachineControl>,
+    router: &Arc<crate::runtime_router::RuntimeRouter>,
     shutdown: &watch::Receiver<bool>,
 ) -> tokio::task::JoinHandle<()> {
-    let (hub, machine_control, mut shutdown) =
-        (hub.clone(), Arc::clone(machine_control), shutdown.clone());
+    let (hub, machine_control, router, mut shutdown) = (
+        hub.clone(),
+        Arc::clone(machine_control),
+        Arc::clone(router),
+        shutdown.clone(),
+    );
     tokio::spawn(async move {
         let started = tokio::time::Instant::now();
         let mut wait = RUNTIME_RECONCILIATION_GRACE;
@@ -227,7 +232,7 @@ pub fn spawn_runtime_reconciliation(
             }
             let absence_expired = started.elapsed() >= RUNTIME_RECONCILIATION_MACHINE_ABSENCE_LIMIT;
             let interrupted = hub.finalize_settled_runtime_reconciliation(|machine_id| {
-                runtime_machine_settled(&machine_control, machine_id, absence_expired)
+                runtime_machine_settled(&machine_control, &router, machine_id, absence_expired)
             });
             if !interrupted.is_empty() {
                 tracing::warn!(
@@ -246,6 +251,7 @@ pub fn spawn_runtime_reconciliation(
 
 pub(super) fn runtime_machine_settled(
     machine_control: &MachineControl,
+    router: &crate::runtime_router::RuntimeRouter,
     machine_id: &str,
     absence_expired: bool,
 ) -> bool {
@@ -256,6 +262,9 @@ pub(super) fn runtime_machine_settled(
             .connection_age(machine_id)
             .map_or(absence_expired, |age| {
                 age >= std::time::Duration::from_secs(RUNTIME_SNAPSHOT_SETTLEMENT_SECONDS)
+                    && router
+                        .runtime(machine_id)
+                        .is_some_and(|runtime| runtime.inventory_settled())
             })
 }
 

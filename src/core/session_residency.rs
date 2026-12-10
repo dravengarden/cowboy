@@ -87,14 +87,46 @@ impl Hub {
         self.restore_impl(sessions, &[], true, cold_projections);
     }
 
-    /// A terminal broker registry entry is not a surviving runtime owner.
-    /// Only a cold shell with the same terminal status can skip admission.
-    pub fn is_cold_at_status(&self, id: &str, status: super::Status) -> bool {
+    /// A cold shell can be reconciled without its tail only when a terminal
+    /// registry entry adds no new status, detail, or binding evidence.
+    pub fn cold_terminal_matches(
+        &self,
+        worker: &crate::runtime_wire::WorkerSnapshot,
+        status: super::Status,
+    ) -> bool {
+        self.inner
+            .sessions
+            .lock()
+            .get(&worker.session_id)
+            .is_some_and(|s| {
+                s.cold_tail.is_some()
+                    && s.meta.status == status
+                    && worker.exit_detail.is_none()
+                    && worker.config_options.is_none()
+                    && worker.context_used.is_none()
+                    && !worker.native_cycle_active
+                    && worker
+                        .agent_session_id
+                        .as_ref()
+                        .is_none_or(|id| s.meta.agent_session_id.as_ref() == Some(id))
+                    && worker.launch.as_ref().is_none_or(|launch| {
+                        launch.provider == s.meta.provider
+                            && launch.provider_version == s.meta.provider_version
+                            && launch.provider_auth_generation == s.meta.provider_auth_generation
+                            && launch.provider_generation_digest
+                                == s.meta.provider_generation_digest
+                            && launch.provider_account_id == s.meta.provider_account_id
+                            && launch.execution_binding == s.meta.execution_binding
+                    })
+            })
+    }
+
+    pub fn session_is_cold(&self, id: &str) -> bool {
         self.inner
             .sessions
             .lock()
             .get(id)
-            .is_some_and(|s| s.cold_tail.is_some() && s.meta.status == status)
+            .is_some_and(|s| s.cold_tail.is_some())
     }
 
     /// A restored Trash row can resume Provider-auth recovery once visible.

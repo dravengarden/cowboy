@@ -210,23 +210,6 @@ pub fn start(state: &Arc<AppState>) {
     });
 }
 
-/// A root generation reached `machine`: sessions there that failed on an
-/// older credential may recover (what a reconnect broadcast used to do).
-fn recovered(
-    state: &AppState,
-    status: &crate::provider_service::ProviderAuthenticationStatus,
-    machine: &str,
-    generation: u64,
-) {
-    let outcome = ProviderDistributionOutcome {
-        succeeded: 1,
-        synchronized_generations: BTreeMap::from([(machine.to_owned(), generation)]),
-        ..ProviderDistributionOutcome::default()
-    };
-    let replicas = BTreeMap::from([(status.provider_id.clone(), outcome)]);
-    recover_failed_provider_sessions(state, std::slice::from_ref(status), &replicas);
-}
-
 /// The Service-held credential scopes and their current statuses.
 fn scopes(
     state: &AppState,
@@ -291,9 +274,7 @@ async fn pass(state: &Arc<AppState>) {
                 {
                     Ok(generation) => {
                         BACKOFF.lock().succeeded(&key);
-                        if account.is_default() {
-                            recovered(state, &status, &machine, generation);
-                        }
+                        let _ = generation;
                     }
                     Err(error) => {
                         tracing::warn!(%error, machine_id = %machine, provider_id = %provider,
@@ -317,6 +298,33 @@ async fn pass(state: &Arc<AppState>) {
                 Err(error) => {
                     tracing::debug!(%error, provider_id = %provider, "stale distribution reconciliation")
                 }
+            }
+            // Revisit all acknowledged root generations, not just deliveries
+            // newly completed this pass. Tail admission can transiently fail,
+            // and Undo Trash may make an old failure eligible again.
+            if account.is_default()
+                && let Some(current) = scope.status(provider)
+            {
+                let deliveries = scope.deliveries(provider);
+                let synchronized_generations = recipients
+                    .iter()
+                    .filter_map(|(machine, enrollment)| {
+                        let delivery = deliveries.get(machine)?;
+                        (connected.contains(machine)
+                            && &delivery.enrollment == enrollment
+                            && delivery.generation == current.auth_generation)
+                            .then(|| (machine.clone(), delivery.generation))
+                    })
+                    .collect();
+                let replicas = BTreeMap::from([(
+                    provider.to_owned(),
+                    ProviderDistributionOutcome {
+                        synchronized_generations,
+                        ..ProviderDistributionOutcome::default()
+                    },
+                )]);
+                recover_failed_provider_sessions(state, std::slice::from_ref(&current), &replicas)
+                    .await;
             }
         }
     }

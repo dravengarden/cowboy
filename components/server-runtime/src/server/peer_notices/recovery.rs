@@ -664,6 +664,7 @@ async fn recover_active(
         || state.hub.session_info(&record.target).is_some_and(|info| {
             !runtime_machine_settled(
                 &state.machine_control,
+                &state.runtime_router,
                 &info.meta.machine_id,
                 reconcile_age >= RUNTIME_RECONCILIATION_MACHINE_ABSENCE_LIMIT,
             )

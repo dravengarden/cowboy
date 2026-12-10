@@ -172,6 +172,9 @@ async fn recover_pending_decisions(
     for (admission, cmid, message) in pending {
         let session_id = admission.session_id().to_owned();
         if admissible_hub(hub, &session_id).is_err() {
+            // A temporarily unavailable session (Trash/Context) can become
+            // eligible again. The durable decision is not settled.
+            settled = false;
             continue;
         }
         if let Err(error) = hub.ensure_resident(&session_id).await {
@@ -180,16 +183,25 @@ async fn recover_pending_decisions(
             continue;
         }
         let write = store.order_widget_write(&admission).await;
+        if admissible_hub(hub, &session_id).is_err() {
+            settled = false;
+            continue;
+        }
         match store.widget_prompt_deliverable(&write, &cmid).await {
             Ok(true) => {
                 tracing::info!(session = %session_id, %cmid, "re-queued an undelivered widget decision");
-                hub.submit(
-                    &session_id,
-                    message,
-                    Vec::new(),
-                    Some(cmid),
-                    &crate::prompt_origin::RequestCaller::Person,
-                );
+                if !hub
+                    .submit(
+                        &session_id,
+                        message,
+                        Vec::new(),
+                        Some(cmid),
+                        &crate::prompt_origin::RequestCaller::Person,
+                    )
+                    .admitted()
+                {
+                    settled = false;
+                }
             }
             Ok(false) => {}
             Err(error) => {
@@ -342,13 +354,16 @@ async fn send(
             .into_response()
     };
     let queue = || {
-        state.hub.submit(
-            session_id,
-            decision.message.clone(),
-            Vec::new(),
-            Some(cmid.clone()),
-            &crate::prompt_origin::RequestCaller::Person,
-        );
+        state
+            .hub
+            .submit(
+                session_id,
+                decision.message.clone(),
+                Vec::new(),
+                Some(cmid.clone()),
+                &crate::prompt_origin::RequestCaller::Person,
+            )
+            .admitted()
     };
     match store.widget_interaction(session_id, &cmid).await {
         Ok(Some(_)) => {
@@ -359,7 +374,8 @@ async fn send(
             match store.prompt_echoed(session_id, &cmid).await {
                 Ok(true) => {}
                 Ok(false) => match store.widget_prompt_deliverable(write, &cmid).await {
-                    Ok(true) => queue(),
+                    Ok(true) if queue() => {}
+                    Ok(true) => return unavailable(),
                     Ok(false) => {}
                     Err(_) => return unavailable(),
                 },
@@ -401,7 +417,9 @@ async fn send(
             return unavailable();
         }
     };
-    queue();
+    if !queue() {
+        return unavailable();
+    }
     let decided = decided(store, session_id, &updated).await;
     super::widgets::push(state, write, &updated, "interaction", decided);
     sent()
@@ -486,10 +504,84 @@ mod tests {
         assert!(!recover_pending_decisions(&hub, &store, 0).await);
         assert!(hub.snapshot(id).is_none());
         hub.set_residency_store(store.clone());
+        let trash = hub
+            .reserve_trash_items(
+                &crate::session_folders::FolderActor::local(),
+                &[],
+                &[id.into()],
+                1,
+            )
+            .unwrap();
+        assert!(!recover_pending_decisions(&hub, &store, 0).await);
+        assert!(hub.queue_and_drafts(id, |_| true).unwrap().0.is_empty());
+        drop(trash);
+
         assert!(recover_pending_decisions(&hub, &store, 0).await);
         let (queue, _) = hub.queue_and_drafts(id, |_| true).unwrap();
         assert_eq!(queue.len(), 1);
         assert_eq!(queue[0].cmid.as_deref(), Some("widget-decision"));
+    }
+
+    #[tokio::test]
+    async fn live_widget_send_refusal_keeps_durable_decision_retryable() {
+        let fixture = crate::server::capability_exposure::test_support::Fixture::new(Arc::new(
+            super::super::bridge::Bridge,
+        ))
+        .await;
+        let state = &fixture.state;
+        let store = state.store.as_ref().unwrap();
+        let id = "widget-live-trash";
+        fixture.add(id, "codex", false).await;
+        state.hub.set_status(id, crate::core::Status::Exited, None);
+        let admission = store.admit_widget_write(id).await.unwrap();
+        let write = store.order_widget_write(&admission).await;
+        use crate::store::session_widgets::{PublishOutcome, WriteExtras};
+        let document = json!({"schema":"cowboy.widget/1","title":"T","root":{"type":"divider"}});
+        assert!(matches!(
+            store
+                .publish_session_widget(&write, "w", &document, 1, WriteExtras::default())
+                .await
+                .unwrap(),
+            PublishOutcome::Committed(_)
+        ));
+        let widget = store.session_widget(id, "w").await.unwrap().unwrap();
+        let decision = interactions::Decision {
+            node_id: "app".into(),
+            group_key: "app".into(),
+            signature: "sig".into(),
+            labels: vec![],
+            message: "hello".into(),
+        };
+        let cmid = interactions::decision_cmid(id, "w", widget.revision, &decision);
+        let reservation = state
+            .hub
+            .reserve_trash_items(
+                &crate::session_folders::FolderActor::local(),
+                &[],
+                &[id.into()],
+                1,
+            )
+            .unwrap();
+        let response = send(state, store, &write, &widget, &decision).await;
+        assert_ne!(response.status(), StatusCode::OK);
+        assert!(store.widget_interaction(id, &cmid).await.unwrap().is_some());
+        assert!(
+            state
+                .hub
+                .queue_and_drafts(id, |_| true)
+                .unwrap()
+                .0
+                .is_empty()
+        );
+        drop(write);
+        drop(reservation);
+        assert!(recover_pending_decisions(&state.hub, store, 0).await);
+        assert_eq!(
+            state.hub.queue_and_drafts(id, |_| true).unwrap().0[0]
+                .cmid
+                .as_deref(),
+            Some(cmid.as_str())
+        );
     }
 
     #[tokio::test]

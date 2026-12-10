@@ -121,12 +121,13 @@ impl Hub {
     }
 
     /// Submit a prompt no human sent (call notice, peer notice, scheduled wakeup).
-    pub fn submit_automatic(&self, session_id: &str, text: String, cmid: String, source: &str) {
-        self.admit_automatic(session_id, text, cmid, source);
-    }
-
-    /// Whether this automatic prompt was newly admitted to the Hub.
-    fn admit_automatic(&self, session_id: &str, text: String, cmid: String, source: &str) -> bool {
+    pub fn submit_automatic(
+        &self,
+        session_id: &str,
+        text: String,
+        cmid: String,
+        source: &str,
+    ) -> super::PromptAdmission {
         let origin = crate::prompt_origin::DeliveryOrigin::cowboy(source);
         self.submit_inner(
             session_id,
@@ -137,6 +138,14 @@ impl Hub {
             false,
             Some(origin.clone()),
             origin,
+        )
+    }
+
+    /// Whether this automatic prompt was newly admitted to the Hub.
+    fn admit_automatic(&self, session_id: &str, text: String, cmid: String, source: &str) -> bool {
+        matches!(
+            self.submit_automatic(session_id, text, cmid, source),
+            super::PromptAdmission::Accepted { .. }
         )
     }
 

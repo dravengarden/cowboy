@@ -6,7 +6,6 @@ mod launch;
 mod observe;
 pub mod quota;
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,7 +16,7 @@ use super::{ServicePolicy, now_ms};
 use crate::automations::parse_duration_ms;
 use crate::automations::schedule::{MisfireDecision, compute_next_slot, evaluate_misfire};
 use crate::automations::spec::{AutomationSpecV1, IntervalAnchor, TriggerKind};
-use crate::core::{Envelope, Status};
+use crate::core::Status;
 use crate::machine_protocol::AUTOMATION_EXECUTION_PROTOCOL_VERSION;
 use crate::machine_protocol::execution::{
     Action as ExecAction, Request as ExecRequest, Response as ExecResponse,
@@ -41,8 +40,6 @@ pub use quota::{
 const MAX_SLEEP_MS: i64 = 30_000;
 pub(super) const NOTIFY_EXPIRY_MS: i64 = 24 * 60 * 60 * 1_000;
 const RECONNECT_RECOVERY_GRACE_MS: i64 = 60_000;
-const MAX_HISTORY_STORE_PAGES: usize = 32;
-const HISTORY_STORE_PAGE_SIZE: usize = 128;
 
 /// Spawn the long-running Automations scheduler task.
 pub fn spawn(state: &Arc<AppState>) -> tokio::task::JoinHandle<()> {
@@ -655,7 +652,8 @@ async fn reconcile_one_orphaned_run(
 ) {
     // Check persisted TurnEnd first — handles cases where TurnEnd committed
     // right before Controller restart even before Machine reconnects.
-    if try_finalize_persisted_turn_end(state, store, run, policy).await {
+    let evidence = try_finalize_persisted_turn_end(state, store, run, policy).await;
+    if matches!(evidence, Ok(true)) {
         return;
     }
 
@@ -693,6 +691,13 @@ async fn reconcile_one_orphaned_run(
             )
             .await;
         }
+        return;
+    }
+
+    if evidence.is_err() {
+        state
+            .automations
+            .record_backoff(&run.id, &run.execution_machine_id, now);
         return;
     }
 
@@ -799,8 +804,15 @@ async fn reconcile_orphaned_on_machine(
             state_version,
             state_digest,
         }) => {
-            if try_finalize_persisted_turn_end(state, store, run, policy).await {
-                return;
+            match try_finalize_persisted_turn_end(state, store, run, policy).await {
+                Ok(true) => return,
+                Ok(false) => {}
+                Err(()) => {
+                    state
+                        .automations
+                        .record_backoff(&run.id, &run.execution_machine_id, now);
+                    return;
+                }
             }
             let (disp, committed) = if checkpoint_disposition.as_deref() == Some("committed") {
                 (
@@ -858,24 +870,24 @@ async fn try_finalize_persisted_turn_end(
     store: &Store,
     run: &AutomationRunRecord,
     policy: ServicePolicy,
-) -> bool {
+) -> Result<bool, ()> {
     let Some(session_id) = run.session_id.as_deref() else {
-        return false;
+        return Ok(false);
     };
     let stop_reason = match persisted_turn_end(state, session_id, run.command_id.as_deref()).await {
         Ok(Some(reason)) => reason,
-        Ok(None) => return false,
+        Ok(None) => return Ok(false),
         Err(error) => {
             tracing::warn!(%error, run = %run.id, "automation history unavailable; defer settlement");
             // A transient read failure must not authorize a negative checkpoint.
-            return true;
+            return Err(());
         }
     };
     let Ok(Some(revision)) = store.get_automation_revision(&run.revision_id).await else {
-        return false;
+        return Err(());
     };
     let Ok(spec) = serde_json::from_str::<AutomationSpecV1>(&revision.canonical_config_json) else {
-        return false;
+        return Err(());
     };
     let res = if matches!(stop_reason.as_str(), "end_turn" | "EndTurn") {
         Ok(())
@@ -886,7 +898,7 @@ async fn try_finalize_persisted_turn_end(
         ))
     };
     finalize_observed_turn(state, store, &revision, &spec, run, session_id, policy, res).await;
-    true
+    Ok(true)
 }
 
 /// F15/F16: Due scheduled automation evaluation with full CAS snapshot fencing.
@@ -1089,57 +1101,6 @@ async fn dispatch_admitted_runs(
 async fn load_run_spec(store: &Store, revision_id: &str) -> Option<AutomationSpecV1> {
     let rev = store.get_automation_revision(revision_id).await.ok()??;
     serde_json::from_str(&rev.canonical_config_json).ok()
-}
-
-pub(super) async fn load_session_history(
-    state: &AppState,
-    session_id: &str,
-    command_id: Option<&str>,
-) -> anyhow::Result<Vec<Envelope>> {
-    let mut by_seq = BTreeMap::<u64, Envelope>::new();
-    let mut next_before = i64::MAX as u64;
-    if let Some((hub_evs, _, _)) = state.hub.history_page(session_id, u64::MAX) {
-        if let Some(first) = hub_evs.first() {
-            next_before = first.seq;
-        }
-        for env in hub_evs {
-            by_seq.insert(env.seq, env);
-        }
-        if command_id
-            .is_some_and(|cmid| by_seq.values().any(|env| env.cmid.as_deref() == Some(cmid)))
-        {
-            return Ok(by_seq.into_values().collect());
-        }
-    }
-    if let Some(store) = state.store.as_ref() {
-        let mut cursor = next_before;
-        for _ in 0..MAX_HISTORY_STORE_PAGES {
-            let (page, next_before_seq, reached_start) = store
-                .history_page(session_id, cursor, HISTORY_STORE_PAGE_SIZE)
-                .await?;
-            if page.is_empty() {
-                anyhow::ensure!(reached_start, "empty incomplete automation history page");
-                return Ok(by_seq.into_values().collect());
-            }
-            for env in page {
-                by_seq.entry(env.seq).or_insert(env);
-            }
-            if command_id
-                .is_some_and(|cmid| by_seq.values().any(|env| env.cmid.as_deref() == Some(cmid)))
-            {
-                return Ok(by_seq.into_values().collect());
-            }
-            if reached_start {
-                return Ok(by_seq.into_values().collect());
-            }
-            let next = next_before_seq
-                .ok_or_else(|| anyhow::anyhow!("missing automation history cursor"))?;
-            anyhow::ensure!(next < cursor, "automation history cursor did not advance");
-            cursor = next;
-        }
-        anyhow::bail!("automation history exceeds recovery page budget");
-    }
-    Ok(by_seq.into_values().collect())
 }
 
 pub(super) fn next_slot_after_completion(
