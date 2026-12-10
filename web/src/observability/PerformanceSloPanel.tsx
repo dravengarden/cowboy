@@ -244,6 +244,10 @@ function SloEvidenceRow({
           <Text role="micro" tone="secondary">
             {row.source} · {row.outcome}
           </Text>
+          {row.kind && <Text role="micro" tone="secondary">{row.kind} · {row.trigger}</Text>}
+          {row.detector && <Text role="micro" tone="secondary">
+            {row.detector} · {row.interaction} · mounted {row.mounted} · WS {row.ws_messages} · commits {row.react_commits} · stream {row.stream}
+          </Text>}
         </Stack>
       </Cell>
       <Cell label="Samples and delivery coverage">

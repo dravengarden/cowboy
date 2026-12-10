@@ -11,12 +11,13 @@ instrumenting it. Use the same semantics on Desktop and Mobile.
 
 | Operation | Boundary and milestones | Browser fixture |
 | --- | --- | --- |
-| `main_thread_stall` | Observed long task (or visible late timer fallback); measured stall duration in `boot` (first 10s since navigation) or `active`, and `end`. Uses the local-only pilot only with the live `main_thread_stall_v1` capability. | `desktop-viewport` |
+| `main_thread_stall` | Observed Blink long task or WebKit visible heartbeat/frame gap; duration in `boot` (first 10s since navigation) or `active`, and `end`. WebKit adds closed `context` and >=500 ms `observed` histogram rows. Uses the local-only pilot only with the live `main_thread_stall_v1` capability. | `desktop-viewport` |
+| `ui.response` | Trusted key/pointer/touch timestamp to a presented UI response; paint opportunity after the committed result (two rAF callbacks), optional ready when the primitive confirms target focus. Closed kind (overlay/view/action) and trigger (key/pointer/touch). | `desktop-performance-ab` |
 | `session.switch` | Accepted selection through transcript shell and first usable history commit. Records `shell`, `first_screen` when rows commit, `history` and `end`. | `desktop-viewport`, `mobile-session-switch` |
 | `transcript.scrollback` | Accepted older-page load through existing DOM-progress wait. Records fetch/decode/apply as `page`, DOM progress after application as `mount_wait`, and total as `end`. | `desktop-viewport`, `mobile-session-switch` |
 | `prompt.input` | A sampled trusted edit until the next animation-frame callback. Marks `typing_frame` or `ime_frame` and retains total `end`. | `desktop-performance-ab` |
-| `prompt.long_input` | Browser Event Timing keydown events of at least 50 ms inside the Prompt. Records `event_timing` and `end`. | `desktop-performance-ab` |
-| `transcript.stream` | Four-second windows opened by active live text chunks. Records Blink `peak_long_animation_frame` and `peak_attributed_script`, or `peak_webkit_frame_gap` in a WebKit lab, and window duration `end`. | `desktop-performance-ab` |
+| `prompt.long_input` | Browser Event Timing keydown events of at least 50 ms inside the Prompt. Records `event_timing` and `end`, plus `input_delay` (processingStart minus startTime) when available with the new capability. | `desktop-performance-ab` |
+| `transcript.stream` | Four-second windows opened by active live text chunks. Records Blink `peak_long_animation_frame` and `peak_attributed_script`, or `peak_webkit_frame_gap` on admitted WebKit, and window duration `end`. | `desktop-performance-ab` |
 
 Session switches distinguish history already in memory at selection, the
 first IndexedDB replica restore and a network snapshot. Unresolved operations
@@ -37,15 +38,19 @@ engines have distinct peak measurements, and their results are not merged.
 The Service starts with the switch off and the scope `off`.
 `telemetry.frontend_performance_pilot = true` and
 `telemetry.frontend_performance_scope = "desktop-blink"` enable Desktop
-Chromium. The live authenticated status uses a new scope field. Older
-cached bundles stay inert. The Controller independently rejects all other
-populations and pilot payloads without the delivery schema. The browser
-stops capture on a 403. Mobile, tablet and non-Blink Desktop remain off.
-Browsers without idle scheduling keep the no-op port.
+Chromium. The owner decision of 2026-12-10 expands the closed scope to
+`desktop-webkit` (including macOS WKWebView), `mobile-webkit` (phone and
+tablet, native or PWA), and `all` (the union of those three populations).
+Other engines remain off. The live authenticated status grants the scope;
+the Controller independently checks every histogram point against it and
+rejects payloads without the delivery schema. The browser stops capture on
+a 403. Older cached bundles stay inert for the new scopes. Admission of
+WebKit is conditional on overhead acceptance, not a claim of device smoothness.
 
-The authenticated status additionally advertises
+The UI response collector additionally requires the live `ui_response_v1` capability.
+The authenticated status advertises
 `frontend_performance_capabilities: ["main_thread_stall_v1"]`. A new Web
-bundle requires both that capability and the verified live Desktop Blink
+bundle requires both that capability and verified live population
 pilot admission before recording stalls locally. When the capability is
 absent (including a Controller rollback), the existing legacy long-task
 counter/duration export stays enabled. A refusal of the stall request
@@ -56,19 +61,50 @@ principal. The stall collector uses the same memory, idle and delta
 contracts with an independent transport; it never adds another long-task
 observer or sends local evidence in the ordinary telemetry beacon.
 
+WebKit replaces the legacy 100 ms timer with one visible-only heartbeat;
+a frame callback is armed only for a bounded 750 ms tail of recent tracked
+input, scrolling, swipe, switch or stream activity. Overlapping observations
+count once; scheduling delay and frame gap are observations, not proof of
+CPU work. The `context` series uses closed interaction, mounted transcript
+count bucket, WebSocket message and Transcript React commit count buckets,
+recent stream activity, visible state and detector (including `ui_response` during a pending response). Counts are approximate
+checkpoint-window counts, not causal analysis. The `observed` series is the
+same context for samples >=500 ms, not an additional stall in delivery
+coverage. No frame loop runs when idle. The sampled composer keydown-to-frame
+fallback (input-to-frame for IME/software keyboard without keydown) is not
+Event Timing and is separate by engine.
+
 Disable the master switch in the Service configuration to stop new
 admission without a restart. If reverting to a release that predates a key,
 remove that key with the current Controller's configuration writer, then
 run the exact predecessor's `cowboy config check --scope service` before
 component activation. Keep the master switch off when rolling back to a
-Controller that predates scoped admission. See [binary rollback](configuration.md#rolling-back-a-binary).
+Controller that predates scoped admission. Before reverting to a Controller that only knows Desktop Blink, restore scope `desktop-blink` or `off` and validate with its config checker. See [binary rollback](configuration.md#rolling-back-a-binary).
+
+Shared overlay focus-layer registration, the MUI Dialog/Popover/Drawer transition
+defaults, DetentSheet opening, shared tab and workspace changes, spatial drawer
+settling and the desktop dispatch boundary claim the latest trusted input.
+Only one input candidate and response are live; unclaimed input allocates no
+monitor handle, timer or frame. A newer input supersedes; a hidden page cancels;
+a claimed but unpresented response times out after five seconds. No target,
+shortcut ID or component name is retained. A generic action measures the
+handled-dispatch paint opportunity, not confirmation of an asynchronous
+side effect. Custom overlays that do not register a layer or use these
+transitions are not automatically measured. `ready` is reserved for explicit
+target-focus confirmation, not inferred from arbitrary focus events.
+
+The Tool Details and Prompt confirmation desktop modals already register
+through the shared ModalLayer. The composer image toolbar retains its non-modal
+Popper and reports its Paper commit via the same port. The scheduled Passkey
+reauthentication lock is intentionally not a UI response: it is not triggered
+by trusted input, so attributing it to a recent unrelated event would be wrong.
 
 ### Capture, retention and authorized aggregates
 
 The collector uses a memory-only buffer, capped separately for each
 operation. It checks every five minutes and consumes up to 16 samples per
 idle callback, with at most four callbacks per check. It yields to an
-active scroll, IME, hidden document or offline browser. It has a separate
+active scroll, IME, hidden document or offline browser. WebKit without native idle callbacks uses an on-time one-second quiet timer, rechecks the interaction gate and drains at most one sample per turn; this is a conservative fallback, not a browser idle deadline. It has a separate
 HTTP queue with no page-exit send. A retry retains the same bytes and
 transport identity. No DOM or storage reads happen on the measurement path.
 
@@ -241,9 +277,26 @@ enabled arms uploading within the switch measurement. The upper bounds of
 the paired 95% intervals were 3.25 ms for switch median, 3.14 ms for
 frame gap p95, 0 additional long tasks, and 0.075 ms for input delay.
 
+### Isolated Linux WebKit measurement
+
+With a disposable Xvfb display and a loopback WebKitWebDriver/MiniBrowser
+(webkitgtk), run:
+
+```sh
+nix develop -c bun tools/webkit-stall-ab.ts http://127.0.0.1:4444 /var/tmp/webkit-stall-ab.json
+```
+
+The same fixture toggles the real probe and idle transport, sends a trusted
+WebDriver key to a presented overlay, and introduces one known 80 ms task
+per arm. Five alternating pairs report frame-gap and timer p95, gaps of
+at least 50 ms, and both successful local transport observations. The
+receipt marks loadavg >= 4 or CPU some avg10 > 5 invalid. These frame gaps
+are not Long Tasks API entries, and this microbenchmark is not the product
+or physical Apple-device acceptance suite.
+
 ### Physical iPhone acceptance
 
-Mobile remains gated pending real device evidence. Use an isolated
+Mobile field collection and physical smoothness acceptance are distinct. The latter remains gated pending real device evidence. Use an isolated
 Controller and one Web build for both arms of the PWA and native shell
 tests. Record iPhone model, iOS version, Web build stamp, shell version,
 `typeof requestIdleCallback`, `PerformanceObserver.supportedEntryTypes`
@@ -257,8 +310,9 @@ a long session, scroll and page back, open and close the drawer, swipe
 Agent to Review and back, then type and commit an IME composition in the
 Prompt. Record Instruments hitches and compositor timings alongside
 keyboard, focus and scroll continuity. If idle scheduling is unavailable,
-validate a bounded no-interaction fallback in this same sequence before
-expanding admission. A Chromium mobile fixture gives coverage of shared
+validate the bounded quiet-timer fallback in this same sequence. Field
+admission may expand under the owner decision and an accepted overhead
+receipt; it does not certify physical-device acceptance. A Chromium mobile fixture gives coverage of shared
 logic while leaving native WKWebView acceptance pending.
 
 ## Design

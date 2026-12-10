@@ -1,3 +1,4 @@
+import { presentUiResponse } from "@cowboy/app-shell";
 import {
   createContext,
   useContext,
@@ -268,6 +269,7 @@ export function useModalLayer(order: number): { isTop: boolean; isTopNow: () => 
   const top = useSyncExternalStore(store.subscribe, store.topLayer, store.topLayer);
   useLayoutEffect(() => {
     store.addLayer(order);
+    presentUiResponse("overlay");
     return () => store.removeLayer(order);
   }, [store, order]);
   return {

@@ -1,3 +1,4 @@
+import { presentUiResponse } from "@cowboy/app-shell";
 import type React from "react";
 import { useCallback, useMemo, useRef } from "react";
 import { isMac } from "../../platform";
@@ -65,6 +66,7 @@ export function useDesktopCommandRegistry(
         return false;
       }
       command.run();
+      presentUiResponse("action");
       return true;
     },
     [store],

@@ -449,7 +449,7 @@ impl Observability {
         batch_id: &str,
         body: &[u8],
     ) -> Result<(), &'static str> {
-        self.submit_browser_otlp(principal, signal, batch_id, body, false)
+        self.submit_browser_otlp(principal, signal, batch_id, body, "off")
     }
 
     pub fn submit_browser_otlp(
@@ -458,7 +458,7 @@ impl Observability {
         signal: crate::otlp::Signal,
         batch_id: &str,
         body: &[u8],
-        performance_pilot: bool,
+        performance_scope: &str,
     ) -> Result<(), &'static str> {
         if !valid_token(batch_id, 128) {
             return Err("invalid OTLP batch identity");
@@ -476,7 +476,7 @@ impl Observability {
                     batch_id,
                     body,
                     request,
-                    performance_pilot,
+                    performance_scope,
                 )
             });
         if local_performance {
@@ -604,7 +604,7 @@ impl Observability {
             record.context.span_id(),
             export.protobuf.as_bytes(),
             request,
-            false,
+            "off",
         );
         self.health.controller_admission(&result);
     }
@@ -616,12 +616,12 @@ impl Observability {
         batch_id: &str,
         body: &[u8],
         mut request: crate::otlp::Request,
-        performance_pilot: bool,
+        performance_scope: &str,
     ) -> Result<(), &'static str> {
         let local_only = request
             .local_only()
             .map_err(|_| "mixed OTLP destinations")?;
-        if local_only && (!performance_pilot || !request.allows_desktop_performance()) {
+        if local_only && !request.allows_frontend_performance(performance_scope) {
             return Err("frontend performance pilot disabled");
         }
         if local_only && self.frontend_performance_store.is_none() {
@@ -1762,6 +1762,12 @@ mod tests {
             crate::otlp::test_otlp_text("page", "b04e5a9b-27db-4b4b-b969-5fe9c33ca1f9"),
             crate::otlp::test_otlp_text("session_id", "fixture-private"),
         ];
+        if instrument == "cowboy.client.performance.ui_response.duration" {
+            attributes.extend([
+                crate::otlp::test_otlp_text("kind", "overlay"),
+                crate::otlp::test_otlp_text("trigger", "key"),
+            ]);
+        }
         attributes.extend(
             [
                 ("sequence", sequence),
@@ -1816,9 +1822,10 @@ mod tests {
         ];
     }
 
-    const FRONTEND_FIXTURE_INSTRUMENTS: [(&str, &str); 6] = [
+    const FRONTEND_FIXTURE_INSTRUMENTS: [(&str, &str); 7] = [
         (crate::otlp::SESSION_SWITCH_DURATION, "history"),
         (crate::otlp::MAIN_THREAD_STALL_DURATION, "active"),
+        ("cowboy.client.performance.ui_response.duration", "paint"),
         (crate::otlp::TRANSCRIPT_SCROLLBACK_DURATION, "mount_wait"),
         (
             "cowboy.client.performance.prompt_input.duration",
@@ -1869,6 +1876,64 @@ mod tests {
         }
     }
 
+    #[test]
+    fn webkit_stall_admission_keeps_closed_context_and_rejects_other_scopes() {
+        use opentelemetry_proto::tonic::metrics::v1::metric;
+        let (_, bytes) = crate::otlp::client_fixtures()
+            .into_iter()
+            .find(|(kind, _)| *kind == crate::otlp::Signal::Metrics)
+            .unwrap();
+        let mut request =
+            crate::otlp::Request::decode(crate::otlp::Signal::Metrics, &bytes).unwrap();
+        let crate::otlp::Request::Metrics(metrics) = &mut request else {
+            unreachable!()
+        };
+        frontend_fixture_surface(metrics, "mobile");
+        let mut histogram =
+            frontend_fixture_histogram(crate::otlp::MAIN_THREAD_STALL_DURATION, "context", 1);
+        let Some(metric::Data::Histogram(data)) = &mut histogram.data else {
+            unreachable!()
+        };
+        let attrs = &mut data.data_points[0].attributes;
+        attrs.retain(|attr| attr.key != "engine");
+        for (key, value) in [
+            ("engine", "webkit"),
+            ("interaction", "ui_response"),
+            ("mounted", "50-199"),
+            ("ws_messages", "1-4"),
+            ("react_commits", "0"),
+            ("stream", "inactive"),
+            ("visibility", "visible"),
+            ("detector", "frame_gap"),
+        ] {
+            attrs.push(crate::otlp::test_otlp_text(key, value));
+        }
+        metrics.resource_metrics[0].scope_metrics[0].metrics = vec![histogram];
+        let mut invalid = crate::otlp::Request::Metrics(metrics.clone());
+        let crate::otlp::Request::Metrics(metrics) = &mut invalid else {
+            unreachable!()
+        };
+        let Some(metric::Data::Histogram(data)) =
+            &mut metrics.resource_metrics[0].scope_metrics[0].metrics[0].data
+        else {
+            unreachable!()
+        };
+        let attrs = &mut data.data_points[0].attributes;
+        attrs.retain(|attr| attr.key != "interaction");
+        attrs.push(crate::otlp::test_otlp_text("interaction", "private prompt"));
+        assert!(invalid.sanitize("fixture").is_err());
+        request.sanitize("fixture").unwrap();
+        assert!(!request.allows_frontend_performance("desktop-blink"));
+        assert!(!request.allows_frontend_performance("desktop-webkit"));
+        assert!(request.allows_frontend_performance("mobile-webkit"));
+        assert!(request.allows_frontend_performance("all"));
+        let records = request.records();
+        assert!(records.contains("ui_response"));
+        assert!(records.contains("50-199"));
+        assert!(!records.contains("fixture-private"));
+        assert!(!records.contains("private prompt"));
+    }
+
     #[tokio::test]
     async fn frontend_histograms_remain_local_and_delta_with_an_exporter() {
         use std::sync::atomic::AtomicUsize;
@@ -1906,7 +1971,7 @@ mod tests {
             crate::otlp::Request::Metrics(metrics.clone()).export().decode().unwrap().0
         };
         assert_eq!(
-            writer.submit_browser_otlp("owner", signal, "mixed", &bytes(&metrics), true),
+            writer.submit_browser_otlp("owner", signal, "mixed", &bytes(&metrics), "desktop-blink"),
             Err("mixed OTLP destinations"),
         );
         for (instrument, milestone) in FRONTEND_FIXTURE_INSTRUMENTS {
@@ -1919,16 +1984,22 @@ mod tests {
             );
             frontend_fixture_surface(&mut metrics, "tablet");
             assert_eq!(
-                writer.submit_browser_otlp("owner", signal, "tablet", &bytes(&metrics), true),
+                writer.submit_browser_otlp(
+                    "owner",
+                    signal,
+                    "tablet",
+                    &bytes(&metrics),
+                    "desktop-blink"
+                ),
                 Err("frontend performance pilot disabled"),
             );
             frontend_fixture_surface(&mut metrics, "desktop");
             let batch = format!("batch-{instrument}");
             writer
-                .submit_browser_otlp("owner", signal, &batch, &local, true)
+                .submit_browser_otlp("owner", signal, &batch, &local, "desktop-blink")
                 .unwrap();
             writer
-                .submit_browser_otlp("owner", signal, &batch, &local, true)
+                .submit_browser_otlp("owner", signal, &batch, &local, "desktop-blink")
                 .unwrap();
         }
         writer

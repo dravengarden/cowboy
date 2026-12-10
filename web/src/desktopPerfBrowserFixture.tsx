@@ -1,3 +1,4 @@
+import { authStatusFromJson } from "./auth/authTypes";
 /** Desktop performance fixture: the real Desktop App, store and Transcript
  * under a production-sized workload (hundreds of sessions, several busy,
  * long tool-heavy transcripts, a live token stream and status churn).
@@ -225,6 +226,7 @@ function fixtureCapturePolicy() {
     providers: [],
     host_plugins: [],
     me: { account: "Performance fixture", user_id: "perf-fixture", role: "owner" as const },
+    frontend_performance_capabilities: ["ui_response_v1"],
     frontend_performance_scope: pilot ? "desktop-blink" as const : "off" as const,
   });
   return {
@@ -243,7 +245,7 @@ function fixtureCapturePolicy() {
     checkCapture: () => checkCapture?.(),
     setPilot(enabled: boolean) {
       pilot = enabled;
-      flushSync(() => { rememberLiveFrontendPerformancePolicy(fixtureStatus()); });
+      flushSync(() => { rememberLiveFrontendPerformancePolicy(authStatusFromJson(fixtureStatus())); });
     },
   };
 }

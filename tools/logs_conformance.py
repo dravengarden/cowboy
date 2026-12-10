@@ -129,6 +129,7 @@ def main():
             ("prompt.input", "typing_frame"),
             ("prompt.long_input", "event_timing"),
             ("transcript.stream", "peak_long_animation_frame"),
+            ("ui.response", "paint"),
         ]
         for operation, milestone in instruments:
             report = subprocess.check_output([

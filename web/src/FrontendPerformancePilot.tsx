@@ -1,3 +1,4 @@
+import { hasUiResponseCapability, subscribePerformanceCapabilities } from "./auth/authTypes";
 import { type ReactNode, useEffect, useMemo, useSyncExternalStore } from "react";
 import { useProductAuth } from "./auth/ProductAuthGate";
 import {
@@ -5,6 +6,7 @@ import {
   frontendPerformanceAllowed,
   frontendPerformanceIdentity,
   frontendPerformancePilotUser,
+  frontendPerformancePilotScope,
   subscribeFrontendPerformancePilot,
 } from "./frontendPerformancePolicy";
 import { startPerformanceCapture } from "./performanceCapture";
@@ -23,16 +25,18 @@ export function FrontendPerformancePilot({
 }): React.JSX.Element {
   const { me } = useProductAuth();
   const pilotUser = useSyncExternalStore(subscribeFrontendPerformancePilot, frontendPerformancePilotUser);
+  const scope = useSyncExternalStore(subscribeFrontendPerformancePilot, frontendPerformancePilotScope);
+  const uiResponse = useSyncExternalStore(subscribePerformanceCapabilities, () => hasUiResponseCapability(pilotUser));
   const identity = useMemo(() => frontendPerformanceIdentity(navigator.userAgent, navigator.maxTouchPoints), []);
   const enabled = pilotUser !== null && pilotUser === me.user_id &&
-    frontendPerformanceAllowed(surface, identity) &&
-    typeof requestIdleCallback === "function" && typeof cancelIdleCallback === "function";
-  const monitor = useMemo(() => enabled ? createPerformanceMonitor() : null, [enabled, surface, pilotUser]);
+    frontendPerformanceAllowed(surface, identity, scope);
+  const monitor = useMemo(() => enabled ? createPerformanceMonitor() : null, [enabled, surface, pilotUser, uiResponse]);
   useEffect(() => {
     if (!monitor) return undefined;
     const capture = startPerformanceCapture({
       monitor,
       surface,
+      uiResponse,
       ...identity,
       ...(scheduleCheck && { scheduleCheck }),
       onRefused: disableFrontendPerformancePilot,
@@ -42,7 +46,7 @@ export function FrontendPerformancePilot({
       capture.stop();
       globalThis.removeEventListener("cowboy:product-sign-out", disableFrontendPerformancePilot);
     };
-  }, [monitor, surface, identity, scheduleCheck]);
+  }, [monitor, surface, identity, scheduleCheck, uiResponse]);
   // Keep the provider mounted across live flag changes so the app does not
   // remount or lose focused editor state during a policy refresh.
   return <ServicesProvider services={monitor ? { performanceMonitor: monitor } : {}}>{children}</ServicesProvider>;

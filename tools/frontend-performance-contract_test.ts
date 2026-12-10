@@ -1,5 +1,9 @@
 import { test } from "bun:test";
-import { authStatusFromJson, hasMainThreadStallCapability } from "../web/src/auth/authTypes";
+import {
+  authStatusFromJson,
+  hasMainThreadStallCapability,
+  hasUiResponseCapability,
+} from "../web/src/auth/authTypes";
 
 import type {
   PerformanceOperation,
@@ -77,6 +81,9 @@ function evidenceFor(metric: string) {
                 build: "cowboy-v1796290000000",
                 milestone: "end",
                 outcome: "completed",
+                ...(metric === performanceOperations["ui.response"].metric
+                  ? { kind: "overlay", trigger: "key" }
+                  : {}),
                 page: "b".repeat(32),
                 sequence: 1,
                 begun: 1,
@@ -160,6 +167,10 @@ test("each frontend operation is documented, admitted, reported and exercised by
     );
     assertEquals(rows[1]?.code, `${operation.replaceAll(".", "_")}.histogram`);
     assertEquals(rows[1]?.fields.samples, 1);
+    if (operation === "ui.response") {
+      assertEquals(rows[1]?.fields.kind, "overlay");
+      assertEquals(rows[1]?.fields.trigger, "key");
+    }
   }
 });
 
@@ -241,6 +252,13 @@ test("the optional stall capability is live and principal-bound, and observed du
     );
     assert(hasMainThreadStallCapability(me.user_id));
     assert(!hasMainThreadStallCapability("other"));
+    assert(!hasUiResponseCapability(me.user_id));
+    authStatusFromJson({
+      ...base,
+      frontend_performance_capabilities: ["main_thread_stall_v1", "ui_response_v1"],
+    });
+    assert(hasUiResponseCapability(me.user_id));
+    assert(!hasUiResponseCapability("other"));
     authStatusFromJson({
       ...base,
       frontend_performance_scope: "off",

@@ -21,12 +21,15 @@ pub const TELEMETRY_FRONTEND_PERFORMANCE_SCOPE: Key<String> =
 /// closed so a new engine or surface requires its own device acceptance.
 pub fn frontend_performance_scope(config: &super::Handle) -> &'static str {
     let config = config.current();
-    if config.get(&TELEMETRY_FRONTEND_PERFORMANCE_PILOT)
-        && config.get(&TELEMETRY_FRONTEND_PERFORMANCE_SCOPE) == "desktop-blink"
-    {
-        "desktop-blink"
-    } else {
-        "off"
+    if !config.get(&TELEMETRY_FRONTEND_PERFORMANCE_PILOT) {
+        return "off";
+    }
+    match config.get(&TELEMETRY_FRONTEND_PERFORMANCE_SCOPE).as_str() {
+        "desktop-blink" => "desktop-blink",
+        "desktop-webkit" => "desktop-webkit",
+        "mobile-webkit" => "mobile-webkit",
+        "all" => "all",
+        _ => "off",
     }
 }
 
@@ -261,11 +264,11 @@ The Controller stores these histograms locally and never exports them.",
     },
     Field {
         key: "telemetry.frontend_performance_scope",
-        kind: Kind::Choice(&["off", "desktop-blink"]),
+        kind: Kind::Choice(&["off", "desktop-blink", "desktop-webkit", "mobile-webkit", "all"]),
         default: Value::Choice("off"),
         reload: Reload::Live,
         doc: "Population allowed to collect and send local frontend performance data.
-Desktop Chromium requires the pilot switch too. Mobile, tablet and other engines stay off.",
+Requires the pilot switch too. All admits desktop Blink and desktop/mobile WebKit (including tablets).",
     },
     Field {
         key: "usage.provider_window",

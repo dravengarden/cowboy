@@ -60,8 +60,8 @@ schema = 1
 # boolean (true or false); applies live.
 # frontend_performance_pilot = false
 # Population allowed to collect and send local frontend performance data.
-# Desktop Chromium requires the pilot switch too. Mobile, tablet and other engines stay off.
-# one of "off", "desktop-blink"; applies live.
+# Requires the pilot switch too. All admits desktop Blink and desktop/mobile WebKit (including tablets).
+# one of "off", "desktop-blink", "desktop-webkit", "mobile-webkit", "all"; applies live.
 # frontend_performance_scope = "off"
 
 [usage]

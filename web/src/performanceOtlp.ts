@@ -1,3 +1,5 @@
+import type { UiResponseLabels } from "./uiResponseLabels";
+import type { StallContext } from "./stallContext";
 import { type HrTime, ValueType } from "@opentelemetry/api";
 import { ProtobufMetricsSerializer } from "@opentelemetry/otlp-transformer";
 import { resourceFromAttributes } from "@opentelemetry/resources";
@@ -66,14 +68,14 @@ export function encodePerformanceBatch(
     pending: delivery.current.pending,
     pending_before: delivery.previous.pending,
   };
-  const point = (milestone: string, outcome: string, source: string | undefined): Point => {
-    const key = [milestone, outcome, source].join("/");
+  const point = (milestone: string, outcome: string, source: string | undefined, context?: StallContext, uiResponse?: UiResponseLabels): Point => {
+    const key = [milestone, outcome, source, ...Object.values(context ?? {}), ...Object.values(uiResponse ?? {})].join("/");
     let row = dataPoints.get(key);
     if (!row) {
       row = {
         startTime,
         endTime,
-        attributes: { ...metadata, milestone, outcome, ...(source && { source }) },
+        attributes: { ...metadata, milestone, outcome, ...(source && { source }), ...context, ...uiResponse },
         value: {
           buckets: { boundaries: performanceBounds, counts: performanceBounds.map(() => 0).concat(0) },
           count: 0,
@@ -89,7 +91,7 @@ export function encodePerformanceBatch(
     const record = (milestone: string, milliseconds: number): void => {
       const seconds = milliseconds / 1000;
       if (!Number.isFinite(seconds) || seconds < 0 || seconds > 1800) return;
-      const { value } = point(milestone, sample.outcome, source);
+      const { value } = point(milestone, sample.outcome, source, milestone === "context" || milestone === "observed" ? sample.stallContext : undefined, sample.uiResponse);
       const first = performanceBounds.findIndex((bound) => seconds <= bound);
       const index = first < 0 ? performanceBounds.length : first;
       value.buckets.counts[index] = (value.buckets.counts[index] ?? 0) + 1;

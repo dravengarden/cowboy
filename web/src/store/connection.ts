@@ -1,3 +1,4 @@
+import { noteStallMessage } from "../stallContext";
 import { resetCallApprovals } from "../callApproval";
 import { directDispatch, wireMutation } from "../deliveryUiTelemetry";
 import { networkDiagnostic } from "../networkUiTelemetry";
@@ -644,6 +645,7 @@ async function openBoundSocket(dataset: SyncDataset): Promise<void> {
     markAlive(); // any frame (incl. the heartbeat) proves the socket is alive
     try {
       const message = JSON.parse(e.data) as Outbound;
+      noteStallMessage();
       presentBootstrap(message);
       if (message.type === "bootstrap_complete") markSocketReady();
       else if (!ready) {

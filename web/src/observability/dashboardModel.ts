@@ -1,3 +1,4 @@
+import { stallContextLabels } from "../stallContext";
 import {
   OBSERVABILITY_ENGINES,
   OBSERVABILITY_SURFACES,
@@ -94,6 +95,8 @@ export function sloKey(row: SloRow): string {
     row.build,
     row.source,
     row.outcome,
+    row.kind, row.trigger,
+    ...Object.keys(stallContextLabels).map((key) => row[key as keyof typeof stallContextLabels]),
   ]);
 }
 

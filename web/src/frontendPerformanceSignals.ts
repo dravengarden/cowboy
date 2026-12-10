@@ -1,3 +1,4 @@
+import { noteStallStream } from "./stallContext";
 import type { PerformanceEngine } from "./frontendPerformancePolicy";
 import type { PerformanceHandle, PerformanceMonitor, PerformanceSurface } from "./services/performanceMonitor";
 
@@ -16,13 +17,15 @@ function canObserve(type: string): boolean {
     PerformanceObserver.supportedEntryTypes?.includes(type) === true;
 }
 
-function observePrompt(monitor: PerformanceMonitor, surface: PerformanceSurface): () => void {
+function observePrompt(monitor: PerformanceMonitor, surface: PerformanceSurface, includeInputDelay: boolean): () => void {
+  let eventTiming = canObserve("event");
   let inputs = 0;
+  let lastKey = -Infinity;
   let lastSample = -Infinity;
   let frame: number | undefined;
   let handle: PerformanceHandle | undefined;
   const onInput = (event: Event): void => {
-    if (!(event instanceof InputEvent) || !event.isTrusted || !isPromptTarget(event.target) ||
+    if (!(event instanceof InputEvent) || (!eventTiming && !event.isComposing && event.timeStamp - lastKey < 100) || !event.isTrusted || !isPromptTarget(event.target) ||
         document.visibilityState !== "visible") return;
     if (++inputs % INPUT_SAMPLE_EVERY !== 0 || handle ||
         event.timeStamp - lastSample < INPUT_MAX_INTERVAL_MS) return;
@@ -45,24 +48,54 @@ function observePrompt(monitor: PerformanceMonitor, surface: PerformanceSurface)
     frame = undefined;
     handle = undefined;
   };
+  // Event Timing is absent on WebKit. Sample trusted composer keydown (and
+  // composing input for IMEs that emit no keydown) to the next frame.
+  const onKey = (event: KeyboardEvent): void => {
+    if (eventTiming || !event.isTrusted || !isPromptTarget(event.target) ||
+        document.visibilityState !== "visible") return;
+    lastKey = event.timeStamp;
+    if (++inputs % INPUT_SAMPLE_EVERY !== 0 ||
+        handle || event.timeStamp - lastSample < INPUT_MAX_INTERVAL_MS) return;
+    handle = monitor.begin("prompt.input", surface) ?? undefined;
+    if (!handle) return;
+    lastSample = event.timeStamp;
+    const composing = event.isComposing;
+    frame = requestAnimationFrame(() => {
+      if (!handle) return;
+      const duration = Math.max(0, performance.now() - lastSample);
+      monitor.mark(handle, composing ? "ime_frame" : "typing_frame", duration);
+      monitor.end(handle, "completed", duration);
+      handle = undefined;
+      frame = undefined;
+    });
+  };
   document.addEventListener("input", onInput, { capture: true, passive: true });
   document.addEventListener("visibilitychange", cancel);
   let events: PerformanceObserver | undefined;
-  if (canObserve("event")) {
-    events = new PerformanceObserver((list) => {
-      if (document.visibilityState !== "visible") return;
-      for (const timing of list.getEntries().slice(0, 16) as PerformanceEventTiming[]) {
-        if (timing.name !== "keydown" || timing.duration < 50 || !isPromptTarget(timing.target)) continue;
-        const sample = monitor.begin("prompt.long_input", surface);
-        if (!sample) break;
-        monitor.mark(sample, "event_timing", timing.duration);
-        monitor.end(sample, "completed", timing.duration);
-      }
-    });
-    events.observe({ type: "event", durationThreshold: 48 } as PerformanceObserverInit);
+  if (eventTiming) {
+    try {
+      events = new PerformanceObserver((list) => {
+        if (document.visibilityState !== "visible") return;
+        for (const timing of list.getEntries().slice(0, 16) as PerformanceEventTiming[]) {
+          if (timing.name !== "keydown" || timing.duration < 50 || !isPromptTarget(timing.target)) continue;
+          const sample = monitor.begin("prompt.long_input", surface);
+          if (!sample) break;
+          monitor.mark(sample, "event_timing", timing.duration);
+          const delay = timing.processingStart - timing.startTime;
+          if (includeInputDelay && Number.isFinite(delay) && delay >= 0) monitor.mark(sample, "input_delay", delay);
+          monitor.end(sample, "completed", timing.duration);
+        }
+      });
+      events.observe({ type: "event", durationThreshold: 48 } as PerformanceObserverInit);
+    } catch {
+      events?.disconnect();
+      eventTiming = false;
+    }
   }
+  if (!eventTiming) document.addEventListener("keydown", onKey, { capture: true, passive: true });
   return () => {
     document.removeEventListener("input", onInput, true);
+    document.removeEventListener("keydown", onKey, true);
     document.removeEventListener("visibilitychange", cancel);
     events?.disconnect();
     cancel();
@@ -74,6 +107,7 @@ let activeChunkObserver: (() => void) | undefined;
 /** The stream ingress already knows which session is on screen; no content,
  * identifiers or replayed history enter the performance collector. */
 export function observeActiveTranscriptChunk(): void {
+  noteStallStream();
   activeChunkObserver?.();
 }
 
@@ -117,25 +151,30 @@ function observeStream(
     }
   }) : undefined;
   observer?.observe({ type: "long-animation-frame" });
+  const armFrame = (): void => {
+    let previous = performance.now();
+    const tick = (at: number): void => {
+      frame = undefined;
+      peak = Math.max(peak, at - previous);
+      previous = at;
+      if (at < lastChunk + STREAM_ACTIVITY_MS) frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+  };
   const chunk = (): void => {
     if (document.visibilityState !== "visible") return;
     lastChunk = performance.now();
-    if (handle) return;
+    if (handle) {
+      if (!longFrames && frame === undefined) armFrame();
+      return;
+    }
     handle = monitor.begin("transcript.stream", surface);
     if (!handle) return;
     began = lastChunk;
     peak = 0;
     scriptPeak = 0;
     timer = setTimeout(() => finish("completed"), STREAM_WINDOW_MS);
-    if (!longFrames) {
-      let previous = began;
-      const tick = (at: number): void => {
-        if (at <= lastChunk + STREAM_ACTIVITY_MS) peak = Math.max(peak, at - previous);
-        previous = at;
-        frame = requestAnimationFrame(tick);
-      };
-      frame = requestAnimationFrame(tick);
-    }
+    if (!longFrames) armFrame();
   };
   const cancel = (): void => finish("cancelled");
   activeChunkObserver = chunk;
@@ -149,9 +188,9 @@ function observeStream(
 }
 
 export function startFrontendPerformanceSignals(
-  monitor: PerformanceMonitor, surface: PerformanceSurface, engine: PerformanceEngine,
+  monitor: PerformanceMonitor, surface: PerformanceSurface, engine: PerformanceEngine, includeInputDelay = false,
 ): () => void {
-  const stopPrompt = observePrompt(monitor, surface);
+  const stopPrompt = observePrompt(monitor, surface, includeInputDelay);
   const stopStream = observeStream(monitor, surface, engine);
   return () => {
     stopPrompt();

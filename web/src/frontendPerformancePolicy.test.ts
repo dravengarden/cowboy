@@ -44,3 +44,15 @@ test("desktop policy excludes touch surfaces, iOS Chrome and WebKit desktop", ()
   expect(frontendPerformanceAllowed("desktop", safari)).toBe(false);
   expect(frontendPerformanceAllowed("desktop", ipad)).toBe(false);
 });
+
+test("closed WebKit cohorts recognize native-shell UA without a version token", () => {
+  const mac = frontendPerformanceIdentity("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit (KHTML, like Gecko)", 0);
+  const phone = frontendPerformanceIdentity("Mozilla/5.0 (iPhone) AppleWebKit/605.1.15", 5);
+  expect(mac).toEqual({ platform: "macos", engine: "webkit" });
+  expect(frontendPerformanceAllowed("desktop", mac, "desktop-webkit")).toBe(true);
+  expect(frontendPerformanceAllowed("desktop", mac, "mobile-webkit")).toBe(false);
+  expect(frontendPerformanceAllowed("mobile", phone, "desktop-webkit")).toBe(false);
+  expect(frontendPerformanceAllowed("mobile", phone, "mobile-webkit")).toBe(true);
+  expect(frontendPerformanceAllowed("mobile", phone, "all")).toBe(true);
+  expect(frontendPerformanceAllowed("desktop", mac, "all")).toBe(true);
+});

@@ -50,10 +50,12 @@ async function keyboard(page: FixturePage): Promise<number> {
     const field = document.querySelector("[data-desktop-region='prompt.composer'] [contenteditable='true'], [data-desktop-region='prompt.composer'] textarea");
     if (!field) throw new Error("Prompt did not mount");
     field.focus({ preventScroll: true });
+    globalThis.fixtureInputAbort?.abort();
+    globalThis.fixtureInputAbort = new AbortController();
     globalThis.fixtureInputDelays = [];
     field.addEventListener("keydown", event => {
       if (event.isTrusted) fixtureInputDelays.push(performance.now() - event.timeStamp);
-    }, { signal: AbortSignal.timeout(1600) });
+    }, { signal: fixtureInputAbort.signal });
     cowboyPerf.checkCapture();
     return true;
   })()`);
@@ -67,14 +69,34 @@ async function keyboard(page: FixturePage): Promise<number> {
     await page.send("Input.dispatchKeyEvent", { type: "keyUp", key });
     await Bun.sleep(25);
   }
-  const samples = await page.evaluate<number[]>("fixtureInputDelays");
+  const samples = await page.evaluate<number[]>("(fixtureInputAbort.abort(), fixtureInputDelays)");
   if (samples.length < 20) throw new Error(`Prompt accepted only ${samples.length} trusted events`);
   return quantile(samples, 0.5);
+}
+
+async function uiResponse(page: FixturePage): Promise<void> {
+  await page.evaluate(`(() => {
+    const row = document.querySelector("[data-desktop-item]");
+    if (!(row instanceof HTMLElement)) throw new Error("No session row for UI response");
+    row.focus();
+    return true;
+  })()`);
+  await page.send("Input.dispatchKeyEvent", {
+    type: "keyDown",
+    key: " ",
+    code: "Space",
+    text: " ",
+  });
+  await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: " ", code: "Space" });
+  await Bun.sleep(650);
+  await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape" });
+  await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape" });
 }
 
 async function checkAdditionalOperations(page: FixturePage): Promise<string[]> {
   await page.evaluate(`(cowboyPerf.setPilot(true), cowboyPerf.observeUploadInstruments(), true)`);
   await page.evaluate("cowboyPerf.switchSessions(1)");
+  await uiResponse(page);
   await keyboard(page);
   await page.evaluate(`(document.addEventListener("keydown", () => {
     const end = performance.now() + 65;
@@ -93,7 +115,7 @@ async function checkAdditionalOperations(page: FixturePage): Promise<string[]> {
     await Bun.sleep(125);
     instruments = await page.evaluate<string[]>("cowboyPerf.uploadInstruments()");
     if (
-      ["prompt_input", "prompt_long_input", "transcript_stream"].every((name) =>
+      ["prompt_input", "prompt_long_input", "transcript_stream", "ui_response"].every((name) =>
         instruments.includes(`cowboy.client.performance.${name}.duration`),
       )
     )
@@ -120,7 +142,10 @@ async function trial(page: FixturePage, enabled: boolean): Promise<Trial> {
   );
   const switchUploads = (await page.evaluate<number>("cowboyPerf.uploads()")) - before;
   await page.evaluate("cowboyPerf.switchSessions(1)");
-  await page.evaluate(`globalThis.trialStream = cowboyPerf.measure(() => cowboyPerf.stream(4400)); true`);
+  await page.evaluate(
+    `globalThis.trialStream = cowboyPerf.measure(() => cowboyPerf.stream(4400)); true`,
+  );
+  await uiResponse(page);
   const input = await keyboard(page);
   const streamRun = await page.evaluate<{ p95FrameMs: number; longTasks: number }>("trialStream");
   // A real idle deadline is intentionally opportunistic. Give the same short,
@@ -247,7 +272,9 @@ try {
       results,
     };
     await writeFile(output, `${JSON.stringify(receipt, null, 2)}\n`);
-    console.log(JSON.stringify({ passed, browser: page.browser, overlap: receipt.overlap, results }));
+    console.log(
+      JSON.stringify({ passed, browser: page.browser, overlap: receipt.overlap, results }),
+    );
     if (!passed) process.exitCode = 1;
   }
 } finally {

@@ -1,3 +1,5 @@
+import type { UiResponseLabels } from "../uiResponseLabels";
+import type { StallContext } from "../stallContext";
 export const performanceBounds = [
   0.005, 0.01, 0.016, 0.033, 0.05, 0.075, 0.1, 0.15, 0.2, 0.25,
   0.3, 0.4, 0.5, 0.75, 1, 2.5, 5, 10, 30, 60, 120,
@@ -15,8 +17,9 @@ export const performanceOperations = {
   "main_thread_stall": {
     metric: "cowboy.client.performance.main_thread_stall.duration",
     label: "Main-thread stall",
-    milestones: { boot: "boot", active: "active" },
+    milestones: { boot: "boot", active: "active", context: "context", observed: "observed" },
   },
+  "ui.response": { metric: "cowboy.client.performance.ui_response.duration", label: "UI response", milestones: { paint: "paint", ready: "ready" } },
   "session.switch": {
     metric: "cowboy.client.performance.session_switch.duration",
     label: "Session switch",
@@ -40,7 +43,7 @@ export const performanceOperations = {
   "prompt.long_input": {
     metric: "cowboy.client.performance.prompt_long_input.duration",
     label: "Long Prompt input",
-    milestones: { event_timing: "event_timing" },
+    milestones: { event_timing: "event_timing", input_delay: "input_delay" },
   },
   "transcript.stream": {
     metric: "cowboy.client.performance.transcript_stream.duration",
@@ -68,6 +71,8 @@ export interface PerformanceMonitor {
   mark(handle: PerformanceHandle, milestone: PerformanceMilestone, measuredMs?: number): void;
   attributeSource(handle: PerformanceHandle, source: PerformanceSource): void;
   end(handle: PerformanceHandle, outcome: PerformanceOutcome, measuredMs?: number): void;
+  attributeUiResponse?(handle: PerformanceHandle, labels: UiResponseLabels): void;
+  attributeStall?(handle: PerformanceHandle, context: StallContext): void;
   reset(): void;
 }
 
@@ -78,6 +83,8 @@ export interface PerformanceSample {
   readonly outcome: PerformanceOutcome;
   readonly durationMs: number;
   readonly source?: PerformanceSource;
+  readonly stallContext?: StallContext;
+  readonly uiResponse?: UiResponseLabels;
   readonly milestones: Readonly<Partial<Record<PerformanceMilestone, number>>>;
 }
 
@@ -116,6 +123,8 @@ export function createPerformanceMonitor(now = () => performance.now()): Buffere
     surface: PerformanceSurface;
     started: number;
     source?: PerformanceSource;
+    stallContext?: StallContext;
+    uiResponse?: UiResponseLabels;
     milestones: Partial<Record<PerformanceMilestone, number>>;
   }>();
   const samples: PerformanceSample[] = [];
@@ -155,6 +164,14 @@ export function createPerformanceMonitor(now = () => performance.now()): Buffere
       // is a separate event and does not change the original switch latency.
       if (entry?.operation === "session.switch") entry.source ??= source;
     },
+    attributeUiResponse(handle, labels) {
+      const entry = active.get(handle);
+      if (entry?.operation === "ui.response") entry.uiResponse = labels;
+    },
+    attributeStall(handle, context) {
+      const entry = active.get(handle);
+      if (entry?.operation === "main_thread_stall") entry.stallContext = context;
+    },
     end(handle, outcome, measuredMs) {
       const entry = active.get(handle);
       if (!entry) return;
@@ -178,6 +195,8 @@ export function createPerformanceMonitor(now = () => performance.now()): Buffere
         durationMs: measuredMs ?? now() - entry.started,
         milestones: entry.milestones,
         ...(entry.source ? { source: entry.source } : {}),
+        ...(entry.stallContext ? { stallContext: entry.stallContext } : {}),
+        ...(entry.uiResponse ? { uiResponse: entry.uiResponse } : {}),
       });
     },
     reset() {
@@ -202,11 +221,16 @@ export function createPerformanceMonitor(now = () => performance.now()): Buffere
 export const MAIN_THREAD_STALL_THRESHOLD_MS = 50;
 const MAIN_THREAD_STALL_BOOT_MS = 10_000;
 
-export function recordMainThreadStall(monitor: PerformanceMonitor, startedMs: number, durationMs: number): void {
+export function recordMainThreadStall(monitor: PerformanceMonitor, startedMs: number, durationMs: number, surface: PerformanceSurface = "desktop", context?: StallContext): void {
   if (!Number.isFinite(startedMs) || !Number.isFinite(durationMs) || durationMs < MAIN_THREAD_STALL_THRESHOLD_MS) return;
-  const handle = monitor.begin("main_thread_stall", "desktop");
+  const handle = monitor.begin("main_thread_stall", surface);
   if (!handle) return;
   monitor.mark(handle, startedMs < MAIN_THREAD_STALL_BOOT_MS ? "boot" : "active", durationMs);
+  if (context) {
+    monitor.attributeStall?.(handle, context);
+    monitor.mark(handle, "context", durationMs);
+    if (durationMs >= 500) monitor.mark(handle, "observed", durationMs);
+  }
   monitor.end(handle, "completed", durationMs);
 }
 

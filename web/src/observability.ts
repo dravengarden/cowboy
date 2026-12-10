@@ -1,3 +1,4 @@
+import { startWebKitStallProbe } from "./webkitStallProbe";
 import { networkDiagnostic } from "./networkUiTelemetry";
 import {
   longTaskEntriesSupported, STALL_TICK_MS, stallDetector, routeObservedStalls,
@@ -5,7 +6,7 @@ import {
 } from "./mainThreadStalls";
 import { hasMainThreadStallCapability, subscribePerformanceCapabilities } from "./auth/authTypes";
 import {
-  frontendPerformanceAllowed, frontendPerformanceIdentity,
+  frontendPerformanceAllowed, frontendPerformanceIdentity, frontendPerformancePilotScope,
   frontendPerformancePilotUser, subscribeFrontendPerformancePilot,
 } from "./frontendPerformancePolicy";
 import { classifySurface } from "./surface/profile";
@@ -214,49 +215,75 @@ function installPerformanceObservers(): void {
   const nativeHost = (globalThis as typeof globalThis & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ !== undefined;
   const desktopHost = nativeHost || (/Mac|Win|Linux/i.test(navigator.platform) &&
     !(/Mac/i.test(navigator.platform) && navigator.maxTouchPoints > 1));
-  const admission = (): string | null => {
+  const admission = () => {
     const user = frontendPerformancePilotUser();
-    if (signedOut || !hasMainThreadStallCapability(user) ||
-      typeof requestIdleCallback !== "function" || typeof cancelIdleCallback !== "function") return null;
+    if (signedOut || !hasMainThreadStallCapability(user)) return null;
     const [fine, hover, coarse, tablet] = media;
     if (!fine || !hover || !coarse || !tablet) return null;
     const surface = classifySurface({
       finePointer: fine.matches, hover: hover.matches, tabletWidth: tablet.matches,
       touchCapable: navigator.maxTouchPoints > 0 || coarse.matches, desktopHost,
     });
-    return frontendPerformanceAllowed(surface.kind, identity) ? user : null;
+    return user && frontendPerformanceAllowed(surface.kind, identity, frontendPerformancePilotScope()) ? { user, surface: surface.kind } : null;
   };
   let capture: MainThreadStallCapture | undefined;
+  let stopProbe: (() => void) | undefined;
+  let legacyTimer: ReturnType<typeof setInterval> | undefined;
+  let fallbackReady = false;
+  const stopLegacy = () => { if (legacyTimer !== undefined) clearInterval(legacyTimer); legacyTimer = undefined; };
+  const startLegacy = () => {
+    if (!fallbackReady || legacyTimer !== undefined || signedOut) return;
+    const tick = stallDetector({ now: () => performance.now(), visible: () => document.visibilityState === "visible" });
+    legacyTimer = setInterval(() => {
+      const stall = tick();
+      if (stall !== null) routeObservedStalls([{ startTime: performance.now() - stall, duration: stall }], record, reportClientMetric);
+    }, STALL_TICK_MS);
+  };
   let activeUser: string | null = null;
+  let activeSurface: import("./services/performanceMonitor").PerformanceSurface | undefined;
   let activeSince = Infinity;
   let refused = false;
   const update = (): void => {
-    const user = admission();
-    if (user === activeUser) return;
+    const grant = admission();
+    const user = grant?.user ?? null;
+    if (user === activeUser && grant?.surface === activeSurface) return;
     capture?.stop();
+    stopProbe?.();
+    stopProbe = undefined;
     capture = undefined;
     activeUser = user;
+    activeSurface = grant?.surface;
     activeSince = user === null ? Infinity : performance.now();
     refused = false;
-    if (user !== null) {
+    if (grant) {
       try {
         capture = startMainThreadStallCapture({
           ...identity,
+          surface: grant.surface,
           admitted: () => !refused && activeUser === user && !signedOut &&
             frontendPerformancePilotUser() === user && hasMainThreadStallCapability(user),
-          onRefused: () => { refused = true; capture = undefined; },
+          onRefused: () => { refused = true; capture = undefined; stopProbe?.(); stopProbe = undefined; startLegacy(); },
         });
+        if (identity.engine === "webkit" && !longTaskEntriesSupported()) {
+          stopLegacy();
+          stopProbe = startWebKitStallProbe((start, duration, context) => capture?.record(start, duration, context));
+        }
       } catch {
         // An unavailable scheduler/transport must leave legacy telemetry intact.
         refused = true;
+        capture?.stop();
+        capture = undefined;
       }
     }
+    if (!stopProbe) startLegacy();
   };
   const stopPolicy = subscribeFrontendPerformancePilot(update);
   const stopCapabilities = subscribePerformanceCapabilities(update);
   for (const query of media) query?.addEventListener?.("change", update);
   globalThis.addEventListener("cowboy:product-sign-out", () => {
     capture?.stop();
+    stopProbe?.();
+    stopLegacy();
     capture = undefined;
     stopPolicy();
     stopCapabilities();
@@ -281,16 +308,8 @@ function installPerformanceObservers(): void {
       // Some browser versions advertise a type they cannot observe.
     }
   }
-  const tick = stallDetector({
-    now: () => performance.now(),
-    visible: () => globalThis.document?.visibilityState === "visible",
-  });
-  const timer = globalThis.setInterval(() => {
-    const stall = tick();
-    if (stall === null) return;
-    routeObservedStalls([{ startTime: performance.now() - stall, duration: stall }], record, reportClientMetric);
-  }, STALL_TICK_MS);
-  globalThis.addEventListener("cowboy:product-sign-out", () => globalThis.clearInterval(timer), { once: true });
+  fallbackReady = true;
+  if (!stopProbe) startLegacy();
 }
 
 function reportReloadCompletion(): void {

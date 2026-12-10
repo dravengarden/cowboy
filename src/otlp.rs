@@ -205,14 +205,15 @@ mod controller {
 
     pub(crate) fn performance_milestones(instrument: &str) -> Option<&'static [&'static str]> {
         match instrument {
-            MAIN_THREAD_STALL_DURATION => Some(&["boot", "active", "end"]),
+            MAIN_THREAD_STALL_DURATION => Some(&["boot", "active", "context", "observed", "end"]),
+            "cowboy.client.performance.ui_response.duration" => Some(&["paint", "ready", "end"]),
             SESSION_SWITCH_DURATION => Some(&["shell", "first_screen", "history", "end"]),
             TRANSCRIPT_SCROLLBACK_DURATION => Some(&["page", "mount_wait", "end"]),
             "cowboy.client.performance.prompt_input.duration" => {
                 Some(&["typing_frame", "ime_frame", "end"])
             }
             "cowboy.client.performance.prompt_long_input.duration" => {
-                Some(&["event_timing", "end"])
+                Some(&["event_timing", "input_delay", "end"])
             }
             "cowboy.client.performance.transcript_stream.duration" => Some(&[
                 "peak_long_animation_frame",
@@ -283,12 +284,7 @@ mod controller {
         point.flags = 0;
         if let Some(milestones) = performance {
             frontend_performance::sanitize(
-                point,
-                platform,
-                surface,
-                owner,
-                milestones,
-                instrument == SESSION_SWITCH_DURATION,
+                point, platform, surface, owner, milestones, instrument,
             )?;
         } else {
             finite_metric_attributes(&mut point.attributes, platform, surface);
@@ -324,7 +320,7 @@ mod controller {
         fn sanitize(&mut self, principal: &str) -> Result<()>;
         fn records(&self) -> String;
         fn local_only(&self) -> Result<bool>;
-        fn allows_desktop_performance(&self) -> bool;
+        fn allows_frontend_performance(&self, scope: &str) -> bool;
     }
 
     impl RequestControllerExt for Request {
@@ -539,7 +535,7 @@ mod controller {
             Ok(local)
         }
 
-        fn allows_desktop_performance(&self) -> bool {
+        fn allows_frontend_performance(&self, scope: &str) -> bool {
             let Self::Metrics(request) = self else {
                 return false;
             };
@@ -559,7 +555,7 @@ mod controller {
                 && histogram
                     .data_points
                     .iter()
-                    .all(frontend_performance::allows_desktop_blink)
+                    .all(|point| frontend_performance::allows_population(point, scope))
         }
 
         fn records(&self) -> String {

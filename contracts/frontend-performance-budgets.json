@@ -72,6 +72,19 @@
         "breach_p95_ms": 500,
         "recurring_over_ms": 500,
         "recurring_count": 2
+      },
+      {
+        "id": "PERF-PROD-06",
+        "operation": "ui.response",
+        "milestone": "paint",
+        "source": "unknown",
+        "kinds": [
+          "overlay",
+          "view"
+        ],
+        "pass_p95_ms": 100,
+        "warn_p95_ms": 100,
+        "breach_p95_ms": 250
       }
     ],
     "advisories": {

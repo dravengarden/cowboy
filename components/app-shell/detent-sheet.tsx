@@ -1,3 +1,4 @@
+import { presentUiResponse } from "./ui-response.ts";
 // max-lines + max-lines-per-function are disabled for THIS file only: it's the
 // most gesture/animation-dense component here — a single cohesive sheet whose
 // WHY-dense comments (the house style — every non-obvious geometry/gesture
@@ -572,8 +573,9 @@ export function DetentSheet(
       animatedRef.current = true;
       if (haptic) sheetHaptic();
       paint(animateOnOpen ? sign * closedPx : openY, false, animateOnOpen);
+      if (!animateOnOpen) presentUiResponse("overlay");
       rafRef.current = animateOnOpen
-        ? globalThis.requestAnimationFrame(() => { rafRef.current = 0; paint(openY, true); })
+        ? globalThis.requestAnimationFrame(() => { rafRef.current = 0; paint(openY, true); presentUiResponse("overlay"); })
         : 0;
     });
     return () => {

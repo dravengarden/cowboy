@@ -1,3 +1,5 @@
+import { presentUiResponse } from "@cowboy/app-shell";
+import { noteStallInteraction } from "../../stallContext";
 import { useDraftRoute } from "../../documents/navigation";
 import { useReviewOpenRequest } from "../../useReviewOpenRequest";
 import { openMobileProduct } from "../appPagerMotion";
@@ -71,6 +73,11 @@ const MODAL_OVERLAY_SELECTOR = [
   "[role='dialog'][aria-modal='true']",
   "[data-mobile-pager-modal='true']",
 ].join(",");
+
+function setPagerTransition(agentPage: HTMLElement, reviewPage: HTMLElement, transition: string): void {
+  agentPage.style.transition = transition;
+  reviewPage.style.transition = transition;
+}
 
 function restoredProduct(): MobileProduct {
   return globalThis.localStorage?.getItem(PRODUCT_STORAGE_KEY) === "review"
@@ -266,10 +273,10 @@ export function MobileProductShell(
       if (targetOffset !== releaseOffset) {
         shell.setAttribute("data-mobile-product-settling", "true");
       }
-      agentPage.style.transition = transition;
-      reviewPage.style.transition = transition;
+      setPagerTransition(agentPage, reviewPage, transition);
       render(targetOffset, width);
       const changed = next !== productRef.current;
+      if (changed) presentUiResponse("view");
       productRef.current = next;
       settleTimer = globalThis.setTimeout(() => {
         agentPage.style.removeProperty("transition");
@@ -416,8 +423,7 @@ export function MobileProductShell(
       const claimed = !gesture.locked;
       if (!gesture.locked) {
         gesture.locked = true;
-        agentPage.style.transition = "none";
-        reviewPage.style.transition = "none";
+        setPagerTransition(agentPage, reviewPage, "none");
       }
       event.preventDefault();
       event.stopPropagation();
@@ -431,6 +437,7 @@ export function MobileProductShell(
         pagerOffset(gesture.product, deltaX, gesture.width),
         gesture.width,
       );
+      noteStallInteraction("swipe");
       // The keyboard is a viewport overlay. Dismiss it on the Agent → Code
       // claim, after the first tracking transform, so Code is not covered
       // for the rest of the swipe.

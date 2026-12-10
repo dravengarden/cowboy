@@ -50,7 +50,7 @@ Follow [`client-opentelemetry.md`](client-opentelemetry.md) §Capture, retention
 and authorized aggregates strictly:
 
 - **PerformanceMonitor histograms** (`session.switch`, `transcript.scrollback`,
-  `prompt.input`, `prompt.long_input`, `transcript.stream`) are **local-only on
+  `prompt.input`, `prompt.long_input`, `transcript.stream`, `main_thread_stall`, `ui.response`) are **local-only on
   Hawk** and are NEVER exported to VictoriaMetrics. Query them only via
   `matrix-frontend-performance-report` (legacy `cowboy-frontend-performance-report`)
   or the closed daily Clio archive (`/var/lib/matrix-frontend-performance/YYYY-MM-DD.jsonl`,
@@ -61,9 +61,12 @@ and authorized aggregates strictly:
   750, 1000 ms`, `web/src/services/performanceMonitor.ts:1-4`) and require
   **`>= 20` samples** and **`>= 80%` observed delivery coverage**. All `prod`
   thresholds below snap to existing bucket edges.
-- **Population admission**: Only `desktop-blink` is currently admitted in
-  production. Mobile, tablet, and Desktop WebKit rows are `device`-acceptance
-  only until Controller admission expands.
+- **Population admission**: The closed scopes are `desktop-blink`, `desktop-webkit`,
+  `mobile-webkit` (including tablet), and `all` (their union). The
+  2026-12-10 owner decision permits WebKit field admission conditional on
+  overhead acceptance. Keep cohorts separate: Blink-calibrated operations
+  remain observed evidence on WebKit; the shared UI response budget applies
+  to each admitted cohort. Neither proves physical-device smoothness.
 - **UI lifecycle events** (`transcript.scroll.viewport_restore`,
   `transcript.scroll.gesture`): Query `<data-dir>/ui-logs` (on Hawk:
   `/var/lib/matrix/ui-logs`) via Clio.
@@ -81,7 +84,8 @@ integration rules before production admission:
 1. **Zero hot-path impact**: Capture uses bounded in-memory buffers only
    (`MAX_ACTIVE = 32`, `MAX_PENDING_PER_OPERATION = 32`), performs zero DOM or
    storage reads during interaction, drains every 5 minutes in bounded idle
-   slices (`<= 16` samples/callback, max 4 callbacks), and yields immediately
+   slices (`<= 16` samples/callback, max 4 callbacks; one sample per on-time
+   quiet timer turn for WebKit without native idle scheduling), and yields immediately
    to active scroll, IME composition, hidden documents, or offline state
    (`docs/client-opentelemetry.md` §Capture).
 2. **Same-build A/B overhead proof**: Enabling or expanding
@@ -136,6 +140,8 @@ Changing measurements or profile shares never belong in this section.
 | `PERF-CI-11` | Detached Transcript `onScroll` performs `0` storage writes and `0` anchor DOM probes per frame (persists exact anchor on settle) | `web/src/transcriptScrollPerf.test.ts` |
 | `PERF-CI-12` | Viewport restore (`Restoring ...` mask) enforces `<= 800 ms` soft budget (max `2` older-page seeks) with non-destructive offset fallback and an independent `setTimeout` watchdog `<= 1,500 ms` (verified with fake timers; never requires user scroll to clear) | `web/src/transcript/useTranscriptAnchorEffects.test.ts` |
 | `PERF-CI-13` | Streaming Mermaid diagrams mount `0` repeated spinners before fence close and keep stable component identity; `bootSnapshot` yields cooperatively and cancels when leaving resting state; `useQuietMinutes` isolates ticks from row trees; single-session mutations do not trigger speculative bootstraps, full-table IDB rewrites, or fleet-wide delivery-options refreshes | `web/src/MermaidDiagram.test.ts`, `web/src/transcriptSessionCache.test.ts`, `web/src/replica.test.ts`, `web/src/deliveryPolicy.test.ts` |
+| `PERF-CI-14` | WebKit stalls: one 100 ms heartbeat while visible, no idle or hidden frame loop, overlapping observations counted once, 32 buffered samples and bounded OTLP body | `web/src/webkitStallProbe.test.ts` |
+| `PERF-CI-15` | UI response: unclaimed input schedules zero callbacks; one claimed response uses at most two frame callbacks and one timeout, no DOM reads, supersession/visibility cleanup | `web/src/uiResponseCapture.test.ts` |
 
 ### 2.3 Static anti-pattern ratchet (`ci-static` — Phase 2)
 
@@ -220,11 +226,13 @@ latency (`docs/mobile-spatial-presentation.md:478-480`,
 | `PERF-DEV-02` | Mobile long-session scrollback, viewport restore & OS IME composition | No stuck loading masks, no WKWebView process reload under 500-session memory pressure | Visible blank deadlock or WebContent crash during acceptance script |
 | `PERF-DEV-03` | Desktop Safari / WebKit scrollback & session switch | Same perceptual smoothness as Desktop Blink; separate cohort | Uncompensated prepend jump `> 2 px` or stuck mask |
 
-### 4.2 Production SLOs (`prod` — Desktop Blink admitted cohort)
+### 4.2 Production SLOs (`prod` — admitted cohorts)
 
 Evaluated only on cohorts with **`>= 20` samples** and **`>= 80%` observed
 delivery coverage**; all thresholds align to existing histogram bucket edges.
-Mobile, tablet, and Desktop WebKit remain `device`-only until admission expands.
+Existing calibrated SLOs (01–05) retain their Desktop Blink scope. The shared
+UI-response budget (06) applies separately to each admitted cohort; physical
+device acceptance remains a different verification track.
 
 | ID | Operation / Signal | Instrument | Target (Bucket Upper Bound) | Escalation |
 | --- | --- | --- | --- | --- |
@@ -233,6 +241,7 @@ Mobile, tablet, and Desktop WebKit remain `device`-only until admission expands.
 | `PERF-PROD-03` | `prompt.long_input` (`>= 50 ms` Event Timing keydowns) | Clio `cowboy-frontend-performance-report` | Low count per active typing hour (bounded against baseline cohort) | Sustained spike above baseline cohort |
 | `PERF-PROD-04` | `transcript.scroll.viewport_restore` | Clio `<data-dir>/ui-logs` | Cached `p95 <= 150 ms`; `timed_out=true` rate `< 0.5%` | Any `timed_out=true` spike or `> 1,500 ms` restore |
 | `PERF-PROD-05` | `cowboy.client.long_tasks` (`> 500 ms` Blink) | Local Clio `main_thread_stall` aggregates (VictoriaMetrics remains advisory) | Recurring `> 500 ms` Blink tasks `= 0` outside cold boot | Recurring `> 500 ms` Blink tasks -> P0 triage |
+| `PERF-PROD-06` | `ui.response` paint | Local Clio, distinct engine/surface/kind/trigger cohorts | Overlay/view p95 <= 100 ms | p95 > 250 ms escalates; action observed only |
 
 ---
 

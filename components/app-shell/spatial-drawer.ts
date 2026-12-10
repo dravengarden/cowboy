@@ -1,3 +1,4 @@
+import { presentUiResponse } from "./ui-response.ts";
 import { predictSpatialDrawerOffset, spatialDrawerVisual } from "./spatial-drawer-motion.ts";
 
 export type SpatialDrawerSettle = (open: boolean, releaseVelocity?: number) => void;
@@ -137,6 +138,7 @@ export function bindSpatialDrawer({
     }ms cubic-bezier(0.22,1,0.36,1)`;
     drawerMask.style.transition = `transform ${String(duration)}ms cubic-bezier(0.22,1,0.36,1)`;
     render(target);
+    if (open !== getOpen()) presentUiResponse("view");
     if (pendingThresholdHaptic) {
       pendingThresholdHaptic = false;
       requestAnimationFrame(() => onThreshold?.());
