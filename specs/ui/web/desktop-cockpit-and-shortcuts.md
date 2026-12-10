@@ -1,0 +1,80 @@
+---
+description: Read before changing Desktop tabs, focus layers, region shortcuts, Vim prompt keys or splitters.
+---
+
+# Desktop cockpit and keyboard ownership
+
+### req-wb8b01: Desktop working set keeps stable numeric slots
+
+At most nine visible top tabs; overflow remains open. Preserve active tab even if nine or more tabs are pinned. Active work and pins outrank idle frecency; promoting overflow replaces the coldest idle slot without renumbering peers.
+
+Source: `web/src/desktop/desktopTabWorkingSet.ts`.
+
+- Verified-by: `test:web/src/desktop/desktopTabWorkingSet.test.ts::reserves a visible slot for an unpinned active tab even when 9 or more tabs are pinned`
+- Verified-by: `test:web/src/desktop/desktopTabWorkingSet.test.ts::the current tab, pins and live work outrank even the hottest idle tabs`
+- Verified-by: `test:web/src/desktop/desktopTabWorkingSet.test.ts::promoting an overflow tab replaces exactly the coldest idle slot and leaves all other digits unchanged`
+
+### req-wb8b02: Folded work protects the owning root tab
+
+A ready agent or passive-only daemon does not keep an idle tab working. Busy/starting sessions, non-passive background work, pending delegations and attention protect their containing root, not extra child slots.
+
+Source: `web/src/desktop/desktopTabWorkingSet.ts`.
+
+- Verified-by: `test:web/src/desktop/desktopTabWorkingSet.test.ts::live session metadata protects actual work and attention, not ready or failed sessions`
+- Verified-by: `test:web/src/desktop/desktopTabWorkingSet.test.ts::passive-only daemons do not keep an idle desktop tab working`
+- Verified-by: `test:web/src/desktop/desktopTabWorkingSet.test.ts::active descendants protect their root rather than consume working-set slots`
+
+### req-wb8b03: Focus ownership follows a single exclusive stack
+
+Layers open and close LIFO; replacing metadata or removing a covered layer must not promote or duplicate it. DOM fallback joins the same stack as explicit registration. Covered workspace regions do not claim spotlight from the top layer.
+
+Source: `web/src/desktop/desktopLayerFocusStore.ts`.
+
+- Verified-by: `test:web/src/desktop/desktopLayerFocusStore.test.ts::open and close layers in LIFO order, projecting the top kind on the root`
+- Verified-by: `test:web/src/desktop/desktopLayerFocusStore.test.ts::metadata replacement and covered removal never promote or duplicate a layer`
+- Verified-by: `test:web/src/desktop/desktopLayerFocusStore.test.ts::DOM fallback joins the same stack without replacing explicit registration`
+- Verified-by: `test:web/src/desktop/desktopLayerFocusStore.test.ts::spotlight can reach only the underlying layer, never a covered workspace or a layer above it`
+
+### req-wb8b04: Escape goes to the actual keyboard owner
+
+Desktop preclaims ordinary Escape against native-window dismissal, but leaves editor Escape untouched for CodeMirror/Vim and the v4 exclusive layer. Modal ownership wins over stale editor focus. Do not claim IME or unrelated keys.
+
+Source: `web/src/desktop/desktopNativeEscapeGuard.ts`.
+
+- Verified-by: `test:web/src/desktop/desktopNativeEscapeGuard.test.ts::Desktop preclaims modal Escape even over a stale editor focus`
+- Verified-by: `test:web/src/desktop/desktopNativeEscapeGuard.test.ts::Desktop leaves an unmodified editor Escape to CodeMirror and Vim`
+- Verified-by: `test:web/src/desktop/desktopNativeEscapeGuard.test.ts::Desktop never claims IME or unrelated keys`
+- Verified-by: `test:web/src/desktop/desktopNativeEscapeGuard.test.ts::v4 exclusive layers receive an unmodified Escape even above a stale editor`
+
+### req-wb8b05: Vim sink belongs only to focused region
+
+A stale Prompt sink cannot consume workspace keys after Conversation gains focus; Normal/Visual focus targets the mounted command sink, not contentDOM. Insert composition ownership must survive imperative focus.
+
+Source: `web/src/desktop/desktopComposerOwnership.ts`, `web/src/desktop/DesktopWorkspace.tsx`.
+
+- Verified-by: `test:web/src/desktop/desktopComposerOwnership.test.ts::a Vim sink owns keys only while its containing region is focused`
+- Verified-by: `test:web/src/desktop/desktopComposerOwnership.test.ts::workspace capture blocks a stale Prompt sink after Conversation is highlighted`
+- Verified-by: `test:web/src/desktop/desktopComposerOwnership.test.ts::workspace focuses the active buffer's Normal/Visual sink without touching contentDOM`
+- Verified-by: `test:web/src/desktop/desktopComposerOwnership.test.ts::imperative focus does not refocus an Insert editor with native composition ownership`
+
+### req-wb8b06: Prompt shortcuts use live mode and completion ownership
+
+Empty New Prompt ArrowUp recalls the last pending message unless completion is open. Vim Normal [q / ]q cycle send order; ZZ / ZQ save or discard. Visual motions do not recall a pending prompt; use actual sink mode, not stale status.
+
+Source: `web/src/desktop/DesktopPromptVimShortcuts.ts`.
+
+- Verified-by: `test:web/src/desktop/DesktopPromptVimShortcuts.test.ts::empty New Prompt ArrowUp recalls last pending message unless completion is open`
+- Verified-by: `test:web/src/desktop/DesktopPromptVimShortcuts.test.ts::Vim Normal [q/]q cycles send order and ZZ/ZQ saves or discards buffer`
+- Verified-by: `test:web/src/desktop/DesktopPromptVimShortcuts.test.ts::empty-prompt k uses the active sink's real mode, not a stale buffer status`
+- Verified-by: `test:web/src/desktop/DesktopPromptVimShortcuts.test.ts::Visual motions do not recall the last pending prompt`
+
+### req-wb8b07: Splitter keyboard selection follows focus
+
+Select splitters from the focused pane; Tab cycles visible splitters in both directions. Width resizing retains the selected bar or follows the focused pane; adjustments require the typed DOM contract.
+
+Source: `web/src/desktop/desktopSplitterKeyboard.ts`.
+
+- Verified-by: `test:web/src/desktop/desktopSplitterKeyboard.test.ts::splitter selection follows the focused pane`
+- Verified-by: `test:web/src/desktop/desktopSplitterKeyboard.test.ts::Tab cycles visible splitters in both directions`
+- Verified-by: `test:web/src/desktop/desktopSplitterKeyboard.test.ts::width resize keeps a selected bar and otherwise follows the focused pane`
+- Verified-by: `test:web/src/desktop/desktopSplitterKeyboard.test.ts::splitter adjustment accepts only the typed DOM contract`
