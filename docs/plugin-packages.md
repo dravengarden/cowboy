@@ -6,8 +6,10 @@ contract. The in-tree
 `LaunchSpec` registry remains only as a compatibility fallback for pre-package
 session generations.
 
-This design implements the normative ownership rules in
-[Matrix core requirements](requirements.md).
+This implementation reference follows the Living Specs for
+[Agent Provider contracts](../specs/domains/provider-contracts.md),
+[Plugin releases](../specs/domains/plugin-releases.md), and
+[Provider account isolation](../specs/domains/accounts/provider-accounts-and-isolation.md).
 
 Release schema 4 is reserved for Agent Providers declaring execution environments
 (Plugin SDK 1.11+, Provider SDK 3.1.12+). It preserves optional host bundles and

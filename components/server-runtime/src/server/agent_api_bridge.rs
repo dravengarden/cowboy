@@ -31,7 +31,7 @@ pub struct Invocation {
     /// gateway before its grant was checked.
     pub clear_epoch: Option<crate::core::ClearEpoch>,
     /// The worker grant the action arrived under: staged HTML uploads are
-    /// bound to it (docs/widget-html.md §9.2).
+    /// bound to it (docs/widgets.md).
     pub grant_id: String,
     /// Authenticated worker epoch captured when the gateway authorized `grant`.
     pub worker_epoch: Option<String>,

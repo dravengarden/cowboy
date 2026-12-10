@@ -5,7 +5,7 @@
 //! An event image whose bytes are inline (live events keep them) is only
 //! prepared here: its URL is computed from its digest and its bytes are held
 //! in [`ImageInstalls`], which the store write runs inside its transaction
-//! after every predicate passed (docs/widget-html.md §12.2), so a refused
+//! after every predicate passed (docs/widgets.md), so a refused
 //! widget never writes an artifact. The stored notice event then carries the
 //! artifact URL, which the artifact collector already treats as a root for
 //! as long as the row exists.

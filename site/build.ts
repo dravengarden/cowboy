@@ -527,7 +527,7 @@ function pluginMark(plugin: SitePlugin): string {
 }
 
 function pluginSourceUrl(plugin: SitePlugin): string {
-  return `https://github.com/dravengarden/cowboy/tree/main/${plugin.sourcePath
+  return `https://github.com/dravengarden/matrix/tree/main/${plugin.sourcePath
     .split("/")
     .map(encodeURIComponent)
     .join("/")}`;

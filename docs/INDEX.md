@@ -26,7 +26,7 @@ part of the primary phone/desktop product path.
 
 - [`architecture/00-overview.md`](architecture/00-overview.md) — Control plane, Machines, workers, storage, and client topology
 - [`architecture/extensible-engine-and-ui-system.md`](architecture/extensible-engine-and-ui-system.md) — Target architecture: Matrix microkernel vs bundled/installable extensions, `WorkspaceView` T1/T2 & Prompt binding, Side Session unification, `DocReviewSurface` (Plan/Reply/Lasso), 4-state fullscreen/capture, and shared `web/src/ui/` 24-primitive design system
-- [`desktop-cockpit-v4-requirements.md`](desktop-cockpit-v4-requirements.md) — Living requirements and decision log for the Desktop Cockpit v4 redesign reviewed in Storybook Canvas
+- [`desktop-cockpit-v4-requirements.md`](desktop-cockpit-v4-requirements.md) — Retained Desktop Cockpit v4 design decisions and acceptance log; see Living Specs for canonical requirements
 - [`desktop-cockpit-v4-parity.md`](desktop-cockpit-v4-parity.md) — Desktop production capability and shortcut parity audit against v4
 - [`desktop-cockpit-v4-implementation-plan.md`](desktop-cockpit-v4-implementation-plan.md) — Approved wave-based implementation plan and orthogonal task contracts for shipping Desktop Cockpit v4 to production
 - [`desktop-global-scaling-and-stop-plan-2026-12-07.md`](desktop-global-scaling-and-stop-plan-2026-12-07.md) — Orthogonal plan for browser-proof global font/icon scaling (`--cowboy-ui-unit`), design-system icon slot sizing, Transcript global scaling, always-visible disabled Stop button, and status-bar/toolbar polish
@@ -141,7 +141,7 @@ part of the primary phone/desktop product path.
 - [`releases/antigravity-facade-rtt-3-135-rollout-2026-11-22.md`](releases/antigravity-facade-rtt-3-135-rollout-2026-11-22.md) — Component release 3.135.0 rollout (Antigravity facade round trips) — 2026-11-22
 - [`releases/antigravity-subagents-3-134-rollout-2026-11-22.md`](releases/antigravity-subagents-3-134-rollout-2026-11-22.md) — Component release 3.134.0 rollout (Antigravity subagents) — 2026-11-22
 - [`releases/native-calls-images-2026-10-18.md`](releases/native-calls-images-2026-10-18.md) — Native image Calls source, signed Plugin closure, exact-artifact validation, worker maintenance and recovery boundaries
-- [`requirements.md`](requirements.md) — Historical Provider platform contract, including authentication, installation, ownership, short entity IDs (CR-13) and OVH Remote deployment invariants
+- [`requirements.md`](requirements.md) — Pre-Vasco Provider platform contract retained for historical reference and contracts pending consolidation; canonical ownership is in [Living Specs](../specs/README.md)
 - [`secure-connectivity-design.md`](secure-connectivity-design.md) — Option 1 security/reliability priorities and deferred Option 2 roadmap with unresolved PWA bootstrap questions
 - [`plugin-spatiotemporal-design.md`](plugin-spatiotemporal-design.md) — Target architecture: fixed core, typed components and Plugin composition across Service/Machine; first read-only structural slice implemented
 - [`plugin-composition-checker.md`](plugin-composition-checker.md) — Implemented core diagnostic, generated Rust/TS contracts, graph rules and remaining authority/recovery work
@@ -225,7 +225,7 @@ part of the primary phone/desktop product path.
 ### Core documents
 
 - [`queue-delivery-design-2026-10-19.md`](queue-delivery-design-2026-10-19.md) — Queue delivery design and implementation evidence: busy-send picker, desktop keyboard, mobile focus, native checkpoints and durable interrupt holds
-- [`requirements.md`](requirements.md) — Historical Matrix core requirements, state ownership, and context-preserving Provider reload
+- [`requirements.md`](requirements.md) — Retained pre-Vasco core requirements log and migration context; see [Living Specs](../specs/README.md) for normative contracts
 - [`device-transport-security.md`](device-transport-security.md) — Implemented mandatory HTTPS/device binding, proxy boundary and enrollment
 - [`secure-connectivity-design.md`](secure-connectivity-design.md) — Current security baseline, acceptance priorities and WireGuard roadmap
 - [`wireguard-transport.md`](wireguard-transport.md) — Deferred research: Rust implementations and native interoperability evidence

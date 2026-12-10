@@ -1059,7 +1059,7 @@ pub struct NewSessionRequest {
     #[serde(default)]
     pub system: bool,
     /// Optional first turn owned by the creation transaction (for example a
-    /// Columbus work-item resume). It is dispatched only after the prepared
+    /// Vasco change resume). It is dispatched only after the prepared
     /// workspace has been committed and the worker has started.
     #[serde(default)]
     pub initial_prompt: Option<String>,

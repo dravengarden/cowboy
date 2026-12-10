@@ -252,7 +252,7 @@ Matrix 负责目标绑定、传输、重连、取消与目标 worktree；各 Pro
 
 建议先阅读[可安装插件包](docs/plugin-packages.md)，再阅读
 [插件与共享组件](docs/plugin-components.md)以及规范性的
-[核心需求](docs/requirements.md)。
+[Living Specs（现行规范）](specs/README.md)。
 
 ## 安全与所有权
 
@@ -267,7 +267,7 @@ Matrix 负责目标绑定、传输、重连、取消与目标 worktree；各 Pro
 | **模块化身份认证**             | 已签名纯数据身份认证插件（Better Auth、Passkeys、Password、Google、Apple 或任意标准 OIDC IdP）将客户端密钥与账号映射保留在服务端私有配置中。 |
 | **纯数据插件 UI**              | 插件界面不能直接访问 DOM、文件系统、进程、网络、时钟或随机数。                        |
 
-详细契约请参阅[核心需求](docs/requirements.md)和
+详细契约请参阅[Living Specs（现行规范）](specs/README.md)和
 [运维文档](docs/architecture/11-operations.md)。
 
 ## 开发
@@ -302,13 +302,14 @@ terminal 中分别运行 <code>just dev</code> 和 <code>just dev-web</code>。
 
 已部署的 SQL baseline 必须保持不可变；如需修改，请新增 migration，而不是编辑已经
 发布的 migration。重要的 Provider 或架构变更必须继续遵守
-[docs/requirements.md](docs/requirements.md) 中的契约。
+[Living Specs](specs/README.md) 中的契约。
 
 ## 文档
 
 | 从这里开始                                              | 内容                                                            |
 | ------------------------------------------------------- | --------------------------------------------------------------- |
-| [文档索引](docs/INDEX.md)                               | 完整的架构与产品文档                                            |
+| [Living Specs](specs/README.md)                        | 产品与架构的规范性需求                                          |
+| [文档索引](docs/INDEX.md)                               | 指南、架构说明与运维记录                                        |
 | [架构概览](docs/architecture/00-overview.md)            | Hub、Machine、worker、存储和客户端拓扑                           |
 | [Machine 运维](docs/machine-operations.md)              | Enrollment、身份、Service 和 Provider 安装                       |
 | [插件包](docs/plugin-packages.md)                       | 包、类型化 UI、runtime、authentication 和 release 契约           |
