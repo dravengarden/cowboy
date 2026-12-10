@@ -24,12 +24,19 @@ pub(in crate::server::agent_api) async fn apply(
     }
     let auth = identity(state, parent, true).await?;
     let mut delegation = if input.name == "sessions.delegate" {
-        let actor = web::folder_actor(state, &auth.principal);
-        let (create, delegation) =
-            delegate::Delegate::prepare(&state.hub, &actor, parent, input.input)?;
-        input.name = "sessions.create".into();
-        input.input = create;
-        Some(delegation)
+        let omitted = input.input.get("preset").is_none();
+        if omitted {
+            if let Some(receipt) =
+                replay_default_delegation(state, parent, &auth, &args, operation).await?
+            {
+                return Ok(receipt);
+            }
+            input.input["preset"] =
+                json!(delegate::default_preset(state, &auth, parent, &input.input).await?);
+        }
+        Some(prepare_delegation(
+            state, parent, &auth, &mut input, omitted,
+        )?)
     } else {
         None
     };
@@ -49,13 +56,7 @@ pub(in crate::server::agent_api) async fn apply(
         .try_acquire_owned()
         .map_err(|_| "capacity")?;
     let owner = auth.principal.user_id.clone();
-    let domain_operation = format!(
-        "agent-{}",
-        crate::admin::hex_sha256(
-            &serde_json::to_vec(&(&state.service_id, &owner, &parent.id, operation))
-                .expect("strings serialize")
-        )
-    );
+    let domain_operation = domain_operation(state, &owner, parent, operation);
     let hash = operation_digest(args);
     match store
         .admit_agent_operation(&owner, &parent.id, operation, &hash)
@@ -151,6 +152,72 @@ pub(in crate::server::agent_api) async fn apply(
     submission_reply_at(task, pending, reply_deadline)
         .await
         .map_err(Into::into)
+}
+
+fn domain_operation(
+    state: &AppState,
+    owner: &str,
+    parent: &SessionMeta,
+    operation: &str,
+) -> String {
+    format!(
+        "agent-{}",
+        crate::admin::hex_sha256(
+            &serde_json::to_vec(&(&state.service_id, owner, &parent.id, operation))
+                .expect("strings serialize")
+        )
+    )
+}
+
+fn prepare_delegation(
+    state: &AppState,
+    parent: &SessionMeta,
+    auth: &web::AuthenticatedProductRequest,
+    input: &mut Apply,
+    omitted: bool,
+) -> Result<Value, ActionError> {
+    let actor = web::folder_actor(state, &auth.principal);
+    let (create, mut delegation) =
+        delegate::Delegate::prepare(&state.hub, &actor, parent, std::mem::take(&mut input.input))?;
+    if omitted {
+        delegation["selection"] = json!("skill_config_default");
+    }
+    input.name = "sessions.create".into();
+    input.input = create;
+    Ok(delegation)
+}
+
+// Omitted-preset replays must not consult today's candidate availability.
+async fn replay_default_delegation(
+    state: &Arc<AppState>,
+    parent: &SessionMeta,
+    auth: &web::AuthenticatedProductRequest,
+    args: &Value,
+    operation: &str,
+) -> Result<Option<Value>, ActionError> {
+    let store = state.store.as_ref().ok_or("unavailable")?;
+    let owner = &auth.principal.user_id;
+    match store
+        .lookup_agent_operation(
+            owner,
+            &parent.id,
+            operation,
+            &operation_digest(args.clone()),
+        )
+        .await
+        .map_err(|_| "unavailable")?
+    {
+        Some(Admission::Existing(result)) => {
+            current_identity(state, parent, auth).await?;
+            let domain_operation = domain_operation(state, owner, parent, operation);
+            let receipt =
+                web::peer_notices::replayed(Some(store), &parent.id, result, &domain_operation)
+                    .await?;
+            Ok(Some(receipt_view(receipt)))
+        }
+        Some(Admission::Conflict) => Err("operation_conflict".into()),
+        _ => Ok(None),
+    }
 }
 
 pub(super) fn operation_digest(mut args: Value) -> String {

@@ -835,6 +835,7 @@ async fn capabilities(state: &AppState, meta: &crate::core::SessionMeta, ledger:
         "fable_requires_user_request": true,
         "review_preferences": policy.review,
         "review_input_reuse": true,
+        "routing_resolver": 1,
         "quota": quota,
         "providers": providers,
         "capabilities": [

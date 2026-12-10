@@ -16,6 +16,166 @@ pub const NOTIFY: &str = "notify";
 /// Controller's automatic preset choice; it never authorizes a model.
 pub const RISK: &str = "review_risk";
 
+pub const CLASS: &str = "review_class";
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoutingPaths {
+    pub paths: Vec<String>,
+}
+
+#[derive(Default, serde::Deserialize, serde::Serialize)]
+pub struct RoutingMetadata {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paths: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub traits: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub escalated_from: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub escalation_trigger: Option<String>,
+}
+
+pub fn valid_paths(paths: &[String]) -> bool {
+    paths.len() <= 64 && paths.iter().all(|path| super::relative_file(path))
+}
+
+fn role_valid(role: &str) -> bool {
+    matches!(
+        role,
+        "reviewer"
+            | "design-reviewer"
+            | "analyst"
+            | "context-asker"
+            | "implementer"
+            | "explorer"
+            | "ui-designer"
+    )
+}
+
+fn category_valid(category: &str) -> bool {
+    matches!(
+        category,
+        "security_compromise" | "irreversible_destruction" | "blast_radius"
+    )
+}
+
+fn trigger_valid(trigger: &str) -> bool {
+    matches!(
+        trigger,
+        "verify_failed_repeat" | "blocked" | "review_conflict" | "low_confidence"
+    )
+}
+
+fn traits_valid(traits: &[String]) -> bool {
+    traits.len() <= 8
+        && traits.join(",").len() <= 256
+        && traits.iter().all(|value| {
+            !value.is_empty()
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+        })
+}
+
+impl RoutingMetadata {
+    pub fn validate(&self, risk: Option<&str>, reason: Option<&str>) -> Result<(), &'static str> {
+        if self.role.as_deref().is_some_and(|v| !role_valid(v)) {
+            return Err("invalid role");
+        }
+        if self.category.as_deref().is_some_and(|v| !category_valid(v)) {
+            return Err("invalid category");
+        }
+        if self.paths.as_ref().is_some_and(|v| !valid_paths(v)) {
+            return Err("invalid paths");
+        }
+        if self.traits.as_ref().is_some_and(|v| !traits_valid(v)) {
+            return Err("invalid traits");
+        }
+        if self
+            .escalated_from
+            .as_deref()
+            .is_some_and(|v| !super::valid_id(v))
+        {
+            return Err("invalid escalated_from");
+        }
+        if self
+            .escalation_trigger
+            .as_deref()
+            .is_some_and(|v| !trigger_valid(v))
+        {
+            return Err("invalid escalation_trigger");
+        }
+        if risk.is_some_and(|v| !matches!(v, "routine" | "elevated" | "critical" | "high")) {
+            return Err("invalid risk");
+        }
+        if risk == Some("critical")
+            && (self.category.is_none() || reason.is_none_or(|v| v.trim().is_empty()))
+        {
+            return Err("critical risk requires category and non-empty reason");
+        }
+        Ok(())
+    }
+
+    pub fn labels(&self, risk: Option<&str>) -> std::collections::BTreeMap<&'static str, String> {
+        let mut labels = std::collections::BTreeMap::new();
+        for (key, value) in [
+            ("route_role", &self.role),
+            ("review_category", &self.category),
+            ("escalated_from", &self.escalated_from),
+            ("escalation_trigger", &self.escalation_trigger),
+        ] {
+            if let Some(value) = value {
+                labels.insert(key, value.clone());
+            }
+        }
+        if let Some(traits) = &self.traits {
+            labels.insert("route_traits", traits.join(","));
+        }
+        if let Some(risk) = risk {
+            let class = match risk {
+                "high" if self.category.is_some() => "critical",
+                "high" => "elevated",
+                other => other,
+            };
+            labels.insert(CLASS, class.into());
+            labels.insert(
+                RISK,
+                if matches!(risk, "high" | "critical") {
+                    "high"
+                } else {
+                    "routine"
+                }
+                .into(),
+            );
+        }
+        labels
+    }
+}
+
+pub fn valid_routing_labels(labels: &std::collections::BTreeMap<String, String>) -> bool {
+    labels.get("route_role").is_none_or(|v| role_valid(v))
+        && labels
+            .get("review_category")
+            .is_none_or(|v| category_valid(v))
+        && labels
+            .get("escalation_trigger")
+            .is_none_or(|v| trigger_valid(v))
+        && labels
+            .get("escalated_from")
+            .is_none_or(|v| super::valid_id(v))
+        && labels.get("route_traits").is_none_or(|v| {
+            v.is_empty() || traits_valid(&v.split(',').map(str::to_owned).collect::<Vec<_>>())
+        })
+        && labels
+            .get(CLASS)
+            .is_none_or(|v| matches!(v.as_str(), "routine" | "elevated" | "critical"))
+}
+
 pub fn valid_base(base: &str) -> bool {
     matches!(base.len(), 40 | 64) && base.bytes().all(|byte| byte.is_ascii_hexdigit())
 }

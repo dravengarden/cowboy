@@ -28,6 +28,14 @@ Finish within your turn: wait for any background command you started in this tur
 pub(super) struct Delegate {
     #[serde(default)]
     preset: Value,
+    risk: Option<String>,
+    reason: Option<String>,
+    role: Option<String>,
+    category: Option<String>,
+    paths: Option<Vec<String>>,
+    traits: Option<Vec<String>>,
+    escalated_from: Option<String>,
+    escalation_trigger: Option<String>,
     cwd: Option<String>,
     machine_id: Option<String>,
     title: String,
@@ -102,6 +110,16 @@ fn compact_field(text: &str, limit: usize) -> String {
 }
 
 impl Delegate {
+    fn routing(&self) -> crate::managed_calls::review::RoutingMetadata {
+        crate::managed_calls::review::RoutingMetadata {
+            role: self.role.clone(),
+            category: self.category.clone(),
+            paths: self.paths.clone(),
+            traits: self.traits.clone(),
+            escalated_from: self.escalated_from.clone(),
+            escalation_trigger: self.escalation_trigger.clone(),
+        }
+    }
     fn launch(&self, provider: &str) -> Result<Option<DelegationLaunchSpec>, ActionError> {
         if provider != "codex" {
             if self.memory_recall.is_some() || self.web_search.is_some() {
@@ -168,6 +186,10 @@ impl Delegate {
         input: Value,
     ) -> Result<(Value, Value), ActionError> {
         let request: Self = serde_json::from_value(input).map_err(ActionError::from)?;
+        request
+            .routing()
+            .validate(request.risk.as_deref(), request.reason.as_deref())
+            .map_err(ActionError::argument)?;
         let preset = request.preset.as_str().ok_or("invalid_preset")?;
         let (provider, _) = preset
             .split_once('/')
@@ -245,6 +267,16 @@ impl Delegate {
         }
         let mut setting = json!({"task_id":task,"owns":request.owns,"planner":parent.id,
             "base":request.base,"contract":"v3","preset":preset,"goal_mode":goal.is_some()});
+        let mut routing = json!(request.routing());
+        if let Some(risk) = request.risk {
+            routing["risk"] = json!(risk);
+        }
+        if let Some(reason) = request.reason {
+            routing["reason"] = json!(reason);
+        }
+        if routing.as_object().is_some_and(|v| !v.is_empty()) {
+            setting["routing"] = routing;
+        }
         if let Some(goal) = goal {
             setting["delegation_goal"] = json!(goal);
         }
@@ -379,6 +411,19 @@ async fn resolve_runtime(
     create: &Value,
     account: Option<&ProviderAccountId>,
 ) -> Result<String, Value> {
+    resolve_runtime_match(state, auth, parent, create, account, None)
+        .await
+        .map(|(runtime, _)| runtime)
+}
+
+async fn resolve_runtime_match(
+    state: &AppState,
+    auth: &web::AuthenticatedProductRequest,
+    parent: &SessionMeta,
+    create: &Value,
+    account: Option<&ProviderAccountId>,
+    candidate: Option<&crate::store::preferences::skills::Candidate>,
+) -> Result<(String, String), Value> {
     use super::super::super::provider_accounts;
     let body = &create["body"];
     let provider = body["provider"]
@@ -440,9 +485,10 @@ async fn resolve_runtime(
     let requires_bound_execution =
         web::mcp_bindings::defaults::requires_bound_execution(&state.hub, parent)
             .map_err(refuse)?;
-    select_runtime(
+    select_runtime_match(
         candidates,
         body["preset"].as_str(),
+        candidate.is_some(),
         move |runtime| async move {
             if !mcp_runtime_allowed(
                 requires_bound_execution,
@@ -503,11 +549,100 @@ async fn resolve_runtime(
                 .configuration
                 .presets
                 .iter()
+                .filter(|preset| {
+                    candidate.is_none_or(|row| candidate_matches(row, provider, preset))
+                })
                 .map(|preset| format!("{provider}/{}", preset.id))
                 .collect())
         },
     )
     .await
+}
+
+fn candidate_matches(
+    candidate: &crate::store::preferences::skills::Candidate,
+    provider: &str,
+    preset: &cowboy_provider_sdk::ConfigurationPreset,
+) -> bool {
+    let Some(model) = preset.values.get("model") else {
+        return false;
+    };
+    let model = model.split('[').next().unwrap_or(model);
+    let family = candidate.family.as_str();
+    let matches = match family {
+        "sol" | "astra" => model.starts_with("gpt-") && model.ends_with(&format!("-{family}")),
+        "gemini-neon" | "gemini-hydrogen" => {
+            model.starts_with("gemini-") && model.ends_with(family.trim_start_matches("gemini"))
+        }
+        "opus" | "sonnet" | "fable" => {
+            model == family || model.starts_with(&format!("claude-{family}-"))
+        }
+        _ => false,
+    };
+    let effort = ["reasoning_effort", "effort", "thought_level"]
+        .iter()
+        .find_map(|key| preset.values.get(*key))
+        .map(String::as_str)
+        .unwrap_or("default");
+    matches && candidate.matches(provider, family, effort)
+}
+
+/// Probe owner-configured candidates in priority order without admitting or
+/// reserving an operation. The normal admission path rechecks the winner.
+pub(super) async fn default_preset(
+    state: &Arc<AppState>,
+    auth: &web::AuthenticatedProductRequest,
+    parent: &SessionMeta,
+    input: &Value,
+) -> Result<String, ActionError> {
+    let request: Delegate = serde_json::from_value(input.clone()).map_err(ActionError::from)?;
+    request
+        .routing()
+        .validate(request.risk.as_deref(), request.reason.as_deref())
+        .map_err(ActionError::argument)?;
+    let config = web::cowboy_skills::read_owner(state, &auth.principal.user_id)
+        .await?
+        .delegation
+        .unwrap_or_default();
+    let own_machine = execution_machine(parent).ok_or("machine_scope_denied")?;
+    let target = input["machine_id"].as_str().unwrap_or(&own_machine);
+    if target != own_machine && !state.colocated_machines.contains(&own_machine) {
+        return Err("machine_scope_denied".into());
+    }
+    let bound_workspace = parent.execution_binding.as_ref().and_then(|binding| {
+        if binding.is_colocated() {
+            binding.colocated().map(|colocated| colocated.workspace.id)
+        } else {
+            binding.decode().ok().map(|binding| binding.workspace.id)
+        }
+    });
+    let cwd = input["cwd"]
+        .as_str()
+        .or(bound_workspace.as_deref())
+        .or(parent.workspace_id.as_deref());
+    first_runnable_standard(&config, |row| {
+        let probe = json!({"body":{"provider":row.provider,"machine_id":target,"cwd":cwd}});
+        async move {
+            resolve_runtime_match(state, auth, parent, &probe, None, Some(&row))
+                .await
+                .ok()
+                .map(|(_, preset)| preset)
+        }
+    })
+    .await
+    .ok_or_else(|| "invalid_preset".into())
+}
+
+async fn first_runnable_standard<F: std::future::Future<Output = Option<String>>>(
+    config: &crate::store::preferences::skills::DelegationSkillConfig,
+    mut probe: impl FnMut(crate::store::preferences::skills::Candidate) -> F,
+) -> Option<String> {
+    for row in &config.executors.standard {
+        if let Some(preset) = probe(row.clone()).await {
+            return Some(preset);
+        }
+    }
+    None
 }
 
 fn refuse(code: &str) -> Value {
@@ -546,11 +681,26 @@ fn runtime_candidates<'a>(
         })
 }
 
+#[cfg(test)]
 async fn select_runtime<'a, Probe>(
     candidates: impl Iterator<Item = &'a str> + Send,
     requested: Option<&str>,
-    mut presets_for: impl FnMut(&'a str) -> Probe + Send,
+    presets_for: impl FnMut(&'a str) -> Probe + Send,
 ) -> Result<String, Value>
+where
+    Probe: std::future::Future<Output = Result<Vec<String>, &'static str>> + Send,
+{
+    select_runtime_match(candidates, requested, false, presets_for)
+        .await
+        .map(|(runtime, _)| runtime)
+}
+
+async fn select_runtime_match<'a, Probe>(
+    candidates: impl Iterator<Item = &'a str> + Send,
+    requested: Option<&str>,
+    any: bool,
+    mut presets_for: impl FnMut(&'a str) -> Probe + Send,
+) -> Result<(String, String), Value>
 where
     Probe: std::future::Future<Output = Result<Vec<String>, &'static str>> + Send,
 {
@@ -559,8 +709,8 @@ where
     for runtime in candidates {
         match presets_for(runtime).await {
             Ok(ids) => {
-                if ids.iter().any(|id| Some(id.as_str()) == requested) {
-                    return Ok(runtime.to_owned());
+                if let Some(id) = ids.iter().find(|id| any || Some(id.as_str()) == requested) {
+                    return Ok((runtime.to_owned(), id.clone()));
                 }
                 valid_ids.extend(ids);
                 reasons.insert("preset_not_installed");
@@ -1078,6 +1228,52 @@ mod tests {
                 "invalid_argument: memory_recall and web_search are only valid for codex"
             );
         }
+    }
+
+    #[test]
+    fn delegation_routing_metadata_is_recorded_without_changing_create() {
+        let hub = crate::core::Hub::new();
+        let parent: SessionMeta = serde_json::from_value(json!({
+            "id":"planner","provider":"codex","cwd":"/worktrees/planner",
+            "title":"Plan","status":"running","machine_id":"hawk","workspace_id":"cowboy"
+        }))
+        .unwrap();
+        assert!(hub.project_persisted_session(parent.clone()));
+        let actor = crate::session_folders::FolderActor::local();
+        let mut input =
+            json!({"preset":"codex/sol-max","title":"Execute","task_id":"t3","brief":"Work."});
+        let (before, _) = Delegate::prepare(&hub, &actor, &parent, input.clone()).unwrap();
+        let routing = json!({"role":"implementer","risk":"critical","category":"blast_radius",
+            "reason":"concrete","paths":["src/lib.rs"],"traits":["rust"],"escalated_from":"sess-1","escalation_trigger":"blocked"});
+        input
+            .as_object_mut()
+            .unwrap()
+            .extend(routing.as_object().unwrap().clone());
+        let (after, setting) = Delegate::prepare(&hub, &actor, &parent, input.clone()).unwrap();
+        assert_eq!(before, after);
+        assert_eq!(setting["routing"], routing);
+        input.as_object_mut().unwrap().remove("category");
+        assert!(Delegate::prepare(&hub, &actor, &parent, input).is_err());
+    }
+
+    #[tokio::test]
+    async fn omitted_preset_uses_first_runnable_standard_executor() {
+        let config = crate::store::preferences::skills::DelegationSkillConfig::default();
+        let mut tried = Vec::new();
+        let preset = first_runnable_standard(&config, |row| {
+            tried.push(row.provider.clone());
+            std::future::ready(
+                (row.provider == "antigravity").then(|| "antigravity/gemini-neon-high".to_owned()),
+            )
+        })
+        .await;
+        assert_eq!(preset.as_deref(), Some("antigravity/gemini-neon-high"));
+        assert_eq!(tried, ["codex", "antigravity"]);
+        assert!(
+            first_runnable_standard(&config, |_| std::future::ready(None))
+                .await
+                .is_none()
+        );
     }
 
     #[tokio::test]
