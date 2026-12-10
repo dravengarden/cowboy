@@ -209,17 +209,15 @@ async function checkDraftCompanionFlow(
     `document.querySelector('${draftsChip}')?.textContent === "1D"`,
     "Mod+S saves the Prompt to Drafts",
   );
+  await until(
+    `globalThis.__surfaceSent.some((frame) => frame.type === "add_draft")`,
+    "Save issues a draft staging mutation",
+  );
   check(
     !(await page.evaluate<boolean>(
       `globalThis.__surfaceSent.some((frame) => ["schedule_draft", "move_draft", "activate_draft"].includes(frame.type))`,
     )),
     "No retired draft or scheduling mutation",
-  );
-  check(
-    await page.evaluate<boolean>(
-      `globalThis.__surfaceSent.some((frame) => frame.type === "add_draft")`,
-    ),
-    "Save issues a draft staging mutation",
   );
   await shot("surfaces-2-drafts");
   results.push(

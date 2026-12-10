@@ -39,7 +39,7 @@ let page = await openFixturePage(
   // must not share a page with the other flows' fixtures.
   flow === "surfaces" ? "composer-surfaces" : "keyboard-acceptance",
   () =>
-    `<!doctype html><script type="module">
+    `<!doctype html><script>
 addEventListener("error", (e) => (globalThis.__errors ??= []).push(String(e.message)));
 { const report = console.error; console.error = (...a) => { (globalThis.__errors ??= []).push(a.map(String).join(" ").slice(0, 600)); report(...a); }; }
 addEventListener("unhandledrejection", (e) => (globalThis.__errors ??= []).push(String(e.reason?.stack ?? e.reason)));
@@ -48,20 +48,6 @@ ${
   flow === "run-config" || flow === "surfaces"
     ? 'globalThis.CowboyDeviceProof = { proof: async () => "fixture", resetChallenge() {}, install() {} };'
     : ""
-}
-${
-  flow === "surfaces" || flow === "approval"
-    ? "/* mounted by the runner */"
-    : `const fixture = await import("/fixture.js");
-await fixture.${
-        flow === "draft"
-          ? "mountDraftKeyboardAcceptance"
-          : flow === "tabs"
-            ? "mountTabsKeyboardAcceptance"
-            : flow === "run-config"
-              ? "mountRunConfigKeyboardAcceptance"
-              : "mountDesktopKeyboardAcceptance"
-      }();`
 }
 </script>`,
 );
@@ -460,6 +446,20 @@ async function approvalFormFlow(): Promise<void> {
 }
 
 try {
+  // Mount explicitly, like the surfaces and approval fixtures. A delayed
+  // inline module can otherwise leave a blank page with no observed error
+  // while the trusted-input runner waits for a control that never mounted.
+  if (flow !== "surfaces" && flow !== "approval") {
+    const mount =
+      flow === "draft"
+        ? "mountDraftKeyboardAcceptance"
+        : flow === "tabs"
+          ? "mountTabsKeyboardAcceptance"
+          : flow === "run-config"
+            ? "mountRunConfigKeyboardAcceptance"
+            : "mountDesktopKeyboardAcceptance";
+    await page.evaluate(`import("/fixture.js").then(f => f.${mount}())`);
+  }
   if (flow === "surfaces") {
     await surfacesFlow({ page, key, until, sleep, check, shot, results, mac }, click);
   } else if (flow === "run-config") {
