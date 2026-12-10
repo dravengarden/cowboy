@@ -39,7 +39,11 @@ export default defineSpecConfig({
         "contracts/**",
         "src/protocol_contract.rs",
       ],
-      specs: [],
+      specs: [
+        "specs/architecture/platform-topology.md",
+        "specs/architecture/platform-releases.md",
+        "specs/domains/platform-configuration.md",
+      ],
       requireSpec: false,
     },
     "execution": {
@@ -114,7 +118,10 @@ export default defineSpecConfig({
         "components/server-runtime/src/server/plugin_api.rs",
         "components/server-runtime/src/server/model_catalog.rs",
       ],
-      specs: [],
+      specs: [
+        "specs/domains/plugin-releases.md",
+        "specs/domains/provider-contracts.md",
+      ],
       requireSpec: false,
     },
     "accounts": {
