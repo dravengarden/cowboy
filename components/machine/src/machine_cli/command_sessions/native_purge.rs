@@ -11,6 +11,12 @@ use crate::provider_account::{
     NativeConversationPurgeObservation, NativeConversationPurgeOutcome,
     NativeConversationPurgeRequest,
 };
+use std::sync::atomic::{AtomicBool, Ordering};
+
+// Finish before the Controller's 30s RPC timeout; do not queue a long
+// series of stale purges behind a busy account.
+const ATTEMPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(25);
+const GUARD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 pub(super) fn spawn(
     providers: Arc<MachinePluginStore>,
@@ -43,15 +49,29 @@ async fn run(
     request_id: String,
     purge: NativeConversationPurgeRequest,
 ) {
-    let (observation, detail) = match execute(&providers, &durable_state, &purge).await {
-        NativePurgeDispatchResult::Observation(obs) => (Some(obs), None),
-        NativePurgeDispatchResult::Uncertain(detail) => (None, Some(detail)),
-    };
+    let (observation, detail) =
+        match bounded(ATTEMPT_TIMEOUT, execute(&providers, &durable_state, &purge)).await {
+            NativePurgeDispatchResult::Observation(obs) => (Some(obs), None),
+            NativePurgeDispatchResult::Uncertain(detail) => (None, Some(detail)),
+        };
     let _ = events.send(MachineEvent::NativeConversationPurged {
         request_id,
         observation,
         detail,
     });
+}
+
+async fn bounded(
+    timeout: std::time::Duration,
+    operation: impl std::future::Future<Output = NativePurgeDispatchResult>,
+) -> NativePurgeDispatchResult {
+    tokio::time::timeout(timeout, operation)
+        .await
+        .unwrap_or_else(|_| {
+            NativePurgeDispatchResult::Uncertain(
+                "native purge attempt timed out; retry required".into(),
+            )
+        })
 }
 
 fn validate_purge_request(purge: &NativeConversationPurgeRequest) -> Option<String> {
@@ -133,7 +153,8 @@ async fn execute(
         return refused(reason);
     }
 
-    let _account_gate = providers.lock_account_fence_gate(&purge.account_id).await;
+    let attempt_deadline = std::time::Instant::now() + ATTEMPT_TIMEOUT;
+    let account_gate = providers.lock_account_fence_gate(&purge.account_id).await;
     if !providers.is_current_native_purge_attempt(&purge.operation_id, purge.attempt) {
         return NativePurgeDispatchResult::Uncertain(format!(
             "purge attempt {} superseded before execution",
@@ -191,36 +212,6 @@ async fn execute(
         }
     }
 
-    // Hold the purge guard across final writer revalidation and blocking unlink
-    // so no worker launch, adoption, reconnect, or auth/usage probe can race.
-    let _purge_guard = providers.acquire_native_purge_guard(&purge.account_id);
-    if !providers.is_current_native_purge_attempt(&purge.operation_id, purge.attempt) {
-        return NativePurgeDispatchResult::Uncertain(format!(
-            "purge attempt {} superseded before purge guard revalidation",
-            purge.attempt
-        ));
-    }
-    match durable_state
-        .native_conversation_writer_quiesced(
-            &purge.provider_id,
-            &purge.account_id,
-            &purge.source_session_id,
-            &purge.native_conversation_id,
-        )
-        .await
-    {
-        Ok(true) => {}
-        Ok(false) => {
-            return defer_or_uncertain(format!(
-                "account writers for {} became active before purge",
-                purge.source_session_id
-            ));
-        }
-        Err(error) => {
-            return defer_or_uncertain(format!("writer quiescence revalidation failed: {error:#}"));
-        }
-    }
-
     // R5-M6: Reconcile any abandoned same-boot `usage-unit.json` under the
     // account observation lock before entering the blocking purge check; defer
     // immediately if a live usage collector holds that lock.
@@ -241,17 +232,178 @@ async fn execute(
         }
     }
 
+    // Keep slow usage-unit reconciliation and the initial writer scan outside
+    // the guard. A final scan is still required to close the launch race.
+    let deadline = (std::time::Instant::now() + GUARD_TIMEOUT).min(attempt_deadline);
+    bounded(GUARD_TIMEOUT, async {
+        // Hold the purge guard across final writer revalidation and blocking unlink
+        // so no worker launch, adoption, reconnect, or auth/usage probe can race.
+        let Some(purge_guard) = providers.try_acquire_native_purge_guard(&purge.account_id) else {
+            return NativePurgeDispatchResult::Uncertain("launch serialization busy".into());
+        };
+        if !providers.is_current_native_purge_attempt(&purge.operation_id, purge.attempt) {
+            return NativePurgeDispatchResult::Uncertain(format!(
+                "purge attempt {} superseded before purge guard revalidation",
+                purge.attempt
+            ));
+        }
+        match durable_state
+            .native_conversation_writer_quiesced(
+                &purge.provider_id,
+                &purge.account_id,
+                &purge.source_session_id,
+                &purge.native_conversation_id,
+            )
+            .await
+        {
+            Ok(true) => {}
+            Ok(false) => {
+                return defer_or_uncertain(format!(
+                    "account writers for {} became active before purge",
+                    purge.source_session_id
+                ));
+            }
+            Err(error) => {
+                return defer_or_uncertain(format!(
+                    "writer quiescence revalidation failed: {error:#}"
+                ));
+            }
+        }
+
+        blocking_unlink(providers, purge, deadline, (account_gate, purge_guard)).await
+    })
+    .await
+}
+
+async fn blocking_unlink(
+    providers: &Arc<MachinePluginStore>,
+    purge: &NativeConversationPurgeRequest,
+    deadline: std::time::Instant,
+    guards: impl Send + 'static,
+) -> NativePurgeDispatchResult {
     let providers_blocking = Arc::clone(providers);
     let purge_blocking = purge.clone();
+    // A queued blocking task must not own a guard indefinitely. If it has
+    // started, cancellation only requests a stop: it retains both fences
+    // until it has stopped touching files.
+    let handoff = BlockingHandoff::new(guards);
+    let pending = Arc::clone(&handoff.pending);
+    let cancelled = Arc::clone(&handoff.cancelled);
     match tokio::task::spawn_blocking(move || {
-        providers_blocking.purge_native_conversation_fenced(&purge_blocking)
+        let Some(_guards) = pending.lock().take() else {
+            return Ok(NativePurgeDispatchResult::Uncertain(
+                "purge cancelled before unlink".into(),
+            ));
+        };
+        providers_blocking.purge_native_conversation_until(&purge_blocking, deadline, &cancelled)
     })
     .await
     {
         Ok(Ok(result)) => result,
-        Ok(Err(error)) => refused(format!("{error:#}")),
+        Ok(Err(error)) => {
+            NativePurgeDispatchResult::Observation(NativeConversationPurgeObservation {
+                request: purge.clone(),
+                outcome: NativeConversationPurgeOutcome::Refused,
+                detail: Some(format!("{error:#}")),
+            })
+        }
         Err(error) => {
             NativePurgeDispatchResult::Uncertain(format!("purge task join error: {error}"))
         }
+    }
+}
+
+/// The async caller owns the queued fences until the blocking worker takes
+/// them. Dropping the caller releases queued fences immediately and asks a
+/// running worker to stop at its next filesystem checkpoint.
+struct BlockingHandoff<G> {
+    pending: Arc<parking_lot::Mutex<Option<G>>>,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl<G> BlockingHandoff<G> {
+    fn new(guards: G) -> Self {
+        Self {
+            pending: Arc::new(parking_lot::Mutex::new(Some(guards))),
+            cancelled: Arc::new(AtomicBool::new(false)),
+        }
+    }
+}
+
+impl<G> Drop for BlockingHandoff<G> {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Release);
+        self.pending.lock().take();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::provider_account::ProviderAccountId;
+
+    #[tokio::test]
+    async fn purge_guard_released_on_error_cancellation_and_timeout() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Arc::new(MachinePluginStore::new_for_account_fence_test(root.path()));
+        let account: ProviderAccountId = uuid::Uuid::new_v4().to_string().try_into().unwrap();
+        let attempt = || async {
+            let _guard = store.acquire_native_purge_guard(&account);
+            assert!(store.ensure_no_native_purge_active(&account).is_err());
+            NativePurgeDispatchResult::Uncertain("writer revalidation failed".into())
+        };
+        assert!(matches!(
+            attempt().await,
+            NativePurgeDispatchResult::Uncertain(_)
+        ));
+        assert!(store.ensure_no_native_purge_active(&account).is_ok());
+
+        let task = {
+            let store = Arc::clone(&store);
+            let account = account.clone();
+            let (started, acquired) = tokio::sync::oneshot::channel();
+            let task = tokio::spawn(async move {
+                let _guard = store.acquire_native_purge_guard(&account);
+                started.send(()).unwrap();
+                std::future::pending::<()>().await;
+            });
+            acquired.await.unwrap();
+            task
+        };
+        assert!(store.ensure_no_native_purge_active(&account).is_err());
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert!(store.ensure_no_native_purge_active(&account).is_ok());
+
+        let result = bounded(std::time::Duration::from_millis(10), async {
+            let _guard = store.acquire_native_purge_guard(&account);
+            std::future::pending().await
+        })
+        .await;
+        assert!(
+            matches!(result, NativePurgeDispatchResult::Uncertain(detail) if detail.contains("timed out"))
+        );
+        assert!(store.ensure_no_native_purge_active(&account).is_ok());
+    }
+
+    #[test]
+    fn cancelled_blocking_handoff_releases_queued_guard_but_not_running_guard() {
+        let root = tempfile::tempdir().unwrap();
+        let store = MachinePluginStore::new_for_account_fence_test(root.path());
+        let account: ProviderAccountId = uuid::Uuid::new_v4().to_string().try_into().unwrap();
+        let handoff = BlockingHandoff::new(store.acquire_native_purge_guard(&account));
+        let pending = Arc::clone(&handoff.pending);
+        drop(handoff);
+        assert!(pending.lock().is_none());
+        assert!(store.ensure_no_native_purge_active(&account).is_ok());
+
+        let handoff = BlockingHandoff::new(store.acquire_native_purge_guard(&account));
+        let running = handoff.pending.lock().take().unwrap();
+        let cancelled = Arc::clone(&handoff.cancelled);
+        drop(handoff);
+        assert!(cancelled.load(Ordering::Acquire));
+        assert!(store.ensure_no_native_purge_active(&account).is_err());
+        drop(running);
+        assert!(store.ensure_no_native_purge_active(&account).is_ok());
     }
 }

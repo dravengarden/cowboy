@@ -291,11 +291,24 @@ pub(super) fn record_admission_refusal(
     accepted: bool,
     reason: Option<&str>,
 ) {
+    // Older Machines sent only this human-readable reason on the same ACK.
+    let reason = reason.map(|reason| {
+        if reason.starts_with("native conversation purge is in progress for account ") {
+            "account_purge_in_progress"
+        } else {
+            reason
+        }
+    });
     if !accepted
         && matches!(command, Some(CoreCommand::EnsureSession { .. }))
         && matches!(
             reason,
-            Some("account_busy" | "broker_capability_missing" | "containment_unavailable")
+            Some(
+                "account_busy"
+                    | "account_purge_in_progress"
+                    | "broker_capability_missing"
+                    | "containment_unavailable"
+            )
         )
         && shared.hub.status(session) == Some(crate::core::Status::Starting)
     {
@@ -351,6 +364,34 @@ mod tests {
             .protocol
             .store(PROTOCOL_VERSION, Ordering::Release);
         runtime
+    }
+
+    #[test]
+    fn native_purge_ensure_refusal_projects_retryable_start_failure() {
+        let hub = Hub::new();
+        hub.create_local_session(
+            "s".into(),
+            "antigravity".into(),
+            "/tmp".into(),
+            "test".into(),
+            crate::model::SessionOrigin::Web,
+            false,
+        );
+        let runtime = runtime_with_machine_protocol(hub.clone(), MACHINE_PROTOCOL_VERSION);
+        let session = session_with_experiment("s", baseline_default_profile());
+        let command = CoreCommand::EnsureSession { session };
+        for reason in [
+            "account_purge_in_progress",
+            "native conversation purge is in progress for account example",
+        ] {
+            hub.set_status("s", crate::core::Status::Starting, None);
+            record_admission_refusal(&runtime.shared, "s", Some(&command), false, Some(reason));
+            assert_eq!(hub.status("s"), Some(crate::core::Status::Crashed));
+            assert_eq!(
+                hub.latest_crash_detail("s").as_deref(),
+                Some("account_purge_in_progress")
+            );
+        }
     }
 
     fn session_with_experiment(
