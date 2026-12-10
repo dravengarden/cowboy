@@ -3416,3 +3416,35 @@ hold), and clear `codemirror-vim`'s `keyBuffer` across compositions: under
 macOS WebKit/IMK delivery `compositionstart` + `compositionupdate("j")` can
 precede `keydown(KeyJ, 229)` for the same first keypress, which previously
 double-counted a single lowercase `j` as `jj` and immediately exited Insert.
+
+### Desktop intermittent cursor missing — diagnostic (2026-12-10)
+
+Report: an empty Prompt in the focused work pane on macOS occasionally has
+neither a native caret nor a Vim block. The exact WKWebView failure is not yet
+reproduced. On the dedicated Hawk Chrome 151 fixture, trusted `i/a/Esc`,
+IME composition/commit, clear (the send-settlement path), leader dismissal
+and pane return preserved the expected owner. Empty Normal had sink focus,
+no `cm-focused` or `cm-vim-native-caret`, and a visible 11.5×22 CSS-pixel
+Vim piece. Empty Insert had content focus, both root classes, hidden Vim
+layer, and a collapsed native Selection in content. Its Range had **no
+client rect** on the BR-only line even though the DOM anchor was valid.
+Nonempty Insert had a zero-width, 22px-high Range. Accordingly a literal
+nonzero Range width, or a missing empty-line Range rect, is not proof that
+the native caret vanished.
+
+No speculative cursor repair: retain one owner, no `drawSelection()`, no
+native caret/Selection writes, no focus retries. The Desktop CM6 monitor
+checks only after a transition + next frame + 300ms, ignoring background
+windows, exclusive layers, native marked text and intentional selections.
+For a BR-only native caret it checks the exact CM position/geometry rather
+than assuming a zero Range rect is missing. It emits at most one
+`richtext.anomaly.cursor_missing` incident per page per minute, using only
+closed mode/owner/class/empty/transition/time fields, no text or identifiers.
+Live Vim mode is read independently of the published sink mode. A Normal
+sink with the native-caret class indicates a stale owner; a sink without
+that class but no piece indicates a measurement problem; a focused region
+container instead of an editor indicates failed handoff. Geometry cannot
+identify a native WKWebView caret that failed to repaint despite a valid
+Selection. Transition labels describe the observed handoff (clear is the
+send-settlement path; a new same-session editor lifetime is a host swap).
+No Mobile caret changes; #69 remains open.

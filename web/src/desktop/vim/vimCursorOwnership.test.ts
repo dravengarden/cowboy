@@ -445,3 +445,22 @@ test("IME jj finalization closes a missing compositionend before publishing Norm
     }
   }
 });
+
+test("clear to empty and focus restoration preserve the sole cursor owner in both modes", () => {
+  const f = createSinkFixture();
+  try {
+    f.sink.sink.focus();
+    f.sink.sink.dispatchEvent(stroke("KeyI", "i"));
+    f.view.dispatch({ changes: { from: 0, to: f.view.state.doc.length, insert: "" } });
+    assertEquals(f.root.classList.values.has(VIM_NATIVE_CARET_CLASS), true);
+    f.vim.insertMode = false;
+    f.signalMode();
+    assertEquals(f.document.activeElement, f.sink.sink);
+    assertEquals(f.root.classList.values.has(VIM_NATIVE_CARET_CLASS), false);
+    f.content.focus();
+    assertEquals(f.document.activeElement, f.sink.sink);
+    assertEquals(f.root.classList.values.has(VIM_NATIVE_CARET_CLASS), false);
+  } finally {
+    f.close();
+  }
+});
