@@ -957,7 +957,8 @@ because digits pick options there.
 Request cards (dock, Peek, Context) and published widgets run the dialog
 grammar ("Modals") on their own controls; the root owns its bare keys
 (`data-desktop-keys='own'`). `J/K` move by rows read from geometry, `H/L`
-within a row, `gg/G` to the ends, `I/A/Enter` edit the field under the cursor,
+within a row, `gg/G` to the ends, `Tab`/`Shift+Tab` cycle the root's controls,
+`I/A/Enter` edit the field under the cursor,
 `Esc` returns a field to Normal and, from Normal, leaves (the dock to its
 transcript, an inline widget to its row toggle; Peek and Run Configuration
 keep their own `Esc`). An option list is an ordered choice, so each of its
