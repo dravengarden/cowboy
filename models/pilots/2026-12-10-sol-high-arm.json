@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "date": "2026-12-10",
+  "validity": "unverified",
+  "method": "GPT-6.2 Sol High re-run of three recent GPT-6.2 Sol Max reviews on their unchanged worktrees (HEAD equal to the reviewed commit, clean, same base and focus text), risk high, fresh. Counts are reported high/critical findings per arm, not adjudicated: no blind clustering or verification was done, so recall cannot be computed. The planned Opus 5.5 High vs Max arm (P1) was not run (Tools policy of the coordinating session denied claude-code calls) and was deferred by the owner to periodic tracking.",
+  "inputs": {
+    "agy-memory-reclaim": {"sol_max_call": "call-f47e7bb54510d4ec17d31aeb", "sol_max_high_or_critical": 2, "sol_high_call": "call-zncg8azp", "sol_high_high_or_critical": 0, "sol_high_findings": 3, "sol_high_tokens": 1040264, "sol_high_uncached": 104945},
+    "agy-local-interruption": {"sol_max_call": "call-a8f89f40ba21b15640e42072", "sol_max_high_or_critical": 4, "sol_high_call": "call-7md21v5m", "sol_high_high_or_critical": 2, "sol_high_findings": 3, "sol_high_tokens": 888893, "sol_high_uncached": 82634},
+    "conversation-retention": {"sol_max_call": "call-bc535adf87d5c41e9124609d", "sol_max_high_or_critical": 5, "sol_high_call": "call-w033jnwr", "sol_high_high_or_critical": 4, "sol_high_findings": 6, "sol_high_tokens": 993530, "sol_high_uncached": 84297}
+  },
+  "totals": {"sol_max_high_or_critical": 11, "sol_high_high_or_critical": 6, "sol_high_tokens": 2922687, "sol_max_field_median_tokens_per_review": 3740651}
+}
