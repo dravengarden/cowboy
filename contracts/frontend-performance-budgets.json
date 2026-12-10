@@ -78,7 +78,10 @@
         "operation": "ui.response",
         "milestone": "paint",
         "source": "unknown",
-        "kinds": ["overlay", "view"],
+        "kinds": [
+          "overlay",
+          "view"
+        ],
         "pass_p95_ms": 100,
         "warn_p95_ms": 100,
         "breach_p95_ms": 250
