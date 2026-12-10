@@ -142,7 +142,7 @@ export function startPerformanceCapture({
     schedule();
   });
   const stopUiResponse = uiResponse ? startUiResponseCapture(monitor, surface) : () => {};
-  const stopSignals = startFrontendPerformanceSignals(monitor, surface, engine);
+  const stopSignals = startFrontendPerformanceSignals(monitor, surface, engine, uiResponse);
   const stop = (): void => {
     if (stopped) return;
     stopped = true;

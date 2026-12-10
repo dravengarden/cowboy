@@ -213,7 +213,7 @@ mod controller {
                 Some(&["typing_frame", "ime_frame", "end"])
             }
             "cowboy.client.performance.prompt_long_input.duration" => {
-                Some(&["event_timing", "end"])
+                Some(&["event_timing", "input_delay", "end"])
             }
             "cowboy.client.performance.transcript_stream.duration" => Some(&[
                 "peak_long_animation_frame",

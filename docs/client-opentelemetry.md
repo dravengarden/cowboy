@@ -16,7 +16,7 @@ instrumenting it. Use the same semantics on Desktop and Mobile.
 | `session.switch` | Accepted selection through transcript shell and first usable history commit. Records `shell`, `first_screen` when rows commit, `history` and `end`. | `desktop-viewport`, `mobile-session-switch` |
 | `transcript.scrollback` | Accepted older-page load through existing DOM-progress wait. Records fetch/decode/apply as `page`, DOM progress after application as `mount_wait`, and total as `end`. | `desktop-viewport`, `mobile-session-switch` |
 | `prompt.input` | A sampled trusted edit until the next animation-frame callback. Marks `typing_frame` or `ime_frame` and retains total `end`. | `desktop-performance-ab` |
-| `prompt.long_input` | Browser Event Timing keydown events of at least 50 ms inside the Prompt. Records `event_timing` and `end`. | `desktop-performance-ab` |
+| `prompt.long_input` | Browser Event Timing keydown events of at least 50 ms inside the Prompt. Records `event_timing` and `end`, plus `input_delay` (processingStart minus startTime) when available with the new capability. | `desktop-performance-ab` |
 | `transcript.stream` | Four-second windows opened by active live text chunks. Records Blink `peak_long_animation_frame` and `peak_attributed_script`, or `peak_webkit_frame_gap` on admitted WebKit, and window duration `end`. | `desktop-performance-ab` |
 
 Session switches distinguish history already in memory at selection, the

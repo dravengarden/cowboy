@@ -43,7 +43,7 @@ export const performanceOperations = {
   "prompt.long_input": {
     metric: "cowboy.client.performance.prompt_long_input.duration",
     label: "Long Prompt input",
-    milestones: { event_timing: "event_timing" },
+    milestones: { event_timing: "event_timing", input_delay: "input_delay" },
   },
   "transcript.stream": {
     metric: "cowboy.client.performance.transcript_stream.duration",

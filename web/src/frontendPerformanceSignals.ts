@@ -17,8 +17,8 @@ function canObserve(type: string): boolean {
     PerformanceObserver.supportedEntryTypes?.includes(type) === true;
 }
 
-function observePrompt(monitor: PerformanceMonitor, surface: PerformanceSurface): () => void {
-  const eventTiming = canObserve("event");
+function observePrompt(monitor: PerformanceMonitor, surface: PerformanceSurface, includeInputDelay: boolean): () => void {
+  let eventTiming = canObserve("event");
   let inputs = 0;
   let lastKey = -Infinity;
   let lastSample = -Infinity;
@@ -70,22 +70,29 @@ function observePrompt(monitor: PerformanceMonitor, surface: PerformanceSurface)
     });
   };
   document.addEventListener("input", onInput, { capture: true, passive: true });
-  if (!eventTiming) document.addEventListener("keydown", onKey, { capture: true, passive: true });
   document.addEventListener("visibilitychange", cancel);
   let events: PerformanceObserver | undefined;
-  if (canObserve("event")) {
-    events = new PerformanceObserver((list) => {
-      if (document.visibilityState !== "visible") return;
-      for (const timing of list.getEntries().slice(0, 16) as PerformanceEventTiming[]) {
-        if (timing.name !== "keydown" || timing.duration < 50 || !isPromptTarget(timing.target)) continue;
-        const sample = monitor.begin("prompt.long_input", surface);
-        if (!sample) break;
-        monitor.mark(sample, "event_timing", timing.duration);
-        monitor.end(sample, "completed", timing.duration);
-      }
-    });
-    events.observe({ type: "event", durationThreshold: 48 } as PerformanceObserverInit);
+  if (eventTiming) {
+    try {
+      events = new PerformanceObserver((list) => {
+        if (document.visibilityState !== "visible") return;
+        for (const timing of list.getEntries().slice(0, 16) as PerformanceEventTiming[]) {
+          if (timing.name !== "keydown" || timing.duration < 50 || !isPromptTarget(timing.target)) continue;
+          const sample = monitor.begin("prompt.long_input", surface);
+          if (!sample) break;
+          monitor.mark(sample, "event_timing", timing.duration);
+          const delay = timing.processingStart - timing.startTime;
+          if (includeInputDelay && Number.isFinite(delay) && delay >= 0) monitor.mark(sample, "input_delay", delay);
+          monitor.end(sample, "completed", timing.duration);
+        }
+      });
+      events.observe({ type: "event", durationThreshold: 48 } as PerformanceObserverInit);
+    } catch {
+      events?.disconnect();
+      eventTiming = false;
+    }
   }
+  if (!eventTiming) document.addEventListener("keydown", onKey, { capture: true, passive: true });
   return () => {
     document.removeEventListener("input", onInput, true);
     document.removeEventListener("keydown", onKey, true);
@@ -181,9 +188,9 @@ function observeStream(
 }
 
 export function startFrontendPerformanceSignals(
-  monitor: PerformanceMonitor, surface: PerformanceSurface, engine: PerformanceEngine,
+  monitor: PerformanceMonitor, surface: PerformanceSurface, engine: PerformanceEngine, includeInputDelay = false,
 ): () => void {
-  const stopPrompt = observePrompt(monitor, surface);
+  const stopPrompt = observePrompt(monitor, surface, includeInputDelay);
   const stopStream = observeStream(monitor, surface, engine);
   return () => {
     stopPrompt();
