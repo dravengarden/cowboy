@@ -165,6 +165,44 @@ async function startItem(keyName: string, original: string, surfaceName = "sideb
   return { owner, title };
 }
 
+async function cancelWithSidebarPeek() {
+  await focus(row(session));
+  const peek = "[data-ui-context-dock-action='gh']";
+  const peekInfo = "[data-ui-context-dock-info]";
+  await key("g");
+  await key("h");
+  await until(
+    `${q(peek)}?.getAttribute('aria-pressed') === 'true' && ${visible(peekInfo)}`,
+    "sticky sidebar Peek before inline rename",
+  );
+  const beforeCancel = await count();
+  await startItem(session, "Saved session");
+  check(
+    await page.evaluate(`!${visible(peekInfo)}`),
+    "Rename field owns the row's ContextDock, not its Peek card",
+  );
+  for (const char of ["j", "k", "i", "r"]) await key(char);
+  check(await page.evaluate(`${q(input)}.value === 'jkir'`), "list keys must type in Insert");
+  await key("Escape");
+  await until(`!${q(input)}`, "Esc cancels");
+  check(
+    (await count()) === beforeCancel && (await text(slot(session))) === "Saved session",
+    "cancel cannot write",
+  );
+  await until(
+    `${q(peek)}?.getAttribute('aria-pressed') === 'true' && ${visible(peekInfo)}`,
+    "field Escape restores the row without closing its sticky Peek",
+  );
+  await key("Escape");
+  await until(
+    `${q(peek)}?.getAttribute('aria-pressed') === 'false' && !${visible(peekInfo)}`,
+    "Normal Escape closes only the sidebar Peek",
+  );
+  results.push(
+    "Escape cancels without a write; item verbs type in Insert; sticky Peek unwinds after rename",
+  );
+}
+
 async function desktopFlow() {
   const tab = `[data-desktop-tab="${session}"]`;
   await until(visible(tab), "App work tab", 30_000);
@@ -201,41 +239,7 @@ async function desktopFlow() {
   await until(`!${q("[data-rename-pending]")}`, "exact acknowledgement clears pending");
   results.push("session I/Enter in place, identical geometry, optimistic then acknowledged");
 
-  await focus(row(session));
-  const peek = "[data-ui-context-dock-action='gh']";
-  const peekInfo = "[data-ui-context-dock-info]";
-  await key("g");
-  await key("h");
-  await until(
-    `${q(peek)}?.getAttribute('aria-pressed') === 'true' && ${visible(peekInfo)}`,
-    "sticky sidebar Peek before inline rename",
-  );
-  const beforeCancel = await count();
-  await startItem(session, "Saved session");
-  check(
-    await page.evaluate(`!${visible(peekInfo)}`),
-    "Rename field owns the row's ContextDock, not its Peek card",
-  );
-  for (const char of ["j", "k", "i", "r"]) await key(char);
-  check(await page.evaluate(`${q(input)}.value === 'jkir'`), "list keys must type in Insert");
-  await key("Escape");
-  await until(`!${q(input)}`, "Esc cancels");
-  check(
-    (await count()) === beforeCancel && (await text(slot(session))) === "Saved session",
-    "cancel cannot write",
-  );
-  await until(
-    `${q(peek)}?.getAttribute('aria-pressed') === 'true' && ${visible(peekInfo)}`,
-    "field Escape restores the row without closing its sticky Peek",
-  );
-  await key("Escape");
-  await until(
-    `${q(peek)}?.getAttribute('aria-pressed') === 'false' && !${visible(peekInfo)}`,
-    "Normal Escape closes only the sidebar Peek",
-  );
-  results.push(
-    "Escape cancels without a write; item verbs type in Insert; sticky Peek unwinds after rename",
-  );
+  await cancelWithSidebarPeek();
 
   await startItem(folder, "Fixture folder");
   await shot("folder-inline");
