@@ -59,6 +59,39 @@ pub(super) struct Artifact {
     executable_chain: Vec<Executable>,
 }
 
+impl Artifact {
+    pub(super) fn writer_host(&self) -> bool {
+        self.lane == Lane::Machine && self.source["sessionDeletionJournal"]["writerSchema"] == 1
+    }
+
+    pub(super) fn incarnation_writer(&self) -> bool {
+        self.source["sessionIncarnations"]["writerSchema"] == 1
+    }
+
+    pub(super) fn revision(&self) -> &str {
+        self.source["revision"]
+            .as_str()
+            .expect("validated provenance")
+    }
+
+    pub(super) fn test_artifact(lane: Lane, role: Role, writer: bool) -> Self {
+        Self {
+            lane,
+            role,
+            release: PathBuf::from("/nix/store/fixture-release"),
+            executable: PathBuf::from("/fixture-reader"),
+            source: serde_json::json!({
+                "revision": "0123456789012345678901234567890123456789",
+                "sessionDeletionJournal": {"readerSchema": 1, "writerSchema": u8::from(writer)},
+                "sessionIncarnations": {"readerSchema": 1, "writerSchema": u8::from(writer)}
+            }),
+            source_sha256: String::new(),
+            executable_sha256: String::new(),
+            executable_chain: Vec::new(),
+        }
+    }
+}
+
 #[derive(Serialize)]
 pub(super) struct Executable {
     pub path: PathBuf,
@@ -319,6 +352,15 @@ pub(super) fn clean_revision() -> Result<String> {
 }
 
 pub(super) fn require_isolation() -> Result<()> {
+    require_loopback()?;
+    ensure!(
+        !rustix::process::geteuid().is_root(),
+        "non-root isolation required"
+    );
+    Ok(())
+}
+
+pub(super) fn require_loopback() -> Result<()> {
     // /sys may still be the outer namespace's mount. proc net is scoped to
     // this process even without a separate mount namespace.
     let devices = std::fs::read_to_string("/proc/self/net/dev")?;
@@ -326,10 +368,7 @@ pub(super) fn require_isolation() -> Result<()> {
         .lines()
         .filter_map(|line| line.split_once(':').map(|(name, _)| name.trim()))
         .collect();
-    ensure!(
-        interfaces == ["lo"] && !rustix::process::geteuid().is_root(),
-        "non-root isolated loopback required"
-    );
+    ensure!(interfaces == ["lo"], "isolated loopback required");
     Ok(())
 }
 
