@@ -1082,6 +1082,8 @@
           ./tools/frontend-performance-delivery.ts
           ./tools/lib/command.ts
           ./web/src/services/performanceMonitor.ts
+          ./web/src/stallContext.ts
+          ./web/src/uiResponseLabels.ts
         ];
       };
       # Matrix and Cowboy entry points share the same underlying artifact.
