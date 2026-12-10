@@ -254,7 +254,7 @@ async fn store_writer_coalesces_metadata_and_preserves_clear_ordering() {
                 calls_before_ms: i64::MAX,
                 fence: Some((
                     "session_cleared_native:sess-batch".to_owned(),
-                    serde_json::json!({"generation": 2, "ids": ["stale-before-clear"]}),
+                    serde_json::json!(["stale-before-clear"]),
                 )),
                 ack_id: None,
                 turn_lost: None,

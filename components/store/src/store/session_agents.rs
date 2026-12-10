@@ -196,6 +196,8 @@ mod tests {
     }
 
     async fn advance_contract(url: &str) {
+        use super::advance::{AgentRef, ExitProof, Target};
+        use crate::session_agent_key::SessionAgentKey;
         let (_dir, store) = fixture(url).await;
         store.insert_session(&session("advance")).await.unwrap();
         store
@@ -226,6 +228,72 @@ mod tests {
             .unwrap(),
         };
         assert_eq!(count, 3);
+
+        // Force a marker collision after the transaction has retired the
+        // current agent and activated the target. Neither projection nor
+        // advance phase may leak past the failed commit.
+        store
+            .execute_for_test("UPDATE sessions SET next_seq=2 WHERE id='advance'")
+            .await
+            .unwrap();
+        let key = SessionAgentKey::new("advance", 1);
+        let from = AgentRef {
+            agent_no: 1,
+            provider: "codex".into(),
+            provider_account_id: "default".into(),
+        };
+        let to = AgentRef {
+            agent_no: 2,
+            provider: "claude-code".into(),
+            provider_account_id: "default".into(),
+        };
+        store
+            .plan_agent_advance(&key, "collision", &from, &to)
+            .await
+            .unwrap();
+        store
+            .phase_agent_advance(&key, "collision", "planned", "stop_requested", None)
+            .await
+            .unwrap();
+        store
+            .phase_agent_advance(
+                &key,
+                "collision",
+                "stop_requested",
+                "machine_advanced",
+                Some(&ExitProof {
+                    tree_exited: true,
+                    stops_settled: true,
+                    admission_released: true,
+                }),
+            )
+            .await
+            .unwrap();
+        assert!(
+            store
+                .commit_agent_advance(
+                    &key,
+                    "collision",
+                    &Target {
+                        identity: to,
+                        version: "fixture".into(),
+                        digest: "fixture-digest".into(),
+                        auth_generation: Some(2),
+                        behavior: None,
+                        preferences: json!({}),
+                        binding: None,
+                        native: None
+                    }
+                )
+                .await
+                .is_err()
+        );
+        let restored = store.load_restore_index().await.unwrap();
+        assert_eq!(restored[0].meta.active_agent_no, 1);
+        assert_eq!(
+            restored[0].meta.agent_session_id.as_deref(),
+            Some("native-one")
+        );
     }
 
     #[tokio::test]

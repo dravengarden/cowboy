@@ -3100,6 +3100,7 @@ pub(crate) mod tests {
         let runtime = RemoteRuntime::for_test(hub.clone(), Vec::new());
         hub.set_background_tasks("s", 0);
         let mut worker = snapshot("s");
+        worker.launch.as_mut().unwrap().provider = "claude-code".to_owned();
         worker.state = WorkerState::Running;
         worker.current_turn_id = None;
         worker.background_tasks = Some(1);
