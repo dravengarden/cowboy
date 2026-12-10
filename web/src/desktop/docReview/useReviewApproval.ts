@@ -38,11 +38,12 @@ export function useReviewApproval(input: ApprovalInput) {
       mode,
       translationsVerified,
     });
-  const targetReason = "Originating session is not writable";
+  const targetReason = target.approvalBlockedReason ?? "Originating session is not writable";
   const reason = guard() ?? (target.approvalTarget ? undefined : targetReason);
   const canApprove = !reason && !commenting && !quickApproval;
   const supportsQuickApprove = Boolean(props.onQuickApprove);
   const canQuickApprove = canApprove && supportsQuickApprove;
+  const sourceSessionId = props.sessionId ?? undefined;
 
   function liveReason(): string | undefined {
     return props.approvalGuardNow?.() ?? guard() ?? (target.approvalWritableNow() ? undefined : targetReason);
@@ -64,8 +65,12 @@ export function useReviewApproval(input: ApprovalInput) {
       notify(disabled, "warning");
       return;
     }
-    const intent = {
+    const intent: QuickApprovalIntent = {
       sessionId: target.approvalTarget,
+      ...(sourceSessionId ? { sourceSessionId } : {}),
+      ...(reviewed.provenance?.sha ? { sourceHead: reviewed.provenance.sha } : {}),
+      ...(reviewed.docId ? { docId: reviewed.docId } : {}),
+      delegated: Boolean(reviewed.delegated || target.approvalDelegated),
       path: props.docPath,
       snapshot: reviewed,
       prompt: approvalPrompt(props.docPath, reviewed, mode),
@@ -90,6 +95,7 @@ export function useReviewApproval(input: ApprovalInput) {
       props.docPath,
       reviewed,
       mode,
+      sourceSessionId,
     );
     cancelQuickApproval(); // consume once, before any callback/await
     if (disabled || !matches || commenting || !props.onQuickApprove) {

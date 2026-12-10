@@ -12,6 +12,7 @@ use crate::model::{SessionMeta, SessionOrigin};
 pub fn session(id: &str) -> SessionMeta {
     SessionMeta {
         active_agent_no: 1,
+        agent_count: 1,
         continued_from: None,
         handoff_resumed: false,
         forked_from: None,
@@ -103,6 +104,19 @@ pub async fn advance_agent(
     account: &str,
     native: Option<&str>,
 ) {
+    try_advance_agent(store, id, agent_no, provider, account, native)
+        .await
+        .unwrap();
+}
+
+pub async fn try_advance_agent(
+    store: &Store,
+    id: &str,
+    agent_no: u32,
+    provider: &str,
+    account: &str,
+    native: Option<&str>,
+) -> anyhow::Result<()> {
     use super::session_agents::advance::{AgentRef, ExitProof, Target};
     use crate::session_agent_key::SessionAgentKey;
     let old = store
@@ -163,5 +177,4 @@ pub async fn advance_agent(
             },
         )
         .await
-        .unwrap();
 }

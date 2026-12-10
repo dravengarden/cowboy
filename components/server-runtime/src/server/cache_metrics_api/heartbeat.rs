@@ -366,6 +366,7 @@ mod tests {
     #[test]
     fn heartbeat_report_separates_request_roles_and_parent_write_totals() {
         let event = |id: &str, short: u64, long: u64| CacheEvent {
+            agent_no: 1,
             session_id: "sess-1".into(),
             event_id: id.into(),
             owner_user_id: "owner".into(),

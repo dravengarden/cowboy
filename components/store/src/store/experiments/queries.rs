@@ -1155,7 +1155,7 @@ macro_rules! impl_experiments_backend {
                           discovery_source, status, error_code, truncated, response_bytes, duration_ms, \
                           safety_flag, agent_no) \
                          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, \
-                                 $16, $17, $18, $19, $20, $21, $22, $23, $24, COALESCE((SELECT agent_no FROM session_agents WHERE session_id=$1 AND state='active'),1)) \
+                                 $16, $17, $18, $19, $20, $21, $22, $23, $24, $25) \
                          ON CONFLICT (session_id, session_created_at_ms, producer_kind, event_id) DO NOTHING",
                     )
                     .bind(&fact.session_id)
@@ -1182,6 +1182,7 @@ macro_rules! impl_experiments_backend {
                     .bind(fact.response_bytes)
                     .bind(fact.duration_ms)
                     .bind(fact.safety_flag.map(|f| f.as_str()))
+                    .bind(fact.agent_no)
                     .execute(&mut *tx)
                     .await?;
                     if res.rows_affected() == 1 {

@@ -1,7 +1,6 @@
 import { pinnedDocId } from "../../pinnedDocs/model";
 import { movePinnedDocInStage } from "./usePinnedStageRoutes";
-import { revealBackgroundWork } from "../../backgroundWorkNavigation";
-import { openBackgroundTask } from "../../backgroundTaskInspectorState";
+import { openBackgroundLineAgents, revealBackgroundWork } from "../../backgroundWorkNavigation";
 import { focusedSubagentStop, SUBAGENT_STOP_KEY } from "../../subagents";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useDesktopCommandActions, type DesktopCommand } from "../commands/DesktopCommandProvider";
@@ -228,9 +227,9 @@ function tilingCommands(live: Live): DesktopCommand[] {
 }
 
 function revealStageBackgroundWork(stage: Live["current"]["stage"]): void {
-  const id = stage.focusedTab?.surface.sessionId ?? stage.root?.id;
+  const id = stage.prompt.bound?.sessionId ?? stage.focusedTab?.surface.sessionId ?? stage.root?.id;
   const pane = document.querySelector(`[data-desktop-stage-pane="${CSS.escape(String(stage.state.focusedPaneId))}"]`);
-  if (id && !revealBackgroundWork(id, pane ?? document)) openBackgroundTask(id, null, "command");
+  if (id && !revealBackgroundWork(id, pane ?? document)) openBackgroundLineAgents(id);
 }
 
 function buildCockpitCommands(
@@ -344,7 +343,7 @@ function buildCockpitCommands(
     ),
     leaderCommand(
       "prompt.focusCalls",
-      "Reveal Background Work",
+      "Focus Background Line / Agents",
       DESKTOP_WORKSPACE_KEYS.focusCalls,
       () => revealStageBackgroundWork(s()),
       session,

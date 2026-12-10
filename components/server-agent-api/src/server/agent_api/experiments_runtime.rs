@@ -115,6 +115,7 @@ pub(super) async fn record_cowboy_read_telemetry(
         .to_owned();
     let bytes = serde_json::to_vec(value).map_or(0, |b| b.len());
     let fact = ExperimentMcpCallFact {
+        agent_no: i32::try_from(meta.active_agent_no).unwrap_or(1),
         session_id: meta.id.clone(),
         session_created_at_ms,
         producer_kind: McpProducerKind::ControllerAgentApi,

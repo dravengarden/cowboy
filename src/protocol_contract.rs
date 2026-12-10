@@ -282,6 +282,7 @@ fn sample_session_meta() -> crate::model::SessionMeta {
 
     SessionMeta {
         active_agent_no: 1,
+        agent_count: 1,
         continued_from: None,
         handoff_resumed: false,
         forked_from: None,

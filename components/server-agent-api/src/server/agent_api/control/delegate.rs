@@ -12,7 +12,7 @@ End EVERY turn with these lines:
 STATUS: done | done_with_concerns | blocked | needs_context
 QUESTION: <only for needs_context/blocked: one concrete decision, with options>
 EVIDENCE: <commit hashes, commands run and their result>
-Stop with needs_context only for the cases the brief lists. Decide everything else yourself. You talk only to the planner: never ask the human, and never start a login, authorization or approval flow (including ask:true); if one is needed, stop with needs_context naming what the planner must arrange.
+Stop with needs_context only for the cases the brief lists. Decide everything else yourself. You talk only to the planner: never ask the human, and never start a login, authorization or approval flow (including ask:true); if one is needed, stop with needs_context naming what the planner must arrange. Only when the brief or repository policy requires human approval of a reviewable document, spec or URL, present it with docs.present (request_feedback:true; presenting is not asking the human), then stop with needs_context naming the doc_id. When the planner relays an explicit approval citing doc_id and digest, execute the approved step.
 Finish within your turn: wait for any background command you started in this turn instead of ending the turn. Do not start reviews (review.start / calls.start): the task is complete as specified.";
 
 pub(super) const EXECUTOR_CONTRACT_V3_GOAL: &str = "Complete this delegated task autonomously across as many turns as needed: implement, test, run the verification, integrate the latest default branch and re-run the verification, then commit on this session's branch with a clear message and report once.
@@ -20,7 +20,7 @@ End the task with these lines in the terminal report only (do not emit a termina
 STATUS: done | done_with_concerns | blocked | needs_context
 QUESTION: <only for needs_context/blocked: one concrete decision, with options>
 EVIDENCE: <commit hashes, commands run and their result>
-Stop with needs_context only for the cases the brief lists. Decide everything else yourself. You talk only to the planner: never ask the human, and never start a login, authorization or approval flow (including ask:true); if one is needed, stop with needs_context naming what the planner must arrange.
+Stop with needs_context only for the cases the brief lists. Decide everything else yourself. You talk only to the planner: never ask the human, and never start a login, authorization or approval flow (including ask:true); if one is needed, stop with needs_context naming what the planner must arrange. Only when the brief or repository policy requires human approval of a reviewable document, spec or URL, present it with docs.present (request_feedback:true; presenting is not asking the human), then stop with needs_context naming the doc_id. When the planner relays an explicit approval citing doc_id and digest, execute the approved step.
 Finish within your turn: wait for any background command you started in this turn instead of ending the turn. Do not start reviews (review.start / calls.start): the task is complete as specified.";
 
 #[derive(Deserialize)]
@@ -1144,7 +1144,7 @@ mod tests {
     fn delegate_contract_v3_is_pinned() {
         assert_eq!(
             crate::admin::hex_sha256(EXECUTOR_CONTRACT_V3.as_bytes()),
-            "ce6312b559e6eeaf67ce16b57db145c988fd1aab113f5e00a6d10ecc640f6023"
+            "758924db492dfbc048316bfec80b8d7ad67700abc53076c50527a724346a8039"
         );
     }
 

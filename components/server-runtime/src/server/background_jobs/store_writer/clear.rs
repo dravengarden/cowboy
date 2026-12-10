@@ -38,22 +38,31 @@ pub(super) async fn apply_clear_events(
     let attempt = async {
         let attempt = super::super::clear_settlement::attempt_clear(store, write).await;
         #[cfg(test)]
-        if attempt == super::super::clear_settlement::Attempt::Committed
-            && super::super::clear_settlement::lose_reply(session_id)
+        if matches!(
+            attempt,
+            super::super::clear_settlement::Attempt::Committed(_)
+        ) && super::super::clear_settlement::lose_reply(session_id)
         {
             return super::super::clear_settlement::Attempt::Unconfirmed;
         }
         attempt
     };
     let outcome = super::super::clear_settlement::commit_clear(store, session_id, attempt).await;
+    let committed = matches!(
+        outcome,
+        ClearOutcome::Committed(_) | ClearOutcome::Recovered
+    );
     let reply = match outcome {
-        ClearOutcome::Committed => {
+        ClearOutcome::Committed(_) | ClearOutcome::Recovered => {
             reducer.clear_session(session_id);
             queue.clear_dropped_session(session_id);
             if let (Some(id), Some(acks), Some((key, _))) = (ack_id, acks, fence) {
-                match store.get_setting(key).await {
-                    Ok(Some(value)) => acks.complete_clear_fence(*id, value),
-                    _ => {
+                match outcome
+                    .fence(super::super::clear_settlement::recovered_fence(store, key))
+                    .await
+                {
+                    Some(value) => acks.complete_clear_fence(*id, value),
+                    None => {
                         queue.quarantine_session(session_id, reducer, Some(acks));
                         acks.complete(
                             *id,
@@ -74,5 +83,5 @@ pub(super) async fn apply_clear_events(
     if let (Some(id), Some(acks)) = (ack_id, acks) {
         acks.complete(*id, reply);
     }
-    drain.all_ok && outcome == ClearOutcome::Committed
+    drain.all_ok && committed
 }

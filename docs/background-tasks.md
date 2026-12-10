@@ -308,8 +308,7 @@ subagent → its former card body (`SubagentDetail`); call → `CallConversation
 - `web/src/TaskRow.tsx`: icon, title, live action or verdict/outcome subtitle
   (`web/src/tasks/taskTree.ts`), optional Stop, chip last; minimum (not fixed)
   height; nested `(+N)`; warning dot when descendants need attention. Opening
-  opens the conversational reader (T14); tool-only Background dock rows
-  instead toggle a single inline facts/output peek.
+  opens the conversational or tool details reader (T14). The composer Background line provides the compact priority entry.
 - **Desktop (`web/src/tasks/DesktopTasksView.tsx`)**: non-modal third Work Pane
   inspector beside the live parent Prompt,
   adapting to the Work Pane's measured width (compact full-width reader +

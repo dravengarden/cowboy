@@ -47,8 +47,13 @@ async fn observe(
         }) => anyhow::bail!("retired agent has no Machine stop"),
         None => legacy.context("session stop unconfirmed")?,
     };
-    if let Some(tree) = evidence.tree_exit {
-        return Ok(tree);
+    if evidence.tree_exit.is_some() {
+        // A predecessor may have upgraded only the legacy row. Reconcile
+        // the two copies under the owner lock before returning durable proof.
+        let confirmed = store
+            .record_provider_account_stop(owner, operation, &evidence, || false)
+            .await?;
+        return confirmed.tree_exit.context("session tree exit unconfirmed");
     }
     let key = store
         .machine_encryption_public_key(&evidence.machine_id)

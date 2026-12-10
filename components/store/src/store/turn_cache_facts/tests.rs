@@ -24,6 +24,7 @@ fn sample_user(id: &str, username: &str) -> ProductUser {
 fn sample_meta(id: &str, owner: &str, provider: &str, account: &str) -> SessionMeta {
     SessionMeta {
         active_agent_no: 1,
+        agent_count: 1,
         continued_from: None,
         handoff_resumed: false,
         forked_from: None,
@@ -2316,4 +2317,59 @@ async fn postgres_resume_attribution_compares_turns_of_the_same_agent() {
         &std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap(),
     )
     .await;
+}
+
+#[tokio::test]
+async fn break_segments_never_compare_across_agents_or_context_reset() {
+    let (_dir, store) = sqlite_test_store().await;
+    let id = "break-agent";
+    let meta = crate::store::fixtures::session(id);
+    store.insert_session(&meta).await.unwrap();
+    let turn = |seq, cached| Envelope {
+        session_id: id.into(),
+        seq,
+        cmid: None,
+        event: Event::TurnEnd {
+            stop_reason: "end_turn".into(),
+            usage: Some(TurnUsage {
+                total_tokens: 30_200,
+                input_tokens: 30_000,
+                output_tokens: 200,
+                cached_input_tokens: Some(cached),
+                uncached_input_tokens: Some(30_000 - cached),
+                cache_write_tokens: None,
+                reasoning_tokens: None,
+            }),
+        },
+    };
+    store
+        .upsert_event_batch(&[turn(0, 0)], &HashMap::from([(id.into(), 1)]))
+        .await
+        .unwrap();
+    crate::store::fixtures::advance_agent(&store, id, 2, "codex", "default", None).await;
+    store
+        .upsert_event_batch(&[turn(2, 0), turn(3, 0)], &HashMap::from([(id.into(), 4)]))
+        .await
+        .unwrap();
+    let reset = Envelope {
+        session_id: id.into(),
+        seq: 4,
+        cmid: None,
+        event: Event::Update {
+            update: serde_json::json!({"sessionUpdate":crate::context_rollover::CLEAR_UPDATE}),
+        },
+    };
+    store
+        .upsert_event_batch(&[reset, turn(5, 0)], &HashMap::from([(id.into(), 6)]))
+        .await
+        .unwrap();
+    let metrics = store
+        .session_cache_metrics(id, meta.owner_user_id.as_deref(), "codex", "default", 10)
+        .await
+        .unwrap();
+    assert_eq!(metrics.recent_turns.len(), 4);
+    assert_eq!(metrics.recent_turns[0].break_segment, None);
+    assert!(metrics.recent_turns[1].break_segment.is_some());
+    assert_eq!(metrics.recent_turns[2].break_segment, None);
+    assert_eq!(metrics.recent_turns[3].break_segment, None);
 }

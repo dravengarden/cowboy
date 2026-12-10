@@ -71,21 +71,31 @@ two different choices into an ambiguous label. Always retain the full raw
 model ID in the tooltip, and keep the exact ID in the configuration and
 selection model.
 
-The desktop Background dock is a compact ledger within the reading width.
-Needs-you and live items use named-track rows; recent finished items use
-equal-width two-line tiles (twelve recent results, older history in an
-expandable header chip). Commands use a separate expandable header chip.
-Attention follows the actor: pending inputs, human-only blockers and failures
-with affirmative non-delivery evidence need the user; delivered, pending
-and unknown delivery failures belong to history. Native provider results
-are delivered while the owner is available. Acknowledge blockers and
-undelivered failures in the account ledger, never unanswered approvals or
-questions. A changed failure or new offline incident
-requires fresh attention; an unresolved blocker expires after thirty minutes.
-Open details acknowledges eligible work. Finished conversation tiles expand
-inline. Use pane-width tiers for secondary facts; never hide
-title, status or time. Mobile retains the horizontal snap rail with attention
-first. The floating aggregate is a recovery entry only.
+The Background line sits directly above the Prompt, aligned to its reading
+column, without a card or border. It disappears when there is no attention,
+running work or finish in the last ten minutes. Each content-sized chip is
+ordered by priority: oldest Needs-you first (warning tint, bold title and
+reason), then running agents/delegates before calls, longest running first,
+then the most recent finish, then muted completed/failed/acknowledged totals.
+Only attention is tinted; ordinary failure uses a red glyph and is never
+promoted. Titles truncate at 30ch; elapsed and age use compact d/h/m.
+Model, reasoning, Machine and activity belong to tooltips and Agents.
+
+Wrap to the measured container width, with a three-line Desktop and two-line
+Mobile cap. Reserve space for the pinned Desktop ␣G keycap. Overflow folds
+the remaining priority suffix into +N, including the hidden running count.
+On Mobile, use frequent touch targets and open the Tasks sheet.
+
+Attention follows the existing actor classification and account acknowledgement
+store: approval/questions cannot be acknowledged; human-only blockers and
+undelivered results can. Acknowledged unresolved blockers enter ⚠ tally,
+and return on changed state or after 30 minutes. Opening an eligible item
+acknowledges it. Desktop ␣G focuses the first item; again (or while hidden)
+opens Agents. h/l moves by count, j/k moves visually between lines or to
+Prompt/transcript, Enter opens/answers, a/A acknowledge, x confirms Stop,
+L locates, Esc returns to Prompt. Only applicable Enter/a keycaps appear
+on the focused chip; residual verbs use the Status Bar (§3.2).
+
 
 ## 2. Functional icons and status glyphs
 

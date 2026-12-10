@@ -1,4 +1,5 @@
 import { apiFetch } from "./httpClient";
+import type { ReviewApprovalAction } from "./pinnedDocsApi";
 
 export interface SpecMetadata {
   id: string;
@@ -53,6 +54,7 @@ export interface SpecFileSnapshot {
   spec_meta: SpecMetadata | null;
   derived_state: SpecState | null;
   approved_blob: string | null;
+  approval_action?: ReviewApprovalAction | null;
 }
 
 export interface SpecBlob {

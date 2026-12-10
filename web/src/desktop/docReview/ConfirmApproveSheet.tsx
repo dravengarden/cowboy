@@ -12,28 +12,40 @@ import type { QuickApprovalIntent } from "./reviewSnapshot";
 export function ConfirmApproveSheet({
   intent,
   session,
+  sourceSession,
   onCancel,
   onConfirm,
 }: {
   intent: QuickApprovalIntent;
   session: SessionMeta | undefined;
+  sourceSession?: SessionMeta | undefined;
   onCancel: () => void;
   onConfirm: () => void;
 }) {
   const paper = useRef<HTMLDivElement>(null);
   useConfirmEnter(true, onConfirm, { owner: paper });
-  const origin = session?.id === intent.sessionId ? session : undefined;
-  const resume = origin && ["exited", "crashed", "interrupted"].includes(origin.status);
+  const target = session?.id === intent.sessionId ? session : undefined;
+  const source =
+    sourceSession?.id === intent.sourceSessionId ? sourceSession : undefined;
+  const isDelegated = Boolean(
+    intent.delegated || (intent.sourceSessionId && intent.sourceSessionId !== intent.sessionId),
+  );
+  const resume = target && ["exited", "crashed", "interrupted"].includes(target.status);
   const snapshot = intent.snapshot;
+  const provenanceLabel =
+    snapshot.provenance?.label ??
+    [snapshot.provenance?.repo ?? snapshot.provenance?.machine, snapshot.provenance?.branch, snapshot.provenance?.sha?.slice(0, 7)]
+      .filter(Boolean)
+      .join(" · ");
   return (
     <DesktopModal
       open
-      title="Approve and send?"
+      title={isDelegated ? "Approve and relay to Planner?" : "Approve and send?"}
       width={580}
       paperRef={paper}
       onClose={onCancel}
       cockpitHints={[
-        { keys: "⌘↵", label: "Approve and send" },
+        { keys: "⌘↵", label: isDelegated ? "Approve and relay" : "Approve and send" },
         { keys: "Esc", label: "Cancel" },
       ]}
       footer={
@@ -54,7 +66,7 @@ export function ConfirmApproveSheet({
             }}
           >
             <Action variant="primary" onClick={onConfirm}>
-              Send approval <Keycap keys="⌘↵" />
+              {isDelegated ? "Send relay approval" : "Send approval"} <Keycap keys="⌘↵" />
             </Action>
           </Box>
         </DesktopModalFooter>
@@ -62,14 +74,23 @@ export function ConfirmApproveSheet({
     >
       <DesktopModalBody>
         <Stack data-doc-quick-approve gap={1} sx={{ overflowWrap: "anywhere" }}>
-          <Text>Originating session: {origin?.title || intent.sessionId}</Text>
-          {origin?.title && <Text tone="muted">{intent.sessionId}</Text>}
+          <Text>
+            {isDelegated ? "Send to (Planner): " : "Originating session: "}
+            {target?.title || intent.sessionId}
+          </Text>
+          {target?.title && <Text tone="muted">{intent.sessionId}</Text>}
+          {isDelegated && intent.sourceSessionId && (
+            <Text>
+              Approves: {intent.path}
+              {provenanceLabel ? ` in ${provenanceLabel}` : ""} ({source?.title || intent.sourceSessionId})
+            </Text>
+          )}
           {resume && (
             <Notice compact tone="neutral">
               Sending will resume this session
             </Notice>
           )}
-          <Text>{intent.path}</Text>
+          {!isDelegated && <Text>{intent.path}</Text>}
           {(snapshot.docId || snapshot.messageId) && (
             <Text tone="muted">
               Ref: {[snapshot.docId, snapshot.messageId].filter(Boolean).join(" / ")}
@@ -79,8 +100,10 @@ export function ConfirmApproveSheet({
           {snapshot.revisionLabel && snapshot.revisionLabel !== snapshot.revision && (
             <Text>{snapshot.revision}</Text>
           )}
-          {(snapshot.spec?.digest ?? snapshot.snapshotSha) && (
-            <Text>Canonical digest: {snapshot.spec?.digest ?? snapshot.snapshotSha}</Text>
+          {(snapshot.canonicalDigest ?? snapshot.spec?.digest ?? snapshot.snapshotSha) && (
+            <Text>
+              Canonical digest: {snapshot.canonicalDigest ?? snapshot.spec?.digest ?? snapshot.snapshotSha}
+            </Text>
           )}
           <Text tone="muted">
             This queues a separate message; unsent composer drafts stay unchanged.

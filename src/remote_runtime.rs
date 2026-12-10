@@ -158,6 +158,7 @@ pub struct Shared {
     hibernation_epoch_supported: AtomicBool,
     connection: Mutex<Option<crate::machine_control::ConnectionToken>>,
     account_stops: Mutex<HashMap<String, account_stop::Waiter>>,
+    account_stop_keys: Mutex<HashMap<String, crate::session_agent_key::SessionAgentKey>>,
     sent: Mutex<HashSet<String>>,
     /// Commands whose transport handoff has been attempted (`native_admission::send`).
     /// Never cleared on reconnect — only on `CommandAck` or command removal — so
@@ -362,6 +363,7 @@ impl RemoteRuntime {
                 hibernation_epoch_supported: AtomicBool::new(false),
                 connection: Mutex::new(None),
                 account_stops: Mutex::new(HashMap::new()),
+                account_stop_keys: Mutex::new(HashMap::new()),
                 sent: Mutex::new(HashSet::new()),
                 attempted_sends: Mutex::new(HashSet::new()),
                 retransmitted_sends: Mutex::new(HashSet::new()),
@@ -450,6 +452,7 @@ impl RemoteRuntime {
                 hibernation_epoch_supported: AtomicBool::new(false),
                 connection: Mutex::new(None),
                 account_stops: Mutex::new(HashMap::new()),
+                account_stop_keys: Mutex::new(HashMap::new()),
                 sent: Mutex::new(HashSet::new()),
                 attempted_sends: Mutex::new(HashSet::new()),
                 retransmitted_sends: Mutex::new(HashSet::new()),
@@ -2130,7 +2133,9 @@ async fn can_send_pending_command<W: tokio::io::AsyncWrite + Unpin + Send>(
     if shared.sent.lock().contains(key) {
         return Ok(false);
     }
-    if let Some(reason) = command_unsupported_reason(shared, command) {
+    if let Some(reason) = account_stop::pending_scope_error(shared, key, command)
+        .or_else(|| command_unsupported_reason(shared, command))
+    {
         if let Some(sid) = adopt_only_session {
             deferred.insert(sid.to_owned());
         }
@@ -2336,13 +2341,6 @@ async fn apply_command_ack(
                 .unwrap_or_else(|| "the subagent could not be stopped".to_owned()),
         );
     }
-    account_stop::acknowledge(
-        shared,
-        &command_id,
-        command.as_ref(),
-        accepted,
-        reason.as_deref(),
-    );
     if let Some(CoreCommand::Prompt {
         trace: Some(trace), ..
     }) = &command
@@ -2472,6 +2470,15 @@ async fn handle_frame<W: tokio::io::AsyncWrite + Unpin + Send>(
             ) else {
                 return Ok(());
             };
+            if account_stop::acknowledge(
+                shared,
+                &command_id,
+                command.as_ref(),
+                accepted,
+                reason.as_deref(),
+            ) {
+                return Ok(());
+            }
             apply_command_ack(
                 shared,
                 session_id,
@@ -5057,7 +5064,11 @@ pub(crate) mod tests {
             },
         );
         let _stop = runtime
-            .quiesce_account_session("revoke", "unlaunched", &account)
+            .quiesce_account_session(
+                "revoke",
+                &crate::session_agent_key::SessionAgentKey::new("unlaunched", 1),
+                &account,
+            )
             .unwrap();
         let commands = pending_wire_commands(&runtime).await;
         assert!(

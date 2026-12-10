@@ -72,16 +72,36 @@ macro_rules! journal {
             ensure!(serde_json::from_value::<ExitProof>(receipt.clone())?.complete(), "incomplete exit proof");
             let stamp=chrono::Utc::now().timestamp_millis();
             let seq: i64=sql::query_scalar("UPDATE sessions SET next_seq=CASE WHEN next_seq=0 THEN 2 ELSE next_seq+1 END WHERE id=$1 RETURNING next_seq-1").bind(key.session_id()).fetch_one(&mut **tx).await?;
+            let number=i32::try_from(to.agent_no)?;
+            // Retired rows are authoritative, including NULL written by Full
+            // Clear. The caller may attest the retained value, not replace it.
+            let retained: Option<(Option<String>,)> = sql::query_as("SELECT agent_session_id FROM session_agents WHERE session_id=$1 AND agent_no=$2")
+                .bind(key.session_id()).bind(number).fetch_optional(&mut **tx).await?;
+            let native=match retained {
+                Some((native,)) => { ensure!(native==target.native,"advance target native identity changed"); native }
+                None => target.native.clone(),
+            };
+            if let Some(native)=&native {
+                let foreign:bool=sql::query_scalar("SELECT EXISTS(SELECT 1 FROM session_agents WHERE session_id=$1 AND agent_no<>$2 AND agent_session_id=$3 UNION ALL SELECT 1 FROM session_native_conversations WHERE session_id=$1 AND agent_no<>$2 AND native_conversation_id=$3)")
+                    .bind(key.session_id()).bind(number).bind(native).fetch_one(&mut **tx).await?;
+                ensure!(!foreign,"native conversation belongs to another agent");
+                let fence:Option<Value>=sql::query_scalar("SELECT value FROM settings WHERE key=$1")
+                    .bind(format!("session_cleared_native:{}",key.session_id())).fetch_optional(&mut **tx).await?;
+                if let Some(fence)=fence {
+                    let ids:Vec<String>=serde_json::from_value(fence)?;
+                    ensure!(!ids.contains(native),"native conversation was cleared");
+                }
+            }
             let retired=sql::query("UPDATE session_agents SET state='retired',retired_at_ms=$3,exit_evidence=$4 WHERE session_id=$1 AND agent_no=$2 AND state='active' AND provider=$5 AND provider_account_id=$6")
                 .bind(key.session_id()).bind(i32::try_from(key.agent_no())?).bind(stamp).bind(&receipt).bind(&from.provider).bind(&from.provider_account_id).execute(&mut **tx).await?;
             ensure!(retired.rows_affected()==1, "advance source changed");
             let inserted=sql::query("INSERT INTO session_agents(session_id,agent_no,state,provider,provider_account_id,provider_version,provider_generation_digest,provider_auth_generation,provider_behavior,config_preferences,execution_binding,agent_session_id,created_at_ms) VALUES ($1,$2,'active',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT(session_id,agent_no) DO UPDATE SET state='active',retired_at_ms=NULL,exit_evidence=NULL,provider_version=excluded.provider_version,provider_generation_digest=excluded.provider_generation_digest,provider_auth_generation=excluded.provider_auth_generation,provider_behavior=excluded.provider_behavior,config_preferences=excluded.config_preferences,execution_binding=excluded.execution_binding,agent_session_id=excluded.agent_session_id WHERE session_agents.state='retired' AND session_agents.uninstalled_at_ms IS NULL AND session_agents.provider=excluded.provider AND session_agents.provider_account_id=excluded.provider_account_id")
-                .bind(key.session_id()).bind(i32::try_from(to.agent_no)?).bind(&to.provider).bind(&to.provider_account_id).bind(&target.version).bind(&target.digest).bind(target.auth_generation).bind(&target.behavior).bind(&target.preferences).bind(&target.binding).bind(&target.native).bind(stamp).execute(&mut **tx).await?;
+                .bind(key.session_id()).bind(i32::try_from(to.agent_no)?).bind(&to.provider).bind(&to.provider_account_id).bind(&target.version).bind(&target.digest).bind(target.auth_generation).bind(&target.behavior).bind(&target.preferences).bind(&target.binding).bind(&native).bind(stamp).execute(&mut **tx).await?;
             ensure!(inserted.rows_affected()==1,"advance target changed");
             sql::query("UPDATE sessions SET provider=$2,provider_account_id=$3,provider_version=$4,provider_generation_digest=$5,provider_auth_generation=$6,provider_behavior=$7,config_preferences=$8,execution_binding=$9,agent_session_id=$10 WHERE id=$1")
-                .bind(key.session_id()).bind(&to.provider).bind(&to.provider_account_id).bind(&target.version).bind(&target.digest).bind(target.auth_generation).bind(&target.behavior).bind(&target.preferences).bind(&target.binding).bind(&target.native).execute(&mut **tx).await?;
+                .bind(key.session_id()).bind(&to.provider).bind(&to.provider_account_id).bind(&target.version).bind(&target.digest).bind(target.auth_generation).bind(&target.behavior).bind(&target.preferences).bind(&target.binding).bind(&native).execute(&mut **tx).await?;
             sql::query("INSERT INTO session_agent_segments(session_id,start_seq,agent_no) VALUES ($1,$2,$3)").bind(key.session_id()).bind(seq).bind(i32::try_from(to.agent_no)?).execute(&mut **tx).await?;
-            let payload=serde_json::json!({"kind":"update","update":{"sessionUpdate":crate::context_rollover::AGENT_SWITCH_UPDATE,"at":stamp,"before":seq,"fromAgent":from.agent_no,"toAgent":to.agent_no,"provider":to.provider,"providerAccountId":to.provider_account_id,"resumesNative":target.native.is_some()}});
+            let payload=serde_json::json!({"kind":"update","update":{"sessionUpdate":crate::context_rollover::AGENT_SWITCH_UPDATE,"at":stamp,"before":seq,"fromAgent":from.agent_no,"toAgent":to.agent_no,"provider":to.provider,"providerAccountId":to.provider_account_id,"resumesNative":native.is_some()}});
             sql::query(concat!("INSERT INTO events(session_id,seq,", $event_stamp, ",payload) VALUES ($1,$2,", $event_time,", $4)")).bind(key.session_id()).bind(seq).bind(stamp).bind(payload).execute(&mut **tx).await?;
             sql::query("UPDATE session_agent_advances SET phase='committed',updated_at_ms=$3 WHERE session_id=$1 AND operation_id=$2").bind(key.session_id()).bind(op).bind(stamp).execute(&mut **tx).await?;
             Ok(())

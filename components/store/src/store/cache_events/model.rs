@@ -6,6 +6,7 @@ pub const UPDATE: &str = "cowboy_cache_request_observed";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Binding {
     pub session: String,
+    pub agent_no: i32,
     pub owner: String,
     pub provider: String,
     pub account: String,
@@ -27,6 +28,7 @@ impl Binding {
         }
         Some(Self {
             session: meta.id,
+            agent_no: i32::try_from(meta.active_agent_no).ok()?,
             owner: meta.owner_user_id?,
             provider: meta.provider,
             account: meta.provider_account_id.as_str().to_owned(),

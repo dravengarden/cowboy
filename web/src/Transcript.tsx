@@ -1,4 +1,3 @@
-import { BackgroundWorkOverlay } from "./BackgroundTasksBar";
 // Paged transcript. One row per canonical `RenderItem`; every row remains in
 // normal layout so native scroll anchoring can track streamed markdown / code
 // blocks / images as they grow.
@@ -39,7 +38,7 @@ import { useInitialTranscriptSkeleton } from "./transcript/useInitialTranscriptS
 import { retrySessionHydration } from "./transcript/useTranscriptStoreActions";
 import { TranscriptContent } from "./transcript/TranscriptContent";
 import { TranscriptScaleContext, useTranscriptScaleContext } from "./transcript/TranscriptMarkdown";
-import { BackgroundWorkDock } from "./transcript/DelegationWaitLine";
+import { DelegationWaitLine } from "./transcript/DelegationWaitLine";
 import { VIEWPORT_BACKFILL_PAGE_LIMIT } from "./transcript/TranscriptTailIndicators";
 import {
   type DesktopMessageJumpRequest,
@@ -169,14 +168,12 @@ function TranscriptFrame({
   desktopNavigation,
   topInset,
   viewportOverlay,
-  backgroundWork,
   footer,
   children,
 }: {
   desktopNavigation: boolean;
   topInset?: string | undefined;
   viewportOverlay?: React.ReactNode;
-  backgroundWork: { sessionId: string; tasks: React.ComponentProps<typeof BackgroundWorkOverlay>["tasks"]; activity: number };
   footer: React.ReactNode;
   children: React.ReactNode;
 }) {
@@ -214,7 +211,7 @@ function TranscriptFrame({
       {footer}
     </Box>
   );
-  return desktopNavigation && viewportOverlay ? <BackgroundWorkOverlay {...backgroundWork}>{frame}</BackgroundWorkOverlay> : frame;
+  return frame;
 }
 
 // Callers key the Transcript by session/page to scope scroll ownership.
@@ -379,7 +376,6 @@ export function Transcript({
       desktopNavigation={desktopNavigation}
       topInset={topInset}
       viewportOverlay={viewportOverlay}
-      backgroundWork={{ sessionId, tasks: pres.background.tasks, activity: pres.background.backgroundActivity }}
       footer={
         statusBar &&
         emptyPresentation?.kind !== "blocked" &&
@@ -406,7 +402,7 @@ export function Transcript({
           tabIndex={0}
           sx={transcriptReaderSx({ clearPhase, desktopNavigation, padding, topInset, bottomInset, lineHeight })}
         >
-          <BackgroundWorkDock sessionId={sessionId} background={pres.background} desktop={desktopNavigation} />
+          <DelegationWaitLine sessionId={sessionId} />
           <TranscriptScaleContext.Provider value={scaleContext}>
             <TranscriptContent
               forkEligible={sessionForkEligible}

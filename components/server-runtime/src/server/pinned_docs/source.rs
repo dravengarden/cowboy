@@ -6,6 +6,104 @@ use crate::store::draft_documents::DraftKind;
 use spec_review::model::{FileResponse, change_dir, change_id, valid_change_id};
 use spec_review::read::clean_path;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum SourceKindInput {
+    VascoSpec,
+    WorkspaceFile,
+    SessionMessage,
+    DraftRef,
+    Resource,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SourceInput {
+    pub kind: SourceKindInput,
+    pub path: Option<String>,
+    pub uri: Option<String>,
+    pub change_id: Option<String>,
+    pub message_id: Option<String>,
+    pub draft_id: Option<String>,
+    pub revision_label: Option<String>,
+}
+
+impl SourceInput {
+    pub fn validate_shape(&self, agent: bool) -> Result<()> {
+        if self.kind == SourceKindInput::Resource {
+            if self.uri.is_none()
+                || self.path.is_some()
+                || self.change_id.is_some()
+                || self.message_id.is_some()
+                || self.draft_id.is_some()
+            {
+                return Err(Failure::invalid(
+                    "Supply only uri (and optional revision_label) for kind=resource",
+                ));
+            }
+            return check_label(
+                self.revision_label.as_deref(),
+                128,
+                "revision_label must be short single-line text",
+            );
+        }
+        if self.uri.is_some() {
+            return Err(Failure::invalid(
+                "Supply only the source fields for the selected kind",
+            ));
+        }
+        let kind = match self.kind {
+            SourceKindInput::VascoSpec => PinnedDocSourceKind::VascoSpec,
+            SourceKindInput::WorkspaceFile => PinnedDocSourceKind::WorkspaceFile,
+            SourceKindInput::SessionMessage => PinnedDocSourceKind::SessionMessage,
+            SourceKindInput::DraftRef => PinnedDocSourceKind::DraftRef,
+            SourceKindInput::Resource => unreachable!(),
+        };
+        Source {
+            kind,
+            path: self.path.clone(),
+            change_id: self.change_id.clone(),
+            message_id: self.message_id.clone(),
+            draft_id: self.draft_id.clone(),
+            revision_label: self.revision_label.clone(),
+        }
+        .validate(agent)
+    }
+
+    pub async fn resolve(self, agent: bool) -> Result<Source> {
+        self.validate_shape(agent)?;
+        if self.kind == SourceKindInput::Resource {
+            let uri = self.uri.as_deref().unwrap_or_default();
+            let resolved = super::resources::resolve_resource_uri(uri).await?;
+            let source = Source {
+                kind: resolved.kind,
+                path: Some(resolved.path),
+                change_id: resolved.change_id,
+                message_id: None,
+                draft_id: None,
+                revision_label: self.revision_label,
+            };
+            source.validate(agent)?;
+            return Ok(source);
+        }
+        let kind = match self.kind {
+            SourceKindInput::VascoSpec => PinnedDocSourceKind::VascoSpec,
+            SourceKindInput::WorkspaceFile => PinnedDocSourceKind::WorkspaceFile,
+            SourceKindInput::SessionMessage => PinnedDocSourceKind::SessionMessage,
+            SourceKindInput::DraftRef => PinnedDocSourceKind::DraftRef,
+            SourceKindInput::Resource => unreachable!(),
+        };
+        Ok(Source {
+            kind,
+            path: self.path,
+            change_id: self.change_id,
+            message_id: self.message_id,
+            draft_id: self.draft_id,
+            revision_label: self.revision_label,
+        })
+    }
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Source {
@@ -253,6 +351,7 @@ pub(super) fn input(
     presented_by: PinnedDocPresentedBy,
     title: Option<String>,
     summary: Option<String>,
+    request_feedback: bool,
 ) -> PinnedDocInput {
     let title_source = match (&title, presented_by) {
         (Some(_), PinnedDocPresentedBy::Human) => PinnedDocTitleSource::Human,
@@ -269,6 +368,7 @@ pub(super) fn input(
         workspace_path: source.path,
         message_id: source.message_id,
         draft_id: source.draft_id,
+        request_feedback,
         revision: live.revision.clone(),
     }
 }

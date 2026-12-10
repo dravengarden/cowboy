@@ -1,5 +1,9 @@
 use super::*;
 
+pub(super) async fn lines(state: &AppState, target: &str) -> (Option<String>, Option<String>) {
+    tokio::join!(line(state, target), reviews_line(state, target))
+}
+
 pub(super) async fn line(state: &AppState, target: &str) -> Option<String> {
     let subagents = subagent_count(&state.hub, state.store.as_ref(), target);
     let drafts = state.hub.pending_scheduled_drafts(target);
@@ -38,6 +42,46 @@ pub(super) async fn line(state: &AppState, target: &str) -> Option<String> {
         ),
         ("scheduled draft", drafts),
     ])
+}
+
+/// Pure DB-only summary of active agent-presented pins requesting human
+/// review/feedback on the target session. Never touches Machine worktrees or
+/// runs evaluators on the notice hot path.
+pub(in crate::server) async fn reviews_line(state: &AppState, target: &str) -> Option<String> {
+    let store = state.store.as_ref()?;
+    let owner = state
+        .hub
+        .session_info(target)
+        .and_then(|info| info.meta.owner_user_id)?;
+    let docs = store
+        .list_session_pending_feedback_docs(&owner, target)
+        .await
+        .ok()?;
+    if docs.is_empty() {
+        return None;
+    }
+    let items: Vec<String> = docs
+        .iter()
+        .take(4)
+        .map(|doc| {
+            let mut label = format!("{} ({})", doc.id, doc.title);
+            if let Some(digest) = &doc.spec_digest {
+                let short = &digest[..digest.len().min(19)];
+                label.push_str(&format!(" [{short}…]"));
+            }
+            label
+        })
+        .collect();
+    let suffix = if docs.len() > 4 {
+        format!(" (+{} more)", docs.len() - 4)
+    } else {
+        String::new()
+    };
+    Some(format!(
+        "Pending review docs awaiting human feedback: {}{}.",
+        items.join(", "),
+        suffix
+    ))
 }
 
 async fn subagent_count(hub: &Hub, store: Option<&Store>, target: &str) -> usize {

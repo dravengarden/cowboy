@@ -529,6 +529,7 @@ function ReviewDocument(props: DocReviewProps) {
           <ConfirmApproveSheet
             intent={c.quickApproval}
             session={c.target.approvalSession}
+            sourceSession={c.target.sourceSession}
             onCancel={c.cancelQuickApproval}
             onConfirm={() => void c.confirmQuickApproval()}
           />

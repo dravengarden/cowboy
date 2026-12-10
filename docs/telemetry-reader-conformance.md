@@ -27,7 +27,17 @@ The closed schema-one matrix requires `controller` and `machine`, each with
 These placeholders are not executable inputs. Resolve each real release and its
 provenance independently. A bootstrap release is accepted **only** in the cold
 Machine reader position; it remains forbidden as a component activation
-candidate. Duplicate paths are allowed when roles really share an artifact.
+candidate. The active and rollback Machine positions also accept the dedicated
+`cowboy-machine-writer-host-release` declaring schema-one deletion and incarnation
+writers (including older deletion-only writer releases). Cold and supplied
+reader roles cannot declare writers; unknown schemas remain invalid. Manifest
+acceptance records capability, not runtime admission. The writer-host native
+binary still requires its root-owned profile and reader floors for the exact
+Machine and dataset before startup. This non-root harness does not establish
+those authorities, so provenance acceptance alone does not establish successful
+writer-host startup in the disposable fixture.
+
+Duplicate paths are allowed when roles really share an artifact.
 Putting a candidate in all roles tests those bytes, not the host's configured
 recovery floor. No missing role, unsupported protocol or skipped reader passes.
 
@@ -70,7 +80,8 @@ expected evidence. No worker executable or session command is supplied.
 
 Both reads reopen the **same** disposable state. The Service row/document and
 checksum, and Machine binding-file bytes (including absence), must remain
-unchanged after every child exits. Timeout, unrelated startup errors, signal
+unchanged after every child exits. The initially absent committed Session deletion
+and incarnation journals must also remain absent. Timeout, unrelated startup errors, signal
 death, bad protocol, changed evidence and unsuccessful child-group cleanup fail
 closed. Corrupt cases must exit nonzero with the specific journal error; an
 unrelated failure is not acceptance.

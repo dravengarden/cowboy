@@ -1,4 +1,4 @@
-import type { SessionPinnedDoc } from "../../api/pinnedDocsApi";
+import type { DelegatedChildReviews, SessionPinnedDoc } from "../../api/pinnedDocsApi";
 import { pinnedDocKey } from "../../pinnedDocs/model";
 import type { ReviewPick } from "../../pinnedDocs/usePinnedDocSwitcher";
 import { isManagedChild } from "../../managedCalls";
@@ -185,6 +185,7 @@ export function desktopPaletteItems({
   visits,
   sidebarDocs = [],
   activeDocs = [],
+  delegatedChildren = [],
   preferredDocId,
   activeSpec,
   parents,
@@ -199,6 +200,7 @@ export function desktopPaletteItems({
   visits: readonly DesktopVisit[];
   sidebarDocs?: readonly SessionPinnedDoc[];
   activeDocs?: readonly SessionPinnedDoc[];
+  delegatedChildren?: readonly DelegatedChildReviews[];
   preferredDocId?: string | undefined;
   activeSpec?: { sessionId: string; changeId: string; path?: string; title: string } | undefined;
   parents?: ReadonlyMap<string, string>;
@@ -238,6 +240,24 @@ export function desktopPaletteItems({
       category: "Pinned review",
       lastUsedAt: doc.updated_at_ms,
     });
+  }
+  for (const child of delegatedChildren) {
+    const repo = child.workspace_name ?? child.title ?? child.session_id;
+    for (const doc of child.docs) {
+      if (!doc.session_id || doc.status !== "active" || doc.trashed_at_ms != null) continue;
+      items.push({
+        ...pinnedDocumentFields(doc, folders),
+        kind: "review",
+        pick: { sessionId: doc.session_id, docId: doc.id },
+        priority: doc.request_feedback ? 1.5 : 1,
+        available: true,
+        id: `delegated-review:${child.session_id}:${doc.id}`,
+        title: doc.title,
+        subtitle: `${repo} · ${child.delegation_task_id ?? child.session_id}${doc.request_feedback ? " · Needs review" : ""}`,
+        category: "Delegated",
+        lastUsedAt: doc.updated_at_ms,
+      });
+    }
   }
   for (const doc of sidebarDocs) {
     const key = pinnedDocKey(doc.id);

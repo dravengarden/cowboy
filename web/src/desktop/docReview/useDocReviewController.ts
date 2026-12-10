@@ -91,6 +91,13 @@ export function useDocReviewController(props: DocReviewProps) {
   const model = useAnnotations(props.sessionId ?? "unbound", props.docPath, blocks, props.docId);
   const target = useReviewTarget(props.sessionId, {
     ...(props.notesTargetSessionId ? { notesTargetSessionId: props.notesTargetSessionId } : {}),
+    ...(reviewed.approvalTargetSessionId !== undefined
+      ? { serverApprovalTargetId: reviewed.approvalTargetSessionId }
+      : {}),
+    ...(reviewed.approvalTargetReason !== undefined
+      ? { serverApprovalReason: reviewed.approvalTargetReason }
+      : {}),
+    ...(reviewed.delegated !== undefined ? { delegated: reviewed.delegated } : {}),
     ...(props.targetWritable !== undefined ? { targetWritable: props.targetWritable } : {}),
     detached: snapshot.status === "detached",
   });

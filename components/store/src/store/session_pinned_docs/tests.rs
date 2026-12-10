@@ -53,6 +53,7 @@ fn input() -> PinnedDocInput {
         workspace_path: Some("specs/changes/chg-abcdefgh/plan.md".into()),
         message_id: None,
         draft_id: None,
+        request_feedback: false,
         revision: PinnedDocRevision {
             revision_label: "Revision 1".into(),
             spec_digest: Some("digest-1".into()),
@@ -1084,6 +1085,56 @@ async fn promoted_survival_and_detached_demotion_contract(store: &Store) {
     assert!(read_doc(store, OWNER_A, &doc.id).await.promoted_to_sidebar);
 }
 
+async fn pending_feedback_docs_contract(store: &Store) {
+    let mut pending = input();
+    pending.request_feedback = true;
+    pending.title = "Needs feedback".into();
+    let doc_pending = store
+        .create_or_update_pinned_doc(OWNER_A, SESSION_A, None, &pending, "# pending", NOW)
+        .await
+        .unwrap();
+    assert!(doc_pending.request_feedback);
+
+    let mut informational = input();
+    informational.request_feedback = false;
+    informational.title = "FYI only".into();
+    let _doc_fyi = store
+        .create_or_update_pinned_doc(OWNER_A, SESSION_A, None, &informational, "# fyi", NOW + 1)
+        .await
+        .unwrap();
+
+    let mut human = input();
+    human.presented_by = PinnedDocPresentedBy::Human;
+    human.request_feedback = true;
+    human.title = "Human pin".into();
+    let _doc_human = store
+        .create_or_update_pinned_doc(OWNER_A, SESSION_A, None, &human, "# human", NOW + 2)
+        .await
+        .unwrap();
+
+    let listed = store
+        .list_session_pending_feedback_docs(OWNER_A, SESSION_A)
+        .await
+        .unwrap();
+    assert_eq!(listed, vec![doc_pending.clone()]);
+    assert!(
+        store
+            .list_session_pending_feedback_docs(OWNER_B, SESSION_A)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    unpin(store, OWNER_A, &doc_pending.id, NOW + 3).await;
+    assert!(
+        store
+            .list_session_pending_feedback_docs(OWNER_A, SESSION_A)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
 parity_tests!(
     atomic_gc_contract,
     sqlite_pinned_docs_atomic_gc,
@@ -1094,6 +1145,22 @@ parity_tests!(
     sqlite_pinned_docs_promoted_survival_and_detached_demotion,
     postgres_pinned_docs_promoted_survival_and_detached_demotion
 );
+#[tokio::test]
+async fn sqlite_pinned_docs_pending_feedback() {
+    let root = tempfile::tempdir().unwrap();
+    let url = format!("sqlite://{}", root.path().join("docs.sqlite3").display());
+    let store = fixture(&url, root.path()).await;
+    pending_feedback_docs_contract(&store).await;
+}
+
+#[tokio::test]
+#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
+async fn postgres_pinned_docs_pending_feedback() {
+    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated database URL");
+    let root = tempfile::tempdir().unwrap();
+    let store = fixture(&url, root.path()).await;
+    pending_feedback_docs_contract(&store).await;
+}
 
 #[tokio::test]
 #[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]

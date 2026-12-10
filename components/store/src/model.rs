@@ -252,6 +252,12 @@ pub struct SessionMeta {
         skip_serializing_if = "is_legacy_agent_no"
     )]
     pub active_agent_no: u32,
+    /// Durable number of session agents, including retired agents.
+    #[serde(
+        default = "legacy_agent_no",
+        skip_serializing_if = "is_legacy_agent_no"
+    )]
+    pub agent_count: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub awaiting: Option<SessionAwaiting>,
     #[serde(default, skip_serializing_if = "SessionAttention::is_empty")]

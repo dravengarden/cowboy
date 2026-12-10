@@ -48,6 +48,30 @@ impl Evidence {
     }
 }
 
+/// Immutable stop identity must match; the only permitted strengthening is a
+/// scoped tree-exit observation. A rollback writer may have either copy.
+fn strongest_evidence(a: &Evidence, b: &Evidence) -> Result<Evidence> {
+    let mut same = a.clone();
+    same.tree_exit.clone_from(&b.tree_exit);
+    anyhow::ensure!(&same == b, "stop_evidence_conflict");
+    match (&a.tree_exit, &b.tree_exit) {
+        (Some(a_tree), Some(b_tree)) => {
+            anyhow::ensure!(a_tree == b_tree, "stop_evidence_conflict");
+            a.require_tree_exit()?;
+            Ok(a.clone())
+        }
+        (Some(_), None) => {
+            a.require_tree_exit()?;
+            Ok(a.clone())
+        }
+        (None, Some(_)) => {
+            b.require_tree_exit()?;
+            Ok(b.clone())
+        }
+        (None, None) => Ok(a.clone()),
+    }
+}
+
 impl Store {
     /// Queue an idempotent stop while account and enrollment admission is
     /// locked. The callback must check the live runtime and must not await or
@@ -188,33 +212,37 @@ impl Store {
             anyhow::ensure!(locked.rows_affected() == 1, "account_unavailable");
             let agent_old: Option<String> = sql::query_scalar("SELECT value FROM provider_account_agent_stops WHERE owner_user_id=$1 AND operation_id=$2 AND session_id=$3 AND agent_no=1")
                 .bind(owner).bind(operation).bind(&evidence.session_id).fetch_optional(&mut *tx).await?;
-            let old:Option<Evidence>=if let Some(value)=agent_old {
+            let agent_old: Option<Evidence> = agent_old.map(|value| -> Result<_> {
                 match serde_json::from_str::<super::agent_stops::AgentStop>(&value)? {
-                    super::agent_stops::AgentStop::Current {evidence}=>Some(evidence),
+                    super::agent_stops::AgentStop::Current {evidence}=>Ok(evidence),
                     super::agent_stops::AgentStop::Retired {..}=>anyhow::bail!("retired_agent_stop_forbidden"),
                 }
-            } else {
-                let value: Option<String> = sql::query_scalar("SELECT value FROM provider_account_stops WHERE owner_user_id=$1 AND operation_id=$2 AND session_id=$3")
-                    .bind(owner).bind(operation).bind(&evidence.session_id).fetch_optional(&mut *tx).await?;
-                value.map(|value|serde_json::from_str(&value)).transpose()?
+            }).transpose()?;
+            let legacy_old: Option<String> = sql::query_scalar("SELECT value FROM provider_account_stops WHERE owner_user_id=$1 AND operation_id=$2 AND session_id=$3")
+                .bind(owner).bind(operation).bind(&evidence.session_id).fetch_optional(&mut *tx).await?;
+            let legacy_old: Option<Evidence> = legacy_old.map(|value|serde_json::from_str(&value)).transpose()?;
+            let old = match (&agent_old, &legacy_old) {
+                (Some(agent), Some(legacy)) => Some(strongest_evidence(agent, legacy)?),
+                (Some(old), None) | (None, Some(old)) => Some(old.clone()),
+                (None, None) => None,
             };
-            if let Some(old) = old {
-                if &old == evidence { return Ok(old); }
-                let mut upgraded = old.clone();
-                upgraded.tree_exit.clone_from(&evidence.tree_exit);
-                anyhow::ensure!(old.tree_exit.is_none() && evidence.tree_exit.is_some()
-                    && &upgraded == evidence, "stop_evidence_conflict");
-                // A first tree observation is a fresh admission below, never
-                // a historical replay that can skip enrollment/connection checks.
+            let (evidence, historical) = if let Some(old) = old {
+                let strongest = strongest_evidence(&old, evidence)?;
+                // Existing durable proof may be replayed and mirrored without
+                // requiring the historical transport to remain connected.
+                let historical = strongest == old;
+                (strongest, historical)
             } else {
                 anyhow::ensure!(evidence.tree_exit.is_none(), "session_stop_unconfirmed");
-            }
+                (evidence.clone(), false)
+            };
             let value: String = sql::query_scalar("SELECT result FROM provider_account_operations WHERE owner_user_id=$1 AND operation_id=$2")
                 .bind(owner).bind(operation).fetch_one(&mut *tx).await?;
             let receipt: Receipt = serde_json::from_str(&value)?;
             anyhow::ensure!(receipt.account_id == evidence.account_id && receipt.revocation.as_ref().is_some_and(|plan|
                 plan.sessions.iter().any(|target| target.agent_nos.contains(&1) && target.session_id == evidence.session_id
                     && target.machine_id.as_ref() == Some(&evidence.machine_id))), "stop_scope_mismatch");
+            if !historical {
             let value: String = sql::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
                 .bind(owner).fetch_one(&mut *tx).await?;
             let registry: Registry = serde_json::from_str(&value)?;
@@ -231,6 +259,7 @@ impl Store {
             let any_agent: bool = sql::query_scalar("SELECT EXISTS(SELECT 1 FROM session_agents WHERE session_id=$1)").bind(&evidence.session_id).fetch_one(&mut *tx).await?;
             let legacy_only=receipt.revocation.as_ref().is_some_and(|plan|plan.sessions.iter().any(|target|target.session_id==evidence.session_id&&target.agent_nos==[1]));
             anyhow::ensure!(active==Some(1) || !any_agent && legacy_only, "stop_requires_current_agent_protocol_73");
+            }
             let value=serde_json::to_string(&super::agent_stops::AgentStop::Current {evidence:evidence.clone()})?;
             sql::query("INSERT INTO provider_account_agent_stops(owner_user_id,operation_id,session_id,agent_no,value) VALUES ($1,$2,$3,1,$4) ON CONFLICT (owner_user_id,operation_id,session_id,agent_no) DO UPDATE SET value=excluded.value")
                 .bind(owner).bind(operation).bind(&evidence.session_id).bind(value).execute(&mut *tx).await?;
@@ -239,7 +268,7 @@ impl Store {
                 .bind(owner).bind(operation).bind(&evidence.session_id).fetch_all(&mut *tx).await?;
             if target.agent_nos.iter().all(|number|i32::try_from(*number).is_ok_and(|number|captured.contains(&number))) {
                 sql::query("INSERT INTO provider_account_stops (owner_user_id,operation_id,session_id,value) VALUES ($1,$2,$3,$4) ON CONFLICT (owner_user_id,operation_id,session_id) DO UPDATE SET value=excluded.value")
-                    .bind(owner).bind(operation).bind(&evidence.session_id).bind(serde_json::to_string(evidence)?).execute(&mut *tx).await?;
+                    .bind(owner).bind(operation).bind(&evidence.session_id).bind(serde_json::to_string(&evidence)?).execute(&mut *tx).await?;
             }
             sql::commit(tx).await?;
             evidence.clone()

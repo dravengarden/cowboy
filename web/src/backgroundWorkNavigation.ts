@@ -1,37 +1,24 @@
-import { createContext } from "react";
-import type { backgroundCounts } from "./backgroundWorkModel";
-
-/** The transcript supplies its own projection to its floating controls. */
-export const BackgroundWorkCountsContext = createContext<ReturnType<
-  typeof backgroundCounts
-> | null>(null);
-
-/** Both nodes live under one TranscriptFrame; visibility is independent per reader. */
-export const BackgroundWorkVisibleContext = createContext(false);
-export const BackgroundWorkVisibilityReporter = createContext<((visible: boolean) => void) | null>(
-  null,
-);
-
+import { openBackgroundTask } from "./backgroundTaskInspectorState";
 export function revealBackgroundWork(
   sessionId?: string | null,
   scope: ParentNode = document,
 ): boolean {
   const selector = sessionId
     ? `[data-background-tasks-bar="${CSS.escape(sessionId)}"]`
-    : "[data-background-work-dock]";
-  const dock = scope.querySelector<HTMLElement>(selector);
-  if (!dock) return false;
-  dock.querySelector<HTMLElement>('[aria-label="Expand background work"]')?.click();
-  requestAnimationFrame(() => {
-    dock.scrollIntoView({ block: "end" });
-    const row =
-      dock.querySelector<HTMLElement>('[data-work-status="needs_you"]') ??
-      dock.querySelector<HTMLElement>('[data-work-status="running"]') ??
-      dock.querySelector<HTMLElement>("[data-background-work-row], [data-background-dock-summary]");
-    if (row) {
-      row.focus({ preventScroll: true });
-      row.scrollIntoView({ block: "nearest", inline: "nearest" });
-    } else dock.querySelector<HTMLElement>("button:not(:disabled)")?.focus({ preventScroll: true });
-  });
+    : "[data-background-line]";
+  const visible = (root: ParentNode) =>
+    [...root.querySelectorAll<HTMLElement>(selector)].find((el) => el.getClientRects().length > 0);
+  const line = visible(scope) ?? visible(document);
+  if (!line || line.contains(document.activeElement) || !line.getClientRects().length) return false;
+  line.querySelector<HTMLElement>("[data-background-line-chip]")?.focus({ preventScroll: true });
   return true;
+}
+
+export const OPEN_BACKGROUND_LINE_AGENTS = "cowboy:open-background-line-agents";
+
+export function openBackgroundLineAgents(sessionId: string): void {
+  const fallback = globalThis.dispatchEvent(
+    new CustomEvent(OPEN_BACKGROUND_LINE_AGENTS, { cancelable: true, detail: { sessionId } }),
+  );
+  if (fallback) openBackgroundTask(sessionId, null, "bar");
 }

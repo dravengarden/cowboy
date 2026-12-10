@@ -7,6 +7,7 @@ use super::*;
 #[derive(sqlx::FromRow)]
 struct SqliteSessionRow {
     active_agent_no: i32,
+    agent_count: i64,
     id: String,
     created_at_ms: i64,
     provider: String,
@@ -49,6 +50,7 @@ impl SqliteSessionRow {
             crate::store::session_metadata::decode_last_usage(self.last_usage, &self.id);
         SessionMeta {
             active_agent_no: u32::try_from(self.active_agent_no).unwrap_or(1),
+            agent_count: u32::try_from(self.agent_count).unwrap_or(1).max(1),
             continued_from: None,
             handoff_resumed: false,
             forked_from: None,
@@ -140,7 +142,7 @@ const RESTORE_EVENT_COUNTS: &str = "SELECT session_id, count(*), min(seq), max(s
 impl SqliteStorage {
     pub(in crate::store) async fn load_restore_index(&self) -> Result<Vec<RestoreIndexRow>> {
         let session_rows: Vec<SqliteSessionRow> = sql::query_as(&format!(
-            "SELECT id, CAST(COALESCE((SELECT agent_no FROM session_agents WHERE session_id=sessions.id AND state='active'),1) AS INTEGER) AS active_agent_no, created_at_ms, provider, provider_version, provider_generation_digest, \
+            "SELECT id, CAST(COALESCE((SELECT agent_no FROM session_agents WHERE session_id=sessions.id AND state='active'),1) AS INTEGER) AS active_agent_no, (SELECT COUNT(*) FROM session_agents WHERE session_id=sessions.id) AS agent_count, created_at_ms, provider, provider_version, provider_generation_digest, \
              provider_account_id, provider_auth_generation, provider_behavior, machine_id, workspace_id, workspace_name, workspace_source_path, \
              execution_binding, cwd, title, origin, status, agent_session_id, \
              system, next_seq, queue, drafts, \

@@ -2,7 +2,7 @@
 //! independently of the optional Controller-owned transcript card. No widget
 //! document, widget ID or provider-supplied event can confer this authority.
 
-use super::source::{Source, check_label};
+use super::source::{SourceInput, check_label};
 use super::*;
 use crate::core::{ClearEpoch, Event};
 use crate::store::{NullableFieldUpdate, agent_api_operations::Admission};
@@ -11,7 +11,7 @@ use std::time::Duration;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Present {
-    source: Source,
+    source: SourceInput,
     title: Option<String>,
     summary: Option<String>,
     #[serde(default)]
@@ -21,7 +21,7 @@ struct Present {
 
 impl Present {
     fn validate(&self) -> Result<()> {
-        self.source.validate(true)?;
+        self.source.validate_shape(true)?;
         check_label(
             self.title.as_deref(),
             256,
@@ -149,7 +149,8 @@ async fn perform(
         None => None,
     };
     let current = session_for_pin(state, owner, &meta.id)?;
-    let (source, live) = source::capture(state, &current, request.source).await?;
+    let resolved_source = request.source.resolve(true).await?;
+    let (source, live) = source::capture(state, &current, resolved_source).await?;
     if existing.as_ref().is_some_and(|doc| {
         doc.closed_commit_sha.is_some()
             && (source.kind != doc.source_kind || source.change_id != doc.change_id)
@@ -167,6 +168,7 @@ async fn perform(
         PinnedDocPresentedBy::Agent,
         request.title,
         request.summary,
+        request.request_feedback,
     );
     let spec_state = live
         .spec

@@ -1,8 +1,9 @@
-import type {
-  PinnedDocDetail,
-  PinnedDocState,
-  SessionPinnedDoc,
-  SessionPinnedDocs,
+import {
+  isKnownPinnedSourceKind,
+  type PinnedDocDetail,
+  type PinnedDocState,
+  type SessionPinnedDoc,
+  type SessionPinnedDocs,
 } from "../api/pinnedDocsApi";
 import type { SessionFoldersValue } from "../sessionFolders";
 import type { ReviewSnapshot } from "../desktop/docReview/reviewSnapshot";
@@ -61,13 +62,16 @@ export const DOC_STATE_LABELS: Record<PinnedDocState, string> = {
 };
 
 export function reviewSnapshotOf(detail: PinnedDocDetail): ReviewSnapshot {
-  const { doc, provenance } = detail;
+  const { doc, provenance, review_projection: proj } = detail;
+  const canonicalDigest = proj?.verification.canonical_digest ?? detail.spec?.digest ?? undefined;
+  const approvalAction = proj?.approval_action ?? detail.spec?.approval_action ?? undefined;
+  const unknownSourceKind = !isKnownPinnedSourceKind(doc.source_kind);
   return {
     kind: doc.source_kind,
     docId: doc.id,
     title: doc.title,
     text: detail.text,
-    revision: detail.spec?.digest ?? doc.spec_digest ?? doc.snapshot_sha,
+    revision: canonicalDigest ?? doc.spec_digest ?? doc.snapshot_sha,
     revisionLabel: doc.revision_label,
     status: detail.state,
     snapshotSha: doc.snapshot_sha,
@@ -76,12 +80,24 @@ export function reviewSnapshotOf(detail: PinnedDocDetail): ReviewSnapshot {
     ...(detail.spec ? { spec: detail.spec } : {}),
     ...(detail.closed_in ? { closedIn: detail.closed_in } : {}),
     livingSpecTargets: detail.living_spec_targets,
-    ...(provenance.machine_id || provenance.branch || provenance.head_sha
+    ...(proj?.lifecycle ? { lifecycle: proj.lifecycle } : {}),
+    ...(canonicalDigest ? { canonicalDigest } : {}),
+    ...(approvalAction ? { approvalAction } : {}),
+    ...(proj ? { approvalTargetSessionId: proj.approval_target_session_id } : {}),
+    ...(proj?.approval_target_reason !== undefined
+      ? { approvalTargetReason: proj.approval_target_reason }
+      : {}),
+    ...(proj ? { delegated: proj.delegated } : {}),
+    ...(proj?.delegation_task_id !== undefined ? { delegationTaskId: proj.delegation_task_id } : {}),
+    ...(unknownSourceKind ? { unknownSourceKind: true } : {}),
+    ...(provenance.machine_id || provenance.branch || provenance.head_sha || proj?.resource.provenance
       ? {
           provenance: {
-            machine: provenance.machine_id ?? "Unknown machine",
-            branch: provenance.branch ?? "Unknown branch",
-            sha: provenance.head_sha ?? "Unknown commit",
+            machine: provenance.machine_id ?? proj?.resource.provenance.machine_id ?? "Unknown machine",
+            branch: provenance.branch ?? proj?.resource.provenance.branch ?? "Unknown branch",
+            sha: provenance.head_sha ?? proj?.resource.provenance.head_sha ?? "Unknown commit",
+            ...(proj?.resource.provenance.repo ? { repo: proj.resource.provenance.repo } : {}),
+            ...(proj?.resource.provenance.label ? { label: proj.resource.provenance.label } : {}),
           },
         }
       : {}),
