@@ -71,9 +71,11 @@ two different choices into an ambiguous label. Always retain the full raw
 model ID in the tooltip, and keep the exact ID in the configuration and
 selection model.
 
-The Background line sits directly above the Prompt, aligned to its reading
-column, without a card or border. It disappears when there is no attention,
-running work or finish in the last ten minutes. Each content-sized chip is
+The Background line is the final item inside the scrollable transcript,
+left-aligned with its reading content, without a card or border. Its intrinsic height
+is committed once inside the transcript, with a paint-only entrance; following
+the bottom never moves the Prompt or interpolates layout height.
+It disappears when there is no attention, running work or finish in the last ten minutes. Each content-sized chip is
 ordered by priority: oldest Needs-you first (warning tint, bold title and
 reason), then running agents/delegates before calls, longest running first,
 then the most recent finish, then muted completed/failed/acknowledged totals.

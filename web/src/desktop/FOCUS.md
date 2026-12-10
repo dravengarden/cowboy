@@ -1202,7 +1202,7 @@ session state, not a global top-bar action. While Conversation is focused:
   stopped opens that row's Stop confirmation (`Mod+Enter` stops it, `Esc`
   keeps it running). The row draws the key on its Stop button only while it
   holds focus; with no task row selected the key does nothing.
-- The Background line above Prompt owns its own item motions (see Background line below).
+- The Background line at the transcript tail owns its own item motions (see Background line below).
 
 Transcript tool rows use the compact argument lane in
 [`docs/design-system-spec.md`](../../../docs/design-system-spec.md):
@@ -1938,7 +1938,7 @@ Command Palette.
 
 ### Background line
 
-The compact line above Prompt wraps to three Desktop / two Mobile rows.
+The compact line at the end of the scrollable transcript wraps to three Desktop / two Mobile rows.
 Needs-you (oldest first), running (agents before calls, longest first), recent
 finish (ten minutes) and tally are separate chips. A trailing +N names hidden
 kinds, including running. When idle the line consumes no space.

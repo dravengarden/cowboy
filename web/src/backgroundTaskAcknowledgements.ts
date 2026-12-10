@@ -23,7 +23,7 @@ export function failureRequiresHuman(task: Pick<TaskSummary, "call" | "unified">
   const notice = task.call?.notice_delivery;
   return (
     !!notice &&
-    !["accepted", "consumed"].includes(notice.state) &&
+    notice.state === "unknown" &&
     ["parent_unavailable", "turn_not_completed"].includes(notice.reason ?? "")
   );
 }

@@ -10,6 +10,7 @@ export function revealBackgroundWork(
     [...root.querySelectorAll<HTMLElement>(selector)].find((el) => el.getClientRects().length > 0);
   const line = visible(scope) ?? visible(document);
   if (!line || line.contains(document.activeElement) || !line.getClientRects().length) return false;
+  line.scrollIntoView({ block: "nearest", inline: "nearest" });
   line.querySelector<HTMLElement>("[data-background-line-chip]")?.focus({ preventScroll: true });
   return true;
 }
