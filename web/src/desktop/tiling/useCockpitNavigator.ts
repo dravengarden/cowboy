@@ -7,15 +7,17 @@ import { liveDrafts } from "../../trashModel";
 import { NO_COLLAPSED_FOLDERS } from "../../SessionList";
 import { sessionsRailGroups } from "../sessionsRailGroups";
 import type { NavigatorCreateKind } from "../sidebar/DesktopCreateMenu";
+import { useStageFleetSnapshot } from "./stageFleet";
 import { useDesktopStage } from "./stageContext";
 
 export function useCockpitNavigator(onNew: () => void) {
   const stage = useDesktopStage();
   const { railFolders, railTrashFolders, workspaceOrder } = useAppRailFolderSlice();
   const pinnedDocs = usePinnedDocLibrary();
+  const fleet = useStageFleetSnapshot(stage.fleet, stage.geometry.railW !== 0);
   const groups = useMemo(() => {
     if (stage.geometry.railW === 0) return [];
-    const sessions = displayedSessionOrder([...stage.sessions.values()]);
+    const sessions = displayedSessionOrder([...fleet.values()]);
     const rows = buildSessionTree(
       sessions,
       railFolders,
@@ -28,7 +30,7 @@ export function useCockpitNavigator(onNew: () => void) {
     return sessionsRailGroups(rows, stage.rootKey);
   }, [
     stage.geometry.railW,
-    stage.sessions,
+    fleet,
     stage.drafts,
     stage.rootKey,
     railFolders,

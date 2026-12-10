@@ -90,11 +90,11 @@ test("new session navigation precedes Machine preparation completion", () => {
   assertEquals(composerSource.includes("if (preparing) return false;"), false);
   assertEquals(composerSource.includes("if (preparing) return;"), false);
   const opener = appSource.slice(
-    appSource.indexOf("const openNewSession = (): void => {"),
+    appSource.indexOf("const openNewSession = useCallback((): void => {"),
     appSource.indexOf("const [pendingCreatedSession"),
   );
   assertEquals(opener.includes("if (mobile) claimKeyboard();"), true);
-  assertEquals(appSource.includes("const openNewSession = (): void => {"), true);
+  assertEquals(appSource.includes("const openNewSession = useCallback((): void => {"), true);
   assertEquals(
     /titleRef\.current\?\.focus\(\{ preventScroll: true \}\);\s*titleRef\.current\?\.select\(\);\s*\}, 120\);/u.test(
       appSource,

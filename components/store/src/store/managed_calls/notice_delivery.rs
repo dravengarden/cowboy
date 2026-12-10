@@ -784,7 +784,7 @@ macro_rules! notice_impl {
                 command_id: &str,
                 now_ms: i64,
             ) -> Result<LegacyAdoptionOutcome> {
-                let mut tx = sql::begin_with(&self.pool, $begin_immediate).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin_immediate, "notice_delivery::adopt_legacy_call_notice_atomic").await?;
                 if $is_pg {
                     sql::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
                         .bind(format!("call-notice-adopt:{parent}"))
@@ -881,7 +881,7 @@ macro_rules! notice_impl {
                 command_id: &str,
                 now_ms: i64,
             ) -> Result<DispatchClaim> {
-                let mut tx = sql::begin_with(&self.pool, $begin_immediate).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin_immediate, "notice_delivery::begin_call_notice_dispatch").await?;
                 // Lock the exact notice row BEFORE deciding whether to claim,
                 // idempotently reuse the same `command_id`, or drop (Round 3 #11).
                 // On PostgreSQL `FOR UPDATE` blocks behind any concurrent
@@ -1078,7 +1078,7 @@ macro_rules! notice_impl {
                 if NoticeKind::from_cmid(completion_id) == Some(NoticeKind::Swarm)
                     && reason == "turn_completed"
                 {
-                    let mut tx = sql::begin_with(&self.pool, $begin_immediate).await?;
+                    let mut tx = sql::labeled_begin(&self.pool, $begin_immediate, "notice_delivery::mark_call_notice_consumed").await?;
                     let sql = format!(
                         "UPDATE {table} \
                          SET state = 'consumed', echo_seq = COALESCE(echo_seq, $3), \
@@ -1328,7 +1328,7 @@ macro_rules! notice_impl {
                 let mut drafts_json = serde_json::to_value(drafts).context("serialize drafts")?;
                 crate::store::strip_nul(&mut queue_json);
                 crate::store::strip_nul(&mut drafts_json);
-                let mut tx = sql::begin_with(&self.pool, $begin_immediate).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin_immediate, "notice_delivery::update_pending_with_notice_ops").await?;
                 let mut released_any = false;
                 for release in released_claims {
                     let table = notice_table(&release.completion_id);

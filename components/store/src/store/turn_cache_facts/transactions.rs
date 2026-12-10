@@ -10,7 +10,7 @@ pub(super) async fn begin_write_tx_pg(
 pub(super) async fn begin_write_tx_sqlite(
     pool: &sqlx::SqlitePool,
 ) -> Result<sqlx::Transaction<'_, sqlx::Sqlite>> {
-    sql::begin_with(pool, "BEGIN IMMEDIATE")
+    sql::immediate(pool, "transactions::begin_write_tx_sqlite")
         .await
         .context("begin SQLite immediate write tx")
 }

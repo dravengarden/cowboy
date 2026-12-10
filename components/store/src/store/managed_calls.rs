@@ -370,7 +370,7 @@ macro_rules! implementation {
                     .labels
                     .get(crate::managed_calls::review::NOTIFY)
                     .is_some_and(|value| value == "parent");
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "managed_calls::admit_managed_call").await?;
                 let state: Option<Option<i64>> = sql::query_scalar(concat!(
                     "SELECT trashed_at_ms FROM sessions WHERE id = $1", $for_share,
                 )).bind(&record.placement.parent_session_id).fetch_optional(&mut *tx).await?;

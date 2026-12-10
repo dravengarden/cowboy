@@ -2,6 +2,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { openFixturePage } from "./cdp-fixture";
+import { reactHookScript } from "./desktop-perf-react-hook";
 
 const [endpoint, out, theme] = process.argv.slice(2);
 if (!endpoint || !out || !["light", "dark"].includes(theme ?? ""))
@@ -13,6 +14,7 @@ const page = await openFixturePage(
   () => `<!doctype html><script>
 localStorage.setItem("cowboy:theme-system-default-v1", "1");
 localStorage.setItem("cowboy-theme-mode", ${JSON.stringify(theme)});
+${reactHookScript}
 </script><script type="module">
 const {mountToolDensityFixture, verifyCollapsedShellPreviews} = await import("/fixture.js");
 globalThis.verifyCollapsedShellPreviews = verifyCollapsedShellPreviews;
@@ -24,6 +26,10 @@ try {
   while (!(await page.evaluate("Boolean(globalThis.fixture)"))) {
     if (Date.now() > deadline) throw new Error("fixture mount timeout");
     await Bun.sleep(100);
+  }
+  const streamingCounts = [];
+  for (const desktop of [true, false]) {
+    streamingCounts.push(await page.evaluate(`fixture.verifyStreamingToolRuns(${desktop}, __reactCounts)`));
   }
   const measurements = [];
   const scenarios = [1280, 1920]
@@ -59,6 +65,7 @@ try {
     'document.documentElement.style.fontSize="10.4px"; document.documentElement.style.setProperty("--cowboy-ui-unit","10.4px"); void 0',
   );
   await page.evaluate("verifyCollapsedShellPreviews(document.body)");
+  console.error("streaming counts", JSON.stringify(streamingCounts));
   console.log(JSON.stringify(measurements, null, 2));
 } finally {
   await page.close();

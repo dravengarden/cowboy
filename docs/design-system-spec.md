@@ -527,6 +527,10 @@ A selected/open control likewise retains its accent tint.
 
 ## 4. Canonical loading patterns
 
+When and how long each loading state appears (delay, caption, retry, minimum
+display time, no blank frames) is governed by the
+[uninterrupted UI contract](ui-continuity.md).
+
 Use [`web/src/ui/primitives/Loading.tsx`](../web/src/ui/primitives/Loading.tsx)
 and `LoadingMark` from the shared primitives rather than custom spinners,
 arbitrary MUI skeleton dimensions or animated card edges.

@@ -578,7 +578,7 @@ macro_rules! impl_experiments_backend {
                 spec.validate(floors)?;
                 let (spec_json, spec_sha256) = spec.canonical_json_and_sha256()?;
                 let ts = now_ms();
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "experiments::create_experiment").await?;
                 sql::query(
                     "INSERT INTO experiments \
                      (id, owner_user_id, name, description, layer, state, revision, spec_sha256, \
@@ -653,7 +653,7 @@ macro_rules! impl_experiments_backend {
                 spec.validate(floors)?;
                 let (spec_json, spec_sha256) = spec.canonical_json_and_sha256()?;
                 let ts = now_ms();
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "experiments::update_experiment_draft").await?;
                 let existing_row: Option<$row_ty> = sql::query(
                     "SELECT id, owner_user_id, name, description, layer, state, revision, \
                      spec_sha256, spec_json, safety_fenced, fenced_capability_json, winner_arm, \
@@ -855,7 +855,7 @@ macro_rules! impl_experiments_backend {
                 reason: &str,
             ) -> Result<ExperimentRecord> {
                 let ts = now_ms();
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "experiments::pause_experiment").await?;
                 let row: Option<$row_ty> = sql::query(
                     "SELECT id, owner_user_id, name, description, layer, state, revision, \
                      spec_sha256, spec_json, safety_fenced, fenced_capability_json, winner_arm, \
@@ -935,7 +935,7 @@ macro_rules! impl_experiments_backend {
             ) -> Result<ExperimentRecord> {
                 let ts = now_ms();
                 let fenced_json = fenced_capability.to_string();
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "experiments::halt_experiment_safety").await?;
                 let row: Option<$row_ty> = sql::query(
                     "SELECT id, owner_user_id, name, description, layer, state, revision, \
                      spec_sha256, spec_json, safety_fenced, fenced_capability_json, winner_arm, \
@@ -1137,7 +1137,7 @@ macro_rules! impl_experiments_backend {
                 if facts.is_empty() {
                     return Ok(FactBatchIngestResult::default());
                 }
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "experiments::insert_experiment_mcp_call_facts_batch").await?;
                 let mut out = FactBatchIngestResult::default();
                 for raw in facts {
                     let fact = raw.clone().sanitized();
