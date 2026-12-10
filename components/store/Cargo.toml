@@ -25,6 +25,7 @@ full = [
   "dep:png",
   "dep:rusqlite",
   "dep:sqlx",
+  "dep:sqlite-observe",
   "dep:uuid",
   "dep:webauthn-rs",
   "dep:x25519-dalek",
@@ -34,6 +35,7 @@ machine-host = ["dep:cowboy-wire", "dep:png", "cowboy-wire/machine-host"]
 test-support = ["cowboy-wire/test-fixtures"]
 
 [dependencies]
+sqlite-observe = { version = "0.1.0", path = "../sqlite-observe", optional = true }
 cardea-core = { git = "ssh://git@github.com/dravengarden/cardea.git", rev = "71f12d90bd1b3212f11530cbd0c20086317a5976", version = "=0.1.0", optional = true }
 agent-client-protocol = { version = "5.6", features = ["stdio", "unstable_end_turn_token_usage", "unstable_session_fork"], optional = true }
 clap = { version = "4", features = ["derive", "env"] }

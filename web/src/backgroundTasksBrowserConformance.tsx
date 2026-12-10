@@ -1,3 +1,11 @@
+import { commitSessions } from "./store/workspace";
+import { rt, flushNotify } from "./store/state";
+import { observedRow, observedSnapshot } from "./tasks/observedTaskFixture.test-support";
+import { EMPTY_TRANSCRIPT } from "./observedTranscript";
+import { BackgroundWorkOverlay } from "./BackgroundTasksBar";
+import { BackgroundWorkChip } from "./desktop/reader/BackgroundWorkChip";
+import { PaneControlDock } from "./ui/workbench/PaneControlDock";
+import { TaskResultReader } from "./tasks/TaskResultReader";
 /** Background tasks (docs/background-tasks.md §7) in a real browser: compact
  *  rows, the inspector (Desktop Dialog / Mobile cover Sheet), the one-line
  *  bar, keyboard and focus, Mobile Back navigation and deep links, Stop
@@ -294,9 +302,12 @@ export async function runBackgroundTasksBrowserConformance(observe?: (state: str
     const paper = dialog.closest<HTMLElement>(".MuiDialog-paper")!;
     const paperStyle = getComputedStyle(paper);
     const paperRect = paper.getBoundingClientRect();
+    const available = paper.closest<HTMLElement>(".MuiDialog-container")!.getBoundingClientRect();
     check(
-      paperStyle.maxWidth === "none" && paperStyle.maxHeight === "none" &&
-        paperRect.width >= innerWidth - 32 && paperRect.height >= innerHeight - 32,
+      paperStyle.maxWidth === "none" &&
+        Math.abs(paperRect.width - (available.width - 24)) <= 2 &&
+        paperRect.height >= available.height - 32 && paperRect.bottom <= available.bottom,
+
       "desktop background-tasks inspector claims the available viewport without artificial caps",
     );
     check(inspectorState().key === subagentKey("a"), "opens at the row's key");
@@ -357,19 +368,24 @@ export async function runBackgroundTasksBrowserConformance(observe?: (state: str
     const bar = document.querySelector<HTMLElement>("[data-background-tasks-bar='s']");
     check(bar, "the bar renders while a task works");
     check(bar.querySelector("[aria-label='Background tasks active']"), "the bar counts working tasks (subagent + call)");
-    check(bar.textContent?.includes("✕ 1 failed"), "an unseen failure is counted");
-    check(bar.getBoundingClientRect().height < 48, "the bar is one line");
-    check(bar.getBoundingClientRect().height < 32, "desktop background status uses a compact row");
+    check(bar.querySelector("[aria-label='1 failed']"), "an unseen failure is counted");
+    const rootPx = parseFloat(getComputedStyle(document.documentElement).fontSize);
+    const header = bar.querySelector("[data-background-tasks-open]")!.parentElement!;
+    check(Math.abs(header.getBoundingClientRect().height - 24 * rootPx / 10.4) <= 1,
+      "desktop background header is one scaled 24-design-pixel row");
+    for (const row of bar.querySelectorAll("[data-background-work-row]")) {
+      check(Math.abs(row.getBoundingClientRect().height - 32 * rootPx / 10.4) <= 1, "desktop dock rows have fixed scaled height");
+    }
     bar.style.width = "220px";
     await settle();
-    const opener = bar.querySelector<HTMLElement>("[data-background-tasks-open]")!;
-    check(opener.scrollWidth <= opener.clientWidth + 1, "status counts do not overflow a narrow pane");
+    const opener = bar.querySelector<HTMLElement>("[data-background-tasks-open] button")!;
+    check(header.scrollWidth <= header.clientWidth + 1, `status counts do not overflow a narrow pane: ${header.scrollWidth}/${header.clientWidth}; ${[...header.children].map(e=>e.getBoundingClientRect().width).join(",")}`);
     check(
       opener.querySelector("svg")!.getBoundingClientRect().right <= opener.getBoundingClientRect().right,
       "the inspector entry stays inside a narrow pane",
     );
     bar.style.width = "";
-    bar.querySelector<HTMLElement>("[data-background-tasks-open]")!.click();
+    bar.querySelector<HTMLElement>("[data-background-tasks-open] button")!.click();
     await waitFor(inspector, "the bar opens the inspector");
     check(
       [...document.querySelectorAll("[data-task-section]")].map((node) => node.getAttribute("data-task-section")).join() ===
@@ -460,7 +476,7 @@ export async function runBackgroundTasksBrowserConformance(observe?: (state: str
     scene(backgroundOf([], [], { approval: currentCallApproval("s") }), true);
     await settle();
     check(
-      document.querySelector("[data-background-tasks-bar='s']")?.textContent?.includes("needs you"),
+      document.querySelector("[data-background-tasks-bar='s']")?.querySelector("[data-work-status=needs_you]"),
       "a live prompt is a needs-you item",
     );
     scene(backgroundOf([], [], { approval: currentCallApproval("s") }), false);
@@ -566,8 +582,8 @@ export async function runBackgroundTasksBrowserConformance(observe?: (state: str
     await settle();
     passed.push("T16 deep links open details with diagnostics");
 
-    // The quota notice is a peer of the bar: same inset and row height, one
-    // line even with every limit named, and no surface of its own.
+    // The quota notice remains its own one-line Composer context; the dock
+    // now belongs to the transcript tail, with independent sizing.
     for (const desktop of [true, false]) {
       surface = desktop ? DESKTOP : MOBILE;
       render(
@@ -592,22 +608,15 @@ export async function runBackgroundTasksBrowserConformance(observe?: (state: str
         "activity bar",
       );
       const icon = row.querySelector("svg");
-      const activity = bar.querySelector<HTMLElement>("[data-bar-part='activity']");
+      const activity = document.querySelector<HTMLElement>("[data-ui-micro-badge-id=activity]");
       const text = row.querySelector<HTMLElement>("span");
       const label = desktop ? "Desktop" : "Mobile";
       check(icon && activity && text, `${label} quota row parts`);
-      check(
-        Math.abs(icon.getBoundingClientRect().left - bar.querySelector("[aria-label='Background tasks active']")!.getBoundingClientRect().left) < 1,
-        `${label} quota row shares the bar inset`,
-      );
-      check(
-        Math.abs(row.getBoundingClientRect().height - bar.getBoundingClientRect().height) < 2,
-        `${label} quota row matches the bar height`,
-      );
+      check(bar.getBoundingClientRect().height >= 20, `${label} dock header retains a visible entry`);
       check(text.scrollWidth >= text.clientWidth && text.getClientRects().length === 1, `${label} quota row is one line`);
       check(getComputedStyle(row).backgroundColor === "rgba(0, 0, 0, 0)", `${label} quota row has no fill`);
     }
-    passed.push("the quota notice is one quiet line aligned with the bar");
+    passed.push("the quota notice stays a quiet one-line context and background activity keeps its entry");
 
     // 10. T11 an MCP-started call links to the tool card that started it.
     const opened: string[] = [];
@@ -793,6 +802,7 @@ export async function runBackgroundTasksBrowserConformance(observe?: (state: str
       // Programmatic focus after a keyboard event enters :focus-visible in real browsers.
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
       rosterOption.focus();
+      await settle(2);
       await waitFor(
         () => {
           const cs = getComputedStyle(rosterOption);
@@ -808,25 +818,21 @@ export async function runBackgroundTasksBrowserConformance(observe?: (state: str
           beforeRect.height === afterRect.height,
         "Focused Tasks roster card has 0px layout shift",
       );
-      // A failed call with a verbose error code keeps a compact "Failed" pill
-      // inside the 236px roster without overflowing the card or collapsing the
-      // title, while the full failure reason stays readable on the second line.
+      // A failed call keeps a compact status glyph inside the narrow roster
+      // without overflowing or crushing the title; its exact diagnostic lives
+      // in the row's accessible description and sole detailed tooltip.
       const failedOption = document.querySelector<HTMLElement>(
         `[data-desktop-region='tasks.roster'] [data-task-option='${callKey("call-failed-schema")}']`,
       )!;
       const failedCard = failedOption.parentElement!;
-      const failedChip = failedOption.querySelector<HTMLElement>("[data-task-chip]")!;
-      const failedHeadline = failedOption.querySelector<HTMLElement>("[data-task-headline]")!;
-      const failedTitle = failedOption.querySelector<HTMLElement>("p, span, .MuiTypography-body2")!;
-      check(failedChip.textContent === "Failed", `Failed call roster chip should be compact "Failed" (got ${JSON.stringify(failedChip.textContent)})`);
-      check(failedChip.getAttribute("title") === "Failed: structured output invalid", "Failed chip preserves full reason in title tooltip");
-      check(failedHeadline.textContent === "Failed: structured output invalid", "Failed headline keeps full error code on second line");
-      check(failedCard.scrollWidth <= failedCard.clientWidth + 1, `Failed roster card overflowed horizontally (${failedCard.scrollWidth} > ${failedCard.clientWidth})`);
-      const cardRect = failedCard.getBoundingClientRect();
-      const chipRect = failedChip.getBoundingClientRect();
-      const titleRect = failedTitle.getBoundingClientRect();
-      check(chipRect.right <= cardRect.right + 0.5, `Failed chip escaped roster card right edge (${chipRect.right} > ${cardRect.right})`);
-      check(titleRect.width >= 48, `Failed chip crushed task title in 236px roster (title width ${titleRect.width}px)`);
+      const failedGlyph = failedOption.querySelector<HTMLElement>("[data-ui-status-glyph=failed]")!;
+      check(failedGlyph !== null, "Failed call retains a status glyph");
+      check(failedOption.getAttribute("aria-label")?.includes("failed"), "Failed call exposes accessible status");
+      check(failedOption.dataset.workDiagnostic === "Failed: structured output invalid", "Failed call keeps full diagnostic for row tooltip");
+      check(failedCard.scrollWidth <= failedCard.clientWidth + 1, "Failed roster card does not overflow");
+      check(failedGlyph.getBoundingClientRect().right <= failedCard.getBoundingClientRect().right, "Failed glyph stays in the card");
+      check((failedOption.querySelector("[data-work-title]")?.getBoundingClientRect().width ?? 0) >= 48, "Failed status does not crush the task title");
+
     }
     check(
       document.querySelector("[data-task-reader-mode='result']") !== null,
@@ -883,12 +889,12 @@ export async function runBackgroundTasksBrowserConformance(observe?: (state: str
         const watchRow = (key: string): HTMLElement | null =>
           document.querySelector<HTMLElement>(`[data-task-option="${CSS.escape(key)}"]`);
         const queued = await waitFor(() => watchRow(watches[0]!.key), "queued watch row");
-        check(queued.textContent?.includes("Brief · Sol Max · Queued"), "watch row identifies the brief and preset");
-        check(queued.querySelector('[data-task-status-glyph="working"]'), "queued watch uses the loading icon");
+        check(queued.textContent?.includes("Sol Max"), "watch row identifies the brief and preset");
+        check(queued.querySelector('[data-ui-status-glyph="waiting"]'), "queued watch uses the queued glyph");
         check(!queued.querySelector("[data-task-chip]"), "queued watch has no badge");
         const waiting = await waitFor(() => watchRow(watches[1]!.key), "needs-you watch row");
-        check(waiting.textContent?.includes("Message · Sol Max · Question"), "row identifies the message and question");
-        check(waiting.textContent?.includes("Needs you"), "waiting watch needs the human");
+        check(waiting.textContent?.includes("Sol Max") && waiting.textContent?.includes("question"), "row identifies the message and question");
+        check(waiting.getAttribute("aria-label")?.includes("needs you"), "waiting watch needs the human");
         check(!waiting.parentElement?.querySelector("[data-task-review-request]"), "watch does not answer a request in the planner");
         if (desktop) {
           queued.focus();
@@ -1100,8 +1106,8 @@ export async function runRetiredOrchestrationBrowserConformance(
       await new Promise((resolve) => setTimeout(resolve, Math.max(0, timer.due_at_ms! - Date.now())));
       await waitFor(() => header.textContent?.includes("Due · awaiting confirmation"), "deadline remains unconfirmed");
       await showRoster();
-      check(option(timerKey)?.textContent?.includes("Due · awaiting confirmation"), "overdue task stays in the roster");
-      check(option(timerKey)?.textContent?.includes("Running"), "overdue timer is still running");
+      check(option(timerKey)?.getAttribute("data-work-diagnostic") === "Due · awaiting confirmation", "overdue task stays in the roster with its due diagnostic");
+      check(option(timerKey)?.querySelector("[data-ui-status-glyph=running]"), "overdue timer is still running");
       if (!desktop) await observe?.("tasks-mobile-peek");
       const native = await select(subagentKey("a"));
       await waitFor(
@@ -1233,4 +1239,74 @@ export function renderBackgroundTasksPreview(desktop: boolean, open: string | nu
       </BrowserProductTheme>
     </SurfaceContext.Provider>,
   );
+}
+
+/** Isolated T10 visual/interaction fixture: the real dock, overlay chip and
+ * task reader share the same observed/stream-offset projection. */
+export function mountBackgroundToolPreview() {
+  const native = observedRow({
+    task_id: "native-command",
+    title: "Background Bash",
+    task_kind: "command",
+    command_preview: "export PATH=/bin:$PATH\nset -euo pipefail\ncd /work\nmake test\necho done",
+    started_at_ms: Date.now() - 75_000,
+  });
+  const command = observedRow({
+    task_id: "remote-command", kind: "command", source: "target_bg_command",
+    title: "Remote Bash", task_kind: "command", command_preview: "nix build",
+    started_at_ms: Date.now() - 25_000, output_capability: "stream_offset",
+    stop_capability: "supported",
+  });
+  let text = Array.from({length: 28}, (_, i) => "Building dependency " + (i + 1)).join("\n") + "\n";
+  let zero = false;
+  let detail = false;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = ((input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes("/tasks/remote-command/output?")) {
+      const offset = Number(new URL(url, location.href).searchParams.get("offset") ?? 0);
+      return Promise.resolve(Response.json({output: text.slice(offset), next_offset: text.length, total_bytes: text.length, output_evicted: false}));
+    }
+    return originalFetch(input);
+  }) as typeof fetch;
+  rt.rawSessions = [{id: "s", provider: "claude", title: "Build workspace", status: "busy", cwd: "/work", machine_id: "hawk"}];
+  commitSessions();
+  flushNotify();
+  const background = backgroundOf([], []);
+  const tasks = mergeUnifiedTasks([], {...observedSnapshot(native), items: [native, command]});
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const render = () => flushSync(() => root.render(
+    <SurfaceContext.Provider value={DESKTOP}>
+      <BrowserProductTheme>
+        <CssBaseline />
+        <Box sx={{ height: "100vh", p: 2, display: "flex", gap: 2 }}>
+          <Box data-ui-conversation-reader sx={{ flex: 1, minWidth: 0, position: "relative", border: 1, borderColor: "divider" }}>
+            <Box sx={{ height: "100%", overflow: "auto", pb: 6, scrollPaddingBottom: "60px", display: "flex", flexDirection: "column-reverse", "& > *": {flexShrink: 0} }}>
+              <BackgroundTasksBarView sessionId="s" desktop tasks={zero ? [] : tasks} />
+              <Box sx={{ height: 900, p: 2, display: "flex", flexDirection: "column", justifyContent: "flex-end", gap: 2 }}><Box>Run the workspace tests and report the status.</Box><Box sx={{ color: "text.secondary" }}>I started the native build and the remote verification job. Both are running in the background.</Box></Box>
+            </Box>
+            <BackgroundWorkOverlay sessionId="s" tasks={zero ? [] : tasks} activity={0}>
+              <PaneControlDock><span data-fixture-control>−/31 M · V · T · F</span><BackgroundWorkChip /><span data-fixture-clear>clear</span></PaneControlDock>
+            </BackgroundWorkOverlay>
+          </Box>
+          {detail && <Box sx={{ flex: 1, display: "flex", minWidth: 0, border: 1, borderColor: "divider" }}>
+            <TaskResultReader sessionId="s" desktop task={tasks[0]!} background={background}
+              subagentTranscript={{transcript: EMPTY_TRANSCRIPT, loaded: true, observed: false, loadEarlier: () => {}}}
+              onAnswerApproval={() => {}} />
+          </Box>}
+        </Box>
+      </BrowserProductTheme>
+    </SurfaceContext.Provider>,
+  ));
+  render();
+  return {
+    append(line: string) {
+      text += line + "\n";
+      window.dispatchEvent(new CustomEvent("cowboy:session-task-output-available", {detail: {sessionId: "s", taskId: "remote-command", totalBytes: text.length, outputEvicted: false}}));
+    },
+    showDetail(value = true) { detail = value; render(); },
+    setZero(value: boolean) { zero = value; render(); },
+  };
 }

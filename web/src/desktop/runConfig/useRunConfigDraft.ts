@@ -185,7 +185,7 @@ export function useRunConfigDraft(
   useConfirmEnter(configOpen && unsaved && !confirming, requestApply, {
     suppressBareEnter: false,
     // Replace or fork submits its own form.
-    ignoreWithin: "[data-new-session-editor], [data-ui-delegated-inputs-section]",
+    ignoreWithin: "[data-new-session-editor], [data-new-session-footer], [data-ui-delegated-inputs-section]",
     owner: panelRef,
   });
   const savedNames = savedOptionNames(options, draftChanges);

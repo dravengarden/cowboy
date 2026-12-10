@@ -3,6 +3,7 @@
 //! option labels it answered, keyed by that prompt's client message id.
 use super::super::{StorageBackend, Store};
 use super::StoredWidget;
+use crate::store::observed_sql as sql;
 use anyhow::Result;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,7 +58,7 @@ impl Store {
         );
         macro_rules! read {
             ($db:expr) => {
-                sqlx::query_as::<_, Row>(&sql)
+                sql::query_as::<_, Row>(&sql)
                     .bind(session_id)
                     .bind(widget_id)
                     .bind(active)
@@ -84,7 +85,7 @@ impl Store {
         );
         macro_rules! read {
             ($db:expr) => {
-                sqlx::query_as::<_, Row>(&sql)
+                sql::query_as::<_, Row>(&sql)
                     .bind(session_id)
                     .bind(cmid)
                     .fetch_optional(&$db.pool)
@@ -119,7 +120,7 @@ impl Store {
              AND (i.generation IS NULL OR i.generation = $3)";
         macro_rules! read {
             ($db:expr) => {
-                sqlx::query_as::<_, (i64,)>(sql)
+                sql::query_as::<_, (i64,)>(sql)
                     .bind(write.session_id())
                     .bind(cmid)
                     .bind(write.generation())
@@ -148,7 +149,7 @@ impl Store {
                        WHERE session_id = $1 AND widget_id = $2 AND cmid = $3";
             macro_rules! retire {
                 ($db:expr) => {
-                    sqlx::query(sql)
+                    sql::query(sql)
                         .bind(session_id)
                         .bind(widget_id)
                         .bind(cmid)
@@ -169,7 +170,7 @@ impl Store {
     /// `cmid`: the durable proof that the prompt reached the conversation.
     pub async fn prompt_echoed(&self, session_id: &str, cmid: &str) -> Result<bool> {
         Ok(match &self.backend {
-            StorageBackend::Postgres(db) => sqlx::query_scalar::<_, i32>(
+            StorageBackend::Postgres(db) => sql::query_scalar::<_, i32>(
                 "SELECT 1 FROM events WHERE session_id = $1 AND payload->>'cmid' = $2 LIMIT 1",
             )
             .bind(session_id)
@@ -177,7 +178,7 @@ impl Store {
             .fetch_optional(&db.pool)
             .await?
             .is_some(),
-            StorageBackend::Sqlite(db) => sqlx::query_scalar::<_, i32>(
+            StorageBackend::Sqlite(db) => sql::query_scalar::<_, i32>(
                 "SELECT 1 FROM events WHERE session_id = $1 AND instr(payload, $2) > 0 \
                  AND json_extract(payload, '$.cmid') = $2 LIMIT 1",
             )
@@ -201,14 +202,14 @@ impl Store {
              JOIN session_widgets w ON w.session_id = i.session_id AND w.widget_id = i.widget_id \
              WHERE i.retired = FALSE AND w.cleared = FALSE AND i.created_at_ms >= $1 ";
         let rows: Vec<(String, String, String, Option<i64>)> = match &self.backend {
-            StorageBackend::Postgres(db) => sqlx::query_as(&format!(
+            StorageBackend::Postgres(db) => sql::query_as(&format!(
                 "{select} AND NOT EXISTS (SELECT 1 FROM events e WHERE e.session_id = i.session_id \
                  AND e.payload->>'cmid' = i.cmid) ORDER BY i.created_at_ms"
             ))
             .bind(since_ms)
             .fetch_all(&db.pool)
             .await?,
-            StorageBackend::Sqlite(db) => sqlx::query_as(&format!(
+            StorageBackend::Sqlite(db) => sql::query_as(&format!(
                 "{select} AND NOT EXISTS (SELECT 1 FROM events e WHERE e.session_id = i.session_id \
                  AND instr(e.payload, i.cmid) > 0 AND json_extract(e.payload, '$.cmid') = i.cmid) \
                  ORDER BY i.created_at_ms"
@@ -251,18 +252,18 @@ impl Store {
         let labels = serde_json::to_string(&record.labels)?;
         macro_rules! record {
             ($db:expr, $lock:expr) => {{
-                let mut tx = $db.pool.begin().await?;
+                let mut tx = sql::begin(&$db.pool).await?;
                 // Reserve the writer first (SQLite deferred-upgrade rule).
-                sqlx::query("UPDATE session_widgets SET revision = revision WHERE FALSE")
+                sql::query("UPDATE session_widgets SET revision = revision WHERE FALSE")
                     .execute(&mut *tx)
                     .await?;
                 if let Some(refused) =
                     super::lock_admitted!(tx, $lock, session_id, admitted)
                 {
-                    tx.rollback().await?;
+                    sql::rollback(tx).await?;
                     return refused.map(|()| None);
                 }
-                let bumped = sqlx::query(
+                let bumped = sql::query(
                     "UPDATE session_widgets SET state_version = state_version + 1, updated_at_ms = $3 \
                      WHERE session_id = $1 AND widget_id = $2 AND cleared = FALSE",
                 )
@@ -273,10 +274,10 @@ impl Store {
                 .await?
                 .rows_affected();
                 if bumped != 1 {
-                    tx.rollback().await?;
+                    sql::rollback(tx).await?;
                     return Ok(None);
                 }
-                let inserted = sqlx::query(
+                let inserted = sql::query(
                     "INSERT INTO session_widget_interactions \
                      (session_id, widget_id, cmid, revision, node_id, group_key, signature, labels, message, created_at_ms, generation) \
                      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) ON CONFLICT DO NOTHING",
@@ -296,10 +297,10 @@ impl Store {
                 .await?
                 .rows_affected();
                 if inserted != 1 {
-                    tx.rollback().await?;
+                    sql::rollback(tx).await?;
                     return Ok(None);
                 }
-                tx.commit().await?;
+                sql::commit(tx).await?;
             }};
         }
         match &self.backend {

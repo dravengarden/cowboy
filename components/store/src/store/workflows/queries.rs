@@ -1,6 +1,7 @@
 //! Shared PostgreSQL + SQLite query implementations for `workflows`,
 //! `workflow_events`, and `workflow_notices`.
 
+use crate::store::observed_sql as sql;
 use anyhow::Result;
 
 use super::types::{
@@ -347,11 +348,11 @@ macro_rules! workflow_queries_impl {
                 &self,
                 req: AdmitWorkflow,
             ) -> Result<AdmitWorkflowOutcome> {
-                let mut tx = self.pool.begin_with($begin_tx).await?;
+                let mut tx = sql::begin_with(&self.pool, $begin_tx).await?;
                 $lock_target_fn(&mut tx, &req.target_machine_id).await?;
                 if !$check_account_fn(&mut tx, &req.owner_user_id, &req.provider_account_id).await?
                 {
-                    tx.rollback().await?;
+                    sql::rollback(tx).await?;
                     return Ok(AdmitWorkflowOutcome::AccountStopped);
                 }
                 let parent_sql = format!(
@@ -359,16 +360,16 @@ macro_rules! workflow_queries_impl {
                      WHERE id = $1 AND trashed_at_ms IS NULL AND {} IS NULL{}",
                     $deleted_col, $for_update
                 );
-                let parent_owner: Option<(Option<String>,)> = sqlx::query_as(&parent_sql)
+                let parent_owner: Option<(Option<String>,)> = sql::query_as(&parent_sql)
                     .bind(&req.parent_session_id)
                     .fetch_optional(&mut *tx)
                     .await?;
                 let Some((owner,)) = parent_owner else {
-                    tx.rollback().await?;
+                    sql::rollback(tx).await?;
                     return Ok(AdmitWorkflowOutcome::ParentMissingOrTrashed);
                 };
                 if owner.as_deref().unwrap_or("") != req.owner_user_id {
-                    tx.rollback().await?;
+                    sql::rollback(tx).await?;
                     return Ok(AdmitWorkflowOutcome::ParentMissingOrTrashed);
                 }
 
@@ -377,21 +378,21 @@ macro_rules! workflow_queries_impl {
                      WHERE parent_session_id = $1 AND operation_id = $2{}",
                     $for_update
                 );
-                if let Some(existing) = sqlx::query_as::<_, WorkflowRow>(&replay_sql)
+                if let Some(existing) = sql::query_as::<_, WorkflowRow>(&replay_sql)
                     .bind(&req.parent_session_id)
                     .bind(&req.operation_id)
                     .fetch_optional(&mut *tx)
                     .await?
                 {
                     let record = existing.decode()?;
-                    tx.commit().await?;
+                    sql::commit(tx).await?;
                     if record.args_hash == req.args_hash {
                         return Ok(AdmitWorkflowOutcome::IdempotentReplay(Box::new(record)));
                     }
                     return Ok(AdmitWorkflowOutcome::OperationConflict);
                 }
 
-                let session_active: i64 = sqlx::query_scalar(
+                let session_active: i64 = sql::query_scalar(
                     "SELECT COUNT(*) FROM workflows \
                      WHERE parent_session_id = $1 \
                        AND (state IN ('starting', 'running', 'cancelling') \
@@ -401,11 +402,11 @@ macro_rules! workflow_queries_impl {
                 .fetch_one(&mut *tx)
                 .await?;
                 if session_active >= MAX_CONCURRENT_WORKFLOWS_PER_SESSION {
-                    tx.rollback().await?;
+                    sql::rollback(tx).await?;
                     return Ok(AdmitWorkflowOutcome::SessionConcurrencyLimit);
                 }
 
-                let machine_active: i64 = sqlx::query_scalar(
+                let machine_active: i64 = sql::query_scalar(
                     "SELECT COUNT(*) FROM workflows \
                      WHERE target_machine_id = $1 \
                        AND (state IN ('starting', 'running', 'cancelling') \
@@ -415,7 +416,7 @@ macro_rules! workflow_queries_impl {
                 .fetch_one(&mut *tx)
                 .await?;
                 if machine_active >= MAX_CONCURRENT_WORKFLOWS_PER_MACHINE {
-                    tx.rollback().await?;
+                    sql::rollback(tx).await?;
                     return Ok(AdmitWorkflowOutcome::MachineConcurrencyLimit);
                 }
 
@@ -440,7 +441,7 @@ macro_rules! workflow_queries_impl {
                              FALSE, '', 0, FALSE, $20, $21, $21) \
                      RETURNING {WORKFLOW_COLS}"
                 );
-                let row: WorkflowRow = sqlx::query_as(&insert_sql)
+                let row: WorkflowRow = sql::query_as(&insert_sql)
                     .bind(&req.workflow_id)
                     .bind(&req.run_incarnation)
                     .bind(&req.parent_session_id)
@@ -464,7 +465,7 @@ macro_rules! workflow_queries_impl {
                     .bind(req.now_ms)
                     .fetch_one(&mut *tx)
                     .await?;
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok(AdmitWorkflowOutcome::Admitted(Box::new(row.decode()?)))
             }
 
@@ -483,7 +484,7 @@ macro_rules! workflow_queries_impl {
                      RETURNING {WORKFLOW_COLS}",
                     $max_fn
                 );
-                let row: Option<WorkflowRow> = sqlx::query_as(&sql)
+                let row: Option<WorkflowRow> = sql::query_as(&sql)
                     .bind(workflow_id)
                     .bind(run_incarnation)
                     .bind(now_ms)
@@ -496,18 +497,18 @@ macro_rules! workflow_queries_impl {
                 &self,
                 req: RecordWorkflowEvent,
             ) -> Result<RecordWorkflowEventOutcome> {
-                let mut tx = self.pool.begin_with($begin_tx).await?;
+                let mut tx = sql::begin_with(&self.pool, $begin_tx).await?;
                 let wf_sql = format!(
                     "SELECT state FROM workflows WHERE workflow_id = $1{}",
                     $for_update
                 );
-                let wf_state: Option<String> = sqlx::query_scalar(&wf_sql)
+                let wf_state: Option<String> = sql::query_scalar(&wf_sql)
                     .bind(&req.workflow_id)
                     .fetch_optional(&mut *tx)
                     .await?;
                 if wf_state.as_deref() != Some("running") && wf_state.as_deref() != Some("starting")
                 {
-                    tx.commit().await?;
+                    sql::commit(tx).await?;
                     return Ok(RecordWorkflowEventOutcome::WorkflowNotRunning);
                 }
 
@@ -516,14 +517,14 @@ macro_rules! workflow_queries_impl {
                      WHERE workflow_id = $1 AND rpc_id = $2{}",
                     $for_update
                 );
-                if let Some(existing) = sqlx::query_as::<_, WorkflowRpcReceiptRow>(&rcpt_sql)
+                if let Some(existing) = sql::query_as::<_, WorkflowRpcReceiptRow>(&rcpt_sql)
                     .bind(&req.workflow_id)
                     .bind(&req.rpc_id)
                     .fetch_optional(&mut *tx)
                     .await?
                 {
                     let receipt = existing.decode()?;
-                    tx.commit().await?;
+                    sql::commit(tx).await?;
                     if receipt.state == WorkflowRpcState::Cancelled {
                         return Ok(RecordWorkflowEventOutcome::Cancelled);
                     }
@@ -533,14 +534,14 @@ macro_rules! workflow_queries_impl {
                     return Ok(RecordWorkflowEventOutcome::Replay(receipt));
                 }
 
-                let (ev_count, ev_bytes): (i64, i64) = sqlx::query_as(
+                let (ev_count, ev_bytes): (i64, i64) = sql::query_as(
                     "SELECT COUNT(*), COALESCE(SUM(LENGTH(body)), 0) \
                      FROM workflow_events WHERE workflow_id = $1",
                 )
                 .bind(&req.workflow_id)
                 .fetch_one(&mut *tx)
                 .await?;
-                let rcpt_count: i64 = sqlx::query_scalar(
+                let rcpt_count: i64 = sql::query_scalar(
                     "SELECT COUNT(*) FROM workflow_rpc_receipts WHERE workflow_id = $1",
                 )
                 .bind(&req.workflow_id)
@@ -552,11 +553,11 @@ macro_rules! workflow_queries_impl {
                         > MAX_WORKFLOW_EVENT_BYTES
                     || rcpt_count >= MAX_WORKFLOW_RECEIPTS
                 {
-                    tx.commit().await?;
+                    sql::commit(tx).await?;
                     return Ok(RecordWorkflowEventOutcome::BudgetExceeded);
                 }
 
-                let next_seq: i64 = sqlx::query_scalar(
+                let next_seq: i64 = sql::query_scalar(
                     "SELECT COALESCE(MAX(seq), 0) + 1 FROM workflow_events WHERE workflow_id = $1",
                 )
                 .bind(&req.workflow_id)
@@ -571,7 +572,7 @@ macro_rules! workflow_queries_impl {
                     WorkflowEventKind::Log => WorkflowRpcKind::Log,
                     WorkflowEventKind::Phase => WorkflowRpcKind::Phase,
                 };
-                sqlx::query(
+                sql::query(
                     "INSERT INTO workflow_rpc_receipts \
                      (workflow_id, rpc_id, kind, args_hash, state, response_json, agent_id, \
                       created_at_ms, updated_at_ms) \
@@ -592,7 +593,7 @@ macro_rules! workflow_queries_impl {
                      VALUES ($1, $2, $3, $4, $5, $6) \
                      RETURNING {EVENT_COLS}"
                 );
-                let event: WorkflowEventRow = sqlx::query_as(&ev_sql)
+                let event: WorkflowEventRow = sql::query_as(&ev_sql)
                     .bind(&req.workflow_id)
                     .bind(next_seq)
                     .bind(req.kind.code())
@@ -609,14 +610,14 @@ macro_rules! workflow_queries_impl {
                          WHERE workflow_id = $1",
                         $max_fn
                     );
-                    sqlx::query(&upd)
+                    sql::query(&upd)
                         .bind(&req.workflow_id)
                         .bind(phase_name.as_deref().unwrap_or(body.as_str()))
                         .bind(req.now_ms)
                         .execute(&mut *tx)
                         .await?;
                 }
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok(RecordWorkflowEventOutcome::Recorded(event.decode()?))
             }
 
@@ -626,7 +627,7 @@ macro_rules! workflow_queries_impl {
             ) -> Result<Option<(bool, WorkflowRecord)>> {
                 // Lock parent session BEFORE workflows to match Clear's lock order
                 // (`sessions -> workflows -> workflow_agents -> workflow_notices`).
-                let parent_id: Option<String> = sqlx::query_scalar(
+                let parent_id: Option<String> = sql::query_scalar(
                     "SELECT parent_session_id FROM workflows WHERE workflow_id = $1",
                 )
                 .bind(workflow_id)
@@ -639,7 +640,7 @@ macro_rules! workflow_queries_impl {
                     "SELECT ({} IS NOT NULL) FROM sessions WHERE id = $1{}",
                     $deleted_col, $for_update
                 );
-                let parent_deleted: Option<bool> = sqlx::query_scalar(&sess_sql)
+                let parent_deleted: Option<bool> = sql::query_scalar(&sess_sql)
                     .bind(&parent_id)
                     .fetch_optional(&mut **tx)
                     .await?;
@@ -647,7 +648,7 @@ macro_rules! workflow_queries_impl {
                     "SELECT {WORKFLOW_COLS} FROM workflows WHERE workflow_id = $1{}",
                     $for_update
                 );
-                let Some(wf_row) = sqlx::query_as::<_, WorkflowRow>(&wf_sql)
+                let Some(wf_row) = sql::query_as::<_, WorkflowRow>(&wf_sql)
                     .bind(workflow_id)
                     .fetch_optional(&mut **tx)
                     .await?
@@ -665,11 +666,11 @@ macro_rules! workflow_queries_impl {
                     req.terminal_state.is_terminal(),
                     "settle_workflow_terminal requires a terminal state"
                 );
-                let mut tx = self.pool.begin_with($begin_tx).await?;
+                let mut tx = sql::begin_with(&self.pool, $begin_tx).await?;
                 let Some((parent_missing_or_trashed, existing)) =
                     Self::lock_parent_and_workflow_tx(&mut tx, &req.workflow_id).await?
                 else {
-                    tx.commit().await?;
+                    sql::commit(tx).await?;
                     return Ok(None);
                 };
                 if existing.state.is_terminal() {
@@ -681,7 +682,7 @@ macro_rules! workflow_queries_impl {
                         )
                         .await?;
                     }
-                    tx.commit().await?;
+                    sql::commit(tx).await?;
                     return Ok(None);
                 }
 
@@ -693,7 +694,7 @@ macro_rules! workflow_queries_impl {
                      RETURNING {AGENT_COLS}",
                     $max_fn
                 );
-                let stopped_rows: Vec<WorkflowAgentRow> = sqlx::query_as(&stop_agents_sql)
+                let stopped_rows: Vec<WorkflowAgentRow> = sql::query_as(&stop_agents_sql)
                     .bind(&req.workflow_id)
                     .bind(req.now_ms)
                     .fetch_all(&mut *tx)
@@ -703,7 +704,7 @@ macro_rules! workflow_queries_impl {
                     .map(WorkflowAgentRow::decode)
                     .collect::<Result<Vec<_>>>()?;
 
-                let unconfirmed_agents: i64 = sqlx::query_scalar(
+                let unconfirmed_agents: i64 = sql::query_scalar(
                     "SELECT COUNT(*) FROM workflow_agents \
                      WHERE workflow_id = $1 AND cleanup_state <> 'confirmed'",
                 )
@@ -762,7 +763,7 @@ macro_rules! workflow_queries_impl {
                      RETURNING {WORKFLOW_COLS}",
                     $max_fn
                 );
-                let updated_wf: WorkflowRow = sqlx::query_as(&upd_wf)
+                let updated_wf: WorkflowRow = sql::query_as(&upd_wf)
                     .bind(&req.workflow_id)
                     .bind(req.terminal_state.code())
                     .bind(cleanup_state)
@@ -786,7 +787,7 @@ macro_rules! workflow_queries_impl {
                     Self::insert_terminal_notice_tx(&mut tx, &workflow, &req, use_pending_sync)
                         .await?
                 };
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok(Some(SettleWorkflowTerminalOutcome {
                     workflow,
                     notice,
@@ -799,7 +800,7 @@ macro_rules! workflow_queries_impl {
                 workflow_id: &str,
                 now_ms: i64,
             ) -> Result<()> {
-                let unconfirmed_agents: i64 = sqlx::query_scalar(
+                let unconfirmed_agents: i64 = sql::query_scalar(
                     "SELECT COUNT(*) FROM workflow_agents \
                      WHERE workflow_id = $1 AND cleanup_state <> 'confirmed'",
                 )
@@ -818,7 +819,7 @@ macro_rules! workflow_queries_impl {
                      WHERE workflow_id = $1",
                     $max_fn
                 );
-                sqlx::query(&upd)
+                sql::query(&upd)
                     .bind(workflow_id)
                     .bind(cleanup)
                     .bind(now_ms)
@@ -849,7 +850,7 @@ macro_rules! workflow_queries_impl {
                      ON CONFLICT (workflow_id) DO NOTHING \
                      RETURNING {NOTICE_COLS}"
                 );
-                sqlx::query_as::<_, WorkflowNoticeRow>(&ins_notice)
+                sql::query_as::<_, WorkflowNoticeRow>(&ins_notice)
                     .bind(&completion_id)
                     .bind(&req.workflow_id)
                     .bind(&workflow.parent_session_id)
@@ -870,24 +871,24 @@ macro_rules! workflow_queries_impl {
                 handoff_payload_json: &str,
                 now_ms: i64,
             ) -> Result<Option<WorkflowRecord>> {
-                let mut tx = self.pool.begin_with($begin_tx).await?;
+                let mut tx = sql::begin_with(&self.pool, $begin_tx).await?;
                 let wf_sql = format!(
                     "SELECT {WORKFLOW_COLS} FROM workflows WHERE workflow_id = $1{}",
                     $for_update
                 );
-                let Some(wf_row) = sqlx::query_as::<_, WorkflowRow>(&wf_sql)
+                let Some(wf_row) = sql::query_as::<_, WorkflowRow>(&wf_sql)
                     .bind(workflow_id)
                     .fetch_optional(&mut *tx)
                     .await?
                 else {
-                    tx.commit().await?;
+                    sql::commit(tx).await?;
                     return Ok(None);
                 };
                 let wf = wf_row.decode()?;
                 if wf.sync_wait_owner.as_deref() != Some(owner_boot_id)
                     || wf.clear_generation > 0
                 {
-                    tx.commit().await?;
+                    sql::commit(tx).await?;
                     return Ok(None);
                 }
                 let consume_sql = format!(
@@ -897,13 +898,13 @@ macro_rules! workflow_queries_impl {
                      WHERE workflow_id = $1 AND state = 'pending_sync'",
                     $max_fn
                 );
-                let res = sqlx::query(&consume_sql)
+                let res = sql::query(&consume_sql)
                     .bind(workflow_id)
                     .bind(now_ms)
                     .execute(&mut *tx)
                     .await?;
                 if res.rows_affected() != 1 {
-                    tx.commit().await?;
+                    sql::commit(tx).await?;
                     return Ok(None);
                 }
                 let clear_wf = format!(
@@ -917,13 +918,13 @@ macro_rules! workflow_queries_impl {
                      RETURNING {WORKFLOW_COLS}",
                     $max_fn
                 );
-                let updated: WorkflowRow = sqlx::query_as(&clear_wf)
+                let updated: WorkflowRow = sql::query_as(&clear_wf)
                     .bind(workflow_id)
                     .bind(handoff_payload_json)
                     .bind(now_ms)
                     .fetch_one(&mut *tx)
                     .await?;
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok(Some(updated.decode()?))
             }
 
@@ -933,14 +934,14 @@ macro_rules! workflow_queries_impl {
                 owner_boot_id: &str,
                 now_ms: i64,
             ) -> Result<bool> {
-                let mut tx = self.pool.begin_with($begin_tx).await?;
+                let mut tx = sql::begin_with(&self.pool, $begin_tx).await?;
                 let promote_sql = format!(
                     "UPDATE workflow_notices \
                      SET state = 'enqueued', updated_at_ms = {}(updated_at_ms + 1, $2) \
                      WHERE workflow_id = $1 AND state = 'pending_sync'",
                     $max_fn
                 );
-                let promoted = sqlx::query(&promote_sql)
+                let promoted = sql::query(&promote_sql)
                     .bind(workflow_id)
                     .bind(now_ms)
                     .execute(&mut *tx)
@@ -956,14 +957,14 @@ macro_rules! workflow_queries_impl {
                        AND (sync_wait_owner IS NULL OR sync_wait_owner = $2)",
                     $max_fn
                 );
-                sqlx::query(&clear_wf)
+                sql::query(&clear_wf)
                     .bind(workflow_id)
                     .bind(owner_boot_id)
                     .bind(now_ms)
                     .bind(did_promote)
                     .execute(&mut *tx)
                     .await?;
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok(did_promote)
             }
 
@@ -972,8 +973,8 @@ macro_rules! workflow_queries_impl {
                 current_boot_id: &str,
                 now_ms: i64,
             ) -> Result<Vec<WorkflowNoticeRecord>> {
-                let mut tx = self.pool.begin_with($begin_tx).await?;
-                let wf_ids: Vec<String> = sqlx::query_scalar(
+                let mut tx = sql::begin_with(&self.pool, $begin_tx).await?;
+                let wf_ids: Vec<String> = sql::query_scalar(
                     "SELECT n.workflow_id \
                      FROM workflow_notices AS n \
                      JOIN workflows AS w ON w.workflow_id = n.workflow_id \
@@ -1001,7 +1002,7 @@ macro_rules! workflow_queries_impl {
                                     AND sync_wait_lease_until_ms > $2)",
                         $max_fn
                     );
-                    sqlx::query(&clear_wf)
+                    sql::query(&clear_wf)
                         .bind(&wf_id)
                         .bind(now_ms)
                         .bind(current_boot_id)
@@ -1014,7 +1015,7 @@ macro_rules! workflow_queries_impl {
                          RETURNING {NOTICE_COLS}",
                         $max_fn
                     );
-                    if let Some(row) = sqlx::query_as::<_, WorkflowNoticeRow>(&upd_notice)
+                    if let Some(row) = sql::query_as::<_, WorkflowNoticeRow>(&upd_notice)
                         .bind(&wf_id)
                         .bind(now_ms)
                         .fetch_optional(&mut *tx)
@@ -1023,7 +1024,7 @@ macro_rules! workflow_queries_impl {
                         promoted.push(row.decode()?);
                     }
                 }
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok(promoted)
             }
 
@@ -1033,7 +1034,7 @@ macro_rules! workflow_queries_impl {
                 set_plan_fence: bool,
                 now_ms: i64,
             ) -> Result<Option<WorkflowRecord>> {
-                let mut tx = self.pool.begin_with($begin_tx).await?;
+                let mut tx = sql::begin_with(&self.pool, $begin_tx).await?;
                 let wf_sql = format!(
                     "UPDATE workflows \
                      SET state = CASE WHEN state IN ('starting', 'running') THEN 'cancelling' ELSE state END, \
@@ -1044,7 +1045,7 @@ macro_rules! workflow_queries_impl {
                      RETURNING {WORKFLOW_COLS}",
                     $max_fn
                 );
-                let row: Option<WorkflowRow> = sqlx::query_as(&wf_sql)
+                let row: Option<WorkflowRow> = sql::query_as(&wf_sql)
                     .bind(workflow_id)
                     .bind(set_plan_fence)
                     .bind(now_ms)
@@ -1058,13 +1059,13 @@ macro_rules! workflow_queries_impl {
                            AND state IN ('starting', 'running', 'waiting')",
                         $max_fn
                     );
-                    sqlx::query(&stop_agents)
+                    sql::query(&stop_agents)
                         .bind(workflow_id)
                         .bind(now_ms)
                         .execute(&mut *tx)
                         .await?;
                 }
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 row.map(WorkflowRow::decode).transpose()
             }
 
@@ -1074,7 +1075,7 @@ macro_rules! workflow_queries_impl {
                 set_plan_fence: bool,
                 now_ms: i64,
             ) -> Result<Vec<WorkflowRecord>> {
-                let mut tx = self.pool.begin_with($begin_tx).await?;
+                let mut tx = sql::begin_with(&self.pool, $begin_tx).await?;
                 let wf_sql = format!(
                     "UPDATE workflows \
                      SET state = CASE WHEN state IN ('starting', 'running') THEN 'cancelling' ELSE state END, \
@@ -1085,7 +1086,7 @@ macro_rules! workflow_queries_impl {
                      RETURNING {WORKFLOW_COLS}",
                     $max_fn
                 );
-                let rows: Vec<WorkflowRow> = sqlx::query_as(&wf_sql)
+                let rows: Vec<WorkflowRow> = sql::query_as(&wf_sql)
                     .bind(parent_session_id)
                     .bind(set_plan_fence)
                     .bind(now_ms)
@@ -1098,12 +1099,12 @@ macro_rules! workflow_queries_impl {
                        AND state IN ('starting', 'running', 'waiting')",
                     $max_fn
                 );
-                sqlx::query(&stop_agents)
+                sql::query(&stop_agents)
                     .bind(parent_session_id)
                     .bind(now_ms)
                     .execute(&mut *tx)
                     .await?;
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 rows.into_iter().map(WorkflowRow::decode).collect()
             }
 
@@ -1112,7 +1113,7 @@ macro_rules! workflow_queries_impl {
                 account_id: &str,
                 now_ms: i64,
             ) -> Result<Vec<WorkflowRecord>> {
-                let mut tx = self.pool.begin_with($begin_tx).await?;
+                let mut tx = sql::begin_with(&self.pool, $begin_tx).await?;
                 let wf_sql = format!(
                     "UPDATE workflows \
                      SET state = CASE WHEN state IN ('starting', 'running') THEN 'cancelling' ELSE state END, \
@@ -1122,7 +1123,7 @@ macro_rules! workflow_queries_impl {
                      RETURNING {WORKFLOW_COLS}",
                     $max_fn
                 );
-                let rows: Vec<WorkflowRow> = sqlx::query_as(&wf_sql)
+                let rows: Vec<WorkflowRow> = sql::query_as(&wf_sql)
                     .bind(account_id)
                     .bind(now_ms)
                     .fetch_all(&mut *tx)
@@ -1134,12 +1135,12 @@ macro_rules! workflow_queries_impl {
                        AND state IN ('starting', 'running', 'waiting')",
                     $max_fn
                 );
-                sqlx::query(&stop_agents)
+                sql::query(&stop_agents)
                     .bind(account_id)
                     .bind(now_ms)
                     .execute(&mut *tx)
                     .await?;
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 rows.into_iter().map(WorkflowRow::decode).collect()
             }
 
@@ -1148,21 +1149,21 @@ macro_rules! workflow_queries_impl {
                 workflow_id: &str,
                 now_ms: i64,
             ) -> Result<Option<WorkflowRecord>> {
-                let mut tx = self.pool.begin_with($begin_tx).await?;
+                let mut tx = sql::begin_with(&self.pool, $begin_tx).await?;
                 let wf_sql = format!(
                     "SELECT {WORKFLOW_COLS} FROM workflows WHERE workflow_id = $1{}",
                     $for_update
                 );
-                let Some(existing) = sqlx::query_as::<_, WorkflowRow>(&wf_sql)
+                let Some(existing) = sql::query_as::<_, WorkflowRow>(&wf_sql)
                     .bind(workflow_id)
                     .fetch_optional(&mut *tx)
                     .await?
                 else {
-                    tx.commit().await?;
+                    sql::commit(tx).await?;
                     return Ok(None);
                 };
                 let existing = existing.decode()?;
-                let unconfirmed_agents: i64 = sqlx::query_scalar(
+                let unconfirmed_agents: i64 = sql::query_scalar(
                     "SELECT COUNT(*) FROM workflow_agents \
                      WHERE workflow_id = $1 AND cleanup_state <> 'confirmed'",
                 )
@@ -1182,13 +1183,13 @@ macro_rules! workflow_queries_impl {
                      RETURNING {WORKFLOW_COLS}",
                     $max_fn
                 );
-                let row: WorkflowRow = sqlx::query_as(&upd)
+                let row: WorkflowRow = sql::query_as(&upd)
                     .bind(workflow_id)
                     .bind(cleanup)
                     .bind(now_ms)
                     .fetch_one(&mut *tx)
                     .await?;
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok(Some(row.decode()?))
             }
 
@@ -1201,7 +1202,7 @@ macro_rules! workflow_queries_impl {
                     "SELECT {WORKFLOW_COLS} FROM workflows \
                      WHERE parent_session_id = $1 AND workflow_id = $2"
                 );
-                let row: Option<WorkflowRow> = sqlx::query_as(&sql)
+                let row: Option<WorkflowRow> = sql::query_as(&sql)
                     .bind(parent_session_id)
                     .bind(workflow_id)
                     .fetch_optional(&self.pool)
@@ -1214,7 +1215,7 @@ macro_rules! workflow_queries_impl {
                 workflow_id: &str,
             ) -> Result<Option<WorkflowRecord>> {
                 let sql = format!("SELECT {WORKFLOW_COLS} FROM workflows WHERE workflow_id = $1");
-                let row: Option<WorkflowRow> = sqlx::query_as(&sql)
+                let row: Option<WorkflowRow> = sql::query_as(&sql)
                     .bind(workflow_id)
                     .fetch_optional(&self.pool)
                     .await?;
@@ -1230,7 +1231,7 @@ macro_rules! workflow_queries_impl {
                     "SELECT {WORKFLOW_COLS} FROM workflows \
                      WHERE parent_session_id = $1 AND operation_id = $2"
                 );
-                let row: Option<WorkflowRow> = sqlx::query_as(&sql)
+                let row: Option<WorkflowRow> = sql::query_as(&sql)
                     .bind(parent_session_id)
                     .bind(operation_id)
                     .fetch_optional(&self.pool)
@@ -1247,7 +1248,7 @@ macro_rules! workflow_queries_impl {
                      WHERE parent_session_id = $1 \
                      ORDER BY created_at_ms DESC, workflow_id DESC"
                 );
-                let rows: Vec<WorkflowRow> = sqlx::query_as(&sql)
+                let rows: Vec<WorkflowRow> = sql::query_as(&sql)
                     .bind(parent_session_id)
                     .fetch_all(&self.pool)
                     .await?;
@@ -1264,7 +1265,7 @@ macro_rules! workflow_queries_impl {
                      WHERE workflow_id = $1 \
                      ORDER BY seq ASC LIMIT $2"
                 );
-                let rows: Vec<WorkflowEventRow> = sqlx::query_as(&sql)
+                let rows: Vec<WorkflowEventRow> = sql::query_as(&sql)
                     .bind(workflow_id)
                     .bind(limit)
                     .fetch_all(&self.pool)
@@ -1281,7 +1282,7 @@ macro_rules! workflow_queries_impl {
                      WHERE workflow_id = $1 \
                      ORDER BY created_at_ms ASC, agent_id ASC"
                 );
-                let rows: Vec<WorkflowAgentRow> = sqlx::query_as(&sql)
+                let rows: Vec<WorkflowAgentRow> = sql::query_as(&sql)
                     .bind(workflow_id)
                     .fetch_all(&self.pool)
                     .await?;
@@ -1297,7 +1298,7 @@ macro_rules! workflow_queries_impl {
                         OR cleanup_state <> 'confirmed' \
                      ORDER BY updated_at_ms ASC, workflow_id ASC"
                 );
-                let rows: Vec<WorkflowRow> = sqlx::query_as(&sql).fetch_all(&self.pool).await?;
+                let rows: Vec<WorkflowRow> = sql::query_as(&sql).fetch_all(&self.pool).await?;
                 rows.into_iter().map(WorkflowRow::decode).collect()
             }
 
@@ -1312,7 +1313,7 @@ macro_rules! workflow_queries_impl {
                             OR cleanup_state <> 'confirmed') \
                      ORDER BY created_at_ms ASC, workflow_id ASC"
                 );
-                let rows: Vec<WorkflowRow> = sqlx::query_as(&sql)
+                let rows: Vec<WorkflowRow> = sql::query_as(&sql)
                     .bind(account_id)
                     .fetch_all(&self.pool)
                     .await?;
@@ -1328,7 +1329,7 @@ macro_rules! workflow_queries_impl {
                     "SELECT {NOTICE_COLS} FROM workflow_notices \
                      WHERE parent_session_id = $1 AND completion_id = $2"
                 );
-                let row: Option<WorkflowNoticeRow> = sqlx::query_as(&sql)
+                let row: Option<WorkflowNoticeRow> = sql::query_as(&sql)
                     .bind(parent_session_id)
                     .bind(completion_id)
                     .fetch_optional(&self.pool)
@@ -1353,7 +1354,7 @@ macro_rules! workflow_queries_impl {
                          ORDER BY created_at_ms ASC, completion_id ASC \
                          LIMIT $3"
                     );
-                    sqlx::query_as(&sql)
+                    sql::query_as(&sql)
                         .bind(after_ms)
                         .bind(after_id)
                         .bind(limit)
@@ -1369,7 +1370,7 @@ macro_rules! workflow_queries_impl {
                          ORDER BY created_at_ms ASC, completion_id ASC \
                          LIMIT $1"
                     );
-                    sqlx::query_as(&sql).bind(limit).fetch_all(&self.pool).await?
+                    sql::query_as(&sql).bind(limit).fetch_all(&self.pool).await?
                 };
                 rows.into_iter().map(WorkflowNoticeRow::decode).collect()
             }
@@ -1385,7 +1386,7 @@ macro_rules! workflow_queries_impl {
                      WHERE workflow_id = $1",
                     $max_fn
                 );
-                sqlx::query(&sql)
+                sql::query(&sql)
                     .bind(workflow_id)
                     .bind(now_ms)
                     .execute(&self.pool)
@@ -1405,7 +1406,7 @@ macro_rules! workflow_queries_impl {
                      ORDER BY finished_at_ms ASC, workflow_id ASC \
                      LIMIT $1"
                 );
-                let rows: Vec<WorkflowRow> = sqlx::query_as(&sql)
+                let rows: Vec<WorkflowRow> = sql::query_as(&sql)
                     .bind(limit)
                     .fetch_all(&self.pool)
                     .await?;
@@ -1426,7 +1427,7 @@ macro_rules! workflow_queries_impl {
                        AND dispatch_started_at_ms IS NOT NULL",
                     $max_fn
                 );
-                let res = sqlx::query(&sql)
+                let res = sql::query(&sql)
                     .bind(completion_id)
                     .bind(now_ms)
                     .execute(&self.pool)

@@ -24,9 +24,9 @@
     inputs.nixpkgs.follows = "nixpkgs";
   };
 
-  # Pinned Vasco SDD & workspace CLI (API v3 with spec-v1 & examples-v1).
+  # Pinned Vasco SDD & workspace CLI (API v3 with DocGraph, schema, check/fix, doc mv).
   inputs.vasco = {
-    url = "github:dravengarden/vasco/458b799883b0cf523981bcfe30696b9c4d419eb9";
+    url = "github:dravengarden/vasco/27001c17ef4ac85a675dcefd6d0d504734df92d9";
     inputs.nixpkgs.follows = "nixpkgs";
   };
 
@@ -84,6 +84,7 @@
       # The store crate and the base modules below it. Its build script
       # discovers the first-party Plugin trees for every crate.
       store-files = [
+        ./components/sqlite-observe
         ./components/store/Cargo.toml
         ./components/store/build.rs
         ./components/store/src
@@ -91,12 +92,16 @@
       # Slices that never compile the store modules still need the crate's
       # manifest, build script and module list for Cargo to load the workspace.
       store-stub-files = [
+        ./components/sqlite-observe/Cargo.toml
+        ./components/sqlite-observe/src/lib.rs
         ./components/store/Cargo.toml
         ./components/store/build.rs
         ./components/store/src/lib.rs
       ];
       # The code-adapter slice compiles no store module and runs no build script.
       store-lib-stub-files = [
+        ./components/sqlite-observe/Cargo.toml
+        ./components/sqlite-observe/src/lib.rs
         ./components/store/Cargo.toml
         ./components/store/src/lib.rs
       ];
@@ -650,7 +655,7 @@
         pname = "cowboy";
         version = "0.1.0";
         src = cowboy-src;
-        hash = "sha256-piA7x/fYBP5GfhehmZYe7pfZEfX32z/IKBk/+x4cnto=";
+        hash = "sha256-PfIHuXKuZJUEhYHepJR9NwWo39Rxz0VV7cBzmg8qxBk=";
         preBuild = staticCratesVendorPatch + ''
           export PATH="${cardeaVendorGit}/bin:$PATH"
         '';
@@ -817,7 +822,7 @@
         src = cowboy-src;
         cargoDeps = cowboy-cargo-deps;
         cargoBuildFlags = builtins.tail (pkgs.lib.splitString " " cowboy-controller-cargo-args);
-        cargoTestFlags = [ "-p" "cowboy" "-p" "cowboy-cli" "-p" "cowboy-store" "-p" "cowboy-server-accounts" "-p" "cowboy-server-auth" "-p" "cowboy-server-code" "-p" "cowboy-server-code-buffers" "-p" "cowboy-server-plugins" "-p" "cowboy-server-runtime" "-p" "cowboy-server-agent-api" "-p" "cowboy-server-telemetry" "-p" "cowboy-server" "-p" "cowboy-wire" ];
+        cargoTestFlags = [ "-p" "sqlite-observe" "-p" "cowboy" "-p" "cowboy-cli" "-p" "cowboy-store" "-p" "cowboy-server-accounts" "-p" "cowboy-server-auth" "-p" "cowboy-server-code" "-p" "cowboy-server-code-buffers" "-p" "cowboy-server-plugins" "-p" "cowboy-server-runtime" "-p" "cowboy-server-agent-api" "-p" "cowboy-server-telemetry" "-p" "cowboy-server" "-p" "cowboy-wire" ];
         # cowboy-server dev-depends on cowboy-machine, which enables the
         # machine-host tests of the base crate in this build. This one runs a
         # real nested cargo build, which the sandbox (no writable toolchain

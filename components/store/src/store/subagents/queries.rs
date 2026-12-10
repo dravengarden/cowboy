@@ -1,6 +1,7 @@
 //! PostgreSQL and SQLite query implementations for durable Tier B subagents
 //! (`subagent_definitions`, `subagent_sessions`, `subagent_turns`, `subagent_notices`).
 
+use crate::store::observed_sql as sql;
 use anyhow::Result;
 
 use super::types::{
@@ -244,8 +245,8 @@ macro_rules! subagent_queries_impl {
                 &self,
                 req: UpsertSubagentDefinition,
             ) -> Result<UpsertSubagentDefinitionOutcome> {
-                let mut tx = self.pool.begin_with($begin).await?;
-                let exists: Option<i32> = sqlx::query_scalar(
+                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let exists: Option<i32> = sql::query_scalar(
                     "SELECT 1 FROM subagent_definitions WHERE parent_session_id = $1 AND name = $2",
                 )
                 .bind(&req.parent_session_id)
@@ -253,14 +254,14 @@ macro_rules! subagent_queries_impl {
                 .fetch_optional(&mut *tx)
                 .await?;
                 if exists.is_none() {
-                    let count: i64 = sqlx::query_scalar(
+                    let count: i64 = sql::query_scalar(
                         "SELECT COUNT(*) FROM subagent_definitions WHERE parent_session_id = $1",
                     )
                     .bind(&req.parent_session_id)
                     .fetch_one(&mut *tx)
                     .await?;
                     if count >= MAX_DEFINED_TYPES_PER_PARENT {
-                        tx.rollback().await?;
+                        sql::rollback(tx).await?;
                         return Ok(UpsertSubagentDefinitionOutcome::CapacityExceeded);
                     }
                 }
@@ -281,7 +282,7 @@ macro_rules! subagent_queries_impl {
                      RETURNING {DEF_COLS}",
                     $max_fn
                 );
-                let row = sqlx::query_as::<_, DefRow>(&sql)
+                let row = sql::query_as::<_, DefRow>(&sql)
                     .bind(&req.parent_session_id)
                     .bind(&req.name)
                     .bind(&description)
@@ -291,7 +292,7 @@ macro_rules! subagent_queries_impl {
                     .bind(req.now_ms)
                     .fetch_one(&mut *tx)
                     .await?;
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok(UpsertSubagentDefinitionOutcome::Saved(row.decode()))
             }
 
@@ -304,7 +305,7 @@ macro_rules! subagent_queries_impl {
                     "SELECT {DEF_COLS} FROM subagent_definitions \
                      WHERE parent_session_id = $1 AND name = $2"
                 );
-                let row = sqlx::query_as::<_, DefRow>(&sql)
+                let row = sql::query_as::<_, DefRow>(&sql)
                     .bind(parent_session_id)
                     .bind(name)
                     .fetch_optional(&self.pool)
@@ -320,7 +321,7 @@ macro_rules! subagent_queries_impl {
                     "SELECT {DEF_COLS} FROM subagent_definitions \
                      WHERE parent_session_id = $1 ORDER BY name ASC"
                 );
-                let rows = sqlx::query_as::<_, DefRow>(&sql)
+                let rows = sql::query_as::<_, DefRow>(&sql)
                     .bind(parent_session_id)
                     .fetch_all(&self.pool)
                     .await?;
@@ -331,21 +332,21 @@ macro_rules! subagent_queries_impl {
                 &self,
                 req: AdmitSubagentStart,
             ) -> Result<AdmitSubagentStartOutcome> {
-                let mut tx = self.pool.begin_with($begin).await?;
+                let mut tx = sql::begin_with(&self.pool, $begin).await?;
                 // Global lock order step 1: per-runtime-machine advisory lock.
                 $lock_cap_fn(&mut tx, &req.runtime_machine_id).await?;
                 let replay_sql = format!(
                     "SELECT {SESSION_COLS} FROM subagent_sessions \
                      WHERE parent_session_id = $1 AND operation_id = $2"
                 );
-                if let Some(existing) = sqlx::query_as::<_, SessionRow>(&replay_sql)
+                if let Some(existing) = sql::query_as::<_, SessionRow>(&replay_sql)
                     .bind(&req.parent_session_id)
                     .bind(&req.operation_id)
                     .fetch_optional(&mut *tx)
                     .await?
                 {
                     let record = existing.decode()?;
-                    tx.commit().await?;
+                    sql::commit(tx).await?;
                     return Ok(if record.args_hash == req.args_hash {
                         AdmitSubagentStartOutcome::Replayed(Box::new(record))
                     } else {
@@ -360,7 +361,7 @@ macro_rules! subagent_queries_impl {
                 )
                 .await?
                 {
-                    tx.rollback().await?;
+                    sql::rollback(tx).await?;
                     return Ok(AdmitSubagentStartOutcome::AccountUnavailable);
                 }
                 // Global lock order step 3: parent session row lock.
@@ -370,12 +371,12 @@ macro_rules! subagent_queries_impl {
                     " IS NULL AND trashed_at_ms IS NULL",
                     $for_update
                 );
-                let parent_ok: Option<String> = sqlx::query_scalar(session_sql)
+                let parent_ok: Option<String> = sql::query_scalar(session_sql)
                     .bind(&req.parent_session_id)
                     .fetch_optional(&mut *tx)
                     .await?;
                 if parent_ok.is_none() {
-                    tx.rollback().await?;
+                    sql::rollback(tx).await?;
                     anyhow::bail!("parent session does not exist or is deleted");
                 }
                 // Global lock order step 4: unified capacity counts & insert.
@@ -386,11 +387,11 @@ macro_rules! subagent_queries_impl {
                 )
                 .await?
                 {
-                    tx.rollback().await?;
+                    sql::rollback(tx).await?;
                     return Ok(limit);
                 }
                 let record = Self::insert_subagent_start_tx(&mut tx, &req).await?;
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok(AdmitSubagentStartOutcome::Admitted(Box::new(record)))
             }
 
@@ -399,7 +400,7 @@ macro_rules! subagent_queries_impl {
                 parent_session_id: &str,
                 runtime_machine_id: &str,
             ) -> Result<Option<AdmitSubagentStartOutcome>> {
-                let parent_active: i64 = sqlx::query_scalar(
+                let parent_active: i64 = sql::query_scalar(
                     "SELECT COUNT(*) FROM subagent_sessions \
                      WHERE parent_session_id = $1 AND state IN ('starting', 'running')",
                 )
@@ -409,7 +410,7 @@ macro_rules! subagent_queries_impl {
                 if parent_active >= MAX_ACTIVE_TIER_B_PER_PARENT {
                     return Ok(Some(AdmitSubagentStartOutcome::ParentActiveLimit));
                 }
-                let parent_total: i64 = sqlx::query_scalar(
+                let parent_total: i64 = sql::query_scalar(
                     "SELECT COUNT(*) FROM subagent_sessions \
                      WHERE parent_session_id = $1 \
                        AND NOT (state IN ('killed', 'failed') AND cleanup_state = 'confirmed')",
@@ -453,7 +454,7 @@ macro_rules! subagent_queries_impl {
                              $14, $15, 'starting', 'unconfirmed', 1, 1, 0, $16, $17, $17) \
                      RETURNING {SESSION_COLS}"
                 );
-                let row = sqlx::query_as::<_, SessionRow>(&insert_sql)
+                let row = sql::query_as::<_, SessionRow>(&insert_sql)
                     .bind(&req.subagent_id)
                     .bind(&req.parent_session_id)
                     .bind(&req.child_session_id)
@@ -473,7 +474,7 @@ macro_rules! subagent_queries_impl {
                     .bind(req.now_ms)
                     .fetch_one(&mut **tx)
                     .await?;
-                sqlx::query(
+                sql::query(
                     "INSERT INTO subagent_turns \
                      (subagent_id, turn_seq, operation_id, args_hash, prompt_preview, state, created_at_ms) \
                      VALUES ($1, 1, $2, $3, $4, 'starting', $5)",
@@ -493,7 +494,7 @@ macro_rules! subagent_queries_impl {
                 parent_session_id: &str,
                 runtime_machine_id: &str,
             ) -> Result<Option<AdmitSubagentTurnOutcome>> {
-                let parent_active: i64 = sqlx::query_scalar(
+                let parent_active: i64 = sql::query_scalar(
                     "SELECT COUNT(*) FROM subagent_sessions \
                      WHERE parent_session_id = $1 AND state IN ('starting', 'running')",
                 )
@@ -528,7 +529,7 @@ macro_rules! subagent_queries_impl {
                      RETURNING {SESSION_COLS}",
                     $max_fn
                 );
-                let updated = sqlx::query_as::<_, SessionRow>(&upd_sql)
+                let updated = sql::query_as::<_, SessionRow>(&upd_sql)
                     .bind(&req.subagent_id)
                     .bind(next_seq)
                     .bind(req.now_ms)
@@ -541,7 +542,7 @@ macro_rules! subagent_queries_impl {
                      VALUES ($1, $2, $3, $4, $5, 'running', $6) \
                      RETURNING {TURN_COLS}"
                 );
-                let turn = sqlx::query_as::<_, TurnRow>(&ins_turn_sql)
+                let turn = sql::query_as::<_, TurnRow>(&ins_turn_sql)
                     .bind(&req.subagent_id)
                     .bind(next_seq)
                     .bind(&req.operation_id)
@@ -562,7 +563,7 @@ macro_rules! subagent_queries_impl {
                 // Pre-read immutable machine/account fields outside the lock tx so
                 // step 1 (machine advisory lock) and step 2 (account registry lock)
                 // precede step 3 (`subagent_sessions FOR UPDATE`).
-                let pre: Option<(String, String, String)> = sqlx::query_as(
+                let pre: Option<(String, String, String)> = sql::query_as(
                     "SELECT runtime_machine_id, owner_user_id, provider_account_id \
                      FROM subagent_sessions \
                      WHERE parent_session_id = $1 AND subagent_id = $2",
@@ -575,14 +576,14 @@ macro_rules! subagent_queries_impl {
                     return Ok(AdmitSubagentTurnOutcome::NotFound);
                 };
 
-                let mut tx = self.pool.begin_with($begin).await?;
+                let mut tx = sql::begin_with(&self.pool, $begin).await?;
                 // Global lock order step 1: per-runtime-machine advisory lock.
                 $lock_cap_fn(&mut tx, &runtime_machine_id).await?;
                 let turn_replay_sql = format!(
                     "SELECT {TURN_COLS} FROM subagent_turns \
                      WHERE subagent_id = $1 AND operation_id = $2"
                 );
-                if let Some(existing_turn) = sqlx::query_as::<_, TurnRow>(&turn_replay_sql)
+                if let Some(existing_turn) = sql::query_as::<_, TurnRow>(&turn_replay_sql)
                     .bind(&req.subagent_id)
                     .bind(&req.operation_id)
                     .fetch_optional(&mut *tx)
@@ -592,18 +593,18 @@ macro_rules! subagent_queries_impl {
                         "SELECT {SESSION_COLS} FROM subagent_sessions \
                          WHERE parent_session_id = $1 AND subagent_id = $2"
                     );
-                    let Some(row) = sqlx::query_as::<_, SessionRow>(&sel_plain)
+                    let Some(row) = sql::query_as::<_, SessionRow>(&sel_plain)
                         .bind(&req.parent_session_id)
                         .bind(&req.subagent_id)
                         .fetch_optional(&mut *tx)
                         .await?
                     else {
-                        tx.rollback().await?;
+                        sql::rollback(tx).await?;
                         return Ok(AdmitSubagentTurnOutcome::NotFound);
                     };
                     let current = row.decode()?;
                     let turn = existing_turn.decode()?;
-                    tx.commit().await?;
+                    sql::commit(tx).await?;
                     return Ok(if turn.args_hash == req.args_hash {
                         AdmitSubagentTurnOutcome::Replayed {
                             session: Box::new(current),
@@ -615,12 +616,12 @@ macro_rules! subagent_queries_impl {
                 }
                 // Global lock order step 2: provider account registry & control state.
                 if !$check_account_fn(&mut tx, &owner_user_id, &provider_account_id).await? {
-                    tx.rollback().await?;
+                    sql::rollback(tx).await?;
                     return Ok(AdmitSubagentTurnOutcome::AccountUnavailable);
                 }
                 // Serialize the parent's reversible Trash with child admission
                 // before acquiring the child session lock.
-                let parent: Option<String> = sqlx::query_scalar(concat!(
+                let parent: Option<String> = sql::query_scalar(concat!(
                     "SELECT id FROM sessions WHERE id = $1 AND trashed_at_ms IS NULL AND ",
                     $deleted_col, " IS NULL", $for_update,
                 )).bind(&req.parent_session_id).fetch_optional(&mut *tx).await?;
@@ -633,13 +634,13 @@ macro_rules! subagent_queries_impl {
                      WHERE parent_session_id = $1 AND subagent_id = $2{}",
                     $for_update
                 );
-                let Some(row) = sqlx::query_as::<_, SessionRow>(&sel_sql)
+                let Some(row) = sql::query_as::<_, SessionRow>(&sel_sql)
                     .bind(&req.parent_session_id)
                     .bind(&req.subagent_id)
                     .fetch_optional(&mut *tx)
                     .await?
                 else {
-                    tx.rollback().await?;
+                    sql::rollback(tx).await?;
                     return Ok(AdmitSubagentTurnOutcome::NotFound);
                 };
                 let current = row.decode()?;
@@ -654,7 +655,7 @@ macro_rules! subagent_queries_impl {
                     SubagentState::Failed => Some(AdmitSubagentTurnOutcome::NotReusable),
                 };
                 if let Some(refusal) = state_refusal {
-                    tx.rollback().await?;
+                    sql::rollback(tx).await?;
                     return Ok(refusal);
                 }
                 // Global lock order step 4: unified capacity counts & insert.
@@ -665,13 +666,13 @@ macro_rules! subagent_queries_impl {
                 )
                 .await?
                 {
-                    tx.rollback().await?;
+                    sql::rollback(tx).await?;
                     return Ok(limit);
                 }
                 let (updated, turn) =
                     Self::insert_subagent_turn_tx(&mut tx, &req, current.active_turn_seq + 1)
                         .await?;
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok(AdmitSubagentTurnOutcome::Admitted {
                     session: Box::new(updated),
                     turn,
@@ -686,7 +687,7 @@ macro_rules! subagent_queries_impl {
                 branch_name: Option<&str>,
                 now_ms: i64,
             ) -> Result<Option<SubagentSessionRecord>> {
-                let mut tx = self.pool.begin_with($begin).await?;
+                let mut tx = sql::begin_with(&self.pool, $begin).await?;
                 let upd_sql = format!(
                     "UPDATE subagent_sessions \
                      SET state = 'running', \
@@ -698,7 +699,7 @@ macro_rules! subagent_queries_impl {
                      RETURNING {SESSION_COLS}",
                     $max_fn
                 );
-                let Some(row) = sqlx::query_as::<_, SessionRow>(&upd_sql)
+                let Some(row) = sql::query_as::<_, SessionRow>(&upd_sql)
                     .bind(subagent_id)
                     .bind(expected_turn_seq)
                     .bind(workspace_path)
@@ -707,10 +708,10 @@ macro_rules! subagent_queries_impl {
                     .fetch_optional(&mut *tx)
                     .await?
                 else {
-                    tx.rollback().await?;
+                    sql::rollback(tx).await?;
                     return Ok(None);
                 };
-                sqlx::query(
+                sql::query(
                     "UPDATE subagent_turns SET state = 'running' \
                      WHERE subagent_id = $1 AND turn_seq = $2 AND state = 'starting'",
                 )
@@ -718,7 +719,7 @@ macro_rules! subagent_queries_impl {
                 .bind(expected_turn_seq)
                 .execute(&mut *tx)
                 .await?;
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok(Some(row.decode()?))
             }
 
@@ -726,7 +727,7 @@ macro_rules! subagent_queries_impl {
                 &self,
                 req: SettleSubagentTurn,
             ) -> Result<Option<SubagentSessionRecord>> {
-                let mut tx = self.pool.begin_with($begin).await?;
+                let mut tx = sql::begin_with(&self.pool, $begin).await?;
                 let report = req
                     .report
                     .as_deref()
@@ -744,7 +745,7 @@ macro_rules! subagent_queries_impl {
                      RETURNING {SESSION_COLS}",
                     $max_fn
                 );
-                let Some(row) = sqlx::query_as::<_, SessionRow>(&upd_sql)
+                let Some(row) = sql::query_as::<_, SessionRow>(&upd_sql)
                     .bind(&req.subagent_id)
                     .bind(req.expected_turn_seq)
                     .bind(req.next_session_state.as_str())
@@ -754,11 +755,11 @@ macro_rules! subagent_queries_impl {
                     .fetch_optional(&mut *tx)
                     .await?
                 else {
-                    tx.rollback().await?;
+                    sql::rollback(tx).await?;
                     return Ok(None);
                 };
                 let settled = row.decode()?;
-                sqlx::query(
+                sql::query(
                     "UPDATE subagent_turns \
                      SET state = $3, report = $4, error = $5, finished_at_ms = $6, \
                          cancel_state = CASE WHEN cancel_operation_id IS NOT NULL THEN 'settled' ELSE NULL END \
@@ -780,7 +781,7 @@ macro_rules! subagent_queries_impl {
                         req.expected_turn_seq,
                     );
                     let notice_text = sanitize_store_text(notice_raw, NOTICE_TEXT_MAX_BYTES);
-                    sqlx::query(
+                    sql::query(
                         "INSERT INTO subagent_notices \
                          (completion_id, subagent_id, turn_seq, parent_session_id, \
                           clear_generation, state, notice_text, created_at_ms, updated_at_ms) \
@@ -797,7 +798,7 @@ macro_rules! subagent_queries_impl {
                     .execute(&mut *tx)
                     .await?;
                 }
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok(Some(settled))
             }
 
@@ -816,7 +817,7 @@ macro_rules! subagent_queries_impl {
                      RETURNING {SESSION_COLS}",
                     $max_fn
                 );
-                let row = sqlx::query_as::<_, SessionRow>(&sql)
+                let row = sql::query_as::<_, SessionRow>(&sql)
                     .bind(parent_session_id)
                     .bind(subagent_id)
                     .bind(now_ms)
@@ -839,7 +840,7 @@ macro_rules! subagent_queries_impl {
                      RETURNING {SESSION_COLS}",
                     $max_fn
                 );
-                let rows = sqlx::query_as::<_, SessionRow>(&sql)
+                let rows = sql::query_as::<_, SessionRow>(&sql)
                     .bind(parent_session_id)
                     .bind(now_ms)
                     .fetch_all(&self.pool)
@@ -852,7 +853,7 @@ macro_rules! subagent_queries_impl {
                 subagent_id: &str,
                 now_ms: i64,
             ) -> Result<Option<SubagentSessionRecord>> {
-                let mut tx = self.pool.begin_with($begin).await?;
+                let mut tx = sql::begin_with(&self.pool, $begin).await?;
                 let sql = format!(
                     "UPDATE subagent_sessions \
                      SET state = 'killed', cleanup_state = 'confirmed', \
@@ -863,16 +864,16 @@ macro_rules! subagent_queries_impl {
                      RETURNING {SESSION_COLS}",
                     $max_fn
                 );
-                let Some(row) = sqlx::query_as::<_, SessionRow>(&sql)
+                let Some(row) = sql::query_as::<_, SessionRow>(&sql)
                     .bind(subagent_id)
                     .bind(now_ms)
                     .fetch_optional(&mut *tx)
                     .await?
                 else {
-                    tx.rollback().await?;
+                    sql::rollback(tx).await?;
                     return Ok(None);
                 };
-                sqlx::query(
+                sql::query(
                     "UPDATE subagent_turns SET state = 'stopped', finished_at_ms = COALESCE(finished_at_ms, $2) \
                      WHERE subagent_id = $1 AND state IN ('starting', 'running')",
                 )
@@ -880,7 +881,7 @@ macro_rules! subagent_queries_impl {
                 .bind(now_ms)
                 .execute(&mut *tx)
                 .await?;
-                sqlx::query(
+                sql::query(
                     &format!(
                         "UPDATE subagent_notices \
                          SET state = 'consumed', reason = 'subagent_killed', \
@@ -895,7 +896,7 @@ macro_rules! subagent_queries_impl {
                 .bind(now_ms)
                 .execute(&mut *tx)
                 .await?;
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok(Some(row.decode()?))
             }
 
@@ -905,7 +906,7 @@ macro_rules! subagent_queries_impl {
                 error: &str,
                 now_ms: i64,
             ) -> Result<Option<SubagentSessionRecord>> {
-                let mut tx = self.pool.begin_with($begin).await?;
+                let mut tx = sql::begin_with(&self.pool, $begin).await?;
                 let cleaned_error = sanitize_store_text(error, ERROR_MAX_BYTES);
                 let sql = format!(
                     "UPDATE subagent_sessions \
@@ -916,17 +917,17 @@ macro_rules! subagent_queries_impl {
                      RETURNING {SESSION_COLS}",
                     $max_fn
                 );
-                let Some(row) = sqlx::query_as::<_, SessionRow>(&sql)
+                let Some(row) = sql::query_as::<_, SessionRow>(&sql)
                     .bind(subagent_id)
                     .bind(&cleaned_error)
                     .bind(now_ms)
                     .fetch_optional(&mut *tx)
                     .await?
                 else {
-                    tx.rollback().await?;
+                    sql::rollback(tx).await?;
                     return Ok(None);
                 };
-                sqlx::query(
+                sql::query(
                     "UPDATE subagent_turns \
                      SET state = 'failed', error = $2, finished_at_ms = COALESCE(finished_at_ms, $3) \
                      WHERE subagent_id = $1 AND state IN ('starting', 'running')",
@@ -936,7 +937,7 @@ macro_rules! subagent_queries_impl {
                 .bind(now_ms)
                 .execute(&mut *tx)
                 .await?;
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok(Some(row.decode()?))
             }
 
@@ -949,7 +950,7 @@ macro_rules! subagent_queries_impl {
                     "SELECT {SESSION_COLS} FROM subagent_sessions \
                      WHERE parent_session_id = $1 AND subagent_id = $2"
                 );
-                let row = sqlx::query_as::<_, SessionRow>(&sql)
+                let row = sql::query_as::<_, SessionRow>(&sql)
                     .bind(parent_session_id)
                     .bind(subagent_id)
                     .fetch_optional(&self.pool)
@@ -964,7 +965,7 @@ macro_rules! subagent_queries_impl {
                 let sql = format!(
                     "SELECT {SESSION_COLS} FROM subagent_sessions WHERE subagent_id = $1"
                 );
-                let row = sqlx::query_as::<_, SessionRow>(&sql)
+                let row = sql::query_as::<_, SessionRow>(&sql)
                     .bind(subagent_id)
                     .fetch_optional(&self.pool)
                     .await?;
@@ -978,7 +979,7 @@ macro_rules! subagent_queries_impl {
                 let sql = format!(
                     "SELECT {SESSION_COLS} FROM subagent_sessions WHERE child_session_id = $1"
                 );
-                let row = sqlx::query_as::<_, SessionRow>(&sql)
+                let row = sql::query_as::<_, SessionRow>(&sql)
                     .bind(child_session_id)
                     .fetch_optional(&self.pool)
                     .await?;
@@ -993,7 +994,7 @@ macro_rules! subagent_queries_impl {
                     "SELECT {SESSION_COLS} FROM subagent_sessions \
                      WHERE parent_session_id = $1 ORDER BY created_at_ms ASC, subagent_id ASC"
                 );
-                let rows = sqlx::query_as::<_, SessionRow>(&sql)
+                let rows = sql::query_as::<_, SessionRow>(&sql)
                     .bind(parent_session_id)
                     .fetch_all(&self.pool)
                     .await?;
@@ -1004,7 +1005,7 @@ macro_rules! subagent_queries_impl {
                 &self, id: &str, seq: i64,
             ) -> Result<Option<SubagentTurnRecord>> {
                 let sql = format!("SELECT {TURN_COLS} FROM subagent_turns WHERE subagent_id = $1 AND turn_seq = $2");
-                let row = sqlx::query_as::<_, TurnRow>(&sql).bind(id).bind(seq).fetch_optional(&self.pool).await?;
+                let row = sql::query_as::<_, TurnRow>(&sql).bind(id).bind(seq).fetch_optional(&self.pool).await?;
                 row.map(TurnRow::decode).transpose()
             }
 
@@ -1016,7 +1017,7 @@ macro_rules! subagent_queries_impl {
                     "SELECT {TURN_COLS} FROM subagent_turns \
                      WHERE subagent_id = $1 ORDER BY turn_seq ASC"
                 );
-                let rows = sqlx::query_as::<_, TurnRow>(&sql)
+                let rows = sql::query_as::<_, TurnRow>(&sql)
                     .bind(subagent_id)
                     .fetch_all(&self.pool)
                     .await?;
@@ -1032,7 +1033,7 @@ macro_rules! subagent_queries_impl {
                     "SELECT {NOTICE_COLS} FROM subagent_notices \
                      WHERE parent_session_id = $1 AND completion_id = $2"
                 );
-                let row = sqlx::query_as::<_, NoticeRow>(&sql)
+                let row = sql::query_as::<_, NoticeRow>(&sql)
                     .bind(parent_session_id)
                     .bind(completion_id)
                     .fetch_optional(&self.pool)
@@ -1058,7 +1059,7 @@ macro_rules! subagent_queries_impl {
                        AND turn_seq <= $3 AND state = 'enqueued'",
                     $max_fn
                 );
-                let res = sqlx::query(&sql)
+                let res = sql::query(&sql)
                     .bind(parent_session_id)
                     .bind(subagent_id)
                     .bind(max_turn_seq)
@@ -1083,7 +1084,7 @@ macro_rules! subagent_queries_impl {
                          ORDER BY created_at_ms ASC, completion_id ASC \
                          LIMIT $3"
                     );
-                    sqlx::query_as::<_, NoticeRow>(&sql)
+                    sql::query_as::<_, NoticeRow>(&sql)
                         .bind(ts)
                         .bind(cid)
                         .bind(limit)
@@ -1097,7 +1098,7 @@ macro_rules! subagent_queries_impl {
                          ORDER BY created_at_ms ASC, completion_id ASC \
                          LIMIT $1"
                     );
-                    sqlx::query_as::<_, NoticeRow>(&sql)
+                    sql::query_as::<_, NoticeRow>(&sql)
                         .bind(limit)
                         .fetch_all(&self.pool)
                         .await?
@@ -1114,7 +1115,7 @@ macro_rules! subagent_queries_impl {
                         OR (state IN ('killed', 'failed') AND cleanup_state <> 'confirmed') \
                      ORDER BY created_at_ms ASC, subagent_id ASC"
                 );
-                let rows = sqlx::query_as::<_, SessionRow>(&sql)
+                let rows = sql::query_as::<_, SessionRow>(&sql)
                     .fetch_all(&self.pool)
                     .await?;
                 rows.into_iter().map(SessionRow::decode).collect()
@@ -1130,7 +1131,7 @@ macro_rules! subagent_queries_impl {
                        AND NOT (state IN ('killed', 'failed') AND cleanup_state = 'confirmed') \
                      ORDER BY created_at_ms ASC, subagent_id ASC"
                 );
-                let rows = sqlx::query_as::<_, SessionRow>(&sql)
+                let rows = sql::query_as::<_, SessionRow>(&sql)
                     .bind(account_id)
                     .fetch_all(&self.pool)
                     .await?;

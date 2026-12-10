@@ -182,6 +182,7 @@ export function quoteTaskToPrompt(
   sessionId: string,
   task: TaskSummary,
   onDone?: () => void,
+  toolExcerpt?: string,
 ): void {
   const finish = (excerpt: string | null): void => {
     appendDraftText(sessionId, formatTaskQuote(task, excerpt));
@@ -189,7 +190,7 @@ export function quoteTaskToPrompt(
     onDone?.();
   };
   if (task.source !== "call" || !task.call) {
-    finish(null);
+    finish(toolExcerpt ?? null);
     return;
   }
   const call = task.call;

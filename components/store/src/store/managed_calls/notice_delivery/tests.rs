@@ -3,6 +3,7 @@ use crate::agent_model::{Event, Status};
 use crate::managed_calls::Request;
 use crate::managed_calls::lifecycle::{Placement, Record, State};
 use crate::model::{Envelope, QueuedMessage};
+use crate::store::observed_sql as sql;
 use serde_json::json;
 
 #[tokio::test]
@@ -58,8 +59,8 @@ async fn postgres_begin_dispatch_waits_for_concurrent_settlement_row_lock() {
     // Hold a concurrent PostgreSQL settlement transaction locking the exact row
     // and updating it from `enqueued` -> `accepted` without committing yet.
     let pool = sqlx::PgPool::connect(&url).await.unwrap();
-    let mut tx = pool.begin().await.unwrap();
-    let updated = sqlx::query(
+    let mut tx = sql::begin(&pool).await.unwrap();
+    let updated = sql::query(
         "UPDATE managed_call_notices \
          SET state = 'accepted', echo_seq = 1, updated_at_ms = updated_at_ms + 1 \
          WHERE parent_session_id = $1 AND completion_id = $2",
@@ -89,7 +90,7 @@ async fn postgres_begin_dispatch_waits_for_concurrent_settlement_row_lock() {
             .is_err(),
         "begin_call_notice_dispatch retry must block on PostgreSQL FOR UPDATE row lock"
     );
-    tx.commit().await.unwrap();
+    sql::commit(tx).await.unwrap();
     let outcome = tokio::time::timeout(std::time::Duration::from_secs(5), retry_handle)
         .await
         .expect("retry unblocks after settlement commits")
@@ -586,14 +587,14 @@ async fn conformance(url: &str) {
     let nul_json = r#"{"labels":{"notify":"parent"},"raw":"payload with \u0000 nul escape"}"#;
     match &store.backend {
         crate::store::StorageBackend::Postgres(pg) => {
-            sqlx::query(
+            sql::query(
                 "UPDATE managed_agent_calls SET request_document = $1 WHERE call_id = 'call-nul'",
             )
             .bind(nul_json)
             .execute(&pg.pool)
             .await
             .unwrap();
-            let backfilled: bool = sqlx::query_scalar(
+            let backfilled: bool = sql::query_scalar(
                 "SELECT replace(request_document, $nul$\\u0000$nul$, $replacement$\\uFFFD$replacement$)::json #>> '{labels,notify}' = 'parent' \
                  FROM managed_agent_calls WHERE call_id = 'call-nul'",
             )
@@ -603,7 +604,7 @@ async fn conformance(url: &str) {
             assert!(backfilled);
         }
         crate::store::StorageBackend::Sqlite(sq) => {
-            sqlx::query(
+            sql::query(
                 "UPDATE managed_agent_calls SET request_document = ?1 WHERE call_id = 'call-nul'",
             )
             .bind(nul_json)

@@ -1,6 +1,7 @@
 //! Durable migration intent only. No stop, binding update or launch authority.
 #![allow(dead_code)] // Public migration waits for Machine acceptance/recovery.
 use super::{StorageBackend, Store};
+use crate::store::observed_sql as sql;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
@@ -42,12 +43,12 @@ impl Store {
     ) -> Result<Option<String>> {
         let sql = "SELECT CASE WHEN t.finished THEN 'completed' WHEN EXISTS (SELECT 1 FROM provider_session_transition_commits c WHERE c.owner_user_id=t.owner_user_id AND c.operation_id=t.operation_id) THEN 'binding_committed' WHEN EXISTS (SELECT 1 FROM provider_session_transition_stops s WHERE s.owner_user_id=t.owner_user_id AND s.operation_id=t.operation_id) THEN 'stop_confirmed' ELSE 'planned' END FROM provider_session_transitions t WHERE t.owner_user_id=$1 AND t.operation_id=$2";
         match &self.backend {
-            StorageBackend::Postgres(db) => Ok(sqlx::query_scalar(sql)
+            StorageBackend::Postgres(db) => Ok(sql::query_scalar(sql)
                 .bind(owner)
                 .bind(operation)
                 .fetch_optional(&db.pool)
                 .await?),
-            StorageBackend::Sqlite(db) => Ok(sqlx::query_scalar(sql)
+            StorageBackend::Sqlite(db) => Ok(sql::query_scalar(sql)
                 .bind(owner)
                 .bind(operation)
                 .fetch_optional(&db.pool)
@@ -64,14 +65,14 @@ impl Store {
         let sql = "SELECT finished FROM provider_session_transitions WHERE owner_user_id=$1 AND operation_id=$2";
         let finished: Option<bool> = match &self.backend {
             StorageBackend::Postgres(db) => {
-                sqlx::query_scalar(sql)
+                sql::query_scalar(sql)
                     .bind(owner)
                     .bind(operation)
                     .fetch_optional(&db.pool)
                     .await?
             }
             StorageBackend::Sqlite(db) => {
-                sqlx::query_scalar(sql)
+                sql::query_scalar(sql)
                     .bind(owner)
                     .bind(operation)
                     .fetch_optional(&db.pool)
@@ -88,14 +89,14 @@ impl Store {
         let sql = "SELECT value FROM provider_session_transition_commits WHERE owner_user_id=$1 AND operation_id=$2";
         let value: Option<String> = match &self.backend {
             StorageBackend::Postgres(db) => {
-                sqlx::query_scalar(sql)
+                sql::query_scalar(sql)
                     .bind(owner)
                     .bind(operation)
                     .fetch_optional(&db.pool)
                     .await?
             }
             StorageBackend::Sqlite(db) => {
-                sqlx::query_scalar(sql)
+                sql::query_scalar(sql)
                     .bind(owner)
                     .bind(operation)
                     .fetch_optional(&db.pool)
@@ -115,14 +116,14 @@ impl Store {
         let query = "SELECT value FROM provider_session_transition_stops WHERE owner_user_id=$1 AND operation_id=$2";
         let value: Option<String> = match &self.backend {
             StorageBackend::Postgres(db) => {
-                sqlx::query_scalar(query)
+                sql::query_scalar(query)
                     .bind(owner)
                     .bind(operation)
                     .fetch_optional(&db.pool)
                     .await?
             }
             StorageBackend::Sqlite(db) => {
-                sqlx::query_scalar(query)
+                sql::query_scalar(query)
                     .bind(owner)
                     .bind(operation)
                     .fetch_optional(&db.pool)
@@ -142,14 +143,14 @@ impl Store {
         let sql = "SELECT value FROM provider_session_transitions WHERE owner_user_id=$1 AND operation_id=$2";
         let value: Option<String> = match &self.backend {
             StorageBackend::Postgres(db) => {
-                sqlx::query_scalar(sql)
+                sql::query_scalar(sql)
                     .bind(owner)
                     .bind(operation)
                     .fetch_optional(&db.pool)
                     .await?
             }
             StorageBackend::Sqlite(db) => {
-                sqlx::query_scalar(sql)
+                sql::query_scalar(sql)
                     .bind(owner)
                     .bind(operation)
                     .fetch_optional(&db.pool)

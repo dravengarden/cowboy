@@ -2,6 +2,7 @@
 //! Only this explicit removal API clears a requirement; hello only adds rows.
 
 use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
+use crate::store::observed_sql as sql;
 use anyhow::Result;
 use cowboy_wire::machine_protocol::account_admission::SerializedAccount;
 
@@ -45,16 +46,16 @@ macro_rules! requirements {
                 machine: &str,
                 accounts: &[SerializedAccount],
             ) -> Result<Vec<SerializedAccount>> {
-                let mut tx = self.pool.begin().await?;
+                let mut tx = sql::begin(&self.pool).await?;
                 for account in accounts {
-                    sqlx::query("INSERT INTO serialized_account_requirements (machine_id, provider, account_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING")
+                    sql::query("INSERT INTO serialized_account_requirements (machine_id, provider, account_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING")
                         .bind(machine)
                         .bind(&account.provider)
                         .bind(account.account_id.as_str())
                         .execute(&mut *tx)
                         .await?;
                 }
-                let rows: Vec<(String, String)> = sqlx::query_as("SELECT provider, account_id FROM serialized_account_requirements WHERE machine_id = $1 ORDER BY provider, account_id")
+                let rows: Vec<(String, String)> = sql::query_as("SELECT provider, account_id FROM serialized_account_requirements WHERE machine_id = $1 ORDER BY provider, account_id")
                     .bind(machine)
                     .fetch_all(&mut *tx)
                     .await?;
@@ -64,7 +65,7 @@ macro_rules! requirements {
                         account_id: account.try_into().map_err(anyhow::Error::msg)?,
                     })
                 }).collect::<Result<Vec<_>>>()?;
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok(result)
             }
 
@@ -73,7 +74,7 @@ macro_rules! requirements {
                 machine: &str,
                 account: &SerializedAccount,
             ) -> Result<()> {
-                sqlx::query("DELETE FROM serialized_account_requirements WHERE machine_id = $1 AND provider = $2 AND account_id = $3")
+                sql::query("DELETE FROM serialized_account_requirements WHERE machine_id = $1 AND provider = $2 AND account_id = $3")
                     .bind(machine)
                     .bind(&account.provider)
                     .bind(account.account_id.as_str())

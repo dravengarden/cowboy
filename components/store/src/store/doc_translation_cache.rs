@@ -1,5 +1,6 @@
 //! Persistent, route-scoped cache of verified document translations.
 
+use crate::store::observed_sql as sql;
 use anyhow::{Context as _, Result, ensure};
 use sqlx::QueryBuilder;
 
@@ -137,8 +138,7 @@ macro_rules! implementation {
                     }
                     keys.push_unseparated(")");
                     entries.extend(
-                        query
-                            .build_query_as::<DocTranslationCacheEntry>()
+                        sql::wrap(query.build_query_as::<DocTranslationCacheEntry>())
                             .fetch_all(&self.pool)
                             .await
                             .context("read document translations")?,
@@ -154,7 +154,7 @@ macro_rules! implementation {
                 if entries.is_empty() {
                     return Ok(());
                 }
-                let mut tx = self.pool.begin().await?;
+                let mut tx = sql::begin(&self.pool).await?;
                 for chunk in entries.chunks(BATCH_SIZE) {
                     let mut query = QueryBuilder::<$db>::new(
                         "INSERT INTO doc_translation_cache \
@@ -173,13 +173,14 @@ macro_rules! implementation {
                             .push_bind(entry.last_accessed_ms);
                     });
                     query.push(" ON CONFLICT (cache_key) DO NOTHING");
-                    query
-                        .build()
+                    sql::wrap(query.build())
                         .execute(&mut *tx)
                         .await
                         .context("insert document translations")?;
                 }
-                tx.commit().await.context("commit document translations")
+                sql::commit(tx)
+                    .await
+                    .context("commit document translations")
             }
 
             async fn touch_doc_translations(
@@ -191,7 +192,7 @@ macro_rules! implementation {
                 if cache_keys.is_empty() {
                     return Ok(());
                 }
-                let mut tx = self.pool.begin().await?;
+                let mut tx = sql::begin(&self.pool).await?;
                 for chunk in cache_keys.chunks(BATCH_SIZE) {
                     let mut query = QueryBuilder::<$db>::new(
                         "UPDATE doc_translation_cache SET last_accessed_ms = ",
@@ -206,13 +207,12 @@ macro_rules! implementation {
                         keys.push_bind(*key);
                     }
                     keys.push_unseparated(")");
-                    query
-                        .build()
+                    sql::wrap(query.build())
                         .execute(&mut *tx)
                         .await
                         .context("touch document translations")?;
                 }
-                tx.commit()
+                sql::commit(tx)
                     .await
                     .context("commit document translation touch")
             }
@@ -225,7 +225,7 @@ macro_rules! implementation {
                 // Keep the longest newest-first prefix that fits both caps.
                 // The key breaks timestamp ties deterministically. Ranking and
                 // deletion share a statement; no stale client-side list of keys.
-                let result = sqlx::query(
+                let result = sql::query(
                     "DELETE FROM doc_translation_cache WHERE cache_key IN (\
                          SELECT cache_key FROM (\
                              SELECT cache_key, ROW_NUMBER() OVER (\
@@ -248,13 +248,13 @@ macro_rules! implementation {
             async fn clear_doc_translation_cache(&self, route_hash: Option<&str>) -> Result<u64> {
                 let result = match route_hash {
                     Some(hash) => {
-                        sqlx::query("DELETE FROM doc_translation_cache WHERE route_hash = $1")
+                        sql::query("DELETE FROM doc_translation_cache WHERE route_hash = $1")
                             .bind(hash)
                             .execute(&self.pool)
                             .await
                     }
                     None => {
-                        sqlx::query("DELETE FROM doc_translation_cache")
+                        sql::query("DELETE FROM doc_translation_cache")
                             .execute(&self.pool)
                             .await
                     }
@@ -264,7 +264,7 @@ macro_rules! implementation {
             }
 
             async fn doc_translation_cache_stats(&self) -> Result<DocTranslationCacheStats> {
-                sqlx::query_as(
+                sql::query_as(
                     "SELECT COUNT(*) AS total_rows, COALESCE(SUM(byte_len), 0) AS total_bytes \
                      FROM doc_translation_cache",
                 )

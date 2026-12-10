@@ -916,6 +916,44 @@ test("unrenderable first block keeps its identity across status frames and image
   }
 });
 
+test("a verified handoff echo hides its digest and renders both images in one owner bubble", () => {
+  const cmid = "context-first-prompt";
+  const blocks = [
+    { type: "text", text: "<system-reminder>\nLinked Matrix sessions: []\nHandoff digest\n</system-reminder>" },
+    { type: "image", mimeType: "image/png", url: "/api/artifacts/first.png" },
+    { type: "text", text: "First question" },
+    { type: "image", mimeType: "image/jpeg", url: "/api/artifacts/second.jpg" },
+    { type: "text", text: "Second question" },
+  ];
+  const events: Envelope[] = [
+    { session_id: "target", seq: 1, kind: "lifecycle", status: "starting", detail: null },
+    { session_id: "target", seq: 2, kind: "lifecycle", status: "running", detail: null },
+    { session_id: "target", seq: 3, kind: "lifecycle", status: "busy", detail: null },
+    ...blocks.map((content, index): Envelope => ({
+      session_id: "target",
+      seq: index + 4,
+      kind: "update",
+      ...(index === 0 ? { cmid } : {}),
+      update: {
+        sessionUpdate: "user_message_chunk",
+        promptOrigin: { actor: "human", source: "composer" },
+        content,
+      },
+    })),
+  ];
+  const messages = derive(events).filter((item) => item.kind === "message");
+  assertEquals(messages.length, 1);
+  const message = messages[0];
+  if (!message || !isHumanPrompt(message.origin)) throw new Error("expected the owner prompt");
+  assertEquals(message.cmid, cmid);
+  assertEquals(message.chunks, [
+    { type: "image", src: "/api/artifacts/first.png" },
+    { type: "text", text: "First question" },
+    { type: "image", src: "/api/artifacts/second.jpg" },
+    { type: "text", text: "Second question" },
+  ]);
+});
+
 test("typed compaction updates drive the compact state and keep the summary", () => {
   const update = (seq: number, body: Record<string, unknown>): Envelope => ({
     session_id: "s1",

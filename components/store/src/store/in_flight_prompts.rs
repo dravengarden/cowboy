@@ -5,6 +5,7 @@
 //! and commits queue ownership transfers (`Upsert`) and salvage requeues
 //! (`Salvage`) in the same SQL transaction as `sessions.queue` / `sessions.drafts`.
 
+use crate::store::observed_sql as sql;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
@@ -247,7 +248,7 @@ macro_rules! in_flight_impl {
             ) -> Result<PersistedInFlightState> {
                 let key = persisted_in_flight_key(session_id);
                 let row: Option<(serde_json::Value,)> =
-                    sqlx::query_as("SELECT value FROM settings WHERE key = $1")
+                    sql::query_as("SELECT value FROM settings WHERE key = $1")
                         .bind(&key)
                         .fetch_optional(&self.pool)
                         .await
@@ -264,20 +265,20 @@ macro_rules! in_flight_impl {
                 now_ms: i64,
             ) -> Result<bool> {
                 let key = persisted_in_flight_key(session_id);
-                let mut tx = self.pool.begin_with($begin_sql).await?;
-                let existing: Option<(serde_json::Value,)> = sqlx::query_as($select_sql)
+                let mut tx = sql::begin_with(&self.pool, $begin_sql).await?;
+                let existing: Option<(serde_json::Value,)> = sql::query_as($select_sql)
                     .bind(&key)
                     .fetch_optional(&mut *tx)
                     .await
                     .with_context(|| format!("SELECT in-flight prompt state {key}"))?;
                 let mut state = parse_persisted_in_flight_state(existing.as_ref().map(|(v,)| v));
                 if !apply_op_to_state(&mut state, op) {
-                    tx.commit().await?;
+                    sql::commit(tx).await?;
                     return Ok(false);
                 }
                 let mut encoded = encode_persisted_in_flight_state(&state);
                 strip_nul(&mut encoded);
-                let setting_query = sqlx::query($upsert_setting_sql).bind(&key).bind(&encoded);
+                let setting_query = sql::query($upsert_setting_sql).bind(&key).bind(&encoded);
                 let setting_query = if $bind_now_for_setting {
                     setting_query.bind(now_ms)
                 } else {
@@ -301,7 +302,7 @@ macro_rules! in_flight_impl {
                         serde_json::to_value(drafts).context("serialize drafts")?;
                     strip_nul(&mut queue_json);
                     strip_nul(&mut drafts_json);
-                    let session_query = sqlx::query($update_session_sql)
+                    let session_query = sql::query($update_session_sql)
                         .bind(&queue_json)
                         .bind(&drafts_json);
                     let session_query = if $bind_now_for_session {
@@ -314,7 +315,7 @@ macro_rules! in_flight_impl {
                         .await
                         .with_context(|| format!("UPDATE session pending {session_id}"))?;
                 }
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok(true)
             }
 
@@ -325,20 +326,20 @@ macro_rules! in_flight_impl {
                 now_ms: i64,
             ) -> Result<()> {
                 let key = persisted_in_flight_key(session_id);
-                let mut tx = self.pool.begin_with($begin_sql).await?;
-                let existing: Option<(serde_json::Value,)> = sqlx::query_as($select_sql)
+                let mut tx = sql::begin_with(&self.pool, $begin_sql).await?;
+                let existing: Option<(serde_json::Value,)> = sql::query_as($select_sql)
                     .bind(&key)
                     .fetch_optional(&mut *tx)
                     .await
                     .with_context(|| format!("SELECT in-flight prompt state {key}"))?;
                 let mut state = parse_persisted_in_flight_state(existing.as_ref().map(|(v,)| v));
                 if !apply_mutation_to_state(&mut state, mutation) {
-                    tx.commit().await?;
+                    sql::commit(tx).await?;
                     return Ok(());
                 }
                 let mut encoded = encode_persisted_in_flight_state(&state);
                 strip_nul(&mut encoded);
-                let setting_query = sqlx::query($upsert_setting_sql).bind(&key).bind(&encoded);
+                let setting_query = sql::query($upsert_setting_sql).bind(&key).bind(&encoded);
                 let setting_query = if $bind_now_for_setting {
                     setting_query.bind(now_ms)
                 } else {
@@ -348,7 +349,7 @@ macro_rules! in_flight_impl {
                     .execute(&mut *tx)
                     .await
                     .with_context(|| format!("UPSERT in-flight prompt state {key}"))?;
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok(())
             }
         }

@@ -3,6 +3,7 @@
 
 #![allow(clippy::too_many_arguments)]
 
+use crate::store::observed_sql as sql;
 use anyhow::Result;
 use serde_json::Value;
 
@@ -383,7 +384,7 @@ impl Store {
              ORDER BY a.assigned_at_ms DESC";
         match &self.backend {
             StorageBackend::Postgres(db) => {
-                let rows: Vec<sqlx::postgres::PgRow> = sqlx::query(SQL)
+                let rows: Vec<sqlx::postgres::PgRow> = sql::query(SQL)
                     .bind(session_id)
                     .bind(layer.as_str())
                     .fetch_all(&db.pool)
@@ -409,7 +410,7 @@ impl Store {
                 ))
             }
             StorageBackend::Sqlite(db) => {
-                let rows: Vec<sqlx::sqlite::SqliteRow> = sqlx::query(SQL)
+                let rows: Vec<sqlx::sqlite::SqliteRow> = sql::query(SQL)
                     .bind(session_id)
                     .bind(layer.as_str())
                     .fetch_all(&db.pool)
@@ -445,7 +446,7 @@ impl Store {
     ) -> Result<Vec<SessionExperimentAssignmentRecord>> {
         match &self.backend {
             StorageBackend::Postgres(db) => {
-                let rows: Vec<sqlx::postgres::PgRow> = sqlx::query(
+                let rows: Vec<sqlx::postgres::PgRow> = sql::query(
                     "SELECT a.session_id, a.session_created_at_ms, a.experiment_id, \
                      a.experiment_revision, a.layer, a.arm_id, a.assignment_prob_bps, \
                      a.assignment_source, a.exposure_state, a.ineligible_reason, \
@@ -464,7 +465,7 @@ impl Store {
                     .collect()
             }
             StorageBackend::Sqlite(db) => {
-                let rows: Vec<sqlx::sqlite::SqliteRow> = sqlx::query(
+                let rows: Vec<sqlx::sqlite::SqliteRow> = sql::query(
                     "SELECT a.session_id, a.session_created_at_ms, a.experiment_id, \
                      a.experiment_revision, a.layer, a.arm_id, a.assignment_prob_bps, \
                      a.assignment_source, a.exposure_state, a.ineligible_reason, \
@@ -702,14 +703,14 @@ impl Store {
         const SQL: &str = "UPDATE session_experiment_assignments SET resolved_target_json = $1 WHERE session_id = $2";
         match &self.backend {
             StorageBackend::Postgres(db) => {
-                sqlx::query(SQL)
+                sql::query(SQL)
                     .bind(resolved_target_json)
                     .bind(session_id)
                     .execute(&db.pool)
                     .await?;
             }
             StorageBackend::Sqlite(db) => {
-                sqlx::query(SQL)
+                sql::query(SQL)
                     .bind(resolved_target_json)
                     .bind(session_id)
                     .execute(&db.pool)

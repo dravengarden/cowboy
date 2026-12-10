@@ -13,6 +13,7 @@ export function mcpIdentity(
   toolName: string,
   rawInput?: unknown,
   title = "",
+  parseLimit = Infinity,
 ): McpIdentity | null {
   const input = record(rawInput) ?? {};
   const explicitServer = typeof input.server === "string" ? input.server : "";
@@ -27,7 +28,7 @@ export function mcpIdentity(
   const envelope = explicitServer === server && explicitTool === tool;
   let args = envelope ? record(input.arguments) ?? {} : input;
   if (envelope && typeof input.arguments === "string") {
-    try { args = record(JSON.parse(input.arguments)) ?? { arguments: input.arguments }; }
+    try { args = record(input.arguments.length <= parseLimit ? JSON.parse(input.arguments) : undefined) ?? { arguments: input.arguments }; }
     catch { args = { arguments: input.arguments }; }
   }
   return { server, tool, arguments: args };

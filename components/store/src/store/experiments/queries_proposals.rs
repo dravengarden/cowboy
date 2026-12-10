@@ -3,6 +3,7 @@
 
 #![allow(clippy::too_many_arguments, clippy::too_many_lines)]
 
+use crate::store::observed_sql as sql;
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 
@@ -47,7 +48,7 @@ macro_rules! impl_experiment_proposals_backend {
                     ensure!(exp.state == expected_state, "invalid_state_transition");
                     ensure!(!exp.safety_fenced, "experiment_safety_fenced");
                     ensure!(input.floors.enabled, "experiments_disabled");
-                    let running_count: i64 = sqlx::query_scalar(
+                    let running_count: i64 = sql::query_scalar(
                         "SELECT COUNT(*) FROM experiments WHERE owner_user_id = $1 AND state = 'running'",
                     )
                     .bind(&input.owner_user_id)
@@ -58,7 +59,7 @@ macro_rules! impl_experiment_proposals_backend {
                             < input.floors.max_active_experiments,
                         "max_active_experiments_reached"
                     );
-                    let layer_busy: i64 = sqlx::query_scalar(
+                    let layer_busy: i64 = sql::query_scalar(
                         "SELECT COUNT(*) FROM experiments WHERE owner_user_id = $1 AND layer = $2 AND state = 'running'",
                     )
                     .bind(&input.owner_user_id)
@@ -67,7 +68,7 @@ macro_rules! impl_experiment_proposals_backend {
                     .await?;
                     ensure!(layer_busy == 0, "layer_already_has_running_experiment");
                     if prop.transition_action == ProposalAction::Start {
-                        sqlx::query(
+                        sql::query(
                             "UPDATE experiments \
                              SET state = 'running', revision = $1, started_at_ms = COALESCE(started_at_ms, $2), \
                                  updated_at_ms = $2, halt_reason = NULL \
@@ -80,7 +81,7 @@ macro_rules! impl_experiment_proposals_backend {
                         .execute(&mut **tx)
                         .await?;
                     } else {
-                        sqlx::query(
+                        sql::query(
                             "UPDATE experiments \
                              SET state = 'running', revision = $1, updated_at_ms = $2, halt_reason = NULL \
                              WHERE id = $3 AND revision = $4",
@@ -102,7 +103,7 @@ macro_rules! impl_experiment_proposals_backend {
                         .get("winner_arm")
                         .and_then(Value::as_str)
                         .map(str::to_owned);
-                    sqlx::query(
+                    sql::query(
                         "UPDATE experiments \
                          SET state = 'concluded', revision = $1, winner_arm = $2, \
                              concluded_at_ms = $3, updated_at_ms = $3 \
@@ -121,7 +122,7 @@ macro_rules! impl_experiment_proposals_backend {
                         exp.state == ExperimentState::HaltedSafety || exp.safety_fenced,
                         "experiment_not_safety_fenced"
                     );
-                    sqlx::query(
+                    sql::query(
                         "UPDATE experiments \
                          SET state = 'paused', safety_fenced = 0, fenced_capability_json = NULL, \
                              halt_reason = 'safety_fence_cleared', revision = $1, updated_at_ms = $2 \
@@ -147,8 +148,8 @@ macro_rules! impl_experiment_proposals_backend {
                 input: &CreateProposalInput,
             ) -> Result<ExperimentProposalRecord> {
                 let ts = now_ms();
-                let mut tx = self.pool.begin_with($begin).await?;
-                let exp_row: Option<$row_ty> = sqlx::query(
+                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let exp_row: Option<$row_ty> = sql::query(
                     "SELECT id, owner_user_id, name, description, layer, state, revision, \
                      spec_sha256, spec_json, safety_fenced, fenced_capability_json, winner_arm, \
                      halt_reason, created_at_ms, started_at_ms, updated_at_ms, concluded_at_ms \
@@ -165,7 +166,7 @@ macro_rules! impl_experiment_proposals_backend {
                 ensure!(exp.revision == input.expected_revision, "revision_conflict");
                 ensure!(exp.spec_sha256 == input.spec_sha256, "spec_digest_mismatch");
 
-                sqlx::query(
+                sql::query(
                     "INSERT INTO experiment_proposals \
                      (proposal_id, experiment_id, owner_user_id, expected_revision, spec_sha256, \
                       transition_action, payload_json, proposer_kind, proposer_session_id, \
@@ -204,7 +205,7 @@ macro_rules! impl_experiment_proposals_backend {
                 )
                 .await?;
 
-                let row: $row_ty = sqlx::query(
+                let row: $row_ty = sql::query(
                     "SELECT proposal_id, experiment_id, owner_user_id, expected_revision, spec_sha256, \
                      transition_action, payload_json, proposer_kind, proposer_session_id, \
                      origin_principal_json, state, approver_kind, operation_id, receipt_json, \
@@ -214,7 +215,7 @@ macro_rules! impl_experiment_proposals_backend {
                 .bind(&input.proposal_id)
                 .fetch_one(&mut *tx)
                 .await?;
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 $dec_prop(&row)
             }
 
@@ -224,7 +225,7 @@ macro_rules! impl_experiment_proposals_backend {
                 experiment_id: Option<&str>,
                 state_filter: Option<ProposalState>,
             ) -> Result<Vec<ExperimentProposalRecord>> {
-                let rows: Vec<$row_ty> = sqlx::query(
+                let rows: Vec<$row_ty> = sql::query(
                     "SELECT proposal_id, experiment_id, owner_user_id, expected_revision, spec_sha256, \
                      transition_action, payload_json, proposer_kind, proposer_session_id, \
                      origin_principal_json, state, approver_kind, operation_id, receipt_json, \
@@ -250,9 +251,9 @@ macro_rules! impl_experiment_proposals_backend {
                 input: &CommitProposalInput,
             ) -> Result<(ExperimentRecord, ExperimentProposalRecord)> {
                 let ts = now_ms();
-                let mut tx = self.pool.begin_with($begin).await?;
+                let mut tx = sql::begin_with(&self.pool, $begin).await?;
 
-                let replay_row: Option<$row_ty> = sqlx::query(
+                let replay_row: Option<$row_ty> = sql::query(
                     "SELECT proposal_id, experiment_id, owner_user_id, expected_revision, spec_sha256, \
                      transition_action, payload_json, proposer_kind, proposer_session_id, \
                      origin_principal_json, state, approver_kind, operation_id, receipt_json, \
@@ -266,7 +267,7 @@ macro_rules! impl_experiment_proposals_backend {
                 if let Some(r) = replay_row {
                     let prop = $dec_prop(&r)?;
                     ensure!(prop.proposal_id == input.proposal_id, "operation_id_conflict");
-                    let exp_row: $row_ty = sqlx::query(
+                    let exp_row: $row_ty = sql::query(
                         "SELECT id, owner_user_id, name, description, layer, state, revision, \
                          spec_sha256, spec_json, safety_fenced, fenced_capability_json, winner_arm, \
                          halt_reason, created_at_ms, started_at_ms, updated_at_ms, concluded_at_ms \
@@ -276,11 +277,11 @@ macro_rules! impl_experiment_proposals_backend {
                     .bind(&input.owner_user_id)
                     .fetch_one(&mut *tx)
                     .await?;
-                    tx.commit().await?;
+                    sql::commit(tx).await?;
                     return Ok(($dec_exp(&exp_row)?, prop));
                 }
 
-                let prop_row: Option<$row_ty> = sqlx::query(
+                let prop_row: Option<$row_ty> = sql::query(
                     "SELECT proposal_id, experiment_id, owner_user_id, expected_revision, spec_sha256, \
                      transition_action, payload_json, proposer_kind, proposer_session_id, \
                      origin_principal_json, state, approver_kind, operation_id, receipt_json, \
@@ -297,7 +298,7 @@ macro_rules! impl_experiment_proposals_backend {
                     .ok_or_else(|| anyhow::anyhow!("proposal_not_found"))?;
                 ensure!(prop.state == ProposalState::Pending, "proposal_not_pending");
 
-                let exp_row: Option<$row_ty> = sqlx::query(
+                let exp_row: Option<$row_ty> = sql::query(
                     "SELECT id, owner_user_id, name, description, layer, state, revision, \
                      spec_sha256, spec_json, safety_fenced, fenced_capability_json, winner_arm, \
                      halt_reason, created_at_ms, started_at_ms, updated_at_ms, concluded_at_ms \
@@ -317,7 +318,7 @@ macro_rules! impl_experiment_proposals_backend {
                 let next_rev = exp.revision + 1;
                 $apply_transition_fn(&mut tx, &exp, &prop, input, next_rev, ts).await?;
 
-                sqlx::query(
+                sql::query(
                     "INSERT INTO experiment_revisions (experiment_id, revision, spec_sha256, spec_json, created_at_ms) \
                      VALUES ($1, $2, $3, $4, $5)",
                 )
@@ -342,7 +343,7 @@ macro_rules! impl_experiment_proposals_backend {
                 })
                 .to_string();
 
-                let updated_prop = sqlx::query(
+                let updated_prop = sql::query(
                     "UPDATE experiment_proposals \
                      SET state = 'committed', approver_kind = $1, operation_id = $2, \
                          receipt_json = $3, resolved_at_ms = $4 \
@@ -373,7 +374,7 @@ macro_rules! impl_experiment_proposals_backend {
                 )
                 .await?;
 
-                let new_exp_row: $row_ty = sqlx::query(
+                let new_exp_row: $row_ty = sql::query(
                     "SELECT id, owner_user_id, name, description, layer, state, revision, \
                      spec_sha256, spec_json, safety_fenced, fenced_capability_json, winner_arm, \
                      halt_reason, created_at_ms, started_at_ms, updated_at_ms, concluded_at_ms \
@@ -382,7 +383,7 @@ macro_rules! impl_experiment_proposals_backend {
                 .bind(&exp.id)
                 .fetch_one(&mut *tx)
                 .await?;
-                let new_prop_row: $row_ty = sqlx::query(
+                let new_prop_row: $row_ty = sql::query(
                     "SELECT proposal_id, experiment_id, owner_user_id, expected_revision, spec_sha256, \
                      transition_action, payload_json, proposer_kind, proposer_session_id, \
                      origin_principal_json, state, approver_kind, operation_id, receipt_json, \
@@ -392,7 +393,7 @@ macro_rules! impl_experiment_proposals_backend {
                 .bind(&prop.proposal_id)
                 .fetch_one(&mut *tx)
                 .await?;
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok(($dec_exp(&new_exp_row)?, $dec_prop(&new_prop_row)?))
             }
 
@@ -404,8 +405,8 @@ macro_rules! impl_experiment_proposals_backend {
                 reason: &str,
             ) -> Result<ExperimentProposalRecord> {
                 let ts = now_ms();
-                let mut tx = self.pool.begin_with($begin).await?;
-                let prop_row: Option<$row_ty> = sqlx::query(
+                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let prop_row: Option<$row_ty> = sql::query(
                     "SELECT proposal_id, experiment_id, owner_user_id, expected_revision, spec_sha256, \
                      transition_action, payload_json, proposer_kind, proposer_session_id, \
                      origin_principal_json, state, approver_kind, operation_id, receipt_json, \
@@ -429,7 +430,7 @@ macro_rules! impl_experiment_proposals_backend {
                     "rejected_at_ms": ts,
                 })
                 .to_string();
-                sqlx::query(
+                sql::query(
                     "UPDATE experiment_proposals \
                      SET state = 'rejected', approver_kind = $1, receipt_json = $2, resolved_at_ms = $3 \
                      WHERE proposal_id = $4 AND state = 'pending'",
@@ -457,7 +458,7 @@ macro_rules! impl_experiment_proposals_backend {
                 )
                 .await?;
 
-                let row: $row_ty = sqlx::query(
+                let row: $row_ty = sql::query(
                     "SELECT proposal_id, experiment_id, owner_user_id, expected_revision, spec_sha256, \
                      transition_action, payload_json, proposer_kind, proposer_session_id, \
                      origin_principal_json, state, approver_kind, operation_id, receipt_json, \
@@ -467,7 +468,7 @@ macro_rules! impl_experiment_proposals_backend {
                 .bind(proposal_id)
                 .fetch_one(&mut *tx)
                 .await?;
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 $dec_prop(&row)
             }
         }

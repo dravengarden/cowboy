@@ -3,6 +3,7 @@
 #![cfg_attr(not(test), allow(dead_code, unused_imports, clippy::wildcard_imports))]
 
 use super::*;
+use crate::store::observed_sql as sql;
 use crate::store::provider_accounts::{Change, Mutation, MutationResult};
 mod native_revision_tests;
 
@@ -601,7 +602,7 @@ async fn changed_enrollment_cannot_complete_old_dispatch(
     async fn replace_key(store: &Store, machine: &str, key: &str) {
         macro_rules! update {
             ($db:expr) => {
-                sqlx::query("UPDATE machines SET encryption_public_key=$2 WHERE id=$1")
+                sql::query("UPDATE machines SET encryption_public_key=$2 WHERE id=$1")
                     .bind(machine)
                     .bind(key)
                     .execute(&$db.pool)
@@ -1538,7 +1539,7 @@ async fn setup_sqlite_native_donor_fixture() -> SqliteNativeDonorFixture {
     store.migrate().await.unwrap();
     let owner = "login-owner";
     if let StorageBackend::Sqlite(db) = &store.backend {
-        sqlx::query("INSERT INTO users (id,username,password_algo,password_hash) VALUES ($1,$1,'fixture','fixture')")
+        sql::query("INSERT INTO users (id,username,password_algo,password_hash) VALUES ($1,$1,'fixture','fixture')")
             .bind(owner)
             .execute(&db.pool)
             .await

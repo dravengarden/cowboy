@@ -1,5 +1,6 @@
 use super::*;
 use crate::provider_account::{LoginStopObservation, LoginStopRequest};
+use crate::store::observed_sql as sql;
 use crate::store::provider_accounts::{
     Change, Mutation, MutationResult,
     logins::{DispatchScope, Request},
@@ -167,7 +168,7 @@ async fn login_stop_journal_validates_scope_and_survives_restart() {
     let StorageBackend::Sqlite(db) = &store.backend else {
         panic!("SQLite")
     };
-    sqlx::query("UPDATE machines SET encryption_public_key='replacement' WHERE id='machine'")
+    sql::query("UPDATE machines SET encryption_public_key='replacement' WHERE id='machine'")
         .execute(&db.pool)
         .await
         .unwrap();
@@ -288,7 +289,7 @@ async fn login_stop_journal_refuses_changed_enrollment_before_recording() {
     let StorageBackend::Sqlite(db) = &store.backend else {
         panic!("SQLite")
     };
-    sqlx::query("UPDATE machines SET encryption_public_key='replacement' WHERE id='machine'")
+    sql::query("UPDATE machines SET encryption_public_key='replacement' WHERE id='machine'")
         .execute(&db.pool)
         .await
         .unwrap();

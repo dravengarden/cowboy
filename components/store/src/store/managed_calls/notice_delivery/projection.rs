@@ -3,6 +3,7 @@
 use super::{Result, is_completed_turn_stop_reason, notice_table};
 use crate::agent_model::{Event, Status, is_tracked_notice_cmid};
 use crate::model::Envelope;
+use crate::store::observed_sql as sql;
 
 const NOTICE_TABLES: [&str; 5] = [
     "managed_call_notices",
@@ -20,7 +21,7 @@ pub(in crate::store) async fn clear_calls_on_transcript_clear_pg(
     session_id: &str,
     calls_before_ms: i64,
 ) -> Result<()> {
-    sqlx::query(
+    sql::query(
         "UPDATE managed_call_notices \
          SET state = 'unknown', reason = 'transcript_cleared', updated_at_ms = GREATEST(updated_at_ms + 1, $2) \
          WHERE parent_session_id = $1 AND state = 'accepted'",
@@ -29,7 +30,7 @@ pub(in crate::store) async fn clear_calls_on_transcript_clear_pg(
     .bind(calls_before_ms)
     .execute(&mut **tx)
     .await?;
-    sqlx::query(
+    sql::query(
         "UPDATE managed_agent_calls SET dismissed = TRUE \
          WHERE parent_session_id = $1 \
            AND (document::jsonb->>'created_at_ms')::bigint < $2 \
@@ -55,7 +56,7 @@ pub(in crate::store) async fn clear_calls_on_transcript_clear_sqlite(
     session_id: &str,
     calls_before_ms: i64,
 ) -> Result<()> {
-    sqlx::query(
+    sql::query(
         "UPDATE managed_call_notices \
          SET state = 'unknown', reason = 'transcript_cleared', updated_at_ms = MAX(updated_at_ms + 1, ?2) \
          WHERE parent_session_id = ?1 AND state = 'accepted'",
@@ -64,7 +65,7 @@ pub(in crate::store) async fn clear_calls_on_transcript_clear_sqlite(
     .bind(calls_before_ms)
     .execute(&mut **tx)
     .await?;
-    sqlx::query(
+    sql::query(
         "UPDATE managed_agent_calls SET dismissed = TRUE \
          WHERE parent_session_id = ?1 \
            AND json_extract(document, '$.created_at_ms') < ?2 \
@@ -151,7 +152,7 @@ macro_rules! project_events_fn {
                            AND completion_id != $3",
                         $max_fn
                     );
-                    sqlx::query(&supersede_sql)
+                    sql::query(&supersede_sql)
                         .bind(&envelope.session_id)
                         .bind(seq)
                         .bind(cmid)
@@ -171,7 +172,7 @@ macro_rules! project_events_fn {
                        AND (state = 'enqueued' OR (state = 'unknown' AND reason = 'dispatch_unconfirmed'))",
                     $max_fn
                 );
-                sqlx::query(&accept_sql)
+                sql::query(&accept_sql)
                     .bind(&envelope.session_id)
                     .bind(cmid)
                     .bind(seq)
@@ -188,7 +189,7 @@ macro_rules! project_events_fn {
                            AND echo_seq IS NOT NULL AND echo_seq < $2",
                         $max_fn
                     );
-                    sqlx::query(&sql)
+                    sql::query(&sql)
                         .bind(&envelope.session_id)
                         .bind(seq)
                         .bind(now_ms)
@@ -220,7 +221,7 @@ macro_rules! project_events_fn {
                            )",
                         $max_fn, $p_kind, $p_update, $p_cmid, $p_cmid, $p_delivery
                     );
-                    sqlx::query(&sql)
+                    sql::query(&sql)
                         .bind(&envelope.session_id)
                         .bind(seq)
                         .bind(now_ms)
@@ -255,7 +256,7 @@ macro_rules! project_events_fn {
                          RETURNING swarm_id, target_participant_id, covered_cursors_json",
                         $max_fn
                     );
-                    let settled: Vec<(String, String, String)> = sqlx::query_as(&settle_sql)
+                    let settled: Vec<(String, String, String)> = sql::query_as(&settle_sql)
                         .bind(session_id)
                         .bind(seq)
                         .bind(next_state)
@@ -281,7 +282,7 @@ macro_rules! project_events_fn {
                            AND echo_seq IS NOT NULL AND echo_seq < $2",
                         $max_fn
                     );
-                    sqlx::query(&settle_sql)
+                    sql::query(&settle_sql)
                         .bind(session_id)
                         .bind(seq)
                         .bind(next_state)
@@ -323,7 +324,7 @@ macro_rules! project_events_fn {
                        AND reason IN ('worker_stopped', 'turn_unconfirmed') \
                        AND echo_seq IS NOT NULL AND echo_seq < $2"
                 );
-                let candidates: Vec<(String, i64)> = sqlx::query_as(&candidates_sql)
+                let candidates: Vec<(String, i64)> = sql::query_as(&candidates_sql)
                     .bind(session_id)
                     .bind(seq)
                     .fetch_all(&mut **tx)
@@ -336,7 +337,7 @@ macro_rules! project_events_fn {
                     $max_fn
                 );
                 for (completion_id, echo_seq) in candidates {
-                    let (intervening,): (bool,) = sqlx::query_as(check_sql)
+                    let (intervening,): (bool,) = sql::query_as(check_sql)
                         .bind(session_id)
                         .bind(echo_seq)
                         .bind(seq)
@@ -354,7 +355,7 @@ macro_rules! project_events_fn {
                                 $max_fn
                             );
                             if let Some((swarm_id, participant_id, covered_json)) =
-                                sqlx::query_as::<_, (String, String, String)>(&swarm_promote)
+                                sql::query_as::<_, (String, String, String)>(&swarm_promote)
                                     .bind(session_id)
                                     .bind(&completion_id)
                                     .bind(now_ms)
@@ -371,7 +372,7 @@ macro_rules! project_events_fn {
                                 .await?;
                             }
                         } else {
-                            sqlx::query(&promote_sql)
+                            sql::query(&promote_sql)
                                 .bind(session_id)
                                 .bind(&completion_id)
                                 .bind(now_ms)
@@ -407,7 +408,7 @@ macro_rules! project_events_fn {
                     .map(|envelope| envelope.session_id.as_str())
                     .collect();
                 for session_id in sessions {
-                    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+                    sql::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
                         .bind(format!("call-notice-adopt:{session_id}"))
                         .execute(&mut **tx)
                         .await?;
@@ -435,7 +436,7 @@ macro_rules! project_events_fn {
                                    AND echo_seq IS NOT NULL AND echo_seq < $2",
                                 $max_fn
                             );
-                            sqlx::query(&stop_sql)
+                            sql::query(&stop_sql)
                                 .bind(&envelope.session_id)
                                 .bind(seq)
                                 .bind(now_ms)

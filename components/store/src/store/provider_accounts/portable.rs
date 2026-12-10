@@ -3,21 +3,22 @@
 //! revocation evidence for the account vault and each Machine replica.
 use super::{Account, Receipt, Registry};
 use crate::provider_account::ProviderAccountId;
+use crate::store::observed_sql as sql;
 use crate::store::{StorageBackend, Store};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
 /// Lock the owner and load a portable revocation still in progress.
 macro_rules! locked_revocation { ($tx:expr, $owner:expr, $operation:expr) => {{
-    let locked = sqlx::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
-        .bind($owner).execute(&mut *$tx).await?;
+    let locked = sqlite_observe::query_origin("provider_accounts::portable", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
+        .bind($owner).execute(&mut *$tx)).await?;
     ensure!(locked.rows_affected() == 1, "account_unavailable");
-    let value: String = sqlx::query_scalar("SELECT result FROM provider_account_operations WHERE owner_user_id=$1 AND operation_id=$2")
+    let value: String = sql::query_scalar("SELECT result FROM provider_account_operations WHERE owner_user_id=$1 AND operation_id=$2")
         .bind($owner).bind($operation).fetch_one(&mut *$tx).await?;
     let receipt: Receipt = serde_json::from_str(&value)?;
     ensure!(!receipt.account_id.is_default() && !receipt.revocation_completed
         && receipt.revocation.as_ref().is_some_and(|plan| plan.portable_credentials), "portable_revocation_scope_mismatch");
-    let value: String = sqlx::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
+    let value: String = sql::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
         .bind($owner).fetch_one(&mut *$tx).await?;
     let registry: Registry = serde_json::from_str(&value)?;
     ensure!(registry.accounts.iter().any(|account| account.id == receipt.account_id && account.revoking && !account.enabled),
@@ -29,7 +30,7 @@ macro_rules! locked_revocation { ($tx:expr, $owner:expr, $operation:expr) => {{
 // timestamp column and conversion differ.
 macro_rules! insert_portable_session {
     ($tx:ident, $m:ident, $created_column:literal, $created_expr:literal) => {{
-        sqlx::query(concat!("INSERT INTO sessions(id,provider,provider_version,provider_generation_digest,provider_auth_generation,provider_behavior,machine_id,workspace_id,workspace_name,workspace_source_path,cwd,title,origin,status,next_seq,system,owner_user_id,execution_binding,provider_account_id,", $created_column, ") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,0,$15,$16,$17,$18,", $created_expr, ")"))
+        sql::query(concat!("INSERT INTO sessions(id,provider,provider_version,provider_generation_digest,provider_auth_generation,provider_behavior,machine_id,workspace_id,workspace_name,workspace_source_path,cwd,title,origin,status,next_seq,system,owner_user_id,execution_binding,provider_account_id,", $created_column, ") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,0,$15,$16,$17,$18,", $created_expr, ")"))
             .bind(&$m.id).bind(&$m.provider).bind(&$m.provider_version).bind(&$m.provider_generation_digest)
             .bind($m.provider_auth_generation.map(i64::try_from).transpose()?)
             .bind($m.provider_behavior.as_ref().map(serde_json::to_value).transpose()?)
@@ -48,7 +49,7 @@ macro_rules! observe_account_admitted {
     ($tx:expr, $account:expr, $provider:expr) => {{
         let provider = $provider;
         if crate::provider_account::supports_account_controls(provider) {
-            let state: Option<String> = sqlx::query_scalar(
+            let state: Option<String> = sql::query_scalar(
                 "SELECT state FROM provider_account_controls WHERE account_id=$1",
             )
             .bind($account.as_str())
@@ -236,11 +237,11 @@ impl Store {
             | Use::Observe => {}
         }
         macro_rules! admit { ($db:expr, $enroll_fn:path, $created_column:literal, $created_expr:literal) => {{
-            let mut tx = $db.pool.begin().await?;
-            let locked = sqlx::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
-                .bind(owner).execute(&mut *tx).await?;
+            let mut tx = sql::begin(&$db.pool).await?;
+            let locked = sqlite_observe::query_origin("provider_accounts::portable", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
+                .bind(owner).execute(&mut *tx)).await?;
             ensure!(locked.rows_affected() == 1, "account_unavailable");
-            let value: String = sqlx::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
+            let value: String = sql::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
                 .bind(owner).fetch_one(&mut *tx).await?;
             let registry: Registry = serde_json::from_str(&value)?;
             let index = registry.accounts.iter().position(|a| &a.id == account && a.available() && serves(a));
@@ -272,7 +273,7 @@ impl Store {
                     observe_account_admitted!(tx, account, &registry.accounts[index].provider_id);
                 }
                 Use::Existing(m) => {
-                    let row = sqlx::query("UPDATE sessions SET id=id WHERE id=$1 AND owner_user_id=$2 AND provider_account_id=$3 AND machine_id=$4 AND provider=$5 AND provider_version=$6 AND provider_generation_digest=$7 AND provider_auth_generation=$8")
+                    let row = sql::query("UPDATE sessions SET id=id WHERE id=$1 AND owner_user_id=$2 AND provider_account_id=$3 AND machine_id=$4 AND provider=$5 AND provider_version=$6 AND provider_generation_digest=$7 AND provider_auth_generation=$8")
                         .bind(&m.id).bind(owner).bind(account.as_str()).bind(&m.machine_id).bind(&m.provider)
                         .bind(&m.provider_version).bind(&m.provider_generation_digest)
                         .bind(m.provider_auth_generation.map(i64::try_from).transpose()?).execute(&mut *tx).await?;
@@ -280,7 +281,7 @@ impl Store {
                 }
             }
             let result = action().await?;
-            tx.commit().await?;
+            sql::commit(tx).await?;
             result
         }}; }
         match &self.backend {
@@ -309,8 +310,8 @@ impl Store {
         let query =
             "SELECT owner_user_id,value FROM provider_account_registries ORDER BY owner_user_id";
         let rows: Vec<(String, String)> = match &self.backend {
-            StorageBackend::Postgres(db) => sqlx::query_as(query).fetch_all(&db.pool).await?,
-            StorageBackend::Sqlite(db) => sqlx::query_as(query).fetch_all(&db.pool).await?,
+            StorageBackend::Postgres(db) => sql::query_as(query).fetch_all(&db.pool).await?,
+            StorageBackend::Sqlite(db) => sql::query_as(query).fetch_all(&db.pool).await?,
         };
         for (owner, value) in rows {
             let registry: Registry = serde_json::from_str(&value)?;
@@ -336,14 +337,14 @@ impl Store {
         let query = "SELECT MAX(generation) FROM provider_native_generations WHERE owner_user_id=$1 AND account_id=$2";
         let value: Option<i64> = match &self.backend {
             StorageBackend::Postgres(db) => {
-                sqlx::query_scalar(query)
+                sql::query_scalar(query)
                     .bind(owner)
                     .bind(account.as_str())
                     .fetch_one(&db.pool)
                     .await?
             }
             StorageBackend::Sqlite(db) => {
-                sqlx::query_scalar(query)
+                sql::query_scalar(query)
                     .bind(owner)
                     .bind(account.as_str())
                     .fetch_one(&db.pool)
@@ -363,21 +364,21 @@ impl Store {
     ) -> Result<LocalWipe> {
         ensure!(generation < u64::MAX, "invalid_wipe_generation");
         macro_rules! record { ($db:expr, $revoked:literal) => {{
-            let mut tx = $db.pool.begin().await?;
+            let mut tx = sql::begin(&$db.pool).await?;
             let mut receipt = locked_revocation!(tx, owner, operation);
             if let Some(old) = &receipt.portable_wipe {
                 ensure!(old.generation == generation, "portable_wipe_conflict");
                 return Ok(old.clone());
             }
-            let machines: Vec<(String, String)> = sqlx::query_as(concat!("SELECT id,encryption_public_key FROM machines WHERE ", $revoked, " IS NULL AND encryption_public_key IS NOT NULL ORDER BY id"))
+            let machines: Vec<(String, String)> = sql::query_as(concat!("SELECT id,encryption_public_key FROM machines WHERE ", $revoked, " IS NULL AND encryption_public_key IS NOT NULL ORDER BY id"))
                 .fetch_all(&mut *tx).await?;
             let wipe = LocalWipe { generation, machines: if generation == 0 { Vec::new() } else {
                 machines.into_iter().map(|(machine_id, key)| Target { machine_id, recipient_fingerprint: crate::digest::hex_sha256(key.as_bytes()) }).collect()
             } };
             receipt.portable_wipe = Some(wipe.clone());
-            sqlx::query("UPDATE provider_account_operations SET result=$3 WHERE owner_user_id=$1 AND operation_id=$2")
+            sql::query("UPDATE provider_account_operations SET result=$3 WHERE owner_user_id=$1 AND operation_id=$2")
                 .bind(owner).bind(operation).bind(serde_json::to_string(&receipt)?).execute(&mut *tx).await?;
-            tx.commit().await?;
+            sql::commit(tx).await?;
             wipe
         }}; }
         Ok(match &self.backend {
@@ -409,7 +410,7 @@ impl Store {
         connection_is_current: &mut (dyn FnMut() -> bool + Send),
     ) -> Result<RemoteWipe> {
         macro_rules! record { ($db:expr, $revoked:literal) => {{
-            let mut tx = $db.pool.begin().await?;
+            let mut tx = sql::begin(&$db.pool).await?;
             let mut receipt = locked_revocation!(tx, owner, operation);
             if let Some(old) = receipt.portable_remote_wipes.get(&evidence.machine_id) {
                 ensure!(old == evidence, "portable_wipe_conflict");
@@ -419,14 +420,14 @@ impl Store {
             ensure!(local.machines.iter().any(|target| target.machine_id == evidence.machine_id
                 && target.recipient_fingerprint == evidence.recipient_fingerprint)
                 && evidence.generation >= local.generation && evidence.generation < u64::MAX, "portable_wipe_scope_mismatch");
-            let key: Option<String> = sqlx::query_scalar(concat!("SELECT encryption_public_key FROM machines WHERE id=$1 AND ", $revoked, " IS NULL"))
+            let key: Option<String> = sql::query_scalar(concat!("SELECT encryption_public_key FROM machines WHERE id=$1 AND ", $revoked, " IS NULL"))
                 .bind(&evidence.machine_id).fetch_optional(&mut *tx).await?.flatten();
             ensure!(key.is_some_and(|key| crate::digest::hex_sha256(key.as_bytes()) == evidence.recipient_fingerprint), "machine_enrollment_changed");
             ensure!(connection_is_current(), "machine_connection_changed");
             receipt.portable_remote_wipes.insert(evidence.machine_id.clone(), evidence.clone());
-            sqlx::query("UPDATE provider_account_operations SET result=$3 WHERE owner_user_id=$1 AND operation_id=$2")
+            sql::query("UPDATE provider_account_operations SET result=$3 WHERE owner_user_id=$1 AND operation_id=$2")
                 .bind(owner).bind(operation).bind(serde_json::to_string(&receipt)?).execute(&mut *tx).await?;
-            tx.commit().await?;
+            sql::commit(tx).await?;
             evidence.clone()
         }}; }
         Ok(match &self.backend {

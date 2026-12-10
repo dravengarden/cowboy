@@ -1,6 +1,7 @@
 //! Run state transitions, launch binding, stop fencing, report recording,
 //! atomic triage `mark_seen`, and uniform-lock-order terminal settlement.
 
+use crate::store::observed_sql as sql;
 use anyhow::{Result, ensure};
 
 use super::super::queries::{AUTOMATION_COLS, AutomationRow};
@@ -44,7 +45,7 @@ macro_rules! automation_settlement_impl {
                     $max_fn,
                     placeholders.join(", ")
                 );
-                let mut q = sqlx::query(&sql)
+                let mut q = sql::query(&sql)
                     .bind(to_state.as_str())
                     .bind(now_ms)
                     .bind(run_id);
@@ -72,7 +73,7 @@ macro_rules! automation_settlement_impl {
                     ),
                     "defer_state must be deferred_quota or deferred_capacity"
                 );
-                let res = sqlx::query(&format!(
+                let res = sql::query(&format!(
                     "UPDATE automation_runs \
                      SET state = $1, deferred_until_ms = $2, \
                          defer_expires_at_ms = COALESCE(defer_expires_at_ms, $3), \
@@ -104,7 +105,7 @@ macro_rules! automation_settlement_impl {
                 reason: &str,
                 now_ms: i64,
             ) -> Result<bool> {
-                let Some(automation_id) = sqlx::query_scalar::<_, String>(
+                let Some(automation_id) = sql::query_scalar::<_, String>(
                     "SELECT automation_id FROM automation_runs WHERE id = $1",
                 )
                 .bind(run_id)
@@ -113,10 +114,10 @@ macro_rules! automation_settlement_impl {
                 else {
                     return Ok(false);
                 };
-                let mut tx = self.pool.begin_with($begin).await?;
+                let mut tx = sql::begin_with(&self.pool, $begin).await?;
                 // Uniform lock order: automations -> automation_runs.
                 let auto_lock = format!("SELECT id FROM automations WHERE id = $1{}", $for_update);
-                let _ = sqlx::query(&auto_lock)
+                let _ = sql::query(&auto_lock)
                     .bind(&automation_id)
                     .fetch_optional(&mut *tx)
                     .await?;
@@ -124,20 +125,20 @@ macro_rules! automation_settlement_impl {
                     "SELECT {RUN_COLS} FROM automation_runs WHERE id = $1{}",
                     $for_update
                 );
-                let Some(row) = sqlx::query_as::<_, RunRow>(&run_sql)
+                let Some(row) = sql::query_as::<_, RunRow>(&run_sql)
                     .bind(run_id)
                     .fetch_optional(&mut *tx)
                     .await?
                 else {
-                    tx.commit().await?;
+                    sql::commit(tx).await?;
                     return Ok(false);
                 };
                 let run = row.decode()?;
                 if run.state.is_terminal() || matches!(run.state, RunState::Stopping | RunState::Settling) {
-                    tx.commit().await?;
+                    sql::commit(tx).await?;
                     return Ok(false);
                 }
-                sqlx::query(&format!(
+                sql::query(&format!(
                     "UPDATE automation_runs \
                      SET state = 'stopping', \
                          stop_requested_at_ms = COALESCE(stop_requested_at_ms, $1), \
@@ -151,7 +152,7 @@ macro_rules! automation_settlement_impl {
                 .bind(run_id)
                 .execute(&mut *tx)
                 .await?;
-                sqlx::query(
+                sql::query(
                     "INSERT INTO automation_machine_fences ( \
                         run_id, machine_id, fence_kind, state, created_at_ms, updated_at_ms \
                      ) VALUES ($1, $2, 'stop_run', 'pending', $3, $3) \
@@ -163,7 +164,7 @@ macro_rules! automation_settlement_impl {
                 .bind(now_ms)
                 .execute(&mut *tx)
                 .await?;
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok(true)
             }
 
@@ -174,7 +175,7 @@ macro_rules! automation_settlement_impl {
                 &self,
                 input: &BindRunLaunchInput<'_>,
             ) -> Result<bool> {
-                let Some(automation_id) = sqlx::query_scalar::<_, String>(
+                let Some(automation_id) = sql::query_scalar::<_, String>(
                     "SELECT automation_id FROM automation_runs WHERE id = $1",
                 )
                 .bind(input.run_id)
@@ -183,12 +184,12 @@ macro_rules! automation_settlement_impl {
                 else {
                     return Ok(false);
                 };
-                let mut tx = self.pool.begin_with($begin).await?;
+                let mut tx = sql::begin_with(&self.pool, $begin).await?;
                 let auto_sql = format!(
                     "SELECT {AUTOMATION_COLS} FROM automations WHERE id = $1{}",
                     $for_update
                 );
-                let automation = sqlx::query_as::<_, AutomationRow>(&auto_sql)
+                let automation = sql::query_as::<_, AutomationRow>(&auto_sql)
                     .bind(&automation_id)
                     .fetch_one(&mut *tx)
                     .await?
@@ -200,11 +201,11 @@ macro_rules! automation_settlement_impl {
                         AutomationState::Archived | AutomationState::CircuitOpen
                     )
                 {
-                    tx.commit().await?;
+                    sql::commit(tx).await?;
                     return Ok(false);
                 }
 
-                let res = sqlx::query(&format!(
+                let res = sql::query(&format!(
                     "UPDATE automation_runs \
                      SET session_id = $1, active_turn_id = $2, worker_epoch = $3, \
                          command_id = $4, provider_generation_digest = $5, \
@@ -229,7 +230,7 @@ macro_rules! automation_settlement_impl {
                 .bind(input.expected_pause_epoch)
                 .execute(&mut *tx)
                 .await?;
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok(res.rows_affected() == 1)
             }
 
@@ -242,7 +243,7 @@ macro_rules! automation_settlement_impl {
                 if let Some(s) = input.summary_md {
                     ensure!(!s.contains('\0'), "NUL byte in summary_md");
                 }
-                let res = sqlx::query(&format!(
+                let res = sql::query(&format!(
                     "UPDATE automation_runs \
                      SET headline = $1, summary_md = $2, outcome_json = $3, \
                          artifacts_json = $4, unstructured = FALSE, \
@@ -274,7 +275,7 @@ macro_rules! automation_settlement_impl {
                 now_ms: i64,
             ) -> Result<bool> {
                 let clean: String = detail.chars().filter(|c| *c != '\0').take(512).collect();
-                let res = sqlx::query(&format!(
+                let res = sql::query(&format!(
                     "UPDATE automation_runs \
                      SET malformed_outcome_attempted = TRUE, \
                          error_code = 'malformed_outcome_payload', \
@@ -302,8 +303,8 @@ macro_rules! automation_settlement_impl {
                 run_id: &str,
                 now_ms: i64,
             ) -> Result<MarkSeenOutcome> {
-                let mut tx = self.pool.begin_with($begin).await?;
-                let res = sqlx::query(&format!(
+                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let res = sql::query(&format!(
                     "UPDATE automation_runs \
                      SET seen_at_ms = $1, updated_at_ms = {}(updated_at_ms + 1, $1) \
                      WHERE id = $2 AND automation_id = $3 AND owner_user_id = $4 \
@@ -319,7 +320,7 @@ macro_rules! automation_settlement_impl {
                 .await?;
 
                 if res.rows_affected() == 1 {
-                    sqlx::query(
+                    sql::query(
                         "UPDATE automation_notification_intents \
                          SET state = 'resolved' \
                          WHERE run_id = $1 AND automation_id = $2 \
@@ -330,12 +331,12 @@ macro_rules! automation_settlement_impl {
                     .bind(owner_user_id)
                     .execute(&mut *tx)
                     .await?;
-                    tx.commit().await?;
+                    sql::commit(tx).await?;
                     return Ok(MarkSeenOutcome::Marked);
                 }
 
                 // Diagnose why zero rows updated without mutating anything.
-                let info: Option<(String, Option<i64>)> = sqlx::query_as(
+                let info: Option<(String, Option<i64>)> = sql::query_as(
                     "SELECT state, seen_at_ms FROM automation_runs \
                      WHERE id = $1 AND automation_id = $2 AND owner_user_id = $3",
                 )
@@ -344,7 +345,7 @@ macro_rules! automation_settlement_impl {
                 .bind(owner_user_id)
                 .fetch_optional(&mut *tx)
                 .await?;
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 let Some((state_str, seen_at)) = info else {
                     return Ok(MarkSeenOutcome::NotFound);
                 };
@@ -369,19 +370,19 @@ macro_rules! automation_settlement_impl {
                 );
                 // Pre-read automation_id unlocked so lock acquisition ALWAYS follows
                 // uniform order: automations -> automation_runs.
-                let automation_id: String = sqlx::query_scalar(
+                let automation_id: String = sql::query_scalar(
                     "SELECT automation_id FROM automation_runs WHERE id = $1",
                 )
                 .bind(&input.run_id)
                 .fetch_one(&self.pool)
                 .await?;
 
-                let mut tx = self.pool.begin_with($begin).await?;
+                let mut tx = sql::begin_with(&self.pool, $begin).await?;
                 let auto_sql = format!(
                     "SELECT {AUTOMATION_COLS} FROM automations WHERE id = $1{}",
                     $for_update
                 );
-                let automation = sqlx::query_as::<_, AutomationRow>(&auto_sql)
+                let automation = sql::query_as::<_, AutomationRow>(&auto_sql)
                     .bind(&automation_id)
                     .fetch_one(&mut *tx)
                     .await?
@@ -391,13 +392,13 @@ macro_rules! automation_settlement_impl {
                     "SELECT {RUN_COLS} FROM automation_runs WHERE id = $1{}",
                     $for_update
                 );
-                let current = sqlx::query_as::<_, RunRow>(&run_sql)
+                let current = sql::query_as::<_, RunRow>(&run_sql)
                     .bind(&input.run_id)
                     .fetch_one(&mut *tx)
                     .await?
                     .decode()?;
                 if current.state.is_terminal() {
-                    tx.commit().await?;
+                    sql::commit(tx).await?;
                     return Ok(SettleRunResult {
                         settled: false,
                         run: current,
@@ -406,7 +407,7 @@ macro_rules! automation_settlement_impl {
                     });
                 }
 
-                let upd = sqlx::query(&format!(
+                let upd = sql::query(&format!(
                     "UPDATE automation_runs \
                      SET state = $1, headline = COALESCE($2, headline), \
                          summary_md = COALESCE($3, summary_md), \
@@ -454,7 +455,7 @@ macro_rules! automation_settlement_impl {
                             | AutomationState::Archived
                     ) {
                     // Explicitly cancel any queued follow-up when circuit opens or Automation stopped.
-                    sqlx::query(&format!(
+                    sql::query(&format!(
                         "UPDATE automation_runs \
                          SET state = 'cancelled', error_code = $1, \
                              finished_at_ms = $2, updated_at_ms = {}(updated_at_ms + 1, $2) \
@@ -481,12 +482,12 @@ macro_rules! automation_settlement_impl {
                     .await?
                 };
 
-                let settled_run = sqlx::query_as::<_, RunRow>(&run_sql)
+                let settled_run = sql::query_as::<_, RunRow>(&run_sql)
                     .bind(&input.run_id)
                     .fetch_one(&mut *tx)
                     .await?
                     .decode()?;
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok(SettleRunResult {
                     settled: true,
                     run: settled_run,
@@ -511,7 +512,7 @@ macro_rules! automation_settlement_impl {
                     .as_deref()
                     .or(current.headline.as_deref())
                     .unwrap_or("Automation finished");
-                sqlx::query(
+                sql::query(
                     "INSERT INTO automation_notification_intents ( \
                         dedupe_key, owner_user_id, automation_id, run_id, category, \
                         headline, due_at_ms, expires_at_ms, state, created_at_ms \
@@ -589,7 +590,7 @@ macro_rules! automation_settlement_impl {
                     .as_deref()
                     .unwrap_or(&automation.state_digest);
 
-                sqlx::query(&format!(
+                sql::query(&format!(
                     "UPDATE automations \
                      SET state = $1, circuit_open_latched = $2, last_run_id = $3, \
                          consecutive_failures = $4, schedule_anchor_ms = $5, \
@@ -621,7 +622,7 @@ macro_rules! automation_settlement_impl {
                 current_state_version: i64,
                 now_ms: i64,
             ) -> Result<Option<String>> {
-                let queued_id: Option<String> = sqlx::query_scalar(&format!(
+                let queued_id: Option<String> = sql::query_scalar(&format!(
                     "SELECT id FROM automation_runs \
                      WHERE automation_id = $1 AND state = 'queued_followup' \
                      ORDER BY id ASC LIMIT 1{}",
@@ -633,7 +634,7 @@ macro_rules! automation_settlement_impl {
                 let Some(queued_id) = queued_id else {
                     return Ok(None);
                 };
-                let res = sqlx::query(&format!(
+                let res = sql::query(&format!(
                     "UPDATE automation_runs \
                      SET state = 'admitted', base_state_version = $1, started_at_ms = NULL, \
                          updated_at_ms = {}(updated_at_ms + 1, $2) \

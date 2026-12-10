@@ -300,6 +300,16 @@ export function desktopStatusLineLayerReading(
     };
   }
   const kind = layer.kind.toUpperCase();
+  if (layer.id === DESKTOP_LEADER_FOCUS_ID && layer.label === "Move pick") {
+    return {
+      layer,
+      modeLabel: "MOVE",
+      modeTooltip: "File into a folder",
+      paneLabel: "SESSIONS",
+      regionSegment: null,
+      regionTooltip: "Move pick",
+    };
+  }
   if (layer.kind === "leader") {
     const group = leaderLayer?.startsWith("group:")
       ? leaderLayer.slice(6)
@@ -453,7 +463,7 @@ function promptBufferBadge(
   if (promptStatus.kind === "scheduled") {
     return {
       label: promptStatus.scheduleLabel ? `SCHEDULED · ${promptStatus.scheduleLabel}` : "SCHEDULED",
-      color: "info.main",
+      color: "var(--cb-accent-fg)",
       tooltip: "Editing scheduled draft in Prompt canvas",
     };
   }
@@ -471,7 +481,7 @@ export function statusImeBadge(ime: ReturnType<typeof useImeStatus>) {
   return ime.phase === "composing" && ime.autoInserted
     ? {
         label: "IME → INSERT",
-        color: "info.main",
+        color: "var(--cb-accent-fg)",
         tooltip: "Matrix detected native composition and safely entered Vim Insert mode",
       }
     : null;

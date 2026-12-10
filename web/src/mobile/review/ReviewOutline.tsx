@@ -42,13 +42,13 @@ function categoryColor(
   theme: Theme,
   category: OutlineSymbolCategory,
 ): string {
-  if (category === "module") return theme.palette.info.main;
-  if (category === "type") return theme.palette.secondary.main;
+  if (category === "module") return tokenVar("syntax.keyword");
+  if (category === "type") return tokenVar("syntax.type");
   if (category === "function" || category === "method") {
     return theme.palette.success.main;
   }
   if (category === "field") return theme.palette.warning.main;
-  if (category === "constant") return theme.palette.info.dark;
+  if (category === "constant") return tokenVar("syntax.constant");
   if (category === "object") return theme.palette.text.secondary;
   return theme.palette.text.secondary;
 }

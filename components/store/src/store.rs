@@ -36,6 +36,8 @@ use chrono::{DateTime, Utc};
 use sqlx::Row as _;
 use sqlx::postgres::{PgPool, PgPoolOptions};
 
+mod observed_sql;
+use observed_sql as sql;
 pub mod account_controls;
 pub mod account_reset_schedules;
 pub use account_reset_schedules::AccountResetSchedule;
@@ -68,7 +70,7 @@ pub mod prompt_dispatches;
 mod provider_reload;
 pub mod serialized_requirements;
 mod session_trash;
-pub use session_trash::StartupFailureTrashCheck;
+pub use session_trash::{StartupFailureTrashCheck, TrashIdleResult};
 pub mod subagents;
 pub mod swarms;
 pub mod worker_tasks;
@@ -104,6 +106,7 @@ pub use core_security::HandoffPoint;
 pub mod cache_events;
 mod plugin_installations;
 mod plugin_operations;
+pub use plugin_operations::PluginOperationPage;
 mod provider_action_reads;
 mod read_only;
 mod sqlite;
@@ -306,7 +309,7 @@ async fn insert_pg_device_refresh(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     refresh: &ProductDeviceRefreshToken,
 ) -> Result<()> {
-    sqlx::query(
+    sql::query(
         "INSERT INTO user_device_refresh_tokens (token_hash, device_id, family_id, created_at, \
          expires_at, used_at, revoked_at) VALUES ($1, $2, $3, \
          to_timestamp($4::double precision / 1000), \
@@ -335,7 +338,7 @@ async fn revoke_active_client_session_pg(
 ) -> Result<()> {
     match revoked_at_ms {
         Some(revoked_at_ms) => {
-            sqlx::query(
+            sql::query(
                 "UPDATE active_client_leases SET revoked_at = \
                  to_timestamp($3::double precision / 1000), revoke_reason = $2 \
                  WHERE session_id = $1 AND revoked_at IS NULL",
@@ -348,7 +351,7 @@ async fn revoke_active_client_session_pg(
             .context("REVOKE active-client leases for session")?;
         }
         None => {
-            sqlx::query(
+            sql::query(
                 "UPDATE active_client_leases SET revoked_at = now(), revoke_reason = $2 \
                  WHERE session_id = $1 AND revoked_at IS NULL",
             )
@@ -359,7 +362,7 @@ async fn revoke_active_client_session_pg(
             .context("REVOKE active-client leases for session")?;
         }
     }
-    sqlx::query("DELETE FROM capacity_waiters WHERE session_id = $1")
+    sql::query("DELETE FROM capacity_waiters WHERE session_id = $1")
         .bind(session_id)
         .execute(&mut **transaction)
         .await
@@ -1367,10 +1370,10 @@ impl Store {
     pub async fn execute_for_test(&self, sql: &str) -> Result<()> {
         match &self.backend {
             StorageBackend::Postgres(storage) => {
-                sqlx::query(sql).execute(&storage.pool).await?;
+                sql::query(sql).execute(&storage.pool).await?;
             }
             StorageBackend::Sqlite(storage) => {
-                sqlx::query(sql).execute(&storage.pool).await?;
+                sql::query(sql).execute(&storage.pool).await?;
             }
         }
         Ok(())
@@ -1743,7 +1746,8 @@ impl Store {
         session_ids: &[String],
         trashed_at_ms: Option<i64>,
     ) -> Result<()> {
-        dispatch_storage!(self, set_sessions_trashed(session_ids, trashed_at_ms))
+        self.set_sessions_trashed_with_cascade(session_ids, trashed_at_ms, &[])
+            .await
     }
 
     pub async fn upsert_event_batch(
@@ -2532,7 +2536,7 @@ impl PostgresStorage {
         session_id: &str,
         record: &serde_json::Value,
     ) -> Result<bool> {
-        Ok(sqlx::query_scalar(
+        Ok(sql::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = $1 AND execution_binding = $2)",
         )
         .bind(session_id)
@@ -2547,7 +2551,7 @@ impl PostgresStorage {
         expected: &serde_json::Value,
         prepared: &serde_json::Value,
     ) -> Result<bool> {
-        let result = sqlx::query("UPDATE sessions SET execution_binding = $3, updated_at = now() WHERE id = $1 AND execution_binding = $2")
+        let result = sql::query("UPDATE sessions SET execution_binding = $3, updated_at = now() WHERE id = $1 AND execution_binding = $2")
             .bind(session_id).bind(expected).bind(prepared).execute(&self.pool).await?;
         if result.rows_affected() == 1 {
             return Ok(true);
@@ -2580,7 +2584,7 @@ impl PostgresStorage {
             (60..=3600).contains(&ttl_seconds),
             "enrollment TTL must be 60-3600s"
         );
-        let active_key_exists: bool = sqlx::query_scalar(
+        let active_key_exists: bool = sql::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM machines WHERE id = $1 AND public_key IS NOT NULL AND revoked_at IS NULL)",
         )
         .bind(machine_id)
@@ -2598,7 +2602,7 @@ impl PostgresStorage {
             .context("reading OS randomness")?;
         let token = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(random);
         let token_hash = hex_sha256(token.as_bytes());
-        sqlx::query(
+        sql::query(
             "INSERT INTO machine_enrollment_tokens \
              (token_hash, machine_id, display_name, expires_at) \
              VALUES ($1, $2, $3, now() + make_interval(secs => $4::double precision)) \
@@ -2628,13 +2632,11 @@ impl PostgresStorage {
         encryption_public_key: &str,
     ) -> Result<EnrolledMachine> {
         validate_encryption_public_key(encryption_public_key)?;
-        let mut transaction = self
-            .pool
-            .begin()
+        let mut transaction = sql::begin(&self.pool)
             .await
             .context("starting enrollment transaction")?;
         let token_hash = hex_sha256(token.as_bytes());
-        let row: Option<(String, String)> = sqlx::query_as(
+        let row: Option<(String, String)> = sql::query_as(
             "UPDATE machine_enrollment_tokens SET used_at = now() \
              WHERE token_hash = $1 AND used_at IS NULL AND expires_at > now() \
              RETURNING machine_id, display_name",
@@ -2645,7 +2647,7 @@ impl PostgresStorage {
         .context("consuming Machine enrollment")?;
         let (id, display_name) =
             row.context("invalid, expired, or already used enrollment token")?;
-        let result = sqlx::query(
+        let result = sql::query(
             "INSERT INTO machines \
              (id, display_name, connection_mode, platform, architecture, status, public_key, \
               encryption_public_key, enrolled_at) \
@@ -2669,8 +2671,7 @@ impl PostgresStorage {
             result.rows_affected() == 1,
             "Machine already has this identity or an active identity"
         );
-        transaction
-            .commit()
+        sql::commit(transaction)
             .await
             .context("committing Machine enrollment")?;
         let fingerprint = crate::machine_auth::fingerprint(public_key)?;
@@ -2683,7 +2684,7 @@ impl PostgresStorage {
 
     pub async fn cancel_machine_enrollment(&self, token: &str) -> Result<()> {
         anyhow::ensure!(!token.trim().is_empty(), "enrollment token is required");
-        sqlx::query(
+        sql::query(
             "DELETE FROM machine_enrollment_tokens \
              WHERE token_hash = $1 AND used_at IS NULL",
         )
@@ -2705,19 +2706,17 @@ impl PostgresStorage {
         validate_product_user_session(session)?;
         anyhow::ensure!(limit > 0, "signed-in session limit must be positive");
         let user_agent = truncate_user_agent(session.user_agent.as_deref());
-        let mut transaction = self
-            .pool
-            .begin()
+        let mut transaction = sql::begin(&self.pool)
             .await
             .context("BEGIN user session admission")?;
         let locked =
-            sqlx::query_scalar::<_, String>("SELECT id FROM users WHERE id = $1 FOR UPDATE")
+            sql::query_scalar::<_, String>("SELECT id FROM users WHERE id = $1 FOR UPDATE")
                 .bind(&session.user_id)
                 .fetch_optional(&mut *transaction)
                 .await
                 .context("LOCK user for session admission")?;
         anyhow::ensure!(locked.is_some(), "user is unavailable");
-        let expired_session_ids = sqlx::query_scalar::<_, String>(
+        let expired_session_ids = sql::query_scalar::<_, String>(
             "UPDATE user_sessions SET revoked_at = now(), revoke_reason = 'expired' \
              WHERE user_id = $1 AND revoked_at IS NULL AND expires_at <= now() \
              RETURNING session_id",
@@ -2733,7 +2732,7 @@ impl PostgresStorage {
 
         let mut revoked_session_ids = Vec::new();
         if newest_wins {
-            revoked_session_ids = sqlx::query_scalar::<_, String>(
+            revoked_session_ids = sql::query_scalar::<_, String>(
                 "UPDATE user_sessions SET revoked_at = now(), \
                  revoke_reason = 'single_session_replaced' WHERE user_id = $1 \
                  AND revoked_at IS NULL RETURNING session_id",
@@ -2752,7 +2751,7 @@ impl PostgresStorage {
                 .await?;
             }
         }
-        let mut active = sqlx::query_scalar::<_, i64>(
+        let mut active = sql::query_scalar::<_, i64>(
             "SELECT count(*) FROM user_sessions WHERE user_id = $1 \
              AND revoked_at IS NULL AND expires_at > now()",
         )
@@ -2762,8 +2761,7 @@ impl PostgresStorage {
         .context("COUNT active user sessions")?;
         let limit_i64 = i64::from(limit);
         if enforce && active > limit_i64 {
-            transaction
-                .commit()
+            sql::commit(transaction)
                 .await
                 .context("COMMIT over-limit session drain")?;
             return Ok(ProductSessionAdmission::CapacityFull {
@@ -2773,7 +2771,7 @@ impl PostgresStorage {
         }
         let observed_overflow = active >= limit_i64;
         if enforce && active == limit_i64 {
-            let revoked = sqlx::query_scalar::<_, String>(
+            let revoked = sql::query_scalar::<_, String>(
                 "UPDATE user_sessions SET revoked_at = now(), \
                  revoke_reason = 'session_capacity_replaced' WHERE session_id = ( \
                    SELECT session_id FROM user_sessions WHERE user_id = $1 \
@@ -2799,7 +2797,7 @@ impl PostgresStorage {
             revoked_session_ids.push(revoked);
             active -= 1;
         }
-        sqlx::query(
+        sql::query(
             "INSERT INTO user_sessions (token_hash, session_id, user_id, client_kind, \
              principal_class, created_at, expires_at, last_seen_at, user_agent, \
              passkey_verified_at, primary_authenticated_at, primary_auth_method, revoked_at, \
@@ -2835,8 +2833,7 @@ impl PostgresStorage {
         .await
         .context("INSERT admitted user session")?;
         active += 1;
-        transaction
-            .commit()
+        sql::commit(transaction)
             .await
             .context("COMMIT user session admission")?;
         Ok(ProductSessionAdmission::Admitted {
@@ -2852,7 +2849,7 @@ impl PostgresStorage {
     /// # Errors
     /// Returns when the database query fails.
     pub async fn machine_public_key(&self, machine_id: &str) -> Result<Option<String>> {
-        let value: Option<Option<String>> = sqlx::query_scalar(
+        let value: Option<Option<String>> = sql::query_scalar(
             "SELECT public_key FROM machines WHERE id = $1 AND revoked_at IS NULL",
         )
         .bind(machine_id)
@@ -2863,7 +2860,7 @@ impl PostgresStorage {
     }
 
     pub async fn machine_encryption_public_key(&self, machine_id: &str) -> Result<Option<String>> {
-        let value: Option<Option<String>> = sqlx::query_scalar(
+        let value: Option<Option<String>> = sql::query_scalar(
             "SELECT encryption_public_key FROM machines WHERE id = $1 AND revoked_at IS NULL",
         )
         .bind(machine_id)
@@ -2880,7 +2877,7 @@ impl PostgresStorage {
         encryption_public_key: &str,
     ) -> Result<()> {
         validate_encryption_public_key(encryption_public_key)?;
-        let result = sqlx::query(
+        let result = sql::query(
             "UPDATE machines SET encryption_public_key = $2, updated_at = now() \
              WHERE id = $1 AND revoked_at IS NULL AND public_key = $3 \
              AND (encryption_public_key IS NULL OR encryption_public_key = $2)",
@@ -2903,7 +2900,7 @@ impl PostgresStorage {
     /// # Errors
     /// Returns when the database query fails.
     pub async fn list_machines(&self) -> Result<Vec<MachineRecord>> {
-        let rows: Vec<MachineRow> = sqlx::query_as(
+        let rows: Vec<MachineRow> = sql::query_as(
             "SELECT id, display_name, connection_mode, platform, architecture, status, \
              inventory, last_seen_at, revoked_at, public_key FROM machines ORDER BY id = 'local' DESC, display_name",
         )
@@ -2938,12 +2935,10 @@ impl PostgresStorage {
     /// Returns when the id is reserved, unknown, or persistence fails.
     pub async fn revoke_machine(&self, machine_id: &str) -> Result<()> {
         anyhow::ensure!(machine_id != "local", "the local Machine cannot be revoked");
-        let mut transaction = self
-            .pool
-            .begin()
+        let mut transaction = sql::begin(&self.pool)
             .await
             .context("starting Machine revocation")?;
-        let result = sqlx::query(
+        let result = sql::query(
             "UPDATE machines SET revoked_at = now(), status = 'offline', \
              connection_epoch = NULL, reconnect_deadline_at = NULL, updated_at = now() \
              WHERE id = $1 AND public_key IS NOT NULL AND revoked_at IS NULL",
@@ -2956,13 +2951,12 @@ impl PostgresStorage {
             result.rows_affected() == 1,
             "unknown or already revoked Machine"
         );
-        sqlx::query("DELETE FROM machine_enrollment_tokens WHERE machine_id = $1")
+        sql::query("DELETE FROM machine_enrollment_tokens WHERE machine_id = $1")
             .bind(machine_id)
             .execute(&mut *transaction)
             .await
             .context("discarding Machine enrollment tokens")?;
-        transaction
-            .commit()
+        sql::commit(transaction)
             .await
             .context("committing Machine revocation")?;
         Ok(())
@@ -2977,7 +2971,7 @@ impl PostgresStorage {
         machine_id: &str,
         connection_epoch: &str,
     ) -> Result<bool> {
-        sqlx::query_scalar(
+        sql::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM machines WHERE id = $1 \
              AND connection_epoch = $2 AND revoked_at IS NULL)",
         )
@@ -3003,7 +2997,7 @@ impl PostgresStorage {
         connection_mode: &str,
         inventory: &serde_json::Value,
     ) -> Result<()> {
-        let result = sqlx::query(
+        let result = sql::query(
             "UPDATE machines SET connection_epoch = $2, platform = $3, architecture = $4, \
              connection_mode = $5, status = 'online', inventory = $6, last_seen_at = now(), \
              reconnect_deadline_at = NULL, updated_at = now() \
@@ -3036,7 +3030,7 @@ impl PostgresStorage {
         connection_epoch: &str,
         inventory: Option<&serde_json::Value>,
     ) -> Result<bool> {
-        let result = sqlx::query(
+        let result = sql::query(
             "UPDATE machines SET status = 'online', last_seen_at = now(), \
              inventory = COALESCE($3, inventory), reconnect_deadline_at = NULL, updated_at = now() \
              WHERE id = $1 AND connection_epoch = $2 AND revoked_at IS NULL",
@@ -3060,7 +3054,7 @@ impl PostgresStorage {
         connection_epoch: &str,
         grace_seconds: i32,
     ) -> Result<()> {
-        sqlx::query(
+        sql::query(
             "UPDATE machines SET status = 'reconnecting', connection_epoch = NULL, \
              reconnect_deadline_at = now() + $3::integer * interval '1 second', updated_at = now() \
              WHERE id = $1 AND connection_epoch = $2 AND revoked_at IS NULL",
@@ -3081,7 +3075,7 @@ impl PostgresStorage {
     /// # Errors
     /// Returns when the database update fails.
     pub async fn expire_machine_reconnects(&self) -> Result<u64> {
-        let result = sqlx::query(
+        let result = sql::query(
             "UPDATE machines SET status = 'offline', reconnect_deadline_at = NULL, updated_at = now() \
              WHERE status = 'reconnecting' AND reconnect_deadline_at <= now() \
              AND connection_epoch IS NULL AND revoked_at IS NULL",
@@ -3098,7 +3092,7 @@ impl PostgresStorage {
         fire_at_ms: i64,
         idempotency_key: &str,
     ) -> Result<()> {
-        sqlx::query(
+        sql::query(
             "INSERT INTO scheduled_provider_actions (provider, action, fire_at_ms, idempotency_key) \
              VALUES ($1, 'rate_limit_reset', $2, $3) \
              ON CONFLICT (provider) DO UPDATE SET action = EXCLUDED.action, \
@@ -3118,7 +3112,7 @@ impl PostgresStorage {
         &self,
         provider: &str,
     ) -> Result<Option<ScheduledProviderAction>> {
-        let row: Option<(i64, String, i32, Option<i64>)> = sqlx::query_as(
+        let row: Option<(i64, String, i32, Option<i64>)> = sql::query_as(
             "SELECT fire_at_ms, idempotency_key, attempt_count, next_attempt_at_ms FROM scheduled_provider_actions \
              WHERE provider = $1 AND action = 'rate_limit_reset'",
         )
@@ -3144,7 +3138,7 @@ impl PostgresStorage {
         idempotency_key: &str,
         next_attempt_at_ms: i64,
     ) -> Result<()> {
-        sqlx::query(
+        sql::query(
             "UPDATE scheduled_provider_actions SET attempt_count = attempt_count + 1, \
              next_attempt_at_ms = $3 WHERE provider = $1 AND action = 'rate_limit_reset' \
              AND idempotency_key = $2",
@@ -3179,7 +3173,7 @@ impl PostgresStorage {
                 .rev()
                 .collect::<String>()
         });
-        sqlx::query(
+        sql::query(
             "INSERT INTO provider_action_logs \
              (provider, action, trigger, status, phase, message, credit_id, idempotency_suffix, created_at_ms) \
              VALUES ($1, 'rate_limit_reset', $2, $3, $4, $5, $6, $7, $8)",
@@ -3199,7 +3193,7 @@ impl PostgresStorage {
     }
 
     pub async fn provider_action_logs(&self, limit: i64) -> Result<Vec<ProviderActionLog>> {
-        sqlx::query_as::<
+        sql::query_as::<
             _,
             (
                 i64,
@@ -3241,7 +3235,7 @@ impl PostgresStorage {
     }
 
     pub async fn delete_provider_reset(&self, provider: &str) -> Result<()> {
-        sqlx::query("DELETE FROM scheduled_provider_actions WHERE provider = $1")
+        sql::query("DELETE FROM scheduled_provider_actions WHERE provider = $1")
             .bind(provider)
             .execute(&self.pool)
             .await
@@ -3254,7 +3248,7 @@ impl PostgresStorage {
         provider: &str,
         idempotency_key: &str,
     ) -> Result<bool> {
-        let result = sqlx::query(
+        let result = sql::query(
             "DELETE FROM scheduled_provider_actions \
              WHERE provider = $1 AND idempotency_key = $2",
         )
@@ -3295,12 +3289,12 @@ impl PostgresStorage {
         // Known migration checksums are still verified by SQLx.
         migrator.set_ignore_missing(true);
         let has_ledger: bool =
-            sqlx::query_scalar("SELECT to_regclass('public._sqlx_migrations') IS NOT NULL")
+            sql::query_scalar("SELECT to_regclass('public._sqlx_migrations') IS NOT NULL")
                 .fetch_one(&self.pool)
                 .await
                 .context("checking PostgreSQL migration ledger")?;
         if has_ledger {
-            let applied = sqlx::query_as::<_, (i64, bool, Vec<u8>)>(
+            let applied = sql::query_as::<_, (i64, bool, Vec<u8>)>(
                 "SELECT version, success, checksum FROM _sqlx_migrations ORDER BY version",
             )
             .fetch_all(&self.pool)
@@ -3317,7 +3311,7 @@ impl PostgresStorage {
                         migration.version == crate::migration_compat::POSTGRES_BASELINE_VERSION
                     })
                     .context("embedded PostgreSQL baseline is missing")?;
-                sqlx::query(
+                sql::query(
                     r"INSERT INTO _sqlx_migrations
                        (version, description, success, checksum, execution_time)
                        VALUES ($1, $2, TRUE, $3, 0)
@@ -3345,7 +3339,7 @@ impl PostgresStorage {
     /// restart. The in-memory Hub then clobbers the new session while Postgres
     /// rejects its INSERT, and later metadata updates corrupt the tombstone.
     pub async fn next_session_number(&self) -> Result<u64> {
-        let max: Option<i64> = sqlx::query_scalar(
+        let max: Option<i64> = sql::query_scalar(
             "SELECT max(n) FROM ( \
                SELECT (substring(id FROM 6))::bigint AS n FROM sessions \
                WHERE id ~ '^sess-[0-9]+$' \
@@ -3379,7 +3373,7 @@ impl PostgresStorage {
     /// If a query fails or a payload is unparseable.
     #[allow(clippy::too_many_lines)] // one bounded session restore transaction
     pub async fn load_all(&self) -> Result<Vec<LoadedSession>> {
-        let session_rows: Vec<SessionRow> = sqlx::query_as::<_, SessionRow>(
+        let session_rows: Vec<SessionRow> = sql::query_as::<_, SessionRow>(
             "SELECT id, round(extract(epoch FROM created_at) * 1000)::bigint AS created_at_ms, provider, provider_version, provider_generation_digest, \
              provider_account_id, provider_auth_generation, provider_behavior, machine_id, workspace_id, workspace_name, workspace_source_path, \
              execution_binding, cwd, title, origin, status, agent_session_id, \
@@ -3400,7 +3394,7 @@ impl PostgresStorage {
                 tracing::warn!(session_id = %id, "Skipping session with invalid Provider account identity");
                 continue;
             };
-            let event_rows: Vec<EventRow> = sqlx::query_as::<_, EventRow>(
+            let event_rows: Vec<EventRow> = sql::query_as::<_, EventRow>(
                 "WITH recent AS MATERIALIZED ( \
                      SELECT seq, payload FROM events \
                      WHERE session_id = $1 ORDER BY seq DESC LIMIT $2 \
@@ -3431,7 +3425,7 @@ impl PostgresStorage {
                 .first()
                 .and_then(|r| u64::try_from(r.total_count).ok())
                 .unwrap_or(0);
-            let last_event_at_ms: Option<i64> = sqlx::query_scalar(&format!(
+            let last_event_at_ms: Option<i64> = sql::query_scalar(&format!(
                 "SELECT (extract(epoch FROM ts) * 1000)::bigint FROM events \
                  WHERE session_id = $1 AND NOT ( \
                      payload->>'kind' = 'lifecycle' \
@@ -3525,7 +3519,7 @@ impl PostgresStorage {
     ) -> Result<(Vec<Envelope>, Option<u64>, bool)> {
         let before_i64 = i64::try_from(before_seq).context("history cursor overflow")?;
         let limit = i64::try_from(page_size).context("history page size overflow")?;
-        let rows: Vec<EventRow> = sqlx::query_as::<_, EventRow>(
+        let rows: Vec<EventRow> = sql::query_as::<_, EventRow>(
             "SELECT seq, payload, 0::bigint AS total_count FROM events \
              WHERE session_id = $1 AND seq < $2 ORDER BY seq DESC LIMIT $3",
         )
@@ -3557,7 +3551,7 @@ impl PostgresStorage {
         let events = bound_history_page(events);
         let oldest = events.first().map(|event| event.seq);
         let reached_start = match oldest {
-            Some(seq) => !sqlx::query_scalar::<_, bool>(
+            Some(seq) => !sql::query_scalar::<_, bool>(
                 "SELECT EXISTS(SELECT 1 FROM events WHERE session_id = $1 AND seq < $2)",
             )
             .bind(session_id)
@@ -3581,7 +3575,7 @@ impl PostgresStorage {
         before_seq: u64,
     ) -> Result<(Vec<Envelope>, Option<u64>, bool)> {
         let before_i64 = i64::try_from(before_seq).context("question cursor overflow")?;
-        let root = sqlx::query_scalar::<_, Option<i64>>(
+        let root = sql::query_scalar::<_, Option<i64>>(
             "WITH ordered AS ( \
                SELECT seq, payload, \
                  LAG(payload->'update'->>'sessionUpdate') OVER (ORDER BY seq) AS previous_update \
@@ -3605,7 +3599,7 @@ impl PostgresStorage {
         let Some(root) = root else {
             return Ok((Vec::new(), None, true));
         };
-        let turn_end = sqlx::query_scalar::<_, Option<i64>>(
+        let turn_end = sql::query_scalar::<_, Option<i64>>(
             "SELECT MIN(seq) FROM events \
              WHERE session_id = $1 AND seq >= $2 AND seq < $3 \
                AND payload->>'kind' = 'turn_end'",
@@ -3619,7 +3613,7 @@ impl PostgresStorage {
         let page_end = turn_end
             .and_then(|seq| seq.checked_add(1))
             .unwrap_or(before_i64);
-        let rows: Vec<EventRow> = sqlx::query_as::<_, EventRow>(
+        let rows: Vec<EventRow> = sql::query_as::<_, EventRow>(
             "SELECT seq, payload, 0::bigint AS total_count FROM events \
              WHERE session_id = $1 AND seq >= $2 AND seq < $3 ORDER BY seq",
         )
@@ -3649,7 +3643,7 @@ impl PostgresStorage {
             }
         }
         let root_u64 = u64::try_from(root).unwrap_or(0);
-        let has_earlier_root = sqlx::query_scalar::<_, bool>(
+        let has_earlier_root = sql::query_scalar::<_, bool>(
             "WITH ordered AS ( \
                SELECT seq, payload, \
                  LAG(payload->'update'->>'sessionUpdate') OVER (ORDER BY seq) AS previous_update \
@@ -3690,7 +3684,7 @@ impl PostgresStorage {
             .map(i64::try_from)
             .transpose()
             .context("question summary cursor overflow")?;
-        let rows = sqlx::query_as::<_, (i64, String, i64, i64)>(
+        let rows = sql::query_as::<_, (i64, String, i64, i64)>(
             "WITH ordered AS ( \
                SELECT seq, payload, \
                  LAG(payload->'update'->>'sessionUpdate') OVER (ORDER BY seq) AS previous_update \
@@ -3750,7 +3744,7 @@ impl PostgresStorage {
         root_seq: u64,
     ) -> Result<Option<Vec<Envelope>>> {
         let root = i64::try_from(root_seq).context("question root overflow")?;
-        let bounds = sqlx::query_as::<_, (i64, Option<i64>)>(
+        let bounds = sql::query_as::<_, (i64, Option<i64>)>(
             "WITH ordered AS ( \
                SELECT seq, payload, \
                  LAG(payload->'update'->>'sessionUpdate') OVER (ORDER BY seq) AS previous_update \
@@ -3778,7 +3772,7 @@ impl PostgresStorage {
         let Some((start, end)) = bounds else {
             return Ok(None);
         };
-        let turn_end = sqlx::query_scalar::<_, Option<i64>>(
+        let turn_end = sql::query_scalar::<_, Option<i64>>(
             "SELECT MIN(seq) FROM events \
              WHERE session_id = $1 AND seq >= $2 \
                AND ($3::bigint IS NULL OR seq < $3) \
@@ -3791,7 +3785,7 @@ impl PostgresStorage {
         .await
         .with_context(|| format!("SELECT question page turn end for {session_id}:{root_seq}"))?;
         let end = turn_end.and_then(|seq| seq.checked_add(1)).or(end);
-        let rows = sqlx::query_as::<_, EventRow>(
+        let rows = sql::query_as::<_, EventRow>(
             "SELECT seq, payload, 0::bigint AS total_count FROM events \
              WHERE session_id = $1 AND seq >= $2 AND ($3::bigint IS NULL OR seq < $3) \
              ORDER BY seq",
@@ -3858,7 +3852,7 @@ impl PostgresStorage {
             !user.password_hash.is_empty(),
             "password hash cannot be empty"
         );
-        sqlx::query(
+        sql::query(
             "INSERT INTO users (id, username, password_algo, password_hash, created_at, \
              updated_at, disabled_at, passkey_reauth_enabled, passkey_reauth_interval_ms, \
              passkey_verification_interval_ms) VALUES ( \
@@ -3881,7 +3875,7 @@ impl PostgresStorage {
     }
 
     pub async fn user_by_id(&self, id: &str) -> Result<Option<ProductUser>> {
-        let row = sqlx::query_as::<_, ProductUserRow>(
+        let row = sql::query_as::<_, ProductUserRow>(
             "SELECT id, username, password_algo, password_hash, created_at, updated_at, \
              disabled_at FROM users WHERE id = $1",
         )
@@ -3894,7 +3888,7 @@ impl PostgresStorage {
 
     pub async fn user_by_username(&self, username: &str) -> Result<Option<ProductUser>> {
         let username = normalized_product_username(username)?;
-        let row = sqlx::query_as::<_, ProductUserRow>(
+        let row = sql::query_as::<_, ProductUserRow>(
             "SELECT id, username, password_algo, password_hash, created_at, updated_at, \
              disabled_at FROM users WHERE username = $1",
         )
@@ -3906,7 +3900,7 @@ impl PostgresStorage {
     }
 
     pub async fn list_users(&self) -> Result<Vec<ProductUser>> {
-        let rows = sqlx::query_as::<_, ProductUserRow>(
+        let rows = sql::query_as::<_, ProductUserRow>(
             "SELECT id, username, password_algo, password_hash, created_at, updated_at, \
              disabled_at FROM users ORDER BY username",
         )
@@ -3923,8 +3917,10 @@ impl PostgresStorage {
         password_hash: &str,
     ) -> Result<()> {
         anyhow::ensure!(!password_hash.is_empty(), "password hash cannot be empty");
-        let mut transaction = self.pool.begin().await.context("BEGIN password update")?;
-        let result = sqlx::query(
+        let mut transaction = sql::begin(&self.pool)
+            .await
+            .context("BEGIN password update")?;
+        let result = sql::query(
             "UPDATE users SET password_algo = $2, password_hash = $3, updated_at = now() \
              WHERE id = $1",
         )
@@ -3935,12 +3931,12 @@ impl PostgresStorage {
         .await
         .with_context(|| format!("UPDATE user password {id}"))?;
         anyhow::ensure!(result.rows_affected() == 1, "user {id} not found");
-        sqlx::query("DELETE FROM user_sessions WHERE user_id = $1")
+        sql::query("DELETE FROM user_sessions WHERE user_id = $1")
             .bind(id)
             .execute(&mut *transaction)
             .await
             .with_context(|| format!("DELETE sessions after password update for {id}"))?;
-        sqlx::query(
+        sql::query(
             "UPDATE user_api_tokens SET revoked_at = now() \
              WHERE user_id = $1 AND revoked_at IS NULL",
         )
@@ -3948,7 +3944,7 @@ impl PostgresStorage {
         .execute(&mut *transaction)
         .await
         .with_context(|| format!("REVOKE API tokens after password update for {id}"))?;
-        sqlx::query(
+        sql::query(
             "UPDATE user_devices SET revoked_at = now() \
              WHERE user_id = $1 AND revoked_at IS NULL",
         )
@@ -3956,7 +3952,7 @@ impl PostgresStorage {
         .execute(&mut *transaction)
         .await
         .with_context(|| format!("REVOKE devices after password update for {id}"))?;
-        sqlx::query(
+        sql::query(
             "UPDATE user_device_refresh_tokens SET revoked_at = now() \
              WHERE revoked_at IS NULL AND device_id IN \
              (SELECT id FROM user_devices WHERE user_id = $1)",
@@ -3965,15 +3961,14 @@ impl PostgresStorage {
         .execute(&mut *transaction)
         .await
         .with_context(|| format!("REVOKE device refresh after password update for {id}"))?;
-        transaction
-            .commit()
+        sql::commit(transaction)
             .await
             .context("COMMIT password update")?;
         Ok(())
     }
 
     pub async fn revoke_user_api_tokens_for_user(&self, user_id: &str) -> Result<u64> {
-        let result = sqlx::query(
+        let result = sql::query(
             "UPDATE user_api_tokens SET revoked_at = now() \
              WHERE user_id = $1 AND revoked_at IS NULL",
         )
@@ -3985,7 +3980,7 @@ impl PostgresStorage {
     }
 
     pub async fn set_user_disabled_at(&self, id: &str, disabled_at_ms: Option<i64>) -> Result<()> {
-        let result = sqlx::query(
+        let result = sql::query(
             "UPDATE users SET disabled_at = to_timestamp($2::double precision / 1000), \
              updated_at = now() WHERE id = $1",
         )
@@ -3999,7 +3994,7 @@ impl PostgresStorage {
     }
 
     pub async fn delete_user(&self, id: &str) -> Result<()> {
-        sqlx::query("DELETE FROM users WHERE id = $1")
+        sql::query("DELETE FROM users WHERE id = $1")
             .bind(id)
             .execute(&self.pool)
             .await
@@ -4010,7 +4005,7 @@ impl PostgresStorage {
     pub async fn insert_user_session(&self, session: &ProductUserSession) -> Result<()> {
         validate_product_user_session(session)?;
         let user_agent = truncate_user_agent(session.user_agent.as_deref());
-        sqlx::query(
+        sql::query(
             "INSERT INTO user_sessions (token_hash, session_id, user_id, client_kind, \
              principal_class, created_at, expires_at, \
              last_seen_at, user_agent, passkey_verified_at, primary_authenticated_at, \
@@ -4052,7 +4047,7 @@ impl PostgresStorage {
         &self,
         token_hash: &str,
     ) -> Result<Option<ProductUserSession>> {
-        let row = sqlx::query_as::<_, ProductUserSessionRow>(
+        let row = sql::query_as::<_, ProductUserSessionRow>(
             "SELECT token_hash, session_id, user_id, client_kind, principal_class, \
              created_at, expires_at, last_seen_at, user_agent, passkey_verified_at, \
              primary_authenticated_at, primary_auth_method, revoked_at, revoke_reason, \
@@ -4067,8 +4062,8 @@ impl PostgresStorage {
     }
 
     pub async fn delete_user_session(&self, token_hash: &str) -> Result<()> {
-        let mut transaction = self.pool.begin().await.context("BEGIN local logout")?;
-        let session_id = sqlx::query_scalar::<_, String>(
+        let mut transaction = sql::begin(&self.pool).await.context("BEGIN local logout")?;
+        let session_id = sql::query_scalar::<_, String>(
             "UPDATE user_sessions SET revoked_at = now(), revoke_reason = 'local_logout' \
              WHERE token_hash = $1 AND revoked_at IS NULL RETURNING session_id",
         )
@@ -4080,17 +4075,17 @@ impl PostgresStorage {
             revoke_active_client_session_pg(&mut transaction, &session_id, "local_logout", None)
                 .await?;
         }
-        transaction.commit().await.context("COMMIT local logout")?;
+        sql::commit(transaction)
+            .await
+            .context("COMMIT local logout")?;
         Ok(())
     }
 
     pub async fn delete_user_sessions_for_user(&self, user_id: &str) -> Result<u64> {
-        let mut transaction = self
-            .pool
-            .begin()
+        let mut transaction = sql::begin(&self.pool)
             .await
             .context("BEGIN all-sessions logout")?;
-        sqlx::query(
+        sql::query(
             "UPDATE active_client_leases SET revoked_at = now(), \
              revoke_reason = 'all_sessions_logout' WHERE revoked_at IS NULL AND session_id IN \
              (SELECT session_id FROM user_sessions WHERE user_id = $1 AND revoked_at IS NULL)",
@@ -4099,7 +4094,7 @@ impl PostgresStorage {
         .execute(&mut *transaction)
         .await
         .context("REVOKE all active-client leases for user")?;
-        sqlx::query(
+        sql::query(
             "DELETE FROM capacity_waiters WHERE session_id IN \
              (SELECT session_id FROM user_sessions WHERE user_id = $1 AND revoked_at IS NULL)",
         )
@@ -4107,7 +4102,7 @@ impl PostgresStorage {
         .execute(&mut *transaction)
         .await
         .context("DELETE all capacity waiters for user")?;
-        let result = sqlx::query(
+        let result = sql::query(
             "UPDATE user_sessions SET revoked_at = now(), revoke_reason = 'all_sessions_logout' \
              WHERE user_id = $1 AND revoked_at IS NULL",
         )
@@ -4115,8 +4110,7 @@ impl PostgresStorage {
         .execute(&mut *transaction)
         .await
         .with_context(|| format!("DELETE user sessions for {user_id}"))?;
-        transaction
-            .commit()
+        sql::commit(transaction)
             .await
             .context("COMMIT all-sessions logout")?;
         Ok(result.rows_affected())
@@ -4127,7 +4121,7 @@ impl PostgresStorage {
         user_id: &str,
         now_ms: i64,
     ) -> Result<Vec<ProductUserSession>> {
-        let rows = sqlx::query_as::<_, ProductUserSessionRow>(
+        let rows = sql::query_as::<_, ProductUserSessionRow>(
             "SELECT token_hash, session_id, user_id, client_kind, principal_class, \
              created_at, expires_at, last_seen_at, user_agent, passkey_verified_at, \
              primary_authenticated_at, primary_auth_method, revoked_at, revoke_reason, \
@@ -4152,8 +4146,10 @@ impl PostgresStorage {
         now_ms: i64,
     ) -> Result<u64> {
         anyhow::ensure!((1..=128).contains(&reason.len()), "invalid revoke reason");
-        let mut transaction = self.pool.begin().await.context("BEGIN session revoke")?;
-        let result = sqlx::query(
+        let mut transaction = sql::begin(&self.pool)
+            .await
+            .context("BEGIN session revoke")?;
+        let result = sql::query(
             "UPDATE user_sessions SET revoked_at = \
              to_timestamp($4::double precision / 1000), revoke_reason = $3 \
              WHERE user_id = $1 AND session_id = $2 AND revoked_at IS NULL \
@@ -4170,8 +4166,7 @@ impl PostgresStorage {
             revoke_active_client_session_pg(&mut transaction, session_id, reason, Some(now_ms))
                 .await?;
         }
-        transaction
-            .commit()
+        sql::commit(transaction)
             .await
             .context("COMMIT session revoke")?;
         Ok(u64::from(result.is_some()))
@@ -4189,8 +4184,10 @@ impl PostgresStorage {
             "invalid provider id"
         );
         anyhow::ensure!((1..=128).contains(&reason.len()), "invalid revoke reason");
-        let mut transaction = self.pool.begin().await.context("BEGIN provider logout")?;
-        sqlx::query(
+        let mut transaction = sql::begin(&self.pool)
+            .await
+            .context("BEGIN provider logout")?;
+        sql::query(
             "UPDATE active_client_leases SET revoked_at = \
              to_timestamp($4::double precision / 1000), revoke_reason = $3 \
              WHERE revoked_at IS NULL AND session_id IN (SELECT session_id FROM user_sessions \
@@ -4203,7 +4200,7 @@ impl PostgresStorage {
         .execute(&mut *transaction)
         .await
         .context("REVOKE provider active-client leases")?;
-        sqlx::query(
+        sql::query(
             "DELETE FROM capacity_waiters WHERE session_id IN (SELECT session_id FROM user_sessions \
              WHERE user_id = $1 AND auth_provider_id = $2 AND revoked_at IS NULL)",
         )
@@ -4212,7 +4209,7 @@ impl PostgresStorage {
         .execute(&mut *transaction)
         .await
         .context("DELETE provider capacity waiters")?;
-        let result = sqlx::query(
+        let result = sql::query(
             "UPDATE user_sessions SET revoked_at = \
              to_timestamp($4::double precision / 1000), revoke_reason = $3 \
              WHERE user_id = $1 AND auth_provider_id = $2 AND revoked_at IS NULL",
@@ -4224,7 +4221,7 @@ impl PostgresStorage {
         .execute(&mut *transaction)
         .await
         .with_context(|| format!("REVOKE sessions for provider {provider_id}"))?;
-        sqlx::query(
+        sql::query(
             "INSERT INTO auth_audit_events (occurred_at, event_type, actor_user_id, \
              principal_class, detail) VALUES (to_timestamp($3::double precision / 1000), \
              'provider_sessions_revoked', $1, 'human', jsonb_build_object('provider_id', $2, \
@@ -4237,8 +4234,7 @@ impl PostgresStorage {
         .execute(&mut *transaction)
         .await
         .context("AUDIT provider logout")?;
-        transaction
-            .commit()
+        sql::commit(transaction)
             .await
             .context("COMMIT provider logout")?;
         Ok(result.rows_affected())
@@ -4269,17 +4265,15 @@ impl PostgresStorage {
             "invalid OIDC logout jti"
         );
         anyhow::ensure!(token_expires_at_ms > now_ms, "expired OIDC logout token");
-        let mut transaction = self
-            .pool
-            .begin()
+        let mut transaction = sql::begin(&self.pool)
             .await
             .context("BEGIN OIDC back-channel logout")?;
-        sqlx::query("DELETE FROM oidc_logout_jtis WHERE expires_at <= to_timestamp($1::double precision / 1000)")
+        sql::query("DELETE FROM oidc_logout_jtis WHERE expires_at <= to_timestamp($1::double precision / 1000)")
             .bind(now_ms)
             .execute(&mut *transaction)
             .await
             .context("DELETE expired OIDC logout jtis")?;
-        let inserted = sqlx::query(
+        let inserted = sql::query(
             "INSERT INTO oidc_logout_jtis (provider_id, jti, expires_at) VALUES \
              ($1, $2, to_timestamp($3::double precision / 1000)) ON CONFLICT DO NOTHING",
         )
@@ -4290,13 +4284,12 @@ impl PostgresStorage {
         .await
         .context("INSERT OIDC logout jti")?;
         if inserted.rows_affected() == 0 {
-            transaction
-                .commit()
+            sql::commit(transaction)
                 .await
                 .context("COMMIT OIDC logout replay")?;
             return Ok(OidcBackchannelLogout::Replay);
         }
-        sqlx::query(
+        sql::query(
             "UPDATE active_client_leases SET revoked_at = \
              to_timestamp($5::double precision / 1000), revoke_reason = 'oidc_backchannel_logout' \
              WHERE revoked_at IS NULL AND session_id IN (SELECT session_id FROM user_sessions \
@@ -4312,7 +4305,7 @@ impl PostgresStorage {
         .execute(&mut *transaction)
         .await
         .context("REVOKE OIDC active-client leases")?;
-        sqlx::query(
+        sql::query(
             "DELETE FROM capacity_waiters WHERE session_id IN (SELECT session_id FROM user_sessions \
              WHERE revoked_at IS NULL AND auth_provider_id = $1 AND auth_issuer = $2 \
              AND ($3::text IS NULL OR auth_subject = $3) \
@@ -4325,7 +4318,7 @@ impl PostgresStorage {
         .execute(&mut *transaction)
         .await
         .context("DELETE OIDC capacity waiters")?;
-        let result = sqlx::query(
+        let result = sql::query(
             "UPDATE user_sessions SET revoked_at = to_timestamp($5::double precision / 1000), \
              revoke_reason = 'oidc_backchannel_logout' WHERE revoked_at IS NULL \
              AND auth_provider_id = $1 AND auth_issuer = $2 \
@@ -4340,7 +4333,7 @@ impl PostgresStorage {
         .execute(&mut *transaction)
         .await
         .context("REVOKE OIDC sessions")?;
-        sqlx::query(
+        sql::query(
             "INSERT INTO auth_audit_events (occurred_at, event_type, principal_class, detail) \
              VALUES (to_timestamp($3::double precision / 1000), 'oidc_backchannel_logout', \
              'system', jsonb_build_object('provider_id', $1, 'revoked_sessions', $2::bigint))",
@@ -4351,8 +4344,7 @@ impl PostgresStorage {
         .execute(&mut *transaction)
         .await
         .context("AUDIT OIDC back-channel logout")?;
-        transaction
-            .commit()
+        sql::commit(transaction)
             .await
             .context("COMMIT OIDC back-channel logout")?;
         Ok(OidcBackchannelLogout::Applied {
@@ -4386,7 +4378,7 @@ impl PostgresStorage {
                 }),
             "invalid automation credential scopes"
         );
-        sqlx::query(
+        sql::query(
             "INSERT INTO auth_audit_events (occurred_at, event_type, actor_user_id, \
              principal_class, detail) VALUES (to_timestamp($6::double precision / 1000), \
              'automation_credential_issued', $1, 'human', jsonb_build_object( \
@@ -4411,16 +4403,14 @@ impl PostgresStorage {
         claim: &ActiveClientClaim,
     ) -> Result<ActiveClientAdmission> {
         validate_active_client_claim(claim)?;
-        let mut transaction = self
-            .pool
-            .begin()
+        let mut transaction = sql::begin(&self.pool)
             .await
             .context("BEGIN active-client admission")?;
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtext('cowboy-active-client-capacity-v1'))")
+        sql::query("SELECT pg_advisory_xact_lock(hashtext('cowboy-active-client-capacity-v1'))")
             .execute(&mut *transaction)
             .await
             .context("LOCK active-client capacity")?;
-        sqlx::query(
+        sql::query(
             "UPDATE active_client_leases SET revoked_at = \
              to_timestamp($1::double precision / 1000), revoke_reason = 'lease_expired' \
              WHERE revoked_at IS NULL AND expires_at <= \
@@ -4430,7 +4420,7 @@ impl PostgresStorage {
         .execute(&mut *transaction)
         .await
         .context("REVOKE expired active-client leases")?;
-        sqlx::query(
+        sql::query(
             "DELETE FROM capacity_waiters WHERE expires_at <= \
              to_timestamp($1::double precision / 1000) OR (reserved_until IS NOT NULL AND \
              reserved_until <= to_timestamp($1::double precision / 1000))",
@@ -4440,7 +4430,7 @@ impl PostgresStorage {
         .await
         .context("DELETE expired active-client waiters")?;
 
-        let existing = sqlx::query_as::<_, ActiveClientLeaseRow>(
+        let existing = sql::query_as::<_, ActiveClientLeaseRow>(
             "SELECT client_id, user_id, principal_class, session_id, client_kind, \
              fencing_token, acquired_at, heartbeat_at, expires_at FROM active_client_leases \
              WHERE client_id = $1 AND revoked_at IS NULL AND expires_at > \
@@ -4458,7 +4448,7 @@ impl PostgresStorage {
                     && existing.session_id == claim.session_id,
                 "active-client identity changed while its lease is live"
             );
-            let lease = sqlx::query_as::<_, ActiveClientLeaseRow>(
+            let lease = sql::query_as::<_, ActiveClientLeaseRow>(
                 "UPDATE active_client_leases SET heartbeat_at = \
                  to_timestamp($3::double precision / 1000), expires_at = \
                  to_timestamp(($3 + $4)::double precision / 1000), client_kind = $5 \
@@ -4475,12 +4465,12 @@ impl PostgresStorage {
             .await
             .context("RENEW existing active-client lease")?
             .into_lease();
-            sqlx::query("DELETE FROM capacity_waiters WHERE client_id = $1")
+            sql::query("DELETE FROM capacity_waiters WHERE client_id = $1")
                 .bind(&claim.client_id)
                 .execute(&mut *transaction)
                 .await
                 .context("DELETE waiter for renewed active client")?;
-            let counts = sqlx::query_as::<_, (i64, i64, i64)>(
+            let counts = sql::query_as::<_, (i64, i64, i64)>(
                 "SELECT count(*) FILTER (WHERE principal_class = 'human' AND user_id = $1), \
                  count(*) FILTER (WHERE principal_class = 'human'), \
                  count(*) FILTER (WHERE principal_class = 'automation') \
@@ -4501,8 +4491,7 @@ impl PostgresStorage {
                 "automation" => capacity.active_automation > capacity.automation_limit,
                 _ => false,
             };
-            transaction
-                .commit()
+            sql::commit(transaction)
                 .await
                 .context("COMMIT active-client renewal")?;
             return Ok(ActiveClientAdmission::Granted {
@@ -4512,7 +4501,7 @@ impl PostgresStorage {
             });
         }
 
-        let counts = sqlx::query_as::<_, (i64, i64, i64)>(
+        let counts = sql::query_as::<_, (i64, i64, i64)>(
             "SELECT count(*) FILTER (WHERE principal_class = 'human' AND user_id = $1), \
              count(*) FILTER (WHERE principal_class = 'human'), \
              count(*) FILTER (WHERE principal_class = 'automation') \
@@ -4535,7 +4524,7 @@ impl PostgresStorage {
                 "wait-{}",
                 crate::digest::hex_sha256(claim.client_id.as_bytes())
             );
-            sqlx::query(
+            sql::query(
                 "INSERT INTO capacity_waiters (waiter_id, client_id, user_id, principal_class, \
                  session_id, client_kind, requested_at, expires_at, reserved_until) VALUES ( \
                  $1, $2, $3, $4, $5, $6, to_timestamp($7::double precision / 1000), \
@@ -4555,7 +4544,7 @@ impl PostgresStorage {
             .execute(&mut *transaction)
             .await
             .context("UPSERT active-client waiter")?;
-            let ordered = sqlx::query_scalar::<_, String>(
+            let ordered = sql::query_scalar::<_, String>(
                 "SELECT client_id FROM (SELECT client_id, requested_at, waiter_id, \
                  row_number() OVER (PARTITION BY COALESCE(user_id, client_id) \
                  ORDER BY requested_at, waiter_id) AS lane_position FROM capacity_waiters \
@@ -4568,7 +4557,7 @@ impl PostgresStorage {
             .fetch_all(&mut *transaction)
             .await
             .context("ORDER active-client waiters")?;
-            let first_eligible = sqlx::query_scalar::<_, String>(
+            let first_eligible = sql::query_scalar::<_, String>(
                 "SELECT client_id FROM (SELECT waiters.client_id, waiters.requested_at, \
                  waiters.waiter_id, row_number() OVER (PARTITION BY \
                  COALESCE(waiters.user_id, waiters.client_id) ORDER BY waiters.requested_at, \
@@ -4593,8 +4582,7 @@ impl PostgresStorage {
                     u32::try_from(position + 1).unwrap_or(u32::MAX)
                 });
             if !has_capacity || first_eligible.as_deref() != Some(claim.client_id.as_str()) {
-                transaction
-                    .commit()
+                sql::commit(transaction)
                     .await
                     .context("COMMIT active-client waiter")?;
                 return Ok(ActiveClientAdmission::Waiting {
@@ -4605,12 +4593,12 @@ impl PostgresStorage {
             }
         }
 
-        sqlx::query("DELETE FROM capacity_waiters WHERE client_id = $1")
+        sql::query("DELETE FROM capacity_waiters WHERE client_id = $1")
             .bind(&claim.client_id)
             .execute(&mut *transaction)
             .await
             .context("DELETE admitted active-client waiter")?;
-        let lease = sqlx::query_as::<_, ActiveClientLeaseRow>(
+        let lease = sql::query_as::<_, ActiveClientLeaseRow>(
             "INSERT INTO active_client_leases (client_id, user_id, principal_class, session_id, \
              client_kind, fencing_token, acquired_at, heartbeat_at, expires_at, revoked_at, \
              revoke_reason) VALUES ($1, $2, $3, $4, $5, 1, \
@@ -4637,7 +4625,7 @@ impl PostgresStorage {
         .await
         .context("UPSERT admitted active-client lease")?
         .into_lease();
-        let final_counts = sqlx::query_as::<_, (i64, i64, i64)>(
+        let final_counts = sql::query_as::<_, (i64, i64, i64)>(
             "SELECT count(*) FILTER (WHERE principal_class = 'human' AND user_id = $1), \
              count(*) FILTER (WHERE principal_class = 'human'), \
              count(*) FILTER (WHERE principal_class = 'automation') \
@@ -4650,8 +4638,7 @@ impl PostgresStorage {
         .await
         .context("COUNT active clients after admission")?;
         let final_capacity = active_client_capacity(final_counts, claim);
-        transaction
-            .commit()
+        sql::commit(transaction)
             .await
             .context("COMMIT active-client admission")?;
         Ok(ActiveClientAdmission::Granted {
@@ -4668,7 +4655,7 @@ impl PostgresStorage {
         now_ms: i64,
         lease_ms: i64,
     ) -> Result<bool> {
-        let result = sqlx::query(
+        let result = sql::query(
             "UPDATE active_client_leases SET heartbeat_at = \
              to_timestamp($3::double precision / 1000), expires_at = \
              to_timestamp(($3 + $4)::double precision / 1000) WHERE client_id = $1 \
@@ -4699,16 +4686,14 @@ impl PostgresStorage {
             "invalid lease release reason"
         );
         anyhow::ensure!(per_user_limit > 0, "invalid per-user active-client limit");
-        let mut transaction = self
-            .pool
-            .begin()
+        let mut transaction = sql::begin(&self.pool)
             .await
             .context("BEGIN active-client release")?;
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtext('cowboy-active-client-capacity-v1'))")
+        sql::query("SELECT pg_advisory_xact_lock(hashtext('cowboy-active-client-capacity-v1'))")
             .execute(&mut *transaction)
             .await
             .context("LOCK active-client release")?;
-        let released_class = sqlx::query_scalar::<_, String>(
+        let released_class = sql::query_scalar::<_, String>(
             "UPDATE active_client_leases SET revoked_at = \
              to_timestamp($4::double precision / 1000), revoke_reason = $3 \
              WHERE client_id = $1 AND fencing_token = $2 AND revoked_at IS NULL \
@@ -4722,7 +4707,7 @@ impl PostgresStorage {
         .await
         .context("RELEASE active-client lease")?;
         if let Some(released_class) = released_class.as_deref() {
-            let next = sqlx::query_scalar::<_, String>(
+            let next = sql::query_scalar::<_, String>(
                 "SELECT client_id FROM (SELECT waiters.client_id, waiters.requested_at, \
                  waiters.waiter_id, row_number() OVER (PARTITION BY \
                  COALESCE(waiters.user_id, waiters.client_id) ORDER BY waiters.requested_at, \
@@ -4741,7 +4726,7 @@ impl PostgresStorage {
             .await
             .context("SELECT next active-client waiter")?;
             if let Some(next) = next {
-                sqlx::query(
+                sql::query(
                     "UPDATE capacity_waiters SET reserved_until = \
                      to_timestamp(($2 + $3)::double precision / 1000) WHERE client_id = $1",
                 )
@@ -4753,8 +4738,7 @@ impl PostgresStorage {
                 .context("RESERVE released active-client slot")?;
             }
         }
-        transaction
-            .commit()
+        sql::commit(transaction)
             .await
             .context("COMMIT active-client release")?;
         Ok(released_class.is_some())
@@ -4779,16 +4763,14 @@ impl PostgresStorage {
             "invalid lease release reason"
         );
         anyhow::ensure!(per_user_limit > 0, "invalid per-user active-client limit");
-        let mut transaction = self
-            .pool
-            .begin()
+        let mut transaction = sql::begin(&self.pool)
             .await
             .context("BEGIN user active-client release")?;
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtext('cowboy-active-client-capacity-v1'))")
+        sql::query("SELECT pg_advisory_xact_lock(hashtext('cowboy-active-client-capacity-v1'))")
             .execute(&mut *transaction)
             .await
             .context("LOCK user active-client release")?;
-        let released_class = sqlx::query_scalar::<_, String>(
+        let released_class = sql::query_scalar::<_, String>(
             "UPDATE active_client_leases SET revoked_at = \
              to_timestamp($4::double precision / 1000), revoke_reason = $3 \
              WHERE client_id = $1 AND fencing_token = $2 AND user_id = $5 \
@@ -4803,7 +4785,7 @@ impl PostgresStorage {
         .await
         .context("RELEASE user active-client lease")?;
         if let Some(released_class) = released_class.as_deref() {
-            let next = sqlx::query_scalar::<_, String>(
+            let next = sql::query_scalar::<_, String>(
                 "SELECT client_id FROM (SELECT waiters.client_id, waiters.requested_at, \
                  waiters.waiter_id, row_number() OVER (PARTITION BY \
                  COALESCE(waiters.user_id, waiters.client_id) ORDER BY waiters.requested_at, \
@@ -4822,7 +4804,7 @@ impl PostgresStorage {
             .await
             .context("SELECT next waiter after user release")?;
             if let Some(next) = next {
-                sqlx::query(
+                sql::query(
                     "UPDATE capacity_waiters SET reserved_until = \
                      to_timestamp(($2 + $3)::double precision / 1000) WHERE client_id = $1",
                 )
@@ -4833,7 +4815,7 @@ impl PostgresStorage {
                 .await
                 .context("RESERVE slot after user active-client release")?;
             }
-            sqlx::query(
+            sql::query(
                 "INSERT INTO auth_audit_events (occurred_at, event_type, actor_user_id, \
                  principal_class, detail) VALUES (to_timestamp($3::double precision / 1000), \
                  'active_client_reclaimed', $1, 'human', jsonb_build_object('client_id', $2))",
@@ -4845,8 +4827,7 @@ impl PostgresStorage {
             .await
             .context("AUDIT user active-client release")?;
         }
-        transaction
-            .commit()
+        sql::commit(transaction)
             .await
             .context("COMMIT user active-client release")?;
         Ok(released_class.is_some())
@@ -4857,7 +4838,7 @@ impl PostgresStorage {
         user_id: &str,
         now_ms: i64,
     ) -> Result<Vec<ActiveClientLease>> {
-        let rows = sqlx::query_as::<_, ActiveClientLeaseRow>(
+        let rows = sql::query_as::<_, ActiveClientLeaseRow>(
             "SELECT client_id, user_id, principal_class, session_id, client_kind, \
              fencing_token, acquired_at, heartbeat_at, expires_at FROM active_client_leases \
              WHERE user_id = $1 AND revoked_at IS NULL AND expires_at > \
@@ -4881,12 +4862,10 @@ impl PostgresStorage {
     ) -> Result<()> {
         validate_product_user_session(session)?;
         let user_agent = truncate_user_agent(session.user_agent.as_deref());
-        let mut transaction = self
-            .pool
-            .begin()
+        let mut transaction = sql::begin(&self.pool)
             .await
             .context("BEGIN user session replacement")?;
-        let replaced = sqlx::query(
+        let replaced = sql::query(
             "UPDATE user_sessions SET token_hash = $3, created_at = \
              to_timestamp($4::double precision / 1000), expires_at = \
              to_timestamp($5::double precision / 1000), last_seen_at = \
@@ -4924,8 +4903,7 @@ impl PostgresStorage {
             replaced.rows_affected() == 1,
             "previous user session is unavailable"
         );
-        transaction
-            .commit()
+        sql::commit(transaction)
             .await
             .context("COMMIT user session replacement")?;
         Ok(())
@@ -4938,12 +4916,10 @@ impl PostgresStorage {
     ) -> Result<()> {
         validate_product_user_session(session)?;
         let user_agent = truncate_user_agent(session.user_agent.as_deref());
-        let mut transaction = self
-            .pool
-            .begin()
+        let mut transaction = sql::begin(&self.pool)
             .await
             .context("BEGIN user session rotation")?;
-        let refresh_enabled = sqlx::query_scalar::<_, bool>(
+        let refresh_enabled = sql::query_scalar::<_, bool>(
             "SELECT passkey_reauth_enabled FROM users WHERE id = $1 FOR UPDATE",
         )
         .bind(&session.user_id)
@@ -4951,7 +4927,7 @@ impl PostgresStorage {
         .await
         .context("LOCK user Passkey refresh policy")?;
         anyhow::ensure!(refresh_enabled == Some(true), "Passkey refresh is disabled");
-        let rotated = sqlx::query(
+        let rotated = sql::query(
             "UPDATE user_sessions SET token_hash = $3, created_at = \
              to_timestamp($4::double precision / 1000), expires_at = \
              to_timestamp($5::double precision / 1000), last_seen_at = \
@@ -4988,15 +4964,14 @@ impl PostgresStorage {
             rotated.rows_affected() == 1,
             "previous user session is unavailable"
         );
-        transaction
-            .commit()
+        sql::commit(transaction)
             .await
             .context("COMMIT user session rotation")?;
         Ok(())
     }
 
     pub async fn touch_user_session_activity(&self, token_hash: &str, now_ms: i64) -> Result<u64> {
-        let result = sqlx::query(
+        let result = sql::query(
             "UPDATE user_sessions SET last_seen_at = to_timestamp($2::double precision / 1000) \
              WHERE token_hash = $1 AND revoked_at IS NULL \
              AND last_seen_at < to_timestamp(($2::double precision - 60000) / 1000)",
@@ -5010,7 +4985,7 @@ impl PostgresStorage {
     }
 
     pub async fn cap_user_session_expiry(&self, user_id: &str, expires_at_ms: i64) -> Result<u64> {
-        let result = sqlx::query(
+        let result = sql::query(
             "UPDATE user_sessions SET expires_at = to_timestamp($2::double precision / 1000) \
              WHERE user_id = $1 AND revoked_at IS NULL \
              AND expires_at > to_timestamp($2::double precision / 1000)",
@@ -5029,7 +5004,7 @@ impl PostgresStorage {
             "token id must be 32 hex characters"
         );
         anyhow::ensure!(!token.token_hash.is_empty(), "token hash cannot be empty");
-        sqlx::query(
+        sql::query(
             "INSERT INTO user_api_tokens (id, user_id, name, token_prefix, token_hash, \
              created_at, expires_at, last_used_at, revoked_at) VALUES ( \
              $1, $2, $3, $4, $5, to_timestamp($6::double precision / 1000), \
@@ -5058,7 +5033,7 @@ impl PostgresStorage {
         &self,
         token_hash: &str,
     ) -> Result<Option<ProductApiToken>> {
-        let row = sqlx::query_as::<_, ProductApiTokenRow>(
+        let row = sql::query_as::<_, ProductApiTokenRow>(
             "SELECT id, user_id, name, token_prefix, token_hash, created_at, expires_at, \
              last_used_at, revoked_at FROM user_api_tokens WHERE token_hash = $1",
         )
@@ -5073,7 +5048,7 @@ impl PostgresStorage {
         &self,
         user_id: &str,
     ) -> Result<Vec<ProductApiToken>> {
-        let rows = sqlx::query_as::<_, ProductApiTokenRow>(
+        let rows = sql::query_as::<_, ProductApiTokenRow>(
             "SELECT id, user_id, name, token_prefix, token_hash, created_at, expires_at, \
              last_used_at, revoked_at FROM user_api_tokens \
              WHERE user_id = $1 AND revoked_at IS NULL ORDER BY created_at DESC",
@@ -5090,7 +5065,7 @@ impl PostgresStorage {
         user_id: &str,
         token_id: &str,
     ) -> Result<u64> {
-        let result = sqlx::query(
+        let result = sql::query(
             "UPDATE user_api_tokens SET revoked_at = now() \
              WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL",
         )
@@ -5103,7 +5078,7 @@ impl PostgresStorage {
     }
 
     pub async fn touch_user_api_token_last_used(&self, token_id: &str, now_ms: i64) -> Result<u64> {
-        let result = sqlx::query(
+        let result = sql::query(
             "UPDATE user_api_tokens SET last_used_at = to_timestamp($2::double precision / 1000) \
              WHERE id = $1 AND revoked_at IS NULL \
              AND (last_used_at IS NULL OR last_used_at <= \
@@ -5124,12 +5099,10 @@ impl PostgresStorage {
         refresh: &ProductDeviceRefreshToken,
     ) -> Result<()> {
         validate_user_device(device, refresh)?;
-        let mut transaction = self
-            .pool
-            .begin()
+        let mut transaction = sql::begin(&self.pool)
             .await
             .context("BEGIN user device insert")?;
-        sqlx::query(
+        sql::query(
             "INSERT INTO user_devices (id, user_id, name, public_key, created_at, \
              last_used_at, revoked_at) VALUES ($1, $2, $3, $4, \
              to_timestamp($5::double precision / 1000), \
@@ -5147,8 +5120,7 @@ impl PostgresStorage {
         .await
         .context("INSERT user device")?;
         insert_pg_device_refresh(&mut transaction, refresh).await?;
-        transaction
-            .commit()
+        sql::commit(transaction)
             .await
             .context("COMMIT user device insert")?;
         Ok(())
@@ -5163,19 +5135,17 @@ impl PostgresStorage {
     ) -> Result<ProductDeviceAdmission> {
         validate_user_device(device, refresh)?;
         anyhow::ensure!(limit > 0, "authorized client limit must be positive");
-        let mut transaction = self
-            .pool
-            .begin()
+        let mut transaction = sql::begin(&self.pool)
             .await
             .context("BEGIN user device admission")?;
         let locked =
-            sqlx::query_scalar::<_, String>("SELECT id FROM users WHERE id = $1 FOR UPDATE")
+            sql::query_scalar::<_, String>("SELECT id FROM users WHERE id = $1 FOR UPDATE")
                 .bind(&device.user_id)
                 .fetch_optional(&mut *transaction)
                 .await
                 .context("LOCK user for device admission")?;
         anyhow::ensure!(locked.is_some(), "user is unavailable");
-        let active = sqlx::query_scalar::<_, i64>(
+        let active = sql::query_scalar::<_, i64>(
             "SELECT count(*) FROM user_devices WHERE user_id = $1 AND revoked_at IS NULL",
         )
         .bind(&device.user_id)
@@ -5184,8 +5154,7 @@ impl PostgresStorage {
         .context("COUNT active user devices")?;
         let limit_i64 = i64::from(limit);
         if enforce && active >= limit_i64 {
-            transaction
-                .commit()
+            sql::commit(transaction)
                 .await
                 .context("COMMIT full device admission")?;
             return Ok(ProductDeviceAdmission::CapacityFull {
@@ -5193,7 +5162,7 @@ impl PostgresStorage {
                 limit,
             });
         }
-        sqlx::query(
+        sql::query(
             "INSERT INTO user_devices (id, user_id, name, public_key, created_at, \
              last_used_at, revoked_at) VALUES ($1, $2, $3, $4, \
              to_timestamp($5::double precision / 1000), \
@@ -5211,8 +5180,7 @@ impl PostgresStorage {
         .await
         .context("INSERT admitted user device")?;
         insert_pg_device_refresh(&mut transaction, refresh).await?;
-        transaction
-            .commit()
+        sql::commit(transaction)
             .await
             .context("COMMIT user device admission")?;
         Ok(ProductDeviceAdmission::Admitted {
@@ -5223,7 +5191,7 @@ impl PostgresStorage {
     }
 
     pub async fn list_user_devices_for_user(&self, user_id: &str) -> Result<Vec<ProductDevice>> {
-        let rows = sqlx::query_as::<_, ProductDeviceRow>(
+        let rows = sql::query_as::<_, ProductDeviceRow>(
             "SELECT id, user_id, name, public_key, created_at, last_used_at, revoked_at \
              FROM user_devices WHERE user_id = $1 AND revoked_at IS NULL \
              ORDER BY created_at DESC",
@@ -5239,7 +5207,7 @@ impl PostgresStorage {
         &self,
         token_hash: &str,
     ) -> Result<Option<(ProductDevice, ProductDeviceRefreshToken)>> {
-        let refresh = sqlx::query_as::<_, ProductDeviceRefreshTokenRow>(
+        let refresh = sql::query_as::<_, ProductDeviceRefreshTokenRow>(
             "SELECT token_hash, device_id, family_id, created_at, expires_at, used_at, revoked_at \
              FROM user_device_refresh_tokens WHERE token_hash = $1",
         )
@@ -5250,7 +5218,7 @@ impl PostgresStorage {
         let Some(refresh) = refresh else {
             return Ok(None);
         };
-        let device = sqlx::query_as::<_, ProductDeviceRow>(
+        let device = sql::query_as::<_, ProductDeviceRow>(
             "SELECT id, user_id, name, public_key, created_at, last_used_at, revoked_at \
              FROM user_devices WHERE id = $1",
         )
@@ -5273,12 +5241,10 @@ impl PostgresStorage {
         now_ms: i64,
     ) -> Result<bool> {
         validate_device_refresh(refresh)?;
-        let mut transaction = self
-            .pool
-            .begin()
+        let mut transaction = sql::begin(&self.pool)
             .await
             .context("BEGIN device refresh rotation")?;
-        let consumed = sqlx::query(
+        let consumed = sql::query(
             "UPDATE user_device_refresh_tokens SET used_at = \
              to_timestamp($4::double precision / 1000) \
              WHERE token_hash = $1 AND device_id = $2 AND family_id = $3 \
@@ -5293,21 +5259,19 @@ impl PostgresStorage {
         .await
         .context("CONSUME user device refresh token")?;
         if consumed.rows_affected() != 1 {
-            transaction
-                .rollback()
+            sql::rollback(transaction)
                 .await
                 .context("ROLLBACK unavailable device refresh")?;
             return Ok(false);
         }
         insert_pg_device_refresh(&mut transaction, refresh).await?;
-        sqlx::query("UPDATE user_devices SET last_used_at = to_timestamp($2::double precision / 1000) WHERE id = $1 AND revoked_at IS NULL")
+        sql::query("UPDATE user_devices SET last_used_at = to_timestamp($2::double precision / 1000) WHERE id = $1 AND revoked_at IS NULL")
             .bind(&refresh.device_id)
             .bind(now_ms)
             .execute(&mut *transaction)
             .await
             .context("TOUCH refreshed user device")?;
-        transaction
-            .commit()
+        sql::commit(transaction)
             .await
             .context("COMMIT device refresh rotation")?;
         Ok(true)
@@ -5334,13 +5298,11 @@ impl PostgresStorage {
         device_id: &str,
         now_ms: i64,
     ) -> Result<u64> {
-        let mut transaction = self
-            .pool
-            .begin()
+        let mut transaction = sql::begin(&self.pool)
             .await
             .context("BEGIN user device revoke")?;
         let result = match user_id {
-            Some(user_id) => sqlx::query(
+            Some(user_id) => sql::query(
                 "UPDATE user_devices SET revoked_at = to_timestamp($3::double precision / 1000) \
                  WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL",
             )
@@ -5349,7 +5311,7 @@ impl PostgresStorage {
             .bind(now_ms)
             .execute(&mut *transaction)
             .await,
-            None => sqlx::query(
+            None => sql::query(
                 "UPDATE user_devices SET revoked_at = to_timestamp($2::double precision / 1000) \
                  WHERE id = $1 AND revoked_at IS NULL",
             )
@@ -5360,7 +5322,7 @@ impl PostgresStorage {
         }
         .context("REVOKE user device")?;
         if result.rows_affected() == 1 {
-            sqlx::query(
+            sql::query(
                 "UPDATE user_device_refresh_tokens SET revoked_at = \
                  to_timestamp($2::double precision / 1000) \
                  WHERE device_id = $1 AND revoked_at IS NULL",
@@ -5371,20 +5333,17 @@ impl PostgresStorage {
             .await
             .context("REVOKE user device refresh tokens")?;
         }
-        transaction
-            .commit()
+        sql::commit(transaction)
             .await
             .context("COMMIT user device revoke")?;
         Ok(result.rows_affected())
     }
 
     pub async fn revoke_user_devices_for_user(&self, user_id: &str, now_ms: i64) -> Result<u64> {
-        let mut transaction = self
-            .pool
-            .begin()
+        let mut transaction = sql::begin(&self.pool)
             .await
             .context("BEGIN user devices revoke")?;
-        let result = sqlx::query(
+        let result = sql::query(
             "UPDATE user_devices SET revoked_at = to_timestamp($2::double precision / 1000) \
              WHERE user_id = $1 AND revoked_at IS NULL",
         )
@@ -5393,7 +5352,7 @@ impl PostgresStorage {
         .execute(&mut *transaction)
         .await
         .context("REVOKE all user devices")?;
-        sqlx::query(
+        sql::query(
             "UPDATE user_device_refresh_tokens SET revoked_at = \
              to_timestamp($2::double precision / 1000) WHERE revoked_at IS NULL \
              AND device_id IN (SELECT id FROM user_devices WHERE user_id = $1)",
@@ -5403,15 +5362,14 @@ impl PostgresStorage {
         .execute(&mut *transaction)
         .await
         .context("REVOKE all user device refresh tokens")?;
-        transaction
-            .commit()
+        sql::commit(transaction)
             .await
             .context("COMMIT user devices revoke")?;
         Ok(result.rows_affected())
     }
 
     pub async fn touch_user_device_last_used(&self, device_id: &str, now_ms: i64) -> Result<u64> {
-        let result = sqlx::query(
+        let result = sql::query(
             "UPDATE user_devices SET last_used_at = to_timestamp($2::double precision / 1000) \
              WHERE id = $1 AND revoked_at IS NULL AND (last_used_at IS NULL OR last_used_at <= \
              to_timestamp(($2::double precision - $3::double precision) / 1000))",
@@ -5429,7 +5387,7 @@ impl PostgresStorage {
         &self,
         user_id: &str,
     ) -> Result<Vec<crate::passkey::UserPasskey>> {
-        let rows = sqlx::query_as::<_, ProductPasskeyRow>(
+        let rows = sql::query_as::<_, ProductPasskeyRow>(
             "SELECT id, user_id, credential_id, nickname, passkey_json, created_at, last_used_at \
              FROM user_passkeys WHERE user_id = $1 ORDER BY created_at",
         )
@@ -5444,7 +5402,7 @@ impl PostgresStorage {
     }
 
     pub async fn insert_user_passkey(&self, passkey: &crate::passkey::UserPasskey) -> Result<()> {
-        sqlx::query(
+        sql::query(
             "INSERT INTO user_passkeys (id, user_id, credential_id, nickname, passkey_json, \
              created_at, last_used_at) VALUES ( \
              $1, $2, $3, $4, $5, to_timestamp($6::double precision / 1000), \
@@ -5464,19 +5422,17 @@ impl PostgresStorage {
     }
 
     pub async fn delete_user_passkey(&self, user_id: &str, passkey_id: &str) -> Result<u64> {
-        let mut transaction = self
-            .pool
-            .begin()
+        let mut transaction = sql::begin(&self.pool)
             .await
             .context("BEGIN user passkey deletion")?;
-        let result = sqlx::query("DELETE FROM user_passkeys WHERE id = $1 AND user_id = $2")
+        let result = sql::query("DELETE FROM user_passkeys WHERE id = $1 AND user_id = $2")
             .bind(passkey_id)
             .bind(user_id)
             .execute(&mut *transaction)
             .await
             .with_context(|| format!("DELETE user passkey {passkey_id}"))?;
         if result.rows_affected() == 1 {
-            let remaining = sqlx::query_scalar::<_, i64>(
+            let remaining = sql::query_scalar::<_, i64>(
                 "SELECT COUNT(*)::bigint FROM user_passkeys WHERE user_id = $1",
             )
             .bind(user_id)
@@ -5484,7 +5440,7 @@ impl PostgresStorage {
             .await
             .context("COUNT remaining user passkeys")?;
             if remaining == 0 {
-                sqlx::query(
+                sql::query(
                     "UPDATE users SET passkey_reauth_enabled = false, updated_at = now() \
                      WHERE id = $1",
                 )
@@ -5494,8 +5450,7 @@ impl PostgresStorage {
                 .context("DISABLE Passkey refresh after final passkey deletion")?;
             }
         }
-        transaction
-            .commit()
+        sql::commit(transaction)
             .await
             .context("COMMIT user passkey deletion")?;
         Ok(result.rows_affected())
@@ -5508,7 +5463,7 @@ impl PostgresStorage {
         passkey_json: &str,
         now_ms: i64,
     ) -> Result<()> {
-        let result = sqlx::query(
+        let result = sql::query(
             "UPDATE user_passkeys SET passkey_json = $3, \
              last_used_at = to_timestamp($4::double precision / 1000) \
              WHERE id = $1 AND user_id = $2",
@@ -5528,7 +5483,7 @@ impl PostgresStorage {
         &self,
         user_id: &str,
     ) -> Result<Option<crate::passkey::PasskeyPolicy>> {
-        let row = sqlx::query_as::<_, ProductPasskeyPolicyRow>(
+        let row = sql::query_as::<_, ProductPasskeyPolicyRow>(
             "SELECT passkey_reauth_enabled, \
              passkey_verification_interval_ms AS passkey_reauth_interval_ms, last_step_up_at, \
              (SELECT COUNT(*) FROM user_passkeys WHERE user_id = $1)::bigint AS passkey_count \
@@ -5551,12 +5506,10 @@ impl PostgresStorage {
             crate::passkey::valid_reauth_interval(reauth_after_ms),
             "Passkey refresh interval is unsupported"
         );
-        let mut transaction = self
-            .pool
-            .begin()
+        let mut transaction = sql::begin(&self.pool)
             .await
             .context("BEGIN Passkey refresh update")?;
-        let result = sqlx::query(
+        let result = sql::query(
             "UPDATE users SET passkey_reauth_enabled = $2, \
              passkey_verification_interval_ms = $3, \
              passkey_reauth_interval_ms = CASE \
@@ -5578,8 +5531,7 @@ impl PostgresStorage {
             result.rows_affected() == 1,
             "user not found or no Passkey is registered"
         );
-        transaction
-            .commit()
+        sql::commit(transaction)
             .await
             .context("COMMIT Passkey refresh update")?;
         Ok(())
@@ -5589,7 +5541,7 @@ impl PostgresStorage {
         &self,
         ceremony: &crate::passkey::ExternalPasskeyCeremonyRecord,
     ) -> Result<()> {
-        sqlx::query(
+        sql::query(
             "WITH purged AS (DELETE FROM external_passkey_ceremonies WHERE expires_at <= now()) \
              INSERT INTO external_passkey_ceremonies \
              (transaction_hash, ceremony_json, expires_at, created_at) \
@@ -5613,7 +5565,7 @@ impl PostgresStorage {
         transaction_hash: &str,
         now_ms: i64,
     ) -> Result<Option<crate::passkey::ExternalPasskeyCeremonyRecord>> {
-        let row = sqlx::query_as::<_, (String, String, i64, i64)>(
+        let row = sql::query_as::<_, (String, String, i64, i64)>(
             "SELECT transaction_hash, ceremony_json::text, \
              (extract(epoch FROM expires_at) * 1000)::bigint, \
              (extract(epoch FROM created_at) * 1000)::bigint \
@@ -5638,7 +5590,7 @@ impl PostgresStorage {
     }
 
     pub async fn touch_user_last_step_up(&self, user_id: &str, now_ms: i64) -> Result<()> {
-        sqlx::query(
+        sql::query(
             "UPDATE users SET last_step_up_at = to_timestamp($2::double precision / 1000) \
              WHERE id = $1",
         )
@@ -5654,7 +5606,7 @@ impl PostgresStorage {
         &self,
         account: &str,
     ) -> Result<Vec<crate::passkey::UserPasskey>> {
-        let rows = sqlx::query_as::<_, ProductPasskeyRow>(
+        let rows = sql::query_as::<_, ProductPasskeyRow>(
             "SELECT id, account AS user_id, credential_id, nickname, passkey_json, created_at, \
              last_used_at FROM admin_passkeys WHERE account = $1 ORDER BY created_at",
         )
@@ -5669,7 +5621,7 @@ impl PostgresStorage {
     }
 
     pub async fn insert_admin_passkey(&self, passkey: &crate::passkey::UserPasskey) -> Result<()> {
-        sqlx::query(
+        sql::query(
             "INSERT INTO admin_passkeys (id, account, credential_id, nickname, passkey_json, \
              created_at, last_used_at) VALUES ( \
              $1, $2, $3, $4, $5, to_timestamp($6::double precision / 1000), \
@@ -5689,7 +5641,7 @@ impl PostgresStorage {
     }
 
     pub async fn delete_admin_passkey(&self, account: &str, passkey_id: &str) -> Result<u64> {
-        let result = sqlx::query("DELETE FROM admin_passkeys WHERE id = $1 AND account = $2")
+        let result = sql::query("DELETE FROM admin_passkeys WHERE id = $1 AND account = $2")
             .bind(passkey_id)
             .bind(account)
             .execute(&self.pool)
@@ -5705,7 +5657,7 @@ impl PostgresStorage {
         passkey_json: &str,
         now_ms: i64,
     ) -> Result<()> {
-        let result = sqlx::query(
+        let result = sql::query(
             "UPDATE admin_passkeys SET passkey_json = $3, \
              last_used_at = to_timestamp($4::double precision / 1000) \
              WHERE id = $1 AND account = $2",
@@ -5722,17 +5674,16 @@ impl PostgresStorage {
     }
 
     pub async fn count_admin_passkeys(&self, account: &str) -> Result<u32> {
-        let count: (i64,) =
-            sqlx::query_as("SELECT COUNT(*) FROM admin_passkeys WHERE account = $1")
-                .bind(account)
-                .fetch_one(&self.pool)
-                .await
-                .with_context(|| format!("COUNT admin passkeys {account}"))?;
+        let count: (i64,) = sql::query_as("SELECT COUNT(*) FROM admin_passkeys WHERE account = $1")
+            .bind(account)
+            .fetch_one(&self.pool)
+            .await
+            .with_context(|| format!("COUNT admin passkeys {account}"))?;
         Ok(u32::try_from(count.0.max(0)).unwrap_or(0))
     }
 
     pub async fn clear_user_passkey_reauth(&self, user_id: &str) -> Result<()> {
-        sqlx::query(
+        sql::query(
             "UPDATE users SET passkey_reauth_enabled = false, updated_at = now() WHERE id = $1",
         )
         .bind(user_id)
@@ -5748,7 +5699,7 @@ impl PostgresStorage {
         enabled: bool,
         reauth_after_ms: i64,
     ) -> Result<()> {
-        let result = sqlx::query(
+        let result = sql::query(
             "UPDATE users SET passkey_reauth_enabled = $2, \
              passkey_verification_interval_ms = $3, \
              passkey_reauth_interval_ms = CASE \
@@ -5770,21 +5721,21 @@ impl PostgresStorage {
     }
 
     pub async fn export_passkey_snapshot(&self) -> Result<PasskeySnapshot> {
-        let user_rows = sqlx::query_as::<_, ProductPasskeyRow>(
+        let user_rows = sql::query_as::<_, ProductPasskeyRow>(
             "SELECT id, user_id, credential_id, nickname, passkey_json, created_at, last_used_at \
              FROM user_passkeys",
         )
         .fetch_all(&self.pool)
         .await
         .context("EXPORT user passkeys")?;
-        let admin_rows = sqlx::query_as::<_, ProductPasskeyRow>(
+        let admin_rows = sql::query_as::<_, ProductPasskeyRow>(
             "SELECT id, account AS user_id, credential_id, nickname, passkey_json, created_at, \
              last_used_at FROM admin_passkeys",
         )
         .fetch_all(&self.pool)
         .await
         .context("EXPORT admin passkeys")?;
-        let ceremonies = sqlx::query_as::<_, (String, String, i64, i64)>(
+        let ceremonies = sql::query_as::<_, (String, String, i64, i64)>(
             "SELECT transaction_hash, ceremony_json::text, \
              (extract(epoch FROM expires_at) * 1000)::bigint, \
              (extract(epoch FROM created_at) * 1000)::bigint \
@@ -5822,7 +5773,7 @@ impl PostgresStorage {
 impl PostgresStorage {
     pub async fn load_settings(&self) -> Result<Vec<(String, serde_json::Value)>> {
         let rows: Vec<(String, serde_json::Value)> =
-            sqlx::query_as("SELECT key, value FROM settings")
+            sql::query_as("SELECT key, value FROM settings")
                 .fetch_all(&self.pool)
                 .await
                 .context("SELECT Hub settings")?;
@@ -5849,7 +5800,7 @@ impl PostgresStorage {
             )
             .await;
         }
-        sqlx::query(
+        sql::query(
             "INSERT INTO settings(key, value, updated_at) VALUES ($1, $2, now()) \
              ON CONFLICT (key) DO UPDATE SET value = $2, updated_at = now()",
         )
@@ -5882,7 +5833,7 @@ impl PostgresStorage {
             )
             .await;
         }
-        let result = sqlx::query(
+        let result = sql::query(
             "INSERT INTO settings(key, value, updated_at) \
              SELECT $1, $2, now() WHERE $3::jsonb IS NULL OR EXISTS (SELECT 1 FROM settings WHERE key = $1) \
              ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at \
@@ -5902,7 +5853,7 @@ impl PostgresStorage {
     /// # Errors
     /// If the UPDATE fails.
     pub async fn update_status(&self, session_id: &str, status: Status) -> Result<()> {
-        sqlx::query("UPDATE sessions SET status = $1, updated_at = now() WHERE id = $2")
+        sql::query("UPDATE sessions SET status = $1, updated_at = now() WHERE id = $2")
             .bind(status_to_str(status))
             .bind(session_id)
             .execute(&self.pool)
@@ -5924,7 +5875,7 @@ impl PostgresStorage {
         agent_session_id: Option<&str>,
     ) -> Result<()> {
         let now_ms = Utc::now().timestamp_millis();
-        let mut tx = self.pool.begin().await?;
+        let mut tx = sql::begin(&self.pool).await?;
         native_conversation_purges::writers::track_agent_session_id_change_pg(
             &mut tx,
             session_id,
@@ -5932,13 +5883,13 @@ impl PostgresStorage {
             now_ms,
         )
         .await?;
-        sqlx::query("UPDATE sessions SET agent_session_id = $1, updated_at = now() WHERE id = $2")
+        sql::query("UPDATE sessions SET agent_session_id = $1, updated_at = now() WHERE id = $2")
             .bind(agent_session_id)
             .bind(session_id)
             .execute(&mut *tx)
             .await
             .with_context(|| format!("UPDATE session agent_session_id {session_id}"))?;
-        tx.commit().await?;
+        sql::commit(tx).await?;
         Ok(())
     }
 
@@ -5952,14 +5903,12 @@ impl PostgresStorage {
     ) -> Result<()> {
         let mut preferences = preferences.clone();
         strip_nul(&mut preferences);
-        sqlx::query(
-            "UPDATE sessions SET config_preferences = $1, updated_at = now() WHERE id = $2",
-        )
-        .bind(preferences)
-        .bind(session_id)
-        .execute(&self.pool)
-        .await
-        .with_context(|| format!("UPDATE session config_preferences {session_id}"))?;
+        sql::query("UPDATE sessions SET config_preferences = $1, updated_at = now() WHERE id = $2")
+            .bind(preferences)
+            .bind(session_id)
+            .execute(&self.pool)
+            .await
+            .with_context(|| format!("UPDATE session config_preferences {session_id}"))?;
         Ok(())
     }
 
@@ -5969,7 +5918,7 @@ impl PostgresStorage {
     /// # Errors
     /// If the UPDATE fails.
     pub async fn update_title(&self, session_id: &str, title: &str) -> Result<()> {
-        sqlx::query("UPDATE sessions SET title = $1, updated_at = now() WHERE id = $2")
+        sql::query("UPDATE sessions SET title = $1, updated_at = now() WHERE id = $2")
             .bind(strip_nul_str(title))
             .bind(session_id)
             .execute(&self.pool)
@@ -5981,7 +5930,7 @@ impl PostgresStorage {
     /// Persist a migrated session cwd and, when supplied, its untouched default
     /// title in one statement so the list cannot observe a half-retargeted row.
     pub async fn update_cwd(&self, session_id: &str, cwd: &str, title: Option<&str>) -> Result<()> {
-        sqlx::query(
+        sql::query(
             "UPDATE sessions SET cwd = $1, title = COALESCE($2, title), updated_at = now() WHERE id = $3",
         )
         .bind(cwd)
@@ -6004,7 +5953,7 @@ impl PostgresStorage {
     ) -> Result<()> {
         let mut value = value.clone();
         strip_nul(&mut value);
-        sqlx::query(
+        sql::query(
             "UPDATE sessions SET mobile_review_state = $1, updated_at = now() WHERE id = $2",
         )
         .bind(&value)
@@ -6038,7 +5987,7 @@ impl PostgresStorage {
             native_conversation_purges::writers::extract_persisted_batch_child_uuids(
                 &prepared, anchors,
             );
-        let mut tx = self.pool.begin().await.context("begin event batch")?;
+        let mut tx = sql::begin(&self.pool).await.context("begin event batch")?;
         native_conversation_purges::writers::guard_session_child_uuids_pg(&mut tx, &batch_children)
             .await?;
         let mut newly_inserted_turn_ends = std::collections::HashSet::new();
@@ -6055,7 +6004,7 @@ impl PostgresStorage {
         sorted_highwaters.sort_unstable_by_key(|(session_id, _)| *session_id);
         for (session_id, next_seq) in sorted_highwaters {
             let next_seq = i64::try_from(next_seq).context("next_seq i64 overflow")?;
-            sqlx::query(
+            sql::query(
                 "UPDATE sessions SET next_seq = GREATEST(next_seq, $1), updated_at = now() \
                  WHERE id = $2",
             )
@@ -6075,7 +6024,7 @@ impl PostgresStorage {
                 "INSERT INTO transcript_anchors(session_id, anchor_key, seq, created_at_ms) \
                  VALUES ($1, $2, $3, $4) ON CONFLICT(session_id, anchor_key) DO NOTHING"
             };
-            sqlx::query(sql)
+            sql::query(sql)
                 .bind(&anchor.session_id)
                 .bind(&anchor.key)
                 .bind(i64::try_from(anchor.seq).context("anchor seq i64 overflow")?)
@@ -6085,7 +6034,7 @@ impl PostgresStorage {
                 .with_context(|| format!("INSERT anchor {}/{}", anchor.session_id, anchor.key))?;
         }
         for occurrence in occurrences {
-            sqlx::query(task_notifications::INSERT_INTENT)
+            sql::query(task_notifications::INSERT_INTENT)
                 .bind(&occurrence.dedupe_key)
                 .bind(occurrence.category.code())
                 .bind(&occurrence.destination)
@@ -6106,7 +6055,7 @@ impl PostgresStorage {
             created_at_ms,
         )
         .await?;
-        tx.commit().await.context("commit event batch")?;
+        sql::commit(tx).await.context("commit event batch")?;
         Ok(())
     }
 
@@ -6138,15 +6087,13 @@ impl PostgresStorage {
         let mut drafts_json = serde_json::to_value(drafts).context("serialize drafts")?;
         strip_nul(&mut queue_json);
         strip_nul(&mut drafts_json);
-        sqlx::query(
-            "UPDATE sessions SET queue = $1, drafts = $2, updated_at = now() WHERE id = $3",
-        )
-        .bind(&queue_json)
-        .bind(&drafts_json)
-        .bind(session_id)
-        .execute(&self.pool)
-        .await
-        .with_context(|| format!("UPDATE session pending {session_id}"))?;
+        sql::query("UPDATE sessions SET queue = $1, drafts = $2, updated_at = now() WHERE id = $3")
+            .bind(&queue_json)
+            .bind(&drafts_json)
+            .bind(session_id)
+            .execute(&self.pool)
+            .await
+            .with_context(|| format!("UPDATE session pending {session_id}"))?;
         Ok(())
     }
 
@@ -6160,7 +6107,7 @@ impl PostgresStorage {
         fire_at_ms: i64,
         prompt: &str,
     ) -> Result<()> {
-        sqlx::query(
+        sql::query(
             "INSERT INTO scheduled_wakeups (session_id, fire_at_ms, prompt) VALUES ($1, $2, $3) \
              ON CONFLICT (session_id) DO UPDATE SET fire_at_ms = $2, prompt = $3",
         )
@@ -6178,7 +6125,7 @@ impl PostgresStorage {
     /// # Errors
     /// If the query fails.
     pub async fn delete_wakeup(&self, session_id: &str) -> Result<()> {
-        sqlx::query("DELETE FROM scheduled_wakeups WHERE session_id = $1")
+        sql::query("DELETE FROM scheduled_wakeups WHERE session_id = $1")
             .bind(session_id)
             .execute(&self.pool)
             .await
@@ -6193,7 +6140,7 @@ impl PostgresStorage {
     /// If the query fails.
     pub async fn load_wakeups(&self) -> Result<Vec<(String, i64, String)>> {
         let rows: Vec<(String, i64, String)> =
-            sqlx::query_as("SELECT session_id, fire_at_ms, prompt FROM scheduled_wakeups")
+            sql::query_as("SELECT session_id, fire_at_ms, prompt FROM scheduled_wakeups")
                 .fetch_all(&self.pool)
                 .await
                 .context("SELECT scheduled_wakeups")?;
@@ -6214,9 +6161,9 @@ impl PostgresStorage {
             .map(|(i, id)| (i64::try_from(i).unwrap_or(i64::MAX), id.as_str()))
             .collect();
         ordered.sort_by(|left, right| left.1.cmp(right.1));
-        let mut tx = self.pool.begin().await.context("begin tx")?;
+        let mut tx = sql::begin(&self.pool).await.context("begin tx")?;
         for (pos, id) in ordered {
-            sqlx::query(
+            sql::query(
                 "UPDATE sessions SET position = $1, updated_at = now()                  WHERE id = $2 AND position IS DISTINCT FROM $1",
             )
             .bind(pos)
@@ -6225,7 +6172,9 @@ impl PostgresStorage {
             .await
             .with_context(|| format!("UPDATE position for {id}"))?;
         }
-        tx.commit().await.context("commit update_session_order")?;
+        sql::commit(tx)
+            .await
+            .context("commit update_session_order")?;
         Ok(())
     }
 
@@ -6235,7 +6184,7 @@ impl PostgresStorage {
     /// # Errors
     /// If the SELECT fails.
     pub async fn load_session_folders(&self) -> Result<Vec<SessionFolder>> {
-        let rows: Vec<SessionFolderRow> = sqlx::query_as::<_, SessionFolderRow>(
+        let rows: Vec<SessionFolderRow> = sql::query_as::<_, SessionFolderRow>(
             "SELECT id, owner_user_id, name, parent_id, project, position, defaults_json, trashed_at_ms \
              FROM session_folders ORDER BY position ASC, created_at ASC, id ASC",
         )
@@ -6258,9 +6207,9 @@ impl PostgresStorage {
         owner_user_id: Option<&str>,
         folders: &[SessionFolder],
     ) -> Result<()> {
-        let mut tx = self.pool.begin().await.context("begin tx")?;
+        let mut tx = sql::begin(&self.pool).await.context("begin tx")?;
         if let Some(owner) = owner_user_id {
-            sqlx::query(
+            sql::query(
                 "INSERT INTO draft_document_owners (owner_user_id, revision) VALUES ($1, 0)                  ON CONFLICT (owner_user_id) DO UPDATE SET revision = draft_document_owners.revision",
             )
             .bind(owner)
@@ -6268,7 +6217,7 @@ impl PostgresStorage {
             .await
             .context("lock draft_document_owners before session_folders")?;
         } else {
-            let _ = sqlx::query_scalar::<_, String>(
+            let _ = sql::query_scalar::<_, String>(
                 "SELECT owner_user_id FROM draft_document_owners ORDER BY owner_user_id FOR UPDATE",
             )
             .fetch_all(&mut *tx)
@@ -6276,11 +6225,11 @@ impl PostgresStorage {
             .context("lock all draft_document_owners before session_folders")?;
         }
         workspace_documents::reparent_workspace_documents!(tx, owner_user_id, folders);
-        let previous: std::collections::HashMap<String, String> = sqlx::query_as::<_, (String, String)>(
+        let previous: std::collections::HashMap<String, String> = sql::query_as::<_, (String, String)>(
             "SELECT id, defaults_json FROM session_folders WHERE owner_user_id IS NOT DISTINCT FROM $1 FOR UPDATE",
         ).bind(owner_user_id).fetch_all(&mut *tx).await?.into_iter().collect();
         let keep: Vec<String> = folders.iter().map(|folder| folder.id.clone()).collect();
-        sqlx::query(
+        sql::query(
             "DELETE FROM session_folders \
              WHERE owner_user_id IS NOT DISTINCT FROM $1 AND id <> ALL($2)",
         )
@@ -6290,7 +6239,7 @@ impl PostgresStorage {
         .await
         .context("DELETE stale session_folders")?;
         for folder in folders {
-            sqlx::query(
+            sql::query(
                 "INSERT INTO session_folders (id, owner_user_id, name, parent_id, project, position, defaults_json, trashed_at_ms) \
                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
                  ON CONFLICT (id) DO UPDATE SET owner_user_id = excluded.owner_user_id, \
@@ -6310,7 +6259,7 @@ impl PostgresStorage {
             .await
             .with_context(|| format!("UPSERT session_folder {}", folder.id))?;
         }
-        tx.commit()
+        sql::commit(tx)
             .await
             .context("commit replace_session_folders")?;
         Ok(())
@@ -6329,43 +6278,18 @@ impl PostgresStorage {
             .map(|(session_id, folder_id)| (session_id.as_str(), folder_id.as_deref()))
             .collect();
         ordered.sort_by(|left, right| left.0.cmp(right.0));
-        let mut tx = self.pool.begin().await.context("begin tx")?;
+        let mut tx = sql::begin(&self.pool).await.context("begin tx")?;
         for (session_id, folder_id) in ordered {
-            sqlx::query("UPDATE sessions SET folder_id = $1, updated_at = now() WHERE id = $2")
+            sql::query("UPDATE sessions SET folder_id = $1, updated_at = now() WHERE id = $2")
                 .bind(folder_id)
                 .bind(session_id)
                 .execute(&mut *tx)
                 .await
                 .with_context(|| format!("UPDATE folder_id for {session_id}"))?;
         }
-        tx.commit()
+        sql::commit(tx)
             .await
             .context("commit update_session_placement")?;
-        Ok(())
-    }
-
-    /// Record the Trash state of sessions in one transaction.
-    ///
-    /// # Errors
-    /// If the transaction or an UPDATE fails.
-    pub async fn set_sessions_trashed(
-        &self,
-        session_ids: &[String],
-        trashed_at_ms: Option<i64>,
-    ) -> Result<()> {
-        let mut sorted: Vec<&str> = session_ids.iter().map(String::as_str).collect();
-        sorted.sort_unstable();
-        sorted.dedup();
-        let mut tx = self.pool.begin().await.context("begin tx")?;
-        for session_id in sorted {
-            sqlx::query("UPDATE sessions SET trashed_at_ms = $1, updated_at = now() WHERE id = $2")
-                .bind(trashed_at_ms)
-                .bind(session_id)
-                .execute(&mut *tx)
-                .await
-                .with_context(|| format!("UPDATE trashed_at_ms for {session_id}"))?;
-        }
-        tx.commit().await.context("commit set_sessions_trashed")?;
         Ok(())
     }
 
@@ -6377,14 +6301,14 @@ impl PostgresStorage {
     /// # Errors
     /// If the UPDATE fails.
     pub async fn delete_session(&self, session_id: &str) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = sql::begin(&self.pool).await?;
         session_lineage::seal_lineage_on_delete_pg(&mut tx, session_id).await?;
-        sqlx::query("UPDATE sessions SET deleted_at = now() WHERE id = $1 AND deleted_at IS NULL")
+        sql::query("UPDATE sessions SET deleted_at = now() WHERE id = $1 AND deleted_at IS NULL")
             .bind(session_id)
             .execute(&mut *tx)
             .await
             .with_context(|| format!("soft-delete session {session_id}"))?;
-        tx.commit().await?;
+        sql::commit(tx).await?;
         Ok(())
     }
 
@@ -6395,7 +6319,7 @@ impl PostgresStorage {
     /// # Errors
     /// If the DELETE fails.
     pub async fn native_login_generation_digests(&self) -> Result<Vec<String>> {
-        sqlx::query_scalar(
+        sql::query_scalar(
             "SELECT DISTINCT value::jsonb #>> '{native_completion,profile,generation_digest}' \
              FROM provider_login_operations \
              WHERE value::jsonb #>> '{native_completion,profile,generation_digest}' IS NOT NULL",
@@ -6406,7 +6330,7 @@ impl PostgresStorage {
     }
 
     pub async fn plugin_install_generation_digests(&self) -> Result<Vec<String>> {
-        sqlx::query_scalar(
+        sql::query_scalar(
             "SELECT DISTINCT intent::jsonb ->> 'generation_digest' \
              FROM plugin_install_operations AS operation \
              WHERE intent::jsonb ->> 'generation_digest' IS NOT NULL \
@@ -6422,7 +6346,7 @@ impl PostgresStorage {
     }
 
     pub async fn unfinished_plugin_uninstalls(&self) -> Result<Vec<(String, String)>> {
-        sqlx::query_as(
+        sql::query_as(
             "SELECT DISTINCT machine_id, plugin_id FROM plugin_uninstall_operations \
              WHERE phase NOT IN ('completed', 'compensated', 'aborted')",
         )
@@ -6432,7 +6356,7 @@ impl PostgresStorage {
     }
 
     pub async fn deleted_session_generations(&self) -> Result<Vec<(String, String, String)>> {
-        sqlx::query_as(
+        sql::query_as(
             "SELECT DISTINCT machine_id, provider, provider_generation_digest FROM sessions \
              WHERE deleted_at IS NOT NULL AND provider_generation_digest <> ''",
         )
@@ -6456,7 +6380,7 @@ impl PostgresStorage {
     pub async fn upsert_runtime_incident(&self, incident: &RuntimeIncidentWrite) -> Result<()> {
         let mut detail = incident.detail.clone();
         strip_nul(&mut detail);
-        sqlx::query(
+        sql::query(
             "INSERT INTO runtime_incidents (id, occurred_at, source, classification, severity, \
              state, summary, fingerprint, session_id, client_id, machine_id, trace_id, build, \
              evidence_start, evidence_end, detail) VALUES ( \
@@ -6498,7 +6422,7 @@ impl PostgresStorage {
         recovered_at_ms: i64,
         outcome: &str,
     ) -> Result<u64> {
-        let done = sqlx::query(
+        let done = sql::query(
             "UPDATE runtime_incidents SET state = 'recovered', \
              recovered_at = to_timestamp($2::double precision / 1000), \
              recovery_outcome = $3, updated_at = now() WHERE session_id = $1 \
@@ -6515,7 +6439,7 @@ impl PostgresStorage {
 
     /// Query recent incident summaries, newest first.
     pub async fn runtime_incidents(&self, limit: i64) -> Result<Vec<RuntimeIncident>> {
-        sqlx::query_as(
+        sql::query_as(
             "SELECT id, (extract(epoch FROM occurred_at) * 1000)::bigint AS occurred_at_ms, \
              (extract(epoch FROM updated_at) * 1000)::bigint AS updated_at_ms, source, \
              classification, severity, state, summary, fingerprint, session_id, client_id, \
@@ -6810,7 +6734,7 @@ impl PostgresStorage {
                 "__AUTOMATION_AGENT_SQL__",
                 &crate::plugin_runtime_args::diagnostic_agent_case_sql("log.provider"),
             );
-        sqlx::query_as(&query)
+        sql::query_as(&query)
             .bind(filter.since_ms)
             .bind(filter.until_ms)
             .bind(&filter.kinds)
@@ -6831,7 +6755,7 @@ impl PostgresStorage {
     #[allow(clippy::too_many_lines)] // type-specific lazy detail stays at this storage boundary
     pub async fn diagnostic_log_detail(&self, id: &str) -> Result<Option<DiagnosticLogDetail>> {
         if let Some(incident_id) = id.strip_prefix("runtime:") {
-            let incident = sqlx::query_as::<_, RuntimeIncident>(
+            let incident = sql::query_as::<_, RuntimeIncident>(
                 "SELECT id, (extract(epoch FROM occurred_at) * 1000)::bigint AS occurred_at_ms, \
                  (extract(epoch FROM updated_at) * 1000)::bigint AS updated_at_ms, source, \
                  classification, severity, state, summary, fingerprint, session_id, client_id, \
@@ -6917,7 +6841,7 @@ impl PostgresStorage {
             let Ok(action_id) = action_id.parse::<i64>() else {
                 return Ok(None);
             };
-            let row = sqlx::query_as::<
+            let row = sql::query_as::<
                 _,
                 (
                     String,
@@ -6993,7 +6917,7 @@ impl PostgresStorage {
         else {
             return Ok(None);
         };
-        let row = sqlx::query_as::<_, (i64, serde_json::Value)>(
+        let row = sql::query_as::<_, (i64, serde_json::Value)>(
             r"
                 WITH target AS (
                   SELECT * FROM provider_usage_events
@@ -7315,7 +7239,7 @@ impl PostgresStorage {
     /// # Errors
     /// If the query fails.
     pub async fn storage_metrics(&self) -> Result<(i64, i64, i64)> {
-        let row: (i64, i64, i64) = sqlx::query_as(
+        let row: (i64, i64, i64) = sql::query_as(
             "SELECT pg_database_size(current_database())::bigint, \
              (SELECT count(*) FROM events)::bigint, \
              (SELECT count(*) FROM sessions WHERE deleted_at IS NOT NULL)::bigint",
@@ -7666,7 +7590,7 @@ async fn insert_provider_usage_event(
     producer_id: &str,
     event: &crate::machine_protocol::ProviderUsageEvent,
 ) -> Result<()> {
-    sqlx::query(
+    sql::query(
         "INSERT INTO provider_usage_events (machine_id, producer_id, sequence, occurred_at, \
          account_fingerprint, provider, agent, model, model_family, resolved_model, \
          model_revision, request_role, status, input_tokens, output_tokens, reasoning_tokens, \
@@ -7925,7 +7849,7 @@ async fn load_provider_usage_breakdown(
          client_protocol, upstream_protocol, translation_mode, thinking_mode, reasoning_effort, \
          session_attribution, traffic_source, schema_version"
     );
-    let rows = sqlx::query(&query)
+    let rows = sql::query(&query)
         .bind(provider)
         .bind(days)
         .fetch_all(pool)
@@ -7956,7 +7880,7 @@ async fn load_provider_usage_breakdown_hours(
          client_protocol, upstream_protocol, translation_mode, thinking_mode, reasoning_effort, \
          session_attribution, traffic_source, schema_version"
     );
-    let rows = sqlx::query(&query)
+    let rows = sql::query(&query)
         .bind(provider)
         .bind(hours)
         .fetch_all(pool)
@@ -7980,7 +7904,7 @@ async fn load_daily_provider_usage(
          AND occurred_at >= now() - make_interval(days => $2::int) \
          GROUP BY date_trunc('day', occurred_at) ORDER BY date_trunc('day', occurred_at)"
     );
-    Ok(sqlx::query(&query)
+    Ok(sql::query(&query)
         .bind(provider)
         .bind(days)
         .fetch_all(pool)
@@ -8001,7 +7925,7 @@ async fn load_provider_usage_coverage(
     provider: &str,
     days: i32,
 ) -> Result<Vec<serde_json::Value>> {
-    Ok(sqlx::query(
+    Ok(sql::query(
         "SELECT machine_id, agent, last_sequence, \
          (extract(epoch FROM last_received_at) * 1000)::bigint AS last_received_at_ms \
          FROM provider_usage_producers WHERE provider = $1 AND last_received_at >= \
@@ -8029,7 +7953,7 @@ async fn load_provider_usage_available_agents(
     provider: &str,
     days: i32,
 ) -> Result<Vec<String>> {
-    sqlx::query_scalar(
+    sql::query_scalar(
         "SELECT DISTINCT agent FROM provider_usage_events WHERE provider = $1 AND occurred_at >= \
          now() - make_interval(days => $2::int) ORDER BY agent",
     )
@@ -8063,7 +7987,7 @@ async fn load_filtered_provider_usage_breakdown(
          client_protocol, upstream_protocol, translation_mode, thinking_mode, reasoning_effort, \
          session_attribution, traffic_source, schema_version"
     );
-    let rows = sqlx::query(&query)
+    let rows = sql::query(&query)
         .bind(provider)
         .bind(from_ms)
         .bind(to_ms)
@@ -8101,7 +8025,7 @@ async fn load_provider_usage_timeline(
          AND ($4::text IS NULL OR agent = $4) AND ($5::text IS NULL OR model_family = $5) \
          GROUP BY date_trunc('{truncation}', occurred_at) ORDER BY date_trunc('{truncation}', occurred_at)"
     );
-    Ok(sqlx::query(&query)
+    Ok(sql::query(&query)
         .bind(provider)
         .bind(from_ms)
         .bind(to_ms)
@@ -8211,7 +8135,7 @@ async fn load_provider_usage_low_hit(
          FROM classified GROUP BY cause, coalesce(resolved_model, model, '') \
          ORDER BY cause, coalesce(resolved_model, model, '')"
     );
-    let rows = sqlx::query(&query)
+    let rows = sql::query(&query)
         .bind(provider)
         .bind(from_ms)
         .bind(to_ms)
@@ -8250,7 +8174,7 @@ async fn load_filtered_provider_usage_coverage(
     agent: Option<&str>,
     model_family: Option<&str>,
 ) -> Result<Vec<serde_json::Value>> {
-    Ok(sqlx::query(
+    Ok(sql::query(
         "SELECT producers.machine_id, producers.agent, producers.last_sequence, \
          (extract(epoch FROM producers.last_received_at) * 1000)::bigint AS last_received_at_ms \
          FROM provider_usage_producers producers WHERE producers.provider = $1 \
@@ -8427,7 +8351,7 @@ impl PostgresStorage {
 
     /// Bound the internal ledger independently from the shorter UI window.
     pub async fn purge_provider_usage(&self, retention_days: i32) -> Result<u64> {
-        let result = sqlx::query(
+        let result = sql::query(
             "DELETE FROM provider_usage_events WHERE received_at < \
              now() - make_interval(days => $1::int)",
         )

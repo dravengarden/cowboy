@@ -1,12 +1,14 @@
 //! `SQLite` implementation of the stable [`super::Store`] API.
 
+mod machine_status;
 mod session_metadata;
+use crate::store::observed_sql as sql;
 use std::str::FromStr as _;
 use std::time::Duration;
 
 use anyhow::Result;
+use sqlx::SqlitePool;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
-use sqlx::{Connection as _, SqlitePool};
 
 use super::*;
 
@@ -17,6 +19,7 @@ pub(super) struct SqliteStorage {
     pub(super) pool: SqlitePool,
     pub(super) artifacts: crate::artifacts::ArtifactStore,
     pub(super) database_path: Option<std::path::PathBuf>,
+    pub(super) _observe_lifeline: Option<std::sync::Arc<()>>,
 }
 
 fn now_ms() -> i64 {
@@ -27,7 +30,7 @@ async fn insert_sqlite_device_refresh(
     transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     refresh: &ProductDeviceRefreshToken,
 ) -> Result<()> {
-    sqlx::query(
+    sql::query(
         "INSERT INTO user_device_refresh_tokens (token_hash, device_id, family_id, \
          created_at_ms, expires_at_ms, used_at_ms, revoked_at_ms) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -51,7 +54,7 @@ async fn revoke_active_client_session_sqlite(
     reason: &str,
     revoked_at_ms: i64,
 ) -> Result<()> {
-    sqlx::query(
+    sql::query(
         "UPDATE active_client_leases SET revoked_at_ms = ?3, revoke_reason = ?2 \
          WHERE session_id = ?1 AND revoked_at_ms IS NULL",
     )
@@ -61,7 +64,7 @@ async fn revoke_active_client_session_sqlite(
     .execute(&mut **transaction)
     .await
     .context("REVOKE SQLite active-client leases for session")?;
-    sqlx::query("DELETE FROM capacity_waiters WHERE session_id = ?1")
+    sql::query("DELETE FROM capacity_waiters WHERE session_id = ?1")
         .bind(session_id)
         .execute(&mut **transaction)
         .await
@@ -680,7 +683,7 @@ async fn insert_provider_usage_event(
     producer_id: &str,
     event: &crate::machine_protocol::ProviderUsageEvent,
 ) -> Result<()> {
-    sqlx::query(
+    sql::query(
         "INSERT INTO provider_usage_events (machine_id, producer_id, sequence, occurred_at_ms, \
          account_fingerprint, provider, agent, model, model_family, resolved_model, \
          model_revision, request_role, status, input_tokens, output_tokens, reasoning_tokens, \
@@ -770,7 +773,7 @@ async fn load_provider_usage_records(
          AND (?4 IS NULL OR agent = ?4) AND (?5 IS NULL OR model_family = ?5) \
          ORDER BY occurred_at_ms, sequence"
     );
-    sqlx::query_as(&query)
+    sql::query_as(&query)
         .bind(provider)
         .bind(from_ms)
         .bind(to_ms)
@@ -791,7 +794,7 @@ async fn load_diagnostic_provider_usage_records(
          WHERE occurred_at_ms >= ?1 AND occurred_at_ms <= ?2 \
          ORDER BY occurred_at_ms, sequence"
     );
-    sqlx::query_as(&query)
+    sql::query_as(&query)
         .bind(from_ms)
         .bind(to_ms)
         .fetch_all(pool)
@@ -1054,7 +1057,7 @@ async fn provider_usage_coverage(
         .iter()
         .map(|record| (record.machine_id.as_str(), record.producer_id.as_str()))
         .collect::<std::collections::HashSet<_>>();
-    let rows: Vec<ProviderCoverageRow> = sqlx::query_as(
+    let rows: Vec<ProviderCoverageRow> = sql::query_as(
         "SELECT machine_id, producer_id, agent, last_sequence, last_received_at_ms \
          FROM provider_usage_producers WHERE provider = ?1 AND (?2 IS NULL OR agent = ?2) \
          ORDER BY machine_id, agent",
@@ -1083,7 +1086,7 @@ async fn recent_provider_usage_coverage(
     provider: &str,
     since_ms: i64,
 ) -> Result<Vec<serde_json::Value>> {
-    let rows: Vec<ProviderCoverageRow> = sqlx::query_as(
+    let rows: Vec<ProviderCoverageRow> = sql::query_as(
         "SELECT machine_id, producer_id, agent, last_sequence, last_received_at_ms \
          FROM provider_usage_producers WHERE provider = ?1 AND last_received_at_ms >= ?2 \
          ORDER BY machine_id, agent",
@@ -1577,7 +1580,7 @@ impl SqliteStorage {
         session_id: &str,
         record: &serde_json::Value,
     ) -> Result<bool> {
-        Ok(sqlx::query_scalar(
+        Ok(sql::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?1 AND execution_binding = ?2)",
         )
         .bind(session_id)
@@ -1592,7 +1595,7 @@ impl SqliteStorage {
         expected: &serde_json::Value,
         prepared: &serde_json::Value,
     ) -> Result<bool> {
-        let result = sqlx::query("UPDATE sessions SET execution_binding = ?3, updated_at_ms = ?4 WHERE id = ?1 AND execution_binding = ?2")
+        let result = sql::query("UPDATE sessions SET execution_binding = ?3, updated_at_ms = ?4 WHERE id = ?1 AND execution_binding = ?2")
             .bind(session_id).bind(expected).bind(prepared).bind(now_ms()).execute(&self.pool).await?;
         if result.rows_affected() == 1 {
             return Ok(true);
@@ -1623,13 +1626,31 @@ impl SqliteStorage {
         // on the single WAL lock do not starve readers or liveness checks.
         let max_connections = if url.contains(":memory:") { 1 } else { 12 };
         let database_path = (max_connections > 1).then(|| options.get_filename().to_owned());
+        let observer = sqlite_observe::Observer::new(
+            options
+                .get_filename()
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+        );
+        let installer = observer.clone();
         let pool = SqlitePoolOptions::new()
+            .after_connect(move |conn, _| {
+                let observer = installer.clone();
+                Box::pin(async move {
+                    observer.install(conn).await;
+                    Ok(())
+                })
+            })
             .max_connections(max_connections)
             .acquire_timeout(Duration::from_secs(15))
             .connect_with(options)
             .await
             .with_context(|| format!("connecting to SQLite {url}"))?;
+        let lifeline = observer.start_sampler(pool.clone(), database_path.clone());
         Ok(Self {
+            _observe_lifeline: Some(lifeline),
             pool,
             artifacts: crate::artifacts::ArtifactStore::new(artifact_dir)?,
             database_path,
@@ -1643,7 +1664,7 @@ impl SqliteStorage {
         // migration contract while retaining checksum validation for every
         // migration known to this binary.
         migrator.set_ignore_missing(true);
-        let has_ledger: bool = sqlx::query_scalar(
+        let has_ledger: bool = sql::query_scalar(
             r"SELECT EXISTS(
                    SELECT 1 FROM sqlite_master
                    WHERE type = 'table' AND name = '_sqlx_migrations'
@@ -1653,7 +1674,7 @@ impl SqliteStorage {
         .await
         .context("checking SQLite migration ledger")?;
         if has_ledger {
-            let applied = sqlx::query_as::<_, (i64, bool, Vec<u8>)>(
+            let applied = sql::query_as::<_, (i64, bool, Vec<u8>)>(
                 "SELECT version, success, checksum FROM _sqlx_migrations ORDER BY version",
             )
             .fetch_all(&self.pool)
@@ -1670,7 +1691,7 @@ impl SqliteStorage {
                         migration.version == crate::migration_compat::SQLITE_BASELINE_VERSION
                     })
                     .context("embedded SQLite baseline is missing")?;
-                sqlx::query(
+                sql::query(
                     r"INSERT INTO _sqlx_migrations
                        (version, description, success, checksum, execution_time)
                        VALUES (?1, ?2, TRUE, ?3, 0)
@@ -1684,8 +1705,8 @@ impl SqliteStorage {
                 .context("marking consolidated SQLite baseline")?;
             }
         }
-        migrator
-            .run(&self.pool)
+        sqlite_observe::ErrorScope::new()
+            .run_chain(migrator.run(&self.pool))
             .await
             .context("running SQLite migrations")
     }
@@ -1709,7 +1730,7 @@ impl SqliteStorage {
             (60..=3600).contains(&ttl_seconds),
             "enrollment TTL must be 60-3600s"
         );
-        let active_key_exists: bool = sqlx::query_scalar(
+        let active_key_exists: bool = sql::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM machines \
              WHERE id = ?1 AND public_key IS NOT NULL AND revoked_at_ms IS NULL)",
         )
@@ -1731,7 +1752,7 @@ impl SqliteStorage {
         let expires_at_ms = now_ms()
             .checked_add(ttl_seconds.saturating_mul(1_000))
             .context("Machine enrollment expiry overflow")?;
-        sqlx::query(
+        sql::query(
             "INSERT INTO machine_enrollment_tokens \
              (token_hash, machine_id, display_name, expires_at_ms) \
              VALUES (?1, ?2, ?3, ?4) \
@@ -1757,14 +1778,12 @@ impl SqliteStorage {
         encryption_public_key: &str,
     ) -> Result<EnrolledMachine> {
         validate_encryption_public_key(encryption_public_key)?;
-        let mut transaction = self
-            .pool
-            .begin()
+        let mut transaction = sql::begin(&self.pool)
             .await
             .context("starting enrollment transaction")?;
         let timestamp = now_ms();
         let token_hash = hex_sha256(token.as_bytes());
-        let row: Option<(String, String)> = sqlx::query_as(
+        let row: Option<(String, String)> = sql::query_as(
             "UPDATE machine_enrollment_tokens SET used_at_ms = ?2 \
              WHERE token_hash = ?1 AND used_at_ms IS NULL AND expires_at_ms > ?2 \
              RETURNING machine_id, display_name",
@@ -1776,7 +1795,7 @@ impl SqliteStorage {
         .context("consuming Machine enrollment")?;
         let (id, display_name) =
             row.context("invalid, expired, or already used enrollment token")?;
-        let result = sqlx::query(
+        let result = sql::query(
             "INSERT INTO machines \
              (id, display_name, connection_mode, platform, architecture, status, public_key, \
               encryption_public_key, enrolled_at_ms) \
@@ -1801,8 +1820,7 @@ impl SqliteStorage {
             result.rows_affected() == 1,
             "Machine already has this identity or an active identity"
         );
-        transaction
-            .commit()
+        sql::commit(transaction)
             .await
             .context("committing Machine enrollment")?;
         let fingerprint = crate::machine_auth::fingerprint(public_key)?;
@@ -1815,7 +1833,7 @@ impl SqliteStorage {
 
     pub(super) async fn cancel_machine_enrollment(&self, token: &str) -> Result<()> {
         anyhow::ensure!(!token.trim().is_empty(), "enrollment token is required");
-        sqlx::query(
+        sql::query(
             "DELETE FROM machine_enrollment_tokens \
              WHERE token_hash = ?1 AND used_at_ms IS NULL",
         )
@@ -1827,7 +1845,7 @@ impl SqliteStorage {
     }
 
     pub(super) async fn machine_public_key(&self, machine_id: &str) -> Result<Option<String>> {
-        let value: Option<Option<String>> = sqlx::query_scalar(
+        let value: Option<Option<String>> = sql::query_scalar(
             "SELECT public_key FROM machines WHERE id = ?1 AND revoked_at_ms IS NULL",
         )
         .bind(machine_id)
@@ -1841,7 +1859,7 @@ impl SqliteStorage {
         &self,
         machine_id: &str,
     ) -> Result<Option<String>> {
-        let value: Option<Option<String>> = sqlx::query_scalar(
+        let value: Option<Option<String>> = sql::query_scalar(
             "SELECT encryption_public_key FROM machines WHERE id = ?1 AND revoked_at_ms IS NULL",
         )
         .bind(machine_id)
@@ -1858,7 +1876,7 @@ impl SqliteStorage {
         encryption_public_key: &str,
     ) -> Result<()> {
         validate_encryption_public_key(encryption_public_key)?;
-        let result = sqlx::query(
+        let result = sql::query(
             "UPDATE machines SET encryption_public_key = ?2, updated_at_ms = ?3 \
              WHERE id = ?1 AND revoked_at_ms IS NULL AND public_key = ?4 \
              AND (encryption_public_key IS NULL OR encryption_public_key = ?2)",
@@ -1878,7 +1896,7 @@ impl SqliteStorage {
     }
 
     pub(super) async fn list_machines(&self) -> Result<Vec<MachineRecord>> {
-        let rows: Vec<SqliteMachineRow> = sqlx::query_as(
+        let rows: Vec<SqliteMachineRow> = sql::query_as(
             "SELECT id, display_name, connection_mode, platform, architecture, status, \
              inventory, last_seen_at_ms, revoked_at_ms, public_key FROM machines \
              ORDER BY id = 'local' DESC, display_name",
@@ -1908,13 +1926,11 @@ impl SqliteStorage {
 
     pub(super) async fn revoke_machine(&self, machine_id: &str) -> Result<()> {
         anyhow::ensure!(machine_id != "local", "the local Machine cannot be revoked");
-        let mut transaction = self
-            .pool
-            .begin()
+        let mut transaction = sql::begin(&self.pool)
             .await
             .context("starting Machine revocation")?;
         let timestamp = now_ms();
-        let result = sqlx::query(
+        let result = sql::query(
             "UPDATE machines SET revoked_at_ms = ?2, status = 'offline', \
              connection_epoch = NULL, reconnect_deadline_at_ms = NULL, updated_at_ms = ?2 \
              WHERE id = ?1 AND public_key IS NOT NULL AND revoked_at_ms IS NULL",
@@ -1928,13 +1944,12 @@ impl SqliteStorage {
             result.rows_affected() == 1,
             "unknown or already revoked Machine"
         );
-        sqlx::query("DELETE FROM machine_enrollment_tokens WHERE machine_id = ?1")
+        sql::query("DELETE FROM machine_enrollment_tokens WHERE machine_id = ?1")
             .bind(machine_id)
             .execute(&mut *transaction)
             .await
             .context("discarding Machine enrollment tokens")?;
-        transaction
-            .commit()
+        sql::commit(transaction)
             .await
             .context("committing Machine revocation")?;
         Ok(())
@@ -1945,7 +1960,7 @@ impl SqliteStorage {
         machine_id: &str,
         connection_epoch: &str,
     ) -> Result<bool> {
-        sqlx::query_scalar(
+        sql::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM machines WHERE id = ?1 \
              AND connection_epoch = ?2 AND revoked_at_ms IS NULL)",
         )
@@ -1956,106 +1971,13 @@ impl SqliteStorage {
         .context("checking Machine connection epoch")
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(super) async fn machine_connected(
-        &self,
-        machine_id: &str,
-        signing_public_key: &str,
-        connection_epoch: &str,
-        platform: &str,
-        architecture: &str,
-        connection_mode: &str,
-        inventory: &serde_json::Value,
-    ) -> Result<()> {
-        let result = sqlx::query(
-            "UPDATE machines SET connection_epoch = ?2, platform = ?3, architecture = ?4, \
-             connection_mode = ?5, status = 'online', inventory = ?6, last_seen_at_ms = ?7, \
-             reconnect_deadline_at_ms = NULL, updated_at_ms = ?7 \
-             WHERE id = ?1 AND revoked_at_ms IS NULL AND public_key = ?8",
-        )
-        .bind(machine_id)
-        .bind(connection_epoch)
-        .bind(platform)
-        .bind(architecture)
-        .bind(connection_mode)
-        .bind(inventory)
-        .bind(now_ms())
-        .bind(signing_public_key)
-        .execute(&self.pool)
-        .await
-        .context("recording Machine connection")?;
-        anyhow::ensure!(
-            result.rows_affected() == 1,
-            "Machine was revoked during authentication"
-        );
-        Ok(())
-    }
-
-    pub(super) async fn machine_seen(
-        &self,
-        machine_id: &str,
-        connection_epoch: &str,
-        inventory: Option<&serde_json::Value>,
-    ) -> Result<bool> {
-        let result = sqlx::query(
-            "UPDATE machines SET status = 'online', last_seen_at_ms = ?4, \
-             inventory = COALESCE(?3, inventory), reconnect_deadline_at_ms = NULL, updated_at_ms = ?4 \
-             WHERE id = ?1 AND connection_epoch = ?2 AND revoked_at_ms IS NULL",
-        )
-        .bind(machine_id)
-        .bind(connection_epoch)
-        .bind(inventory)
-        .bind(now_ms())
-        .execute(&self.pool)
-        .await
-        .context("refreshing Machine liveness")?;
-        Ok(result.rows_affected() == 1)
-    }
-
-    pub(super) async fn machine_disconnected(
-        &self,
-        machine_id: &str,
-        connection_epoch: &str,
-        grace_seconds: i32,
-    ) -> Result<()> {
-        let timestamp = now_ms();
-        let reconnect_deadline_at_ms = timestamp.saturating_add(i64::from(grace_seconds) * 1_000);
-        sqlx::query(
-            "UPDATE machines SET status = 'reconnecting', connection_epoch = NULL, \
-             reconnect_deadline_at_ms = ?3, updated_at_ms = ?4 \
-             WHERE id = ?1 AND connection_epoch = ?2 AND revoked_at_ms IS NULL",
-        )
-        .bind(machine_id)
-        .bind(connection_epoch)
-        .bind(reconnect_deadline_at_ms)
-        .bind(timestamp)
-        .execute(&self.pool)
-        .await
-        .context("recording Machine disconnect")?;
-        Ok(())
-    }
-
-    pub(super) async fn expire_machine_reconnects(&self) -> Result<u64> {
-        let result = sqlx::query(
-            "UPDATE machines SET status = 'offline', reconnect_deadline_at_ms = NULL, \
-             updated_at_ms = ?1 WHERE status = 'reconnecting' \
-             AND reconnect_deadline_at_ms <= ?1 AND connection_epoch IS NULL \
-             AND revoked_at_ms IS NULL",
-        )
-        .bind(now_ms())
-        .execute(&self.pool)
-        .await
-        .context("expiring Machine reconnect grace")?;
-        Ok(result.rows_affected())
-    }
-
     pub(super) async fn upsert_provider_reset(
         &self,
         provider: &str,
         fire_at_ms: i64,
         idempotency_key: &str,
     ) -> Result<()> {
-        sqlx::query(
+        sql::query(
             "INSERT INTO scheduled_provider_actions \
              (provider, action, fire_at_ms, idempotency_key) \
              VALUES (?1, 'rate_limit_reset', ?2, ?3) \
@@ -2076,7 +1998,7 @@ impl SqliteStorage {
         &self,
         provider: &str,
     ) -> Result<Option<ScheduledProviderAction>> {
-        let row: Option<(i64, String, i32, Option<i64>)> = sqlx::query_as(
+        let row: Option<(i64, String, i32, Option<i64>)> = sql::query_as(
             "SELECT fire_at_ms, idempotency_key, attempt_count, next_attempt_at_ms \
              FROM scheduled_provider_actions \
              WHERE provider = ?1 AND action = 'rate_limit_reset'",
@@ -2103,7 +2025,7 @@ impl SqliteStorage {
         idempotency_key: &str,
         next_attempt_at_ms: i64,
     ) -> Result<()> {
-        sqlx::query(
+        sql::query(
             "UPDATE scheduled_provider_actions SET attempt_count = attempt_count + 1, \
              next_attempt_at_ms = ?3 WHERE provider = ?1 AND action = 'rate_limit_reset' \
              AND idempotency_key = ?2",
@@ -2138,7 +2060,7 @@ impl SqliteStorage {
                 .rev()
                 .collect::<String>()
         });
-        sqlx::query(
+        sql::query(
             "INSERT INTO provider_action_logs \
              (provider, action, trigger, status, phase, message, credit_id, idempotency_suffix, created_at_ms) \
              VALUES (?1, 'rate_limit_reset', ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
@@ -2158,7 +2080,7 @@ impl SqliteStorage {
     }
 
     pub(super) async fn provider_action_logs(&self, limit: i64) -> Result<Vec<ProviderActionLog>> {
-        let rows = sqlx::query_as::<
+        let rows = sql::query_as::<
             _,
             (
                 i64,
@@ -2199,7 +2121,7 @@ impl SqliteStorage {
     }
 
     pub(super) async fn delete_provider_reset(&self, provider: &str) -> Result<()> {
-        sqlx::query("DELETE FROM scheduled_provider_actions WHERE provider = ?1")
+        sql::query("DELETE FROM scheduled_provider_actions WHERE provider = ?1")
             .bind(provider)
             .execute(&self.pool)
             .await
@@ -2212,7 +2134,7 @@ impl SqliteStorage {
         provider: &str,
         idempotency_key: &str,
     ) -> Result<bool> {
-        let result = sqlx::query(
+        let result = sql::query(
             "DELETE FROM scheduled_provider_actions \
              WHERE provider = ?1 AND idempotency_key = ?2",
         )
@@ -2227,7 +2149,7 @@ impl SqliteStorage {
 
 impl SqliteStorage {
     pub(super) async fn next_session_number(&self) -> Result<u64> {
-        let max: Option<i64> = sqlx::query_scalar(
+        let max: Option<i64> = sql::query_scalar(
             "SELECT max(n) FROM ( \
                SELECT CAST(substr(id, 6) AS INTEGER) AS n FROM sessions \
                WHERE id LIKE 'sess-%' AND substr(id, 6) <> '' \
@@ -2265,7 +2187,7 @@ impl SqliteStorage {
 
     #[allow(clippy::too_many_lines)] // Keep account quarantine before per-session history restoration.
     pub(super) async fn load_all(&self) -> Result<Vec<LoadedSession>> {
-        let session_rows: Vec<SqliteSessionRow> = sqlx::query_as(
+        let session_rows: Vec<SqliteSessionRow> = sql::query_as(
             "SELECT id, created_at_ms, provider, provider_version, provider_generation_digest, \
              provider_account_id, provider_auth_generation, provider_behavior, machine_id, workspace_id, workspace_name, workspace_source_path, \
              execution_binding, cwd, title, origin, status, agent_session_id, \
@@ -2287,7 +2209,7 @@ impl SqliteStorage {
                 tracing::warn!(session_id = %id, "Skipping session with invalid Provider account identity");
                 continue;
             };
-            let event_rows: Vec<EventRow> = sqlx::query_as(
+            let event_rows: Vec<EventRow> = sql::query_as(
                 "WITH recent AS MATERIALIZED ( \
                      SELECT seq, payload FROM events \
                      WHERE session_id = ?1 ORDER BY seq DESC LIMIT ?2 \
@@ -2316,7 +2238,7 @@ impl SqliteStorage {
                 .first()
                 .and_then(|event| u64::try_from(event.total_count).ok())
                 .unwrap_or(0);
-            let last_event_at_ms: Option<i64> = sqlx::query_scalar(&format!(
+            let last_event_at_ms: Option<i64> = sql::query_scalar(&format!(
                 "SELECT ts_ms FROM events \
                  WHERE session_id = ?1 AND NOT ( \
                      json_extract(payload, '$.kind') = 'lifecycle' \
@@ -2376,7 +2298,7 @@ impl SqliteStorage {
     ) -> Result<(Vec<Envelope>, Option<u64>, bool)> {
         let before = i64::try_from(before_seq).context("history cursor overflow")?;
         let limit = i64::try_from(page_size).context("history page size overflow")?;
-        let rows: Vec<EventRow> = sqlx::query_as(
+        let rows: Vec<EventRow> = sql::query_as(
             "SELECT seq, payload, 0 AS total_count FROM events \
              WHERE session_id = ?1 AND seq < ?2 ORDER BY seq DESC LIMIT ?3",
         )
@@ -2395,7 +2317,7 @@ impl SqliteStorage {
         let oldest = events.first().map(|event| event.seq);
         let reached_start = match oldest {
             Some(seq) => {
-                let exists: bool = sqlx::query_scalar(
+                let exists: bool = sql::query_scalar(
                     "SELECT EXISTS(SELECT 1 FROM events \
                      WHERE session_id = ?1 AND seq < ?2)",
                 )
@@ -2418,7 +2340,7 @@ impl SqliteStorage {
         before_seq: u64,
     ) -> Result<(Vec<Envelope>, Option<u64>, bool)> {
         let before = i64::try_from(before_seq).context("question cursor overflow")?;
-        let root: Option<i64> = sqlx::query_scalar(
+        let root: Option<i64> = sql::query_scalar(
             "WITH ordered AS ( \
                SELECT seq, payload, LAG(json_extract(payload, '$.update.sessionUpdate')) \
                  OVER (ORDER BY seq) AS previous_update \
@@ -2441,7 +2363,7 @@ impl SqliteStorage {
         let Some(root) = root else {
             return Ok((Vec::new(), None, true));
         };
-        let turn_end: Option<i64> = sqlx::query_scalar(
+        let turn_end: Option<i64> = sql::query_scalar(
             "SELECT MIN(seq) FROM events WHERE session_id = ?1 AND seq >= ?2 AND seq < ?3 \
              AND json_extract(payload, '$.kind') = 'turn_end'",
         )
@@ -2454,7 +2376,7 @@ impl SqliteStorage {
         let page_end = turn_end
             .and_then(|seq| seq.checked_add(1))
             .unwrap_or(before);
-        let rows: Vec<EventRow> = sqlx::query_as(
+        let rows: Vec<EventRow> = sql::query_as(
             "SELECT seq, payload, 0 AS total_count FROM events \
              WHERE session_id = ?1 AND seq >= ?2 AND seq < ?3 ORDER BY seq",
         )
@@ -2468,7 +2390,7 @@ impl SqliteStorage {
             .into_iter()
             .filter_map(|row| decode_event_row(row, session_id, "question page"))
             .collect();
-        let has_earlier_root: bool = sqlx::query_scalar(
+        let has_earlier_root: bool = sql::query_scalar(
             "WITH ordered AS ( \
                SELECT seq, payload, LAG(json_extract(payload, '$.update.sessionUpdate')) \
                  OVER (ORDER BY seq) AS previous_update \
@@ -2502,7 +2424,7 @@ impl SqliteStorage {
             .map(i64::try_from)
             .transpose()
             .context("question summary cursor overflow")?;
-        let rows = sqlx::query_as::<_, (i64, String, i64, i64)>(
+        let rows = sql::query_as::<_, (i64, String, i64, i64)>(
             "WITH ordered AS ( \
                SELECT seq, payload, LAG(json_extract(payload, '$.update.sessionUpdate')) \
                  OVER (ORDER BY seq) AS previous_update \
@@ -2556,7 +2478,7 @@ impl SqliteStorage {
         root_seq: u64,
     ) -> Result<Option<Vec<Envelope>>> {
         let root = i64::try_from(root_seq).context("question root overflow")?;
-        let bounds = sqlx::query_as::<_, (i64, Option<i64>)>(
+        let bounds = sql::query_as::<_, (i64, Option<i64>)>(
             "WITH ordered AS ( \
                SELECT seq, payload, LAG(json_extract(payload, '$.update.sessionUpdate')) \
                  OVER (ORDER BY seq) AS previous_update \
@@ -2584,7 +2506,7 @@ impl SqliteStorage {
         let Some((start, end)) = bounds else {
             return Ok(None);
         };
-        let turn_end: Option<i64> = sqlx::query_scalar(
+        let turn_end: Option<i64> = sql::query_scalar(
             "SELECT MIN(seq) FROM events WHERE session_id = ?1 AND seq >= ?2 \
              AND (?3 IS NULL OR seq < ?3) AND json_extract(payload, '$.kind') = 'turn_end'",
         )
@@ -2595,7 +2517,7 @@ impl SqliteStorage {
         .await
         .with_context(|| format!("SELECT SQLite question turn end for {session_id}:{root_seq}"))?;
         let end = turn_end.and_then(|seq| seq.checked_add(1)).or(end);
-        let rows: Vec<EventRow> = sqlx::query_as(
+        let rows: Vec<EventRow> = sql::query_as(
             "SELECT seq, payload, 0 AS total_count FROM events \
              WHERE session_id = ?1 AND seq >= ?2 AND (?3 IS NULL OR seq < ?3) ORDER BY seq",
         )
@@ -2637,7 +2559,7 @@ impl SqliteStorage {
             !user.password_hash.is_empty(),
             "password hash cannot be empty"
         );
-        sqlx::query(
+        sql::query(
             "INSERT INTO users (id, username, password_algo, password_hash, created_at_ms, \
              updated_at_ms, disabled_at_ms, passkey_reauth_enabled, passkey_reauth_interval_ms, \
              passkey_verification_interval_ms) \
@@ -2660,7 +2582,7 @@ impl SqliteStorage {
     }
 
     pub(super) async fn user_by_id(&self, id: &str) -> Result<Option<ProductUser>> {
-        let row = sqlx::query_as::<_, SqliteProductUserRow>(
+        let row = sql::query_as::<_, SqliteProductUserRow>(
             "SELECT id, username, password_algo, password_hash, created_at_ms, updated_at_ms, \
              disabled_at_ms FROM users WHERE id = ?1",
         )
@@ -2673,7 +2595,7 @@ impl SqliteStorage {
 
     pub(super) async fn user_by_username(&self, username: &str) -> Result<Option<ProductUser>> {
         let username = normalized_product_username(username)?;
-        let row = sqlx::query_as::<_, SqliteProductUserRow>(
+        let row = sql::query_as::<_, SqliteProductUserRow>(
             "SELECT id, username, password_algo, password_hash, created_at_ms, updated_at_ms, \
              disabled_at_ms FROM users WHERE username = ?1",
         )
@@ -2685,7 +2607,7 @@ impl SqliteStorage {
     }
 
     pub(super) async fn list_users(&self) -> Result<Vec<ProductUser>> {
-        let rows = sqlx::query_as::<_, SqliteProductUserRow>(
+        let rows = sql::query_as::<_, SqliteProductUserRow>(
             "SELECT id, username, password_algo, password_hash, created_at_ms, updated_at_ms, \
              disabled_at_ms FROM users ORDER BY username",
         )
@@ -2703,12 +2625,10 @@ impl SqliteStorage {
     ) -> Result<()> {
         anyhow::ensure!(!password_hash.is_empty(), "password hash cannot be empty");
         let changed_at_ms = now_ms();
-        let mut transaction = self
-            .pool
-            .begin()
+        let mut transaction = sql::begin(&self.pool)
             .await
             .context("BEGIN SQLite password update")?;
-        let result = sqlx::query(
+        let result = sql::query(
             "UPDATE users SET password_algo = ?2, password_hash = ?3, updated_at_ms = ?4 \
              WHERE id = ?1",
         )
@@ -2720,12 +2640,12 @@ impl SqliteStorage {
         .await
         .with_context(|| format!("UPDATE SQLite user password {id}"))?;
         anyhow::ensure!(result.rows_affected() == 1, "user {id} not found");
-        sqlx::query("DELETE FROM user_sessions WHERE user_id = ?1")
+        sql::query("DELETE FROM user_sessions WHERE user_id = ?1")
             .bind(id)
             .execute(&mut *transaction)
             .await
             .with_context(|| format!("DELETE SQLite sessions after password update for {id}"))?;
-        sqlx::query(
+        sql::query(
             "UPDATE user_api_tokens SET revoked_at_ms = ?2 \
              WHERE user_id = ?1 AND revoked_at_ms IS NULL",
         )
@@ -2734,7 +2654,7 @@ impl SqliteStorage {
         .execute(&mut *transaction)
         .await
         .with_context(|| format!("REVOKE SQLite API tokens after password update for {id}"))?;
-        sqlx::query(
+        sql::query(
             "UPDATE user_devices SET revoked_at_ms = ?2 \
              WHERE user_id = ?1 AND revoked_at_ms IS NULL",
         )
@@ -2743,7 +2663,7 @@ impl SqliteStorage {
         .execute(&mut *transaction)
         .await
         .with_context(|| format!("REVOKE SQLite devices after password update for {id}"))?;
-        sqlx::query(
+        sql::query(
             "UPDATE user_device_refresh_tokens SET revoked_at_ms = ?2 \
              WHERE revoked_at_ms IS NULL AND device_id IN \
              (SELECT id FROM user_devices WHERE user_id = ?1)",
@@ -2753,15 +2673,14 @@ impl SqliteStorage {
         .execute(&mut *transaction)
         .await
         .with_context(|| format!("REVOKE SQLite device refresh after password update for {id}"))?;
-        transaction
-            .commit()
+        sql::commit(transaction)
             .await
             .context("COMMIT SQLite password update")?;
         Ok(())
     }
 
     pub(super) async fn revoke_user_api_tokens_for_user(&self, user_id: &str) -> Result<u64> {
-        let result = sqlx::query(
+        let result = sql::query(
             "UPDATE user_api_tokens SET revoked_at_ms = ?2 \
              WHERE user_id = ?1 AND revoked_at_ms IS NULL",
         )
@@ -2779,7 +2698,7 @@ impl SqliteStorage {
         disabled_at_ms: Option<i64>,
     ) -> Result<()> {
         let result =
-            sqlx::query("UPDATE users SET disabled_at_ms = ?2, updated_at_ms = ?3 WHERE id = ?1")
+            sql::query("UPDATE users SET disabled_at_ms = ?2, updated_at_ms = ?3 WHERE id = ?1")
                 .bind(id)
                 .bind(disabled_at_ms)
                 .bind(now_ms())
@@ -2791,7 +2710,7 @@ impl SqliteStorage {
     }
 
     pub(super) async fn delete_user(&self, id: &str) -> Result<()> {
-        sqlx::query("DELETE FROM users WHERE id = ?1")
+        sql::query("DELETE FROM users WHERE id = ?1")
             .bind(id)
             .execute(&self.pool)
             .await
@@ -2802,7 +2721,7 @@ impl SqliteStorage {
     pub(super) async fn insert_user_session(&self, session: &ProductUserSession) -> Result<()> {
         validate_product_user_session(session)?;
         let user_agent = truncate_user_agent(session.user_agent.as_deref());
-        sqlx::query(
+        sql::query(
             "INSERT INTO user_sessions (token_hash, session_id, user_id, client_kind, \
              principal_class, created_at_ms, expires_at_ms, \
              last_seen_at_ms, user_agent, passkey_verified_at_ms, primary_authenticated_at_ms, \
@@ -2847,18 +2766,16 @@ impl SqliteStorage {
         validate_product_user_session(session)?;
         anyhow::ensure!(limit > 0, "signed-in session limit must be positive");
         let user_agent = truncate_user_agent(session.user_agent.as_deref());
-        let mut transaction = self
-            .pool
-            .begin()
+        let mut transaction = sql::begin(&self.pool)
             .await
             .context("BEGIN SQLite user session admission")?;
-        let locked = sqlx::query("UPDATE users SET updated_at_ms = updated_at_ms WHERE id = ?1")
+        let locked = sql::query("UPDATE users SET updated_at_ms = updated_at_ms WHERE id = ?1")
             .bind(&session.user_id)
             .execute(&mut *transaction)
             .await
             .context("LOCK SQLite user for session admission")?;
         anyhow::ensure!(locked.rows_affected() == 1, "user is unavailable");
-        let expired_session_ids = sqlx::query_scalar::<_, String>(
+        let expired_session_ids = sql::query_scalar::<_, String>(
             "UPDATE user_sessions SET revoked_at_ms = ?2, revoke_reason = 'expired' \
              WHERE user_id = ?1 AND revoked_at_ms IS NULL AND expires_at_ms <= ?2 \
              RETURNING session_id",
@@ -2880,7 +2797,7 @@ impl SqliteStorage {
 
         let mut revoked_session_ids = Vec::new();
         if newest_wins {
-            revoked_session_ids = sqlx::query_scalar::<_, String>(
+            revoked_session_ids = sql::query_scalar::<_, String>(
                 "UPDATE user_sessions SET revoked_at_ms = ?2, \
                  revoke_reason = 'single_session_replaced' WHERE user_id = ?1 \
                  AND revoked_at_ms IS NULL RETURNING session_id",
@@ -2900,7 +2817,7 @@ impl SqliteStorage {
                 .await?;
             }
         }
-        let mut active = sqlx::query_scalar::<_, i64>(
+        let mut active = sql::query_scalar::<_, i64>(
             "SELECT count(*) FROM user_sessions WHERE user_id = ?1 \
              AND revoked_at_ms IS NULL AND expires_at_ms > ?2",
         )
@@ -2911,8 +2828,7 @@ impl SqliteStorage {
         .context("COUNT active SQLite user sessions")?;
         let limit_i64 = i64::from(limit);
         if enforce && active > limit_i64 {
-            transaction
-                .commit()
+            sql::commit(transaction)
                 .await
                 .context("COMMIT SQLite over-limit session drain")?;
             return Ok(ProductSessionAdmission::CapacityFull {
@@ -2922,7 +2838,7 @@ impl SqliteStorage {
         }
         let observed_overflow = active >= limit_i64;
         if enforce && active == limit_i64 {
-            let oldest = sqlx::query_scalar::<_, String>(
+            let oldest = sql::query_scalar::<_, String>(
                 "SELECT session_id FROM user_sessions WHERE user_id = ?1 \
                  AND revoked_at_ms IS NULL AND expires_at_ms > ?2 \
                  ORDER BY last_seen_at_ms ASC, created_at_ms ASC, session_id ASC LIMIT 1",
@@ -2935,7 +2851,7 @@ impl SqliteStorage {
             let Some(oldest) = oldest else {
                 anyhow::bail!("session capacity changed during admission");
             };
-            sqlx::query(
+            sql::query(
                 "UPDATE user_sessions SET revoked_at_ms = ?3, \
                  revoke_reason = 'session_capacity_replaced' WHERE user_id = ?1 \
                  AND session_id = ?2 AND revoked_at_ms IS NULL",
@@ -2956,7 +2872,7 @@ impl SqliteStorage {
             revoked_session_ids.push(oldest);
             active -= 1;
         }
-        sqlx::query(
+        sql::query(
             "INSERT INTO user_sessions (token_hash, session_id, user_id, client_kind, \
              principal_class, created_at_ms, expires_at_ms, last_seen_at_ms, user_agent, \
              passkey_verified_at_ms, primary_authenticated_at_ms, primary_auth_method, \
@@ -2987,8 +2903,7 @@ impl SqliteStorage {
         .await
         .context("INSERT admitted SQLite user session")?;
         active += 1;
-        transaction
-            .commit()
+        sql::commit(transaction)
             .await
             .context("COMMIT SQLite user session admission")?;
         Ok(ProductSessionAdmission::Admitted {
@@ -3003,7 +2918,7 @@ impl SqliteStorage {
         &self,
         token_hash: &str,
     ) -> Result<Option<ProductUserSession>> {
-        let row = sqlx::query_as::<_, SqliteProductUserSessionRow>(
+        let row = sql::query_as::<_, SqliteProductUserSessionRow>(
             "SELECT token_hash, session_id, user_id, client_kind, principal_class, \
              created_at_ms, expires_at_ms, last_seen_at_ms, user_agent, \
              passkey_verified_at_ms, primary_authenticated_at_ms, primary_auth_method, \
@@ -3020,12 +2935,10 @@ impl SqliteStorage {
 
     pub(super) async fn delete_user_session(&self, token_hash: &str) -> Result<()> {
         let revoked_at_ms = now_ms();
-        let mut transaction = self
-            .pool
-            .begin()
+        let mut transaction = sql::begin(&self.pool)
             .await
             .context("BEGIN SQLite local logout")?;
-        let session_id = sqlx::query_scalar::<_, String>(
+        let session_id = sql::query_scalar::<_, String>(
             "UPDATE user_sessions SET revoked_at_ms = ?2, revoke_reason = 'local_logout' \
              WHERE token_hash = ?1 AND revoked_at_ms IS NULL RETURNING session_id",
         )
@@ -3043,8 +2956,7 @@ impl SqliteStorage {
             )
             .await?;
         }
-        transaction
-            .commit()
+        sql::commit(transaction)
             .await
             .context("COMMIT SQLite local logout")?;
         Ok(())
@@ -3052,12 +2964,10 @@ impl SqliteStorage {
 
     pub(super) async fn delete_user_sessions_for_user(&self, user_id: &str) -> Result<u64> {
         let revoked_at_ms = now_ms();
-        let mut transaction = self
-            .pool
-            .begin()
+        let mut transaction = sql::begin(&self.pool)
             .await
             .context("BEGIN SQLite all-sessions logout")?;
-        sqlx::query(
+        sql::query(
             "UPDATE active_client_leases SET revoked_at_ms = ?2, \
              revoke_reason = 'all_sessions_logout' WHERE revoked_at_ms IS NULL AND session_id IN \
              (SELECT session_id FROM user_sessions WHERE user_id = ?1 AND revoked_at_ms IS NULL)",
@@ -3067,7 +2977,7 @@ impl SqliteStorage {
         .execute(&mut *transaction)
         .await
         .context("REVOKE all SQLite active-client leases for user")?;
-        sqlx::query(
+        sql::query(
             "DELETE FROM capacity_waiters WHERE session_id IN \
              (SELECT session_id FROM user_sessions WHERE user_id = ?1 AND revoked_at_ms IS NULL)",
         )
@@ -3075,7 +2985,7 @@ impl SqliteStorage {
         .execute(&mut *transaction)
         .await
         .context("DELETE all SQLite capacity waiters for user")?;
-        let result = sqlx::query(
+        let result = sql::query(
             "UPDATE user_sessions SET revoked_at_ms = ?2, \
              revoke_reason = 'all_sessions_logout' \
              WHERE user_id = ?1 AND revoked_at_ms IS NULL",
@@ -3085,8 +2995,7 @@ impl SqliteStorage {
         .execute(&mut *transaction)
         .await
         .with_context(|| format!("DELETE SQLite user sessions for {user_id}"))?;
-        transaction
-            .commit()
+        sql::commit(transaction)
             .await
             .context("COMMIT SQLite all-sessions logout")?;
         Ok(result.rows_affected())
@@ -3097,7 +3006,7 @@ impl SqliteStorage {
         user_id: &str,
         now_ms: i64,
     ) -> Result<Vec<ProductUserSession>> {
-        let rows = sqlx::query_as::<_, SqliteProductUserSessionRow>(
+        let rows = sql::query_as::<_, SqliteProductUserSessionRow>(
             "SELECT token_hash, session_id, user_id, client_kind, principal_class, \
              created_at_ms, expires_at_ms, last_seen_at_ms, user_agent, \
              passkey_verified_at_ms, primary_authenticated_at_ms, primary_auth_method, \
@@ -3122,12 +3031,10 @@ impl SqliteStorage {
         now_ms: i64,
     ) -> Result<u64> {
         anyhow::ensure!((1..=128).contains(&reason.len()), "invalid revoke reason");
-        let mut transaction = self
-            .pool
-            .begin()
+        let mut transaction = sql::begin(&self.pool)
             .await
             .context("BEGIN SQLite session revoke")?;
-        let result = sqlx::query_scalar::<_, String>(
+        let result = sql::query_scalar::<_, String>(
             "UPDATE user_sessions SET revoked_at_ms = ?4, revoke_reason = ?3 \
              WHERE user_id = ?1 AND session_id = ?2 AND revoked_at_ms IS NULL \
              RETURNING session_id",
@@ -3143,8 +3050,7 @@ impl SqliteStorage {
             revoke_active_client_session_sqlite(&mut transaction, session_id, reason, now_ms)
                 .await?;
         }
-        transaction
-            .commit()
+        sql::commit(transaction)
             .await
             .context("COMMIT SQLite session revoke")?;
         Ok(u64::from(result.is_some()))
@@ -3162,12 +3068,10 @@ impl SqliteStorage {
             "invalid provider id"
         );
         anyhow::ensure!((1..=128).contains(&reason.len()), "invalid revoke reason");
-        let mut transaction = self
-            .pool
-            .begin()
+        let mut transaction = sql::begin(&self.pool)
             .await
             .context("BEGIN SQLite provider logout")?;
-        sqlx::query(
+        sql::query(
             "UPDATE active_client_leases SET revoked_at_ms = ?4, revoke_reason = ?3 \
              WHERE revoked_at_ms IS NULL AND session_id IN (SELECT session_id FROM user_sessions \
              WHERE user_id = ?1 AND auth_provider_id = ?2 AND revoked_at_ms IS NULL)",
@@ -3179,7 +3083,7 @@ impl SqliteStorage {
         .execute(&mut *transaction)
         .await
         .context("REVOKE SQLite provider active-client leases")?;
-        sqlx::query(
+        sql::query(
             "DELETE FROM capacity_waiters WHERE session_id IN (SELECT session_id FROM user_sessions \
              WHERE user_id = ?1 AND auth_provider_id = ?2 AND revoked_at_ms IS NULL)",
         )
@@ -3188,7 +3092,7 @@ impl SqliteStorage {
         .execute(&mut *transaction)
         .await
         .context("DELETE SQLite provider capacity waiters")?;
-        let result = sqlx::query(
+        let result = sql::query(
             "UPDATE user_sessions SET revoked_at_ms = ?4, revoke_reason = ?3 \
              WHERE user_id = ?1 AND auth_provider_id = ?2 AND revoked_at_ms IS NULL",
         )
@@ -3204,7 +3108,7 @@ impl SqliteStorage {
             "revoked_sessions": result.rows_affected(),
         })
         .to_string();
-        sqlx::query(
+        sql::query(
             "INSERT INTO auth_audit_events (occurred_at_ms, event_type, actor_user_id, \
              principal_class, detail_json) VALUES (?2, 'provider_sessions_revoked', ?1, \
              'human', ?3)",
@@ -3215,8 +3119,7 @@ impl SqliteStorage {
         .execute(&mut *transaction)
         .await
         .context("AUDIT SQLite provider logout")?;
-        transaction
-            .commit()
+        sql::commit(transaction)
             .await
             .context("COMMIT SQLite provider logout")?;
         Ok(result.rows_affected())
@@ -3247,17 +3150,15 @@ impl SqliteStorage {
             "invalid OIDC logout jti"
         );
         anyhow::ensure!(token_expires_at_ms > now_ms, "expired OIDC logout token");
-        let mut transaction = self
-            .pool
-            .begin()
+        let mut transaction = sql::begin(&self.pool)
             .await
             .context("BEGIN SQLite OIDC back-channel logout")?;
-        sqlx::query("DELETE FROM oidc_logout_jtis WHERE expires_at_ms <= ?1")
+        sql::query("DELETE FROM oidc_logout_jtis WHERE expires_at_ms <= ?1")
             .bind(now_ms)
             .execute(&mut *transaction)
             .await
             .context("DELETE expired SQLite OIDC logout jtis")?;
-        let inserted = sqlx::query(
+        let inserted = sql::query(
             "INSERT OR IGNORE INTO oidc_logout_jtis (provider_id, jti, expires_at_ms) \
              VALUES (?1, ?2, ?3)",
         )
@@ -3268,13 +3169,12 @@ impl SqliteStorage {
         .await
         .context("INSERT SQLite OIDC logout jti")?;
         if inserted.rows_affected() == 0 {
-            transaction
-                .commit()
+            sql::commit(transaction)
                 .await
                 .context("COMMIT SQLite OIDC logout replay")?;
             return Ok(OidcBackchannelLogout::Replay);
         }
-        sqlx::query(
+        sql::query(
             "UPDATE active_client_leases SET revoked_at_ms = ?5, \
              revoke_reason = 'oidc_backchannel_logout' WHERE revoked_at_ms IS NULL \
              AND session_id IN (SELECT session_id FROM user_sessions WHERE revoked_at_ms IS NULL \
@@ -3289,7 +3189,7 @@ impl SqliteStorage {
         .execute(&mut *transaction)
         .await
         .context("REVOKE SQLite OIDC active-client leases")?;
-        sqlx::query(
+        sql::query(
             "DELETE FROM capacity_waiters WHERE session_id IN (SELECT session_id FROM user_sessions \
              WHERE revoked_at_ms IS NULL AND auth_provider_id = ?1 AND auth_issuer = ?2 \
              AND (?3 IS NULL OR auth_subject = ?3) AND (?4 IS NULL OR auth_sid = ?4))",
@@ -3301,7 +3201,7 @@ impl SqliteStorage {
         .execute(&mut *transaction)
         .await
         .context("DELETE SQLite OIDC capacity waiters")?;
-        let result = sqlx::query(
+        let result = sql::query(
             "UPDATE user_sessions SET revoked_at_ms = ?5, \
              revoke_reason = 'oidc_backchannel_logout' WHERE revoked_at_ms IS NULL \
              AND auth_provider_id = ?1 AND auth_issuer = ?2 \
@@ -3320,7 +3220,7 @@ impl SqliteStorage {
             "revoked_sessions": result.rows_affected(),
         })
         .to_string();
-        sqlx::query(
+        sql::query(
             "INSERT INTO auth_audit_events (occurred_at_ms, event_type, principal_class, \
              detail_json) VALUES (?1, 'oidc_backchannel_logout', 'system', ?2)",
         )
@@ -3329,8 +3229,7 @@ impl SqliteStorage {
         .execute(&mut *transaction)
         .await
         .context("AUDIT SQLite OIDC back-channel logout")?;
-        transaction
-            .commit()
+        sql::commit(transaction)
             .await
             .context("COMMIT SQLite OIDC back-channel logout")?;
         Ok(OidcBackchannelLogout::Applied {
@@ -3371,7 +3270,7 @@ impl SqliteStorage {
             "expires_at_ms": expires_at_ms,
         })
         .to_string();
-        sqlx::query(
+        sql::query(
             "INSERT INTO auth_audit_events (occurred_at_ms, event_type, actor_user_id, \
              principal_class, detail_json) VALUES (?1, 'automation_credential_issued', \
              ?2, 'human', ?3)",
@@ -3391,15 +3290,13 @@ impl SqliteStorage {
         claim: &ActiveClientClaim,
     ) -> Result<ActiveClientAdmission> {
         validate_active_client_claim(claim)?;
-        let mut transaction = self
-            .pool
-            .begin()
+        let mut transaction = sql::begin(&self.pool)
             .await
             .context("BEGIN SQLite active-client admission")?;
         // This first write acquires SQLite's database-wide writer lock before
         // any capacity counts are read, giving the same serial admission
         // invariant as PostgreSQL's advisory transaction lock.
-        sqlx::query(
+        sql::query(
             "UPDATE active_client_leases SET revoked_at_ms = ?1, \
              revoke_reason = 'lease_expired' WHERE revoked_at_ms IS NULL \
              AND expires_at_ms <= ?1",
@@ -3408,7 +3305,7 @@ impl SqliteStorage {
         .execute(&mut *transaction)
         .await
         .context("REVOKE expired SQLite active-client leases")?;
-        sqlx::query(
+        sql::query(
             "DELETE FROM capacity_waiters WHERE expires_at_ms <= ?1 OR \
              (reserved_until_ms IS NOT NULL AND reserved_until_ms <= ?1)",
         )
@@ -3417,7 +3314,7 @@ impl SqliteStorage {
         .await
         .context("DELETE expired SQLite active-client waiters")?;
 
-        let existing = sqlx::query_as::<_, SqliteActiveClientLeaseRow>(
+        let existing = sql::query_as::<_, SqliteActiveClientLeaseRow>(
             "SELECT client_id, user_id, principal_class, session_id, client_kind, \
              fencing_token, acquired_at_ms, heartbeat_at_ms, expires_at_ms \
              FROM active_client_leases WHERE client_id = ?1 AND revoked_at_ms IS NULL \
@@ -3435,7 +3332,7 @@ impl SqliteStorage {
                     && existing.session_id == claim.session_id,
                 "active-client identity changed while its lease is live"
             );
-            let lease = sqlx::query_as::<_, SqliteActiveClientLeaseRow>(
+            let lease = sql::query_as::<_, SqliteActiveClientLeaseRow>(
                 "UPDATE active_client_leases SET heartbeat_at_ms = ?3, \
                  expires_at_ms = ?3 + ?4, client_kind = ?5 WHERE client_id = ?1 \
                  AND fencing_token = ?2 RETURNING client_id, user_id, principal_class, \
@@ -3451,12 +3348,12 @@ impl SqliteStorage {
             .await
             .context("RENEW SQLite active-client lease")?
             .into_lease();
-            sqlx::query("DELETE FROM capacity_waiters WHERE client_id = ?1")
+            sql::query("DELETE FROM capacity_waiters WHERE client_id = ?1")
                 .bind(&claim.client_id)
                 .execute(&mut *transaction)
                 .await
                 .context("DELETE SQLite waiter for renewed client")?;
-            let counts = sqlx::query_as::<_, (i64, i64, i64)>(
+            let counts = sql::query_as::<_, (i64, i64, i64)>(
                 "SELECT COUNT(CASE WHEN principal_class = 'human' AND user_id IS ?1 \
                  THEN 1 END), COUNT(CASE WHEN principal_class = 'human' THEN 1 END), \
                  COUNT(CASE WHEN principal_class = 'automation' THEN 1 END) \
@@ -3476,8 +3373,7 @@ impl SqliteStorage {
                 "automation" => capacity.active_automation > capacity.automation_limit,
                 _ => false,
             };
-            transaction
-                .commit()
+            sql::commit(transaction)
                 .await
                 .context("COMMIT SQLite active-client renewal")?;
             return Ok(ActiveClientAdmission::Granted {
@@ -3487,7 +3383,7 @@ impl SqliteStorage {
             });
         }
 
-        let counts = sqlx::query_as::<_, (i64, i64, i64)>(
+        let counts = sql::query_as::<_, (i64, i64, i64)>(
             "SELECT COUNT(CASE WHEN principal_class = 'human' AND user_id IS ?1 THEN 1 END), \
              COUNT(CASE WHEN principal_class = 'human' THEN 1 END), \
              COUNT(CASE WHEN principal_class = 'automation' THEN 1 END) \
@@ -3508,7 +3404,7 @@ impl SqliteStorage {
                 "wait-{}",
                 crate::digest::hex_sha256(claim.client_id.as_bytes())
             );
-            sqlx::query(
+            sql::query(
                 "INSERT INTO capacity_waiters (waiter_id, client_id, user_id, principal_class, \
                  session_id, client_kind, requested_at_ms, expires_at_ms, reserved_until_ms) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL) ON CONFLICT(client_id) \
@@ -3527,7 +3423,7 @@ impl SqliteStorage {
             .execute(&mut *transaction)
             .await
             .context("UPSERT SQLite active-client waiter")?;
-            let ordered = sqlx::query_scalar::<_, String>(
+            let ordered = sql::query_scalar::<_, String>(
                 "SELECT client_id FROM (SELECT client_id, requested_at_ms, waiter_id, \
                  ROW_NUMBER() OVER (PARTITION BY COALESCE(user_id, client_id) \
                  ORDER BY requested_at_ms, waiter_id) AS lane_position FROM capacity_waiters \
@@ -3539,7 +3435,7 @@ impl SqliteStorage {
             .fetch_all(&mut *transaction)
             .await
             .context("ORDER SQLite active-client waiters")?;
-            let first_eligible = sqlx::query_scalar::<_, String>(
+            let first_eligible = sql::query_scalar::<_, String>(
                 "SELECT client_id FROM (SELECT waiters.client_id, waiters.requested_at_ms, \
                  waiters.waiter_id, ROW_NUMBER() OVER (PARTITION BY \
                  COALESCE(waiters.user_id, waiters.client_id) ORDER BY waiters.requested_at_ms, \
@@ -3563,8 +3459,7 @@ impl SqliteStorage {
                     u32::try_from(position + 1).unwrap_or(u32::MAX)
                 });
             if !has_capacity || first_eligible.as_deref() != Some(claim.client_id.as_str()) {
-                transaction
-                    .commit()
+                sql::commit(transaction)
                     .await
                     .context("COMMIT SQLite active-client waiter")?;
                 return Ok(ActiveClientAdmission::Waiting {
@@ -3575,12 +3470,12 @@ impl SqliteStorage {
             }
         }
 
-        sqlx::query("DELETE FROM capacity_waiters WHERE client_id = ?1")
+        sql::query("DELETE FROM capacity_waiters WHERE client_id = ?1")
             .bind(&claim.client_id)
             .execute(&mut *transaction)
             .await
             .context("DELETE admitted SQLite active-client waiter")?;
-        let lease = sqlx::query_as::<_, SqliteActiveClientLeaseRow>(
+        let lease = sql::query_as::<_, SqliteActiveClientLeaseRow>(
             "INSERT INTO active_client_leases (client_id, user_id, principal_class, session_id, \
              client_kind, fencing_token, acquired_at_ms, heartbeat_at_ms, expires_at_ms, \
              revoked_at_ms, revoke_reason) VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?6, \
@@ -3604,7 +3499,7 @@ impl SqliteStorage {
         .await
         .context("UPSERT admitted SQLite active-client lease")?
         .into_lease();
-        let final_counts = sqlx::query_as::<_, (i64, i64, i64)>(
+        let final_counts = sql::query_as::<_, (i64, i64, i64)>(
             "SELECT COUNT(CASE WHEN principal_class = 'human' AND user_id IS ?1 THEN 1 END), \
              COUNT(CASE WHEN principal_class = 'human' THEN 1 END), \
              COUNT(CASE WHEN principal_class = 'automation' THEN 1 END) \
@@ -3616,8 +3511,7 @@ impl SqliteStorage {
         .await
         .context("COUNT SQLite active clients after admission")?;
         let final_capacity = active_client_capacity(final_counts, claim);
-        transaction
-            .commit()
+        sql::commit(transaction)
             .await
             .context("COMMIT SQLite active-client admission")?;
         Ok(ActiveClientAdmission::Granted {
@@ -3634,7 +3528,7 @@ impl SqliteStorage {
         now_ms: i64,
         lease_ms: i64,
     ) -> Result<bool> {
-        let result = sqlx::query(
+        let result = sql::query(
             "UPDATE active_client_leases SET heartbeat_at_ms = ?3, expires_at_ms = ?3 + ?4 \
              WHERE client_id = ?1 AND fencing_token = ?2 AND revoked_at_ms IS NULL \
              AND expires_at_ms > ?3",
@@ -3666,13 +3560,11 @@ impl SqliteStorage {
             "invalid lease release reason"
         );
         anyhow::ensure!(per_user_limit > 0, "invalid per-user active-client limit");
-        let mut transaction = self
-            .pool
-            .begin()
+        let mut transaction = sql::begin(&self.pool)
             .await
             .context("BEGIN SQLite active-client release")?;
         // Acquire the writer lock before selecting the next waiter.
-        let released_class = sqlx::query_scalar::<_, String>(
+        let released_class = sql::query_scalar::<_, String>(
             "UPDATE active_client_leases SET revoked_at_ms = ?4, revoke_reason = ?3 \
              WHERE client_id = ?1 AND fencing_token = ?2 AND revoked_at_ms IS NULL \
              RETURNING principal_class",
@@ -3685,7 +3577,7 @@ impl SqliteStorage {
         .await
         .context("RELEASE SQLite active-client lease")?;
         if let Some(released_class) = released_class.as_deref() {
-            let next = sqlx::query_scalar::<_, String>(
+            let next = sql::query_scalar::<_, String>(
                 "SELECT client_id FROM (SELECT waiters.client_id, waiters.requested_at_ms, \
                  waiters.waiter_id, ROW_NUMBER() OVER (PARTITION BY \
                  COALESCE(waiters.user_id, waiters.client_id) ORDER BY waiters.requested_at_ms, \
@@ -3704,7 +3596,7 @@ impl SqliteStorage {
             .await
             .context("SELECT next SQLite active-client waiter")?;
             if let Some(next) = next {
-                sqlx::query(
+                sql::query(
                     "UPDATE capacity_waiters SET reserved_until_ms = ?2 + ?3 \
                      WHERE client_id = ?1",
                 )
@@ -3716,8 +3608,7 @@ impl SqliteStorage {
                 .context("RESERVE released SQLite active-client slot")?;
             }
         }
-        transaction
-            .commit()
+        sql::commit(transaction)
             .await
             .context("COMMIT SQLite active-client release")?;
         Ok(released_class.is_some())
@@ -3742,12 +3633,10 @@ impl SqliteStorage {
             "invalid lease release reason"
         );
         anyhow::ensure!(per_user_limit > 0, "invalid per-user active-client limit");
-        let mut transaction = self
-            .pool
-            .begin()
+        let mut transaction = sql::begin(&self.pool)
             .await
             .context("BEGIN SQLite user active-client release")?;
-        let released_class = sqlx::query_scalar::<_, String>(
+        let released_class = sql::query_scalar::<_, String>(
             "UPDATE active_client_leases SET revoked_at_ms = ?4, revoke_reason = ?3 \
              WHERE client_id = ?1 AND fencing_token = ?2 AND user_id = ?5 \
              AND revoked_at_ms IS NULL RETURNING principal_class",
@@ -3761,7 +3650,7 @@ impl SqliteStorage {
         .await
         .context("RELEASE SQLite user active-client lease")?;
         if let Some(released_class) = released_class.as_deref() {
-            let next = sqlx::query_scalar::<_, String>(
+            let next = sql::query_scalar::<_, String>(
                 "SELECT client_id FROM (SELECT waiters.client_id, waiters.requested_at_ms, \
                  waiters.waiter_id, ROW_NUMBER() OVER (PARTITION BY \
                  COALESCE(waiters.user_id, waiters.client_id) ORDER BY waiters.requested_at_ms, \
@@ -3779,7 +3668,7 @@ impl SqliteStorage {
             .await
             .context("SELECT next SQLite waiter after user release")?;
             if let Some(next) = next {
-                sqlx::query(
+                sql::query(
                     "UPDATE capacity_waiters SET reserved_until_ms = ?2 + ?3 \
                      WHERE client_id = ?1",
                 )
@@ -3790,7 +3679,7 @@ impl SqliteStorage {
                 .await
                 .context("RESERVE SQLite slot after user active-client release")?;
             }
-            sqlx::query(
+            sql::query(
                 "INSERT INTO auth_audit_events (occurred_at_ms, event_type, actor_user_id, \
                  principal_class, detail_json) VALUES (?3, 'active_client_reclaimed', ?1, \
                  'human', json_object('client_id', ?2))",
@@ -3802,8 +3691,7 @@ impl SqliteStorage {
             .await
             .context("AUDIT SQLite user active-client release")?;
         }
-        transaction
-            .commit()
+        sql::commit(transaction)
             .await
             .context("COMMIT SQLite user active-client release")?;
         Ok(released_class.is_some())
@@ -3814,7 +3702,7 @@ impl SqliteStorage {
         user_id: &str,
         now_ms: i64,
     ) -> Result<Vec<ActiveClientLease>> {
-        let rows = sqlx::query_as::<_, SqliteActiveClientLeaseRow>(
+        let rows = sql::query_as::<_, SqliteActiveClientLeaseRow>(
             "SELECT client_id, user_id, principal_class, session_id, client_kind, \
              fencing_token, acquired_at_ms, heartbeat_at_ms, expires_at_ms \
              FROM active_client_leases WHERE user_id = ?1 AND revoked_at_ms IS NULL \
@@ -3838,12 +3726,10 @@ impl SqliteStorage {
     ) -> Result<()> {
         validate_product_user_session(session)?;
         let user_agent = truncate_user_agent(session.user_agent.as_deref());
-        let mut transaction = self
-            .pool
-            .begin()
+        let mut transaction = sql::begin(&self.pool)
             .await
             .context("BEGIN SQLite user session replacement")?;
-        let replaced = sqlx::query(
+        let replaced = sql::query(
             "UPDATE user_sessions SET token_hash = ?3, created_at_ms = ?4, expires_at_ms = ?5, \
              last_seen_at_ms = ?6, user_agent = ?7, passkey_verified_at_ms = ?8, \
              primary_authenticated_at_ms = ?9, primary_auth_method = ?10, client_kind = ?11, \
@@ -3877,8 +3763,7 @@ impl SqliteStorage {
             replaced.rows_affected() == 1,
             "previous user session is unavailable"
         );
-        transaction
-            .commit()
+        sql::commit(transaction)
             .await
             .context("COMMIT SQLite user session replacement")?;
         Ok(())
@@ -3891,12 +3776,10 @@ impl SqliteStorage {
     ) -> Result<()> {
         validate_product_user_session(session)?;
         let user_agent = truncate_user_agent(session.user_agent.as_deref());
-        let mut transaction = self
-            .pool
-            .begin()
+        let mut transaction = sql::begin(&self.pool)
             .await
             .context("BEGIN SQLite user session rotation")?;
-        let refresh_enabled = sqlx::query(
+        let refresh_enabled = sql::query(
             "UPDATE users SET updated_at_ms = updated_at_ms \
              WHERE id = ?1 AND passkey_reauth_enabled = 1",
         )
@@ -3908,7 +3791,7 @@ impl SqliteStorage {
             refresh_enabled.rows_affected() == 1,
             "Passkey refresh is disabled"
         );
-        let rotated = sqlx::query(
+        let rotated = sql::query(
             "UPDATE user_sessions SET token_hash = ?3, created_at_ms = ?4, expires_at_ms = ?5, \
              last_seen_at_ms = ?6, user_agent = ?7, passkey_verified_at_ms = ?8, \
              primary_authenticated_at_ms = ?9, primary_auth_method = ?10, client_kind = ?11, \
@@ -3942,8 +3825,7 @@ impl SqliteStorage {
             rotated.rows_affected() == 1,
             "previous user session is unavailable"
         );
-        transaction
-            .commit()
+        sql::commit(transaction)
             .await
             .context("COMMIT SQLite user session rotation")?;
         Ok(())
@@ -3954,7 +3836,7 @@ impl SqliteStorage {
         token_hash: &str,
         now_ms: i64,
     ) -> Result<u64> {
-        let result = sqlx::query(
+        let result = sql::query(
             "UPDATE user_sessions SET last_seen_at_ms = ?2 \
              WHERE token_hash = ?1 AND revoked_at_ms IS NULL \
              AND last_seen_at_ms < ?2 - 60000",
@@ -3972,7 +3854,7 @@ impl SqliteStorage {
         user_id: &str,
         expires_at_ms: i64,
     ) -> Result<u64> {
-        let result = sqlx::query(
+        let result = sql::query(
             "UPDATE user_sessions SET expires_at_ms = ?2 \
              WHERE user_id = ?1 AND revoked_at_ms IS NULL AND expires_at_ms > ?2",
         )
@@ -3990,7 +3872,7 @@ impl SqliteStorage {
             "token id must be 32 hex characters"
         );
         anyhow::ensure!(!token.token_hash.is_empty(), "token hash cannot be empty");
-        sqlx::query(
+        sql::query(
             "INSERT INTO user_api_tokens (id, user_id, name, token_prefix, token_hash, \
              created_at_ms, expires_at_ms, last_used_at_ms, revoked_at_ms) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
@@ -4020,7 +3902,7 @@ impl SqliteStorage {
         &self,
         token_hash: &str,
     ) -> Result<Option<ProductApiToken>> {
-        let row = sqlx::query_as::<_, SqliteProductApiTokenRow>(
+        let row = sql::query_as::<_, SqliteProductApiTokenRow>(
             "SELECT id, user_id, name, token_prefix, token_hash, created_at_ms, expires_at_ms, \
              last_used_at_ms, revoked_at_ms FROM user_api_tokens WHERE token_hash = ?1",
         )
@@ -4035,7 +3917,7 @@ impl SqliteStorage {
         &self,
         user_id: &str,
     ) -> Result<Vec<ProductApiToken>> {
-        let rows = sqlx::query_as::<_, SqliteProductApiTokenRow>(
+        let rows = sql::query_as::<_, SqliteProductApiTokenRow>(
             "SELECT id, user_id, name, token_prefix, token_hash, created_at_ms, expires_at_ms, \
              last_used_at_ms, revoked_at_ms FROM user_api_tokens \
              WHERE user_id = ?1 AND revoked_at_ms IS NULL ORDER BY created_at_ms DESC",
@@ -4052,7 +3934,7 @@ impl SqliteStorage {
         user_id: &str,
         token_id: &str,
     ) -> Result<u64> {
-        let result = sqlx::query(
+        let result = sql::query(
             "UPDATE user_api_tokens SET revoked_at_ms = ?3 \
              WHERE id = ?1 AND user_id = ?2 AND revoked_at_ms IS NULL",
         )
@@ -4070,7 +3952,7 @@ impl SqliteStorage {
         token_id: &str,
         now_ms: i64,
     ) -> Result<u64> {
-        let result = sqlx::query(
+        let result = sql::query(
             "UPDATE user_api_tokens SET last_used_at_ms = ?2 \
              WHERE id = ?1 AND revoked_at_ms IS NULL \
              AND (last_used_at_ms IS NULL OR last_used_at_ms <= ?2 - ?3)",
@@ -4090,12 +3972,10 @@ impl SqliteStorage {
         refresh: &ProductDeviceRefreshToken,
     ) -> Result<()> {
         validate_user_device(device, refresh)?;
-        let mut transaction = self
-            .pool
-            .begin()
+        let mut transaction = sql::begin(&self.pool)
             .await
             .context("BEGIN SQLite user device insert")?;
-        sqlx::query(
+        sql::query(
             "INSERT INTO user_devices (id, user_id, name, public_key, created_at_ms, \
              last_used_at_ms, revoked_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         )
@@ -4110,8 +3990,7 @@ impl SqliteStorage {
         .await
         .context("INSERT SQLite user device")?;
         insert_sqlite_device_refresh(&mut transaction, refresh).await?;
-        transaction
-            .commit()
+        sql::commit(transaction)
             .await
             .context("COMMIT SQLite user device insert")?;
         Ok(())
@@ -4126,21 +4005,19 @@ impl SqliteStorage {
     ) -> Result<ProductDeviceAdmission> {
         validate_user_device(device, refresh)?;
         anyhow::ensure!(limit > 0, "authorized client limit must be positive");
-        let mut transaction = self
-            .pool
-            .begin()
+        let mut transaction = sql::begin(&self.pool)
             .await
             .context("BEGIN SQLite user device admission")?;
         // SQLite has no row-level lock. This no-op write obtains the single
         // writer lock before the count, so concurrent enrollments cannot both
         // observe the same remaining slot.
-        let locked = sqlx::query("UPDATE users SET updated_at_ms = updated_at_ms WHERE id = ?1")
+        let locked = sql::query("UPDATE users SET updated_at_ms = updated_at_ms WHERE id = ?1")
             .bind(&device.user_id)
             .execute(&mut *transaction)
             .await
             .context("LOCK SQLite user for device admission")?;
         anyhow::ensure!(locked.rows_affected() == 1, "user is unavailable");
-        let active = sqlx::query_scalar::<_, i64>(
+        let active = sql::query_scalar::<_, i64>(
             "SELECT count(*) FROM user_devices WHERE user_id = ?1 AND revoked_at_ms IS NULL",
         )
         .bind(&device.user_id)
@@ -4149,8 +4026,7 @@ impl SqliteStorage {
         .context("COUNT active SQLite user devices")?;
         let limit_i64 = i64::from(limit);
         if enforce && active >= limit_i64 {
-            transaction
-                .commit()
+            sql::commit(transaction)
                 .await
                 .context("COMMIT full SQLite device admission")?;
             return Ok(ProductDeviceAdmission::CapacityFull {
@@ -4158,7 +4034,7 @@ impl SqliteStorage {
                 limit,
             });
         }
-        sqlx::query(
+        sql::query(
             "INSERT INTO user_devices (id, user_id, name, public_key, created_at_ms, \
              last_used_at_ms, revoked_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         )
@@ -4173,8 +4049,7 @@ impl SqliteStorage {
         .await
         .context("INSERT admitted SQLite user device")?;
         insert_sqlite_device_refresh(&mut transaction, refresh).await?;
-        transaction
-            .commit()
+        sql::commit(transaction)
             .await
             .context("COMMIT SQLite user device admission")?;
         Ok(ProductDeviceAdmission::Admitted {
@@ -4188,7 +4063,7 @@ impl SqliteStorage {
         &self,
         user_id: &str,
     ) -> Result<Vec<ProductDevice>> {
-        let rows = sqlx::query_as::<_, SqliteProductDeviceRow>(
+        let rows = sql::query_as::<_, SqliteProductDeviceRow>(
             "SELECT id, user_id, name, public_key, created_at_ms, last_used_at_ms, revoked_at_ms \
              FROM user_devices WHERE user_id = ?1 AND revoked_at_ms IS NULL \
              ORDER BY created_at_ms DESC",
@@ -4204,7 +4079,7 @@ impl SqliteStorage {
         &self,
         token_hash: &str,
     ) -> Result<Option<(ProductDevice, ProductDeviceRefreshToken)>> {
-        let refresh = sqlx::query_as::<_, SqliteProductDeviceRefreshTokenRow>(
+        let refresh = sql::query_as::<_, SqliteProductDeviceRefreshTokenRow>(
             "SELECT token_hash, device_id, family_id, created_at_ms, expires_at_ms, \
              used_at_ms, revoked_at_ms FROM user_device_refresh_tokens WHERE token_hash = ?1",
         )
@@ -4215,7 +4090,7 @@ impl SqliteStorage {
         let Some(refresh) = refresh else {
             return Ok(None);
         };
-        let device = sqlx::query_as::<_, SqliteProductDeviceRow>(
+        let device = sql::query_as::<_, SqliteProductDeviceRow>(
             "SELECT id, user_id, name, public_key, created_at_ms, last_used_at_ms, revoked_at_ms \
              FROM user_devices WHERE id = ?1",
         )
@@ -4238,12 +4113,10 @@ impl SqliteStorage {
         now_ms: i64,
     ) -> Result<bool> {
         validate_device_refresh(refresh)?;
-        let mut transaction = self
-            .pool
-            .begin()
+        let mut transaction = sql::begin(&self.pool)
             .await
             .context("BEGIN SQLite device refresh rotation")?;
-        let consumed = sqlx::query(
+        let consumed = sql::query(
             "UPDATE user_device_refresh_tokens SET used_at_ms = ?4 \
              WHERE token_hash = ?1 AND device_id = ?2 AND family_id = ?3 \
              AND used_at_ms IS NULL AND revoked_at_ms IS NULL AND expires_at_ms > ?4",
@@ -4256,14 +4129,13 @@ impl SqliteStorage {
         .await
         .context("CONSUME SQLite user device refresh token")?;
         if consumed.rows_affected() != 1 {
-            transaction
-                .rollback()
+            sql::rollback(transaction)
                 .await
                 .context("ROLLBACK unavailable SQLite device refresh")?;
             return Ok(false);
         }
         insert_sqlite_device_refresh(&mut transaction, refresh).await?;
-        sqlx::query(
+        sql::query(
             "UPDATE user_devices SET last_used_at_ms = ?2 WHERE id = ?1 AND revoked_at_ms IS NULL",
         )
         .bind(&refresh.device_id)
@@ -4271,8 +4143,7 @@ impl SqliteStorage {
         .execute(&mut *transaction)
         .await
         .context("TOUCH refreshed SQLite user device")?;
-        transaction
-            .commit()
+        sql::commit(transaction)
             .await
             .context("COMMIT SQLite device refresh rotation")?;
         Ok(true)
@@ -4299,14 +4170,12 @@ impl SqliteStorage {
         device_id: &str,
         now_ms: i64,
     ) -> Result<u64> {
-        let mut transaction = self
-            .pool
-            .begin()
+        let mut transaction = sql::begin(&self.pool)
             .await
             .context("BEGIN SQLite user device revoke")?;
         let result = match user_id {
             Some(user_id) => {
-                sqlx::query(
+                sql::query(
                     "UPDATE user_devices SET revoked_at_ms = ?3 \
                  WHERE id = ?1 AND user_id = ?2 AND revoked_at_ms IS NULL",
                 )
@@ -4317,7 +4186,7 @@ impl SqliteStorage {
                 .await
             }
             None => {
-                sqlx::query(
+                sql::query(
                     "UPDATE user_devices SET revoked_at_ms = ?2 \
                  WHERE id = ?1 AND revoked_at_ms IS NULL",
                 )
@@ -4329,7 +4198,7 @@ impl SqliteStorage {
         }
         .context("REVOKE SQLite user device")?;
         if result.rows_affected() == 1 {
-            sqlx::query(
+            sql::query(
                 "UPDATE user_device_refresh_tokens SET revoked_at_ms = ?2 \
                  WHERE device_id = ?1 AND revoked_at_ms IS NULL",
             )
@@ -4339,8 +4208,7 @@ impl SqliteStorage {
             .await
             .context("REVOKE SQLite user device refresh tokens")?;
         }
-        transaction
-            .commit()
+        sql::commit(transaction)
             .await
             .context("COMMIT SQLite user device revoke")?;
         Ok(result.rows_affected())
@@ -4351,12 +4219,10 @@ impl SqliteStorage {
         user_id: &str,
         now_ms: i64,
     ) -> Result<u64> {
-        let mut transaction = self
-            .pool
-            .begin()
+        let mut transaction = sql::begin(&self.pool)
             .await
             .context("BEGIN SQLite user devices revoke")?;
-        let result = sqlx::query(
+        let result = sql::query(
             "UPDATE user_devices SET revoked_at_ms = ?2 \
              WHERE user_id = ?1 AND revoked_at_ms IS NULL",
         )
@@ -4365,7 +4231,7 @@ impl SqliteStorage {
         .execute(&mut *transaction)
         .await
         .context("REVOKE all SQLite user devices")?;
-        sqlx::query(
+        sql::query(
             "UPDATE user_device_refresh_tokens SET revoked_at_ms = ?2 \
              WHERE revoked_at_ms IS NULL AND device_id IN \
              (SELECT id FROM user_devices WHERE user_id = ?1)",
@@ -4375,8 +4241,7 @@ impl SqliteStorage {
         .execute(&mut *transaction)
         .await
         .context("REVOKE all SQLite user device refresh tokens")?;
-        transaction
-            .commit()
+        sql::commit(transaction)
             .await
             .context("COMMIT SQLite user devices revoke")?;
         Ok(result.rows_affected())
@@ -4387,7 +4252,7 @@ impl SqliteStorage {
         device_id: &str,
         now_ms: i64,
     ) -> Result<u64> {
-        let result = sqlx::query(
+        let result = sql::query(
             "UPDATE user_devices SET last_used_at_ms = ?2 WHERE id = ?1 \
              AND revoked_at_ms IS NULL AND (last_used_at_ms IS NULL OR last_used_at_ms <= ?2 - ?3)",
         )
@@ -4404,7 +4269,7 @@ impl SqliteStorage {
         &self,
         user_id: &str,
     ) -> Result<Vec<crate::passkey::UserPasskey>> {
-        let rows = sqlx::query_as::<_, SqliteUserPasskeyRow>(
+        let rows = sql::query_as::<_, SqliteUserPasskeyRow>(
             "SELECT id, user_id, credential_id, nickname, passkey_json, created_at_ms, \
              last_used_at_ms FROM user_passkeys WHERE user_id = ?1 ORDER BY created_at_ms",
         )
@@ -4422,7 +4287,7 @@ impl SqliteStorage {
         &self,
         passkey: &crate::passkey::UserPasskey,
     ) -> Result<()> {
-        sqlx::query(
+        sql::query(
             "INSERT INTO user_passkeys (id, user_id, credential_id, nickname, passkey_json, \
              created_at_ms, last_used_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         )
@@ -4440,19 +4305,17 @@ impl SqliteStorage {
     }
 
     pub(super) async fn delete_user_passkey(&self, user_id: &str, passkey_id: &str) -> Result<u64> {
-        let mut transaction = self
-            .pool
-            .begin()
+        let mut transaction = sql::begin(&self.pool)
             .await
             .context("BEGIN SQLite user passkey deletion")?;
-        let result = sqlx::query("DELETE FROM user_passkeys WHERE id = ?1 AND user_id = ?2")
+        let result = sql::query("DELETE FROM user_passkeys WHERE id = ?1 AND user_id = ?2")
             .bind(passkey_id)
             .bind(user_id)
             .execute(&mut *transaction)
             .await
             .with_context(|| format!("DELETE SQLite user passkey {passkey_id}"))?;
         if result.rows_affected() == 1 {
-            let remaining = sqlx::query_scalar::<_, i64>(
+            let remaining = sql::query_scalar::<_, i64>(
                 "SELECT COUNT(*) FROM user_passkeys WHERE user_id = ?1",
             )
             .bind(user_id)
@@ -4460,7 +4323,7 @@ impl SqliteStorage {
             .await
             .context("COUNT remaining SQLite user passkeys")?;
             if remaining == 0 {
-                sqlx::query(
+                sql::query(
                     "UPDATE users SET passkey_reauth_enabled = 0, updated_at_ms = ?2 \
                      WHERE id = ?1",
                 )
@@ -4471,8 +4334,7 @@ impl SqliteStorage {
                 .context("DISABLE SQLite Passkey refresh after final passkey deletion")?;
             }
         }
-        transaction
-            .commit()
+        sql::commit(transaction)
             .await
             .context("COMMIT SQLite user passkey deletion")?;
         Ok(result.rows_affected())
@@ -4485,7 +4347,7 @@ impl SqliteStorage {
         passkey_json: &str,
         now_ms: i64,
     ) -> Result<()> {
-        let result = sqlx::query(
+        let result = sql::query(
             "UPDATE user_passkeys SET passkey_json = ?3, last_used_at_ms = ?4 \
              WHERE id = ?1 AND user_id = ?2",
         )
@@ -4504,7 +4366,7 @@ impl SqliteStorage {
         &self,
         user_id: &str,
     ) -> Result<Option<crate::passkey::PasskeyPolicy>> {
-        let row = sqlx::query_as::<_, SqlitePasskeyPolicyRow>(
+        let row = sql::query_as::<_, SqlitePasskeyPolicyRow>(
             "SELECT passkey_reauth_enabled, \
              passkey_verification_interval_ms AS passkey_reauth_interval_ms, last_step_up_at_ms, \
              (SELECT COUNT(*) FROM user_passkeys WHERE user_id = ?1) AS passkey_count \
@@ -4527,12 +4389,10 @@ impl SqliteStorage {
             crate::passkey::valid_reauth_interval(reauth_after_ms),
             "Passkey refresh interval is unsupported"
         );
-        let mut transaction = self
-            .pool
-            .begin()
+        let mut transaction = sql::begin(&self.pool)
             .await
             .context("BEGIN SQLite Passkey refresh update")?;
-        let result = sqlx::query(
+        let result = sql::query(
             "UPDATE users SET passkey_reauth_enabled = ?2, \
              passkey_verification_interval_ms = ?3, \
              passkey_reauth_interval_ms = CASE \
@@ -4555,8 +4415,7 @@ impl SqliteStorage {
             result.rows_affected() == 1,
             "user not found or no Passkey is registered"
         );
-        transaction
-            .commit()
+        sql::commit(transaction)
             .await
             .context("COMMIT SQLite Passkey refresh update")?;
         Ok(())
@@ -4566,17 +4425,15 @@ impl SqliteStorage {
         &self,
         ceremony: &crate::passkey::ExternalPasskeyCeremonyRecord,
     ) -> Result<()> {
-        let mut transaction = self
-            .pool
-            .begin()
+        let mut transaction = sql::begin(&self.pool)
             .await
             .context("BEGIN SQLite external Passkey ceremony upsert")?;
-        sqlx::query("DELETE FROM external_passkey_ceremonies WHERE expires_at_ms <= ?1")
+        sql::query("DELETE FROM external_passkey_ceremonies WHERE expires_at_ms <= ?1")
             .bind(now_ms())
             .execute(&mut *transaction)
             .await
             .context("PURGE SQLite external Passkey ceremonies")?;
-        sqlx::query(
+        sql::query(
             "INSERT INTO external_passkey_ceremonies \
              (transaction_hash, ceremony_json, expires_at_ms, created_at_ms) \
              VALUES (?1, ?2, ?3, ?4) \
@@ -4590,8 +4447,7 @@ impl SqliteStorage {
         .execute(&mut *transaction)
         .await
         .context("UPSERT SQLite external Passkey ceremony")?;
-        transaction
-            .commit()
+        sql::commit(transaction)
             .await
             .context("COMMIT SQLite external Passkey ceremony upsert")?;
         Ok(())
@@ -4602,7 +4458,7 @@ impl SqliteStorage {
         transaction_hash: &str,
         now_ms: i64,
     ) -> Result<Option<crate::passkey::ExternalPasskeyCeremonyRecord>> {
-        let row = sqlx::query_as::<_, (String, String, i64, i64)>(
+        let row = sql::query_as::<_, (String, String, i64, i64)>(
             "SELECT transaction_hash, ceremony_json, expires_at_ms, created_at_ms \
              FROM external_passkey_ceremonies \
              WHERE transaction_hash = ?1 AND expires_at_ms > ?2",
@@ -4625,7 +4481,7 @@ impl SqliteStorage {
     }
 
     pub(super) async fn touch_user_last_step_up(&self, user_id: &str, now_ms: i64) -> Result<()> {
-        sqlx::query("UPDATE users SET last_step_up_at_ms = ?2 WHERE id = ?1")
+        sql::query("UPDATE users SET last_step_up_at_ms = ?2 WHERE id = ?1")
             .bind(user_id)
             .bind(now_ms)
             .execute(&self.pool)
@@ -4638,7 +4494,7 @@ impl SqliteStorage {
         &self,
         account: &str,
     ) -> Result<Vec<crate::passkey::UserPasskey>> {
-        let rows = sqlx::query_as::<_, SqliteUserPasskeyRow>(
+        let rows = sql::query_as::<_, SqliteUserPasskeyRow>(
             "SELECT id, account AS user_id, credential_id, nickname, passkey_json, created_at_ms, \
              last_used_at_ms FROM admin_passkeys WHERE account = ?1 ORDER BY created_at_ms",
         )
@@ -4656,7 +4512,7 @@ impl SqliteStorage {
         &self,
         passkey: &crate::passkey::UserPasskey,
     ) -> Result<()> {
-        sqlx::query(
+        sql::query(
             "INSERT INTO admin_passkeys (id, account, credential_id, nickname, passkey_json, \
              created_at_ms, last_used_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         )
@@ -4678,7 +4534,7 @@ impl SqliteStorage {
         account: &str,
         passkey_id: &str,
     ) -> Result<u64> {
-        let result = sqlx::query("DELETE FROM admin_passkeys WHERE id = ?1 AND account = ?2")
+        let result = sql::query("DELETE FROM admin_passkeys WHERE id = ?1 AND account = ?2")
             .bind(passkey_id)
             .bind(account)
             .execute(&self.pool)
@@ -4694,7 +4550,7 @@ impl SqliteStorage {
         passkey_json: &str,
         now_ms: i64,
     ) -> Result<()> {
-        let result = sqlx::query(
+        let result = sql::query(
             "UPDATE admin_passkeys SET passkey_json = ?3, last_used_at_ms = ?4 \
              WHERE id = ?1 AND account = ?2",
         )
@@ -4710,24 +4566,21 @@ impl SqliteStorage {
     }
 
     pub(super) async fn count_admin_passkeys(&self, account: &str) -> Result<u32> {
-        let count: (i64,) =
-            sqlx::query_as("SELECT COUNT(*) FROM admin_passkeys WHERE account = ?1")
-                .bind(account)
-                .fetch_one(&self.pool)
-                .await
-                .with_context(|| format!("COUNT SQLite admin passkeys {account}"))?;
+        let count: (i64,) = sql::query_as("SELECT COUNT(*) FROM admin_passkeys WHERE account = ?1")
+            .bind(account)
+            .fetch_one(&self.pool)
+            .await
+            .with_context(|| format!("COUNT SQLite admin passkeys {account}"))?;
         Ok(u32::try_from(count.0.max(0)).unwrap_or(0))
     }
 
     pub(super) async fn clear_user_passkey_reauth(&self, user_id: &str) -> Result<()> {
-        sqlx::query(
-            "UPDATE users SET passkey_reauth_enabled = 0, updated_at_ms = ?2 WHERE id = ?1",
-        )
-        .bind(user_id)
-        .bind(now_ms())
-        .execute(&self.pool)
-        .await
-        .context("CLEAR SQLite user Passkey reauth")?;
+        sql::query("UPDATE users SET passkey_reauth_enabled = 0, updated_at_ms = ?2 WHERE id = ?1")
+            .bind(user_id)
+            .bind(now_ms())
+            .execute(&self.pool)
+            .await
+            .context("CLEAR SQLite user Passkey reauth")?;
         Ok(())
     }
 
@@ -4737,7 +4590,7 @@ impl SqliteStorage {
         enabled: bool,
         reauth_after_ms: i64,
     ) -> Result<()> {
-        let result = sqlx::query(
+        let result = sql::query(
             "UPDATE users SET passkey_reauth_enabled = ?2, \
              passkey_verification_interval_ms = ?3, \
              passkey_reauth_interval_ms = CASE \
@@ -4760,21 +4613,21 @@ impl SqliteStorage {
     }
 
     pub(super) async fn export_passkey_snapshot(&self) -> Result<PasskeySnapshot> {
-        let user_rows = sqlx::query_as::<_, SqliteUserPasskeyRow>(
+        let user_rows = sql::query_as::<_, SqliteUserPasskeyRow>(
             "SELECT id, user_id, credential_id, nickname, passkey_json, created_at_ms, \
              last_used_at_ms FROM user_passkeys",
         )
         .fetch_all(&self.pool)
         .await
         .context("EXPORT SQLite user passkeys")?;
-        let admin_rows = sqlx::query_as::<_, SqliteUserPasskeyRow>(
+        let admin_rows = sql::query_as::<_, SqliteUserPasskeyRow>(
             "SELECT id, account AS user_id, credential_id, nickname, passkey_json, \
              created_at_ms, last_used_at_ms FROM admin_passkeys",
         )
         .fetch_all(&self.pool)
         .await
         .context("EXPORT SQLite admin passkeys")?;
-        let ceremonies = sqlx::query_as::<_, (String, String, i64, i64)>(
+        let ceremonies = sql::query_as::<_, (String, String, i64, i64)>(
             "SELECT transaction_hash, ceremony_json, expires_at_ms, created_at_ms \
              FROM external_passkey_ceremonies",
         )
@@ -4810,7 +4663,7 @@ impl SqliteStorage {
 impl SqliteStorage {
     pub(super) async fn load_settings(&self) -> Result<Vec<(String, serde_json::Value)>> {
         let rows: Vec<(String, serde_json::Value)> =
-            sqlx::query_as("SELECT key, value FROM settings")
+            sql::query_as("SELECT key, value FROM settings")
                 .fetch_all(&self.pool)
                 .await
                 .context("SELECT SQLite Hub settings")?;
@@ -4837,7 +4690,7 @@ impl SqliteStorage {
             )
             .await;
         }
-        sqlx::query(
+        sql::query(
             "INSERT INTO settings(key, value, updated_at_ms) VALUES (?1, ?2, ?3) \
              ON CONFLICT (key) DO UPDATE SET value = excluded.value, \
              updated_at_ms = excluded.updated_at_ms",
@@ -4868,7 +4721,7 @@ impl SqliteStorage {
             )
             .await;
         }
-        let result = sqlx::query(
+        let result = sql::query(
             "INSERT INTO settings(key, value, updated_at_ms) \
              SELECT ?1, ?2, ?3 WHERE ?4 IS NULL OR EXISTS (SELECT 1 FROM settings WHERE key = ?1) \
              ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at_ms = excluded.updated_at_ms \
@@ -4884,7 +4737,7 @@ impl SqliteStorage {
     }
 
     pub(super) async fn update_status(&self, session_id: &str, status: Status) -> Result<()> {
-        sqlx::query("UPDATE sessions SET status = ?1, updated_at_ms = ?2 WHERE id = ?3")
+        sql::query("UPDATE sessions SET status = ?1, updated_at_ms = ?2 WHERE id = ?3")
             .bind(status_to_str(status))
             .bind(now_ms())
             .bind(session_id)
@@ -4900,7 +4753,7 @@ impl SqliteStorage {
         agent_session_id: Option<&str>,
     ) -> Result<()> {
         let now = now_ms();
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = sql::begin_with(&self.pool, "BEGIN IMMEDIATE").await?;
         super::native_conversation_purges::writers::track_agent_session_id_change_sqlite(
             &mut tx,
             session_id,
@@ -4908,14 +4761,14 @@ impl SqliteStorage {
             now,
         )
         .await?;
-        sqlx::query("UPDATE sessions SET agent_session_id = ?1, updated_at_ms = ?2 WHERE id = ?3")
+        sql::query("UPDATE sessions SET agent_session_id = ?1, updated_at_ms = ?2 WHERE id = ?3")
             .bind(agent_session_id)
             .bind(now)
             .bind(session_id)
             .execute(&mut *tx)
             .await
             .with_context(|| format!("UPDATE SQLite session agent_session_id {session_id}"))?;
-        tx.commit().await?;
+        sql::commit(tx).await?;
         Ok(())
     }
 
@@ -4926,20 +4779,18 @@ impl SqliteStorage {
     ) -> Result<()> {
         let mut preferences = preferences.clone();
         strip_nul(&mut preferences);
-        sqlx::query(
-            "UPDATE sessions SET config_preferences = ?1, updated_at_ms = ?2 WHERE id = ?3",
-        )
-        .bind(preferences)
-        .bind(now_ms())
-        .bind(session_id)
-        .execute(&self.pool)
-        .await
-        .with_context(|| format!("UPDATE SQLite session config_preferences {session_id}"))?;
+        sql::query("UPDATE sessions SET config_preferences = ?1, updated_at_ms = ?2 WHERE id = ?3")
+            .bind(preferences)
+            .bind(now_ms())
+            .bind(session_id)
+            .execute(&self.pool)
+            .await
+            .with_context(|| format!("UPDATE SQLite session config_preferences {session_id}"))?;
         Ok(())
     }
 
     pub(super) async fn update_title(&self, session_id: &str, title: &str) -> Result<()> {
-        sqlx::query("UPDATE sessions SET title = ?1, updated_at_ms = ?2 WHERE id = ?3")
+        sql::query("UPDATE sessions SET title = ?1, updated_at_ms = ?2 WHERE id = ?3")
             .bind(strip_nul_str(title))
             .bind(now_ms())
             .bind(session_id)
@@ -4955,7 +4806,7 @@ impl SqliteStorage {
         cwd: &str,
         title: Option<&str>,
     ) -> Result<()> {
-        sqlx::query(
+        sql::query(
             "UPDATE sessions SET cwd = ?1, title = COALESCE(?2, title), \
              updated_at_ms = ?3 WHERE id = ?4",
         )
@@ -4976,7 +4827,7 @@ impl SqliteStorage {
     ) -> Result<()> {
         let mut value = value.clone();
         strip_nul(&mut value);
-        sqlx::query(
+        sql::query(
             "UPDATE sessions SET mobile_review_state = ?1, updated_at_ms = ?2 WHERE id = ?3",
         )
         .bind(&value)
@@ -5007,9 +4858,7 @@ impl SqliteStorage {
             super::native_conversation_purges::writers::extract_persisted_batch_child_uuids(
                 &prepared, anchors,
             );
-        let mut transaction = self
-            .pool
-            .begin_with("BEGIN IMMEDIATE")
+        let mut transaction = sql::begin_with(&self.pool, "BEGIN IMMEDIATE")
             .await
             .context("begin SQLite event batch")?;
         super::native_conversation_purges::writers::guard_session_child_uuids_sqlite(
@@ -5034,7 +4883,7 @@ impl SqliteStorage {
         let timestamp = now_ms();
         for (session_id, next_seq) in highwaters {
             let next_seq = i64::try_from(*next_seq).context("next_seq i64 overflow")?;
-            sqlx::query(
+            sql::query(
                 "UPDATE sessions SET next_seq = max(next_seq, ?1), updated_at_ms = ?2 WHERE id = ?3",
             )
             .bind(next_seq)
@@ -5053,7 +4902,7 @@ impl SqliteStorage {
                 "INSERT INTO transcript_anchors(session_id, anchor_key, seq, created_at_ms) \
                  VALUES (?1, ?2, ?3, ?4) ON CONFLICT(session_id, anchor_key) DO NOTHING"
             };
-            sqlx::query(sql)
+            sql::query(sql)
                 .bind(&anchor.session_id)
                 .bind(&anchor.key)
                 .bind(i64::try_from(anchor.seq).context("anchor seq i64 overflow")?)
@@ -5065,7 +4914,7 @@ impl SqliteStorage {
                 })?;
         }
         for occurrence in occurrences {
-            sqlx::query(super::task_notifications::INSERT_INTENT)
+            sql::query(super::task_notifications::INSERT_INTENT)
                 .bind(&occurrence.dedupe_key)
                 .bind(occurrence.category.code())
                 .bind(&occurrence.destination)
@@ -5086,8 +4935,7 @@ impl SqliteStorage {
             timestamp,
         )
         .await?;
-        transaction
-            .commit()
+        sql::commit(transaction)
             .await
             .context("commit SQLite event batch")?;
         Ok(())
@@ -5112,16 +4960,14 @@ impl SqliteStorage {
         let mut drafts_json = serde_json::to_value(drafts).context("serialize SQLite drafts")?;
         strip_nul(&mut queue_json);
         strip_nul(&mut drafts_json);
-        sqlx::query(
-            "UPDATE sessions SET queue = ?1, drafts = ?2, updated_at_ms = ?3 WHERE id = ?4",
-        )
-        .bind(&queue_json)
-        .bind(&drafts_json)
-        .bind(now_ms())
-        .bind(session_id)
-        .execute(&self.pool)
-        .await
-        .with_context(|| format!("UPDATE SQLite session pending {session_id}"))?;
+        sql::query("UPDATE sessions SET queue = ?1, drafts = ?2, updated_at_ms = ?3 WHERE id = ?4")
+            .bind(&queue_json)
+            .bind(&drafts_json)
+            .bind(now_ms())
+            .bind(session_id)
+            .execute(&self.pool)
+            .await
+            .with_context(|| format!("UPDATE SQLite session pending {session_id}"))?;
         Ok(())
     }
 
@@ -5131,7 +4977,7 @@ impl SqliteStorage {
         fire_at_ms: i64,
         prompt: &str,
     ) -> Result<()> {
-        sqlx::query(
+        sql::query(
             "INSERT INTO scheduled_wakeups(session_id, fire_at_ms, prompt) VALUES (?1, ?2, ?3) \
              ON CONFLICT (session_id) DO UPDATE SET fire_at_ms = excluded.fire_at_ms, \
              prompt = excluded.prompt",
@@ -5146,7 +4992,7 @@ impl SqliteStorage {
     }
 
     pub(super) async fn delete_wakeup(&self, session_id: &str) -> Result<()> {
-        sqlx::query("DELETE FROM scheduled_wakeups WHERE session_id = ?1")
+        sql::query("DELETE FROM scheduled_wakeups WHERE session_id = ?1")
             .bind(session_id)
             .execute(&self.pool)
             .await
@@ -5155,22 +5001,20 @@ impl SqliteStorage {
     }
 
     pub(super) async fn load_wakeups(&self) -> Result<Vec<(String, i64, String)>> {
-        sqlx::query_as("SELECT session_id, fire_at_ms, prompt FROM scheduled_wakeups")
+        sql::query_as("SELECT session_id, fire_at_ms, prompt FROM scheduled_wakeups")
             .fetch_all(&self.pool)
             .await
             .context("SELECT SQLite scheduled_wakeups")
     }
 
     pub(super) async fn update_session_order(&self, order: &[String]) -> Result<()> {
-        let mut transaction = self
-            .pool
-            .begin()
+        let mut transaction = sql::begin(&self.pool)
             .await
             .context("begin SQLite session-order transaction")?;
         let timestamp = now_ms();
         for (index, id) in order.iter().enumerate() {
             let position = i64::try_from(index).unwrap_or(i64::MAX);
-            sqlx::query(
+            sql::query(
                 "UPDATE sessions SET position = ?1, updated_at_ms = ?2                  WHERE id = ?3 AND (position IS NULL OR position != ?1)",
             )
                 .bind(position)
@@ -5180,15 +5024,14 @@ impl SqliteStorage {
                 .await
                 .with_context(|| format!("UPDATE SQLite position for {id}"))?;
         }
-        transaction
-            .commit()
+        sql::commit(transaction)
             .await
             .context("commit SQLite session order")?;
         Ok(())
     }
 
     pub(super) async fn load_session_folders(&self) -> Result<Vec<SessionFolder>> {
-        let rows: Vec<SessionFolderRow> = sqlx::query_as(
+        let rows: Vec<SessionFolderRow> = sql::query_as(
             "SELECT id, owner_user_id, name, parent_id, project, position, defaults_json, trashed_at_ms \
              FROM session_folders ORDER BY position ASC, created_at_ms ASC, id ASC",
         )
@@ -5205,13 +5048,11 @@ impl SqliteStorage {
         owner_user_id: Option<&str>,
         folders: &[SessionFolder],
     ) -> Result<()> {
-        let mut transaction = self
-            .pool
-            .begin()
+        let mut transaction = sql::begin(&self.pool)
             .await
             .context("begin SQLite session-folders transaction")?;
         // Obtain SQLite's write reservation before reading the folder snapshot.
-        sqlx::query("UPDATE draft_document_owners SET revision=revision WHERE 0")
+        sql::query("UPDATE draft_document_owners SET revision=revision WHERE 0")
             .execute(&mut *transaction)
             .await?;
         super::workspace_documents::reparent_workspace_documents!(
@@ -5222,7 +5063,7 @@ impl SqliteStorage {
         let timestamp = now_ms();
         // `IS` compares NULL owners as equal, unlike `=`.
         let existing: std::collections::HashMap<String, String> =
-            sqlx::query_as::<_, (String, String)>(
+            sql::query_as::<_, (String, String)>(
                 "SELECT id, defaults_json FROM session_folders WHERE owner_user_id IS ?1",
             )
             .bind(owner_user_id)
@@ -5235,14 +5076,14 @@ impl SqliteStorage {
             .keys()
             .filter(|id| !folders.iter().any(|folder| &folder.id == *id))
         {
-            sqlx::query("DELETE FROM session_folders WHERE id = ?1")
+            sql::query("DELETE FROM session_folders WHERE id = ?1")
                 .bind(stale)
                 .execute(&mut *transaction)
                 .await
                 .with_context(|| format!("DELETE SQLite session_folder {stale}"))?;
         }
         for folder in folders {
-            sqlx::query(
+            sql::query(
                 "INSERT INTO session_folders \
                  (id, owner_user_id, name, parent_id, project, position, created_at_ms, updated_at_ms, defaults_json, trashed_at_ms) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9) \
@@ -5265,40 +5106,9 @@ impl SqliteStorage {
             .await
             .with_context(|| format!("UPSERT SQLite session_folder {}", folder.id))?;
         }
-        transaction
-            .commit()
+        sql::commit(transaction)
             .await
             .context("commit SQLite session folders")?;
-        Ok(())
-    }
-
-    pub(super) async fn set_sessions_trashed(
-        &self,
-        session_ids: &[String],
-        trashed_at_ms: Option<i64>,
-    ) -> Result<()> {
-        let mut transaction = self
-            .pool
-            .begin()
-            .await
-            .context("begin SQLite session-trash transaction")?;
-        let timestamp = now_ms();
-        let mut sorted: Vec<&str> = session_ids.iter().map(String::as_str).collect();
-        sorted.sort_unstable();
-        sorted.dedup();
-        for session_id in sorted {
-            sqlx::query("UPDATE sessions SET trashed_at_ms = ?1, updated_at_ms = ?2 WHERE id = ?3")
-                .bind(trashed_at_ms)
-                .bind(timestamp)
-                .bind(session_id)
-                .execute(&mut *transaction)
-                .await
-                .with_context(|| format!("UPDATE SQLite trashed_at_ms for {session_id}"))?;
-        }
-        transaction
-            .commit()
-            .await
-            .context("commit SQLite session trash")?;
         Ok(())
     }
 
@@ -5306,14 +5116,12 @@ impl SqliteStorage {
         &self,
         placements: &[(String, Option<String>)],
     ) -> Result<()> {
-        let mut transaction = self
-            .pool
-            .begin()
+        let mut transaction = sql::begin(&self.pool)
             .await
             .context("begin SQLite session-placement transaction")?;
         let timestamp = now_ms();
         for (session_id, folder_id) in placements {
-            sqlx::query("UPDATE sessions SET folder_id = ?1, updated_at_ms = ?2 WHERE id = ?3")
+            sql::query("UPDATE sessions SET folder_id = ?1, updated_at_ms = ?2 WHERE id = ?3")
                 .bind(folder_id.as_deref())
                 .bind(timestamp)
                 .bind(session_id)
@@ -5321,8 +5129,7 @@ impl SqliteStorage {
                 .await
                 .with_context(|| format!("UPDATE SQLite folder_id for {session_id}"))?;
         }
-        transaction
-            .commit()
+        sql::commit(transaction)
             .await
             .context("commit SQLite session placement")?;
         Ok(())
@@ -5330,9 +5137,9 @@ impl SqliteStorage {
 
     pub(super) async fn delete_session(&self, session_id: &str) -> Result<()> {
         let now = now_ms();
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = sql::begin_with(&self.pool, "BEGIN IMMEDIATE").await?;
         super::session_lineage::seal_lineage_on_delete_sqlite(&mut tx, session_id, now).await?;
-        sqlx::query(
+        sql::query(
             "UPDATE sessions SET deleted_at_ms = ?2 WHERE id = ?1 AND deleted_at_ms IS NULL",
         )
         .bind(session_id)
@@ -5340,12 +5147,12 @@ impl SqliteStorage {
         .execute(&mut *tx)
         .await
         .with_context(|| format!("soft-delete SQLite session {session_id}"))?;
-        tx.commit().await?;
+        sql::commit(tx).await?;
         Ok(())
     }
 
     pub(super) async fn unfinished_plugin_uninstalls(&self) -> Result<Vec<(String, String)>> {
-        sqlx::query_as(
+        sql::query_as(
             "SELECT DISTINCT machine_id, plugin_id FROM plugin_uninstall_operations \
              WHERE phase NOT IN ('completed', 'compensated', 'aborted')",
         )
@@ -5357,7 +5164,7 @@ impl SqliteStorage {
     pub(super) async fn deleted_session_generations(
         &self,
     ) -> Result<Vec<(String, String, String)>> {
-        sqlx::query_as(
+        sql::query_as(
             "SELECT DISTINCT machine_id, provider, provider_generation_digest FROM sessions \
              WHERE deleted_at_ms IS NOT NULL AND provider_generation_digest <> ''",
         )
@@ -5369,7 +5176,7 @@ impl SqliteStorage {
     /// Releases named accounts signed in under. A compatible later release uses
     /// them for verification, so the Catalog must keep their signed manifests.
     pub(super) async fn native_login_generation_digests(&self) -> Result<Vec<String>> {
-        sqlx::query_scalar(
+        sql::query_scalar(
             "SELECT DISTINCT json_extract(value, '$.native_completion.profile.generation_digest') \
              FROM provider_login_operations \
              WHERE json_extract(value, '$.native_completion.profile.generation_digest') IS NOT NULL",
@@ -5380,7 +5187,7 @@ impl SqliteStorage {
     }
 
     pub(super) async fn plugin_install_generation_digests(&self) -> Result<Vec<String>> {
-        sqlx::query_scalar(
+        sql::query_scalar(
             "SELECT DISTINCT json_extract(intent, '$.generation_digest') \
              FROM plugin_install_operations AS operation \
              WHERE json_extract(intent, '$.generation_digest') IS NOT NULL \
@@ -5409,20 +5216,20 @@ impl SqliteStorage {
         const STEP_PAGES: i64 = 2048;
         const MAX_STEPS: usize = 64;
         const KEEP_FREE_PAGES: i64 = 1024;
-        let mode: i64 = sqlx::query_scalar("PRAGMA auto_vacuum")
+        let mode: i64 = sql::query_scalar("PRAGMA auto_vacuum")
             .fetch_one(&self.pool)
             .await
             .context("read SQLite auto_vacuum mode")?;
         if mode != 2 {
             return Ok(0);
         }
-        let page_size: i64 = sqlx::query_scalar("PRAGMA page_size")
+        let page_size: i64 = sql::query_scalar("PRAGMA page_size")
             .fetch_one(&self.pool)
             .await
             .context("read SQLite page size")?;
         let mut reclaimed_pages = 0_i64;
         for _ in 0..MAX_STEPS {
-            let free: i64 = sqlx::query_scalar("PRAGMA freelist_count")
+            let free: i64 = sql::query_scalar("PRAGMA freelist_count")
                 .fetch_one(&self.pool)
                 .await
                 .context("read SQLite freelist")?;
@@ -5430,11 +5237,11 @@ impl SqliteStorage {
                 break;
             }
             let step = (free - KEEP_FREE_PAGES).min(STEP_PAGES);
-            sqlx::query(&format!("PRAGMA incremental_vacuum({step})"))
+            sql::query(&format!("PRAGMA incremental_vacuum({step})"))
                 .execute(&self.pool)
                 .await
                 .context("SQLite incremental vacuum")?;
-            let after: i64 = sqlx::query_scalar("PRAGMA freelist_count")
+            let after: i64 = sql::query_scalar("PRAGMA freelist_count")
                 .fetch_one(&self.pool)
                 .await
                 .context("read SQLite freelist")?;
@@ -5458,11 +5265,10 @@ impl SqliteStorage {
             .acquire()
             .await
             .context("acquire SQLite incident connection")?;
-        let mut transaction = (*connection)
-            .begin_with("BEGIN IMMEDIATE")
+        let mut transaction = sql::begin_with_conn(&mut *connection, "BEGIN IMMEDIATE")
             .await
             .context("begin SQLite incident transaction")?;
-        let existing = sqlx::query_scalar::<_, serde_json::Value>(
+        let existing = sql::query_scalar::<_, serde_json::Value>(
             "SELECT detail FROM runtime_incidents WHERE id = ?1",
         )
         .bind(id.as_ref())
@@ -5471,7 +5277,7 @@ impl SqliteStorage {
         .context("load existing SQLite incident detail")?;
         let detail = merge_jsonb_values(existing, detail);
         let timestamp = now_ms();
-        sqlx::query(
+        sql::query(
             "INSERT INTO runtime_incidents (id, occurred_at_ms, source, classification, severity, \
              state, summary, fingerprint, session_id, client_id, machine_id, trace_id, build, \
              evidence_start_ms, evidence_end_ms, detail) VALUES ( \
@@ -5502,8 +5308,7 @@ impl SqliteStorage {
         .execute(&mut *transaction)
         .await
         .context("UPSERT SQLite runtime incident")?;
-        transaction
-            .commit()
+        sql::commit(transaction)
             .await
             .context("commit SQLite runtime incident")?;
         Ok(())
@@ -5515,7 +5320,7 @@ impl SqliteStorage {
         recovered_at_ms: i64,
         outcome: &str,
     ) -> Result<u64> {
-        let result = sqlx::query(
+        let result = sql::query(
             "UPDATE runtime_incidents SET state = 'recovered', recovered_at_ms = ?2, \
              recovery_outcome = ?3, updated_at_ms = ?4 WHERE session_id = ?1 \
              AND source = 'controller' AND state = 'active'",
@@ -5531,7 +5336,7 @@ impl SqliteStorage {
     }
 
     pub(super) async fn runtime_incidents(&self, limit: i64) -> Result<Vec<RuntimeIncident>> {
-        sqlx::query_as(
+        sql::query_as(
             "SELECT id, occurred_at_ms, updated_at_ms, source, classification, severity, state, \
              summary, fingerprint, session_id, client_id, machine_id, trace_id, build, \
              evidence_start_ms, evidence_end_ms, detail, recovered_at_ms, recovery_outcome \
@@ -5544,11 +5349,11 @@ impl SqliteStorage {
     }
 
     pub(super) async fn storage_metrics(&self) -> Result<(i64, i64, i64)> {
-        let page_count: i64 = sqlx::query_scalar("PRAGMA page_count")
+        let page_count: i64 = sql::query_scalar("PRAGMA page_count")
             .fetch_one(&self.pool)
             .await
             .context("read SQLite page count")?;
-        let page_size: i64 = sqlx::query_scalar("PRAGMA page_size")
+        let page_size: i64 = sql::query_scalar("PRAGMA page_size")
             .fetch_one(&self.pool)
             .await
             .context("read SQLite page size")?;
@@ -5563,7 +5368,7 @@ impl SqliteStorage {
                     .saturating_add(i64::try_from(metadata.len()).unwrap_or(i64::MAX));
             }
         }
-        let (events, deleted): (i64, i64) = sqlx::query_as(
+        let (events, deleted): (i64, i64) = sql::query_as(
             "SELECT (SELECT count(*) FROM events), \
              (SELECT count(*) FROM sessions WHERE deleted_at_ms IS NOT NULL)",
         )
@@ -5580,7 +5385,7 @@ impl SqliteStorage {
         &self,
         filter: &DiagnosticLogFilter,
     ) -> Result<Vec<DiagnosticLogSummary>> {
-        let incidents: Vec<RuntimeIncidentWithProvider> = sqlx::query_as(
+        let incidents: Vec<RuntimeIncidentWithProvider> = sql::query_as(
             "SELECT incident.id, incident.occurred_at_ms, incident.updated_at_ms, \
              incident.source, incident.classification, incident.severity, incident.state, \
              incident.summary, incident.fingerprint, incident.session_id, incident.client_id, \
@@ -5777,7 +5582,7 @@ impl SqliteStorage {
         id: &str,
     ) -> Result<Option<DiagnosticLogDetail>> {
         if let Some(incident_id) = id.strip_prefix("runtime:") {
-            let incident: Option<RuntimeIncident> = sqlx::query_as(
+            let incident: Option<RuntimeIncident> = sql::query_as(
                 "SELECT id, occurred_at_ms, updated_at_ms, source, classification, severity, \
                  state, summary, fingerprint, session_id, client_id, machine_id, trace_id, build, \
                  evidence_start_ms, evidence_end_ms, detail, recovered_at_ms, recovery_outcome \
@@ -5793,7 +5598,7 @@ impl SqliteStorage {
             let Ok(action_id) = action_id.parse::<i64>() else {
                 return Ok(None);
             };
-            let row = sqlx::query_as::<
+            let row = sql::query_as::<
                 _,
                 (
                     String,
@@ -5862,7 +5667,7 @@ impl SqliteStorage {
             "SELECT {PROVIDER_USAGE_COLUMNS} FROM provider_usage_events \
              WHERE machine_id = ?1 AND producer_id = ?2 AND sequence = ?3"
         );
-        let record: Option<ProviderUsageRecord> = sqlx::query_as(&query)
+        let record: Option<ProviderUsageRecord> = sql::query_as(&query)
             .bind(machine_id)
             .bind(producer_id)
             .bind(sequence)
@@ -5884,7 +5689,7 @@ impl SqliteStorage {
              AND (occurred_at_ms < ?6 OR (occurred_at_ms = ?6 AND sequence < ?7)) \
              ORDER BY occurred_at_ms DESC, sequence DESC LIMIT 1"
         );
-        let previous: Option<ProviderUsageRecord> = sqlx::query_as(&previous_query)
+        let previous: Option<ProviderUsageRecord> = sql::query_as(&previous_query)
             .bind(machine_id)
             .bind(producer_id)
             .bind(&record.account_fingerprint)
@@ -5896,7 +5701,7 @@ impl SqliteStorage {
             .await
             .context("load previous SQLite provider diagnostic event")?;
         let intervening_provider_errors = if let Some(previous) = &previous {
-            sqlx::query_scalar::<_, i64>(
+            sql::query_scalar::<_, i64>(
                 "SELECT count(*) FROM provider_usage_events WHERE machine_id = ?1 \
                  AND producer_id = ?2 AND account_fingerprint = ?3 AND agent = ?4 \
                  AND session_fingerprint IS ?5 AND request_purpose = 'interactive' \
@@ -5944,12 +5749,11 @@ impl SqliteStorage {
             .acquire()
             .await
             .context("acquire SQLite provider usage connection")?;
-        let mut transaction = (*connection)
-            .begin_with("BEGIN IMMEDIATE")
+        let mut transaction = sql::begin_with_conn(&mut *connection, "BEGIN IMMEDIATE")
             .await
             .context("begin SQLite provider usage batch")?;
         if let Some(epoch) = connection_epoch {
-            let current: bool = sqlx::query_scalar(
+            let current: bool = sql::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM machines WHERE id = ?1 AND connection_epoch = ?2 AND revoked_at_ms IS NULL)",
             ).bind(machine_id).bind(epoch).fetch_one(&mut *transaction).await.context("check SQLite provider usage epoch")?;
             if !current {
@@ -5965,7 +5769,7 @@ impl SqliteStorage {
             .iter()
             .max_by_key(|event| event.occurred_at_ms)
             .context("empty provider usage batch")?;
-        sqlx::query(
+        sql::query(
             "INSERT INTO provider_usage_producers (machine_id, producer_id, provider, \
              account_fingerprint, agent, last_sequence, last_occurred_at_ms, last_received_at_ms) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
@@ -5987,8 +5791,7 @@ impl SqliteStorage {
         .execute(&mut *transaction)
         .await
         .context("upsert SQLite provider usage producer")?;
-        transaction
-            .commit()
+        sql::commit(transaction)
             .await
             .context("commit SQLite provider usage batch")?;
         Ok(Some(last))
@@ -6152,7 +5955,7 @@ impl SqliteStorage {
 
     pub(super) async fn purge_provider_usage(&self, retention_days: i32) -> Result<u64> {
         let cutoff = now_ms().saturating_sub(i64::from(retention_days) * 86_400_000);
-        let result = sqlx::query("DELETE FROM provider_usage_events WHERE received_at_ms < ?1")
+        let result = sql::query("DELETE FROM provider_usage_events WHERE received_at_ms < ?1")
             .bind(cutoff)
             .execute(&self.pool)
             .await
@@ -6177,12 +5980,12 @@ mod baseline_compatibility_tests {
             .unwrap();
         storage.migrate().await.unwrap();
 
-        sqlx::query("DELETE FROM _sqlx_migrations WHERE version = ?1")
+        sql::query("DELETE FROM _sqlx_migrations WHERE version = ?1")
             .bind(crate::migration_compat::SQLITE_BASELINE_VERSION)
             .execute(&storage.pool)
             .await
             .unwrap();
-        let machines_before: i64 = sqlx::query_scalar("SELECT count(*) FROM machines")
+        let machines_before: i64 = sql::query_scalar("SELECT count(*) FROM machines")
             .fetch_one(&storage.pool)
             .await
             .unwrap();
@@ -6190,7 +5993,7 @@ mod baseline_compatibility_tests {
         storage.migrate().await.unwrap();
 
         let versions: Vec<i64> =
-            sqlx::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY version")
+            sql::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY version")
                 .fetch_all(&storage.pool)
                 .await
                 .unwrap();
@@ -6198,7 +6001,7 @@ mod baseline_compatibility_tests {
             .chain(SQLITE_MIGRATIONS.iter().map(|migration| migration.version))
             .collect::<Vec<_>>();
         assert_eq!(versions, expected_versions);
-        let machines_after: i64 = sqlx::query_scalar("SELECT count(*) FROM machines")
+        let machines_after: i64 = sql::query_scalar("SELECT count(*) FROM machines")
             .fetch_one(&storage.pool)
             .await
             .unwrap();

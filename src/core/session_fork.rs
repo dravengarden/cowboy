@@ -356,21 +356,6 @@ impl Hub {
         }
     }
 
-    /// Mark `session_id` as a fork of `source` (or restore that mark).
-    pub fn set_forked_from(&self, session_id: &str, source: Option<String>) {
-        {
-            let mut sessions = self.inner.sessions.lock();
-            let Some(s) = sessions.get_mut(session_id) else {
-                return;
-            };
-            if s.meta.forked_from == source {
-                return;
-            }
-            s.meta.forked_from = source;
-        }
-        self.broadcast_session(session_id);
-    }
-
     /// Project persisted fork marks after settings and sessions load.
     pub fn restore_forks(&self) {
         for meta in self.session_list() {

@@ -1,4 +1,5 @@
 use super::*;
+use crate::store::observed_sql as sql;
 
 mod account_controls;
 mod account_reset_schedules;
@@ -6,6 +7,7 @@ mod clear_agent_session;
 mod prompt_dispatches;
 mod rollover_observation;
 mod test_support;
+mod trash_cascade;
 mod widget_clears;
 
 pub(super) use super::fixtures::session;
@@ -259,7 +261,7 @@ async fn sqlite_update_session_order_preserves_updated_at_ms_for_unchanged_posit
         };
         let pool = db.pool.clone();
         async move {
-            sqlx::query_as::<_, (String, i64)>("SELECT id, updated_at_ms FROM sessions")
+            sql::query_as::<_, (String, i64)>("SELECT id, updated_at_ms FROM sessions")
                 .fetch_all(&pool)
                 .await
                 .unwrap()
@@ -1840,7 +1842,7 @@ async fn run_storage_contract(store: &Store, session_id: &str) -> Result<()> {
     future["future_directory"] = serde_json::json!({"path":"/next/checkout"});
     macro_rules! inject_future {
         ($db:expr) => {
-            sqlx::query("UPDATE session_folders SET defaults_json=$1 WHERE id='f-root'")
+            sql::query("UPDATE session_folders SET defaults_json=$1 WHERE id='f-root'")
                 .bind(future.to_string())
                 .execute(&$db.pool)
                 .await?;
@@ -1864,7 +1866,7 @@ async fn run_storage_contract(store: &Store, session_id: &str) -> Result<()> {
     store.replace_session_folders(None, &older).await?;
     macro_rules! read_future {
         ($db:expr) => {
-            sqlx::query_scalar::<_, String>(
+            sql::query_scalar::<_, String>(
                 "SELECT defaults_json FROM session_folders WHERE id='f-root'",
             )
             .fetch_one(&$db.pool)
@@ -2777,19 +2779,19 @@ async fn postgres_complete_legacy_ledger_is_marked_without_reapplying_schema() {
     // Compare the complete current ledger, including post-baseline
     // migrations and their checksums, instead of freezing a version count.
     let ledger_before: Vec<(i64, Vec<u8>, bool)> =
-        sqlx::query_as("SELECT version, checksum, success FROM _sqlx_migrations ORDER BY version")
+        sql::query_as("SELECT version, checksum, success FROM _sqlx_migrations ORDER BY version")
             .fetch_all(&storage.pool)
             .await
             .unwrap();
     assert!(ledger_before.iter().any(|(version, _, success)| {
         *version == crate::migration_compat::POSTGRES_BASELINE_VERSION && *success
     }));
-    sqlx::query("DELETE FROM _sqlx_migrations WHERE version = $1")
+    sql::query("DELETE FROM _sqlx_migrations WHERE version = $1")
         .bind(crate::migration_compat::POSTGRES_BASELINE_VERSION)
         .execute(&storage.pool)
         .await
         .unwrap();
-    let machines_before: i64 = sqlx::query_scalar("SELECT count(*) FROM machines")
+    let machines_before: i64 = sql::query_scalar("SELECT count(*) FROM machines")
         .fetch_one(&storage.pool)
         .await
         .unwrap();
@@ -2797,12 +2799,12 @@ async fn postgres_complete_legacy_ledger_is_marked_without_reapplying_schema() {
     store.migrate().await.unwrap();
 
     let ledger_after: Vec<(i64, Vec<u8>, bool)> =
-        sqlx::query_as("SELECT version, checksum, success FROM _sqlx_migrations ORDER BY version")
+        sql::query_as("SELECT version, checksum, success FROM _sqlx_migrations ORDER BY version")
             .fetch_all(&storage.pool)
             .await
             .unwrap();
     assert_eq!(ledger_after, ledger_before);
-    let machines_after: i64 = sqlx::query_scalar("SELECT count(*) FROM machines")
+    let machines_after: i64 = sql::query_scalar("SELECT count(*) FROM machines")
         .fetch_one(&storage.pool)
         .await
         .unwrap();

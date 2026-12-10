@@ -1,6 +1,7 @@
 //! Task queue, `TurnEnd` settlement, member/swarm lifecycle transitions, stall
 //! watermark, and reconciler inspection queries (PostgreSQL + SQLite parity).
 
+use crate::store::observed_sql as sql;
 use anyhow::Result;
 
 use super::queries::{
@@ -44,7 +45,7 @@ macro_rules! swarm_lifecycle_impl {
                 reply_preview: Option<&str>,
                 now_ms: i64,
             ) -> Result<Option<(SwarmMemberRecord, Option<SwarmMessageRecord>)>> {
-                let pre_swarm_id: Option<String> = sqlx::query_scalar(
+                let pre_swarm_id: Option<String> = sql::query_scalar(
                     "SELECT swarm_id FROM swarm_members WHERE member_id = $1",
                 )
                 .bind(member_id)
@@ -53,13 +54,13 @@ macro_rules! swarm_lifecycle_impl {
                 let Some(swarm_id) = pre_swarm_id else {
                     return Ok(None);
                 };
-                let mut tx = self.pool.begin_with($begin).await?;
+                let mut tx = sql::begin_with(&self.pool, $begin).await?;
                 // Global lock order: lock swarms row BEFORE swarm_members.
                 let sw_lock = format!(
                     "SELECT swarm_id FROM swarms WHERE swarm_id = $1{}",
                     $for_update
                 );
-                let _: Option<String> = sqlx::query_scalar(&sw_lock)
+                let _: Option<String> = sql::query_scalar(&sw_lock)
                     .bind(&swarm_id)
                     .fetch_optional(&mut *tx)
                     .await?;
@@ -67,19 +68,19 @@ macro_rules! swarm_lifecycle_impl {
                     "SELECT {MEMBER_COLS} FROM swarm_members WHERE member_id = $1{}",
                     $for_update
                 );
-                let Some(row) = sqlx::query_as::<_, MemberRow>(&sel)
+                let Some(row) = sql::query_as::<_, MemberRow>(&sel)
                     .bind(member_id)
                     .fetch_optional(&mut *tx)
                     .await?
                 else {
-                    tx.rollback().await?;
+                    sql::rollback(tx).await?;
                     return Ok(None);
                 };
                 let member = row.decode()?;
                 if member.state != SwarmMemberState::Working
                     || member.active_turn_seq != expected_turn_seq
                 {
-                    tx.rollback().await?;
+                    sql::rollback(tx).await?;
                     return Ok(None);
                 }
                 let upd = format!(
@@ -89,7 +90,7 @@ macro_rules! swarm_lifecycle_impl {
                      RETURNING {MEMBER_COLS}",
                     $max_fn
                 );
-                let settled = sqlx::query_as::<_, MemberRow>(&upd)
+                let settled = sql::query_as::<_, MemberRow>(&upd)
                     .bind(member_id)
                     .bind(expected_turn_seq)
                     .bind(now_ms)
@@ -103,7 +104,7 @@ macro_rules! swarm_lifecycle_impl {
                     let target_pid = if settled.spawned_by_id == COORDINATOR_PARTICIPANT_ID {
                         COORDINATOR_PARTICIPANT_ID.to_owned()
                     } else {
-                        let spawner_active: Option<i32> = sqlx::query_scalar(
+                        let spawner_active: Option<i32> = sql::query_scalar(
                             "SELECT 1 FROM swarm_members \
                              WHERE swarm_id = $1 AND member_id = $2 \
                                AND state NOT IN ('stopping', 'failed', 'killed')",
@@ -153,7 +154,7 @@ macro_rules! swarm_lifecycle_impl {
                     .await?;
                     silent_msg = Some(msg);
                 }
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok(Some((settled, silent_msg)))
             }
 
@@ -168,7 +169,7 @@ macro_rules! swarm_lifecycle_impl {
                      WHERE member_id = $1 AND state = 'working'",
                     $max_fn
                 );
-                let res = sqlx::query(&sql)
+                let res = sql::query(&sql)
                     .bind(member_id)
                     .bind(now_ms)
                     .execute(&self.pool)
@@ -189,7 +190,7 @@ macro_rules! swarm_lifecycle_impl {
                      RETURNING {SWARM_COLS}",
                     $max_fn
                 );
-                let row = sqlx::query_as::<_, SwarmRow>(&sql)
+                let row = sql::query_as::<_, SwarmRow>(&sql)
                     .bind(coordinator_session_id)
                     .bind(fenced)
                     .bind(now_ms)
@@ -213,7 +214,7 @@ macro_rules! swarm_lifecycle_impl {
                      RETURNING {MEMBER_COLS}",
                     $max_fn
                 );
-                let row = sqlx::query_as::<_, MemberRow>(&sql)
+                let row = sql::query_as::<_, MemberRow>(&sql)
                     .bind(swarm_id)
                     .bind(member_id)
                     .bind(held)
@@ -237,7 +238,7 @@ macro_rules! swarm_lifecycle_impl {
                      RETURNING {SWARM_COLS}",
                     $max_fn
                 );
-                let row = sqlx::query_as::<_, SwarmRow>(&sql)
+                let row = sql::query_as::<_, SwarmRow>(&sql)
                     .bind(swarm_id)
                     .bind(&safe)
                     .bind(now_ms)
@@ -254,7 +255,7 @@ macro_rules! swarm_lifecycle_impl {
                 now_ms: i64,
             ) -> Result<Option<SwarmRecord>> {
                 let safe_plan = sanitize_store_text(plan_json, PLAN_JSON_MAX_BYTES);
-                let mut tx = self.pool.begin_with($begin).await?;
+                let mut tx = sql::begin_with(&self.pool, $begin).await?;
                 let sql = format!(
                     "UPDATE swarms \
                      SET plan_json = $2, last_activity_at_ms = {}(last_activity_at_ms, $3), \
@@ -263,14 +264,14 @@ macro_rules! swarm_lifecycle_impl {
                      RETURNING {SWARM_COLS}",
                     $max_fn, $max_fn
                 );
-                let Some(sw_row) = sqlx::query_as::<_, SwarmRow>(&sql)
+                let Some(sw_row) = sql::query_as::<_, SwarmRow>(&sql)
                     .bind(swarm_id)
                     .bind(&safe_plan)
                     .bind(now_ms)
                     .fetch_optional(&mut *tx)
                     .await?
                 else {
-                    tx.rollback().await?;
+                    sql::rollback(tx).await?;
                     return Ok(None);
                 };
                 for (task_id, channel, title, body) in tasks_to_upsert {
@@ -286,7 +287,7 @@ macro_rules! swarm_lifecycle_impl {
                          WHERE swarm_tasks.status = 'pending'",
                         $max_fn
                     );
-                    sqlx::query(&up)
+                    sql::query(&up)
                         .bind(swarm_id)
                         .bind(task_id)
                         .bind(channel)
@@ -296,7 +297,7 @@ macro_rules! swarm_lifecycle_impl {
                         .execute(&mut *tx)
                         .await?;
                 }
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok(Some(sw_row.decode()?))
             }
 
@@ -326,7 +327,7 @@ macro_rules! swarm_lifecycle_impl {
                         $max_fn
                     )
                 };
-                let row = sqlx::query_as::<_, MemberRow>(&sql)
+                let row = sql::query_as::<_, MemberRow>(&sql)
                     .bind(swarm_id)
                     .bind(member_id)
                     .bind(model)
@@ -357,7 +358,7 @@ macro_rules! swarm_lifecycle_impl {
                      WHERE caller_session_id = $1 AND operation_id = $2{}",
                     $for_update
                 );
-                let row: Option<OpRow> = sqlx::query_as(&sql)
+                let row: Option<OpRow> = sql::query_as(&sql)
                     .bind(caller_session_id)
                     .bind(operation_id)
                     .fetch_optional(&mut **tx)
@@ -390,7 +391,7 @@ macro_rules! swarm_lifecycle_impl {
                 result_json: &str,
                 now_ms: i64,
             ) -> Result<()> {
-                sqlx::query(
+                sql::query(
                     "INSERT INTO swarm_operations \
                      (caller_session_id, operation_id, action, args_hash, resolved_target_id, result_json, created_at_ms) \
                      VALUES ($1, $2, $3, $4, $5, $6, $7)",
@@ -424,21 +425,21 @@ macro_rules! swarm_lifecycle_impl {
                 {
                     return Ok(ClaimSwarmTaskOutcome::NoTask);
                 }
-                let mut tx = self.pool.begin_with($begin).await?;
+                let mut tx = sql::begin_with(&self.pool, $begin).await?;
                 let sw_sql = format!(
                     "SELECT {SWARM_COLS} FROM swarms WHERE swarm_id = $1{}",
                     $for_update
                 );
-                let Some(sw_row) = sqlx::query_as::<_, SwarmRow>(&sw_sql)
+                let Some(sw_row) = sql::query_as::<_, SwarmRow>(&sw_sql)
                     .bind(swarm_id)
                     .fetch_optional(&mut *tx)
                     .await?
                 else {
-                    tx.rollback().await?;
+                    sql::rollback(tx).await?;
                     return Ok(ClaimSwarmTaskOutcome::NoTask);
                 };
                 if sw_row.decode()?.state != SwarmState::Active {
-                    tx.rollback().await?;
+                    sql::rollback(tx).await?;
                     return Ok(ClaimSwarmTaskOutcome::NoTask);
                 }
                 if let Some((caller_sid, op_id, args_hash)) = op {
@@ -452,7 +453,7 @@ macro_rules! swarm_lifecycle_impl {
                     .await?
                     {
                         SwarmOperationLookup::Conflict => {
-                            tx.rollback().await?;
+                            sql::rollback(tx).await?;
                             return Ok(ClaimSwarmTaskOutcome::Conflict);
                         }
                         SwarmOperationLookup::Found(rec) => {
@@ -460,7 +461,7 @@ macro_rules! swarm_lifecycle_impl {
                                 .unwrap_or_else(|_| serde_json::json!({}));
                             let task: Option<SwarmTaskRecord> =
                                 serde_json::from_value(val["task"].clone()).ok().flatten();
-                            tx.commit().await?;
+                            sql::commit(tx).await?;
                             return Ok(ClaimSwarmTaskOutcome::Replayed(task));
                         }
                         SwarmOperationLookup::Missing => {}
@@ -472,18 +473,18 @@ macro_rules! swarm_lifecycle_impl {
                          WHERE swarm_id = $1 AND member_id = $2{}",
                         $for_update
                     );
-                    let Some(m_row) = sqlx::query_as::<_, MemberRow>(&m_sql)
+                    let Some(m_row) = sql::query_as::<_, MemberRow>(&m_sql)
                         .bind(swarm_id)
                         .bind(member_id)
                         .fetch_optional(&mut *tx)
                         .await?
                     else {
-                        tx.rollback().await?;
+                        sql::rollback(tx).await?;
                         return Ok(ClaimSwarmTaskOutcome::NoTask);
                     };
                     let member = m_row.decode()?;
                     if member.state.is_terminal_or_stopping() || member.held {
-                        tx.rollback().await?;
+                        sql::rollback(tx).await?;
                         return Ok(ClaimSwarmTaskOutcome::NoTask);
                     }
                 }
@@ -503,8 +504,7 @@ macro_rules! swarm_lifecycle_impl {
                 }
                 qb.push(" ORDER BY created_at_ms ASC, task_id ASC LIMIT 1")
                     .push($skip_locked);
-                let next_task_id: Option<String> = qb
-                    .build_query_scalar::<String>()
+                let next_task_id: Option<String> = sql::wrap(qb.build_query_scalar::<String>())
                     .fetch_optional(&mut *tx)
                     .await?;
                 let claimed = if let Some(task_id) = next_task_id {
@@ -516,7 +516,7 @@ macro_rules! swarm_lifecycle_impl {
                          RETURNING {TASK_COLS}",
                         $max_fn
                     );
-                    sqlx::query_as::<_, TaskRow>(&upd)
+                    sql::query_as::<_, TaskRow>(&upd)
                         .bind(swarm_id)
                         .bind(&task_id)
                         .bind(member_id)
@@ -545,7 +545,7 @@ macro_rules! swarm_lifecycle_impl {
                     )
                     .await?;
                 }
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok(match claimed {
                     Some(task) => ClaimSwarmTaskOutcome::Claimed(task),
                     None => ClaimSwarmTaskOutcome::NoTask,
@@ -563,22 +563,22 @@ macro_rules! swarm_lifecycle_impl {
                 op: Option<(&str, &str, &str)>,
                 now_ms: i64,
             ) -> Result<CompleteSwarmTaskOutcome> {
-                let mut tx = self.pool.begin_with($begin).await?;
+                let mut tx = sql::begin_with(&self.pool, $begin).await?;
                 // Global lock order: lock swarms row BEFORE swarm_tasks.
                 let sw_sql = format!(
                     "SELECT {SWARM_COLS} FROM swarms WHERE swarm_id = $1{}",
                     $for_update
                 );
-                let Some(sw_row) = sqlx::query_as::<_, SwarmRow>(&sw_sql)
+                let Some(sw_row) = sql::query_as::<_, SwarmRow>(&sw_sql)
                     .bind(swarm_id)
                     .fetch_optional(&mut *tx)
                     .await?
                 else {
-                    tx.rollback().await?;
+                    sql::rollback(tx).await?;
                     return Ok(CompleteSwarmTaskOutcome::NotCompletable);
                 };
                 if sw_row.decode()?.state != SwarmState::Active {
-                    tx.rollback().await?;
+                    sql::rollback(tx).await?;
                     return Ok(CompleteSwarmTaskOutcome::NotCompletable);
                 }
                 if let Some((caller_sid, op_id, args_hash)) = op {
@@ -592,7 +592,7 @@ macro_rules! swarm_lifecycle_impl {
                     .await?
                     {
                         SwarmOperationLookup::Conflict => {
-                            tx.rollback().await?;
+                            sql::rollback(tx).await?;
                             return Ok(CompleteSwarmTaskOutcome::Conflict);
                         }
                         SwarmOperationLookup::Found(rec) => {
@@ -604,10 +604,10 @@ macro_rules! swarm_lifecycle_impl {
                                     val["message"].clone(),
                                 ),
                             ) {
-                                tx.commit().await?;
+                                sql::commit(tx).await?;
                                 return Ok(CompleteSwarmTaskOutcome::Replayed { task, message });
                             }
-                            tx.rollback().await?;
+                            sql::rollback(tx).await?;
                             return Ok(CompleteSwarmTaskOutcome::NotCompletable);
                         }
                         SwarmOperationLookup::Missing => {}
@@ -625,7 +625,7 @@ macro_rules! swarm_lifecycle_impl {
                      RETURNING {TASK_COLS}",
                     $max_fn
                 );
-                let Some(row) = sqlx::query_as::<_, TaskRow>(&sql)
+                let Some(row) = sql::query_as::<_, TaskRow>(&sql)
                     .bind(swarm_id)
                     .bind(task_id)
                     .bind(is_coord)
@@ -635,7 +635,7 @@ macro_rules! swarm_lifecycle_impl {
                     .fetch_optional(&mut *tx)
                     .await?
                 else {
-                    tx.rollback().await?;
+                    sql::rollback(tx).await?;
                     return Ok(CompleteSwarmTaskOutcome::NotCompletable);
                 };
                 let task = row.decode()?;
@@ -670,7 +670,7 @@ macro_rules! swarm_lifecycle_impl {
                     )
                     .await?;
                 }
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok(CompleteSwarmTaskOutcome::Completed { task, message })
             }
 
@@ -683,12 +683,12 @@ macro_rules! swarm_lifecycle_impl {
                 error: Option<&str>,
                 now_ms: i64,
             ) -> Result<Option<SwarmMemberRecord>> {
-                let mut tx = self.pool.begin_with($begin).await?;
+                let mut tx = sql::begin_with(&self.pool, $begin).await?;
                 let sw_lock = format!(
                     "SELECT swarm_id FROM swarms WHERE swarm_id = $1{}",
                     $for_update
                 );
-                let _: Option<String> = sqlx::query_scalar(&sw_lock)
+                let _: Option<String> = sql::query_scalar(&sw_lock)
                     .bind(swarm_id)
                     .fetch_optional(&mut *tx)
                     .await?;
@@ -702,7 +702,7 @@ macro_rules! swarm_lifecycle_impl {
                      RETURNING {MEMBER_COLS}",
                     $max_fn
                 );
-                let Some(row) = sqlx::query_as::<_, MemberRow>(&sql)
+                let Some(row) = sql::query_as::<_, MemberRow>(&sql)
                     .bind(swarm_id)
                     .bind(member_id)
                     .bind(safe_err.as_deref())
@@ -710,13 +710,13 @@ macro_rules! swarm_lifecycle_impl {
                     .fetch_optional(&mut *tx)
                     .await?
                 else {
-                    tx.rollback().await?;
+                    sql::rollback(tx).await?;
                     return Ok(None);
                 };
                 let member = row.decode()?;
                 Self::requeue_claimed_tasks_tx(&mut tx, swarm_id, member_id, &member.name, now_ms)
                     .await?;
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok(Some(member))
             }
 
@@ -725,7 +725,7 @@ macro_rules! swarm_lifecycle_impl {
                 member_id: &str,
                 now_ms: i64,
             ) -> Result<Option<SwarmMemberRecord>> {
-                let pre_swarm_id: Option<String> = sqlx::query_scalar(
+                let pre_swarm_id: Option<String> = sql::query_scalar(
                     "SELECT swarm_id FROM swarm_members WHERE member_id = $1",
                 )
                 .bind(member_id)
@@ -734,12 +734,12 @@ macro_rules! swarm_lifecycle_impl {
                 let Some(swarm_id) = pre_swarm_id else {
                     return Ok(None);
                 };
-                let mut tx = self.pool.begin_with($begin).await?;
+                let mut tx = sql::begin_with(&self.pool, $begin).await?;
                 let sw_lock = format!(
                     "SELECT swarm_id FROM swarms WHERE swarm_id = $1{}",
                     $for_update
                 );
-                let _: Option<String> = sqlx::query_scalar(&sw_lock)
+                let _: Option<String> = sql::query_scalar(&sw_lock)
                     .bind(&swarm_id)
                     .fetch_optional(&mut *tx)
                     .await?;
@@ -752,13 +752,13 @@ macro_rules! swarm_lifecycle_impl {
                      RETURNING {MEMBER_COLS}",
                     $max_fn
                 );
-                let Some(row) = sqlx::query_as::<_, MemberRow>(&sql)
+                let Some(row) = sql::query_as::<_, MemberRow>(&sql)
                     .bind(member_id)
                     .bind(now_ms)
                     .fetch_optional(&mut *tx)
                     .await?
                 else {
-                    tx.rollback().await?;
+                    sql::rollback(tx).await?;
                     return Ok(None);
                 };
                 let member = row.decode()?;
@@ -770,7 +770,7 @@ macro_rules! swarm_lifecycle_impl {
                     now_ms,
                 )
                 .await?;
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok(Some(member))
             }
 
@@ -780,7 +780,7 @@ macro_rules! swarm_lifecycle_impl {
                 error: &str,
                 now_ms: i64,
             ) -> Result<Option<SwarmMemberRecord>> {
-                let pre_swarm_id: Option<String> = sqlx::query_scalar(
+                let pre_swarm_id: Option<String> = sql::query_scalar(
                     "SELECT swarm_id FROM swarm_members WHERE member_id = $1",
                 )
                 .bind(member_id)
@@ -789,12 +789,12 @@ macro_rules! swarm_lifecycle_impl {
                 let Some(swarm_id) = pre_swarm_id else {
                     return Ok(None);
                 };
-                let mut tx = self.pool.begin_with($begin).await?;
+                let mut tx = sql::begin_with(&self.pool, $begin).await?;
                 let sw_lock = format!(
                     "SELECT swarm_id FROM swarms WHERE swarm_id = $1{}",
                     $for_update
                 );
-                let _: Option<String> = sqlx::query_scalar(&sw_lock)
+                let _: Option<String> = sql::query_scalar(&sw_lock)
                     .bind(&swarm_id)
                     .fetch_optional(&mut *tx)
                     .await?;
@@ -808,14 +808,14 @@ macro_rules! swarm_lifecycle_impl {
                      RETURNING {MEMBER_COLS}",
                     $max_fn
                 );
-                let Some(row) = sqlx::query_as::<_, MemberRow>(&sql)
+                let Some(row) = sql::query_as::<_, MemberRow>(&sql)
                     .bind(member_id)
                     .bind(&safe_err)
                     .bind(now_ms)
                     .fetch_optional(&mut *tx)
                     .await?
                 else {
-                    tx.rollback().await?;
+                    sql::rollback(tx).await?;
                     return Ok(None);
                 };
                 let member = row.decode()?;
@@ -827,7 +827,7 @@ macro_rules! swarm_lifecycle_impl {
                     now_ms,
                 )
                 .await?;
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok(Some(member))
             }
 
@@ -836,7 +836,7 @@ macro_rules! swarm_lifecycle_impl {
                 swarm_id: &str,
                 now_ms: i64,
             ) -> Result<Option<SwarmRecord>> {
-                let mut tx = self.pool.begin_with($begin).await?;
+                let mut tx = sql::begin_with(&self.pool, $begin).await?;
                 let sw_sql = format!(
                     "UPDATE swarms \
                      SET state = 'closing', updated_at_ms = {}(updated_at_ms + 1, $2) \
@@ -844,13 +844,13 @@ macro_rules! swarm_lifecycle_impl {
                      RETURNING {SWARM_COLS}",
                     $max_fn
                 );
-                let Some(sw_row) = sqlx::query_as::<_, SwarmRow>(&sw_sql)
+                let Some(sw_row) = sql::query_as::<_, SwarmRow>(&sw_sql)
                     .bind(swarm_id)
                     .bind(now_ms)
                     .fetch_optional(&mut *tx)
                     .await?
                 else {
-                    tx.rollback().await?;
+                    sql::rollback(tx).await?;
                     return Ok(None);
                 };
                 let m_sql = format!(
@@ -860,7 +860,7 @@ macro_rules! swarm_lifecycle_impl {
                        AND NOT (state IN ('killed', 'failed') AND cleanup_state = 'confirmed')",
                     $max_fn
                 );
-                sqlx::query(&m_sql)
+                sql::query(&m_sql)
                     .bind(swarm_id)
                     .bind(now_ms)
                     .execute(&mut *tx)
@@ -872,7 +872,7 @@ macro_rules! swarm_lifecycle_impl {
                      WHERE swarm_id = $1 AND state = 'enqueued' AND dispatch_started_at_ms IS NULL",
                     $max_fn
                 );
-                sqlx::query(&n_sql)
+                sql::query(&n_sql)
                     .bind(swarm_id)
                     .bind(now_ms)
                     .execute(&mut *tx)
@@ -883,12 +883,12 @@ macro_rules! swarm_lifecycle_impl {
                      WHERE swarm_id = $1 AND status IN ('pending', 'in_progress')",
                     $max_fn
                 );
-                sqlx::query(&t_sql)
+                sql::query(&t_sql)
                     .bind(swarm_id)
                     .bind(now_ms)
                     .execute(&mut *tx)
                     .await?;
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok(Some(sw_row.decode()?))
             }
 
@@ -897,7 +897,7 @@ macro_rules! swarm_lifecycle_impl {
                 coordinator_session_id: &str,
                 now_ms: i64,
             ) -> Result<Option<SwarmRecord>> {
-                let active: Option<String> = sqlx::query_scalar(
+                let active: Option<String> = sql::query_scalar(
                     "SELECT swarm_id FROM swarms \
                      WHERE coordinator_session_id = $1 AND state <> 'closed'",
                 )
@@ -929,7 +929,7 @@ macro_rules! swarm_lifecycle_impl {
                        )",
                     $max_fn
                 );
-                let res = sqlx::query(&sql)
+                let res = sql::query(&sql)
                     .bind(swarm_id)
                     .bind(now_ms)
                     .execute(&self.pool)
@@ -946,7 +946,7 @@ macro_rules! swarm_lifecycle_impl {
                 body: &str,
                 now_ms: i64,
             ) -> Result<Option<SwarmMessageRecord>> {
-                let mut tx = self.pool.begin_with($begin).await?;
+                let mut tx = sql::begin_with(&self.pool, $begin).await?;
                 let upd = format!(
                     "UPDATE swarms \
                      SET last_stall_notified_seq = $2, \
@@ -960,14 +960,14 @@ macro_rules! swarm_lifecycle_impl {
                        )",
                     $max_fn
                 );
-                let res = sqlx::query(&upd)
+                let res = sql::query(&upd)
                     .bind(swarm_id)
                     .bind(expected_latest_seq)
                     .bind(now_ms)
                     .execute(&mut *tx)
                     .await?;
                 if res.rows_affected() != 1 {
-                    tx.rollback().await?;
+                    sql::rollback(tx).await?;
                     return Ok(None);
                 }
                 let msg = Self::append_system_message_tx(
@@ -982,14 +982,14 @@ macro_rules! swarm_lifecycle_impl {
                 .await?;
                 // Also advance last_stall_notified_seq to cover the stall message itself
                 // so the stall message never re-triggers another stall notification!
-                sqlx::query(
+                sql::query(
                     "UPDATE swarms SET last_stall_notified_seq = $2 WHERE swarm_id = $1",
                 )
                 .bind(swarm_id)
                 .bind(msg.seq)
                 .execute(&mut *tx)
                 .await?;
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok(Some(msg))
             }
 
@@ -998,7 +998,7 @@ macro_rules! swarm_lifecycle_impl {
                 session_id: &str,
                 now_ms: i64,
             ) -> Result<()> {
-                sqlx::query($soft_delete_sql)
+                sql::query($soft_delete_sql)
                     .bind(session_id)
                     .bind(now_ms)
                     .execute(&self.pool)
@@ -1014,7 +1014,7 @@ macro_rules! swarm_lifecycle_impl {
                     "SELECT {MEMBER_COLS} FROM swarm_members \
                      WHERE swarm_id = $1 ORDER BY created_at_ms ASC, member_id ASC"
                 );
-                sqlx::query_as::<_, MemberRow>(&sql)
+                sql::query_as::<_, MemberRow>(&sql)
                     .bind(swarm_id)
                     .fetch_all(&self.pool)
                     .await?
@@ -1028,7 +1028,7 @@ macro_rules! swarm_lifecycle_impl {
                 member_id: &str,
             ) -> Result<Option<SwarmMemberRecord>> {
                 let sql = format!("SELECT {MEMBER_COLS} FROM swarm_members WHERE member_id = $1");
-                sqlx::query_as::<_, MemberRow>(&sql)
+                sql::query_as::<_, MemberRow>(&sql)
                     .bind(member_id)
                     .fetch_optional(&self.pool)
                     .await?
@@ -1041,7 +1041,7 @@ macro_rules! swarm_lifecycle_impl {
                 session_id: &str,
             ) -> Result<Option<SwarmMemberRecord>> {
                 let sql = format!("SELECT {MEMBER_COLS} FROM swarm_members WHERE session_id = $1");
-                sqlx::query_as::<_, MemberRow>(&sql)
+                sql::query_as::<_, MemberRow>(&sql)
                     .bind(session_id)
                     .fetch_optional(&self.pool)
                     .await?
@@ -1059,7 +1059,7 @@ macro_rules! swarm_lifecycle_impl {
                      WHERE swarm_id = $1 AND name = $2 \
                        AND NOT (state IN ('killed', 'failed') AND cleanup_state = 'confirmed')"
                 );
-                sqlx::query_as::<_, MemberRow>(&sql)
+                sql::query_as::<_, MemberRow>(&sql)
                     .bind(swarm_id)
                     .bind(name)
                     .fetch_optional(&self.pool)
@@ -1076,7 +1076,7 @@ macro_rules! swarm_lifecycle_impl {
                     "SELECT {TASK_COLS} FROM swarm_tasks \
                      WHERE swarm_id = $1 ORDER BY created_at_ms ASC, task_id ASC"
                 );
-                sqlx::query_as::<_, TaskRow>(&sql)
+                sql::query_as::<_, TaskRow>(&sql)
                     .bind(swarm_id)
                     .fetch_all(&self.pool)
                     .await?
@@ -1091,7 +1091,7 @@ macro_rules! swarm_lifecycle_impl {
                 participant_id: Option<&str>,
             ) -> Result<Vec<SwarmReadCursorRecord>> {
                 let rows: Vec<CursorRow> = if let Some(pid) = participant_id {
-                    sqlx::query_as(&format!(
+                    sql::query_as(&format!(
                         "SELECT {CURSOR_COLS} FROM swarm_read_cursors \
                          WHERE swarm_id = $1 AND participant_id = $2 ORDER BY channel ASC"
                     ))
@@ -1100,7 +1100,7 @@ macro_rules! swarm_lifecycle_impl {
                     .fetch_all(&self.pool)
                     .await?
                 } else {
-                    sqlx::query_as(&format!(
+                    sql::query_as(&format!(
                         "SELECT {CURSOR_COLS} FROM swarm_read_cursors \
                          WHERE swarm_id = $1 ORDER BY participant_id ASC, channel ASC"
                     ))
@@ -1120,7 +1120,7 @@ macro_rules! swarm_lifecycle_impl {
                     "SELECT {NOTICE_COLS} FROM swarm_notices \
                      WHERE parent_session_id = $1 AND completion_id = $2"
                 );
-                sqlx::query_as::<_, NoticeRow>(&sql)
+                sql::query_as::<_, NoticeRow>(&sql)
                     .bind(parent_session_id)
                     .bind(completion_id)
                     .fetch_optional(&self.pool)
@@ -1141,7 +1141,7 @@ macro_rules! swarm_lifecycle_impl {
                             OR (state = 'unknown' AND reason IN ('worker_stopped', 'turn_unconfirmed', 'dispatch_unconfirmed'))) \
                      ORDER BY created_at_ms DESC LIMIT 1"
                 );
-                sqlx::query_as::<_, NoticeRow>(&sql)
+                sql::query_as::<_, NoticeRow>(&sql)
                     .bind(swarm_id)
                     .bind(participant_id)
                     .fetch_optional(&self.pool)
@@ -1164,7 +1164,7 @@ macro_rules! swarm_lifecycle_impl {
                            AND (created_at_ms > $1 OR (created_at_ms = $1 AND completion_id > $2)) \
                          ORDER BY created_at_ms ASC, completion_id ASC LIMIT $3"
                     );
-                    sqlx::query_as::<_, NoticeRow>(&sql)
+                    sql::query_as::<_, NoticeRow>(&sql)
                         .bind(ts)
                         .bind(cid)
                         .bind(limit)
@@ -1178,7 +1178,7 @@ macro_rules! swarm_lifecycle_impl {
                             OR (state = 'unknown' AND reason = 'dispatch_unconfirmed') \
                          ORDER BY created_at_ms ASC, completion_id ASC LIMIT $1"
                     );
-                    sqlx::query_as::<_, NoticeRow>(&sql)
+                    sql::query_as::<_, NoticeRow>(&sql)
                         .bind(limit)
                         .fetch_all(&self.pool)
                         .await?
@@ -1194,7 +1194,7 @@ macro_rules! swarm_lifecycle_impl {
                      WHERE NOT (state IN ('killed', 'failed') AND cleanup_state = 'confirmed') \
                      ORDER BY updated_at_ms ASC"
                 );
-                sqlx::query_as::<_, MemberRow>(&sql)
+                sql::query_as::<_, MemberRow>(&sql)
                     .fetch_all(&self.pool)
                     .await?
                     .into_iter()
@@ -1212,7 +1212,7 @@ macro_rules! swarm_lifecycle_impl {
                        AND NOT (state IN ('killed', 'failed') AND cleanup_state = 'confirmed') \
                      ORDER BY updated_at_ms ASC"
                 );
-                sqlx::query_as::<_, MemberRow>(&sql)
+                sql::query_as::<_, MemberRow>(&sql)
                     .bind(provider_account_id)
                     .fetch_all(&self.pool)
                     .await?
@@ -1226,7 +1226,7 @@ macro_rules! swarm_lifecycle_impl {
                     "SELECT {SWARM_COLS} FROM swarms \
                      WHERE state <> 'closed' ORDER BY updated_at_ms ASC"
                 );
-                sqlx::query_as::<_, SwarmRow>(&sql)
+                sql::query_as::<_, SwarmRow>(&sql)
                     .fetch_all(&self.pool)
                     .await?
                     .into_iter()
@@ -1251,7 +1251,7 @@ macro_rules! swarm_lifecycle_impl {
                     enable_write_tools: bool,
                     enable_mcp_tools: bool,
                 }
-                let rows: Vec<PolicyRow> = sqlx::query_as(
+                let rows: Vec<PolicyRow> = sql::query_as(
                     "SELECT m.session_id, m.swarm_id, s.coordinator_session_id, \
                             m.member_id, m.name, m.depth, m.enable_write_tools, m.enable_mcp_tools \
                      FROM swarm_members AS m \
@@ -1293,7 +1293,7 @@ macro_rules! swarm_lifecycle_impl {
                     result_json: String,
                     created_at_ms: i64,
                 }
-                let row: Option<OpRow> = sqlx::query_as(
+                let row: Option<OpRow> = sql::query_as(
                     "SELECT action, args_hash, resolved_target_id, result_json, created_at_ms \
                      FROM swarm_operations \
                      WHERE caller_session_id = $1 AND operation_id = $2",
@@ -1323,7 +1323,7 @@ macro_rules! swarm_lifecycle_impl {
                 &self,
                 rec: SwarmOperationRecord,
             ) -> Result<()> {
-                sqlx::query(
+                sql::query(
                     "INSERT INTO swarm_operations \
                      (caller_session_id, operation_id, action, args_hash, resolved_target_id, result_json, created_at_ms) \
                      VALUES ($1, $2, $3, $4, $5, $6, $7) \
@@ -1349,7 +1349,7 @@ macro_rules! swarm_lifecycle_impl {
                 caller_session_id: &str,
                 operation_id: &str,
             ) -> Result<Option<serde_json::Value>> {
-                let op_row: Option<(String, Option<String>, String, i64)> = sqlx::query_as(
+                let op_row: Option<(String, Option<String>, String, i64)> = sql::query_as(
                     "SELECT action, resolved_target_id, result_json, created_at_ms \
                      FROM swarm_operations \
                      WHERE caller_session_id = $1 AND operation_id = $2",
@@ -1372,7 +1372,7 @@ macro_rules! swarm_lifecycle_impl {
                     })));
                 }
                 // Check swarm_members (swarm.add) scoped to caller as coordinator or spawner.
-                let member_rows: Vec<MemberRow> = sqlx::query_as(
+                let member_rows: Vec<MemberRow> = sql::query_as(
                     "SELECT m.member_id, m.swarm_id, m.name, m.session_id, m.owner_user_id, \
                             m.provider_account_id, m.runtime_machine_id, m.target_machine_id, \
                             m.operation_id, m.shard_index, m.args_hash, m.spawned_by_id, \
@@ -1412,7 +1412,7 @@ macro_rules! swarm_lifecycle_impl {
                     })));
                 }
                 // Check swarm_messages (swarm.post) scoped to caller as sender.
-                let msg_row: Option<super::queries::MessageRow> = sqlx::query_as(
+                let msg_row: Option<super::queries::MessageRow> = sql::query_as(
                     "SELECT msg.swarm_id, msg.seq, msg.channel, msg.sender_participant_id, \
                             msg.sender_name, msg.sender_kind, msg.body, msg.mentions_json, \
                             msg.screenshot_json, msg.operation_id, msg.created_at_ms \

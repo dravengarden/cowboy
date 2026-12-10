@@ -1,3 +1,6 @@
+import { Action, MicroBadge, Text, UI_RADIUS } from "./ui";
+import { tokenVar } from "./ui/themes/variables";
+import { desktopItemFocusBoxShadow } from "./desktop/DesktopEmbeddedControl";
 import { useCallback, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import {
@@ -69,6 +72,7 @@ export function SessionContextPicker({
   exclude,
   inline = false,
   cockpit = false,
+  maxSources = CONTEXT_LIMIT,
 }: {
   value: string[];
   onChange: (value: string[]) => void;
@@ -77,6 +81,7 @@ export function SessionContextPicker({
   /** Desktop workbench: the tree sits in the page instead of a modal. */
   inline?: boolean;
   cockpit?: boolean;
+  maxSources?: number;
 }): React.JSX.Element {
   const { sessions, trashed } = useSessionContextPickerSessions();
   const { data: accounts } = useSubscriptionAccounts();
@@ -178,6 +183,7 @@ export function SessionContextPicker({
       accounts={accounts ?? null}
       identityLabel={identityLabel}
       inline={inline}
+      maxSources={maxSources}
       selectionField={cockpit ? CreateContextSelectionField : SelectionField}
     />
   );
@@ -311,7 +317,7 @@ function DesktopContextTree({
         display: "flex",
         flexDirection: "column",
         ...(inline
-          ? { height: "max(280px, calc(100vh - 430px))", minHeight: 0 }
+          ? { height: `max(${uiSize(280)}, calc(100vh - ${uiSize(430)}))`, minHeight: 0 }
           : { height: "min(520px, calc(100vh - 260px))", minHeight: 240, px: 2.25, pt: 1.5 }),
         "& .MuiOutlinedInput-root": inputPickerSearchBarSx(tokens),
         // The shared search chrome owns the hairline; the legacy outlined
@@ -322,15 +328,21 @@ function DesktopContextTree({
           "& svg": { fontSize: UI_ICON.xs, color: tokens.text.muted },
         },
         "& .MuiOutlinedInput-input": { fontSize: UI_TYPE.base, py: uiSize(4) },
+        ...(inline ? {
+          "& .MuiOutlinedInput-root": { ...inputPickerSearchBarSx(tokens), height: uiSize(32) },
+          "& [data-session-destination-row][role=treeitem]": { my: 0, py: 0, px: uiSize(4), gap: uiSize(4), ml: `calc(var(--row-depth) * ${uiSize(18)})`, "&::before": { display: "none" } },
+          "& [data-session-destination-row][aria-selected='true']": { bgcolor: tokenVar("accent.bg") },
+        } : {}),
         "& [data-session-destination-row]:not([aria-disabled='true'])": inputPickerRowSx(
           tokens,
           false,
         ),
         "& [data-session-destination-row][tabindex='0']:not([aria-disabled='true'])":
           inputPickerRowSx(tokens, true),
+        ...(inline ? { "& [data-session-destination-row]:focus-visible": { boxShadow: desktopItemFocusBoxShadow }, "& [data-session-destination-row][aria-selected='true']:not([aria-disabled='true'])": { bgcolor: tokenVar("accent.bg") } } : {}),
       }}
     >
-      <SessionDestinationTree {...props} />
+      <SessionDestinationTree {...props} compact={inline} />
       {inline && (
         <InputPickerFooter
           hints={[
@@ -394,6 +406,7 @@ function DesktopContextPicker({
   identityLabel,
   accounts,
   inline,
+  maxSources,
   selectionField: Trigger,
 }: {
   value: string[];
@@ -403,6 +416,7 @@ function DesktopContextPicker({
   identityLabel: (id: string) => string;
   accounts: NonNullable<SessionDestinationTreeProps["accounts"]> | null;
   inline: boolean;
+  maxSources: number;
   selectionField: typeof SelectionField;
 }): React.JSX.Element {
   const { sessions, folders, order } = useSessionContextPickerWorkspace();
@@ -415,44 +429,23 @@ function DesktopContextPicker({
   const offered = useMemo(() => new Set(choices.map((session) => session.id)), [choices]);
   const include = useCallback((session: SessionMeta) => offered.has(session.id), [offered]);
   const selected = useMemo(() => new Set(value), [value]);
-  const full = value.length >= CONTEXT_LIMIT;
+  const full = value.length >= maxSources;
   const pick = (session: SessionMeta): void =>
     onChange(
       selected.has(session.id) ? value.filter((id) => id !== session.id) : [...value, session.id],
     );
   if (inline) {
     return (
-      <Stack spacing={1} data-context-picker data-context-picker-inline>
-        <Stack
-          direction="row"
-          alignItems="center"
-          spacing={0.75}
-          sx={{ flexWrap: "wrap", rowGap: 0.75, minHeight: 28 }}
-        >
-          <Typography variant="caption" color="text.secondary" role="status">
-            {value.length ? `${value.length} of ${CONTEXT_LIMIT}` : "None linked"}
-          </Typography>
-          {value.map((id) => (
-            <Chip
-              key={id}
-              size="small"
-              label={identityLabel(id)}
-              disabled={disabled}
-              onDelete={() => onChange(value.filter((other) => other !== id))}
-              sx={{ maxWidth: "100%" }}
-            />
-          ))}
-          {value.length > 1 && (
-            <Button
-              size="small"
-              disabled={disabled}
-              onClick={() => onChange([])}
-              sx={{ textTransform: "none", minWidth: 0 }}
-            >
-              Clear
-            </Button>
-          )}
+      <Stack spacing={uiSize(4)} data-context-picker data-context-picker-inline>
+        <Stack direction="row" alignItems="center" gap={uiSize(4)} title="Read with your next prompt, no reply until then">
+          <Text role="overline" tone="muted">Link sessions</Text>
+          <MicroBadge id="linked-count" label="Linked sessions" count={`${value.length}/${maxSources}`} tooltip={false} />
+          <Box sx={{ flex: 1 }} />
+          {value.length > 0 && <Action variant="ghost" disabled={disabled} onClick={() => onChange([])}>Clear</Action>}
         </Stack>
+        {value.filter((id) => !sessions.some((session) => session.id === id) || !offered.has(id)).map((id) => (
+          <Action key={id} variant="ghost" disabled={disabled} onClick={() => onChange(value.filter((other) => other !== id))}>Remove {identityLabel(id)}</Action>
+        ))}
         <DesktopContextTree
           inline
           sessions={sessions}
@@ -462,16 +455,16 @@ function DesktopContextPicker({
           selected={selected}
           accounts={accounts}
           include={include}
-          isDisabled={() => full || disabled}
+          busy={disabled}
+          isDisabled={() => full}
           searchLabel="Search context sessions"
           treeLabel="Context sessions"
           onPick={pick}
           listSx={{
             overflowY: "auto",
-            pb: 1,
-            border: 1,
-            borderColor: "divider",
-            borderRadius: 1.5,
+            pb: 0,
+            border: `1px solid ${tokenVar("border.subtle")}`,
+            borderRadius: `${UI_RADIUS.control}px`,
             ...desktopScrollbarSx,
           }}
         />

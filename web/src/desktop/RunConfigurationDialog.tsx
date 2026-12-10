@@ -55,12 +55,16 @@ function RunConfigContextBody({
   cacheOpen,
   onPolicyChange,
   onNavigateToDefaults,
+  disclosureRef, onDisclosureChange, footerTarget,
 }: {
   sessionId: string;
   liveSession: SessionMeta | undefined;
   cacheOpen: boolean;
   onPolicyChange: () => void;
   onNavigateToDefaults: () => void;
+  disclosureRef: React.RefObject<(() => void) | null>;
+  onDisclosureChange: (open: boolean) => void;
+  footerTarget: HTMLElement | null;
 }): React.JSX.Element {
   return (
     <>
@@ -69,17 +73,17 @@ function RunConfigContextBody({
       </div>
       {cacheOpen && (
         <>
-          <SessionPromptCacheCard
+          <Box id="run-config-cache-details"><SessionPromptCacheCard
             sessionId={sessionId}
             onPolicyChange={onPolicyChange}
             onNavigateToDefaults={onNavigateToDefaults}
-          />
+          /></Box>
           {liveSession && <Divider />}
         </>
       )}
       {liveSession && (
         <Box data-run-config-context-settings sx={runConfigContextSx}>
-          <SessionContextSettings session={liveSession} inlineLinks />
+          <SessionContextSettings session={liveSession} inlineLinks disclosureRef={disclosureRef} onDisclosureChange={onDisclosureChange} footerTarget={footerTarget} />
         </Box>
       )}
     </>
@@ -170,6 +174,7 @@ function RunConfigurationDialogContent({
   );
   useRunConfigKeyboard(true, panelRef, runConfigStart(startFocus));
   const details = useRunConfigDetails(sessionId, liveSession);
+  const [footerTarget, setFooterTarget] = useState<HTMLDivElement | null>(null);
   const disclosure = useRunConfigDisclosure(initialFocus, panelRef);
   const recommendedPresets = runConfigPresets(
     liveSession?.provider,
@@ -223,6 +228,8 @@ function RunConfigurationDialogContent({
         cacheSummary={cacheSummary}
         cacheOpen={disclosure.cacheOpen}
         onToggleCache={disclosure.toggleCache}
+        replaceOpen={disclosure.replaceOpen}
+        contextFooter={<div ref={setFooterTarget} />}
         onReplace={liveSession ? disclosure.openReplace : undefined}
         agentHeader={
           <RunConfigAgentDetails
@@ -239,6 +246,9 @@ function RunConfigurationDialogContent({
         }
         contextContent={
           <RunConfigContextBody
+            disclosureRef={disclosure.disclosureRef}
+            onDisclosureChange={disclosure.setReplaceOpen}
+            footerTarget={footerTarget}
             sessionId={sessionId}
             liveSession={liveSession}
             cacheOpen={disclosure.cacheOpen}

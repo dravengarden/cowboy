@@ -197,7 +197,7 @@ export function SessionIdentityTooltip({
           : session.status === "crashed"
             ? "error"
             : session.status === "starting"
-              ? "info"
+              ? "accent"
               : "neutral";
   return (
     <EntityTooltipWidget
@@ -521,6 +521,7 @@ function FolderAttentionMenu(props: React.ComponentProps<typeof SessionAttention
 export function SessionFolderTitle({
   row,
   desktop,
+  movePicking = false,
   sessions,
   folders,
   onPick,
@@ -528,6 +529,7 @@ export function SessionFolderTitle({
 }: {
   row: FolderRow;
   desktop: boolean;
+  movePicking?: boolean;
   sessions: readonly SessionMeta[];
   folders: SessionFoldersValue;
   onPick: (id: string) => void;
@@ -541,6 +543,7 @@ export function SessionFolderTitle({
         {/* At large text scales the global inbox remains reachable; keep
             the folder identity and actions from colliding in a narrow pane. */}
         <Box
+          inert={movePicking || undefined}
           sx={{
             display: "flex",
             flexShrink: 0,

@@ -7,6 +7,7 @@
 use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
 use crate::account_controls::{AccountState, Control, Fence, FenceState, fence_operation_id};
 use crate::provider_account::AccountFenceAction;
+use crate::store::observed_sql as sql;
 use anyhow::{Context as _, Result};
 
 macro_rules! dispatch {
@@ -174,7 +175,7 @@ impl Store {
 macro_rules! implementation {
     ($backend:ty, $begin:literal, $db:ty) => {
         async fn write_control(tx: &mut sqlx::Transaction<'_, $db>, control: &Control) -> Result<()> {
-            sqlx::query(
+            sql::query(
                 "INSERT INTO provider_account_controls(account_id, owner_user_id, provider_id, \
                  state, reason, until_ms, updated_at_ms, revision) \
                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
@@ -205,7 +206,7 @@ macro_rules! implementation {
             revision: i64,
             now_ms: i64,
         ) -> Result<()> {
-            sqlx::query(
+            sql::query(
                 "INSERT INTO provider_account_fences(account_id, machine_id, action, \
                  operation_id, state, detail, updated_at_ms) \
                  VALUES ($1, $2, $3, $4, 'pending', '', $5) \
@@ -226,7 +227,7 @@ macro_rules! implementation {
 
         impl $backend {
             pub(super) async fn account_controls(&self) -> Result<Vec<Control>> {
-                let rows: Vec<ControlRow> = sqlx::query_as(
+                let rows: Vec<ControlRow> = sql::query_as(
                     "SELECT account_id, owner_user_id, provider_id, state, reason, until_ms, \
                      updated_at_ms, revision FROM provider_account_controls ORDER BY account_id",
                 )
@@ -237,8 +238,8 @@ macro_rules! implementation {
             }
 
             pub(super) async fn set_account_state(&self, change: &StateChange<'_>) -> Result<Option<Control>> {
-                let mut tx = self.pool.begin_with($begin).await.context("begin account state")?;
-                let current: Option<i64> = sqlx::query_scalar(
+                let mut tx = sql::begin_with(&self.pool, $begin).await.context("begin account state")?;
+                let current: Option<i64> = sql::query_scalar(
                     "SELECT revision FROM provider_account_controls WHERE account_id = $1",
                 )
                 .bind(change.account_id)
@@ -270,12 +271,12 @@ macro_rules! implementation {
                             .await?;
                     }
                 }
-                tx.commit().await.context("commit account state")?;
+                sql::commit(tx).await.context("commit account state")?;
                 Ok(Some(written))
             }
 
             pub(super) async fn account_control(&self, account_id: &str) -> Result<Option<Control>> {
-                let row: Option<ControlRow> = sqlx::query_as(
+                let row: Option<ControlRow> = sql::query_as(
                     "SELECT account_id, owner_user_id, provider_id, state, reason, until_ms, \
                      updated_at_ms, revision FROM provider_account_controls WHERE account_id = $1",
                 )
@@ -287,8 +288,8 @@ macro_rules! implementation {
             }
 
             pub(super) async fn raise_account_state(&self, raise: &Raise<'_>) -> Result<bool> {
-                let mut tx = self.pool.begin_with($begin).await.context("begin account raise")?;
-                let current: Option<(String, String, Option<i64>, i64)> = sqlx::query_as(
+                let mut tx = sql::begin_with(&self.pool, $begin).await.context("begin account raise")?;
+                let current: Option<(String, String, Option<i64>, i64)> = sql::query_as(
                     "SELECT state, reason, until_ms, revision FROM provider_account_controls \
                      WHERE account_id = $1",
                 )
@@ -355,12 +356,12 @@ macro_rules! implementation {
                         .await?;
                     }
                 }
-                tx.commit().await.context("commit account raise")?;
+                sql::commit(tx).await.context("commit account raise")?;
                 Ok(true)
             }
 
             pub(super) async fn account_fences(&self) -> Result<Vec<Fence>> {
-                let rows: Vec<FenceRow> = sqlx::query_as(
+                let rows: Vec<FenceRow> = sql::query_as(
                     "SELECT account_id, machine_id, action, operation_id, state, detail, \
                      updated_at_ms FROM provider_account_fences ORDER BY account_id, machine_id",
                 )
@@ -377,7 +378,7 @@ macro_rules! implementation {
                 detail: &str,
                 now_ms: i64,
             ) -> Result<bool> {
-                let result = sqlx::query(
+                let result = sql::query(
                     "UPDATE provider_account_fences SET state = $4, detail = $5, updated_at_ms = $6 \
                      WHERE account_id = $1 AND machine_id = $2 AND operation_id = $3 \
                      AND state = 'pending'",
@@ -404,7 +405,7 @@ macro_rules! implementation {
                 let mut added = 0;
                 for machine in machines {
                     let action = AccountFenceAction::Stop;
-                    let result = sqlx::query(
+                    let result = sql::query(
                         "INSERT INTO provider_account_fences(account_id, machine_id, action, \
                          operation_id, state, detail, updated_at_ms) \
                          VALUES ($1, $2, $3, $4, 'pending', '', $5) \
@@ -424,7 +425,7 @@ macro_rules! implementation {
             }
 
             pub(super) async fn account_native_machines(&self, account_id: &str) -> Result<Vec<String>> {
-                sqlx::query_scalar(
+                sql::query_scalar(
                     "SELECT DISTINCT machine_id FROM provider_native_generations \
                      WHERE account_id = $1 ORDER BY machine_id",
                 )

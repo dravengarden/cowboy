@@ -69,8 +69,6 @@ export const SESSION_ROW_EVENTS: Readonly<Record<string, SessionRowCommand>> = {
   "cowboy:desktop-toggle-children": "toggleChildren",
 };
 
-export { computeMoveTargets } from "./sessionMoveTargets";
-
 export interface SessionListCommandContext {
   desktop: boolean;
   activeId: string | null;

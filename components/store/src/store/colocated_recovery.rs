@@ -1,6 +1,7 @@
 //! Durable retry control and keyset recovery for colocated workspace intents.
 
 use super::colocated_binding::{ColocatedFailure, FailureUpdate};
+use crate::store::observed_sql as sql;
 use anyhow::Result;
 use cowboy_wire::execution_environment::ColocatedPendingV1;
 use cowboy_wire::machine_protocol::colocated::FailureCode;
@@ -59,7 +60,7 @@ macro_rules! recovery_queries {
                 after_session_id: Option<&str>,
                 limit: i64,
             ) -> Result<Vec<String>> {
-                Ok(sqlx::query_scalar(concat!(
+                Ok(sql::query_scalar(concat!(
                     "SELECT id FROM sessions WHERE ($1",
                     $cast,
                     " IS NULL OR machine_id = $1)

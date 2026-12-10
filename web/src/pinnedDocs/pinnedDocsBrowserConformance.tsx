@@ -38,7 +38,30 @@ const SESSION: SessionMeta = {
   provider: "codex",
   status: "exited",
 };
-const SESSIONS = [SESSION];
+const CHILD: SessionMeta = {
+  ...SESSION,
+  id: "fixture-pin-child",
+  title: "Folded review origin",
+  sidebar_parent_id: PIN_SESSION,
+};
+const SESSIONS = [SESSION, CHILD];
+const PARENTS = new Map([[CHILD.id, SESSION.id]]);
+const CHILD_PIN = pinnedDoc({
+  id: "doc-child123",
+  session_id: CHILD.id,
+  title: "Folded child's review",
+  message_id: "child-message",
+});
+const CHILD_TIMELINE: Envelope[] = [{
+  session_id: CHILD.id,
+  seq: 1,
+  kind: "update",
+  update: {
+    sessionUpdate: "agent_message_chunk",
+    messageId: "child-message",
+    content: { type: "text", text: "Review from the folded conversation." },
+  },
+}];
 const SPEC_ID = "doc-spec1234";
 const PINNED_SPEC = pinnedDoc({
   id: SPEC_ID,
@@ -168,7 +191,7 @@ function focusReview() {
 }
 
 function fixtureTransport(fallback: typeof fetch) {
-  const docs = new Map<string, SessionPinnedDoc>([[PIN_ID, pinnedDoc()]]);
+  const docs = new Map<string, SessionPinnedDoc>([[PIN_ID, pinnedDoc()], [CHILD_PIN.id, CHILD_PIN]]);
   const patches: PatchPinnedDoc[] = [];
   const creates: Record<string, unknown>[] = [];
   let reloads = 0;
@@ -196,6 +219,8 @@ function fixtureTransport(fallback: typeof fetch) {
     const method = init?.method ?? "GET";
     if (path === "/api/pinned-docs")
       return Response.json({ docs: [...docs.values()].filter((doc) => doc.promoted_to_sidebar) });
+    if (path === `/api/sessions/${CHILD.id}/pinned-docs`)
+      return Response.json({ docs: [CHILD_PIN], active_spec_id: null });
     if (path === `/api/sessions/${PIN_SESSION}/pinned-docs`) {
       if (method === "POST") {
         const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
@@ -215,7 +240,7 @@ function fixtureTransport(fallback: typeof fetch) {
       }
       return Response.json({
         docs: [...docs.values()].filter(
-          (doc) => doc.status === "active" && doc.trashed_at_ms === null,
+          (doc) => doc.session_id === PIN_SESSION && doc.status === "active" && doc.trashed_at_ms === null,
         ),
         active_spec_id: PINNED_SPEC.change_id,
       });
@@ -304,7 +329,9 @@ function fixtureTransport(fallback: typeof fetch) {
   };
 }
 
+const picks: string[] = [];
 function pick(key: string) {
+  picks.push(key);
   const id = pinnedDocId(key);
   if (id) openStandalonePinnedDoc(id);
   else globalThis.location.hash = "";
@@ -367,6 +394,7 @@ function StageFixture() {
     root,
     rootKey: id ? pinnedDocKey(id) : SESSION.id,
     sessions: SESSIONS,
+    parents: PARENTS,
     drafts: [],
     pick,
     selectWorkspaceItem: pick,
@@ -487,19 +515,19 @@ async function checkDesktop(mock: ReturnType<typeof fixtureTransport>) {
   press("S");
   press("M");
   await until(
-    () => document.querySelector("[data-move-pick-banner]"),
+    () => document.querySelector("[data-move-pick-strip]"),
     "␣SM did not arm existing Move pick for focused doc",
   );
-  const banner = document.querySelector("[data-move-pick-banner]")!;
+  const banner = document.querySelector("[data-move-pick-strip]")!;
   check(
     banner.textContent?.includes(mock.docs.get(PIN_ID)!.title),
     "Move Pick subject was not the focused document",
   );
-  const top = [...banner.querySelectorAll<HTMLElement>("button")].find((el) =>
-    el.textContent?.includes("Top level"),
-  );
+  const top = document.querySelector<HTMLElement>("[data-move-pick-root]");
   check(top, "Explicit Top level target missing");
-  top.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true }));
+  check(top.textContent?.includes("Top level") && top.querySelector("[data-move-pick-label]"),
+    "Top level is not an enabled folder destination");
+  top.click();
   await until(
     () => mock.patches.some((patch) => patch.promoted_to_sidebar && patch.sidebar_folder_id === ""),
     "Move Pick did not patch explicit Top level",
@@ -567,6 +595,29 @@ async function checkDesktop(mock: ReturnType<typeof fixtureTransport>) {
   ];
 }
 
+async function checkFoldedOrigin() {
+  const row = document.querySelector<HTMLElement>(`[data-desktop-item="${pinnedDocKey(CHILD_PIN.id)}"]`);
+  check(row, "Promoted child's document missing from sidebar");
+  row.click();
+  await until(
+    () => document.querySelector(`[data-cockpit-standalone] [data-pinned-review-id="${CHILD_PIN.id}"]`),
+    "Promoted child doc did not open as a standalone document",
+  );
+  check(!document.querySelector("[data-cockpit-grid]"), "Standalone child doc opened a conversation");
+  clickText("Open session", focusReview());
+  await until(
+    () => document.querySelector(`[data-desktop-stage-pane='2'] [data-pinned-review-id="${CHILD_PIN.id}"]`),
+    "Open session did not place folded child's review inside its root layout",
+  );
+  check(picks.at(-1) === PIN_SESSION, "Open session attempted to open a child top tab");
+  check(
+    document.querySelector("[data-desktop-stage-pane='1'] [data-ui-conversation-reader]")
+      ?.textContent?.includes("Review from the folded conversation."),
+    "Review was paired with Main instead of the actual originating child",
+  );
+  return "promoted folded child's standalone review reopens beside its origin in the root workspace";
+}
+
 function MobileFixture() {
   const mobile = classifySurface({
     finePointer: false,
@@ -606,9 +657,9 @@ export async function runPinnedDocsBrowserConformance(render: (child: ReactNode)
       ...rt.state,
       sessionsLoaded: true,
       sessions: SESSIONS,
-      sessionsById: new Map([[PIN_SESSION, SESSION]]),
-      timelines: new Map([[PIN_SESSION, TIMELINE]]),
-      hydrated: new Set([PIN_SESSION]),
+      sessionsById: new Map(SESSIONS.map((session) => [session.id, session])),
+      timelines: new Map([[PIN_SESSION, TIMELINE], [CHILD.id, CHILD_TIMELINE]]),
+      hydrated: new Set([PIN_SESSION, CHILD.id]),
       sessionFolders: folders,
       trashFolders: folders,
     }),
@@ -616,6 +667,7 @@ export async function runPinnedDocsBrowserConformance(render: (child: ReactNode)
   try {
     render(<StageFixture />);
     const results = await checkDesktop(mock);
+    results.push(await checkFoldedOrigin());
     render(<MobileFixture />);
     await until(
       () => document.querySelector(`[data-pinned-doc-card="${PIN_ID}"]`),

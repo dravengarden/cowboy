@@ -1,6 +1,8 @@
 //! Owner-persisted Skill configuration. Config is priority guidance, never an
 //! admission grant. The absent review group is the legacy-Tools cutover bit.
 use super::Preferences;
+#[cfg(test)]
+use crate::store::observed_sql as sql;
 use cowboy_provider_sdk::CodexDelegationConfig;
 use cowboy_wire::delegation_goal::MAX_GOAL_TOKEN_BUDGET;
 use serde::{Deserialize, Serialize};
@@ -823,7 +825,7 @@ pub(super) mod tests {
         let bad = json!({"scope":SKILLS_SCOPE,"revision":3,"values":{"review":null}}).to_string();
         macro_rules! corrupt {
             ($db:expr) => {{
-                sqlx::query(
+                sql::query(
                     "UPDATE user_preferences SET value=$1 WHERE owner_user_id=$2 AND scope=$3",
                 )
                 .bind(&bad)

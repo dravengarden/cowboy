@@ -1,3 +1,4 @@
+use crate::store::observed_sql as sql;
 use anyhow::Result;
 use cowboy_wire::execution_environment::{
     ColocatedBindingV1, ColocatedPendingV1, ExecutionBinding,
@@ -164,8 +165,8 @@ macro_rules! queries {
                 candidate: Option<(&ColocatedBindingV1, &ColocatedGeneration)>,
                 failure_update: Option<FailureUpdate<'_>>,
             ) -> Result<(ColocatedPreparation, String)> {
-                let mut tx = self.pool.begin_with($begin).await?;
-                let row: Option<SessionBindingRow> = sqlx::query_as(concat!(
+                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let row: Option<SessionBindingRow> = sql::query_as(concat!(
                     "SELECT provider, provider_account_id, provider_auth_generation, provider_generation_digest,
                             machine_id, workspace_id, workspace_source_path, cwd, execution_binding, trashed_at_ms, colocated_failure, colocated_request_id
                      FROM sessions WHERE id = $1 AND ", $deleted, " IS NULL", $lock,
@@ -187,14 +188,14 @@ macro_rules! queries {
                         _ => None,
                     };
                     if let Some((failure, next)) = update {
-                        sqlx::query("UPDATE sessions SET colocated_failure = $2, colocated_request_id = $3 WHERE id = $1")
+                        sql::query("UPDATE sessions SET colocated_failure = $2, colocated_request_id = $3 WHERE id = $1")
                             .bind(&pending.session_id)
                             .bind(failure)
                             .bind(next)
                             .execute(&mut *tx)
                             .await?;
                     }
-                    tx.commit().await?;
+                    sql::commit(tx).await?;
                     return Ok((current, request_id));
                 }
                 let result = match (current, candidate) {
@@ -205,7 +206,7 @@ macro_rules! queries {
                         // The selected row remains locked through this update.
                         // Compare decoded records under the lock so SQLite key order is irrelevant.
                         let (stored_cwd, stored): (String, sqlx::types::Json<ColocatedBindingV1>) =
-                            sqlx::query_as(concat!(
+                            sql::query_as(concat!(
                             "UPDATE sessions SET execution_binding = $2, cwd = $3, colocated_failure = NULL, colocated_request_id = NULL,
                              title = CASE WHEN title = $4 THEN $5 ELSE title END, ", $updated,
                             " WHERE id = $1 RETURNING cwd, execution_binding",
@@ -225,7 +226,7 @@ macro_rules! queries {
                         if stored.as_ref() != candidate => ColocatedPreparation::Superseded(stored),
                     (current, _) => current,
                 };
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok((result, request_id))
             }
         }

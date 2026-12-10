@@ -47,8 +47,77 @@ function isProductPaintSource(file: string): boolean {
   );
 }
 
-function violations(file: string, source: string): string[] {
+// Information paint is reserved for actual informational semantics, not an
+// alternate accent. Record the exact surviving use sites (not whole files)
+// so extending even an existing consumer requires an explicit semantic choice.
+const informationalPaint: Readonly<Record<string, readonly string[]>> = {
+  "web/src/MachineResourceOverview.tsx": ['{ label: "working", value: row.working, tone: "info" },'], // chart category
+  "web/src/InfoRuntimeMetrics.tsx": ['{ label: "live", value: m.sessions_live, tone: "info" },'], // chart category
+  "web/src/cacheMetricsApi.ts": ['tone: "info",'], // cache data category
+  "web/src/sessionCacheUi.ts": ['tone: "info",', 'tone: "info",'], // cache data categories
+  "web/src/observability/ObservabilityDashboard.tsx": ['<Notice tone="info" compact title="Performance pilot disabled">'],
+  "web/src/ui/primitives/Notice.tsx": ['tone = "info",'], // information notices
+  "web/src/ui/primitives/StatusGlyph.tsx": ['spawned: { tone: "info", word: "Spawned worker" },'], // historical event
+  "web/src/experimentsApi.ts": ['return { label: "Diagnostic", color: "info" };'],
+  "web/src/cache/PromptCacheSections.tsx": ['color="info"'], // cache renewal event
+  "web/src/SessionCacheSparkline.tsx": ['color: bar.renewed ? "info.main" : "text.secondary",'], // cache renewal event
+  "web/src/documents/DocumentNotifications.tsx": ["color: tokens.tones.info.fg,"], // informational alert
+  "web/src/widgets/widgetFormat.ts": ["return theme.palette.info.main;"], // signed widget's explicit info tone
+  "web/src/usage/UsageLogDetail.tsx": [
+    "info: (theme) => theme.palette.info.main,",
+    '{ value: "automation", label: "Automation", color: "info" },',
+    '{ value: "info", label: "Info", color: "info" },',
+    '{ value: "scheduled", label: "Scheduled", color: "info" },',
+    '{ value: "started", label: "Started", color: "info" },',
+  ], // log category
+  "web/src/desktop/review/splitSideExtensions.ts": ['".cowboy-split-hunk": { color: "var(--cb-status-info-fg)", backgroundColor: "var(--cb-diff-modified-bg)" },'],
+  "web/src/desktop/review/reviewDiffDecorations.ts": ['color: "var(--cb-status-info-fg)",'], // diff hunk category
+  "web/src/desktop/review/diagnosticMarks.ts": ['".cowboy-review-diagnostic-info": wavy(theme.palette.info.main),'],
+  "web/src/desktop/review/ReviewInspector.tsx": ['note: <InfoOutlined sx={{ fontSize: "0.95rem", color: "info.main" }} />,'],
+  "web/src/desktop/review/ReviewChangesList.tsx": [
+    'renamed: { letter: "R", color: "info.main" },',
+    'const BADGE_COLOR = { critical: "error.main", high: "error.main", medium: "warning.main", low: "info.main" } as const;',
+  ],
+  "web/src/mobile/review/CodeViewer.tsx": [
+    'color: "var(--cb-status-info-fg)",', // diff hunk
+    "textDecorationColor: theme.palette.info.main,", // info diagnostic
+  ],
+  "web/src/ui/tokens/designTokens.ts": [
+    "info: toneView(t.status.info),", // semantic token bridge
+    "info: tokens.tones.info.fg,", // serialized guest theme
+  ],
+};
+const infoPaint = /(?:\bstatus\.info\.|\bstatus\.info\b|--cb-status-info-|\bpalette\.info\.|\btones\.info\.|["']info\.(?:main|light|dark|contrastText)["']|\b(?:color|tone)\s*[:=]\s*["']info["'](?!\s*\|))/;
+const implicitAccent = /(?:\bpalette\.(?:primary\.light|secondary)\b|["'](?:primary\.light|secondary\.(?:main|light|dark|contrastText))["'])/;
+
+function offThemePaint(file: string, source: string): string[] {
   const issues: string[] = [];
+  const allowed = [...(informationalPaint[file] ?? [])];
+  const bridge = file === "web/src/ui/themes/muiPalette.ts" || file === "web/src/ui/themes/types.ts";
+  const clean = source.replace(/\/\*[\s\S]*?\*\/|^\s*\/\/[^\n]*/gm, (s) => s.replace(/[^\n]/g, " "));
+  for (const [i, line] of clean.split("\n").entries()) {
+    if (/\b(?:from|import)\s*\(?\s*["'][^"']*storybook/i.test(line))
+      issues.push(`${file}:${i + 1} imports Storybook-only code`);
+    if (file !== "web/src/theme.ts" && /\bcreateTheme\s*\(/.test(line))
+      issues.push(`${file}:${i + 1} creates an unbridged MUI theme`);
+    if (
+      /\bproviderVisual\s*\(/.test(line) &&
+      !["web/src/providerVisual.ts", "web/src/ProviderTranscript.tsx", "web/src/PromptOriginNote.tsx"].includes(file)
+    ) issues.push(`${file}:${i + 1} provider pigments belong to identity marks, not chrome`);
+    if (bridge) continue;
+    if (implicitAccent.test(line))
+      issues.push(`${file}:${i + 1} use an explicit accent or syntax token instead of a MUI fallback`);
+    if (infoPaint.test(line)) {
+      const index = allowed.indexOf(line.trim());
+      if (index < 0) issues.push(`${file}:${i + 1} information paint requires informational semantics: ${line.trim()}`);
+      else allowed.splice(index, 1);
+    }
+  }
+  return issues;
+}
+
+function violations(file: string, source: string): string[] {
+  const issues = offThemePaint(file, source);
   for (const row of scanColorUsage(file, source)) {
     if (
       row.kind === "hex" ||
@@ -72,6 +141,19 @@ function violations(file: string, source: string): string[] {
 test("semantic colour guard rejects literal paint, ad-hoc JS colour maths and misspelled tokens", () => {
   for (const sample of [
     'const sx = { color: "#cafe00" };',
+    'const sx = { color: "#1976d2" };',
+    'const sx = { bgcolor: tokenVar("status.info.bg") };',
+    'const sx = { color: theme.palette.info.main };',
+    'const sx = { color: tokens.tones.info.fg };',
+    'const sx = { color: "var(--cb-status-info-fg)" };',
+    'const sx = { borderColor: theme.palette.primary.light };',
+    'const sx = { color: "secondary.main" };',
+    '<CircularProgress color="info" />',
+    '<LoadingMark tone="info" />',
+    'const badge = { tone: "info" };',
+    'const theme = createTheme({});',
+    'const accent = providerVisual(provider, mode).primary;',
+    'import { demoTheme } from "../../storybook/src/demo";',
     'const sx = { bgcolor: "rgba(4, 3, 2, 0.5)" };',
     "const sx = { borderColor: alpha(theme.palette.primary.main, 0.2) };",
     'const sx = { color: "rebeccapurple" };',

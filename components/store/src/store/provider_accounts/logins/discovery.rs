@@ -1,5 +1,6 @@
 //! Bounded owner/account discovery of the effective native login on each Machine.
 use super::{ProviderAccountId, Receipt, Result, StorageBackend, Store};
+use crate::store::observed_sql as sql;
 use anyhow::ensure;
 
 impl Store {
@@ -13,7 +14,7 @@ impl Store {
         ensure!((1..=51).contains(&limit), "invalid_limit");
         macro_rules! read {
             ($db:expr, $account:literal, $machine:literal, $generation:literal, $collation:literal) => {
-                sqlx::query_as::<_, (String, i64, String)>(concat!(
+                sql::query_as::<_, (String, i64, String)>(concat!(
                     "SELECT g.machine_id,g.generation,l.value FROM provider_native_generations g ",
                     "JOIN provider_login_operations l ON l.owner_user_id=g.owner_user_id AND ",
                     $account,

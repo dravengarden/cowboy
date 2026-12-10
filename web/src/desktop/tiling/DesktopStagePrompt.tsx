@@ -12,6 +12,7 @@ import { guardToolbarClick } from "../prompt/PromptChip";
 import { useDesktopStage } from "./stageContext";
 import { DesktopPromptTargetMenu } from "./DesktopStageMenus";
 import { DesktopHeldPromptRows } from "./DesktopHeldPromptRows";
+import { NonMainPromptConfirmation } from "../prompt/NonMainPromptConfirmation";
 import type { SessionMeta } from "../../protocol";
 
 function PromptEditor({ session }: { session: SessionMeta }) {
@@ -37,12 +38,13 @@ export function DesktopStagePrompt() {
     "prompt",
   );
   const { execute } = useDesktopCommandActions();
-  const target = stage.prompt.bound ? stage.sessions.get(stage.prompt.bound.sessionId) : undefined;
+  const target =
+    stage.root && stage.prompt.bound ? stage.sessions.get(stage.prompt.bound.sessionId) : undefined;
   const show = stage.geometry.promptW > 0;
   // Keep the keyed editor mounted during Zoom/Zen/Fold. A visibility change
   // never discards a draft, queue edit, Vim state or attachment encoding.
   if (!stage.hasPrompt) return null;
-  return (
+  const content = (
     <>
       <Box
         component="section"
@@ -117,5 +119,26 @@ export function DesktopStagePrompt() {
         )}
       </Box>
     </>
+  );
+  return stage.root ? (
+    <NonMainPromptConfirmation
+      key={stage.root.id}
+      main={stage.root}
+      target={target}
+      sessions={stage.sessions}
+      retargetMain={() => {
+        const current = stage.prompt.store.get();
+        if (current.bindingRevision !== stage.prompt.state.bindingRevision) return;
+        const main = current.writableTargets.find(
+          (candidate) => candidate.sessionId === stage.root?.id,
+        );
+        if (main) stage.prompt.select(main);
+      }}
+      writable={(id) => stage.prompt.targets.some((candidate) => candidate.sessionId === id)}
+    >
+      {content}
+    </NonMainPromptConfirmation>
+  ) : (
+    content
   );
 }

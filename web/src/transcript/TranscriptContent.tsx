@@ -5,6 +5,7 @@ import { useSessionSwitchFirstScreen } from "../app/useSessionSwitchMonitoring";
 import { optimisticQuestionKey } from "../explore/optimisticPages";
 import type { useBackgroundTasks, useStopStates } from "../useBackgroundTasks";
 import type { RenderItem } from "../derive";
+import { groupToolRuns } from "../deriveChunks";
 import { importantHaptic } from "../haptic";
 import { InlineAncestorTranscript } from "../InlineAncestorTranscript";
 import { mobileTranscriptTailGap } from "../mobileComposerPrimitives";
@@ -17,7 +18,7 @@ import { Keycap, Text, UI_CHIP_LABEL, UI_ICON, uiSize, useUiTokens } from "../ui
 import { desktopShortcutCaps } from "../desktop/commands/DesktopKeycap";
 import { DESKTOP_SHORTCUTS } from "../desktop/commands/workspaceShortcuts";
 import { TranscriptCachedCaption } from "../TranscriptCachedCaption";
-import { CompactingWidget, ItemView, OptimisticUserBubble } from "../TranscriptItems";
+import { CompactingWidget, ItemView, OptimisticUserBubble, ToolRunCard } from "../TranscriptItems";
 import { transcriptRestoreCaption } from "../transcriptLoadingPresentation";
 import { transcriptRowContainment } from "../transcriptMotion";
 import {
@@ -273,16 +274,16 @@ function TranscriptTailSection(props: TranscriptContentProps): React.JSX.Element
 // Growing the detached history in batches should only render the rows those
 // batches add. In particular, keep the existing row wrappers' styles stable.
 const rowStyles = new Map<string, ReturnType<typeof makeRowSx>>();
-function makeRowSx(contain: string, located: boolean) {
-  return { py: 0.625, display: "flex", flexDirection: "column" as const, contain,
+function makeRowSx(contain: string, located: boolean, grouped: boolean) {
+  return { py: grouped ? 0 : 0.625, display: "flex", flexDirection: "column" as const, contain,
     color: located ? "primary.main" : undefined,
     animation: located ? `${toolLocateFlash} 1.4s ease-out` : undefined,
     borderRadius: located ? 1 : undefined };
 }
-function rowSx({ contain }: { contain: string }, located: boolean) {
-  const key = `${contain}:${located}`;
+function rowSx({ contain }: { contain: string }, located: boolean, grouped: boolean) {
+  const key = `${contain}:${located}:${grouped}`;
   let style = rowStyles.get(key);
-  if (!style) { style = makeRowSx(contain, located); rowStyles.set(key, style); }
+  if (!style) { style = makeRowSx(contain, located, grouped); rowStyles.set(key, style); }
   return style;
 }
 
@@ -300,14 +301,14 @@ const TranscriptRow = memo(function TranscriptRow({
         Boolean(streaming) || isRunningTool(item),
         item.kind === "message" && item.chunks.some((chunk) => chunk.type === "image"),
         desktop,
-      ) }, located)}
+      ) }, located, !!view.groupedTool)}
     >
       <ItemView {...view} />
     </Box>
   );
 });
 
-const TranscriptRowsList = memo(function TranscriptRowsList({
+export const TranscriptRowsList = memo(function TranscriptRowsList({
   sessionId,
   status,
   provider,
@@ -325,31 +326,37 @@ const TranscriptRowsList = memo(function TranscriptRowsList({
   desktopForkPoints,
   forkEligible
 }: Pick<TranscriptContentProps, "sessionId" | "status" | "provider" | "providerVersion" | "providerDigest" | "desktopNavigation" | "mountedItems" | "streamingRowKey" | "previewLinksRowKey" | "locatedToolKey" | "selectedToolKey" | "openTool" | "background" | "taskStops" | "desktopForkPoints" | "forkEligible">): React.JSX.Element {
-  const reversedItems = useMemo(() => mountedItems.slice().reverse(), [mountedItems]);
+  const groups = useMemo(() => groupToolRuns(mountedItems).reverse(), [mountedItems]);
+  const renderRow = (item: RenderItem, grouped: boolean) => (
+    <TranscriptRow
+      key={item.key}
+      item={item}
+      groupedTool={grouped}
+      streaming={item.key === streamingRowKey}
+      previewLinks={item.key === previewLinksRowKey}
+      located={locatedToolKey === item.key}
+      sessionId={sessionId}
+      status={status}
+      provider={provider}
+      providerVersion={providerVersion}
+      providerDigest={providerDigest}
+      desktop={desktopNavigation}
+      selectedToolKey={selectedToolKey}
+      onOpenTool={openTool}
+      tasks={item.kind === "subagent" || item.kind === "call" ? background : undefined}
+      stops={item.kind === "subagent" || item.kind === "call" ? taskStops : undefined}
+      forkEligible={forkEligible}
+      forkPoint={desktopForkPoints?.get(item.key)}
+    />
+  );
+  // Keep the same newest-first DOM order, both between runs and within a run.
+  // This preserves per-row keys and the reader/scrollback anchoring contract.
   return <>
-      {reversedItems
-        .map((item) => (
-          <TranscriptRow
-            key={item.key}
-            item={item}
-            streaming={item.key === streamingRowKey}
-            previewLinks={item.key === previewLinksRowKey}
-            located={locatedToolKey === item.key}
-            sessionId={sessionId}
-            status={status}
-            provider={provider}
-            providerVersion={providerVersion}
-            providerDigest={providerDigest}
-            desktop={desktopNavigation}
-            selectedToolKey={selectedToolKey}
-            onOpenTool={openTool}
-            tasks={item.kind === "subagent" || item.kind === "call" ? background : undefined}
-            stops={item.kind === "subagent" || item.kind === "call" ? taskStops : undefined}
-            forkEligible={forkEligible}
-            forkPoint={desktopForkPoints?.get(item.key)}
-          />
-        ))}
+    {groups.map((group) => group[0]!.kind === "tool"
+      ? <ToolRunCard key={group[0]!.key}>{group.slice().reverse().map((item) => renderRow(item, true))}</ToolRunCard>
+      : renderRow(group[0]!, false))}
   </>;
+
 });
 
 function TranscriptRowsSection(props: TranscriptContentProps): React.JSX.Element {

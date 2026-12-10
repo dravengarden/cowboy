@@ -668,6 +668,10 @@ impl SqliteStore {
         let _lock = self.lock_shared()?;
         let mut groups = std::collections::BTreeMap::new();
         let coverage = self.aggregate(query, &mut groups)?;
+        for series in groups.values_mut() {
+            series.p50_ms = super::analysis::percentile(series, 50);
+            series.p95_ms = super::analysis::percentile(series, 95);
+        }
         Ok(Metrics {
             schema: "cowboy.logs.metrics/v1".into(),
             from_ms: query.from_ms,

@@ -6,6 +6,7 @@
 //! even across a Controller restart. A replacement or cancellation changes or
 //! removes the key, so a timer holding the earlier one claims nothing.
 
+use crate::store::observed_sql as sql;
 use anyhow::{Context as _, Result};
 
 use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
@@ -166,7 +167,7 @@ macro_rules! shared_impl {
                 idempotency_key: &str,
                 authority: &str,
             ) -> Result<()> {
-                sqlx::query(
+                sql::query(
                     "INSERT INTO provider_account_reset_schedules \
                      (owner_id, account_id, fire_at_ms, next_attempt_at_ms, attempt_count, \
                       idempotency_key, authority) \
@@ -192,7 +193,7 @@ macro_rules! shared_impl {
                 owner: &str,
                 account: &str,
             ) -> Result<Option<Row>> {
-                sqlx::query_as(&format!(
+                sql::query_as(&format!(
                     "SELECT {COLUMNS} FROM provider_account_reset_schedules \
                      WHERE owner_id = $1 AND account_id = $2"
                 ))
@@ -204,7 +205,7 @@ macro_rules! shared_impl {
             }
 
             async fn account_reset_schedules_raw(&self, owner: &str) -> Result<Vec<Row>> {
-                sqlx::query_as(&format!(
+                sql::query_as(&format!(
                     "SELECT {COLUMNS} FROM provider_account_reset_schedules \
                      WHERE owner_id = $1 ORDER BY account_id"
                 ))
@@ -219,7 +220,7 @@ macro_rules! shared_impl {
                 now_ms: i64,
                 limit: i64,
             ) -> Result<Vec<Row>> {
-                sqlx::query_as(&format!(
+                sql::query_as(&format!(
                     "SELECT {COLUMNS} FROM provider_account_reset_schedules \
                      WHERE next_attempt_at_ms <= $1 \
                      ORDER BY next_attempt_at_ms, owner_id, account_id LIMIT $2"
@@ -237,7 +238,7 @@ macro_rules! shared_impl {
                 account: &str,
                 idempotency_key: &str,
             ) -> Result<u64> {
-                Ok(sqlx::query(
+                Ok(sql::query(
                     "DELETE FROM provider_account_reset_schedules \
                      WHERE owner_id = $1 AND account_id = $2 AND idempotency_key = $3",
                 )
@@ -258,7 +259,7 @@ macro_rules! shared_impl {
                 next_attempt_at_ms: i64,
                 failed: i32,
             ) -> Result<u64> {
-                Ok(sqlx::query(
+                Ok(sql::query(
                     "UPDATE provider_account_reset_schedules \
                      SET next_attempt_at_ms = $4, attempt_count = attempt_count + $5 \
                      WHERE owner_id = $1 AND account_id = $2 AND idempotency_key = $3",
@@ -279,7 +280,7 @@ macro_rules! shared_impl {
                 owner: &str,
                 account: &str,
             ) -> Result<Option<String>> {
-                sqlx::query_scalar(
+                sql::query_scalar(
                     "DELETE FROM provider_account_reset_schedules \
                      WHERE owner_id = $1 AND account_id = $2 RETURNING idempotency_key",
                 )

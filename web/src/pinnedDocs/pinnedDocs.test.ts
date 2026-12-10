@@ -15,23 +15,30 @@ import { docCardOfNotice } from "./docCard";
 import { pinnedDoc, pinnedDetail, PIN_FOLDER, PIN_ID, PIN_SESSION } from "./pinnedDocs.fixture";
 import { approvalRefreshMatches } from "./approval";
 import { pinnedDocKey, preferredPin, reviewSnapshotOf, liveSidebarDocs } from "./model";
-import { buildSessionTree, sessionTreeRowKey } from "../sessionTree";
+import { buildSessionTree, desktopSessionParents, sessionTreeRowKey } from "../sessionTree";
 import { buildTrashTree } from "../trashModel";
 import { createTilingState, decodeTilingState, openPaneTab } from "../desktop/stage/tilingStore";
 import {
   activeTab,
+  agentTab,
+  childKeyOf,
   initializeStage,
   locationAvailable,
   locationItem,
   openSessionReviewTab,
   pinnedReviewTab,
+  restoreStageLocation,
+  rootedStageLocation,
   stageLocation,
+  toggleAgentTabPin,
 } from "../desktop/tiling/stageModel";
+import { desktopRecentItems } from "../desktop/sessionVisits";
+import { normalizeDesktopTabs } from "../desktop/workspaceTabs";
 import {
   comparePalettePriority,
   desktopPaletteItems,
 } from "../desktop/commands/desktopPaletteItems";
-import { computeMoveTargets } from "../sessions/sessionMoveTargets";
+import { computeMoveTargets } from "../sessions/movePickTargets";
 
 const origin: SessionMeta = {
   id: PIN_SESSION,
@@ -156,7 +163,7 @@ test("persistent right-side pin preserves session and other tabs, decodes, and r
     id: "other",
     surface: { kind: "doc", itemId: "README.md", sessionId: PIN_SESSION },
   });
-  const split = openSessionReviewTab(initial, PIN_SESSION, PIN_SESSION, doc);
+  const split = openSessionReviewTab(initial, PIN_SESSION, origin, doc);
   assert.equal(split.preset, "1x2");
   assert.equal(activeTab(split, 1)?.surface.kind, "session");
   assert.deepEqual(activeTab(split, 2), doc);
@@ -165,7 +172,7 @@ test("persistent right-side pin preserves session and other tabs, decodes, and r
   const opened = openSessionReviewTab(
     split,
     PIN_SESSION,
-    PIN_SESSION,
+    origin,
     pinnedReviewTab(PIN_ID, PIN_SESSION),
   );
   assert.equal(opened.slots[1]?.tabs.length, 2);
@@ -177,6 +184,56 @@ test("persistent right-side pin preserves session and other tabs, decodes, and r
     locationAvailable(standalone, new Map(), [], [pinnedDoc({ session_id: null })]),
     true,
   );
+});
+
+test("a folded child's review lives in its root layout without changing origin or losing its Agents pin", () => {
+  const child = { ...origin, id: "child", sidebar_parent_id: origin.id };
+  const parents = desktopSessionParents([origin, child], folders);
+  const doc = pinnedReviewTab(PIN_ID, child.id);
+  const initial = initializeStage(createTilingState(), origin.id);
+  const split = openSessionReviewTab(initial, origin.id, child, doc, parents);
+  assert.equal(childKeyOf(activeTab(split, 1)), "session:child");
+  assert.deepEqual(activeTab(split, 2), doc);
+  assert.equal(locationItem(stageLocation(origin.id, split)!)?.rootKey, origin.id);
+  assert.equal(split.slots[0]?.tabs[0]?.id, "main");
+  const pinned = toggleAgentTabPin(
+    openPaneTab(initial, 3, agentTab(initial, "session:child", { kind: "session", sessionId: child.id })),
+    "session:child",
+  );
+  const moved = openSessionReviewTab(pinned, origin.id, child, doc, parents);
+  assert.equal(activeTab(moved, 1)?.id, "agent-pin:session:child");
+  assert.equal(moved.slots[2]?.tabs.length, 0);
+  assert.deepEqual(activeTab(moved, 2), doc);
+  const previous = {
+    ...stageLocation(child.id, openSessionReviewTab(initializeStage(createTilingState(), child.id), child.id, child, doc))!,
+    scrollTop: 123,
+  };
+  const rooted = rootedStageLocation(previous, parents);
+  assert.equal(rooted.scrollTop, 123);
+  assert.deepEqual(locationItem(rooted), { rootKey: origin.id, tab: doc });
+  assert.deepEqual(activeTab(restoreStageLocation(initial, rooted, origin.id), 2), doc);
+});
+
+test("child roots and standalone promoted docs coexist in tabs, Recent, palette and folder totals", () => {
+  const child = { ...origin, id: "child", sidebar_parent_id: origin.id };
+  const doc = pinnedDoc({ session_id: child.id });
+  const key = pinnedDocKey(doc.id);
+  const filed = { ...folders, placement: { [origin.id]: PIN_FOLDER } };
+  const sessions = [origin, child];
+  const parents = desktopSessionParents(sessions, filed);
+  assert.equal(parents.get(child.id), origin.id);
+  const tree = buildSessionTree(sessions, filed, new Set(), [], [key, `session:${origin.id}`], {}, [doc]);
+  assert.deepEqual(tree.rows.map(sessionTreeRowKey), [`folder:${PIN_FOLDER}`, key, origin.id]);
+  assert.equal(tree.rows[0]?.kind === "folder" && tree.rows[0].sessionCount, 2);
+  const tab = (key: string) => ({ key, preview: false, pinned: false });
+  const tabs = normalizeDesktopTabs({ tabs: [tab(child.id), tab(key), tab(origin.id)], closed: [] }, parents);
+  assert.deepEqual(new Set(tabs.tabs.map((entry) => entry.key)), new Set([origin.id, key]));
+  assert.equal(tabs.tabs.length, 2);
+  const visits = [{ key: child.id, at: 3 }, { key, at: 2 }, { key: origin.id, at: 1 }];
+  assert.deepEqual(desktopRecentItems(visits, origin.id, sessions, [], undefined, parents, [doc]).map((item) => item.key), [key]);
+  const palette = desktopPaletteItems({ commands: [], sessions, drafts: [], visits, parents, activeDocs: [doc], sidebarDocs: [doc] });
+  assert.deepEqual(palette.map((item) => item.id), [`review:${doc.id}`, key, `session:${origin.id}`]);
+  assert.deepEqual(palette[0]?.kind === "review" && palette[0].pick, { sessionId: child.id, docId: doc.id });
 });
 
 test("promoted documents share sidebar folder positions, explicit root, ordering and Trash", () => {
@@ -237,6 +294,23 @@ test("promoted documents share sidebar folder positions, explicit root, ordering
     targets.map((target) => target.folder),
     [null, PIN_FOLDER],
   );
+  const move = {
+    movePicking: true,
+    sessionFolders: folders,
+    drafts: [],
+    tree,
+    listRows: tree.rows,
+  };
+  // The current promoted folder is disabled; Top level remains a target
+  // for first-time promotion, not just a move of an existing sidebar row.
+  assert.deepEqual(computeMoveTargets({
+    ...move,
+    movePick: { kind: "pinned_doc", id: doc.id, key: pinnedDocKey(doc.id), title: doc.title, currentFolder: PIN_FOLDER },
+  }).map((target) => target.folder), [null]);
+  assert.deepEqual(computeMoveTargets({
+    ...move,
+    movePick: { kind: "pinned_doc", id: rootDoc.id, key: pinnedDocKey(rootDoc.id), title: rootDoc.title, currentFolder: null },
+  }).map((target) => target.folder), [PIN_FOLDER]);
 });
 
 test("active spec precedence and palette ranking lead recent sessions and standalone promoted docs", () => {

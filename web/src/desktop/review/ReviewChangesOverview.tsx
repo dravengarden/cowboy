@@ -59,7 +59,7 @@ function OverviewEvidenceChips({
         <Chip size="small" icon={<ErrorOutline sx={{ fontSize: "0.8rem !important" }} />} label={`${String(failedChecks)} check failed`} color="error" variant="outlined" sx={chipSx} />
       )}
       {failedChecks === 0 && runningChecks > 0 && (
-        <Chip size="small" label={`${String(runningChecks)} check running`} color="info" variant="outlined" sx={chipSx} />
+        <Chip size="small" label={`${String(runningChecks)} check running`} color="primary" variant="outlined" sx={chipSx} />
       )}
       {failedChecks === 0 && runningChecks === 0 && passedChecks > 0 && (
         <Chip size="small" icon={<CheckCircleOutline sx={{ fontSize: "0.8rem !important" }} />} label={`${String(passedChecks)} passed`} color="success" variant="outlined" sx={chipSx} />

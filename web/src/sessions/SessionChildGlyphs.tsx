@@ -61,7 +61,7 @@ export function DesktopChildLeadingGlyph({ row }: { row: SessionChildRow }) {
       ) : active ? (
         <Box component="span" data-session-child-glyph="task" sx={{ display: "inline-flex" }}>
           <LoadingMark
-            tone={s.status === "starting" ? "info" : "accent"}
+            tone="accent"
             size="sm"
             label="Running worker"
           />

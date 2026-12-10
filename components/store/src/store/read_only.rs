@@ -3,6 +3,8 @@
 //! A `SQLite` reader still shares the live WAL index (`-shm`) as any reader
 //! does, and holds a read lock that can delay a checkpoint while it reads.
 
+#[cfg(test)]
+use crate::store::observed_sql as sql;
 use std::str::FromStr as _;
 use std::time::Duration;
 
@@ -47,6 +49,7 @@ impl Store {
                 .await
                 .with_context(|| format!("connecting to SQLite {url} read-only"))?;
             StorageBackend::Sqlite(SqliteStorage {
+                _observe_lifeline: None,
                 pool,
                 artifacts,
                 database_path: None,
@@ -96,7 +99,7 @@ mod tests {
             panic!("sqlite")
         };
         assert!(
-            sqlx::query("DELETE FROM sessions")
+            sql::query("DELETE FROM sessions")
                 .execute(&db.pool)
                 .await
                 .is_err(),

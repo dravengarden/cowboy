@@ -12,6 +12,9 @@ export interface PeerWatch {
   attention: "approval" | "question" | "offline" | null;
   last_reminder: { kind: "approval" | "question" | "idle"; at_ms: number } | null;
   preset: string | null;
+  provider?: string;
+  model?: string | null;
+  reasoning?: string | null;
   /** The executor's pending owner inputs (delegated executors only); absent
    *  on Controllers that predate them. */
   inputs?: readonly PeerWatchInput[];

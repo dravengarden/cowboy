@@ -1,6 +1,7 @@
 //! Record a fresh local Passkey step-up assertion on a live cookie session
 //! without extending its primary-login deadline or requiring periodic rotation.
 
+use crate::store::observed_sql as sql;
 use anyhow::{Context as _, Result};
 
 use super::{StorageBackend, Store};
@@ -13,7 +14,7 @@ impl Store {
     ) -> Result<u64> {
         match &self.backend {
             StorageBackend::Postgres(db) => {
-                let result = sqlx::query(
+                let result = sql::query(
                     "UPDATE user_sessions \
                      SET passkey_verified_at = to_timestamp($2::double precision / 1000) \
                      WHERE token_hash = $1 AND revoked_at IS NULL",
@@ -26,7 +27,7 @@ impl Store {
                 Ok(result.rows_affected())
             }
             StorageBackend::Sqlite(db) => {
-                let result = sqlx::query(
+                let result = sql::query(
                     "UPDATE user_sessions \
                      SET passkey_verified_at_ms = ?2 \
                      WHERE token_hash = ?1 AND revoked_at_ms IS NULL",

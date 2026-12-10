@@ -77,3 +77,18 @@ test("a disabled palette row retains its command identity but cannot run", () =>
   assert.equal(item.command, disabled);
   assert.equal(item.available, false);
 });
+
+test("workspace palette only exposes sidebar roots, not folded or managed conversations", () => {
+  const items = desktopPaletteItems({
+    commands: [], drafts: [], visits: [],
+    sessions: [
+      session("root", "Root"),
+      { ...session("child", "Folded worker"), parent_session_id: "root" },
+      { ...session("detached", "Detached worker"), parent_session_id: "root", sidebar_detached: true },
+      { ...session("managed", "Managed call"), execution_binding: { schema: 1, phase: "managed_child", parent_session_id: "root" } },
+    ],
+    parents: new Map([["child", "root"]]),
+  });
+  assert.deepEqual(items.map((item) => item.id), ["session:root", "session:detached"]);
+  assert.deepEqual(createPickerSearch(items, { now: 100 })("folded", "sessions").results, []);
+});

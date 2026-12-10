@@ -2,6 +2,7 @@
 //! reconciliation, retention, and SQL-aggregated query paths for
 //! `turn_cache_facts`.
 
+use crate::store::observed_sql as sql;
 use anyhow::{Context as _, Result};
 use serde_json::Value;
 use sqlx::Row as _;
@@ -244,7 +245,7 @@ pub(in crate::store) async fn upsert_event_row_pg(
     payload: &serde_json::Value,
 ) -> Result<bool> {
     if matches!(env.event, Event::TurnEnd { .. }) {
-        let inserted = sqlx::query(
+        let inserted = sql::query(
             "INSERT INTO events(session_id, seq, payload) VALUES ($1, $2, $3) \
              ON CONFLICT(session_id, seq) DO NOTHING",
         )
@@ -258,7 +259,7 @@ pub(in crate::store) async fn upsert_event_row_pg(
             return Ok(true);
         }
     }
-    sqlx::query(
+    sql::query(
         "INSERT INTO events(session_id, seq, payload) VALUES ($1, $2, $3) \
          ON CONFLICT(session_id, seq) DO UPDATE SET payload = EXCLUDED.payload",
     )
@@ -279,7 +280,7 @@ pub(in crate::store) async fn upsert_event_row_sqlite(
     payload: &serde_json::Value,
 ) -> Result<bool> {
     if matches!(env.event, Event::TurnEnd { .. }) {
-        let inserted = sqlx::query(
+        let inserted = sql::query(
             "INSERT INTO events(session_id, seq, payload) VALUES (?1, ?2, ?3) \
              ON CONFLICT(session_id, seq) DO NOTHING",
         )
@@ -293,7 +294,7 @@ pub(in crate::store) async fn upsert_event_row_sqlite(
             return Ok(true);
         }
     }
-    sqlx::query(
+    sql::query(
         "INSERT INTO events(session_id, seq, payload) VALUES (?1, ?2, ?3) \
          ON CONFLICT(session_id, seq) DO UPDATE SET payload = excluded.payload",
     )
@@ -442,7 +443,7 @@ macro_rules! impl_turn_cache_backend {
                         provider_generation_digest, agent_session_id, last_usage, config_preferences, config_options \
                  FROM sessions WHERE id = $1"
             );
-            let row = sqlx::query(snap_sql)
+            let row = sql::query(snap_sql)
             .bind(session_id)
             .fetch_optional(&mut **tx)
             .await
@@ -499,7 +500,7 @@ macro_rules! impl_turn_cache_backend {
                  WHERE session_id = $1 AND seq < $2 AND ", $kind_expr, " = 'turn_end' \
                  ORDER BY seq DESC LIMIT 1"
             );
-            let prev: Option<(i64, i64)> = sqlx::query_as(prev_sql)
+            let prev: Option<(i64, i64)> = sql::query_as(prev_sql)
                 .bind(session_id)
                 .bind(seq)
                 .fetch_optional(&mut **tx)
@@ -517,7 +518,7 @@ macro_rules! impl_turn_cache_backend {
                    AND ", $kind_expr, " = 'update' \
                    AND ", $update_expr, " = 'context_cleared'"
             );
-            let cleared_seq: Option<i64> = sqlx::query_scalar(clear_sql)
+            let cleared_seq: Option<i64> = sql::query_scalar(clear_sql)
                 .bind(session_id)
                 .bind(window_start)
                 .bind(seq)
@@ -539,7 +540,7 @@ macro_rules! impl_turn_cache_backend {
                    AND ", $kind_expr, " = 'update' \
                    AND ", $update_expr, " IN ('context_rolled_over', 'compaction_update')"
             );
-            let (renewed_i, compacted_i): (i64, i64) = sqlx::query_as(markers_sql)
+            let (renewed_i, compacted_i): (i64, i64) = sql::query_as(markers_sql)
                 .bind(session_id)
                 .bind(window_start)
                 .bind(seq)
@@ -557,7 +558,7 @@ macro_rules! impl_turn_cache_backend {
                    AND COALESCE(", $delivery_expr, ", '') != 'current_turn' \
                  ORDER BY seq ASC LIMIT 1"
             );
-            let prompt_row = sqlx::query(prompt_sql)
+            let prompt_row = sql::query(prompt_sql)
                 .bind(session_id)
                 .bind(window_start)
                 .bind(seq)
@@ -585,7 +586,7 @@ macro_rules! impl_turn_cache_backend {
                  WHERE session_id = $1 AND seq > $2 AND seq < $3 \
                    AND ", $kind_expr, " = 'lifecycle'"
             );
-            let (hibernated_i, restarted_i): (i64, i64) = sqlx::query_as(lifecycle_sql)
+            let (hibernated_i, restarted_i): (i64, i64) = sql::query_as(lifecycle_sql)
                 .bind(session_id)
                 .bind(window_start)
                 .bind(seq)
@@ -597,7 +598,7 @@ macro_rules! impl_turn_cache_backend {
             let prev_fact: Option<(Option<String>, String, Option<String>, bool, bool)> =
                 match prev_turn_seq {
                     Some(prev_seq) => {
-                        sqlx::query_as(
+                        sql::query_as(
                             "SELECT agent_session_id, provider_generation_digest, model, usage_observed, compacted \
                              FROM turn_cache_facts \
                              WHERE session_id = $1 AND session_created_at_ms = $2 AND turn_end_seq = $3",
@@ -700,7 +701,7 @@ macro_rules! impl_turn_cache_backend {
                 }
             };
 
-            let done = sqlx::query(upsert_sql)
+            let done = sql::query(upsert_sql)
                 .bind(session_id)
                 .bind(session.session_created_at_ms)
                 .bind(seq)
@@ -755,7 +756,7 @@ macro_rules! impl_turn_cache_backend {
                     continue;
                 };
                 let seq = i64::try_from(envelope.seq).context("turn_end seq i64 overflow")?;
-                let occurred_at_ms = sqlx::query_scalar::<_, i64>(ts_sql)
+                let occurred_at_ms = sql::query_scalar::<_, i64>(ts_sql)
                     .bind(&envelope.session_id)
                     .bind(seq)
                     .fetch_optional(&mut **tx)
@@ -806,7 +807,7 @@ macro_rules! impl_turn_cache_backend {
                    AND ", $e_ts_expr, " >= $2 \
                  ORDER BY e.seq ASC"
             );
-            let missing = sqlx::query(sql)
+            let missing = sql::query(sql)
                 .bind(session_id)
                 .bind(cutoff_ms)
                 .fetch_all(&mut **tx)
@@ -846,7 +847,7 @@ macro_rules! impl_turn_cache_backend {
         where
             E: sqlx::Executor<'e, Database = $db>,
         {
-            let row = sqlx::query(
+            let row = sql::query(
                 "SELECT cursor_session_id, cursor_seq, completed_at_ms \
                  FROM turn_cache_backfill_state WHERE slot = 1",
             )
@@ -870,7 +871,7 @@ macro_rules! impl_turn_cache_backend {
             pub(in crate::store) async fn begin_turn_cache_reconcile(&self) -> Result<()> {
                 let now_ms = chrono::Utc::now().timestamp_millis();
                 let mut tx = $begin_tx_fn(&self.pool).await?;
-                sqlx::query(
+                sql::query(
                     "INSERT INTO turn_cache_backfill_state ( \
                         slot, cursor_session_id, cursor_seq, completed_at_ms, \
                         oldest_backfilled_ms, rows_backfilled, updated_at_ms \
@@ -887,13 +888,13 @@ macro_rules! impl_turn_cache_backend {
                 .context("reset turn_cache_backfill_state for startup reconcile")?;
                 // Also repair any zero-defaulted unmetered cache_write_tokens rows
                 // inserted by an older Controller during a temporary rollback.
-                sqlx::query(
+                sql::query(
                     "UPDATE turn_cache_facts                      SET cache_write_tokens = NULL,                          other_uncached_input_tokens = NULL                      WHERE cache_write_tokens = 0                        AND provider IN (                            'codex', 'antigravity', 'claude-deepseek',                            'codex-deepseek', 'deepseek-harness', 'grok'                        )",
                 )
                 .execute(&mut *tx)
                 .await
                 .context("repair unmetered zero cache_write_tokens on startup reconcile")?;
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok(())
             }
 
@@ -932,7 +933,7 @@ macro_rules! impl_turn_cache_backend {
                      ORDER BY e.session_id ASC, e.seq ASC \
                      LIMIT $3"
                 );
-                let scanned = sqlx::query(scan_sql)
+                let scanned = sql::query(scan_sql)
                     .bind(&state.cursor_session_id)
                     .bind(state.cursor_seq)
                     .bind(limit)
@@ -1008,7 +1009,7 @@ macro_rules! impl_turn_cache_backend {
                         rows_backfilled = turn_cache_backfill_state.rows_backfilled + EXCLUDED.rows_backfilled, \
                         updated_at_ms = EXCLUDED.updated_at_ms"
                 );
-                sqlx::query(state_sql)
+                sql::query(state_sql)
                     .bind(&last_session)
                     .bind(last_seq)
                     .bind(completed_at_ms)
@@ -1018,7 +1019,7 @@ macro_rules! impl_turn_cache_backend {
                     .execute(&mut *tx)
                     .await
                     .context("advance turn_cache_backfill_state")?;
-                tx.commit().await?;
+                sql::commit(tx).await?;
 
                 Ok(BackfillProgress {
                     scanned_events: scanned_count,
@@ -1036,7 +1037,7 @@ macro_rules! impl_turn_cache_backend {
                 let cutoff_ms = chrono::Utc::now()
                     .timestamp_millis()
                     .saturating_sub(retention_days.max(1).saturating_mul(86_400_000));
-                let result = sqlx::query("DELETE FROM turn_cache_facts WHERE occurred_at_ms < $1")
+                let result = sql::query("DELETE FROM turn_cache_facts WHERE occurred_at_ms < $1")
                     .bind(cutoff_ms)
                     .execute(&self.pool)
                     .await
@@ -1063,7 +1064,7 @@ macro_rules! impl_turn_cache_backend {
                        AND occurred_at_ms >= $4 \
                        AND occurred_at_ms <= $5"
                 );
-                let agg_row = sqlx::query(totals_sql)
+                let agg_row = sql::query(totals_sql)
                     .bind(owner_user_id)
                     .bind(provider)
                     .bind(provider_account_id)
@@ -1087,7 +1088,7 @@ macro_rules! impl_turn_cache_backend {
                      ORDER BY (grouped.inclusive_input_hi * 1073741824.0 + grouped.inclusive_input_lo) DESC, grouped.total_turns DESC, grouped.model_key ASC \
                      LIMIT $6"
                 );
-                let model_rows = sqlx::query(models_sql)
+                let model_rows = sql::query(models_sql)
                     .bind(owner_user_id)
                     .bind(provider)
                     .bind(provider_account_id)
@@ -1108,7 +1109,7 @@ macro_rules! impl_turn_cache_backend {
                     });
                 }
 
-                let cause_rows: Vec<(String, i64)> = sqlx::query_as(
+                let cause_rows: Vec<(String, i64)> = sql::query_as(
                     "SELECT resume_cause, CAST(COUNT(*) AS BIGINT)                      FROM turn_cache_facts                      WHERE owner_user_id = $1                        AND provider = $2                        AND provider_account_id = $3                        AND occurred_at_ms >= $4                        AND occurred_at_ms <= $5                        AND resume_cause IS NOT NULL                      GROUP BY resume_cause",
                 )
                 .bind(owner_user_id)
@@ -1125,7 +1126,7 @@ macro_rules! impl_turn_cache_backend {
                     .collect();
 
                 let backfill = $backfill_state_fn(&mut *tx).await?;
-                let _ = tx.rollback().await;
+                let _ = sql::rollback(tx).await;
                 let totals = agg_to_totals(&agg);
                 let coverage = build_scoped_coverage(&totals, &agg, &backfill);
                 Ok(AccountCacheMetrics {
@@ -1156,7 +1157,7 @@ macro_rules! impl_turn_cache_backend {
                 let created_sql = concat!(
                     "SELECT ", $sess_created_expr, " FROM sessions WHERE id = $1"
                 );
-                let live_incarnation: Option<i64> = sqlx::query_scalar(created_sql)
+                let live_incarnation: Option<i64> = sql::query_scalar(created_sql)
                     .bind(session_id)
                     .fetch_optional(&mut *tx)
                     .await
@@ -1171,7 +1172,7 @@ macro_rules! impl_turn_cache_backend {
                        AND ", $owner_eq_expr, " \
                        AND ($5 IS NULL OR session_created_at_ms = $5)"
                 );
-                let agg_row = sqlx::query(totals_sql)
+                let agg_row = sql::query(totals_sql)
                     .bind(session_id)
                     .bind(provider)
                     .bind(provider_account_id)
@@ -1195,7 +1196,7 @@ macro_rules! impl_turn_cache_backend {
                      ORDER BY (grouped.inclusive_input_hi * 1073741824.0 + grouped.inclusive_input_lo) DESC, grouped.total_turns DESC, grouped.model_key ASC \
                      LIMIT $6"
                 );
-                let model_rows = sqlx::query(models_sql)
+                let model_rows = sql::query(models_sql)
                     .bind(session_id)
                     .bind(provider)
                     .bind(provider_account_id)
@@ -1231,7 +1232,7 @@ macro_rules! impl_turn_cache_backend {
                      ORDER BY turn_end_seq DESC \
                      LIMIT $6"
                 );
-                let recent_rows = sqlx::query(recent_sql)
+                let recent_rows = sql::query(recent_sql)
                     .bind(session_id)
                     .bind(provider)
                     .bind(provider_account_id)
@@ -1254,7 +1255,7 @@ macro_rules! impl_turn_cache_backend {
                 let cause_sql = concat!(
                     "SELECT resume_cause, CAST(COUNT(*) AS BIGINT)                      FROM turn_cache_facts                      WHERE session_id = $1                        AND provider = $2                        AND provider_account_id = $3                        AND ", $owner_eq_expr, "                        AND ($5 IS NULL OR session_created_at_ms = $5)                        AND resume_cause IS NOT NULL                      GROUP BY resume_cause"
                 );
-                let cause_rows: Vec<(String, i64)> = sqlx::query_as(cause_sql)
+                let cause_rows: Vec<(String, i64)> = sql::query_as(cause_sql)
                     .bind(session_id)
                     .bind(provider)
                     .bind(provider_account_id)
@@ -1269,7 +1270,7 @@ macro_rules! impl_turn_cache_backend {
                     .collect();
 
                 let backfill = $backfill_state_fn(&mut *tx).await?;
-                let _ = tx.rollback().await;
+                let _ = sql::rollback(tx).await;
                 let totals = agg_to_totals(&agg);
                 let coverage = build_scoped_coverage(&totals, &agg, &backfill);
                 Ok(SessionCacheMetrics {

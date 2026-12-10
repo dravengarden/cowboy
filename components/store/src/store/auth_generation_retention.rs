@@ -2,6 +2,7 @@
 //! supersession evidence, not session admission or a login operation.
 use super::{StorageBackend, Store};
 use crate::provider_account::ProviderAccountId;
+use crate::store::observed_sql as sql;
 use anyhow::{Context as _, Result, ensure};
 
 pub type SessionAuthGeneration = (String, String, ProviderAccountId, u64);
@@ -25,8 +26,8 @@ impl Store {
         let sql = "SELECT DISTINCT machine_id, provider, provider_account_id, provider_auth_generation \
                    FROM sessions WHERE provider_auth_generation IS NOT NULL";
         let rows: Vec<(String, String, String, i64)> = match &self.backend {
-            StorageBackend::Postgres(db) => sqlx::query_as(sql).fetch_all(&db.pool).await?,
-            StorageBackend::Sqlite(db) => sqlx::query_as(sql).fetch_all(&db.pool).await?,
+            StorageBackend::Postgres(db) => sql::query_as(sql).fetch_all(&db.pool).await?,
+            StorageBackend::Sqlite(db) => sql::query_as(sql).fetch_all(&db.pool).await?,
         };
         rows.into_iter()
             .map(|(machine, provider, account, generation)| {
@@ -52,8 +53,8 @@ impl Store {
     ) -> Result<Vec<NativeAuthRetentionSnapshot>> {
         let sql = "SELECT owner_user_id, account_id, machine_id FROM provider_native_generations";
         let scopes: Vec<(String, String, String)> = match &self.backend {
-            StorageBackend::Postgres(db) => sqlx::query_as(sql).fetch_all(&db.pool).await?,
-            StorageBackend::Sqlite(db) => sqlx::query_as(sql).fetch_all(&db.pool).await?,
+            StorageBackend::Postgres(db) => sql::query_as(sql).fetch_all(&db.pool).await?,
+            StorageBackend::Sqlite(db) => sql::query_as(sql).fetch_all(&db.pool).await?,
         };
         let mut snapshots = Vec::with_capacity(scopes.len());
         for (owner, account, machine_id) in scopes {
@@ -239,7 +240,7 @@ mod tests {
         let encoded = serde_json::to_string(&first).unwrap();
         match &store.backend {
             StorageBackend::Postgres(db) => {
-                sqlx::query(query)
+                sql::query(query)
                     .bind(&encoded)
                     .bind(owner)
                     .execute(&db.pool)
@@ -247,7 +248,7 @@ mod tests {
                     .unwrap();
             }
             StorageBackend::Sqlite(db) => {
-                sqlx::query(query)
+                sql::query(query)
                     .bind(&encoded)
                     .bind(owner)
                     .execute(&db.pool)

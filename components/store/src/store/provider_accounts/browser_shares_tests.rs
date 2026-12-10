@@ -1,4 +1,5 @@
 use super::*;
+use crate::store::observed_sql as sql;
 use crate::store::provider_accounts::{Account, legacy_cards};
 use std::collections::BTreeMap;
 
@@ -37,7 +38,7 @@ async fn seed_cards(store: &Store) {
     registry.revision += 1;
     let value = serde_json::to_string(&registry).unwrap();
     macro_rules! write { ($db:expr) => {{
-        sqlx::query("INSERT INTO provider_account_registries (owner_user_id,revision,value) VALUES ($1,$2,$3) ON CONFLICT (owner_user_id) DO UPDATE SET revision=excluded.revision,value=excluded.value")
+        sql::query("INSERT INTO provider_account_registries (owner_user_id,revision,value) VALUES ($1,$2,$3) ON CONFLICT (owner_user_id) DO UPDATE SET revision=excluded.revision,value=excluded.value")
             .bind(OWNER).bind(registry.revision).bind(&value).execute(&$db.pool).await.unwrap();
     }}; }
     match &store.backend {
@@ -521,7 +522,7 @@ async fn the_family_rule_is_also_a_table_constraint() {
         panic!("sqlite")
     };
     let insert = |member: &str, share: &str, family: &str| {
-        sqlx::query("INSERT INTO provider_browser_share_members (owner_user_id,member,share_id,family) VALUES ($1,$2,$3,$4)")
+        sql::query("INSERT INTO provider_browser_share_members (owner_user_id,member,share_id,family) VALUES ($1,$2,$3,$4)")
             .bind(OWNER).bind(member.to_owned()).bind(share.to_owned()).bind(family.to_owned())
             .execute(&db.pool)
     };
@@ -1341,7 +1342,7 @@ async fn an_unreadable_binding_is_kept_and_blocks_its_family_until_a_confirmed_r
     let StorageBackend::Sqlite(db) = &store.backend else {
         panic!("sqlite")
     };
-    sqlx::query("INSERT INTO provider_browser_share_bindings (owner_user_id,share_id,family,member) VALUES ($1,$2,$3,$4)")
+    sql::query("INSERT INTO provider_browser_share_bindings (owner_user_id,share_id,family,member) VALUES ($1,$2,$3,$4)")
         .bind(OWNER).bind(&share).bind("anthropic").bind("account:garbled")
         .execute(&db.pool).await.unwrap();
     let unreadable = |shares: &Shares| shares.unreadable_bindings.clone();
@@ -1429,7 +1430,7 @@ async fn the_retirement_cleanup_drops_card_members_and_keeps_their_bindings() {
             ["card:anthropic", share.as_str(), "anthropic"],
         ),
     ] {
-        sqlx::query(&format!(
+        sql::query(&format!(
             "INSERT INTO {table} (owner_user_id,{columns}) VALUES ($1,$2,$3,$4)"
         ))
         .bind(OWNER)
@@ -1440,7 +1441,7 @@ async fn the_retirement_cleanup_drops_card_members_and_keeps_their_bindings() {
         .await
         .unwrap();
     }
-    sqlx::query(
+    sql::query(
         "INSERT INTO provider_legacy_browsers (owner_user_id,card_id) VALUES ($1,'anthropic')",
     )
     .bind(OWNER)
@@ -1450,7 +1451,7 @@ async fn the_retirement_cleanup_drops_card_members_and_keeps_their_bindings() {
     // Every Controller start (an upgrade, a re-upgrade after a rollback, a
     // copied store) runs the cleanup.
     assert_eq!(store.retire_legacy_card_rows().await.unwrap(), 1);
-    let members: Vec<String> = sqlx::query_scalar(
+    let members: Vec<String> = sql::query_scalar(
         "SELECT member FROM provider_browser_share_members WHERE owner_user_id=$1 ORDER BY member",
     )
     .bind(OWNER)
@@ -1458,7 +1459,7 @@ async fn the_retirement_cleanup_drops_card_members_and_keeps_their_bindings() {
     .await
     .unwrap();
     assert_eq!(members, [card("openai").encode()]);
-    let enabled: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM provider_legacy_browsers")
+    let enabled: i64 = sql::query_scalar("SELECT COUNT(*) FROM provider_legacy_browsers")
         .fetch_one(&db.pool)
         .await
         .unwrap();
@@ -1496,7 +1497,7 @@ async fn rerun_cleanup(store: &Store, share: &str, (registry, revision): (i64, i
     let StorageBackend::Sqlite(db) = &store.backend else {
         panic!("sqlite")
     };
-    let stored: (i64, String) = sqlx::query_as(
+    let stored: (i64, String) = sql::query_as(
         "SELECT revision,value FROM provider_account_registries WHERE owner_user_id=$1",
     )
     .bind(OWNER)
@@ -1515,7 +1516,7 @@ async fn rerun_cleanup(store: &Store, share: &str, (registry, revision): (i64, i
         store.provider_accounts(OWNER).await.unwrap().revision,
         registry
     );
-    sqlx::query(
+    sql::query(
         "INSERT INTO provider_browser_share_members (owner_user_id,member,share_id,family) VALUES ($1,'card:anthropic',$2,'anthropic')",
     )
     .bind(OWNER)
@@ -1525,7 +1526,7 @@ async fn rerun_cleanup(store: &Store, share: &str, (registry, revision): (i64, i
     .unwrap();
     // A migration alone (a CLI) leaves it; the next Controller start removes it.
     store.migrate().await.unwrap();
-    let cards: i64 = sqlx::query_scalar(
+    let cards: i64 = sql::query_scalar(
         "SELECT COUNT(*) FROM provider_browser_share_members WHERE member LIKE 'card:%'",
     )
     .fetch_one(&db.pool)
@@ -1594,7 +1595,7 @@ async fn a_failed_reset_cancellation_keeps_the_schedule_and_tries_every_lane() {
         panic!("sqlite")
     };
     // The audit cannot be written: no deletion may commit without it.
-    sqlx::query("DROP TABLE provider_action_logs")
+    sql::query("DROP TABLE provider_action_logs")
         .execute(&db.pool)
         .await
         .unwrap();
@@ -1644,7 +1645,7 @@ async fn only_live_sessions_on_a_retired_card_default_block_admission() {
         ),
         ("no-card", "antigravity", "default", "running"),
     ] {
-        sqlx::query("INSERT INTO sessions(id,provider,machine_id,cwd,title,status,origin,provider_account_id) VALUES ($1,$2,'hawk','/tmp',$1,$3,'web',$4)")
+        sql::query("INSERT INTO sessions(id,provider,machine_id,cwd,title,status,origin,provider_account_id) VALUES ($1,$2,'hawk','/tmp',$1,$3,'web',$4)")
             .bind(id).bind(provider).bind(status).bind(account)
             .execute(&db.pool).await.unwrap();
     }
@@ -1669,7 +1670,7 @@ async fn retirement_settles_only_rejected_enrolled_intake_registrations() {
         ("logged", "api", true, "starting", 1),
         ("dispatched", "api", true, "starting", 0),
     ] {
-        sqlx::query(
+        sql::query(
             "INSERT INTO sessions(id,provider,machine_id,cwd,title,origin,system,status,next_seq) \
              VALUES ($1,'codex','hawk','/tmp',$1,$2,$3,$4,$5)",
         )
@@ -1682,7 +1683,7 @@ async fn retirement_settles_only_rejected_enrolled_intake_registrations() {
         .await
         .unwrap();
     }
-    sqlx::query(
+    sql::query(
         "INSERT INTO prompt_dispatches(session_id,cmid,origin,trigger_origin,dispatched_at_ms) \
          VALUES ('dispatched','cmid','api','api',0)",
     )

@@ -1,3 +1,4 @@
+use crate::store::observed_sql as sql;
 use crate::store::provider_accounts::{Change, Mutation, MutationResult, grants};
 use crate::store::{StorageBackend, Store};
 
@@ -335,7 +336,7 @@ pub(super) async fn fixture(store: &Store) -> Vec<(&'static str, grants::Receipt
     for (owner, receipt) in &fixtures {
         let value = serde_json::to_string(receipt).unwrap();
         macro_rules! insert { ($db:expr) => {
-            sqlx::query("INSERT INTO provider_account_grants (owner_user_id,operation_id,request_hash,value) VALUES ($1,$2,'fixture',$3)")
+            sql::query("INSERT INTO provider_account_grants (owner_user_id,operation_id,request_hash,value) VALUES ($1,$2,'fixture',$3)")
                 .bind(owner).bind(&receipt.operation_id).bind(&value).execute(&$db.pool).await.unwrap()
         }; }
         match &store.backend {

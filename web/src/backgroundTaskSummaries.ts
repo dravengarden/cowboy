@@ -78,6 +78,13 @@ export interface TaskSummary {
     providerDigest: string | undefined;
     startedAt: number;
     attention?: PeerWatch["attention"];
+    taskId?: string | null | undefined;
+    model?: string | null | undefined;
+    reasoning?: string | null | undefined;
+    preset?: string | null | undefined;
+    state?: PeerWatch["state"];
+    machine?: string | undefined;
+    executionMachine?: string | undefined;
   };
 }
 
@@ -353,6 +360,15 @@ export function reconcileWatchAttention(
   return attention === watch.attention ? watch : { ...watch, attention };
 }
 
+function watchExecutionMachine(target: SessionMeta): string | undefined {
+  const binding = target.execution_binding;
+  if (binding === undefined) return target.machine_id;
+  if (binding && typeof binding === "object" && "execution_machine_id" in binding && typeof binding.execution_machine_id === "string") {
+    return binding.execution_machine_id;
+  }
+  return undefined;
+}
+
 function watchSummary(
   watch: PeerWatch,
   target: SessionMeta,
@@ -418,6 +434,13 @@ function watchSummary(
       providerDigest: target.provider_generation_digest,
       startedAt: watch.started_at_ms,
       attention,
+      taskId: watch.task_id,
+      model: options?.find((option) => option.id === "model")?.currentValue?.toString() ?? watch.model,
+      reasoning: options?.find((option) => ["reasoning_effort", "effort", "thought_level"].includes(option.id))?.currentValue?.toString() ?? watch.reasoning,
+      preset,
+      state: watch.state,
+      machine: target.machine_id,
+      executionMachine: watchExecutionMachine(target),
     },
   };
 }

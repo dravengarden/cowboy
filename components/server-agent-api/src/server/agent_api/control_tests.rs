@@ -1673,17 +1673,17 @@ fn clio_diagnostics_are_read_only_query_envelope_routes() {
         (
             "diagnostics.upgrade_overview",
             "/api/upgrades/overview",
-            json!({"compact":false,"status":"all","machine":"machine-one","plugin":"codex","include_operations":true,"operations_limit":25,"refresh":true}),
+            json!({"compact":false,"status":"all","machines":"machine-one,machine-two","plugins":"codex,claude-code","layers":"plugins,operations","drift_status":"current,draining_leases","include_operations":true,"operations_limit":25,"operations_from_ms":1234567,"operations_to_ms":2345678,"operations_cursor":"opaque","refresh":true}),
         ),
         (
             "diagnostics.observability_overview",
             "/api/observability/overview",
-            json!({"window":"7d","surface":"desktop","engine":"blink","include_trends":true,"refresh":true}),
+            json!({"window":"2h","surface":"desktop,mobile","engine":"blink,webkit","operation":"session.switch,prompt.input","build":"cowboy-v12,cowboy-v11","milestone":"first_screen,end","budget_status":"warn,breach","include_trends":true,"refresh":true}),
         ),
         (
             "diagnostics.ui_anomalies",
             "/api/observability/ui-anomalies",
-            json!({"window":"1h","domain":"transcript","level":"error","trace_id":"s:fixture","limit":30}),
+            json!({"from_ms":1234567,"to_ms":2345678,"domain":"transcript,draft","level":"warning,error","surface":"desktop,mobile,tablet,other","build":"cowboy-v12","code_prefix":"transcript.","trace_id":"s:fixture","cursor":"opaque","limit":30}),
         ),
     ] {
         assert!(!catalog::find(name).unwrap().write);
@@ -1702,4 +1702,78 @@ fn clio_diagnostics_are_read_only_query_envelope_routes() {
         }
         assert!(super::uri(pattern, &json!({"window":"1h"})).is_err());
     }
+}
+
+#[tokio::test]
+async fn analytical_mcp_forwarding_preserves_fixed_http_400_and_retryable_http_429() {
+    use web::capability_exposure::test_support::Fixture;
+    let fixture = Fixture::new(Arc::new(super::super::Bridge)).await;
+    let parent = fixture.add("analytical-caller", "codex", false).await;
+    fixture.state.hub.set_setting(
+        crate::admin::PERMISSIONS_SETTING.into(),
+        json!({"default_role":"operator","grants":[{"account":"owner","role":"owner"}]}),
+    );
+    let call = |name: &str, query: Value| json!({"name":name,"input":{"query":query}});
+    // These travel through the real scalar query encoder, Axum Query
+    // extractors and response_value, not a parallel MCP validation grammar.
+    for (name, query, guidance) in [
+        (
+            "diagnostics.observability_overview",
+            json!({"window":"raw-user-sentinel"}),
+            "window must be <N>(m|h|d) between 5m and 30d",
+        ),
+        (
+            "diagnostics.observability_overview",
+            json!({"unexpected_raw_user_sentinel":"raw-user-sentinel"}),
+            cowboy::analytical_query::OVERVIEW_QUERY_FIELDS,
+        ),
+        (
+            "diagnostics.observability_overview",
+            json!({"include_trends":"raw-user-sentinel"}),
+            cowboy::analytical_query::OVERVIEW_QUERY_FIELDS,
+        ),
+        (
+            "diagnostics.ui_anomalies",
+            json!({"code":"draft.anomaly.test","code_prefix":"draft."}),
+            "pass either code or code_prefix, not both",
+        ),
+        (
+            "diagnostics.ui_anomalies",
+            json!({"unexpected":"raw-user-sentinel"}),
+            cowboy::ui_logs::UI_QUERY_FIELDS,
+        ),
+        (
+            "diagnostics.upgrade_overview",
+            json!({"machine":"hawk","machines":"ovh"}),
+            "pass machine or machines (CSV of up to 16 Machine IDs), not both",
+        ),
+        (
+            "diagnostics.upgrade_overview",
+            json!({"unexpected":"raw-user-sentinel"}),
+            cowboy::analytical_query::UPGRADE_QUERY_FIELDS,
+        ),
+    ] {
+        let error = read(&fixture.state, &parent, "control.read", call(name, query))
+            .await
+            .unwrap_err();
+        assert_eq!(error, format!("http_400: {guidance}"));
+        assert!(guidance.len() <= 280);
+        assert!(!error.contains("raw-user-sentinel"));
+    }
+    // An uncacheable explicit refresh shares the same admission contract as
+    // other uncached reads. Parallel refreshes must not amplify disk I/O.
+    let args = call(
+        "diagnostics.observability_overview",
+        json!({"window":"2h","refresh":true}),
+    );
+    let (first, second) = tokio::join!(
+        read(&fixture.state, &parent, "control.read", args.clone()),
+        read(&fixture.state, &parent, "control.read", args)
+    );
+    assert!(first.is_ok() ^ second.is_ok(), "{first:?} / {second:?}");
+    let error = first.err().or_else(|| second.err()).unwrap();
+    assert_eq!(
+        error,
+        format!("http_429: {}", cowboy::analytical_query::BUSY_ERROR)
+    );
 }

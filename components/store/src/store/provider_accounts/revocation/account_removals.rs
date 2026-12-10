@@ -9,6 +9,7 @@
 //! (including after a lost reply or a restart) repeats the same destructive
 //! request, and the daemon replays its recorded outcome.
 use crate::provider_account::ProviderAccountId;
+use crate::store::observed_sql as sql;
 use crate::store::provider_accounts::{Receipt, Registry};
 use crate::store::{StorageBackend, Store};
 use anyhow::{Result, ensure};
@@ -118,16 +119,16 @@ impl Store {
         connection_is_current: &mut (dyn FnMut() -> bool + Send),
     ) -> Result<Evidence> {
         macro_rules! record { ($db:expr, $revoked:literal) => {{
-            let mut tx = $db.pool.begin().await?;
-            let locked = sqlx::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
-                .bind(owner).execute(&mut *tx).await?;
+            let mut tx = sql::begin(&$db.pool).await?;
+            let locked = sqlite_observe::query_origin("provider_accounts::account_removals", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
+                .bind(owner).execute(&mut *tx)).await?;
             ensure!(locked.rows_affected() == 1, "account_unavailable");
-            let value: String = sqlx::query_scalar("SELECT result FROM provider_account_operations WHERE owner_user_id=$1 AND operation_id=$2")
+            let value: String = sql::query_scalar("SELECT result FROM provider_account_operations WHERE owner_user_id=$1 AND operation_id=$2")
                 .bind(owner).bind(revocation).fetch_one(&mut *tx).await?;
             let mut receipt: Receipt = serde_json::from_str(&value)?;
             if let Some(old) = receipt.account_removals.get(&evidence.machine_id) {
                 ensure!(old.observation == evidence.observation, "account_removal_conflict");
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 return Ok(old.clone());
             }
             ensure!(required_machines(&receipt).contains(&evidence.machine_id)
@@ -140,7 +141,7 @@ impl Store {
             for target in receipt.revocation.iter().flat_map(|plan| &plan.logins)
                 .filter(|target| target.machine_id == evidence.machine_id)
             {
-                let login: Option<String> = sqlx::query_scalar("SELECT value FROM provider_login_operations WHERE owner_user_id=$1 AND operation_id=$2")
+                let login: Option<String> = sql::query_scalar("SELECT value FROM provider_login_operations WHERE owner_user_id=$1 AND operation_id=$2")
                     .bind(owner).bind(&target.operation_id).fetch_optional(&mut *tx).await?;
                 match login.and_then(|value| serde_json::from_str::<super::super::logins::Receipt>(&value).ok()) {
                     Some(login) => {
@@ -155,27 +156,27 @@ impl Store {
             // no enrollment can (or needs to) answer.
             let proven_absent = never_dispatched && evidence.recipient_fingerprint.is_none();
             if !proven_absent {
-                let key: Option<String> = sqlx::query_scalar(concat!("SELECT encryption_public_key FROM machines WHERE id=$1 AND ", $revoked, " IS NULL"))
+                let key: Option<String> = sql::query_scalar(concat!("SELECT encryption_public_key FROM machines WHERE id=$1 AND ", $revoked, " IS NULL"))
                     .bind(&evidence.machine_id).fetch_optional(&mut *tx).await?.flatten();
                 let current = key.map(|key| crate::digest::hex_sha256(key.as_bytes()));
                 ensure!(current.as_ref().is_some_and(|current| enrolled.contains(current))
                     && evidence.recipient_fingerprint == current, "machine_enrollment_changed");
             }
-            let value: String = sqlx::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
+            let value: String = sql::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
                 .bind(owner).fetch_one(&mut *tx).await?;
             let registry: Registry = serde_json::from_str(&value)?;
             ensure!(registry.accounts.iter().any(|account| account.id == receipt.account_id
                 && account.revoking && !account.enabled), "account_not_revoking");
             if !proven_absent {
-                let machine = sqlx::query(concat!("UPDATE machines SET encryption_public_key=encryption_public_key WHERE id=$1 AND ", $revoked, " IS NULL"))
+                let machine = sql::query(concat!("UPDATE machines SET encryption_public_key=encryption_public_key WHERE id=$1 AND ", $revoked, " IS NULL"))
                     .bind(&evidence.machine_id).execute(&mut *tx).await?;
                 ensure!(machine.rows_affected() == 1, "machine_unavailable");
                 ensure!(connection_is_current(), "machine_connection_changed");
             }
             receipt.account_removals.insert(evidence.machine_id.clone(), evidence.clone());
-            sqlx::query("UPDATE provider_account_operations SET result=$3 WHERE owner_user_id=$1 AND operation_id=$2")
+            sql::query("UPDATE provider_account_operations SET result=$3 WHERE owner_user_id=$1 AND operation_id=$2")
                 .bind(owner).bind(revocation).bind(serde_json::to_string(&receipt)?).execute(&mut *tx).await?;
-            tx.commit().await?;
+            sql::commit(tx).await?;
             evidence.clone()
         }}; }
         Ok(match &self.backend {

@@ -9,7 +9,8 @@
 use super::*;
 use crate::prompt_origin::{
     DeliveryOrigin, PromptDispatchRecord, apply_authoritative_prompt_origin,
-    is_owner_chunk_with_dispatches, newest_owner_turn_with_dispatches,
+    is_linked_session_preamble, is_owner_chunk_with_dispatches, newest_owner_turn_with_dispatches,
+    take_matching_projected_prompt_echo,
 };
 
 /// Up to `max_runs` newest authoritative owner prompt runs in a session's
@@ -29,6 +30,66 @@ const MAX_PENDING_ECHOES: usize = 64;
 /// flight across a Controller restart (whose exact block count was not saved).
 const HYDRATED_PENDING_ECHO_MAX_BLOCKS: usize = 16;
 pub(super) const DISPATCH_CMID_PREFIX: &str = "cowboy-dispatch:";
+
+/// Only an armed dispatch can start an echo. Keep the accepted context-carrier
+/// blocks for one exact inbound replay, until the next conversation activity.
+/// Older retained workers may still replay the provider's version of a linked
+/// prompt because they cannot match the leading runtime-annotated digest.
+pub(super) struct ActiveEcho {
+    cmid: String,
+    origin: DeliveryOrigin,
+    remaining: usize,
+    linked_replay: Option<Vec<serde_json::Value>>,
+}
+
+impl ActiveEcho {
+    fn new(
+        cmid: &str,
+        origin: DeliveryOrigin,
+        blocks: usize,
+        update: &serde_json::Value,
+        from_worker: bool,
+    ) -> Self {
+        let linked_replay = update
+            .get("content")
+            .filter(|block| from_worker && blocks > 1 && is_linked_session_preamble(block))
+            .map(|block| vec![block.clone()]);
+        Self {
+            cmid: cmid.to_owned(),
+            origin,
+            remaining: blocks.saturating_sub(1),
+            linked_replay,
+        }
+    }
+
+    fn append(&mut self, update: &mut serde_json::Value) {
+        apply_authoritative_prompt_origin(update, &self.origin);
+        self.remaining -= 1;
+        if let Some(replay) = self.linked_replay.as_mut() {
+            if let Some(block) = update.get("content") {
+                replay.push(block.clone());
+            } else {
+                self.linked_replay = None;
+            }
+        }
+    }
+
+    fn awaits_linked_replay(&self) -> bool {
+        self.remaining == 0
+            && self
+                .linked_replay
+                .as_ref()
+                .is_some_and(|blocks| !blocks.is_empty())
+    }
+
+    fn take_linked_replay(&mut self, update: &serde_json::Value) -> bool {
+        self.remaining == 0
+            && self
+                .linked_replay
+                .as_mut()
+                .is_some_and(|blocks| take_matching_projected_prompt_echo(update, blocks))
+    }
+}
 
 pub(super) fn ensure_dispatch_cmid(cmid: Option<String>) -> String {
     match cmid {
@@ -550,23 +611,49 @@ impl Hub {
     /// - Any replayed, unknown, or excess chunk fails closed as
     ///   `Cowboy("unverified_worker")` and has its `cmid` stripped so durable
     ///   scans can never match a spoofed echo to a prior Owner dispatch.
+    ///
+    /// Returns `false` only for the exact, untagged replay of a just-completed
+    /// context carrier. No new origin or echo budget is granted to that replay.
     pub(super) fn annotate_dispatched_prompt(
         s: &mut Session,
         event: &mut Event,
         cmid: &mut Option<String>,
         from_worker: bool,
-    ) {
+    ) -> bool {
+        // Only a complete, verified echo can span out-of-band startup
+        // metadata while waiting for a provider replay. Incomplete dispatch
+        // echoes retain the strict contiguity rule.
+        let preserves_replay = matches!(event, Event::Update { .. }) && !counts_as_activity(event);
         let Event::Update { update } = event else {
             s.active_echo = None;
-            return;
+            return true;
         };
         if update
             .get("sessionUpdate")
             .and_then(serde_json::Value::as_str)
             != Some("user_message_chunk")
         {
-            s.active_echo = None;
-            return;
+            if !(preserves_replay
+                && s.active_echo
+                    .as_ref()
+                    .is_some_and(ActiveEcho::awaits_linked_replay))
+            {
+                s.active_echo = None;
+            }
+            return true;
+        }
+        // Match by exact accepted content, never by a worker's origin label
+        // or native messageId. A tagged replay still goes through the
+        // one-shot authorization below and fails closed.
+        if from_worker
+            && cmid.is_none()
+            && let Some(active) = s.active_echo.as_mut()
+            && active.take_linked_replay(update)
+        {
+            if !active.awaits_linked_replay() {
+                s.active_echo = None;
+            }
+            return false;
         }
         // Preserve runtime-injected `<system-reminder>` / review prompts.
         if update
@@ -575,37 +662,43 @@ impl Hub {
             == Some("agent")
         {
             s.active_echo = None;
-            return;
+            if from_worker {
+                *cmid = None;
+            }
+            return true;
         }
         if let Some(id) = cmid.as_deref() {
             if let Some((origin, expected_blocks)) = s.pending_echoes.remove(id) {
                 s.pending_echo_order.retain(|seen| seen != id);
                 apply_authoritative_prompt_origin(update, &origin);
-                s.active_echo = Some((
-                    Some(id.to_owned()),
+                s.active_echo = Some(ActiveEcho::new(
+                    id,
                     origin,
-                    expected_blocks.saturating_sub(1),
+                    expected_blocks,
+                    update,
+                    from_worker,
                 ));
-                return;
+                return true;
             }
             if s.log.last().is_some_and(is_user_message_chunk)
-                && let Some((active_cmid, origin, remaining)) = s.active_echo.clone()
-                && remaining > 0
-                && active_cmid.as_deref() == Some(id)
+                && let Some(active) = s.active_echo.as_mut()
+                && active.remaining > 0
+                && active.cmid == id
             {
-                apply_authoritative_prompt_origin(update, &origin);
-                s.active_echo = Some((active_cmid, origin, remaining - 1));
-                return;
+                active.append(update);
+                return true;
             }
             if !from_worker && let Some(record) = s.dispatched_origins.get(id) {
                 let origin = record.origin.clone();
                 apply_authoritative_prompt_origin(update, &origin);
-                s.active_echo = Some((
-                    Some(id.to_owned()),
+                s.active_echo = Some(ActiveEcho::new(
+                    id,
                     origin,
-                    HYDRATED_PENDING_ECHO_MAX_BLOCKS,
+                    HYDRATED_PENDING_ECHO_MAX_BLOCKS + 1,
+                    update,
+                    false,
                 ));
-                return;
+                return true;
             }
             s.active_echo = None;
             if from_worker {
@@ -613,26 +706,58 @@ impl Hub {
                 apply_authoritative_prompt_origin(update, &unverified);
                 *cmid = None;
             }
-            return;
+            return true;
         }
         // Continuation block (`cmid == None`) of a multi-block dispatched prompt.
         if s.log.last().is_some_and(is_user_message_chunk)
-            && let Some((active_cmid, origin, remaining)) = s.active_echo.clone()
-            && remaining > 0
+            && let Some(active) = s.active_echo.as_mut()
+            && active.remaining > 0
         {
-            apply_authoritative_prompt_origin(update, &origin);
-            s.active_echo = Some((active_cmid, origin, remaining - 1));
-            return;
+            active.append(update);
+            return true;
         }
         s.active_echo = None;
         if from_worker {
             let unverified = DeliveryOrigin::cowboy("unverified_worker");
             apply_authoritative_prompt_origin(update, &unverified);
         }
+        true
     }
 
     pub(super) fn is_owner_envelope_for_session(s: &Session, envelope: &Envelope) -> bool {
         is_owner_chunk_with_dispatches(envelope, |c| s.dispatched_origins.get(c).map(|r| &r.origin))
+    }
+
+    /// Account for an accepted prompt just before it enters the canonical
+    /// transcript. Return whether it cleared the durable handoff head.
+    pub(super) fn note_projected_prompt(s: &mut Session, envelope: &Envelope) -> bool {
+        // A send begins one turn at its first chunk, however many blocks follow.
+        if Self::is_owner_envelope_for_session(s, envelope)
+            && !s
+                .log
+                .last()
+                .is_some_and(|prev| Self::is_owner_envelope_for_session(s, prev))
+        {
+            s.owner_turn_seq = Some(envelope.seq);
+        }
+        if is_user_message_chunk(envelope)
+            && let Some(cmid) = envelope.cmid.as_deref()
+        {
+            if let Some(dispatched) = s.dispatched_cmids.iter_mut().find(|seen| seen.cmid == cmid) {
+                // The bounded hot transcript can evict this echo before a
+                // disconnected sender retries. Keep delivery evidence for as
+                // long as its dispatch record still prevents re-execution.
+                dispatched.echoed = true;
+            }
+            if s.durable_handoff_head
+                .as_ref()
+                .is_some_and(|(_, row)| row.cmid.as_deref() == Some(cmid))
+            {
+                s.durable_handoff_head = None;
+                return true;
+            }
+        }
+        false
     }
 }
 

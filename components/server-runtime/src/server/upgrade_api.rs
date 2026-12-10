@@ -2,6 +2,7 @@
 //! authenticated scope is used for the cache and for every fresh journal read.
 
 use super::*;
+use cowboy::analytical_query::{OperationKind, ResolvedUpgradeQuery, UPGRADE_QUERY_FIELDS};
 use cowboy::upgrade_overview::{
     Admission, FleetPlan, LifecycleObservation, LifecycleObservations, OverviewQuery,
     OverviewSnapshot, PrincipalScope, UnresolvedOperations,
@@ -211,15 +212,7 @@ async fn observe_admissions(
     admissions
 }
 
-async fn observe(
-    state: Arc<AppState>,
-    scope: PrincipalScope,
-    query: OverviewQuery,
-) -> anyhow::Result<OverviewSnapshot> {
-    let store = state
-        .store
-        .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("upgrade journals unavailable"))?;
+async fn observe(state: Arc<AppState>, scope: PrincipalScope) -> anyhow::Result<OverviewSnapshot> {
     let machines = state.machine_snapshots.load().await?;
     let desired = state.desired_machine_plugins.current();
     let components = state.desired_machine_components.current();
@@ -236,14 +229,6 @@ async fn observe(
         state.convergence_freeze.current(),
         &admissions,
     );
-    if query.include_operations() {
-        let limit = query.operations_limit();
-        let (installs, uninstalls) = tokio::try_join!(
-            store.recent_plugin_install_operations(&state.service_id, limit),
-            store.recent_plugin_uninstall_operations(&state.service_id, limit),
-        )?;
-        snapshot.attach_history(installs, uninstalls, &scope, limit);
-    }
     snapshot.attach_trailing(&state.hub, &scope);
     Ok(snapshot)
 }
@@ -279,10 +264,49 @@ async fn read_unresolved(
     ))
 }
 
+async fn attach_history(
+    snapshot: &mut OverviewSnapshot,
+    store: &Store,
+    service: &str,
+    scope: &PrincipalScope,
+    query: &ResolvedUpgradeQuery,
+) -> anyhow::Result<()> {
+    let Some(operations) = &query.operations else {
+        return Ok(());
+    };
+    let page = crate::store::PluginOperationPage {
+        machines: query.filters.machines.clone(),
+        plugins: query.filters.plugins.clone(),
+        from_ms: operations.from_ms,
+        to_ms: operations.to_ms,
+        after: operations
+            .after
+            .as_ref()
+            .map(|cursor| (cursor.created_at_ms, cursor.operation_id.clone())),
+        // Install sorts after uninstall only for identical creation keys.
+        include_equal: operations
+            .after
+            .as_ref()
+            .is_some_and(|cursor| cursor.kind == OperationKind::Uninstall),
+        limit: operations.limit + 1,
+    };
+    let installs = store.page_plugin_install_operations(service, &page);
+    let uninstall_page = crate::store::PluginOperationPage {
+        include_equal: false,
+        ..page.clone()
+    };
+    let (installs, uninstalls) = tokio::try_join!(
+        installs,
+        store.page_plugin_uninstall_operations(service, &uninstall_page)
+    )?;
+    snapshot.attach_history(installs, uninstalls, scope, operations.limit);
+    Ok(())
+}
+
 async fn overview(
     state: Arc<AppState>,
     scope: PrincipalScope,
-    query: OverviewQuery,
+    query: ResolvedUpgradeQuery,
 ) -> Result<serde_json::Value, &'static str> {
     let store = state.store.as_ref().ok_or("upgrade journals unavailable")?;
     // This is intentionally independent of include_operations and the
@@ -298,10 +322,19 @@ async fn overview(
         .upgrade_overview_cache
         .get(
             scope.clone(),
-            &query,
-            observe(Arc::clone(&state), scope, query.clone()),
+            query.refresh,
+            observe(Arc::clone(&state), scope.clone()),
         )
         .await?;
+    // Timeline pages are fresh reads, selected at SQL before the limit;
+    // arbitrary cursors/filters must not alias a cached fleet snapshot.
+    let mut snapshot = (*snapshot).clone();
+    attach_history(&mut snapshot, store, &state.service_id, &scope, &query)
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, "reading upgrade operation history failed");
+            "upgrade journals unavailable"
+        })?;
     let fences = lifecycle_observations(&state.plugin_lifecycle_fences);
     snapshot
         .project(&query, unresolved, &fences)
@@ -317,18 +350,31 @@ pub async fn api_upgrade_overview(
     headers: HeaderMap,
     query: Result<Query<OverviewQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Response {
-    let response = match (principal_scope(&state, authenticated, &headers), query) {
-        (Err(status), _) => status.into_response(),
-        (_, Err(error)) => error.into_response(),
-        (Ok(scope), Ok(Query(query))) => match overview(state, scope, query).await {
-            Ok(value) => Json(value).into_response(),
-            Err("upgrade overview refresh rate limited") => (
-                StatusCode::TOO_MANY_REQUESTS,
-                "upgrade overview refresh rate limited",
-            )
-                .into_response(),
-            Err(error) => (StatusCode::SERVICE_UNAVAILABLE, error).into_response(),
-        },
+    let scope = match principal_scope(&state, authenticated, &headers) {
+        Ok(scope) => scope,
+        Err(status) => return ([(header::CACHE_CONTROL, "no-store")], status).into_response(),
+    };
+    let Query(query) = match query {
+        Ok(query) => query,
+        Err(_) => return super::observability_api::analytical_bad_request(UPGRADE_QUERY_FIELDS),
+    };
+    let query = match query.resolve(cowboy::logs::now_ms(), &(&state.service_id, &scope)) {
+        Ok(query) => query,
+        Err(message) => return super::observability_api::analytical_bad_request(message),
+    };
+    let response = match overview(state, scope, query).await {
+        Ok(value) => Json(value).into_response(),
+        Err("upgrade overview refresh rate limited" | "upgrade overview readers busy") => (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::RETRY_AFTER, "2")],
+            Json(serde_json::json!({"error":"upgrade overview readers busy; retry after 2s"})),
+        )
+            .into_response(),
+        Err(error) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({"error":error})),
+        )
+            .into_response(),
     };
     ([(header::CACHE_CONTROL, "no-store")], response).into_response()
 }
@@ -336,8 +382,6 @@ pub async fn api_upgrade_overview(
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct CacheKey {
     scope: PrincipalScope,
-    include_operations: bool,
-    operations_limit: usize,
 }
 
 type FlightResult = std::result::Result<Arc<OverviewSnapshot>, &'static str>;
@@ -361,14 +405,10 @@ impl UpgradeOverviewCache {
     async fn get(
         self: &Arc<Self>,
         scope: PrincipalScope,
-        query: &OverviewQuery,
+        refresh: bool,
         compute: impl std::future::Future<Output = anyhow::Result<OverviewSnapshot>> + Send + 'static,
     ) -> FlightResult {
-        let key = CacheKey {
-            scope,
-            include_operations: query.include_operations(),
-            operations_limit: query.operations_limit(),
-        };
+        let key = CacheKey { scope };
         let mut receiver = {
             let mut entries = self.entries.lock();
             let mut entry = if let Some(index) = entries.iter().position(|entry| entry.key == key) {
@@ -388,7 +428,7 @@ impl UpgradeOverviewCache {
                     flight: None,
                 }
             };
-            let limited = query.refresh
+            let limited = refresh
                 && entry
                     .started
                     .is_some_and(|at| at.elapsed() < REFRESH_INTERVAL);
@@ -398,7 +438,7 @@ impl UpgradeOverviewCache {
                 receiver
             } else if let Some((at, value)) = &entry.cached
                 && at.elapsed() < TTL
-                && (!query.refresh || limited)
+                && (!refresh || limited)
             {
                 let result = Arc::clone(value);
                 entries.push_back(entry);
@@ -491,8 +531,8 @@ mod tests {
             ..query.clone()
         };
         let (a, b) = tokio::join!(
-            cache.get(scope.clone(), &query, work()),
-            cache.get(scope.clone(), &filtered, work())
+            cache.get(scope.clone(), query.refresh, work()),
+            cache.get(scope.clone(), filtered.refresh, work())
         );
         let a = a.unwrap();
         assert!(Arc::ptr_eq(&a, &b.unwrap()));
@@ -503,42 +543,57 @@ mod tests {
         };
         assert!(Arc::ptr_eq(
             &a,
-            &cache.get(scope.clone(), &refresh, work()).await.unwrap()
+            &cache
+                .get(scope.clone(), refresh.refresh, work())
+                .await
+                .unwrap()
         ));
         tokio::time::advance(REFRESH_INTERVAL).await;
-        let fresh = cache.get(scope.clone(), &refresh, work()).await.unwrap();
+        let fresh = cache
+            .get(scope.clone(), refresh.refresh, work())
+            .await
+            .unwrap();
         assert!(!Arc::ptr_eq(&a, &fresh));
         assert_eq!(calls.load(Ordering::SeqCst), 2);
         tokio::time::advance(TTL).await;
         assert!(!Arc::ptr_eq(
             &fresh,
-            &cache.get(scope.clone(), &query, work()).await.unwrap()
+            &cache
+                .get(scope.clone(), query.refresh, work())
+                .await
+                .unwrap()
         ));
         assert_eq!(calls.load(Ordering::SeqCst), 3);
 
         let other = product("other-caller");
         assert!(
             cache
-                .get(other.clone(), &query, async {
+                .get(other.clone(), query.refresh, async {
                     anyhow::bail!("fixture error")
                 })
                 .await
                 .is_err()
         );
-        assert!(cache.get(other, &query, work()).await.is_ok());
+        assert!(cache.get(other, query.refresh, work()).await.is_ok());
         assert_eq!(calls.load(Ordering::SeqCst), 4);
-        // Timeline configuration and principal scopes are distinct entries.
+        // Timeline configuration is no longer a fleet-cache key. Histories
+        // are read fresh, while the unfiltered fleet is shared per scope.
         let history = OverviewQuery {
             include_operations: Some(true),
             ..query.clone()
         };
-        assert!(cache.get(scope.clone(), &history, work()).await.is_ok());
+        assert!(
+            cache
+                .get(scope.clone(), history.refresh, work())
+                .await
+                .is_ok()
+        );
         let more = OverviewQuery {
             operations_limit: 50,
             ..history
         };
-        assert!(cache.get(scope, &more, work()).await.is_ok());
-        assert_eq!(calls.load(Ordering::SeqCst), 6);
+        assert!(cache.get(scope, more.refresh, work()).await.is_ok());
+        assert_eq!(calls.load(Ordering::SeqCst), 4);
     }
 
     #[tokio::test]
@@ -547,7 +602,7 @@ mod tests {
         let query = OverviewQuery::default();
         for i in 0..CACHE_ENTRIES {
             cache
-                .get(product(&format!("caller-{i}")), &query, async {
+                .get(product(&format!("caller-{i}")), query.refresh, async {
                     Ok(OverviewSnapshot::default())
                 })
                 .await
@@ -555,13 +610,13 @@ mod tests {
         }
         // A hit moves caller-0 to the MRU end.
         cache
-            .get(product("caller-0"), &query, async {
+            .get(product("caller-0"), query.refresh, async {
                 panic!("cache hit must not compute")
             })
             .await
             .unwrap();
         cache
-            .get(product("new-caller"), &query, async {
+            .get(product("new-caller"), query.refresh, async {
                 Ok(OverviewSnapshot::default())
             })
             .await
@@ -581,15 +636,11 @@ mod tests {
             let cache = cache.clone();
             async move {
                 cache
-                    .get(
-                        PrincipalScope::Admin,
-                        &OverviewQuery::default(),
-                        async move {
-                            started.send(()).unwrap();
-                            finishing.await.unwrap();
-                            Ok(OverviewSnapshot::default())
-                        },
-                    )
+                    .get(PrincipalScope::Admin, false, async move {
+                        started.send(()).unwrap();
+                        finishing.await.unwrap();
+                        Ok(OverviewSnapshot::default())
+                    })
                     .await
             }
         });
@@ -598,7 +649,7 @@ mod tests {
         assert!(task.await.unwrap_err().is_cancelled());
         release.send(()).unwrap();
         cache
-            .get(PrincipalScope::Admin, &OverviewQuery::default(), async {
+            .get(PrincipalScope::Admin, false, async {
                 panic!("must share flight")
             })
             .await
@@ -914,5 +965,91 @@ mod tests {
             get_overview(&app, "").await["summary"]["operations_attention"],
             3
         );
+    }
+    #[tokio::test]
+    async fn analytical_upgrade_operation_cursor_uses_immutable_created_order_and_fresh_filtered_pages()
+     {
+        let fixture = super::super::peer_notices::tests::fixture().await;
+        let state = fixture.state.clone();
+        let store = state.store.as_ref().unwrap();
+        let app = Router::new()
+            .route("/api/upgrades/overview", get(api_upgrade_overview))
+            .with_state(state.clone());
+        let now = cowboy::logs::now_ms();
+        let at = now - 120_000;
+        let older = at - 60_000;
+        // Same primary ID in install and uninstall journals is possible.
+        // The merged order uses kind only to break that exact pair tie.
+        let mut old = installation::fixture("fixture-older-install");
+        old.service_id = state.service_id.clone();
+        old.machine_id = "ovh".into();
+        old.plugin_id = "codex".into();
+        let mut tie = installation::fixture("fixture-same-id-tie");
+        tie.service_id = state.service_id.clone();
+        tie.machine_id = "hawk".into();
+        tie.plugin_id = "claude-code".into();
+        let mut excluded = installation::fixture("fixture-newer-excluded");
+        excluded.service_id = state.service_id.clone();
+        excluded.machine_id = "ovh".into();
+        excluded.plugin_id = "grok".into();
+        for (op, created) in [(&old, older), (&tie, at), (&excluded, at + 1)] {
+            store.begin_plugin_install(op).await.unwrap();
+            store.execute_for_test(&format!("UPDATE plugin_install_operations SET created_at_ms={created},updated_at_ms={created} WHERE operation_id='{}'",op.operation_id)).await.unwrap();
+        }
+        let mut removal = plugin_operation::fixture("fixture-same-id-tie");
+        removal.operation_id = tie.operation_id.clone();
+        removal.service_id = state.service_id.clone();
+        removal.machine_id = "ovh".into();
+        removal.plugin_id = "claude-code".into();
+        store.begin_plugin_uninstall(&removal).await.unwrap();
+        store.execute_for_test(&format!("UPDATE plugin_uninstall_operations SET created_at_ms={at},updated_at_ms={at} WHERE operation_id='{}'",removal.operation_id)).await.unwrap();
+
+        let params = format!(
+            "?compact=false&status=all&layers=operations&machines=hawk,ovh&plugins=codex,claude-code&operations_limit=1&operations_from_ms={}&operations_to_ms={now}",
+            now - 300_000
+        );
+        let first = get_overview(&app, &params).await;
+        assert_eq!(first["operations"][0]["kind"], "uninstall");
+        assert_eq!(first["operations"][0]["operation_id"], removal.operation_id);
+        assert_eq!(first["machines"], json!([]));
+        assert_eq!(first["summary"]["unresolved_operations"], 4);
+        assert_eq!(first["truncated"], true);
+        assert!(first["next_hint"].is_string());
+        let cursor = first["operations_next_cursor"].as_str().unwrap();
+        // Advance an operation that was not on page 1, which would move it
+        // ahead of a mutable updated_at_ms cursor and skip it.
+        store
+            .advance_plugin_install(&tie, InstallPhase::Prepared, InstallPhase::Installing, None)
+            .await
+            .unwrap();
+        let second = get_overview(&app, &format!("{params}&operations_cursor={cursor}")).await;
+        assert_eq!(second["operations"][0]["kind"], "install");
+        assert_eq!(second["operations"][0]["operation_id"], tie.operation_id);
+        assert_eq!(second["operations"][0]["phase"], "installing");
+        assert_eq!(
+            second["resolved_query"]["operations_window"],
+            first["resolved_query"]["operations_window"]
+        );
+        assert_eq!(second["generated_at_ms"], first["generated_at_ms"]);
+        let cursor = second["operations_next_cursor"].as_str().unwrap();
+        let third = get_overview(&app, &format!("{params}&operations_cursor={cursor}")).await;
+        assert_eq!(third["operations"][0]["operation_id"], old.operation_id);
+        assert_eq!(third["operations_next_cursor"], Value::Null);
+        let mismatched = format!(
+            "/api/upgrades/overview?compact=false&layers=operations&plugins=grok&operations_cursor={cursor}"
+        );
+        let response = app
+            .oneshot(request(AdminRole::Operator, &mismatched))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        let body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body["error"], cowboy::analytical_query::CURSOR_ERROR);
     }
 }

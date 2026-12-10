@@ -69,8 +69,8 @@ function MachineSummaryCard({
     { count: s.components_attention, label: "runtime attention", tone: "warning" },
     { count: s.blocked, label: "blocked", tone: "error" },
     { count: s.requires_reconciliation, label: "fenced", tone: "error" },
-    { count: s.draining, label: "draining", tone: "info" },
-    { count: trailing, label: "trailing", tone: "info" },
+    { count: s.draining, label: "draining", tone: "accent" },
+    { count: trailing, label: "trailing", tone: "neutral" },
   ] as const;
   return (
     <div data-upgrade-machine={machine.id}>

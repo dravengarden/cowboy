@@ -1,4 +1,5 @@
 use super::*;
+use crate::store::observed_sql as sql;
 use crate::store::provider_accounts::{Change, Mutation};
 use base64::Engine as _;
 
@@ -28,7 +29,7 @@ async fn fixture(store: &Store) -> Evidence {
     let StorageBackend::Sqlite(db) = &store.backend else {
         panic!("SQLite fixture")
     };
-    sqlx::query(
+    sql::query(
         "UPDATE provider_account_grants SET value=$3 WHERE owner_user_id=$1 AND operation_id=$2",
     )
     .bind(OWNER)
@@ -68,7 +69,7 @@ async fn remote_wipe_receipt_rejects_reenrollment_before_first_record() {
     let StorageBackend::Sqlite(db) = &store.backend else {
         panic!("SQLite fixture")
     };
-    sqlx::query("UPDATE machines SET encryption_public_key='replacement' WHERE id=$1")
+    sql::query("UPDATE machines SET encryption_public_key='replacement' WHERE id=$1")
         .bind(&evidence.machine_id)
         .execute(&db.pool)
         .await
@@ -142,7 +143,7 @@ async fn remote_wipe_receipt_is_scoped_idempotent_and_survives_restart() {
     let StorageBackend::Sqlite(db) = &store.backend else {
         panic!("SQLite fixture")
     };
-    sqlx::query("UPDATE machines SET encryption_public_key='changed' WHERE id=$1")
+    sql::query("UPDATE machines SET encryption_public_key='changed' WHERE id=$1")
         .bind(&evidence.machine_id)
         .execute(&db.pool)
         .await

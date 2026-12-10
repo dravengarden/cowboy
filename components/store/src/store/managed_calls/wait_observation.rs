@@ -2,6 +2,7 @@
 //! The echo precedes native acceptance. A missing echo can reflect a queue
 //! hold, transcript clear, or write-behind gap.
 use super::{Record, Result, StorageBackend, Store};
+use crate::store::observed_sql as sql;
 use std::time::{Duration, Instant};
 
 const SCAN_LIMIT: i64 = 10_000;
@@ -68,12 +69,9 @@ async fn sqlite_counts(
     budget: Duration,
 ) -> Result<(i64, i64)> {
     let mut conn = tokio::time::timeout(Duration::from_millis(250), pool.acquire()).await??;
-    let busy_timeout: i64 = sqlx::query_scalar("PRAGMA busy_timeout")
-        .fetch_one(&mut *conn)
-        .await?;
-    sqlx::query("PRAGMA busy_timeout = 250")
-        .execute(&mut *conn)
-        .await?;
+    let mut busy_timeout =
+        sqlite_observe::BusyTimeoutGuard::new(&mut conn, Duration::from_millis(250)).await?;
+    let conn = busy_timeout.connection();
     let deadline = Instant::now() + budget;
     let Ok(mut handle) = conn.lock_handle().await else {
         conn.close_on_drop();
@@ -81,11 +79,11 @@ async fn sqlite_counts(
     };
     handle.set_progress_handler(256, move || Instant::now() < deadline);
     drop(handle);
-    let rows = sqlx::query_as(SQLITE_QUERY)
+    let rows = sql::query_as(SQLITE_QUERY)
         .bind(from_ms)
         .bind(to_ms)
         .bind(SCAN_LIMIT + 1)
-        .fetch_one(&mut *conn)
+        .fetch_one(&mut **conn)
         .await;
     let Ok(mut handle) = conn.lock_handle().await else {
         conn.close_on_drop();
@@ -93,13 +91,7 @@ async fn sqlite_counts(
     };
     handle.remove_progress_handler();
     drop(handle);
-    if sqlx::query(&format!("PRAGMA busy_timeout = {busy_timeout}"))
-        .execute(&mut *conn)
-        .await
-        .is_err()
-    {
-        conn.close_on_drop();
-    }
+    busy_timeout.restore().await;
     Ok(rows?)
 }
 
@@ -111,17 +103,17 @@ impl Store {
     ) -> Result<NoticeReconciliation> {
         let (calls, echoes): (i64, i64) = match &self.backend {
             StorageBackend::Postgres(db) => {
-                let mut tx = db.pool.begin().await?;
-                sqlx::query("SET LOCAL statement_timeout = '2s'")
+                let mut tx = sql::begin(&db.pool).await?;
+                sql::query("SET LOCAL statement_timeout = '2s'")
                     .execute(&mut *tx)
                     .await?;
-                let rows = sqlx::query_as(POSTGRES_QUERY)
+                let rows = sql::query_as(POSTGRES_QUERY)
                     .bind(from_ms)
                     .bind(to_ms)
                     .bind(SCAN_LIMIT + 1)
                     .fetch_one(&mut *tx)
                     .await?;
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 rows
             }
             // The SQLx SQLite thread can continue after its caller is dropped.
@@ -148,7 +140,7 @@ impl Store {
 #[cfg(test)]
 pub(super) async fn assert_sqlite_plan_and_deadline(db: &super::SqliteStorage) {
     let plan: Vec<(i64, i64, i64, String)> =
-        sqlx::query_as(&format!("EXPLAIN QUERY PLAN {SQLITE_QUERY}"))
+        sql::query_as(&format!("EXPLAIN QUERY PLAN {SQLITE_QUERY}"))
             .bind(200)
             .bind(300)
             .bind(SCAN_LIMIT + 1)
@@ -161,7 +153,7 @@ pub(super) async fn assert_sqlite_plan_and_deadline(db: &super::SqliteStorage) {
         }),
         "{plan:?}"
     );
-    sqlx::query(
+    sql::query(
         "WITH RECURSIVE i(n) AS (VALUES (1) UNION ALL SELECT n+1 FROM i WHERE n<500)
          INSERT INTO managed_agent_calls (call_id, parent_session_id, request_id, request_document,
              child_session_id, state, revision, document, document_sha256, notice_finished_at_ms, notice_parent)

@@ -49,10 +49,11 @@ test("only a running card animates, completed cards stay neutral, and statuses s
     assert("&::after" in doing);
     assert("&::after" in pending);
     const doingAfter = doing["&::after"] as Record<string, unknown>;
-    assertEquals(doing["border"], "none");
+    assertEquals(doing["border"], "1px solid transparent");
     assertEquals(doingAfter["bottom"], 0);
     assertEquals("top" in doingAfter, false);
     assertEquals(doingAfter["height"], 11);
+    assertEquals(doingAfter["animationDuration"], "2.6s");
     // Single smooth linear bottom-edge sweep without competing breath or loop-boundary clip.
     assertEquals(doing["animation"], "none");
     assertEquals(pending["animation"], "none");
@@ -73,6 +74,7 @@ test("only a running card animates, completed cards stay neutral, and statuses s
     assertEquals("&::after" in done, false);
 
     for (const style of [doing, pending, unknown, done, failed, interrupted]) {
+      assertEquals(style["border"], "1px solid transparent");
       assertEquals(String(style["boxShadow"]).includes("3px 0"), false);
       assertEquals(String(style["boxShadow"]).includes("0 0 0 1px"), false);
       assert(String(style["transition"]).includes("background-color"));
@@ -83,7 +85,11 @@ test("only a running card animates, completed cards stay neutral, and statuses s
     assertEquals(done["bgcolor"], "var(--cb-surface-panel)");
     assertEquals(done["backgroundImage"], "none");
     assert(doing["bgcolor"] !== done["bgcolor"]);
-    assert(failed["bgcolor"] !== done["bgcolor"]);
+    assertEquals(failed["bgcolor"], "var(--cb-status-error-bg)");
+    assertEquals(failed["borderColor"], "var(--cb-status-error-border)");
+    assertEquals(interrupted["bgcolor"], "var(--cb-status-warning-bg)");
+    assertEquals(interrupted["borderColor"], "var(--cb-status-warning-border)");
+    assertEquals(toolCardStatusSx("cancelled", theme), interrupted);
     assert(interrupted["bgcolor"] !== failed["bgcolor"]);
     assert(doing["boxShadow"] !== done["boxShadow"]);
 
@@ -113,6 +119,15 @@ test("ToolStatusSlot and ToolStatusChip render a loading spinner for both in_pro
     assert(doingHtml.includes('data-tool-status-glyph="in_progress"'));
     assert(doingHtml.includes("MuiCircularProgress-svg"));
     assert(doneHtml.includes('data-tool-status-glyph="completed"'));
+    for (const [status, glyph, token] of [
+      ["failed", "ErrorRounded", "error"],
+      ["interrupted", "WarningRounded", "warning"],
+      ["cancelled", "WarningRounded", "warning"],
+    ] as const) {
+      const html = renderSlot(status, desktop);
+      assert(html.includes(`data-testid="${glyph}Icon"`));
+      assert(html.includes(`var(--cb-status-${token}-fg)`));
+    }
     assertEquals(doneHtml.includes("MuiCircularProgress-svg"), false);
   }
   const pendingChip = renderToStaticMarkup(

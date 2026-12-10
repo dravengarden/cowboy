@@ -42,7 +42,7 @@ export const KANAGAWA_WAVE: ThemeDefinition = {
     success: "#98bb6c",
     warning: "#ff9e3b",
     error: "#e82424",
-    thought: "#7aa89f", // Kanagawa wave aqua
+    thought: "#7184aa", // muted accent-family reasoning hue
     syntax: {
       comment: "#727169",
       keyword: "#957fb8",
@@ -109,7 +109,7 @@ export const KANAGAWA_DRAGON: ThemeDefinition = {
     success: "#98bb6c",
     warning: "#ff9e3b",
     error: "#e82424",
-    thought: "#938aa9", // Kanagawa spring violet (ash iris)
+    thought: "#748b96", // muted accent-family reasoning hue
     syntax: {
       comment: "#737c73",
       keyword: "#8992a7",
@@ -179,7 +179,7 @@ export const KANAGAWA_LOTUS: ThemeDefinition = {
     // adjusted from #e98a00 for 3:1 on panel
     warning: "#b36904",
     error: "#e82424",
-    thought: "#597b75", // Kanagawa lotus aqua
+    thought: "#445675", // muted accent-family reasoning hue
     syntax: {
       // adjusted from #8a8980 for 3:1 on canvas
       comment: "#87867d",

@@ -4,6 +4,7 @@ use super::super::session_widgets::order::OrderedWidgetWrite;
 use super::super::session_widgets::{PublishOutcome, UpdateOutcome, WidgetWrite, WriteExtras};
 use super::super::{StorageBackend, Store};
 use super::{session, test_support};
+use crate::store::observed_sql as sql;
 use serde_json::{Value, json};
 
 fn sample_document(version: i64) -> Value {
@@ -211,7 +212,7 @@ async fn postgres_recorded_sends_of_cleared_widgets_are_not_deliverable() {
 /// Waits until `count` backends of this database wait on a lock.
 async fn lock_waiters(pool: &sqlx::PgPool, count: i64) {
     for _ in 0..500 {
-        let (waiting,): (i64,) = sqlx::query_as(
+        let (waiting,): (i64,) = sql::query_as(
             "SELECT COUNT(*) FROM pg_stat_activity \
              WHERE datname = current_database() AND wait_event_type = 'Lock'",
         )
@@ -258,8 +259,8 @@ async fn postgres_publish_and_clear_never_deadlock() {
         PublishOutcome::Committed(_)
     ));
     let admitted = store.admit_widget_write(id).await.unwrap();
-    let mut gate = db.pool.begin().await.unwrap();
-    sqlx::query("SELECT id FROM sessions WHERE id = $1 FOR UPDATE")
+    let mut gate = sql::begin(&db.pool).await.unwrap();
+    sql::query("SELECT id FROM sessions WHERE id = $1 FOR UPDATE")
         .bind(id)
         .execute(&mut *gate)
         .await
@@ -285,7 +286,7 @@ async fn postgres_publish_and_clear_never_deadlock() {
         }
     });
     lock_waiters(&db.pool, 2).await;
-    gate.commit().await.unwrap();
+    sql::commit(gate).await.unwrap();
     let cleared = tokio::time::timeout(std::time::Duration::from_secs(20), clear)
         .await
         .expect("Clear finished")

@@ -1,5 +1,6 @@
 //! Typed user preferences. A scope revision and its replay receipt commit together.
 use super::{StorageBackend, Store};
+use crate::store::observed_sql as sql;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -164,7 +165,7 @@ impl Store {
         };
         macro_rules! read {
             ($db:expr) => {
-                sqlx::query_scalar::<_, String>(
+                sql::query_scalar::<_, String>(
                     "SELECT value FROM user_preferences WHERE owner_user_id=$1 AND scope=$2",
                 )
                 .bind(owner)
@@ -198,7 +199,7 @@ impl Store {
     pub async fn retired_subscriptions_preferences(&self, owner: &str) -> Result<Preferences> {
         macro_rules! read {
             ($db:expr) => {
-                sqlx::query_scalar::<_, String>(
+                sql::query_scalar::<_, String>(
                     "SELECT value FROM user_preferences WHERE owner_user_id=$1 AND scope='subscriptions'",
                 )
                 .bind(owner)
@@ -226,7 +227,7 @@ impl Store {
         operation: &str,
     ) -> Result<Option<Preferences>> {
         macro_rules! read { ($db:expr) => {
-            sqlx::query_scalar::<_, String>("SELECT result FROM user_preference_operations WHERE owner_user_id=$1 AND operation_id=$2")
+            sql::query_scalar::<_, String>("SELECT result FROM user_preference_operations WHERE owner_user_id=$1 AND operation_id=$2")
                 .bind(owner).bind(operation).fetch_optional(&$db.pool).await?
         }; }
         let value = match &self.backend {
@@ -247,11 +248,11 @@ impl Store {
         }
         let hash = crate::digest::hex_sha256(&serde_json::to_vec(change)?);
         macro_rules! write { ($db:expr) => {{
-            let mut tx = $db.pool.begin().await?;
+            let mut tx = sql::begin(&$db.pool).await?;
             // Acquire the owner's writer lock before reading, including on SQLite.
-            sqlx::query("INSERT INTO user_preference_owners (owner_user_id, revision) VALUES ($1, 1) ON CONFLICT (owner_user_id) DO UPDATE SET revision=user_preference_owners.revision+1")
+            sql::query("INSERT INTO user_preference_owners (owner_user_id, revision) VALUES ($1, 1) ON CONFLICT (owner_user_id) DO UPDATE SET revision=user_preference_owners.revision+1")
                 .bind(owner).execute(&mut *tx).await?;
-            let receipt: Option<(String,String)> = sqlx::query_as("SELECT request_hash,result FROM user_preference_operations WHERE owner_user_id=$1 AND operation_id=$2")
+            let receipt: Option<(String,String)> = sql::query_as("SELECT request_hash,result FROM user_preference_operations WHERE owner_user_id=$1 AND operation_id=$2")
                 .bind(owner).bind(operation).fetch_optional(&mut *tx).await?;
             if let Some((old_hash, result)) = receipt {
                 return Ok(if hash == old_hash { PreferenceResult::Applied(serde_json::from_str(&result)?) }
@@ -266,7 +267,7 @@ impl Store {
             if !valid(change) {
                 return Ok(PreferenceResult::Invalid("invalid_preferences"));
             }
-            let value: Option<String> = sqlx::query_scalar("SELECT value FROM user_preferences WHERE owner_user_id=$1 AND scope=$2")
+            let value: Option<String> = sql::query_scalar("SELECT value FROM user_preferences WHERE owner_user_id=$1 AND scope=$2")
                 .bind(owner).bind(&change.scope).fetch_optional(&mut *tx).await?;
             let mut next: Preferences = value.map(|v| serde_json::from_str(&v)).transpose()?.unwrap_or_else(|| defaults(&change.scope).unwrap());
             if change.scope == SKILLS_SCOPE && skills::SkillsPreferences::decode(&next).is_err() {
@@ -288,11 +289,11 @@ impl Store {
             }
             next.revision += 1;
             let encoded = serde_json::to_string(&next)?;
-            sqlx::query("INSERT INTO user_preferences (owner_user_id,scope,value) VALUES ($1,$2,$3) ON CONFLICT (owner_user_id,scope) DO UPDATE SET value=excluded.value")
+            sql::query("INSERT INTO user_preferences (owner_user_id,scope,value) VALUES ($1,$2,$3) ON CONFLICT (owner_user_id,scope) DO UPDATE SET value=excluded.value")
                 .bind(owner).bind(&change.scope).bind(&encoded).execute(&mut *tx).await?;
-            sqlx::query("INSERT INTO user_preference_operations (owner_user_id,operation_id,request_hash,result) VALUES ($1,$2,$3,$4)")
+            sql::query("INSERT INTO user_preference_operations (owner_user_id,operation_id,request_hash,result) VALUES ($1,$2,$3,$4)")
                 .bind(owner).bind(operation).bind(&hash).bind(&encoded).execute(&mut *tx).await?;
-            tx.commit().await?;
+            sql::commit(tx).await?;
             PreferenceResult::Applied(next)
         }}; }
         Ok(match &self.backend {
@@ -338,10 +339,10 @@ mod tests {
         let encoded = serde_json::to_string(&committed).unwrap();
         macro_rules! seed_legacy {
             ($db:expr) => {{
-                sqlx::query("INSERT INTO user_preferences (owner_user_id, scope, value) VALUES ($1, $2, $3)")
+                sql::query("INSERT INTO user_preferences (owner_user_id, scope, value) VALUES ($1, $2, $3)")
                     .bind(&owner).bind(DELEGATION_SCOPE).bind(&encoded)
                     .execute(&$db.pool).await.unwrap();
-                sqlx::query("INSERT INTO user_preference_operations (owner_user_id, operation_id, request_hash, result) VALUES ($1, $2, $3, $4)")
+                sql::query("INSERT INTO user_preference_operations (owner_user_id, operation_id, request_hash, result) VALUES ($1, $2, $3, $4)")
                     .bind(&owner).bind("legacy").bind(&hash).bind(&encoded)
                     .execute(&$db.pool).await.unwrap();
             }};
@@ -404,7 +405,7 @@ mod tests {
         // preference bytes remain available to a rollback.
         macro_rules! raw {
             ($db:expr) => {
-                sqlx::query_scalar::<_, String>(
+                sql::query_scalar::<_, String>(
                     "SELECT value FROM user_preferences WHERE owner_user_id=$1 AND scope=$2",
                 )
                 .bind(&owner)
@@ -574,7 +575,7 @@ mod tests {
             panic!("sqlite")
         };
         let stored = json!({"scope":"subscriptions","revision":4,"values":{"legacy_labels":{"codex":"OpenAI · Pika"}}});
-        sqlx::query("INSERT INTO user_preferences (owner_user_id,scope,value) VALUES ('owner','subscriptions',$1)")
+        sql::query("INSERT INTO user_preferences (owner_user_id,scope,value) VALUES ('owner','subscriptions',$1)")
             .bind(stored.to_string())
             .execute(&db.pool)
             .await
@@ -670,7 +671,7 @@ mod tests {
         let StorageBackend::Sqlite(db) = &store.backend else {
             panic!("sqlite")
         };
-        sqlx::query(
+        sql::query(
             "INSERT INTO user_preference_operations (owner_user_id, operation_id, request_hash, result) VALUES ($1, $2, $3, $4)",
         )
         .bind("owner")

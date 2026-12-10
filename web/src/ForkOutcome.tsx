@@ -1,8 +1,10 @@
+import { ContextSwitch } from "./desktop/runConfig/ContextField";
 import { Checkbox, FormControlLabel, Stack, Typography } from "@mui/material";
 
 /** What each Replace / Fork action does with the selected target, plus the
  *  worktree uncommitted-changes option for Linked Forks. */
 export function ForkOutcome({
+  compact = false,
   forkOnly,
   allowFork,
   sameAccount,
@@ -16,6 +18,7 @@ export function ForkOutcome({
   onCopyUncommitted,
   forkPointLabel,
 }: {
+  compact?: boolean;
   forkOnly: boolean;
   allowFork: boolean;
   sameAccount: boolean;
@@ -29,6 +32,7 @@ export function ForkOutcome({
   onCopyUncommitted: (value: boolean) => void;
   forkPointLabel?: string | undefined;
 }): React.JSX.Element {
+  if (compact) return allowFork && samePlacement && copiesWorktree && supportsWorkspaceMode && forkMode === "linked" ? <ContextSwitch label="Copy uncommitted changes into new worktree" shortcut="U" checked={!sourceBusy && copyUncommitted} disabled={sourceBusy} onChange={onCopyUncommitted} detail={sourceBusy ? "Source is running — branching from committed HEAD" : undefined} /> : <></>;
   const fromTurn = forkPointLabel ? ` from ${forkPointLabel}` : "";
   return (
     <Stack spacing={0.5} data-new-session-outcome>

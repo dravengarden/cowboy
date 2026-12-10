@@ -1,6 +1,7 @@
 //! User-owned subscription metadata, independent of Machine placement and secrets.
 use super::{StorageBackend, Store};
 use crate::provider_account::{NativeIdentity, ProviderAccountId};
+use crate::store::observed_sql as sql;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -437,7 +438,7 @@ impl Store {
     pub async fn provider_accounts(&self, owner: &str) -> Result<Registry> {
         macro_rules! read {
             ($db:expr) => {
-                sqlx::query_scalar::<_, String>(
+                sql::query_scalar::<_, String>(
                     "SELECT value FROM provider_account_registries WHERE owner_user_id=$1",
                 )
                 .bind(owner)
@@ -461,7 +462,7 @@ impl Store {
         operation: &str,
     ) -> Result<Option<Receipt>> {
         macro_rules! read { ($db:expr) => {
-            sqlx::query_scalar::<_, String>("SELECT result FROM provider_account_operations WHERE owner_user_id=$1 AND operation_id=$2")
+            sql::query_scalar::<_, String>("SELECT result FROM provider_account_operations WHERE owner_user_id=$1 AND operation_id=$2")
                 .bind(owner).bind(operation).fetch_optional(&$db.pool).await?
         }; }
         let value = match &self.backend {
@@ -480,7 +481,7 @@ impl Store {
         operation: &str,
     ) -> Result<Option<(String, Receipt)>> {
         macro_rules! read { ($db:expr) => {
-            sqlx::query_as::<_, (String, String)>("SELECT request_hash,result FROM provider_account_operations WHERE owner_user_id=$1 AND operation_id=$2")
+            sql::query_as::<_, (String, String)>("SELECT request_hash,result FROM provider_account_operations WHERE owner_user_id=$1 AND operation_id=$2")
                 .bind(owner).bind(operation).fetch_optional(&$db.pool).await?
         }; }
         let value = match &self.backend {
@@ -503,17 +504,17 @@ impl Store {
         }
         let hash = crate::digest::hex_sha256(&serde_json::to_vec(input)?);
         macro_rules! write { ($db:expr, $cancel:literal, $cancel_grants:literal, $login_account:literal, $grant_account:literal) => {{
-            let mut tx = $db.pool.begin().await?;
+            let mut tx = sql::begin(&$db.pool).await?;
             // This write acquires the owner lock before any reads, on both DBs.
-            sqlx::query("INSERT INTO provider_account_registries (owner_user_id,revision,value) VALUES ($1,0,$2) ON CONFLICT (owner_user_id) DO UPDATE SET revision=provider_account_registries.revision")
+            sql::query("INSERT INTO provider_account_registries (owner_user_id,revision,value) VALUES ($1,0,$2) ON CONFLICT (owner_user_id) DO UPDATE SET revision=provider_account_registries.revision")
                 .bind(owner).bind(serde_json::to_string(&Registry::default())?).execute(&mut *tx).await?;
-            let old: Option<(String,String)> = sqlx::query_as("SELECT request_hash,result FROM provider_account_operations WHERE owner_user_id=$1 AND operation_id=$2")
+            let old: Option<(String,String)> = sql::query_as("SELECT request_hash,result FROM provider_account_operations WHERE owner_user_id=$1 AND operation_id=$2")
                 .bind(owner).bind(operation).fetch_optional(&mut *tx).await?;
             if let Some((old_hash, result)) = old {
                 return Ok(if old_hash == hash { MutationResult::Applied(serde_json::from_str(&result)?) }
                     else { MutationResult::Invalid("operation_reused") });
             }
-            let value: String = sqlx::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
+            let value: String = sql::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
                 .bind(owner).fetch_one(&mut *tx).await?;
             let mut registry: Registry = serde_json::from_str(&value)?;
             if registry.revision != input.expected_revision { return Ok(MutationResult::Conflict(registry)); }
@@ -529,13 +530,13 @@ impl Store {
             let revocation = if matches!(input.change, Change::BeginRevocation { .. }) {
                 // Capture even offline/revoked recipients before cancellation.
                 // These locators are work to reconcile, never cleanup evidence.
-                let logins: Vec<(String, String)> = sqlx::query_as(concat!("SELECT operation_id,value FROM provider_login_operations WHERE owner_user_id=$1 AND ", $login_account, "=$2 ORDER BY operation_id"))
+                let logins: Vec<(String, String)> = sql::query_as(concat!("SELECT operation_id,value FROM provider_login_operations WHERE owner_user_id=$1 AND ", $login_account, "=$2 ORDER BY operation_id"))
                     .bind(owner).bind(account_id.as_str()).fetch_all(&mut *tx).await?;
-                let grants: Vec<(String, String)> = sqlx::query_as(concat!("SELECT operation_id,value FROM provider_account_grants WHERE owner_user_id=$1 AND ", $grant_account, "=$2 ORDER BY operation_id"))
+                let grants: Vec<(String, String)> = sql::query_as(concat!("SELECT operation_id,value FROM provider_account_grants WHERE owner_user_id=$1 AND ", $grant_account, "=$2 ORDER BY operation_id"))
                     .bind(owner).bind(account_id.as_str()).fetch_all(&mut *tx).await?;
-                let sessions: Vec<(String, Option<String>)> = sqlx::query_as("SELECT id,machine_id FROM sessions WHERE owner_user_id=$1 AND provider_account_id=$2 ORDER BY id")
+                let sessions: Vec<(String, Option<String>)> = sql::query_as("SELECT id,machine_id FROM sessions WHERE owner_user_id=$1 AND provider_account_id=$2 ORDER BY id")
                     .bind(owner).bind(account_id.as_str()).fetch_all(&mut *tx).await?;
-                let browsers: Vec<(String, String)> = sqlx::query_as("SELECT machine_id,instance_id FROM browser_placements WHERE owner_user_id=$1 AND account_id=$2 ORDER BY machine_id")
+                let browsers: Vec<(String, String)> = sql::query_as("SELECT machine_id,instance_id FROM browser_placements WHERE owner_user_id=$1 AND account_id=$2 ORDER BY machine_id")
                     .bind(owner).bind(account_id.as_str()).fetch_all(&mut *tx).await?;
                 let portable = registry.accounts.iter().any(|account| account.id == account_id && account.portable_credentials);
                 Some(
@@ -546,12 +547,12 @@ impl Store {
             if matches!(input.change, Change::BeginRevocation { .. }) {
                 // Same transaction and owner lock as the admission fence. This
                 // is cancellation intent only, not native process-exit evidence.
-                sqlx::query($cancel).bind(owner).bind(account_id.as_str())
+                sql::query($cancel).bind(owner).bind(account_id.as_str())
                     .execute(&mut *tx).await?;
                 // Resolve pending promotions under the same owner lock used
                 // by grant commit. Committed grants retain their evidence and
                 // still require vault/replica revocation, never cancellation.
-                sqlx::query($cancel_grants).bind(owner).bind(account_id.as_str())
+                sql::query($cancel_grants).bind(owner).bind(account_id.as_str())
                     .execute(&mut *tx).await?;
                 // Deliberate non-blocking exception to the pending-navigation
                 // fence: emergency revocation always removes the member row
@@ -560,17 +561,17 @@ impl Store {
                 // fencing share edits, deletions, and resets until settlement.
                 // The share's profile stays with its other members, and moving
                 // the membership revision refuses any stale reset.
-                sqlx::query("UPDATE provider_browser_shares SET revision=revision+1 WHERE owner_user_id=$1 AND share_id IN (SELECT share_id FROM provider_browser_share_members WHERE owner_user_id=$1 AND member=$2)")
+                sql::query("UPDATE provider_browser_shares SET revision=revision+1 WHERE owner_user_id=$1 AND share_id IN (SELECT share_id FROM provider_browser_share_members WHERE owner_user_id=$1 AND member=$2)")
                     .bind(owner).bind(browser_shares::Member::account(account_id.clone()).encode()).execute(&mut *tx).await?;
-                sqlx::query("DELETE FROM provider_browser_share_members WHERE owner_user_id=$1 AND member=$2")
+                sql::query("DELETE FROM provider_browser_share_members WHERE owner_user_id=$1 AND member=$2")
                     .bind(owner).bind(browser_shares::Member::account(account_id.clone()).encode()).execute(&mut *tx).await?;
             }
-            sqlx::query("UPDATE provider_account_registries SET revision=$1,value=$2 WHERE owner_user_id=$3")
+            sql::query("UPDATE provider_account_registries SET revision=$1,value=$2 WHERE owner_user_id=$3")
                 .bind(registry.revision).bind(serde_json::to_string(&registry)?).bind(owner).execute(&mut *tx).await?;
             let receipt = Receipt { registry, account_id, revocation, revocation_completed: false, remote_wipes: BTreeMap::new(), local_wipes: BTreeMap::new(), login_stops: BTreeMap::new(), browser_revocations: BTreeMap::new(), browser_share_id: None, ..Receipt::default() };
-            sqlx::query("INSERT INTO provider_account_operations (owner_user_id,operation_id,request_hash,result) VALUES ($1,$2,$3,$4)")
+            sql::query("INSERT INTO provider_account_operations (owner_user_id,operation_id,request_hash,result) VALUES ($1,$2,$3,$4)")
                 .bind(owner).bind(operation).bind(&hash).bind(serde_json::to_string(&receipt)?).execute(&mut *tx).await?;
-            tx.commit().await?;
+            sql::commit(tx).await?;
             MutationResult::Applied(receipt)
         }}; }
         Ok(match &self.backend {
@@ -893,14 +894,14 @@ mod tests {
         let query = "INSERT INTO users (id,username,password_algo,password_hash) VALUES ($1,$1,'fixture','fixture')";
         match &store.backend {
             StorageBackend::Postgres(db) => {
-                sqlx::query(query)
+                sql::query(query)
                     .bind(owner)
                     .execute(&db.pool)
                     .await
                     .unwrap();
             }
             StorageBackend::Sqlite(db) => {
-                sqlx::query(query)
+                sql::query(query)
                     .bind(owner)
                     .execute(&db.pool)
                     .await
@@ -1081,7 +1082,7 @@ mod tests {
         let query = "UPDATE machines SET encryption_public_key=$2 WHERE id=$1";
         match &store.backend {
             StorageBackend::Postgres(db) => {
-                sqlx::query(query)
+                sql::query(query)
                     .bind(machine)
                     .bind(key)
                     .execute(&db.pool)
@@ -1089,7 +1090,7 @@ mod tests {
                     .unwrap();
             }
             StorageBackend::Sqlite(db) => {
-                sqlx::query(query)
+                sql::query(query)
                     .bind(machine)
                     .bind(key)
                     .execute(&db.pool)
@@ -1790,7 +1791,7 @@ mod tests {
         let StorageBackend::Sqlite(db) = &store.backend else {
             unreachable!()
         };
-        sqlx::query("UPDATE sessions SET provider_account_id='../default' WHERE id='invalid'")
+        sql::query("UPDATE sessions SET provider_account_id='../default' WHERE id='invalid'")
             .execute(&db.pool)
             .await
             .unwrap();
@@ -1800,7 +1801,7 @@ mod tests {
         assert!(restored[0].meta.provider_account_id.is_default());
         // Quarantine is non-destructive and never rewrites the bad identity.
         let bad: String =
-            sqlx::query_scalar("SELECT provider_account_id FROM sessions WHERE id='invalid'")
+            sql::query_scalar("SELECT provider_account_id FROM sessions WHERE id='invalid'")
                 .fetch_one(&db.pool)
                 .await
                 .unwrap();

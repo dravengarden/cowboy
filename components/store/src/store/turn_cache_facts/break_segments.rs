@@ -52,7 +52,7 @@ macro_rules! session_break_segments {
                     " AND ($5 IS NULL OR session_created_at_ms = $5) ",
                     "WINDOW w AS (PARTITION BY session_created_at_ms ORDER BY turn_end_seq)"
                 );
-                let break_rows = sqlx::query(breaks_sql)
+                let break_rows = crate::store::observed_sql::query(breaks_sql)
                     .bind(session_id).bind(provider).bind(provider_account_id)
                     .bind(owner_user_id).bind(live_incarnation)
                     .fetch_all(&mut **tx).await?;

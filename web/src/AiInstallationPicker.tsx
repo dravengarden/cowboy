@@ -30,12 +30,14 @@ export function AiInstallationPicker({
   onChange,
   helperText,
   cockpit = false,
+  compact = false,
 }: {
   installations: readonly Installation[];
   value: string;
   onChange: (value: string) => void;
   helperText: string;
   cockpit?: boolean;
+  compact?: boolean;
 }): React.JSX.Element {
   const selected = installations.find((installation) => installation.value === value);
   const icon = (installation: Installation) => (
@@ -68,11 +70,11 @@ export function AiInstallationPicker({
                 }}
               >
                 {icon(selected)}
-                <HintTooltip title={selected.label}>
+                {compact ? <Typography component="span" noWrap sx={{ fontSize: "inherit" }}>{selected.label}</Typography> : <HintTooltip title={selected.label}>
                   <Typography component="span" noWrap>
                     {selected.label}
                   </Typography>
-                </HintTooltip>
+                </HintTooltip>}
               </Box>
             ),
         },

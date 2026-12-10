@@ -1,3 +1,4 @@
+use crate::store::observed_sql as sql;
 use anyhow::Result;
 use cowboy_wire::worker_task::{Report, Source};
 
@@ -157,7 +158,7 @@ macro_rules! queries {
     ($backend:ty, $deleted:literal, $begin:literal, $lock:literal) => {
         impl $backend {
             async fn active_task_session_ids(&self) -> Result<Vec<String>> {
-                Ok(sqlx::query_scalar(concat!(
+                Ok(sql::query_scalar(concat!(
                     "SELECT session_id FROM background_commands WHERE state IN ('starting','running','stopping')
                      UNION SELECT parent_session_id FROM subagent_sessions WHERE state IN ('starting','running')
                      UNION SELECT parent_session_id FROM managed_agent_calls WHERE state IN ('queued','starting','running','waiting_input','stopping')
@@ -176,15 +177,15 @@ macro_rules! queries {
                 // Serialize accepted observations for a session, including
                 // first reports from different incarnations. Otherwise two
                 // concurrent inserts could each miss retiring the other.
-                let mut tx = self.pool.begin_with($begin).await?;
-                let present: Option<String> = sqlx::query_scalar(concat!(
+                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let present: Option<String> = sql::query_scalar(concat!(
                     "SELECT id FROM sessions WHERE id = $1 AND ", $deleted, " IS NULL", $lock
                 )).bind(session).fetch_optional(&mut *tx).await?;
                 if present.is_none() || !is_current() {
-                    tx.rollback().await?;
+                    sql::rollback(tx).await?;
                     return Ok(false);
                 }
-                let write = sqlx::query(concat!(
+                let write = sql::query(concat!(
                     "INSERT INTO session_worker_task_observations (session_id, worker_incarnation,
                        source_rev, source_kind, owner_acp_session_id, clear_generation, observations_json)
                      SELECT s.id, $2, $3, $4, $5, COALESCE(c.generation, 0), $6
@@ -204,27 +205,27 @@ macro_rules! queries {
                 .bind(stored_report(report)?).execute(&mut *tx).await?;
                 let accepted = write.rows_affected() == 1;
                 if accepted {
-                    sqlx::query(RETIRE_SUPERSEDED)
+                    sql::query(RETIRE_SUPERSEDED)
                         .bind(session).bind(Some(worker)).execute(&mut *tx).await?;
                 }
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok(accepted)
             }
 
             async fn retire_superseded_worker_tasks(&self, session: &str, active: Option<&str>) -> Result<u64> {
-                Ok(sqlx::query(RETIRE_SUPERSEDED)
+                Ok(sql::query(RETIRE_SUPERSEDED)
                     .bind(session).bind(active).execute(&self.pool).await?.rows_affected())
             }
 
             async fn retire_worker_task_incarnation(&self, session: &str, worker: &str) -> Result<u64> {
-                Ok(sqlx::query(
+                Ok(sql::query(
                     "UPDATE session_worker_task_observations SET worker_exited = TRUE
                      WHERE session_id = $1 AND worker_incarnation = $2 AND NOT worker_exited"
                 ).bind(session).bind(worker).execute(&self.pool).await?.rows_affected())
             }
 
             async fn worker_task_observations(&self, session: &str) -> Result<Vec<Row>> {
-                Ok(sqlx::query_as(concat!(
+                Ok(sql::query_as(concat!(
                     "SELECT observation.worker_incarnation, observation.source_rev, observation.source_kind, observation.worker_exited,
                        observation.observations_json
                      FROM session_worker_task_observations observation
@@ -236,7 +237,7 @@ macro_rules! queries {
             }
 
             async fn observe_worker_tasks_exit(&self, session: &str, worker: &str, revision: i64) -> Result<()> {
-                sqlx::query(
+                sql::query(
                     "UPDATE session_worker_task_observations SET worker_exited = TRUE, source_rev = $3
                      WHERE session_id = $1 AND worker_incarnation = $2 AND source_rev <= $3"
                 ).bind(session).bind(worker).bind(revision).execute(&self.pool).await?;

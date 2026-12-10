@@ -893,3 +893,206 @@ fn heartbeat_gap_fields_reach_machine_telemetry() {
         );
     }
 }
+
+#[test]
+fn sqlite_observe_metric_histogram_aggregation() {
+    use opentelemetry_proto::tonic::metrics::v1::{
+        Histogram, HistogramDataPoint, Metric, metric::Data,
+    };
+    let (_root, store) = fixture();
+    let mut detail_id = String::new();
+    for detail in [false, true] {
+        let point = HistogramDataPoint {
+            time_unix_nano: 1_000_000_000,
+            count: 6,
+            sum: Some(0.054),
+            max: Some(0.02),
+            min: Some(0.0005),
+            explicit_bounds: vec![0.001, 0.01, 0.025],
+            bucket_counts: vec![2, 2, 2, 0],
+            attributes: if detail {
+                vec![text("sqlite.fingerprint", "1234")]
+            } else {
+                vec![]
+            },
+            ..Default::default()
+        };
+        let metric = Metric {
+            name: "sqlite.lock.hold.duration".into(),
+            unit: "s".into(),
+            data: Some(Data::Histogram(Histogram {
+                aggregation_temporality: 1,
+                data_points: vec![point],
+            })),
+            ..Default::default()
+        };
+        let e = Entry::metric(
+            Resource {
+                attributes: vec![text("service.name", "cowboy-controller")],
+                ..Default::default()
+            },
+            InstrumentationScope::default(),
+            metric,
+            1000,
+        );
+        if detail {
+            detail_id = e.id.clone();
+        }
+        store.append(&[e], 1000).unwrap();
+    }
+    let metrics = store.metrics(&query(0, 2000)).unwrap();
+    let group = &metrics.groups["cowboy-controller/metrics/sqlite.lock.hold.duration"];
+    assert_eq!(group.duration_count, 6);
+    assert!((group.duration_sum_ms - 54.0).abs() < 1e-6);
+    assert_eq!(group.p50_ms, Some(10.0));
+    assert_eq!(group.p95_ms, Some(25.0));
+    assert_eq!(group.duration_max_ms, Some(20.0));
+    assert_eq!(group.duration_min_ms, Some(0.5));
+    let mut detail_query = query(0, 2000);
+    detail_query.id = Some(detail_id);
+    let metrics = store.metrics(&detail_query).unwrap();
+    assert_eq!(
+        metrics.groups["cowboy-controller/metrics/sqlite.lock.hold.duration"].duration_count,
+        6
+    );
+    assert!(
+        metrics
+            .coverage
+            .issues
+            .contains(&"sqlite_detail_without_global".into())
+    );
+}
+
+#[test]
+fn sqlite_observe_overflow_percentile_is_unknown() {
+    let mut s = super::data::Series {
+        duration_count: 1,
+        duration_max_ms: Some(999999.0),
+        duration_buckets: vec![0; super::analysis::BUCKETS.len() + 1],
+        ..Default::default()
+    };
+    *s.duration_buckets.last_mut().unwrap() = 1;
+    assert_eq!(super::analysis::percentile(&s, 95), None);
+}
+
+fn histogram_fixture(
+    event: &str,
+    at: i64,
+    temporality: i32,
+    point: opentelemetry_proto::tonic::metrics::v1::HistogramDataPoint,
+) -> Entry {
+    use opentelemetry_proto::tonic::metrics::v1::{Histogram, Metric, metric::Data};
+    Entry::metric(
+        Resource {
+            attributes: vec![text("service.name", "cowboy-controller")],
+            ..Default::default()
+        },
+        InstrumentationScope::default(),
+        Metric {
+            name: event.into(),
+            unit: "ms".into(),
+            data: Some(Data::Histogram(Histogram {
+                aggregation_temporality: temporality,
+                data_points: vec![point],
+            })),
+            ..Default::default()
+        },
+        at,
+    )
+}
+
+#[test]
+fn sqlite_observe_cumulative_histograms_use_series_deltas_and_resets() {
+    use opentelemetry_proto::tonic::metrics::v1::HistogramDataPoint;
+    let (_root, store) = fixture();
+    let append = |event: &str, at: i64, start: u64, count: u64, label: &str| {
+        let point = HistogramDataPoint {
+            start_time_unix_nano: start,
+            time_unix_nano: at as u64 * 1_000_000,
+            count,
+            sum: Some(count as f64),
+            max: Some(1.0),
+            min: Some(1.0),
+            explicit_bounds: vec![5.],
+            bucket_counts: vec![count, 0],
+            attributes: vec![text("series", label)],
+            ..Default::default()
+        };
+        store
+            .append(&[histogram_fixture(event, at, 2, point)], at)
+            .unwrap();
+    };
+    append("cumulative", 1000, 0, 1, "a");
+    append("cumulative", 2000, 0, 2, "a");
+    let mut q = query(0, 3000);
+    q.event = Some("cumulative".into());
+    let m = store.metrics(&q).unwrap();
+    assert_eq!(
+        m.groups["cowboy-controller/metrics/cumulative"].duration_count,
+        2
+    );
+    assert_eq!(
+        m.groups["cowboy-controller/metrics/cumulative"].duration_sum_ms,
+        2.0
+    );
+    // An independent series and two resets must not be subtracted from each other.
+    append("cumulative", 2200, 0, 4, "b");
+    append("cumulative", 2500, 0, 1, "a");
+    append("cumulative", 2700, 2_600_000_000, 3, "a");
+    let m = store.metrics(&q).unwrap();
+    assert_eq!(
+        m.groups["cowboy-controller/metrics/cumulative"].duration_count,
+        10
+    );
+    // Partial retained window: do not count the historical baseline.
+    let mut q = query(1500, 2400);
+    q.event = Some("cumulative".into());
+    let m = store.metrics(&q).unwrap();
+    assert_eq!(
+        m.groups["cowboy-controller/metrics/cumulative"].duration_count,
+        0
+    );
+    assert!(
+        m.coverage
+            .issues
+            .contains(&"cumulative_histogram_baseline_before_window".into())
+    );
+}
+
+#[test]
+fn sqlite_observe_histogram_unknown_extrema_and_finite_bounds() {
+    use opentelemetry_proto::tonic::metrics::v1::HistogramDataPoint;
+    let (_root, store) = fixture();
+    for (event, buckets, max) in [
+        ("overflow", vec![0, 1], None),
+        ("mixed", vec![1, 1], None),
+        ("finite", vec![1, 0], None),
+        ("exact", vec![1, 1], Some(12.0)),
+    ] {
+        let point = HistogramDataPoint {
+            count: buckets.iter().sum(),
+            bucket_counts: buckets,
+            explicit_bounds: vec![5.0],
+            max,
+            time_unix_nano: 1_000_000_000,
+            ..Default::default()
+        };
+        store
+            .append(&[histogram_fixture(event, 1000, 1, point)], 1000)
+            .unwrap();
+    }
+    let m = store.metrics(&query(0, 2000)).unwrap();
+    for event in ["overflow", "mixed"] {
+        let g = &m.groups[&format!("cowboy-controller/metrics/{event}")];
+        assert_eq!(g.duration_max_ms, None);
+        assert_eq!(g.duration_max_upper_bound_ms, None);
+        assert_eq!(g.duration_min_ms, None);
+        assert_eq!(g.p95_ms, None);
+    }
+    let g = &m.groups["cowboy-controller/metrics/finite"];
+    assert_eq!(g.duration_max_ms, None);
+    assert_eq!(g.duration_max_upper_bound_ms, Some(5.0));
+    let g = &m.groups["cowboy-controller/metrics/exact"];
+    assert_eq!(g.duration_max_ms, Some(12.0));
+    assert_eq!(g.duration_max_upper_bound_ms, Some(12.0));
+}

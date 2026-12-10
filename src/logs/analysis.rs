@@ -31,15 +31,17 @@ pub fn accumulate(groups: &mut BTreeMap<String, Series>, entry: &Entry) {
     series.errors += u64::from(entry.severity >= 17);
     series.warnings += u64::from((13..17).contains(&entry.severity));
     if let Some(ms) = entry.duration_ms {
+        series.add_extrema(1, Some(ms), Some(ms), Some(ms));
         series.duration_count += 1;
         series.duration_sum_ms += ms;
-        series.duration_max_ms = series.duration_max_ms.max(ms);
         let bucket = BUCKETS
             .iter()
             .position(|upper| ms <= *upper)
             .unwrap_or(BUCKETS.len());
         series.duration_buckets[bucket] += 1;
     }
+    series.p50_ms = percentile(series, 50);
+    series.p95_ms = percentile(series, 95);
     if series.evidence_ids.len() < 4 {
         series.evidence_ids.push(entry.id.clone());
     }
@@ -48,16 +50,16 @@ pub fn accumulate(groups: &mut BTreeMap<String, Series>, entry: &Entry) {
     }
 }
 
-fn p95(series: &Series) -> Option<f64> {
+pub(super) fn percentile(series: &Series, percent: u64) -> Option<f64> {
     if series.duration_count == 0 {
         return None;
     }
-    let threshold = (series.duration_count * 95).div_ceil(100);
+    let threshold = (series.duration_count * percent).div_ceil(100);
     let mut sum = 0;
     for (i, count) in series.duration_buckets.iter().enumerate() {
         sum += count;
         if sum >= threshold {
-            return Some(BUCKETS.get(i).copied().unwrap_or(series.duration_max_ms));
+            return BUCKETS.get(i).copied();
         }
     }
     None
@@ -77,7 +79,7 @@ pub fn analyze(current: Metrics, baseline: Option<Metrics>) -> Value {
         let old_mean = old
             .filter(|s| s.duration_count > 0)
             .map(|s| s.duration_sum_ms / s.duration_count as f64);
-        comparisons.push(json!({"group":key,"observed_events":series.count,"events_per_second":series.count as f64/((current.to_ms-current.from_ms) as f64/1000.0),"observed_error_fraction":fraction,"mean_duration_ms":mean,"p95_histogram_upper_bound_ms":p95(series),"baseline_mean_duration_ms":old_mean,"baseline_count":old.map(|s|s.count)}));
+        comparisons.push(json!({"group":key,"observed_events":series.count,"events_per_second":series.count as f64/((current.to_ms-current.from_ms) as f64/1000.0),"observed_error_fraction":fraction,"mean_duration_ms":mean,"p95_histogram_upper_bound_ms":percentile(series, 95),"baseline_mean_duration_ms":old_mean,"baseline_count":old.map(|s|s.count)}));
         if series.errors > 0 || series.warnings > 0 {
             let hint = if key.contains("cursor_expired") {
                 "Inspect the worker gap, keeper retention/backpressure and native process history; do not replay an uncertain effect."

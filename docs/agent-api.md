@@ -966,6 +966,86 @@ Malformed JSON and invalid requests receive bounded JSON-RPC errors; valid
 notifications remain silent. Framing follows the
 [MCP stdio transport](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports).
 
+## Analytical Read Query Contract
+
+The migrated analytical reads are `diagnostics.observability_overview`,
+`diagnostics.ui_anomalies` and `diagnostics.upgrade_overview`. New analytical
+reads (including future evals) follow these rules. Legacy exemptions are
+`diagnostics.logs`, `usage.activity` and `accounts.cache_metrics`: their existing
+time grammars, cursor shapes and defaults remain unchanged.
+
+1. **Bounded time grammar.** Observability and UI anomalies accept `window`
+   (`<positive integer>m|h|d`, 5m..30d, default 24h) OR `from_ms` with
+   optional `to_ms` (non-negative integer epoch milliseconds, default now;
+   inclusive effective range 1m..30d). A future end more than 5m ahead is
+   invalid; accepted future ends are clamped to now. Do not scan future
+   timestamps. Response `window` echoes the caller's label (or `custom` for
+   an exact range), while `resolved_query.window` reports actual from/to,
+   duration, canonical label, source and auto-bucket width. Preset aliases
+   share the same computation but never another caller's label. Upgrade
+   operation history keeps the retained-history default for GUI compatibility;
+   explicit `operations_from_ms`/`operations_to_ms` obey the range grammar.
+2. **Typed scalar filters and keysets.** In `control.read(name,{query:{...}})`,
+   use comma-separated strings, not arrays or free-form storage queries.
+   Sets trim whitespace, deduplicate, reject empty items and have at most
+   16 supplied items; `all` alone means unrestricted. Closed enum or bounded
+   token validation belongs to the endpoint. UI anomalies accept up to 50
+   items, ordered by (timestamp, persisted ID, content hash) descending.
+   Repeat the same normalized filters with `next_cursor` in `cursor`;
+   the opaque token binds the authenticated scope and pins the first page's
+   range. Different scope/filters or an invalid token return 400. A trimmed
+   page continues from the last returned item, not the pre-trim page. If
+   truncated with no cursor, narrow the time range (a single segment may
+   still exceed the scan horizon). Upgrade history uses immutable
+   (created_at_ms, operation_id) descending, journal kind only breaking an
+   exact pair tie, and `operations_cursor` / `operations_next_cursor`.
+   Repeat machine/Plugin filters; updates to receipts do not move page keys.
+3. **Server-owned correctness and resources.** Operator permissions and
+   principal scope apply on every request. Content-free RUM aggregates retain
+   the server's delivery deduplication and population coverage. Coverage and
+   `status_counts` are calculated over the selected surface/engine population
+   before operation/milestone/build/budget_status filters; operation/build
+   narrow candidate groups before rollup caps. Use RUM percentile evidence
+   only with `local_query_complete == true`, row `coverage_status == "valid"`
+   and `sample_count >= 20`. `matched_slo_rows` counts the filtered set before
+   caps; `omitted_slo_rows` counts its omissions. Response trimming is distinct
+   from local RUM completeness; UI scan truncation belongs to `ui_anomalies`,
+   runtime incident truncation to `runtime_incidents_truncated` /
+   `omitted_runtime_incidents` (known omitted rows, not a count of unseen
+   journal entries if the bounded read's floor is too recent).
+   Upgrade fleet KPI/attention counts remain pre-filter. `drift_status` selects
+   Plugin rows (explicit `status` can narrow them further); `layers` selects
+   fleet headers, Plugin rows, components, trailing sessions and operations.
+   Service and fleet summary remain visible; Plugin/Component layers include
+   their Machine headers. History target filters precede the page limit;
+   live unresolved attention is independent of that history page.
+4. **Echo and bounded guidance.** Responses expose `resolved_query` (normalized
+   filters and actual bounds). Validation and invalid query extraction return
+   HTTP 400 with `Cache-Control: no-store` and `{"error":"<fixed guidance>"}`
+   (<=280 characters, never raw input), forwarded under `http_400`.
+   Observability disk reader admission is per scope (burst 4, refill 1/s,
+   wait at most 1s for a reader permit). Busy/limited reads return HTTP 429,
+   no-store, Retry-After: 2 and
+   `{"error":"observability readers busy; retry after 2s; do not read raw storage"}`
+   (MCP `http_429`). Respect the guidance and back off; do not bypass typed
+   reads by querying raw Clio/UI files or journals. Only a confirmed reader
+   bug justifies diagnosing the reader itself.
+5. **Compact defaults and progressive power.** The default overview is a
+   <=10 KiB projection; trends are opt-in and at most 12 points per row.
+   Only 1h/24h/7d preset rollups without operation/build restrictions occupy
+   the bounded scope-keyed overview cache (10s TTL); custom ranges/durations
+   and pre-cap filters use the same admission but bypass it. One RUM scan
+   deadline (1.5s) and 65,536-point budget span all slices. Refresh is rate
+   limited. Use `next_hint`, omissions, and narrower queries instead of
+   assuming an empty/trimmed response means a healthy system. The upgrade
+   default is compact attention (no history); select layers or
+   `include_operations:true` for bounded history, `compact:false,status:all`
+   for the GUI's full view. Singular machine/plugin aliases are accepted
+   instead of the plural filters, never alongside them.
+
+See the [approved analytical design](design/matrix-analytical-mcp-query-contract.md)
+for query fields and invariants.
+
 ## Explicit effects and recovery
 
 `matrix_execute({action,arguments,operation})` invokes one existing domain

@@ -42,7 +42,7 @@ function PluginCell({
             <StatusBadge label={row.desired ? "Desired" : "Not desired"} />
           )}
           <StatusBadge label={`${row.active_session_leases} leases`} />
-          {row.rollback_generation_digest && <StatusBadge label="Rollback retained" tone="info" />}
+          {row.rollback_generation_digest && <StatusBadge label="Rollback retained" tone="neutral" />}
         </Stack>
         <Fact label="Installed" mono>
           {row.installed_version ?? "Not installed"}

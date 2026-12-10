@@ -123,6 +123,7 @@ pub async fn restore_hub_from_store(store: &Store, hub: &Hub) -> anyhow::Result<
     hub.reconcile_workflow_agent_identities(&workflow_policies);
     hydrate_session_experiment_overrides(store, hub).await?;
     hub.warm_lineage_edges(&lineage_edges);
+    hub.restore_sidebar_parents(&lineage_edges);
     for meta in hub.session_list() {
         if let Ok(ctx) = crate::session_context::read(hub, &meta.id) {
             for link in ctx.waiting {

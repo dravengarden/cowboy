@@ -1,3 +1,4 @@
+use crate::store::observed_sql as sql;
 use std::collections::HashSet;
 use std::time::Duration;
 
@@ -99,9 +100,9 @@ fn decode_json_rows(raw: Vec<(i64, String)>) -> Vec<(i64, serde_json::Value)> {
 
 impl SqliteStorage {
     pub(super) async fn upsert_lineage_edge(&self, edge: &LineageEdge) -> Result<()> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = sql::begin_with(&self.pool, "BEGIN IMMEDIATE").await?;
         let hop_order = i32::try_from(edge.hop_order.max(1)).unwrap_or(1);
-        sqlx::query(
+        sql::query(
             "INSERT INTO session_lineage_edges ( \
                child_session_id, hop_order, parent_session_id, parent_is_root, owner_user_id, \
                kind, before_seq, source_title, source_provider, segment_id, display_detached, \
@@ -137,7 +138,7 @@ impl SqliteStorage {
         .with_context(|| format!("UPSERT SQLite lineage edge for {}", edge.child_session_id))?;
 
         if hop_order == 1 {
-            sqlx::query(
+            sql::query(
                 "DELETE FROM session_lineage_edges WHERE child_session_id = ?1 AND hop_order > 1",
             )
             .bind(&edge.child_session_id)
@@ -146,7 +147,7 @@ impl SqliteStorage {
             .context("clear prior SQLite materialized lineage hops")?;
 
             if !edge.display_detached {
-                let parent_hops: Vec<SqliteEdgeRow> = sqlx::query_as(&format!(
+                let parent_hops: Vec<SqliteEdgeRow> = sql::query_as(&format!(
                     "{EDGE_SELECT} WHERE child_session_id = ?1 AND NOT display_detached \
                      ORDER BY hop_order ASC LIMIT ?2"
                 ))
@@ -163,7 +164,7 @@ impl SqliteStorage {
                     if !seen.insert(inherited.parent_session_id.clone()) {
                         break;
                     }
-                    sqlx::query(
+                    sql::query(
                         "INSERT INTO session_lineage_edges ( \
                            child_session_id, hop_order, parent_session_id, parent_is_root, \
                            owner_user_id, kind, before_seq, source_title, source_provider, \
@@ -187,12 +188,12 @@ impl SqliteStorage {
                 }
             }
         }
-        tx.commit().await?;
+        sql::commit(tx).await?;
         Ok(())
     }
 
     pub(super) async fn delete_lineage_edge(&self, child_session_id: &str) -> Result<bool> {
-        let done = sqlx::query("DELETE FROM session_lineage_edges WHERE child_session_id = ?1")
+        let done = sql::query("DELETE FROM session_lineage_edges WHERE child_session_id = ?1")
             .bind(child_session_id)
             .execute(&self.pool)
             .await
@@ -201,7 +202,7 @@ impl SqliteStorage {
     }
 
     pub(super) async fn lineage_edge(&self, child_session_id: &str) -> Result<Option<LineageEdge>> {
-        let row = sqlx::query_as::<_, SqliteEdgeRow>(&format!(
+        let row = sql::query_as::<_, SqliteEdgeRow>(&format!(
             "{EDGE_SELECT} WHERE child_session_id = ?1 AND hop_order = 1"
         ))
         .bind(child_session_id)
@@ -215,7 +216,7 @@ impl SqliteStorage {
         &self,
         child_session_id: &str,
     ) -> Result<ChildDisplayLineage> {
-        let rows = sqlx::query_as::<_, SqliteEdgeRow>(&format!(
+        let rows = sql::query_as::<_, SqliteEdgeRow>(&format!(
             "{EDGE_SELECT} WHERE child_session_id = ?1 ORDER BY hop_order ASC"
         ))
         .bind(child_session_id)
@@ -235,7 +236,7 @@ impl SqliteStorage {
     }
 
     pub(super) async fn load_all_lineage_edges(&self) -> Result<Vec<LineageEdge>> {
-        let rows = sqlx::query_as::<_, SqliteEdgeRow>(&format!(
+        let rows = sql::query_as::<_, SqliteEdgeRow>(&format!(
             "{EDGE_SELECT} ORDER BY child_session_id, hop_order ASC"
         ))
         .fetch_all(&self.pool)
@@ -248,7 +249,7 @@ impl SqliteStorage {
         &self,
         parent_session_id: &str,
     ) -> Result<Vec<LineageEdge>> {
-        let rows = sqlx::query_as::<_, SqliteEdgeRow>(&format!(
+        let rows = sql::query_as::<_, SqliteEdgeRow>(&format!(
             "{EDGE_SELECT} WHERE parent_session_id = ?1 AND hop_order = 1 ORDER BY created_at_ms DESC"
         ))
         .bind(parent_session_id)
@@ -262,7 +263,7 @@ impl SqliteStorage {
         &self,
         segment_id: &str,
     ) -> Result<Option<ArchivedLineageSegment>> {
-        let row = sqlx::query_as::<_, SqliteSegmentRow>(
+        let row = sql::query_as::<_, SqliteSegmentRow>(
             "SELECT segment_id, source_session_id, owner_user_id, title, provider, \
                     before_seq, reason, created_at_ms \
              FROM archived_lineage_segments WHERE segment_id = ?1",
@@ -282,7 +283,7 @@ impl SqliteStorage {
         if before_seq == 0 {
             return Ok(false);
         }
-        let exists: i64 = sqlx::query_scalar(
+        let exists: i64 = sql::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM events WHERE session_id = ?1 AND seq < ?2)",
         )
         .bind(session_id)
@@ -299,9 +300,9 @@ impl SqliteStorage {
         before_seq: u64,
         page_size: usize,
     ) -> Result<LineageHistoryPage> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = sql::begin(&self.pool).await?;
         let page = read_history_page_in_tx(&mut tx, edge, before_seq, page_size).await?;
-        tx.commit().await?;
+        sql::commit(tx).await?;
         Ok(page)
     }
 
@@ -314,8 +315,8 @@ impl SqliteStorage {
         before_seq: u64,
         page_size: usize,
     ) -> Result<LineageHistoryOutcome> {
-        let mut tx = self.pool.begin().await?;
-        let row = sqlx::query_as::<_, SqliteEdgeRow>(&format!(
+        let mut tx = sql::begin(&self.pool).await?;
+        let row = sql::query_as::<_, SqliteEdgeRow>(&format!(
             "{EDGE_SELECT} WHERE child_session_id = ?1 AND parent_session_id = ?2 \
              AND NOT display_detached ORDER BY hop_order ASC LIMIT 1"
         ))
@@ -340,7 +341,7 @@ impl SqliteStorage {
             });
         }
         let page = read_history_page_in_tx(&mut tx, &edge, before_seq, page_size).await?;
-        tx.commit().await?;
+        sql::commit(tx).await?;
         Ok(LineageHistoryOutcome::Page(page))
     }
 }
@@ -361,7 +362,7 @@ async fn read_history_page_in_tx(
     let before_i64 = to_i64_seq(effective_before)?;
     let limit = i64::try_from(page_size).context("lineage page size overflow")?;
     if let Some(segment_id) = edge.segment_id.as_deref() {
-        let raw: Vec<(i64, String)> = sqlx::query_as(
+        let raw: Vec<(i64, String)> = sql::query_as(
             "SELECT seq, payload FROM archived_lineage_events \
              WHERE segment_id = ?1 AND seq < ?2 ORDER BY seq DESC LIMIT ?3",
         )
@@ -375,7 +376,7 @@ async fn read_history_page_in_tx(
         let oldest = events.first().map(|event| event.seq);
         let reached_start = match oldest {
             Some(seq) => {
-                let exists: i64 = sqlx::query_scalar(
+                let exists: i64 = sql::query_scalar(
                     "SELECT EXISTS(SELECT 1 FROM archived_lineage_events \
                      WHERE segment_id = ?1 AND seq < ?2)",
                 )
@@ -398,7 +399,7 @@ async fn read_history_page_in_tx(
             edge_version: edge.edge_version,
         });
     }
-    let raw: Vec<(i64, String)> = sqlx::query_as(
+    let raw: Vec<(i64, String)> = sql::query_as(
         "SELECT seq, payload FROM events \
          WHERE session_id = ?1 AND seq < ?2 ORDER BY seq DESC LIMIT ?3",
     )
@@ -417,7 +418,7 @@ async fn read_history_page_in_tx(
     let oldest = events.first().map(|event| event.seq);
     let reached_start = match oldest {
         Some(seq) => {
-            let exists: i64 = sqlx::query_scalar(
+            let exists: i64 = sql::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM events WHERE session_id = ?1 AND seq < ?2)",
             )
             .bind(&edge.parent_session_id)
@@ -430,7 +431,7 @@ async fn read_history_page_in_tx(
         None => true,
     };
     let session_next_seq: Option<i64> =
-        sqlx::query_scalar("SELECT next_seq FROM sessions WHERE id = ?1")
+        sql::query_scalar("SELECT next_seq FROM sessions WHERE id = ?1")
             .bind(&edge.parent_session_id)
             .fetch_optional(&mut **tx)
             .await
@@ -455,13 +456,13 @@ pub(in crate::store) async fn seal_lineage_on_clear_sqlite(
     session_id: &str,
     now_ms: i64,
 ) -> Result<()> {
-    sqlx::query("DELETE FROM session_lineage_edges WHERE child_session_id = ?1 AND hop_order > 1")
+    sql::query("DELETE FROM session_lineage_edges WHERE child_session_id = ?1 AND hop_order > 1")
         .bind(session_id)
         .execute(&mut **tx)
         .await
         .with_context(|| format!("drop SQLite deeper display hops on clear for {session_id}"))?;
 
-    sqlx::query(
+    sql::query(
         "UPDATE session_lineage_edges \
          SET display_detached = 1, segment_id = NULL, edge_version = edge_version + 1 \
          WHERE child_session_id = ?1 AND hop_order = 1 \
@@ -472,13 +473,13 @@ pub(in crate::store) async fn seal_lineage_on_clear_sqlite(
     .await
     .with_context(|| format!("detach SQLite lineage display edge on clear for {session_id}"))?;
 
-    sqlx::query("DELETE FROM session_turn_completions WHERE session_id = ?1")
+    sql::query("DELETE FROM session_turn_completions WHERE session_id = ?1")
         .bind(session_id)
         .execute(&mut **tx)
         .await
         .with_context(|| format!("clear SQLite turn completions for {session_id}"))?;
 
-    sqlx::query(
+    sql::query(
         "UPDATE session_duplicate_receipts \
          SET state = 'cleared', updated_at_ms = ?2 \
          WHERE source_session_id = ?1 \
@@ -497,7 +498,7 @@ pub(in crate::store) async fn seal_lineage_on_clear_sqlite(
         format!("invalidate SQLite un-edged reserved duplicates on clear for {session_id}")
     })?;
 
-    let max_before: Option<i64> = sqlx::query_scalar(
+    let max_before: Option<i64> = sql::query_scalar(
         "SELECT MAX(before_seq) FROM session_lineage_edges \
          WHERE parent_session_id = ?1 AND segment_id IS NULL AND NOT display_detached \
            AND child_session_id IN (SELECT id FROM sessions)",
@@ -518,7 +519,7 @@ pub(in crate::store) async fn seal_lineage_on_delete_sqlite(
     session_id: &str,
     now_ms: i64,
 ) -> Result<()> {
-    sqlx::query(
+    sql::query(
         "UPDATE session_duplicate_receipts SET state = 'deleted', updated_at_ms = ?2 \
          WHERE destination_session_id = ?1 AND state <> 'deleted'",
     )
@@ -528,7 +529,7 @@ pub(in crate::store) async fn seal_lineage_on_delete_sqlite(
     .await
     .with_context(|| format!("mark SQLite deleted duplicate receipt for {session_id}"))?;
 
-    let max_before: Option<i64> = sqlx::query_scalar(
+    let max_before: Option<i64> = sql::query_scalar(
         "SELECT MAX(before_seq) FROM session_lineage_edges \
          WHERE parent_session_id = ?1 AND segment_id IS NULL AND NOT display_detached \
            AND child_session_id IN (SELECT id FROM sessions WHERE id <> ?1)",
@@ -550,7 +551,7 @@ async fn seal_session_prefix_sqlite(
     reason: &str,
     now_ms: i64,
 ) -> Result<()> {
-    let meta: Option<(String, String, String)> = sqlx::query_as(
+    let meta: Option<(String, String, String)> = sql::query_as(
         "SELECT COALESCE(owner_user_id, ''), title, provider FROM sessions WHERE id = ?1",
     )
     .bind(session_id)
@@ -561,7 +562,7 @@ async fn seal_session_prefix_sqlite(
         return Ok(());
     };
     let segment_id = next_segment_id(session_id, now_ms, reason);
-    sqlx::query(
+    sql::query(
         "INSERT INTO archived_lineage_segments \
          (segment_id, source_session_id, owner_user_id, title, provider, before_seq, reason, created_at_ms) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
@@ -579,7 +580,7 @@ async fn seal_session_prefix_sqlite(
     .with_context(|| format!("INSERT SQLite archived_lineage_segments {segment_id}"))?;
 
     if max_before > 0 {
-        sqlx::query(
+        sql::query(
             "INSERT INTO archived_lineage_events (segment_id, seq, ts_ms, payload) \
              SELECT ?1, seq, ts_ms, payload FROM events WHERE session_id = ?2 AND seq < ?3",
         )
@@ -591,7 +592,7 @@ async fn seal_session_prefix_sqlite(
         .with_context(|| format!("copy SQLite events into archived_lineage_events {segment_id}"))?;
     }
 
-    sqlx::query(
+    sql::query(
         "UPDATE session_lineage_edges \
          SET segment_id = ?1, edge_version = edge_version + 1 \
          WHERE parent_session_id = ?2 AND segment_id IS NULL AND NOT display_detached \
@@ -607,7 +608,7 @@ async fn seal_session_prefix_sqlite(
 }
 
 async fn gc_unreferenced_segments_sqlite(tx: &mut Transaction<'_, Sqlite>) -> Result<()> {
-    sqlx::query(
+    sql::query(
         "DELETE FROM archived_lineage_segments \
          WHERE segment_id NOT IN ( \
            SELECT segment_id FROM session_lineage_edges WHERE segment_id IS NOT NULL \
@@ -658,12 +659,12 @@ pub(in crate::store) async fn purge_deleted_sqlite(
 ) -> Result<u64> {
     let now_ms = Utc::now().timestamp_millis();
     let retention_ms = retention_days.saturating_mul(86_400_000);
-    let mut tx = storage.pool.begin_with("BEGIN IMMEDIATE").await?;
+    let mut tx = sql::begin_with(&storage.pool, "BEGIN IMMEDIATE").await?;
     let select_sql = format!(
         "SELECT id FROM sessions WHERE deleted_at_ms IS NOT NULL \
          AND COALESCE(purge_after_at_ms, deleted_at_ms + ?1) <= ?2 {SQLITE_PURGE_GUARDS_SQL}"
     );
-    let purging: Vec<String> = sqlx::query_scalar(&select_sql)
+    let purging: Vec<String> = sql::query_scalar(&select_sql)
         .bind(retention_ms)
         .bind(now_ms)
         .fetch_all(&mut *tx)
@@ -674,7 +675,7 @@ pub(in crate::store) async fn purge_deleted_sqlite(
     let to_archive: Vec<(String, i64)> = if purging.is_empty() {
         Vec::new()
     } else {
-        sqlx::query_as(
+        sql::query_as(
             "WITH purging(id) AS (SELECT value FROM json_each(?1)) \
              SELECT e.parent_session_id, MAX(e.before_seq) \
              FROM session_lineage_edges AS e \
@@ -718,7 +719,7 @@ pub(in crate::store) async fn purge_deleted_sqlite(
              AND COALESCE(purge_after_at_ms, deleted_at_ms + ?2) <= ?3 \
              {SQLITE_PURGE_GUARDS_SQL} RETURNING id, owner_user_id"
         );
-        let actually_purged: Vec<(String, Option<String>)> = sqlx::query_as(&delete_sql)
+        let actually_purged: Vec<(String, Option<String>)> = sql::query_as(&delete_sql)
             .bind(&purging_json)
             .bind(retention_ms)
             .bind(now_ms)
@@ -739,7 +740,7 @@ pub(in crate::store) async fn purge_deleted_sqlite(
                 .await?;
             }
         }
-        sqlx::query(
+        sql::query(
             "UPDATE session_duplicate_receipts SET state = 'deleted', updated_at_ms = ?2 \
              WHERE destination_session_id IN (SELECT value FROM json_each(?1)) \
                AND destination_session_id NOT IN (SELECT id FROM sessions) \
@@ -754,13 +755,13 @@ pub(in crate::store) async fn purge_deleted_sqlite(
     };
 
     gc_lineage_edges_sqlite(&mut tx).await?;
-    tx.commit().await?;
+    sql::commit(tx).await?;
     prune_sqlite_artifacts(storage).await?;
     Ok(purged_count)
 }
 
 async fn gc_lineage_edges_sqlite(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<()> {
-    sqlx::query(
+    sql::query(
         "UPDATE session_lineage_edges \
          SET segment_id = NULL, \
              display_detached = CASE WHEN child_session_id NOT IN (SELECT id FROM sessions) THEN 1 ELSE display_detached END, \
@@ -772,7 +773,7 @@ async fn gc_lineage_edges_sqlite(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -
     .await
     .context("detach SQLite segments from non-display-reachable edges")?;
 
-    sqlx::query(
+    sql::query(
         "DELETE FROM session_lineage_edges \
          WHERE hop_order > 1 \
            AND (display_detached OR child_session_id NOT IN (SELECT id FROM sessions))",
@@ -781,7 +782,7 @@ async fn gc_lineage_edges_sqlite(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -
     .await
     .context("GC unreachable SQLite deeper lineage display edges")?;
 
-    sqlx::query(
+    sql::query(
         "WITH RECURSIVE auth_reachable(id) AS ( \
            SELECT id FROM sessions \
            UNION \
@@ -802,7 +803,7 @@ async fn gc_lineage_edges_sqlite(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -
 
 async fn prune_sqlite_artifacts(storage: &SqliteStorage) -> Result<()> {
     let mut referenced = HashSet::new();
-    let mut rows = sqlx::query(
+    let mut rows = sql::query(
         "SELECT DISTINCT tree.value AS reference \
          FROM events \
          CROSS JOIN json_tree(events.payload) AS tree \

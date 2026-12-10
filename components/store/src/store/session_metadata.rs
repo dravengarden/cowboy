@@ -1,4 +1,5 @@
 use super::*;
+use crate::store::observed_sql as sql;
 
 impl SessionRow {
     pub(super) fn into_meta(
@@ -11,6 +12,8 @@ impl SessionRow {
             handoff_resumed: false,
             forked_from: None,
             parent_session_id: None,
+            sidebar_parent_id: None,
+            trashed_with: None,
             parent_relation: None,
             delegation_task_id: None,
             startup_failed: false,
@@ -120,8 +123,8 @@ impl Store {
                      UNION SELECT source_session_id FROM archived_lineage_segments \
                      UNION SELECT session_id FROM session_experiment_assignments";
         let ids = match &self.backend {
-            StorageBackend::Postgres(db) => sqlx::query_scalar(query).fetch_all(&db.pool).await?,
-            StorageBackend::Sqlite(db) => sqlx::query_scalar(query).fetch_all(&db.pool).await?,
+            StorageBackend::Postgres(db) => sql::query_scalar(query).fetch_all(&db.pool).await?,
+            StorageBackend::Sqlite(db) => sql::query_scalar(query).fetch_all(&db.pool).await?,
         };
         Ok(ids)
     }
@@ -138,10 +141,10 @@ impl Store {
     pub async fn execute_sql_for_test(&self, sql: &str) -> Result<()> {
         match &self.backend {
             StorageBackend::Postgres(backend) => {
-                sqlx::query(sql).execute(&backend.pool).await?;
+                sql::query(sql).execute(&backend.pool).await?;
             }
             StorageBackend::Sqlite(backend) => {
-                sqlx::query(sql).execute(&backend.pool).await?;
+                sql::query(sql).execute(&backend.pool).await?;
             }
         }
         Ok(())
@@ -293,7 +296,7 @@ impl PostgresStorage {
         also: &[ClearFence<'_>],
     ) -> Result<()> {
         let now_ms = chrono::Utc::now().timestamp_millis();
-        let mut tx = self.pool.begin().await?;
+        let mut tx = sql::begin(&self.pool).await?;
         crate::store::native_conversation_purges::writers::enqueue_released_on_clear_pg(
             &mut tx,
             session_id,
@@ -305,7 +308,7 @@ impl PostgresStorage {
         if let Some(calls_before_ms) = transcript {
             session_lineage::seal_lineage_on_clear_pg(&mut tx, session_id).await?;
             turn_cache_facts::project_missing_for_session_pg(&mut tx, session_id).await?;
-            sqlx::query("DELETE FROM events WHERE session_id = $1")
+            sql::query("DELETE FROM events WHERE session_id = $1")
                 .bind(session_id)
                 .execute(&mut *tx)
                 .await
@@ -320,7 +323,7 @@ impl PostgresStorage {
             workflows::clear_on_transcript_clear_pg(&mut tx, session_id, now_ms).await?;
         }
         for (key, value) in fence.into_iter().chain(also.iter().copied()) {
-            sqlx::query(
+            sql::query(
                 "INSERT INTO settings(key, value, updated_at) VALUES ($1, $2, now()) \
                  ON CONFLICT (key) DO UPDATE SET value = $2, updated_at = now()",
             )
@@ -331,7 +334,7 @@ impl PostgresStorage {
             .with_context(|| format!("UPSERT Hub setting {key}"))?;
         }
         if fence.is_some() {
-            sqlx::query(
+            sql::query(
                 "UPDATE sessions SET agent_session_id = NULL, updated_at = now() WHERE id = $1",
             )
             .bind(session_id)
@@ -339,7 +342,7 @@ impl PostgresStorage {
             .await
             .with_context(|| format!("UPDATE session agent_session_id {session_id}"))?;
         }
-        tx.commit().await.context(CommitUnconfirmed)?;
+        sql::commit(tx).await.context(CommitUnconfirmed)?;
         Ok(())
     }
 
@@ -352,7 +355,7 @@ impl PostgresStorage {
         if let Some(value) = usage.as_mut() {
             strip_nul(value);
         }
-        sqlx::query("UPDATE sessions SET last_usage = $1 WHERE id = $2")
+        sql::query("UPDATE sessions SET last_usage = $1 WHERE id = $2")
             .bind(usage)
             .bind(session_id)
             .execute(&self.pool)
@@ -370,7 +373,7 @@ impl PostgresStorage {
     ) -> Result<()> {
         let mut options = options.clone();
         strip_nul(&mut options);
-        sqlx::query("UPDATE sessions SET config_options = $1, updated_at = now() WHERE id = $2")
+        sql::query("UPDATE sessions SET config_options = $1, updated_at = now() WHERE id = $2")
             .bind(options)
             .bind(session_id)
             .execute(&self.pool)
@@ -506,7 +509,7 @@ impl PostgresStorage {
         entries: &[PreparedMetadataEntry],
     ) -> Result<()> {
         let now_ms = chrono::Utc::now().timestamp_millis();
-        let mut tx = self.pool.begin().await?;
+        let mut tx = sql::begin(&self.pool).await?;
         for entry in entries {
             let has_status = entry.status.is_some();
             let status = entry.status.map(status_to_str);
@@ -524,7 +527,7 @@ impl PostgresStorage {
             let has_options = entry.config_options.is_some();
             let options = entry.config_options.as_ref();
             let (has_usage, usage) = entry.last_usage.as_update();
-            sqlx::query(
+            sql::query(
                 "UPDATE sessions                  SET status = CASE WHEN $2 THEN $3 ELSE status END,                      agent_session_id = CASE WHEN $4 THEN $5 ELSE agent_session_id END,                      config_options = CASE WHEN $6 THEN $7 ELSE config_options END,                      last_usage = CASE WHEN $8 THEN $9 ELSE last_usage END,                      updated_at = CASE WHEN ($2 OR $4 OR $6) THEN now() ELSE updated_at END                  WHERE id = $1",
             )
             .bind(&entry.session_id)
@@ -540,7 +543,7 @@ impl PostgresStorage {
             .await
             .with_context(|| format!("UPDATE session metadata batch {}", entry.session_id))?;
         }
-        tx.commit().await?;
+        sql::commit(tx).await?;
         Ok(())
     }
 }
@@ -769,7 +772,7 @@ impl PostgresStorage {
         if !crate::model::settings_keys::is_persisted_setting_key(key) {
             return Ok(None);
         }
-        sqlx::query_scalar("SELECT value FROM settings WHERE key = $1")
+        sql::query_scalar("SELECT value FROM settings WHERE key = $1")
             .bind(key)
             .fetch_optional(&self.pool)
             .await
@@ -788,8 +791,8 @@ impl PostgresStorage {
         m: &SessionMeta,
         enrollment: Option<&crate::store::experiments::SessionEnrollmentInput>,
     ) -> Result<Vec<crate::store::experiments::SessionExperimentAssignmentRecord>> {
-        let mut tx = self.pool.begin().await?;
-        let result = sqlx::query(
+        let mut tx = sql::begin(&self.pool).await?;
+        let result = sql::query(
             "INSERT INTO sessions(id, provider, provider_version, provider_generation_digest, \
              provider_auth_generation, provider_behavior, machine_id, workspace_id, workspace_name, \
              workspace_source_path, cwd, title, origin, status, next_seq, system, owner_user_id, execution_binding, provider_account_id, created_at) \
@@ -826,10 +829,10 @@ impl PostgresStorage {
         if result.rows_affected() == 1 {
             let assignments =
                 crate::store::experiments::enroll_session_in_tx_pg(&mut tx, m, enrollment).await?;
-            tx.commit().await?;
+            sql::commit(tx).await?;
             return Ok(assignments);
         }
-        let existing: Option<CreationIdentityRow> = sqlx::query_as(
+        let existing: Option<CreationIdentityRow> = sql::query_as(
             "SELECT provider, machine_id, cwd, origin, system, owner_user_id, \
              execution_binding, provider_account_id FROM sessions WHERE id = $1",
         )
@@ -841,7 +844,7 @@ impl PostgresStorage {
             .as_ref()
             .is_some_and(|row| creation_identity_matches(m, row))
         {
-            tx.commit().await?;
+            sql::commit(tx).await?;
             return Ok(Vec::new());
         }
         Err(anyhow::Error::new(SessionInsertConflictError(format!(

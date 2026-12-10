@@ -1,5 +1,6 @@
 //! Machine-scoped native login discovery. Results are not launch authority.
 use super::{NativeCompletion, ProviderAccountId, Receipt, Result, StorageBackend, Store};
+use crate::store::observed_sql as sql;
 use anyhow::ensure;
 
 /// A replacement login that was cancelled or refused before it ever
@@ -90,7 +91,7 @@ impl Store {
         let query = "SELECT generation FROM provider_native_generations WHERE owner_user_id=$1 AND account_id=$2 AND machine_id=$3";
         let (latest, receipts) = match &self.backend {
             StorageBackend::Postgres(db) => (
-                sqlx::query_scalar::<_, i64>(query)
+                sql::query_scalar::<_, i64>(query)
                     .bind(owner)
                     .bind(account.as_str())
                     .bind(machine)
@@ -99,7 +100,7 @@ impl Store {
                 self.owner_login_receipts(owner).await?,
             ),
             StorageBackend::Sqlite(db) => (
-                sqlx::query_scalar::<_, i64>(query)
+                sql::query_scalar::<_, i64>(query)
                     .bind(owner)
                     .bind(account.as_str())
                     .bind(machine)
@@ -125,13 +126,13 @@ impl Store {
         let query = "SELECT value FROM provider_login_operations WHERE owner_user_id=$1";
         let values: Vec<String> = match &self.backend {
             StorageBackend::Postgres(db) => {
-                sqlx::query_scalar(query)
+                sql::query_scalar(query)
                     .bind(owner)
                     .fetch_all(&db.pool)
                     .await?
             }
             StorageBackend::Sqlite(db) => {
-                sqlx::query_scalar(query)
+                sql::query_scalar(query)
                     .bind(owner)
                     .fetch_all(&db.pool)
                     .await?
@@ -166,14 +167,14 @@ impl Store {
         let query = "SELECT provider_account_id,machine_id,provider_auth_generation FROM sessions WHERE id=$1 AND owner_user_id=$2";
         let row: Option<(String, String, Option<i64>)> = match &self.backend {
             StorageBackend::Postgres(db) => {
-                sqlx::query_as(query)
+                sql::query_as(query)
                     .bind(session)
                     .bind(owner)
                     .fetch_optional(&db.pool)
                     .await?
             }
             StorageBackend::Sqlite(db) => {
-                sqlx::query_as(query)
+                sql::query_as(query)
                     .bind(session)
                     .bind(owner)
                     .fetch_optional(&db.pool)
@@ -203,7 +204,7 @@ impl Store {
         ensure!(!account.is_default(), "named_account_required");
         macro_rules! read {
             ($db:expr, $account:literal, $machine:literal, $generation:literal) => {{
-                sqlx::query_as::<_, (String, String)>(concat!(
+                sql::query_as::<_, (String, String)>(concat!(
                     "SELECT l.operation_id,l.value FROM provider_login_operations l ",
                     "JOIN provider_native_generations g ON g.owner_user_id=l.owner_user_id ",
                     "AND g.account_id=",

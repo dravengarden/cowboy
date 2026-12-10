@@ -14,6 +14,7 @@
 //! mark, and a failed or rejected candidate never binds an identity.
 use super::{Account, ProviderAccountId, Registry, Result, StorageBackend, Store, ensure};
 use crate::provider_account::NativeIdentity;
+use crate::store::observed_sql as sql;
 
 /// The login a subscription sign-in commit belongs to.
 #[derive(Clone, Copy, Debug)]
@@ -26,7 +27,7 @@ pub struct SignInLogin<'a> {
 /// lock. With `revision`, also its dispatch under the current admission.
 macro_rules! login_admitted {
     ($tx:expr, $revoked:literal, $owner:expr, $account:expr, $login:expr, $admission:expr) => {{
-        let value: Option<String> = sqlx::query_scalar(
+        let value: Option<String> = sql::query_scalar(
             "SELECT value FROM provider_login_operations WHERE owner_user_id=$1 AND request_id=$2",
         )
         .bind($owner)
@@ -47,7 +48,7 @@ macro_rules! login_admitted {
             .dispatch_recipient_fingerprint
             .clone()
             .ok_or_else(|| anyhow::anyhow!("login_enrollment_unknown"))?;
-        let key: Option<Option<String>> = sqlx::query_scalar(concat!(
+        let key: Option<Option<String>> = sql::query_scalar(concat!(
             "SELECT encryption_public_key FROM machines WHERE id=$1 AND ",
             $revoked,
             " IS NULL"
@@ -85,7 +86,7 @@ macro_rules! promotion_admitted {
         observe_account_admitted!($tx, $account, "antigravity");
         let profile = &source.profile;
         let login = SignInLogin { request_id: &profile.request_id, machine_id: &source.machine_id };
-        let machine = sqlx::query(concat!("UPDATE machines SET encryption_public_key=encryption_public_key WHERE id=$1 AND ", $revoked, " IS NULL"))
+        let machine = sql::query(concat!("UPDATE machines SET encryption_public_key=encryption_public_key WHERE id=$1 AND ", $revoked, " IS NULL"))
             .bind(&source.machine_id).execute(&mut *$tx).await?;
         ensure!(machine.rows_affected() == 1, "machine_enrollment_changed");
         let receipt = login_admitted!($tx, $revoked, $owner, $account, &login, None::<&Account>);
@@ -100,9 +101,9 @@ macro_rules! promotion_admitted {
                 && receipt.native_binding_revision.is_some_and(|revision| $current.admits_binding(revision, $registry.revision)),
             "native_promotion_profile_changed"
         );
-        let latest: i64 = sqlx::query_scalar("SELECT generation FROM provider_native_generations WHERE owner_user_id=$1 AND account_id=$2 AND machine_id=$3")
+        let latest: i64 = sql::query_scalar("SELECT generation FROM provider_native_generations WHERE owner_user_id=$1 AND account_id=$2 AND machine_id=$3")
             .bind($owner).bind($account.as_str()).bind(&source.machine_id).fetch_one(&mut *$tx).await?;
-        let values: Vec<String> = sqlx::query_scalar("SELECT value FROM provider_login_operations WHERE owner_user_id=$1")
+        let values: Vec<String> = sql::query_scalar("SELECT value FROM provider_login_operations WHERE owner_user_id=$1")
             .bind($owner).fetch_all(&mut *$tx).await?;
         let receipts: Vec<super::super::logins::Receipt> = values.iter().map(|value| serde_json::from_str(value)).collect::<std::result::Result<_, _>>()?;
         let effective = super::super::logins::effective_generation(&receipts, $account, &source.machine_id, u64::try_from(latest)?);
@@ -126,11 +127,11 @@ impl Store {
         precheck: &mut (dyn FnMut() -> Result<()> + Send),
     ) -> Result<u64> {
         macro_rules! mark { ($db:expr, $revoked:literal) => {{
-            let mut tx = $db.pool.begin().await?;
-            let locked = sqlx::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
-                .bind(owner).execute(&mut *tx).await?;
+            let mut tx = sql::begin(&$db.pool).await?;
+            let locked = sqlite_observe::query_origin("provider_accounts::sign_in", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
+                .bind(owner).execute(&mut *tx)).await?;
             ensure!(locked.rows_affected() == 1, "account_unavailable");
-            let value: String = sqlx::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
+            let value: String = sql::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
                 .bind(owner).fetch_one(&mut *tx).await?;
             let mut registry: Registry = serde_json::from_str(&value)?;
             let index = registry.accounts.iter().position(|a| &a.id == account && a.available() && serves(a))
@@ -161,18 +162,18 @@ impl Store {
                 && registry.revision != revision
             {
                 receipt.dispatch_registry_revision = registry.accounts[index].admission_revision;
-                sqlx::query("UPDATE provider_login_operations SET value=$1 WHERE owner_user_id=$2 AND request_id=$3")
+                sql::query("UPDATE provider_login_operations SET value=$1 WHERE owner_user_id=$2 AND request_id=$3")
                     .bind(serde_json::to_string(&*receipt)?).bind(owner).bind(login.request_id).execute(&mut *tx).await?;
             }
             // Marking alone bumps no revision: no owner-visible field changes.
             registry.accounts[index].portable_credentials = true;
             if registry.revision != revision || !marked {
-                sqlx::query("UPDATE provider_account_registries SET revision=$1,value=$2 WHERE owner_user_id=$3")
+                sql::query("UPDATE provider_account_registries SET revision=$1,value=$2 WHERE owner_user_id=$3")
                     .bind(registry.revision).bind(serde_json::to_string(&registry)?).bind(owner).execute(&mut *tx).await?;
             }
-            let floor: Option<i64> = sqlx::query_scalar("SELECT MAX(generation) FROM provider_native_generations WHERE owner_user_id=$1 AND account_id=$2")
+            let floor: Option<i64> = sql::query_scalar("SELECT MAX(generation) FROM provider_native_generations WHERE owner_user_id=$1 AND account_id=$2")
                 .bind(owner).bind(account.as_str()).fetch_one(&mut *tx).await?;
-            tx.commit().await?;
+            sql::commit(tx).await?;
             u64::try_from(floor.unwrap_or(0))?
         }}; }
         Ok(match &self.backend {
@@ -277,11 +278,11 @@ impl Store {
             )
             .await?;
         macro_rules! commit { ($db:expr, $revoked:literal) => {{
-            let mut tx = $db.pool.begin().await?;
-            let locked = sqlx::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
-                .bind(owner).execute(&mut *tx).await?;
+            let mut tx = sql::begin(&$db.pool).await?;
+            let locked = sqlite_observe::query_origin("provider_accounts::sign_in", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
+                .bind(owner).execute(&mut *tx)).await?;
             ensure!(locked.rows_affected() == 1, "account_unavailable");
-            let value: String = sqlx::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
+            let value: String = sql::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
                 .bind(owner).fetch_one(&mut *tx).await?;
             let registry: Registry = serde_json::from_str(&value)?;
             let current = registry.accounts.iter().find(|a| &a.id == account && a.available())
@@ -294,15 +295,15 @@ impl Store {
                 ensure!(receipt.vault_generation.is_none() && receipt.input.machine_id == source.machine_id,
                     "native_promotion_receipt_changed");
                 promotion_admitted!(tx, $revoked, owner, account, source, current, registry);
-                let latest: Option<i64> = sqlx::query_scalar("SELECT MAX(generation) FROM provider_native_generations WHERE owner_user_id=$1 AND account_id=$2")
+                let latest: Option<i64> = sql::query_scalar("SELECT MAX(generation) FROM provider_native_generations WHERE owner_user_id=$1 AND account_id=$2")
                     .bind(owner).bind(account.as_str()).fetch_one(&mut *tx).await?;
                 floor.max(u64::try_from(latest.unwrap_or(0))?)
             } else { floor };
             let generation = write(floor)?;
             receipt.vault_generation = Some(generation);
-            sqlx::query("UPDATE provider_login_operations SET value=$1 WHERE owner_user_id=$2 AND request_id=$3")
+            sql::query("UPDATE provider_login_operations SET value=$1 WHERE owner_user_id=$2 AND request_id=$3")
                 .bind(serde_json::to_string(&receipt)?).bind(owner).bind(login.request_id).execute(&mut *tx).await?;
-            tx.commit().await?;
+            sql::commit(tx).await?;
         }}; }
         match &self.backend {
             StorageBackend::Postgres(db) => commit!(db, "revoked_at"),

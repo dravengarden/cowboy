@@ -10,6 +10,7 @@
 use super::{PostgresStorage, Result, SqliteStorage, StorageBackend, Store};
 use crate::agent_model::{CALL_NOTICE_PREFIX, NoticeKind, is_tracked_notice_cmid};
 use crate::model::QueuedMessage;
+use crate::store::observed_sql as sql;
 use anyhow::{Context as _, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -685,7 +686,7 @@ macro_rules! notice_impl {
                     "SELECT {SELECT_COLS} FROM managed_call_notices \
                      WHERE parent_session_id = $1 AND call_id = $2"
                 );
-                sqlx::query_as::<_, NoticeRow>(&sql)
+                sql::query_as::<_, NoticeRow>(&sql)
                     .bind(parent)
                     .bind(call_id)
                     .fetch_optional(&self.pool)
@@ -705,7 +706,7 @@ macro_rules! notice_impl {
                     "SELECT {cols} FROM {table} \
                      WHERE parent_session_id = $1 AND completion_id = $2"
                 );
-                sqlx::query_as::<_, NoticeRow>(&sql)
+                sql::query_as::<_, NoticeRow>(&sql)
                     .bind(parent)
                     .bind(completion_id)
                     .fetch_optional(&self.pool)
@@ -729,7 +730,7 @@ macro_rules! notice_impl {
                         "SELECT {SELECT_COLS} FROM managed_call_notices \
                          WHERE parent_session_id = $1 AND call_id IN ({placeholders})"
                     );
-                    let mut query = sqlx::query_as::<_, NoticeRow>(&sql).bind(parent);
+                    let mut query = sql::query_as::<_, NoticeRow>(&sql).bind(parent);
                     for call_id in chunk {
                         query = query.bind(call_id);
                     }
@@ -754,7 +755,7 @@ macro_rules! notice_impl {
                            AND (created_at_ms > $1 OR (created_at_ms = $1 AND completion_id > $2)) \
                          ORDER BY created_at_ms ASC, completion_id ASC LIMIT $3"
                     );
-                    sqlx::query_as::<_, NoticeRow>(&sql)
+                    sql::query_as::<_, NoticeRow>(&sql)
                         .bind(after_ms)
                         .bind(after_id)
                         .bind(limit)
@@ -767,7 +768,7 @@ macro_rules! notice_impl {
                             OR (state = 'unknown' AND reason IN ('worker_stopped', 'turn_unconfirmed') AND echo_seq IS NOT NULL)) \
                          ORDER BY created_at_ms ASC, completion_id ASC LIMIT $1"
                     );
-                    sqlx::query_as::<_, NoticeRow>(&sql)
+                    sql::query_as::<_, NoticeRow>(&sql)
                         .bind(limit)
                         .fetch_all(&self.pool)
                         .await?
@@ -783,9 +784,9 @@ macro_rules! notice_impl {
                 command_id: &str,
                 now_ms: i64,
             ) -> Result<LegacyAdoptionOutcome> {
-                let mut tx = self.pool.begin_with($begin_immediate).await?;
+                let mut tx = sql::begin_with(&self.pool, $begin_immediate).await?;
                 if $is_pg {
-                    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+                    sql::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
                         .bind(format!("call-notice-adopt:{parent}"))
                         .execute(&mut *tx)
                         .await?;
@@ -847,7 +848,7 @@ macro_rules! notice_impl {
                             LegacyAdoptionOutcome::Claimed(now_ms),
                         ),
                     };
-                let res = sqlx::query(
+                let res = sql::query(
                     "INSERT INTO managed_call_notices \
                      (completion_id, call_id, parent_session_id, state, dispatch_started_at_ms, \
                       dispatch_command_id, dispatch_worker_epoch, echo_seq, reason, created_at_ms, updated_at_ms) \
@@ -865,7 +866,7 @@ macro_rules! notice_impl {
                 .bind(now_ms)
                 .execute(&mut *tx)
                 .await?;
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok(if res.rows_affected() == 1 {
                     outcome
                 } else {
@@ -880,7 +881,7 @@ macro_rules! notice_impl {
                 command_id: &str,
                 now_ms: i64,
             ) -> Result<DispatchClaim> {
-                let mut tx = self.pool.begin_with($begin_immediate).await?;
+                let mut tx = sql::begin_with(&self.pool, $begin_immediate).await?;
                 // Lock the exact notice row BEFORE deciding whether to claim,
                 // idempotently reuse the same `command_id`, or drop (Round 3 #11).
                 // On PostgreSQL `FOR UPDATE` blocks behind any concurrent
@@ -894,13 +895,13 @@ macro_rules! notice_impl {
                     $for_update
                 );
                 let locked: Option<(String, Option<i64>, Option<String>)> =
-                    sqlx::query_as(&lock_sql)
+                    sql::query_as(&lock_sql)
                         .bind(parent)
                         .bind(completion_id)
                         .fetch_optional(&mut *tx)
                         .await?;
                 let Some((state, existing_stamp, existing_cmd)) = locked else {
-                    tx.commit().await?;
+                    sql::commit(tx).await?;
                     return Ok(DispatchClaim::Untracked);
                 };
                 if state == "enqueued" && existing_stamp.is_none() {
@@ -918,14 +919,14 @@ macro_rules! notice_impl {
                          RETURNING dispatch_started_at_ms",
                         $max_fn, $max_fn
                     );
-                    let claimed: Option<(i64,)> = sqlx::query_as(&claim_sql)
+                    let claimed: Option<(i64,)> = sql::query_as(&claim_sql)
                         .bind(parent)
                         .bind(completion_id)
                         .bind(now_ms)
                         .bind(command_id)
                         .fetch_optional(&mut *tx)
                         .await?;
-                    tx.commit().await?;
+                    sql::commit(tx).await?;
                     if let Some((stamp,)) = claimed {
                         return Ok(DispatchClaim::Claimed(stamp));
                     }
@@ -933,7 +934,7 @@ macro_rules! notice_impl {
                         NoticeDeliveryState::parse(&state)?,
                     ));
                 }
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 if state == "enqueued"
                     && let Some(stamp) = existing_stamp
                     && existing_cmd.as_deref() == Some(command_id)
@@ -961,7 +962,7 @@ macro_rules! notice_impl {
                        AND dispatch_worker_epoch IS NULL \
                        AND (state = 'enqueued' OR (state = 'unknown' AND reason = 'dispatch_unconfirmed'))"
                 );
-                let res = sqlx::query(&sql)
+                let res = sql::query(&sql)
                     .bind(parent)
                     .bind(completion_id)
                     .bind(command_id)
@@ -992,7 +993,7 @@ macro_rules! notice_impl {
                        AND ($4 IS NULL OR dispatch_command_id = $4)",
                     $max_fn
                 );
-                let res = sqlx::query(&sql)
+                let res = sql::query(&sql)
                     .bind(parent)
                     .bind(completion_id)
                     .bind(expected_stamp)
@@ -1019,7 +1020,7 @@ macro_rules! notice_impl {
                        AND (state = 'enqueued' OR (state = 'unknown' AND reason = 'dispatch_unconfirmed'))",
                     $max_fn
                 );
-                let res = sqlx::query(&sql)
+                let res = sql::query(&sql)
                     .bind(parent)
                     .bind(completion_id)
                     .bind(echo_seq)
@@ -1052,7 +1053,7 @@ macro_rules! notice_impl {
                        AND echo_seq {} $5",
                     $max_fn, $null_eq, $null_eq
                 );
-                let res = sqlx::query(&sql)
+                let res = sql::query(&sql)
                     .bind(parent)
                     .bind(completion_id)
                     .bind(expected_state)
@@ -1077,7 +1078,7 @@ macro_rules! notice_impl {
                 if NoticeKind::from_cmid(completion_id) == Some(NoticeKind::Swarm)
                     && reason == "turn_completed"
                 {
-                    let mut tx = self.pool.begin_with($begin_immediate).await?;
+                    let mut tx = sql::begin_with(&self.pool, $begin_immediate).await?;
                     let sql = format!(
                         "UPDATE {table} \
                          SET state = 'consumed', echo_seq = COALESCE(echo_seq, $3), \
@@ -1086,7 +1087,7 @@ macro_rules! notice_impl {
                          RETURNING swarm_id, target_participant_id, covered_cursors_json",
                         $max_fn
                     );
-                    let updated: Option<(String, String, String)> = sqlx::query_as(&sql)
+                    let updated: Option<(String, String, String)> = sql::query_as(&sql)
                         .bind(parent)
                         .bind(completion_id)
                         .bind(echo_seq)
@@ -1103,10 +1104,10 @@ macro_rules! notice_impl {
                             now_ms,
                         )
                         .await?;
-                        tx.commit().await?;
+                        sql::commit(tx).await?;
                         return Ok(true);
                     }
-                    tx.commit().await?;
+                    sql::commit(tx).await?;
                     return Ok(false);
                 }
                 let sql = format!(
@@ -1116,7 +1117,7 @@ macro_rules! notice_impl {
                      WHERE parent_session_id = $1 AND completion_id = $2 AND state != 'consumed'",
                     $max_fn
                 );
-                let res = sqlx::query(&sql)
+                let res = sql::query(&sql)
                     .bind(parent)
                     .bind(completion_id)
                     .bind(echo_seq)
@@ -1144,7 +1145,7 @@ macro_rules! notice_impl {
                      WHERE managed_call_notices.parent_session_id = EXCLUDED.parent_session_id \
                        AND managed_call_notices.state != 'consumed'"
                 );
-                sqlx::query(sql)
+                sql::query(sql)
                     .bind(parent)
                     .bind(completion_id)
                     .bind(call_id)
@@ -1170,7 +1171,7 @@ macro_rules! notice_impl {
                      WHERE parent_session_id = $1 AND completion_id = $2 AND state IN ('enqueued', 'accepted')",
                     $max_fn
                 );
-                let res = sqlx::query(&sql)
+                let res = sql::query(&sql)
                     .bind(parent)
                     .bind(completion_id)
                     .bind(echo_seq)
@@ -1204,7 +1205,7 @@ macro_rules! notice_impl {
                        AND echo_seq {} $5",
                     $max_fn, $null_eq, $null_eq
                 );
-                let res = sqlx::query(&sql)
+                let res = sql::query(&sql)
                     .bind(parent)
                     .bind(completion_id)
                     .bind(expected_state)
@@ -1223,10 +1224,10 @@ macro_rules! notice_impl {
                 parent: &str,
                 completion_id: &str,
             ) -> Result<NoticeEchoEvidence> {
-                let mut tx = self.pool.begin().await?;
+                let mut tx = sql::begin(&self.pool).await?;
                 let outcome =
                     Self::call_notice_echo_outcome_in_tx(&mut tx, parent, completion_id).await?;
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok(outcome)
             }
 
@@ -1244,7 +1245,7 @@ macro_rules! notice_impl {
                        AND COALESCE({}, '') != 'current_turn'",
                     $echo_cmid, $echo_cmid, $echo_kind, $echo_update, $echo_delivery
                 );
-                let echo_seq: Option<i64> = sqlx::query_scalar(&echo_sql)
+                let echo_seq: Option<i64> = sql::query_scalar(&echo_sql)
                     .bind(parent)
                     .bind(completion_id)
                     .fetch_one(&mut **tx)
@@ -1280,7 +1281,7 @@ macro_rules! notice_impl {
                             AND COALESCE(", $p_delivery, ", '') != 'current_turn' \
                         ))))) ORDER BY e.seq ASC LIMIT 1"
                 );
-                let next: Option<(String, Option<String>)> = sqlx::query_as(next_sql)
+                let next: Option<(String, Option<String>)> = sql::query_as(next_sql)
                     .bind(parent)
                     .bind(echo_seq)
                     .bind(completion_id)
@@ -1327,7 +1328,7 @@ macro_rules! notice_impl {
                 let mut drafts_json = serde_json::to_value(drafts).context("serialize drafts")?;
                 crate::store::strip_nul(&mut queue_json);
                 crate::store::strip_nul(&mut drafts_json);
-                let mut tx = self.pool.begin_with($begin_immediate).await?;
+                let mut tx = sql::begin_with(&self.pool, $begin_immediate).await?;
                 let mut released_any = false;
                 for release in released_claims {
                     let table = notice_table(&release.completion_id);
@@ -1343,7 +1344,7 @@ macro_rules! notice_impl {
                             $echo_cmid,
                             $for_update,
                         );
-                        let still_reconcilable: Option<(i32,)> = sqlx::query_as(&reconcile_sql)
+                        let still_reconcilable: Option<(i32,)> = sql::query_as(&reconcile_sql)
                             .bind(session_id)
                             .bind(&release.completion_id)
                             .bind(&release.receipt_key)
@@ -1363,7 +1364,7 @@ macro_rules! notice_impl {
                             $echo_cmid,
                         );
                         let require_epoch: i64 = i64::from(release.require_worker_epoch_match);
-                        let res = sqlx::query(&release_sql)
+                        let res = sql::query(&release_sql)
                             .bind(session_id)
                             .bind(&release.completion_id)
                             .bind(release.expected_stamp)
@@ -1380,10 +1381,10 @@ macro_rules! notice_impl {
                     }
                 }
                 if require_claim_release && !released_any {
-                    tx.commit().await?;
+                    sql::commit(tx).await?;
                     return Ok(false);
                 }
-                let query = sqlx::query($update_session_pending_sql)
+                let query = sql::query($update_session_pending_sql)
                     .bind(&queue_json)
                     .bind(&drafts_json);
                 let query = if $bind_now_for_pending {
@@ -1397,7 +1398,7 @@ macro_rules! notice_impl {
                     .with_context(|| format!("UPDATE session pending {session_id}"))?;
                 for (completion_id, reason) in settled_notices {
                     let settle_sql = build_settle_notice_unknown_sql(notice_table(completion_id), $max_fn);
-                    sqlx::query(&settle_sql)
+                    sql::query(&settle_sql)
                         .bind(session_id)
                         .bind(completion_id)
                         .bind(reason)
@@ -1406,7 +1407,7 @@ macro_rules! notice_impl {
                         .await?;
                 }
                 for cmid in retired_dispatches {
-                    sqlx::query(
+                    sql::query(
                         "UPDATE prompt_dispatches \
                          SET undelivered_retired = 1 \
                          WHERE session_id = $1 AND cmid = $2",
@@ -1419,7 +1420,7 @@ macro_rules! notice_impl {
                         format!("retire prompt_dispatches ({session_id}, {cmid})")
                     })?;
                 }
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok(true)
             }
         }

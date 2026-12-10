@@ -76,6 +76,8 @@ export function AppCockpitSidebarChrome({
           desktop
           view={stage.navigatorView}
           onViewChange={stage.setNavigatorView}
+          activeId={stage.focusedTab?.surface.sessionId && stage.parents.has(stage.focusedTab.surface.sessionId)
+            ? stage.focusedTab.surface.sessionId : stage.rootKey}
           onPick={pick}
           onCreate={create}
           hideTitle={false}

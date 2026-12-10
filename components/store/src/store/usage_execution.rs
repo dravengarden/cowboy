@@ -1,6 +1,7 @@
 //! Account usage placement has its own durable owner, separate from auth settings.
 
 use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
+use crate::store::observed_sql as sql;
 use anyhow::Result;
 use std::collections::BTreeMap;
 
@@ -28,17 +29,17 @@ macro_rules! implementation {
     ($storage:ty) => {
         impl $storage {
             async fn usage_execution_machines(&self) -> Result<BTreeMap<String, String>> {
-                let rows: Vec<(String, String)> = sqlx::query_as("SELECT account, machine_id FROM usage_execution_machines")
+                let rows: Vec<(String, String)> = sql::query_as("SELECT account, machine_id FROM usage_execution_machines")
                     .fetch_all(&self.pool).await?;
                 Ok(rows.into_iter().collect())
             }
 
             async fn set_usage_execution_machine(&self, account: &str, machine: Option<&str>) -> Result<()> {
                 if let Some(machine) = machine {
-                    sqlx::query("INSERT INTO usage_execution_machines (account, machine_id) VALUES ($1, $2) ON CONFLICT (account) DO UPDATE SET machine_id = EXCLUDED.machine_id")
+                    sql::query("INSERT INTO usage_execution_machines (account, machine_id) VALUES ($1, $2) ON CONFLICT (account) DO UPDATE SET machine_id = EXCLUDED.machine_id")
                         .bind(account).bind(machine).execute(&self.pool).await?;
                 } else {
-                    sqlx::query("DELETE FROM usage_execution_machines WHERE account = $1")
+                    sql::query("DELETE FROM usage_execution_machines WHERE account = $1")
                         .bind(account).execute(&self.pool).await?;
                 }
                 Ok(())

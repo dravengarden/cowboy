@@ -22,7 +22,7 @@ export function useCockpitNavigator(onNew: () => void) {
       NO_COLLAPSED_FOLDERS,
       liveDrafts(stage.drafts, railTrashFolders),
       workspaceOrder,
-      undefined,
+      {},
       liveSidebarDocs(pinnedDocs, railTrashFolders),
     ).rows;
     return sessionsRailGroups(rows, stage.rootKey);

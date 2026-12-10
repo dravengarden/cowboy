@@ -32,12 +32,12 @@ export function Identity({
         <GroupsRounded
           role="img"
           aria-label="Shared browser"
-          sx={{ fontSize: "1.2em", mr: 0.5, verticalAlign: "-0.2em", color: "secondary.main" }}
+          sx={{ fontSize: "1.2em", mr: 0.5, verticalAlign: "-0.2em", color: "var(--cb-accent-fg)" }}
         />
       )}
       <Box
         component="strong"
-        sx={{ color: shared ? "secondary.main" : "text.primary", fontWeight: 600 }}
+        sx={{ color: shared ? "var(--cb-accent-fg)" : "text.primary", fontWeight: 600 }}
       >
         {accountLabel}
       </Box>

@@ -9,6 +9,7 @@ use crate::plugin_operation::resolution::{
 use crate::plugin_operation::{
     MAX_INTENT_BYTES, MAX_OPERATIONS, Operation, Phase, Problem, UninstallIntent,
 };
+use crate::store::observed_sql as sql;
 use anyhow::{Context as _, Result, ensure};
 use sha2::Digest as _;
 
@@ -28,6 +29,51 @@ const UNRESOLVED_OVERVIEW_SQL: &str = concat!(
 );
 const RECENT_OVERVIEW_SQL: &str = "SELECT * FROM plugin_uninstall_operations WHERE service_id = $1 \
      ORDER BY updated_at_ms DESC, created_at_ms DESC, operation_id DESC LIMIT $2";
+
+/// Read-only, bounded operation timeline selection. Unlike the attention
+/// view, paging is by immutable creation identity, never last update.
+#[derive(Debug, Clone)]
+pub struct PluginOperationPage {
+    pub machines: Option<std::collections::BTreeSet<String>>,
+    pub plugins: Option<std::collections::BTreeSet<String>>,
+    pub from_ms: i64,
+    pub to_ms: i64,
+    pub after: Option<(i64, String)>,
+    /// The other journal may contain the same immutable pair. Include that
+    /// pair only when its kind follows the cursor's kind in the merge.
+    pub include_equal: bool,
+    pub limit: usize,
+}
+
+impl PluginOperationPage {
+    pub(super) fn csv(values: Option<&std::collections::BTreeSet<String>>) -> Option<String> {
+        values.map(|values| {
+            format!(
+                ",{},",
+                values
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )
+        })
+    }
+
+    pub(super) fn sql(table: &str, contains: &str, collation: &str) -> String {
+        // All interpolated arguments are static backend/journal identifiers.
+        // Selection values are bound, including the complete CSV sets.
+        format!(
+            "SELECT * FROM {table} WHERE service_id = $1
+             AND (CAST($2 AS TEXT) IS NULL OR {contains}($2, ',' || machine_id || ',') > 0)
+             AND (CAST($3 AS TEXT) IS NULL OR {contains}($3, ',' || plugin_id || ',') > 0)
+             AND created_at_ms >= $4 AND created_at_ms <= $5
+             AND (CAST($6 AS BIGINT) IS NULL
+               OR (created_at_ms, operation_id COLLATE {collation}) < ($6, $7)
+               OR ($8 AND (created_at_ms, operation_id COLLATE {collation}) = ($6, $7)))
+             ORDER BY created_at_ms DESC, operation_id COLLATE {collation} DESC LIMIT $9"
+        )
+    }
+}
 
 #[derive(sqlx::FromRow)]
 struct ResolutionRecord {
@@ -186,6 +232,14 @@ impl Store {
         )
     }
 
+    pub async fn page_plugin_uninstall_operations(
+        &self,
+        service: &str,
+        page: &PluginOperationPage,
+    ) -> Result<Vec<Operation>> {
+        dispatch!(self, page_plugin_uninstall_operations(service, page))
+    }
+
     /// Used when the bounded unresolved read is saturated, so the summary
     /// does not silently under-count attention.
     pub async fn unresolved_plugin_uninstall_count(&self, service: &str) -> Result<usize> {
@@ -265,10 +319,10 @@ impl Store {
 }
 
 macro_rules! implement_journal {
-    ($backend:ty, $durability:literal, $lock:literal, $delete:literal, $current:literal, $seal_delete:expr) => {
+    ($backend:ty, $durability:literal, $lock:literal, $delete:literal, $current:literal, $seal_delete:expr, $contains:literal, $collation:literal) => {
         impl $backend {
             async fn plugin_uninstall_resolution(&self, operation: &str) -> Result<Option<ResolutionReceipt>> {
-                sqlx::query_as::<_, ResolutionRecord>(
+                sql::query_as::<_, ResolutionRecord>(
                     "SELECT * FROM plugin_uninstall_resolutions WHERE operation_id = $1"
                 ).bind(operation).fetch_optional(&self.pool).await?
                     .map(ResolutionRecord::decode).transpose()
@@ -276,26 +330,26 @@ macro_rules! implement_journal {
 
             async fn resolve_plugin_uninstall(&self, permit: &ResolutionPermit, connection: Option<(&str, &str)>) -> Result<ResolutionReceipt> {
                 let intent = permit.intent();
-                let mut tx = self.pool.begin().await?;
-                sqlx::query($durability).execute(&mut *tx).await?;
-                sqlx::query($lock).execute(&mut *tx).await?;
+                let mut tx = sql::begin(&self.pool).await?;
+                sql::query($durability).execute(&mut *tx).await?;
+                sql::query($lock).execute(&mut *tx).await?;
                 if let Some((machine, epoch)) = connection {
                     // The observed connection's epoch is still the Machine's
                     // recorded current one. The row update takes the Machine
                     // row's write lock, so a replacement handshake or a
                     // revocation commits first (and this refuses) or waits.
-                    let current = sqlx::query($current).bind(machine).bind(epoch).execute(&mut *tx).await?;
+                    let current = sql::query($current).bind(machine).bind(epoch).execute(&mut *tx).await?;
                     ensure!(current.rows_affected() == 1, "Machine connection changed; observe it again");
                 }
                 // Acquire the row/write lock BEFORE reading (also on SQLite).
                 // The ordinary executor cannot advance this phase. A late live
                 // Prepared -> StoppingSessions CAS loses to this resolution.
-                let locked = sqlx::query(
+                let locked = sql::query(
                     "UPDATE plugin_uninstall_operations SET phase = phase \
                      WHERE operation_id = $1 AND phase = 'needs_attention'"
                 ).bind(&intent.operation_id).execute(&mut *tx).await?;
                 ensure!(locked.rows_affected() == 1, "resolution phase changed");
-                let before = sqlx::query_as::<_, Record>(
+                let before = sql::query_as::<_, Record>(
                     "SELECT * FROM plugin_uninstall_operations WHERE operation_id = $1"
                 ).bind(&intent.operation_id).fetch_one(&mut *tx).await?.decode()?;
                 ensure!(intent.matches(&before)?, "resolution evidence changed");
@@ -303,13 +357,13 @@ macro_rules! implement_journal {
                 let document = serde_json::to_string(intent)?;
                 ensure!(document.len() <= MAX_RESOLUTION_BYTES, "resolution evidence exceeds budget");
                 let now = chrono::Utc::now().timestamp_millis();
-                sqlx::query(
+                sql::query(
                     "INSERT INTO plugin_uninstall_resolutions \
                      (operation_id, resolution_id, intent, intent_sha256, resolved_at_ms) VALUES ($1, $2, $3, $4, $5)"
                 ).bind(&intent.operation_id).bind(&intent.resolution_id).bind(&document)
                     .bind(format!("{:x}", sha2::Sha256::digest(document.as_bytes())))
                     .bind(now).execute(&mut *tx).await?;
-                let changed = sqlx::query(
+                let changed = sql::query(
                     "UPDATE plugin_uninstall_operations SET phase = $3, updated_at_ms = $2 WHERE operation_id = $1"
                 ).bind(&intent.operation_id).bind(now).bind(intent.action.terminal_phase().as_str())
                     .execute(&mut *tx).await?;
@@ -317,16 +371,16 @@ macro_rules! implement_journal {
                 // No session UPDATE, Machine RPC, auth mutation or credential
                 // projection occurs here. Keep the original cause and intent.
                 ensure!(permit.within_budget(), "resolution approval expired before commit");
-                tx.commit().await.context("committing no-effect uninstall resolution")?;
+                sql::commit(tx).await.context("committing no-effect uninstall resolution")?;
                 Ok(ResolutionReceipt { intent: intent.clone(), resolved_at_ms: now })
             }
 
             async fn begin_plugin_uninstall(&self, intent: &UninstallIntent, document: &str) -> Result<()> {
-                let mut tx = self.pool.begin().await?;
-                sqlx::query($durability).execute(&mut *tx).await?;
-                sqlx::query($lock).execute(&mut *tx).await?;
+                let mut tx = sql::begin(&self.pool).await?;
+                sql::query($durability).execute(&mut *tx).await?;
+                sql::query($lock).execute(&mut *tx).await?;
                 let now = chrono::Utc::now().timestamp_millis();
-                let inserted = sqlx::query(
+                let inserted = sql::query(
                     "INSERT INTO plugin_uninstall_operations \
                      (operation_id, service_id, machine_id, plugin_id, intent, intent_sha256, phase, created_at_ms, updated_at_ms) \
                      SELECT $1, $2, $3, $4, $5, $6, 'prepared', $7, $7 \
@@ -341,28 +395,41 @@ macro_rules! implement_journal {
                 .bind(document).bind(format!("{:x}", sha2::Sha256::digest(document.as_bytes())))
                 .bind(now).bind(MAX_OPERATIONS).execute(&mut *tx).await?;
                 ensure!(inserted.rows_affected() == 1, "uninstall journal capacity exhausted; retained evidence requires review");
-                tx.commit().await.context("committing uninstall intent")
+                sql::commit(tx).await.context("committing uninstall intent")
             }
 
             async fn plugin_uninstall_operation(&self, id: &str) -> Result<Option<Operation>> {
-                sqlx::query_as::<_, Record>("SELECT * FROM plugin_uninstall_operations WHERE operation_id = $1")
+                sql::query_as::<_, Record>("SELECT * FROM plugin_uninstall_operations WHERE operation_id = $1")
                     .bind(id).fetch_optional(&self.pool).await?.map(Record::decode).transpose()
             }
 
             async fn overview_plugin_uninstall_operations(&self, service: &str, limit: i64, sql: &str) -> Result<Vec<Operation>> {
-                sqlx::query_as::<_, Record>(sql)
+                sql::query_as::<_, Record>(sql)
                     .bind(service).bind(limit).fetch_all(&self.pool).await?
                     .into_iter().map(Record::decode).collect()
             }
 
+            async fn page_plugin_uninstall_operations(&self, service: &str, page: &PluginOperationPage) -> Result<Vec<Operation>> {
+                let sql = PluginOperationPage::sql("plugin_uninstall_operations", $contains, $collation);
+                sql::query_as::<_, Record>(&sql)
+                    .bind(service)
+                    .bind(PluginOperationPage::csv(page.machines.as_ref()))
+                    .bind(PluginOperationPage::csv(page.plugins.as_ref()))
+                    .bind(page.from_ms).bind(page.to_ms)
+                    .bind(page.after.as_ref().map(|key| key.0))
+                    .bind(page.after.as_ref().map(|key| key.1.as_str()))
+                    .bind(page.include_equal).bind(i64::try_from(page.limit.clamp(1,51))?)
+                    .fetch_all(&self.pool).await?.into_iter().map(Record::decode).collect()
+            }
+
             async fn unresolved_plugin_uninstall_count(&self, service: &str) -> Result<usize> {
-                let count: i64 = sqlx::query_scalar(concat!("SELECT COUNT(*) FROM plugin_uninstall_operations", unresolved_where!()))
+                let count: i64 = sql::query_scalar(concat!("SELECT COUNT(*) FROM plugin_uninstall_operations", unresolved_where!()))
                     .bind(service).fetch_one(&self.pool).await?;
                 Ok(usize::try_from(count)?)
             }
 
             async fn plugin_uninstall_history(&self, service: &str, machine: &str, plugin: &str) -> Result<Vec<Operation>> {
-                sqlx::query_as::<_, Record>(
+                sql::query_as::<_, Record>(
                     "SELECT * FROM plugin_uninstall_operations WHERE service_id = $1 AND machine_id = $2 AND plugin_id = $3 \
                      ORDER BY created_at_ms DESC, operation_id DESC LIMIT 32",
                 ).bind(service).bind(machine).bind(plugin).fetch_all(&self.pool).await?
@@ -370,17 +437,17 @@ macro_rules! implement_journal {
             }
 
             async fn recover_plugin_uninstalls(&self, service: &str) -> Result<Vec<Operation>> {
-                let mut tx = self.pool.begin().await?;
-                sqlx::query($durability).execute(&mut *tx).await?;
-                sqlx::query($lock).execute(&mut *tx).await?;
-                let rows = sqlx::query_as::<_, Record>(
+                let mut tx = sql::begin(&self.pool).await?;
+                sql::query($durability).execute(&mut *tx).await?;
+                sql::query($lock).execute(&mut *tx).await?;
+                let rows = sql::query_as::<_, Record>(
                     "SELECT * FROM plugin_uninstall_operations WHERE phase NOT IN ('completed', 'compensated', 'aborted') LIMIT 4097",
                 ).fetch_all(&mut *tx).await?;
                 ensure!(rows.len() <= usize::try_from(MAX_OPERATIONS)?, "uninstall recovery budget exceeded");
                 let mut operations = rows.into_iter().map(Record::decode).collect::<Result<Vec<_>>>()?;
                 ensure!(operations.iter().all(|op| op.intent.service_id == service), "unfinished uninstall belongs to another Service");
                 let now = chrono::Utc::now().timestamp_millis();
-                sqlx::query(
+                sql::query(
                     "UPDATE plugin_uninstall_operations SET attention_from = phase, phase = 'needs_attention', problem = $1, updated_at_ms = $2 \
                      WHERE phase NOT IN ('completed', 'compensated', 'aborted', 'needs_attention')",
                 ).bind(serde_json::to_string(&Problem::Interrupted)?).bind(now).execute(&mut *tx).await?;
@@ -392,15 +459,15 @@ macro_rules! implement_journal {
                         op.updated_at_ms = now;
                     }
                 }
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok(operations)
             }
 
             async fn advance_plugin_uninstall(&self, id: &str, from: Phase, to: Phase, problem: Option<Problem>) -> Result<()> {
-                let mut tx = self.pool.begin().await?;
-                sqlx::query($durability).execute(&mut *tx).await?;
-                sqlx::query($lock).execute(&mut *tx).await?;
-                let changed = sqlx::query(
+                let mut tx = sql::begin(&self.pool).await?;
+                sql::query($durability).execute(&mut *tx).await?;
+                sql::query($lock).execute(&mut *tx).await?;
+                let changed = sql::query(
                     "UPDATE plugin_uninstall_operations SET attention_from = CASE WHEN $3 = 'needs_attention' AND phase <> 'needs_attention' THEN phase ELSE attention_from END, \
                      cause = CASE WHEN $3 = 'restoring_machine' THEN $4 ELSE cause END, phase = $3, problem = $4, updated_at_ms = $5 \
                      WHERE operation_id = $1 AND phase = $2",
@@ -408,31 +475,31 @@ macro_rules! implement_journal {
                     .bind(problem.map(|p| serde_json::to_string(&p)).transpose()?)
                     .bind(chrono::Utc::now().timestamp_millis()).execute(&mut *tx).await?;
                 ensure!(changed.rows_affected() == 1, "uninstall phase changed; reconcile the same operation");
-                tx.commit().await.context("committing uninstall progress")
+                sql::commit(tx).await.context("committing uninstall progress")
             }
 
             async fn commit_plugin_uninstall(&self, intent: &UninstallIntent) -> Result<()> {
-                let mut tx = self.pool.begin().await?;
-                sqlx::query($durability).execute(&mut *tx).await?;
-                sqlx::query($lock).execute(&mut *tx).await?;
+                let mut tx = sql::begin(&self.pool).await?;
+                sql::query($durability).execute(&mut *tx).await?;
+                sql::query($lock).execute(&mut *tx).await?;
                 // Take the write lock before reading the saved intent. It also
                 // makes a concurrent compensation lose against a committed delete.
-                let changed = sqlx::query(
+                let changed = sql::query(
                     "UPDATE plugin_uninstall_operations SET phase = 'completed', problem = NULL, updated_at_ms = $2 \
                      WHERE operation_id = $1 AND phase = 'machine_uninstalled'",
                 ).bind(&intent.operation_id).bind(chrono::Utc::now().timestamp_millis()).execute(&mut *tx).await?;
                 ensure!(changed.rows_affected() == 1, "uninstall completion precondition changed");
-                let saved = sqlx::query_as::<_, Record>("SELECT * FROM plugin_uninstall_operations WHERE operation_id = $1")
+                let saved = sql::query_as::<_, Record>("SELECT * FROM plugin_uninstall_operations WHERE operation_id = $1")
                     .bind(&intent.operation_id).fetch_one(&mut *tx).await?.decode()?;
                 ensure!(&saved.intent == intent, "uninstall intent changed before commit");
                 let now = chrono::Utc::now().timestamp_millis();
                 for session in &intent.session_ids {
-                    let changed = sqlx::query($delete).bind(session).bind(now).bind(intent.purge_after_ms)
+                    let changed = sql::query($delete).bind(session).bind(now).bind(intent.purge_after_ms)
                         .bind(&intent.machine_id).bind(&intent.plugin_id).execute(&mut *tx).await?;
                     ensure!(changed.rows_affected() == 1, "uninstall session identity or deletion state changed");
                     ($seal_delete)(&mut tx, session, now).await?;
                 }
-                tx.commit().await.context("committing uninstall and session deletion")
+                sql::commit(tx).await.context("committing uninstall and session deletion")
             }
         }
     };
@@ -445,7 +512,9 @@ implement_journal!(
     "UPDATE sessions SET deleted_at = to_timestamp($2::bigint::double precision / 1000), purge_after_at = to_timestamp($3::bigint::double precision / 1000) \
      WHERE id = $1 AND machine_id = $4 AND provider = $5 AND deleted_at IS NULL",
     "UPDATE machines SET id = id WHERE id = $1 AND connection_epoch = $2 AND revoked_at IS NULL",
-    |tx, session, _now| crate::store::session_lineage::seal_lineage_on_delete_pg(tx, session)
+    |tx, session, _now| crate::store::session_lineage::seal_lineage_on_delete_pg(tx, session),
+    "strpos",
+    r#""C""#
 );
 implement_journal!(
     SqliteStorage,
@@ -460,7 +529,9 @@ implement_journal!(
     "UPDATE machines SET id = id WHERE id = $1 AND connection_epoch = $2 AND revoked_at_ms IS NULL",
     |tx, session, now| crate::store::session_lineage::seal_lineage_on_delete_sqlite(
         tx, session, now
-    )
+    ),
+    "instr",
+    "BINARY"
 );
 
 #[cfg(test)]
@@ -630,6 +701,70 @@ mod overview_tests {
                 .unwrap()
                 .len(),
             50
+        );
+        page_contract(store, &recent[0].intent.machine_id).await;
+    }
+
+    async fn page_contract(store: &Store, machine_id: &str) {
+        // Both backends select the immutable page and exact CSV targets in
+        // SQL, BEFORE LIMIT. Newer updates cannot move an unseen operation.
+        let mut page = PluginOperationPage {
+            machines: Some(std::collections::BTreeSet::from([machine_id.to_owned()])),
+            plugins: Some(std::collections::BTreeSet::from([
+                "overview-00".into(),
+                "overview-01".into(),
+                "overview-52".into(),
+            ])),
+            from_ms: 100,
+            to_ms: 110,
+            after: None,
+            include_equal: false,
+            limit: 1,
+        };
+        let first = store
+            .page_plugin_uninstall_operations("service-test", &page)
+            .await
+            .unwrap();
+        assert_eq!(first[0].intent.plugin_id, "overview-00");
+        page.after = Some((first[0].created_at_ms, first[0].intent.operation_id.clone()));
+        let second = store
+            .page_plugin_uninstall_operations("service-test", &page)
+            .await
+            .unwrap();
+        assert_eq!(second[0].intent.plugin_id, "overview-52");
+        page.after = Some((
+            second[0].created_at_ms,
+            second[0].intent.operation_id.clone(),
+        ));
+        let third = store
+            .page_plugin_uninstall_operations("service-test", &page)
+            .await
+            .unwrap();
+        assert_eq!(third[0].intent.plugin_id, "overview-01");
+        page.after = Some((third[0].created_at_ms, third[0].intent.operation_id.clone()));
+        assert!(
+            store
+                .page_plugin_uninstall_operations("service-test", &page)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        page.after = None;
+        page.from_ms = 101;
+        page.to_ms = 109;
+        assert!(
+            store
+                .page_plugin_uninstall_operations("service-test", &page)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            store
+                .page_plugin_uninstall_operations("other-service", &page)
+                .await
+                .unwrap()
+                .is_empty()
         );
     }
 

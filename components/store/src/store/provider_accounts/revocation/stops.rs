@@ -1,6 +1,7 @@
 //! Stop evidence does not authorize a session or establish native logout.
 #![allow(dead_code)] // Account-wide lifecycle admission remains gated.
 use super::super::{ProviderAccountId, Receipt, Registry, StorageBackend, Store};
+use crate::store::observed_sql as sql;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
@@ -78,29 +79,29 @@ impl Store {
     ) -> Result<()> {
         anyhow::ensure!(!scope.account_id.is_default(), "named_account_required");
         macro_rules! dispatch { ($db:expr, $revoked:literal) => {{
-            let mut tx = $db.pool.begin().await?;
-            let locked = sqlx::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
-                .bind(owner).execute(&mut *tx).await?;
+            let mut tx = sql::begin(&$db.pool).await?;
+            let locked = sqlite_observe::query_origin("provider_accounts::stops", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
+                .bind(owner).execute(&mut *tx)).await?;
             anyhow::ensure!(locked.rows_affected() == 1, "account_unavailable");
-            let value: String = sqlx::query_scalar("SELECT result FROM provider_account_operations WHERE owner_user_id=$1 AND operation_id=$2")
+            let value: String = sql::query_scalar("SELECT result FROM provider_account_operations WHERE owner_user_id=$1 AND operation_id=$2")
                 .bind(owner).bind(operation).fetch_one(&mut *tx).await?;
             let receipt: Receipt = serde_json::from_str(&value)?;
             anyhow::ensure!(receipt.account_id == scope.account_id && receipt.revocation.as_ref().is_some_and(|plan|
                 plan.sessions.iter().any(|target| target.session_id == scope.session_id
                     && target.machine_id.as_ref() == Some(&scope.machine_id))), "stop_scope_mismatch");
-            let value: String = sqlx::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
+            let value: String = sql::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
                 .bind(owner).fetch_one(&mut *tx).await?;
             let registry: Registry = serde_json::from_str(&value)?;
             anyhow::ensure!(registry.accounts.iter().any(|account| account.id == scope.account_id
                 && account.revoking && !account.enabled), "account_not_revoking");
-            let machine = sqlx::query(concat!("UPDATE machines SET encryption_public_key=encryption_public_key WHERE id=$1 AND ", $revoked, " IS NULL"))
+            let machine = sql::query(concat!("UPDATE machines SET encryption_public_key=encryption_public_key WHERE id=$1 AND ", $revoked, " IS NULL"))
                 .bind(&scope.machine_id).execute(&mut *tx).await?;
             anyhow::ensure!(machine.rows_affected() == 1, "machine_unavailable");
-            let key: Option<String> = sqlx::query_scalar("SELECT encryption_public_key FROM machines WHERE id=$1")
+            let key: Option<String> = sql::query_scalar("SELECT encryption_public_key FROM machines WHERE id=$1")
                 .bind(&scope.machine_id).fetch_one(&mut *tx).await?;
             anyhow::ensure!(key.is_some_and(|key| crate::digest::hex_sha256(key.as_bytes()) == scope.recipient_fingerprint), "machine_enrollment_changed");
             enqueue()?;
-            tx.commit().await?;
+            sql::commit(tx).await?;
         }}; }
         match &self.backend {
             StorageBackend::Postgres(db) => dispatch!(db, "revoked_at"),
@@ -120,7 +121,7 @@ impl Store {
         let query = "SELECT value FROM provider_account_stops WHERE owner_user_id=$1 AND operation_id=$2 AND session_id=$3";
         let value: Option<String> = match &self.backend {
             StorageBackend::Postgres(db) => {
-                sqlx::query_scalar(query)
+                sql::query_scalar(query)
                     .bind(owner)
                     .bind(operation)
                     .bind(session)
@@ -128,7 +129,7 @@ impl Store {
                     .await?
             }
             StorageBackend::Sqlite(db) => {
-                sqlx::query_scalar(query)
+                sql::query_scalar(query)
                     .bind(owner)
                     .bind(operation)
                     .bind(session)
@@ -177,11 +178,11 @@ impl Store {
             "worker_exit_scope_mismatch"
         );
         macro_rules! record { ($db:expr, $revoked:literal) => {{
-            let mut tx = $db.pool.begin().await?;
-            let locked = sqlx::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
-                .bind(owner).execute(&mut *tx).await?;
+            let mut tx = sql::begin(&$db.pool).await?;
+            let locked = sqlite_observe::query_origin("provider_accounts::stops", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
+                .bind(owner).execute(&mut *tx)).await?;
             anyhow::ensure!(locked.rows_affected() == 1, "account_unavailable");
-            let old: Option<String> = sqlx::query_scalar("SELECT value FROM provider_account_stops WHERE owner_user_id=$1 AND operation_id=$2 AND session_id=$3")
+            let old: Option<String> = sql::query_scalar("SELECT value FROM provider_account_stops WHERE owner_user_id=$1 AND operation_id=$2 AND session_id=$3")
                 .bind(owner).bind(operation).bind(&evidence.session_id).fetch_optional(&mut *tx).await?;
             if let Some(old) = old {
                 let old: Evidence = serde_json::from_str(&old)?;
@@ -195,27 +196,27 @@ impl Store {
             } else {
                 anyhow::ensure!(evidence.tree_exit.is_none(), "session_stop_unconfirmed");
             }
-            let value: String = sqlx::query_scalar("SELECT result FROM provider_account_operations WHERE owner_user_id=$1 AND operation_id=$2")
+            let value: String = sql::query_scalar("SELECT result FROM provider_account_operations WHERE owner_user_id=$1 AND operation_id=$2")
                 .bind(owner).bind(operation).fetch_one(&mut *tx).await?;
             let receipt: Receipt = serde_json::from_str(&value)?;
             anyhow::ensure!(receipt.account_id == evidence.account_id && receipt.revocation.as_ref().is_some_and(|plan|
                 plan.sessions.iter().any(|target| target.session_id == evidence.session_id
                     && target.machine_id.as_ref() == Some(&evidence.machine_id))), "stop_scope_mismatch");
-            let value: String = sqlx::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
+            let value: String = sql::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
                 .bind(owner).fetch_one(&mut *tx).await?;
             let registry: Registry = serde_json::from_str(&value)?;
             anyhow::ensure!(registry.accounts.iter().any(|account| account.id == evidence.account_id
                 && account.revoking && !account.enabled), "account_not_revoking");
-            let machine = sqlx::query(concat!("UPDATE machines SET encryption_public_key=encryption_public_key WHERE id=$1 AND ", $revoked, " IS NULL"))
+            let machine = sql::query(concat!("UPDATE machines SET encryption_public_key=encryption_public_key WHERE id=$1 AND ", $revoked, " IS NULL"))
                 .bind(&evidence.machine_id).execute(&mut *tx).await?;
             anyhow::ensure!(machine.rows_affected() == 1, "machine_unavailable");
-            let key: Option<String> = sqlx::query_scalar("SELECT encryption_public_key FROM machines WHERE id=$1")
+            let key: Option<String> = sql::query_scalar("SELECT encryption_public_key FROM machines WHERE id=$1")
                 .bind(&evidence.machine_id).fetch_one(&mut *tx).await?;
             anyhow::ensure!(key.is_some_and(|key| crate::digest::hex_sha256(key.as_bytes()) == evidence.recipient_fingerprint), "machine_enrollment_changed");
             anyhow::ensure!(connection_is_current(), "machine_connection_changed");
-            sqlx::query("INSERT INTO provider_account_stops (owner_user_id,operation_id,session_id,value) VALUES ($1,$2,$3,$4) ON CONFLICT (owner_user_id,operation_id,session_id) DO UPDATE SET value=excluded.value")
+            sql::query("INSERT INTO provider_account_stops (owner_user_id,operation_id,session_id,value) VALUES ($1,$2,$3,$4) ON CONFLICT (owner_user_id,operation_id,session_id) DO UPDATE SET value=excluded.value")
                 .bind(owner).bind(operation).bind(&evidence.session_id).bind(serde_json::to_string(evidence)?).execute(&mut *tx).await?;
-            tx.commit().await?;
+            sql::commit(tx).await?;
             evidence.clone()
         }}; }
         Ok(match &self.backend {

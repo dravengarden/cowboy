@@ -161,3 +161,15 @@ test("call identity binds the exact presented revision, not its TTL refresh", ()
     }).risk,
   ).toBe("write");
 });
+
+
+test("the attention owner points to the live continuation rather than the original creator", () => {
+  const current: SessionMeta = { id: "new", title: "New agent", provider: "codex", cwd: "/tmp", status: "running" };
+  const child: SessionMeta = {
+    ...current, id: "child", title: "Child", status: "busy",
+    parent_session_id: "old", sidebar_parent_id: "new",
+  };
+  const owner = attentionOwner(child.id, child, current);
+  expect(owner.parentId).toBe("new");
+  expect(owner.who).toBe("Child · child of New agent");
+});

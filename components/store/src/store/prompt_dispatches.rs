@@ -5,6 +5,7 @@
 //! reaching a worker. Rows are immutable once written (`ON CONFLICT DO NOTHING`)
 //! so retries or replays can never alter recorded provenance.
 
+use crate::store::observed_sql as sql;
 use std::collections::HashMap;
 
 use anyhow::{Context as _, Result};
@@ -230,7 +231,7 @@ macro_rules! shared_impl {
                 trigger: &str,
                 dispatched_at_ms: i64,
             ) -> Result<u64> {
-                let res = sqlx::query(
+                let res = sql::query(
                     "INSERT INTO prompt_dispatches \
                      (session_id, cmid, origin, trigger_origin, dispatched_at_ms, dispatch_seq) \
                      VALUES ($1, $2, $3, $4, $5, \
@@ -254,7 +255,7 @@ macro_rules! shared_impl {
                 cmid: &str,
                 dispatched_at_ms: i64,
             ) -> Result<()> {
-                sqlx::query(
+                sql::query(
                     "UPDATE prompt_dispatches \
                      SET dispatched_at_ms = CASE WHEN dispatched_at_ms < $3 THEN $3 ELSE dispatched_at_ms END, \
                          dispatch_seq = (SELECT COALESCE(MAX(dispatch_seq), 0) + 1 FROM prompt_dispatches WHERE session_id = $1) \
@@ -276,7 +277,7 @@ macro_rules! shared_impl {
                 session_id: &str,
                 cmid: &str,
             ) -> Result<Option<(String, String, i64, i64, i64)>> {
-                sqlx::query_as(
+                sql::query_as(
                     "SELECT origin, trigger_origin, dispatched_at_ms, CAST(undelivered_retired AS BIGINT), CAST(dispatch_seq AS BIGINT) \
                      FROM prompt_dispatches \
                      WHERE session_id = $1 AND cmid = $2",
@@ -289,7 +290,7 @@ macro_rules! shared_impl {
             }
 
             async fn purge_orphaned_prompt_dispatches_raw(&self, cutoff_ms: i64) -> Result<()> {
-                sqlx::query(
+                sql::query(
                     "DELETE FROM prompt_dispatches \
                      WHERE dispatched_at_ms <= $1 \
                      AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.id = prompt_dispatches.session_id)",
@@ -305,7 +306,7 @@ macro_rules! shared_impl {
                 &self,
                 per_session_limit: i64,
             ) -> Result<Vec<(String, String, String, String, i64, i64, i64)>> {
-                sqlx::query_as(concat!(
+                sql::query_as(concat!(
                     "WITH ranked AS ( ",
                     "SELECT pd.session_id, pd.cmid, pd.origin, pd.trigger_origin, ",
                     "pd.dispatched_at_ms, CAST(pd.undelivered_retired AS BIGINT) AS undelivered_retired, ",
@@ -340,7 +341,7 @@ impl PostgresStorage {
         &self,
         retention_days: i64,
     ) -> Result<()> {
-        sqlx::query(
+        sql::query(
             "DELETE FROM prompt_dispatches WHERE session_id IN ( \
              SELECT id FROM sessions WHERE deleted_at IS NOT NULL \
              AND COALESCE(purge_after_at, deleted_at + make_interval(days => $1::int)) < now() \
@@ -363,7 +364,7 @@ impl PostgresStorage {
         session_id: &str,
         cmids: &[String],
     ) -> Result<Vec<(String, String)>> {
-        sqlx::query_as(
+        sql::query_as(
             "SELECT cmid, origin FROM prompt_dispatches \
              WHERE session_id = $1 AND cmid = ANY($2)",
         )
@@ -375,7 +376,7 @@ impl PostgresStorage {
     }
 
     async fn operation_id_used_in_history_raw(&self, session_id: &str, cmid: &str) -> Result<bool> {
-        let used: bool = sqlx::query_scalar(
+        let used: bool = sql::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM prompt_dispatches WHERE session_id = $1 AND cmid = $2) \
              OR EXISTS (SELECT 1 FROM events WHERE session_id = $1 AND (payload ->> 'cmid') = $2)",
         )
@@ -394,7 +395,7 @@ impl SqliteStorage {
         retention_days: i64,
     ) -> Result<()> {
         let retention_ms = retention_days.saturating_mul(86_400_000);
-        sqlx::query(
+        sql::query(
             "DELETE FROM prompt_dispatches WHERE session_id IN ( \
              SELECT id FROM sessions WHERE deleted_at_ms IS NOT NULL \
              AND COALESCE(purge_after_at_ms, deleted_at_ms + ?1) <= ?2 \
@@ -428,7 +429,7 @@ impl SqliteStorage {
                 "SELECT cmid, origin FROM prompt_dispatches \
                  WHERE session_id = ?1 AND cmid IN ({placeholders})"
             );
-            let mut query = sqlx::query_as::<_, (String, String)>(&sql).bind(session_id);
+            let mut query = sql::query_as::<_, (String, String)>(&sql).bind(session_id);
             for cmid in chunk {
                 query = query.bind(cmid);
             }
@@ -442,7 +443,7 @@ impl SqliteStorage {
     }
 
     async fn operation_id_used_in_history_raw(&self, session_id: &str, cmid: &str) -> Result<bool> {
-        let used: i64 = sqlx::query_scalar(
+        let used: i64 = sql::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM prompt_dispatches WHERE session_id = ?1 AND cmid = ?2) \
              OR EXISTS (SELECT 1 FROM events WHERE session_id = ?1 AND json_extract(payload, '$.cmid') = ?2)",
         )

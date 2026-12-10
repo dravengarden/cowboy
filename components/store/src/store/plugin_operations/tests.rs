@@ -1,5 +1,6 @@
 use super::*;
 use crate::plugin_operation::fixture;
+use crate::store::observed_sql as sql;
 
 mod resolution;
 
@@ -150,7 +151,7 @@ async fn contract(store: &Store) {
     // operation, even after their original uninstall purge deadline.
     match &store.backend {
         StorageBackend::Postgres(db) => {
-            sqlx::query(
+            sql::query(
                 "UPDATE sessions SET purge_after_at = to_timestamp(0) WHERE deleted_at IS NOT NULL",
             )
             .execute(&db.pool)
@@ -158,12 +159,10 @@ async fn contract(store: &Store) {
             .unwrap();
         }
         StorageBackend::Sqlite(db) => {
-            sqlx::query(
-                "UPDATE sessions SET purge_after_at_ms = 0 WHERE deleted_at_ms IS NOT NULL",
-            )
-            .execute(&db.pool)
-            .await
-            .unwrap();
+            sql::query("UPDATE sessions SET purge_after_at_ms = 0 WHERE deleted_at_ms IS NOT NULL")
+                .execute(&db.pool)
+                .await
+                .unwrap();
         }
     }
     assert_eq!(store.purge_deleted(3).await.unwrap(), 0);
@@ -218,8 +217,8 @@ async fn contended_sqlite_recovery(pending: bool) {
     let StorageBackend::Sqlite(db) = &store.backend else {
         unreachable!()
     };
-    let mut writer = db.pool.begin().await.unwrap();
-    sqlx::query("UPDATE plugin_uninstall_operations SET phase = 'stopping_sessions'")
+    let mut writer = sql::begin(&db.pool).await.unwrap();
+    sql::query("UPDATE plugin_uninstall_operations SET phase = 'stopping_sessions'")
         .execute(&mut *writer)
         .await
         .unwrap();
@@ -229,7 +228,7 @@ async fn contended_sqlite_recovery(pending: bool) {
     let recovery = store.recover_plugin_uninstalls("service-test");
     tokio::pin!(recovery);
     let early = tokio::time::timeout(std::time::Duration::from_millis(100), &mut recovery).await;
-    writer.commit().await.unwrap();
+    sql::commit(writer).await.unwrap();
     assert!(
         early.is_err(),
         "recovery must wait for the writer: {early:?}"
@@ -261,7 +260,7 @@ async fn sqlite_plugin_uninstall_transaction_contract() {
     let StorageBackend::Sqlite(db) = &store.backend else {
         unreachable!()
     };
-    let synchronous: i64 = sqlx::query_scalar("PRAGMA synchronous")
+    let synchronous: i64 = sql::query_scalar("PRAGMA synchronous")
         .fetch_one(&db.pool)
         .await
         .unwrap();
@@ -370,7 +369,7 @@ async fn tampered_or_unknown_evidence_fails_closed_before_recovery() {
     let StorageBackend::Sqlite(db) = &store.backend else {
         unreachable!()
     };
-    sqlx::query("UPDATE plugin_uninstall_operations SET intent = '{}' WHERE operation_id = ?1")
+    sql::query("UPDATE plugin_uninstall_operations SET intent = '{}' WHERE operation_id = ?1")
         .bind(&intent.operation_id)
         .execute(&db.pool)
         .await
@@ -381,7 +380,7 @@ async fn tampered_or_unknown_evidence_fails_closed_before_recovery() {
             .await
             .is_err()
     );
-    let phase: String = sqlx::query_scalar("SELECT phase FROM plugin_uninstall_operations")
+    let phase: String = sql::query_scalar("SELECT phase FROM plugin_uninstall_operations")
         .fetch_one(&db.pool)
         .await
         .unwrap();

@@ -10,6 +10,7 @@
     clippy::too_many_lines
 )]
 
+use crate::store::observed_sql as sql;
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context as _, Result, ensure};
@@ -251,7 +252,7 @@ macro_rules! impl_experiments_backend {
             tx: &mut sqlx::Transaction<'_, $db>,
             rec: &SessionExperimentAssignmentRecord,
         ) -> Result<()> {
-            sqlx::query(
+            sql::query(
                 "INSERT INTO session_experiment_assignments \
                  (session_id, session_created_at_ms, experiment_id, experiment_revision, layer, \
                   arm_id, assignment_prob_bps, assignment_source, exposure_state, ineligible_reason, \
@@ -296,7 +297,7 @@ macro_rules! impl_experiments_backend {
             reason: &str,
             ts_ms: i64,
         ) -> Result<()> {
-            sqlx::query(
+            sql::query(
                 "INSERT INTO experiment_audit_log \
                  (experiment_id, actor_kind, actor_session_id, origin_principal_json, operation_id, \
                   before_revision, after_revision, action, change_summary_json, reason, ts_ms) \
@@ -457,7 +458,7 @@ macro_rules! impl_experiments_backend {
             let created_sql = concat!(
                 "SELECT ", $sess_created_expr, " AS session_created_at_ms FROM sessions WHERE id = $1"
             );
-            let session_created_at_ms: i64 = sqlx::query_scalar(created_sql)
+            let session_created_at_ms: i64 = sql::query_scalar(created_sql)
                 .bind(&meta.id)
                 .fetch_one(&mut **tx)
                 .await
@@ -467,7 +468,7 @@ macro_rules! impl_experiments_backend {
 
             // 1. Creation-time authorized debug pin (never post-hoc!).
             if let Some(pin) = enrollment.and_then(|e| e.debug_pin.as_ref()) {
-                let row: Option<$row_ty> = sqlx::query(
+                let row: Option<$row_ty> = sql::query(
                     "SELECT id, owner_user_id, name, description, layer, state, revision, \
                      spec_sha256, spec_json, safety_fenced, fenced_capability_json, winner_arm, \
                      halt_reason, created_at_ms, started_at_ms, updated_at_ms, concluded_at_ms \
@@ -520,7 +521,7 @@ macro_rules! impl_experiments_backend {
             }
 
             // 2. Fetch running, non-fenced experiments for this owner.
-            let rows: Vec<$row_ty> = sqlx::query(
+            let rows: Vec<$row_ty> = sql::query(
                 "SELECT id, owner_user_id, name, description, layer, state, revision, \
                  spec_sha256, spec_json, safety_fenced, fenced_capability_json, winner_arm, \
                  halt_reason, created_at_ms, started_at_ms, updated_at_ms, concluded_at_ms \
@@ -577,8 +578,8 @@ macro_rules! impl_experiments_backend {
                 spec.validate(floors)?;
                 let (spec_json, spec_sha256) = spec.canonical_json_and_sha256()?;
                 let ts = now_ms();
-                let mut tx = self.pool.begin_with($begin).await?;
-                sqlx::query(
+                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                sql::query(
                     "INSERT INTO experiments \
                      (id, owner_user_id, name, description, layer, state, revision, spec_sha256, \
                       spec_json, safety_fenced, fenced_capability_json, winner_arm, halt_reason, \
@@ -597,7 +598,7 @@ macro_rules! impl_experiments_backend {
                 .await
                 .with_context(|| format!("INSERT experiment {}", spec.id))?;
 
-                sqlx::query(
+                sql::query(
                     "INSERT INTO experiment_revisions (experiment_id, revision, spec_sha256, spec_json, created_at_ms) \
                      VALUES ($1, 1, $2, $3, $4)",
                 )
@@ -624,7 +625,7 @@ macro_rules! impl_experiments_backend {
                 )
                 .await?;
 
-                let row: $row_ty = sqlx::query(
+                let row: $row_ty = sql::query(
                     "SELECT id, owner_user_id, name, description, layer, state, revision, \
                      spec_sha256, spec_json, safety_fenced, fenced_capability_json, winner_arm, \
                      halt_reason, created_at_ms, started_at_ms, updated_at_ms, concluded_at_ms \
@@ -633,7 +634,7 @@ macro_rules! impl_experiments_backend {
                 .bind(&spec.id)
                 .fetch_one(&mut *tx)
                 .await?;
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 $dec_exp(&row)
             }
 
@@ -652,8 +653,8 @@ macro_rules! impl_experiments_backend {
                 spec.validate(floors)?;
                 let (spec_json, spec_sha256) = spec.canonical_json_and_sha256()?;
                 let ts = now_ms();
-                let mut tx = self.pool.begin_with($begin).await?;
-                let existing_row: Option<$row_ty> = sqlx::query(
+                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let existing_row: Option<$row_ty> = sql::query(
                     "SELECT id, owner_user_id, name, description, layer, state, revision, \
                      spec_sha256, spec_json, safety_fenced, fenced_capability_json, winner_arm, \
                      halt_reason, created_at_ms, started_at_ms, updated_at_ms, concluded_at_ms \
@@ -673,7 +674,7 @@ macro_rules! impl_experiments_backend {
                 );
                 ensure!(existing.revision == expected_revision, "revision_conflict");
                 let next_rev = existing.revision + 1;
-                let updated = sqlx::query(
+                let updated = sql::query(
                     "UPDATE experiments \
                      SET name = $1, description = $2, layer = $3, revision = $4, \
                          spec_sha256 = $5, spec_json = $6, updated_at_ms = $7 \
@@ -693,7 +694,7 @@ macro_rules! impl_experiments_backend {
                 .await?;
                 ensure!(updated.rows_affected() == 1, "revision_conflict");
 
-                sqlx::query(
+                sql::query(
                     "INSERT INTO experiment_revisions (experiment_id, revision, spec_sha256, spec_json, created_at_ms) \
                      VALUES ($1, $2, $3, $4, $5)",
                 )
@@ -722,7 +723,7 @@ macro_rules! impl_experiments_backend {
                 )
                 .await?;
 
-                let row: $row_ty = sqlx::query(
+                let row: $row_ty = sql::query(
                     "SELECT id, owner_user_id, name, description, layer, state, revision, \
                      spec_sha256, spec_json, safety_fenced, fenced_capability_json, winner_arm, \
                      halt_reason, created_at_ms, started_at_ms, updated_at_ms, concluded_at_ms \
@@ -731,7 +732,7 @@ macro_rules! impl_experiments_backend {
                 .bind(&spec.id)
                 .fetch_one(&mut *tx)
                 .await?;
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 $dec_exp(&row)
             }
 
@@ -740,7 +741,7 @@ macro_rules! impl_experiments_backend {
                 owner_user_id: &str,
                 experiment_id: &str,
             ) -> Result<Option<ExperimentRecord>> {
-                let row: Option<$row_ty> = sqlx::query(
+                let row: Option<$row_ty> = sql::query(
                     "SELECT id, owner_user_id, name, description, layer, state, revision, \
                      spec_sha256, spec_json, safety_fenced, fenced_capability_json, winner_arm, \
                      halt_reason, created_at_ms, started_at_ms, updated_at_ms, concluded_at_ms \
@@ -759,7 +760,7 @@ macro_rules! impl_experiments_backend {
                 experiment_id: &str,
                 revision: i64,
             ) -> Result<Option<ExperimentRevisionRecord>> {
-                let row: Option<$row_ty> = sqlx::query(
+                let row: Option<$row_ty> = sql::query(
                     "SELECT r.experiment_id, r.revision, r.spec_sha256, r.spec_json, r.created_at_ms \
                      FROM experiment_revisions r \
                      JOIN experiments e ON e.id = r.experiment_id \
@@ -781,7 +782,7 @@ macro_rules! impl_experiments_backend {
                 limit: usize,
                 offset: usize,
             ) -> Result<Vec<ExperimentRecord>> {
-                let rows: Vec<$row_ty> = sqlx::query(
+                let rows: Vec<$row_ty> = sql::query(
                     "SELECT id, owner_user_id, name, description, layer, state, revision, \
                      spec_sha256, spec_json, safety_fenced, fenced_capability_json, winner_arm, \
                      halt_reason, created_at_ms, started_at_ms, updated_at_ms, concluded_at_ms \
@@ -805,7 +806,7 @@ macro_rules! impl_experiments_backend {
             pub(super) async fn list_running_experiments_all_owners(
                 &self,
             ) -> Result<Vec<ExperimentRecord>> {
-                let rows: Vec<$row_ty> = sqlx::query(
+                let rows: Vec<$row_ty> = sql::query(
                     "SELECT id, owner_user_id, name, description, layer, state, revision, \
                      spec_sha256, spec_json, safety_fenced, fenced_capability_json, winner_arm, \
                      halt_reason, created_at_ms, started_at_ms, updated_at_ms, concluded_at_ms \
@@ -824,7 +825,7 @@ macro_rules! impl_experiments_backend {
                 experiment_id: &str,
                 limit: usize,
             ) -> Result<Vec<ExperimentAuditRecord>> {
-                let rows: Vec<$row_ty> = sqlx::query(
+                let rows: Vec<$row_ty> = sql::query(
                     "SELECT a.id, a.experiment_id, a.actor_kind, a.actor_session_id, \
                      a.origin_principal_json, a.operation_id, a.before_revision, a.after_revision, \
                      a.action, a.change_summary_json, a.reason, a.ts_ms \
@@ -854,8 +855,8 @@ macro_rules! impl_experiments_backend {
                 reason: &str,
             ) -> Result<ExperimentRecord> {
                 let ts = now_ms();
-                let mut tx = self.pool.begin_with($begin).await?;
-                let row: Option<$row_ty> = sqlx::query(
+                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let row: Option<$row_ty> = sql::query(
                     "SELECT id, owner_user_id, name, description, layer, state, revision, \
                      spec_sha256, spec_json, safety_fenced, fenced_capability_json, winner_arm, \
                      halt_reason, created_at_ms, started_at_ms, updated_at_ms, concluded_at_ms \
@@ -877,7 +878,7 @@ macro_rules! impl_experiments_backend {
                     "experiment_not_running"
                 );
                 let next_rev = exp.revision + 1;
-                sqlx::query(
+                sql::query(
                     "UPDATE experiments \
                      SET state = 'paused', halt_reason = $1, revision = $2, updated_at_ms = $3 \
                      WHERE id = $4 AND revision = $5",
@@ -906,7 +907,7 @@ macro_rules! impl_experiments_backend {
                 )
                 .await?;
 
-                let out: $row_ty = sqlx::query(
+                let out: $row_ty = sql::query(
                     "SELECT id, owner_user_id, name, description, layer, state, revision, \
                      spec_sha256, spec_json, safety_fenced, fenced_capability_json, winner_arm, \
                      halt_reason, created_at_ms, started_at_ms, updated_at_ms, concluded_at_ms \
@@ -915,7 +916,7 @@ macro_rules! impl_experiments_backend {
                 .bind(experiment_id)
                 .fetch_one(&mut *tx)
                 .await?;
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 $dec_exp(&out)
             }
 
@@ -934,8 +935,8 @@ macro_rules! impl_experiments_backend {
             ) -> Result<ExperimentRecord> {
                 let ts = now_ms();
                 let fenced_json = fenced_capability.to_string();
-                let mut tx = self.pool.begin_with($begin).await?;
-                let row: Option<$row_ty> = sqlx::query(
+                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let row: Option<$row_ty> = sql::query(
                     "SELECT id, owner_user_id, name, description, layer, state, revision, \
                      spec_sha256, spec_json, safety_fenced, fenced_capability_json, winner_arm, \
                      halt_reason, created_at_ms, started_at_ms, updated_at_ms, concluded_at_ms \
@@ -950,7 +951,7 @@ macro_rules! impl_experiments_backend {
                     .transpose()?
                     .ok_or_else(|| anyhow::anyhow!("not_found"))?;
                 let next_rev = exp.revision + 1;
-                sqlx::query(
+                sql::query(
                     "UPDATE experiments \
                      SET state = 'halted_safety', safety_fenced = 1, \
                          fenced_capability_json = $1, halt_reason = $2, \
@@ -965,7 +966,7 @@ macro_rules! impl_experiments_backend {
                 .execute(&mut *tx)
                 .await?;
 
-                sqlx::query(
+                sql::query(
                     "UPDATE session_experiment_assignments \
                      SET exposure_state = 'fenced' \
                      WHERE experiment_id = $1 AND arm_id IS NOT NULL",
@@ -990,7 +991,7 @@ macro_rules! impl_experiments_backend {
                 )
                 .await?;
 
-                let out: $row_ty = sqlx::query(
+                let out: $row_ty = sql::query(
                     "SELECT id, owner_user_id, name, description, layer, state, revision, \
                      spec_sha256, spec_json, safety_fenced, fenced_capability_json, winner_arm, \
                      halt_reason, created_at_ms, started_at_ms, updated_at_ms, concluded_at_ms \
@@ -999,7 +1000,7 @@ macro_rules! impl_experiments_backend {
                 .bind(experiment_id)
                 .fetch_one(&mut *tx)
                 .await?;
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 $dec_exp(&out)
             }
 
@@ -1007,7 +1008,7 @@ macro_rules! impl_experiments_backend {
                 &self,
                 session_id: &str,
             ) -> Result<Vec<SessionExperimentAssignmentRecord>> {
-                let rows: Vec<$row_ty> = sqlx::query(
+                let rows: Vec<$row_ty> = sql::query(
                     "SELECT session_id, session_created_at_ms, experiment_id, experiment_revision, \
                      layer, arm_id, assignment_prob_bps, assignment_source, exposure_state, \
                      ineligible_reason, resolved_target_json, assigned_at_ms \
@@ -1030,7 +1031,7 @@ macro_rules! impl_experiments_backend {
                 limit: usize,
                 offset: usize,
             ) -> Result<Vec<SessionExperimentAssignmentRecord>> {
-                let rows: Vec<$row_ty> = sqlx::query(
+                let rows: Vec<$row_ty> = sql::query(
                     "SELECT a.session_id, a.session_created_at_ms, a.experiment_id, \
                      a.experiment_revision, a.layer, a.arm_id, a.assignment_prob_bps, \
                      a.assignment_source, a.exposure_state, a.ineligible_reason, \
@@ -1061,7 +1062,7 @@ macro_rules! impl_experiments_backend {
                 experiment_id: &str,
                 next_state: ExposureState,
             ) -> Result<bool> {
-                let res = sqlx::query(
+                let res = sql::query(
                     "UPDATE session_experiment_assignments \
                      SET exposure_state = $1 \
                      WHERE session_id = $2 AND session_created_at_ms = $3 AND experiment_id = $4 \
@@ -1083,7 +1084,7 @@ macro_rules! impl_experiments_backend {
                 session_id: &str,
                 layer: ExperimentLayer,
             ) -> Result<Vec<(String, Option<String>)>> {
-                let rows: Vec<$row_ty> = sqlx::query(
+                let rows: Vec<$row_ty> = sql::query(
                     "SELECT e.id, e.fenced_capability_json \
                      FROM session_experiment_assignments a \
                      JOIN experiments e ON e.id = a.experiment_id \
@@ -1112,7 +1113,7 @@ macro_rules! impl_experiments_backend {
                 layer: ExperimentLayer,
             ) -> Result<bool> {
                 for sid in lineage_session_ids {
-                    let count: i64 = sqlx::query_scalar(
+                    let count: i64 = sql::query_scalar(
                         "SELECT COUNT(*) FROM session_experiment_assignments \
                          WHERE session_id = $1 AND layer = $2 AND arm_id IS NOT NULL",
                     )
@@ -1136,11 +1137,11 @@ macro_rules! impl_experiments_backend {
                 if facts.is_empty() {
                     return Ok(FactBatchIngestResult::default());
                 }
-                let mut tx = self.pool.begin_with($begin).await?;
+                let mut tx = sql::begin_with(&self.pool, $begin).await?;
                 let mut out = FactBatchIngestResult::default();
                 for raw in facts {
                     let fact = raw.clone().sanitized();
-                    let res = sqlx::query(
+                    let res = sql::query(
                         "INSERT INTO experiment_mcp_call_facts \
                          (session_id, session_created_at_ms, producer_kind, event_id, subagent_id, \
                           occurred_at_ms, ingested_at_ms, provider, model_bucket, server, tool_name, \
@@ -1183,7 +1184,7 @@ macro_rules! impl_experiments_backend {
                         out.duplicates_ignored += 1;
                     }
                 }
-                tx.commit().await?;
+                sql::commit(tx).await?;
                 Ok(out)
             }
 
@@ -1192,7 +1193,7 @@ macro_rules! impl_experiments_backend {
                 retention_days: i64,
             ) -> Result<u64> {
                 let cutoff = now_ms() - retention_days.max(1) * 86_400_000;
-                let res = sqlx::query(
+                let res = sql::query(
                     "DELETE FROM experiment_mcp_call_facts WHERE occurred_at_ms < $1",
                 )
                 .bind(cutoff)
@@ -1205,7 +1206,7 @@ macro_rules! impl_experiments_backend {
                 &self,
                 snap: &ExperimentDecisionSnapshotRecord,
             ) -> Result<()> {
-                sqlx::query(
+                sql::query(
                     "INSERT INTO experiment_decision_snapshots \
                      (snapshot_id, experiment_id, owner_user_hash, experiment_revision, \
                       analysis_version, cutoff_ms, cohort_counts_json, missingness_json, \
@@ -1236,7 +1237,7 @@ macro_rules! impl_experiments_backend {
                 experiment_id: &str,
             ) -> Result<Vec<ExperimentDecisionSnapshotRecord>> {
                 let owner_hash = salted_owner_hash(owner_user_id, experiment_id);
-                let rows: Vec<$row_ty> = sqlx::query(
+                let rows: Vec<$row_ty> = sql::query(
                     "SELECT snapshot_id, experiment_id, owner_user_hash, experiment_revision, \
                      analysis_version, cutoff_ms, cohort_counts_json, missingness_json, \
                      srm_json, stats_json, verdict, reasons_json, created_at_ms \
@@ -1262,7 +1263,7 @@ macro_rules! impl_experiments_backend {
                 cutoff_ms: i64,
                 window_start_ms: i64,
             ) -> Result<CallAggState> {
-                let fact_rows: Vec<$row_ty> = sqlx::query(
+                let fact_rows: Vec<$row_ty> = sql::query(
                     "SELECT f.session_id, f.session_created_at_ms, f.subagent_id, \
                      f.occurred_at_ms, f.provider, f.model_bucket, f.server, f.tool_name, \
                      f.mode, f.inner_op, f.is_repeat_help, f.is_paginated, f.status, \
@@ -1316,7 +1317,7 @@ macro_rules! impl_experiments_backend {
                 experiment_id: &str,
                 cutoff_ms: i64,
             ) -> Result<BTreeMap<(String, i64), SessionTurnAgg>> {
-                let turn_rows: Vec<$row_ty> = sqlx::query(
+                let turn_rows: Vec<$row_ty> = sql::query(
                     "SELECT t.session_id, t.session_created_at_ms, t.provider, t.model, \
                      t.stop_reason, t.prompt_origin, t.usage_observed, t.total_tokens \
                      FROM turn_cache_facts t \
@@ -1388,7 +1389,7 @@ macro_rules! impl_experiments_backend {
                     .ok_or_else(|| anyhow::anyhow!("not_found"))?;
                 let spec = exp.parsed_spec()?;
 
-                let assign_rows: Vec<$row_ty> = sqlx::query(
+                let assign_rows: Vec<$row_ty> = sql::query(
                     "SELECT a.session_id, a.session_created_at_ms, a.experiment_id, \
                      a.experiment_revision, a.layer, a.arm_id, a.assignment_prob_bps, \
                      a.assignment_source, a.exposure_state, a.ineligible_reason, \

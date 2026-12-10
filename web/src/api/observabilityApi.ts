@@ -30,6 +30,25 @@ export type UiAnomalyLevel = (typeof UI_ANOMALY_LEVELS)[number];
 export type CoverageStatus = (typeof COVERAGE_STATUSES)[number];
 export type BudgetStatus = (typeof BUDGET_STATUSES)[number];
 
+// Additive analytical metadata. Older Controllers return the same v1 core
+// fields without the resolution, omissions and continuation metadata.
+export interface ResolvedTimeRange {
+  from_ms: number;
+  to_ms: number;
+  duration_ms: number;
+  bucket_ms: number;
+  source: "default" | "window" | "range";
+  window: string;
+  canonical: string;
+}
+
+export interface ResolvedAnalyticalQuery {
+  window: ResolvedTimeRange;
+  filters: Record<string, string[] | string | null>;
+  include_trends?: boolean;
+  limit?: number;
+}
+
 export interface OverviewQuery {
   window: ObservabilityWindow;
   surface: SurfaceFilter;
@@ -124,6 +143,9 @@ export interface UiAnomalyReport extends UiCoverage {
   to_ms: number;
   items: UiAnomaly[];
   omitted_items: number;
+  resolved_query?: ResolvedAnalyticalQuery;
+  next_cursor?: string | null;
+  next_hint?: string;
 }
 
 export interface RuntimeIncident {
@@ -203,6 +225,12 @@ export interface ObservabilityOverview {
   unobserved_page_tail: "unknown";
   slo_rows: SloRow[];
   omitted_slo_rows: number;
+  resolved_query?: ResolvedAnalyticalQuery;
+  matched_slo_rows?: number;
+  status_counts?: Record<BudgetStatus, number>;
+  response_budget_exhausted?: boolean;
+  runtime_incidents_truncated?: boolean;
+  next_hint?: string;
   anomaly_rollups: UiAnomalyRollup[];
   omitted_anomaly_rollups: number;
   ui_anomalies: UiCoverage;
@@ -389,6 +417,33 @@ function windowMatches(value: Record<string, unknown>, window: ObservabilityWind
   );
 }
 
+function optionalBoolean(value: unknown): boolean {
+  return value === undefined || typeof value === "boolean";
+}
+
+function optionalResolution(value: Record<string, unknown>): boolean {
+  const query = value.resolved_query;
+  if (query === undefined) return true;
+  if (!record(query) || !record(query.window) || !record(query.filters)) return false;
+  const range = query.window;
+  return (
+    range.window === value.window &&
+    range.from_ms === value.from_ms &&
+    range.to_ms === value.to_ms &&
+    numbers(range, ["duration_ms", "bucket_ms"]) &&
+    typeof range.canonical === "string" &&
+    oneOf(range.source, ["window", "default", "range"]) &&
+    Object.values(query.filters).every(
+      (filter) =>
+        filter === null ||
+        typeof filter === "string" ||
+        array(filter, (item) => typeof item === "string", 16),
+    ) &&
+    optionalBoolean(query.include_trends) &&
+    optionalNumber(query.limit)
+  );
+}
+
 function parseOverview(value: unknown, window: ObservabilityWindow): ObservabilityOverview {
   if (
     !record(value) ||
@@ -407,6 +462,12 @@ function parseOverview(value: unknown, window: ObservabilityWindow): Observabili
     !uiCoverage(value.ui_anomalies) ||
     !numbers(value, ["omitted_slo_rows", "omitted_anomaly_rollups"]) ||
     !optionalNumber(value.omitted_runtime_incidents) ||
+    !optionalNumber(value.matched_slo_rows) ||
+    !optionalBoolean(value.response_budget_exhausted) ||
+    !optionalBoolean(value.runtime_incidents_truncated) ||
+    (value.status_counts !== undefined &&
+      (!record(value.status_counts) || !numbers(value.status_counts, BUDGET_STATUSES))) ||
+    !optionalResolution(value) ||
     !issueList(value.issues)
   ) {
     throw new Error("Unsupported or incomplete observability overview response.");
@@ -421,7 +482,11 @@ function parseAnomalies(value: unknown, window: ObservabilityWindow): UiAnomalyR
     !windowMatches(value, window) ||
     !uiCoverage(value) ||
     !array(value.items, anomaly, UI_ANOMALY_LIMIT) ||
-    !number(value.omitted_items)
+    !number(value.omitted_items) ||
+    !optionalResolution(value) ||
+    (value.next_cursor !== undefined &&
+      value.next_cursor !== null &&
+      (typeof value.next_cursor !== "string" || value.next_cursor.length > 256))
   ) {
     throw new Error("Unsupported or incomplete UI anomaly response.");
   }

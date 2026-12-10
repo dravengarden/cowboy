@@ -1,5 +1,6 @@
 //! Durable submission receipts, not a second domain transaction manager.
 use super::{StorageBackend, Store};
+use crate::store::observed_sql as sql;
 use anyhow::Result;
 use serde_json::Value;
 pub mod peer_watches;
@@ -21,11 +22,11 @@ impl Store {
         request_hash: &str,
     ) -> Result<Admission> {
         macro_rules! admit { ($db:expr) => {{
-            let inserted = sqlx::query("INSERT INTO agent_api_operations (owner_user_id,parent_session_id,operation_id,request_hash,created_at_ms) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING")
+            let inserted = sql::query("INSERT INTO agent_api_operations (owner_user_id,parent_session_id,operation_id,request_hash,created_at_ms) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING")
                 .bind(owner).bind(parent).bind(operation).bind(request_hash)
                 .bind(chrono::Utc::now().timestamp_millis()).execute(&$db.pool).await?.rows_affected();
             if inserted == 1 { Admission::New } else {
-                let (hash, result): (String, Option<String>) = sqlx::query_as("SELECT request_hash,result FROM agent_api_operations WHERE owner_user_id=$1 AND parent_session_id=$2 AND operation_id=$3")
+                let (hash, result): (String, Option<String>) = sql::query_as("SELECT request_hash,result FROM agent_api_operations WHERE owner_user_id=$1 AND parent_session_id=$2 AND operation_id=$3")
                     .bind(owner).bind(parent).bind(operation).fetch_one(&$db.pool).await?;
                 if hash == request_hash { Admission::Existing(result.map(|s| serde_json::from_str(&s)).transpose()?) }
                 else { Admission::Conflict }
@@ -50,7 +51,7 @@ impl Store {
         let sql = "SELECT request_hash,result FROM agent_api_operations WHERE owner_user_id=$1 AND parent_session_id=$2 AND operation_id=$3";
         macro_rules! read {
             ($db:expr) => {
-                sqlx::query_as::<_, (String, Option<String>)>(sql)
+                sql::query_as::<_, (String, Option<String>)>(sql)
                     .bind(owner)
                     .bind(parent)
                     .bind(operation)
@@ -81,7 +82,7 @@ impl Store {
     ) -> Result<()> {
         let encoded = serde_json::to_string(result)?;
         macro_rules! finish { ($db:expr) => {
-            sqlx::query("UPDATE agent_api_operations SET result=$4 WHERE owner_user_id=$1 AND parent_session_id=$2 AND operation_id=$3 AND result IS NULL")
+            sql::query("UPDATE agent_api_operations SET result=$4 WHERE owner_user_id=$1 AND parent_session_id=$2 AND operation_id=$3 AND result IS NULL")
                 .bind(owner).bind(parent).bind(operation).bind(&encoded).execute(&$db.pool).await?.rows_affected()
         }; }
         let affected = match &self.backend {
@@ -100,7 +101,7 @@ impl Store {
         operation: &str,
     ) -> Result<Option<Option<Value>>> {
         macro_rules! read { ($db:expr) => {
-            sqlx::query_scalar::<_, Option<String>>("SELECT result FROM agent_api_operations WHERE owner_user_id=$1 AND parent_session_id=$2 AND operation_id=$3")
+            sql::query_scalar::<_, Option<String>>("SELECT result FROM agent_api_operations WHERE owner_user_id=$1 AND parent_session_id=$2 AND operation_id=$3")
                 .bind(owner).bind(parent).bind(operation).fetch_optional(&$db.pool).await?
         }; }
         let result = match &self.backend {

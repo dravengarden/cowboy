@@ -2,6 +2,7 @@
 //! transcript projection live with the Agent API writer; this module only
 //! stores, compares revisions and tombstones.
 use super::{StorageBackend, Store};
+use crate::store::observed_sql as sql;
 
 pub mod clears;
 pub mod interactions;
@@ -107,7 +108,7 @@ pub(super) const COLUMNS: &str =
 /// is `cleared`), `None` to go on.
 macro_rules! lock_admitted {
     ($tx:expr, $lock:expr, $session:expr, $admitted:expr) => {{
-        if sqlx::query($lock)
+        if sql::query($lock)
             .bind($session)
             .fetch_optional(&mut *$tx)
             .await?
@@ -116,7 +117,7 @@ macro_rules! lock_admitted {
             Some(Err(anyhow::anyhow!("session {} does not exist", $session)))
         } else {
             let (generation,): (i64,) =
-                sqlx::query_as($crate::store::session_widgets::clears::LOCK_GENERATION)
+                sql::query_as($crate::store::session_widgets::clears::LOCK_GENERATION)
                     .bind($session)
                     .fetch_one(&mut *$tx)
                     .await?;
@@ -138,7 +139,7 @@ impl Store {
         );
         macro_rules! read {
             ($db:expr) => {
-                sqlx::query_as::<_, Row>(&sql)
+                sql::query_as::<_, Row>(&sql)
                     .bind(session_id)
                     .bind(widget_id)
                     .fetch_optional(&$db.pool)
@@ -165,7 +166,7 @@ impl Store {
         );
         macro_rules! read {
             ($db:expr) => {
-                sqlx::query_as::<_, Row>(&sql)
+                sql::query_as::<_, Row>(&sql)
                     .bind(session_id)
                     .bind(after)
                     .bind(include_closed)
@@ -202,26 +203,26 @@ impl Store {
             "SELECT {COLUMNS} FROM session_widgets WHERE session_id = $1 AND widget_id = $2"
         );
         macro_rules! publish { ($db:expr, $begin:expr, $lock:expr) => {{
-            let mut tx = $db.pool.begin().await?;
-            sqlx::query($begin).execute(&mut *tx).await?;
+            let mut tx = sql::begin(&$db.pool).await?;
+            sql::query($begin).execute(&mut *tx).await?;
             if let Some(refused) = lock_admitted!(tx, $lock, session_id, admitted) {
-                tx.rollback().await?;
+                sql::rollback(tx).await?;
                 return refused.map(|()| PublishOutcome::Cleared);
             }
-            if let Some(row) = sqlx::query_as::<_, Row>(&select).bind(session_id).bind(widget_id).fetch_optional(&mut *tx).await? {
-                tx.rollback().await?;
+            if let Some(row) = sql::query_as::<_, Row>(&select).bind(session_id).bind(widget_id).fetch_optional(&mut *tx).await? {
+                sql::rollback(tx).await?;
                 return Ok(PublishOutcome::Exists(widget(row)?));
             }
-            let (total, open): (i64, i64) = sqlx::query_as(
+            let (total, open): (i64, i64) = sql::query_as(
                 "SELECT COUNT(*), COALESCE(SUM(CASE WHEN closed = FALSE AND cleared = FALSE THEN 1 ELSE 0 END), 0)                  FROM session_widgets WHERE session_id = $1",
             )
             .bind(session_id).fetch_one(&mut *tx).await?;
             if total >= WIDGETS_PER_SESSION || open >= OPEN_WIDGETS_PER_SESSION {
-                tx.rollback().await?;
+                sql::rollback(tx).await?;
                 return Ok(PublishOutcome::Limit);
             }
             let handle = format!("w{}", total + 1);
-            sqlx::query(
+            sql::query(
                 "INSERT INTO session_widgets (session_id, widget_id, handle, revision, state_version, closed, cleared, document, created_at_ms, updated_at_ms)                  VALUES ($1, $2, $3, 1, 1, FALSE, FALSE, $4, $5, $5)",
             )
             .bind(session_id).bind(widget_id).bind(&handle).bind(&encoded).bind(now_ms)
@@ -230,10 +231,10 @@ impl Store {
                 && let Err(error) = install()
             {
                 tracing::warn!(%session_id, %error, "widget artifacts not stored");
-                tx.rollback().await?;
+                sql::rollback(tx).await?;
                 return Ok(PublishOutcome::Unstored);
             }
-            tx.commit().await?;
+            sql::commit(tx).await?;
             handle
         }}; }
         let handle = match &self.backend {
@@ -298,13 +299,13 @@ impl Store {
         };
         let encoded = serde_json::to_string(&document)?;
         macro_rules! update { ($db:expr, $begin:expr, $lock:expr) => {{
-            let mut tx = $db.pool.begin().await?;
-            sqlx::query($begin).execute(&mut *tx).await?;
+            let mut tx = sql::begin(&$db.pool).await?;
+            sql::query($begin).execute(&mut *tx).await?;
             if let Some(refused) = lock_admitted!(tx, $lock, session_id, admitted) {
-                tx.rollback().await?;
+                sql::rollback(tx).await?;
                 return refused.map(|()| UpdateOutcome::Cleared);
             }
-            let affected = sqlx::query(
+            let affected = sql::query(
                 "UPDATE session_widgets SET document = $1, revision = $2, state_version = state_version + 1, closed = $3, updated_at_ms = $4                  WHERE session_id = $5 AND widget_id = $6 AND revision = $7 AND closed = FALSE AND cleared = FALSE",
             )
             .bind(&encoded).bind(revision).bind(closed).bind(now_ms)
@@ -315,10 +316,10 @@ impl Store {
                 && let Err(error) = install()
             {
                 tracing::warn!(%session_id, %error, "widget artifacts not stored");
-                tx.rollback().await?;
+                sql::rollback(tx).await?;
                 return Ok(UpdateOutcome::Unstored);
             }
-            tx.commit().await?;
+            sql::commit(tx).await?;
             affected
         }}; }
         let affected = match &self.backend {
@@ -374,17 +375,17 @@ pub(super) async fn clear_transcript_projections_pg(
     use anyhow::Context as _;
     // First, so a publish holding the generation row commits before the
     // tombstone below reads the widgets.
-    sqlx::query(clears::BUMP_GENERATION)
+    sql::query(clears::BUMP_GENERATION)
         .bind(session_id)
         .execute(&mut **tx)
         .await
         .with_context(|| format!("advance widget generation for {session_id}"))?;
-    sqlx::query("DELETE FROM transcript_anchors WHERE session_id = $1")
+    sql::query("DELETE FROM transcript_anchors WHERE session_id = $1")
         .bind(session_id)
         .execute(&mut **tx)
         .await
         .with_context(|| format!("DELETE transcript anchors for {session_id}"))?;
-    sqlx::query(
+    sql::query(
         "INSERT INTO transcript_anchors(session_id, anchor_key, seq, created_at_ms) VALUES ($1, $2, 0, $3)",
     )
     .bind(session_id)
@@ -393,7 +394,7 @@ pub(super) async fn clear_transcript_projections_pg(
     .execute(&mut **tx)
     .await
     .with_context(|| format!("INSERT anchor sentinel for {session_id}"))?;
-    sqlx::query("UPDATE session_widgets SET cleared = TRUE WHERE session_id = $1")
+    sql::query("UPDATE session_widgets SET cleared = TRUE WHERE session_id = $1")
         .bind(session_id)
         .execute(&mut **tx)
         .await
@@ -406,17 +407,17 @@ pub(super) async fn clear_transcript_projections_sqlite(
     session_id: &str,
 ) -> Result<()> {
     use anyhow::Context as _;
-    sqlx::query(clears::BUMP_GENERATION)
+    sql::query(clears::BUMP_GENERATION)
         .bind(session_id)
         .execute(&mut **tx)
         .await
         .with_context(|| format!("advance SQLite widget generation for {session_id}"))?;
-    sqlx::query("DELETE FROM transcript_anchors WHERE session_id = ?1")
+    sql::query("DELETE FROM transcript_anchors WHERE session_id = ?1")
         .bind(session_id)
         .execute(&mut **tx)
         .await
         .with_context(|| format!("DELETE SQLite transcript anchors for {session_id}"))?;
-    sqlx::query(
+    sql::query(
         "INSERT INTO transcript_anchors(session_id, anchor_key, seq, created_at_ms) VALUES (?1, ?2, 0, ?3)",
     )
     .bind(session_id)
@@ -425,7 +426,7 @@ pub(super) async fn clear_transcript_projections_sqlite(
     .execute(&mut **tx)
     .await
     .with_context(|| format!("INSERT SQLite anchor sentinel for {session_id}"))?;
-    sqlx::query("UPDATE session_widgets SET cleared = TRUE WHERE session_id = ?1")
+    sql::query("UPDATE session_widgets SET cleared = TRUE WHERE session_id = ?1")
         .bind(session_id)
         .execute(&mut **tx)
         .await
@@ -441,7 +442,7 @@ pub(super) async fn clear_transcript_projections_sqlite(
 macro_rules! collect_live_widget_references {
     ($pool:expr, $referenced:expr) => {{
         use futures::TryStreamExt as _;
-        let mut rows = sqlx::query_as::<_, (String,)>(
+        let mut rows = sql::query_as::<_, (String,)>(
             "SELECT document FROM session_widgets WHERE cleared = FALSE",
         )
         .fetch($pool);

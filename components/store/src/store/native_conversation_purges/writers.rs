@@ -7,6 +7,7 @@
 //!   `upsert_subagent_events`, `upsert_event_batch`, `put_setting` for `session_fork:*`)
 //! - Explicit rearming of `'deferred'` purge rows when references are released.
 
+use crate::store::observed_sql as sql;
 use anyhow::{Context as _, Result};
 use sqlx::{Postgres, Sqlite, Transaction};
 use std::collections::{BTreeMap, BTreeSet};
@@ -21,7 +22,7 @@ use crate::model::settings_keys::SESSION_FORK_PREFIX;
 use crate::transcript_anchors::{SUBAGENT_PREFIX, SUBAGENT_UPDATE};
 
 async fn lock_uuid_pg(tx: &mut Transaction<'_, Postgres>, uuid: &str) -> Result<()> {
-    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+    sql::query("SELECT pg_advisory_xact_lock($1)")
         .bind(uuid_advisory_lock_key(uuid))
         .execute(&mut **tx)
         .await
@@ -37,7 +38,7 @@ async fn ensure_not_purging_pg(
     native_id: &str,
 ) -> Result<()> {
     lock_uuid_pg(tx, native_id).await?;
-    let active: bool = sqlx::query_scalar(
+    let active: bool = sql::query_scalar(
         "SELECT EXISTS ( \
            SELECT 1 FROM native_conversation_purges \
            WHERE machine_id = $1 AND provider_id = $2 AND account_id = $3 \
@@ -66,7 +67,7 @@ async fn ensure_not_purging_sqlite(
     account_id: &str,
     native_id: &str,
 ) -> Result<()> {
-    let active: i64 = sqlx::query_scalar(
+    let active: i64 = sql::query_scalar(
         "SELECT EXISTS ( \
            SELECT 1 FROM native_conversation_purges \
            WHERE machine_id = ?1 AND provider_id = ?2 AND account_id = ?3 \
@@ -104,7 +105,7 @@ async fn enqueue_one_and_rearm_pg(
         source_session_id,
         native_id,
     );
-    sqlx::query(
+    sql::query(
         "INSERT INTO native_conversation_purges \
          (operation_id, machine_id, provider_id, account_id, source_session_id, \
           native_conversation_id, state, attempts, next_attempt_at_ms, created_at_ms, updated_at_ms) \
@@ -143,7 +144,7 @@ async fn enqueue_one_and_rearm_sqlite(
         source_session_id,
         native_id,
     );
-    sqlx::query(
+    sql::query(
         "INSERT INTO native_conversation_purges \
          (operation_id, machine_id, provider_id, account_id, source_session_id, \
           native_conversation_id, state, attempts, next_attempt_at_ms, created_at_ms, updated_at_ms) \
@@ -174,7 +175,7 @@ pub(in crate::store) async fn rearm_deferred_pg(
     native_id: &str,
     now_ms: i64,
 ) -> Result<()> {
-    sqlx::query(
+    sql::query(
         "UPDATE native_conversation_purges \
          SET state = 'pending', next_attempt_at_ms = $5, updated_at_ms = $5 \
          WHERE machine_id = $1 AND provider_id = $2 AND account_id = $3 \
@@ -199,7 +200,7 @@ pub(in crate::store) async fn rearm_deferred_sqlite(
     native_id: &str,
     now_ms: i64,
 ) -> Result<()> {
-    sqlx::query(
+    sql::query(
         "UPDATE native_conversation_purges \
          SET state = 'pending', next_attempt_at_ms = ?5, updated_at_ms = ?5 \
          WHERE machine_id = ?1 AND provider_id = ?2 AND account_id = ?3 \
@@ -220,7 +221,7 @@ pub(in crate::store) async fn collect_purging_session_scope_pg(
     tx: &mut Transaction<'_, Postgres>,
     session_id: &str,
 ) -> Result<Option<PurgedSessionNativeScope>> {
-    let row: Option<(String, String, String, Option<String>)> = sqlx::query_as(
+    let row: Option<(String, String, String, Option<String>)> = sql::query_as(
         "SELECT machine_id, provider, provider_account_id, agent_session_id \
          FROM sessions WHERE id = $1",
     )
@@ -234,7 +235,7 @@ pub(in crate::store) async fn collect_purging_session_scope_pg(
     if !supports_native_conversation_purge(&provider_id, &account_id) {
         return Ok(None);
     }
-    let tracked_roots: Vec<String> = sqlx::query_scalar(
+    let tracked_roots: Vec<String> = sql::query_scalar(
         "SELECT native_conversation_id FROM session_native_conversations WHERE session_id = $1",
     )
     .bind(session_id)
@@ -242,12 +243,12 @@ pub(in crate::store) async fn collect_purging_session_scope_pg(
     .await
     .context("read PG session_native_conversations for purge")?;
     let subagents: Vec<String> =
-        sqlx::query_scalar("SELECT DISTINCT child_id FROM subagent_events WHERE session_id = $1")
+        sql::query_scalar("SELECT DISTINCT child_id FROM subagent_events WHERE session_id = $1")
             .bind(session_id)
             .fetch_all(&mut **tx)
             .await
             .context("read PG subagent_events for purge")?;
-    let anchors: Vec<String> = sqlx::query_scalar(
+    let anchors: Vec<String> = sql::query_scalar(
         "SELECT DISTINCT anchor_key FROM transcript_anchors \
          WHERE session_id = $1 AND anchor_key LIKE 'subagent:%'",
     )
@@ -255,7 +256,7 @@ pub(in crate::store) async fn collect_purging_session_scope_pg(
     .fetch_all(&mut **tx)
     .await
     .context("read PG transcript_anchors for purge")?;
-    let event_children: Vec<String> = sqlx::query_scalar(
+    let event_children: Vec<String> = sql::query_scalar(
         "SELECT DISTINCT payload->'update'->>'sessionId' FROM events \
          WHERE session_id = $1 \
            AND payload->'update'->>'sessionUpdate' = $2 \
@@ -286,7 +287,7 @@ pub(in crate::store) async fn collect_purging_session_scope_sqlite(
     tx: &mut Transaction<'_, Sqlite>,
     session_id: &str,
 ) -> Result<Option<PurgedSessionNativeScope>> {
-    let row: Option<(String, String, String, Option<String>)> = sqlx::query_as(
+    let row: Option<(String, String, String, Option<String>)> = sql::query_as(
         "SELECT machine_id, provider, provider_account_id, agent_session_id \
          FROM sessions WHERE id = ?1",
     )
@@ -300,7 +301,7 @@ pub(in crate::store) async fn collect_purging_session_scope_sqlite(
     if !supports_native_conversation_purge(&provider_id, &account_id) {
         return Ok(None);
     }
-    let tracked_roots: Vec<String> = sqlx::query_scalar(
+    let tracked_roots: Vec<String> = sql::query_scalar(
         "SELECT native_conversation_id FROM session_native_conversations WHERE session_id = ?1",
     )
     .bind(session_id)
@@ -308,12 +309,12 @@ pub(in crate::store) async fn collect_purging_session_scope_sqlite(
     .await
     .context("read SQLite session_native_conversations for purge")?;
     let subagents: Vec<String> =
-        sqlx::query_scalar("SELECT DISTINCT child_id FROM subagent_events WHERE session_id = ?1")
+        sql::query_scalar("SELECT DISTINCT child_id FROM subagent_events WHERE session_id = ?1")
             .bind(session_id)
             .fetch_all(&mut **tx)
             .await
             .context("read SQLite subagent_events for purge")?;
-    let anchors: Vec<String> = sqlx::query_scalar(
+    let anchors: Vec<String> = sql::query_scalar(
         "SELECT DISTINCT anchor_key FROM transcript_anchors \
          WHERE session_id = ?1 AND anchor_key LIKE 'subagent:%'",
     )
@@ -321,7 +322,7 @@ pub(in crate::store) async fn collect_purging_session_scope_sqlite(
     .fetch_all(&mut **tx)
     .await
     .context("read SQLite transcript_anchors for purge")?;
-    let event_children: Vec<String> = sqlx::query_scalar(
+    let event_children: Vec<String> = sql::query_scalar(
         "SELECT DISTINCT json_extract(payload, '$.update.sessionId') FROM events \
          WHERE session_id = ?1 \
            AND json_type(payload, '$.update.sessionUpdate') = 'text' \
@@ -395,7 +396,7 @@ pub(in crate::store) async fn track_agent_session_id_change_pg(
     new_agent_session_id: Option<&str>,
     now_ms: i64,
 ) -> Result<()> {
-    let row: Option<(String, String, String, Option<String>)> = sqlx::query_as(
+    let row: Option<(String, String, String, Option<String>)> = sql::query_as(
         "SELECT machine_id, provider, provider_account_id, agent_session_id \
          FROM sessions WHERE id = $1 FOR UPDATE",
     )
@@ -413,7 +414,7 @@ pub(in crate::store) async fn track_agent_session_id_change_pg(
     let old_uuid = old_agent_session_id.as_deref().and_then(canonical_uuid);
     if let Some(new_id) = &new_uuid {
         ensure_not_purging_pg(tx, &machine_id, &provider_id, &account_id, new_id).await?;
-        sqlx::query(
+        sql::query(
             "INSERT INTO session_native_conversations(session_id, native_conversation_id, created_at_ms, released_at_ms) \
              VALUES ($1, $2, $3, NULL) \
              ON CONFLICT (session_id, native_conversation_id) DO UPDATE SET released_at_ms = NULL",
@@ -428,7 +429,7 @@ pub(in crate::store) async fn track_agent_session_id_change_pg(
     if let Some(old_id) = &old_uuid
         && new_uuid.as_deref() != Some(old_id.as_str())
     {
-        sqlx::query(
+        sql::query(
             "INSERT INTO session_native_conversations(session_id, native_conversation_id, created_at_ms, released_at_ms) \
              VALUES ($1, $2, $3, $3) \
              ON CONFLICT (session_id, native_conversation_id) DO UPDATE SET released_at_ms = $3",
@@ -459,7 +460,7 @@ pub(in crate::store) async fn track_agent_session_id_change_sqlite(
     new_agent_session_id: Option<&str>,
     now_ms: i64,
 ) -> Result<()> {
-    let row: Option<(String, String, String, Option<String>)> = sqlx::query_as(
+    let row: Option<(String, String, String, Option<String>)> = sql::query_as(
         "SELECT machine_id, provider, provider_account_id, agent_session_id \
          FROM sessions WHERE id = ?1",
     )
@@ -477,7 +478,7 @@ pub(in crate::store) async fn track_agent_session_id_change_sqlite(
     let old_uuid = old_agent_session_id.as_deref().and_then(canonical_uuid);
     if let Some(new_id) = &new_uuid {
         ensure_not_purging_sqlite(tx, &machine_id, &provider_id, &account_id, new_id).await?;
-        sqlx::query(
+        sql::query(
             "INSERT INTO session_native_conversations(session_id, native_conversation_id, created_at_ms, released_at_ms) \
              VALUES (?1, ?2, ?3, NULL) \
              ON CONFLICT (session_id, native_conversation_id) DO UPDATE SET released_at_ms = NULL",
@@ -492,7 +493,7 @@ pub(in crate::store) async fn track_agent_session_id_change_sqlite(
     if let Some(old_id) = &old_uuid
         && new_uuid.as_deref() != Some(old_id.as_str())
     {
-        sqlx::query(
+        sql::query(
             "INSERT INTO session_native_conversations(session_id, native_conversation_id, created_at_ms, released_at_ms) \
              VALUES (?1, ?2, ?3, ?3) \
              ON CONFLICT (session_id, native_conversation_id) DO UPDATE SET released_at_ms = ?3",
@@ -530,7 +531,7 @@ pub(in crate::store) async fn enqueue_released_on_clear_pg(
     let Some(scope) = collect_purging_session_scope_pg(tx, session_id).await? else {
         return Ok(());
     };
-    let current_root: Option<String> = sqlx::query_scalar::<_, Option<String>>(
+    let current_root: Option<String> = sql::query_scalar::<_, Option<String>>(
         "SELECT agent_session_id FROM sessions WHERE id = $1",
     )
     .bind(session_id)
@@ -540,7 +541,7 @@ pub(in crate::store) async fn enqueue_released_on_clear_pg(
     .and_then(|value| canonical_uuid(&value));
     let mut released = BTreeSet::new();
     if clearing_root && let Some(root) = &current_root {
-        sqlx::query(
+        sql::query(
             "INSERT INTO session_native_conversations(session_id, native_conversation_id, created_at_ms, released_at_ms) \
              VALUES ($1, $2, $3, $3) \
              ON CONFLICT (session_id, native_conversation_id) DO UPDATE SET released_at_ms = $3",
@@ -588,7 +589,7 @@ pub(in crate::store) async fn enqueue_released_on_clear_sqlite(
     let Some(scope) = collect_purging_session_scope_sqlite(tx, session_id).await? else {
         return Ok(());
     };
-    let current_root: Option<String> = sqlx::query_scalar::<_, Option<String>>(
+    let current_root: Option<String> = sql::query_scalar::<_, Option<String>>(
         "SELECT agent_session_id FROM sessions WHERE id = ?1",
     )
     .bind(session_id)
@@ -598,7 +599,7 @@ pub(in crate::store) async fn enqueue_released_on_clear_sqlite(
     .and_then(|value| canonical_uuid(&value));
     let mut released = BTreeSet::new();
     if clearing_root && let Some(root) = &current_root {
-        sqlx::query(
+        sql::query(
             "INSERT INTO session_native_conversations(session_id, native_conversation_id, created_at_ms, released_at_ms) \
              VALUES (?1, ?2, ?3, ?3) \
              ON CONFLICT (session_id, native_conversation_id) DO UPDATE SET released_at_ms = ?3",
@@ -681,7 +682,7 @@ pub(in crate::store) async fn guard_session_child_uuids_pg(
     }
     let mut checks: BTreeMap<String, Vec<(String, String, String)>> = BTreeMap::new();
     for (session_id, uuids) in by_session {
-        let row: Option<(String, String, String)> = sqlx::query_as(
+        let row: Option<(String, String, String)> = sql::query_as(
             "SELECT machine_id, provider, provider_account_id FROM sessions WHERE id = $1",
         )
         .bind(session_id)
@@ -718,7 +719,7 @@ pub(in crate::store) async fn guard_session_child_uuids_sqlite(
         return Ok(());
     }
     for (session_id, uuids) in by_session {
-        let row: Option<(String, String, String)> = sqlx::query_as(
+        let row: Option<(String, String, String)> = sql::query_as(
             "SELECT machine_id, provider, provider_account_id FROM sessions WHERE id = ?1",
         )
         .bind(session_id)
@@ -752,7 +753,7 @@ async fn guard_active_fork_setting_pg(
     let scopes = resolve_fork_scopes_pg(tx, key, value).await?;
     lock_uuid_pg(tx, &uuid).await?;
     if scopes.is_empty() {
-        let active: bool = sqlx::query_scalar(
+        let active: bool = sql::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM native_conversation_purges \
              WHERE native_conversation_id = $1 AND state = 'purging')",
         )
@@ -786,7 +787,7 @@ async fn rearm_fork_setting_value_pg(
     };
     let scopes = resolve_fork_scopes_pg(tx, key, value).await?;
     if scopes.is_empty() {
-        sqlx::query(
+        sql::query(
             "UPDATE native_conversation_purges \
              SET state = 'pending', next_attempt_at_ms = $2, updated_at_ms = $2 \
              WHERE native_conversation_id = $1 AND state = 'deferred'",
@@ -841,7 +842,7 @@ async fn guard_active_fork_setting_sqlite(
     };
     let scopes = resolve_fork_scopes_sqlite(tx, key, value).await?;
     if scopes.is_empty() {
-        let active: i64 = sqlx::query_scalar(
+        let active: i64 = sql::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM native_conversation_purges \
              WHERE native_conversation_id = ?1 AND state = 'purging')",
         )
@@ -876,7 +877,7 @@ async fn rearm_fork_setting_value_sqlite(
     };
     let scopes = resolve_fork_scopes_sqlite(tx, key, value).await?;
     if scopes.is_empty() {
-        sqlx::query(
+        sql::query(
             "UPDATE native_conversation_purges \
              SET state = 'pending', next_attempt_at_ms = ?2, updated_at_ms = ?2 \
              WHERE native_conversation_id = ?1 AND state = 'deferred'",
@@ -923,7 +924,7 @@ pub(in crate::store) async fn rearm_on_delete_subagent_events_pg(
     session_id: &str,
     now_ms: i64,
 ) -> Result<()> {
-    let row: Option<(String, String, String)> = sqlx::query_as(
+    let row: Option<(String, String, String)> = sql::query_as(
         "SELECT machine_id, provider, provider_account_id FROM sessions WHERE id = $1",
     )
     .bind(session_id)
@@ -936,7 +937,7 @@ pub(in crate::store) async fn rearm_on_delete_subagent_events_pg(
         return Ok(());
     }
     let children: Vec<String> =
-        sqlx::query_scalar("SELECT DISTINCT child_id FROM subagent_events WHERE session_id = $1")
+        sql::query_scalar("SELECT DISTINCT child_id FROM subagent_events WHERE session_id = $1")
             .bind(session_id)
             .fetch_all(&mut **tx)
             .await?;
@@ -953,7 +954,7 @@ pub(in crate::store) async fn rearm_on_delete_subagent_events_sqlite(
     session_id: &str,
     now_ms: i64,
 ) -> Result<()> {
-    let row: Option<(String, String, String)> = sqlx::query_as(
+    let row: Option<(String, String, String)> = sql::query_as(
         "SELECT machine_id, provider, provider_account_id FROM sessions WHERE id = ?1",
     )
     .bind(session_id)
@@ -966,7 +967,7 @@ pub(in crate::store) async fn rearm_on_delete_subagent_events_sqlite(
         return Ok(());
     }
     let children: Vec<String> =
-        sqlx::query_scalar("SELECT DISTINCT child_id FROM subagent_events WHERE session_id = ?1")
+        sql::query_scalar("SELECT DISTINCT child_id FROM subagent_events WHERE session_id = ?1")
             .bind(session_id)
             .fetch_all(&mut **tx)
             .await?;
@@ -985,15 +986,15 @@ pub(in crate::store) async fn put_fork_setting_pg(
     value: &serde_json::Value,
     now_ms: i64,
 ) -> Result<()> {
-    let mut tx = pool.begin().await?;
+    let mut tx = sql::begin(pool).await?;
     let previous: Option<serde_json::Value> =
-        sqlx::query_scalar("SELECT value FROM settings WHERE key = $1 FOR UPDATE")
+        sql::query_scalar("SELECT value FROM settings WHERE key = $1 FOR UPDATE")
             .bind(key)
             .fetch_optional(&mut *tx)
             .await
             .with_context(|| format!("read previous PG fork setting {key}"))?;
     guard_active_fork_setting_pg(&mut tx, key, value).await?;
-    sqlx::query(
+    sql::query(
         "INSERT INTO settings(key, value, updated_at) VALUES ($1, $2, now()) \
          ON CONFLICT (key) DO UPDATE SET value = $2, updated_at = now()",
     )
@@ -1003,7 +1004,7 @@ pub(in crate::store) async fn put_fork_setting_pg(
     .await
     .with_context(|| format!("UPSERT Hub setting {key}"))?;
     rearm_after_fork_replacement_pg(&mut tx, key, previous.as_ref(), value, now_ms).await?;
-    tx.commit().await?;
+    sql::commit(tx).await?;
     Ok(())
 }
 
@@ -1014,15 +1015,15 @@ pub(in crate::store) async fn compare_and_put_fork_setting_pg(
     value: &serde_json::Value,
     now_ms: i64,
 ) -> Result<bool> {
-    let mut tx = pool.begin().await?;
+    let mut tx = sql::begin(pool).await?;
     let previous: Option<serde_json::Value> =
-        sqlx::query_scalar("SELECT value FROM settings WHERE key = $1 FOR UPDATE")
+        sql::query_scalar("SELECT value FROM settings WHERE key = $1 FOR UPDATE")
             .bind(key)
             .fetch_optional(&mut *tx)
             .await
             .with_context(|| format!("read previous PG fork setting {key}"))?;
     guard_active_fork_setting_pg(&mut tx, key, value).await?;
-    let result = sqlx::query(
+    let result = sql::query(
         "INSERT INTO settings(key, value, updated_at) \
          SELECT $1, $2, now() WHERE $3::jsonb IS NULL OR EXISTS (SELECT 1 FROM settings WHERE key = $1) \
          ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at \
@@ -1037,7 +1038,7 @@ pub(in crate::store) async fn compare_and_put_fork_setting_pg(
     if applied {
         rearm_after_fork_replacement_pg(&mut tx, key, previous.as_ref(), value, now_ms).await?;
     }
-    tx.commit().await?;
+    sql::commit(tx).await?;
     Ok(applied)
 }
 
@@ -1047,15 +1048,15 @@ pub(in crate::store) async fn put_fork_setting_sqlite(
     value: &serde_json::Value,
     now_ms: i64,
 ) -> Result<()> {
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let mut tx = sql::begin_with(pool, "BEGIN IMMEDIATE").await?;
     let previous: Option<serde_json::Value> =
-        sqlx::query_scalar("SELECT value FROM settings WHERE key = ?1")
+        sql::query_scalar("SELECT value FROM settings WHERE key = ?1")
             .bind(key)
             .fetch_optional(&mut *tx)
             .await
             .with_context(|| format!("read previous SQLite fork setting {key}"))?;
     guard_active_fork_setting_sqlite(&mut tx, key, value).await?;
-    sqlx::query(
+    sql::query(
         "INSERT INTO settings(key, value, updated_at_ms) VALUES (?1, ?2, ?3) \
          ON CONFLICT (key) DO UPDATE SET value = excluded.value, \
          updated_at_ms = excluded.updated_at_ms",
@@ -1067,7 +1068,7 @@ pub(in crate::store) async fn put_fork_setting_sqlite(
     .await
     .with_context(|| format!("UPSERT SQLite Hub setting {key}"))?;
     rearm_after_fork_replacement_sqlite(&mut tx, key, previous.as_ref(), value, now_ms).await?;
-    tx.commit().await?;
+    sql::commit(tx).await?;
     Ok(())
 }
 
@@ -1078,15 +1079,15 @@ pub(in crate::store) async fn compare_and_put_fork_setting_sqlite(
     value: &serde_json::Value,
     now_ms: i64,
 ) -> Result<bool> {
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let mut tx = sql::begin_with(pool, "BEGIN IMMEDIATE").await?;
     let previous: Option<serde_json::Value> =
-        sqlx::query_scalar("SELECT value FROM settings WHERE key = ?1")
+        sql::query_scalar("SELECT value FROM settings WHERE key = ?1")
             .bind(key)
             .fetch_optional(&mut *tx)
             .await
             .with_context(|| format!("read previous SQLite fork setting {key}"))?;
     guard_active_fork_setting_sqlite(&mut tx, key, value).await?;
-    let result = sqlx::query(
+    let result = sql::query(
         "INSERT INTO settings(key, value, updated_at_ms) \
          SELECT ?1, ?2, ?3 WHERE ?4 IS NULL OR EXISTS (SELECT 1 FROM settings WHERE key = ?1) \
          ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at_ms = excluded.updated_at_ms \
@@ -1102,6 +1103,6 @@ pub(in crate::store) async fn compare_and_put_fork_setting_sqlite(
     if applied {
         rearm_after_fork_replacement_sqlite(&mut tx, key, previous.as_ref(), value, now_ms).await?;
     }
-    tx.commit().await?;
+    sql::commit(tx).await?;
     Ok(applied)
 }

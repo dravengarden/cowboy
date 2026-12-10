@@ -1,5 +1,6 @@
 //! One-time, fail-closed durable-store copy operations.
 
+use crate::store::observed_sql as sql;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::str::FromStr as _;
@@ -312,7 +313,7 @@ fn copy_statements(
 }
 
 async fn postgres_tables(source: &mut PgConnection) -> Result<BTreeSet<String>> {
-    let rows: Vec<String> = sqlx::query_scalar(
+    let rows: Vec<String> = sql::query_scalar(
         r"SELECT table_name
           FROM information_schema.tables
           WHERE table_schema = 'public'
@@ -327,7 +328,7 @@ async fn postgres_tables(source: &mut PgConnection) -> Result<BTreeSet<String>> 
 }
 
 async fn sqlite_tables(destination: &mut SqliteConnection) -> Result<BTreeSet<String>> {
-    let rows: Vec<String> = sqlx::query_scalar(
+    let rows: Vec<String> = sql::query_scalar(
         r"SELECT name
           FROM sqlite_schema
           WHERE type = 'table'
@@ -345,7 +346,7 @@ async fn postgres_columns(
     source: &mut PgConnection,
     table: &str,
 ) -> Result<BTreeMap<String, PgColumn>> {
-    let rows = sqlx::query(
+    let rows = sql::query(
         r"SELECT column_name, data_type
           FROM information_schema.columns
           WHERE table_schema = 'public' AND table_name = $1
@@ -367,7 +368,7 @@ async fn postgres_columns(
 
 async fn sqlite_columns(destination: &mut SqliteConnection, table: &str) -> Result<Vec<String>> {
     let sql = format!("PRAGMA table_info({})", quote_identifier(table)?);
-    let rows = sqlx::query(&sql)
+    let rows = sql::query(&sql)
         .fetch_all(destination)
         .await
         .with_context(|| format!("listing SQLite columns for {table}"))?;
@@ -447,26 +448,25 @@ pub async fn postgres_to_sqlite(
             "SQLite table set does not match the copy contract: expected {expected:?}, found {destination_tables:?}"
         );
 
-        let mut source_transaction = source.begin().await.context("starting source snapshot")?;
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        let mut source_transaction = sql::begin_conn(&mut source).await.context("starting source snapshot")?;
+        sql::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             .execute(&mut *source_transaction)
             .await
             .context("configuring source snapshot")?;
-        let core_owned: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM core_security_authority")
+        let core_owned: i64 = sql::query_scalar("SELECT COUNT(*) FROM core_security_authority")
             .fetch_one(&mut *source_transaction).await?;
         anyhow::ensure!(core_owned == 0,
             "store-copy cannot relocate core-owned security; it requires a separate namespace/authority migration");
-        let mut destination_transaction = destination
-            .begin()
+        let mut destination_transaction = sql::begin_conn(&mut destination)
             .await
             .context("starting SQLite copy transaction")?;
-        sqlx::query("DELETE FROM machines")
+        sql::query("DELETE FROM machines")
             .execute(&mut *destination_transaction)
             .await
             .context("removing SQLite bootstrap Machine row")?;
 
         let mut copied = BTreeMap::new();
-        sqlx::query("DELETE FROM cardea_operation_capacity")
+        sql::query("DELETE FROM cardea_operation_capacity")
             .execute(&mut *destination_transaction)
             .await
             .context("removing SQLite bootstrap Cardea capacity row")?;
@@ -477,7 +477,7 @@ pub async fn postgres_to_sqlite(
             ensure_column_contract(table, &source_columns, &destination_columns)?;
             let (select_sql, insert_sql) =
                 copy_statements(table, &source_columns, &destination_columns)?;
-            let mut rows = sqlx::query_scalar::<_, String>(&select_sql)
+            let mut rows = sql::query_scalar::<_, String>(&select_sql)
                 .fetch(&mut *source_transaction);
             let mut count = 0_u64;
             while let Some(row) = rows
@@ -485,7 +485,7 @@ pub async fn postgres_to_sqlite(
                 .await
                 .with_context(|| format!("reading PostgreSQL row from {table}"))?
             {
-                sqlx::query(&insert_sql)
+                sql::query(&insert_sql)
                     .bind(row)
                     .execute(&mut *destination_transaction)
                     .await
@@ -500,14 +500,13 @@ pub async fn postgres_to_sqlite(
             eprintln!("copied {table}: {count} rows complete");
         }
 
-        destination_transaction
-            .commit()
+        sql::commit(destination_transaction)
             .await
             .context("committing SQLite copy")?;
 
         for (table, source_count) in &copied {
             let sql = format!("SELECT COUNT(*) FROM {}", quote_identifier(table)?);
-            let destination_count: i64 = sqlx::query_scalar(&sql)
+            let destination_count: i64 = sql::query_scalar(&sql)
                 .fetch_one(&mut destination)
                 .await
                 .with_context(|| format!("counting copied SQLite table {table}"))?;
@@ -517,7 +516,7 @@ pub async fn postgres_to_sqlite(
             );
         }
 
-        let foreign_key_violations = sqlx::query("PRAGMA foreign_key_check")
+        let foreign_key_violations = sql::query("PRAGMA foreign_key_check")
             .fetch_all(&mut destination)
             .await
             .context("checking SQLite foreign keys")?;
@@ -526,13 +525,12 @@ pub async fn postgres_to_sqlite(
             "SQLite foreign_key_check reported {} violation(s)",
             foreign_key_violations.len()
         );
-        let integrity: String = sqlx::query_scalar("PRAGMA quick_check")
+        let integrity: String = sql::query_scalar("PRAGMA quick_check")
             .fetch_one(&mut destination)
             .await
             .context("checking SQLite database integrity")?;
         anyhow::ensure!(integrity == "ok", "SQLite quick_check failed: {integrity}");
-        source_transaction
-            .rollback()
+        sql::rollback(source_transaction)
             .await
             .context("closing PostgreSQL source snapshot")?;
         destination.close().await.context("closing SQLite destination")?;
@@ -591,11 +589,11 @@ mod tests {
         let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated database URL");
         let mut source = PgConnection::connect(&url).await.unwrap();
         let mut destination = SqliteConnection::connect("sqlite::memory:").await.unwrap();
-        sqlx::query("CREATE TEMP TABLE sample (id INTEGER, execution_binding JSONB)")
+        sql::query("CREATE TEMP TABLE sample (id INTEGER, execution_binding JSONB)")
             .execute(&mut source)
             .await
             .unwrap();
-        sqlx::query("CREATE TABLE sample (id INTEGER, execution_binding TEXT CHECK (execution_binding IS NULL OR json_valid(execution_binding)))")
+        sql::query("CREATE TABLE sample (id INTEGER, execution_binding TEXT CHECK (execution_binding IS NULL OR json_valid(execution_binding)))")
             .execute(&mut destination).await.unwrap();
         let records = [
             None,
@@ -607,7 +605,7 @@ mod tests {
             Some(serde_json::json!(42)),
         ];
         for (id, record) in records.iter().enumerate() {
-            sqlx::query("INSERT INTO sample VALUES ($1, $2)")
+            sql::query("INSERT INTO sample VALUES ($1, $2)")
                 .bind(i32::try_from(id).unwrap())
                 .bind(record)
                 .execute(&mut source)
@@ -636,18 +634,18 @@ mod tests {
             .map(|name| postgres_projection(name, &source_columns).unwrap())
             .collect::<Vec<_>>()
             .join(", ");
-        let rows: Vec<String> = sqlx::query_scalar(&format!(
+        let rows: Vec<String> = sql::query_scalar(&format!(
             "SELECT row_to_json(projected)::text FROM (SELECT {projections} FROM sample) AS projected"
         )).fetch_all(&mut source).await.unwrap();
         for row in rows {
-            sqlx::query(&sqlite_insert_sql("sample", &columns, &BTreeSet::new()).unwrap())
+            sql::query(&sqlite_insert_sql("sample", &columns, &BTreeSet::new()).unwrap())
                 .bind(row)
                 .execute(&mut destination)
                 .await
                 .unwrap();
         }
         let copied: Vec<Option<serde_json::Value>> =
-            sqlx::query_scalar("SELECT execution_binding FROM sample ORDER BY id")
+            sql::query_scalar("SELECT execution_binding FROM sample ORDER BY id")
                 .fetch_all(&mut destination)
                 .await
                 .unwrap();
@@ -730,7 +728,7 @@ mod tests {
     #[tokio::test]
     async fn sqlite_json_insert_preserves_scalars_objects_and_nulls() {
         let mut connection = SqliteConnection::connect("sqlite::memory:").await.unwrap();
-        sqlx::query(
+        sql::query(
             "CREATE TABLE sample (id INTEGER, enabled INTEGER, payload TEXT CHECK(json_valid(payload)), optional TEXT)",
         )
         .execute(&mut connection)
@@ -742,12 +740,12 @@ mod tests {
             "payload".to_owned(),
             "optional".to_owned(),
         ];
-        sqlx::query(&sqlite_insert_sql("sample", &columns, &BTreeSet::new()).unwrap())
+        sql::query(&sqlite_insert_sql("sample", &columns, &BTreeSet::new()).unwrap())
             .bind(r#"{"id":7,"enabled":true,"payload":{"answer":42},"optional":null}"#)
             .execute(&mut connection)
             .await
             .unwrap();
-        let row = sqlx::query("SELECT id, enabled, payload, optional FROM sample")
+        let row = sql::query("SELECT id, enabled, payload, optional FROM sample")
             .fetch_one(&mut connection)
             .await
             .unwrap();
@@ -762,7 +760,7 @@ mod tests {
     #[tokio::test]
     async fn sqlite_blob_columns_decode_hex_transport() {
         let mut connection = SqliteConnection::connect("sqlite::memory:").await.unwrap();
-        sqlx::query("CREATE TABLE sample (id INTEGER, html BLOB NOT NULL, frame_css BLOB)")
+        sql::query("CREATE TABLE sample (id INTEGER, html BLOB NOT NULL, frame_css BLOB)")
             .execute(&mut connection)
             .await
             .unwrap();
@@ -779,12 +777,12 @@ mod tests {
             "encode(\"html\", 'hex') AS \"html\""
         );
         let blobs = BTreeSet::from(["html", "frame_css"]);
-        sqlx::query(&sqlite_insert_sql("sample", &columns, &blobs).unwrap())
+        sql::query(&sqlite_insert_sql("sample", &columns, &blobs).unwrap())
             .bind(r#"{"id":1,"html":"3c2100ff","frame_css":null}"#)
             .execute(&mut connection)
             .await
             .unwrap();
-        let row = sqlx::query("SELECT html, frame_css FROM sample")
+        let row = sql::query("SELECT html, frame_css FROM sample")
             .fetch_one(&mut connection)
             .await
             .unwrap();

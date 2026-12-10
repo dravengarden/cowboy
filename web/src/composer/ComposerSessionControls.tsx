@@ -141,7 +141,7 @@ export function CompactIcon({
         <CircularProgress
           size={COMPACT_GAUGE_SIZE}
           thickness={3}
-          sx={{ color: "var(--cb-status-info-fg)", position: "absolute", top: 0, left: 0 }}
+          sx={{ color: "var(--cb-accent-fg)", position: "absolute", top: 0, left: 0 }}
         />
         {hasSize ? (
           <CompactReading value={pct} muted />
@@ -609,7 +609,7 @@ export function SessionControls({
           >
             <Badge
               variant="dot"
-              color="info"
+              color="primary"
               overlap="circular"
               invisible={providerUpdate === null}
               data-provider-update-badge={providerUpdate !== null || undefined}

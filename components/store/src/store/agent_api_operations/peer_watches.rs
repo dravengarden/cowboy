@@ -1,5 +1,6 @@
 //! The restart record for a peer completion watch.
 use super::{StorageBackend, Store};
+use crate::store::observed_sql as sql;
 use anyhow::Result;
 
 #[derive(Clone, Debug, PartialEq, Eq, sqlx::FromRow)]
@@ -23,7 +24,7 @@ impl Store {
         // independent read could sample a replacement session.
         macro_rules! insert {
             ($db:expr, $birth:literal, $deleted:literal) => {
-                sqlx::query(concat!(
+                sql::query(concat!(
                     "INSERT INTO peer_watches (sender,target,prompt,owner,kind,started_at_ms,generation,sender_created_at_ms,target_created_at_ms) ",
                     "VALUES ($1,$2,$3,$4,$5,$6,$7, ",
                     "(SELECT ", $birth, " FROM sessions WHERE id=$1 AND ", $deleted, " IS NULL), ",
@@ -60,7 +61,7 @@ impl Store {
     ) -> Result<(Option<i64>, Option<i64>)> {
         macro_rules! read {
             ($db:expr, $birth:literal, $deleted:literal) => {
-                sqlx::query_as(concat!(
+                sql::query_as(concat!(
                     "SELECT (SELECT ",
                     $birth,
                     " FROM sessions WHERE id=$1 AND ",
@@ -92,7 +93,7 @@ impl Store {
         let sql = "DELETE FROM peer_watches WHERE sender=$1 AND target=$2 AND prompt=$3 AND generation=$4";
         macro_rules! remove {
             ($db:expr) => {
-                sqlx::query(sql)
+                sql::query(sql)
                     .bind(&watch.sender)
                     .bind(&watch.target)
                     .bind(&watch.prompt)
@@ -119,7 +120,7 @@ impl Store {
         let sql = "SELECT 1 FROM peer_watches WHERE sender=$1 AND target=$2 AND prompt=$3 AND generation=$4";
         macro_rules! exists {
             ($db:expr) => {
-                sqlx::query_scalar::<_, i32>(sql)
+                sql::query_scalar::<_, i32>(sql)
                     .bind(sender)
                     .bind(target)
                     .bind(prompt)
@@ -150,7 +151,7 @@ impl Store {
     async fn update_peer_watch(&self, watch: &PeerWatch, sql: &str, value: &str) -> Result<()> {
         macro_rules! update {
             ($db:expr) => {{
-                sqlx::query(sql)
+                sql::query(sql)
                     .bind(&watch.sender)
                     .bind(&watch.target)
                     .bind(&watch.prompt)
@@ -170,10 +171,10 @@ impl Store {
     /// Proven recipient handoff. Dispatch provenance alone is insufficient.
     pub async fn has_peer_notice_echo(&self, sender: &str, cmid: &str) -> Result<bool> {
         match &self.backend {
-            StorageBackend::Postgres(db) => Ok(sqlx::query_scalar(
+            StorageBackend::Postgres(db) => Ok(sql::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM events WHERE session_id=$1 AND payload->>'cmid'=$2 AND payload->'update'->>'sessionUpdate'='user_message_chunk')",
             ).bind(sender).bind(cmid).fetch_one(&db.pool).await?),
-            StorageBackend::Sqlite(db) => Ok(sqlx::query_scalar(
+            StorageBackend::Sqlite(db) => Ok(sql::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM events WHERE session_id=$1 AND json_extract(payload,'$.cmid')=$2 AND json_extract(payload,'$.update.sessionUpdate')='user_message_chunk')",
             ).bind(sender).bind(cmid).fetch_one(&db.pool).await?),
         }
@@ -185,7 +186,7 @@ impl Store {
     pub async fn startup_notice_consumed(&self, sender: &str, cmid: &str) -> Result<bool> {
         macro_rules! consumed {
             ($db:expr, $cmid:literal, $update:literal, $actor:literal, $source:literal, $kind:literal, $reason:literal) => {
-                sqlx::query_scalar(concat!(
+                sql::query_scalar(concat!(
                     "SELECT EXISTS (SELECT 1 FROM events WHERE session_id=$1 AND ",
                     $kind,
                     "='turn_end' AND lower(replace(",
@@ -233,7 +234,7 @@ impl Store {
         let sql = "SELECT sender,target,prompt,owner,kind,started_at_ms,generation,sender_created_at_ms,target_created_at_ms,terminal,reminders FROM peer_watches WHERE generation <> $1 ORDER BY started_at_ms,sender,target,prompt,generation";
         macro_rules! list {
             ($db:expr) => {
-                sqlx::query_as(sql)
+                sql::query_as(sql)
                     .bind(generation)
                     .fetch_all(&$db.pool)
                     .await?
@@ -354,7 +355,7 @@ mod tests {
         // Change the creation time behind the same id on either backend.
         match store.test_pool() {
             crate::store::fixtures::TestPool::Postgres(pool) => {
-                sqlx::query(
+                sql::query(
                     "UPDATE sessions SET created_at=created_at + interval '1 second' WHERE id=$1",
                 )
                 .bind(&old.target)
@@ -363,7 +364,7 @@ mod tests {
                 .unwrap();
             }
             crate::store::fixtures::TestPool::Sqlite(pool) => {
-                sqlx::query("UPDATE sessions SET created_at_ms=created_at_ms+1000 WHERE id=$1")
+                sql::query("UPDATE sessions SET created_at_ms=created_at_ms+1000 WHERE id=$1")
                     .bind(&old.target)
                     .execute(pool)
                     .await

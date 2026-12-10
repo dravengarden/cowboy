@@ -176,6 +176,8 @@ export function DesktopCockpitShell(props: ShellProps) {
   const { layout, nav, ui, sessionFx } = props;
   const stage = useDesktopStageController({
     root: nav.active,
+    parents: nav.parents,
+    routeChildId: nav.routeChildId,
     rootKey: nav.workspaceItemKey,
     sessions: nav.sessionsForView,
     drafts: layout.draftLibrary.entries,

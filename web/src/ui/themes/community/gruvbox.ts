@@ -39,7 +39,7 @@ export const GRUVBOX_DARK: ThemeDefinition = {
     success: "#b8bb26",
     warning: "#fabd2f",
     error: "#fb4934",
-    thought: "#83a598", // Gruvbox bright blue (muted aqua)
+    thought: "#82a277", // muted accent-family reasoning hue
     syntax: {
       comment: "#928374",
       keyword: "#fb4934",
@@ -107,7 +107,7 @@ export const GRUVBOX_LIGHT: ThemeDefinition = {
     // adjusted from #b57614 for 3:1 on panel
     warning: "#ad6f02",
     error: "#9d0006",
-    thought: "#076678", // Gruvbox faded blue (muted aqua)
+    thought: "#40624c", // muted accent-family reasoning hue
     syntax: {
       comment: "#928374",
       keyword: "#9d0006",
