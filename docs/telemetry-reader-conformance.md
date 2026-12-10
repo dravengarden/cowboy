@@ -33,13 +33,36 @@ writers (including older deletion-only writer releases). Cold and supplied
 reader roles cannot declare writers; unknown schemas remain invalid. Manifest
 acceptance records capability, not runtime admission. The writer-host native
 binary still requires its root-owned profile and reader floors for the exact
-Machine and dataset before startup. This non-root harness does not establish
-those authorities, so provenance acceptance alone does not establish successful
-writer-host startup in the disposable fixture.
+Machine and dataset before startup. The non-root invocation cannot establish those authorities. Each check on
+a writer-host role records `accepted: false`, `failure: null`, and
+`not_exercised: "requires_administrator_owned_writer_authority"`. The total
+still includes every matrix position; top-level `accepted` reflects the
+exercised checks, while `full_coverage: false` explicitly bars the partial
+receipt from full role acceptance.
+
+For full coverage on Hawk, Columbus must run from a clean committed checkout:
+
+```sh
+nix develop -c just telemetry-reader-conformance-privileged /absolute/matrix.json /absolute/new-receipt.json
+```
+
+This builds as the caller, then uses non-interactive `sudo -n` to run only
+the compiled test in private mount, PID and loopback network namespaces.
+The existing Hawk authority parent directories must exist; the launcher
+does not create them on the host. It masks both with root-owned private
+scratch directories, creates the exact selected release symlink and both
+reader floors bound to each disposable Machine state directory (using the
+cold reader's provenance), and removes the scratch after the run. No host
+profile or floor is modified. Successful non-corrupt writer-host checks
+also require the actual writer-enabled startup fence(s). The receipt is
+root-owned mode 0600; choose a new absolute output path in an existing
+directory. Inspect it with the same authorized administrator access.
+Require both `accepted: true` and `full_coverage: true` for Columbus
+acceptance; do not treat successful partial execution as full coverage.
 
 Duplicate paths are allowed when roles really share an artifact.
 Putting a candidate in all roles tests those bytes, not the host's configured
-recovery floor. No missing role, unsupported protocol or skipped reader passes.
+recovery floor. No missing role or unsupported protocol passes. Skipped checks are never individual passes.
 
 ## What the gate proves
 
@@ -96,7 +119,7 @@ single-tool fixture directory, and is hashed in the receipt. Machine release
 wrappers retain their immutable packaged helpers. No Service/Provider/SSH-agent
 credentials, production policy or host inventory are inherited.
 
-The schema-two receipt additionally records `machine_protocol` on each
+The schema-three receipt records `machine_protocol` on each
 successful non-corrupt Machine check. A protocol-18 result requires the new
 audit query, including after the second cold start and subsequent head changes;
 an unsupported protocol-17 floor cannot be misreported as discovery acceptance.
@@ -104,15 +127,18 @@ Controller, failed and corrupt-start checks carry null there. The input matrix
 remains schema one; earlier create-only receipts remain unchanged.
 
 The receipt hashes each source manifest, release launcher, actual ELF reader,
-fixture document and Machine ledger. It contains closed result categories, not
-logs, exceptions, endpoints, credential material or environment dumps. It is
+fixture document and Machine ledger. It contains closed result categories and, for failed spawned readers, a
+bounded (8 KiB per check), redacted stderr excerpt. Sensitive-looking lines,
+paths, URLs and variable fields are omitted; no raw logs, credentials or
+environment dumps are retained. Successful and not-exercised checks have null
+stderr. It is
 private, atomically create-only, and must use a new absolute path in an existing
-directory. An incompatible matrix writes `accepted: false` and exits nonzero.
+directory. An incompatible exercised check writes `accepted: false` and exits nonzero.
 Failure before validated inputs or fixture preparation is not a reader result
 and may produce no receipt. Do not overwrite a failed or successful run.
 
 The receipt explicitly excludes host-role provenance, production data,
-PostgreSQL startup, writer/confirmation admission, actual Plugin and OTLP
+PostgreSQL startup, production writer/confirmation admission, actual Plugin and OTLP
 effects, native clients, existing sessions and deployment. Unit and isolated
 PostgreSQL gates remain separate.
 The separate [managed background startup gate](telemetry-background-startup-conformance.md)

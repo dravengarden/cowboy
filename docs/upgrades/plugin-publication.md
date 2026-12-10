@@ -82,9 +82,11 @@ For managed telemetry binding/recovery reader floors, use the repository-owned
 committed source in the pinned Linux shell. It executes immutable Controller
 and Machine readers against populated temporary journals, including interrupted
 attempts, schema-two audits, subsequent head changes and corruption. Require
-all supplied active/rollback/cold roles and both cold reads; health alone and
+all supplied active/rollback/cold roles and both cold reads; for writer-host
+Machine roles use `just telemetry-reader-conformance-privileged <matrix.json> <new-receipt.json>`
+and require `accepted: true` and `full_coverage: true`. Health alone and
 an empty production ledger do not establish compatibility. The closed receipt
-must not contain private policy, credentials or logs. Independently bind the
+must not contain private policy, credentials or raw logs. Independently bind the
 matrix to the actual host profiles, next-transaction recovery target and active
 closure's bootstrap outputs; a historical `previousRelease` is not necessarily
 the next transaction's target. Keep writes closed until those floors are

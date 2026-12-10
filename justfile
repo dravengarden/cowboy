@@ -695,8 +695,31 @@ plugin-install-connected-conformance MATRIX RECEIPT:
 
 # Separate telemetry evidence and policy floors remain mandatory.
 telemetry-reader-conformance MATRIX RECEIPT:
-    cargo test --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib --no-run
-    unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; export COWBOY_TEST_TELEMETRY_READER_MATRIX="$1" COWBOY_TEST_TELEMETRY_READER_RECEIPT="$2"; exec cargo test --offline --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib server::telemetry_binding::resolution::tests::reader_conformance::immutable_telemetry_readers -- --ignored --exact --nocapture' conformance "{{MATRIX}}" "{{RECEIPT}}"
+    #!/usr/bin/env bash
+    set -euo pipefail
+    executable="$(just telemetry-reader-test-bin)"
+    unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; export COWBOY_TEST_TELEMETRY_READER_MATRIX="$1" COWBOY_TEST_TELEMETRY_READER_RECEIPT="$2"; exec "$3" server::telemetry_binding::resolution::tests::reader_conformance::immutable_telemetry_readers --ignored --exact --nocapture' conformance "{{MATRIX}}" "{{RECEIPT}}" "$executable"
+
+# Full role coverage for matrices containing schema-one writer hosts. Build
+# as the caller, then run only the test ELF in private root namespaces.
+telemetry-reader-conformance-privileged MATRIX RECEIPT:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    executable="$(just telemetry-reader-test-bin)"
+    sudo -n "$(command -v unshare)" --mount --propagation private --pid --net --fork --mount-proc \
+      "$(command -v env)" -i PATH="$PATH" LANG=C.UTF-8 \
+      "$(command -v bash)" tools/telemetry-reader-privileged.sh \
+      "$(readlink /proc/self/ns/mnt)" "$(readlink /proc/self/ns/net)" \
+      "$executable" "{{MATRIX}}" "{{RECEIPT}}"
+
+[private]
+telemetry-reader-test-bin:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    executable="$({{rust_test_env}} cargo test {{rust_test_args}} --no-run --message-format=json-render-diagnostics |
+      jq -r 'select(.reason == "compiler-artifact" and .target.name == "cowboy_integration_tests" and .profile.test) | .executable // empty')"
+    test -x "$executable"
+    printf '%s\n' "$executable"
 
 # Separate from journal-reader acceptance: explicit managed startup policy,
 # stopped optional export, local recording and no legacy fallback on restart.

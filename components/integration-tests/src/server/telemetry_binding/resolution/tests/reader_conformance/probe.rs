@@ -22,6 +22,7 @@ const LOG_BYTES: usize = 128 * 1024;
 mod admission;
 mod code_connected;
 mod connected;
+mod diagnostics;
 mod installation;
 mod installation_connected;
 mod machine_installation;
@@ -132,6 +133,7 @@ fn command(executable: &Path, root: &Path) -> tokio::process::Command {
         .env("LANG", "C.UTF-8")
         .env("RUST_LOG", "info")
         .env("TMPDIR", root.join("tmp"))
+        .env("HOME", root)
         .current_dir(root)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -257,6 +259,7 @@ pub(super) async fn run(
     artifact: &Artifact,
     fixture: &Fixture,
     root: &Path,
+    stderr: &mut Option<String>,
 ) -> Result<Option<u16>, Failure> {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
@@ -277,9 +280,17 @@ pub(super) async fn run(
             return Ok(None);
         }
         match listener {
-            Some(listener) => machine(&mut running, listener, fixture, root)
-                .await
-                .map(Some),
+            Some(listener) => {
+                let protocol = machine(&mut running, listener, fixture, root).await?;
+                if artifact.writer_host()
+                    && (!writer_ready(&running, "Session deletion journal reader ready")
+                        || (artifact.incarnation_writer()
+                            && !writer_ready(&running, "Session incarnation namespace ready")))
+                {
+                    return Err(Failure::MissingReaderFence);
+                }
+                Ok(Some(protocol))
+            }
             None => controller(&mut running, address, fixture)
                 .await
                 .map(|()| None),
@@ -289,7 +300,34 @@ pub(super) async fn run(
     .unwrap_or(Err(Failure::Timeout));
     let cleanup = running.finish().await;
     let retained = unchanged(root, fixture).map_err(|_| Failure::EvidenceChanged);
-    cleanup.and(retained).and(result)
+    let result = cleanup.and(retained).and(result);
+    if result.is_err() {
+        *stderr = Some(diagnostics::redact(&running.logs.lock()));
+    }
+    result
+}
+
+fn writer_ready(running: &Running, marker: &str) -> bool {
+    String::from_utf8_lossy(&running.logs.lock())
+        .lines()
+        .any(|line| line.contains(marker) && line.contains("writer_enabled=true"))
+}
+
+#[test]
+fn controller_probes_use_only_fixture_public_origin() {
+    let root = tempfile::tempdir().unwrap();
+    for role in [Role::Active, Role::Rollback, Role::Cold, Role::Supplied] {
+        let artifact = Artifact::test_artifact(Lane::Controller, role, false);
+        let command = configured_command(&artifact, root.path(), "127.0.0.1:1".parse().unwrap());
+        let env: std::collections::BTreeMap<_, _> = command.as_std().get_envs().collect();
+        assert_eq!(
+            env.get(std::ffi::OsStr::new("MATRIX_PUBLIC_ORIGIN"))
+                .unwrap()
+                .unwrap(),
+            "https://reader-fixture.invalid"
+        );
+        assert!(!env.contains_key(std::ffi::OsStr::new("COWBOY_PUBLIC_ORIGIN")));
+    }
 }
 
 async fn rejected_startup(running: &mut Running, marker: &str) -> Result<(), Failure> {
@@ -314,6 +352,7 @@ fn configured_command(
     match artifact.lane {
         Lane::Controller => {
             command
+                .env("MATRIX_PUBLIC_ORIGIN", "https://reader-fixture.invalid")
                 .arg("serve")
                 .arg("--bind")
                 .arg(address.to_string())
@@ -700,8 +739,9 @@ fn child_environment_is_closed_and_cannot_inherit_auth_or_host_paths() {
         .collect();
     assert_eq!(
         env.keys().copied().collect::<Vec<_>>(),
-        ["LANG", "PATH", "RUST_LOG", "TMPDIR"]
+        ["HOME", "LANG", "PATH", "RUST_LOG", "TMPDIR"]
     );
+    assert_eq!(env["HOME"], "/tmp/isolated-fixture");
     assert_eq!(env["PATH"], "/tmp/isolated-fixture/tools");
     assert_eq!(command.as_std().get_current_dir(), Some(root));
 }
@@ -717,7 +757,7 @@ fn hanging_child_fixture() {
     names.sort();
     assert_eq!(
         names,
-        ["LANG", "PATH", "RUST_LOG", "TMPDIR"].map(std::ffi::OsString::from)
+        ["HOME", "LANG", "PATH", "RUST_LOG", "TMPDIR"].map(std::ffi::OsString::from)
     );
     private_write(
         &std::env::current_dir().unwrap().join("child-ready"),
