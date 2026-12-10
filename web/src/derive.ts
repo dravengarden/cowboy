@@ -10,7 +10,7 @@ import { isRecoverableLiveTurnFailure } from "./turnRecovery";
 import type { Envelope } from "./protocol";
 import { shouldPaintTranscriptLifecycle } from "./transcriptLoadingPresentation";
 import { isTurnActivityUpdate } from "./turnWaiting";
-import { contextBoundaryItem } from "./contextBoundaries";
+import { contextBoundaryItem, isContextBoundary } from "./contextBoundaries";
 import { resultStatus } from "./tools/result";
 import {
   mergeSubagent,
@@ -122,6 +122,13 @@ export function derive(timeline: Envelope[]): RenderItem[] {
     switch (env.kind) {
       case "update": {
         const u = env.update;
+        if (isContextBoundary(u.sessionUpdate) || u.sessionUpdate === "cowboy_fork_origin") {
+          const item = contextBoundaryItem(u, String(env.seq));
+          if (item) items.push(item);
+          if (item && item.kind !== "cleared") cursor = null;
+          userCmid = undefined;
+          break;
+        }
         switch (u.sessionUpdate) {
           case "agent_message_chunk":
           case "user_message_chunk": {
@@ -322,15 +329,6 @@ export function derive(timeline: Envelope[]): RenderItem[] {
                 typeof u["approvalRequestId"] === "string" ? u["approvalRequestId"] : null,
             });
             callIndex.set(callId, items.length - 1);
-            break;
-          }
-          case "cowboy_fork_origin":
-          case "context_cleared":
-          case "context_rolled_over": {
-            // Where the agent's native context starts over (fork, Clear, renewal).
-            const item = contextBoundaryItem(u, String(env.seq));
-            if (item) items.push(item);
-            if (item && item.kind !== "cleared") cursor = null;
             break;
           }
           // `plan` is NOT rendered inline — it's surfaced by the pinned PlanDock

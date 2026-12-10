@@ -1,3 +1,4 @@
+import { isContextClear } from "../contextBoundaries";
 import { deliveryDiagnostic } from "../deliveryUiTelemetry";
 import {
   type DeliveryStatus,
@@ -157,7 +158,7 @@ export function observeRecoveredSend(env: Envelope): void {
     (env.kind === "update" &&
       env.update.sessionUpdate !== "user_message_chunk" &&
       isTurnActivityUpdate(env.update.sessionUpdate) &&
-      env.update.sessionUpdate !== "context_cleared");
+      !isContextClear(env.update.sessionUpdate));
   if (working) {
     recoveryAfterPrompt.delete(env.session_id);
     if (rt.state.lastError?.sessionId === env.session_id) {

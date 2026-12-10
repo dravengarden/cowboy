@@ -1,3 +1,4 @@
+import { isContextClear } from "../../contextBoundaries";
 import { permissionWaiterGone } from "../../deriveTailSelectors";
 import { ELICITATION_ACCEPT } from "../../elicitation";
 import type { Envelope } from "../../protocol";
@@ -23,7 +24,7 @@ export function permissionReceipt(
 ): PermissionReceipt {
   for (const row of timeline ?? []) {
     if (row.session_id !== request.owner.sessionId || row.seq <= afterSeq) continue;
-    if (row.kind === "update" && row.update.sessionUpdate === "context_cleared") return "obsolete";
+    if (row.kind === "update" && isContextClear(row.update.sessionUpdate)) return "obsolete";
     if (row.kind === "turn_end" && !request.item.subagent) return "obsolete";
     if (row.kind === "lifecycle" && permissionWaiterGone(row.status)) return "obsolete";
     if (row.kind === "permission_request" && row.request_id === request.item.requestId)

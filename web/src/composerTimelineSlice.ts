@@ -1,3 +1,4 @@
+import { isContextClear } from "./contextBoundaries";
 import { latestAvailableCommands } from "./agentCommands";
 import {
   type CurrentPlan,
@@ -238,7 +239,7 @@ function latestContextClearedSeq(timeline: readonly Envelope[]): number {
     const event = timeline[index]!;
     if (
       event.kind === "update" &&
-      event.update.sessionUpdate === "context_cleared"
+      isContextClear(event.update.sessionUpdate)
     ) return event.seq;
   }
   return 0;

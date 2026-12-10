@@ -368,7 +368,7 @@ export function clearQueue(sessionId: string): Promise<void> {
 
 // "Clear conversation": reset the agent's context (fresh session/new) and
 // destructively remove its prior transcript. The daemon emits a fresh
-// `context_cleared` boundary after clearing memory + durable history. This is
+// Clear boundary after clearing memory + durable history. This is
 // the Clear composer action — NOT a slash command (no agent exposes `clear`).
 export function resetSession(sessionId: string): Promise<void> {
   const previousBoundary = latestClearBoundary(rt.state.timelines.get(sessionId));
