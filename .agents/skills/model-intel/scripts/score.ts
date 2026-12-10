@@ -1033,7 +1033,7 @@ export function auditFacts(
 function readSkillBodies(dir: string): Record<string, string> {
   if (!existsSync(dir)) return {};
   return Object.fromEntries(
-    readdirSync(dir, { recursive: true })
+    readdirSync(dir, { recursive: true, encoding: "utf8" })
       .filter((name) => name.endsWith("/SKILL.md"))
       .map((name) => [join(dir, name), readFileSync(join(dir, name), "utf8")]),
   );
