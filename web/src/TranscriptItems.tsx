@@ -326,27 +326,27 @@ export const LIFECYCLE_ICON_SX = { fontSize: "1.5em", flexShrink: 0 } as const;
  * @ux-usage Transcript tool calls; onOpen opens the tool details.
  */
 export function ToolRunCard({ children }: { children: React.ReactNode }): React.JSX.Element {
-  return (
-    <Paper elevation={0} data-transcript-tool-run sx={(theme) => ({
-      ...toolCardStatusSx("completed", theme),
-      // The perimeter belongs to the individual rows, not the run's wrapper.
-      border: "none",
-      // No outer margin: the history recycler sums each measured row.
-      // Adjacent prose/notice wrappers already supply inter-item clearance.
-      display: "flex", flexDirection: "column-reverse", overflow: "hidden",
-      borderRadius: uiSize(UI_RADIUS.control),
-      "& > * + *": { borderBottom: UI_BORDER.subtle },
-      "& > :first-child > [data-tool-status]": {
-        borderBottomLeftRadius: uiSize(UI_RADIUS.control),
-        borderBottomRightRadius: uiSize(UI_RADIUS.control),
-      },
-      "& > :last-child > [data-tool-status]": {
-        borderTopLeftRadius: uiSize(UI_RADIUS.control),
-        borderTopRightRadius: uiSize(UI_RADIUS.control),
-      },
-    })}>{children}</Paper>
-  );
+  return <Paper elevation={0} data-transcript-tool-run sx={TOOL_RUN_SX}>{children}</Paper>;
 }
+
+const TOOL_RUN_SX = (theme: Theme) => ({
+  ...toolCardStatusSx("completed", theme),
+  // The perimeter belongs to the individual rows, not the run's wrapper.
+  border: "none",
+  // No outer margin: the history recycler sums each measured row.
+  // Adjacent prose/notice wrappers already supply inter-item clearance.
+  display: "flex", flexDirection: "column-reverse", overflow: "hidden",
+  borderRadius: uiSize(UI_RADIUS.control),
+  "& > * + *": { borderBottom: UI_BORDER.subtle },
+  "& > :first-child > [data-tool-status]": {
+    borderBottomLeftRadius: uiSize(UI_RADIUS.control),
+    borderBottomRightRadius: uiSize(UI_RADIUS.control),
+  },
+  "& > :last-child > [data-tool-status]": {
+    borderTopLeftRadius: uiSize(UI_RADIUS.control),
+    borderTopRightRadius: uiSize(UI_RADIUS.control),
+  },
+});
 
 export function ToolCard({
   item,

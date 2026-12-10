@@ -1,11 +1,12 @@
 import { ScheduleOutlined, Stop } from "@mui/icons-material";
 import { Box, Button, ButtonBase, CircularProgress, Stack, Typography } from "@mui/material";
-import { memo, useMemo, type ComponentProps } from "react";
+import { memo, useMemo, type ComponentProps, type ReactNode } from "react";
 import { useSessionSwitchFirstScreen } from "../app/useSessionSwitchMonitoring";
 import { optimisticQuestionKey } from "../explore/optimisticPages";
 import type { useBackgroundTasks, useStopStates } from "../useBackgroundTasks";
 import type { RenderItem } from "../derive";
 import { groupToolRuns } from "../deriveChunks";
+import { sameToolRun, toolRunInputs, type ToolRunInputs } from "./transcriptToolRun";
 import { importantHaptic } from "../haptic";
 import { InlineAncestorTranscript } from "../InlineAncestorTranscript";
 import { mobileTranscriptTailGap } from "../mobileComposerPrimitives";
@@ -18,7 +19,7 @@ import { Keycap, Text, UI_CHIP_LABEL, UI_ICON, uiSize, useUiTokens } from "../ui
 import { desktopShortcutCaps } from "../desktop/commands/DesktopKeycap";
 import { DESKTOP_SHORTCUTS } from "../desktop/commands/workspaceShortcuts";
 import { TranscriptCachedCaption } from "../TranscriptCachedCaption";
-import { CompactingWidget, ItemView, OptimisticUserBubble, ToolRunCard } from "../TranscriptItems";
+import { CompactingWidget, ItemView, OptimisticUserBubble, ToolCard, ToolRunCard } from "../TranscriptItems";
 import { transcriptRestoreCaption } from "../transcriptLoadingPresentation";
 import { transcriptRowContainment } from "../transcriptMotion";
 import {
@@ -287,11 +288,16 @@ function rowSx({ contain }: { contain: string }, located: boolean, grouped: bool
   return style;
 }
 
-const TranscriptRow = memo(function TranscriptRow({
-  located,
-  ...view
-}: ComponentProps<typeof ItemView> & { located: boolean }): React.JSX.Element {
-  const { item, streaming, desktop } = view;
+function TranscriptRowFrame({
+  item, streaming, desktop, located, grouped, children,
+}: {
+  item: RenderItem;
+  streaming: boolean | undefined;
+  desktop: boolean;
+  located: boolean;
+  grouped: boolean;
+  children: ReactNode;
+}): React.JSX.Element {
   return (
     <Box
       data-key={item.key}
@@ -301,12 +307,50 @@ const TranscriptRow = memo(function TranscriptRow({
         Boolean(streaming) || isRunningTool(item),
         item.kind === "message" && item.chunks.some((chunk) => chunk.type === "image"),
         desktop,
-      ) }, located, !!view.groupedTool)}
+      ) }, located, grouped)}
     >
-      <ItemView {...view} />
+      {children}
     </Box>
   );
+}
+
+const TranscriptRow = memo(function TranscriptRow({
+  located,
+  ...view
+}: ComponentProps<typeof ItemView> & { located: boolean }): React.JSX.Element {
+  return (
+    <TranscriptRowFrame item={view.item} streaming={view.streaming} desktop={view.desktop}
+      located={located} grouped={!!view.groupedTool}>
+      <ItemView {...view} />
+    </TranscriptRowFrame>
+  );
 });
+
+const TranscriptToolRow = memo(function TranscriptToolRow({
+  item, desktop, selected, located, streaming, onOpen,
+}: ComponentProps<typeof ToolCard> & { located: boolean; streaming: boolean }): React.JSX.Element {
+  return (
+    <TranscriptRowFrame item={item} streaming={streaming} desktop={desktop} located={located} grouped>
+      <ToolCard item={item} desktop={desktop} selected={selected} onOpen={onOpen} grouped />
+    </TranscriptRowFrame>
+  );
+});
+
+// The run owns its children: remapping JSX outside this memo would make
+// every completed wrapper render again even when all its rows can bail out.
+export const TranscriptToolRun = memo(function TranscriptToolRun({
+  group, desktop, selectedToolKey, locatedToolKey, streamingRowKey, openTool,
+}: ToolRunInputs): React.JSX.Element {
+  return (
+    <ToolRunCard>
+      {group.slice().reverse().map((item) => item.kind === "tool" && (
+        <TranscriptToolRow key={item.key} item={item} desktop={desktop}
+          selected={item.key === selectedToolKey} located={item.key === locatedToolKey}
+          streaming={item.key === streamingRowKey} onOpen={openTool} />
+      ))}
+    </ToolRunCard>
+  );
+}, sameToolRun);
 
 export const TranscriptRowsList = memo(function TranscriptRowsList({
   sessionId,
@@ -341,7 +385,7 @@ export const TranscriptRowsList = memo(function TranscriptRowsList({
       providerVersion={providerVersion}
       providerDigest={providerDigest}
       desktop={desktopNavigation}
-      selectedToolKey={selectedToolKey}
+      selectedToolKey={null}
       onOpenTool={openTool}
       tasks={item.kind === "subagent" || item.kind === "call" ? background : undefined}
       stops={item.kind === "subagent" || item.kind === "call" ? taskStops : undefined}
@@ -353,7 +397,7 @@ export const TranscriptRowsList = memo(function TranscriptRowsList({
   // This preserves per-row keys and the reader/scrollback anchoring contract.
   return <>
     {groups.map((group) => group[0]!.kind === "tool"
-      ? <ToolRunCard key={group[0]!.key}>{group.slice().reverse().map((item) => renderRow(item, true))}</ToolRunCard>
+      ? <TranscriptToolRun key={group[0]!.key} {...toolRunInputs(group, desktopNavigation, openTool, selectedToolKey, locatedToolKey, streamingRowKey)} />
       : renderRow(group[0]!, false))}
   </>;
 
