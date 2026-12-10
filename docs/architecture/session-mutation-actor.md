@@ -201,6 +201,58 @@ mint this capability or change an actor-owned setting by a generic put.
 Out-of-process writers, migrations and restore tools have an explicit
 offline/fenced compatibility mode, never race a serving writer.
 
+### S1 session-agent edges (chg-scbq5x)
+
+S1-R1/R2 retain the compatibility writers until the shared Session mutation
+executor lands. The following are the exact 29 counted additions/growth
+against the phase-1 inventory, not a refresh of other legacy edges. Scope
+codes refer to the owning rows of the table above:
+
+- **L** — Session lifecycle, native ID, placement, pending JSON, config,
+  seq/event log.
+- **S** — Session-scoped settings, including native release and recovery markers.
+- **D** — Domain transactions touching session rows or admission predicates
+  (account revocation and Plugin uninstall).
+
+The draft/notice/pending-ownership row gains no edge in this delta. Each
+retirement entry is the phase-2 shared Session mutation executor conversion:
+move the indicated action to its typed command, reservation or receipt
+boundary (no external Machine effect awaited inside an exclusive actor turn).
+Fixture counts are noted explicitly because the lexical inventory includes
+them; they do not confer serving write authority.
+
+| Source | Counted edge | Scope | S1 requirement | Retirement at shared executor |
+| --- | --- | --- | --- | --- |
+| `components/server-accounts/src/server/provider_accounts/revocation.rs` | `call:record_provider_account_agent_stop` (0 → 1) | D | F8: record current-agent revocation stop evidence after Machine acknowledgement | scoped account-stop receipt |
+| `components/server-accounts/src/server/provider_accounts/revocation/worker_trees.rs` | `call:record_provider_account_agent_stop` (0 → 2) | D | F8: settle retired-agent proof locally and current-agent exit through the account transaction | scoped account-stop receipt |
+| `components/server-runtime/src/server/background_jobs/store_writer/clear.rs` | `store_write:ClearEvents` (0 → 1) | L | F19: dispatch the full Clear transaction and project its merged fence | Clear command and receipt |
+| `components/store/src/store/native_conversation_purges/writers.rs` | `sql:update:session_agents` (0 → 2) | L | F19: null every agent native ID in the full Clear transaction on both backends | Clear command and receipt |
+| `components/store/src/store/plugin_operations.rs` | `sql:update:session_agents` (0 → 1) | D | F6: mark retired agents of the uninstalled Plugin non-reactivatable | Plugin transaction reservation |
+| `components/store/src/store/provider_accounts/revocation/agent_stops.rs` | `sql:insert_into:provider_account_agent_stops` (0 → 2) | D | F8: materialize per-agent stop proof (one production insert, one fixture insert) | account-stop receipt; retain fixture |
+| `components/store/src/store/provider_accounts/revocation/agent_stops.rs` | `sql:insert_into:provider_account_stops` (0 → 2) | D | F8: aggregate the legacy session stop only when all captured agents settle (one production insert, one fixture insert) | account-stop receipt; retain fixture |
+| `components/store/src/store/provider_accounts/revocation/agent_stops.rs` | `sql:update:provider_account_operations` (0 → 1) | D | F8: fixture-only update to seed revocation plan for per-agent versus legacy proof test | fixture outside serving writer |
+| `components/store/src/store/provider_accounts/revocation/stops.rs` | `call:record_provider_account_agent_stop` (0 → 1) | D | F8: legacy stop adapter delegates to the per-agent evidence writer | account-stop receipt |
+| `components/store/src/store/provider_accounts/revocation/stops.rs` | `sql:insert_into:provider_account_agent_stops` (0 → 1) | D | F8: persist current-agent stop proof in the account-locked transaction | account-stop receipt |
+| `components/store/src/store/session_agents.rs` | `sql:insert_into:session_agent_segments` (0 → 1) | L | F1: seed the agent-1 segment on reconciliation of legacy sessions | startup/create reservation |
+| `components/store/src/store/session_agents.rs` | `sql:insert_into:session_agents` (0 → 1) | L | F1: materialize legacy sessions as agent 1 | startup/create reservation |
+| `components/store/src/store/session_agents.rs` | `sql:update:session_agents` (0 → 1) | L | F1: synchronize active agent from the compatibility projection | projection receipt |
+| `components/store/src/store/session_agents/advance.rs` | `sql:insert_into:events` (0 → 1) | L | F11/F14: persist the switch marker atomically with the new segment | advance commit receipt |
+| `components/store/src/store/session_agents/advance.rs` | `sql:insert_into:session_agent_advances` (0 → 1) | L | F11: durable planned advance before Machine effects | advance intent |
+| `components/store/src/store/session_agents/advance.rs` | `sql:insert_into:session_agent_segments` (0 → 1) | L | F11/F14: open the new agent segment at marker sequence | advance commit receipt |
+| `components/store/src/store/session_agents/advance.rs` | `sql:insert_into:session_agents` (0 → 1) | L | F3/F11: activate a new or retained agent without transferring its native ID | advance commit receipt |
+| `components/store/src/store/session_agents/advance.rs` | `sql:update:session_agent_advances` (0 → 2) | L | F11: advance phase CAS and committed receipt | advance intent and commit receipt |
+| `components/store/src/store/session_agents/advance.rs` | `sql:update:session_agents` (0 → 1) | L | F8/F11: retire the from-agent with complete exit evidence | advance commit receipt |
+| `components/store/src/store/session_agents/advance.rs` | `sql:update:sessions` (0 → 2) | L | F11: allocate marker sequence and update active compatibility projection | advance commit receipt |
+| `src/core/clear_conversation.rs` | `call:commit_setting_locked` (1 → 2) | S | F19: install the returned merged native Clear fence in settings | Clear receipt projection |
+| `src/core/hub_provider_pins.rs` | `ordering:sessions` (11 → 12) | L | F2/F18: check active runtime identity against the session projection; read-only lock counted conservatively | actor read snapshot |
+| `src/core/session_agent_advance.rs` | `call:apply_canonical_hot_log` (0 → 1) | L | F11/F14: apply committed marker to canonical hot history | advance receipt projection |
+| `src/core/session_agent_advance.rs` | `call:finish_pushed_event` (0 → 1) | L | F11/F14: publish the committed marker without writing it again | advance receipt projection |
+| `src/core/session_agent_advance.rs` | `ordering:sessions` (0 → 2) | L | F11: check dormancy and apply committed projection under the Session lock | advance reservation and receipt |
+| `src/remote_runtime/session_agent_advance.rs` | `call:apply_committed_agent_advance` (0 → 1) | L | F11: install durable committed advance projection | advance receipt projection |
+| `src/remote_runtime/session_agent_advance.rs` | `call:record_machine_agent_advance` (0 → 1) | L | F11: settle Machine acknowledgement durably before commit | advance receipt |
+| `src/remote_runtime/session_agent_advance.rs` | `call:release_agent_advance` (0 → 3) | L | F11: release reservation on no-plan, failed pre-effect plan or terminal phase | advance reservation settlement |
+| `src/supervisor/session_agent_advance.rs` | `call:reserve_agent_advance` (0 → 1) | L | F11: reserve while Supervisor lifecycle lock establishes dormancy | advance reservation |
+
 ## Ordering and admission
 
 Each logical Session has an ordered command position for diagnostics,

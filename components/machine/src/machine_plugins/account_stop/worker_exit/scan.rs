@@ -1,5 +1,8 @@
 //! Bounded scan of legacy and per-agent worker exit receipts.
-use super::*;
+use super::{
+    MachinePluginStore, ProviderAccountId, Result, SessionAgentKey, WorkerExit, ensure, fs,
+    marker_name, native_identity,
+};
 
 /// Result of scanning durable per-session worker exit journals for one account.
 #[derive(Debug, Default)]

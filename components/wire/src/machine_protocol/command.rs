@@ -1,5 +1,11 @@
 //! Controller-to-Machine command contract.
-use super::*;
+use super::{
+    ComponentId, Deserialize, DesiredComponent, DesiredPlugin, NativeResetRequest,
+    PluginHostOperation, SealedProviderAuth, Serialize, background_command, code_buffer_navigation,
+    code_buffer_sync, execution, machine_browser, memory_relay, native_promotion, native_usage,
+    plugin_install, plugin_step, portable_usage, projects, session_agents, telemetry_binding,
+    telemetry_export, telemetry_recovery, telemetry_recovery_audit, workflow,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case")]

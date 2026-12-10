@@ -1,5 +1,5 @@
 //! Async driver admission under the synchronous lifecycle lock.
-use super::*;
+use super::Supervisor;
 
 impl crate::remote_runtime::session_agent_advance::AgentAdvanceAdmission for Supervisor {
     fn reserve_session_agent_advance(

@@ -494,10 +494,10 @@ impl MachinePluginStore {
         key: &SessionAgentKey,
     ) -> Result<Vec<u64>> {
         let mut pins = Vec::new();
-        if let Some(exit) = self.account_worker_exit(key)? {
-            if let Some(binding) = exit.binding {
-                pins.push(binding.generation);
-            }
+        if let Some(exit) = self.account_worker_exit(key)?
+            && let Some(binding) = exit.binding
+        {
+            pins.push(binding.generation);
         }
         if let Some(donor) = self.account_worker_donor_sidecar(key)? {
             pins.push(donor.effective_generation_floor);

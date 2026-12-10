@@ -85,6 +85,7 @@
     "call:mark_swarm_member_stopping": 2,
     "call:mark_workflow_target_cleanup_confirmed": 1,
     "call:mark_workflows_cancelling_for_account": 1,
+    "call:record_provider_account_agent_stop": 1,
     "call:record_provider_account_stop": 1,
     "call:set_closing": 2,
     "call:settle_workflow_terminal": 1,
@@ -103,6 +104,7 @@
     "call:record_provider_login_stop": 1
   },
   "components/server-accounts/src/server/provider_accounts/revocation/worker_trees.rs": {
+    "call:record_provider_account_agent_stop": 2,
     "call:record_provider_account_stop": 1
   },
   "components/server-accounts/src/server/provider_accounts/transitions.rs": {
@@ -457,6 +459,9 @@
     "store_write:UpdateSessionPlacement": 2,
     "store_write:UpdateSessionUsage": 2,
     "store_write:UpdateStatus": 2
+  },
+  "components/server-runtime/src/server/background_jobs/store_writer/clear.rs": {
+    "store_write:ClearEvents": 1
   },
   "components/server-runtime/src/server/background_jobs/store_writer/dependencies.rs": {
     "store_write:InsertSession": 2
@@ -1329,12 +1334,14 @@
   "components/store/src/store/native_conversation_purges/writers.rs": {
     "setting:SESSION_FORK_PREFIX": 3,
     "sql:insert_into:session_native_conversations": 6,
-    "sql:insert_into:settings": 4
+    "sql:insert_into:settings": 4,
+    "sql:update:session_agents": 2
   },
   "components/store/src/store/observed_sql.rs": {
     "call:begin_with": 2
   },
   "components/store/src/store/plugin_operations.rs": {
+    "sql:update:session_agents": 1,
     "sql:update:sessions": 2
   },
   "components/store/src/store/prompt_dispatches.rs": {
@@ -1421,6 +1428,11 @@
     "sql:update:provider_account_operations": 1,
     "sql:update:provider_account_registries": 1
   },
+  "components/store/src/store/provider_accounts/revocation/agent_stops.rs": {
+    "sql:insert_into:provider_account_agent_stops": 2,
+    "sql:insert_into:provider_account_stops": 2,
+    "sql:update:provider_account_operations": 1
+  },
   "components/store/src/store/provider_accounts/revocation/browser_revocations.rs": {
     "call:record_provider_browser_revocation_inner": 1,
     "sql:update:provider_account_operations": 1,
@@ -1445,7 +1457,9 @@
     "sql:update:provider_account_registries": 1
   },
   "components/store/src/store/provider_accounts/revocation/stops.rs": {
+    "call:record_provider_account_agent_stop": 1,
     "call:record_provider_account_stop_inner": 1,
+    "sql:insert_into:provider_account_agent_stops": 1,
     "sql:insert_into:provider_account_stops": 1,
     "sql:update:provider_account_registries": 2
   },
@@ -1471,6 +1485,20 @@
     "call:set_session_active_spec": 2,
     "sql:delete_from:session_active_spec": 1,
     "sql:insert_into:session_active_spec": 1
+  },
+  "components/store/src/store/session_agents.rs": {
+    "sql:insert_into:session_agent_segments": 1,
+    "sql:insert_into:session_agents": 1,
+    "sql:update:session_agents": 1
+  },
+  "components/store/src/store/session_agents/advance.rs": {
+    "sql:insert_into:events": 1,
+    "sql:insert_into:session_agent_advances": 1,
+    "sql:insert_into:session_agent_segments": 1,
+    "sql:insert_into:session_agents": 1,
+    "sql:update:session_agent_advances": 2,
+    "sql:update:session_agents": 1,
+    "sql:update:sessions": 2
   },
   "components/store/src/store/session_lineage/pg.rs": {
     "call:enqueue_purged_session_scope_pg": 1,
@@ -1742,7 +1770,7 @@
     "call:apply_owner_turn_lost": 1,
     "call:begin_clear_discarding": 1,
     "call:clear_transcript_memory": 1,
-    "call:commit_setting_locked": 1,
+    "call:commit_setting_locked": 2,
     "call:mark_context_cleared": 1,
     "call:reset_context": 1,
     "call:retire_sol_delegation_context": 1,
@@ -1851,7 +1879,7 @@
     "call:repin_workerless_provider": 2,
     "call:set_setting": 1,
     "call:set_status": 1,
-    "ordering:sessions": 11,
+    "ordering:sessions": 12,
     "ordering:settings": 2,
     "setting:SESSION_PROVIDER_AUTH_RECOVERY_PREFIX": 2,
     "store_write:PutSetting": 1,
@@ -2099,6 +2127,11 @@
     "call:set_status_if_revision": 1,
     "ordering:sessions": 3
   },
+  "src/core/session_agent_advance.rs": {
+    "call:apply_canonical_hot_log": 1,
+    "call:finish_pushed_event": 1,
+    "ordering:sessions": 2
+  },
   "src/core/session_attention.rs": {
     "ordering:sessions": 4
   },
@@ -2294,6 +2327,11 @@
   "src/remote_runtime/reset_lifecycle.rs": {
     "call:set_status": 3
   },
+  "src/remote_runtime/session_agent_advance.rs": {
+    "call:apply_committed_agent_advance": 1,
+    "call:record_machine_agent_advance": 1,
+    "call:release_agent_advance": 3
+  },
   "src/remote_runtime/snapshot.rs": {
     "call:clear_recoverable_live_workers_for_machine": 1,
     "call:observe_worker_background_snapshot": 1,
@@ -2357,6 +2395,9 @@
   "src/supervisor/hibernation.rs": {
     "call:admit_dispatch_rollover_hibernation": 1,
     "call:admit_idle_hibernation": 1
+  },
+  "src/supervisor/session_agent_advance.rs": {
+    "call:reserve_agent_advance": 1
   },
   "src/supervisor/session_lifecycle.rs": {
     "call:set_status": 1,

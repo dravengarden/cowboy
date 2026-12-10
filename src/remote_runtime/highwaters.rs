@@ -475,6 +475,16 @@ async fn try_handle_new_worker_event(
     }
 }
 
+fn admits_worker_agent(shared: &Shared, session: &str, agent_no: Option<u32>) -> bool {
+    if foreign_session(shared, session) {
+        // Never projected and never acknowledged: an honest worker
+        // cannot reach this, and an ACK would claim consumption.
+        reject_foreign_frame(shared, session, "worker event");
+        return false;
+    }
+    shared.hub.matches_runtime_agent(session, agent_no)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn handle_worker_event<W: AsyncWrite + Unpin + Send>(
     shared: &Shared,
@@ -486,13 +496,7 @@ pub(super) async fn handle_worker_event<W: AsyncWrite + Unpin + Send>(
     diagnostics: Vec<SpanRecord>,
     writer: &mut W,
 ) -> Result<()> {
-    if foreign_session(shared, &session_id) {
-        // Never projected and never acknowledged: an honest worker
-        // cannot reach this, and an ACK would claim consumption.
-        reject_foreign_frame(shared, &session_id, "worker event");
-        return Ok(());
-    }
-    if !shared.hub.matches_runtime_agent(&session_id, agent_no) {
+    if !admits_worker_agent(shared, &session_id, agent_no) {
         return Ok(());
     }
     let highwaters = std::sync::Arc::clone(&shared.highwaters.lock());

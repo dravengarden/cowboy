@@ -582,7 +582,7 @@ mod tests {
         let to = AgentRef {
             agent_no: 2,
             provider: "codex".into(),
-            provider_account_id: Default::default(),
+            provider_account_id: ProviderAccountId::default(),
         };
         let mut journal = Journal::empty("retired".into());
         journal.current = Some(to.clone());

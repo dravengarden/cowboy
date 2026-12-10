@@ -1,6 +1,6 @@
 //! Internal correlated protocol-73 requests. Operation IDs are stable across
 //! retries; the request ID names only one transport attempt.
-use super::*;
+use super::{ConnectionToken, MachineCommand, MachineControl, Reply, ReplyKind, RequestBinding};
 use crate::machine_protocol::session_agents::{AgentRef, Outcome};
 
 pub enum AgentRequest {

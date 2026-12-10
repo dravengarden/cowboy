@@ -1,5 +1,5 @@
 //! Runtime IPC framing and strict diagnostic decoding.
-use super::*;
+use super::{Deserialize, Frame, MAX_FRAME_BYTES, PostEditInspectReply, PostEditInspectRequest};
 use std::io;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 

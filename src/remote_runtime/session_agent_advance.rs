@@ -32,7 +32,7 @@ pub struct AgentAdvanceDriver<'a> {
 
 pub enum AgentAdvanceAction {
     Begin {
-        target: Target,
+        target: Box<Target>,
         execution_jsonrpc: bool,
     },
     Resume,
@@ -469,7 +469,7 @@ mod tests {
 
     fn begin() -> AgentAdvanceAction {
         AgentAdvanceAction::Begin {
-            target: target(),
+            target: Box::new(target()),
             execution_jsonrpc: false,
         }
     }

@@ -1,5 +1,5 @@
 //! Configuration-derived launch preferences.
-use super::*;
+use super::{Supervisor, session_configuration};
 
 impl Supervisor {
     pub(super) fn launch_preferences(
