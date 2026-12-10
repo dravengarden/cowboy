@@ -2887,18 +2887,20 @@ ${WRAP_UP_NOTE}`,
     const deadlineSentinel = Symbol("read-deadline");
     let result;
     try {
-      const callOpts = hardDeadline
-        ? {
-            ...(cleanup ? { cleanup: true } : {}),
-            timeoutMs: Math.max(1, Math.ceil(remaining)),
-            beforeSend: () => {
-              if (closedBeforeDispatch || process.closed || this.now() >= deadline) {
-                throw new Error("Execution unavailable; read deadline expired before dispatch");
-              }
-              dispatched = true;
-            },
-          }
-        : undefined;
+      const callOpts =
+        deadline !== undefined
+          ? {
+              ...(cleanup ? { cleanup: true } : {}),
+              ...(hardDeadline ? { timeoutMs: Math.max(1, Math.ceil(remaining)) } : {}),
+              beforeSend: () => {
+                if (closedBeforeDispatch || process.closed || this.now() >= deadline) {
+                  closedBeforeDispatch = true;
+                  throw new Error("Execution unavailable; read deadline expired before dispatch");
+                }
+                dispatched = true;
+              },
+            }
+          : undefined;
       const call = this.connection.call(
         "process/read",
         {
@@ -2999,15 +3001,16 @@ ${WRAP_UP_NOTE}`,
   }
 
   /**
-   * Read `process` once within `remaining` ms: a one-second read while it
+   * Read `process` once before the absolute `deadline`: a one-second read while it
    * produces output, and after `LIMITS.quietReads` empty reads in a row a
    * read that waits for a notification naming the process instead. A quiet
    * wait ends one second before the deadline, so a one-second read still
    * sees an exit whose notification was lost.
    */
-  async poll(process, remaining, options) {
+  async poll(process, deadline, options) {
     const listeners = this.connection.listeners;
-    const deadline = this.now() + remaining;
+    const remaining = deadline - this.now();
+    if (remaining <= 0) return [];
     options = { ...options, deadline };
     const chunks =
       (process.quiet ?? 0) >= LIMITS.quietReads && listeners && remaining > 2000
@@ -3452,7 +3455,7 @@ ${WRAP_UP_NOTE}`,
         }
         let chunks;
         try {
-          chunks = await this.poll(process, remaining, {
+          chunks = await this.poll(process, pollDeadline, {
             lostIsUncertain,
             retryPreDispatch: true,
             enforceDeadline: fenceOnTimeout,
@@ -3645,7 +3648,7 @@ ${WRAP_UP_NOTE}`,
       let changed = false;
       while (!running.closed && this.now() < until) {
         let bytesRead = 0;
-        for (const { bytes } of await this.poll(running, until - this.now(), {
+        for (const { bytes } of await this.poll(running, until, {
           maxBytes: LIMITS.bulkReadBytes,
         })) {
           bytesRead += bytes.length;

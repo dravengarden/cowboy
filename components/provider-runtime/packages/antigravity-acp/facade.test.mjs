@@ -548,14 +548,70 @@ test("output ends a quiet wait and resumes one-second reads", async (t) => {
 });
 
 test("a quiet reader starts no read past its wait when notifications are lost", async (t) => {
-  const { call, endpoint } = await fixture(t, { notifications: false });
-  const started = Date.now();
+  let callStart;
+  let captureStart = false;
+  const { call, facade } = await fixture(
+    t,
+    { notifications: false },
+    {
+      now: () => {
+        const now = performance.now();
+        if (captureStart) {
+          callStart = now;
+          captureStart = false;
+        }
+        return now;
+      },
+    },
+  );
+  const runCommand = facade.runCommand.bind(facade);
+  facade.runCommand = (...args) => {
+    captureStart = true;
+    return runCommand(...args);
+  };
+  const reads = [];
+  const request = facade.connection.request.bind(facade.connection);
+  facade.connection.request = (method, params, options) => {
+    if (method !== "process/read") return request(method, params, options);
+    return request(method, params, {
+      ...options,
+      beforeSend: () => {
+        options?.beforeSend?.();
+        reads.push(performance.now());
+      },
+    });
+  };
   const running = await call("RunCommand", { command: "sleep 30", wait_seconds: 5 });
-  const until = started + 5000;
   assert.match(running.text, /^Still running \(command_id: /);
-  assert.ok(Date.now() - started < 6500, `${Date.now() - started} ms`);
-  const reads = endpoint.calls.filter((entry) => entry.method === "process/read");
-  assert.equal(reads.filter((entry) => entry.at >= until).length, 0);
+  assert.ok(Number.isFinite(callStart));
+  assert.ok(reads.length >= LIMITS.quietReads);
+  // Compare dispatch, not socket receipt, against the actual monotonic wait.
+  assert.ok(
+    reads.every((at) => at < callStart + 5000),
+    JSON.stringify({ callStart, reads }),
+  );
+});
+
+test("poll keeps the absolute deadline through scheduling and connection delays", async () => {
+  let now = 5000;
+  let reads = 0;
+  const connection = {
+    onNotification: () => {},
+    call: async (method, params, options) => {
+      assert.equal(method, "process/read");
+      // Simulate ensureConnected completing just as the wait expires.
+      now = 5002;
+      options?.beforeSend?.();
+      reads++;
+      return { chunks: [] };
+    },
+  };
+  const facade = new Facade(connection, { root: "/work", now: () => now });
+  const process = { processId: "p", afterSeq: 0 };
+  assert.deepEqual(await facade.poll(process, 5000, {}), []);
+  assert.equal(reads, 0);
+  assert.deepEqual(await facade.poll(process, 5002, {}), []);
+  assert.equal(reads, 0);
 });
 
 test("a stop confirmed by another reader ends a quiet reader's wait", async (t) => {
