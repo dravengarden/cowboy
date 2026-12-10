@@ -306,12 +306,24 @@ removed preset or model.
    "declare role, risk and root/base; use the resolution; state why".
    `risk:"high"` stays accepted: with a critical `category` it maps to
    `critical`, otherwise to `elevated` with a deprecation note.
-4. **Ceilings, per Provider and role:** enforced only after the matching pilot
-   has set new rows and Skill Config defaults (`ReviewSkillConfig` routine
-   tier, `DelegationSkillConfig` `complex` executor): P1 Claude reviewer Opus
-   High vs Opus Max; P2 Sol Medium vs Sol High on delegated implementation;
-   P3 Sol High vs Sol Max on routine review — via `matrix-experiments` with
-   the existing blind adjudication. Until then the current rows stay.
+4. **Initial rows (best judgement, owner-approved 2026-12-10):** ceilings are
+   enforced from Release N+2 without waiting for pilots, starting from these
+   rows; Skill Config defaults (`ReviewSkillConfig` routine tier,
+   `DelegationSkillConfig` executors) move with them.
+
+   | Provider | routine | elevated | critical |
+   | --- | --- | --- | --- |
+   | codex review | `sol-6-2-high` | `sol-6-2-xhigh` | `sol-6-2-max` |
+   | codex delegate | `sol-6-2-medium` | `sol-6-2-high` | `sol-6-2-max` |
+   | claude-code review | `opus-high` | `opus-high` | `opus-max` |
+   | antigravity review | `gemini-neon-high` | `gemini-neon-high` | `gemini-neon-xhigh` |
+
+   Basis: a 2026-12-10 unadjudicated replay
+   (`models/pilots/2026-12-10-sol-high-arm.json`) where Sol High used ~1.0M
+   tokens per review versus a 3.7M Sol Max field median and still reported
+   6 of Sol Max's 11 high/critical counts; Opus 5.5 defaults to `medium` and
+   adapts thinking per step. These rows are revisited by periodic tracking
+   (step 7), not by blocking pilots.
 5. **Curated set:** the first pass runs with N+1 and prunes only after user
    approval; expected first candidates are Antigravity `claude-opus-high` and
    `claude-sonnet-high`, Codex `luna-6-max` (GPT-6 generation; its current
@@ -320,6 +332,12 @@ removed preset or model.
    `models/`.
 6. **Outside Matrix:** Columbus `CLAUDE.md` review policy and Hawk global
    guidance adopt the three classes, and Columbus gains a `.matrix/risk.toml`.
+7. **Periodic tracking:** the daily `model-intel` audit reports, per Provider,
+   role and class, receipt-based escalation rate, first-pass delegation success
+   and review cost; a monthly refresh (or any Provider upgrade) re-runs a small
+   blind-adjudicated replay of current-generation arms only (deferred: Sol High
+   vs Max adjudication of the 2026-12-10 inputs, Opus 5.5 High vs Max) and
+   proposes row changes when escalation rates or adjudicated recall move.
 
 ## Delta
 
