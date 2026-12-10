@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { isKeyOwnedElsewhere, physicalKey } from "../commands/desktopKeyOwnership";
+import { popupListChordMotion } from "../commands/menuNavigation";
+import { optionHalfPageSize } from "../../ui/workbench/InputPickerChrome";
 import { DESKTOP_JUMP_LABELS } from "../commands/workspaceShortcuts";
 import {
   agentFlyoutKeys,
@@ -27,6 +29,7 @@ export function useAgentsFlyout({
   clear: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const go = useRef<number | null>(null);
   const [cursor, setCursor] = useState<string | null>(selected);
   const [labels, setLabels] = useState(false);
   const [expanded, setExpanded] = useState(() => defaultCompletedExpanded(rows, selected));
@@ -37,6 +40,7 @@ export function useAgentsFlyout({
   useEffect(() => {
     if (!open) return;
     setCursor(selected);
+    go.current = null;
     setLabels(false);
     const frame = requestAnimationFrame(() => ref.current?.focus({ preventScroll: true }));
     return () => cancelAnimationFrame(frame);
@@ -56,28 +60,39 @@ export function useAgentsFlyout({
     if (
       event.defaultPrevented ||
       event.metaKey ||
-      event.ctrlKey ||
       event.altKey ||
       isKeyOwnedElsewhere(event.nativeEvent, { owner: ref.current })
     )
       return;
-    const key = physicalKey(event.nativeEvent);
+    const stroke = physicalKey(event.nativeEvent);
+    const motion = !labels || event.ctrlKey ? popupListChordMotion(event.nativeEvent, go) : null;
+    if (event.ctrlKey && !motion) return;
+    const key = motion ?? stroke;
     const index = keys.indexOf(focusedKey ?? "");
-    if (key === "Escape" || (!labels && key === "h")) close();
-    else if (key === "'") setLabels(!labels);
-    else if (labels && DESKTOP_JUMP_LABELS.includes(key) && key.length === 1) {
+    if (key === "g" && motion) {
+      // Wait for the second g; don't run a row mnemonic.
+    } else if (key === "Home" || key === "End") focusKey(key === "Home" ? keys[0] : keys.at(-1));
+    else if (key === "halfDown" || key === "halfUp") {
+      const row = ref.current?.querySelector<HTMLElement>("[data-agent-row]");
+      const step = ref.current ? optionHalfPageSize(ref.current, row ?? undefined) : 8;
+      focusKey(
+        keys[Math.max(0, Math.min(keys.length - 1, index + (key === "halfDown" ? step : -step)))],
+      );
+    } else if (key === "Escape") {
+      if (!event.repeat && !event.shiftKey) close();
+    } else if (key === "'") {
+      go.current = null;
+      setLabels(!labels);
+    } else if (labels && DESKTOP_JUMP_LABELS.includes(key) && key.length === 1) {
       const row = visibleRows[DESKTOP_JUMP_LABELS.indexOf(key)];
       if (row) choose(row);
-    } else if (key === "j" || key === "ArrowDown") focusKey(keys[(index + 1) % keys.length]);
-    else if (key === "k" || key === "ArrowUp")
-      focusKey(keys[(index - 1 + keys.length) % keys.length]);
-    else if (
-      key === "Enter" ||
-      key === "l" ||
-      (key === "Space" && focusedKey === COMPLETED_TOGGLE)
-    ) {
-      if (focusedKey === COMPLETED_TOGGLE) toggleCompleted();
-      else if (focused) choose(focused);
+    } else if (key === "ArrowDown") focusKey(keys[(index + 1) % keys.length]);
+    else if (key === "ArrowUp") focusKey(keys[(index - 1 + keys.length) % keys.length]);
+    else if (key === "Enter" || (key === " " && focusedKey === COMPLETED_TOGGLE)) {
+      if (!event.repeat) {
+        if (focusedKey === COMPLETED_TOGGLE) toggleCompleted();
+        else if (focused) choose(focused);
+      }
     } else if (key.toLowerCase() === "p") {
       if (focused) pin(focused);
     } else if (key.toLowerCase() === "x") clear();

@@ -37,6 +37,7 @@ if (
   suite !== "project-placement" &&
   suite !== "sign-in" &&
   suite !== "desktop-composer" &&
+  suite !== "option-popups" &&
   suite !== "session-move" &&
   suite !== "session-fold" &&
   suite !== "startup-failed" &&
@@ -131,7 +132,12 @@ const legacyEntry =
                                                                       : suite === "review-recovery"
                                                                         ? "runReviewRecoveryBrowserConformance"
                                                                         : "runProviderManagementBrowserConformance";
-const entry = suite === "delegation" ? "runDelegationBrowserConformance" : legacyEntry;
+const entry =
+  suite === "delegation"
+    ? "runDelegationBrowserConformance"
+    : suite === "option-popups"
+      ? "runOptionPopupBrowserConformance"
+      : legacyEntry;
 if (!browser?.startsWith("/nix/store/") || (!browser.endsWith("/bin/firefox") && !chromium)) {
   throw new Error("pass an absolute pinned /nix/store browser /bin/firefox or /bin/chromium path");
 }
@@ -295,71 +301,73 @@ await fetch("/report/${token}", { method: "POST", body: JSON.stringify(result) }
     !("tests" in result) ||
     !Array.isArray(result.tests) ||
     result.tests.length !==
-      (suite === "background-tasks"
-        ? 14
-        : suite === "review-diff"
-          ? 8
-          : suite === "session-context"
-            ? 146
-            : suite === "sign-in"
-              ? 5
-              : suite === "session-move" || suite === "editor-plugin-sandbox"
-                ? 4
-                : suite === "outgoing-delivery"
-                  ? 9
-                  : suite === "dormant-session"
-                    ? 32
-                    : suite === "session-fold" || suite === "startup-failed"
-                      ? suite === "startup-failed"
-                        ? 2
-                        : 9
-                      : suite === "managed-calls"
-                        ? 16
-                        : suite === "info-metrics"
-                          ? 38
-                          : suite === "subscriptions"
-                            ? 155
-                            : suite === "about-layout"
-                              ? 15
-                              : suite === "session-maintenance"
-                                ? 8
-                                : suite === "project-placement"
-                                  ? 15
-                                  : suite === "workspace-picker"
-                                    ? 11
-                                    : suite === "sheet-keyboard"
-                                      ? 4
-                                      : suite === "workspace-extensions"
-                                        ? 25
-                                        : suite === "review-destination"
-                                          ? 10
-                                          : suite === "settings-recovery"
-                                            ? 9
-                                            : suite === "draft-documents"
-                                              ? 12
-                                              : suite === "desktop-composer"
-                                                ? 33
-                                                : suite === "code-buffer-cleanup"
-                                                  ? 7
-                                                  : suite === "code-buffers"
-                                                    ? 24
-                                                    : suite === "code-buffer-sync"
-                                                      ? 9
-                                                      : suite === "idb"
-                                                        ? 8
-                                                        : suite === "idb-outbox"
-                                                          ? 16
-                                                          : suite === "review-document-refresh"
-                                                            ? 5
-                                                            : suite === "review-context"
-                                                              ? 8
-                                                              : suite === "review-compare"
-                                                                ? 4
-                                                                : suite === "review-recovery"
-                                                                  ? 17
-                                                                  : suite === "delegation"
+      (suite === "option-popups"
+        ? 9
+        : suite === "background-tasks"
+          ? 14
+          : suite === "review-diff"
+            ? 8
+            : suite === "session-context"
+              ? 146
+              : suite === "sign-in"
+                ? 5
+                : suite === "session-move" || suite === "editor-plugin-sandbox"
+                  ? 4
+                  : suite === "outgoing-delivery"
+                    ? 9
+                    : suite === "dormant-session"
+                      ? 32
+                      : suite === "session-fold" || suite === "startup-failed"
+                        ? suite === "startup-failed"
+                          ? 2
+                          : 9
+                        : suite === "managed-calls"
+                          ? 16
+                          : suite === "info-metrics"
+                            ? 38
+                            : suite === "subscriptions"
+                              ? 155
+                              : suite === "about-layout"
+                                ? 15
+                                : suite === "session-maintenance"
+                                  ? 8
+                                  : suite === "project-placement"
+                                    ? 15
+                                    : suite === "workspace-picker"
+                                      ? 11
+                                      : suite === "sheet-keyboard"
+                                        ? 4
+                                        : suite === "workspace-extensions"
+                                          ? 25
+                                          : suite === "review-destination"
+                                            ? 10
+                                            : suite === "settings-recovery"
+                                              ? 9
+                                              : suite === "draft-documents"
+                                                ? 12
+                                                : suite === "desktop-composer"
+                                                  ? 33
+                                                  : suite === "code-buffer-cleanup"
+                                                    ? 7
+                                                    : suite === "code-buffers"
+                                                      ? 24
+                                                      : suite === "code-buffer-sync"
+                                                        ? 9
+                                                        : suite === "idb"
+                                                          ? 8
+                                                          : suite === "idb-outbox"
+                                                            ? 16
+                                                            : suite === "review-document-refresh"
+                                                              ? 5
+                                                              : suite === "review-context"
+                                                                ? 8
+                                                                : suite === "review-compare"
+                                                                  ? 4
+                                                                  : suite === "review-recovery"
                                                                     ? 17
-                                                                    : 6) ||
+                                                                    : suite === "delegation"
+                                                                      ? 17
+                                                                      : 6) ||
     !result.tests.every((test) => typeof test === "string")
   ) {
     throw new Error(`browser conformance failed: ${JSON.stringify(result)}`);

@@ -29,6 +29,7 @@ if (
   suite !== "project-placement" &&
   suite !== "sign-in" &&
   suite !== "desktop-composer" &&
+  suite !== "option-popups" &&
   suite !== "session-move" &&
   suite !== "session-fold" &&
   suite !== "startup-failed" &&
@@ -63,7 +64,14 @@ if (!outDir?.startsWith("/")) {
   throw new Error("expected an absolute fixture output directory");
 }
 const fixtureEntryUrl = (path, base) =>
-  new URL(suite === "delegation" ? "../web/src/delegationBrowserConformance.tsx" : path, base);
+  new URL(
+    suite === "delegation"
+      ? "../web/src/delegationBrowserConformance.tsx"
+      : suite === "option-popups"
+        ? "../web/src/desktop/optionPopupBrowserConformance.tsx"
+        : path,
+    base,
+  );
 
 await build({
   root: new URL("../web", import.meta.url).pathname,
@@ -95,6 +103,7 @@ await build({
         suite === "workspace-picker" ||
         suite === "project-placement" ||
         suite === "desktop-composer" ||
+        suite === "option-popups" ||
         suite === "session-move" ||
         suite === "session-fold" ||
         suite === "startup-failed" ||
@@ -164,6 +173,7 @@ await build({
     suite === "review-recovery" ||
     suite === "workspace-extensions" ||
     suite === "desktop-composer" ||
+    suite === "option-popups" ||
     suite === "session-move" ||
     suite === "session-fold" ||
     suite === "startup-failed" ||

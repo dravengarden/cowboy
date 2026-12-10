@@ -39,12 +39,14 @@ import {
   inputPickerMotionKey,
 } from "./inputPickerNavigation";
 import { useDesktopPaletteItems } from "./useDesktopPaletteItems";
+import { popupListChordMotion } from "./menuNavigation";
 
 interface PaletteControls {
   readonly entries: readonly DesktopPaletteItem[];
   readonly query: string;
   readonly selected: number;
   readonly listId: string;
+  readonly go: { current: number | null };
   setQuery: (query: string) => void;
   setSelected: React.Dispatch<React.SetStateAction<number>>;
   run: (item: DesktopPaletteItem) => void;
@@ -52,12 +54,13 @@ interface PaletteControls {
 
 function handlePaletteKeyDown(
   event: React.KeyboardEvent<HTMLDivElement>,
-  { entries, query, selected, setQuery, setSelected, run }: PaletteControls,
+  { entries, query, selected, go, setQuery, setSelected, run }: PaletteControls,
   onClose: () => void,
 ): void {
   if (event.defaultPrevented) return;
   const native = event.nativeEvent;
   if (desktopImeOwnsKey(native)) {
+    go.current = null;
     event.stopPropagation();
     return;
   }
@@ -82,6 +85,7 @@ function handlePaletteKeyDown(
   const down = ctrlNav && (event.code === "KeyJ" || event.code === "KeyN");
   const up = ctrlNav && (event.code === "KeyK" || event.code === "KeyP");
   if (motion || (fromSearch && (down || up))) {
+    go.current = null;
     consumeInputPickerKey(event);
     if (motion === "h") {
       if (event.repeat) return;
@@ -102,6 +106,21 @@ function handlePaletteKeyDown(
   const inResults =
     event.target instanceof Element && !!event.target.closest("[data-modal-pane='results']");
   if (!fromSearch && !inResults) return;
+  const alias = popupListChordMotion(native, go, { search: fromSearch });
+  if (inResults && (alias === "g" || alias === "Home" || alias === "End")) {
+    consumeInputPickerKey(event);
+    if (alias === "Home") setSelected(firstSelectablePaletteIndex(entries));
+    else if (alias === "End") {
+      const last = entries.findLastIndex((entry) => entry.available);
+      setSelected(last < 0 ? Math.max(0, entries.length - 1) : last);
+    }
+    return;
+  }
+  if (inResults && bare && key === "h") {
+    consumeInputPickerKey(event);
+    if (!event.repeat) onClose();
+    return;
+  }
   if (bare && (key === "ArrowDown" || (inResults && key === "j"))) {
     consumeInputPickerKey(event);
     move(1);
@@ -305,6 +324,7 @@ export function DesktopCommandPalette({
   useEffect(() => setScope(initialScope), [initialScope]);
   const [selected, setSelected] = useState(0);
   const listId = useId();
+  const go = useRef<number | null>(null);
   const openedAt = useRef(Date.now());
   const frecency = useMemo(() => loadFrecency(), []);
   const search = useMemo(
@@ -321,6 +341,7 @@ export function DesktopCommandPalette({
     [found],
   );
   useEffect(() => {
+    go.current = null;
     setSelected(firstSelectablePaletteIndex(entries));
   }, [query, scope]); // Re-anchor search, not every live update.
   useEffect(() => {
@@ -352,7 +373,7 @@ export function DesktopCommandPalette({
       onClose();
     }
   };
-  const controls = { entries, query, selected, listId, setQuery, setSelected, run };
+  const controls = { entries, query, selected, listId, go, setQuery, setSelected, run };
   const scopeLabel =
     PALETTE_SCOPES.find((option) => option.value === activeScope)?.label ?? activeScope;
   const changeScope = (next: string) => {
