@@ -50,10 +50,12 @@ async function keyboard(page: FixturePage): Promise<number> {
     const field = document.querySelector("[data-desktop-region='prompt.composer'] [contenteditable='true'], [data-desktop-region='prompt.composer'] textarea");
     if (!field) throw new Error("Prompt did not mount");
     field.focus({ preventScroll: true });
+    globalThis.fixtureInputAbort?.abort();
+    globalThis.fixtureInputAbort = new AbortController();
     globalThis.fixtureInputDelays = [];
     field.addEventListener("keydown", event => {
       if (event.isTrusted) fixtureInputDelays.push(performance.now() - event.timeStamp);
-    }, { signal: AbortSignal.timeout(1600) });
+    }, { signal: fixtureInputAbort.signal });
     cowboyPerf.checkCapture();
     return true;
   })()`);
@@ -67,7 +69,7 @@ async function keyboard(page: FixturePage): Promise<number> {
     await page.send("Input.dispatchKeyEvent", { type: "keyUp", key });
     await Bun.sleep(25);
   }
-  const samples = await page.evaluate<number[]>("fixtureInputDelays");
+  const samples = await page.evaluate<number[]>("(fixtureInputAbort.abort(), fixtureInputDelays)");
   if (samples.length < 20) throw new Error(`Prompt accepted only ${samples.length} trusted events`);
   return quantile(samples, 0.5);
 }

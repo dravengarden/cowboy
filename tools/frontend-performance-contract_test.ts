@@ -167,6 +167,10 @@ test("each frontend operation is documented, admitted, reported and exercised by
     );
     assertEquals(rows[1]?.code, `${operation.replaceAll(".", "_")}.histogram`);
     assertEquals(rows[1]?.fields.samples, 1);
+    if (operation === "ui.response") {
+      assertEquals(rows[1]?.fields.kind, "overlay");
+      assertEquals(rows[1]?.fields.trigger, "key");
+    }
   }
 });
 
