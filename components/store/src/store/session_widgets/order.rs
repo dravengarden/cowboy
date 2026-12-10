@@ -1,4 +1,4 @@
-//! The only way to write a session's widgets (docs/widget-html.md §12.2).
+//! The only way to write a session's widgets (docs/widgets.md).
 //!
 //! Every write that creates or changes a widget, records an interaction, or
 //! queues a widget-originated prompt goes through an [`OrderedWidgetWrite`]:
