@@ -24,6 +24,7 @@ export interface FixturePage {
   report: Promise<CdpParams>;
   evaluate: <T>(expression: string) => Promise<T>;
   close: () => Promise<void>;
+  onEvent: (listener: (method: string, params: CdpParams) => void) => () => void;
 }
 
 function encode(bytes: Uint8Array): string {
@@ -181,6 +182,16 @@ export async function openFixturePage(
       report: report.promise,
       evaluate,
       close,
+      onEvent(listener) {
+        const wrapped = (method: string, params: CdpParams, session?: string) => {
+          if (!session || session === sessionId) listener(method, params);
+        };
+        listeners.push(wrapped);
+        return () => {
+          const index = listeners.indexOf(wrapped);
+          if (index >= 0) listeners.splice(index, 1);
+        };
+      },
     };
   } catch (error) {
     await close();
