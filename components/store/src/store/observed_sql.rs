@@ -162,6 +162,25 @@ pub async fn begin_with<D: Database>(
 ) -> Result<::sqlx::Transaction<'static, D>, Error> {
     result::<D, _>(pool.begin_with(statement)).await
 }
+pub async fn labeled_begin<D: Database>(
+    pool: &::sqlx::Pool<D>,
+    statement: impl Into<std::borrow::Cow<'static, str>>,
+    label: &'static str,
+) -> Result<::sqlx::Transaction<'static, D>, Error> {
+    sqlite_observe::query_origin(label, begin_with(pool, statement)).await
+}
+pub async fn immediate(
+    pool: &::sqlx::SqlitePool,
+    label: &'static str,
+) -> Result<::sqlx::Transaction<'static, ::sqlx::Sqlite>, Error> {
+    labeled_begin(pool, "BEGIN IMMEDIATE", label).await
+}
+pub async fn immediate_conn<'a>(
+    conn: &'a mut ::sqlx::SqliteConnection,
+    label: &'static str,
+) -> Result<::sqlx::Transaction<'a, ::sqlx::Sqlite>, Error> {
+    sqlite_observe::query_origin(label, begin_with_conn(conn, "BEGIN IMMEDIATE")).await
+}
 pub async fn begin_conn<'a, A: ::sqlx::Acquire<'a>>(
     conn: A,
 ) -> Result<::sqlx::Transaction<'a, A::Database>, Error> {

@@ -87,7 +87,7 @@ macro_rules! automation_notifications_impl {
                 dedupe_key: &str,
                 now_ms: i64,
             ) -> Result<usize> {
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "automations::expand_automation_notification_intent").await?;
                 let intent_sql = format!(
                     "SELECT dedupe_key, owner_user_id, automation_id, run_id, category, \
                             headline, due_at_ms, expires_at_ms, state, created_at_ms \
@@ -316,7 +316,7 @@ macro_rules! automation_notifications_impl {
                 failed: Option<bool>,
                 now_ms: i64,
             ) -> Result<i64> {
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "automations::upsert_automation_push_settings").await?;
                 let sub_sql = format!(
                     "SELECT subscription_generation FROM web_push_subscriptions \
                      WHERE endpoint_sha256 = $1 AND owner_user_id = $2{}",

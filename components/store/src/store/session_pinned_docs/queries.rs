@@ -185,7 +185,7 @@ macro_rules! implementation {
                 now_ms: i64,
             ) -> Result<SessionPinnedDoc> {
                 let snapshot = Snapshot::prepare(content, truncated);
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "session_pinned_docs::create_or_update_pinned_doc").await?;
                 if sql::query_scalar::<_, String>($live_session)
                     .bind(session)
                     .bind(owner)
@@ -235,7 +235,7 @@ macro_rules! implementation {
                 now_ms: i64,
             ) -> Result<SessionPinnedDoc> {
                 let snapshot = Snapshot::prepare(content, truncated);
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "session_pinned_docs::refresh_pinned_doc_snapshot").await?;
                 $lock_owner(&mut tx, owner).await?;
                 let mut doc = Self::read_doc_tx(&mut tx, owner, id).await?;
                 if doc.session_id.is_none() {
@@ -342,7 +342,7 @@ macro_rules! implementation {
                 update: &PinnedDocPlacementUpdate,
                 now_ms: i64,
             ) -> Result<SessionPinnedDoc> {
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "session_pinned_docs::update_pinned_doc_placement").await?;
                 $lock_owner(&mut tx, owner).await?;
                 let mut doc = Self::read_doc_tx(&mut tx, owner, id).await?;
                 if doc.status == PinnedDocStatus::Unpinned
@@ -366,7 +366,7 @@ macro_rules! implementation {
             }
 
             pub(super) async fn delete_pinned_doc(&self, owner: &str, id: &str) -> Result<bool> {
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "session_pinned_docs::delete_pinned_doc").await?;
                 $lock_owner(&mut tx, owner).await?;
                 let count = sql::query(
                     "DELETE FROM session_pinned_docs WHERE owner_user_id = $1 AND id = $2",
@@ -382,7 +382,7 @@ macro_rules! implementation {
             }
 
             pub(super) async fn purge_expired_unpinned_docs(&self, cutoff: i64) -> Result<u64> {
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "session_pinned_docs::purge_expired_unpinned_docs").await?;
                 let mut owners: Vec<String> = sql::query_scalar(
                     "SELECT DISTINCT owner_user_id FROM session_pinned_docs \
                       WHERE status = 'unpinned' AND NOT promoted_to_sidebar AND updated_at_ms <= $1",
@@ -417,7 +417,7 @@ macro_rules! implementation {
                 folder: &str,
                 now_ms: i64,
             ) -> Result<u64> {
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "session_pinned_docs::clear_sidebar_folder_for_pinned_docs").await?;
                 $lock_owner(&mut tx, owner).await?;
                 let count = sql::query(
                     "UPDATE session_pinned_docs SET sidebar_folder_id = '', updated_at_ms = $3 \

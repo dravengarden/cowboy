@@ -165,7 +165,7 @@ macro_rules! queries {
                 candidate: Option<(&ColocatedBindingV1, &ColocatedGeneration)>,
                 failure_update: Option<FailureUpdate<'_>>,
             ) -> Result<(ColocatedPreparation, String)> {
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "colocated_binding::prepare_colocated_binding").await?;
                 let row: Option<SessionBindingRow> = sql::query_as(concat!(
                     "SELECT provider, provider_account_id, provider_auth_generation, provider_generation_digest,
                             machine_id, workspace_id, workspace_source_path, cwd, execution_binding, trashed_at_ms, colocated_failure, colocated_request_id

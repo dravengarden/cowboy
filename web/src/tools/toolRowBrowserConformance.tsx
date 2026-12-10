@@ -192,7 +192,12 @@ export function mountToolDensityFixture() {
   document.body.append(host);
   const root = createRoot(host);
   let opened = "";
-  const render = (desktop: boolean, rootPx: number, width: number) => {
+  const openTool = (key: string) => { opened = key; };
+  const render = (
+    desktop: boolean, rootPx: number, width: number,
+    mountedItems: RenderItem[] = calls, selectedToolKey: string | null = null,
+    bounded = false,
+  ) => {
     document.documentElement.style.fontSize = `${rootPx}px`;
     document.documentElement.style.setProperty("--cowboy-ui-unit", `${rootPx}px`);
     flushSync(() =>
@@ -204,21 +209,19 @@ export function mountToolDensityFixture() {
             <Box
               data-desktop-transcript-scroller
               data-density-scroller
-              sx={{ display: "flex", flexDirection: "column-reverse" }}
+              sx={{ display: "flex", flexDirection: "column-reverse", ...(bounded && { height: 180, overflowY: "auto", "& > *": { flex: "0 0 auto" } }) }}
             >
               <TranscriptRowsList
                 sessionId="density-fixture"
                 status="busy"
                 provider="codex"
                 desktopNavigation={desktop}
-                mountedItems={calls}
+                mountedItems={mountedItems}
                 streamingRowKey={null}
                 previewLinksRowKey={null}
                 locatedToolKey={null}
-                selectedToolKey={null}
-                openTool={(key) => {
-                  opened = key;
-                }}
+                selectedToolKey={selectedToolKey}
+                openTool={openTool}
                 background={{
                   items: calls,
                   tasks: [],
@@ -317,5 +320,59 @@ export function mountToolDensityFixture() {
     }
     return { height, readHeight, rowCount: rows.length };
   }
-  return { render, measure };
+  function verifyStreamingToolRuns(desktop: boolean, counter?: {
+    start(): void;
+    stop(): { renders: Record<string, number> };
+  }) {
+    const check = (condition: unknown, message: string) => {
+      if (!condition) throw new Error(message);
+    };
+    const separator = (key: string): RenderItem => ({ kind: "cleared", key, at: 0 });
+    const history: RenderItem[] = [...calls.slice(0, 8), separator("divider"), ...calls.slice(8, 11), separator("tail-divider")];
+    let tail = calls[11]!;
+    const update = (items: RenderItem[], selected: string | null = null) =>
+      render(desktop, 13, desktop ? 900 : 390, items, selected, true);
+    update([...history, tail]);
+    const scroller = host.querySelector<HTMLElement>("[data-density-scroller]")!;
+    const rows = [...scroller.querySelectorAll<HTMLElement>("[data-key]")];
+    const wrappers = [...scroller.querySelectorAll("[data-transcript-tool-run]")];
+    const anchor = scroller.querySelector<HTMLElement>('[data-key="9"]')!;
+    scroller.scrollTop = -100;
+    check(scroller.scrollTop < 0, "fixture must be scrolled away from the tail");
+    const anchorTop = anchor.getBoundingClientRect().top;
+    // Prime the Lab Fiber observer with a no-op commit: flags from the
+    // initial mount otherwise appear as new work in its first sample.
+    counter?.start();
+    update([...history, tail]);
+    counter?.start();
+    for (let i = 0; i < 30; i++) {
+      tail = { ...tail, title: `Tail ${i}` };
+      update([...history, tail]);
+    }
+    const counts = counter?.stop().renders;
+    if (counts) {
+      check(counts.ToolRunCard === 30,
+        `[ci-count] ToolRunCard=${counts.ToolRunCard}; expected 30 tail cards`);
+    }
+    check(rows.every((row, i) => scroller.querySelectorAll("[data-key]")[i] === row),
+      "streaming replaced existing row nodes");
+    check(wrappers.every((wrapper, i) => scroller.querySelectorAll("[data-transcript-tool-run]")[i] === wrapper),
+      "streaming replaced existing run nodes");
+    const older = { ...calls[0]!, key: "older", id: "older" };
+    counter?.start();
+    update([older, separator("older-divider"), ...history, tail]);
+    const prependRenders = counter?.stop().renders.ToolRunCard;
+    if (counter) check(prependRenders === 1, "prepend must render only the inserted run");
+    check(scroller.querySelector('[data-key="older"]'), "prepend did not mount the new run");
+    check(rows.every((row, i) => scroller.querySelectorAll("[data-key]")[i] === row),
+      "prepend changed existing newest-first DOM order or row identity");
+    check(Math.abs(anchor.getBoundingClientRect().top - anchorTop) < 1,
+      "prepend moved the reading anchor");
+    update([older, separator("older-divider"), ...history, { ...tail, status: "failed" }], "9");
+    check(anchor.querySelector('[aria-expanded="true"]'), "historical selection did not update");
+    check(scroller.querySelector('[data-key="12"] [data-tool-status="failed"]'),
+      "tail completion did not update");
+    return { historicalRuns: wrappers.length - 1, anchorTop, scrollTop: scroller.scrollTop, runRenders: counts?.ToolRunCard, prependRenders };
+  }
+  return { render, measure, verifyStreamingToolRuns };
 }

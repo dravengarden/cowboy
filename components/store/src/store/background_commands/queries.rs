@@ -141,7 +141,7 @@ macro_rules! bg_impl {
                 &self,
                 req: AdmitBackgroundCommand,
             ) -> Result<AdmitBackgroundCommandOutcome> {
-                let mut tx = sql::begin_with(&self.pool, $begin_sql).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin_sql, "background_commands::admit_background_command").await?;
 
                 let session_sql = concat!(
                     "SELECT id FROM sessions WHERE id = $1 AND ",
@@ -426,7 +426,7 @@ macro_rules! bg_impl {
                 &self,
                 settle: SettleBackgroundCommand,
             ) -> Result<Option<BackgroundCommandRecord>> {
-                let mut tx = sql::begin_with(&self.pool, $begin_sql).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin_sql, "background_commands::settle_background_command").await?;
                 let select_sql = format!(
                     "SELECT {BG_COLS} FROM background_commands WHERE command_id = $1{}",
                     $for_update

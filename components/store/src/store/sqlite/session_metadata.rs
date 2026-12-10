@@ -57,7 +57,7 @@ impl SqliteStorage {
         fence: Option<crate::store::session_metadata::ClearFence<'_>>,
         also: &[crate::store::session_metadata::ClearFence<'_>],
     ) -> Result<()> {
-        let mut tx = sql::begin_with(&self.pool, "BEGIN IMMEDIATE").await?;
+        let mut tx = sql::immediate(&self.pool, "sessions::clear_conversation_inner").await?;
         let now = now_ms();
         crate::store::native_conversation_purges::writers::enqueue_released_on_clear_sqlite(
             &mut tx,
@@ -131,7 +131,7 @@ impl SqliteStorage {
         &self,
         entries: &[crate::store::session_metadata::PreparedMetadataEntry],
     ) -> Result<()> {
-        let mut tx = sql::begin_with(&self.pool, "BEGIN IMMEDIATE").await?;
+        let mut tx = sql::immediate(&self.pool, "sessions::apply_session_metadata_batch").await?;
         let now = now_ms();
         for entry in entries {
             let has_status = entry.status.is_some();
@@ -204,7 +204,11 @@ impl SqliteStorage {
         meta: &SessionMeta,
         enrollment: Option<&crate::store::experiments::SessionEnrollmentInput>,
     ) -> Result<Vec<crate::store::experiments::SessionExperimentAssignmentRecord>> {
-        let mut tx = sql::begin_with(&self.pool, "BEGIN IMMEDIATE").await?;
+        let mut tx = sql::immediate(
+            &self.pool,
+            "sessions::insert_session_idempotent_with_enrollment",
+        )
+        .await?;
         let result = sql::query(
             "INSERT INTO sessions(id, provider, provider_version, provider_generation_digest, \
              provider_auth_generation, provider_behavior, machine_id, workspace_id, workspace_name, \

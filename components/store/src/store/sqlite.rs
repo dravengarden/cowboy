@@ -1738,66 +1738,6 @@ impl SqliteStorage {
         Ok(token)
     }
 
-    pub(super) async fn consume_machine_enrollment(
-        &self,
-        token: &str,
-        public_key: &str,
-        encryption_public_key: &str,
-    ) -> Result<EnrolledMachine> {
-        validate_encryption_public_key(encryption_public_key)?;
-        let mut transaction = sql::begin(&self.pool)
-            .await
-            .context("starting enrollment transaction")?;
-        let timestamp = now_ms();
-        let token_hash = hex_sha256(token.as_bytes());
-        let row: Option<(String, String)> = sql::query_as(
-            "UPDATE machine_enrollment_tokens SET used_at_ms = ?2 \
-             WHERE token_hash = ?1 AND used_at_ms IS NULL AND expires_at_ms > ?2 \
-             RETURNING machine_id, display_name",
-        )
-        .bind(token_hash)
-        .bind(timestamp)
-        .fetch_optional(&mut *transaction)
-        .await
-        .context("consuming Machine enrollment")?;
-        let (id, display_name) =
-            row.context("invalid, expired, or already used enrollment token")?;
-        let result = sql::query(
-            "INSERT INTO machines \
-             (id, display_name, connection_mode, platform, architecture, status, public_key, \
-              encryption_public_key, enrolled_at_ms) \
-             VALUES (?1, ?2, 'outbound_wss', 'unknown', 'unknown', 'offline', ?3, ?4, ?5) \
-             ON CONFLICT (id) DO UPDATE SET display_name = excluded.display_name, \
-             connection_mode = 'outbound_wss', public_key = excluded.public_key, \
-             encryption_public_key = excluded.encryption_public_key, \
-             enrolled_at_ms = ?5, revoked_at_ms = NULL, status = 'offline', \
-             connection_epoch = NULL, reconnect_deadline_at_ms = NULL, updated_at_ms = ?5 \
-             WHERE machines.public_key IS NULL OR \
-             (machines.revoked_at_ms IS NOT NULL AND machines.public_key IS NOT excluded.public_key)",
-        )
-        .bind(&id)
-        .bind(&display_name)
-        .bind(public_key)
-        .bind(encryption_public_key)
-        .bind(timestamp)
-        .execute(&mut *transaction)
-        .await
-        .context("binding enrolled Machine public key")?;
-        anyhow::ensure!(
-            result.rows_affected() == 1,
-            "Machine already has this identity or an active identity"
-        );
-        sql::commit(transaction)
-            .await
-            .context("committing Machine enrollment")?;
-        let fingerprint = crate::machine_auth::fingerprint(public_key)?;
-        Ok(EnrolledMachine {
-            id,
-            display_name,
-            fingerprint,
-        })
-    }
-
     pub(super) async fn cancel_machine_enrollment(&self, token: &str) -> Result<()> {
         anyhow::ensure!(!token.trim().is_empty(), "enrollment token is required");
         sql::query(
@@ -1889,37 +1829,6 @@ impl SqliteStorage {
                     .and_then(|key| crate::machine_auth::fingerprint(key).ok()),
             })
             .collect())
-    }
-
-    pub(super) async fn revoke_machine(&self, machine_id: &str) -> Result<()> {
-        anyhow::ensure!(machine_id != "local", "the local Machine cannot be revoked");
-        let mut transaction = sql::begin(&self.pool)
-            .await
-            .context("starting Machine revocation")?;
-        let timestamp = now_ms();
-        let result = sql::query(
-            "UPDATE machines SET revoked_at_ms = ?2, status = 'offline', \
-             connection_epoch = NULL, reconnect_deadline_at_ms = NULL, updated_at_ms = ?2 \
-             WHERE id = ?1 AND public_key IS NOT NULL AND revoked_at_ms IS NULL",
-        )
-        .bind(machine_id)
-        .bind(timestamp)
-        .execute(&mut *transaction)
-        .await
-        .context("revoking Machine identity")?;
-        anyhow::ensure!(
-            result.rows_affected() == 1,
-            "unknown or already revoked Machine"
-        );
-        sql::query("DELETE FROM machine_enrollment_tokens WHERE machine_id = ?1")
-            .bind(machine_id)
-            .execute(&mut *transaction)
-            .await
-            .context("discarding Machine enrollment tokens")?;
-        sql::commit(transaction)
-            .await
-            .context("committing Machine revocation")?;
-        Ok(())
     }
 
     pub(super) async fn machine_connection_is_current(
@@ -4615,7 +4524,7 @@ impl SqliteStorage {
         agent_session_id: Option<&str>,
     ) -> Result<()> {
         let now = now_ms();
-        let mut tx = sql::begin_with(&self.pool, "BEGIN IMMEDIATE").await?;
+        let mut tx = sql::immediate(&self.pool, "sessions::update_agent_session_id").await?;
         super::native_conversation_purges::writers::track_agent_session_id_change_sqlite(
             &mut tx,
             session_id,
@@ -4720,7 +4629,7 @@ impl SqliteStorage {
             super::native_conversation_purges::writers::extract_persisted_batch_child_uuids(
                 &prepared, anchors,
             );
-        let mut transaction = sql::begin_with(&self.pool, "BEGIN IMMEDIATE")
+        let mut transaction = sql::immediate(&self.pool, "sessions::upsert_event_batch")
             .await
             .context("begin SQLite event batch")?;
         super::native_conversation_purges::writers::guard_session_child_uuids_sqlite(
@@ -4876,13 +4785,13 @@ impl SqliteStorage {
         let timestamp = now_ms();
         for (index, id) in order.iter().enumerate() {
             let position = i64::try_from(index).unwrap_or(i64::MAX);
-            sql::query(
+            sqlite_observe::query_origin("sessions::update_session_order", sql::query(
                 "UPDATE sessions SET position = ?1, updated_at_ms = ?2                  WHERE id = ?3 AND (position IS NULL OR position != ?1)",
             )
                 .bind(position)
                 .bind(timestamp)
                 .bind(id)
-                .execute(&mut *transaction)
+                .execute(&mut *transaction))
                 .await
                 .with_context(|| format!("UPDATE SQLite position for {id}"))?;
         }
@@ -4914,9 +4823,12 @@ impl SqliteStorage {
             .await
             .context("begin SQLite session-folders transaction")?;
         // Obtain SQLite's write reservation before reading the folder snapshot.
-        sql::query("UPDATE draft_document_owners SET revision=revision WHERE 0")
-            .execute(&mut *transaction)
-            .await?;
+        sqlite_observe::query_origin(
+            "sessions::replace_session_folders",
+            sql::query("UPDATE draft_document_owners SET revision=revision WHERE 0")
+                .execute(&mut *transaction),
+        )
+        .await?;
         super::workspace_documents::reparent_workspace_documents!(
             transaction,
             owner_user_id,
@@ -4983,13 +4895,16 @@ impl SqliteStorage {
             .context("begin SQLite session-placement transaction")?;
         let timestamp = now_ms();
         for (session_id, folder_id) in placements {
-            sql::query("UPDATE sessions SET folder_id = ?1, updated_at_ms = ?2 WHERE id = ?3")
-                .bind(folder_id.as_deref())
-                .bind(timestamp)
-                .bind(session_id)
-                .execute(&mut *transaction)
-                .await
-                .with_context(|| format!("UPDATE SQLite folder_id for {session_id}"))?;
+            sqlite_observe::query_origin(
+                "sessions::update_session_placement",
+                sql::query("UPDATE sessions SET folder_id = ?1, updated_at_ms = ?2 WHERE id = ?3")
+                    .bind(folder_id.as_deref())
+                    .bind(timestamp)
+                    .bind(session_id)
+                    .execute(&mut *transaction),
+            )
+            .await
+            .with_context(|| format!("UPDATE SQLite folder_id for {session_id}"))?;
         }
         sql::commit(transaction)
             .await
@@ -4999,7 +4914,7 @@ impl SqliteStorage {
 
     pub(super) async fn delete_session(&self, session_id: &str) -> Result<()> {
         let now = now_ms();
-        let mut tx = sql::begin_with(&self.pool, "BEGIN IMMEDIATE").await?;
+        let mut tx = sql::immediate(&self.pool, "sessions::delete_session").await?;
         super::session_lineage::seal_lineage_on_delete_sqlite(&mut tx, session_id, now).await?;
         sql::query(
             "UPDATE sessions SET deleted_at_ms = ?2 WHERE id = ?1 AND deleted_at_ms IS NULL",
@@ -5127,7 +5042,7 @@ impl SqliteStorage {
             .acquire()
             .await
             .context("acquire SQLite incident connection")?;
-        let mut transaction = sql::begin_with_conn(&mut *connection, "BEGIN IMMEDIATE")
+        let mut transaction = sql::immediate_conn(&mut connection, "runtime_incidents::upsert")
             .await
             .context("begin SQLite incident transaction")?;
         let existing = sql::query_scalar::<_, serde_json::Value>(
@@ -5611,9 +5526,10 @@ impl SqliteStorage {
             .acquire()
             .await
             .context("acquire SQLite provider usage connection")?;
-        let mut transaction = sql::begin_with_conn(&mut *connection, "BEGIN IMMEDIATE")
-            .await
-            .context("begin SQLite provider usage batch")?;
+        let mut transaction =
+            sql::immediate_conn(&mut connection, "machines::ingest_provider_usage")
+                .await
+                .context("begin SQLite provider usage batch")?;
         if let Some(epoch) = connection_epoch {
             let current: bool = sql::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM machines WHERE id = ?1 AND connection_epoch = ?2 AND revoked_at_ms IS NULL)",

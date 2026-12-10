@@ -233,7 +233,9 @@ impl Interval {
         let saturated = self.sample.saturated + snap.sample.saturated;
         let max_used = self.sample.max_used.max(snap.sample.max_used);
         let observed_seconds = self.sample.observed_seconds + snap.sample.observed_seconds;
+        let sampled_seconds = self.sample.sampled_seconds + snap.sample.sampled_seconds;
         self.sample = snap.sample;
+        self.sample.sampled_seconds = sampled_seconds;
         self.sample.observed_seconds = observed_seconds;
         self.sample.saturated = saturated;
         self.sample.max_used = max_used;
@@ -339,9 +341,10 @@ impl Interval {
         // claim a full export interval when a pool started mid-window or
         // the sampler/exporter missed scheduled observations.
         let observed = self.drains == 5
-            && self.sample.observed_seconds == 300
-            && end > start
-            && end - start <= 301_000_000_000;
+            && self.unobserved == 0
+            && (295..=305).contains(&self.sample.sampled_seconds)
+            && self.sample.observed_seconds == self.sample.sampled_seconds
+            && (295_000_000_000..=305_000_000_000).contains(&end.saturating_sub(start));
         for (state, value) in [("used", self.sample.used), ("idle", self.sample.idle)] {
             let mut a = attrs(namespace);
             a.extend([
@@ -353,6 +356,18 @@ impl Interval {
                     "sqlite.observation.complete",
                     if observed { "true" } else { "false" },
                 ));
+                for (key, seconds) in [
+                    (
+                        "sqlite.observation.sampled_seconds",
+                        self.sample.sampled_seconds,
+                    ),
+                    (
+                        "sqlite.observation.observed_seconds",
+                        self.sample.observed_seconds,
+                    ),
+                ] {
+                    a.extend(super::data::scalar(key, &serde_json::json!(seconds)));
+                }
             }
             number(
                 "db.client.connection.count",
@@ -467,20 +482,20 @@ fn observation_gaps(rows: &[super::data::Entry], from: i64, to: i64) -> anyhow::
                     if super::data::attr(&point.attributes, "db.system.name") != "sqlite" {
                         continue;
                     }
-                    let ranges = pools
-                        .entry(super::data::attr(&point.attributes, "db.namespace"))
-                        .or_default();
-                    if super::data::attr(&point.attributes, "sqlite.observation.complete") != "true"
-                    {
-                        continue;
-                    }
                     let start = i64::try_from(point.start_time_unix_nano / 1_000_000)
                         .unwrap_or(i64::MAX)
                         .max(from);
                     let end = i64::try_from(point.time_unix_nano / 1_000_000)
                         .unwrap_or(i64::MAX)
                         .min(to);
-                    if start < end {
+                    if start >= end {
+                        continue;
+                    }
+                    let ranges = pools
+                        .entry(super::data::attr(&point.attributes, "db.namespace"))
+                        .or_default();
+                    if super::data::attr(&point.attributes, "sqlite.observation.complete") == "true"
+                    {
                         ranges.push((start, end));
                     }
                 }
@@ -542,8 +557,14 @@ pub(crate) fn overview(
     let mut available = false;
     let deadline = std::time::Instant::now() + Duration::from_secs(2);
     let mut issues = std::collections::BTreeSet::new();
-    let mut pages = |event: &str| -> anyhow::Result<(Vec<super::data::Entry>, bool)> {
+    let mut pages = |event: &str,
+                     lookahead_ms: i64|
+     -> anyhow::Result<(Vec<super::data::Entry>, bool)> {
         let mut q = query(event);
+        q.to_ms = q
+            .to_ms
+            .saturating_add(lookahead_ms)
+            .min(from.saturating_add(90 * 86_400_000));
         let mut items = Vec::new();
         let mut partial = false;
         loop {
@@ -571,7 +592,7 @@ pub(crate) fn overview(
         ("sqlite.connection.unobserved", "unobserved"),
     ] {
         let mut totals = HashMap::<String, f64>::new();
-        let (items, partial) = pages(event)?;
+        let (items, partial) = pages(event, 0)?;
         truncated |= partial;
         available |= !items.is_empty();
         for row in items {
@@ -624,12 +645,15 @@ pub(crate) fn overview(
         };
         result.insert(key.into(), value);
     }
-    let (items, partial) = pages("sqlite.lock.outlier")?;
+    let (items, partial) = pages("sqlite.lock.outlier", 0)?;
     truncated |= partial;
     available |= !items.is_empty();
     result.insert("outliers".into(), json!(items.len()));
     // A pool gauge proves observation even in a quiet interval.
-    let (pool, partial) = pages("db.client.connection.count")?;
+    // A gauge is stored by receipt time, after its observation interval
+    // ended. A bounded lookahead admits the marker that covers the end
+    // of a historical query, without crediting time outside that query.
+    let (pool, partial) = pages("db.client.connection.count", 360_000)?;
     available |= !pool.is_empty();
     truncated |= partial;
     let (gaps, gap_count) = observation_gaps(&pool, from, to)?;
@@ -724,7 +748,7 @@ mod tests {
             store.append(&entries, at).unwrap();
         };
         marker(0, 1000, 1000, true);
-        marker(1500, 2000, 1999, true);
+        marker(1500, 2000, 2002, true);
         marker(1000, 1500, 1498, false);
         let result = overview(&store, 1000, 2000).unwrap();
         assert_eq!(result["available"], true);
@@ -738,7 +762,7 @@ mod tests {
                 .iter()
                 .any(|v| v == "sqlite_observation_intervals_missing")
         );
-        marker(1000, 1500, 1499, true);
+        marker(1000, 1500, 1502, true);
         let result = overview(&store, 1000, 2000).unwrap();
         assert_eq!(result["unobserved_ms"], 0);
         assert_eq!(result["missing_observation_intervals"], 0);
@@ -746,30 +770,52 @@ mod tests {
     }
     #[test]
     fn sqlite_observe_export_marker_requires_all_scheduled_samples() {
-        for (drains, seconds, expected) in [
-            (4, 300, "false"),
-            (5, 299, "false"),
-            (5, 300, "true"),
-            (5, 301, "false"),
+        for (drains, sampled, observed, span, unobserved, expected) in [
+            (4, 300, 300, 300, 0, "false"),
+            (5, 294, 294, 300, 0, "false"),
+            (5, 299, 299, 300, 0, "true"),
+            (5, 300, 299, 300, 0, "false"),
+            (5, 301, 301, 300, 0, "true"),
+            (5, 306, 306, 300, 0, "false"),
+            (5, 300, 300, 294, 0, "false"),
+            (5, 300, 300, 306, 0, "false"),
+            (5, 300, 300, 300, 1, "false"),
         ] {
-            let interval = Interval {
-                drains,
-                sample: sqlite_observe::PoolSample {
-                    observed_seconds: seconds,
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
+            let mut interval = Interval::default();
+            let mut caps = Caps::default();
+            for i in 0..drains {
+                interval.add(
+                    Snapshot {
+                        sample: sqlite_observe::PoolSample {
+                            sampled_seconds: sampled / drains + u64::from(i < sampled % drains),
+                            observed_seconds: observed / drains + u64::from(i < observed % drains),
+                            ..Default::default()
+                        },
+                        unobserved: if i == 0 { unobserved } else { 0 },
+                        ..Default::default()
+                    },
+                    &mut caps,
+                );
+            }
             let entries = super::super::capture::collect_local_entries(|| {
-                interval.export("matrix", &mut Caps::default(), 0, 300_000_000_000)
+                interval.export("matrix", &mut caps, 0, span * 1_000_000_000)
             });
             let marker = entries
                 .iter()
                 .find(|e| e.attributes.contains_key("sqlite.observation.complete"))
                 .unwrap();
             assert_eq!(marker.attributes["sqlite.observation.complete"], expected);
+            assert_eq!(
+                marker.attributes["sqlite.observation.sampled_seconds"],
+                sampled
+            );
+            assert_eq!(
+                marker.attributes["sqlite.observation.observed_seconds"],
+                observed
+            );
         }
     }
+
     #[test]
     fn sqlite_observe_process_error_metrics_are_not_pool_attributed() {
         let entries = super::super::capture::collect_local_entries(|| {
@@ -852,6 +898,7 @@ mod tests {
                                 stmt_count: 3,
                                 sql_exec_ms: 1.0,
                                 idle_ms: 999.0,
+                                action_ms: 0.0,
                                 last_fingerprint: 444,
                                 busy_timeout: false,
                                 error_code: None,
@@ -871,6 +918,7 @@ mod tests {
                                 saturated: u64::from(incident),
                                 max_used: 2,
                                 observed_seconds: 60,
+                                sampled_seconds: 60,
                                 db_bytes: Some(100000),
                                 wal_bytes: Some(10000),
                                 freelist: Some(2),
