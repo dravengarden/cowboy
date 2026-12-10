@@ -1080,14 +1080,20 @@ focus. All keys are declared through `useDesktopCommand` and classified with
 `desktopKeyIntent`; components never read raw keys; menus get no local
 handlers; no second shortcut grammar. Tables get sticky headers,
 header-click sort when `sort` is set, and `min`/`max` column hints.
+The grammar inside a widget is the widget form grammar of
+[the widget design system](design/widget-design-system.md) §6: dialog motions
+plus stable `1`–`9` digits on each option list and `Mod+Enter` for the choice
+holding the cursor.
 
 ### 7.6 Theme
 
-Only product theme tokens (`web/src/theme.ts`, `appearanceThemes.ts`): tones
-map to `success`/`warning`/`error`/`info`, `neutral` to `text.secondary`,
-`running` to `primary`; sizes through `desktopSize` and `glyphSize`; radius
-10; `CircularProgress` animates paint, bars set `transition: none`.
-Acceptance renders in both light and dark through `browserProductTheme.tsx`,
+Only semantic theme tokens, as specified by [the widget design
+system](design/widget-design-system.md) §4–§5 (it supersedes the earlier MUI
+palette mapping and 10 px radius): tones map to the `status.*.fg` tokens,
+`neutral` to `text.secondary`, `running` to `accent.fg`; sizes through
+`uiSize` and the `UI_TYPE` / `UI_ICON` steps; frames use `UI_RADIUS`; the
+shared progress and loading primitives animate paint only and bars set
+`transition: none`. Acceptance renders in both light and dark through `browserProductTheme.tsx`,
 never a bare `createTheme()`.
 
 ### 7.7 Text-only surfaces

@@ -652,6 +652,16 @@ composer-cleared snackbar placement.
   `6px` horizontal padding, error background/border/fg + compact error icon),
   matching the red `error` toast variant instead of bare warning text.
 
+### 4.3 Widgets and request cards
+
+Every widget-like surface (request cards, Mobile request overlays, delegated
+inputs, published widgets and document cards) composes the widget kit in
+`ui/workbench/` and follows [the widget design system](design/widget-design-system.md):
+UI face only, 28 design-px option rows and fields, 24 design-px text-first
+answer chips with the §3.3 disabled state, a readable measure, tone carried
+by the kind or risk glyph alone, and the dialog grammar with stable option
+digits on Desktop.
+
 ## 5. Four-layer UI and business logic boundary
 
 The product follows the [four-layer frontend contract](../web/AGENTS.md):
