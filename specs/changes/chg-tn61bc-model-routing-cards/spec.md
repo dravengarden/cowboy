@@ -134,6 +134,54 @@ facts and availability/fresh quota → pick the routing-table row for
 (role, class) → Skill Config defaults/priorities may reorder within the row,
 never above the class ceiling.
 
+### Refresh through the upgrade flow
+
+`/matrix:upgrade` owns manifest refresh; `model-intel` owns evidence and the
+summary. A Provider upgrade (or the daily audit reporting drift) runs:
+
+1. **Inventory:** read the native model catalogue and ACP config options of the
+   new runtime; regenerate `models/providers/<id>.json` and diff it.
+2. **Evidence:** collect only for current models (the curated set below plus
+   newly offered candidates). Benchmarks need at least two independent
+   lineages (existing `methodology.toml`). Community and user reports
+   (forums, issue trackers, practitioner write-ups) are a separate qualitative
+   axis: a claim becomes a manifest `behaviour` only when at least three
+   independent sources agree, or one source agrees with Matrix's own ledger or
+   receipts; it is never scored. Disagreements stay in `models/report.md`.
+3. **Guide for agents:** `models/summary.md` becomes a decision guide, not a
+   score dump: per role and class the sweet-spot binding, the escalation
+   target and triggers, `avoid` facts, confidence and evidence age, within a
+   fixed byte budget (target ≤2 KiB) so it is cheap to load. Scores and
+   sources stay in `catalog.json`/`report.md`.
+4. **Prune:** propose the curated set (below) and remove everything else.
+
+### Curated preset set
+
+A Provider exposes only presets that earn their place, to cut picker and
+routing noise. A preset stays when at least one holds:
+
+- it is the Provider default;
+- a routing-table row (any role or class) or an agent-card escalation targets it;
+- it was used by Matrix sessions or calls in the last 30 days above a small
+  threshold (from receipts and the ledger);
+- the user pinned it (`keep` list in the delegation Skill Config).
+
+Prune candidates also include, regardless of the rules above: models absent
+from the native catalogue or announced as retired; a generation superseded by a
+successor that has left its provisional window; effort levels no routing row
+uses (keep default, routine, elevated and critical steps only); and
+cross-vendor models resold inside another vendor's subscription with lower
+quota than the vendor's own Provider (for example Claude or GPT models inside
+the Antigravity/Gemini Ultra subscription while `claude-code`/`codex` exist).
+
+The upgrade presents the prune list with its evidence (usage counts, quota,
+routing references) and removes presets only in a signed plugin release after
+the user approves. Pruning never deletes Catalog history, never breaks a
+running session (session drift handling keeps its pinned preset until it
+ends), drops pruned targets from scoring and the summary, and a check fails
+when routing rows, agent cards, Skill Config or skill bodies still name a
+removed preset or model.
+
 ### Invariants
 
 1. Agents never need to read cards to choose a model; cards are on-demand
@@ -179,7 +227,10 @@ never above the class ceiling.
 5. Controller rollback: new wire fields are optional and ignored by earlier
    Controllers; receipts live in a new table; no existing stored field changes
    meaning.
-6. Follow-up outside Matrix: Columbus `CLAUDE.md` review policy and the Hawk
+6. The first curated-set pass runs with Phase 1 and prunes only after user
+   approval; the expected first candidates are the Antigravity
+   `claude-opus-high`/`claude-sonnet-high` presets and unused effort steps.
+7. Follow-up outside Matrix: Columbus `CLAUDE.md` review policy and the Hawk
    global guidance adopt the three classes and a Columbus `.matrix/risk.toml`.
 
 ## Delta
@@ -239,6 +290,27 @@ sweet-spot success and escalation rates from receipts separately from
 benchmark evidence.
 
 - Verified-by: test:components/server-runtime/src/server/managed_calls/selection/resolve.rs::resolution_writes_receipt
+
+### ADDED req-ug5rfs: The upgrade flow refreshes manifests and the agent guide
+
+A Provider upgrade regenerates its manifest from the native catalogue, collects
+evidence only for current models, admits a community behaviour claim only with
+three independent agreeing sources or one source plus Matrix's own ledger,
+and regenerates a budgeted decision-guide summary (sweet spot, escalation,
+avoid facts, confidence, evidence age) for agents.
+
+- Verified-by: check:provider-runtime-scripts
+
+### ADDED req-pr8nsq: Providers expose only a curated preset set
+
+Presets that are not the default, not referenced by routing or escalation, not
+used in the last 30 days and not pinned by the user, plus retired, superseded,
+unused-effort and lower-quota cross-vendor presets, are proposed for removal
+with evidence and removed only in a user-approved signed release; no running
+session breaks, Catalog history is kept, and a check rejects any remaining
+reference to a removed preset or model.
+
+- Verified-by: check:provider-runtime-scripts
 
 ## Verification
 
