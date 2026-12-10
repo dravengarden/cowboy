@@ -10,12 +10,12 @@ import type { DraftChange, DraftMetadata, draftFolderTree } from "./model";
 import { draftRepository } from "./store";
 
 export type DraftEntryMenu = { entry: DraftMetadata; anchor: HTMLElement };
-export type DraftNamingDialog = { kind: "folder" | "rename"; entry?: DraftMetadata };
+export type DraftNamingDialog = { kind: "folder" };
 
 function DraftEntryContextMenu({
   menu,
   setMenu,
-  setNaming,
+  onRename,
   setMoving,
   setDeleting,
   attempt,
@@ -23,7 +23,7 @@ function DraftEntryContextMenu({
 }: {
   menu: DraftEntryMenu | null;
   setMenu: (next: DraftEntryMenu | null) => void;
-  setNaming: (next: DraftNamingDialog | null) => void;
+  onRename: (entry: DraftMetadata) => void;
   setMoving: (next: DraftMetadata | null) => void;
   setDeleting: (next: DraftMetadata | null) => void;
   attempt: (action: () => Promise<void>) => void;
@@ -54,7 +54,7 @@ function DraftEntryContextMenu({
                 const entry = menu!.entry;
                 flushSync(() => {
                   setMenu(null);
-                  setNaming({ kind: "rename", entry });
+                  onRename(entry);
                 });
               }}
             >
@@ -93,6 +93,7 @@ export function DraftWorkspaceOverlays({
   deleting,
   setMenu,
   setNaming,
+  onRename,
   setMoving,
   setDeleting,
   attempt,
@@ -110,6 +111,7 @@ export function DraftWorkspaceOverlays({
   deleting: DraftMetadata | null;
   setMenu: (next: DraftEntryMenu | null) => void;
   setNaming: (next: DraftNamingDialog | null) => void;
+  onRename: (entry: DraftMetadata) => void;
   setMoving: (next: DraftMetadata | null) => void;
   setDeleting: (next: DraftMetadata | null) => void;
   attempt: (action: () => Promise<void>) => void;
@@ -122,7 +124,7 @@ export function DraftWorkspaceOverlays({
       <DraftEntryContextMenu
         menu={menu}
         setMenu={setMenu}
-        setNaming={setNaming}
+        onRename={onRename}
         setMoving={setMoving}
         setDeleting={setDeleting}
         attempt={attempt}
@@ -130,15 +132,13 @@ export function DraftWorkspaceOverlays({
       />
       {naming && (
         <FolderNameShell
-          title={naming.kind === "folder" ? "New draft folder" : "Rename draft"}
-          initial={naming.entry?.title ?? ""}
-          confirmLabel={naming.kind === "folder" ? "Create" : "Rename"}
+          title="New draft folder"
+          initial=""
+          confirmLabel="Create"
           onClose={() => setNaming(null)}
           onConfirm={(name) =>
             attempt(async () => {
-              if (naming.entry) {
-                await change(naming.entry, { type: "rename", title: name });
-              } else await draftRepository().create(name, folder, "folder");
+              await draftRepository().create(name, folder, "folder");
               setNaming(null);
             })}
         />

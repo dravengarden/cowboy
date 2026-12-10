@@ -376,13 +376,19 @@ async function selectPopups(
       opened.list && opened.option.startsWith(at.value.trim()),
       `Select ${index} opens on its current option: ${JSON.stringify(opened)}`,
     );
-    await key("j");
-    await key("k");
-    await sleep(100);
-    check(
-      (await state()).option === opened.option,
-      `Select ${index}: j then k returns to the current option`,
-    );
+    if (opened.options.length > 1) {
+      const down = opened.index < opened.options.length - 1;
+      await key(down ? "j" : "k");
+      const moved = await state();
+      check(
+        moved.index === opened.index + (down ? 1 : -1) &&
+          moved.selected === opened.selected && moved.focusVisible,
+        `Select ${index}: one Vim key moves the visibly focused option, without selecting: ${JSON.stringify({ opened, moved })}`,
+      );
+      if (index === 0) await shot("run-config-select-cursor");
+      await key(down ? "k" : "j");
+      check((await state()).index === opened.index, `Select ${index}: opposite motion returns to the current option`);
+    }
     if (index === 0) await shot("run-config-select-open");
     await key("h");
     await sleep(300);
@@ -405,12 +411,22 @@ async function selectPopups(
 
 /** Where the cursor is while a Select is in play. */
 function selectState({ page }: AcceptanceDriver) {
-  return page.evaluate<{ option: string; list: boolean; combobox: string }>(`(() => {
+  return page.evaluate<{
+    option: string; list: boolean; combobox: string; options: string[];
+    index: number; selected: string; focusVisible: boolean;
+  }>(`(() => {
     const a = document.activeElement;
+    const list = a?.closest("[role='listbox']");
+    const rows = list ? [...list.querySelectorAll("[role='option']:not([aria-disabled='true'])")] : [];
     return {
       option: a?.getAttribute("role") === "option" ? a.textContent : "",
       list: Boolean(document.querySelector("[role='listbox']")),
       combobox: a?.getAttribute("role") === "combobox" ? a.textContent : "",
+      options: rows.map((r) => r.textContent),
+      index: rows.indexOf(a),
+      selected: list?.querySelector("[aria-selected='true']")?.textContent ?? "",
+      focusVisible: !!a?.matches(":focus-visible, .Mui-focusVisible, [data-desktop-popup-cursor]") &&
+        getComputedStyle(a).boxShadow !== "none",
     };
   })()`);
 }
@@ -418,7 +434,7 @@ function selectState({ page }: AcceptanceDriver) {
 /** Replace or fork: the AI installation list opened from the dialog leader,
  *  and the new agent's options, pick with `j`/`l`. */
 async function replaceOrForkSelects(driver: AcceptanceDriver): Promise<void> {
-  const { page, key, sleep, check, results } = driver;
+  const { page, key, sleep, check, results, shot } = driver;
   const state = () => selectState(driver);
   const replace = await page.evaluate<boolean>(`(() => {
     const button = [...document.querySelectorAll("[data-run-config-header] button")]
@@ -447,8 +463,29 @@ async function replaceOrForkSelects(driver: AcceptanceDriver): Promise<void> {
   check(before.list && before.option, `The leader opens AI installation on its value: ${JSON.stringify(before)}`);
   await key("j");
   await sleep(100);
-  const next = (await state()).option;
-  check(next && next !== before.option, "j moves to the next installation");
+  const moved = await state();
+  const next = moved.option;
+  check(next && moved.index === before.index + 1 && moved.selected === before.selected && moved.focusVisible,
+    `j moves the visible cursor to the next installation without selecting: ${JSON.stringify(moved)}`);
+  await key("k");
+  check((await state()).index === before.index, "k returns to the current installation");
+  await key("h");
+  await sleep(300);
+  check(!(await state()).list && (await state()).combobox, "h closes installation and restores trigger");
+  const at = await page.evaluate<{ x: number; y: number }>(`(() => {
+    const field = ${installation};
+    field.scrollIntoView({ block: "center" });
+    const r = field.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  })()`);
+  for (const type of ["mousePressed", "mouseReleased"]) {
+    await page.send("Input.dispatchMouseEvent", { type, ...at, button: "left", clickCount: 1 });
+  }
+  await sleep(350);
+  check((await state()).index === before.index, "pointer-opened installation starts on its value");
+  await key("j");
+  check((await state()).option === next && (await state()).focusVisible, "j also moves after pointer-open");
+  await shot("run-config-installation-cursor");
   await key("l");
   await sleep(300);
   const picked = await state();
@@ -456,7 +493,7 @@ async function replaceOrForkSelects(driver: AcceptanceDriver): Promise<void> {
     !picked.list && next.startsWith(picked.combobox.trim()),
     `l picks the installation and closes the list: ${JSON.stringify(picked)}`,
   );
-  results.push("AI installation opens from the leader; j moves, l picks");
+  results.push("AI installation opens from the leader and pointer; j/k follow focus, h restores it, l picks");
   // The new agent's options use the Agent pane's grammar: one field per
   // option, stepped with h/l from the cursor, beside the session tree.
   const layout = await page.evaluate<{ split: boolean; beside: boolean; fields: number } | null>(`(() => {

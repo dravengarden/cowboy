@@ -1,3 +1,4 @@
+import { RenameLabel, renameSlot, renameSlotSx } from "../rename/renameSlots";
 import { tokenVar } from "../ui/themes/variables";
 import { type CowboyUiTokens, UI_ICON, UI_RADIUS, uiSize } from "../ui/tokens/designTokens";
 import {
@@ -112,6 +113,28 @@ function useStableWorkingSet(
   return workingSet;
 }
 
+function useFocusedTabRename(live: React.RefObject<{ items: readonly DesktopTabItem[]; onRename: (key: string) => void }>) {
+  const command = useMemo(() => {
+    const focused = () => {
+      const key = document.activeElement?.closest<HTMLElement>("[data-desktop-tab]")?.dataset.desktopTab;
+      return live.current.items.find((item) => item.key === key && item.kind !== "pinned_doc");
+    };
+    return {
+      id: "tabs.renameFocused",
+      title: "Rename focused tab",
+      group: "Tabs",
+      regions: ["topbar.controls"],
+      shortcut: "i",
+      when: () => focused() !== undefined,
+      run: () => {
+        const item = focused();
+        if (item) live.current.onRename(item.key);
+      },
+    };
+  }, [live]);
+  useDesktopCommand(command);
+}
+
 /**
  * The Desktop tab strip (FOCUS.md "Tabs"). It owns every tab command: the
  * pointer (click, middle click, double click, drag, context menu) and the
@@ -175,6 +198,7 @@ export const DesktopTabStrip = memo(function DesktopTabStrip({
 
   const actions = useTabActions(live);
   useTabCommands(live, actions);
+  useFocusedTabRename(live);
   // Complete the existing overflow command with its visible leader slot.
   // Same ID, same event path: the registry keeps just one palette entry.
   const overflowCommand = useMemo(
@@ -508,7 +532,9 @@ function DesktopTab({
         </Box>
         <Box
           component="span"
+          {...(item.kind !== "pinned_doc" ? renameSlot(item.key, "tab") : {})}
           sx={{
+            ...renameSlotSx,
             flex: 1,
             minWidth: 0,
             overflow: "hidden",
@@ -517,7 +543,7 @@ function DesktopTab({
             fontStyle: item.preview ? "italic" : "normal",
           }}
         >
-          {item.title}
+          <RenameLabel>{item.title}</RenameLabel>
         </Box>
         {index < TAB_LIMIT && (
           <LeaderKeycap

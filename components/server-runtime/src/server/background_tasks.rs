@@ -124,12 +124,22 @@ pub async fn repair_call_anchors(hub: &Hub, store: &Store) {
             return;
         }
     };
-    for (parent, call_id) in missing {
+    'parents: for (parent, call_id) in missing {
         if hub
             .session_info(&parent)
             .is_none_or(|info| info.meta.closing)
         {
             continue;
+        }
+        loop {
+            match hub.ensure_resident(&parent).await {
+                Ok(true) => break,
+                Ok(false) => continue 'parents,
+                Err(error) => {
+                    tracing::warn!(%error, session = %parent, "Call anchor hydration unavailable; retrying");
+                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                }
+            }
         }
         let request_id = match store.managed_call(&parent, &call_id).await {
             Ok(Some(record)) => record.request_id,

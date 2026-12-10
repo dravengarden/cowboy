@@ -1282,6 +1282,13 @@ async fn run_round3_store_contract(store: &Store) {
             .await
             .unwrap()
     );
+    assert!(
+        store
+            .load_restore_recovery_pins()
+            .await
+            .unwrap()
+            .contains("asess-r3-h2")
+    );
     assert_eq!(
         store
             .get_automation_run(&h2_run.id)

@@ -27,25 +27,30 @@ const ENTRIES: Readonly<Record<string, [string, number]>> = {
   "info-metrics": ["runInfoMetricsBrowserConformance", 38],
   "about-layout": ["runAboutLayoutBrowserConformance", 15],
   "desktop-composer": ["runDesktopComposerBrowserConformance", 33],
+  "option-popups": ["runOptionPopupBrowserConformance", 9],
+  "desktop-palette": ["runDesktopPaletteBrowserConformance", 8],
   "draft-queue-lifecycle": ["runDraftQueueLifecycleBrowserConformance", 4],
   "draft-documents": ["runDraftDocumentsBrowserConformance", 12],
   "editor-plugin-sandbox": ["runEditorPluginSandboxBrowserConformance", 4],
   "managed-calls": ["runManagedCallsBrowserConformance", 16],
   "session-fold": ["runSessionFoldBrowserConformance", 9],
+  "sidebar-peek": ["runDesktopSidebarPeekBrowserConformance", 4],
   "startup-failed": ["runStartupFailedChildRowsBrowserConformance", 2],
   "session-move": ["runSessionMoveBrowserConformance", 4],
   "composer-surfaces": ["runComposerSurfacesBrowserConformance", 15],
   "sheet-keyboard": ["runCoverKeyboardBrowserConformance", 4],
   "tool-inspector": ["runToolInspectorBrowserConformance", 14],
+  "tool-rows": ["runToolRowBrowserConformance", 3],
   "workspace-picker": ["runWorkspacePickerBrowserConformance", 11],
   "project-placement": ["runProjectPlacementBrowserConformance", 15],
   "session-maintenance": ["runSessionMaintenanceBrowserConformance", 8],
   "dormant-session": ["runDormantSessionBrowserConformance", 32],
   "outgoing-delivery": ["runOutgoingDeliveryBrowserConformance", 9],
+  attention: ["runAttentionBrowserConformance", 13],
   elicitation: ["runElicitationBrowserConformance", 6],
-  widgets: ["runWidgetsBrowserConformance", 16],
+  widgets: ["runWidgetsBrowserConformance", 17],
   subagents: ["runSubagentsBrowserConformance", 7],
-  "background-tasks": ["runBackgroundTasksBrowserConformance", 14],
+  "background-tasks": ["runBackgroundTasksBrowserConformance", 16],
 };
 const selected = ENTRIES[suite];
 if (!selected) throw new Error("unknown suite");
@@ -97,9 +102,13 @@ const page = await openFixturePage(
   endpoint,
   suite === "draft-queue-lifecycle"
     ? "desktop-composer"
-    : suite === "continuity-followups"
-      ? "desktop-viewport"
-      : suite,
+    : suite === "sidebar-peek"
+      ? "session-fold"
+      : suite === "tool-rows"
+        ? "tool-inspector"
+        : suite === "continuity-followups"
+          ? "desktop-viewport"
+          : suite,
   (token) =>
     `<!doctype html><script>
 localStorage.setItem("cowboy:theme-system-default-v1", "1");

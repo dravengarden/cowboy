@@ -9,7 +9,12 @@ import {
   SubdirectoryArrowRightRounded,
 } from "@mui/icons-material";
 import type { MouseEvent, ReactNode } from "react";
-import { type BackgroundWorkItem, workPreview, workModelLabel, workTime } from "./backgroundWorkModel";
+import {
+  type BackgroundWorkItem,
+  workPreview,
+  workModelLabel,
+  workTime,
+} from "./backgroundWorkModel";
 import { HintTooltip } from "./HintTooltip";
 import { ProviderIcon } from "./ProviderIcon";
 import { Text } from "./ui/primitives/layout";
@@ -27,7 +32,7 @@ import {
 } from "./ui/tokens/designTokens";
 import { EntityTooltipWidget } from "./ui/tooltip/TooltipWidgets";
 
-const ICONS = {
+export const WORK_KIND_ICONS = {
   delegate: SubdirectoryArrowRightRounded,
   review: FactCheckOutlined,
   call: CallSplitOutlined,
@@ -45,9 +50,6 @@ export function BackgroundWorkRow({
   selected,
   roster = false,
   suffix,
-  lastLine,
-  reserveOutput = false,
-  expanded,
 }: {
   item: BackgroundWorkItem;
   desktop: boolean;
@@ -56,12 +58,9 @@ export function BackgroundWorkRow({
   selected?: boolean | undefined;
   roster?: boolean;
   suffix?: ReactNode;
-  lastLine?: string | undefined;
-  reserveOutput?: boolean;
-  expanded?: boolean | undefined;
 }): React.JSX.Element {
   const tokens = useUiTokens();
-  const Icon = ICONS[item.kind];
+  const Icon = WORK_KIND_ICONS[item.kind];
   const label = workModelLabel(item);
   const timer = workTime(item, now);
   const due = item.dueAtMs !== undefined && item.status === "running" && item.dueAtMs <= now;
@@ -75,7 +74,6 @@ export function BackgroundWorkRow({
   const row = (
     <ButtonBase
       role={roster ? "option" : undefined}
-      aria-expanded={expanded}
       aria-selected={roster ? selected : undefined}
       data-task-option={roster ? item.key : undefined}
       data-desktop-item={roster && desktop ? "true" : undefined}
@@ -98,7 +96,7 @@ export function BackgroundWorkRow({
         width: "100%",
         minWidth: 0,
         containerType: "inline-size",
-        height: desktop ? uiSize(UI_HIT_TARGET.row + (reserveOutput ? 18 : 0)) : "auto",
+        height: desktop ? uiSize(UI_HIT_TARGET.row) : "auto",
         minHeight: desktop ? undefined : 44,
         px: uiSize(6),
         gap: uiSize(6),
@@ -109,7 +107,9 @@ export function BackgroundWorkRow({
         ...(desktop && { "&:focus-visible, &.Mui-focusVisible": uiFocusItemSx(true) }),
       }}
     >
-      {!item.toolOnly && <StatusGlyph status={glyph} tooltip={false} label={item.status.replace("_", " ")} />}
+      {!item.toolOnly && (
+        <StatusGlyph status={glyph} tooltip={false} label={item.status.replace("_", " ")} />
+      )}
       <Icon sx={{ fontSize: UI_ICON.sm, flexShrink: 0, color: tokens.text.secondary }} />
       <Box
         sx={{
@@ -122,19 +122,35 @@ export function BackgroundWorkRow({
         }}
       >
         <Box data-work-title sx={{ flex: "1 1 50%", minWidth: 0 }}>
-          <Text role={item.toolOnly ? "mono" : "body"} truncate tone={item.status === "done" ? "muted" : "primary"}>
+          <Text
+            role={item.toolOnly ? "mono" : "body"}
+            truncate
+            tone={item.status === "done" ? "muted" : "primary"}
+          >
             {item.toolOnly ? workPreview(item) : item.title}
             {suffix}
           </Text>
-          {reserveOutput && <Text role="mono" truncate tone="muted" sx={{ height: uiSize(16), fontSize: UI_TYPE.xs }}><span data-background-last-line>{lastLine}</span></Text>}
         </Box>
         <WorkMetadataLine item={item} desktop={desktop} label={label} timer={timer} />
       </Box>
-      {item.toolOnly && <>
-        {item.route && <MicroBadge id="route" label={`Execution route: ${item.route}`} icon={item.route} tooltip={false} />}
-        {item.exit && item.exit !== "exit 0" && <Text role="micro" tone="error">{item.exit}</Text>}
-        <StatusGlyph status={glyph} tooltip={false} label={item.status.replace("_", " ")} />
-      </>}
+      {item.toolOnly && (
+        <>
+          {item.route && (
+            <MicroBadge
+              id="route"
+              label={`Execution route: ${item.route}`}
+              icon={item.route}
+              tooltip={false}
+            />
+          )}
+          {item.exit && item.exit !== "exit 0" && (
+            <Text role="micro" tone="error">
+              {item.exit}
+            </Text>
+          )}
+          <StatusGlyph status={glyph} tooltip={false} label={item.status.replace("_", " ")} />
+        </>
+      )}
     </ButtonBase>
   );
   return desktop ? (
@@ -157,7 +173,7 @@ export function BackgroundWorkRow({
   );
 }
 
-function workMetadata(item: BackgroundWorkItem) {
+export function workMetadata(item: BackgroundWorkItem) {
   return [
     ["Provider", item.provider],
     ["Model", item.model],
@@ -174,6 +190,7 @@ function workMetadata(item: BackgroundWorkItem) {
     ],
     ["Due", item.dueAtMs === undefined ? undefined : new Date(item.dueAtMs).toLocaleString()],
     ["Tokens", item.usage?.toLocaleString()],
+    ["Context", item.contextPercent === undefined ? undefined : item.contextPercent + "%"],
     ["Verdict", item.verdict],
     ["Findings", item.findings?.toString()],
     ["Status", item.diagnostic],

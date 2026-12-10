@@ -1,3 +1,4 @@
+import { useInlineRenameMode } from "../rename/renameMode";
 import {
   TRANSCRIPT_VIM_MODE_LABEL,
   type TranscriptVimStatus,
@@ -152,9 +153,10 @@ const SESSIONS_LIST_HINTS: RegionHint[] = [
 ];
 
 const APPROVAL_HINTS: RegionHint[] = [
-  { keys: "Tab", label: "Next field" },
-  { keys: "␣1…", label: "Answer" },
-  { keys: "Ctrl+K", label: "Transcript" },
+  { keys: "J/K", label: "Move" },
+  { keys: "1–9", label: "Pick" },
+  { keys: "I", label: "Edit" },
+  { keys: "Esc", label: "Back" },
 ];
 
 export function desktopStatusLineRegionHints(
@@ -365,10 +367,18 @@ export function transcriptVimHints(status: TranscriptVimStatus): RegionHint[] {
     // On a narrow status bar the terminal verb and unwind must remain
     // discoverable before the longer motion inventory yields its width.
     ...(caret
-      ? [{ keys: "v/V", label: "Select" }, { keys: "y", label: "Yank line" }]
+      ? [
+          { keys: "v/V", label: "Select" },
+          { keys: "y", label: "Yank line" },
+        ]
       : [{ keys: "y/Enter", label: "Yank" }]),
     { keys: "Esc", label: caret ? "Exit caret" : "Caret", claimHint: true },
-    ...(!caret ? [{ keys: "o", label: "Other end" }, { keys: "v/V", label: "Select" }] : []),
+    ...(!caret
+      ? [
+          { keys: "o", label: "Other end" },
+          { keys: "v/V", label: "Select" },
+        ]
+      : []),
     { keys: "h/j/k/l", label: "Move" },
     { keys: "w/b/e", label: "Word" },
     { keys: "/", label: "Find" },
@@ -586,6 +596,8 @@ export const DesktopStatusLine = memo(function DesktopStatusLine({
   const syncReading = useStatusLineSync(sessionId);
   const { promptEditorContext, resizingLayout, workspaceCommandMode, effectiveMode } =
     statusLineMode(workspace, vimEnabled, vimMode);
+  const renameMode = useInlineRenameMode();
+  const inlineRename = renameMode !== null && !layerReading && !resizingLayout && !workspaceCommandMode;
   const transcriptVim =
     focusedRegion === "conversation.transcript" &&
     !resizingLayout &&
@@ -597,7 +609,7 @@ export const DesktopStatusLine = memo(function DesktopStatusLine({
   const regionElement = needsRegionElement
     ? document.querySelector<HTMLElement>(`[data-desktop-region="${CSS.escape(focusedRegion)}"]`)
     : null;
-  const hints = desktopStatusLineHints({
+  const hints = inlineRename ? [] : desktopStatusLineHints({
     focusedRegion,
     projection,
     vimEnabled,
@@ -634,13 +646,17 @@ export const DesktopStatusLine = memo(function DesktopStatusLine({
       focusLayer={layerReading?.layer}
       modeLabel={
         layerReading?.modeLabel ??
-        (transcriptVim
+        (inlineRename
+          ? renameMode.toUpperCase()
+          : transcriptVim
           ? TRANSCRIPT_VIM_MODE_LABEL[transcriptVim.mode]
           : effectiveMode.toUpperCase())
       }
       modeTooltip={
         layerReading?.modeTooltip ??
-        (transcriptVim
+        (inlineRename
+          ? "Rename title · Enter saves, Escape cancels"
+          : transcriptVim
           ? "Read-only transcript Vim selection"
           : promptEditorContext && vimEnabled && !resizingLayout && !workspaceCommandMode
             ? `Editor Vim mode: ${vimMode}`
@@ -648,7 +664,7 @@ export const DesktopStatusLine = memo(function DesktopStatusLine({
       }
       paneLabel={layerReading?.paneLabel ?? paneLabel.toUpperCase()}
       stageReading={stageReading}
-      regionSegment={layerReading ? layerReading.regionSegment : regionSegment}
+      regionSegment={layerReading ? layerReading.regionSegment : inlineRename ? "RENAME" : regionSegment}
       regionTooltip={
         layerReading?.regionTooltip ?? (resizingLayout ? "Selected resize bar" : "Focused region")
       }

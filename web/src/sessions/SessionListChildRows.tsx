@@ -1,3 +1,4 @@
+import { RenameLabel, renameSlot, renameSlotSx } from "../rename/renameSlots";
 import { cssTint, tokenVar } from "../ui/themes/variables";
 import {
   ChevronRight,
@@ -43,7 +44,8 @@ import {
 } from "./sessionListRowStyles";
 import { DesktopSessionShortcut } from "./SessionListTopBar";
 import { DesktopSessionChildFold } from "./DesktopSessionChildFold";
-import { DesktopRowProviderIcon } from "./DesktopSidebarRowChrome";
+import { DesktopRowProviderIcon, SidebarActionsSuppressed } from "./DesktopSidebarRowChrome";
+import { DesktopChildPeekDock } from "./SidebarSessionPeekCard";
 import { ChildLeadingGlyph, DesktopChildLeadingGlyph } from "./SessionChildGlyphs";
 
 const MONO = "ui-monospace, SFMono-Regular, Menlo, monospace";
@@ -365,74 +367,88 @@ export function SessionListChildRow({
     ? s.delegation_task_id?.trim()
     : undefined;
   return (
-    <SessionRowMemo
-      key={s.id}
-      deps={[
-        s,
-        selected,
-        deleting,
-        row.relation,
-        row.needsAttention,
-        row.depth,
-        row.parentId,
-        desktop,
-        sidebarSortableMemoKey(ctx.sortable, s.id, desktop),
-        menuOpen,
-        ctx.mobileDrawer,
-        pulse === undefined ? null : (pulse as { animation?: string }).animation,
-      ]}
-      render={() => (
-        <ReliableListItemButton
-          disableRipple={desktop}
-          key={s.id}
-          data-haptic="selection"
-          data-desktop-item={s.id}
-          data-desktop-session-row={desktop ? "true" : undefined}
-          data-desktop-pin-active={desktop && ctx.pinned ? "true" : undefined}
-          data-desktop-current={desktop && selected ? "true" : undefined}
-          data-session-child-row={s.id}
-          data-session-child-parent={row.parentId}
-          data-session-parent-id={desktop ? row.parentId : undefined}
-          data-session-child-relation={row.relation}
-          data-session-child-attention={row.needsAttention ? "true" : undefined}
-          data-session-deleting={deleting ? "true" : undefined}
-          aria-busy={deleting || undefined}
-          aria-disabled={deleting || undefined}
-          ref={ctx.sortable.registerItem(s.id)}
-          style={sidebarSortableStyle(ctx.sortable, s.id, desktop)}
-          selected={selected}
-          onPointerEnter={
-            desktop
-              ? (event): void => {
-                  if (
-                    ctx.scrollingRef.current ||
-                    event.pointerType !== "mouse" ||
-                    s.id === ctx.rowLive.current.activeId
-                  ) {
-                    return;
+    <SidebarActionsSuppressed.Provider
+      value={ctx.pinned || ctx.movePicking || Boolean(ctx.sortable.drag)}
+    >
+      <SessionRowMemo
+        key={s.id}
+        deps={[
+          s,
+          selected,
+          deleting,
+          row.relation,
+          row.needsAttention,
+          row.depth,
+          row.parentId,
+          desktop,
+          desktop ? ctx.accounts : undefined,
+          desktop && ctx.handedOff.has(s.id),
+          sidebarSortableMemoKey(ctx.sortable, s.id, desktop),
+          menuOpen,
+          ctx.mobileDrawer,
+          pulse === undefined ? null : (pulse as { animation?: string }).animation,
+        ]}
+        render={() => (
+          <ReliableListItemButton
+            disableRipple={desktop}
+            key={s.id}
+            data-haptic="selection"
+            data-desktop-item={s.id}
+            data-desktop-session-row={desktop ? "true" : undefined}
+            data-desktop-pin-active={desktop && ctx.pinned ? "true" : undefined}
+            data-desktop-current={desktop && selected ? "true" : undefined}
+            data-session-child-row={s.id}
+            data-session-child-parent={row.parentId}
+            data-session-parent-id={desktop ? row.parentId : undefined}
+            data-session-child-relation={row.relation}
+            data-session-child-attention={row.needsAttention ? "true" : undefined}
+            data-session-deleting={deleting ? "true" : undefined}
+            aria-busy={deleting || undefined}
+            aria-disabled={deleting || undefined}
+            ref={ctx.sortable.registerItem(s.id)}
+            style={sidebarSortableStyle(ctx.sortable, s.id, desktop)}
+            selected={selected}
+            onPointerEnter={
+              desktop
+                ? (event): void => {
+                    if (
+                      ctx.scrollingRef.current ||
+                      event.pointerType !== "mouse" ||
+                      s.id === ctx.rowLive.current.activeId
+                    ) {
+                      return;
+                    }
+                    clearTimeout(ctx.hoverPrefetchTimer.current);
+                    ctx.hoverPrefetchTimer.current = setTimeout(() => {
+                      if (!ctx.scrollingRef.current) prefetchSessionRowTail(s.id);
+                    }, 350);
                   }
-                  clearTimeout(ctx.hoverPrefetchTimer.current);
-                  ctx.hoverPrefetchTimer.current = setTimeout(() => {
-                    if (!ctx.scrollingRef.current) prefetchSessionRowTail(s.id);
-                  }, 350);
-                }
-              : undefined
-          }
-          onPointerLeave={
-            desktop ? (): void => clearTimeout(ctx.hoverPrefetchTimer.current) : undefined
-          }
-          onActivate={(): void => {
-            if (deleting) return;
-            ctx.setPinned(false);
-            ctx.rowLive.current.onPick(s.id);
-          }}
-          sx={buildChildRowSx({ row, ctx, deleting, pulse })}
-        >
-          <ChildRowTitle row={row} desktop={desktop} selected={selected} taskIdCue={taskIdCue} />
-          <ChildRowTrailingControls row={row} ctx={ctx} deleting={deleting} menuOpen={menuOpen} />
-        </ReliableListItemButton>
-      )}
-    />
+                : undefined
+            }
+            onPointerLeave={
+              desktop ? (): void => clearTimeout(ctx.hoverPrefetchTimer.current) : undefined
+            }
+            onActivate={(): void => {
+              if (deleting) return;
+              ctx.setPinned(false);
+              ctx.rowLive.current.onPick(s.id);
+            }}
+            sx={buildChildRowSx({ row, ctx, deleting, pulse })}
+          >
+            <ChildRowTitle row={row} desktop={desktop} selected={selected} taskIdCue={taskIdCue} />
+            <ChildRowTrailingControls row={row} ctx={ctx} deleting={deleting} menuOpen={menuOpen} />
+            {desktop && !deleting && (
+              <DesktopChildPeekDock
+                session={s}
+                active={selected}
+                accounts={ctx.accounts}
+                handedOff={ctx.handedOff.has(s.id)}
+              />
+            )}
+          </ReliableListItemButton>
+        )}
+      />
+    </SidebarActionsSuppressed.Provider>
   );
 }
 
@@ -451,9 +467,11 @@ function ChildRowTitle({
   const title = (
     <Typography
       data-desktop-row-title={desktop ? true : undefined}
+      {...renameSlot(s.id, "sidebar")}
       variant="body2"
       noWrap
       sx={{
+        ...renameSlotSx,
         flex: 1,
         minWidth: 0,
         fontSize: desktop ? UI_TYPE.sm : "0.875rem",
@@ -467,7 +485,7 @@ function ChildRowTitle({
         color: selected || row.needsAttention ? "text.primary" : "text.secondary",
       }}
     >
-      {s.title}
+      <RenameLabel>{s.title}</RenameLabel>
     </Typography>
   );
   return (

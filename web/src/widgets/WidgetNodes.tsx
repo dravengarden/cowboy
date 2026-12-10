@@ -1,49 +1,64 @@
-// Renders validated widget nodes with product MUI components
-// (docs/widgets.md §5.2, §7). Content is data: nothing here evaluates it.
-// Inputs act only in a published widget (WidgetInputs.tsx); images draw only
-// when the Controller verified them (WidgetImages.tsx).
-
-import {
-  Alert,
-  Box,
-  CircularProgress,
-  Divider,
-  LinearProgress,
-  Paper,
-  Typography,
-  useTheme,
-} from "@mui/material";
-import CheckRounded from "@mui/icons-material/CheckRounded";
-import CloseRounded from "@mui/icons-material/CloseRounded";
-import RadioButtonUncheckedRounded from "@mui/icons-material/RadioButtonUncheckedRounded";
-import RemoveRounded from "@mui/icons-material/RemoveRounded";
+// Render validated widget content as data, with the shared widget kit.
+// Input and image admission remain in WidgetInputs and WidgetImages.
+import { Box } from "@mui/material";
+import { ExpandLessRounded, ExpandMoreRounded, RemoveRounded } from "@mui/icons-material";
 import type { ListItem, Step, Tone } from "../../../contracts/widget-v1.ts";
+import { WIDGET_LIMITS } from "../../../contracts/widget-v1.ts";
 import { Markdown } from "../Markdown";
-import { StatusChip } from "../StatusChip";
-import { cellParts, toneColor } from "./widgetFormat";
+import {
+  FirstLineGlyph,
+  glyphStatusFromWord,
+  LoadingMark,
+  LoadingSweepBar,
+  Notice,
+  Progress,
+  StatusBadge,
+  StatusGlyph,
+  Text,
+  WidgetFrame,
+  UI_BORDER,
+  UI_FONT_FAMILY,
+  UI_ICON,
+  UI_SPACE,
+  UI_WEIGHT,
+  uiSize,
+  useUiTokens,
+} from "../ui";
+import { cellParts, widgetToneColor, widgetUiTone } from "./widgetFormat";
 import type { ParsedNode } from "./widgetDocument";
 import { WidgetLinkText } from "./WidgetLinkText";
 import { WidgetTable } from "./WidgetTable";
 import { GalleryNode, ImageNode } from "./WidgetImages";
 import { ButtonNode, ChoiceNode, LinkNode, FileNode } from "./WidgetInputs";
 import { moreLabel, previewSlice, useWidgetMode } from "./widgetMode";
-import { WIDGET_LIMITS } from "../../../contracts/widget-v1.ts";
 
-const GAP = { xs: 0.5, sm: 1, md: 1.5, lg: 2.5 } as const;
+const GAP = { xs: UI_SPACE.xxs, sm: UI_SPACE.xs, md: UI_SPACE.sm, lg: UI_SPACE.md } as const;
+const proseSx = {
+  minWidth: 0,
+  maxWidth: uiSize(760),
+  fontFamily: UI_FONT_FAMILY.ui,
+  overflowWrap: "anywhere",
+  // No pre-wrap: the Markdown renderer keeps "\n" text between blocks, which
+  // pre-wrap would draw as blank lines.
+  "& p, & [data-md-p='true']": { m: 0, fontFamily: "inherit" },
+  "& [data-markdown-fallback]": { fontFamily: "inherit", fontSize: "inherit" },
+} as const;
 
-function ListItems({ items, ordered }: { items: ListItem[]; ordered: boolean }): React.JSX.Element {
-  const theme = useTheme();
+function ListItems({ items, ordered }: { items: ListItem[]; ordered: boolean }) {
   return (
-    <Box component={ordered ? "ol" : "ul"} sx={{ m: 0, pl: 3, "& li + li": { mt: 0.25 } }}>
+    <Box
+      component={ordered ? "ol" : "ul"}
+      sx={{ m: 0, pl: uiSize(UI_SPACE.lg), "& li + li": { mt: uiSize(UI_SPACE.xxs) } }}
+    >
       {items.map((item, index) => (
         <li key={index}>
-          <Box component="span" sx={{ color: toneColor(theme, item.tone) }}>
+          <Text role="body" sx={{ color: widgetToneColor(item.tone), overflowWrap: "anywhere" }}>
             {item.to?.kind === "url" ? (
               <WidgetLinkText url={item.to.url}>{item.text}</WidgetLinkText>
             ) : (
               item.text
             )}
-          </Box>
+          </Text>
           {item.children?.length ? <ListItems items={item.children} ordered={ordered} /> : null}
         </li>
       ))}
@@ -51,79 +66,83 @@ function ListItems({ items, ordered }: { items: ListItem[]; ordered: boolean }):
   );
 }
 
-function StepIcon({ state }: { state: Step["state"] }): React.JSX.Element {
-  const sx = { fontSize: "1.1em", flexShrink: 0, mt: "0.15em" } as const;
-  switch (state) {
-    case "done":
-      return <CheckRounded color="success" sx={sx} />;
-    case "failed":
-      return <CloseRounded color="error" sx={sx} />;
-    case "active":
-      return <CircularProgress size="0.95em" thickness={6} sx={{ ...sx, mx: "0.075em" }} />;
-    case "skipped":
-      return <RemoveRounded color="disabled" sx={sx} />;
-    default:
-      return <RadioButtonUncheckedRounded color="disabled" sx={sx} />;
-  }
+function StepIcon({ state }: { state: Step["state"] }) {
+  const tokens = useUiTokens();
+  if (state === "skipped")
+    return (
+      <RemoveRounded titleAccess="Skipped" sx={{ fontSize: UI_ICON.sm, color: tokens.text.muted }} />
+    );
+  return (
+    <StatusGlyph
+      status={state === "pending" ? "waiting" : state === "active" ? "running" : state}
+    />
+  );
 }
 
 type Of<T extends ParsedNode["type"]> = Extract<ParsedNode, { type: T }>;
 
-function Card({
-  node,
-  children,
-}: {
-  node: Of<"card">;
-  children?: React.ReactNode;
-}): React.JSX.Element {
+function Card({ node, children }: { node: Of<"card">; children?: React.ReactNode }) {
   return (
-    <Paper variant="outlined" sx={{ p: 1.5, display: "grid", gap: 1, minWidth: 0 }}>
+    <WidgetFrame variant="nested">
       {node.title || node.status ? (
-        <Box sx={{ display: "flex", gap: 1, alignItems: "center", flexWrap: "wrap" }}>
+        <Box
+          sx={{ display: "flex", gap: uiSize(UI_SPACE.sm), alignItems: "center", flexWrap: "wrap" }}
+        >
           {node.title ? (
-            <Typography variant="subtitle2" sx={{ fontWeight: 600, flex: "1 1 auto", minWidth: 0 }}>
+            <Text
+              role="body"
+              weight={UI_WEIGHT.strong}
+              sx={{ flex: "1 1 auto", minWidth: 0, overflowWrap: "anywhere" }}
+            >
               {node.title}
-            </Typography>
+            </Text>
           ) : null}
           {node.status ? <WidgetStatus label={node.status.label} tone={node.status.tone} /> : null}
         </Box>
       ) : null}
       {node.subtitle ? (
-        <Typography variant="body2" color="text.secondary">
+        <Text role="caption" tone="secondary">
           {node.subtitle}
-        </Typography>
+        </Text>
       ) : null}
       {children}
       {node.actions?.length ? (
-        <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap" }}>
+        <Box sx={{ display: "flex", gap: uiSize(UI_SPACE.xs), flexWrap: "wrap" }}>
           {node.actions.map((action) => (
             <WidgetNode key={action.id} node={action} />
           ))}
         </Box>
       ) : null}
-    </Paper>
+    </WidgetFrame>
   );
 }
 
-export function WidgetStatus({
-  label,
-  tone,
-}: {
-  label: string;
-  tone?: Tone | undefined;
-}): React.JSX.Element {
-  const theme = useTheme();
-  const color = toneColor(theme, tone);
-  return <StatusChip label={label} sx={color ? { color, borderColor: color } : {}} />;
+export function WidgetStatus({ label, tone }: { label: string; tone?: Tone | undefined }) {
+  // A lifecycle word draws as its glyph; a data pill shrinks and ellipsizes.
+  const pill = !glyphStatusFromWord(label);
+  return (
+    <StatusBadge
+      label={label}
+      tone={widgetUiTone(tone)}
+      sx={
+        pill
+          ? {
+              maxWidth: "100%",
+              minWidth: 0,
+              flexShrink: 1,
+              "& > span:last-of-type": {
+                minWidth: 0,
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+              },
+            }
+          : undefined
+      }
+    />
+  );
 }
 
-function StackNode({
-  node,
-  children,
-}: {
-  node: Of<"stack">;
-  children?: React.ReactNode;
-}): React.JSX.Element {
+function StackNode({ node, children }: { node: Of<"stack">; children?: React.ReactNode }) {
   return (
     <Box
       data-widget-stack={node.direction ?? "column"}
@@ -131,7 +150,7 @@ function StackNode({
         display: "flex",
         flexDirection: node.direction === "row" ? "row" : "column",
         flexWrap: node.direction === "row" ? "wrap" : "nowrap",
-        gap: GAP[node.gap ?? "sm"],
+        gap: uiSize(GAP[node.gap ?? "sm"]),
         alignItems:
           node.align === "center"
             ? "center"
@@ -143,8 +162,7 @@ function StackNode({
                   ? "flex-start"
                   : "stretch",
         minWidth: 0,
-        // A row keeps every child at least 120 CSS px and wraps instead
-        // of overflowing (§7.2).
+        // A row keeps ≥120 CSS pixels per child and wraps on a narrow surface.
         ...(node.direction === "row"
           ? { "& > *": { flex: "1 1 120px", minWidth: "min(120px, 100%)" } }
           : {}),
@@ -155,80 +173,76 @@ function StackNode({
   );
 }
 
-function SectionNode({
-  node,
-  children,
-}: {
-  node: Of<"section">;
-  children?: React.ReactNode;
-}): React.JSX.Element {
+function SectionNode({ node, children }: { node: Of<"section">; children?: React.ReactNode }) {
+  const tokens = useUiTokens();
   return (
     <Box
       component="details"
       open={!node.collapsed}
       sx={{
         minWidth: 0,
-        "& > summary": { cursor: "pointer", fontWeight: 600, minHeight: 32, py: 0.5 },
+        "& > summary": {
+          display: "flex",
+          alignItems: "center",
+          gap: uiSize(UI_SPACE.xs),
+          cursor: "pointer",
+          minHeight: uiSize(28),
+          listStyle: "none",
+          "&::-webkit-details-marker": { display: "none" },
+          color: tokens.text.secondary,
+        },
+        "&[open] > summary > .widget-section-closed, &:not([open]) > summary > .widget-section-open":
+          { display: "none" },
       }}
     >
-      <Typography component="summary" variant="subtitle2" sx={{ overflowWrap: "anywhere" }}>
-        {node.title}
-      </Typography>
-      <Box sx={{ display: "grid", gap: 1, pt: 0.5, minWidth: 0 }}>{children}</Box>
+      <Box component="summary" role="button" tabIndex={0} data-desktop-claims="Space">
+        <ExpandMoreRounded className="widget-section-closed" sx={{ fontSize: UI_ICON.xs }} />
+        <ExpandLessRounded className="widget-section-open" sx={{ fontSize: UI_ICON.xs }} />
+        <Text role="caption" weight={UI_WEIGHT.strong} sx={{ overflowWrap: "anywhere" }}>
+          {node.title}
+        </Text>
+      </Box>
+      <Box sx={{ display: "grid", gap: uiSize(6), minWidth: 0 }}>{children}</Box>
     </Box>
   );
 }
 
-function TextNode({ node }: { node: Of<"text"> }): React.JSX.Element {
-  const theme = useTheme();
-  const color = toneColor(theme, node.tone);
-  const variant =
-    node.variant === "title"
-      ? "subtitle1"
-      : node.variant === "subtitle"
-        ? "subtitle2"
-        : node.variant === "caption"
-          ? "caption"
-          : "body2";
+function TextNode({ node }: { node: Of<"text"> }) {
+  const role =
+    node.variant === "title" ? "section" : node.variant === "caption" ? "caption" : "body";
   return (
-    <Typography
-      component="div"
-      variant={variant}
-      sx={{
-        minWidth: 0,
-        overflowWrap: "anywhere",
-        ...(color ? { color } : {}),
-        ...(node.variant === "title" ? { fontWeight: 600 } : {}),
-        "& p": { m: 0 },
-      }}
+    <Text
+      as="div"
+      role={role}
+      tone={node.variant === "caption" ? "muted" : "primary"}
+      weight={node.variant === "subtitle" ? UI_WEIGHT.strong : undefined}
+      sx={{ ...proseSx, color: widgetToneColor(node.tone) }}
     >
       <Markdown text={node.text} />
-    </Typography>
+    </Text>
   );
 }
 
 /** Says how many entries the transcript preview left for the inspector. */
-function MoreCaption({ hidden, noun }: { hidden: number; noun: string }): React.JSX.Element | null {
-  if (hidden === 0) return null;
-  return (
-    <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 0.5 }}>
+function MoreCaption({ hidden, noun }: { hidden: number; noun: string }) {
+  return hidden > 0 ? (
+    <Text role="caption" tone="muted" as="div">
       {moreLabel(hidden, noun)}
-    </Typography>
-  );
+    </Text>
+  ) : null;
 }
 
-function ListNode({ node }: { node: Of<"list"> }): React.JSX.Element {
+function ListNode({ node }: { node: Of<"list"> }) {
   const { shown, hidden } = previewSlice(node.items, WIDGET_LIMITS.previewItems, useWidgetMode());
   return (
-    <Typography component="div" variant="body2" sx={{ minWidth: 0, overflowWrap: "anywhere" }}>
+    <Box sx={{ minWidth: 0, maxWidth: uiSize(760) }}>
       <ListItems items={[...shown]} ordered={node.ordered ?? false} />
       <MoreCaption hidden={hidden} noun="item" />
-    </Typography>
+    </Box>
   );
 }
 
-function KvNode({ node }: { node: Of<"kv"> }): React.JSX.Element {
-  const theme = useTheme();
+function KvNode({ node }: { node: Of<"kv"> }) {
   const { shown, hidden } = previewSlice(node.items, WIDGET_LIMITS.previewItems, useWidgetMode());
   return (
     <Box sx={{ minWidth: 0 }}>
@@ -238,8 +252,8 @@ function KvNode({ node }: { node: Of<"kv"> }): React.JSX.Element {
         sx={{
           m: 0,
           display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(min(260px, 100%), 1fr))",
-          gap: 1,
+          gridTemplateColumns: `repeat(auto-fit, minmax(min(${uiSize(200)}, 100%), 1fr))`,
+          gap: uiSize(UI_SPACE.sm),
         }}
       >
         {shown.map((item, index) => {
@@ -247,28 +261,26 @@ function KvNode({ node }: { node: Of<"kv"> }): React.JSX.Element {
             { v: item.v, ...(item.tone ? { tone: item.tone } : {}) },
             undefined,
           );
-          const color = toneColor(theme, parts.tone);
           return (
             <Box key={index} sx={{ minWidth: 0 }}>
-              <Typography component="dt" variant="caption" color="text.secondary">
-                {item.k}
-              </Typography>
-              <Typography
-                component="dd"
-                variant="body2"
-                sx={{
-                  m: 0,
-                  fontWeight: 600,
-                  overflowWrap: "anywhere",
-                  ...(color ? { color } : {}),
-                }}
-              >
-                {item.to?.kind === "url" ? (
-                  <WidgetLinkText url={item.to.url}>{parts.text}</WidgetLinkText>
-                ) : (
-                  parts.text
-                )}
-              </Typography>
+              <Box component="dt">
+                <Text role="caption" tone="muted">
+                  {item.k}
+                </Text>
+              </Box>
+              <Box component="dd" sx={{ m: 0, overflowWrap: "anywhere" }}>
+                <Text
+                  role="body"
+                  weight={UI_WEIGHT.medium}
+                  sx={{ color: widgetToneColor(parts.tone) }}
+                >
+                  {item.to?.kind === "url" ? (
+                    <WidgetLinkText url={item.to.url}>{parts.text}</WidgetLinkText>
+                  ) : (
+                    parts.text
+                  )}
+                </Text>
+              </Box>
             </Box>
           );
         })}
@@ -278,78 +290,69 @@ function KvNode({ node }: { node: Of<"kv"> }): React.JSX.Element {
   );
 }
 
-function ProgressNode({ node }: { node: Of<"progress"> }): React.JSX.Element {
-  const theme = useTheme();
+function ProgressNode({ node }: { node: Of<"progress"> }) {
+  const tone = widgetUiTone(node.tone, "accent");
+  const circular = node.variant === "circular";
   return (
-    <Box sx={{ display: "grid", gap: 0.5 }}>
-      {node.label || node.value !== undefined ? (
-        <Box sx={{ display: "flex", justifyContent: "space-between", gap: 1 }}>
-          <Typography variant="body2">{node.label}</Typography>
-          {node.value !== undefined ? (
-            <Typography
-              variant="body2"
-              color="text.secondary"
-              sx={{ fontVariantNumeric: "tabular-nums" }}
-            >{`${Math.round(node.value * 100)}%`}</Typography>
-          ) : null}
-        </Box>
-      ) : null}
-      {node.variant === "circular" ? (
-        <CircularProgress
-          variant={node.value === undefined ? "indeterminate" : "determinate"}
-          {...(node.value !== undefined ? { value: node.value * 100 } : {})}
-          size={28}
+    <Box sx={{ display: "grid", gap: uiSize(UI_SPACE.xs) }}>
+      <Box sx={{ display: "flex", justifyContent: "space-between", gap: uiSize(UI_SPACE.sm) }}>
+        {node.label ? <Text role="caption">{node.label}</Text> : null}
+        {node.value !== undefined ? (
+          <Text role="caption" tone="muted" tabular>
+            {Math.round(node.value * 100)}%
+          </Text>
+        ) : null}
+      </Box>
+      {node.value !== undefined ? (
+        <Progress
+          value={node.value * 100}
+          variant={circular ? "ring" : "bar"}
+          tone={tone}
+          sx={{ "& *": { transition: "none" } }}
         />
+      ) : circular ? (
+        <LoadingMark tone={tone} size="lg" label={node.label ?? "Running"} />
       ) : (
-        <LinearProgress
-          variant={node.value === undefined ? "indeterminate" : "determinate"}
-          {...(node.value !== undefined ? { value: node.value * 100 } : {})}
-          sx={{
-            height: 6,
-            borderRadius: 3,
-            "& .MuiLinearProgress-bar": {
-              transition: "none",
-              ...(toneColor(theme, node.tone)
-                ? { backgroundColor: toneColor(theme, node.tone) }
-                : {}),
-            },
-          }}
-        />
+        <LoadingSweepBar label={node.label ?? "Running"} />
       )}
       {node.detail ? (
-        <Typography variant="caption" color="text.secondary">
+        <Text role="caption" tone="muted">
           {node.detail}
-        </Typography>
+        </Text>
       ) : null}
     </Box>
   );
 }
 
-function StepsNode({ node }: { node: Of<"steps"> }): React.JSX.Element {
+function StepsNode({ node }: { node: Of<"steps"> }) {
   return (
-    <Box component="ol" sx={{ m: 0, p: 0, listStyle: "none", display: "grid", gap: 0.5 }}>
+    <Box
+      component="ol"
+      sx={{ m: 0, p: 0, listStyle: "none", display: "grid", gap: uiSize(UI_SPACE.xs) }}
+    >
       {node.steps.map((step, index) => (
         <Box
           component="li"
           key={index}
           data-step-state={step.state}
-          sx={{ display: "flex", gap: 1, alignItems: "flex-start" }}
+          sx={{ display: "flex", gap: uiSize(UI_SPACE.sm), alignItems: "flex-start", minWidth: 0 }}
         >
-          <StepIcon state={step.state} />
-          <Box sx={{ minWidth: 0 }}>
-            <Typography
-              variant="body2"
-              sx={{
-                ...(step.state === "skipped" ? { color: "text.disabled" } : {}),
-                ...(step.state === "active" ? { fontWeight: 600 } : {}),
-              }}
+          <FirstLineGlyph linePx={12.5} lineHeight={1.48}>
+            <StepIcon state={step.state} />
+          </FirstLineGlyph>
+          <Box sx={{ minWidth: 0, overflowWrap: "anywhere" }}>
+            <Text
+              role="body"
+              as="div"
+              tone={step.state === "skipped" ? "muted" : "primary"}
+              weight={step.state === "active" ? UI_WEIGHT.strong : undefined}
             >
               {step.label}
-            </Typography>
+            </Text>
             {step.detail ? (
-              <Typography variant="caption" color="text.secondary">
+              <Text role="caption" tone="muted">
                 {step.detail}
-              </Typography>
+              </Text>
             ) : null}
           </Box>
         </Box>
@@ -358,34 +361,18 @@ function StepsNode({ node }: { node: Of<"steps"> }): React.JSX.Element {
   );
 }
 
-function AlertNode({ node }: { node: Of<"alert"> }): React.JSX.Element {
+function AlertNode({ node }: { node: Of<"alert"> }) {
   return (
-    <Alert
-      severity={node.severity}
-      variant="outlined"
-      sx={{
-        py: 0.25,
-        minWidth: 0,
-        "& .MuiAlert-message": { minWidth: 0, overflowWrap: "anywhere" },
-        "& p": { m: 0 },
-      }}
-    >
-      {node.title ? (
-        <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
-          {node.title}
-        </Typography>
-      ) : null}
+    <Notice tone={node.severity} title={node.title} sx={proseSx}>
       <Markdown text={node.text} />
-    </Alert>
+    </Notice>
   );
 }
 
 type Leaf = Of<
   "progress" | "steps" | "alert" | "image" | "gallery" | "button" | "choice" | "unsupported"
 >;
-
-/** Status, media and input nodes. */
-function WidgetLeaf({ node }: { node: Leaf }): React.JSX.Element {
+function WidgetLeaf({ node }: { node: Leaf }) {
   switch (node.type) {
     case "progress":
       return <ProgressNode node={node} />;
@@ -403,15 +390,16 @@ function WidgetLeaf({ node }: { node: Leaf }): React.JSX.Element {
       return <ChoiceNode node={node} />;
     case "unsupported":
       return node.fallback ? (
-        <Markdown text={node.fallback} />
+        <Text role="caption" tone="muted" as="div" sx={proseSx}>
+          <Markdown text={node.fallback} />
+        </Text>
       ) : (
-        <Typography
-          variant="caption"
-          color="text.secondary"
-          data-widget-unsupported={node.original}
-        >
-          {`Unsupported widget component: ${node.original}`}
-        </Typography>
+        <Box data-widget-unsupported={node.original}>
+          <Text
+            role="caption"
+            tone="muted"
+          >{`Unsupported widget component: ${node.original}`}</Text>
+        </Box>
       );
   }
 }
@@ -431,7 +419,7 @@ export function WidgetNode({
     case "section":
       return <SectionNode node={node}>{children}</SectionNode>;
     case "divider":
-      return <Divider />;
+      return <Box sx={{ borderTop: UI_BORDER.subtle }} />;
     case "text":
       return <TextNode node={node} />;
     case "kv":

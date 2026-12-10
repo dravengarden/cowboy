@@ -1,6 +1,6 @@
 import { Search } from "@mui/icons-material";
 import { Box, InputBase, type InputBaseProps, type SxProps, type Theme } from "@mui/material";
-import { type ReactNode, type RefObject, useRef } from "react";
+import { createContext, type ReactNode, type RefObject, useRef } from "react";
 import { Keycap } from "../primitives/Keycap";
 import { useUiTokens } from "../primitives/useUiTokens";
 import { type CowboyUiTokens, UI_ICON, UI_RADIUS, UI_TYPE, uiSize } from "../tokens/designTokens";
@@ -14,7 +14,32 @@ export interface InputPickerKeymap {
   inputPickerMotionKey(event: KeyboardEvent): InputPickerMotion | null;
 }
 
+/** The Desktop host injects the physical/IME policy into shared popup
+ * primitives. Touch and standalone scenes keep their existing keymaps. */
+export const InputPickerKeymapContext = createContext<InputPickerKeymap | null>(null);
+
 export const INPUT_PICKER_CLAIMS = "h j k l d u";
+
+/** Half a visible option page, including a MenuList whose scrollport is its
+ * containing Paper rather than the list itself. */
+export function optionHalfPageSize(list: HTMLElement, row: HTMLElement | undefined): number {
+  if (!row) return 1;
+  let height = list.clientHeight;
+  for (
+    let parent = list.parentElement;
+    parent && parent !== list.ownerDocument.body;
+    parent = parent.parentElement
+  ) {
+    if (
+      parent.scrollHeight > parent.clientHeight &&
+      /auto|scroll/.test(getComputedStyle(parent).overflowY)
+    ) {
+      height = Math.min(height, parent.clientHeight);
+      break;
+    }
+  }
+  return Math.max(1, Math.floor(height / Math.max(1, row.offsetHeight) / 2));
+}
 
 /** Pure Control motion identity; the caller resolves composition first. */
 export function inputPickerControlMotion(event: KeyboardEvent): InputPickerMotion | null {

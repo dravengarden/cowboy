@@ -221,6 +221,12 @@ function applySnapshot(msg: Extract<Outbound, { type: "snapshot" }>): void {
 function applyCommandResult(
   msg: Extract<Outbound, { type: "command_result" }>,
 ): void {
+  // Service-scoped title/folder renames share the existing addressed
+  // refusal envelope. A peer's refusal must never affect our own outbox.
+  if (msg.session_id === "") {
+    for (const client of syncClients.values()) if (client.rejectRename(msg.cmid, msg.message)) break;
+    return;
+  }
   // A refusal only changes the outbox that owns its operation ID.
   const client = qClients.get(msg.session_id);
   const pending = client?.pending().find((mutation) => {

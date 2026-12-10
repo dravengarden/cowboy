@@ -71,6 +71,24 @@ two different choices into an ambiguous label. Always retain the full raw
 model ID in the tooltip, and keep the exact ID in the configuration and
 selection model.
 
+The transcript Background dock follows the same density rule: expansion is
+the default, and only an explicit fold hides its rows. In Desktop use a
+shared table grid, not widely separated title/model labels: status and
+Provider identity, title, live activity or outcome, model/reasoning, remote
+Machine, known usage and time. Keep all relevant work in a bounded list.
+Use pane-width tiers for secondary facts; never hide title, status or time.
+Distinguish true background membership from ordinary synchronous shell tool
+results (including failures). Prioritize delegate and subagent rows as the
+first tier, reviews and managed calls as the second, and collapse shell
+commands into one trailing summary with inline expansion per session. The
+short command label strips setup only in presentation; retain its recorded
+source. On Mobile retain a single horizontal snap rail of compact three-line
+cards for the first two tiers, plus one trailing command-count/failure card
+that opens Tasks. Older call history may use an inline group (Desktop) or
+Tasks sheet entry (Mobile). Recent quiet work uses just the header. A visible
+expanded dock owns its tier/status counts; the floating aggregate is only a
+way back to folded or offscreen work.
+
 ## 2. Functional icons and status glyphs
 
 `UI_ICON_STEPS` and `UI_ICON` define the functional glyph scale:
@@ -226,7 +244,34 @@ Desktop filterable option surfaces use the workbench's
   visible control is not repeated.
 
 Follow the [Input-with-Options keyboard contract](../web/src/desktop/FOCUS.md#input-with-options-navigation-ctrlhjkl)
-without changing Mobile search, keyboard or touch geometry.
+without changing Mobile search, keyboard or touch geometry. Every Desktop
+option popup, including MUI Select, Menu, MenuList and Autocomplete, uses
+the [shared Vim list grammar](../web/src/desktop/FOCUS.md#vim-list-grammar):
+non-text lists take `hjkl`, ends and page motions, while focused searches
+take Control motions and keep plain input. The popup's cursor is distinct
+from selected values and remains in its own focus layer, including inside
+an exclusive modal. Use the Desktop popup dispatcher rather than a new
+per-field key handler. Native OS selects are touch-only.
+
+### 3.4.1 Inline title edits
+
+A one-field identity edit is not a Desktop modal. Sessions, folders, Draft
+rows and named work tabs use the same inline rename transaction: replace the
+title text with a native single-line field of identical font, weight, baseline
+and reserved dimensions. Paint a clip-safe 1 CSS px focus perimeter from
+`border.focus`; no floating label, large inset, redundant helper or row
+reflow. Enter Insert with the full title selected. The row's ContextDock
+advertises Save (`↵`) and Cancel (`Esc`); the field owns text and IME keys.
+Return saves, Escape restores, blur saves valid changed text, and empty or
+unchanged input restores without a write. An unavailable trigger reveals the
+sidebar item before falling back to a compact anchored field.
+
+Show the optimistic title and a quiet pending cue until its mutation receipt.
+On definite refusal, revert the label and retain the authored text in a retry
+notice; never conflate uncertain delivery and rejection. Touch uses the same
+transaction in a keyboard-safe bottom sheet: cockpit field style, accessible
+unfloated name, sentence-case Save/Cancel shared actions at least 44 CSS px
+high, and Return/Done to save. Do not duplicate a title editor per entity.
 
 ### 3.5 N-layer Focus & Shortcut Stack
 
@@ -447,13 +492,12 @@ its text or add layout height for a hover/cursor affordance.
   5 CSS-px invisible safe bridge connects the host and dock.
 - **Four edges:** `bottom-end`, `top-end`, `right-start`, `left-start`,
   `bottom-start`, `top-start`. Sidebar session/folder rows use
-  `right-start` (`boundaryAxis="vertical"` + `fuseOnHover` + `fuseOnFocus`),
+  `right-start` (`boundaryAxis="vertical"`),
   clipped vertically to their scrollport while opening into the right margin so
-  vertical pointer/keyboard scanning never covers adjacent rows. Both hover
-  (`~80ms` + pointer rest) and keyboard/click focus (`0ms`, zero entrance
-  flicker) present the unified inspector card (action strip header + hairline +
-  full identity tooltip); only the compact 24px action strip, caption, and side
-  bridge accept pointer events while the fused read-only info zone stays
+  vertical pointer/keyboard scanning never covers adjacent rows. Default focus
+  is the slim action strip; rich information is opt-in on keyboard focus.
+  The compact 24px action strip, caption, side bridge, and explicit full-path
+  copy controls accept pointer events. The rest of the info zone stays
   pointer-transparent (`pointer-events: none`). Transcript messages and tool
   rows use `top-end`, inside the reader viewport clear of
   permanent controls.
@@ -498,8 +542,19 @@ its text or add layout height for a hover/cursor affordance.
 The Sidebar's Line 2 starts flush at the row's own left inset (no
 status-column padding). Account, route and compact model remain legible;
 `gemini-pro-orchestrator[-variant]` becomes `orch[-variant]` in that
-badge only. The fused entity card retains the full raw ID, account
-binding, Provider, route, project/workspace and fact labels.
+badge only. The session details card has a single status heading, a
+Provider + account value and one dense Run value (raw model ID, actual
+effort if reported, route), retaining unavailable binding diagnostics.
+Source and execution paths are single-line monospace values with a
+middle ellipsis and a full accessible name; click-to-copy is the one
+interactive exception inside the info zone. Use the shared two-column
+grid, tabular numerals and semantic tokens, intrinsic width capped by
+the dock's maximum. One Links value combines non-zero total/running/
+worker/fork counts, with non-zero attention in warning tone. The linked
+parent's chevron displays its `za` slot in place when it has the cursor:
+`l`/`zo` open, `h`/`zc` close, `za` toggles that row's fold.
+`za` on rows without linked children still runs the general fold button;
+`zM`/`zR` retain the all-folder actions. `Enter` opens the session.
 
 ### 3.9 Hover interaction principles — four tiers (U22)
 
@@ -592,6 +647,44 @@ an upward dependency from the badge primitive. An aggregate container sets every
 folder activity), with the actual action shortcut when applicable. See
 §3.8 for Layer T's information-gain and anti-storm rules.
 
+### Transcript tool rows — compact argument lane
+
+A collapsed tool row is a projection, not a replacement for the inspector.
+Preserve ordinary argument text after whitespace normalization: no fixed
+100-character (or similar width-independent) display ellipsis. Bound pathological
+fields at 2,000 characters and keep parsing bounded; only CSS or the bounded
+shell preview decides what fits the current pane. The inspector and copy
+surfaces keep their original payloads. Matrix/Cowboy read programs summarize
+literal SDK call names, primary literal context and repeated call occurrences
+without executing the program; an unrecognized program shows collapsed code.
+Execute actions and help topics belong to the arguments, not the tool title.
+Search queries precede abbreviated session IDs so distinguishing terms survive
+a narrow pane; Mobile may omit the generic `control.apply` wrapper when its
+named operation and identifying arguments are present.
+
+The UI title uses `UI_TYPE.sm` / medium weight in primary ink, with a mono
+argument at the same optical size (0.92em of that title step) in secondary ink.
+Use one baseline-aligned, flexible text lane. Arguments take all the width
+remaining before the result, fixed status and disclosure slots. At narrow
+Desktop widths the result yields, not the argument lane. Mobile uses a single
+argument line beside the icon and a trailing status, at least 44px of touch
+height; drop redundant native tool titles, and keep only a short inline label
+when the kind glyph cannot identify the tool. Adverse diagnostics retain their
+own visible line and semantic tint/perimeter.
+
+Within the existing transcript tool run, two or more adjacent calls of the
+same tool identity share one heading with the count and aggregate outcome.
+Compatibility MCP aliases share an identity; another tool or a non-tool item
+ends the group. Display elapsed execution time only when it is evidenced by
+all the calls (unmeasured MCP calls do not invent a duration). Desktop shares
+the first child's existing text lane with the heading to retain T9 density;
+Mobile gives the heading a compact separate line so the child's arguments
+remain visible. Other child lines omit the repetitive name, using the status
+spine and their own arguments, result and trailing status. The heading is not
+a new transcript item or keyboard target: every child retains its canonical
+row key, focus surface, ContextDock, error treatment, and inspector access.
+The first row frame owns the heading's height for history recycling.
+
 ### Transcript: three loading stages
 
 The same shapes apply to all three stages; these are integration rules, not
@@ -658,6 +751,16 @@ composer-cleared snackbar placement.
   bar render as an `18`-design-px inert `status.error` pill (`UI_RADIUS.tail`,
   `6px` horizontal padding, error background/border/fg + compact error icon),
   matching the red `error` toast variant instead of bare warning text.
+
+### 4.3 Widgets and request cards
+
+Every widget-like surface (request cards, Mobile request overlays, delegated
+inputs, published widgets and document cards) composes the widget kit in
+`ui/workbench/` and follows [the widget design system](design/widget-design-system.md):
+UI face only, 28 design-px option rows and fields, 24 design-px text-first
+answer chips with the §3.3 disabled state, a readable measure, tone carried
+by the kind or risk glyph alone, and the dialog grammar with stable option
+digits on Desktop.
 
 ## 5. Four-layer UI and business logic boundary
 

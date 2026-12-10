@@ -443,6 +443,7 @@ export function SessionList({
             setPinned: state.setPinned,
             listRef,
             runRowCommand,
+            runFoldersAction,
           })
         }
         data-move-picking={state.movePicking ? "true" : undefined}

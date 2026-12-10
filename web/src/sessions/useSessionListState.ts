@@ -1,3 +1,4 @@
+import { requestFolderRename } from "../rename/renameTargets";
 import { knownPinnedDoc, updatePinnedDoc, usePinnedDocLibrary } from "../pinnedDocs/library";
 import { liveSidebarDocs, pinnedDocId } from "../pinnedDocs/model";
 import type { SessionPinnedDoc } from "../api/pinnedDocsApi";
@@ -135,7 +136,8 @@ function useSessionOverlayModalStates() {
     flushSync(() => {
       setFolderMenu(null);
       setMovePicker(null);
-      setNamePrompt(prompt);
+      if (prompt.mode === "rename") requestFolderRename(prompt.folder);
+      else setNamePrompt(prompt);
     });
   };
 
@@ -422,6 +424,7 @@ function useSessionListTreeAndJump({
     expandedParentIds: childFold.expandedParentIds,
     toggleChildExpanded: childFold.toggleExpanded,
     toggleChildShowAll: childFold.toggleShowAll,
+    revealChildren: childFold.revealChildren,
     detachChildSession,
   };
 }
@@ -640,6 +643,7 @@ export function useSessionListState({
     expandedParentIds,
     toggleChildExpanded,
     toggleChildShowAll,
+    revealChildren,
     detachChildSession,
   } = useSessionListTreeAndJump({
     sessions,
@@ -721,6 +725,7 @@ export function useSessionListState({
     expandedParentIds,
     toggleChildExpanded,
     toggleChildShowAll,
+    revealChildren,
     detachChildSession,
     ...nav,
     startMovePick,

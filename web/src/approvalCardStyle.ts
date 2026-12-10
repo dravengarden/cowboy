@@ -1,11 +1,4 @@
-// Shared geometry for the Composer's interactive cards (tool permission,
-// question/elicitation, managed-call approval). Card chrome — headings,
-// labels, buttons, inputs — uses the UI font; only the agent's own prose
-// follows the reading font, like the Transcript it came from.
-
-export const approvalProseSx = {
-  fontFamily: "var(--cowboy-reading-font, inherit)",
-} as const;
+// Shared Mobile decision geometry. Prose and form fields use the widget kit.
 
 /** One decision button: a 44px touch target on Mobile, compact on fine
  *  pointers, UI type at body size. */

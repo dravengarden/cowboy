@@ -4,6 +4,7 @@ import { flushSync } from "react-dom";
 import { BrowserProductTheme } from "../browserProductTheme";
 import { TranscriptRowsList } from "../transcript/TranscriptContent";
 import type { RenderItem } from "../derive";
+import { longQuery, matrixReadPrograms } from "./matrixRowFixtures";
 import { isReaderRow, messageRow, READER_ROWS } from "../desktop/reader/readerDomHelpers";
 
 type Tool = Extract<RenderItem, { kind: "tool" }>;
@@ -129,6 +130,23 @@ const calls = [
   ),
 ];
 
+// The exact shape of the reported repeated run, plus a long ordinary MCP
+// query. Only one child is made adverse to test its independent visibility.
+const repeatedCalls = [
+  ...matrixReadPrograms.map((code, index) =>
+    call(21 + index, "mcp__matrix__matrix_read", "other", "matrix: matrix_read",
+      { code, timeout_ms: 40_000 },
+      index === 4 ? { message: "Session event not found" } : undefined,
+      index === 4 ? "failed" : "completed")),
+  call(30, "mcp__matrix__matrix_execute", "other", "matrix: matrix_execute", {
+    action: "control.apply",
+    arguments: { name: "sessions.delegate", input: { title: "T17: Background dock", preset: "sol-max" } },
+  }),
+  call(31, "mcp__matrix__matrix_read", "other", "matrix: matrix_read", { help: "calls.start" }),
+  call(32, "mcp__docs__lookup", "other", "Lookup", { query: longQuery }),
+  call(33, "Bash", "execute", "Run", { command: "git status -sb && git log -1 --oneline" }),
+];
+
 // Check actual row paint, including the perimeter at every edge, rather
 // than only the standalone toolBreath style object.
 function verifyAdverseRows(scroller: HTMLElement) {
@@ -191,6 +209,16 @@ export function mountToolDensityFixture() {
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
+  const rootStyle = document.documentElement.style;
+  const originalFontSize = rootStyle.fontSize;
+  const originalUnit = rootStyle.getPropertyValue("--cowboy-ui-unit");
+  const dispose = () => {
+    flushSync(() => root.unmount());
+    host.remove();
+    rootStyle.fontSize = originalFontSize;
+    if (originalUnit) rootStyle.setProperty("--cowboy-ui-unit", originalUnit);
+    else rootStyle.removeProperty("--cowboy-ui-unit");
+  };
   let opened = "";
   const openTool = (key: string) => { opened = key; };
   const render = (
@@ -318,7 +346,100 @@ export function mountToolDensityFixture() {
       action.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
       check(opened === "5", "Enter did not open the intended tool");
     }
-    return { height, readHeight, rowCount: rows.length };
+    // Measured on 14a7715d6, including the narrow Desktop shell wrapping
+    // at a 358px scroller (the original T9 runner's narrow scenario).
+    const baselineHeight = desktop
+      ? 11 + ((scroller.clientWidth <= 40 * rootPx ? 476.03125 : 472.078125) - 11) * rootPx / 13
+      : 625.1875;
+    check(height <= baselineHeight + 1, `T9 mixed-run density regressed: ${height}px vs ${baselineHeight}px`);
+    return { height, readHeight, rowCount: rows.length, rowsPer1080: rows.length * 1080 / height };
+  }
+  function measureRepeatedTools(desktop: boolean, rootPx: number) {
+    const check = (condition: unknown, message: string) => {
+      if (!condition) throw new Error(message);
+    };
+    const scroller = host.querySelector<HTMLElement>("[data-density-scroller]")!;
+    const rows = [...scroller.querySelectorAll<HTMLElement>("[data-key]")];
+    const height = scroller.getBoundingClientRect().height;
+    const grouped = rows.filter((row) => Number(row.dataset.key) >= 21 && Number(row.dataset.key) <= 29);
+    const heading = scroller.querySelectorAll<HTMLElement>("[data-tool-group-header]");
+    check(
+      heading.length === 1 && heading[0]?.dataset.toolGroupCount === "9" &&
+        heading[0].textContent?.includes("Matrix read ×9") && heading[0].textContent?.includes("1 failed") &&
+        heading[0].textContent?.includes("8 ok"),
+      "nine adjacent Matrix reads must share one truthful group heading",
+    );
+    const headerLabel = heading[0]!.querySelector<HTMLElement>("span:not([aria-hidden])")!;
+    const countLabel = heading[0]!.querySelector<HTMLElement>("[data-tool-group-count-label]")!;
+    check(headerLabel.scrollWidth <= headerLabel.clientWidth + 1 && countLabel.getBoundingClientRect().width > 0,
+      "group title/count were clipped despite available space");
+    check(heading[0]!.closest("[data-key]")?.getAttribute("data-key") === "21", "group header must belong to the first chronological row");
+    check(!heading[0]!.matches("[data-desktop-item], [tabindex], [role=button]"), "heading became a keyboard target");
+    check(grouped.length === 9 && rows.length === 13, "group absorbed individual calls");
+    check(grouped.every(row => !row.querySelector("[data-tool-title]")), "group repeats tool titles");
+    check(Math.abs(rows.reduce((sum, row) => sum + row.getBoundingClientRect().height, 0) - height) < 1,
+      "group heading height is not owned by a recycled row");
+    const failed = rows.find(row => row.dataset.key === "25")!;
+    const error = failed.querySelector<HTMLElement>("[data-tool-error]")!;
+    const failedCard = failed.querySelector<HTMLElement>('[data-tool-status="failed"]')!;
+    check(failedCard && failedCard.querySelector('[data-tool-status-glyph="failed"]') &&
+      error.textContent?.includes("Session event not found") && error.getBoundingClientRect().height > 0,
+      "failed child or diagnostic was hidden by grouping");
+    check(getComputedStyle(failedCard).borderTopWidth === "1px" &&
+      getComputedStyle(failed.querySelector("[data-tool-args]")!).color === getComputedStyle(error).color,
+      "failed child lost semantic treatment");
+
+    const longRow = rows.find(row => row.dataset.key === "32")!;
+    const longArgs = longRow.querySelector<HTMLElement>("[data-tool-args]")!;
+    const text = longArgs.querySelector<HTMLElement>("span")!;
+    const slot = longRow.querySelector<HTMLElement>("[data-tool-status-slot]")!;
+    const gap = slot.getBoundingClientRect().left - text.getBoundingClientRect().right;
+    check(text.textContent === `query=${longQuery}`, "ordinary arguments were truncated in JavaScript");
+    check(text.scrollWidth > text.clientWidth && getComputedStyle(text).textOverflow === "ellipsis",
+      "long arguments must visually ellipsize at the available width");
+    check(gap >= 0 && gap < rootPx * 2,
+      `long argument did not use available space before the status column (gap ${gap}px)`);
+    const title = longRow.querySelector<HTMLElement>("[data-tool-title]")!;
+    const titleSize = Number.parseFloat(getComputedStyle(title).fontSize);
+    const argsSize = Number.parseFloat(getComputedStyle(longArgs).fontSize);
+    check(Math.abs(argsSize / titleSize - 0.92) < 0.02, "title/mono optical size pairing drifted");
+    check(getComputedStyle(longArgs.parentElement!).alignItems === "baseline", "title/args do not share a baseline");
+
+    for (const row of rows) {
+      const icon = row.querySelector<HTMLElement>("[data-tool-icon]")!.getBoundingClientRect();
+      const args = row.querySelector<HTMLElement>("[data-tool-args]")!;
+      const rect = args.getBoundingClientRect();
+      check(args.textContent?.trim() && rect.width > 0 && rect.height > 0, "tool-name-only row");
+      check(rect.top < icon.bottom && rect.bottom > icon.top, "summary is not on the icon's line");
+      if (!desktop) {
+        const card = row.querySelector<HTMLElement>("[data-tool-status]")!;
+        check(card.getBoundingClientRect().height >= 44 && rect.height <= rootPx * 1.6,
+          "touch row lost its target or grew a second argument line");
+      }
+    }
+    check(rows.every(row => row.getBoundingClientRect().width <= scroller.clientWidth + 1), "group row overflows pane");
+    if (!desktop) {
+      const search = rows.find(row => row.dataset.key === "26")!.querySelector<HTMLElement>("[data-tool-args]")!;
+      check(search.textContent?.startsWith('sessions.search "code 127"'), "touch summary must prioritize the distinguishing query");
+    }
+    if (desktop) {
+      check(scroller.querySelectorAll(READER_ROWS).length === rows.length && grouped.every(row =>
+        messageRow(host, row.dataset.key!) === row && isReaderRow(row, scroller)),
+        "reader lost a group child");
+      opened = "";
+      failed.querySelector<HTMLElement>("[data-desktop-item-action]")!.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+      );
+      check(opened === "25", "Enter opened a group instead of the failed child");
+    }
+    // T9 pre-change fixture at root 13: 510.56px Desktop / 657.97px
+    // Mobile. Keep the heading in the density budget, not just the children.
+    check(height <= (desktop ? 511 : 659), `repeated row density regressed: ${height}px`);
+    return {
+      height, rowCount: rows.length, groupedCount: grouped.length, groupHeaders: heading.length,
+      rowsPer1080: rows.length * 1080 / height, argsWidth: text.getBoundingClientRect().width,
+      argsScrollWidth: text.scrollWidth, gap, titleSize, argsSize,
+    };
   }
   function verifyStreamingToolRuns(desktop: boolean, counter?: {
     start(): void;
@@ -374,5 +495,66 @@ export function mountToolDensityFixture() {
       "tail completion did not update");
     return { historicalRuns: wrappers.length - 1, anchorTop, scrollTop: scroller.scrollTop, runRenders: counts?.ToolRunCard, prependRenders };
   }
-  return { render, measure, verifyStreamingToolRuns };
+  function verifyGroupedStreaming(desktop: boolean, counter: {
+    start(): void;
+    stop(): { renders: Record<string, number> };
+  }) {
+    const check = (condition: unknown, message: string) => {
+      if (!condition) throw new Error(message);
+    };
+    const history = repeatedCalls.slice(0, 8).map(item => ({ ...item, status: "completed", content: undefined }));
+    let tail = { ...repeatedCalls[8]!, status: "in_progress" };
+    const update = (items: Tool[]) => render(desktop, 13, desktop ? 900 : 390, items);
+    update([...history, tail]);
+    const scroller = host.querySelector<HTMLElement>("[data-density-scroller]")!;
+    const initialRows = [...scroller.querySelectorAll<HTMLElement>("[data-key]")];
+    const header = () => scroller.querySelector<HTMLElement>("[data-tool-group-header]")!;
+    check(header().textContent?.includes("1 running"), "active child missing from group outcome");
+    counter.start();
+    update([...history, tail]);
+    counter.start();
+    for (let i = 0; i < 30; i++) {
+      tail = { ...tail, content: { text: `progress ${i}` } };
+      update([...history, tail]);
+    }
+    const counts = counter.stop().renders;
+    check(counts.TranscriptToolRow === 30,
+      `[ci-count] TranscriptToolRow=${counts.TranscriptToolRow}; expected only 30 tail rows`);
+    const next: Tool = { ...tail, key: "new-tail", id: "new-tail", status: "failed", content: { message: "read failed" } };
+    update([...history, { ...tail, status: "completed" }, next]);
+    check(header().dataset.toolGroupCount === "10" && header().textContent?.includes("1 failed"),
+      "growing group did not update its aggregate");
+    check(initialRows.every(row => scroller.querySelector(`[data-key="${row.dataset.key}"]`) === row),
+      "growing or completing same-tool group replaced historical child nodes");
+    check(scroller.querySelector('[data-key="new-tail"] [data-tool-status="failed"]'),
+      "group absorbed newly failed child");
+    return { tailRenders: counts.TranscriptToolRow, groupCount: header().dataset.toolGroupCount };
+  }
+  return { render, measure, verifyStreamingToolRuns, measureRepeatedTools, verifyGroupedStreaming, dispose,
+    renderRepeatedTools: (desktop: boolean, rootPx: number, width: number) => render(desktop, rootPx, width, repeatedCalls),
+  };
+}
+
+
+// The pinned-engine loopback runner exercises the same production theme and
+// DOM geometry as the CDP screenshot fixture (no DevTools/profile needed).
+export function runToolRowBrowserConformance(): string[] {
+  const fixture = mountToolDensityFixture();
+  try {
+    for (const desktop of [true, false]) {
+      const width = desktop ? 700 : 390;
+      fixture.render(desktop, 13, width);
+      fixture.measure(desktop, 13);
+      fixture.renderRepeatedTools(desktop, 13, width);
+      fixture.measureRepeatedTools(desktop, 13);
+      fixture.verifyStreamingToolRuns(desktop);
+    }
+    return [
+      "T9 mixed-run density, stable per-row status and errors",
+      "same-identity heading, CSS width-driven ellipsis, paired type and touch summary",
+      "streamed tail, independent focus and recycled row anchors",
+    ];
+  } finally {
+    fixture.dispose();
+  }
 }

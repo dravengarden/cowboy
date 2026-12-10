@@ -3,8 +3,8 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { isMac } from "../../platform";
 import { desktopImeOwnsKey, shortcutKey } from "../commands/imeShortcut";
 import { physicalCommandKey } from "../commands/keyIntent";
-import { isBareKey, isKeyOwnedElsewhere } from "../commands/desktopKeyOwnership";
-import { isBareEscape } from "../../ui/primitives/KeyScope";
+import { isBareKey, isEditableTarget, isKeyOwnedElsewhere } from "../commands/desktopKeyOwnership";
+import { keepWidgetFieldInOwnRegion } from "../commands/widgetFormKeys";
 import type { DesktopApprovalDockChoice } from "../DesktopApprovalDockView";
 import { approvalChoicePaths, ATTENTION_PATHS, localApprovalChoiceIndex } from "./approvalKeys";
 import type { ApprovalRisk } from "./approvalRisk";
@@ -20,6 +20,9 @@ export interface ApprovalCardControls {
   commandsActive: boolean;
   localLetters: boolean;
   canCompact: boolean;
+  formFields: boolean;
+  focusForm: () => void;
+  courseIndex?: number | undefined;
   onSendCourse?: ((text: string) => void) | undefined;
 }
 
@@ -40,6 +43,8 @@ export function useApprovalCardController(options: ApprovalCardControls) {
     full,
     hidden,
     canCompact,
+    formFields,
+    focusForm,
     localLetters,
     commandsActive,
     onSendCourse,
@@ -47,19 +52,16 @@ export function useApprovalCardController(options: ApprovalCardControls) {
   const rowCanExpand = risk === "read" && canCompact && !full;
   const toggle = () => setDisclosure((previous) => ({ ...previous, expanded: !previous.expanded }));
   const closeCourse = () => setDisclosure((previous) => ({ ...previous, courseOpen: false }));
-  const choiceRows = onSendCourse
-    ? [
-        ...choices,
-        {
-          id: "change-course",
-          label: "Change course",
-          kind: "change_course",
-          reject: true,
-          primary: false,
-          run: () => setDisclosure({ expanded: true, courseOpen: true }),
-        },
-      ]
-    : choices;
+  const choiceRows = [...choices];
+  if (onSendCourse)
+    choiceRows.splice(options.courseIndex ?? choiceRows.length, 0, {
+      id: "change-course",
+      label: "Change course",
+      kind: "change_course",
+      reject: true,
+      primary: false,
+      run: () => setDisclosure({ expanded: true, courseOpen: true }),
+    });
   const paths = approvalChoicePaths(choiceRows);
   const enabled = !busy && !disclosure.courseOpen && !hidden;
   const bindings: ApprovalBinding[] = choiceRows.flatMap((choice, index) => {
@@ -81,8 +83,16 @@ export function useApprovalCardController(options: ApprovalCardControls) {
       id: "approval.expand",
       title: disclosure.expanded ? "Collapse request" : "Show full request",
       path: ATTENTION_PATHS.expand,
-      available: !hidden && !disclosure.courseOpen,
+      available: !hidden && !busy && !disclosure.courseOpen,
       run: toggle,
+    });
+  if (formFields && commandsActive && !localLetters)
+    bindings.push({
+      id: "approval.form",
+      title: "Answer in the form",
+      path: ATTENTION_PATHS.form,
+      available: enabled,
+      run: focusForm,
     });
   const keysLive = useApprovalCommands(
     options.promptKey,
@@ -100,7 +110,7 @@ export function useApprovalCardController(options: ApprovalCardControls) {
     )
       return;
     const key = physicalCommandKey(event.nativeEvent).toUpperCase();
-    const index = localApprovalChoiceIndex(paths, key);
+    const index = localApprovalChoiceIndex(paths, key, formFields);
     const choice = choiceRows[index];
     if (!choice || choice.disabled) return;
     event.preventDefault();
@@ -119,9 +129,13 @@ export function useApprovalCardController(options: ApprovalCardControls) {
     onLocalKeyDown,
     focusProps: localLetters
       ? {
-          onFocus: () => setFocused(true),
+          onFocus: (event: FocusEvent<HTMLElement>) => {
+            if (event.target instanceof HTMLElement) keepWidgetFieldInOwnRegion(event.target);
+            setFocused(!isEditableTarget(event.target));
+          },
           onBlur: (event: FocusEvent<HTMLElement>) => {
             if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false);
+            else setFocused(!isEditableTarget(event.relatedTarget));
           },
         }
       : {},
@@ -173,8 +187,16 @@ export function useCompactApprovalRow(candidate: boolean, signature: string) {
 
 export function courseFieldAction(event: KeyboardEvent): "back" | "send" | null {
   if (desktopImeOwnsKey(event)) return null;
-  if (isBareEscape(event)) return "back";
   const key = shortcutKey(event);
+  if (
+    key === "Escape" &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !event.shiftKey &&
+    !event.altKey &&
+    !event.repeat
+  )
+    return "back";
   const modifier = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
   return key === "Enter" && modifier && !event.altKey && !event.shiftKey && !event.repeat
     ? "send"

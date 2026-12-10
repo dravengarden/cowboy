@@ -64,8 +64,8 @@ pub(super) async fn observe_bound_run(
 
     let observation = match persisted_turn_end(&state, &session_id, run.command_id.as_deref()).await
     {
-        Some(stop_reason) => validate_stop_reason(&stop_reason).map(TurnObservation::Ended),
-        None => {
+        Ok(Some(stop_reason)) => validate_stop_reason(&stop_reason).map(TurnObservation::Ended),
+        Ok(None) => {
             wait_for_turn_completion(
                 &state,
                 &store,
@@ -78,6 +78,10 @@ pub(super) async fn observe_bound_run(
                 &mut started,
             )
             .await
+        }
+        Err(error) => {
+            tracing::warn!(%error, "automation history unavailable; defer recovery");
+            return;
         }
     };
     let Some(observation) = observation else {
@@ -158,11 +162,13 @@ async fn wait_for_turn_completion(
                             } else if matches!(session.status, Status::Crashed)
                                 || (*started && matches!(session.status, Status::Exited))
                             {
-                                if let Some(stop_reason) =
-                                    persisted_turn_end(state, session_id, command_id).await
-                                {
-                                    return validate_stop_reason(&stop_reason)
-                                        .map(TurnObservation::Ended);
+                                match persisted_turn_end(state, session_id, command_id).await {
+                                    Ok(Some(stop_reason)) => return validate_stop_reason(&stop_reason).map(TurnObservation::Ended),
+                                    Ok(None) => {},
+                                    Err(error) => {
+                                        tracing::warn!(%error, "automation history unavailable; defer recovery");
+                                        return None;
+                                    }
                                 }
                                 return Some(TurnObservation::Ended(Err((
                                     "worker_terminated",
@@ -173,7 +179,7 @@ async fn wait_for_turn_completion(
                         _ => {}
                     },
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        if let Some(stop_reason) =
+                        if let Ok(Some(stop_reason)) =
                             persisted_turn_end(state, session_id, command_id).await
                         {
                             return validate_stop_reason(&stop_reason).map(TurnObservation::Ended);
@@ -206,9 +212,9 @@ pub(super) async fn persisted_turn_end(
     state: &AppState,
     session_id: &str,
     command_id: Option<&str>,
-) -> Option<String> {
-    let history = load_session_history(state, session_id, command_id).await;
-    extract_turn_end_stop_reason(&history, command_id)
+) -> anyhow::Result<Option<String>> {
+    let history = load_session_history(state, session_id, command_id).await?;
+    Ok(extract_turn_end_stop_reason(&history, command_id))
 }
 
 fn extract_turn_end_stop_reason(history: &[Envelope], command_id: Option<&str>) -> Option<String> {
@@ -461,4 +467,81 @@ fn schedule_auto_hibernate(state: Arc<AppState>, session_id: String) {
             let _ = state.supervisor.hibernate_session(&session_id);
         }
     });
+}
+
+#[cfg(test)]
+mod residency_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cold_automation_recovers_durable_turn_end_without_hot_log() {
+        let fixture = crate::server::peer_notices::tests::document_fixture().await;
+        let state = &fixture.state;
+        let store = state.store.as_ref().unwrap();
+        let id = "automation-cold";
+        let seed = crate::core::Hub::new();
+        seed.create_local_session(
+            id.into(),
+            "codex".into(),
+            "/tmp".into(),
+            "fixture".into(),
+            crate::core::SessionOrigin::Api,
+            false,
+        );
+        let mut meta = seed.session_info(id).unwrap().meta;
+        meta.machine_id = "hawk".into();
+        meta.status = Status::Exited;
+        store.insert_session(&meta).await.unwrap();
+        state.hub.restore_reconciling_runtime_with_cold_tails(
+            vec![crate::core::RestoredSession {
+                meta,
+                log: vec![],
+                event_count: 2,
+                reached_start: true,
+                next_seq: 2,
+                queue: vec![],
+                drafts: vec![],
+                config_options: None,
+                config_preferences: serde_json::json!({}),
+                mobile_review_state: serde_json::json!({}),
+                folder_id: None,
+                last_event_at_ms: None,
+            }],
+            &std::collections::HashMap::from([(
+                id.into(),
+                crate::core::ColdRestoreProjection::default(),
+            )]),
+        );
+        let events = [
+            Envelope {
+                session_id: id.into(),
+                seq: 0,
+                cmid: Some("cmd".into()),
+                event: Event::Update {
+                    update: serde_json::json!({"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"test"}}),
+                },
+            },
+            Envelope {
+                session_id: id.into(),
+                seq: 1,
+                cmid: None,
+                event: Event::TurnEnd {
+                    stop_reason: "end_turn".into(),
+                    usage: None,
+                },
+            },
+        ];
+        store
+            .upsert_event_batch(&events, &std::collections::HashMap::from([(id.into(), 2)]))
+            .await
+            .unwrap();
+        assert_eq!(
+            persisted_turn_end(state, id, Some("cmd"))
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("end_turn")
+        );
+        assert!(state.hub.snapshot(id).is_none());
+    }
 }

@@ -4,6 +4,10 @@ import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { Box, CssBaseline } from "@mui/material";
 import { approval, comparison, statusTable } from "../../contracts/widget-v1.examples.ts";
+import { isMac } from "./platform";
+import { DesktopEscapeGuardFixture } from "./desktop/DesktopEscapeGuardFixture";
+import { UI_FONT_FAMILY } from "./ui";
+import { inspectorChoiceChecks, pressWidget } from "./widgets/widgetChoiceBrowserChecks";
 import { BrowserProductTheme } from "./browserProductTheme";
 import { Markdown } from "./Markdown";
 import { parseWidgetValue } from "./widgets/widgetDocument";
@@ -105,16 +109,76 @@ export async function runWidgetsBrowserConformance(): Promise<string[]> {
   check(container.textContent?.includes('"columns"'), "an invalid document keeps its source");
   passed.push("invalid fence falls back to source");
 
+  render(320, fence(edgeWidget));
+  const edge = await waitFor(
+    () => container.querySelector<HTMLElement>("[data-cowboy-widget]"),
+    "edge widget",
+  );
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  check(
+    edge.scrollWidth <= edge.clientWidth + 1,
+    `a long card status does not overflow (${edge.scrollWidth} > ${edge.clientWidth})`,
+  );
+  const badge = edge.querySelector<HTMLElement>("[data-ui-status-badge]")!;
+  check(
+    badge.getBoundingClientRect().right <= edge.getBoundingClientRect().right + 1,
+    "the long status pill ellipsizes inside the card",
+  );
+  const inner = [...edge.querySelectorAll<HTMLDetailsElement>("details")].find(
+    (details) => !details.open,
+  )!;
+  const glyphs = [...inner.querySelectorAll<SVGElement>(":scope > summary > svg")].filter(
+    (glyph) => getComputedStyle(glyph).display !== "none",
+  );
+  check(
+    glyphs.length === 1 && glyphs[0]!.classList.contains("widget-section-closed"),
+    "a collapsed section inside an open one keeps its own disclosure glyph",
+  );
+  passed.push("long card status and nested section disclosure");
+
   passed.push(...(await inspectorChecks(render, container)));
   root.unmount();
   passed.push(await desktopKeyChecks(container));
   passed.push(await imageChecks(container));
-  passed.push(await interactionChecks(container));
+  const interaction = await interactionChecks(container);
+  await inspectorChoiceChecks(container, decisionWidget, DESKTOP);
+  passed.push(`${interaction}; inspector digits and Mod+Enter`);
   passed.push(await mobileChoiceGeometryChecks(container));
 
   container.remove();
   return passed;
 }
+
+const edgeWidget = {
+  schema: "cowboy.widget/1",
+  title: "Edges",
+  root: {
+    type: "stack",
+    children: [
+      {
+        type: "card",
+        title: "Rollout",
+        status: {
+          label: "Waiting for the platform team to approve the production rollout window",
+          tone: "warning",
+        },
+        children: [{ type: "text", text: "Two regions remain." }],
+      },
+      {
+        type: "section",
+        title: "Outer",
+        children: [
+          {
+            type: "section",
+            title: "Inner",
+            collapsed: true,
+            children: [{ type: "text", text: "Hidden detail" }],
+          },
+        ],
+      },
+    ],
+  },
+};
 
 const mobileChoiceWidget = {
   schema: "cowboy.widget/1",
@@ -132,7 +196,8 @@ const mobileChoiceWidget = {
           {
             value: "A",
             label: "A · 挺拔帆姿居中（推荐）",
-            detail: "68% 宽 · +10% 纵向舒展 · 左右留白 17.1%/14.8% · 视觉重心上提居中，消除左右紧/上下空",
+            detail:
+              "68% 宽 · +10% 纵向舒展 · 左右留白 17.1%/14.8% · 视觉重心上提居中，消除左右紧/上下空",
           },
           {
             value: "B",
@@ -142,7 +207,8 @@ const mobileChoiceWidget = {
           {
             value: "C",
             label: "C · Apple Pro 克制留白",
-            detail: "62% 宽 · +8% 纵向舒展 · 左右留白 20.0%/17.9% · https://example.invalid/very-long-unbreakable-asset-path-segment-for-overflow-check",
+            detail:
+              "62% 宽 · +8% 纵向舒展 · 左右留白 20.0%/17.9% · https://example.invalid/very-long-unbreakable-asset-path-segment-for-overflow-check",
           },
         ],
         submit: { label: "应用此构图并重新发布上线" },
@@ -203,16 +269,33 @@ async function mobileChoiceGeometryChecks(container: HTMLElement): Promise<strin
         () => container.querySelector<HTMLElement>("[data-cowboy-widget]"),
         `mobile choice widget at ${width}`,
       );
-      const clipBox = widget.querySelector<HTMLElement>("[data-cowboy-widget] > div:nth-child(2) > div");
+      const clipBox = widget.querySelector<HTMLElement>(
+        "[data-cowboy-widget] > div:nth-child(2) > div",
+      );
       check(clipBox, "collapsible clip container exists");
       const clipRect = clipBox.getBoundingClientRect();
       const options = [...widget.querySelectorAll<HTMLElement>("[data-widget-choice-option]")];
       check(options.length === 5, `all 5 choice options render at ${width}px`);
+      const probe = document.createElement("span");
+      probe.style.fontFamily = UI_FONT_FAMILY.ui;
+      document.body.append(probe);
+      const family = getComputedStyle(probe).fontFamily;
+      probe.remove();
       for (const option of options) {
+        const label = option.querySelector(".MuiFormControlLabel-label");
+        check(
+          label && getComputedStyle(label).fontFamily === family,
+          "widget option titles use the UI face",
+        );
         const control = option.querySelector<HTMLElement>(".MuiRadio-root, .MuiCheckbox-root");
         const svg = control?.querySelector<SVGElement>("svg");
         check(control && svg, "each choice option draws its control svg");
         const svgRect = svg.getBoundingClientRect();
+        check(
+          option.getBoundingClientRect().height >= 44 - 0.5,
+          "touch option row is at least 44 CSS px",
+        );
+        check(!option.querySelector("kbd"), "touch choice has no Desktop digit keycaps");
         check(
           svgRect.left >= clipRect.left - 0.5,
           `choice icon not clipped on left at ${width}px (${svgRect.left} < ${clipRect.left})`,
@@ -258,7 +341,8 @@ const pictureWidget = {
         src: {
           kind: "data",
           mime: "image/png",
-          base64: "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR4nGN4VqFBEmIY1TCqYfhqAAAUGoYQFRF6QAAAAABJRU5ErkJggg==",
+          base64:
+            "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR4nGN4VqFBEmIY1TCqYfhqAAAUGoYQFRF6QAAAAABJRU5ErkJggg==",
         },
       },
     ],
@@ -288,7 +372,19 @@ async function imageChecks(container: HTMLElement): Promise<string> {
       return found.length === 2 && found.every((image) => image.complete && image.naturalWidth > 0)
         ? found
         : null;
-    }, "published images load");
+    }, "published images load").catch((error: unknown) => {
+      const detail = [
+        ...container.querySelectorAll<HTMLImageElement>("[data-widget-image] img"),
+      ].map((image) => ({
+        scheme: image.src.split(":")[0],
+        complete: image.complete,
+        width: image.naturalWidth,
+        rect: image.getBoundingClientRect().toJSON(),
+      }));
+      throw new Error(
+        `${String(error)}; images=${JSON.stringify(detail)}; placeholders=${container.querySelectorAll("[data-widget-image-placeholder]").length}`,
+      );
+    });
     check(images[0]!.naturalWidth === 48, "the artifact loads through ProtectedImage");
     check(images[1]!.getBoundingClientRect().width <= 128, "a data image stays within 128 px");
     const placeholders = container.querySelectorAll("[data-widget-image-placeholder]");
@@ -340,7 +436,10 @@ async function interactionChecks(container: HTMLElement): Promise<string> {
     }`;
     if (request.message_sha256 && changeNext) {
       changeNext = false;
-      return { status: 409, body: { code: "changed", message: `${message}!`, message_sha256: "h2" } };
+      return {
+        status: 409,
+        body: { code: "changed", message: `${message}!`, message_sha256: "h2" },
+      };
     }
     return request.message_sha256
       ? { status: 200, body: { status: "sent", message } }
@@ -353,14 +452,16 @@ async function interactionChecks(container: HTMLElement): Promise<string> {
         <SurfaceContext.Provider value={DESKTOP}>
           <BrowserProductTheme>
             <CssBaseline />
-            <Box sx={{ width: 760, p: 1 }}>
-              <WidgetView
-                document={parsed.document}
-                verified
-                handle="w9"
-                interaction={{ sessionId: "s", widgetId: "w", revision: 3, closed: false, decided }}
-              />
-            </Box>
+            <DesktopEscapeGuardFixture>
+              <Box sx={{ width: 760, p: 1 }}>
+                <WidgetView
+                  document={parsed.document}
+                  verified
+                  handle="w9"
+                  interaction={{ sessionId: "s", widgetId: "w", revision: 3, closed: false, decided }}
+                />
+              </Box>
+            </DesktopEscapeGuardFixture>
           </BrowserProductTheme>
         </SurfaceContext.Provider>,
       ),
@@ -372,16 +473,57 @@ async function interactionChecks(container: HTMLElement): Promise<string> {
       "choice send",
     );
     check(send.disabled, "Send waits for a selection");
-    const logs = [...container.querySelectorAll<HTMLInputElement>('[data-widget-choice="cache"] input')][1]!;
+    const logs = [
+      ...container.querySelectorAll<HTMLInputElement>('[data-widget-choice="cache"] input'),
+    ][1]!;
     flushSync(() => logs.click());
     check(!send.disabled, "a selection enables Send");
     send.click();
+    await waitFor(
+      () => document.querySelector<HTMLElement>("[data-widget-confirm-message]"),
+      "a clicked Send previews the message",
+    );
+    // Read through a function: `check` asserts, and a narrowed length would
+    // make the later count look impossible to the type checker.
+    const previews = (): number => calls.filter((call) => !call.message_sha256).length;
+    check(calls.length === 1 && previews() === 1, "a clicked Send only previews");
+    [...document.querySelectorAll<HTMLButtonElement>("button")]
+      .find((button) => button.textContent?.trim().startsWith("Cancel"))!
+      .click();
+    await waitFor(
+      () => !document.querySelector("[data-widget-confirm]"),
+      "Cancel closes the preview",
+    );
+    const first = container.querySelector<HTMLInputElement>('[data-widget-choice="cache"] input')!;
+    logs.focus();
+    await pressWidget("1", "Digit1");
+    check(first.checked && document.activeElement === first, "inline digit picks and moves cursor");
+    await pressWidget("j", "KeyJ");
+    check(document.activeElement === logs && first.checked, "inline j moves without picking");
+    await pressWidget("2", "Digit2");
+    check(logs.checked, "inline digit picks the second option");
+    check(
+      container.querySelector(
+        '[data-widget-choice-send="cache"] kbd[data-shortcut-state="available"]',
+      ),
+      "Send chord is live in the choice",
+    );
+    await pressWidget("Escape", "Escape");
+    check(
+      document.activeElement?.getAttribute("data-desktop-widget-toggle") === "widget",
+      "inline Escape returns to the row toggle",
+    );
+    logs.focus();
+    await pressWidget("Enter", "Enter", isMac ? { metaKey: true } : { ctrlKey: true });
     const quoted = await waitFor(
       () => document.querySelector<HTMLElement>("[data-widget-confirm-message]"),
       "confirm shows the message",
     );
-    check(quoted.textContent?.endsWith("Old logs"), `the exact message is shown (${quoted.textContent})`);
-    check(calls.length === 1 && !calls[0]!.message_sha256, "the first request only previews");
+    check(
+      quoted.textContent?.endsWith("Old logs"),
+      `the exact message is shown (${quoted.textContent})`,
+    );
+    check(previews() === 2 && !calls.at(-1)!.message_sha256, "Mod+Enter also only previews");
     changeNext = true;
     document.querySelector<HTMLElement>("[data-widget-confirm-send]")!.click();
     await waitFor(
@@ -389,9 +531,15 @@ async function interactionChecks(container: HTMLElement): Promise<string> {
       "a changed widget shows the new message",
     );
     document.querySelector<HTMLElement>("[data-widget-confirm-send]")!.click();
-    await waitFor(() => !document.querySelector("[data-widget-confirm]"), "send closes the confirm");
+    await waitFor(
+      () => !document.querySelector("[data-widget-confirm]"),
+      "send closes the confirm",
+    );
     check(calls.at(-1)!.message_sha256 === "h2", "the send carries the shown message's digest");
-    await waitFor(() => container.querySelector('[data-widget-choice="cache"] [data-widget-sent]'), "sent note");
+    await waitFor(
+      () => container.querySelector('[data-widget-choice="cache"] [data-widget-sent]'),
+      "sent note",
+    );
     render({
       yes: { labels: ["Approve"], chosen: true, atMs: 1 },
       no: { labels: ["Approve"], chosen: false, atMs: 1 },
@@ -399,10 +547,13 @@ async function interactionChecks(container: HTMLElement): Promise<string> {
     const yes = container.querySelector<HTMLButtonElement>('[data-widget-button="yes"]')!;
     const no = container.querySelector<HTMLButtonElement>('[data-widget-button="no"]')!;
     check(yes.disabled && no.disabled, "a decided group is inert");
-    check(yes.parentElement?.querySelector("[data-widget-sent]"), "the chosen button says it was sent");
+    check(
+      yes.parentElement?.querySelector("[data-widget-sent]"),
+      "the chosen button says it was sent",
+    );
     const copy = container.querySelector<HTMLButtonElement>('[data-widget-button="copy"]')!;
     check(!copy.disabled, "copy acts locally");
-    return "decisions preview, confirm and send; decided inputs are inert";
+    return "inline form motions, digits, focus and explicit submit; decisions preview, confirm and send; decided inputs are inert";
   } finally {
     setInteractionTransport(null);
     root.unmount();
@@ -432,21 +583,23 @@ async function desktopKeyChecks(container: HTMLElement): Promise<string> {
       <SurfaceContext.Provider value={DESKTOP}>
         <BrowserProductTheme>
           <CssBaseline />
-          <DesktopWorkspaceProvider>
-            <DesktopCommandProvider>
-              <Box data-desktop-pane="conversation" sx={{ width: 900, height: 700 }}>
-                <Box
-                  data-desktop-region="conversation.transcript"
-                  data-desktop-navigation="scroll"
-                  data-desktop-focus-default
-                  tabIndex={-1}
-                  sx={{ height: 1, overflow: "auto", p: 1 }}
-                >
-                  <Markdown text={fence(longWidget)} />
+          <DesktopEscapeGuardFixture>
+            <DesktopWorkspaceProvider>
+              <DesktopCommandProvider>
+                <Box data-desktop-pane="conversation" sx={{ width: 900, height: 700 }}>
+                  <Box
+                    data-desktop-region="conversation.transcript"
+                    data-desktop-navigation="scroll"
+                    data-desktop-focus-default
+                    tabIndex={-1}
+                    sx={{ height: 1, overflow: "auto", p: 1 }}
+                  >
+                    <Markdown text={fence(longWidget)} />
+                  </Box>
                 </Box>
-              </Box>
-            </DesktopCommandProvider>
-          </DesktopWorkspaceProvider>
+              </DesktopCommandProvider>
+            </DesktopWorkspaceProvider>
+          </DesktopEscapeGuardFixture>
         </BrowserProductTheme>
       </SurfaceContext.Provider>,
     ),
@@ -465,7 +618,11 @@ async function desktopKeyChecks(container: HTMLElement): Promise<string> {
     check(toggle.getAttribute("aria-expanded") === "true", "the row reports its open inspector");
     const dialog = document.querySelector<HTMLElement>("[data-widget-inspector]")!;
     const visited: string[] = [];
-    for (let step = 0; step < 6 && !document.activeElement?.closest(".MuiTableSortLabel-root"); step += 1) {
+    for (
+      let step = 0;
+      step < 6 && !document.activeElement?.closest(".MuiTableSortLabel-root");
+      step += 1
+    ) {
       press("j");
       await new Promise((resolve) => setTimeout(resolve, 30));
       visited.push(document.activeElement?.textContent?.slice(0, 20) ?? "");
@@ -500,7 +657,10 @@ const longWidget = {
         columns: ["Name", { label: "Size", format: "bytes", align: "end" }],
         rows: Array.from({ length: 120 }, (_, i) => [`item-${String(i)}`, ((i * 37) % 997) + 1]),
       },
-      { type: "list", items: Array.from({ length: 60 }, (_, i) => ({ text: `entry ${String(i)}` })) },
+      {
+        type: "list",
+        items: Array.from({ length: 60 }, (_, i) => ({ text: `entry ${String(i)}` })),
+      },
     ],
   },
 };
@@ -529,7 +689,10 @@ async function inspectorChecks(
   check(sizeHeader.getAttribute("aria-sort") === "ascending", "first activation sorts ascending");
   check(firstSize(table) === "1 B", `ascending starts at the smallest size (${firstSize(table)})`);
   flushSync(() => sortButton.click());
-  check(sizeHeader.getAttribute("aria-sort") === "descending", "second activation sorts descending");
+  check(
+    sizeHeader.getAttribute("aria-sort") === "descending",
+    "second activation sorts descending",
+  );
   const largest = Math.max(...longWidget.root.children[0]!.rows!.map((row) => Number(row[1])));
   check(
     firstSize(table) === `${String(largest)} B`,
@@ -609,9 +772,10 @@ export function showWidgetGallery(): void {
 export function showLongWidget(kind: "desktop" | "mobile" = "desktop"): void {
   const container = document.createElement("div");
   document.body.append(container);
-  const surface: SurfaceProfile | null = kind === "mobile"
-    ? { kind, input: "touch", touchCapable: true, finePointer: false, hover: false }
-    : null;
+  const surface: SurfaceProfile | null =
+    kind === "mobile"
+      ? { kind, input: "touch", touchCapable: true, finePointer: false, hover: false }
+      : null;
   flushSync(() =>
     createRoot(container).render(
       <BrowserProductTheme>
@@ -673,7 +837,10 @@ export function showDecisionWidget(): void {
                 widgetId: "w",
                 revision: 3,
                 closed: false,
-                decided: { yes: { labels: ["Approve"], chosen: true, atMs: 1 }, no: { labels: ["Approve"], chosen: false, atMs: 1 } },
+                decided: {
+                  yes: { labels: ["Approve"], chosen: true, atMs: 1 },
+                  no: { labels: ["Approve"], chosen: false, atMs: 1 },
+                },
               }}
             />
           </Box>

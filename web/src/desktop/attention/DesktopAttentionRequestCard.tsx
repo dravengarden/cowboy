@@ -1,7 +1,7 @@
 import { Box } from "@mui/material";
 import { ElicitationFields } from "../../ElicitationFields";
 import { ProviderIcon } from "../../ProviderIcon";
-import { Action, Text, UI_TYPE, uiSize, useUiTokens } from "../../ui";
+import { Text, WidgetChip, WidgetEvidence, UI_ICON, UI_SPACE, UI_WEIGHT, uiSize } from "../../ui";
 import {
   DesktopApprovalDockView,
   type DesktopApprovalDockViewProps,
@@ -22,6 +22,7 @@ export interface DesktopAttentionRequestCardProps {
   framing?: DesktopApprovalDockViewProps["framing"];
   hidden?: boolean | undefined;
   localLetters?: boolean | undefined;
+  onLeave?: (() => void) | undefined;
   onOpenTask?: (() => void) | undefined;
 }
 
@@ -31,7 +32,7 @@ export function AttentionProviderMark({ request }: { request: AttentionRequest }
       provider={request.owner.provider}
       providerVersion={request.owner.providerVersion}
       providerDigest={request.owner.providerDigest}
-      sx={{ fontSize: uiSize(14), width: uiSize(14), height: uiSize(14), flexShrink: 0 }}
+      sx={{ fontSize: UI_ICON.xs, width: UI_ICON.xs, height: UI_ICON.xs, flexShrink: 0 }}
     />
   ) : null;
 }
@@ -52,6 +53,7 @@ function commonProps(props: DesktopAttentionRequestCardProps) {
     framing: props.framing,
     hidden: props.hidden,
     localLetters: props.localLetters,
+    onLeave: props.onLeave,
   };
 }
 
@@ -73,10 +75,15 @@ function PermissionCard(
       summary={item.elicitation || item.title === request.subject ? undefined : item.title}
       choices={controller.choices}
       {...controller.status}
+      courseIndex={controller.courseIndex}
       onSendCourse={controller.onSendCourse}
+      formFields={
+        item.elicitation?.mode === "form" ? item.elicitation.fields.length > 0 : undefined
+      }
     >
       {item.elicitation ? (
         <ElicitationFields
+          desktop
           elicitation={item.elicitation}
           values={controller.form.values}
           setValue={controller.form.setValue}
@@ -87,7 +94,7 @@ function PermissionCard(
         <Box sx={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: uiSize(8) }}>
           <Text role="body">{request.subject}</Text>
           {props.onOpenTask ? (
-            <Action onClick={props.onOpenTask}>Open task to answer</Action>
+            <WidgetChip onClick={props.onOpenTask}>Open task to answer</WidgetChip>
           ) : (
             <Text role="caption" tone="muted">
               The request's answer choices are not available here.
@@ -100,7 +107,6 @@ function PermissionCard(
 }
 
 function CallApprovalCard(props: DesktopAttentionRequestCardProps & { request: CallAttention }) {
-  const tokens = useUiTokens();
   const controller = useDesktopCallApprovalController(props.request, props.answers);
   const { approval } = props.request;
   return (
@@ -116,42 +122,40 @@ function CallApprovalCard(props: DesktopAttentionRequestCardProps & { request: C
       <Text role="caption" tone="secondary">
         {controller.reason} Calls use tokens.
       </Text>
-      <Box
-        component="ul"
-        sx={{
-          m: 0,
-          p: uiSize(8),
-          listStyle: "none",
-          bgcolor: tokens.surface.canvas,
-          fontSize: UI_TYPE.md,
-          minWidth: 0,
-          display: "flex",
-          flexDirection: "column",
-          gap: uiSize(4),
-        }}
-      >
-        {controller.items.map((item, index) => (
-          <Box component="li" key={item.id ?? index} sx={{ minWidth: 0 }}>
-            <Text role="caption" weight={650}>
-              {item.agent}
-            </Text>
-            <Box
-              sx={{
-                color: tokens.text.secondary,
-                whiteSpace: "pre-wrap",
-                overflowWrap: "anywhere",
-              }}
-            >
-              {item.detail}
+      <WidgetEvidence>
+        <Box
+          component="ul"
+          sx={{
+            m: 0,
+            p: 0,
+            listStyle: "none",
+            display: "flex",
+            flexDirection: "column",
+            gap: uiSize(UI_SPACE.xs),
+          }}
+        >
+          {controller.items.map((item, index) => (
+            <Box component="li" key={item.id ?? index} sx={{ minWidth: 0 }}>
+              <Text role="caption" weight={UI_WEIGHT.strong} as="div">
+                {item.agent}
+              </Text>
+              <Text
+                role="caption"
+                tone="secondary"
+                as="div"
+                sx={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}
+              >
+                {item.detail}
+              </Text>
             </Box>
-          </Box>
-        ))}
-        {controller.more > 0 ? (
-          <Text role="caption" tone="muted">
-            {controller.more} further calls in the presented batch
-          </Text>
-        ) : null}
-      </Box>
+          ))}
+          {controller.more > 0 ? (
+            <Text role="caption" tone="muted">
+              {controller.more} further calls in the presented batch
+            </Text>
+          ) : null}
+        </Box>
+      </WidgetEvidence>
     </DesktopApprovalDockView>
   );
 }
@@ -174,7 +178,7 @@ export function DesktopAttentionRequestCard(props: DesktopAttentionRequestCardPr
         {request.count === 1 ? "A request is waiting" : `${request.count} requests are waiting`},
         but its answer details are not available here.
       </Text>
-      {props.onOpenTask ? <Action onClick={props.onOpenTask}>Open session</Action> : null}
+      {props.onOpenTask ? <WidgetChip onClick={props.onOpenTask}>Open session</WidgetChip> : null}
     </DesktopApprovalDockView>
   );
 }

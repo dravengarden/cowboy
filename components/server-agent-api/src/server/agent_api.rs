@@ -385,6 +385,7 @@ impl Host for SessionHost<'_> {
                     op,
                     args,
                 )
+                .await
             }
             "usage.list" | "usage.read" => {
                 usage_reads::read(self.state, self.meta, op, &args).await

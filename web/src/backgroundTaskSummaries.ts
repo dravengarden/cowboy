@@ -27,6 +27,7 @@ import {
 } from "./subagents";
 import { activeRunConfigPreset, runConfigPresets } from "./runConfigPresets";
 import { type ReconciledBy } from "./backgroundTaskAuthority";
+import { contextStaleAfterCompaction } from "./contextUsageRecord";
 
 export type TaskSource = "subagent" | "call" | "approval" | "observed" | "watch";
 
@@ -85,6 +86,7 @@ export interface TaskSummary {
     state?: PeerWatch["state"];
     machine?: string | undefined;
     executionMachine?: string | undefined;
+    contextPercent?: number | undefined;
   };
 }
 
@@ -441,6 +443,10 @@ function watchSummary(
       state: watch.state,
       machine: target.machine_id,
       executionMachine: watchExecutionMachine(target),
+      contextPercent: target.context_size && target.context_size > 0 &&
+        target.context_used !== undefined && !contextStaleAfterCompaction(target)
+        ? Math.min(100, Math.max(0, Math.round(target.context_used / target.context_size * 100)))
+        : undefined,
     },
   };
 }
@@ -724,12 +730,16 @@ export function acknowledgeTask(sessionId: string, task: TaskSummary): void {
     ? subagentMarker(task.subagent)
     : task.call
       ? String(task.call.finished_at_ms ?? task.call.updated_at_ms)
-      : "";
+      : task.source === "observed" && task.unified
+        ? String(task.unified.ended_at_ms ?? task.unified.updated_at_ms)
+        : "";
   if (!marker) return;
   const entry = sessionEntryOf(sessionId, entryOf(task.key, marker));
   const current = acknowledgements.get();
   if (!current.includes(entry)) acknowledgements.set([...current, entry]);
-  sendAcknowledgement(sessionId, { task_key: task.key, marker });
+  // Observed provider rows have device-local acknowledgements. The account
+  // endpoint only accepts subagent and Call keys.
+  if (task.source !== "observed") sendAcknowledgement(sessionId, { task_key: task.key, marker });
 }
 
 // ---------------------------------------------------------------------------

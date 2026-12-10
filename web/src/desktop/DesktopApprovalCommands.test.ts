@@ -32,14 +32,14 @@ test("unknown kinds are label mnemonics, never decision or navigation keys", () 
   expect(paths[0]).toBe("AO");
   const custom = paths.filter((path, i) => path !== null && i !== 3);
   expect(new Set(custom).size).toBe(custom.length);
-  for (const path of custom) expect(path).not.toMatch(/^A[0-9YANCXEGJKZM]$/);
+  for (const path of custom) expect(path).not.toMatch(/^A[0-9YANCXEFGHIJKLMZ]$/);
   expect(paths.at(-1)).toBeNull();
 });
 
 test("legacy folded overlay uses the semantic letters too", () => {
   expect(
     approvalChoicePaths([{ label: "Yes" }, { label: "Allow these calls" }, { label: "Decline" }]),
-  ).toEqual(["AY", "AL", "AN"]);
+  ).toEqual(["AY", "AO", "AN"]);
   expect(approvalChoicePaths([{ label: "Allow for this session" }, { label: "Never" }])).toEqual([
     "AA",
     "AX",

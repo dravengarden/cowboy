@@ -25,6 +25,7 @@ function fixture() {
   let offline = false;
   let gateway = false;
   let dropReply = false;
+  let refuseRename = false;
   // False: a Controller from before the History index.
   let indexed = true;
   let saving: (() => Promise<void>) | undefined;
@@ -112,6 +113,8 @@ function fixture() {
             );
           }
           const current = server.get(args.document_id) ?? null;
+          if (refuseRename && args.change.type === "rename")
+            return Promise.resolve(Response.json({ error: "Rename refused" }, { status: 422 }));
           if (
             args.change.type === "write" &&
             args.change.body.includes("OVERSIZE")
@@ -205,6 +208,7 @@ function fixture() {
     dropReply: () => {
       dropReply = true;
     },
+    refuseRename: (value: boolean) => { refuseRename = value; },
     /** Runs inside every local save, before it becomes durable. */
     whileSaving: (hook: (() => Promise<void>) | undefined) => {
       saving = hook;
@@ -398,6 +402,39 @@ test("a refused rename is reapplied over the newer metadata", async () => {
   );
   assertEquals(f.server.get(id)?.metadata_revision, 3);
   await first.dispose();
+});
+
+test("acknowledged rename survives a metadata rebase and waits for the server receipt", async () => {
+  const f = fixture();
+  const first = f.create();
+  const id = await first.create("Old", null, "document", "body");
+  const owner = first.document(id);
+  await settle(() => owner.get().phase === "saved");
+  f.server.set(id, {
+    ...f.server.get(id)!,
+    title: "Elsewhere", revision: 2, metadata_revision: 2,
+  });
+  await owner.rename("Mine");
+  assertEquals(f.server.get(id)?.title, "Mine");
+  assertEquals(f.server.get(id)?.metadata_revision, 3);
+  await first.dispose();
+});
+
+test("addressed draft rename refusal rolls back only that metadata intent and permits Retry", async () => {
+  const f = fixture();
+  const repository = f.create();
+  const id = await repository.create("Old", null, "document", "body");
+  const owner = repository.document(id);
+  await settle(() => owner.get().phase === "saved");
+  f.refuseRename(true);
+  await assertRejects(() => owner.rename("Refused"));
+  assertEquals(owner.get().document?.title, "Old");
+  assertEquals(repository.get().entries.find((entry) => entry.id === id)?.title, "Old");
+  assertEquals(owner.get().document?.body, "body");
+  f.refuseRename(false);
+  await owner.rename("Retry");
+  assertEquals(f.server.get(id)?.title, "Retry");
+  await repository.dispose();
 });
 
 test("a pushed revision refreshes only an open document that lacks it", async () => {
@@ -983,4 +1020,18 @@ test("legacy UUID and sd drafts remain editable, movable and trashable", async (
     assertEquals(f.server.get(id)?.deleted, true);
   }
   await repo.dispose();
+});
+
+test("read-only document preview uses an existing owner without allocating or fetching another", async () => {
+  const fixtureData = fixture();
+  const repository = fixtureData.create();
+  assertEquals(repository.peekDocument("not-open"), undefined);
+  assertEquals(fixtureData.requests, []);
+  const id = await repository.create("Preview", null, "document", "Local document body");
+  const before = fixtureData.requests.length;
+  assertEquals(repository.peekDocument(id)?.body, "Local document body");
+  assertEquals(repository.peekDocument("not-open"), undefined);
+  assertEquals(fixtureData.requests.length, before);
+  await repository.dispose();
+  assertEquals(repository.peekDocument(id), undefined);
 });

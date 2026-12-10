@@ -7,11 +7,13 @@ import { lazy, Suspense, useMemo } from "react";
 import { Box } from "@mui/material";
 import { ErrorOutline, InfoOutlined, WarningAmberRounded } from "@mui/icons-material";
 import type { RenderItem } from "./derive";
-import { UI_RADIUS } from "./ui/tokens/designTokens";
+import { UI_RADIUS, uiSize } from "./ui/tokens/designTokens";
 import { LIFECYCLE_ICON_SX, LIFECYCLE_ROW_SX } from "./TranscriptItems";
 import { parseWidgetValue } from "./widgets/widgetDocument";
 
-const PinnedDocCard = lazy(() => import("./pinnedDocs/PinnedDocCard").then((mod) => ({ default: mod.PinnedDocCard })));
+const PinnedDocCard = lazy(() =>
+  import("./pinnedDocs/PinnedDocCard").then((mod) => ({ default: mod.PinnedDocCard })),
+);
 const WidgetView = lazy(() => import("./widgets/WidgetView"));
 
 type Notice = Extract<RenderItem, { kind: "notice" }>;
@@ -56,7 +58,15 @@ export function NoticeRow({
 }): React.JSX.Element {
   const widget = item.widget;
   const parsed = useMemo(() => (widget ? parseWidgetValue(widget.document) : null), [widget]);
-  if (item.docCard) return <Suspense fallback={<PlainNotice item={item} />}><PinnedDocCard card={item.docCard} readOnly={readOnly || item.docCard.session_id !== sessionId} /></Suspense>;
+  if (item.docCard)
+    return (
+      <Suspense fallback={<PlainNotice item={item} />}>
+        <PinnedDocCard
+          card={item.docCard}
+          readOnly={readOnly || item.docCard.session_id !== sessionId}
+        />
+      </Suspense>
+    );
   if (!widget || !parsed?.ok) return <PlainNotice item={item} />;
   return (
     <Box data-widget-row={widget.handle} data-widget-state={widget.stateVersion}>
@@ -69,8 +79,10 @@ export function NoticeRow({
             display: "contents",
             "[data-desktop-item] &": {
               display: "block",
-              my: 1,
-              borderRadius: `${UI_RADIUS.control}px`,
+              my: uiSize(4),
+              width: "100%",
+              maxWidth: uiSize(960),
+              borderRadius: uiSize(UI_RADIUS.control),
               "& > [data-cowboy-widget]": { my: 0, borderRadius: "inherit" },
             },
           }}
@@ -81,15 +93,17 @@ export function NoticeRow({
             closed={readOnly ? true : widget.closed}
             updatedAtMs={widget.updatedAtMs}
             verified
-            interaction={readOnly
-              ? undefined
-              : {
-                  sessionId,
-                  widgetId: widget.widgetId,
-                  revision: widget.revision,
-                  closed: widget.closed,
-                  decided: widget.decided ?? {},
-                }}
+            interaction={
+              readOnly
+                ? undefined
+                : {
+                    sessionId,
+                    widgetId: widget.widgetId,
+                    revision: widget.revision,
+                    closed: widget.closed,
+                    decided: widget.decided ?? {},
+                  }
+            }
           />
         </Box>
       </Suspense>

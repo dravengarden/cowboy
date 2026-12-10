@@ -8,6 +8,7 @@ use std::fmt::Write as _;
 
 const RECOVERY_PINS: &str = "
 SELECT session_id FROM scheduled_wakeups
+UNION SELECT session_id FROM automation_runs WHERE session_id IS NOT NULL AND state IN ('preflight_running', 'session_starting', 'running', 'awaiting_input', 'stopping', 'settling')
 UNION SELECT parent_session_id FROM managed_agent_calls WHERE state NOT IN ('completed','failed','cancelled')
 UNION SELECT child_session_id FROM managed_agent_calls WHERE state NOT IN ('completed','failed','cancelled')
 UNION SELECT sender FROM peer_watches

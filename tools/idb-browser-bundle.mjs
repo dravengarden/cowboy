@@ -5,6 +5,8 @@ import { build } from "../web/node_modules/vite/dist/node/index.js";
 const outDir = process.argv[2];
 const suite = process.argv[3] ?? "idb";
 if (
+  suite !== "rename" &&
+  suite !== "desktop-palette" &&
   suite !== "desktop-viewport" &&
   suite !== "mobile-session-switch" &&
   suite !== "desktop-perf" &&
@@ -29,6 +31,7 @@ if (
   suite !== "project-placement" &&
   suite !== "sign-in" &&
   suite !== "desktop-composer" &&
+  suite !== "option-popups" &&
   suite !== "session-move" &&
   suite !== "session-fold" &&
   suite !== "startup-failed" &&
@@ -54,6 +57,8 @@ if (
   suite !== "boot-snapshot" &&
   suite !== "elicitation" &&
   suite !== "widgets" &&
+  suite !== "widget-gallery" &&
+  suite !== "attention" &&
   suite !== "subagents" &&
   suite !== "background-tasks"
 ) {
@@ -63,7 +68,22 @@ if (!outDir?.startsWith("/")) {
   throw new Error("expected an absolute fixture output directory");
 }
 const fixtureEntryUrl = (path, base) =>
-  new URL(suite === "delegation" ? "../web/src/delegationBrowserConformance.tsx" : path, base);
+  new URL(
+    suite === "widget-gallery"
+      ? "../web/src/widgetGalleryBrowserFixture.tsx"
+      : suite === "attention"
+        ? "../web/src/desktop/attention/attentionBrowserConformance.tsx"
+        : suite === "rename"
+          ? "../web/src/rename/renameBrowserFixture.tsx"
+          : suite === "desktop-palette"
+            ? "../web/src/desktop/commands/paletteBrowserConformance.tsx"
+            : suite === "delegation"
+              ? "../web/src/delegationBrowserConformance.tsx"
+              : suite === "option-popups"
+                ? "../web/src/desktop/optionPopupBrowserConformance.tsx"
+                : path,
+    base,
+  );
 
 await build({
   root: new URL("../web", import.meta.url).pathname,
@@ -75,7 +95,9 @@ await build({
   publicDir: false,
   define: {
     "process.env.NODE_ENV": JSON.stringify(
-      suite === "desktop-viewport" ||
+      suite === "rename" ||
+        suite === "desktop-palette" ||
+        suite === "desktop-viewport" ||
         suite === "mobile-session-switch" ||
         suite === "provider-ui" ||
         suite === "provider-management" ||
@@ -95,6 +117,7 @@ await build({
         suite === "workspace-picker" ||
         suite === "project-placement" ||
         suite === "desktop-composer" ||
+        suite === "option-popups" ||
         suite === "session-move" ||
         suite === "session-fold" ||
         suite === "startup-failed" ||
@@ -117,6 +140,8 @@ await build({
         suite === "client-update" ||
         suite === "session-context" ||
         suite === "elicitation" ||
+        suite === "widget-gallery" ||
+        suite === "attention" ||
         suite === "subagents" ||
         suite === "background-tasks"
         ? "development"
@@ -155,7 +180,9 @@ await build({
     minify: false,
     // CodeMirror's language loaders otherwise extract shared static chunks.
     // Keep the isolated runner's one served/hashed artifact, not an open file server.
-    ...(suite === "desktop-viewport" ||
+    ...(suite === "rename" ||
+    suite === "desktop-palette" ||
+    suite === "desktop-viewport" ||
     suite === "mobile-session-switch" ||
     suite === "desktop-perf" ||
     suite === "review-diff" ||
@@ -164,6 +191,7 @@ await build({
     suite === "review-recovery" ||
     suite === "workspace-extensions" ||
     suite === "desktop-composer" ||
+    suite === "option-popups" ||
     suite === "session-move" ||
     suite === "session-fold" ||
     suite === "startup-failed" ||
@@ -186,6 +214,8 @@ await build({
     suite === "session-context" ||
     suite === "elicitation" ||
     suite === "widgets" ||
+    suite === "widget-gallery" ||
+    suite === "attention" ||
     suite === "subagents" ||
     suite === "background-tasks"
       ? { rolldownOptions: { output: { codeSplitting: false } } }

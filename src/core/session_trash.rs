@@ -240,7 +240,7 @@ impl Hub {
         session: &super::Session,
         cmid: Option<&str>,
     ) -> bool {
-        if !session.trash_pending {
+        if !session.trash_pending && session.meta.trashed_at_ms.is_none() {
             return false;
         }
         if let Some(cmid) = cmid {
@@ -355,6 +355,16 @@ impl Hub {
                 let session = &sessions[id];
                 if !actor.sees_all && session.meta.owner_user_id != actor.user_id {
                     return Err("not allowed to change this session".into());
+                }
+                if session.clear_pending
+                    || self
+                        .inner
+                        .notice_claims
+                        .lock()
+                        .in_flight_pending_commits
+                        .contains_key(id)
+                {
+                    return Err("A session mutation is in progress; retry Trash".into());
                 }
                 if let Some(reason) = trash_refusal(&session.meta, session.in_flight) {
                     let label = if memberships.iter().any(|(child, _)| child == id) {

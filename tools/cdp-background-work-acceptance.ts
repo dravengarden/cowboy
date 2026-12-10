@@ -27,6 +27,10 @@ for (const theme of ["light", "dark"]) {
       throw new Error("Timed out: " + expr);
     };
     await wait("!!window.t10");
+    await wait("!!document.querySelector('[data-background-dock-summary=commands]')");
+    await page.evaluate(
+      "document.querySelector('[data-background-dock-summary=commands]').click(); true",
+    );
     await wait("document.querySelector('[data-background-last-line]')?.textContent.includes('28')");
     const row = "[data-background-work-row=native-command]";
     const remote = "[data-background-work-row=remote-command]";
@@ -51,7 +55,9 @@ for (const theme of ["light", "dark"]) {
     )
       throw new Error("Clear control moved");
     await page.evaluate("t10.setZero(false)");
+    await wait("!document.querySelector('[data-background-work-chip-slot] button')");
     await click('[aria-label="Fold background work"]');
+    await wait("!!document.querySelector('[data-background-work-chip-slot] button')");
     await check("!document.querySelector('[data-background-work-row]')");
     await click('[aria-label="Reveal background work (␣G)"]');
     await pause(300);
@@ -100,7 +106,10 @@ for (const theme of ["light", "dark"]) {
           deviceScaleFactor: 1,
           mobile: false,
         });
+        await click('[aria-label="Fold background work"]');
+        await wait("!!document.querySelector('[data-background-work-chip-slot] button')");
         await click('[aria-label="Reveal background work (␣G)"]');
+        await wait("!document.querySelector('[data-background-work-chip-slot] button')");
         for (const state of ["row", "expanded", "detail"]) {
           if (state === "expanded") {
             await click(row);

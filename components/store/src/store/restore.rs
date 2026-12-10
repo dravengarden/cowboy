@@ -56,20 +56,13 @@ impl RestoreIndexRow {
     }
 
     /// A durable marker supersedes inference from the bounded resident log.
-    /// Without a marker, missing sequence coverage remains conservative.
+    /// The indexed marker covers the entire canonical history; gaps alone
+    /// cannot prove a user turn.
     pub fn context_has_user_message(&self) -> bool {
-        match self.context_marker.as_deref() {
-            Some("user_message_chunk" | "cowboy_fork_origin") => true,
-            Some("context_cleared" | "context_rolled_over") => false,
-            _ => {
-                self.event_count > 0
-                    && (self.first_event_seq != Some(0)
-                        || self.last_event_seq.and_then(|seq| seq.checked_add(1))
-                            != Some(self.next_seq)
-                        || self.event_count != self.next_seq
-                        || self.event_count > crate::model::HOT_TAIL as u64)
-            }
-        }
+        matches!(
+            self.context_marker.as_deref(),
+            Some("user_message_chunk" | "cowboy_fork_origin")
+        )
     }
 
     /// A first-launch proof uses complete durable sequence coverage (or the
@@ -503,6 +496,9 @@ mod tests {
         let mut context = fixtures::session("context");
         context.status = Status::Exited;
         store.insert_session(&context).await.unwrap();
+        let mut gaps = fixtures::session("canonical-gap");
+        gaps.status = Status::Exited;
+        store.insert_session(&gaps).await.unwrap();
         let rows = [
             Envelope {
                 session_id: meta.id.clone(),
@@ -521,11 +517,29 @@ mod tests {
                     update: serde_json::json!({"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"hello"}}),
                 },
             },
+            Envelope {
+                session_id: gaps.id.clone(),
+                seq: 8,
+                cmid: None,
+                event: Event::Lifecycle {
+                    status: Status::Exited,
+                    detail: None,
+                },
+            },
         ];
-        let mut highwaters = HashMap::from([(meta.id.clone(), 1), (context.id.clone(), 1)]);
+        let mut highwaters = HashMap::from([
+            (meta.id.clone(), 1),
+            (context.id.clone(), 1),
+            (gaps.id.clone(), 9),
+        ]);
         store.upsert_event_batch(&rows, &highwaters).await.unwrap();
         let selected = store.load_startup_sessions(&HashSet::new()).await.unwrap();
         assert!(selected.iter().all(|row| row.tail.is_none()));
+        let gap = selected
+            .iter()
+            .find(|row| row.index.meta.id == gaps.id)
+            .unwrap();
+        assert!(!gap.index.context_has_user_message());
         let failed = selected
             .iter()
             .find(|row| row.index.meta.id == meta.id)
