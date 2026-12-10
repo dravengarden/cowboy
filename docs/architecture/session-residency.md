@@ -5,6 +5,9 @@ shells and single-flight tail admission; full residency separation and eviction
 remain later phases. Compact event indexes supply context evidence, startup
 failure proof and Provider-auth recovery eligibility without cold payload reads.
 
+See the proposed [single-writer Session mutation actor](session-mutation-actor.md)
+for the follow-on admission and ordering redesign; that design is not yet implemented.
+
 ## Motivation and budget
 
 Hawk observations supplied by the planner (2026-12-10, not reproduced here):
