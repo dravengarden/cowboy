@@ -30,8 +30,10 @@ import { ServicesProvider } from "./services/context";
 import { saveTranscriptViewport } from "./transcriptViewportStore";
 import { newFromFetch, newFromMachine, openNewFrom } from "./desktopPerfNewFrom";
 
-const SESSIONS = new URLSearchParams(location.search).get("sessions") === "500" ? 500 : 250;
-const BUSY = 8;
+const params = new URLSearchParams(location.search);
+const JANK = params.get("jank") === "1";
+const SESSIONS = params.get("sessions") === "1000" ? 1000 : params.get("sessions") === "500" ? 500 : 250;
+const BUSY = JANK ? 32 : 8;
 // Headless Chrome may report no fine pointer, which selects the touch editor.
 const desktopProfile: SurfaceProfile = {
   kind: "desktop",
@@ -133,7 +135,7 @@ interface PerfApi {
   /** Live token stream into the opened session plus status churn elsewhere. */
   stream(
     ms: number,
-    opts?: { chunkMs?: number; churnMs?: number },
+    opts?: { chunkMs?: number; churnMs?: number; scope?: "active" | "background" | "mixed" },
   ): Promise<void>;
   /** Only `sessions` broadcasts: busy rows change activity every `everyMs`. */
   churn(ms: number, everyMs: number): Promise<number>;
@@ -352,6 +354,111 @@ function fixtureSessions(realIds: string[]): SessionMeta[] {
   });
 }
 
+function fixtureTraffic(
+  sessions: SessionMeta[],
+  getOpened: () => string,
+  publish: (message: unknown) => void,
+): Pick<PerfApi, "stream" | "churn"> {
+  let liveSeq = 10_000_000;
+  const stream: PerfApi["stream"] = async (ms, opts = {}) => {
+    const chunkMs = opts.chunkMs ?? 30;
+    const churnMs = opts.churnMs ?? 1000;
+    const opened = getOpened();
+    const words = PROSE.split(/(?<= )/);
+    const end = performance.now() + ms;
+    let nextChurn = performance.now() + churnMs;
+    let word = 0;
+    let broadcasts = 0;
+    const background = sessions.filter((s) => s.id !== opened).slice(0, BUSY - 1);
+    const targets = opts.scope === "active" ? [opened] : opts.scope === "background"
+      ? background.map((s) => s.id) : [opened, ...background.map((s) => s.id)];
+    while (performance.now() < end) {
+      for (const [i, sessionId] of targets.entries()) {
+        if (JANK && sessionId !== opened && i % 4 !== word % 4) continue;
+        publish({
+          type: "event",
+          envelope: {
+            seq: ++liveSeq,
+            kind: "update",
+            session_id: sessionId,
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: words[word % words.length] },
+            },
+          },
+        });
+      }
+      word++;
+      if (word % 40 === 0 && opts.scope !== "background") {
+        publish({
+          type: "event",
+          envelope: {
+            seq: ++liveSeq,
+            kind: "update",
+            session_id: opened,
+            update: {
+              sessionUpdate: "tool_call",
+              toolCallId: `live-${liveSeq}`,
+              title: "Run command",
+              kind: "execute",
+              status: "completed",
+              content: [{
+                type: "content",
+                content: { type: "text", text: CODE },
+              }],
+            },
+          },
+        });
+      }
+      if ((!opts.scope || opts.scope === "mixed") && performance.now() >= nextChurn) {
+        nextChurn += churnMs;
+        broadcasts++;
+        const stamp = Date.now();
+        publish({
+          type: "sessions",
+          sessions: sessions.map((s, i) =>
+            i < BUSY
+              ? {
+                ...s,
+                updated_at_ms: stamp,
+                context_used: (s.context_used ?? 0) + word,
+                status: JANK && i > 0 && i % 7 === 0 && broadcasts % 2 === 0 ? "running" : s.status,
+              }
+              : s
+          ),
+        });
+      }
+      await delay(chunkMs);
+    }
+  };
+
+  const churn: PerfApi["churn"] = async (ms, everyMs) => {
+    const end = performance.now() + ms;
+    let broadcasts = 0;
+    while (performance.now() < end) {
+      const stamp = Date.now();
+      publish({
+        type: "sessions",
+        sessions: sessions.map((s, i) =>
+          i < BUSY
+            ? {
+              ...s,
+              updated_at_ms: stamp,
+              context_used: (s.context_used ?? 0) + broadcasts,
+              status: JANK && i > 0 && i % 7 === 0 && broadcasts % 2 === 0 ? "running" : s.status,
+            }
+            : s
+        ),
+      });
+      broadcasts++;
+      await delay(everyMs);
+    }
+    return broadcasts;
+  };
+
+  return { stream, churn };
+}
+
 export async function runDesktopPerfFixture(): Promise<string[]> {
   const realBootstraps = await loadFixtureBootstraps();
   const realIds = Object.keys(realBootstraps);
@@ -360,7 +467,7 @@ export async function runDesktopPerfFixture(): Promise<string[]> {
   const timelineOf = (id: string): Envelope[] => {
     let timeline = timelines.get(id);
     if (!timeline) {
-      timeline = syntheticTimeline(id, 160);
+      timeline = syntheticTimeline(id, JANK ? 600 : 160);
       timelines.set(id, timeline);
     }
     return timeline;
@@ -370,6 +477,8 @@ export async function runDesktopPerfFixture(): Promise<string[]> {
   const monitor = createPerformanceMonitor();
   const folderState = fixtureFolders(sessions);
 
+  let streamingSession = sessions[0]!.id;
+  let traffic: Record<string, { count: number; handlerMs: number }> = {};
   class FixtureSocket {
     static current: FixtureSocket;
     static OPEN = 1;
@@ -388,12 +497,21 @@ export async function runDesktopPerfFixture(): Promise<string[]> {
         this.onopen?.();
         this.publish({ type: "sessions", sessions });
         this.publish({ type: "machines", machines: [newFromMachine(entry, BUSY)] });
-        if (SESSIONS === 500) this.publish({ type: "sync_patch", state: "folders", version: 1, confirmed: [], resync: true, value: folderState });
+        if (SESSIONS >= 500) this.publish({ type: "sync_patch", state: "folders", version: 1, confirmed: [], resync: true, value: folderState });
         this.publish({ type: "bootstrap_complete" });
       }, 20);
     }
     publish(message: unknown) {
+      const began = JANK ? performance.now() : 0;
       this.onmessage?.({ data: JSON.stringify(message) });
+      if (!JANK) return;
+      const msg = message as { type: string; envelope?: Envelope };
+      const name = msg.type === "event"
+        ? (msg.envelope?.session_id === streamingSession ? "active" : "background")
+        : msg.type;
+      const row = traffic[name] ??= { count: 0, handlerMs: 0 };
+      row.count++;
+      row.handlerMs += performance.now() - began;
     }
     send() {}
     close() {
@@ -470,7 +588,7 @@ export async function runDesktopPerfFixture(): Promise<string[]> {
         <SurfaceScope profile={desktopProfile}>
           <ProductAuthGate>
             <FrontendPerformancePilot surface="desktop" scheduleCheck={capture.scheduleCheck}>
-              <ServicesProvider services={SESSIONS === 500 ? { performanceMonitor: monitor } : {}}>
+              <ServicesProvider services={SESSIONS >= 500 ? { performanceMonitor: monitor } : {}}>
               <DesktopWorkspaceProvider>
               <DesktopCommandProvider>
                 <App
@@ -491,7 +609,7 @@ export async function runDesktopPerfFixture(): Promise<string[]> {
   );
   const ready = (async () => {
     await until(() => sessionRows(container).length > 0, "session rows");
-    const first = sessionRows(container)[0]!;
+    const first = (JANK ? sessionRows(container).find((row) => row.dataset.desktopItem === sessions[0]!.id) : sessionRows(container)[0])!;
     first.click();
     await until(() => hasTranscript(container, first.getAttribute("data-desktop-item")!), "transcript rows");
   })();
@@ -504,6 +622,7 @@ export async function runDesktopPerfFixture(): Promise<string[]> {
 
   const measure: PerfApi["measure"] = async (run) => {
     longTasks = [];
+    traffic = {};
     const frames: number[] = [];
     let last = performance.now();
     let running = true;
@@ -523,6 +642,9 @@ export async function runDesktopPerfFixture(): Promise<string[]> {
       result,
       frames: frames.length,
       durationMs,
+      traffic,
+      mountedElements: document.getElementsByTagName("*").length,
+      longTaskEntries: longTasks.map((task) => ({ start: task.startTime, duration: task.duration })),
       longTasks: longTasks.length,
       longTaskMs: longTasks.reduce((sum, task) => sum + task.duration, 0),
       maxFrameMs: sorted.at(-1) ?? 0,
@@ -531,103 +653,15 @@ export async function runDesktopPerfFixture(): Promise<string[]> {
     };
   };
 
-  let liveSeq = 10_000_000;
-  const stream: PerfApi["stream"] = async (ms, opts = {}) => {
-    const chunkMs = opts.chunkMs ?? 30;
-    const churnMs = opts.churnMs ?? 1000;
-    const opened = container.querySelector<HTMLElement>("[data-desktop-transcript-scroller][data-transcript-session]")
-      ?.dataset.transcriptSession ?? sessions[0]!.id;
-    const socket = FixtureSocket.current;
-    const words = PROSE.split(/(?<= )/);
-    const end = performance.now() + ms;
-    let nextChurn = performance.now() + churnMs;
-    let word = 0;
-    let tool = 0;
-    while (performance.now() < end) {
-      for (
-        const sessionId of [
-          opened,
-          ...sessions.slice(1, BUSY).map((s) => s.id),
-        ]
-      ) {
-        socket.publish({
-          type: "event",
-          envelope: {
-            seq: ++liveSeq,
-            kind: "update",
-            session_id: sessionId,
-            update: {
-              sessionUpdate: "agent_message_chunk",
-              content: { type: "text", text: words[word % words.length] },
-            },
-          },
-        });
-      }
-      word++;
-      if (word % 40 === 0) {
-        tool++;
-        socket.publish({
-          type: "event",
-          envelope: {
-            seq: ++liveSeq,
-            kind: "update",
-            session_id: opened,
-            update: {
-              sessionUpdate: "tool_call",
-              toolCallId: `live-${tool}`,
-              title: "Run command",
-              kind: "execute",
-              status: "completed",
-              content: [{
-                type: "content",
-                content: { type: "text", text: CODE },
-              }],
-            },
-          },
-        });
-      }
-      if (performance.now() >= nextChurn) {
-        nextChurn += churnMs;
-        const stamp = Date.now();
-        socket.publish({
-          type: "sessions",
-          sessions: sessions.map((s, i) =>
-            i < BUSY
-              ? {
-                ...s,
-                updated_at_ms: stamp,
-                context_used: (s.context_used ?? 0) + word,
-              }
-              : s
-          ),
-        });
-      }
-      await delay(chunkMs);
-    }
-  };
-
-  const churn: PerfApi["churn"] = async (ms, everyMs) => {
-    const end = performance.now() + ms;
-    let broadcasts = 0;
-    while (performance.now() < end) {
-      const stamp = Date.now();
-      FixtureSocket.current.publish({
-        type: "sessions",
-        sessions: sessions.map((s, i) =>
-          i < BUSY
-            ? {
-              ...s,
-              updated_at_ms: stamp,
-              context_used: (s.context_used ?? 0) + broadcasts,
-            }
-            : s
-        ),
-      });
-      broadcasts++;
-      await delay(everyMs);
-    }
-    return broadcasts;
-  };
+  const { stream, churn } = fixtureTraffic(
+    sessions,
+    () => {
+      streamingSession = container.querySelector<HTMLElement>("[data-desktop-transcript-scroller][data-transcript-session]")
+        ?.dataset.transcriptSession ?? sessions[0]!.id;
+      return streamingSession;
+    },
+    (message) => FixtureSocket.current.publish(message),
+  );
 
   const api: PerfApi = {
     ready,
