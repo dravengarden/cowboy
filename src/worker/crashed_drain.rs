@@ -187,6 +187,7 @@ pub(super) fn initial_snapshot(
     let agent_session_id = launch.agent_session_id.clone();
     let native_thread_materialized = Some(agent_session_id.is_some());
     WorkerSnapshot {
+        agent_no: None,
         session_id,
         worker_epoch,
         generation,

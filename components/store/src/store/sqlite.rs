@@ -1562,11 +1562,15 @@ impl SqliteStorage {
         expected: &serde_json::Value,
         prepared: &serde_json::Value,
     ) -> Result<bool> {
+        let mut tx = sql::immediate(&self.pool, "sessions::commit_execution_binding").await?;
         let result = sql::query("UPDATE sessions SET execution_binding = ?3, updated_at_ms = ?4 WHERE id = ?1 AND execution_binding = ?2")
-            .bind(session_id).bind(expected).bind(prepared).bind(now_ms()).execute(&self.pool).await?;
+            .bind(session_id).bind(expected).bind(prepared).bind(now_ms()).execute(&mut *tx).await?;
         if result.rows_affected() == 1 {
+            super::session_agents::mirror_sqlite(&mut tx, session_id).await?;
+            sql::commit(tx).await?;
             return Ok(true);
         }
+        sql::rollback(tx).await?;
         self.execution_binding_matches(session_id, prepared).await
     }
 
@@ -4539,6 +4543,7 @@ impl SqliteStorage {
             .execute(&mut *tx)
             .await
             .with_context(|| format!("UPDATE SQLite session agent_session_id {session_id}"))?;
+        super::session_agents::mirror_sqlite(&mut tx, session_id).await?;
         sql::commit(tx).await?;
         Ok(())
     }
@@ -4550,13 +4555,16 @@ impl SqliteStorage {
     ) -> Result<()> {
         let mut preferences = preferences.clone();
         strip_nul(&mut preferences);
+        let mut tx = sql::immediate(&self.pool, "sessions::update_config_preferences").await?;
         sql::query("UPDATE sessions SET config_preferences = ?1, updated_at_ms = ?2 WHERE id = ?3")
             .bind(preferences)
             .bind(now_ms())
             .bind(session_id)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await
             .with_context(|| format!("UPDATE SQLite session config_preferences {session_id}"))?;
+        super::session_agents::mirror_sqlite(&mut tx, session_id).await?;
+        sql::commit(tx).await?;
         Ok(())
     }
 
@@ -4666,12 +4674,12 @@ impl SqliteStorage {
         }
         for anchor in anchors {
             let sql = if anchor.rebase {
-                "INSERT INTO transcript_anchors(session_id, anchor_key, seq, created_at_ms) \
-                 VALUES (?1, ?2, ?3, ?4) ON CONFLICT(session_id, anchor_key) DO UPDATE SET \
+                "INSERT INTO transcript_anchors(session_id, anchor_key, seq, created_at_ms, agent_no) \
+                 VALUES (?1, ?2, ?3, ?4, COALESCE((SELECT agent_no FROM session_agents WHERE session_id=?1 AND state='active'),1)) ON CONFLICT(session_id, anchor_key) DO UPDATE SET \
                  seq = max(transcript_anchors.seq, excluded.seq), created_at_ms = excluded.created_at_ms"
             } else {
-                "INSERT INTO transcript_anchors(session_id, anchor_key, seq, created_at_ms) \
-                 VALUES (?1, ?2, ?3, ?4) ON CONFLICT(session_id, anchor_key) DO NOTHING"
+                "INSERT INTO transcript_anchors(session_id, anchor_key, seq, created_at_ms, agent_no) \
+                 VALUES (?1, ?2, ?3, ?4, COALESCE((SELECT agent_no FROM session_agents WHERE session_id=?1 AND state='active'),1)) ON CONFLICT(session_id, anchor_key) DO NOTHING"
             };
             sql::query(sql)
                 .bind(&anchor.session_id)
@@ -4943,11 +4951,14 @@ impl SqliteStorage {
     ) -> Result<Vec<(String, String, String)>> {
         sql::query_as(
             "SELECT DISTINCT machine_id, provider, provider_generation_digest FROM sessions \
-             WHERE deleted_at_ms IS NOT NULL AND provider_generation_digest <> ''",
+             WHERE provider_generation_digest <> '' \
+             UNION SELECT s.machine_id, a.provider, a.provider_generation_digest \
+             FROM session_agents a JOIN sessions s ON s.id=a.session_id \
+             WHERE a.provider_generation_digest <> ''",
         )
         .fetch_all(&self.pool)
         .await
-        .context("list soft-deleted SQLite session generations")
+        .context("list unpurged SQLite session agent generations")
     }
 
     /// Releases named accounts signed in under. A compatible later release uses

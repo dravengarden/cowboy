@@ -26,6 +26,8 @@ async fn test_sqlite_store() -> (tempfile::TempDir, Store) {
 
 fn agy_session(id: &str, account: &ProviderAccountId) -> SessionMeta {
     SessionMeta {
+        active_agent_no: 1,
+        agent_count: 1,
         id: id.to_owned(),
         provider: "antigravity".to_owned(),
         provider_account_id: account.clone(),
@@ -843,4 +845,230 @@ async fn sqlite_r4_f5_prune_retains_completed_row_while_source_session_survives(
         .await
         .unwrap();
     assert_eq!(pruned_after_delete, 1);
+}
+
+async fn switched_native_fixture(
+    url: &str,
+) -> (
+    tempfile::TempDir,
+    Store,
+    ProviderAccountId,
+    ProviderAccountId,
+    String,
+    String,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::connect(url, dir.path().join("artifacts"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    let first: ProviderAccountId = uuid::Uuid::new_v4().to_string().parse().unwrap();
+    let second: ProviderAccountId = uuid::Uuid::new_v4().to_string().parse().unwrap();
+    let root1 = uuid::Uuid::new_v4().to_string();
+    let root2 = uuid::Uuid::new_v4().to_string();
+    store
+        .insert_session(&agy_session("switched", &first))
+        .await
+        .unwrap();
+    store
+        .update_agent_session_id("switched", Some(&root1))
+        .await
+        .unwrap();
+    crate::store::fixtures::advance_agent(
+        &store,
+        "switched",
+        2,
+        "antigravity",
+        second.as_str(),
+        None,
+    )
+    .await;
+    store
+        .update_agent_session_id("switched", Some(&root2))
+        .await
+        .unwrap();
+    (dir, store, first, second, root1, root2)
+}
+async fn agent_advance_is_not_a_native_release_contract(url: &str) {
+    let (_dir, store, _, _, _, _) = switched_native_fixture(url).await;
+    assert!(
+        store
+            .list_due_native_conversation_purges(i64::MAX, 100)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+async fn purge_scope_uses_each_agents_provider_and_account_contract(url: &str) {
+    let (_dir, store, a, b, root1, root2) = switched_native_fixture(url).await;
+    store.delete_session("switched").await.unwrap();
+    assert_eq!(store.purge_deleted(-1).await.unwrap(), 1);
+    let rows = store
+        .list_due_native_conversation_purges(i64::MAX, 100)
+        .await
+        .unwrap();
+    assert!(
+        rows.iter()
+            .any(|r| r.account_id == a.as_str() && r.native_conversation_id == root1)
+    );
+    assert!(
+        rows.iter()
+            .any(|r| r.account_id == b.as_str() && r.native_conversation_id == root2)
+    );
+}
+async fn references_cover_retired_agents_contract(url: &str) {
+    let (_dir, store, a, _, root1, _) = switched_native_fixture(url).await;
+    assert_eq!(
+        store
+            .check_native_conversation_references(
+                "hawk",
+                "antigravity",
+                a.as_str(),
+                "other",
+                &root1
+            )
+            .await
+            .unwrap(),
+        NativeConversationReferenceState::RetainedByLiveSession
+    );
+}
+async fn clear_releases_every_agents_native_conversations_under_their_own_scope_contract(
+    url: &str,
+) {
+    let (_dir, store, a, b, root1, root2) = switched_native_fixture(url).await;
+    let merged = store
+        .clear_conversation(
+            "switched",
+            i64::MAX,
+            Some(("session_cleared_native:switched", &serde_json::json!([]))),
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        merged
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!(root1))
+    );
+    assert!(
+        merged
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!(root2))
+    );
+    let rows = store
+        .list_due_native_conversation_purges(i64::MAX, 100)
+        .await
+        .unwrap();
+    assert!(
+        rows.iter()
+            .any(|r| r.account_id == a.as_str() && r.native_conversation_id == root1)
+    );
+    assert!(
+        rows.iter()
+            .any(|r| r.account_id == b.as_str() && r.native_conversation_id == root2)
+    );
+}
+async fn switch_back_segments_attribute_legacy_subagent_events_contract(url: &str) {
+    let (_dir, store, a, b, root1, _) = switched_native_fixture(url).await;
+    let child2 = uuid::Uuid::new_v4().to_string();
+    let child1 = uuid::Uuid::new_v4().to_string();
+    store.execute_for_test(&format!("INSERT INTO events(session_id,seq,payload) VALUES ('switched',2,'{{\"kind\":\"update\",\"update\":{{\"sessionUpdate\":\"cowboy_subagent\",\"sessionId\":\"{child2}\"}}}}')")).await.unwrap();
+    store
+        .execute_for_test("UPDATE sessions SET next_seq=3 WHERE id='switched'")
+        .await
+        .unwrap();
+    crate::store::fixtures::advance_agent(
+        &store,
+        "switched",
+        1,
+        "antigravity",
+        a.as_str(),
+        Some(&root1),
+    )
+    .await;
+    store.execute_for_test(&format!("INSERT INTO events(session_id,seq,payload) VALUES ('switched',4,'{{\"kind\":\"update\",\"update\":{{\"sessionUpdate\":\"cowboy_subagent\",\"sessionId\":\"{child1}\"}}}}')")).await.unwrap();
+    store.delete_session("switched").await.unwrap();
+    store.purge_deleted(-1).await.unwrap();
+    let rows = store
+        .list_due_native_conversation_purges(i64::MAX, 100)
+        .await
+        .unwrap();
+    assert!(
+        rows.iter()
+            .any(|r| r.account_id == a.as_str() && r.native_conversation_id == child1)
+    );
+    assert!(
+        rows.iter()
+            .any(|r| r.account_id == b.as_str() && r.native_conversation_id == child2)
+    );
+}
+
+#[tokio::test]
+async fn agent_advance_is_not_a_native_release() {
+    agent_advance_is_not_a_native_release_contract("sqlite::memory:").await;
+}
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
+async fn postgres_agent_advance_is_not_a_native_release() {
+    agent_advance_is_not_a_native_release_contract(
+        &std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap(),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn purge_scope_uses_each_agents_provider_and_account() {
+    purge_scope_uses_each_agents_provider_and_account_contract("sqlite::memory:").await;
+}
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
+async fn postgres_purge_scope_uses_each_agents_provider_and_account() {
+    purge_scope_uses_each_agents_provider_and_account_contract(
+        &std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap(),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn references_cover_retired_agents() {
+    references_cover_retired_agents_contract("sqlite::memory:").await;
+}
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
+async fn postgres_references_cover_retired_agents() {
+    references_cover_retired_agents_contract(&std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap())
+        .await;
+}
+
+#[tokio::test]
+async fn clear_releases_every_agents_native_conversations_under_their_own_scope() {
+    clear_releases_every_agents_native_conversations_under_their_own_scope_contract(
+        "sqlite::memory:",
+    )
+    .await;
+}
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
+async fn postgres_clear_releases_every_agents_native_conversations_under_their_own_scope() {
+    clear_releases_every_agents_native_conversations_under_their_own_scope_contract(
+        &std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap(),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn switch_back_segments_attribute_legacy_subagent_events() {
+    switch_back_segments_attribute_legacy_subagent_events_contract("sqlite::memory:").await;
+}
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
+async fn postgres_switch_back_segments_attribute_legacy_subagent_events() {
+    switch_back_segments_attribute_legacy_subagent_events_contract(
+        &std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap(),
+    )
+    .await;
 }

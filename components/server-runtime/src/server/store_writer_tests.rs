@@ -97,6 +97,8 @@ async fn store_writer_coalesces_metadata_and_preserves_clear_ordering() {
     store.migrate().await.expect("migrate");
 
     let mut meta = cowboy::core::SessionMeta {
+        active_agent_no: 1,
+        agent_count: 1,
         continued_from: None,
         handoff_resumed: false,
         forked_from: None,
@@ -210,7 +212,7 @@ async fn store_writer_coalesces_metadata_and_preserves_clear_ordering() {
             StoreWrite::ClearAgentSession {
                 session_id: "sess-batch".to_owned(),
                 fence_key: "session_cleared_native:sess-batch".to_owned(),
-                fence: serde_json::json!({"generation": 1, "ids": ["old-native"]}),
+                fence: serde_json::json!(["old-native"]),
             },
             StoreWrite::SetAgentSessionId {
                 session_id: "sess-batch".to_owned(),
@@ -253,7 +255,7 @@ async fn store_writer_coalesces_metadata_and_preserves_clear_ordering() {
                 calls_before_ms: i64::MAX,
                 fence: Some((
                     "session_cleared_native:sess-batch".to_owned(),
-                    serde_json::json!({"generation": 2, "ids": ["stale-before-clear"]}),
+                    serde_json::json!(["stale-before-clear"]),
                 )),
                 ack_id: None,
                 turn_lost: None,
@@ -287,6 +289,8 @@ async fn store_writer_flushes_metadata_before_turn_end_and_before_fork_setting()
     store.migrate().await.expect("migrate");
 
     let meta = cowboy::core::SessionMeta {
+        active_agent_no: 1,
+        agent_count: 1,
         continued_from: None,
         handoff_resumed: false,
         forked_from: None,
@@ -434,6 +438,8 @@ async fn store_writer_flushes_metadata_before_turn_end_and_before_fork_setting()
 
 pub(super) fn test_session_meta(id: &str) -> cowboy::model::SessionMeta {
     cowboy::model::SessionMeta {
+        active_agent_no: 1,
+        agent_count: 1,
         continued_from: None,
         handoff_resumed: false,
         forked_from: None,

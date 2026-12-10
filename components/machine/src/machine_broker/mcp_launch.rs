@@ -62,7 +62,7 @@ pub(super) async fn ensure_donor_ensure_preconditions(
     // only after proving the dormant predecessor's tree exit. Adopt-only
     // reset declarations already use replacing=true and need no such proof.
     if broker
-        .reconcile_dormant_account_worker_exit(session)
+        .reconcile_dormant_account_worker_exit(&session.agent_key(), session)
         .await
         .inspect_err(|error| {
             tracing::debug!(session = %session.session_id, %error, "previous worker tree exit unconfirmed during Ensure");
@@ -533,7 +533,7 @@ impl Broker {
                     .filter(|_| !session.system)
                     .map(|relay| {
                         relay.register_session_mcp_path(&session.session_id, bound_mcp_path);
-                        relay.session_access(&session.session_id)
+                        relay.agent_access(&session.agent_key())
                     });
                 let mcp_plan = session.mcp_plan.clone();
                 tokio::task::spawn_blocking(move || {

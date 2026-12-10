@@ -1,5 +1,5 @@
 //! Commit local cleanup completion without clearing the account admission fence.
-use super::{grant_admission, grants, logins, readiness, stops};
+use super::{grant_admission, grants, logins, readiness};
 use crate::store::observed_sql as sql;
 use crate::store::{
     StorageBackend, Store,
@@ -12,7 +12,7 @@ impl Store {
     /// account/login/grant writer. An unknown commit outcome is safe to retry
     /// with the original owner and operation; no cleanup is dispatched here.
     pub async fn complete_provider_revocation(&self, owner: &str, operation: &str) -> Result<bool> {
-        macro_rules! complete { ($db:expr) => {{
+        macro_rules! complete { ($db:expr, $check_agents:path) => {{
             let mut tx = sql::begin(&$db.pool).await?;
             let locked = sqlite_observe::query_origin("provider_accounts::completion", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
                 .bind(owner).execute(&mut *tx)).await?;
@@ -29,12 +29,7 @@ impl Store {
             let registry: Registry = serde_json::from_str(&value)?;
             ensure!(registry.accounts.iter().any(|account| account.id == receipt.account_id
                 && account.revoking && !account.enabled), "account_not_revoking");
-            for target in &plan.sessions {
-                let value: Option<String> = sql::query_scalar("SELECT value FROM provider_account_stops WHERE owner_user_id=$1 AND operation_id=$2 AND session_id=$3")
-                    .bind(owner).bind(operation).bind(&target.session_id).fetch_optional(&mut *tx).await?;
-                let stopped: Option<stops::Evidence> = value.map(|value| serde_json::from_str(&value)).transpose()?;
-                if !readiness::session_missing(&receipt, target, stopped.as_ref()).is_empty() { return Ok(false); }
-            }
+            if !$check_agents(&mut tx,owner,operation,&receipt,plan).await? { return Ok(false); }
             for target in &plan.logins {
                 let value: String = sql::query_scalar("SELECT value FROM provider_login_operations WHERE owner_user_id=$1 AND operation_id=$2")
                     .bind(owner).bind(&target.operation_id).fetch_one(&mut *tx).await?;
@@ -109,8 +104,8 @@ impl Store {
             true
         }}; }
         Ok(match &self.backend {
-            StorageBackend::Postgres(db) => complete!(db),
-            StorageBackend::Sqlite(db) => complete!(db),
+            StorageBackend::Postgres(db) => complete!(db, super::agent_stops::all_satisfied_pg),
+            StorageBackend::Sqlite(db) => complete!(db, super::agent_stops::all_satisfied_sqlite),
         })
     }
 }

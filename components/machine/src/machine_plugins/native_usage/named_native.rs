@@ -803,7 +803,7 @@ impl crate::account_admission::ExitEvidence for MachinePluginStore {
         &self,
         evidence: crate::account_admission::WorkerEvidence<'_>,
     ) -> Result<()> {
-        let Some(receipt) = self.account_worker_exit(evidence.session)? else {
+        let Some(receipt) = self.account_worker_exit(evidence.key)? else {
             return Ok(());
         };
         let matches = receipt.account == evidence.account.account_id
@@ -827,16 +827,16 @@ impl crate::account_admission::ExitEvidence for MachinePluginStore {
         // outside its worker's subtree. Confirm that exact launch's units
         // as well, even if another reaper already marked the worker exited.
         let store = self.clone();
-        let session = evidence.session.to_owned();
+        let key = evidence.key.clone();
         let launch = receipt.launch;
         tokio::task::spawn_blocking(move || {
-            store.confirm_session_account_units_gone_for_launch(&session, launch)
+            store.confirm_session_account_units_gone_for_launch(&key, launch)
         })
         .await??;
         if receipt.tree_exited {
             return Ok(());
         }
-        self.record_account_worker_exit(evidence.session, &receipt.account, receipt.launch)
+        self.record_account_worker_exit(evidence.key, &receipt.account, receipt.launch)
     }
 }
 

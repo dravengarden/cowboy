@@ -23,6 +23,8 @@ fn sample_user(id: &str, username: &str) -> ProductUser {
 
 fn sample_meta(id: &str, owner: &str, provider: &str, account: &str) -> SessionMeta {
     SessionMeta {
+        active_agent_no: 1,
+        agent_count: 1,
         continued_from: None,
         handoff_resumed: false,
         forked_from: None,
@@ -1158,6 +1160,7 @@ fn phase4c_classify_resume_cause_distinguishes_all_boundaries_without_guessing()
     };
 
     let base = ResumeCauseInput {
+        agent_switched: false,
         has_prior_turn: true,
         renewed: false,
         compacted: false,
@@ -1505,17 +1508,8 @@ async fn sqlite_phase4c_resume_cause_attribution_and_aggregation() {
         .expect("turns 1..6");
 
     // Turn 7 (seq 13): provider generation rolls gen-1 -> gen-2 -> worker_epoch_change.
-    {
-        let StorageBackend::Sqlite(db) = &store.backend else {
-            unreachable!();
-        };
-        sql::query(
-            "UPDATE sessions SET provider_generation_digest = 'gen-2' WHERE id = 'sess-800'",
-        )
-        .execute(&db.pool)
-        .await
-        .expect("bump generation");
-    }
+    meta.provider_generation_digest = "gen-2".to_owned();
+    store.reload_provider(&meta).await.expect("bump generation");
     store
         .upsert_event_batch(
             &[
@@ -2248,4 +2242,134 @@ async fn sqlite_break_segments_include_prior_outside_recent_limit() {
         metrics.recent_turns[2].break_segment.as_deref(),
         Some("history")
     );
+}
+
+async fn resume_attribution_compares_turns_of_the_same_agent_contract(url: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::connect(url, dir.path().join("artifacts"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    let id = "switched-turns";
+    let turn = |seq| Envelope {
+        session_id: id.into(),
+        seq,
+        cmid: None,
+        event: Event::TurnEnd {
+            stop_reason: "end_turn".into(),
+            usage: None,
+        },
+    };
+    store
+        .insert_session(&crate::store::fixtures::session(id))
+        .await
+        .unwrap();
+    store
+        .update_agent_session_id(id, Some("native-one"))
+        .await
+        .unwrap();
+    store
+        .upsert_event_batch(&[turn(0)], &HashMap::from([(id.into(), 1)]))
+        .await
+        .unwrap();
+    crate::store::fixtures::advance_agent(&store, id, 2, "claude-code", "default", None).await;
+    store
+        .upsert_event_batch(&[turn(2)], &HashMap::from([(id.into(), 3)]))
+        .await
+        .unwrap();
+    crate::store::fixtures::advance_agent(&store, id, 1, "codex", "default", Some("native-one"))
+        .await;
+    store
+        .upsert_event_batch(&[turn(4)], &HashMap::from([(id.into(), 5)]))
+        .await
+        .unwrap();
+    let query = "SELECT turn_end_seq,agent_no,provider,resume_cause FROM turn_cache_facts WHERE session_id=$1 ORDER BY turn_end_seq";
+    let rows: Vec<(i64, i32, String, Option<String>)> = match &store.backend {
+        crate::store::StorageBackend::Postgres(db) => sql::query_as(query)
+            .bind(id)
+            .fetch_all(&db.pool)
+            .await
+            .unwrap(),
+        crate::store::StorageBackend::Sqlite(db) => sql::query_as(query)
+            .bind(id)
+            .fetch_all(&db.pool)
+            .await
+            .unwrap(),
+    };
+    assert_eq!(
+        rows,
+        vec![
+            (0, 1, "codex".into(), None),
+            (2, 2, "claude-code".into(), None),
+            (4, 1, "codex".into(), Some("agent_switch".into()))
+        ]
+    );
+}
+
+#[tokio::test]
+async fn resume_attribution_compares_turns_of_the_same_agent() {
+    resume_attribution_compares_turns_of_the_same_agent_contract("sqlite::memory:").await;
+}
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
+async fn postgres_resume_attribution_compares_turns_of_the_same_agent() {
+    resume_attribution_compares_turns_of_the_same_agent_contract(
+        &std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap(),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn break_segments_never_compare_across_agents_or_context_reset() {
+    let (_dir, store) = sqlite_test_store().await;
+    let id = "break-agent";
+    let meta = crate::store::fixtures::session(id);
+    store.insert_session(&meta).await.unwrap();
+    let turn = |seq, cached| Envelope {
+        session_id: id.into(),
+        seq,
+        cmid: None,
+        event: Event::TurnEnd {
+            stop_reason: "end_turn".into(),
+            usage: Some(TurnUsage {
+                total_tokens: 30_200,
+                input_tokens: 30_000,
+                output_tokens: 200,
+                cached_input_tokens: Some(cached),
+                uncached_input_tokens: Some(30_000 - cached),
+                cache_write_tokens: None,
+                reasoning_tokens: None,
+            }),
+        },
+    };
+    store
+        .upsert_event_batch(&[turn(0, 0)], &HashMap::from([(id.into(), 1)]))
+        .await
+        .unwrap();
+    crate::store::fixtures::advance_agent(&store, id, 2, "codex", "default", None).await;
+    store
+        .upsert_event_batch(&[turn(2, 0), turn(3, 0)], &HashMap::from([(id.into(), 4)]))
+        .await
+        .unwrap();
+    let reset = Envelope {
+        session_id: id.into(),
+        seq: 4,
+        cmid: None,
+        event: Event::Update {
+            update: serde_json::json!({"sessionUpdate":crate::context_rollover::CLEAR_UPDATE}),
+        },
+    };
+    store
+        .upsert_event_batch(&[reset, turn(5, 0)], &HashMap::from([(id.into(), 6)]))
+        .await
+        .unwrap();
+    let metrics = store
+        .session_cache_metrics(id, meta.owner_user_id.as_deref(), "codex", "default", 10)
+        .await
+        .unwrap();
+    assert_eq!(metrics.recent_turns.len(), 4);
+    assert_eq!(metrics.recent_turns[0].break_segment, None);
+    assert!(metrics.recent_turns[1].break_segment.is_some());
+    assert_eq!(metrics.recent_turns[2].break_segment, None);
+    assert_eq!(metrics.recent_turns[3].break_segment, None);
 }

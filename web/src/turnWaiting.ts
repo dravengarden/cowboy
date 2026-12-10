@@ -1,3 +1,4 @@
+import { isAgentSwitch } from "./contextBoundaries";
 import type { Envelope } from "./protocol";
 
 export const WAITING_ELAPSED_VISIBLE_SECONDS = 5;
@@ -110,7 +111,7 @@ export function waitingActivityLabel(
  *  ACP stream does — including Codex `terminal_output_delta`, which is dropped
  *  from the canonical transcript on purpose. */
 export function isTurnActivityUpdate(sessionUpdate: string): boolean {
-  return sessionUpdate !== "usage_update" &&
+  return !isAgentSwitch(sessionUpdate) && sessionUpdate !== "usage_update" &&
     sessionUpdate !== "session_info_update" &&
     sessionUpdate !== "available_commands_update";
 }

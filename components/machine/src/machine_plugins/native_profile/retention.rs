@@ -759,7 +759,7 @@ mod tests {
         assert_eq!(outcome.native_retired, vec![2]);
         assert!(generations.join("1/home").is_dir());
         store
-            .record_account_worker_exit(&launch.session_id, &account, worker)
+            .record_account_worker_exit_current(&launch.session_id, &account, worker)
             .unwrap();
         let outcome = store
             .retire_named_auth_generations_after(req, Duration::ZERO)

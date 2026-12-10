@@ -10,6 +10,18 @@ impl MachineCommand {
     #[allow(clippy::too_many_lines)] // One exhaustive table keeps mixed-generation admission auditable.
     pub fn minimum_protocol(&self) -> u16 {
         match self {
+            Self::AdvanceSessionAgent { .. }
+            | Self::QuerySessionAgent { .. }
+            | Self::AbortSessionAgentAdvance { .. }
+            | Self::AttestExistingColocated { .. } => SESSION_AGENTS_PROTOCOL_VERSION,
+            Self::QueryWorkerExit { worker, .. } if worker.agent_no.unwrap_or(1) != 1 => {
+                SESSION_AGENTS_PROTOCOL_VERSION
+            }
+            Self::PrepareNativeBinding { binding, .. }
+                if binding.stopped.request.agent_no.unwrap_or(1) != 1 =>
+            {
+                SESSION_AGENTS_PROTOCOL_VERSION
+            }
             Self::ExportNativeLogin { .. } => ANTIGRAVITY_PORTABLE_PROTOCOL_VERSION,
             Self::QueryAccountAdmission { .. } | Self::StopAccountAdmission { .. } => {
                 SERIALIZED_ACCOUNT_ADMISSION_PROTOCOL_VERSION

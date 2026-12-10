@@ -36,6 +36,7 @@ use crate::machine_protocol::MachineEvent;
 use crate::machine_protocol::memory_relay::{
     Identity, MAX_BODY_BYTES, MCP_HEADERS, Request, Response, UNAVAILABLE,
 };
+use crate::provider_account::SessionAgentKey;
 
 /// A `/v1` request is part of a turn; MCP tools may run a bounded program.
 const TURN_DEADLINE: Duration = Duration::from_secs(8);
@@ -188,6 +189,12 @@ impl McpDiscovery {
     }
 }
 
+struct RelayLink {
+    id: u64,
+    protocol: u16,
+    events: mpsc::UnboundedSender<MachineEvent>,
+}
+
 pub struct MemoryRelay {
     discovery: Mutex<McpDiscovery>,
     discovery_path: PathBuf,
@@ -196,7 +203,7 @@ pub struct MemoryRelay {
     endpoint: String,
     secret: String,
     outbox: PathBuf,
-    uplink: Mutex<Option<(u64, mpsc::UnboundedSender<MachineEvent>)>>,
+    uplink: Mutex<Option<RelayLink>>,
     pending: Mutex<HashMap<String, oneshot::Sender<Response>>>,
     next: AtomicU64,
     instance: String,
@@ -216,7 +223,7 @@ impl Drop for Uplink {
             return;
         };
         let mut uplink = relay.uplink.lock();
-        if uplink.as_ref().is_some_and(|(id, _)| *id == self.id) {
+        if uplink.as_ref().is_some_and(|link| link.id == self.id) {
             *uplink = None;
             drop(uplink);
             relay.pending.lock().clear();
@@ -326,23 +333,73 @@ impl MemoryRelay {
         )
     }
 
-    fn token(&self, session: &str) -> String {
-        format!("{TOKEN_PREFIX}.{session}.{}", self.proof(session))
+    fn agent_token(&self, key: &SessionAgentKey) -> String {
+        if key.agent_no() == 1 {
+            return format!(
+                "{TOKEN_PREFIX}.{}.{}",
+                key.session_id(),
+                self.proof(key.session_id())
+            );
+        }
+        let scope = format!("{}:{}", key.agent_no(), key.session_id());
+        format!(
+            "cbm2.{}.{}.{}",
+            key.agent_no(),
+            key.session_id(),
+            self.proof(&scope)
+        )
     }
 
-    /// The session named by a bearer token, when the token is this Machine's.
+    /// A retained token names its original agent, never the current pointer.
+    fn authenticate_agent(&self, token: &str) -> Option<SessionAgentKey> {
+        let (number, scope, proof_scope) = if let Some(legacy) = token.strip_prefix("cbm1.") {
+            let (session, proof) = legacy.rsplit_once('.')?;
+            (1, (session, proof), session.to_owned())
+        } else {
+            let (number, rest) = token.strip_prefix("cbm2.")?.split_once('.')?;
+            let number: u32 = number.parse().ok()?;
+            if number <= 1 {
+                return None;
+            }
+            let (session, proof) = rest.rsplit_once('.')?;
+            (number, (session, proof), format!("{number}:{session}"))
+        };
+        let (session, proof) = scope;
+        (Sha256::digest(proof) == Sha256::digest(self.proof(&proof_scope)))
+            .then(|| SessionAgentKey::new(session, number))
+    }
+
+    #[cfg(test)]
+    fn token(&self, session: &str) -> String {
+        self.agent_token(&SessionAgentKey::new(session, 1))
+    }
+
+    #[cfg(test)]
     fn authenticate(&self, token: &str) -> Option<String> {
-        let (session, proof) = token.strip_prefix("cbm1.")?.rsplit_once('.')?;
-        (Sha256::digest(proof) == Sha256::digest(self.proof(session))).then(|| session.to_owned())
+        self.authenticate_agent(token)
+            .map(|key| key.session_id().to_owned())
+    }
+
+    #[cfg(test)]
+    pub fn session_access(&self, session: &str) -> Value {
+        self.agent_access(&SessionAgentKey::new(session, 1))
     }
 
     /// What a session's descriptor needs to use this relay.
     #[must_use]
-    pub fn session_access(&self, session: &str) -> Value {
+    pub fn agent_access(&self, key: &SessionAgentKey) -> Value {
+        let state_dir = if key.agent_no() == 1 {
+            self.outbox.join(key.session_id())
+        } else {
+            self.outbox
+                .join("session-agents")
+                .join(key.session_id())
+                .join(key.agent_no().to_string())
+        };
         json!({
             "endpoint": self.endpoint,
-            "token": self.token(session),
-            "state_dir": self.outbox.join(session),
+            "token": self.agent_token(key),
+            "state_dir": state_dir,
         })
     }
 
@@ -385,9 +442,22 @@ impl MemoryRelay {
         resolved
     }
 
+    #[cfg(test)]
     pub fn attach(self: &Arc<Self>, events: mpsc::UnboundedSender<MachineEvent>) -> Uplink {
+        self.attach_with_protocol(events, crate::machine_protocol::MACHINE_PROTOCOL_VERSION)
+    }
+
+    pub fn attach_with_protocol(
+        self: &Arc<Self>,
+        events: mpsc::UnboundedSender<MachineEvent>,
+        protocol: u16,
+    ) -> Uplink {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
-        *self.uplink.lock() = Some((id, events));
+        *self.uplink.lock() = Some(RelayLink {
+            id,
+            protocol,
+            events,
+        });
         self.pending.lock().clear();
         Uplink {
             relay: Arc::downgrade(self),
@@ -411,9 +481,9 @@ impl MemoryRelay {
     /// One MCP request: discovery survives an unavailable backend.
     /// Returns `(response, discovery_source)` where `discovery_source` is
     /// `"live"` or `"cached_outage_fallback"`.
-    async fn forward_mcp_with_source(
+    async fn forward_mcp_agent(
         &self,
-        session_id: String,
+        key: SessionAgentKey,
         mut request: Request,
     ) -> (Response, &'static str) {
         if request.path == "/mcp/blitz" {
@@ -430,7 +500,7 @@ impl MemoryRelay {
         }
         let path = request.path.clone();
         let message: Value = serde_json::from_str(&request.body).unwrap_or_default();
-        let response = self.forward(session_id, request).await;
+        let response = self.forward_agent(key, request).await;
         if response.status == 200 {
             let mut discovery = self.discovery.lock();
             if discovery.learn(&path, &message, &response.body)
@@ -459,7 +529,23 @@ impl MemoryRelay {
         self.forward_mcp_with_source(session_id, request).await.0
     }
 
+    #[cfg(test)]
+    async fn forward_mcp_with_source(
+        &self,
+        session_id: String,
+        request: Request,
+    ) -> (Response, &'static str) {
+        self.forward_mcp_agent(SessionAgentKey::new(session_id, 1), request)
+            .await
+    }
+
+    #[cfg(test)]
     async fn forward(&self, session_id: String, request: Request) -> Response {
+        self.forward_agent(SessionAgentKey::new(session_id, 1), request)
+            .await
+    }
+
+    async fn forward_agent(&self, key: SessionAgentKey, request: Request) -> Response {
         let Ok(_permit) = self.capacity.try_acquire() else {
             return Response::unavailable();
         };
@@ -476,14 +562,24 @@ impl MemoryRelay {
         let (sender, receiver) = oneshot::channel();
         {
             let uplink = self.uplink.lock();
-            let Some((_, events)) = uplink.as_ref() else {
+            let Some(link) = uplink.as_ref() else {
                 return Response::unavailable();
             };
+            if key.agent_no() != 1
+                && link.protocol < crate::machine_protocol::SESSION_AGENTS_PROTOCOL_VERSION
+            {
+                return Response {
+                    status: 403,
+                    body: "session agent protocol required".into(),
+                };
+            }
             self.pending.lock().insert(request_id.clone(), sender);
-            if events
+            if link
+                .events
                 .send(MachineEvent::MemoryRelayRequest {
                     request_id: request_id.clone(),
-                    session_id,
+                    session_id: key.session_id().to_owned(),
+                    agent_no: (key.agent_no() != 1).then_some(key.agent_no()),
                     request,
                 })
                 .is_err()
@@ -521,8 +617,8 @@ async fn serve(
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
-        .and_then(|token| relay.authenticate(token));
-    let Some(session) = session else {
+        .and_then(|token| relay.authenticate_agent(token));
+    let Some(key) = session else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
     // MCP clients probe GET for a server stream; the backend has none.
@@ -538,7 +634,7 @@ async fn serve(
     // Blitz binding, which is refused) and only /mcp leaves this Machine.
     let effective_path = if matches!(raw_path, "/mcp" | "/mcp/direct") {
         relay
-            .bound_mcp_path(&session)
+            .bound_mcp_path(key.session_id())
             .unwrap_or_else(|| "/mcp".to_owned())
     } else {
         raw_path.to_owned()
@@ -561,9 +657,9 @@ async fn serve(
         return StatusCode::NOT_FOUND.into_response();
     }
     let (response, discovery_source) = if request.is_mcp_path() {
-        relay.forward_mcp_with_source(session, request).await
+        relay.forward_mcp_agent(key, request).await
     } else {
-        (relay.forward(session, request).await, "live")
+        (relay.forward_agent(key, request).await, "live")
     };
     (
         StatusCode::from_u16(response.status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE),
@@ -974,6 +1070,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn relay_token_retains_the_producing_agent_after_switch() {
+        let root = tempfile::tempdir().unwrap();
+        let relay = MemoryRelay::start(root.path()).await.unwrap();
+        let first = SessionAgentKey::new("fixture", 1);
+        let second = SessionAgentKey::new("fixture", 2);
+        assert_eq!(
+            relay.authenticate_agent(&relay.agent_token(&first)),
+            Some(first)
+        );
+        assert_eq!(
+            relay.authenticate_agent(&relay.agent_token(&second)),
+            Some(second)
+        );
+    }
+
+    #[tokio::test]
     async fn tokens_name_their_session_and_survive_a_restart() {
         let root = tempfile::tempdir().unwrap();
         let first = MemoryRelay::start(root.path()).await.unwrap();
@@ -1090,6 +1202,7 @@ mod tests {
                 request_id,
                 session_id,
                 request,
+                ..
             }) = events.recv().await
             else {
                 panic!("expected a relay request");
@@ -1298,7 +1411,7 @@ mod tests {
             let responder = tokio::spawn(async move {
                 for _ in 0..2 {
                     let Some(MachineEvent::MemoryRelayRequest {
-                        request_id, session_id, request,
+                        request_id, session_id, request, ..
                     }) = rx.recv().await else { panic!("expected relay request") };
                     assert_eq!(session_id, "sess-mem");
                     assert_eq!(request.path, "/mcp");

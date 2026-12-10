@@ -373,7 +373,7 @@ impl Store {
         layer: ExperimentLayer,
     ) -> Result<SessionExperimentAdmission> {
         use sqlx::Row as _;
-        const SQL: &str = "SELECT a.session_id, a.session_created_at_ms, a.experiment_id, \
+        const SQL: &str = "SELECT a.session_id, a.session_created_at_ms, a.agent_no, a.experiment_id, \
              a.experiment_revision, a.layer, a.arm_id, a.assignment_prob_bps, \
              a.assignment_source, a.exposure_state, a.ineligible_reason, \
              a.resolved_target_json, a.assigned_at_ms, \
@@ -447,7 +447,7 @@ impl Store {
         match &self.backend {
             StorageBackend::Postgres(db) => {
                 let rows: Vec<sqlx::postgres::PgRow> = sql::query(
-                    "SELECT a.session_id, a.session_created_at_ms, a.experiment_id, \
+                    "SELECT a.session_id, a.session_created_at_ms, a.agent_no, a.experiment_id, \
                      a.experiment_revision, a.layer, a.arm_id, a.assignment_prob_bps, \
                      a.assignment_source, a.exposure_state, a.ineligible_reason, \
                      a.resolved_target_json, a.assigned_at_ms \
@@ -466,7 +466,7 @@ impl Store {
             }
             StorageBackend::Sqlite(db) => {
                 let rows: Vec<sqlx::sqlite::SqliteRow> = sql::query(
-                    "SELECT a.session_id, a.session_created_at_ms, a.experiment_id, \
+                    "SELECT a.session_id, a.session_created_at_ms, a.agent_no, a.experiment_id, \
                      a.experiment_revision, a.layer, a.arm_id, a.assignment_prob_bps, \
                      a.assignment_source, a.exposure_state, a.ineligible_reason, \
                      a.resolved_target_json, a.assigned_at_ms \

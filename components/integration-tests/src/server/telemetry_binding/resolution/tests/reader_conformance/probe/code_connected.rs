@@ -116,6 +116,7 @@ impl Pair<'_> {
     async fn start_controller(&mut self) -> Result<(), Failure> {
         let mut command = configured_command(&self.artifacts[0], self.root, self.address);
         command
+            .env("MATRIX_PUBLIC_ORIGIN", "https://cowboy.example")
             .arg("--product-auth-enabled")
             .arg("true")
             .arg("--core-security-config")

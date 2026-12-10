@@ -1,3 +1,4 @@
+import { isContextClear } from "../../contextBoundaries";
 import { type CallApproval, callApprovalTitle, callApprovalPresetLabel } from "../../callApproval";
 import { agentLabel } from "../../agentTools";
 import { type PendingPermission, pendingPermissions } from "../../deriveTailSelectors";
@@ -119,7 +120,7 @@ export function permissionsForOwner(
   let start = ownTimeline.length;
   while (start > 0) {
     const event = ownTimeline[--start]!;
-    if (event.kind === "update" && event.update.sessionUpdate === "context_cleared") {
+    if (event.kind === "update" && isContextClear(event.update.sessionUpdate)) {
       start += 1;
       break;
     }

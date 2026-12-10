@@ -46,11 +46,11 @@ macro_rules! session_break_segments {
                 // recent turn has its predecessor, without loading full historical facts.
                 let breaks_sql = concat!(
                     "SELECT session_created_at_ms, turn_end_seq, renewed, compacted, usage_observed, inclusive_input_tokens, cached_read_tokens, ",
-                    "LAG(turn_end_seq) OVER w AS prev_seq, LAG(compacted) OVER w AS prev_compacted ",
+                    "CASE WHEN prev_turn_end_ms IS NOT NULL THEN LAG(turn_end_seq) OVER w END AS prev_seq, CASE WHEN prev_turn_end_ms IS NOT NULL THEN LAG(compacted) OVER w END AS prev_compacted ",
                     "FROM turn_cache_facts WHERE session_id = $1 AND provider = $2 ",
                     "AND provider_account_id = $3 AND ", $owner_eq_expr,
                     " AND ($5 IS NULL OR session_created_at_ms = $5) ",
-                    "WINDOW w AS (PARTITION BY session_created_at_ms ORDER BY turn_end_seq)"
+                    "WINDOW w AS (PARTITION BY session_created_at_ms, COALESCE(agent_no,1) ORDER BY turn_end_seq)"
                 );
                 let break_rows = crate::store::observed_sql::query(breaks_sql)
                     .bind(session_id).bind(provider).bind(provider_account_id)

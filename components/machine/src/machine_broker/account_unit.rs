@@ -175,7 +175,17 @@ impl Broker {
         {
             Ok(scan) => {
                 for exit in scan.exits {
-                    candidates.insert(exit.session);
+                    match self.args.provider_store.current_agent_key(&exit.session) {
+                        Ok(key) if key == exit.key() => {
+                            candidates.insert(exit.session);
+                        }
+                        Ok(_) if exit.tree_exited => {}
+                        Ok(_) => errors.push(format!(
+                            "retired agent has an unconfirmed worker: {}",
+                            exit.session
+                        )),
+                        Err(error) => errors.push(format!("agent journal unreadable: {error:#}")),
+                    }
                 }
                 errors.extend(scan.errors);
             }
@@ -280,7 +290,7 @@ impl Broker {
         if let Some(receipt) = self
             .args
             .provider_store
-            .account_worker_exit(session_id)
+            .account_worker_exit_current(session_id)
             .with_context(|| format!("worker exit journal unconfirmed for {session_id}"))?
         {
             anyhow::ensure!(
@@ -309,10 +319,12 @@ impl Broker {
         let (candidates, mut failures) = self.account_session_candidates(provider_id, account_id);
         let mut stopped = Vec::new();
         for session_id in candidates {
+            if !self.current_agent_account_matches(&session_id, provider_id, account_id)? {
+                continue;
+            }
             let gate = self.session_lifecycle_gate(&session_id);
-            let (ticket, _guard) = match self
-                .lock_worker_stop(&session_id, Some(account_id), &gate)
-                .await
+            let key = self.args.provider_store.current_agent_key(&session_id)?;
+            let (ticket, _guard) = match self.lock_worker_stop(&key, Some(account_id), &gate).await
             {
                 Ok(locked) => locked,
                 Err(error) => {
@@ -320,6 +332,9 @@ impl Broker {
                     continue;
                 }
             };
+            if !self.current_agent_account_matches(&session_id, provider_id, account_id)? {
+                continue;
+            }
             if let Some(ticket) = ticket {
                 match self.stop_admission_worker_locked(&session_id, ticket).await {
                     Ok(()) => stopped.push(session_id),
@@ -353,18 +368,21 @@ impl Broker {
                 ));
                 journal_error = true;
             }
-            let durable_unconfirmed =
-                match self.args.provider_store.account_worker_exit(&session_id) {
-                    Ok(Some(receipt)) => !receipt.tree_exited,
-                    Ok(None) => false,
-                    Err(error) => {
-                        failures.push(format!(
-                            "worker exit journal unreadable for {session_id}: {error:#}"
-                        ));
-                        journal_error = true;
-                        false
-                    }
-                };
+            let durable_unconfirmed = match self
+                .args
+                .provider_store
+                .account_worker_exit_current(&session_id)
+            {
+                Ok(Some(receipt)) => !receipt.tree_exited,
+                Ok(None) => false,
+                Err(error) => {
+                    failures.push(format!(
+                        "worker exit journal unreadable for {session_id}: {error:#}"
+                    ));
+                    journal_error = true;
+                    false
+                }
+            };
             let has_local = self.workers.lock().contains_key(&session_id)
                 || self.direct_worker_pids.lock().contains_key(&session_id)
                 || self.direct_worker_trees.lock().contains(&session_id);
@@ -464,7 +482,7 @@ impl Broker {
         }
         let store = &self.args.provider_store;
         store.reconcile_account_worker_boot(sid)?;
-        let Some(mut receipt) = store.account_worker_exit(sid)? else {
+        let Some(mut receipt) = store.account_worker_exit_current(sid)? else {
             return Ok(retained_launch.is_none() && !self.has_account_worker_owner(sid));
         };
         if !receipt.tree_exited {
@@ -505,7 +523,7 @@ impl Broker {
                         !self.has_account_worker_owner(sid),
                         "worker owner appeared during exit observation"
                     );
-                    store.record_account_worker_exit(sid, &receipt.account, receipt.launch)
+                    store.record_account_worker_exit_current(sid, &receipt.account, receipt.launch)
                 })(),
                 _ => return Ok(false),
             };
@@ -515,7 +533,7 @@ impl Broker {
             }
             // The store's exit writer CASes the launch ID under its journal
             // lock. Also reject a replacement observed after the proof.
-            let Some(current) = store.account_worker_exit(sid)? else {
+            let Some(current) = store.account_worker_exit_current(sid)? else {
                 return Ok(false);
             };
             if current.launch != receipt.launch
@@ -551,6 +569,9 @@ impl Broker {
         for session_id in candidates {
             let gate = self.session_lifecycle_gate(&session_id);
             let _guard = gate.lock().await;
+            if !self.current_agent_account_matches(&session_id, provider_id, account_id)? {
+                continue;
+            }
             anyhow::ensure!(
                 self.account_worker_exit_quiesced(&session_id, None).await?,
                 "account session {session_id} worker exit is unconfirmed"
@@ -585,6 +606,10 @@ impl Broker {
         let Ok(_guard) = gate.try_lock() else {
             return Ok(false);
         };
+        if !self.current_agent_account_matches(sid, provider_id, account_id)? {
+            // Retired-agent tree exit was established by the advance.
+            return Ok(true);
+        }
         let declaration_pins_target = |launch: &StartSession| {
             launch.provider == provider_id
                 && &launch.provider_account_id == account_id
@@ -746,7 +771,7 @@ impl Broker {
             if let Some(unit) = &unit {
                 store.confirm_account_unit_gone(unit)?;
             }
-            store.confirm_session_account_units_gone(&session)
+            store.confirm_session_account_units_gone(&store.current_agent_key(&session)?)
         })
         .await;
         match confirmed {
@@ -900,10 +925,12 @@ pub(super) fn new_registered_peer(
     drain_requested: bool,
 ) -> WorkerPeer {
     WorkerPeer {
+        agent_no: None,
         connection_id,
         epoch: epoch.to_owned(),
         tx,
         snapshot: WorkerSnapshot {
+            agent_no: None,
             session_id: session_id.to_owned(),
             worker_epoch: epoch.to_owned(),
             generation: generation.to_owned(),
@@ -1330,7 +1357,7 @@ mod account_fence_tests {
 
         async fn assert_unconfirmed(broker: &Broker, account: &ProviderAccountId, sid: &str) {
             let store = &broker.args.provider_store;
-            let before = store.account_worker_exit(sid).unwrap().unwrap();
+            let before = store.account_worker_exit_current(sid).unwrap().unwrap();
             assert!(!before.tree_exited);
             assert!(!native_quiesced(broker, account, sid).await);
             assert!(
@@ -1339,7 +1366,10 @@ mod account_fence_tests {
                     .await
                     .is_err()
             );
-            assert_eq!(store.account_worker_exit(sid).unwrap().unwrap(), before);
+            assert_eq!(
+                store.account_worker_exit_current(sid).unwrap().unwrap(),
+                before
+            );
         }
 
         // Run the real systemd_exit parser, cgroup observation and journal
@@ -1443,7 +1473,7 @@ fi
             let store = &broker.args.provider_store;
             let sid = "sess-stale-writer";
             let binding = journal_collected_unit(&broker, &account, sid);
-            let before = store.account_worker_exit(sid).unwrap().unwrap();
+            let before = store.account_worker_exit_current(sid).unwrap().unwrap();
             assert_eq!(before.boot, Some(binding.boot));
             assert!(!before.tree_exited);
 
@@ -1477,20 +1507,26 @@ fi
             assert!(native_quiesced(&broker, &account, "sess-deleted").await);
             let mut expected = before;
             expected.tree_exited = true;
-            assert_eq!(store.account_worker_exit(sid).unwrap().unwrap(), expected);
+            assert_eq!(
+                store.account_worker_exit_current(sid).unwrap().unwrap(),
+                expected
+            );
 
             // Start with a second stale receipt to exercise account removal's
             // own quiescence path, not merely the already-settled journal.
             let other = "sess-account-removal";
             journal_collected_unit(&broker, &account, other);
-            let mut expected = store.account_worker_exit(other).unwrap().unwrap();
+            let mut expected = store.account_worker_exit_current(other).unwrap().unwrap();
             assert!(!expected.tree_exited);
             broker
                 .account_workers_quiesced("antigravity", &account)
                 .await
                 .unwrap();
             expected.tree_exited = true;
-            assert_eq!(store.account_worker_exit(other).unwrap().unwrap(), expected);
+            assert_eq!(
+                store.account_worker_exit_current(other).unwrap().unwrap(),
+                expected
+            );
 
             // A collected-unit response alone is not proof if its recorded
             // cgroup is still populated. Use this test's own non-root cgroup
@@ -1541,7 +1577,7 @@ fi
             let store = &broker.args.provider_store;
             let sid = "sess-racing";
             let binding = journal_collected_unit(&broker, &account, sid);
-            let before = store.account_worker_exit(sid).unwrap().unwrap();
+            let before = store.account_worker_exit_current(sid).unwrap().unwrap();
             let fixture = |suffix: &str| root.join(format!("{}.{suffix}", binding.unit));
             std::fs::write(fixture("pause"), "").unwrap();
             let check = tokio::spawn({
@@ -1559,10 +1595,10 @@ fi
             .await
             .unwrap();
             store
-                .record_account_worker_exit(sid, &account, before.launch)
+                .record_account_worker_exit_current(sid, &account, before.launch)
                 .unwrap();
             let new_launch = store.begin_account_worker(sid, &account).unwrap();
-            let replacement = store.account_worker_exit(sid).unwrap().unwrap();
+            let replacement = store.account_worker_exit_current(sid).unwrap().unwrap();
             assert_eq!(replacement.launch, new_launch);
             assert_ne!(new_launch, before.launch);
             assert!(!replacement.tree_exited);
@@ -1578,7 +1614,7 @@ fi
                 2
             );
             assert_eq!(
-                store.account_worker_exit(sid).unwrap().unwrap(),
+                store.account_worker_exit_current(sid).unwrap().unwrap(),
                 replacement
             );
         }
@@ -1633,10 +1669,13 @@ fi
             broker.direct_worker_trees.lock().insert(sid.into());
             assert_unconfirmed(&broker, &account, sid).await;
             broker.direct_worker_trees.lock().remove(sid);
-            let mut expected = store.account_worker_exit(sid).unwrap().unwrap();
+            let mut expected = store.account_worker_exit_current(sid).unwrap().unwrap();
             assert!(native_quiesced(&broker, &account, sid).await);
             expected.tree_exited = true;
-            assert_eq!(store.account_worker_exit(sid).unwrap().unwrap(), expected);
+            assert_eq!(
+                store.account_worker_exit_current(sid).unwrap().unwrap(),
+                expected
+            );
 
             // The original broker's death is not enough for a legacy Direct
             // receipt lacking any durable descendant-containment identity.
@@ -1838,7 +1877,7 @@ fi
 
         // Once sess-orphan-a's durable exit is recorded, stop & quiescence succeed.
         store
-            .record_account_worker_exit("sess-orphan-a", &account, orphan_launch)
+            .record_account_worker_exit_current("sess-orphan-a", &account, orphan_launch)
             .unwrap();
         broker
             .stop_account_sessions("antigravity", &account)
@@ -2050,7 +2089,7 @@ fi
 
         // Once durable tree exit is recorded, quiescence succeeds.
         store
-            .record_account_worker_exit("sess-1", &account, launch_id)
+            .record_account_worker_exit_current("sess-1", &account, launch_id)
             .unwrap();
         assert!(
             view.native_conversation_writer_quiesced("antigravity", &account, "sess-1", &conv_id)
@@ -2062,6 +2101,7 @@ fi
         broker.sessions.lock().insert(
             "sess-2".to_owned(),
             StartSession {
+                agent_no: None,
                 session_id: "sess-2".to_owned(),
                 provider: "antigravity".to_owned(),
                 provider_version: String::new(),
@@ -2127,7 +2167,7 @@ fi
         // but a second account session has an unconfirmed durable worker-exit journal.
         let src_launch = store.begin_account_worker("sess-source", &account).unwrap();
         store
-            .record_account_worker_exit("sess-source", &account, src_launch)
+            .record_account_worker_exit_current("sess-source", &account, src_launch)
             .unwrap();
         let other_launch = store.begin_account_worker("sess-other", &account).unwrap();
         assert!(
@@ -2144,7 +2184,7 @@ fi
         );
         // Once the second worker records durable exit, quiescence succeeds.
         store
-            .record_account_worker_exit("sess-other", &account, other_launch)
+            .record_account_worker_exit_current("sess-other", &account, other_launch)
             .unwrap();
         assert!(
             view.native_conversation_writer_quiesced(
@@ -2163,6 +2203,7 @@ fi
         broker.install_controller(ctrl_tx);
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let launch = StartSession {
+            agent_no: None,
             session_id: "sess-adopt".to_owned(),
             provider: "antigravity".to_owned(),
             provider_version: "0.2.52".into(),
@@ -2212,7 +2253,7 @@ fi
         drop(guard);
         let launch_id = store.begin_bound_account_worker(&launch).unwrap();
         store
-            .record_account_worker_exit(&launch.session_id, &account, launch_id)
+            .record_account_worker_exit_current(&launch.session_id, &account, launch_id)
             .unwrap();
         // This fixture has no installed Provider/auth generation. Retry the
         // final declaration admission once its unrelated binding checks pass.
@@ -2243,7 +2284,7 @@ fi
         );
         drop(guard2);
         store
-            .record_account_worker_exit("sess-reconnect", &account, reconnect_launch)
+            .record_account_worker_exit_current("sess-reconnect", &account, reconnect_launch)
             .unwrap();
     }
 
@@ -2275,6 +2316,7 @@ fi
         // Simulate an account stop that retained a dormant launch declaration
         // after confirming worker tree exit for an UNRELATED conversation.
         let mut dormant = StartSession {
+            agent_no: None,
             session_id: "sess-dormant".to_owned(),
             provider: "antigravity".to_owned(),
             provider_version: "0.2.52".to_owned(),
@@ -2313,7 +2355,7 @@ fi
             .begin_account_worker("sess-dormant-legacy", &account)
             .unwrap();
         store
-            .record_account_worker_exit("sess-dormant-legacy", &account, legacy_launch)
+            .record_account_worker_exit_current("sess-dormant-legacy", &account, legacy_launch)
             .unwrap();
         assert!(
             !view
@@ -2342,7 +2384,7 @@ fi
         prior.provider_auth_generation = Some(1);
         let prior_launch = store.begin_bound_account_worker(&prior).unwrap();
         store
-            .record_account_worker_exit("sess-dormant-prior", &account, prior_launch)
+            .record_account_worker_exit_current("sess-dormant-prior", &account, prior_launch)
             .unwrap();
         assert!(
             !view
@@ -2365,7 +2407,7 @@ fi
             .insert("sess-dormant".to_owned(), dormant.clone());
         let other_launch = store.begin_bound_account_worker(&dormant).unwrap();
         store
-            .record_account_worker_exit("sess-dormant", &account, other_launch)
+            .record_account_worker_exit_current("sess-dormant", &account, other_launch)
             .unwrap();
         assert!(
             view.native_conversation_writer_quiesced(
@@ -2443,6 +2485,7 @@ fi
         let account: crate::provider_account::ProviderAccountId =
             uuid::Uuid::new_v4().to_string().try_into().unwrap();
         let launch = StartSession {
+            agent_no: None,
             session_id: "sess-reset-fenced".to_owned(),
             provider: "antigravity".to_owned(),
             provider_version: String::new(),

@@ -1,3 +1,4 @@
+import { isContextClear } from "./contextBoundaries";
 import { compactModelDisplayLabel } from "./modelPresentation";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { SessionMeta } from "./protocol";
@@ -638,7 +639,7 @@ export function useManagedCalls(parent: string | null): {
     const timeline = parent ? snapshot.timelines.get(parent) : undefined;
     for (let index = (timeline?.length ?? 0) - 1; index >= 0; index -= 1) {
       const event = timeline?.[index];
-      if (event?.kind === "update" && event.update.sessionUpdate === "context_cleared") {
+      if (event?.kind === "update" && isContextClear(event.update.sessionUpdate)) {
         return typeof event.update.at === "number" ? event.update.at : 0;
       }
     }

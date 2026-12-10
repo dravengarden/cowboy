@@ -19,6 +19,7 @@ pub const REPORT_LIMIT: i64 = 10_000;
 #[derive(sqlx::FromRow)]
 pub struct CacheEvent {
     pub session_id: String,
+    pub agent_no: i32,
     pub event_id: String,
     pub owner_user_id: String,
     pub provider: String,
@@ -34,6 +35,7 @@ impl Binding {
     fn event(&self, id: &str, kind: &str, at_ms: i64, payload: &Value) -> CacheEvent {
         CacheEvent {
             session_id: self.session.clone(),
+            agent_no: self.agent_no,
             event_id: id.to_owned(),
             owner_user_id: self.owner.clone(),
             provider: self.provider.clone(),
@@ -61,7 +63,7 @@ pub async fn prune(store: &Store) {
 impl Store {
     async fn record_cache_events(&self, events: &[CacheEvent]) -> Result<()> {
         let sql = format!(
-            "INSERT INTO session_cache_events ({COLUMNS}) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) \
+            "INSERT INTO session_cache_events ({COLUMNS},agent_no) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) \
              ON CONFLICT (session_id,event_id,kind) DO NOTHING"
         );
         macro_rules! write {
@@ -79,6 +81,7 @@ impl Store {
                         .bind(event.at_ms)
                         .bind(&event.kind)
                         .bind(&event.payload)
+                        .bind(event.agent_no)
                         .execute(&mut *tx)
                         .await?;
                 }
@@ -110,7 +113,7 @@ impl Store {
             ("", "$4")
         };
         let sql = format!(
-            "SELECT {COLUMNS} FROM session_cache_events WHERE owner_user_id=$1 AND at_ms BETWEEN $2 AND $3 \
+            "SELECT {COLUMNS},COALESCE(agent_no,1) AS agent_no FROM session_cache_events WHERE owner_user_id=$1 AND at_ms BETWEEN $2 AND $3 \
              {scope} ORDER BY at_ms DESC,session_id,event_id,kind LIMIT {limit}"
         );
         macro_rules! read {
@@ -142,7 +145,7 @@ impl Store {
         let sql = format!(
             "SELECT payload FROM session_cache_events WHERE session_id=$1 AND owner_user_id=$2 \
                    AND provider=$3 AND account_id=$4 AND kind='request_observed' AND at_ms BETWEEN $5 AND $6 \
-                   AND event_id LIKE 'attempt:%' ORDER BY at_ms {direction},event_id LIMIT $7"
+                   AND COALESCE(agent_no,1)=$8 AND event_id LIKE 'attempt:%' ORDER BY at_ms {direction},event_id LIMIT $7"
         );
         macro_rules! read {
             ($pool:expr) => {
@@ -154,6 +157,7 @@ impl Store {
                     .bind(from)
                     .bind(to)
                     .bind(limit)
+                    .bind(binding.agent_no)
                     .fetch_all(&$pool)
                     .await?
             };
@@ -188,7 +192,7 @@ impl Store {
 
     async fn first_cache_request(&self, binding: &Binding, turn: &str) -> Result<Option<Attempt>> {
         let sql = "SELECT payload FROM session_cache_events WHERE session_id=$1 AND turn_id=$2
-                   AND owner_user_id=$3 AND provider=$4 AND account_id=$5 AND event_id LIKE 'attempt:%'
+                   AND owner_user_id=$3 AND provider=$4 AND account_id=$5 AND COALESCE(agent_no,1)=$6 AND event_id LIKE 'attempt:%'
                    ORDER BY at_ms,event_id LIMIT 2";
         macro_rules! read {
             ($pool:expr) => {
@@ -198,6 +202,7 @@ impl Store {
                     .bind(&binding.owner)
                     .bind(&binding.provider)
                     .bind(&binding.account)
+                    .bind(binding.agent_no)
                     .fetch_all(&$pool)
                     .await?
             };
@@ -224,7 +229,7 @@ impl Store {
     ) -> Result<bool> {
         let sql = "SELECT 1 FROM session_cache_events WHERE session_id=$1 AND owner_user_id=$2
              AND provider=$3 AND account_id=$4 AND kind='request_observed'
-             AND native_session_id=$5 AND at_ms>$6 AND at_ms<$7 AND event_id LIKE 'aux:%' LIMIT 1";
+             AND native_session_id=$5 AND at_ms>$6 AND at_ms<$7 AND COALESCE(agent_no,1)=$8 AND event_id LIKE 'aux:%' LIMIT 1";
         macro_rules! read {
             ($pool:expr) => {
                 sql::query_scalar::<_, i32>(sql)
@@ -235,6 +240,7 @@ impl Store {
                     .bind(&prior.native)
                     .bind(prior.start_ms)
                     .bind(next.start_ms)
+                    .bind(binding.agent_no)
                     .fetch_optional(&$pool)
                     .await?
                     .is_some()

@@ -146,6 +146,16 @@ impl ColocatedPendingV1 {
 }
 
 impl ColocatedBindingV1 {
+    /// Reauthorize the same session-owned placement for another named
+    /// account. No preparation or workspace identity is regenerated.
+    pub fn rebind_account(&self, account: &ProviderAccountId) -> Result<Self, &'static str> {
+        self.validate()?;
+        let mut target = self.clone();
+        target.pending.account_id = account.clone();
+        target.validate()?;
+        Ok(target)
+    }
+
     /// Structural placement only; the broker also checks the signed profile,
     /// live Machine identity and worktree attestation before spawning.
     pub fn accepts_launch(

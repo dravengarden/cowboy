@@ -40,7 +40,7 @@ macro_rules! locked_revocation { ($tx:expr, $owner:expr, $operation:expr) => {{
 // Both backends preserve the registration's creation stamp; only their
 // timestamp column and conversion differ.
 macro_rules! insert_portable_session {
-    ($tx:ident, $m:ident, $created_column:literal, $created_expr:literal) => {{
+    ($tx:ident, $m:ident, $created_column:literal, $created_expr:literal, $mirror:path) => {{
         sql::query(concat!("INSERT INTO sessions(id,provider,provider_version,provider_generation_digest,provider_auth_generation,provider_behavior,machine_id,workspace_id,workspace_name,workspace_source_path,cwd,title,origin,status,next_seq,system,owner_user_id,execution_binding,provider_account_id,", $created_column, ") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,0,$15,$16,$17,$18,", $created_expr, ")"))
             .bind(&$m.id).bind(&$m.provider).bind(&$m.provider_version).bind(&$m.provider_generation_digest)
             .bind($m.provider_auth_generation.map(i64::try_from).transpose()?)
@@ -51,6 +51,7 @@ macro_rules! insert_portable_session {
             .bind($m.system).bind($m.owner_user_id.as_deref())
             .bind($m.execution_binding.as_ref().map(crate::execution_environment::ExecutionBinding::record))
             .bind($m.provider_account_id.as_str()).bind($m.created_at_ms).execute(&mut *$tx).await?;
+        $mirror(&mut $tx, &$m.id).await?;
     }};
 }
 
@@ -205,6 +206,7 @@ impl Store {
         Ok(out.expect("with_portable_account completed without producing output"))
     }
 
+    #[allow(clippy::too_many_lines)] // One shared admission transaction; the projection mirror is part of it.
     async fn with_portable_account_inner<'a>(
         &'a self,
         owner: &'a str,
@@ -247,7 +249,7 @@ impl Store {
             | Use::Existing(_)
             | Use::Observe => {}
         }
-        macro_rules! admit { ($db:expr, $enroll_fn:path, $created_column:literal, $created_expr:literal, $backend:ident) => {{
+        macro_rules! admit { ($db:expr, $enroll_fn:path, $created_column:literal, $created_expr:literal, $backend:ident, $mirror:path) => {{
             let mut tx = sql::begin(&$db.pool).await?;
             let locked = sqlite_observe::query_origin("provider_accounts::portable", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
                 .bind(owner).execute(&mut *tx)).await?;
@@ -274,7 +276,7 @@ impl Store {
                         _ => (None, None),
                     };
                     ensure!(m.status == crate::agent_model::Status::Starting, "portable_session_scope_mismatch");
-                    insert_portable_session!(tx, m, $created_column, $created_expr);
+                    insert_portable_session!(tx, m, $created_column, $created_expr, $mirror);
                     let enrolled = $enroll_fn(&mut tx, m, enrollment).await?;
                     if let Some(slot) = enrolled_out {
                         *slot = enrolled;
@@ -301,14 +303,16 @@ impl Store {
                 crate::store::experiments::enroll_session_in_tx_pg,
                 "created_at",
                 "COALESCE(to_timestamp($19::bigint::double precision / 1000), now())",
-                pg
+                pg,
+                crate::store::session_agents::mirror_pg
             ),
             StorageBackend::Sqlite(db) => admit!(
                 db,
                 crate::store::experiments::enroll_session_in_tx_sqlite,
                 "created_at_ms",
                 "COALESCE($19, CAST(strftime('%s', 'now') AS INTEGER) * 1000)",
-                sqlite
+                sqlite,
+                crate::store::session_agents::mirror_sqlite
             ),
         }
         Ok(())

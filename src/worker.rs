@@ -1112,6 +1112,7 @@ pub async fn send_outbox<W: tokio::io::AsyncWrite + Unpin>(
         write_frame(
             writer,
             &Frame::WorkerEvent {
+                agent_no: None,
                 session_id: shared.session_id.clone(),
                 worker_epoch: shared.worker_epoch.clone(),
                 runtime_seq: seq,
@@ -1435,6 +1436,7 @@ pub fn shared() -> (Arc<Shared>, mpsc::UnboundedReceiver<()>) {
             system: false,
             next_seq: AtomicU64::new(1),
             snapshot: Mutex::new(WorkerSnapshot {
+                agent_no: None,
                 session_id: "sess-1".to_owned(),
                 worker_epoch: "epoch-1".to_owned(),
                 generation: "gen-1".to_owned(),
@@ -2900,6 +2902,7 @@ mod tests {
                 let Some(frame) = frame else { break };
                 match frame {
                     Frame::WorkerEvent {
+                        agent_no: _,
                         session_id,
                         worker_epoch,
                         runtime_seq,
@@ -3344,6 +3347,7 @@ mod tests {
     fn reported_context_size_is_bounded_by_the_selected_session_budget() {
         let (shared, _rx) = shared();
         shared.snapshot.lock().launch = Some(crate::runtime_wire::StartSession {
+            agent_no: None,
             session_id: "sess-1".to_owned(),
             provider: "codex-deepseek".to_owned(),
             provider_version: String::new(),

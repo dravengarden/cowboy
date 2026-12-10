@@ -1,6 +1,7 @@
 //! Stable credential identities. Display names, email addresses, subscription
 //! tiers and authentication generations are deliberately not account identity.
 
+pub use crate::session_agent_key::{SessionAgentKey, is_legacy_agent};
 use serde::{Deserialize, Serialize};
 
 #[cfg(any(feature = "full", feature = "machine-host", test))]
@@ -132,6 +133,11 @@ pub struct LoginStopRequest {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkerExitRequest {
+    #[serde(
+        default,
+        skip_serializing_if = "crate::session_agent_key::is_legacy_agent"
+    )]
+    pub agent_no: Option<u32>,
     pub account_id: ProviderAccountId,
     pub session_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -141,13 +147,32 @@ pub struct WorkerExitRequest {
 #[cfg(any(feature = "full", feature = "machine-host"))]
 pub fn account_stop_command_id(
     operation: &str,
-    session: &str,
+    key: &SessionAgentKey,
     account: &ProviderAccountId,
 ) -> String {
     use sha2::{Digest as _, Sha256};
-    let scope =
-        serde_json::to_vec(&(operation, session, account)).expect("string tuple serializes");
+    let scope = if key.agent_no() == 1 {
+        serde_json::to_vec(&(operation, key.session_id(), account))
+    } else {
+        serde_json::to_vec(&(operation, key.session_id(), account, key.agent_no()))
+    }
+    .expect("string tuple serializes");
     format!("account-stop-{:x}", Sha256::digest(scope))
+}
+
+#[cfg(all(test, any(feature = "full", feature = "machine-host")))]
+#[test]
+fn account_stop_command_id_keeps_the_legacy_hash_for_agent_one() {
+    use crate::session_agent_key::SessionAgentKey;
+    use sha2::{Digest as _, Sha256};
+    let account = ProviderAccountId::default();
+    let legacy = serde_json::to_vec(&("operation", "fixture", &account)).unwrap();
+    let first = account_stop_command_id("operation", &SessionAgentKey::new("fixture", 1), &account);
+    assert_eq!(first, format!("account-stop-{:x}", Sha256::digest(legacy)));
+    assert_ne!(
+        first,
+        account_stop_command_id("operation", &SessionAgentKey::new("fixture", 2), &account)
+    );
 }
 
 /// Returned only while a durable account-stop fence covers this launch.

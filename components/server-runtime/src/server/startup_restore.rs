@@ -41,6 +41,7 @@ pub async fn restore_hub_from_store(store: &Store, hub: &Hub) -> anyhow::Result<
             .await
             .context("loading retained session identities")?,
     );
+    hub.restore_agent_advance_reservations(store.pending_agent_advances().await?)?;
     lap!("settings");
     let (mut restored, cold_projections) = residency::load_restored_sessions(store, hub).await?;
     lap!("index_and_live_tails");
@@ -115,6 +116,31 @@ pub async fn restore_hub_from_store(store: &Store, hub: &Hub) -> anyhow::Result<
     timings.push(("sidebar_and_freeze", phase.elapsed().as_millis()));
     tracing::info!(restored = restored_count, resident = restored_count - cold_count, cold = cold_count, elapsed_ms = started.elapsed().as_millis(), phases_ms = ?timings, "persistence wired");
     Ok(())
+}
+
+/// S1 may only resume an already durable operation; no new advance is initiated.
+pub async fn recover_session_agent_advances(state: Arc<AppState>) {
+    use crate::remote_runtime::session_agent_advance::{AgentAdvanceAction, AgentAdvanceDriver};
+    let Some(store) = state.store.as_ref() else {
+        return;
+    };
+    loop {
+        for (session, operation) in state.hub.reserved_agent_advances() {
+            let driver = AgentAdvanceDriver {
+                hub: &state.hub,
+                supervisor: state.supervisor.as_ref(),
+                store,
+                machine: &state.machine_control,
+            };
+            if let Err(error) = driver
+                .drive(&session, &operation, AgentAdvanceAction::Resume)
+                .await
+            {
+                tracing::debug!(%session, %operation, %error, "pending session agent advance");
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    }
 }
 
 async fn restore_launch_policies(store: &Store, hub: &Hub) -> anyhow::Result<()> {

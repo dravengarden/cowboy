@@ -424,6 +424,8 @@ pub fn normalize_model_bucket(raw: Option<&str>) -> String {
 /// Strictly closed-vocabulary MCP call fact ready for durable ingestion.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExperimentMcpCallFact {
+    #[serde(default = "legacy_agent")]
+    pub agent_no: i32,
     pub session_id: String,
     pub session_created_at_ms: i64,
     pub producer_kind: McpProducerKind,
@@ -478,4 +480,8 @@ impl ExperimentMcpCallFact {
         }
         self
     }
+}
+
+fn legacy_agent() -> i32 {
+    1
 }

@@ -110,6 +110,13 @@ pub(super) fn command_unsupported_reason(
     shared: &Shared,
     command: &CoreCommand,
 ) -> Option<&'static str> {
+    if shared.machine_protocol < crate::machine_protocol::SESSION_AGENTS_PROTOCOL_VERSION
+        && (command_start_session(command)
+            .is_some_and(|session| session.agent_no.unwrap_or(1) != 1)
+            || matches!(command, CoreCommand::QuiesceAccountSession { agent_no, .. } if agent_no.unwrap_or(1) != 1))
+    {
+        return Some("machine_runtime_upgrade_required");
+    }
     if let Some(reason) = account_admission_refusal(shared, command) {
         return Some(reason);
     }

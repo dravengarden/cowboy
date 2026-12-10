@@ -36,6 +36,7 @@ mod command_login;
 use command_login::login_account_store;
 mod command_plugins;
 mod command_provider_auth;
+mod command_session_agents;
 mod command_sessions;
 mod command_telemetry;
 pub mod execution;
@@ -1420,7 +1421,7 @@ async fn controller_connection(config: &ControllerConfig, retry: &mut Backoff) -
     let _memory_uplink = (protocol >= crate::machine_protocol::MEMORY_RELAY_PROTOCOL_VERSION)
         .then_some(config.memory_relay.as_ref())
         .flatten()
-        .map(|relay| relay.attach(event_tx.clone()));
+        .map(|relay| relay.attach_with_protocol(event_tx.clone(), protocol));
     let _provider_auth_watcher = if protocol >= 6 {
         Some(auth_watch::start(Arc::clone(&config.providers), event_tx.clone(), protocol).await?)
     } else {
@@ -2596,6 +2597,12 @@ fn handle_machine_command(
                 context.workspaces.snapshot().workspaces,
                 context.events,
             ));
+        }
+        command @ (MachineCommand::AdvanceSessionAgent { .. }
+        | MachineCommand::QuerySessionAgent { .. }
+        | MachineCommand::AbortSessionAgentAdvance { .. }
+        | MachineCommand::AttestExistingColocated { .. }) => {
+            command_session_agents::handle(command, context)
         }
         command @ (MachineCommand::Execution { .. }
         | MachineCommand::CodeBufferNavigation { .. }
@@ -4702,6 +4709,7 @@ mod tests {
         let ensure = |cwd: String| Frame::CoreCommand {
             command: CoreCommand::EnsureSession {
                 session: StartSession {
+                    agent_no: None,
                     session_id: "session".to_owned(),
                     provider: "codex".to_owned(),
                     provider_version: String::new(),

@@ -205,7 +205,7 @@ impl MachinePluginStore {
             projection_schema: envelope.projection_schema.clone(),
             envelope_signature: envelope.signature.clone(),
         };
-        super::super::atomic_write(
+        crate::machine_plugins::atomic_write(
             &runtime_root.join(RECONCILED_ENVELOPE_FILE),
             &serde_json::to_vec(&meta)?,
             0o600,
@@ -940,7 +940,10 @@ mod tests {
             )
             .unwrap();
         assert!(spawn_called);
-        let receipt = store.account_worker_exit("sess-r2-h4").unwrap().unwrap();
+        let receipt = store
+            .account_worker_exit_current("sess-r2-h4")
+            .unwrap()
+            .unwrap();
         assert_eq!(receipt.launch, launch_id);
         let raw_receipt = fs::read_to_string(
             store
@@ -961,7 +964,7 @@ mod tests {
             Some(&launch_ev_2)
         );
         store
-            .record_account_worker_exit("sess-r2-h4", &account, launch_id)
+            .record_account_worker_exit_current("sess-r2-h4", &account, launch_id)
             .unwrap();
         assert!(
             !store
@@ -1038,7 +1041,7 @@ mod tests {
             ProviderAuthAction::Apply,
             &bundle_2,
         );
-        super::super::atomic_write(
+        crate::machine_plugins::atomic_write(
             &scoped
                 .auth_provider_root("claude-deepseek")
                 .join("replica-current.json"),

@@ -188,9 +188,14 @@ impl Hub {
             && !cleared.contains(&native)
         {
             cleared.push(native);
-            let excess = cleared.len().saturating_sub(MAX_CLEARED_NATIVE);
-            cleared.drain(..excess);
         }
+        let count = self
+            .session_info(session_id)
+            .map_or(1, |info| info.meta.agent_count);
+        let capacity =
+            MAX_CLEARED_NATIVE.max(usize::try_from(count).unwrap_or(1).saturating_mul(2));
+        let excess = cleared.len().saturating_sub(capacity);
+        cleared.drain(..excess);
         (cleared_key(session_id), serde_json::json!(cleared))
     }
 
@@ -301,4 +306,32 @@ mod tests {
         hub.prepare_context_reset("s");
         assert!(!hub.admit_runtime_epoch("s", "old", Some("agent-1")));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn advance_does_not_blocklist_the_retired_native_id() {
+    let hub = Hub::new();
+    hub.restore_reconciling_runtime(vec![super::runtime_reconciliation_tests::restored_busy(
+        "switched",
+    )]);
+    hub.set_agent_session_id("switched", "retired-native".into());
+    hub.push("switched",super::Event::Update{update:serde_json::json!({"sessionUpdate":crate::context_rollover::AGENT_SWITCH_UPDATE})});
+    assert!(hub.cleared_native("switched").is_empty());
+}
+
+#[cfg(test)]
+#[test]
+fn hub_native_fence_grows_to_agent_count_and_never_to_previous_list_size() {
+    let hub = Hub::new();
+    let mut meta = crate::store::fixtures::session("capacity");
+    meta.agent_count = 5;
+    assert!(hub.project_persisted_session(meta));
+    for n in 0..12 {
+        hub.record_cleared_native("capacity", Some(format!("native-{n}")));
+    }
+    assert_eq!(
+        hub.cleared_native("capacity"),
+        (2..12).map(|n| format!("native-{n}")).collect::<Vec<_>>()
+    );
 }

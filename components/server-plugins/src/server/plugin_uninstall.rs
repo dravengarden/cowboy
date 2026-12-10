@@ -127,6 +127,17 @@ impl OperationFence {
         })
     }
 
+    async fn begin(&mut self, store: &Store, intent: &UninstallIntent) -> Result<()> {
+        self.keep = true;
+        if let Err(error) = store.begin_checked_plugin_uninstall(intent).await {
+            if error.is::<crate::store::UninstallPreEffectRefusal>() {
+                self.keep = false;
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+
     fn finish(&mut self, phase: Phase) {
         let mut active = self.fences.write();
         match phase {
@@ -580,8 +591,7 @@ async fn run_admitted(
         ensure!(effects.authorized(&intent).await, "Plugin confirmation authority is no longer current");
         // Even an intent COMMIT error can be ambiguous. Keep the memory fence;
         // startup either finds the record or safely forgets a no-effect attempt.
-        fence.keep = true;
-        store.begin_plugin_uninstall(&intent).await?;
+        fence.begin(store, &intent).await?;
         let phase = match execute(store, &intent, &effects).await {
             Ok(phase) => phase,
             Err(_) => {

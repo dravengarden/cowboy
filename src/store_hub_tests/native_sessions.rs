@@ -475,6 +475,9 @@ async fn durable_binding_changes(
     }
     // Remove the durable identity while retaining the same live Hub fixture.
     // Renaming it back restores only this test fixture, not production state.
+    // Agent rows now reference the immutable session ID. Remove the fixture
+    // mirror before the artificial rename, then reconcile as a predecessor
+    // rollout would do.
     for (from, to, expected) in [
         (meta.id.as_str(), "temporarily-absent", false),
         ("temporarily-absent", meta.id.as_str(), true),
@@ -482,6 +485,11 @@ async fn durable_binding_changes(
         let query = "UPDATE sessions SET id=$1 WHERE id=$2";
         match store.test_pool() {
             TestPool::Postgres(db) => {
+                sqlx::query("DELETE FROM session_agents WHERE session_id=$1")
+                    .bind(from)
+                    .execute(db)
+                    .await
+                    .unwrap();
                 sqlx::query(query)
                     .bind(to)
                     .bind(from)
@@ -490,6 +498,11 @@ async fn durable_binding_changes(
                     .unwrap();
             }
             TestPool::Sqlite(db) => {
+                sqlx::query("DELETE FROM session_agents WHERE session_id=$1")
+                    .bind(from)
+                    .execute(db)
+                    .await
+                    .unwrap();
                 sqlx::query(query)
                     .bind(to)
                     .bind(from)
@@ -498,6 +511,7 @@ async fn durable_binding_changes(
                     .unwrap();
             }
         }
+        store.migrate().await.unwrap();
         transport_contract(store, hub, meta, expected).await;
     }
 }

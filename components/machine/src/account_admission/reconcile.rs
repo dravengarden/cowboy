@@ -381,10 +381,10 @@ pub(super) async fn settle_worker_journal(
     providers: &impl ExitEvidence,
     record: &Reservation,
 ) -> Result<()> {
-    if let Some(session) = record.session_id.as_deref() {
+    if let Some(key) = record.session_key() {
         providers
             .settle_worker_exit(WorkerEvidence {
-                session,
+                key: &key,
                 account: &record.account,
                 launch_id: record.launch_id,
                 containment: record.containment.as_ref(),

@@ -1,3 +1,4 @@
+import { isContextClear } from "../contextBoundaries";
 import { networkDiagnostic } from "../networkUiTelemetry";
 import { deliveryDiagnostic, deliveryEcho, mutationRejected } from "../deliveryUiTelemetry";
 import { projectConfigOptions } from "../configOptionProjection";
@@ -342,7 +343,7 @@ function handleEventMessage(msg: Extract<Outbound, { type: "event" }>): void {
         markSessionTurnActivity(env.session_id);
       }
       const clearsContext = env.kind === "update" &&
-        env.update.sessionUpdate === "context_cleared";
+        isContextClear(env.update.sessionUpdate);
       // Clear deletes every anchored row; their reconciled state goes too.
       if (clearsContext) forgetSessionAuthority(env.session_id);
       // Attention alert — a permission request needs a decision. Snapshot/history

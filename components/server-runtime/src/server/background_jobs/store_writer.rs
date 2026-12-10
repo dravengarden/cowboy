@@ -1,6 +1,8 @@
 //! Write-behind store writer batching, transcript anchor rebasing, and
 //! acknowledged lineage-freeze / clear serialization.
 
+mod clear;
+
 use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::time::Duration;
 
@@ -1198,68 +1200,6 @@ async fn apply_append_event(
     }
 }
 
-async fn apply_clear_events(
-    store: &Store,
-    reducer: &mut EventReducer,
-    queue: &mut PendingQueue,
-    write: &StoreWrite,
-    acks: Option<&crate::core::StoreAckSink>,
-) -> bool {
-    let StoreWrite::ClearEvents {
-        session_id, ack_id, ..
-    } = write
-    else {
-        return true;
-    };
-    let drain = queue
-        .drain_barrier(store, reducer, acks, Some(session_id))
-        .await;
-    if queue.is_quarantined(session_id) {
-        fail_write_ack(write, acks, QUARANTINED_WRITE_ERROR);
-        return false;
-    }
-    if queue.has_uncommitted_for(session_id) {
-        if let (Some(id), Some(acks)) = (ack_id, acks) {
-            acks.complete(
-                *id,
-                Err("Clear aborted: earlier pending writes could not be flushed".to_owned()),
-            );
-        }
-        return false;
-    }
-    // Settled by the writer: a Clear that committed is reset here, before
-    // its acknowledgement and before any later write of the session; one
-    // whose outcome stays unknown quarantines only its session.
-    use super::clear_settlement::ClearOutcome;
-    let attempt = async {
-        let attempt = super::clear_settlement::attempt_clear(store, write).await;
-        #[cfg(test)]
-        if attempt == super::clear_settlement::Attempt::Committed
-            && super::clear_settlement::lose_reply(session_id)
-        {
-            return super::clear_settlement::Attempt::Unconfirmed;
-        }
-        attempt
-    };
-    let outcome = super::clear_settlement::commit_clear(store, session_id, attempt).await;
-    let reply = match outcome {
-        ClearOutcome::Committed => {
-            reducer.clear_session(session_id);
-            queue.clear_dropped_session(session_id);
-            Ok(true)
-        }
-        ClearOutcome::NotCommitted => Err("Clear was not saved".to_owned()),
-        ClearOutcome::Unknown => {
-            queue.quarantine_session(session_id, reducer, acks);
-            Err(super::clear_settlement::CLEAR_OUTCOME_UNKNOWN.to_owned())
-        }
-    };
-    if let (Some(id), Some(acks)) = (ack_id, acks) {
-        acks.complete(*id, reply);
-    }
-    drain.all_ok && outcome == ClearOutcome::Committed
-}
-
 async fn apply_store_batch_with_acks(
     store: &Store,
     reducer: &mut EventReducer,
@@ -1339,7 +1279,7 @@ async fn apply_store_batch_with_acks(
                 apply_append_event(store, reducer, queue, env).await;
             }
             StoreWrite::ClearEvents { .. } => {
-                ok &= apply_clear_events(store, reducer, queue, &write, acks).await;
+                ok &= clear::apply_clear_events(store, reducer, queue, &write, acks).await;
             }
             other => {
                 if let (Some(session_id), Some(id)) =

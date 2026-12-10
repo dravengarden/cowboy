@@ -297,11 +297,11 @@ impl PostgresStorage {
         let Some((status, next_seq)) = sess else {
             return Ok(None);
         };
-        let boundary_floor: Option<i64> = sql::query_scalar(
-            "SELECT MAX(seq) FROM events WHERE session_id = $1                AND payload->>'kind' = 'update'                AND payload->'update'->>'sessionUpdate' IN ('context_cleared', $2)",
-        )
+        let boundary_floor: Option<i64> = sql::query_scalar(&format!(
+            "SELECT MAX(seq) FROM events WHERE session_id = $1                AND payload->>'kind' = 'update'                AND payload->'update'->>'sessionUpdate' IN ({})",
+            crate::context_rollover::boundary_updates_sql(),
+        ))
         .bind(session_id)
-        .bind(crate::context_rollover::MARKER)
         .fetch_one(&mut *tx)
         .await
         .with_context(|| format!("scan PG context boundary for {session_id}"))?;
@@ -555,9 +555,10 @@ impl PostgresStorage {
 
     pub(super) async fn latest_context_clear_seq(&self, session_id: &str) -> Result<Option<u64>> {
         let seq: Option<i64> = sql::query_scalar(
-            "SELECT MAX(seq) FROM events WHERE session_id = $1                AND payload->>'kind' = 'update'                AND payload->'update'->>'sessionUpdate' = 'context_cleared'",
+            "SELECT MAX(seq) FROM events WHERE session_id = $1                AND payload->>'kind' = 'update'                AND payload->'update'->>'sessionUpdate' = $2",
         )
         .bind(session_id)
+        .bind(crate::context_rollover::CLEAR_UPDATE)
         .fetch_one(&self.pool)
         .await
         .with_context(|| format!("read PG latest context_cleared seq for {session_id}"))?;
@@ -644,11 +645,11 @@ impl SqliteStorage {
         let Some((status, next_seq)) = sess else {
             return Ok(None);
         };
-        let boundary_floor: Option<i64> = sql::query_scalar(
-            "SELECT MAX(seq) FROM events WHERE session_id = ?1                AND json_extract(payload, '$.kind') = 'update'                AND json_extract(payload, '$.update.sessionUpdate') IN ('context_cleared', ?2)",
-        )
+        let boundary_floor: Option<i64> = sql::query_scalar(&format!(
+            "SELECT MAX(seq) FROM events WHERE session_id = ?1                AND json_extract(payload, '$.kind') = 'update'                AND json_extract(payload, '$.update.sessionUpdate') IN ({})",
+            crate::context_rollover::boundary_updates_sql(),
+        ))
         .bind(session_id)
-        .bind(crate::context_rollover::MARKER)
         .fetch_one(&mut *tx)
         .await
         .with_context(|| format!("scan SQLite context boundary for {session_id}"))?;
@@ -910,9 +911,10 @@ impl SqliteStorage {
 
     pub(super) async fn latest_context_clear_seq(&self, session_id: &str) -> Result<Option<u64>> {
         let seq: Option<i64> = sql::query_scalar(
-            "SELECT MAX(seq) FROM events WHERE session_id = ?1                AND json_extract(payload, '$.kind') = 'update'                AND json_extract(payload, '$.update.sessionUpdate') = 'context_cleared'",
+            "SELECT MAX(seq) FROM events WHERE session_id = ?1                AND json_extract(payload, '$.kind') = 'update'                AND json_extract(payload, '$.update.sessionUpdate') = ?2",
         )
         .bind(session_id)
+        .bind(crate::context_rollover::CLEAR_UPDATE)
         .fetch_one(&self.pool)
         .await
         .with_context(|| format!("read SQLite latest context_cleared seq for {session_id}"))?;

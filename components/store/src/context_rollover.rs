@@ -28,6 +28,34 @@ pub const MIN_CONTEXT_TOKENS_RANGE: std::ops::RangeInclusive<u64> = 8_000..=2_00
 pub const IDLE_MINUTES_RANGE: std::ops::RangeInclusive<u64> = 1..=10_080;
 /// Marker event separating the renewed context from the earlier history.
 pub const MARKER: &str = "context_rolled_over";
+pub const CLEAR_UPDATE: &str = "context_cleared";
+pub const AGENT_SWITCH_UPDATE: &str = "agent_switched";
+pub const BOUNDARY_UPDATES: &[&str] = &[CLEAR_UPDATE, MARKER, AGENT_SWITCH_UPDATE];
+
+#[must_use]
+pub fn is_context_clear(kind: &str) -> bool {
+    kind == CLEAR_UPDATE
+}
+
+#[must_use]
+pub fn is_boundary_update(kind: &str) -> bool {
+    BOUNDARY_UPDATES.contains(&kind)
+}
+
+#[must_use]
+pub fn boundary_updates_sql() -> String {
+    BOUNDARY_UPDATES
+        .iter()
+        .map(|kind| format!("'{kind}'"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+#[must_use]
+pub fn resumes_native(update: &Value) -> bool {
+    update["sessionUpdate"] == AGENT_SWITCH_UPDATE && update["resumesNative"] == true
+}
+
 /// How a renewal block's body starts, after its link line.
 const BODY_START: &str = "Context renewed: ";
 
@@ -234,7 +262,7 @@ fn update_kind(envelope: &Envelope) -> Option<&str> {
 /// Whether an event starts a new native context: Clear or a renewal.
 #[must_use]
 pub fn is_context_boundary(envelope: &Envelope) -> bool {
-    matches!(update_kind(envelope), Some("context_cleared" | MARKER))
+    update_kind(envelope).is_some_and(is_boundary_update)
 }
 
 fn text_of(update: &Value) -> Option<&str> {
@@ -445,3 +473,61 @@ pub fn preamble_body(session_id: &str, rollover: &Rollover) -> String {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[test]
+fn agent_switched_is_a_context_boundary() {
+    let marker = Envelope {
+        session_id: "fixture".into(),
+        seq: 1,
+        cmid: None,
+        event: Event::Update {
+            update: serde_json::json!({"sessionUpdate":AGENT_SWITCH_UPDATE,"resumesNative":true}),
+        },
+    };
+    assert!(is_context_boundary(&marker));
+    assert!(!is_context_clear(AGENT_SWITCH_UPDATE));
+}
+
+#[cfg(test)]
+#[test]
+fn no_marker_literal_outside_the_clear_and_boundary_owners() {
+    // Rust release R1 owns these predicates; the web predicate moves in R3.
+    fn scan(root: &std::path::Path, violations: &mut Vec<String>) {
+        for entry in std::fs::read_dir(root).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy();
+            if path.is_dir() {
+                if !name.contains("test") && name != "target" {
+                    scan(&path, violations);
+                }
+            } else if path.extension().is_some_and(|ext| ext == "rs") && !name.contains("test") {
+                if path.ends_with("components/store/src/context_rollover.rs")
+                    || path.ends_with("src/migration_policy.rs")
+                {
+                    continue;
+                }
+                let source = std::fs::read_to_string(&path).unwrap();
+                let production = source.split("#[cfg(test)]\nmod tests").next().unwrap();
+                for (number, line) in production.lines().enumerate() {
+                    let line = line.trim_start();
+                    if line.starts_with("//") {
+                        continue;
+                    }
+                    for marker in BOUNDARY_UPDATES {
+                        if line.contains(&format!("\"{marker}\""))
+                            || line.contains(&format!("'{marker}'"))
+                        {
+                            violations.push(format!("{}:{}: {marker}", path.display(), number + 1));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut violations = Vec::new();
+    scan(&repo.join("src"), &mut violations);
+    scan(&repo.join("components"), &mut violations);
+    assert!(violations.is_empty(), "{violations:?}");
+}

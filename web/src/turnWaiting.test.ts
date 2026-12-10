@@ -241,6 +241,8 @@ test("Codex terminal output is turn activity, usage snapshots are not", () => {
   assertEquals(isTurnActivityUpdate("usage_update"), false);
   assertEquals(isTurnActivityUpdate("session_info_update"), false);
   assertEquals(isTurnActivityUpdate("available_commands_update"), false);
+  assertEquals(isTurnActivityUpdate("agent_switched"), false);
+  assertEquals(isTurnActivityUpdate("context_rolled_over"), true);
 });
 
 test("hasOpenTool detects in-progress tools", () => {

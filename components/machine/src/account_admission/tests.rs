@@ -42,7 +42,9 @@ impl Fixture {
                 &self.account,
                 kind,
                 id,
-                (kind == HolderKind::Worker).then_some("session"),
+                (kind == HolderKind::Worker)
+                    .then(|| SessionAgentKey::new("session", 1))
+                    .as_ref(),
             )
             .unwrap()
             .unwrap()
@@ -88,7 +90,13 @@ async fn account_admission_simultaneous_claimants_and_concurrent_policy() {
     assert_eq!(busy(error), Some(incumbent.busy.clone()));
     assert!(
         admissions
-            .reserve("other", &f.account, HolderKind::Worker, "three", Some("s"))
+            .reserve(
+                "other",
+                &f.account,
+                HolderKind::Worker,
+                "three",
+                Some(&SessionAgentKey::new("s", 1))
+            )
             .unwrap()
             .is_none()
     );
@@ -137,7 +145,7 @@ async fn account_admission_replacement_keeps_operation_and_fences_old_owner() {
     let incumbent = f.holder();
     let replacement = f
         .admissions()
-        .replace_worker("fixture", &f.account, "session")
+        .replace_worker("fixture", &f.account, &SessionAgentKey::new("session", 1))
         .unwrap()
         .unwrap();
     let replacing = f.holder();
@@ -171,7 +179,7 @@ async fn account_admission_abandoned_replacement_is_fenced() {
     let incumbent = f.holder();
     let replacement = f
         .admissions()
-        .replace_worker("fixture", &f.account, "session")
+        .replace_worker("fixture", &f.account, &SessionAgentKey::new("session", 1))
         .unwrap()
         .unwrap();
     let replaced = f.holder();

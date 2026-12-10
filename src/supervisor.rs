@@ -18,7 +18,10 @@ mod delivery;
 mod hibernation;
 pub use hibernation::KeepaliveRuntimeProof;
 pub mod launch_gate;
+mod launch_preferences;
 mod runtime_policy;
+mod session_agent_advance;
+pub use session_agent_advance::RecoveryHandoff;
 mod session_lifecycle;
 use launch_gate::refuse_trashed;
 
@@ -491,6 +494,7 @@ impl Supervisor {
             None
         };
         runtime.ensure(StartSession {
+            agent_no: (meta.active_agent_no != 1).then_some(meta.active_agent_no),
             session_id: session_id.to_owned(),
             provider: spec.id.clone(),
             provider_version: meta.provider_version,
@@ -687,10 +691,13 @@ impl Supervisor {
         session_id: &str,
         command: AgentCommand,
         trace: Option<crate::runtime_trace::TraceCarrier>,
-        recovery: Option<crate::execution_environment::RecoveryV1>,
+        recovery: Option<RecoveryHandoff>,
         explicit_command_id: Option<String>,
     ) -> Result<(), String> {
         let _lifecycle = self.lifecycle.lock();
+        if let Some(handoff) = &recovery {
+            self.validate_recovery_agent(session_id, &handoff.key)?;
+        }
         if recovery.is_some() && !matches!(command, AgentCommand::Prompt(..)) {
             return Err("execution recovery requires prompt delivery".into());
         }
@@ -734,8 +741,8 @@ impl Supervisor {
             return Err("Waiting for resources: session is finishing hibernation".into());
         }
         let _admission = self.delivery_admission(session_id, &command, recovery.is_some())?;
-        if let Some(intent) = recovery {
-            self.recover_execution_session_inner(session_id, intent)?;
+        if let Some(handoff) = recovery {
+            self.recover_execution_session_inner(session_id, handoff.intent)?;
         }
         self.prepare_session_inner(session_id)?;
         self.refuse_unprepared_workspace(session_id)?;
@@ -830,6 +837,9 @@ impl Supervisor {
     /// caller keeps its prompt queued; the drain sends it once it is running.
     pub fn wake_for_queued_prompt(&self, session_id: &str) -> Result<(), String> {
         let _lifecycle = self.lifecycle.lock();
+        if self.hub.agent_advance_reserved(session_id) {
+            return Err("session agent advance is pending".into());
+        }
         refuse_trashed(&self.hub, session_id)?;
         if self.should_hold_native_restore_failure(session_id) {
             return Err(crate::provider_behavior::NATIVE_RESTORE_TIMEOUT_HOLD.to_owned());
@@ -1059,6 +1069,7 @@ impl Supervisor {
             None
         };
         Ok(StartSession {
+            agent_no: (meta.active_agent_no != 1).then_some(meta.active_agent_no),
             session_id: meta.id,
             provider: meta.provider,
             provider_version: meta.provider_version,
@@ -1088,41 +1099,6 @@ impl Supervisor {
         })
     }
 
-    fn launch_preferences(
-        &self,
-        meta: &crate::model::SessionMeta,
-    ) -> (
-        Option<crate::deepseek_context::ContextBudget>,
-        Option<bool>,
-        Option<serde_json::Map<String, serde_json::Value>>,
-    ) {
-        let configuration = session_configuration(meta);
-        let Some(preferences) = self.hub.config_preferences(&meta.id) else {
-            return (None, None, None);
-        };
-        let native = preferences
-            .as_object()
-            .filter(|_| !meta.system && !self.hub.is_managed_child(&meta.id))
-            .map(|preferences| {
-                preferences
-                    .iter()
-                    .filter(|(key, value)| {
-                        !key.is_empty()
-                            && (value.is_string() || value.is_boolean())
-                            && !crate::managed_config::is_managed(&configuration, key)
-                            && !crate::managed_config::is_internal_preference_key(key)
-                    })
-                    .map(|(key, value)| (key.clone(), value.clone()))
-                    .collect()
-            })
-            .filter(|map| crate::runtime_wire::initial_config_preferences_json(map).is_some());
-        (
-            crate::managed_config::context_budget(&configuration, &preferences),
-            crate::managed_config::cache_protection(&configuration, &preferences),
-            native,
-        )
-    }
-
     /// The live worker's self-reported `cache_protection` launch policy, if a
     /// live worker currently owns `session_id`:
     /// - `None`: no live worker
@@ -1147,6 +1123,9 @@ impl Supervisor {
     ///
     /// Returns `true` if the session had a live worker.
     pub fn delete_session(&self, session_id: &str) -> bool {
+        if self.hub.agent_advance_reserved(session_id) {
+            return false;
+        }
         let Ok(runtime) = self.runtime_for_session(session_id) else {
             return false;
         };
@@ -1220,6 +1199,9 @@ impl Supervisor {
         marker: (u64, u64, u64),
     ) -> bool {
         let _lifecycle = self.lifecycle.lock();
+        if self.hub.agent_advance_reserved(session_id) {
+            return false;
+        }
         let dormant = self.is_dormant_locked(session_id, Some(agent_session_id));
         if dormant {
             // Marker first: if only it persists, the old context resumes
@@ -1237,6 +1219,9 @@ impl Supervisor {
     /// its permanent-delete tombstone cannot poison the replacement launch.
     pub fn reset_session(&self, session_id: &str) -> Result<(), String> {
         let _lifecycle = self.lifecycle.lock();
+        if self.hub.agent_advance_reserved(session_id) {
+            return Err("session agent advance is pending".into());
+        }
         refuse_trashed(&self.hub, session_id)?;
         // A dormant session has no worker to replace. Its native id is already
         // forgotten, so the next prompt's wake starts a fresh context.
@@ -1265,6 +1250,9 @@ impl Supervisor {
         confirm_active_turn: bool,
     ) -> Result<(), String> {
         let _lifecycle = self.lifecycle.lock();
+        if self.hub.agent_advance_reserved(session_id) {
+            return Err("session agent advance is pending".into());
+        }
         refuse_trashed(&self.hub, session_id)?;
         let meta = self
             .hub
@@ -1301,50 +1289,6 @@ impl Supervisor {
             );
         }
         self.recycle_session_inner(session_id)
-    }
-
-    pub fn recover_execution_session(
-        &self,
-        session_id: &str,
-        intent: crate::execution_environment::RecoveryV1,
-    ) -> Result<(), String> {
-        let _lifecycle = self.lifecycle.lock();
-        let _admission = self
-            .recovery_admission
-            .lock()
-            .clone()
-            .map(|admit| admit(session_id))
-            .transpose()?;
-        self.recover_execution_session_inner(session_id, intent)
-    }
-
-    fn recover_execution_session_inner(
-        &self,
-        session_id: &str,
-        intent: crate::execution_environment::RecoveryV1,
-    ) -> Result<(), String> {
-        let runtime = self.runtime_for_session(session_id)?;
-        let session = self.start_session(session_id)?;
-        if !session
-            .execution_binding
-            .as_ref()
-            .and_then(|b| b.decode().ok())
-            .is_some_and(|b| intent.accepts(&b))
-        {
-            return Err("execution recovery binding changed before worker replacement".into());
-        }
-        self.hub.set_status(session_id, Status::Starting, None);
-        let binding = session
-            .execution_binding
-            .as_ref()
-            .and_then(|b| b.decode().ok())
-            .ok_or("missing execution binding")?;
-        if runtime.worker_matches_execution(session_id, &binding) {
-            runtime.retry_execution_recovery(session)?;
-        } else {
-            runtime.recover_execution(session, intent)?;
-        }
-        Ok(())
     }
 
     /// Request native cancellation before arming a replacement watchdog.
@@ -1385,6 +1329,9 @@ impl Supervisor {
         carry: Option<&crate::core::NamedReleaseCarry>,
     ) -> Result<(), String> {
         let _lifecycle = self.lifecycle.lock();
+        if self.hub.agent_advance_reserved(&expected.id) {
+            return Err("session agent advance is pending".into());
+        }
         self.refuse_colocated_launch(&expected.id)?;
         let runtime = self.runtime_for_session(&expected.id)?;
         if !runtime.connected() {
@@ -1532,11 +1479,13 @@ mod tests {
 
     fn worker_snapshot(cwd: &str) -> WorkerSnapshot {
         WorkerSnapshot {
+            agent_no: None,
             session_id: "s".to_owned(),
             worker_epoch: "old-worker".to_owned(),
             generation: "test-generation".to_owned(),
             executable: Some("/bin/false".to_owned()),
             launch: Some(StartSession {
+                agent_no: None,
                 session_id: "s".to_owned(),
                 provider: "codex".to_owned(),
                 provider_version: String::new(),
@@ -1983,6 +1932,7 @@ mod tests {
             target,
             stopped: crate::provider_account::WorkerExitObservation {
                 request: crate::provider_account::WorkerExitRequest {
+                    agent_no: None,
                     session_id: "s".into(),
                     account_id: original.provider_account_id,
                     stop_command_id: Some("stop".into()),
@@ -1991,7 +1941,11 @@ mod tests {
             },
         };
         let waiting = runtime
-            .readmit_account_session(declaration, admission)
+            .readmit_account_session(
+                &crate::session_agent_key::SessionAgentKey::new(&declaration.session_id, 1),
+                declaration,
+                admission,
+            )
             .unwrap();
         assert!(
             matches!(runtime.pending_for_test().as_slice(), [CoreCommand::ReadmitAccountSession { session, .. }] if session.adopt_only)
@@ -2360,6 +2314,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn delayed_execution_recovery_handoff_refuses_successor() {
+        let root = TestDir::new();
+        let (hub, intent) = recovered_session_fixture(&root);
+        let handoff = RecoveryHandoff {
+            key: crate::session_agent_key::SessionAgentKey::new("s", 1),
+            intent,
+        };
+        let mut meta = hub.session_info("s").unwrap().meta;
+        meta.active_agent_no = 2;
+        meta.agent_count = 2;
+        let successor = Hub::new();
+        successor.restore_reconciling_runtime(vec![crate::core::RestoredSession {
+            meta,
+            log: vec![],
+            reached_start: true,
+            event_count: 0,
+            next_seq: 1,
+            queue: vec![],
+            drafts: vec![],
+            config_options: None,
+            config_preferences: serde_json::json!({}),
+            mobile_review_state: serde_json::Value::Null,
+            folder_id: None,
+            last_event_at_ms: None,
+        }]);
+        let runtime = RemoteRuntime::for_test(successor.clone(), vec![]);
+        let supervisor = remote_supervisor(successor.clone(), Arc::clone(&runtime), root.0.clone());
+        assert!(
+            supervisor
+                .recover_execution_handoff("s", handoff)
+                .unwrap_err()
+                .contains("agent changed")
+        );
+        assert!(runtime.pending_for_test().is_empty());
+    }
+
+    #[tokio::test]
     async fn recovered_prompt_uses_one_admission_before_any_worker_launch() {
         let root = TestDir::new();
         let (hub, intent) = recovered_session_fixture(&root);
@@ -2376,7 +2367,10 @@ mod tests {
                     "s",
                     prompt(),
                     None,
-                    Some(intent.clone()),
+                    Some(RecoveryHandoff {
+                        key: crate::session_agent_key::SessionAgentKey::new("s", 1),
+                        intent: intent.clone()
+                    }),
                     None
                 )
                 .unwrap_err()
@@ -2398,7 +2392,16 @@ mod tests {
             Ok(Box::new(()))
         }));
         supervisor
-            .send_traced_after_execution_recovery("s", prompt(), None, Some(intent), None)
+            .send_traced_after_execution_recovery(
+                "s",
+                prompt(),
+                None,
+                Some(RecoveryHandoff {
+                    key: crate::session_agent_key::SessionAgentKey::new("s", 1),
+                    intent,
+                }),
+                None,
+            )
             .unwrap();
         assert_eq!(admissions.load(std::sync::atomic::Ordering::SeqCst), 1);
         let pending = runtime.pending_for_test();

@@ -364,3 +364,32 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[tokio::test]
+async fn named_retention_includes_retired_agent_pins() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::connect("sqlite::memory:", dir.path().join("artifacts"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    let account: crate::provider_account::ProviderAccountId =
+        uuid::Uuid::new_v4().to_string().parse().unwrap();
+    let mut meta = crate::store::fixtures::session("retired");
+    meta.provider_account_id = account.clone();
+    meta.provider_auth_generation = Some(71);
+    store.insert_session(&meta).await.unwrap();
+    crate::store::fixtures::advance_agent(&store, "retired", 2, "claude-code", "default", None)
+        .await;
+    let requests = named_references(
+        ["hawk"].into_iter(),
+        &[],
+        &[],
+        store.session_auth_generations().await.unwrap(),
+    );
+    assert!(
+        requests["hawk"][&("codex".to_owned(), account)]
+            .referenced
+            .contains(&71)
+    );
+}

@@ -648,7 +648,7 @@ const SQLITE_PURGE_GUARDS_SQL: &str = "\
      WHERE (wa.parent_session_id = sessions.id OR wa.session_id = sessions.id) \
      AND NOT (wa.state IN ('killed', 'failed') AND wa.cleanup_state = 'confirmed')) \
  AND NOT EXISTS (SELECT 1 FROM plugin_uninstall_operations AS operation \
-     WHERE operation.machine_id = sessions.machine_id AND operation.plugin_id = sessions.provider \
+     WHERE operation.machine_id = sessions.machine_id AND (operation.plugin_id = sessions.provider OR EXISTS (SELECT 1 FROM session_agents a WHERE a.session_id=sessions.id AND a.provider=operation.plugin_id)) \
      AND operation.phase NOT IN ('completed', 'compensated', 'aborted'))";
 
 /// See `purge_deleted_pg`. Uses `BEGIN IMMEDIATE` so WAL write upgrades never
@@ -700,14 +700,12 @@ pub(in crate::store) async fn purge_deleted_sqlite(
     for session_id in &purging {
         crate::store::turn_cache_facts::project_missing_for_session_sqlite(&mut tx, session_id)
             .await?;
-        if let Some(scope) =
+        let scopes =
             crate::store::native_conversation_purges::writers::collect_purging_session_scope_sqlite(
                 &mut tx, session_id,
             )
-            .await?
-        {
-            native_scopes.insert(session_id.clone(), scope);
-        }
+            .await?;
+        native_scopes.insert(session_id.clone(), scopes);
     }
 
     let purged_count = if purging.is_empty() {
@@ -733,7 +731,7 @@ pub(in crate::store) async fn purge_deleted_sqlite(
         )
         .await?;
         for (session_id, _) in &actually_purged {
-            if let Some(scope) = native_scopes.get(session_id) {
+            for scope in native_scopes.get(session_id).into_iter().flatten() {
                 crate::store::native_conversation_purges::writers::enqueue_purged_session_scope_sqlite(
                     &mut tx, scope, now_ms,
                 )

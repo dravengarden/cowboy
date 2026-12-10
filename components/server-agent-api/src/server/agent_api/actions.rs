@@ -724,6 +724,7 @@ pub(in crate::server) async fn invoke(
         .to_owned();
     let bytes = serde_json::to_vec(&out).map_or(0, |b| b.len());
     let fact = crate::store::experiments::ExperimentMcpCallFact {
+        agent_no: i32::try_from(meta.active_agent_no).unwrap_or(1),
         session_id: meta.id.clone(),
         session_created_at_ms,
         producer_kind: crate::store::experiments::McpProducerKind::ControllerAgentApi,

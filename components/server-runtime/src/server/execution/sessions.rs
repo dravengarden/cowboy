@@ -1002,6 +1002,9 @@ fn prepared_response(
 /// Removing the runtime alone cannot prove remote jobs stopped. Retain the
 /// visible session on missing receipts, so the user can repeat the same close.
 pub fn delete(state: &AppState, session_id: &str) -> Result<(), String> {
+    if state.hub.agent_advance_reserved(session_id) {
+        return Err("session agent advance is pending".into());
+    }
     let info = state
         .hub
         .session_info(session_id)
@@ -1031,11 +1034,13 @@ pub fn delete(state: &AppState, session_id: &str) -> Result<(), String> {
             },
         )
     };
-    {
+    let lifecycle = {
         let mut maintenance = state.execution_closures.lock();
         match maintenance.entry(session_id.to_owned()) {
             std::collections::hash_map::Entry::Vacant(entry) => {
+                let lifecycle = state.hub.reserve_execution_maintenance(session_id)?;
                 entry.insert(super::Maintenance::Close);
+                lifecycle
             }
             std::collections::hash_map::Entry::Occupied(entry)
                 if *entry.get() == super::Maintenance::Close =>
@@ -1049,7 +1054,7 @@ pub fn delete(state: &AppState, session_id: &str) -> Result<(), String> {
                 );
             }
         }
-    }
+    };
     state.supervisor.delete_session(session_id);
     // The Machine stop can outlive any client acknowledgement deadline, for
     // example while its broker connection is reconnecting.
@@ -1068,6 +1073,7 @@ pub fn delete(state: &AppState, session_id: &str) -> Result<(), String> {
     let wf_service_id = state.service_id.clone();
     let session_id = session_id.to_owned();
     tokio::spawn(async move {
+        let _lifecycle = lifecycle;
         // Stop and confirm active Target workflows and workflow child agents
         // BEFORE closing the parent's execution environment so live workflow
         // and `inherit` child worktree access is fenced first.
@@ -1127,6 +1133,9 @@ pub fn delete(state: &AppState, session_id: &str) -> Result<(), String> {
 /// proven absence of any remote preparation/binding) AND durable `deleted_at`
 /// commit have succeeded.
 pub(crate) async fn close_and_delete_confirmed(state: &Arc<AppState>, session_id: &str) -> bool {
+    let Ok(_lifecycle) = state.hub.reserve_execution_maintenance(session_id) else {
+        return false;
+    };
     let maybe_info = state.hub.session_info(session_id);
     if let Some(info) = maybe_info {
         let maybe_action = match info.meta.execution_binding.as_ref() {
@@ -1280,4 +1289,55 @@ mod preparation_tests {
         let unexpected = prepared_response("session", "target", Response::Closed).unwrap_err();
         assert!(unexpected.message.contains("unexpected") && !unexpected.retryable);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn split_binding_survives_agent_advance_and_close_stays_deletion_only() {
+    use crate::remote_runtime::session_agent_advance::retain_split_binding;
+    use crate::store::session_agents::advance::{AgentRef, Target};
+    let hub = crate::core::Hub::new();
+    hub.create_local_session(
+        "fixture".into(),
+        "codex".into(),
+        "/runtime".into(),
+        "fixture".into(),
+        crate::core::SessionOrigin::Web,
+        false,
+    );
+    let mut meta = hub.session_info("fixture").unwrap().meta;
+    let digest = format!("sha256:{}", "a".repeat(64));
+    let binding = serde_json::json!({
+        "schema":1, "id":"binding", "revision":1,
+        "runtime":{"machine_id":"local","cwd":"/runtime"},
+        "environment":{"machine_id":"target","id":"keeper","incarnation":"incarnation","executor_digest":digest,"protocol":1},
+        "workspace":{"id":"repo","worktree_id":"fixture","source_path":"/source","cwd":"/workspace"},
+        "access":"project"
+    });
+    meta.execution_binding = Some(ExecutionBinding::from_record(binding.clone()));
+    let mut behavior = crate::provider_behavior::legacy_behavior("claude-code");
+    behavior.execution = Some(cowboy_provider_sdk::ExecutionBehavior::JsonrpcV1 {
+        executor_digests: std::collections::BTreeSet::from([digest]),
+    });
+    let mut target = Target {
+        identity: AgentRef {
+            agent_no: 2,
+            provider: "claude-code".into(),
+            provider_account_id: "default".into(),
+        },
+        version: "fixture".into(),
+        digest: "fixture".into(),
+        auth_generation: None,
+        behavior: Some(serde_json::to_value(behavior).unwrap()),
+        preferences: serde_json::json!({}),
+        binding: None,
+        native: None,
+    };
+    assert!(retain_split_binding(&meta, &mut target, false).is_err());
+    assert!(retain_split_binding(&meta, &mut target, true).unwrap());
+    // The exact durable keeper identity and workspace survive, not merely
+    // a compatible replacement that could have closed the original.
+    assert_eq!(target.binding, Some(binding));
+    let driver = include_str!("../../../../../src/remote_runtime/session_agent_advance.rs");
+    assert!(!driver.contains("Action::Close"));
 }

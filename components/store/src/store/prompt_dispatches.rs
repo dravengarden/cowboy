@@ -349,7 +349,7 @@ impl PostgresStorage {
                  WHERE (call.parent_session_id = sessions.id OR call.child_session_id = sessions.id) \
                  AND call.state NOT IN ('completed', 'failed', 'cancelled')) \
              AND NOT EXISTS (SELECT 1 FROM plugin_uninstall_operations AS operation \
-                 WHERE operation.machine_id = sessions.machine_id AND operation.plugin_id = sessions.provider \
+                 WHERE operation.machine_id = sessions.machine_id AND (operation.plugin_id = sessions.provider OR EXISTS (SELECT 1 FROM session_agents a WHERE a.session_id=sessions.id AND a.provider=operation.plugin_id)) \
                  AND operation.phase NOT IN ('completed', 'compensated', 'aborted')))",
         )
         .bind(i32::try_from(retention_days).unwrap_or(3))
@@ -403,7 +403,7 @@ impl SqliteStorage {
                  WHERE (call.parent_session_id = sessions.id OR call.child_session_id = sessions.id) \
                  AND call.state NOT IN ('completed', 'failed', 'cancelled')) \
              AND NOT EXISTS (SELECT 1 FROM plugin_uninstall_operations AS operation \
-                 WHERE operation.machine_id = sessions.machine_id AND operation.plugin_id = sessions.provider \
+                 WHERE operation.machine_id = sessions.machine_id AND (operation.plugin_id = sessions.provider OR EXISTS (SELECT 1 FROM session_agents a WHERE a.session_id=sessions.id AND a.provider=operation.plugin_id)) \
                  AND operation.phase NOT IN ('completed', 'compensated', 'aborted')))",
         )
         .bind(retention_ms)
@@ -454,4 +454,73 @@ impl SqliteStorage {
         .with_context(|| format!("CHECK SQLite operation id history ({session_id}, {cmid})"))?;
         Ok(used != 0)
     }
+}
+
+#[cfg(test)]
+async fn expired_dispatch_purge_waits_for_any_agent_provider_uninstall_contract(url: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::connect(url, dir.path().join("artifacts"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    store
+        .insert_session(&crate::store::fixtures::session("guarded"))
+        .await
+        .unwrap();
+    crate::store::fixtures::advance_agent(&store, "guarded", 2, "claude-code", "default", None)
+        .await;
+    store.execute_for_test("INSERT INTO plugin_uninstall_operations(operation_id,service_id,machine_id,plugin_id,intent,intent_sha256,phase,created_at_ms,updated_at_ms) VALUES ('op','svc','hawk','codex','{}','digest','prepared',0,0)").await.unwrap();
+    store.execute_for_test("INSERT INTO prompt_dispatches(session_id,cmid,origin,trigger_origin,dispatched_at_ms) VALUES ('guarded','cmid','\"human\"','\"human\"',0)").await.unwrap();
+    store.delete_session("guarded").await.unwrap();
+    store
+        .purge_prompt_dispatches_for_expired_sessions(-1)
+        .await
+        .unwrap();
+    let count: i64 = match &store.backend {
+        StorageBackend::Postgres(db) => sql::query_scalar("SELECT COUNT(*) FROM prompt_dispatches")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap(),
+        StorageBackend::Sqlite(db) => sql::query_scalar("SELECT COUNT(*) FROM prompt_dispatches")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap(),
+    };
+    assert_eq!(count, 1);
+    store
+        .execute_for_test(
+            "UPDATE plugin_uninstall_operations SET phase='completed' WHERE operation_id='op'",
+        )
+        .await
+        .unwrap();
+    store
+        .purge_prompt_dispatches_for_expired_sessions(-1)
+        .await
+        .unwrap();
+    let count: i64 = match &store.backend {
+        StorageBackend::Postgres(db) => sql::query_scalar("SELECT COUNT(*) FROM prompt_dispatches")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap(),
+        StorageBackend::Sqlite(db) => sql::query_scalar("SELECT COUNT(*) FROM prompt_dispatches")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap(),
+    };
+    assert_eq!(count, 0);
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn expired_dispatch_purge_waits_for_any_agent_provider_uninstall() {
+    expired_dispatch_purge_waits_for_any_agent_provider_uninstall_contract("sqlite::memory:").await;
+}
+#[cfg(test)]
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
+async fn postgres_expired_dispatch_purge_waits_for_any_agent_provider_uninstall() {
+    expired_dispatch_purge_waits_for_any_agent_provider_uninstall_contract(
+        &std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap(),
+    )
+    .await;
 }

@@ -504,6 +504,7 @@ fn spawn_background_tasks(
     // Aborted together once the server stops serving.
     [
         tokio::spawn(peer_notices::recover(Arc::clone(state))),
+        tokio::spawn(recover_session_agent_advances(Arc::clone(state))),
         tokio::spawn(session_provider_updates::run(Arc::clone(state))),
         tokio::spawn(execution::reconciler::run(Arc::clone(state))),
         tokio::spawn(run_generation_retention(Arc::clone(state))),

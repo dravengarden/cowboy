@@ -163,6 +163,8 @@ fn restore_keeps_measuring_idle_time_from_the_newest_durable_event() {
 pub(super) fn restored_busy(id: &str) -> RestoredSession {
     RestoredSession {
         meta: SessionMeta {
+            active_agent_no: 1,
+            agent_count: 1,
             continued_from: None,
             handoff_resumed: false,
             forked_from: None,
@@ -241,6 +243,7 @@ pub(super) fn restored_busy(id: &str) -> RestoredSession {
 
 pub(super) fn worker_snapshot(session_id: &str, worker_epoch: &str) -> WorkerSnapshot {
     WorkerSnapshot {
+        agent_no: None,
         session_id: session_id.to_owned(),
         worker_epoch: worker_epoch.to_owned(),
         generation: "gen-1".to_owned(),

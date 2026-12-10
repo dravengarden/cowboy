@@ -503,7 +503,7 @@ impl Store {
             return Ok(MutationResult::Invalid("invalid_argument"));
         }
         let hash = crate::digest::hex_sha256(&serde_json::to_vec(input)?);
-        macro_rules! write { ($db:expr, $cancel:literal, $cancel_grants:literal, $login_account:literal, $grant_account:literal) => {{
+        macro_rules! write { ($db:expr, $cancel:literal, $cancel_grants:literal, $login_account:literal, $grant_account:literal, $capture:path) => {{
             let mut tx = sql::begin(&$db.pool).await?;
             // This write acquires the owner lock before any reads, on both DBs.
             sql::query("INSERT INTO provider_account_registries (owner_user_id,revision,value) VALUES ($1,0,$2) ON CONFLICT (owner_user_id) DO UPDATE SET revision=provider_account_registries.revision")
@@ -524,6 +524,14 @@ impl Store {
                 && registry.accounts.iter().any(|account| &account.id == id && account.revoking) {
                 return Ok(MutationResult::Invalid("account_revoking"));
             }
+            if let Change::BeginRevocation { id } = &input.change {
+                // The advance plan owns forward-only activation. Refuse a new
+                // capture of its target until that durable operation settles.
+                let targets: Vec<serde_json::Value> = sql::query_scalar("SELECT a.to_agent FROM session_agent_advances a JOIN sessions s ON s.id=a.session_id WHERE s.owner_user_id=$1 AND a.phase NOT IN ('committed','aborted')").bind(owner).fetch_all(&mut *tx).await?;
+                if targets.iter().any(|target| target["provider_account_id"] == id.as_str()) {
+                    return Ok(MutationResult::Invalid("session_agent_advance_pending"));
+                }
+            }
             let account_id = match registry.apply(&input.change) {
                 Ok(id) => id, Err(code) => return Ok(MutationResult::Invalid(code)),
             };
@@ -534,7 +542,7 @@ impl Store {
                     .bind(owner).bind(account_id.as_str()).fetch_all(&mut *tx).await?;
                 let grants: Vec<(String, String)> = sql::query_as(concat!("SELECT operation_id,value FROM provider_account_grants WHERE owner_user_id=$1 AND ", $grant_account, "=$2 ORDER BY operation_id"))
                     .bind(owner).bind(account_id.as_str()).fetch_all(&mut *tx).await?;
-                let sessions: Vec<(String, Option<String>)> = sql::query_as("SELECT id,machine_id FROM sessions WHERE owner_user_id=$1 AND provider_account_id=$2 ORDER BY id")
+                let sessions: Vec<(String, Option<String>, i32)> = sql::query_as("SELECT s.id,s.machine_id,a.agent_no FROM sessions s JOIN session_agents a ON a.session_id=s.id WHERE s.owner_user_id=$1 AND a.provider_account_id=$2 UNION SELECT s.id,s.machine_id,1 FROM sessions s WHERE s.owner_user_id=$1 AND s.provider_account_id=$2 AND NOT EXISTS(SELECT 1 FROM session_agents a WHERE a.session_id=s.id) ORDER BY 1,3")
                     .bind(owner).bind(account_id.as_str()).fetch_all(&mut *tx).await?;
                 let browsers: Vec<(String, String)> = sql::query_as("SELECT machine_id,instance_id FROM browser_placements WHERE owner_user_id=$1 AND account_id=$2 ORDER BY machine_id")
                     .bind(owner).bind(account_id.as_str()).fetch_all(&mut *tx).await?;
@@ -571,6 +579,7 @@ impl Store {
             let receipt = Receipt { registry, account_id, revocation, revocation_completed: false, remote_wipes: BTreeMap::new(), local_wipes: BTreeMap::new(), login_stops: BTreeMap::new(), browser_revocations: BTreeMap::new(), browser_share_id: None, ..Receipt::default() };
             sql::query("INSERT INTO provider_account_operations (owner_user_id,operation_id,request_hash,result) VALUES ($1,$2,$3,$4)")
                 .bind(owner).bind(operation).bind(&hash).bind(serde_json::to_string(&receipt)?).execute(&mut *tx).await?;
+            $capture(&mut tx, owner, operation, &receipt).await?;
             sql::commit(tx).await?;
             MutationResult::Applied(receipt)
         }}; }
@@ -580,14 +589,16 @@ impl Store {
                 "UPDATE provider_login_operations SET value=jsonb_set(value::jsonb, '{cancel_requested}', 'true'::jsonb)::text WHERE owner_user_id=$1 AND value::jsonb #>> '{input,account_id}'=$2",
                 "UPDATE provider_account_grants SET value=jsonb_set(value::jsonb, '{phase}', '{\"state\":\"cancelled\"}'::jsonb)::text WHERE owner_user_id=$1 AND value::jsonb ->> 'account_id'=$2 AND value::jsonb #>> '{phase,state}'='prepared'",
                 "value::jsonb #>> '{input,account_id}'",
-                "value::jsonb ->> 'account_id'"
+                "value::jsonb ->> 'account_id'",
+                revocation::agent_stops::capture_retired_pg
             ),
             StorageBackend::Sqlite(db) => write!(
                 db,
                 "UPDATE provider_login_operations SET value=json_set(value, '$.cancel_requested', json('true')) WHERE owner_user_id=$1 AND json_extract(value, '$.input.account_id')=$2",
                 "UPDATE provider_account_grants SET value=json_set(value, '$.phase', json('{\"state\":\"cancelled\"}')) WHERE owner_user_id=$1 AND json_extract(value, '$.account_id')=$2 AND json_extract(value, '$.phase.state')='prepared'",
                 "json_extract(value, '$.input.account_id')",
-                "json_extract(value, '$.account_id')"
+                "json_extract(value, '$.account_id')",
+                revocation::agent_stops::capture_retired_sqlite
             ),
         })
     }
@@ -1202,6 +1213,7 @@ mod tests {
         let owner = "revocation-owner";
         evidence.tree_exit = Some(crate::provider_account::WorkerExitObservation {
             request: crate::provider_account::WorkerExitRequest {
+                agent_no: None,
                 stop_command_id: None,
                 account_id: evidence.account_id.clone(),
                 session_id: evidence.session_id.clone(),

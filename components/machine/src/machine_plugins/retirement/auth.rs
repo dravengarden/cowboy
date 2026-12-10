@@ -127,9 +127,17 @@ impl MachinePluginStore {
             scan.errors.is_empty(),
             "named worker generation pins are unreadable"
         );
-        for exit in scan.exits.into_iter().filter(|exit| !exit.tree_exited) {
+        for exit in scan.exits {
+            let key = exit.key();
+            if self.current_agent_key(&exit.session)? != key {
+                keep.extend(self.retained_agent_auth_pins(&key)?);
+                continue;
+            }
+            if exit.tree_exited {
+                continue;
+            }
             let (account, binding, donor) = self
-                .durable_active_worker_binding(&exit.session)?
+                .durable_active_worker_binding(&key)?
                 .context("active worker binding disappeared")?;
             let (bound_provider, generation) =
                 binding.context("active worker has no generation binding")?;
@@ -530,6 +538,79 @@ mod tests {
         assert_eq!(
             read_link_name(&provider.join("runtime/current")).as_deref(),
             Some("1")
+        );
+    }
+
+    #[tokio::test]
+    async fn retire_auth_named_keeps_retired_agent_journal_pins() {
+        use crate::machine_protocol::session_agents::{
+            AdvanceReceipt, AgentRef, ExitProof, Journal,
+        };
+        use crate::provider_account::SessionAgentKey;
+        let root = tempfile::tempdir().unwrap();
+        let store = MachinePluginStore::new(root.path(), Platform::Linux, "x86_64".into()).unwrap();
+        let selected = account();
+        let scoped = store.for_account(&selected).unwrap();
+        let source: cowboy_provider_sdk::StandardProviderSource =
+            serde_json::from_str(include_str!("../../../../../plugins/grok/provider.json"))
+                .unwrap();
+        let package = cowboy_provider_sdk::build_package(source.compile().unwrap()).unwrap();
+        let bundle = PortableCredentialBundle {
+            portable_schema: package.manifest.authentication.portable_schema.clone(),
+            method_id: "xai-account".into(),
+            values: BTreeMap::from([(
+                "auth_json".into(),
+                base64::engine::general_purpose::STANDARD
+                    .encode(br#"{"account":{"key":"fixture"}}"#),
+            )]),
+        };
+        for generation in 1..=6 {
+            scoped
+                .materialize_bundle(&package, generation, &bundle)
+                .unwrap();
+        }
+        let launch: crate::runtime_wire::StartSession = serde_json::from_value(serde_json::json!({
+            "session_id":"retired", "provider":"grok", "provider_account_id":selected,
+            "provider_version":"fixture", "provider_generation_digest":"fixture", "provider_auth_generation":3,
+            "cwd":"/fixture", "generation":"worker"
+        })).unwrap();
+        let receipt = store.begin_bound_account_worker(&launch).unwrap();
+        let key = SessionAgentKey::new("retired", 1);
+        store
+            .record_account_worker_exit(&key, &selected, receipt)
+            .unwrap();
+        let to = AgentRef {
+            agent_no: 2,
+            provider: "codex".into(),
+            provider_account_id: ProviderAccountId::default(),
+        };
+        let mut journal = Journal::empty("retired".into());
+        journal.current = Some(to.clone());
+        journal.last = Some(AdvanceReceipt {
+            operation_id: "op".into(),
+            from: AgentRef {
+                agent_no: 1,
+                provider: "grok".into(),
+                provider_account_id: selected.clone(),
+            },
+            to,
+            from_exit: ExitProof {
+                tree_exited: true,
+                stops_settled: true,
+                admission_released: true,
+            },
+        });
+        store.persist_session_agent_journal(&key, &journal).unwrap();
+        let outcome = store
+            .retire_named_auth_generations_after(request(selected, BTreeSet::new()), Duration::ZERO)
+            .await
+            .unwrap();
+        assert!(outcome.retained.contains(&3));
+        assert!(
+            scoped
+                .auth_provider_root("grok")
+                .join("runtime/generations/3")
+                .is_dir()
         );
     }
 

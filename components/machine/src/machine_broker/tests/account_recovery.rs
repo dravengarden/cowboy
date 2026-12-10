@@ -71,7 +71,7 @@ async fn dormant_named_ensure_reconciles_boot_exit_before_release_carry() {
         let id = &incoming.session_id;
         let store = &broker.args.provider_store;
         let current_boot = store
-            .account_worker_exit(id)
+            .account_worker_exit_current(id)
             .unwrap()
             .unwrap()
             .boot
@@ -93,17 +93,20 @@ async fn dormant_named_ensure_reconciles_boot_exit_before_release_carry() {
                 .unwrap();
         }
         store.set_worker_exit_boot_for_test(id, uuid::Uuid::new_v4());
-        let before = store.account_worker_exit(id).unwrap().unwrap();
+        let before = store.account_worker_exit_current(id).unwrap().unwrap();
 
         // Adopt-only already permits the carry for a following reset, and
         // has no reason to reconcile the exit before staging that declaration.
         let mut adopt = incoming.clone();
         adopt.adopt_only = true;
         assert!(ensure_binding_admitted(broker, &adopt).await);
-        assert_eq!(store.account_worker_exit(id).unwrap().unwrap(), before);
+        assert_eq!(
+            store.account_worker_exit_current(id).unwrap().unwrap(),
+            before
+        );
 
         assert!(ensure_binding_admitted(broker, incoming).await);
-        let after = store.account_worker_exit(id).unwrap().unwrap();
+        let after = store.account_worker_exit_current(id).unwrap().unwrap();
         assert!(after.tree_exited);
         assert_eq!(after.rebooted_into, Some(current_boot));
         assert_eq!(after.launch, fixture.launch);
@@ -125,7 +128,7 @@ async fn dormant_named_ensure_refuses_unconfirmed_exit_on_release_carry() {
         let store = &broker.args.provider_store;
         // Same boot, and the launcher is still alive. In systemd mode a
         // missing captured unit is therefore not proof of a refused launch.
-        let before = store.account_worker_exit(id).unwrap().unwrap();
+        let before = store.account_worker_exit_current(id).unwrap().unwrap();
         assert!(!before.launcher.as_ref().unwrap().exited().unwrap());
         let (tx, mut rx) = mpsc::unbounded_channel();
         broker.install_controller(tx);
@@ -136,7 +139,10 @@ async fn dormant_named_ensure_refuses_unconfirmed_exit_on_release_carry() {
             Ok(Frame::CommandAck { accepted: false, reason: Some(reason), .. })
                 if reason == "session subscription cannot change through worker adoption"
         ));
-        assert_eq!(store.account_worker_exit(id).unwrap().unwrap(), before);
+        assert_eq!(
+            store.account_worker_exit_current(id).unwrap().unwrap(),
+            before
+        );
         assert!(broker.sessions.lock().is_empty());
         assert!(broker.launching.lock().is_empty());
     }
@@ -204,7 +210,7 @@ async fn assert_release_after_systemd_collection(captured: bool) {
         .await
         .unwrap();
     }
-    let before = store.account_worker_exit(id).unwrap().unwrap();
+    let before = store.account_worker_exit_current(id).unwrap().unwrap();
     assert_eq!(before.systemd.is_some(), captured);
     assert!(!before.tree_exited);
     assert!(
@@ -215,7 +221,10 @@ async fn assert_release_after_systemd_collection(captured: bool) {
         .await
         .expect("normal Ensure must not wait for a live unit's exit")
     );
-    assert_eq!(store.account_worker_exit(id).unwrap().unwrap(), before);
+    assert_eq!(
+        store.account_worker_exit_current(id).unwrap().unwrap(),
+        before
+    );
     assert!(
         child.try_wait().unwrap().is_none(),
         "Ensure must not stop the worker"
@@ -242,9 +251,12 @@ async fn assert_release_after_systemd_collection(captured: bool) {
     })
     .await
     .unwrap();
-    assert_eq!(store.account_worker_exit(id).unwrap().unwrap(), before);
+    assert_eq!(
+        store.account_worker_exit_current(id).unwrap().unwrap(),
+        before
+    );
     assert!(ensure_binding_admitted(broker, incoming).await);
-    let after = store.account_worker_exit(id).unwrap().unwrap();
+    let after = store.account_worker_exit_current(id).unwrap().unwrap();
     assert!(after.tree_exited);
     assert_eq!(after.launch, before.launch);
     assert_eq!(after.binding, before.binding);
@@ -262,10 +274,13 @@ async fn dormant_named_ensure_skips_exit_reconciliation_with_worker_ownership() 
     let id = &incoming.session_id;
     let store = &broker.args.provider_store;
     store.set_worker_exit_boot_for_test(id, uuid::Uuid::new_v4());
-    let before = store.account_worker_exit(id).unwrap().unwrap();
+    let before = store.account_worker_exit_current(id).unwrap().unwrap();
     broker.launching.lock().insert(id.clone());
     assert!(!ensure_binding_admitted(broker, incoming).await);
-    assert_eq!(store.account_worker_exit(id).unwrap().unwrap(), before);
+    assert_eq!(
+        store.account_worker_exit_current(id).unwrap().unwrap(),
+        before
+    );
     broker.launching.lock().remove(id);
 
     let (tx, _rx) = mpsc::unbounded_channel();
@@ -281,7 +296,10 @@ async fn dormant_named_ensure_skips_exit_reconciliation_with_worker_ownership() 
         })
         .unwrap();
     assert!(!ensure_binding_admitted(broker, incoming).await);
-    assert_eq!(store.account_worker_exit(id).unwrap().unwrap(), before);
+    assert_eq!(
+        store.account_worker_exit_current(id).unwrap().unwrap(),
+        before
+    );
 }
 
 struct Fixture {
@@ -383,7 +401,11 @@ async fn named_direct_stop_preserves_graceful_worker_exit() {
         owner
             .args
             .provider_store
-            .record_account_worker_exit(&launch.session_id, &launch.provider_account_id, launch_id)
+            .record_account_worker_exit_current(
+                &launch.session_id,
+                &launch.provider_account_id,
+                launch_id,
+            )
             .unwrap();
         owner.direct_worker_pids.lock().remove(&launch.session_id);
     });
@@ -461,7 +483,7 @@ async fn named_direct_stop_recovers_without_a_session_or_pid_map() {
             broker
                 .args
                 .provider_store
-                .account_worker_exit("sess-1")
+                .account_worker_exit_current("sess-1")
                 .unwrap()
                 .unwrap()
                 .tree_exited

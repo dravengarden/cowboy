@@ -514,6 +514,8 @@ async fn fork_session(
         .then(|| state.hub.last_answer_id(&id))
         .flatten();
     let record = ForkRecord {
+        source_agent_no: (fresh_info.meta.active_agent_no != 1)
+            .then_some(fresh_info.meta.active_agent_no),
         source_session_id: id.clone(),
         source_agent_session_id: source_thread,
         message_id: request.message_id.clone(),
@@ -1831,6 +1833,7 @@ mod tests {
             hub.stage_fork(
                 id,
                 &ForkRecord {
+                    source_agent_no: None,
                     source_session_id: source.to_owned(),
                     source_agent_session_id: "thread".to_owned(),
                     message_id: Some(message.to_owned()),

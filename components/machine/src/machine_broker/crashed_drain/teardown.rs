@@ -487,7 +487,7 @@ impl Broker {
         // by a replacement worker, including workers that already exited before
         // Welcome was collected (R18-M1).
         if controller_capable {
-            for (session_id, (ep, confirmed_receipt, at)) in &state.recently_drained {
+            for (session_id, (ep, confirmed_receipt, at, agent_no)) in &state.recently_drained {
                 if !*confirmed_receipt
                     || workers.contains_key(session_id)
                     || !matches!(
@@ -499,6 +499,7 @@ impl Broker {
                     continue;
                 }
                 let _ = tx.send(Frame::CrashedWorkerDrained {
+                    agent_no: *agent_no,
                     session_id: session_id.clone(),
                     worker_epoch: ep.clone(),
                 });
@@ -538,7 +539,7 @@ impl Broker {
                     None | Some(WorkerState::Crashed)
                 )
                 && state.recently_drained.get(session_id).is_some_and(
-                    |(_, confirmed_receipt, at)| {
+                    |(_, confirmed_receipt, at, _)| {
                         *confirmed_receipt
                             && now.saturating_duration_since(*at) < RECENTLY_DRAINED_TTL
                     },
@@ -562,6 +563,7 @@ impl Broker {
                 .get(&session.generation)
                 .map(|path| path.display().to_string());
             let mut dormant = WorkerSnapshot {
+                agent_no: session.agent_no,
                 session_id: session_id.clone(),
                 worker_epoch: format!("broker-{session_id}"),
                 generation: session.generation.clone(),
@@ -1107,7 +1109,7 @@ impl Broker {
         let session = session_id.to_owned();
         tokio::task::spawn_blocking(move || {
             store
-                .account_worker_exit(&session)
+                .account_worker_exit_current(&session)
                 .map(|opt| opt.map(|receipt| receipt.launch))
                 .map_err(|error| error.to_string())
         })
@@ -1136,7 +1138,7 @@ impl Broker {
         let session = session_id.to_owned();
         tokio::task::spawn_blocking(move || {
             let _ = store.reconcile_account_worker_boot(&session);
-            match store.account_worker_exit(&session) {
+            match store.account_worker_exit_current(&session) {
                 Ok(Some(receipt)) => receipt.tree_exited,
                 Ok(None) => true,
                 Err(_) => false,
@@ -1174,9 +1176,9 @@ impl Broker {
         let session = session_id.to_owned();
         let confirmed = tokio::task::spawn_blocking(move || match expected_launch {
             RetiredLaunch::Verified(expected) => {
-                store.confirm_session_account_units_gone_for_launch(&session, expected)
+                store.confirm_session_account_units_gone_for_launch(&store.current_agent_key(&session)?, expected)
             }
-            RetiredLaunch::VerifiedNone => match store.account_worker_exit(&session)? {
+            RetiredLaunch::VerifiedNone => match store.account_worker_exit_current(&session)? {
                 None => Ok(()),
                 Some(_) => {
                     // A named launch now owns this session; do not stop its sandbox.
@@ -1274,6 +1276,7 @@ impl Broker {
                         .unwrap_or(u64::MAX)
                     });
             WorkerSnapshot {
+                agent_no: session.agent_no,
                 session_id: session_id.to_owned(),
                 worker_epoch: format!("broker-{session_id}"),
                 generation: session.generation.clone(),
@@ -1315,6 +1318,17 @@ impl Broker {
     /// `recently_drained`; callers MUST have already recorded the receipt
     /// atomically under the same lock block that cleared the drain fence (R24-M6).
     pub(super) fn emit_crashed_worker_drained_frame(&self, session_id: &str, worker_epoch: &str) {
+        let Some(agent_no) = self
+            .crashed_drains
+            .inner
+            .lock()
+            .recently_drained
+            .get(session_id)
+            .filter(|(epoch, _, _, _)| epoch == worker_epoch)
+            .map(|(_, _, _, agent)| *agent)
+        else {
+            return;
+        };
         let controller_outcome = {
             let guard = self.controller.lock();
             guard.as_ref().map(|controller| {
@@ -1328,6 +1342,7 @@ impl Broker {
         match controller_outcome {
             Some((true, tx)) => {
                 let _ = tx.send(Frame::CrashedWorkerDrained {
+                    agent_no,
                     session_id: session_id.to_owned(),
                     worker_epoch: worker_epoch.to_owned(),
                 });
@@ -1350,7 +1365,7 @@ impl Broker {
         welcome: &[WorkerSnapshot],
         lease: u64,
     ) {
-        let replays: Vec<(String, String)> = {
+        let replays: Vec<(String, String, Option<u32>)> = {
             let workers = self.workers.lock();
             let state = self.crashed_drains.inner.lock();
             welcome
@@ -1361,8 +1376,12 @@ impl Broker {
                     state
                         .recently_drained
                         .get(&snap.session_id)
-                        .filter(|(epoch, confirmed, _)| *confirmed && epoch == &snap.worker_epoch)
-                        .map(|(epoch, _, _)| (snap.session_id.clone(), epoch.clone()))
+                        .filter(|(epoch, confirmed, _, _)| {
+                            *confirmed && epoch == &snap.worker_epoch
+                        })
+                        .map(|(epoch, _, _, agent)| {
+                            (snap.session_id.clone(), epoch.clone(), *agent)
+                        })
                 })
                 .collect()
         };
@@ -1381,8 +1400,9 @@ impl Broker {
             })
         };
         if let Some(tx) = tx {
-            for (session_id, worker_epoch) in replays {
+            for (session_id, worker_epoch, agent_no) in replays {
                 let _ = tx.send(Frame::CrashedWorkerDrained {
+                    agent_no,
                     session_id,
                     worker_epoch,
                 });
@@ -1414,19 +1434,24 @@ pub(super) fn record_recently_drained_locked(
     let now = Instant::now();
     state
         .recently_drained
-        .retain(|_, (_, _, at)| now.saturating_duration_since(*at) < RECENTLY_DRAINED_TTL);
+        .retain(|_, (_, _, at, _)| now.saturating_duration_since(*at) < RECENTLY_DRAINED_TTL);
     if state.recently_drained.len() >= MAX_RECENTLY_DRAINED
         && let Some(oldest) = state
             .recently_drained
             .iter()
-            .min_by_key(|(_, (_, _, at))| *at)
+            .min_by_key(|(_, (_, _, at, _))| *at)
             .map(|(k, _)| k.clone())
     {
         state.recently_drained.remove(&oldest);
     }
+    let agent_no = state
+        .epoch_agents
+        .get(session_id)
+        .filter(|(epoch, _)| epoch == worker_epoch)
+        .and_then(|(_, agent)| *agent);
     state.recently_drained.insert(
         session_id.to_owned(),
-        (worker_epoch.to_owned(), confirmed_receipt, now),
+        (worker_epoch.to_owned(), confirmed_receipt, now, agent_no),
     );
 }
 

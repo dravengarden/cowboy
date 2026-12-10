@@ -430,9 +430,10 @@ async fn stop_contract(
     );
     evidence.tree_exit = Some(crate::provider_account::WorkerExitObservation {
         request: crate::provider_account::WorkerExitRequest {
+            agent_no: None,
             stop_command_id: Some(crate::provider_account::account_stop_command_id(
                 "migration:move",
-                &evidence.session_id,
+                &crate::session_agent_key::SessionAgentKey::new(&evidence.session_id, 1),
                 &evidence.account_id,
             )),
             account_id: evidence.account_id.clone(),

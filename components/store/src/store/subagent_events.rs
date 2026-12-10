@@ -118,11 +118,11 @@ macro_rules! implementation {
                     let mut payload = row.payload.clone();
                     super::strip_nul(&mut payload);
                     sql::query(
-                        "INSERT INTO subagent_events(session_id, child_id, seq, ts_ms, worker_epoch, runtime_seq, payload) \
-                         SELECT $1, $2, $3, $4, $5, $6, $7 WHERE EXISTS(SELECT 1 FROM sessions WHERE id = $1) \
+                        "INSERT INTO subagent_events(session_id, child_id, seq, ts_ms, worker_epoch, runtime_seq, payload, agent_no) \
+                         SELECT $1, $2, $3, $4, $5, $6, $7, COALESCE((SELECT agent_no FROM session_agents WHERE session_id=$1 AND state='active'),1) WHERE EXISTS(SELECT 1 FROM sessions WHERE id = $1) \
                          ON CONFLICT(session_id, child_id, seq) DO UPDATE SET ts_ms = EXCLUDED.ts_ms, \
                          worker_epoch = EXCLUDED.worker_epoch, runtime_seq = EXCLUDED.runtime_seq, \
-                         payload = EXCLUDED.payload",
+                         payload = EXCLUDED.payload WHERE subagent_events.agent_no=EXCLUDED.agent_no",
                     )
                     .bind(&row.session_id)
                     .bind(&row.child_id)

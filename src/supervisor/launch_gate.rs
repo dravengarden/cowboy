@@ -34,6 +34,9 @@ impl Supervisor {
 /// A trashed session never launches, resumes or replaces a worker: every
 /// wake path (open, send, queue drain, schedule, wakeup, reload) passes here.
 pub(super) fn refuse_trashed(hub: &crate::core::Hub, session_id: &str) -> Result<(), String> {
+    if hub.agent_advance_reserved(session_id) {
+        return Err("session agent advance is pending".into());
+    }
     if hub.session_is_trashed(session_id) {
         return Err(crate::core::TRASHED_SESSION_REFUSAL.to_owned());
     }

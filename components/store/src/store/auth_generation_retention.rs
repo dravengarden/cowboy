@@ -24,7 +24,10 @@ impl Store {
     /// Both engines execute exactly the same query.
     pub async fn session_auth_generations(&self) -> Result<Vec<SessionAuthGeneration>> {
         let sql = "SELECT DISTINCT machine_id, provider, provider_account_id, provider_auth_generation \
-                   FROM sessions WHERE provider_auth_generation IS NOT NULL";
+                   FROM sessions WHERE provider_auth_generation IS NOT NULL \
+                   UNION SELECT s.machine_id, a.provider, a.provider_account_id, a.provider_auth_generation \
+                   FROM session_agents a JOIN sessions s ON s.id=a.session_id \
+                   WHERE a.provider_auth_generation IS NOT NULL";
         let rows: Vec<(String, String, String, i64)> = match &self.backend {
             StorageBackend::Postgres(db) => sql::query_as(sql).fetch_all(&db.pool).await?,
             StorageBackend::Sqlite(db) => sql::query_as(sql).fetch_all(&db.pool).await?,
@@ -297,4 +300,39 @@ mod tests {
         let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated database URL");
         native_auth_generation_retention_contract(&url).await;
     }
+}
+
+#[cfg(test)]
+async fn retired_agents_pin_their_auth_generation_contract(url: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::connect(url, dir.path().join("artifacts"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    let mut meta = crate::store::fixtures::session("retired-pin");
+    meta.provider_auth_generation = Some(7);
+    store.insert_session(&meta).await.unwrap();
+    crate::store::fixtures::advance_agent(&store, &meta.id, 2, "claude-code", "default", None)
+        .await;
+    let pins = store.session_auth_generations().await.unwrap();
+    assert!(pins.iter().any(|(_, p, _, g)| p == "codex" && *g == 7));
+    assert!(
+        pins.iter()
+            .any(|(_, p, _, g)| p == "claude-code" && *g == 2)
+    );
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn retired_agents_pin_their_auth_generation() {
+    retired_agents_pin_their_auth_generation_contract("sqlite::memory:").await;
+}
+#[cfg(test)]
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
+async fn postgres_retired_agents_pin_their_auth_generation() {
+    retired_agents_pin_their_auth_generation_contract(
+        &std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap(),
+    )
+    .await;
 }

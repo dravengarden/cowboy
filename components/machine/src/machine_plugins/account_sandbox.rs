@@ -1181,8 +1181,11 @@ impl MachinePluginStore {
     }
 
     /// Confirm no retired `cga-*` unit remains for `session`.
-    pub fn confirm_session_account_units_gone(&self, session: &str) -> Result<()> {
-        let Some(receipt) = self.account_worker_exit(session)? else {
+    pub fn confirm_session_account_units_gone(
+        &self,
+        key: &crate::provider_account::SessionAgentKey,
+    ) -> Result<()> {
+        let Some(receipt) = self.account_worker_exit(key)? else {
             return Ok(());
         };
         let Some(binding) = &receipt.binding else {
@@ -1196,11 +1199,11 @@ impl MachinePluginStore {
     /// validation and legacy `cga-*` check.
     pub fn confirm_session_account_units_gone_for_launch(
         &self,
-        session: &str,
+        key: &crate::provider_account::SessionAgentKey,
         expected_launch: uuid::Uuid,
     ) -> Result<()> {
         let _guard = self.auth_candidates.lock();
-        let Some(receipt) = self.account_worker_exit(session)? else {
+        let Some(receipt) = self.account_worker_exit(key)? else {
             return Ok(());
         };
         if receipt.launch != expected_launch {
