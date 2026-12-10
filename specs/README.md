@@ -38,6 +38,7 @@ Phase 3 staged migration; do not add new dated plan/design files under `docs/`.
 - [Document translation](domains/doc-translation.md) — Read before changing block translation, viewport scheduling, deterministic verification or the Controller translation cache.
 - [Durable store and migration policy](domains/durable-store.md) — Read before adding a migration, changing SQLite/PostgreSQL storage, load-time tolerance or a revision-guarded write in the Controller store.
 - [Zion memory integration](domains/memory-integration.md) — Read before changing Zion memory delivery, relay routing, project/executor binding, fail-open budgets or how Provider adapters disable native memory.
+- [Native clients](domains/native-client.md) — Read before changing the thin native product shell, platform bridges, native release evidence or macOS Machine Manager.
 - [Platform configuration](domains/platform-configuration.md) — Read before adding a Service or Device setting, changing config discovery, reload behavior or typed configuration writes.
 - [Plugin releases](domains/plugin-releases.md) — Read before changing Plugin kinds, component pins, signed releases, Catalog selection or Machine installation.
 - [Agent Provider contracts](domains/provider-contracts.md) — Read before changing Provider authoring, native runtime bindings, typed UI, Provider variants or model selection.
@@ -60,6 +61,12 @@ Phase 3 staged migration; do not add new dated plan/design files under `docs/`.
 - [Managed calls and delegation](domains/execution/managed-calls-and-delegation.md) — Read before changing managed call routing, completion notices, background task projection or child session orchestration.
 - [Turns, steering and recovery](domains/execution/turns-steering-and-recovery.md) — Read before changing ACP negotiation, native turn delivery, resume, or split effect settlement.
 - [Worker and Machine lifecycle](domains/execution/worker-and-machine-lifecycle.md) — Read before changing Machine worker admission, Provider release binding, execution placement or process containment.
+
+## specs/domains/observability
+
+- [SQLite and prompt-cache evidence](domains/observability/sqlite-and-cache-metrics.md) — Read before changing SQLite lock observation, Clio histogram interpretation, request-cache rollups or turn-cache attribution.
+- [Telemetry and diagnostic logs](domains/observability/telemetry-and-logs.md) — Read before changing local diagnostic evidence, OTLP ingress and egress, telemetry binding lifecycle or analytical dashboard projections.
+- [Provider usage observations](domains/observability/usage.md) — Read before changing Provider usage observation, collector refresh admission, cached snapshots or usage recovery UI.
 
 ## specs/ui
 

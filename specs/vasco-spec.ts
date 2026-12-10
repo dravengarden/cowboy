@@ -233,7 +233,9 @@ export default defineSpecConfig({
         "apps/native-shell/**",
         "apps/macos-installer/**",
       ],
-      specs: [],
+      specs: [
+        "specs/domains/native-client.md",
+      ],
       requireSpec: false,
     },
     "observability": {
@@ -262,7 +264,11 @@ export default defineSpecConfig({
         "web/src/observability/**",
         "web/src/usage/**",
       ],
-      specs: [],
+      specs: [
+        "specs/domains/observability/sqlite-and-cache-metrics.md",
+        "specs/domains/observability/telemetry-and-logs.md",
+        "specs/domains/observability/usage.md",
+      ],
       requireSpec: false,
     },
     "spec-review": {
