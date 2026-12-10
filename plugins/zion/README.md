@@ -25,8 +25,7 @@ Memory remains optional: absent enrollment, an unavailable backend or an
 invalid descriptor must not prevent a session from running. See
 [session extension Plugins](../../docs/session-extension-plugins.md).
 
-The independently maintained [Zion source](https://github.com/dravengarden/zion) is public (MIT).
-Build the Matrix Plugin from the repository's pinned shell:
+Build from the repository's pinned shell (once the Zion release is registered):
 
 ```sh
 nix develop -c just plugin-build zion
