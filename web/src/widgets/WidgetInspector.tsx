@@ -6,6 +6,8 @@
 import { useContext } from "react";
 import { Box, Typography } from "@mui/material";
 import WidgetsOutlined from "@mui/icons-material/WidgetsOutlined";
+import { UI_SPACE, UI_ICON, uiSize } from "../ui";
+import { tokenVar } from "../ui/themes/variables";
 import { DesktopModal } from "../desktop/DesktopModal";
 import { Sheet } from "../Sheet";
 import { SurfaceContext } from "../surface/SurfaceProfile";
@@ -22,7 +24,7 @@ export default function WidgetInspector({
   const title = handle ? `${document.title} · #${handle}` : document.title;
   const body = (
     <WidgetModeContext.Provider value="inspector">
-      <Box data-widget-inspector="" sx={{ display: "grid", gap: 1.5, minWidth: 0 }}>
+      <Box data-widget-inspector="" sx={{ display: "grid", gap: uiSize(UI_SPACE.sm), minWidth: 0 }}>
         <WidgetRenderer root={document.root} />
       </Box>
     </WidgetModeContext.Provider>
@@ -35,9 +37,9 @@ export default function WidgetInspector({
         onClose={onClose}
         title={title}
         {...(document.summary ? { description: document.summary } : {})}
-        icon={<WidgetsOutlined fontSize="small" sx={{ color: "text.secondary" }} />}
+        icon={<WidgetsOutlined sx={{ fontSize: UI_ICON.sm, color: tokenVar("text.secondary") }} />}
       >
-        <Box sx={{ px: 2.25, py: 2 }}>{body}</Box>
+        <Box sx={{ px: uiSize(UI_SPACE.lg), py: uiSize(UI_SPACE.md) }}>{body}</Box>
       </DesktopModal>
     );
   }

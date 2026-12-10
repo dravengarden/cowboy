@@ -44,6 +44,11 @@ function modEnter(event: KeyboardEvent, key: string): boolean {
   );
 }
 
+export function isWidgetSubmitKey(event: KeyboardEvent): boolean {
+  const key = shortcutKey(event);
+  return key !== null && modEnter(event, key);
+}
+
 function escapeKey(event: KeyboardEvent, key: string): boolean {
   return (
     !event.repeat &&
@@ -152,7 +157,12 @@ export function handleWidgetFormKey(
   if (!target || key === null) return false;
   const pending = goPending.get(root);
   goPending.delete(root);
-  if (modEnter(event, key)) return onSubmit?.() === true ? consume(event) : false;
+  if (modEnter(event, key)) {
+    if (onSubmit?.() === true) return consume(event);
+    // A modified Enter must never turn into a native click on an Allow
+    // or Decline chip (including the browser's button activation default).
+    return target.matches("button, a[href], [role='button'], summary") ? consume(event) : false;
+  }
   if (escapeKey(event, key)) {
     if (isModalTextField(target)) enterModalNormal(target);
     else if (onLeave) onLeave();

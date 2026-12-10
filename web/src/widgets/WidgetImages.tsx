@@ -6,8 +6,9 @@
 // cannot verify, shows the `alt` text instead.
 
 import { lazy, Suspense } from "react";
-import { Box, Typography } from "@mui/material";
+import { Box } from "@mui/material";
 import ImageOutlined from "@mui/icons-material/ImageOutlined";
+import { Text, UI_BORDER, UI_ICON, UI_RADIUS, UI_SPACE, uiSize } from "../ui";
 import { WIDGET_LIMITS, type ImageSource } from "../../../contracts/widget-v1.ts";
 import { moreLabel, previewSlice, useWidgetMode, useWidgetVerified } from "./widgetMode";
 import type { ParsedNode } from "./widgetDocument";
@@ -43,21 +44,20 @@ export function ImagePlaceholder({
       data-widget-image-placeholder=""
       sx={{
         display: "flex",
-        gap: 1,
+        gap: uiSize(UI_SPACE.sm),
         alignItems: "center",
-        border: 1,
-        borderColor: "divider",
-        borderRadius: 1,
-        px: 1.5,
-        py: 1,
+        border: UI_BORDER.subtle,
+        borderRadius: `${UI_RADIUS.control}px`,
+        px: uiSize(UI_SPACE.sm),
+        py: uiSize(UI_SPACE.sm),
         color: "text.secondary",
       }}
     >
-      <ImageOutlined fontSize="small" />
-      <Typography variant="body2" sx={{ overflowWrap: "anywhere" }}>
+      <ImageOutlined sx={{ fontSize: UI_ICON.sm }} />
+      <Text role="body" sx={{ overflowWrap: "anywhere" }}>
         {alt}
         {caption ? ` — ${caption}` : ""}
-      </Typography>
+      </Text>
     </Box>
   );
 }
@@ -77,7 +77,7 @@ function Pictures(props: {
           ? {
               display: "grid",
               gridTemplateColumns: "repeat(auto-fill, minmax(min(200px, 100%), 1fr))",
-              gap: 1,
+              gap: uiSize(UI_SPACE.sm),
             }
           : { minWidth: 0 }
       }
@@ -112,9 +112,9 @@ export function GalleryNode({ node }: { node: Of<"gallery"> }): React.JSX.Elemen
     <Box sx={{ minWidth: 0 }}>
       <Pictures pictures={shown} height={HEIGHT.sm} fit="cover" grid />
       {hidden > 0 ? (
-        <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 0.5 }}>
+        <Text role="caption" tone="muted" as="div" sx={{ mt: uiSize(UI_SPACE.xs) }}>
           {moreLabel(hidden, "image")}
-        </Typography>
+        </Text>
       ) : null}
     </Box>
   );

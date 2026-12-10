@@ -5,9 +5,29 @@
 // `open` act locally. Inline fences have no interaction context, so their
 // decision inputs stay inert.
 
-import { cssTint, tokenVar } from "../ui/themes/variables";
+import { tokenVar } from "../ui/themes/variables";
+import { SurfaceContext } from "../surface/SurfaceProfile";
+import { isMac } from "../platform";
+import { handleOptionListKey, isWidgetSubmitKey } from "../desktop/commands/widgetFormKeys";
+import {
+  KeyScope,
+  OptionList,
+  StatusGlyph,
+  Text,
+  WidgetChip,
+  UI_BORDER,
+  UI_FONT_FAMILY,
+  UI_ICON,
+  UI_RADIUS,
+  UI_SPACE,
+  UI_TOUCH_TARGET,
+  UI_TYPE,
+  UI_WEIGHT,
+  uiSize,
+  type WidgetChipVariant,
+} from "../ui";
 import { lazy, Suspense, useContext, useState, type ReactNode } from "react";
-import { Box, Button, Checkbox, FormControlLabel, Link, Radio, Typography } from "@mui/material";
+import { Box, Button, Link } from "@mui/material";
 import CheckRounded from "@mui/icons-material/CheckRounded";
 import InsertDriveFileOutlined from "@mui/icons-material/InsertDriveFileOutlined";
 import { WIDGET_LIMITS } from "../../../contracts/widget-v1.ts";
@@ -61,7 +81,7 @@ function RefText({
       type="button"
       underline="hover"
       onClick={open}
-      sx={{ textAlign: "left", font: "inherit" }}
+      sx={{ textAlign: "left", font: "inherit", color: tokenVar("text.link") }}
     >
       {children}
     </Link>
@@ -74,11 +94,11 @@ function RefText({
  * optional local navigation context as the open button. */
 export function LinkNode({ node, onOpenRef }: { node: Of<"link">; onOpenRef?: OnOpenRef }) {
   return (
-    <Typography variant="body2">
+    <Text role="body" as="div" sx={{ color: tokenVar("text.link") }}>
       <RefText to={node.to} {...(onOpenRef ? { onOpenRef } : {})}>
         {node.label}
       </RefText>
-    </Typography>
+    </Text>
   );
 }
 
@@ -94,20 +114,20 @@ export function FileNode({ node, onOpenRef }: { node: Of<"file">; onOpenRef?: On
         component="span"
         sx={{
           display: "inline-flex",
-          gap: 0.5,
+          gap: uiSize(UI_SPACE.xs),
           alignItems: "center",
-          fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
-          fontSize: "0.85em",
-          border: 1,
-          borderColor: "divider",
-          borderRadius: 1,
-          px: 0.75,
-          py: 0.25,
+          fontFamily: UI_FONT_FAMILY.mono,
+          fontSize: UI_TYPE.md,
+          bgcolor: tokenVar("surface.panel"),
+          border: UI_BORDER.subtle,
+          borderRadius: `${UI_RADIUS.inset}px`,
+          px: uiSize(6),
+          py: uiSize(UI_SPACE.xxs),
           maxWidth: "100%",
           overflowWrap: "anywhere",
         }}
       >
-        <InsertDriveFileOutlined sx={{ fontSize: "1.1em" }} />
+        <InsertDriveFileOutlined sx={{ fontSize: UI_ICON.xs, flexShrink: 0 }} />
         {node.path}
         {node.line ? `:${node.line}` : ""}
         {node.summary ? (
@@ -164,26 +184,38 @@ function useDecision(nodeId: string, agentNote: string | undefined, destructive:
   return { interaction, decided, sent, live, pending, error, start, confirm };
 }
 
-function SentNote({ labels }: { labels: readonly string[] | null }): React.JSX.Element {
+function SentNote({ labels }: { labels: readonly string[] | null }) {
   return (
-    <Typography
-      variant="caption"
-      color="success.main"
+    <Box
       data-widget-sent=""
-      sx={{ display: "inline-flex", gap: 0.5, alignItems: "center" }}
+      sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(UI_SPACE.xs) }}
     >
-      <CheckRounded sx={{ fontSize: "1.1em" }} aria-hidden />
-      {labels && labels.length > 0 ? `Sent: ${labels.join("; ")}` : "Sent"}
-    </Typography>
+      <StatusGlyph status="done" size="xs" tooltip={false} />
+      <Text role="caption" tone="success">
+        {labels && labels.length > 0 ? `Sent: ${labels.join("; ")}` : "Sent"}
+      </Text>
+    </Box>
   );
 }
 
-function ErrorNote({ text }: { text: string | null }): React.JSX.Element | null {
+function ErrorNote({ text }: { text: string | null }) {
   return text ? (
-    <Typography variant="caption" color="error.main" role="alert">
-      {text}
-    </Typography>
+    <Box role="alert">
+      <Text role="caption" tone="error">
+        {text}
+      </Text>
+    </Box>
   ) : null;
+}
+
+function chipVariant(variant: Of<"button">["variant"]): WidgetChipVariant {
+  return variant === "primary"
+    ? "primary"
+    : variant === "text"
+      ? "ghost"
+      : variant === "destructive"
+        ? "danger"
+        : "secondary";
 }
 
 function ButtonInput({
@@ -193,6 +225,7 @@ function ButtonInput({
   node: Of<"button">;
   onOpenRef?: OnOpenRef;
 }): React.JSX.Element {
+  const desktop = useContext(SurfaceContext)?.kind === "desktop";
   const flow = useDecision(node.id, node.confirm, node.variant === "destructive");
   const [copied, setCopied] = useState(false);
   const handler = useOpenRef(onOpenRef);
@@ -214,34 +247,47 @@ function ButtonInput({
       void flow.start([]);
     }
   };
+  const title =
+    enabled || chosen || flow.decided
+      ? undefined
+      : action.kind === "open"
+        ? "Open target unavailable"
+        : "Read-only widget: reply in the composer";
   return (
-    <Box sx={{ display: "grid", gap: 0.5, justifyItems: "start", minWidth: 0 }}>
-      <Button
-        size="small"
-        data-widget-button={node.id}
-        disabled={!enabled || flow.pending}
-        variant={
-          node.variant === "primary" ? "contained" : node.variant === "text" ? "text" : "outlined"
-        }
-        color={node.variant === "destructive" ? "error" : "primary"}
-        startIcon={chosen ? <CheckRounded /> : undefined}
-        title={
-          enabled || chosen || flow.decided
-            ? undefined
-            : action.kind === "open"
-              ? "Open target unavailable"
-              : "Read-only widget: reply in the composer"
-        }
-        onClick={onClick}
-        sx={{
-          textTransform: "none",
-          minHeight: { xs: 44, sm: 32 },
-          maxWidth: "100%",
-          ...(node.variant === "text" ? {} : { px: { xs: 2, sm: 1.5 } }),
-        }}
-      >
-        {copied ? "Copied" : node.label}
-      </Button>
+    <Box sx={{ display: "grid", gap: uiSize(UI_SPACE.xs), justifyItems: "start", minWidth: 0 }}>
+      {desktop ? (
+        <WidgetChip
+          data-widget-button={node.id}
+          variant={chipVariant(node.variant)}
+          disabled={!enabled || flow.pending}
+          busy={flow.pending}
+          title={title}
+          onClick={onClick}
+        >
+          {copied ? "Copied" : node.label}
+        </WidgetChip>
+      ) : (
+        <Button
+          size="small"
+          data-widget-button={node.id}
+          disabled={!enabled || flow.pending}
+          variant={
+            node.variant === "primary" ? "contained" : node.variant === "text" ? "text" : "outlined"
+          }
+          color={node.variant === "destructive" ? "error" : "primary"}
+          startIcon={chosen ? <CheckRounded /> : undefined}
+          title={title}
+          onClick={onClick}
+          sx={{
+            textTransform: "none",
+            minHeight: UI_TOUCH_TARGET.frequent,
+            maxWidth: "100%",
+            ...(node.variant === "text" ? {} : { px: { xs: 2, sm: 1.5 } }),
+          }}
+        >
+          {copied ? "Copied" : node.label}
+        </Button>
+      )}
       {chosen ? <SentNote labels={null} /> : null}
       <ErrorNote text={flow.error} />
       {flow.confirm}
@@ -249,16 +295,14 @@ function ButtonInput({
   );
 }
 
-// One line of choice label; the control box shares it so radio/checkbox stays
-// aligned with the first line at every font scale without negative margins.
-const CHOICE_LINE = "1.375rem";
-
 function ChoiceInput({ node }: { node: Of<"choice"> }): React.JSX.Element {
+  const desktop = useContext(SurfaceContext)?.kind === "desktop";
   const multiple = node.multiple === true;
   const max = multiple ? (node.max_selected ?? WIDGET_LIMITS.maxSelected) : 1;
   const initial =
     node.value === undefined ? [] : Array.isArray(node.value) ? node.value : [node.value];
   const [selected, setSelected] = useState<string[]>(initial.slice(0, max));
+  const [focused, setFocused] = useState(false);
   const flow = useDecision(node.id, node.submit?.confirm, false);
   const decidedLabels = flow.decided?.labels ?? null;
   const shown = decidedLabels
@@ -266,6 +310,7 @@ function ChoiceInput({ node }: { node: Of<"choice"> }): React.JSX.Element {
     : selected;
   const editable = flow.live && !flow.pending;
   const toggle = (value: string): void => {
+    if (!editable) return;
     if (!multiple) return setSelected([value]);
     setSelected((current) =>
       current.includes(value)
@@ -275,116 +320,107 @@ function ChoiceInput({ node }: { node: Of<"choice"> }): React.JSX.Element {
           : current,
     );
   };
+  const submit = () => {
+    if (!editable || selected.length === 0) return false;
+    void flow.start(selected);
+    return true;
+  };
   return (
-    <Box sx={{ display: "grid", gap: 0.75, minWidth: 0 }} data-widget-choice={node.id}>
-      <Typography variant="body2" sx={{ fontWeight: 600, overflowWrap: "anywhere" }}>
-        {node.label}
-      </Typography>
+    <KeyScope focused={focused}>
       <Box
-        role={multiple ? "group" : "radiogroup"}
-        aria-label={node.label}
-        sx={{ display: "grid", gap: 0.75, minWidth: 0 }}
+        data-widget-choice={node.id}
+        onFocus={(event) => setFocused(event.currentTarget.contains(event.target))}
+        onBlur={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false);
+        }}
+        onKeyDown={
+          desktop
+            ? (event) => {
+                if (
+                  event.defaultPrevented ||
+                  !(event.target instanceof Node && event.currentTarget.contains(event.target))
+                )
+                  return;
+                if (isWidgetSubmitKey(event.nativeEvent) && submit()) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                }
+              }
+            : undefined
+        }
+        sx={{ display: "grid", gap: uiSize(UI_SPACE.xs), minWidth: 0, maxWidth: uiSize(760) }}
       >
-        {node.options.map((option) => {
-          const checked = shown.includes(option.value);
-          const disabled = !editable || (multiple && !checked && selected.length >= max);
-          const Control = multiple ? Checkbox : Radio;
-          return (
-            <FormControlLabel
-              key={option.value}
-              data-widget-choice-option=""
-              data-selected={checked ? "true" : undefined}
-              disabled={disabled}
-              sx={(t) => ({
-                display: "flex",
-                alignItems: "flex-start",
-                gap: 1,
-                m: 0,
-                minWidth: 0,
-                px: 1.25,
-                py: 0.875,
-                minHeight: { xs: 44, sm: "auto" },
-                borderRadius: 1.5,
-                border: 1,
-                borderColor: checked ? cssTint(tokenVar("accent.solid"), 0.55) : "divider",
-                bgcolor: checked
-                  ? cssTint(tokenVar("accent.solid"), t.palette.mode === "dark" ? 0.18 : 0.08)
-                  : cssTint(tokenVar("surface.panel"), 0.6),
-                transition: "background-color 120ms ease, border-color 120ms ease",
-                "@media (hover: hover)": {
-                  "&:hover": disabled
-                    ? {}
-                    : { borderColor: cssTint(tokenVar("accent.solid"), 0.4) },
+        <Text role="caption" weight={UI_WEIGHT.strong} sx={{ overflowWrap: "anywhere" }}>
+          {node.label}
+        </Text>
+        <OptionList
+          ariaLabel={node.label}
+          selected={shown}
+          multiple={multiple}
+          disabled={!editable}
+          density={desktop ? "compact" : "touch"}
+          onToggle={toggle}
+          options={node.options.map((option) => ({
+            value: option.value,
+            title: option.label,
+            description: option.detail,
+            disabled: multiple && !shown.includes(option.value) && selected.length >= max,
+            data: { "data-widget-choice-option": "" },
+          }))}
+          onKeyDown={(event) => {
+            if (
+              handleOptionListKey(event.nativeEvent, event.currentTarget, {
+                onPick: (index) => {
+                  const option = node.options[index];
+                  if (option) toggle(option.value);
                 },
-                "& .MuiFormControlLabel-label": { flex: 1, minWidth: 0 },
-                "& .MuiRadio-root, & .MuiCheckbox-root": {
-                  p: 0,
-                  flexShrink: 0,
-                  height: CHOICE_LINE,
-                  "& .MuiSvgIcon-root": { fontSize: "1.25rem" },
-                },
-              })}
-              control={
-                <Control
-                  size="small"
-                  checked={checked}
-                  disabled={disabled}
-                  onChange={(): void => toggle(option.value)}
-                />
-              }
-              label={
-                <Box component="span" sx={{ display: "grid", gap: 0.25, minWidth: 0 }}>
-                  <Typography
-                    variant="body2"
-                    component="span"
-                    sx={{
-                      lineHeight: CHOICE_LINE,
-                      fontWeight: checked ? 600 : 400,
-                      overflowWrap: "anywhere",
-                    }}
-                  >
-                    {option.label}
-                  </Typography>
-                  {option.detail ? (
-                    <Typography
-                      variant="caption"
-                      color="text.secondary"
-                      component="span"
-                      sx={{ lineHeight: 1.4, overflowWrap: "anywhere" }}
-                    >
-                      {option.detail}
-                    </Typography>
-                  ) : null}
-                </Box>
-              }
-            />
-          );
-        })}
+                onSubmit: submit,
+              })
+            ) {
+              event.preventDefault();
+              event.stopPropagation();
+            }
+          }}
+        />
+        {decidedLabels || flow.sent ? (
+          <SentNote labels={decidedLabels} />
+        ) : flow.interaction ? (
+          <Box>
+            {desktop ? (
+              <WidgetChip
+                variant="primary"
+                data-widget-choice-send={node.id}
+                disabled={!editable || selected.length === 0}
+                busy={flow.pending}
+                shortcut={isMac ? "⌘↵" : "Ctrl+↵"}
+                inScope={focused}
+                onClick={submit}
+              >
+                {node.submit?.label ?? "Send"}
+              </WidgetChip>
+            ) : (
+              <Button
+                size="small"
+                variant="contained"
+                data-widget-choice-send={node.id}
+                disabled={!editable || selected.length === 0}
+                onClick={submit}
+                sx={{
+                  textTransform: "none",
+                  minHeight: UI_TOUCH_TARGET.frequent,
+                  px: { xs: 2, sm: 1.5 },
+                  maxWidth: "100%",
+                }}
+              >
+                {node.submit?.label ?? "Send"}
+              </Button>
+            )}
+          </Box>
+        ) : null}
+        <ErrorNote text={flow.error} />
+        {flow.confirm}
       </Box>
-      {decidedLabels || flow.sent ? (
-        <SentNote labels={decidedLabels} />
-      ) : flow.interaction ? (
-        <Box sx={{ pt: 0.25 }}>
-          <Button
-            size="small"
-            variant="contained"
-            data-widget-choice-send={node.id}
-            disabled={!editable || selected.length === 0}
-            onClick={(): void => void flow.start(selected)}
-            sx={{
-              textTransform: "none",
-              minHeight: { xs: 44, sm: 32 },
-              px: { xs: 2, sm: 1.5 },
-              maxWidth: "100%",
-            }}
-          >
-            {node.submit?.label ?? "Send"}
-          </Button>
-        </Box>
-      ) : null}
-      <ErrorNote text={flow.error} />
-      {flow.confirm}
-    </Box>
+    </KeyScope>
   );
 }
 

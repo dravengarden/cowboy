@@ -230,7 +230,7 @@ test("field Escape goes to Normal before leaving; Mod+Enter is opt-in and IME ow
   assertEquals(act(field, "Escape", { isComposing: true }), false);
   assertEquals(
     handleWidgetFormKey(stroke(submit, "Enter", modifiers).event, asElement(root), {}),
-    false,
+    true,
   );
   assertEquals(sent, 1);
 });
