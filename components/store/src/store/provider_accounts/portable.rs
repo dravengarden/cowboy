@@ -8,6 +8,17 @@ use crate::store::{StorageBackend, Store};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
+// Measure the non-SQL action only on the observed backend.
+macro_rules! run_observed_action {
+    (sqlite, $tx:ident, $action:ident) => {{
+        let _timer = sqlite_observe::ActionTimer::start(&mut $tx).await;
+        $action().await
+    }};
+    (pg, $tx:ident, $action:ident) => {
+        $action().await
+    };
+}
+
 /// Lock the owner and load a portable revocation still in progress.
 macro_rules! locked_revocation { ($tx:expr, $owner:expr, $operation:expr) => {{
     let locked = sqlite_observe::query_origin("provider_accounts::portable", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
@@ -236,7 +247,7 @@ impl Store {
             | Use::Existing(_)
             | Use::Observe => {}
         }
-        macro_rules! admit { ($db:expr, $enroll_fn:path, $created_column:literal, $created_expr:literal) => {{
+        macro_rules! admit { ($db:expr, $enroll_fn:path, $created_column:literal, $created_expr:literal, $backend:ident) => {{
             let mut tx = sql::begin(&$db.pool).await?;
             let locked = sqlite_observe::query_origin("provider_accounts::portable", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
                 .bind(owner).execute(&mut *tx)).await?;
@@ -280,7 +291,7 @@ impl Store {
                     ensure!(row.rows_affected() == 1, "portable_session_binding_changed");
                 }
             }
-            let result = action().await?;
+            let result = run_observed_action!($backend, tx, action)?;
             sql::commit(tx).await?;
             result
         }}; }
@@ -289,13 +300,15 @@ impl Store {
                 db,
                 crate::store::experiments::enroll_session_in_tx_pg,
                 "created_at",
-                "COALESCE(to_timestamp($19::bigint::double precision / 1000), now())"
+                "COALESCE(to_timestamp($19::bigint::double precision / 1000), now())",
+                pg
             ),
             StorageBackend::Sqlite(db) => admit!(
                 db,
                 crate::store::experiments::enroll_session_in_tx_sqlite,
                 "created_at_ms",
-                "COALESCE($19, CAST(strftime('%s', 'now') AS INTEGER) * 1000)"
+                "COALESCE($19, CAST(strftime('%s', 'now') AS INTEGER) * 1000)",
+                sqlite
             ),
         }
         Ok(())

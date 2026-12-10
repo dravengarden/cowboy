@@ -177,7 +177,7 @@ macro_rules! queries {
                 // Serialize accepted observations for a session, including
                 // first reports from different incarnations. Otherwise two
                 // concurrent inserts could each miss retiring the other.
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "worker_tasks::observe_worker_tasks").await?;
                 let present: Option<String> = sql::query_scalar(concat!(
                     "SELECT id FROM sessions WHERE id = $1 AND ", $deleted, " IS NULL", $lock
                 )).bind(session).fetch_optional(&mut *tx).await?;

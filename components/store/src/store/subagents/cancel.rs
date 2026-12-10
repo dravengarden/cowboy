@@ -123,7 +123,7 @@ macro_rules! implementation {
             async fn request_subagent_cancel(
                 &self, parent: &str, id: &str, target: &SubagentStopTarget, operation: &str, now: i64,
             ) -> Result<Option<String>> {
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "subagents::request_subagent_cancel").await?;
                 let active: Option<i64> = sql::query_scalar(concat!(
                     "SELECT active_turn_seq FROM subagent_sessions WHERE parent_session_id = $1
                      AND subagent_id = $2 AND state = 'running'", $for_update

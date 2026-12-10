@@ -254,7 +254,21 @@ hold histograms only, attributes `db.query.summary`, `sqlite.fingerprint`,
 Outlier log records, `event = sqlite.lock.outlier`, when hold > 500 ms,
 wait > 1 s or exec > 1 s: kind, holder and waiter fingerprints, summaries and
 origins, `hold_ms`, `wait_ms`, `exec_ms`, `stmt_count`, `sql_exec_ms`,
-`idle_ms`, `last_fingerprint`, error code, connection ids.
+`idle_ms`, `action_ms`, `last_fingerprint`, error code, connection ids.
+`action_ms` attributes the elapsed non-SQL portable-account action (including
+any scheduling while awaiting the action) to the holder. Subtract it from
+`idle_ms` to estimate other idle time; this is not a CPU-time measurement.
+Uninstrumented actions contribute zero; histogram rows are unchanged.
+
+The used connection gauge carries `sqlite.observation.sampled_seconds`,
+`sqlite.observation.observed_seconds` and `sqlite.observation.complete`.
+Complete markers require five drains, a 295–305 s span, 295–305 sampled
+ticks and every tick fully observed. A pool reservation still connecting
+before its hooks are installed is not usable and does not invalidate a tick.
+Disabled live hooks invalidate ticks; install failures are separately counted
+and conservatively invalidate coverage for that pool's lifetime. The
+overview still requires contiguous complete markers across the requested
+window, including its boundaries, and reports dropped evidence separately.
 
 sqlx slow-statement logging is turned off for the observed pool in the same
 release that makes the outlier path live.
