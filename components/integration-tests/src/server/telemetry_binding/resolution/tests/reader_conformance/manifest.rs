@@ -211,28 +211,7 @@ fn resolve_roles(lanes: impl IntoIterator<Item = (Lane, Role, PathBuf)>) -> Resu
                 .is_some_and(|o| o.keys().all(|key| allowed.contains(&key.as_str()))),
             "unknown provenance field"
         );
-        if let Some(reader) = source.get("sessionDeletionJournal") {
-            ensure!(
-                lane == Lane::Machine
-                    && reader.as_object().is_some_and(|fields| {
-                        fields.len() == 2
-                            && fields.get("readerSchema") == Some(&serde_json::json!(1))
-                            && fields.get("writerSchema") == Some(&serde_json::json!(0))
-                    }),
-                "invalid Machine deletion-reader provenance"
-            );
-        }
-        if let Some(reader) = source.get("sessionIncarnations") {
-            ensure!(
-                lane == Lane::Machine
-                    && reader.as_object().is_some_and(|fields| {
-                        fields.len() == 2
-                            && fields.get("readerSchema") == Some(&serde_json::json!(1))
-                            && fields.get("writerSchema") == Some(&serde_json::json!(0))
-                    }),
-                "invalid Machine incarnation-reader provenance"
-            );
-        }
+        validate_session_journals(lane, role, &release, &source)?;
         ensure!(
             if lane == Lane::Machine {
                 source["workerGeneration"].as_str().is_some_and(|value| {
@@ -270,6 +249,49 @@ fn resolve_roles(lanes: impl IntoIterator<Item = (Lane, Role, PathBuf)>) -> Resu
         });
     }
     Ok(artifacts)
+}
+
+// These declarations describe release capabilities, not admission to write
+// the disposable fixtures. Only the dedicated writer-host release can carry
+// schema-one writers in active/rollback roles; cold and supplied readers must
+// remain reader-only. Older releases may lack either declaration.
+fn validate_session_journals(
+    lane: Lane,
+    role: Role,
+    release: &Path,
+    source: &serde_json::Value,
+) -> Result<()> {
+    let writer_host = matches!(role, Role::Active | Role::Rollback)
+        && source["bootstrap"].is_null()
+        && release.file_name().is_some_and(|name| {
+            name.to_string_lossy().get(33..) == Some("cowboy-machine-writer-host-release")
+        });
+    let schema_one_writer = serde_json::json!(1);
+    let reader_only = serde_json::json!(0);
+    let valid = |declaration: &serde_json::Value| {
+        lane == Lane::Machine
+            && declaration.as_object().is_some_and(|fields| {
+                fields.len() == 2
+                    && fields.get("readerSchema") == Some(&schema_one_writer)
+                    && (fields.get("writerSchema") == Some(&reader_only)
+                        || (writer_host && fields.get("writerSchema") == Some(&schema_one_writer)))
+            })
+    };
+    if let Some(deletion) = source.get("sessionDeletionJournal") {
+        ensure!(
+            valid(deletion),
+            "invalid Machine deletion-reader provenance"
+        );
+    }
+    if let Some(incarnation) = source.get("sessionIncarnations") {
+        ensure!(
+            valid(incarnation)
+                && (incarnation["writerSchema"] == reader_only
+                    || source["sessionDeletionJournal"]["writerSchema"] == schema_one_writer),
+            "invalid Machine incarnation-reader provenance"
+        );
+    }
+    Ok(())
 }
 
 fn revision_valid(revision: &str) -> bool {
@@ -360,4 +382,105 @@ fn background_matrix_requires_all_controller_roles_and_no_ambient_settings() {
             .resolve()
             .is_err()
     );
+}
+
+#[cfg(test)]
+mod journal_provenance_tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    const WRITER: &str =
+        "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-cowboy-machine-writer-host-release";
+    const READER: &str = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-cowboy-machine-release";
+    const BOOTSTRAP: &str =
+        "/nix/store/cccccccccccccccccccccccccccccccc-cowboy-machine-bootstrap-release";
+
+    fn journals(writer: u16) -> Value {
+        json!({
+            "sessionDeletionJournal": {"readerSchema": 1, "writerSchema": writer},
+            "sessionIncarnations": {"readerSchema": 1, "writerSchema": writer},
+        })
+    }
+
+    fn validate(role: Role, path: &str, source: &Value) -> Result<()> {
+        validate_session_journals(Lane::Machine, role, Path::new(path), source)
+    }
+
+    #[test]
+    fn active_and_rollback_writer_hosts_can_pair_with_cold_reader() {
+        for role in [Role::Active, Role::Rollback] {
+            validate(role, WRITER, &journals(1)).unwrap();
+            validate(role, READER, &journals(0)).unwrap();
+            // Older writer hosts preceded the incarnation writer.
+            let mut historical = journals(1);
+            historical["sessionIncarnations"]["writerSchema"] = json!(0);
+            validate(role, WRITER, &historical).unwrap();
+            historical
+                .as_object_mut()
+                .unwrap()
+                .remove("sessionIncarnations");
+            validate(role, WRITER, &historical).unwrap();
+        }
+        let mut cold = journals(0);
+        cold["bootstrap"] = json!(true);
+        validate(Role::Cold, BOOTSTRAP, &cold).unwrap();
+    }
+
+    #[test]
+    fn cold_bootstrap_and_supplied_fixture_roles_stay_reader_only() {
+        for role in [Role::Cold, Role::Supplied] {
+            validate(role, READER, &journals(0)).unwrap();
+            assert!(validate(role, WRITER, &journals(1)).is_err());
+            for field in ["sessionDeletionJournal", "sessionIncarnations"] {
+                let mut source = journals(0);
+                source[field]["writerSchema"] = json!(1);
+                assert!(validate(role, WRITER, &source).is_err());
+            }
+        }
+        let mut cold = journals(1);
+        cold["bootstrap"] = json!(true);
+        assert!(validate(Role::Cold, BOOTSTRAP, &cold).is_err());
+        for role in [Role::Active, Role::Rollback] {
+            assert!(validate(role, READER, &journals(1)).is_err());
+            assert!(validate(role, WRITER, &cold).is_err());
+        }
+    }
+
+    #[test]
+    fn unsupported_or_malformed_journal_declarations_fail_closed() {
+        for field in ["sessionDeletionJournal", "sessionIncarnations"] {
+            for (key, value) in [
+                ("writerSchema", json!(2)),
+                ("writerSchema", json!(-1)),
+                ("writerSchema", json!("1")),
+                ("readerSchema", json!(2)),
+                ("extra", json!(true)),
+            ] {
+                let mut source = journals(1);
+                source[field][key] = value;
+                assert!(
+                    validate(Role::Active, WRITER, &source).is_err(),
+                    "{field}/{key}"
+                );
+            }
+            let mut missing = journals(1);
+            missing[field]
+                .as_object_mut()
+                .unwrap()
+                .remove("writerSchema");
+            assert!(validate(Role::Active, WRITER, &missing).is_err());
+        }
+        let mut incarnation_only = journals(1);
+        incarnation_only["sessionDeletionJournal"]["writerSchema"] = json!(0);
+        assert!(validate(Role::Active, WRITER, &incarnation_only).is_err());
+        assert!(
+            validate_session_journals(
+                Lane::Controller,
+                Role::Active,
+                Path::new(WRITER),
+                &journals(0)
+            )
+            .is_err()
+        );
+    }
 }
