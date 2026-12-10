@@ -211,6 +211,13 @@
         ./components/plugin-sdk/Cargo.toml
         ./components/plugin-sdk/src
       ];
+      # Unit tests embed signed historical packages. Keep their whole fixture
+      # directory in the test-capable source slices, not the worker generation
+      # or retained-worker interface inputs; fixture-only changes are not
+      # runtime changes.
+      plugin-sdk-test-files = [
+        ./components/plugin-sdk/testdata
+      ];
       # First-party plugin manifests are discovered by name so adding a
       # Provider does not edit this closure list.
       provider-manifest-files = [
@@ -280,7 +287,7 @@
           ./tests/fixtures/telemetry-recovery-surface.json
           ./tests/fixtures/telemetry-binding-surface.json
           ./tests/fixtures/plugin-lifecycle-history.json
-        ] ++ plugin-contract-files ++ wire-files ++ store-files ++ server-files ++ cli-files ++ machine-files ++ integration-tests-stub-files ++ plugin-host-files);
+        ] ++ plugin-contract-files ++ plugin-sdk-test-files ++ wire-files ++ store-files ++ server-files ++ cli-files ++ machine-files ++ integration-tests-stub-files ++ plugin-host-files);
       };
 
       # Machine has a deliberately tiny source closure and is packaged
@@ -349,7 +356,7 @@
           ./src/workspace_extensions.rs
           ./src/workspace_extensions
           ./src/workspace_roots.rs
-        ] ++ plugin-contract-files ++ wire-files ++ store-stub-files ++ cli-machine-files ++ machine-files ++ server-stub-files ++ integration-tests-stub-files ++ [
+        ] ++ plugin-contract-files ++ plugin-sdk-test-files ++ wire-files ++ store-stub-files ++ cli-machine-files ++ machine-files ++ server-stub-files ++ integration-tests-stub-files ++ [
           (pkgs.lib.fileset.fileFilter (file: file.name == "host.json") ./plugins)
         ]);
       };
@@ -1291,6 +1298,7 @@
         test -e ${cowboy-src}/contracts/code-buffer-destination.fixture.json
         test -e ${cowboy-src}/components/provider-sdk/Cargo.toml
         test -e ${cowboy-src}/components/plugin-sdk/Cargo.toml
+        test -d ${cowboy-src}/components/plugin-sdk/testdata
         test -e ${cowboy-src}/plugins/codex/provider.json
         test -e ${cowboy-src}/plugins/zed/plugin.json
         test -e ${cowboy-src}/plugins/zed/adapter/fixtures/content.json
@@ -1313,6 +1321,7 @@
         test ! -e ${cowboy-src}/components/provider-runtime/lock.json
         test -e ${machine-src}/components/provider-sdk/Cargo.toml
         test -e ${machine-src}/components/plugin-sdk/Cargo.toml
+        test -d ${machine-src}/components/plugin-sdk/testdata
         test -e ${machine-src}/components/wire/Cargo.toml
         test -e ${machine-src}/components/store/build.rs
         test -e ${machine-src}/components/store/src/first_party_sources.rs
@@ -1421,11 +1430,13 @@
         default = cowboy;
         cowboy = cowboy;
         cowboy-machine = cowboy-machine;
-        # The exact filtered source trees the Machine and code-adapter packages
-        # compile. `just release-sources-check` type-checks inside them so a
-        # module declared outside its closure fails the gate, not a release.
+        # The exact filtered source trees used by the release packages.
+        # `just release-sources-check` type-checks inside them, including the
+        # Plugin pack's SDK tests, so a missing module or embedded fixture
+        # fails the gate rather than a release build.
         cowboy-machine-src = pkgs.runCommandLocal "cowboy-machine-src" { } "ln -s ${machine-src} $out";
         cowboy-code-adapter-src = pkgs.runCommandLocal "cowboy-code-adapter-src" { } "ln -s ${code-adapter-src} $out";
+        cowboy-plugin-pack-src = pkgs.runCommandLocal "cowboy-plugin-pack-src" { } "ln -s ${cowboy-src} $out";
         cowboy-deletion-conformance = cowboy-deletion-conformance;
         cowboy-code-adapter = cowboy-code-adapter;
         cowboy-plugin-pack = cowboy-plugin-pack;
