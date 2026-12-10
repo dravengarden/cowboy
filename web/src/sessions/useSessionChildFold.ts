@@ -35,5 +35,9 @@ export function useSessionChildFold(parentOf: ReadonlyMap<string, string>, activ
   }, [expandedParentIds]);
   const toggleExpanded = useCallback((id: string) => setExpanded((ids) => toggle(ids, id)), []);
   const toggleShowAll = useCallback((id: string) => setShowAll((ids) => toggle(ids, id)), []);
-  return { expandedParentIds, showAllParentIds, toggleExpanded, toggleShowAll, detach: setSessionSidebarDetached };
+  const revealChildren = useCallback((id: string) => {
+    setExpanded((ids) => ids.has(id) ? ids : new Set([...ids, id]));
+    setShowAll((ids) => ids.has(id) ? ids : new Set([...ids, id]));
+  }, []);
+  return { expandedParentIds, showAllParentIds, toggleExpanded, toggleShowAll, revealChildren, detach: setSessionSidebarDetached };
 }

@@ -71,11 +71,15 @@ Source: `web/src/transcript/useTranscriptAnchorEffects.ts`.
 
 Running tool cards animate paint properties rather than compositor transforms, opacity or filters that may leave stale WebKit layers in the scroller. Completed cards stay neutral and pending/in-progress indicators show a spinner.
 
-Source: `web/src/toolBreath.ts`.
+Collapsed tool rows preserve bounded ordinary argument text without a short width-independent cut. Adjacent calls of the same identity may share a heading, but every child keeps its own canonical row key, status, actions and inspector access; prose or another tool ends the group.
+
+Source: `web/src/toolBreath.ts`, `web/src/tools/rowSummary.ts`, `web/src/transcript/transcriptToolRun.ts`.
 
 - Verified-by: `test:web/src/toolBreath.test.ts::a running tool card animates only non-compositor paint properties`
 - Verified-by: `test:web/src/toolBreath.test.ts::only a running card animates, completed cards stay neutral, and statuses stay visually distinct`
 - Verified-by: `test:web/src/toolBreath.test.ts::ToolStatusSlot and ToolStatusChip render a loading spinner for both in_progress and pending tools`
+- Verified-by: `test:web/src/tools/rowSummary.test.ts::collapsed arguments preserve all ordinary text; only pathological fields hit the safety cap`
+- Verified-by: `test:web/src/tools/rowSummary.test.ts::grouping preserves keys, interruptions by prose, and individual statuses`
 
 ### req-wb8c08: Drawer motion retains touch and scroll ownership
 

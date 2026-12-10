@@ -1,3 +1,4 @@
+import { deferredReceipt, type DeferredReceipt } from "../deferredReceipt";
 import { type Mutation, replicatedStore, snapshotPatch } from "@cowboy/state-sync";
 import {
   decodeDraft,
@@ -51,6 +52,9 @@ interface OwnerCore {
   readonly subscribers: Set<() => void>;
   readonly deliverable: Map<string, Mutation>;
   readonly fresh: Set<string>;
+  /** Only the compact rename transaction waits for its exact metadata write.
+   * Body/title typing still uses the editor's existing durable-local contract. */
+  readonly renameReceipts: Map<string, DeferredReceipt>;
   snapshot: DraftDocumentSnapshot;
   hydrated: Promise<void> | undefined;
   fetching: Promise<void> | undefined;
@@ -138,6 +142,8 @@ async function settlePurgedOwnerOutbox(core: OwnerCore): Promise<ReadonlySet<str
     for (const mid of ids) {
       core.deliverable.delete(mid);
       core.fresh.delete(mid);
+      core.renameReceipts.get(mid)?.reject(new Error("This draft no longer exists"));
+      core.renameReceipts.delete(mid);
       retired.add(mid);
     }
   }
@@ -217,8 +223,11 @@ async function rebaseOwnerMutation(
         core.fresh.delete(mid);
       }
       core.replica.applyPatch(snapshotPatch(remote?.revision ?? 0, remote, []), { force: true });
+      const receipt = core.renameReceipts.get(mutation.id);
+      core.renameReceipts.delete(mutation.id);
       if (replacement) {
         const operation = crypto.randomUUID();
+        if (receipt) core.renameReceipts.set(operation, receipt);
         if (replacement.change.type === "write") core.fresh.add(operation);
         core.replica.mutate(
           "change",
@@ -231,6 +240,9 @@ async function rebaseOwnerMutation(
           },
           operation,
         );
+      } else if (receipt) {
+        if (remote && !remote.deleted) receipt.resolve();
+        else receipt.reject(new Error("This draft no longer exists"));
       }
     } finally {
       core.settling = false;
@@ -269,6 +281,55 @@ async function foldOwnerWrites(core: OwnerCore, writes: readonly Mutation[]): Pr
   await core.replica.flush();
 }
 
+/** A definite refusal retires only this metadata operation. Never discard
+ * the body's edits, another rename, or an uncertain (network/5xx) write. */
+async function refuseOwnerRename(core: OwnerCore, id: string, message: string, remote?: DraftDocument | null) {
+  await core.replica.confirmDurably([id]);
+  core.deliverable.delete(id);
+  if (remote !== undefined)
+    core.replica.applyPatch(snapshotPatch(remote?.revision ?? 0, remote, []), { force: true });
+  publishOwner(core, restPhase(core));
+  core.renameReceipts.get(id)?.reject(new Error(message));
+  core.renameReceipts.delete(id);
+}
+
+async function handleOwnerConflict(
+  core: OwnerCore,
+  mutation: Mutation,
+  args: DraftMutationArgs,
+  detail: { error?: string; current?: unknown },
+  rebases: { count: number },
+): Promise<"continue" | "break"> {
+  const remote = detail.current ? decodeDraft(detail.current) : null;
+  if (rebases.count < MAX_REBASES) {
+    await rebaseOwnerMutation(core, mutation, remote);
+    rebases.count++;
+    publishOwner(core, { ...restPhase(core), remote: null });
+    return "continue";
+  }
+  if (core.renameReceipts.has(mutation.id)) {
+    await refuseOwnerRename(core, mutation.id, detail.error ?? "The draft changed elsewhere", remote);
+    return "continue";
+  }
+  if (["move", "trash", "restore"].includes(args.change.type)) {
+    await core.replica.confirmDurably([mutation.id]);
+    core.deliverable.delete(mutation.id);
+    core.replica.applyPatch(snapshotPatch(remote?.revision ?? 0, remote, []), { force: true });
+    publishOwner(core, {
+      phase: "error",
+      error: "The draft changed elsewhere. This location change was not applied.",
+      remote,
+    });
+  } else {
+    publishOwner(core, {
+      phase: "conflict",
+      error: detail.error ?? "Draft changed elsewhere",
+      remote,
+    });
+  }
+  return "break";
+}
+
 async function handleFailedDrainResponse(
   core: OwnerCore,
   mutation: Mutation,
@@ -289,6 +350,8 @@ async function handleFailedDrainResponse(
     if ((core.replica.baseValue()?.revision ?? 0) >= pRev) {
       await core.replica.confirmDurably([mutation.id]);
       core.deliverable.delete(mutation.id);
+      core.renameReceipts.get(mutation.id)?.reject(new Error("This draft no longer exists"));
+      core.renameReceipts.delete(mutation.id);
       publishOwner(core, restPhase(core));
       return "continue";
     }
@@ -296,37 +359,17 @@ async function handleFailedDrainResponse(
     void core.host.evictPurged([{ id: core.id, revision: pRev }]);
     return "break";
   }
-  if (response.status === 409 && "current" in detail) {
-    const remote = detail.current ? decodeDraft(detail.current) : null;
-    if (rebases.count < MAX_REBASES) {
-      await rebaseOwnerMutation(core, mutation, remote);
-      rebases.count++;
-      publishOwner(core, { ...restPhase(core), remote: null });
-      return "continue";
-    }
-    if (["move", "trash", "restore"].includes(args.change.type)) {
-      await core.replica.confirmDurably([mutation.id]);
-      core.deliverable.delete(mutation.id);
-      core.replica.applyPatch(snapshotPatch(remote?.revision ?? 0, remote, []), { force: true });
-      publishOwner(core, {
-        phase: "error",
-        error: "The draft changed elsewhere. This location change was not applied.",
-        remote,
-      });
-    } else {
-      publishOwner(core, {
-        phase: "conflict",
-        error: detail.error ?? "Draft changed elsewhere",
-        remote,
-      });
-    }
-    return "break";
-  }
+  if (response.status === 409 && "current" in detail)
+    return handleOwnerConflict(core, mutation, args, detail, rebases);
   const error =
     detail.error ??
     (response.status === 413
       ? "This draft is too large to sync. Remove an attachment."
       : "Draft could not sync");
+  if (response.status < 500 && core.renameReceipts.has(mutation.id)) {
+    await refuseOwnerRename(core, mutation.id, error);
+    return "continue";
+  }
   if (response.status < 500 && args.change.type === "write") {
     core.fresh.add(mutation.id);
     core.held = { id: mutation.id, error };
@@ -410,6 +453,8 @@ async function drainOwnerOutbox(core: OwnerCore): Promise<void> {
       await core.replica.flush();
       core.deliverable.delete(mutation.id);
       publishOwner(core, restPhase(core));
+      core.renameReceipts.get(mutation.id)?.resolve();
+      core.renameReceipts.delete(mutation.id);
       core.host.saveLibraryCache();
     }
   } catch (error) {
@@ -468,6 +513,7 @@ async function changeOwnerDocument(
   change: DraftChange,
   expected?: number,
   base?: DraftContent,
+  operation = crypto.randomUUID(),
 ): Promise<void> {
   await hydrateOwner(core);
   core.host.assertActive();
@@ -490,7 +536,6 @@ async function changeOwnerDocument(
     authored_at_ms: Date.now(),
     ...(ancestor ? { base: ancestor } : {}),
   };
-  const operation = crypto.randomUUID();
   if (change.type === "write") core.fresh.add(operation);
   core.host.bumpMutationEpoch();
   try {
@@ -514,6 +559,7 @@ export function createDraftOwner(id: string, host: DraftOwnerHost) {
     subscribers: new Set<() => void>(),
     deliverable: new Map<string, Mutation>(),
     fresh: new Set<string>(),
+    renameReceipts: new Map(),
     snapshot: { document: null, phase: "loading", error: null, remote: null },
     hydrated: undefined,
     fetching: undefined,
@@ -566,6 +612,18 @@ export function createDraftOwner(id: string, host: DraftOwnerHost) {
     reindex: () => reindexOwner(core),
     change: (change: DraftChange, expected?: number, base?: DraftContent) =>
       changeOwnerDocument(core, change, expected, base),
+    rename: async (title: string): Promise<void> => {
+      await hydrateOwner(core);
+      if (core.snapshot.phase === "conflict") throw new Error("Resolve the draft conflict before renaming");
+      const operation = crypto.randomUUID();
+      const receipt = deferredReceipt();
+      core.renameReceipts.set(operation, receipt);
+      void changeOwnerDocument(core, { type: "rename", title }, undefined, undefined, operation).catch((error) => {
+        core.renameReceipts.delete(operation);
+        receipt.reject(error);
+      });
+      return receipt.promise;
+    },
     whenSynced: (): Promise<void> =>
       new Promise((resolve, reject) => {
         const finish = (error?: Error): void => {
@@ -622,6 +680,8 @@ export function createDraftOwner(id: string, host: DraftOwnerHost) {
     settlePurgedOutbox: () => settlePurgedOwnerOutbox(core),
     dispose: async () => {
       core.sealed = true;
+      for (const receipt of core.renameReceipts.values()) receipt.reject(new Error("Draft owner closed"));
+      core.renameReceipts.clear();
       core.subscribers.clear();
       await core.replica.dispose();
     },

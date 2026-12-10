@@ -1,3 +1,5 @@
+import { requestDraftRename, requestSessionRename } from "../rename/renameTargets";
+import { RenameLabel, renameSlot, renameSlotSx } from "../rename/renameSlots";
 import { DesktopPinnedDocPill } from "../desktop/tiling/DesktopPinnedDocPill";
 import { cssTint, tokenVar } from "../ui/themes/variables";
 import {
@@ -72,7 +74,6 @@ export interface AppTopBarProps {
   desktopVisitKeys: string[];
   sessions: SessionMeta[];
   workspaceItemExists: (key: string) => boolean;
-  setPendingRename: React.Dispatch<React.SetStateAction<SessionMeta | null>>;
   tabOpenedFrom: React.MutableRefObject<string | null>;
   pick: (id: string) => void;
   exploreState: ReturnType<typeof useExploreSessionState>;
@@ -186,10 +187,17 @@ function AppTopBarSessionIdentity(props: AppTopBarProps): React.JSX.Element {
             sx={{ flexShrink: 0 }}
           />
           <Tooltip title={active.title} enterDelay={400}>
-            <Typography variant="subtitle1" noWrap sx={{ minWidth: 0, flex: "0 1 auto" }}>
+            <Typography variant="subtitle1" noWrap
+              {...renameSlot(active.id, "title")}
+              onDoubleClick={(event) => {
+                if (surface === "desktop") requestSessionRename(active, "title", event.currentTarget);
+              }}
+              sx={{ minWidth: 0, flex: "0 1 auto", ...renameSlotSx }}>
+              <RenameLabel>
               {active.title.startsWith(`${active.provider} · `)
                 ? active.title.slice(active.provider.length + 3)
                 : active.title}
+              </RenameLabel>
             </Typography>
           </Tooltip>
         </Stack>
@@ -350,7 +358,6 @@ function AppDesktopTabBar(props: AppTopBarProps): React.JSX.Element {
     workspaceItemExists,
     pick,
     sessions,
-    setPendingRename,
   } = props;
   return (
     <>
@@ -364,7 +371,11 @@ function AppDesktopTabBar(props: AppTopBarProps): React.JSX.Element {
             onOpen={pick}
             onRename={(key): void => {
               const session = sessions.find((candidate) => candidate.id === key);
-              if (session) setPendingRename(session);
+              if (session) requestSessionRename(session, "tab");
+              else {
+                const draft = props.draftLibrary.entries.find((candidate) => `draft:${candidate.id}` === key);
+                if (draft) requestDraftRename(draft, "tab");
+              }
             }}
             sx={{
               ...(sessionsInDrawer && {
@@ -530,8 +541,7 @@ type AppCockpitTopBarProps = Pick<
   | "desktopVisitKeys"
   | "workspaceItemExists"
   | "sessions"
-  | "setPendingRename"
-> & { onOpenSettings: () => void };
+> & { onOpenSettings: () => void; beforeDraftRename: (id: string) => Promise<void> };
 
 function CockpitTopBarAction({
   label,
@@ -651,7 +661,11 @@ export function AppCockpitTopBar(props: AppCockpitTopBarProps) {
               onOpen={pick}
               onRename={(key) => {
                 const target = props.sessions.find((candidate) => candidate.id === key);
-                if (target) props.setPendingRename(target);
+                if (target) requestSessionRename(target, "tab");
+                else {
+                  const draft = stage.drafts.find((candidate) => `draft:${candidate.id}` === key);
+                  if (draft) requestDraftRename(draft, "tab", () => props.beforeDraftRename(draft.id));
+                }
               }}
             />
           </Suspense>

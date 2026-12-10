@@ -1,12 +1,8 @@
 import { ScrollEdges } from "@cowboy/app-shell";
 import { glyphSize } from "./surface/desktopSize";
-import { desktopImeOwnsKey, shortcutKey } from "./desktop/commands/imeShortcut";
-import {
-  consumeInputPickerKey,
-  INPUT_PICKER_CLAIMS,
-  inputPickerMotionDelta,
-  inputPickerMotionKey,
-} from "./desktop/commands/inputPickerNavigation";
+import { shortcutKey } from "./desktop/commands/imeShortcut";
+import { INPUT_PICKER_CLAIMS } from "./desktop/commands/inputPickerNavigation";
+import { handleWorkspaceOptionsKey } from "./desktop/commands/workspacePickerKeys";
 import { useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { SurfaceContext } from "./surface/SurfaceProfile";
 import { CockpitTextField } from "./desktop/modalCockpitViews";
@@ -103,69 +99,6 @@ function optionId(key: string): string {
   return `workspace-picker-option-${encodeURIComponent(key)}`;
 }
 
-function handleWorkspaceOptionsKey(
-  event: React.KeyboardEvent,
-  {
-    move,
-    activate,
-    back,
-    close,
-    focusSearch,
-    fromSearch,
-    halfPage,
-  }: {
-    move: (delta: number) => void;
-    activate: () => void;
-    back: () => void;
-    close: () => void;
-    focusSearch: () => void;
-    fromSearch: boolean;
-    halfPage: () => number;
-  },
-): void {
-  const native = event.nativeEvent;
-  if (desktopImeOwnsKey(native)) {
-    event.stopPropagation();
-    return;
-  }
-  const motion = inputPickerMotionKey(native);
-  if (motion) {
-    consumeInputPickerKey(event);
-    if (motion === "h") {
-      if (!event.repeat) back();
-    } else if (motion === "l") {
-      if (!event.repeat) activate();
-    } else
-      move(
-        inputPickerMotionDelta(
-          motion,
-          motion === "halfDown" || motion === "halfUp" ? halfPage() : 8,
-        ),
-      );
-    return;
-  }
-  const key = shortcutKey(native);
-  if (key === null || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
-  if (key === "ArrowDown" || (!fromSearch && key === "j")) {
-    consumeInputPickerKey(event);
-    move(1);
-  } else if (key === "ArrowUp" || (!fromSearch && key === "k")) {
-    consumeInputPickerKey(event);
-    move(-1);
-  } else if (key === "Enter" || (!fromSearch && (key === "l" || key === "ArrowRight"))) {
-    consumeInputPickerKey(event);
-    if (!event.repeat) activate();
-  } else if (!fromSearch && (key === "h" || key === "ArrowLeft")) {
-    consumeInputPickerKey(event);
-    if (!event.repeat) back();
-  } else if (!fromSearch && key === "/") {
-    consumeInputPickerKey(event);
-    focusSearch();
-  } else if (key === "Escape") {
-    consumeInputPickerKey(event);
-    if (!event.repeat) close();
-  }
-}
 
 function workspaceOptionRow({
   tokens,
@@ -314,6 +247,7 @@ export function WorkspacePicker({
   const tokens = useUiTokens();
   const menuRef = useRef<HTMLUListElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  const go = useRef<number | null>(null);
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const [path, setPath] = useState<string[]>([]);
@@ -369,6 +303,7 @@ export function WorkspacePicker({
       : undefined) ??
     options[0];
   const navigate = (next: string[]): void => {
+    go.current = null;
     setPath(next);
     setActiveKey(null);
     // Stay in the search field for Control navigation in Insert. A pointer
@@ -380,6 +315,7 @@ export function WorkspacePicker({
     }
   };
   const changeSearch = (next: string): void => {
+    go.current = null;
     setSearch(next);
     setActiveKey(null);
   };
@@ -415,6 +351,13 @@ export function WorkspacePicker({
   const onOptionsKeyDown = (event: React.KeyboardEvent, fromSearch: boolean): void =>
     handleWorkspaceOptionsKey(event, {
       fromSearch,
+      go,
+      jump: (end) => {
+        const next = end ? options.at(-1) : options[0];
+        if (!next) return;
+        setActiveKey(next.key);
+        if (!fromSearch) document.getElementById(optionId(next.key))?.focus();
+      },
       move: (delta) => {
         const index = active ? options.indexOf(active) : -1;
         const next = options[Math.max(0, Math.min(options.length - 1, index + delta))];

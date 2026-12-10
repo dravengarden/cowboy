@@ -7,11 +7,12 @@ export const ATTENTION_PATHS = {
   snooze: "AZ",
   more: "AM",
   expand: "AE",
+  form: "AF",
 } as const;
 
 // The Answer group has a shared vocabulary, even when the current request
 // doesn't expose one of these operations.
-const NAVIGATION_LETTERS = new Set(["G", "J", "K", "Z", "M"]);
+const NAVIGATION_LETTERS = new Set(["E", "F", "G", "H", "I", "J", "K", "L", "M", "Z"]);
 
 export interface ApprovalKeyChoice {
   readonly label: string;
@@ -53,8 +54,13 @@ export function approvalChoicePaths(choices: readonly ApprovalKeyChoice[]): (str
 /** Context questions advertise the wire-choice ordinal in their own card.
  * The existing letter aliases remain local to that question; digits never
  * become global Answer or tab shortcuts. */
-export function localApprovalChoiceIndex(paths: readonly (string | null)[], key: string): number {
+export function localApprovalChoiceIndex(
+  paths: readonly (string | null)[],
+  key: string,
+  formFields = false,
+): number {
   if (/^[1-9]$/.test(key)) {
+    if (formFields) return -1;
     const index = Number(key) - 1;
     return index < paths.length ? index : -1;
   }

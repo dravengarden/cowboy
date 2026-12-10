@@ -173,7 +173,7 @@ function handleRailMenuKeyDown(
   event: React.KeyboardEvent<HTMLElement>,
   onClose: (back: boolean) => void,
 ): void {
-  if (event.metaKey || event.ctrlKey || event.altKey) return;
+  if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
   const physical = shortcutKey(event.nativeEvent);
   if (physical === null) return;
   const key = physical.length === 1 ? physical.toLowerCase() : physical;
@@ -379,6 +379,8 @@ function RailGroupMenu({
         } as Record<string, unknown>,
         list: {
           dense: true,
+          // The shared Desktop aliases retain this rail's clamped cursor.
+          disableListWrap: true,
           onKeyDownCapture: (event: React.KeyboardEvent<HTMLElement>) =>
             handleRailMenuKeyDown(event, onClose),
         },

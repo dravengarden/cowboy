@@ -109,3 +109,7 @@ export {
 } from "./fuzzyScore";
 export { parseFuzzyQuery, type FuzzyQuery, type FuzzyTerm } from "./fuzzyQuery";
 export { recordUse, frecencyScore, type FrecencyStore } from "./fuzzyFrecency";
+export { WidgetFrame, WidgetHeader, WidgetEvidence, type WidgetFrameVariant } from "./WidgetFrame";
+export { WidgetChip, type WidgetChipProps, type WidgetChipVariant } from "./WidgetChip";
+export { OptionList, OptionRow, type WidgetOption, type OptionListProps } from "./OptionList";
+export { WidgetField, type WidgetDensity, type WidgetFieldProps } from "./WidgetField";

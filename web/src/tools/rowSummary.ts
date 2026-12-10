@@ -5,16 +5,17 @@ import { mcpHeading, mcpIdentity, mcpPresentationIdentity, type McpIdentity } fr
 import { record } from "./result";
 import { extractRawShellCommand } from "./shellPreview";
 import { unifiedDiff } from "./diff";
+import {
+  boundedRowText as line,
+  compactId,
+  ROW_SCAN_LIMIT as LIMIT,
+  ROW_FIELD_LIMIT,
+  summarizeMatrixCode,
+} from "./matrixCodeSummary";
 
 type Tool = Extract<RenderItem, { kind: "tool" }>;
-const LIMIT = 16_384;
-
-function short(value: string, max = 100): string {
+function short(value: string, max: number): string {
   return value.length > max ? `${value.slice(0, max - 1)}…` : value;
-}
-
-function line(value: string): string {
-  return short(value.slice(0, LIMIT).trim().replace(/\s+/gu, " "));
 }
 
 function scalar(value: unknown): string {
@@ -25,10 +26,13 @@ function scalar(value: unknown): string {
 
 function fields(args: Record<string, unknown>, exclude: string[] = []): string {
   const parts: string[] = [];
+  let inspected = 0;
   for (const key in args) {
-    if (exclude.includes(key) || !Object.hasOwn(args, key)) continue;
+    if (!Object.hasOwn(args, key)) continue;
+    if (++inspected > 32) break;
+    if (exclude.includes(key)) continue;
     const value = scalar(args[key]);
-    if (value) parts.push(`${key}=${value}`);
+    if (value) parts.push(`${line(key)}=${value}`);
     if (parts.length === 3) break;
   }
   return parts.join(" · ");
@@ -42,7 +46,7 @@ function pick(args: Record<string, unknown>, ...keys: string[]): string {
 }
 
 function shortId(value: unknown): string {
-  return typeof value === "string" ? short(value, 12) : "";
+  return typeof value === "string" ? compactId(value) : "";
 }
 
 function operationArgs(name: string, args: Record<string, unknown>): string {
@@ -56,36 +60,39 @@ function operationArgs(name: string, args: Record<string, unknown>): string {
   );
 }
 
-export function mcpArgsSummary(mcp: McpIdentity): string {
+export function mcpArgsSummary(mcp: McpIdentity, compactAction = false): string {
   const args = mcp.arguments;
   const identity = mcpPresentationIdentity(mcp);
+  if (typeof args.help === "string") return `help ${line(args.help)}`.trimEnd();
   if (identity === "matrix:matrix_execute") {
     const input = record(args.arguments) ?? {};
-    const action = typeof args.action === "string" ? args.action : "";
-    if (action === "control.apply") {
-      const name = typeof input.name === "string" ? input.name : "";
-      return [name, operationArgs(name, record(input.input) ?? {})].filter(Boolean).join(" · ");
-    }
-    return (
-      operationArgs(action, input) || fields(args, ["action", "arguments", "operation", "revision"])
-    );
+    const action = typeof args.action === "string" ? line(args.action) : "";
+    const context =
+      action === "control.apply"
+        ? [
+            scalar(input.name),
+            operationArgs(
+              typeof input.name === "string" ? input.name : "",
+              record(input.input) ?? {},
+            ),
+          ]
+            .filter(Boolean)
+            .join(" · ")
+        : operationArgs(action, input) ||
+          fields(args, ["action", "arguments", "operation", "revision"]);
+    // The row heading is the stable tool identity, not the variable action.
+    // Every child must carry its own action when the group hides the heading.
+    // control.apply is a transport wrapper around the named operation.
+    // The narrow row keeps the operation and its identifying arguments first.
+    return compactAction &&
+      action === "control.apply" &&
+      typeof input.name === "string" &&
+      input.name
+      ? context
+      : [action, context].filter(Boolean).join(" ");
   }
-  if (identity === "matrix:matrix_read") {
-    if (typeof args.help === "string") return "";
-    if (typeof args.code === "string") {
-      const lines = args.code
-        .slice(0, LIMIT)
-        .split("\n")
-        .map((s) => s.trim())
-        .filter((s) => s && !s.startsWith("//"));
-      const code =
-        lines.find(
-          (s) => !/^(?:const|let)\s+\w+\s*=\s*(?:await\s+)?(?:matrix|cowboy)\s*;?$/u.test(s),
-        ) ?? lines[0];
-      return line(
-        (code ?? "").replace(/^(?:return\s+|(?:const|let)\s+\w+\s*=\s*)?(?:await\s+)?/u, ""),
-      );
-    }
+  if (identity === "matrix:matrix_read" && typeof args.code === "string") {
+    return summarizeMatrixCode(args.code);
   }
   if (identity.startsWith("zion:memory_"))
     return pick(args, "query", "id", "title") || fields(args, ["help"]);
@@ -213,7 +220,7 @@ function errorLine(evidence: unknown[]): string {
       .split("\n")
       .map((s) => s.trim())
       .find((s) => s && !/^(?:Exit code:|Wall time:|Output:$)/iu.test(s));
-    if (first) return short(first, 300);
+    if (first) return line(first);
   }
   return "";
 }
@@ -255,10 +262,13 @@ function nativeArgs(
     const range =
       typeof start === "number" ? `${start}${typeof end === "number" ? `–${end}` : ""}` : "";
     return {
-      path: path.length > 2_000 ? `…${path.slice(-1_999)}` : path,
+      path: path.length > ROW_FIELD_LIMIT ? `…${path.slice(1 - ROW_FIELD_LIMIT)}` : path,
       args: title === "Read" ? range : diffSummary(evidence, input),
     };
   }
+  const originalTitle = item.title.trim().toLowerCase();
+  const titleOnly =
+    originalTitle === title.toLowerCase() || originalTitle === item.toolName.toLowerCase();
   if (title === "Shell" && typeof input.command_id === "string")
     return { path: "", args: `Continue ${line(input.command_id)}` };
   if (title === "Search")
@@ -266,7 +276,7 @@ function nativeArgs(
       path: "",
       args:
         pick(input, "pattern", "query", "path", "glob") ||
-        line(item.title.replace(/^\w+ search:\s*/iu, "")),
+        (titleOnly ? "" : line(item.title.replace(/^(?:\w+\s+)?search(?:\s*:\s*|\s+|$)/iu, ""))),
     };
   if (title === "Fetch" && typeof input.url === "string") {
     try {
@@ -279,13 +289,67 @@ function nativeArgs(
   const fallback = item.title.toLowerCase().startsWith(`${title.toLowerCase()} `)
     ? item.title.slice(title.length + 1)
     : item.title;
-  return { path: "", args: item.title !== title ? line(fallback) : fields(input) };
+  return { path: "", args: !titleOnly ? line(fallback) : fields(input) };
+}
+
+// RenderItems are immutable across renders (derive structurally shares them).
+// Grouping needs only the descriptor, never a scan of the tool result. Cache
+// the bounded ACP envelope parse so a tail update does not reparse its siblings.
+interface ToolRowPresentation {
+  identity: string;
+  title: string;
+  iconKind: string;
+  mcp: McpIdentity | null;
+}
+const presentationCache = new WeakMap<Tool, ToolRowPresentation>();
+export function toolRowPresentation(item: Tool): ToolRowPresentation {
+  const cached = presentationCache.get(item);
+  if (cached) return cached;
+  const mcp = mcpIdentity(item.toolName, item.rawInput, item.title, LIMIT);
+  const title = mcp ? mcpHeading({ ...mcp, arguments: {} }) : nativeTitle(item);
+  const iconKind = mcp
+    ? "mcp"
+    : title === "Shell"
+      ? "execute"
+      : title === "Read"
+        ? "read"
+        : title === "Search"
+          ? "search"
+          : ["Edit", "Write", "Patch"].includes(title)
+            ? "edit"
+            : item.toolKind;
+  const identity = mcp
+    ? mcpPresentationIdentity(mcp)
+    : `native:${
+        item.toolName.trim().toLowerCase() || (item.toolKind === "other" ? title : item.toolKind)
+      }`;
+  const presentation = { title: line(title), identity, iconKind, mcp };
+  presentationCache.set(item, presentation);
+  return presentation;
+}
+
+/** Only an explicit command timing header is evidence of elapsed execution.
+ * ACP tool calls (including Matrix reads) do not have canonical timestamps.
+ * Never use timings in arbitrary MCP result data as the duration of that call. */
+export function toolWallSeconds(item: Tool): number | undefined {
+  if (
+    toolRowPresentation(item).iconKind !== "execute" ||
+    !["completed", "failed"].includes(item.status)
+  )
+    return undefined;
+  for (const value of resultEvidence(item.content, false)) {
+    if (typeof value !== "string") continue;
+    const match = /^(?:Exit code: *-?\d+\r?\n)?Wall time: *(\d+(?:\.\d+)?) seconds?\b/iu.exec(
+      value.slice(0, 256),
+    );
+    if (match && Number.isFinite(Number(match[1]))) return Number(match[1]);
+  }
+  return undefined;
 }
 
 export function summarizeToolRow(item: Tool) {
-  const mcp = mcpIdentity(item.toolName, item.rawInput, item.title, LIMIT);
+  const { title, mcp, iconKind } = toolRowPresentation(item);
   const input = mcp?.arguments ?? record(item.rawInput) ?? {};
-  const title = mcp ? mcpHeading(mcp) : nativeTitle(item);
   const evidence = resultEvidence(item.content, mcp !== null);
   const shell = !mcp && title === "Shell" ? extractRawShellCommand(item.rawInput) : null;
   const { args, path } = mcp
@@ -293,7 +357,14 @@ export function summarizeToolRow(item: Tool) {
     : nativeArgs(item, title, input, evidence);
   return {
     title,
+    iconKind,
     args,
+    mobileArgs:
+      mcp &&
+      mcpPresentationIdentity(mcp) === "matrix:matrix_execute" &&
+      mcp.arguments.action === "control.apply"
+        ? mcpArgsSummary(mcp, true)
+        : args,
     path,
     mcp,
     input,

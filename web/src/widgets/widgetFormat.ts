@@ -1,27 +1,27 @@
 // Value formatting and tone colours for widget cells (docs/widgets.md §5.3).
 
-import type { Theme } from "@mui/material";
+import { tokenVar } from "../ui/themes/variables";
+import type { UiTone } from "../ui/tokens/designTokens";
 import type { Cell, Column, Tone } from "../../../contracts/widget-v1.ts";
 
-export function toneColor(theme: Theme, tone: Tone | undefined): string | undefined {
+export function widgetToneColor(tone: Tone | undefined): string | undefined {
   switch (tone) {
-    case "success":
-      return theme.palette.success.main;
-    case "warning":
-      return theme.palette.mode === "dark"
-        ? theme.palette.warning.light
-        : theme.palette.warning.dark;
-    case "error":
-      return theme.palette.error.main;
-    case "info":
-      return theme.palette.info.main;
     case "running":
-      return theme.palette.primary.main;
+      return tokenVar("accent.fg");
     case "neutral":
-      return theme.palette.text.secondary;
+      return tokenVar("text.secondary");
+    case "success":
+    case "warning":
+    case "error":
+    case "info":
+      return tokenVar(`status.${tone}.fg`);
     default:
       return undefined;
   }
+}
+
+export function widgetUiTone(tone: Tone | undefined, fallback: UiTone = "neutral"): UiTone {
+  return tone === "running" ? "accent" : (tone ?? fallback);
 }
 
 const UNITS = ["B", "KB", "MB", "GB", "TB"];

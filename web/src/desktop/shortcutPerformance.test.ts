@@ -66,11 +66,15 @@ test("only the sessions layer mounts the DOM-reading session jump list", () => {
 });
 
 test("both picker lists render progressive prefixes and grow on scroll", () => {
-  const palette = source("./commands/DesktopCommandPalette.tsx");
+  const paletteHost = source("./commands/DesktopCommandPalette.tsx");
+  const compact = source("../ui/workbench/FuzzyPickerCompact.tsx");
+  const palette = source("../ui/workbench/FuzzyPickerCompactRows.tsx");
+  assert.match(paletteHost, /<CompactFuzzyPicker/);
+  assert.match(compact, /<CompactFuzzyPickerResults/);
   const fuzzy = source("../ui/workbench/FuzzyPickerViews.tsx");
-  assert.match(palette, /entries\.slice\(0, limit\)\.map/);
+  assert.match(palette, /entries\s*\.slice\(0, limit\)\s*\.map/);
   assert.match(fuzzy, /results\s*\.slice\(0, limit\)\s*\.map/);
-  assert.match(palette, /onScroll=\{onScroll\}/);
+  assert.match(palette, /onScroll=\{[\s\S]*?onScroll\(event\);/);
   assert.match(fuzzy, /onScroll=\{onScroll\}/);
   assert.match(fuzzy, /current\.limit \+ 60/);
 });

@@ -33,7 +33,12 @@ const FORM = {
       features: {
         type: "array",
         title: "Features",
-        items: { anyOf: [{ const: "Auth", title: "Auth" }, { const: "Search", title: "Search" }] },
+        items: {
+          anyOf: [
+            { const: "Auth", title: "Auth" },
+            { const: "Search", title: "Search" },
+          ],
+        },
       },
       token: { type: "string", title: "API token", _meta: { codex: { isSecret: true } } },
     },
@@ -47,9 +52,13 @@ function parsed(request: Record<string, unknown>): Elicitation {
   return elicitation;
 }
 
-function Harness(
-  { elicitation, answers }: { elicitation: Elicitation; answers: string[] },
-): React.JSX.Element {
+function Harness({
+  elicitation,
+  answers,
+}: {
+  elicitation: Elicitation;
+  answers: string[];
+}): React.JSX.Element {
   const form = useElicitationForm("r-1", elicitation, (answer) => answers.push(answer));
   return (
     <Stack spacing={1} sx={{ width: 420, p: 2 }} data-harness>
@@ -78,9 +87,10 @@ async function settle(): Promise<void> {
 }
 
 function setInput(input: HTMLInputElement | HTMLTextAreaElement, value: string): void {
-  const prototype = input instanceof HTMLTextAreaElement
-    ? HTMLTextAreaElement.prototype
-    : HTMLInputElement.prototype;
+  const prototype =
+    input instanceof HTMLTextAreaElement
+      ? HTMLTextAreaElement.prototype
+      : HTMLInputElement.prototype;
   Object.getOwnPropertyDescriptor(prototype, "value")?.set?.call(input, value);
   input.dispatchEvent(new Event("input", { bubbles: true }));
 }
@@ -91,7 +101,14 @@ export async function runElicitationBrowserConformance(): Promise<string[]> {
   document.body.append(container);
   const root = createRoot(container);
   const render = (node: React.JSX.Element): void =>
-    flushSync(() => root.render(<BrowserProductTheme><CssBaseline />{node}</BrowserProductTheme>));
+    flushSync(() =>
+      root.render(
+        <BrowserProductTheme>
+          <CssBaseline />
+          {node}
+        </BrowserProductTheme>,
+      ),
+    );
 
   // 1. A form submits only once its required answers are in, as typed content.
   const answers: string[] = [];
@@ -102,16 +119,34 @@ export async function runElicitationBrowserConformance(): Promise<string[]> {
     return node;
   };
   check(submit().disabled, "Submit must wait for required answers");
-  const radios = container.querySelectorAll<HTMLInputElement>('[role="radiogroup"] input[type="radio"]');
+  const radios = container.querySelectorAll<HTMLInputElement>(
+    '[role="radiogroup"] input[type="radio"]',
+  );
   check(radios.length === 2, "single choice renders its options as radios");
   radios[1]?.click();
   await settle();
-  const boxes = container.querySelectorAll<HTMLInputElement>('[role="group"] input[type="checkbox"]');
+  const boxes = container.querySelectorAll<HTMLInputElement>(
+    '[role="group"] input[type="checkbox"]',
+  );
   check(boxes.length === 2, "multi choice renders its options as checkboxes");
   boxes[1]?.click();
   await settle();
   const secret = container.querySelector<HTMLInputElement>('input[aria-label="API token"]');
   check(secret?.type === "password", "a secret answer is masked");
+  check(
+    getComputedStyle(secret).fontSize === "16px",
+    "touch text fields keep the non-zooming 16px face",
+  );
+  check(
+    secret.closest<HTMLElement>(".MuiInputBase-root")!.getBoundingClientRect().height >= 43.5,
+    "touch fields keep a 44px target",
+  );
+  check(
+    [...container.querySelectorAll<HTMLElement>("[data-elicitation-choice]")].every(
+      (row) => row.getBoundingClientRect().height >= 43.5 && !row.querySelector("kbd"),
+    ),
+    "touch options keep 44px targets without Desktop keycaps",
+  );
   setInput(secret, "t0ken");
   await settle();
   check(!submit().disabled, "Submit is available once required answers are in");
@@ -139,8 +174,14 @@ export async function runElicitationBrowserConformance(): Promise<string[]> {
   });
   render(<Harness elicitation={url} answers={answers} />);
   const link = container.querySelector<HTMLAnchorElement>('[data-elicitation="url"] a');
-  check(link?.href === "https://auth.example.com/authorize?x=1", "URL elicitation links to its page");
-  check(link.target === "_blank" && link.rel.includes("noopener"), "the link opens apart from Matrix");
+  check(
+    link?.href === "https://auth.example.com/authorize?x=1",
+    "URL elicitation links to its page",
+  );
+  check(
+    link.target === "_blank" && link.rel.includes("noopener"),
+    "the link opens apart from Matrix",
+  );
   check(link.textContent?.includes("auth.example.com"), "the link names its host");
   check(submit().textContent?.includes("Done") && !submit().disabled, "Done is available at once");
   submit().click();
@@ -162,8 +203,13 @@ export async function runElicitationBrowserConformance(): Promise<string[]> {
   };
   render(<DesktopPermissionDock item={item} waiting={1} sessionId="s" />);
   check(container.querySelector('[data-elicitation="form"]'), "Desktop dock draws the form");
-  check(!container.querySelector("[data-desktop-approval-subject]"), "Desktop dock hides the raw subject");
-  const dockSubmit = container.querySelector<HTMLButtonElement>('[data-desktop-approval-choice="1"]');
+  check(
+    !container.querySelector("[data-desktop-approval-subject]"),
+    "Desktop dock hides the raw subject",
+  );
+  const dockSubmit = container.querySelector<HTMLButtonElement>(
+    '[data-desktop-approval-choice="1"]',
+  );
   check(dockSubmit?.disabled, "Desktop Submit waits for required answers");
   render(<PermissionOverlay item={item} sessionId="s" />);
   check(container.querySelector('[data-elicitation="form"]'), "Mobile overlay draws the form");
@@ -207,12 +253,26 @@ export async function runElicitationBrowserConformance(): Promise<string[]> {
   const pre = container.querySelector<HTMLElement>('[data-elicitation-preview="open"] pre');
   check(pre, "the preview opens");
   check(toggle.getAttribute("aria-expanded") === "true", "the toggle reports expanded");
-  check(!pre.querySelector("b") && pre.textContent?.startsWith("<b>grid</b>"), "a preview is plain text");
+  check(
+    !pre.querySelector("b") && pre.textContent?.startsWith("<b>grid</b>"),
+    "a preview is plain text",
+  );
   const style = getComputedStyle(pre);
-  check(style.fontFamily.includes("monospace") && style.whiteSpace === "pre", "a preview is monospace and unwrapped");
-  check(pre.clientHeight <= 240 && pre.scrollHeight > pre.clientHeight, "a long preview scrolls inside a bounded box");
-  const picked = container.querySelectorAll<HTMLInputElement>('[role="radiogroup"] input[type="radio"]');
-  check(picked.length === 2 && !picked[0]?.checked && !picked[1]?.checked, "opening a preview picks nothing");
+  check(
+    style.fontFamily.includes("monospace") && style.whiteSpace === "pre",
+    "a preview is monospace and unwrapped",
+  );
+  check(
+    pre.clientHeight <= 240 && pre.scrollHeight > pre.clientHeight,
+    "a long preview scrolls inside a bounded box",
+  );
+  const picked = container.querySelectorAll<HTMLInputElement>(
+    '[role="radiogroup"] input[type="radio"]',
+  );
+  check(
+    picked.length === 2 && !picked[0]?.checked && !picked[1]?.checked,
+    "opening a preview picks nothing",
+  );
   passed.push("option preview is collapsed plain text that picks nothing");
 
   // 6. A Codex request that resolves itself shows its countdown on both surfaces.
@@ -224,12 +284,21 @@ export async function runElicitationBrowserConformance(): Promise<string[]> {
   };
   render(<DesktopPermissionDock item={timed} waiting={1} sessionId="s" />);
   const desktopTimer = container.querySelector<HTMLElement>('[role="timer"]');
-  check(desktopTimer?.textContent?.includes("1:15") || desktopTimer?.textContent?.includes("1:14"), `Desktop countdown: ${String(desktopTimer?.textContent)}`);
+  check(
+    desktopTimer?.textContent?.includes("1:15") || desktopTimer?.textContent?.includes("1:14"),
+    `Desktop countdown: ${String(desktopTimer?.textContent)}`,
+  );
   render(<PermissionOverlay item={timed} sessionId="s" />);
   const mobileTimer = container.querySelector<HTMLElement>('[role="timer"]');
-  check(mobileTimer?.textContent?.includes("Continues without your answer"), "Mobile overlay shows the countdown");
+  check(
+    mobileTimer?.textContent?.includes("Continues without your answer"),
+    "Mobile overlay shows the countdown",
+  );
   render(<PermissionOverlay item={item} sessionId="s" />);
-  check(!container.querySelector('[role="timer"]'), "a request that waits for the user has no countdown");
+  check(
+    !container.querySelector('[role="timer"]'),
+    "a request that waits for the user has no countdown",
+  );
   passed.push("auto-resolving request shows its countdown");
 
   root.unmount();
@@ -263,7 +332,8 @@ export function renderElicitationPreview(): void {
                 description: "Recommended",
                 _meta: {
                   "_claude/askUserQuestionOption": {
-                    preview: "services:\n  db:\n    image: postgres:17\n    volumes: [pg:/var/lib/postgresql]",
+                    preview:
+                      "services:\n  db:\n    image: postgres:17\n    volumes: [pg:/var/lib/postgresql]",
                   },
                 },
               },

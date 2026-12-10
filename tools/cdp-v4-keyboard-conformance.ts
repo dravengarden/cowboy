@@ -16,10 +16,13 @@
  *       leader).
  *   I3  browser/OS chords pass through (L82): app code never
  *       `preventDefault()`s ⌘R ⌘W ⌘T ⌘L ⌘C ⌘V ⌘X ⌘A ⌘Z ⌘[ ⌘] ⌘Q; ⌘, is
- *       reported separately (declared Settings exception).
+ *       reported separately (declared Settings exception). A physical
+ *       Ctrl-[ into Normal is allowed only from a scoped palette/widget
+ *       editing field; verify the exact transition, not just the cancel.
  *   I4  the leader works from every focused pane: `␣K` opens the CommandMenu.
  *   I5  one Esc closes exactly the topmost layer (L72/L79).
- *   I6  (informational) single-line chips/tabs do not clip text at rest, 100%.
+ *   I6  (informational) single-line chips/tabs do not clip text at rest at the
+ *       largest supported display scale.
  *
  * Exit 1 when I1–I5 fail anywhere. Writes report.json and failing-state
  * screenshots under the output directory.
@@ -38,16 +41,22 @@ const USAGE = `usage: bun tools/cdp-v4-keyboard-conformance.ts [options]
                        default: build and serve this checkout locally
   --cdp <endpoint>     loopback CDP endpoint (default http://127.0.0.1:9222)
   --out <dir>          absolute output dir (default $TMPDIR/v4-key-audit/<timestamp>)
-  --scales <a,b>       font scales (default 0.65,1)
+  --scales <a,b>       physical font scales (default 0.65,0.8125; display 100%,125%)
   --platform mac|linux|both (default both)
   --only <regex>       run only states whose id matches`;
+
+// readingSettings.ts v4 stores display percentages, with 1 = 0.65 physical.
+// Audit the default and largest actual user-selected scale; do not silently
+// audit a clamped smaller root when asking for the old physical 100%.
+const PHYSICAL_DISPLAY_BASE = 0.65;
+const MAX_PHYSICAL_SCALE = 0.8125;
 
 function parseArgs(argv: string[]) {
   const opts = {
     url: "",
     cdp: "http://127.0.0.1:9222",
     out: "",
-    scales: [0.65, 1],
+    scales: [PHYSICAL_DISPLAY_BASE, MAX_PHYSICAL_SCALE],
     platform: "both" as "mac" | "linux" | "both",
     only: null as RegExp | null,
   };
@@ -482,8 +491,8 @@ function pageHelpers() {
 // States
 // ---------------------------------------------------------------------------
 
-const COCKPIT = "app-cowboy-live-app--desktop-live-workspace";
-const APPROVAL = "app-cowboy-live-app--desktop-pending-approval";
+const COCKPIT = "app-matrix-live-app--desktop-live-workspace";
+const APPROVAL = "app-matrix-live-app--desktop-pending-approval";
 type Ctx = { c: CdpSession; notes: string[] };
 interface StateDef {
   id: string;
@@ -507,7 +516,7 @@ interface StateDef {
   esc?: boolean;
   /** I4 applies (leader from inside the focused pane). */
   leader?: boolean;
-  /** I6 runs here at 100%. */
+  /** I6 runs here at the largest supported scale. */
   clip?: boolean;
   /** I2 control: with no layer open, x must open Trash and j move the cursor. */
   control?: boolean;
@@ -1045,7 +1054,7 @@ async function load(c: CdpSession, story: string, scale: number) {
       height: 945,
       mac: opts.platform === "mac",
       localStorage: {},
-      initScript: `localStorage.clear();localStorage.setItem("cowboy:font-scale",${js(String(scale))});localStorage.setItem("cowboy:font-scale-migrated-v3","1");localStorage.setItem("cowboy:vim","1");(${pageHelpers.toString()})();`,
+      initScript: `localStorage.clear();localStorage.setItem("cowboy:font-scale",${js(String(scale / PHYSICAL_DISPLAY_BASE))});localStorage.setItem("cowboy:font-scale-migrated-v3","1");localStorage.setItem("cowboy:font-scale-migrated-v4","1");localStorage.setItem("cowboy:vim","1");(${pageHelpers.toString()})();`,
     },
     READY,
   );
@@ -1131,7 +1140,7 @@ async function run(c: CdpSession, state: StateDef, scale: number, result: StateR
     }
 
   // I6 — clipped single-line chips (informational).
-  if (state.clip && scale === 1) {
+  if (state.clip && scale === MAX_PHYSICAL_SCALE) {
     const clipped =
       await c.evaluate<
         { where: string; text: string; scroll: number; client: number; ellipsis: boolean }[]
@@ -1321,6 +1330,25 @@ async function run(c: CdpSession, state: StateDef, scale: number, result: StateR
   mark("I3", "PASS");
   for (const ch of [...chords, ","]) {
     await ensure();
+    const scopedInsertEscape =
+      opts.platform === "linux" && ch === "["
+        ? await c.evaluate<"palette" | "widget" | null>(`(() => {
+            const field = document.activeElement;
+            if (!field?.matches("input:not([readonly]),textarea:not([readonly])") ||
+                field.matches("[data-vim-input-mode='normal']")) return null;
+            const palette = field.closest("[data-desktop-palette]");
+            if (palette && field.closest("[data-ui-fuzzy-mode='insert']")) {
+              __kc.insertEscapeOwner = palette;
+              return "palette";
+            }
+            const widget = field.closest("[data-ui-widget-field]");
+            if (widget && field.closest("[data-desktop-keys='own']")) {
+              __kc.insertEscapeOwner = widget;
+              return "widget";
+            }
+            return null;
+          })()`)
+        : null;
     await c.evaluate("__kc.armBubble()");
     await c.key(ch, PRIMARY);
     const r = await c.evaluate<{
@@ -1345,6 +1373,25 @@ async function run(c: CdpSession, state: StateDef, scale: number, result: StateR
         `${name} (declared Settings exception): ${r.dp ? "preventDefault()ed" : "passes through"}`,
         by || undefined,
       );
+    } else if (scopedInsertEscape) {
+      const transitioned = await evalTrue(
+        c,
+        scopedInsertEscape === "palette"
+          ? '__kc.insertEscapeOwner?.isConnected && __kc.insertEscapeOwner.querySelector("[data-ui-fuzzy-mode=normal]")?.contains(document.activeElement) && !document.activeElement?.matches("input,textarea")'
+          : '__kc.insertEscapeOwner?.isConnected && __kc.insertEscapeOwner.contains(document.activeElement) && !document.activeElement?.matches("input,textarea")',
+      );
+      if (!r.dp || !transitioned) {
+        mark("I3", "FAIL");
+        fail(
+          "I3",
+          `${name} did not perform the scoped ${scopedInsertEscape} Insert → Normal transition`,
+          by,
+        );
+      } else
+        info(
+          "I3",
+          `${name} performed only the scoped ${scopedInsertEscape} Insert → Normal transition`,
+        );
     } else if (r.dp) {
       mark("I3", "FAIL");
       fail("I3", `${name} preventDefault()ed`, by);
@@ -1449,10 +1496,10 @@ const report = {
   invariants: {
     I1: "at most one live (available/active) visible keycap per key for Esc, ↵, ⌘↵",
     I2: "exclusive layer owns x/j/Space: no background pane, Trash confirm, sidebar cursor or leader effect",
-    I3: "browser/OS chords never preventDefault()ed (⌘, reported separately)",
+    I3: "browser/OS chords never preventDefault()ed (⌘, and exact scoped Ctrl-[ Insert transitions audited separately)",
     I4: "␣K opens the CommandMenu from inside the focused pane",
     I5: "one Esc closes exactly the topmost layer",
-    I6: "informational: clipped single-line chips/tabs at rest, 100%",
+    I6: "informational: clipped single-line chips/tabs at rest at maximum supported display scale",
   },
   pass: failing.length === 0,
   failures: failing,

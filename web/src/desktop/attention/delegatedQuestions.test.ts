@@ -114,4 +114,6 @@ test("Context question ordinals and legacy letters resolve the same exact choice
   expect(localApprovalChoiceIndex(paths, "3")).toBe(2);
   expect(localApprovalChoiceIndex(paths, "r")).toBe(1);
   expect(localApprovalChoiceIndex(paths, "4")).toBe(-1);
+  expect(localApprovalChoiceIndex(paths, "2", true)).toBe(-1);
+  expect(localApprovalChoiceIndex(paths, "r", true)).toBe(1);
 });

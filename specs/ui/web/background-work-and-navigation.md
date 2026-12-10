@@ -20,11 +20,16 @@ Source: `web/src/network/bandwidth.ts`.
 
 Delegate projection uses task identity, compact preset, reason and working-first order. Command preview may omit setup but retains raw command and known exit. Origin links require a precise tool identity, never command-text inference.
 
-Source: `web/src/backgroundWorkModel.ts`.
+Background membership requires an independent asynchronous lifetime; a foreground tool completion (including failure) remains a transcript result. The expanded dock orders individual agents before managed calls/reviews, then a single trailing background-command summary. Within each tier retain status/recency ordering; presentation omission must not discard source command or exit evidence.
+
+Source: `web/src/backgroundWorkModel.ts`, `web/src/tasks/backgroundAdmission.ts`, `web/src/backgroundCommandSummary.ts`.
 
 - Verified-by: `test:web/src/backgroundWorkModel.test.ts::delegate projection uses task identity, compact preset, reason and working-first ordering`
 - Verified-by: `test:web/src/backgroundWorkModel.test.ts::command preview skips setup but retains the raw command and known exit`
 - Verified-by: `test:web/src/backgroundWorkModel.test.ts::origin links must identify one precise tool, never infer from command text`
+- Verified-by: `test:web/src/backgroundPriority.test.ts::Antigravity retained sync success/failures are transcript only; confirmed async survives and preserves exit`
+- Verified-by: `test:web/src/backgroundPriority.test.ts::tier order keeps delegates and native/linked child rows before calls and all commands`
+- Verified-by: `test:web/src/backgroundPriority.test.ts::command summary shows the longest-running command, actual exit, finish age, and unknown outcome honestly`
 
 ### req-wb8d03: Elapsed and scheduled state rely on evidence
 

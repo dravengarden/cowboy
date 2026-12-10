@@ -115,7 +115,7 @@ function useSettingsSelectKeys(open: boolean, close: () => void) {
     pendingG.current = 0;
   }, [open]);
   return (event: React.KeyboardEvent<HTMLElement>): void => {
-    if (desktopImeOwnsKey(event.nativeEvent) || event.metaKey || event.ctrlKey || event.altKey)
+    if (event.defaultPrevented || desktopImeOwnsKey(event.nativeEvent) || event.metaKey || event.ctrlKey || event.altKey)
       return;
     if (event.key === "Escape" && (event.shiftKey || event.repeat)) {
       // Modified/held Escape must not pop another layer.
@@ -216,6 +216,7 @@ export function SettingsSelect<T extends string | number>({
           list: {
             id: menuId,
             "aria-label": name,
+            disableListWrap: true,
             onKeyDownCapture: menuKeys,
             sx: { p: uiSize(4) },
           },

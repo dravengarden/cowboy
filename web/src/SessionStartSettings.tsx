@@ -6,6 +6,7 @@ import {
   FormHelperText,
   InputLabel,
   LinearProgress,
+  MenuItem,
   Select,
   Typography,
 } from "@mui/material";
@@ -63,7 +64,7 @@ const compactSelect = {
   borderRadius: "6px",
   bgcolor: "transparent",
   fontSize: "1rem",
-  "& select": {
+  "& select, & .MuiSelect-select": {
     py: 1,
     pl: 0,
     pr: "24px !important",
@@ -81,12 +82,13 @@ const coreRow = {
   "& > label": { fontSize: "0.75rem", lineHeight: 1.5 },
 };
 
-/** Core choices are direct native pickers; advanced forms mount only on request.
- * All edits use the settings sheet's signed options and acknowledged writers. */
+/** Touch retains the native OS pickers; Desktop uses the shared MUI option
+ * popup grammar. All edits keep the same signed options and acknowledged writers. */
 export function SessionStartSettings(
-  { sessionId }: { sessionId: string },
+  { sessionId, desktop }: { sessionId: string; desktop: boolean },
 ): React.JSX.Element | null {
   const id = useId();
+  const StartOption = desktop ? MenuItem : "option";
   const [showOptions, setShowOptions] = useState(false);
   const [showTools, setShowTools] = useState(false);
   useProviderCatalog();
@@ -145,13 +147,14 @@ export function SessionStartSettings(
           <InputLabel htmlFor={inputId} shrink>{option.name}</InputLabel>
         )}
         <Select
-          native
+          native={!desktop}
           variant={compact ? "standard" : "outlined"}
           {...(compact ? { disableUnderline: true } : { label: option.name })}
           value={current}
           disabled={optionDisabled(option) || option.options.length === 0}
+          SelectDisplayProps={desktop ? { id: inputId } : undefined}
           inputProps={{
-            id: inputId,
+            ...(!desktop ? { id: inputId } : {}),
             "aria-label": option.name,
             "data-start-option": option.id,
           }}
@@ -170,12 +173,12 @@ export function SessionStartSettings(
           sx={compact ? compactSelect : { minHeight: 44 }}
         >
           {!option.options.some((item) => String(item.value) === current) && (
-            <option value={current} disabled>{current || "Not set"}</option>
+            <StartOption value={current} disabled>{current || "Not set"}</StartOption>
           )}
           {option.options.map((item) => (
-            <option key={String(item.value)} value={String(item.value)}>
+            <StartOption key={String(item.value)} value={String(item.value)}>
               {item.name}
-            </option>
+            </StartOption>
           ))}
         </Select>
         {!compact && option.description && (
@@ -228,13 +231,14 @@ export function SessionStartSettings(
               Preset
             </Typography>
             <Select
-              native
+              native={!desktop}
               variant="standard"
               disableUnderline
               value={active?.id ?? ""}
               disabled={unavailable}
+              SelectDisplayProps={desktop ? { id: `${id}-preset` } : undefined}
               inputProps={{
-                id: `${id}-preset`,
+                ...(!desktop ? { id: `${id}-preset` } : {}),
                 "aria-label": "Preset",
                 "data-start-preset": true,
               }}
@@ -254,15 +258,15 @@ export function SessionStartSettings(
               }}
               sx={{ ...compactSelect, fontWeight: 600, fontSize: "1.0625rem" }}
             >
-              <option value="" disabled>Custom</option>
+              <StartOption value="" disabled>Custom</StartOption>
               {presets.map((preset) => (
-                <option
+                <StartOption
                   key={preset.id}
                   value={preset.id}
                   disabled={presetDisabled(preset)}
                 >
                   {preset.name}
-                </option>
+                </StartOption>
               ))}
             </Select>
           </FormControl>

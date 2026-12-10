@@ -1,3 +1,4 @@
+import { deferredReceipt, type DeferredReceipt } from "../deferredReceipt";
 import { networkLoad } from "../networkUiTelemetry";
 import { createAuthoredSendGate } from "../authoredSendGate";
 import { forgetSessionAuthority } from "../backgroundTasks";
@@ -571,9 +572,11 @@ export function registerSync<T, M extends Mutators<T>>(
   mutators: M,
   initial: T,
   onChange: () => void = () => rt.ops.commitSessions(),
-): { base: () => T; view: () => T; ready: () => boolean; pending: () => number; mutate: <K extends keyof M & string>(name: K, args: ArgsOf<T, M, K>) => void } {
+): { base: () => T; view: () => T; ready: () => boolean; pending: () => number; mutate: <K extends keyof M & string>(name: K, args: ArgsOf<T, M, K>) => void; mutateAcknowledged: <K extends keyof M & string>(name: K, args: ArgsOf<T, M, K>) => Promise<void> } {
   if (rt.productSessionAbandoned) throw new Error("product sync owner is closed");
   const previews = new Map<string, (value: T) => T>();
+  const receipts = new Map<string, DeferredReceipt>();
+  const rejecting = new Set<string>();
   let ready = false;
   const local = syncDatabase.outbox<T>(datasetScope);
   const store = replicatedStore<T, M>({
@@ -605,13 +608,40 @@ export function registerSync<T, M extends Mutators<T>>(
     applyPatch: (version, value, confirmed, resync): void => {
       ready = true;
       store.applyPatch(snapshotPatch(version, value as T, confirmed), { force: resync });
+      for (const id of confirmed) {
+        receipts.get(id)?.resolve();
+        receipts.delete(id);
+      }
+    },
+    rejectRename: (id, message) => {
+      if (syncState !== "title" && syncState !== "folders") return false;
+      if (rejecting.has(id)) return true;
+      const receipt = receipts.get(id);
+      if (!receipt) return false; // no mounted recovery owner: retain the durable intent
+      if (!store.pending().some((mutation) => mutation.id === id && mutation.name === "rename")) return false;
+      // An addressed rejection is definitive, unlike a timeout or a generic
+      // server error. Retire just its mutation, then paint the rebased title.
+      rejecting.add(id);
+      void store.confirmDurably([id]).then(() => {
+        receipt?.reject(new Error(message));
+      }, (error: unknown) => {
+        receipt?.reject(error);
+      }).finally(() => {
+        receipts.delete(id);
+        rejecting.delete(id);
+      });
+      return true;
     },
     resend: (): void => {
       store.resend();
     },
     hydrate: (): Promise<void> => store.hydrate(),
     flush: (): Promise<void> => store.flush(),
-    dispose: (): Promise<void> => store.dispose(),
+    dispose: (): Promise<void> => {
+      for (const receipt of receipts.values()) receipt.reject(new Error("Product session closed"));
+      receipts.clear();
+      return store.dispose();
+    },
   });
   // Clients created after bootstrap also need an explicit load handoff. A
   // missing local record is not permission to issue a blind first write.
@@ -623,6 +653,40 @@ export function registerSync<T, M extends Mutators<T>>(
       notify(`${label} could not be restored. Changes to these settings cannot be saved; reload to retry.${code}`, "warning");
     });
   }
+  const mutate = <K extends keyof M & string>(name: K, args: ArgsOf<T, M, K>, receipt?: DeferredReceipt): void => {
+      if (rt.productSessionAbandoned) {
+        receipt?.reject(new Error("Product session closed"));
+        return;
+      }
+      // The sidebar paints from the local replica, so a rename or a reorder can
+      // be authored before this state's outbox read completes. Adopt the exact
+      // delta baseline first — the same barrier the send path runs before its
+      // own durable write — instead of reporting an unsaved change for a race.
+      const id = newCmid();
+      if (receipt) receipts.set(id, receipt);
+      previews.set(id, (value) =>
+        (mutators[name] as (value: T, args: unknown) => T)(value, args)
+      );
+      onChange();
+      emitInteractive();
+      void store.hydrate().then(() => store.mutateDurably(name, args, id)).catch((error: unknown) => {
+        receipts.delete(id);
+        if (rt.productSessionAbandoned) {
+          receipt?.reject(error);
+          return;
+        }
+        const code = reportSyncStorageFailure("sync_durable_write_failed", syncState, name, error);
+        const message = `Local change could not be durably saved; it was not sent. Check browser storage before retrying.${code}`;
+        if (receipt) receipt.reject(new Error(message));
+        else notify(message, "warning");
+      }).finally(() => {
+        previews.delete(id);
+        if (!rt.productSessionAbandoned) {
+          onChange();
+          emitInteractive();
+        }
+      });
+  };
   return {
     ready: () => ready,
     pending: () => previews.size + store.pending().length,
@@ -632,32 +696,11 @@ export function registerSync<T, M extends Mutators<T>>(
       for (const project of previews.values()) value = project(value);
       return value;
     },
-    mutate: (name, args): void => {
-      if (rt.productSessionAbandoned) return;
-      // The sidebar paints from the local replica, so a rename or a reorder can
-      // be authored before this state's outbox read completes. Adopt the exact
-      // delta baseline first — the same barrier the send path runs before its
-      // own durable write — instead of reporting an unsaved change for a race.
-      const id = newCmid();
-      previews.set(id, (value) =>
-        (mutators[name] as (value: T, args: unknown) => T)(value, args)
-      );
-      onChange();
-      emitInteractive();
-      void store.hydrate().then(() => store.mutateDurably(name, args, id)).catch((error: unknown) => {
-        if (rt.productSessionAbandoned) return;
-        const code = reportSyncStorageFailure("sync_durable_write_failed", syncState, name, error);
-        notify(
-          `Local change could not be durably saved; it was not sent. Check browser storage before retrying.${code}`,
-          "warning",
-        );
-      }).finally(() => {
-        previews.delete(id);
-        if (!rt.productSessionAbandoned) {
-          onChange();
-          emitInteractive();
-        }
-      });
+    mutate: (name, args) => mutate(name, args),
+    mutateAcknowledged: (name, args) => {
+      const receipt = deferredReceipt();
+      mutate(name, args, receipt);
+      return receipt.promise;
     },
   };
 }

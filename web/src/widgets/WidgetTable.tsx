@@ -15,11 +15,20 @@ import {
   TableRow,
   TableSortLabel,
   TextField,
-  Typography,
-  useTheme,
 } from "@mui/material";
 import { WIDGET_LIMITS, type Cell, type Node } from "../../../contracts/widget-v1.ts";
-import { cellParts, columnOf, toneColor, type CellParts } from "./widgetFormat";
+import {
+  Text,
+  WidgetFrame,
+  UI_BORDER,
+  UI_FONT_FAMILY,
+  UI_TYPE,
+  UI_SPACE,
+  UI_WEIGHT,
+  uiSize,
+  useUiTokens,
+} from "../ui";
+import { cellParts, columnOf, widgetToneColor, type CellParts } from "./widgetFormat";
 import { WidgetLinkText } from "./WidgetLinkText";
 import { useElementWidth } from "./useElementWidth";
 import { moreLabel, useWidgetMode, WidgetSortContext } from "./widgetMode";
@@ -31,16 +40,15 @@ type ColumnView = ReturnType<typeof columnOf>;
 /** Below this width a table with more than three columns becomes cards. */
 const CARD_BREAK = 560;
 
-function CellText({ parts }: { parts: CellParts }): React.JSX.Element {
-  const theme = useTheme();
-  const color = toneColor(theme, parts.tone);
+function CellText({ parts, weight }: { parts: CellParts; weight?: number }): React.JSX.Element {
   return (
-    <Box
-      component="span"
-      sx={{ ...(color ? { color, fontWeight: 600 } : {}), overflowWrap: "anywhere" }}
+    <Text
+      role="body"
+      weight={weight ?? (parts.tone ? UI_WEIGHT.medium : undefined)}
+      sx={{ color: widgetToneColor(parts.tone), overflowWrap: "anywhere" }}
     >
       {parts.url ? <WidgetLinkText url={parts.url}>{parts.text}</WidgetLinkText> : parts.text}
-    </Box>
+    </Text>
   );
 }
 
@@ -63,34 +71,34 @@ function CardRows({
   rows: readonly (readonly Cell[])[];
 }): React.JSX.Element {
   return (
-    <Box sx={{ display: "grid", gap: 1 }}>
+    <Box sx={{ display: "grid", gap: uiSize(UI_SPACE.sm) }}>
       {rows.map((row, r) => (
-        <Box key={r} sx={{ border: 1, borderColor: "divider", borderRadius: 1, px: 1.5, py: 1 }}>
-          <Typography variant="body2" sx={{ fontWeight: 600, mb: 0.5 }}>
-            <CellText parts={cellParts(row[0] ?? null, columns[0]?.format)} />
-          </Typography>
+        <WidgetFrame key={r} variant="nested">
+          <CellText parts={cellParts(row[0] ?? null, columns[0]?.format)} weight={UI_WEIGHT.strong} />
           <Box
             component="dl"
             sx={{
               m: 0,
               display: "grid",
               gridTemplateColumns: "minmax(6em, max-content) 1fr",
-              columnGap: 1.5,
-              rowGap: 0.25,
+              columnGap: uiSize(UI_SPACE.sm),
+              rowGap: uiSize(UI_SPACE.xxs),
             }}
           >
             {columns.slice(1).map((column, c) => (
               <Box key={c} sx={{ display: "contents" }}>
-                <Typography component="dt" variant="caption" color="text.secondary">
-                  {column.label}
-                </Typography>
-                <Typography component="dd" variant="body2" sx={{ m: 0 }}>
+                <Box component="dt">
+                  <Text role="caption" tone="muted">
+                    {column.label}
+                  </Text>
+                </Box>
+                <Box component="dd" sx={{ m: 0, minWidth: 0 }}>
                   <CellText parts={cellParts(row[c + 1] ?? null, column.format)} />
-                </Typography>
+                </Box>
               </Box>
             ))}
           </Box>
-        </Box>
+        </WidgetFrame>
       ))}
     </Box>
   );
@@ -121,7 +129,7 @@ function CardSortPicker({
             : { column: Number(column), direction: direction === "desc" ? "desc" : "asc" },
         );
       }}
-      sx={{ mb: 1, minWidth: 180 }}
+      sx={{ mb: uiSize(UI_SPACE.sm), minWidth: uiSize(180) }}
       slotProps={{ select: { displayEmpty: true }, inputLabel: { shrink: true } }}
     >
       <MenuItem value="">Original order</MenuItem>
@@ -152,11 +160,23 @@ function GridRows({
   onSort: (sort: SortState) => void;
   sticky: boolean;
 }): React.JSX.Element {
+  const tokens = useUiTokens();
   const table = (
     <Table
       size="small"
       stickyHeader={sticky}
-      sx={{ tableLayout: "auto", "& td, & th": { px: 1, overflowWrap: "anywhere" } }}
+      sx={{
+        tableLayout: "auto",
+        "& td, & th": {
+          px: uiSize(UI_SPACE.sm),
+          py: uiSize(UI_SPACE.xs),
+          overflowWrap: "anywhere",
+          borderBottom: UI_BORDER.subtle,
+          fontFamily: UI_FONT_FAMILY.ui,
+        },
+        "& td": { fontSize: UI_TYPE.base },
+        "& th": { fontSize: UI_TYPE.md },
+      }}
     >
       <TableHead>
         <TableRow>
@@ -169,7 +189,11 @@ function GridRows({
                 aria-sort={
                   active ? (sort.direction === "asc" ? "ascending" : "descending") : undefined
                 }
-                sx={{ fontWeight: 600, color: "text.secondary", ...widthSx(column) }}
+                sx={{
+                  fontWeight: UI_WEIGHT.strong,
+                  color: tokens.text.secondary,
+                  ...widthSx(column),
+                }}
               >
                 {sortable ? (
                   <TableSortLabel
@@ -271,9 +295,9 @@ export function WidgetTable({ node }: { node: TableNode }): React.JSX.Element {
         />
       ) : null}
       {caption.length > 0 ? (
-        <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 0.5 }}>
+        <Text role="caption" tone="muted" as="div" sx={{ mt: uiSize(UI_SPACE.xs) }}>
           {caption.join(" · ")}
-        </Typography>
+        </Text>
       ) : null}
     </Box>
   );

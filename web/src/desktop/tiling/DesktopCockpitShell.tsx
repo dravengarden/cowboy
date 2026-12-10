@@ -1,3 +1,4 @@
+import { requestSessionRename } from "../../rename/renameTargets";
 import { NativeReleaseUpdatePrompt } from "@cowboy/app-shell";
 import { Box, Stack } from "@mui/material";
 import { FullscreenExitOutlined } from "@mui/icons-material";
@@ -57,7 +58,7 @@ function CockpitTopBar({ layout, nav, ui }: ShellProps) {
     <AppCockpitTopBar
       sessions={layout.sessions}
       workspaceItemExists={nav.workspaceItemExists}
-      setPendingRename={ui.setPendingRename}
+      beforeDraftRename={(id) => layout.draftRoute.id === id ? layout.draftBeforeLeave.current() : Promise.resolve()}
       workspaceItemKey={nav.workspaceItemKey}
       desktopTabItems={nav.desktopTabItems}
       desktopVisitKeys={nav.desktopVisitKeys}
@@ -130,8 +131,8 @@ function CockpitContent(props: ShellProps) {
   const openSettings = useCallback(() => ui.openSettings("settings"), [ui.openSettings]);
   const rename = useMemo(() => {
     const active = nav.active;
-    return active && !layout.draftRoute.id ? () => ui.setPendingRename(active) : undefined;
-  }, [nav.active, layout.draftRoute.id, ui.setPendingRename]);
+    return active && !layout.draftRoute.id ? () => requestSessionRename(active) : undefined;
+  }, [nav.active, layout.draftRoute.id]);
   return (
     <ShellActionContext.Provider value={shell}>
       <DesktopCockpitCommands

@@ -1,3 +1,4 @@
+import { RenameLabel, renameSlot, renameSlotSx } from "./rename/renameSlots";
 import { createContext, type ReactNode, useContext } from "react";
 import {
   CloudOffOutlined,
@@ -29,6 +30,8 @@ import {
   DesktopSessionRowActions,
 } from "./sessions/DesktopSidebarRowChrome";
 import { compactDesktopSessionMeta } from "./sessions/desktopSessionMeta";
+import { DesktopSessionPeekCard } from "./sessions/SidebarSessionPeekCard";
+import { SidebarPeekPath } from "./sessions/SidebarPeekPath";
 import {
   desktopSessionFacts,
   desktopSessionMetadataRows,
@@ -132,8 +135,8 @@ export function SessionRowTitle({
         providerDigest={s.provider_generation_digest}
         sx={{ fontSize: "1.125rem", flexShrink: 0 }}
       />
-      <Typography variant="body2" noWrap sx={{ minWidth: 0 }}>
-        {s.title}
+      <Typography variant="body2" noWrap {...renameSlot(s.id, "sidebar")} sx={{ ...renameSlotSx, minWidth: 0 }}>
+        <RenameLabel>{s.title}</RenameLabel>
       </Typography>
       <DelegatedCount awaiting={awaiting} />
       <SessionCallsBadge sessionId={s.id} />
@@ -337,15 +340,15 @@ export function DesktopSessionRowTitle({
   );
   const badges = desktopSessionFacts(s, facts, handedOff);
   const identity = { session: s, model: configuredModel, account: facts.account };
-  const info = () => (
-    <SessionIdentityTooltip
+  const info = (copyPaths = false) => (
+    <DesktopSessionPeekCard
       session={s}
       model={configuredModel}
-      metadata={identity}
+      account={facts.account}
       badges={badges}
       attention={facts.attention}
-      childCount={foldedChildren?.length}
       childSummary={childSummary}
+      copyPaths={copyPaths}
     />
   );
   return (
@@ -358,9 +361,10 @@ export function DesktopSessionRowTitle({
         <DesktopRowProviderIcon session={s} />
         <DesktopSidebarRowText
           title={title}
+          renameKey={s.id}
           titleHint={s.title}
           titleDetail={sessionListProjectLabel(s)}
-          titleWidget={info}
+          titleWidget={() => info()}
           active={active}
           actions={actions}
         />
@@ -371,7 +375,7 @@ export function DesktopSessionRowTitle({
           session={s}
           handedOff={handedOff}
           runCommand={runCommand}
-          tooltipContent={info}
+          tooltipContent={() => info(true)}
         />
       )}
     </Stack>
@@ -381,9 +385,11 @@ export function DesktopSessionRowTitle({
 export function FolderIdentityTooltip({
   row,
   folders,
+  copyPaths = false,
 }: {
   row: FolderRow;
   folders?: SessionFoldersValue | undefined;
+  copyPaths?: boolean;
 }) {
   const f = row.folder;
   const defaults = folders ? resolveFolderDefaults(folders, f.id).values : f.defaults;
@@ -392,7 +398,11 @@ export function FolderIdentityTooltip({
     { label: "Project", value: project || "Unbound" },
     ...(folders ? [{ label: "Location", value: sessionFolderLocation(folders, f.id) }] : []),
     ...(defaults?.review_directory
-      ? [{ label: "Review directory", value: defaults.review_directory, mono: true }]
+      ? [{
+          label: "Review directory",
+          value: <SidebarPeekPath label="Review directory" value={defaults.review_directory} copy={copyPaths} />,
+          mono: true,
+        }]
       : []),
     ...(defaults?.machine ? [{ label: "Machine", value: defaults.machine }] : []),
     { label: "Sessions", value: row.sessionCount, mono: true },
@@ -477,8 +487,10 @@ export function DesktopFolderIdentity({
       >
         <Typography
           data-desktop-folder-title=""
+          {...renameSlot(`folder:${f.id}`, "sidebar")}
           noWrap
           sx={{
+            ...renameSlotSx,
             flex: "0 1 auto",
             minWidth: 0,
             fontSize: UI_TYPE.sm,
@@ -486,7 +498,7 @@ export function DesktopFolderIdentity({
             color: tokenVar("text.primary"),
           }}
         >
-          {f.name}
+          <RenameLabel>{f.name}</RenameLabel>
         </Typography>
       </HintTooltip>
       <Typography
@@ -566,12 +578,14 @@ export function SessionFolderTitle({
     <Typography
       variant="body2"
       noWrap
+      {...renameSlot(`folder:${f.id}`, "sidebar")}
       sx={{
+        ...renameSlotSx,
         minWidth: 0,
         fontWeight: 600,
       }}
     >
-      {f.name}
+      <RenameLabel>{f.name}</RenameLabel>
     </Typography>
   );
   return (

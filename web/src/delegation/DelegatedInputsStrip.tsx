@@ -9,10 +9,71 @@ import {
   mobileComposerPanelFrameSx,
   mobileComposerPanelHeaderMinHeight,
 } from "../mobileComposerPrimitives";
-import { desktopSize } from "../surface/desktopSize";
+import {
+  MicroBadge,
+  Text,
+  UI_BORDER,
+  UI_HIT_TARGET,
+  UI_ICON,
+  UI_SPACE,
+  UI_WEIGHT,
+  uiFocusControlChromeSx,
+  uiHoverRow,
+  uiSize,
+  useUiTokens,
+} from "../ui";
 import { DelegatedInputRows } from "../transcript/DelegatedInputRows";
 import { type DelegatedInput, delegatedInputsHeadline } from "./delegatedInputsModel";
 import { openDelegatedTask, useDelegatedInputs } from "./useDelegatedInputs";
+
+function DesktopStripHeader({
+  headline,
+  requests,
+  expanded,
+  onToggle,
+}: {
+  headline: string;
+  requests: number;
+  expanded: boolean;
+  onToggle: () => void;
+}) {
+  const tokens = useUiTokens();
+  const Chevron = expanded ? ExpandMore : ChevronRight;
+  return (
+    <ButtonBase
+      disableRipple
+      aria-expanded={expanded}
+      aria-label={`${headline}. ${expanded ? "Collapse" : "Expand"}`}
+      onClick={() => {
+        haptic();
+        onToggle();
+      }}
+      sx={{
+        width: "100%",
+        minHeight: uiSize(UI_HIT_TARGET.row),
+        justifyContent: "flex-start",
+        px: uiSize(UI_SPACE.sm),
+        gap: uiSize(UI_SPACE.sm),
+        textAlign: "left",
+        minWidth: 0,
+        ...uiHoverRow(tokens, false),
+        ...uiFocusControlChromeSx(true),
+      }}
+    >
+      <Chevron sx={{ fontSize: UI_ICON.xs, color: tokens.text.secondary }} />
+      <Text role="caption" weight={UI_WEIGHT.strong} truncate>
+        {headline}
+      </Text>
+      <MicroBadge
+        id="delegated-requests"
+        label="Requests waiting on you"
+        count={requests}
+        tone="warning"
+        tooltip={false}
+      />
+    </ButtonBase>
+  );
+}
 
 /** "N sub-tasks need your input" above the composer, in the Queue/Drafts
  *  panel family: a one-line header that expands to the same rows the
@@ -43,58 +104,71 @@ export function DelegatedInputsStripView({
         flexShrink: 0,
         minWidth: 0,
         ...(desktop
-          ? { borderBottom: 1, borderColor: "divider", bgcolor: cssTint(tokenVar("status.warning.solid"), 0.06) }
+          ? { borderBottom: UI_BORDER.subtle, bgcolor: tokenVar("surface.panel") }
           : {
-            ...mobileComposerPanelFrameSx,
-            bgcolor: cssTint(tokenVar("status.warning.solid"), t.palette.mode === "dark" ? 0.14 : 0.1),
-          }),
+              ...mobileComposerPanelFrameSx,
+              bgcolor: cssTint(
+                tokenVar("status.warning.solid"),
+                t.palette.mode === "dark" ? 0.14 : 0.1,
+              ),
+            }),
       })}
     >
-      <ButtonBase
-        disableRipple
-        aria-expanded={expanded}
-        aria-label={`${headline}. ${expanded ? "Collapse" : "Expand"}`}
-        onClick={(): void => {
-          haptic();
-          onToggle();
-        }}
-        sx={{
-          width: "100%",
-          minHeight: desktop ? desktopSize(32) : mobileComposerPanelHeaderMinHeight,
-          justifyContent: "flex-start",
-          textAlign: "left",
-          gap: 0.75,
-          pl: desktop ? 0.5 : 0.5,
-          pr: 1,
-          touchAction: "manipulation",
-          "&:active": { bgcolor: "action.hover" },
-          ...(desktop && { "&:hover": { bgcolor: "action.hover" } }),
-        }}
-      >
-        <Box
-          component="span"
+      {desktop ? (
+        <DesktopStripHeader
+          headline={headline}
+          requests={requests}
+          expanded={expanded}
+          onToggle={onToggle}
+        />
+      ) : (
+        <ButtonBase
+          disableRipple
+          aria-expanded={expanded}
+          aria-label={`${headline}. ${expanded ? "Collapse" : "Expand"}`}
+          onClick={(): void => {
+            haptic();
+            onToggle();
+          }}
           sx={{
-            display: "inline-flex",
-            alignItems: "center",
-            justifyContent: "center",
-            width: desktop ? desktopSize(24) : 28,
-            height: desktop ? desktopSize(24) : 28,
-            color: "text.secondary",
-            flexShrink: 0,
+            width: "100%",
+            minHeight: mobileComposerPanelHeaderMinHeight,
+            justifyContent: "flex-start",
+            textAlign: "left",
+            gap: 0.75,
+            pl: 0.5,
+            pr: 1,
+            touchAction: "manipulation",
+            "&:active": { bgcolor: "action.hover" },
           }}
         >
-          {expanded ? <ExpandMore fontSize="small" /> : <ChevronRight fontSize="small" />}
-        </Box>
-        <PendingActionsOutlined sx={{ fontSize: "1.1rem", color: "warning.main", flexShrink: 0 }} />
-        <Typography variant="caption" noWrap sx={{ fontWeight: 600, minWidth: 0 }}>
-          {headline}
-        </Typography>
-        {requests > tasks && (
-          <Typography variant="caption" color="text.secondary" sx={{ flexShrink: 0 }}>
-            · {requests} requests
+          <Box
+            component="span"
+            sx={{
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              width: 28,
+              height: 28,
+              color: "text.secondary",
+              flexShrink: 0,
+            }}
+          >
+            {expanded ? <ExpandMore fontSize="small" /> : <ChevronRight fontSize="small" />}
+          </Box>
+          <PendingActionsOutlined
+            sx={{ fontSize: "1.1rem", color: "warning.main", flexShrink: 0 }}
+          />
+          <Typography variant="caption" noWrap sx={{ fontWeight: 600, minWidth: 0 }}>
+            {headline}
           </Typography>
-        )}
-      </ButtonBase>
+          {requests > tasks && (
+            <Typography variant="caption" color="text.secondary" sx={{ flexShrink: 0 }}>
+              · {requests} requests
+            </Typography>
+          )}
+        </ButtonBase>
+      )}
       {expanded && (
         <Box
           data-delegated-inputs-strip-rows
@@ -183,7 +257,14 @@ export function DelegatedInputsStrip({
       desktop={desktop}
       expanded={expanded}
       onToggle={onToggle}
-      rows={<DelegatedInputRows inputs={inputs} variant="flat" onOpenTask={openDelegatedTask} />}
+      rows={
+        <DelegatedInputRows
+          inputs={inputs}
+          desktop={desktop}
+          variant="flat"
+          onOpenTask={openDelegatedTask}
+        />
+      }
     />
   );
 }

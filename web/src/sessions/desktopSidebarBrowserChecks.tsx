@@ -1,27 +1,16 @@
-import { Box, CssBaseline, Stack } from "@mui/material";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { BrowserProductTheme } from "../browserProductTheme";
-import { DesktopStatusLine } from "../desktop/DesktopStatusLine";
-import { DesktopNavigator } from "../desktop/sidebar/DesktopNavigator";
-import { DesktopWorkspaceProvider } from "../desktop/DesktopWorkspaceController";
-import { DesktopCommandProvider } from "../desktop/commands/DesktopCommandProvider";
-import { desktopFocusRootSx } from "../desktop/desktopFocusPrimitives";
 import { useSortable } from "../useSortable";
 import { ReliableListItemButton } from "../ReliableListItemButton";
-import { SessionList } from "../SessionList";
-import { SurfaceScope, type SurfaceProfile } from "../surface/SurfaceProfile";
-import { rt, setInteractiveState } from "../store/state";
-import { loadProviderCatalog, resetProviderCatalog } from "../providerCatalogRegistry";
-import type { MachineSummary } from "../protocol";
 import { PICK_SESSION_EVENT, pickSessionDetail } from "../sessionPickRequest";
 import {
   OPEN_SESSION_SETTINGS_EVENT,
   sessionSettingsFocusFromEvent,
   takeNewFromRequest,
 } from "../sessionSettingsOpen";
-import { sidebarFixtureData, sidebarProviderFixtures } from "./desktopSidebar.fixture";
-import { CURRENT_ROW_FILL } from "./sessionListRowStyles";
+import { renderDesktopSidebarPreview } from "./desktopSidebarPreviewBrowserConformance";
+export { renderDesktopSidebarPreview } from "./desktopSidebarPreviewBrowserConformance";
 import { rowDock, visibleActions, checkBounds } from "./desktopSidebarDockChecks";
 
 const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 220));
@@ -29,178 +18,13 @@ function check(value: unknown, message: string): asserts value {
   if (!value) throw new Error(message);
 }
 
-const desktopProfile: SurfaceProfile = {
-  kind: "desktop",
-  input: "keyboard-pointer",
-  touchCapable: false,
-  finePointer: true,
-  hover: true,
-};
-const mobileProfile: SurfaceProfile = {
-  kind: "mobile",
-  input: "touch",
-  touchCapable: true,
-  finePointer: false,
-  hover: false,
-};
-const hibernatingMachine: MachineSummary = {
-  id: "hawk",
-  display_name: "Hawk",
-  platform: "linux",
-  architecture: "x86_64",
-  status: "online",
-  local: true,
-  connected: true,
-  schedulable: true,
-  workspaces: [],
-  components: [],
-  plugins: [],
-  capacity: { max_sessions: 20, draining: false },
-  active_sessions: 0,
-  capabilities: { hibernation: true },
-};
-
-export async function renderDesktopSidebarPreview(movePick = false) {
-  const originalFetch = globalThis.fetch;
-  const previousState = rt.state;
-  const previousAbandoned = rt.productSessionAbandoned;
-  const previousCached = rt.cachedTailSessions;
-  const html = document.documentElement;
-  const previousStyle = html.getAttribute("style");
-  const foldKey = "cowboy:session-children:expanded";
-  const previousFold = localStorage.getItem(foldKey);
-  localStorage.removeItem(foldKey);
-  const { sessions, folders, draft } = sidebarFixtureData();
-  const providers = sidebarProviderFixtures();
-  const commands: string[] = [];
-  globalThis.fetch = async (input, init) => {
-    const path = new URL(String(input instanceof Request ? input.url : input), location.href)
-      .pathname;
-    if (path === "/api/plugins")
-      return Response.json({ providers, authentications: [], authentication_executors: [] });
-    if (path === "/api/sessions/sidebar-quiet/hibernate" && init?.method === "POST") {
-      commands.push("hibernate:sidebar-quiet");
-      return new Response(null, { status: 204 });
-    }
-    return originalFetch(input, init);
-  };
-  rt.productSessionAbandoned = true;
-  rt.cachedTailSessions = new Set(
-    sessions.filter((s) => s.id !== "sidebar-offline").map((s) => s.id),
-  );
-  setInteractiveState({
-    ...rt.state,
-    sessionFolders: folders,
-    sessionFoldersReady: true,
-    machines: [hibernatingMachine],
-  });
-  resetProviderCatalog();
-  await loadProviderCatalog();
-  const host = document.createElement("div");
-  host.dataset.sidebarPreview = "true";
-  host.tabIndex = -1;
-  host.style.cssText = movePick ? "width:100vw;height:100dvh" : "width:360px;height:640px";
-  document.body.append(host);
-  const root = createRoot(host);
-  const props = {
-    sessions,
-    drafts: [draft],
-    activeId: "sidebar-quiet",
-    onDraftAction: () => {
-      commands.push("draft");
-    },
-    onPick: (id: string) => {
-      commands.push(`pick:${id}`);
-    },
-    onNew: () => {},
-    onNewInFolder: (id: string | null) => {
-      commands.push(`new:${id}`);
-    },
-    onRequestDelete: (session: { id: string }) => {
-      commands.push(`trash:${session.id}`);
-    },
-    onRequestInfo: () => {},
-    onRequestReload: (session: { id: string }) => {
-      commands.push(`reload:${session.id}`);
-    },
-    onRequestRename: (session: { id: string }) => {
-      commands.push(`rename:${session.id}`);
-    },
-    loaded: true,
-  };
-  const render = (desktop: boolean): void => {
-    const scale = desktop ? 0.65 : 1;
-    html.style.fontSize = `${scale * 100}%`;
-    html.style.setProperty("--cowboy-font-scale", String(scale));
-    html.style.setProperty("--cowboy-ui-unit", `${16 * scale}px`);
-    html.style.setProperty(
-      "--cowboy-desktop-size-unit",
-      desktop ? "var(--cowboy-ui-unit)" : "16px",
-    );
-    flushSync(() =>
-      root.render(
-        <BrowserProductTheme>
-          <CssBaseline />
-          <SurfaceScope profile={desktop ? desktopProfile : mobileProfile}>
-            {desktop ? (
-              <DesktopWorkspaceProvider>
-                <DesktopCommandProvider>
-                  <Box
-                    data-desktop-workspace-root
-                    sx={{ height: "100%", ...desktopFocusRootSx(CURRENT_ROW_FILL) }}
-                  >
-                    <Stack
-                      data-desktop-pane="sessions"
-                      data-desktop-region="sessions.list"
-                      data-desktop-reorderable="true"
-                      tabIndex={-1}
-                      sx={{
-                        height: movePick ? "calc(100% - 42px)" : "100%",
-                        width: movePick ? "32em" : undefined,
-                        bgcolor: "var(--cb-surface-subtle)",
-                        overflow: "hidden",
-                      }}
-                    >
-                      <DesktopNavigator
-                        {...props}
-                        desktop
-                        onCreate={(kind) => commands.push(`create:${kind}`)}
-                      />
-                    </Stack>
-                    {movePick && <DesktopStatusLine />}
-                  </Box>
-                </DesktopCommandProvider>
-              </DesktopWorkspaceProvider>
-            ) : (
-              <SessionList {...props} desktop={false} mobileDrawer />
-            )}
-          </SurfaceScope>
-        </BrowserProductTheme>,
-      ),
-    );
-  };
-  render(true);
-  await tick();
-  const row = (id: string): HTMLElement => {
-    const result = host.querySelector<HTMLElement>(`[data-desktop-item="${id}"]`);
-    check(result, `missing sidebar row ${id}`);
-    return result;
-  };
-  const cleanup = () => {
-    root.unmount();
-    host.remove();
-    if (previousStyle === null) html.removeAttribute("style");
-    else html.setAttribute("style", previousStyle);
-    if (previousFold === null) localStorage.removeItem(foldKey);
-    else localStorage.setItem(foldKey, previousFold);
-    rt.cachedTailSessions = previousCached;
-    rt.productSessionAbandoned = previousAbandoned;
-    setInteractiveState(previousState);
-    globalThis.fetch = originalFetch;
-    resetProviderCatalog();
-  };
-  return { host, row, commands, render, cleanup };
+async function waitForPaint(condition: () => boolean, message: string): Promise<void> {
+  const deadline = performance.now() + 3000;
+  while (!condition() && performance.now() < deadline)
+    await new Promise<void>((resolve) => setTimeout(resolve, 25));
+  check(condition(), message);
 }
+
 function tokenColor(name: string, property: "backgroundColor" | "color" = "color"): string {
   const el = document.createElement("span");
   el.style[property] = `var(--cb-${name})`;
@@ -381,6 +205,14 @@ async function openSessionMenu(row: HTMLElement, keyboard = false) {
   check(menu?.getAttribute("role") === "menu", "session actions must be an anchored menu");
   const paper = menu.closest<HTMLElement>(".MuiPopover-paper");
   check(paper && !paper.closest("[role='dialog']"), "session actions still open a dialog");
+  // Grow starts on a painted frame. A fixed timer on a loaded build host can
+  // expire before the CSS transform finishes; keep the exact final geometry
+  // assertions, but measure only after the menu has finished its entrance.
+  await waitForPaint(() => {
+    const style = getComputedStyle(paper);
+    return style.opacity === "1" &&
+      (style.transform === "none" || new DOMMatrix(style.transform).isIdentity);
+  }, "session actions menu did not finish its entrance");
   const menuBounds = paper.getBoundingClientRect();
   // Popover keeps its 16px viewport margin if a low row would make the
   // menu spill below the window (headless Chromium has a shorter viewport).
@@ -547,7 +379,9 @@ async function checkDesktopSessionChildFold(host: HTMLElement, row: (id: string)
   check(!sendKey(parent, "z", "KeyZ", { repeat: true }), "held Z was consumed");
   check(!expanded(), "held Z changed fold");
   sendKey(parent, "Process", "KeyZ", { keyCode: 229 });
-  check(expanded(), "bare physical Z did not expand immediately");
+  check(!expanded(), "Z alone must arm the fold prefix, not expand");
+  sendKey(parent, "Process", "KeyA", { keyCode: 229 });
+  check(expanded(), "physical za did not expand");
   const worker = row("sidebar-worker");
   check(
     worker.dataset.sessionParentId === "sidebar-parent" &&
@@ -572,18 +406,34 @@ async function checkDesktopSessionChildFold(host: HTMLElement, row: (id: string)
   menuKey("Escape", "Escape");
   await tick();
   check(document.activeElement === worker, "child menu did not restore child focus");
-  sendKey(worker, "z", "KeyZ");
+  sendKey(worker, "h", "KeyH");
+  check(document.activeElement === parent && expanded(), "child h must focus its parent");
+  sendKey(parent, "h", "KeyH");
   await tick();
   check(
     !expanded() && document.activeElement === parent,
-    `child Z must collapse and focus parent (expanded=${expanded()}, cursor=${(document.activeElement as HTMLElement)?.dataset.desktopItem}, child connected=${worker.isConnected}, parent connected=${parent.isConnected})`,
+    `parent h must collapse its children without moving (expanded=${expanded()}, cursor=${(document.activeElement as HTMLElement)?.dataset.desktopItem})`,
   );
 
-  // Two Z keystrokes within the former 1200ms chord window must both toggle.
+  // The row fold takes precedence over the global fold button only on a parent.
   sendKey(parent, "z", "KeyZ");
-  check(expanded(), "first Z did not expand");
+  sendKey(parent, "a", "KeyA");
+  check(expanded(), "za did not expand");
   sendKey(parent, "z", "KeyZ");
-  check(!expanded(), "second Z armed a view chord instead of collapsing");
+  sendKey(parent, "a", "KeyA");
+  check(!expanded(), "second za did not collapse");
+  sendKey(parent, "l", "KeyL");
+  sendKey(parent, "l", "KeyL");
+  check(expanded() && document.activeElement === parent, "l must expand, not open the parent session");
+  sendKey(parent, "z", "KeyZ");
+  sendKey(parent, "c", "KeyC");
+  check(!expanded(), "zc did not collapse");
+  sendKey(parent, "z", "KeyZ");
+  sendKey(parent, "o", "KeyO");
+  check(expanded(), "zo did not expand");
+  sendKey(parent, "h", "KeyH");
+  sendKey(parent, "h", "KeyH");
+  check(!expanded() && document.activeElement === parent, "h must collapse idempotently");
   await openSessionMenu(parent);
   menuKey("Process", "KeyZ", { keyCode: 229 });
   check(expanded() && !sessionMenu(), "menu Z did not expand");
@@ -647,9 +497,9 @@ export async function checkDesktopSidebarRows(): Promise<string> {
     const rowHeight = parent.getBoundingClientRect().height;
     parent.focus();
     await tick();
-    check(
-      getComputedStyle(parent).backgroundColor ===
-        tokenColor("element-selected", "backgroundColor"),
+    const selectedFill = tokenColor("element-selected", "backgroundColor");
+    await waitForPaint(
+      () => getComputedStyle(parent).backgroundColor === selectedFill,
       "cursor fill does not match semantic selected",
     );
     for (const item of [parent, row("draft:sidebar-draft")]) {
@@ -679,8 +529,8 @@ export async function checkDesktopSidebarRows(): Promise<string> {
     check(
       visibleActions(parent)
         .map((b) => b.getAttribute("aria-label"))
-        .join(",") === "Rename (R),Move to Trash (X),More actions (S)",
-      "wide row must have only the exterior R/X/S actions",
+        .join(",") === "Rename (R),Move to folder (M),Session settings (,),Replace or fork (F),Move to Trash (X),More actions (S),Toggle session details peek (gh)",
+      "wide row must have the complete exterior R/M/,/F/X/S/gh action strip",
     );
     visibleActions(parent)
       .find((b) => b.getAttribute("aria-label") === "Rename (R)")!
@@ -704,9 +554,9 @@ export async function checkDesktopSidebarRows(): Promise<string> {
     const current = row("sidebar-quiet");
     current.focus();
     await tick();
-    check(
-      getComputedStyle(current).backgroundColor ===
-        tokenColor("element-selectedHover", "backgroundColor"),
+    const currentFill = tokenColor("element-selectedHover", "backgroundColor");
+    await waitForPaint(
+      () => getComputedStyle(current).backgroundColor === currentFill,
       "current + cursor fill must be deeper",
     );
     folder.focus();
@@ -751,7 +601,7 @@ export async function checkDesktopSidebarRows(): Promise<string> {
       row("folder:sidebar-cardea").querySelector(".MuiChip-root"),
       "Mobile folder lost its project chip",
     );
-    return "Desktop inset sidebar, Provider logos, R/X/S chrome, anchored action menu, IME-safe Z fold and Mobile parity";
+    return "Desktop inset sidebar, Provider logos, exterior actions, anchored action menu, IME-safe child folds and Mobile parity";
   } finally {
     fixture.cleanup();
   }

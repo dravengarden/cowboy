@@ -14,6 +14,8 @@ import { isMac } from "../../platform";
 import { DesktopExclusiveLayerContext, useDesktopExclusiveLayer } from "./desktopLayerState";
 import { KeyClaimRoot } from "../../ui/primitives/KeyClaim";
 import { LeaderSpotlightProvider } from "../../ui/primitives/LeaderSpotlight";
+import { InputPickerKeymapContext } from "../../ui/workbench/InputPickerChrome";
+import { desktopInputPickerKeymap } from "./inputPickerNavigation";
 import {
   exclusiveLayers,
   isBrowserChord,
@@ -23,7 +25,7 @@ import {
 } from "./desktopKeyOwnership";
 import { useDesktopCommandRegistry } from "./useDesktopCommandRegistry";
 import { useLeaderSpotlightState } from "./useLeaderSpotlightState";
-import { handleDirectCommandKeyDown } from "./desktopSurfaceKeydown";
+import { clearSpatialSurfaceG, handleDirectCommandKeyDown } from "./desktopSurfaceKeydown";
 import {
   desktopShouldBlockStaleVimSink,
   desktopVimSinkShouldHandleKeys,
@@ -69,7 +71,7 @@ import {
   type DesktopLeaderState,
 } from "./leaderContext";
 import { lockEditableForLeader, unlockEditableForLeader } from "./leaderInputLock";
-import { desktopMenuNavigationKey } from "./menuNavigation";
+import { clearMenuNavigationChord, clearPopupKeyboardCursor, desktopMenuNavigationKey, releasePopupActionKey } from "./menuNavigation";
 import { handleDesktopModalKey } from "./modalNavigation";
 import { regionMotionKey } from "./regionNavigation";
 
@@ -88,6 +90,14 @@ export {
 };
 
 const DesktopListJumpContext = createContext<string | null>(null);
+
+function DesktopPickerSpotlightProvider(props: React.ComponentProps<typeof LeaderSpotlightProvider>) {
+  return (
+    <InputPickerKeymapContext.Provider value={desktopInputPickerKeymap}>
+      <LeaderSpotlightProvider {...props} />
+    </InputPickerKeymapContext.Provider>
+  );
+}
 
 interface DesktopCommandKeydownBridgeArgs {
   workspaceRef: React.MutableRefObject<ReturnType<typeof useDesktopWorkspace>>;
@@ -145,6 +155,7 @@ function leaderSpaceKeyUpHandler(
 ): (event: KeyboardEvent) => void {
   const consume = swallowLeaderSpaceKeyUp(armed);
   return (event) => {
+    releasePopupActionKey(event);
     if (event.code !== "Space" || !armed.current) return;
     if (desktopImeOwnsKey(event)) {
       armed.current = false;
@@ -162,7 +173,10 @@ function bindCommandKeyEvents(
 ) {
   globalThis.addEventListener("keydown", onKeyDown, true);
   globalThis.addEventListener("keyup", onKeyUp, true);
-  const resetVim = installVimSequenceReset(clearVim);
+  const resetVim = installVimSequenceReset(() => {
+    clearVim();
+    clearSpatialSurfaceG();
+  });
   return () => {
     globalThis.removeEventListener("keydown", onKeyDown, true);
     globalThis.removeEventListener("keyup", onKeyUp, true);
@@ -172,6 +186,35 @@ function bindCommandKeyEvents(
       itemChord.current = null;
     }
   };
+}
+
+function handleRegionMotionKey(
+  event: KeyboardEvent,
+  motion: ReturnType<typeof regionMotionKey>,
+  workspace: ReturnType<typeof useDesktopWorkspace>,
+  overlayOwnsKeys: boolean,
+  leaderArmed: boolean,
+  clearPendingJumpChord: () => void,
+): boolean {
+  if (
+    !motion ||
+    leaderArmed ||
+    event.repeat ||
+    overlayOwnsKeys ||
+    workspace.selectedSplitter !== null ||
+    !regionMotionAllowed(event.target) ||
+    regionClaimsKey(event.target, motion)
+  ) return false;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  clearPendingJumpChord();
+  if (workspace.focusedRegion === "topbar.controls" && motion === "j") {
+    workspace.focusAdjacentRegion(1);
+  } else {
+    const next = desktopRegionTargetInDirection(workspace.focusedRegion, motion);
+    if (next) workspace.focusRegion(next.region, next.paneId);
+  }
+  return true;
 }
 
 function useDesktopCommandKeydownBridge(args: DesktopCommandKeydownBridgeArgs): void {
@@ -187,15 +230,31 @@ function useDesktopCommandKeydownBridge(args: DesktopCommandKeydownBridgeArgs): 
   useEffect(() => {
     const vim = createScopedVimDispatcher();
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.ctrlKey || event.metaKey || event.altKey) vim.clear();
+      if (event.ctrlKey || event.metaKey || event.altKey) {
+        vim.clear();
+        clearSpatialSurfaceG();
+      }
       if (remoteViewerOwnsKey(event) || event.defaultPrevented) {
         vim.clear();
+        // gs preflight clears the list prefix itself; other exclusive
+        // owners must not leave a list-local gh armed behind them.
+        clearSpatialSurfaceG();
         return;
       }
       const workspace = workspaceRef.current;
       const { clearPendingJumpChord, clearWorkspaceCommand } = handlersRef.current;
       const { eventElement, normalCommandSink, vimSinkRegionFocused, textEditorOwnsKey } =
         focusedKeyOwner(event);
+      // A MUI popup is a keyboard scope of its own, even when its portal
+      // sits inside a modal that owns its form keys. Resolve it before the
+      // underlying layer, browser chords or workspace navigation.
+      if (desktopMenuNavigationKey(event)) {
+        vim.clear();
+        clearSpatialSurfaceG();
+        if (leaderArmed.current) clearWorkspaceCommand();
+        clearPendingJumpChord();
+        return;
+      }
       if (
         interceptImeEscape(event, leaderArmed.current, clearWorkspaceCommand, clearPendingJumpChord)
       )
@@ -204,6 +263,7 @@ function useDesktopCommandKeydownBridge(args: DesktopCommandKeydownBridgeArgs): 
       // It never overrides the classifier once the input method owns a key.
       if (desktopImeOwnsKey(event)) {
         vim.clear();
+        clearSpatialSurfaceG();
         if (
           desktopShouldBlockStaleVimSink({
             targetIsVimSink: normalCommandSink,
@@ -230,7 +290,10 @@ function useDesktopCommandKeydownBridge(args: DesktopCommandKeydownBridgeArgs): 
       const layers = exclusiveLayers();
       const top = layers.at(-1);
       const overlayOwnsKeys = top !== undefined;
-      if (overlayOwnsKeys || textEditorOwnsKey || workspace.mode !== "normal" || workspace.selectedSplitter !== null) vim.clear();
+      if (overlayOwnsKeys || textEditorOwnsKey || workspace.mode !== "normal" || workspace.selectedSplitter !== null) {
+        vim.clear();
+        clearSpatialSurfaceG();
+      }
       // Browser/OS chords are never translated into modal motions or label
       // continuations. Only registered matching workspace semantics (Save,
       // Reload etc.) may take one, and never behind a layer.
@@ -263,31 +326,7 @@ function useDesktopCommandKeydownBridge(args: DesktopCommandKeydownBridgeArgs): 
         clearPendingJumpChord();
         return;
       }
-      const motion = regionMotionKey(event);
-      if (
-        motion &&
-        !leaderArmed.current &&
-        !event.repeat &&
-        !overlayOwnsKeys &&
-        workspace.selectedSplitter === null &&
-        regionMotionAllowed(event.target) &&
-        !regionClaimsKey(event.target, motion)
-      ) {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        clearPendingJumpChord();
-        if (workspace.focusedRegion === "topbar.controls" && motion === "j") {
-          workspace.focusAdjacentRegion(1);
-          return;
-        }
-        const next = desktopRegionTargetInDirection(workspace.focusedRegion, motion);
-        if (next) workspace.focusRegion(next.region, next.paneId);
-        return;
-      }
-      if (!leaderArmed.current && desktopMenuNavigationKey(event)) {
-        clearPendingJumpChord();
-        return;
-      }
+      if (handleRegionMotionKey(event, regionMotionKey(event), workspace, overlayOwnsKeys, leaderArmed.current, clearPendingJumpChord)) return;
       if (handleDeliveryPickerKey(event)) {
         clearPendingJumpChord();
         return;
@@ -312,7 +351,11 @@ function useDesktopCommandKeydownBridge(args: DesktopCommandKeydownBridgeArgs): 
         overlayOwnsKeys,
       });
     };
-    return bindCommandKeyEvents(onKeyDown, leaderSpaceKeyUpHandler(swallowSpaceKeyUp), vim.clear, itemChord);
+    return bindCommandKeyEvents(onKeyDown, leaderSpaceKeyUpHandler(swallowSpaceKeyUp), () => {
+      vim.clear();
+      clearMenuNavigationChord();
+      clearPopupKeyboardCursor();
+    }, itemChord);
   }, []);
 }
 
@@ -504,9 +547,9 @@ export function DesktopCommandProvider({
             <GlobalStyles styles={DESKTOP_FIELD_CURSOR_STYLES} />
             <KeyClaimRoot>
               <DesktopExclusiveLayerContext.Provider value={topLayer}>
-                <LeaderSpotlightProvider state={spotlight.state}>
+                <DesktopPickerSpotlightProvider state={spotlight.state}>
                   {children}
-                </LeaderSpotlightProvider>
+                </DesktopPickerSpotlightProvider>
               </DesktopExclusiveLayerContext.Provider>
             </KeyClaimRoot>
           </DesktopListJumpContext.Provider>

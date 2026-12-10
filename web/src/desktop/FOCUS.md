@@ -60,6 +60,9 @@ learning Matrix; a new feature only picks which ones it uses.
    `Ctrl-D/U/F/B` pages, in every list, tree, reader, tablist and form.
 3. **Item verbs.** On the focused item: `L`/`Enter` open, `I` edit or
    rename, `M` move (Move pick), `S` settings, `O` order mode, `Shift-J/K` reorder.
+   Rename is an inline title transaction on the focused Session, folder, Draft
+   row or work tab, not an exclusive modal (see “Inline rename” below).
+   In Sessions, `gh` toggles details Peek and `za` toggles a linked parent's fold.
 4. **Leader.** `␣` then one key for everything else (below). Its slots are
    drawn on the controls they run.
 5. **Labels.** When a choice is among many visible targets, the targets get
@@ -119,7 +122,7 @@ and in a queued-message editor), and the focused one runs.
 | `␣[` `␣]` | Previous, next tab (see "Tabs") |
 | `␣1`…`␣9`, `␣0` | Open the nth tab, `␣0` the tenth (always tabs; approvals answer under `␣A`) |
 | `␣B` + `D/O/R/L/A` `P/K/U` `<` `>` | Tabs group: close this, others, right, left, all; pin, keep, reopen; move |
-| `␣R` | Rename the current Session (on a Draft: cursor to the inline title) |
+| `␣R` | Rename the current Session in its Navigator row (on a Draft: cursor to the document title) |
 | `␣N` | Create (Session / Draft / Folder) |
 | `␣K` | Command Palette & global fuzzy search (sessions, docs, commands, `:theme`) |
 | `␣P` | Focus the Prompt canvas as it was (active buffer, Vim mode, and caret kept) |
@@ -138,7 +141,7 @@ and in a queued-message editor), and the focused one runs.
 | `␣X` | Extensions: the installed Plugins' resources for the open session (VS Code's Ctrl+Shift+X) |
 | `␣.` | Reconnect now (only while a Retry control is shown; `.` repeats) |
 | `⌘R` / `Ctrl+R` | Reload into a ready new version while the update bar offers it (also its Retry/Cancel); otherwise the browser reloads |
-| `␣A` + letter | While an approval waits: answer it (`Y` once, `A` always, `N` no, `C` change course, `X` never; see "Approvals") |
+| `␣A` + letter | While an approval waits: answer it (`Y` once, `A` always, `N` no, `C` change course, `X` never; `F` focuses a question's form; see "Approvals") |
 | `␣U` + `E/W/T/Z` | Interface group: Source / live preview, readable width (a Draft), Theme picker (`␣UT`), Stage Zen (`␣UZ`) |
 | `␣/` `␣F` | Slash, reference or attach a file in the Prompt canvas (one file picker) |
 | `␣J` | Run next (Composer) |
@@ -200,8 +203,12 @@ rejects any other overlap. The current page's actions are listed first in which-
 here appears dimmed only when it belongs to the focused surface (an empty Composer's Send), so Session-only keys (Conversation, Plan, Queue, the Prompt and
 Conversation folds) are absent from a Draft page. Inside a focused surface
 the same principle drops the leader entirely: in the Sessions list Vim's
-fold keys run the tree, `za` the fold button (`␣SZ` elsewhere), `zM` close
-and `zR` open every folder.
+fold keys run the tree: a row with linked children takes `za` (toggle),
+`zo` (expand) and `zc` (collapse) for its own fold. On other rows `za`
+runs the sidebar fold button (`␣SZ` elsewhere). `zM` closes and `zR`
+opens every folder regardless of the cursor row. `gh` is the local
+Normal-mode details Peek command; it also appears in which-key's “Here”
+as a bare chord (not a leader continuation).
 
 The shortcut audit (`tools/cdp-shortcut-audit.ts`) lists every visible
 control without a slot. A control is either given one, covered by its
@@ -332,12 +339,15 @@ The pointer has the same commands: click selects, middle click closes,
 double click keeps, drag reorders inside the pinned or the unpinned group,
 the wheel scrolls an overflowing strip, and the context menu offers Close,
 Close Others, Close to the Right, Close to the Left, Close All, Pin/Unpin,
-Keep Open, Reopen Closed Tab and (a Session) Rename. The menu acts on the
-tab it was opened on and shows the `␣B` slots when that is the current one.
+Keep Open, Reopen Closed Tab and Rename (Session or Draft). The menu acts on
+the tab it was opened on and shows the `␣B` slots when that is the current one.
+`I` on a focused named tab starts the same inline rename. Double-click still
+keeps a preview tab; it does not unexpectedly rename it.
 
 No direct chord is bound: `Ctrl+Tab`, `Ctrl/Cmd+W`, `Cmd+Shift+[`/`]` and
 `Ctrl/Cmd+1…9` all belong to Chrome (see the collision policy). The tab
-bar is not a focus region; its `␣B` slot covers every tab.
+bar has no additional focus region; focused tabs are items of Top bar, and
+its `␣B` slot covers every tab.
 
 #### Move pick
 
@@ -560,7 +570,15 @@ motion claims (`data-desktop-claims`) so the capture-phase workspace router
 (`regionMotionKey`) yields before local handling. A picker is not a new
 workspace region, and it must not send the cursor to another pane.
 An exclusive floating picker is its own key scope: disable the dock's
-underlying slots, not the popup's local hint strip.
+underlying slots, not the popup's local hint strip. MUI Autocomplete gets
+this grammar automatically from the Desktop popup dispatcher
+(`commands/menuNavigation.ts`): it keeps the input's DOM focus and moves
+MUI's actual active descendant. A plain search paired with a MUI MenuList
+declares its list ID with `aria-controls`; the same dispatcher keeps and
+paints its active descendant while typing. Other searchable/tree pickers
+keep their own hierarchy and use the input-picker motion port above.
+Letters in Insert are never menu typeahead or workspace motions, even
+when the results are empty.
 
 Use **Control**, never Command, for these bindings. On macOS, `Cmd+H` is
 intercepted by WindowServer (Hide App), `Cmd+L` focuses the Chrome/Safari
@@ -665,7 +683,8 @@ for the current mode in its footer (`DesktopModalKeyHint`). The one exception is
 only purpose is typing a query, the Command Palette: its search is marked
 `data-desktop-escape="close"` (and `data-desktop-vim="off"`), arrows move
 the highlight, `Enter` runs and a single `Esc` closes, as in every
-command palette.
+command palette. `Ctrl-[` explicitly enters its Normal list mode without
+closing the launcher (see [Command Palette](#command-palette)).
 
 ### Create
 
@@ -938,7 +957,37 @@ way down when the request arrives cannot approve it, and approval never
 depends on which pane has focus. Letters resolve from the physical key.
 Low-risk requests render as one compact row; risky ones (writes outside the
 workspace, pushes, deploys, migrations) as a card with the risk tier, the full
-command and the choices.
+command and the choices. A question has no risk tier: its card carries the
+question glyph instead. The reserved Answer letters `E F G H I J K L M Z`
+never go to a custom option, so a letter keeps one meaning in the group and in
+a card's local keys.
+
+A question with a form (options, notes, fields) is answered in the card with
+the widget form grammar below. `␣AF` puts the cursor in the form of the
+request `␣A` targets (the selected option of the first unanswered question,
+else its first option, else the first field); `Ctrl+J` from the transcript
+lands on the same control. Its slot is the header's form chip. `Mod+Enter`
+submits a complete form; it never approves a tool permission or a call. In
+Run Configuration's Context, a form card's answer chips show their letters,
+because digits pick options there.
+
+### Widget forms
+
+Request cards (dock, Peek, Context) and published widgets run the dialog
+grammar ("Modals") on their own controls; the root owns its bare keys
+(`data-desktop-keys='own'`). `J/K` move by rows read from geometry, `H/L`
+within a row, `gg/G` to the ends, `Tab`/`Shift+Tab` cycle the root's controls,
+`I/A/Enter` edit the field under the cursor,
+`Esc` returns a field to Normal and, from Normal, leaves (the dock to its
+transcript, an inline widget to its row toggle; Peek and Run Configuration
+keep their own `Esc`). An option list is an ordered choice, so each of its
+first nine rows draws a stable digit (`1`–`9`, "Choice menus"): the digit
+picks that option of the list holding the cursor, and the list's keycaps are
+`available` only while the cursor is on one of its options. `Space` and
+`Enter` select or toggle the option under the cursor. In a widget, `Mod+Enter`
+sends the choice holding the cursor. The widget inspector keeps the modal
+grammar and adds the list digits. Layout, density and tone are specified in
+[the widget design system](../../../docs/design/widget-design-system.md).
 
 Requests are answered oldest first; the header counts the rest (`1 of 3
 waiting`). An answer is shown as taken until the session confirms it: the
@@ -1043,18 +1092,31 @@ it); macOS Chrome binds none of them.
   `j/k` for the next `l`/Enter action. Switching to a Conversation tab
   (History/Explore) must un-highlight the session row so the tab is
   the only selected chrome.
-- `Enter`: default item action. In Sessions, `l` and `Enter` open the selected
-  session and move focus to its Prompt editor; entering the Sessions region
-  always starts on the currently open session.
+- `Enter`: default item action. In Sessions, `Enter` opens the cursor
+  session and moves focus to its Prompt editor; `l` does the same for a
+  leaf session. Entering Sessions starts on the currently open session.
+- A session row with linked children owns `l`/`zo` to expand,
+  `h`/`zc` to collapse, and `za` to toggle its child fold. These never
+  activate the session or change the cursor. `h` on an attached child
+  focuses its parent. The scoped `S` actions menu still uses its own
+  `Z` fold verb. The general `za` fold button is the fallback on other
+  rows; the folder-wide `zM`/`zR` still work on a linked parent.
+- `gh` toggles a sticky, device-local details Peek mode for the sidebar.
+  Default off: focus shows only the slim action dock. On: rich session
+  or useful folder details follow `j/k` immediately. The dock's Info
+  keycap/button toggles the same preference; the first `Esc` in the
+  list closes Peek, and the next retains its usual behavior. Exclusive
+  layers and Order mode unwind first. `p` remains a legacy list Order-mode
+  shortcut, so Peek takes Vim's `gh` instead (without taking `gg` or `gs`).
 - Sessions is a folder tree (`docs/sessions-folders.md`); folder rows are
   items like session rows. On a folder row `l` expands and `Enter` toggles.
   `h` is the tree's left motion: it collapses an expanded folder, moves to the
   parent from a collapsed one, collapses every folder from a top-level one,
-  and moves from a session row to its folder. `s` opens the row's actions
+  and moves from a leaf session row to its folder. `s` opens the row's actions
   (the session Settings modal, or the folder actions modal), `m` opens Move
   to…, `n` creates a folder (inside a folder, beside a session), `a` creates
   a session in the row's directory (nvim-tree's add), `r` (or `i`)
-  renames, `x` moves to Trash (always after a confirm modal, idle or not — v4 L65;
+  starts inline rename in Insert, `x` moves to Trash (always after a confirm modal, idle or not — v4 L65;
   Undo stays available afterwards), `f` opens Replace or fork for a
   session that can still choose its next agent (the Run configuration
   cursor starts on that form's first field once it has loaded), and `,` opens the row's
@@ -1081,6 +1143,35 @@ navigation must never intercept unmodified keys while a text-editing target
 owns focus.
 Workspace Vim letters are resolved from physical `Key*` codes so a non-Latin
 macOS input source cannot turn `j/k`, `gg/G`, `l`, or `i` into marked text.
+
+### Inline rename
+
+`I` (also the Sessions item's `R` alias or Rename context action) on a
+Session, folder, Draft or work tab edits the exact title cell in place. It
+retains its typography, reserved row height and position; it enters Insert
+with the whole stored name selected. The exterior ContextDock replaces the
+item verbs with `↵ Save` and `Esc Cancel`, never a second action column. Plain
+`Enter` commits, `Esc` cancels the whole one-field transaction (not
+Insert → Normal → modal close), and moving focus elsewhere commits changed,
+nonempty text. An unchanged/whitespace name restores the label without a
+write. Candidate-selection Enter/Esc belongs to the IME, including the
+post-composition hold. List motions never run for text focused in this field.
+The item cursor is restored on explicit Save/Cancel; blur never steals the
+destination's focus.
+
+A palette or leader Rename Session command targets the Navigator row. Reveal
+the Workspace view, unfold the row's ancestors and scroll it into view without
+navigating away from current work. Only if no title row can render, use a
+small anchored cockpit field (same keys), not a centered dialog. The existing
+Draft document title is part of the document editing surface; its body/title
+navigation and authored-content recovery remain intact. Rename requested from
+a Draft's list or tab is the metadata transaction above.
+
+The model still updates optimistically and delivers through its existing
+durable mutation channel. The pending cue settles only on the addressed
+receipt. An explicit refusal removes just that optimistic mutation and retains
+the typed title in a Retry notice; an offline/uncertain delivery retains the
+original queued operation rather than blindly authoring a second write.
 
 ## Conversation reader
 
@@ -1111,14 +1202,33 @@ session state, not a global top-bar action. While Conversation is focused:
   stopped opens that row's Stop confirmation (`Mod+Enter` stops it, `Esc`
   keeps it running). The row draws the key on its Stop button only while it
   holds focus; with no task row selected the key does nothing.
-- Conversational task rows open their conversation or inspector; tool-only rows
-  in the Background dock toggle one inline details/output peek with `Enter` or
-  click. Open in inspector selects the task in the shared roster. Inside
+- The expanded Background dock is a bounded list inside the transcript tail.
+  Focus a dock row (or reveal with `␣G`): `j/k` or arrows move within its
+  visible list, `l`/native `Enter` open the selected task and `h` closes its
+  inline peek or history group. Hover/focus shows Open (`L`) and granted Stop
+  (`X`) without moving the columns; the common Stop confirmation still owns
+  confirmation. Conversational tasks open their conversation or inspector;
+  the trailing command summary expands/collapses inline with `l`/native
+  `Enter`/click and `h`. Individual tool-only rows toggle one inline
+  details/output peek. `h` from a command child closes its peek first, then
+  collapses the group and restores focus to the summary. Open in inspector
+  selects the task in the shared roster. Inside
   it `j/k` and `[`/`]` move the selection (stable by task while groups
   reorder), `o` opens a Call's conversation, `Shift+L` locates the row, `x`
   opens Stop, `Esc`/`h` close it and return focus to the originating row (or
   to the Prompt when it was opened from the bar or `␣G`). Its single keys are
   ignored during IME composition and inside text fields.
+
+Transcript tool rows use the compact argument lane in
+[`docs/design-system-spec.md`](../../../docs/design-system-spec.md):
+width-driven visual ellipsis (bounded payload projection, no short JS display
+cut), paired `sm` UI title and optically matched mono summary on one baseline.
+Adjacent same-identity calls share one count/outcome heading inside the first
+row frame, not a new focus target. The Desktop heading shares its first
+child's title lane; other children omit repeated titles. `j/k`, widget
+navigation, `Enter` and ContextDock act on each original row, including
+failed children. Mobile uses one argument line per touch row, a separate
+compact group heading, and no redundant native tool title.
 
 Any navigation away from the latest output holds following. `G`, or enabling
 Following again, returns to the latest output. Under the Single-Home Shortcut
@@ -1295,6 +1405,38 @@ The Desktop-only shortcut dialog opens from the status-line shortcut slot or
 the single platform prefix documented above. No global product action uses a
 bare letter, colon, question mark, comma, or backslash.
 
+### Command Palette
+
+The global palette uses the shared compact fuzzy picker, not a mini-cockpit
+of nested modal panes. One search/scope line holds five counted scopes
+(All, Sessions, Docs, Commands, Settings); the row grid and preview keep a
+fixed modal footprint across scope and query changes. All starts with Recent
+and active review picks, then groups the remaining items without duplicates;
+with a query, the best matching group leads and the shared fuzzy/frecency
+score ranks inside each group. The wide preview is a read-only context pane;
+it never opens a Session or starts a language adapter. The narrow picker
+keeps the icon, title and status; secondary columns yield to actual list width.
+
+- Opens in **Insert**, with the native search caret and IME composition intact.
+  `Ctrl-J/K` moves the list cursor without moving the caret; `Ctrl-D/U` pages,
+  `Ctrl-H` clears a query (closes if empty), `Ctrl-L` / `Enter` runs the cursor.
+  `@/#/>/:` prefix Sessions/Docs/Commands/Settings; ordinary terms, pinyin,
+  and the shared `p: m: a: f: is: k:` facets remain searchable.
+- `Tab` / `Shift-Tab` cycle scopes in either mode; explicit scope choices
+  replace a query prefix without discarding the remaining terms.
+- `Ctrl-[` moves from Insert into **Normal** on the results; `j/k` and arrows
+  move, `gg/G` jump to the ends, `l/Enter` runs, `h` closes, `/` (or `i/a`) returns to
+  search. The scope caps `1–5` choose a scope directly in Normal.
+- `'` in Normal assigns letters to visible available rows in list order.
+  Their reserved trailing slots appear only while armed. A label moves the
+  cursor to its row; it never executes a command. `Esc` cancels labels first;
+  otherwise the palette retains the launcher's single-`Esc` close.
+- Unavailable commands remain inspectable with a reason but never execute
+  and are skipped by ordinary movement while an available result exists.
+  Command shortcut caps in results are references, not extra live bindings
+  behind the exclusive modal. The compact footer only names local motions;
+  the close control owns the ordinary `Esc` cap.
+
 Desktop does not reserve bare `F` for a page-wide target overlay. Focus moves
 through the workspace prefix, native focus, contextual Vim motions, and the
 Command Palette; Conversation keeps `F` for Following.
@@ -1370,17 +1512,59 @@ fixed vocabulary and never change.
 
 ### Vim list grammar
 
-Every Desktop menu, listbox and Select popup speaks the Vim list grammar:
-`j/k` move, `gg/G` jump to the first/last row, `l` (or `Enter`) activates and
-`h` (or `Esc`) closes. The central dispatcher re-dispatches these as the native
-Arrow/Home/End/Enter/Escape keys MUI handles (`menuNavigation.ts`), so disabled
-rows, wrap and focus-visible stay MUI's and no menu adds a local key handler.
-Letters resolve from physical codes; a text field inside a popup owns its keys.
+**Every option popup/dropdown on Desktop**, including ordinary MUI
+`Select`, `TextField select`, `Menu` and `MenuList`, speaks one list grammar:
+
+| Key | Action |
+| --- | --- |
+| `j/k` (or arrows) | Next/previous enabled option, with the list's native wrap or clamp |
+| `gg/G` | First/last option |
+| `Ctrl+D/U` | Half a visible page down/up, clamped |
+| `l` / `Enter` | Activate the focused option (or enter a submenu) |
+| `h` / `Esc` | Close this popup/submenu only; restore the trigger |
+| `h/l` in a horizontal option group | Move left/right; Enter chooses, Esc closes |
+
+Space and native Tab keep their widget semantics; unrelated typeahead
+letters and browser/OS chords retain their native owner. A focused text
+search uses [Input-with-Options Navigation](#input-with-options-navigation-ctrlhjkl)
+instead: Control motions and arrows move options while plain letters type.
+All motions use the physical, IME-safe key identity.
+
+`commands/menuNavigation.ts` runs in `DesktopCommandProvider` **before**
+the modal/region/workspace dispatch. It resolves the actual option list,
+including a portaled list inside an exclusive form, an Autocomplete with
+focus still on its input, and a cursor parked on a popup's Paper. The
+underlying modal's `data-desktop-keys="own"` does not disable a child
+MUI popup. The dispatcher consumes the original Vim strokes before
+MUI typeahead, drives native Arrow/Home/End/Escape and existing option
+activation/focus restoration, and keeps selection separate from the
+visible cursor. It never runs on Mobile.
+
+New MUI menus and selects need **no handler or opt-in**. A custom
+non-MUI list in a Popover supplies `data-desktop-option-list`, an ARIA
+menu/listbox role and real focusable option rows (add
+`aria-orientation="horizontal"` for horizontal choices). A legacy inline
+picker can keep its clamped edges with `data-desktop-list-wrap="false"`;
+a whole-modal option list may declare `data-desktop-list-dismiss="modal"`
+to alias its existing Esc dismissal. Other inline filter lists return to
+their linked search on h. Only a picker
+with a genuine local cursor, hierarchy, or action grammar may opt out
+at its own list boundary with `data-desktop-keys="own"`; keep its existing
+motions and declare its claims. ChoiceMenu's stable labelled mnemonics
+and session row actions deliberately retain their visible H/L actions
+(e.g. Hibernate/Reload or Recovery history); Esc/Enter always close/choose,
+and Ctrl+H/L supply the unambiguous close/choose aliases. The shared
+delivery registry retains its explicit disabled-action and priority
+semantics.
+
 Desktop never renders a native `<select>`: its popup belongs to the operating
 system and no page key reaches it. A Select that keeps the platform picker on
-touch switches to a list on Desktop. A panel that places its cursor while it
-loads stops at the first user input and never takes focus from an open list,
-or the menu's focus trap parks it on the popup frame where `j/k` start nowhere.
+touch switches to a MUI list on Desktop. A panel that places its cursor while
+it loads stops at the first user input and never steals focus from an open
+list. The `option-popups` browser-conformance gate exercises the common
+dispatcher, including nested forms and a native MUI Autocomplete; the
+trusted Run configuration acceptance exercises the actual Installation
+picker by leader and pointer.
 A keyboard-first picker (the delivery picker) always paints its cursor row and
 names its keys in a quiet hint line, without a divider. In the Composer,
 `Ctrl-n`/`Ctrl-p` walk a visible completion list, as in Vim Insert mode.
@@ -1395,17 +1579,21 @@ on the focused row's Edit action, while unbound pointer actions stay unlabelled.
 
 Never invent a hint for an action that is not wired. Layer T-Action
 (`ContextDock`) anchors item actions outside the row's bounding rectangle:
-Sidebar `right-start` (`boundaryAxis="vertical"` + `fuseOnHover` +
-`fuseOnFocus`, clearing the sidebar splitter and showing the unified
-action-header + full identity tooltip card on both hover and keyboard/click
-focus with a pointer-transparent read-only info zone), Transcript `top-end`;
+Sidebar `right-start` (`boundaryAxis="vertical"`, clearing the sidebar
+splitter), Transcript `top-end`;
 see the four-edge flip and parallel-only clamp contract in
 [design-system spec §3.8](../../../docs/design-system-spec.md).
 The row retains keyboard focus and the actual verbs. A keyboard cursor
 gets the pure dock immediately, no dwell/fade between j/k siblings.
 Pointer-only entry gets the slim dock at ~80ms and, after the 550ms list
 dwell and pointer rest, the same dock's rich info zone below a hairline.
-Hovering a dock button swaps the single bottom caption, not another
+Only the sidebar's sticky `gh` Peek mode enables `fuseOnFocus` and
+`fuseOnHover`: once on, eligible session/folder details follow focus
+immediately or fuse with the first hover reveal. They disappear at a
+focus/layer handoff; the preference survives until toggled or closed by
+`Esc`. No information gain means no rich zone even in Peek mode.
+The info zone passes pointer events through except the explicit full-path
+copy controls; no extra focus plane or Tab stops. Hovering a dock button swaps the single bottom caption, not another
 tooltip. No title truncation, message/code occlusion, or reflow is allowed. Prefer a convenient bare key only inside a
 clearly owned, non-editor context; then a standard semantic or Vim chord; then
 the stable workspace prefix. Global bare product letters are forbidden. Keep
@@ -1428,7 +1616,13 @@ and installed PWAs. Every registered command must pass both checked-in audits:
   established semantic or is a standard Vim reader motion in an exclusively
   owned context. The current browser exceptions are `Ctrl/Cmd+S` Save pending/document edits and
   Conversation `Ctrl+D/U/F/B`, window motion and the scoped
-  Input-with-Options Control motions. `Mod+Z` is native Undo in text
+  Input-with-Options Control motions. Physical `Ctrl-[` is also the scoped
+  Insert → Normal transition of a modal field, a widget field, or the
+  Command Palette's actual search input, never a workspace history key.
+  On Windows/Linux it remains browser-owned from Normal; use plain `Esc`
+  to close a widget or Peek. macOS `Cmd+[`/ `Cmd+]` stay reserved, and
+  physical `Ctrl-[` can alias local widget Escape there.
+  `Mod+Z` is native Undo in text
   editors; only an enabled Undo notification outside those editors claims
   it (`undo.notice`, also admitted by the macOS audit). macOS additionally
   treats `Cmd+.` Stop as a matching native-style semantic action. Additions require an explicit
@@ -1612,9 +1806,16 @@ compact metadata. The exterior ContextDock owns hover/cursor actions.
 Keep attention-first individual facts (up to five, then `+n`; fewer
 when a child fold needs room). Working-first aggregate counts keep live
 activity ahead of dormant history. The Account / Machine route / Model
-metadata contributes to the row's fused read-only entity info with full
-binding, Provider, route, workspace path and raw model ID (standalone
-fallback when actions are unavailable). A quiet unbound folder
+metadata contributes to the row's compact Peek entity info with full
+binding, source and execution paths and raw model ID (read-only fallback
+when actions are unavailable). The heading owns status, Account combines
+Provider and account name, and Run combines model, reported effort and
+route. The label/value grid uses tabular numerals; paths stay on one
+monospace line with a middle ellipsis and full accessible names, and click
+copies the full path in the dock. One Links line shows non-zero linked,
+running, worker and fork counts; attention is present only when positive
+with warning tone. The chevron's `za` slot replaces its glyph only while
+the linked parent has the cursor. A quiet unbound folder
 name gets no hint unless its title actually truncates or it has additional
 identity/activity facts. A healthy individual session's Ready/Idle state is
 already in its leading glyph.
@@ -1750,4 +1951,53 @@ these keys beside itself for its current mode (Normal: `J` body, `I` edit,
 `Esc` back; Insert: `Esc` normal, `↵` body). Every action is also in the
 Command Palette.
 
-The legacy `ManagedCallsDock` and `calls_dock_legacy` preference are retired; ␣G reveals the transcript Background dock (including from its aggregate chip); use Open all for the inspector. If the dock is absent, ␣G opens Tasks directly.
+### Background dock
+
+The transcript Background dock is expanded by default regardless of item
+count while work is actionable; only explicit user folding of the whole dock
+persists. A recent quiet result leaves just the header, and a quiet transcript
+without current work or unacknowledged/recent results keeps history in the
+inspector. Only independently asynchronous commands belong here, never
+synchronous tool results (even nonzero exits). A provider's background
+membership or returned background handle is evidence; ordinary in-progress
+tool rows are not. The Desktop order is A: delegates and subagents/linked
+children (individual rows, no grouping), B: reviews and managed calls in
+the same grid, C: a single collapsed background command summary at the
+bottom. Non-shell tasks such as timers keep their rows. Within each tier
+needs-you and running work come first, then unseen/seen failures, queued
+work and completion history, newest first within each status. Show the whole
+admitted list in a bounded scroll region, never a five-row cutoff or a
+"+N more" detour. Older acknowledged call failures and successful attempts
+may expand inline.
+
+Desktop rows are a shared grid (~26 scaled px) with status, kind/Provider,
+task title, live activity/outcome, model and reasoning, remote Machine,
+known usage/context and elapsed or duration/finish age. The activity column
+uses the space between the identity and the configuration. Container-width
+tiers remove Machine, then usage, then reasoning; below ~520 design px the
+activity occupies a second line. Even in an extreme split the status, title
+and time remain. Hover/focus actions take a reserved grid lane, never swap
+out useful facts. The floating PaneControlDock count chip is a recovery
+entry only: it is hidden when the expanded dock is on screen, and appears
+when folded or scrolled away, without shifting adjacent controls.
+
+The command summary uses one dense line for the running count, longest-running
+shortened command and elapsed time, last reported output line, and actual
+background failures with known exit/finish age. The summary uses `l` (or native
+`Enter` or click) to expand inline, `h` to collapse; its expansion preference
+is session-specific. `h` from an expanded command closes its inline detail
+before collapsing the group. Raw commands survive in tooltips, accessible
+names and Details; remove setup/pipes only from the short label. Header counts
+distinguish active agents, calls and commands.
+
+Mobile uses a single horizontal snap rail of three-line A/B cards (status,
+title and time; Provider, model/reasoning and remote Machine; activity).
+Older call attempts may use a sheet entry. Commands occupy only a trailing
+count/failed summary card that opens the existing Tasks sheet; they never
+expand into individual rail cards. Pending delegated-input controls remain
+reachable outside the rail.
+
+The legacy `ManagedCallsDock` and `calls_dock_legacy` preference are retired;
+`␣G` reveals and focuses the transcript Background dock (including from its
+aggregate recovery chip); Open all enters the inspector. If the dock is
+absent, `␣G` opens Tasks directly.

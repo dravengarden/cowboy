@@ -88,7 +88,7 @@ desktop-browser-gate CDP_ENDPOINT="http://127.0.0.1:9222" OUT="/tmp/cowboy-deskt
     firefox="$(nix build --no-link --print-out-paths .#cowboy-idb-test-browser)/bin/firefox"
     chromium="$(nix build --no-link --print-out-paths .#cowboy-chromium-test-browser)/bin/chromium"
     for browser in "$firefox" "$chromium"; do
-      for suite in desktop-composer draft-documents session-fold sheet-keyboard; do
+      for suite in option-popups desktop-palette sidebar-peek desktop-composer draft-documents session-fold sheet-keyboard; do
         for theme in light dark; do
           echo "== $(basename "$browser") $suite $theme"
           unshare --user --map-current-user --keep-caps --net bash -euc \
@@ -115,6 +115,7 @@ cdp-browser-conformance ENDPOINT SUITE THEME="light":
 # dialog leader, Vim/IME ownership, the Draft page) in a running Chrome, then
 # the shortcut audit: every visible control must show a keyboard slot.
 desktop-keyboard-acceptance ENDPOINT OUT:
+    bun tools/cdp-palette-acceptance.ts "{{ENDPOINT}}" "{{OUT}}" after
     bun tools/cdp-keyboard-acceptance.ts "{{ENDPOINT}}" "{{OUT}}"
     bun tools/cdp-keyboard-acceptance.ts "{{ENDPOINT}}" "{{OUT}}" draft
     bun tools/cdp-keyboard-acceptance.ts "{{ENDPOINT}}" "{{OUT}}" approval
@@ -1540,7 +1541,8 @@ v4-scale-audit OUT="":
     bun tools/cdp-v4-scale-audit.ts http://127.0.0.1:9222 "http://127.0.0.1:$(cat "$dir/port")" "$out"
 
 # Keyboard-ownership conformance of the Desktop Cockpit v4 drafts (L70–L82) in
-# isolated Chrome: real keys through scripted states at 65% and 100%. Targets the
+# isolated Chrome: real keys through scripted states at the default 100% and
+# largest supported 125% display scale (0.65 and 0.8125 physical). Targets the
 # dev Storybook unless `--url <origin>` (e.g. a static snapshot) is given; see
 # `--help`. Reports and failing-state screenshots land in
 # $TMPDIR/v4-key-audit/<timestamp>; exits 1 on any I1–I5 failure.

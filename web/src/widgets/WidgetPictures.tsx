@@ -3,7 +3,8 @@
 // product lightbox pages the images of one node.
 
 import { useState } from "react";
-import { Box, ButtonBase, Typography } from "@mui/material";
+import { Box, ButtonBase } from "@mui/material";
+import { Text, UI_BORDER, UI_RADIUS, UI_SPACE, uiSize } from "../ui";
 import { ProtectedImage } from "../ProtectedImage";
 import { ProtectedImageLightbox } from "../ProtectedImageLightbox";
 import { ImagePlaceholder, type Picture } from "./WidgetImages";
@@ -26,7 +27,7 @@ function Figure({
 }): React.JSX.Element {
   const data = picture.src.kind === "data";
   return (
-    <Box component="figure" sx={{ m: 0, minWidth: 0, display: "grid", gap: 0.5 }}>
+    <Box component="figure" sx={{ m: 0, minWidth: 0, display: "grid", gap: uiSize(UI_SPACE.xs) }}>
       <ButtonBase
         aria-label={`Open image: ${picture.alt}`}
         data-widget-image=""
@@ -34,11 +35,9 @@ function Figure({
         sx={{
           justifySelf: fit === "cover" ? "stretch" : "start",
           maxWidth: "100%",
-          // A glyph-sized data image keeps its corners; photos take the card radius.
-          borderRadius: data ? "4px" : 1,
+          borderRadius: `${UI_RADIUS.control}px`,
           overflow: "hidden",
-          border: 1,
-          borderColor: "divider",
+          border: UI_BORDER.subtle,
           bgcolor: "action.hover",
           cursor: "zoom-in",
         }}
@@ -57,14 +56,11 @@ function Figure({
         />
       </ButtonBase>
       {picture.caption ? (
-        <Typography
-          component="figcaption"
-          variant="caption"
-          color="text.secondary"
-          sx={{ overflowWrap: "anywhere" }}
-        >
-          {picture.caption}
-        </Typography>
+        <Box component="figcaption">
+          <Text role="caption" tone="muted" sx={{ overflowWrap: "anywhere" }}>
+            {picture.caption}
+          </Text>
+        </Box>
       ) : null}
     </Box>
   );
@@ -96,7 +92,7 @@ export default function Pictures({
           ? {
               display: "grid",
               gridTemplateColumns: "repeat(auto-fill, minmax(min(200px, 100%), 1fr))",
-              gap: 1,
+              gap: uiSize(UI_SPACE.sm),
             }
           : { minWidth: 0 }
       }
