@@ -802,196 +802,298 @@ and ACK stream, bounded spool capacity, reconnect/replay and recovery.
 
 ### Phase 5a: durable worker custody and independent consumption (approved scope)
 
-The owner explicitly accepted a worker-side durable output contract and the
-resulting retained worker pin advance, with the writer-host release retaining
-both installed schema-one writers and their existing reader floors. This is
-not authorization to weaken worker retirement, change saved executor digests,
-or activate the ordinary reader-only full Machine release. The in-flight
-[Vasco change](../../specs/changes/chg-c0t73x-worker-runtime-custody/spec.md)
-tracks the normative contract delta and verification. The following design is
-submitted for the required high-risk design review before implementation and
-an implementation review before activation.
+The owner accepted worker-side durable output custody and the resulting retained
+worker pin advance, preserving both installed schema-one writers and their
+existing reader floors. The in-flight [Vasco change](../../specs/changes/chg-c0t73x-worker-runtime-custody/spec.md)
+tracks the normative delta. High-risk design and implementation reviews are
+required before activation. The following revised design narrows early 5a to
+compatibility and preflight only: **ship the reader/writer capability, not active
+custody or new ACK semantics**. The later authority/receipt and causal-ordering
+prerequisites must be ready before a coupled cutover. This avoids pretending
+that phase 2a's scoped write-behind lanes already provide atomic consumption.
 
-**Two custody boundaries, one consumption frontier.** Each stream is keyed by
-(Service, Machine, Session, worker epoch) plus an authenticated launch/incarnation
-identity. Never use a session ID alone as a replay or deletion key. Use a
-new, negotiated runtime capability (not a changed meaning of existing `Ack`).
-Define monotonic contiguous frontiers `P` (durably published by worker), `C`
-(durably in Machine custody), `D` (consumed and durably acknowledged by the
-Controller), with `D <= C <= P`. The worker, Machine, and Controller each
-persist the frontiers they own. On uncertain commit, recover the exact
-(scope, seq, payload digest) record, not a new event. Reject conflicting payload
-for an existing sequence; an identical replay is idempotent. Gaps do not
-advance a cumulative receipt. A frame's arrival, TCP write, or observation
-of a snapshot proves none of these durable boundaries.
+**Scope and launch authority.** Negotiate a new capability on each hop
+(Controller/Machine and Machine/worker). The broker mints a never-reused epoch
+and launch nonce, and durably reserves the exact Service/Machine/Session,
+incarnation, owner, account/provider binding, worker executable/generation and
+mode before spawn. The worker receives the scoped one-use launch grant via a
+protected launch channel, not a caller-selected spool path or command-line
+secret; reconnect proves the same launch against the broker's retained record
+and current authenticated local peer/lifetime identity. A Hello claim alone
+cannot create custody authority. Existing `worker.rs:605` generates an epoch
+when none is supplied; `machine_broker.rs:3772-3828` accepts Hello epoch and
+checks protocol minima, not a durable minted grant. Those paths remain legacy;
+new-mode validation must be a prerequisite to any spool open/write/ACK. Persist
+launch binding in Controller before granting consumption eligibility and in
+Machine before process launch; a lost grant/receipt is retryable by exact
+identity, not a new incarnation. Existing owner/credential checks still gate
+fresh execution; historical replay is not fresh credential authorization.
 
-1. Before reliable publication, obtain a byte/item reservation for the exact
-   encoded payload and mandatory associated settlement. Assign sequence and
-   store the complete immutable WorkerEvent (including reliable diagnostic
-   data) and `P` in one durable worker-spool transaction. Publish snapshot
-   changes only after that transaction; no reliable payload is acknowledged
-   to the producer merely because it entered a volatile queue. The worker
-   keeps payload until the matching custody receipt, with retries through
-   reconnect. Optional lossy observations keep their existing explicit gap
-   behavior and cannot consume reserved reliable capacity.
-2. The Machine validates the authenticated worker epoch/incarnation, owner,
-   sequence and reservation, then transactionally stores the immutable payload
-   and contiguous `C`. Only a committed, reopenable row allows a new
-   `CustodyAck` carrying the exact scope and C. On custody ACK the worker may
-   release the covered payload, but must retain the published/completion
-   frontiers and any unresolved lifecycle evidence. Custody ACK never triggers
-   retire, drain complete, prompt acceptance, or disposal of uncertainty.
-3. The Controller durably applies the exact event effect and durable dedup /
-   sequence cursor together (or retains a proven prior receipt). Only then
-   emit the existing consumption `Ack`. For phase 5a this requires a typed
-   per-event durable completion barrier in ingress: an ACK from the current
-   write-behind highwater alone is insufficient. The barrier must prove that
-   the exact event's durable effects, including linked direct Store writes,
-   settled; a failed/unknown ACK leaves the gap replayable. Do not replace
-   this with a global Store barrier or acknowledge a partial effect. Before
-   active phase 2b, use phase-2a scoped persistence lanes and correlation,
-   retain legacy projection ordering, and gate custody activation for the entire epoch until every
-   reliable event kind has such a receipt. No per-event fallback. Durable `D` must survive Controller
-   restart; use the same persisted cursor when replayed after a crash.
-4. Machine consumption validates the current Controller lease/stream, commits
-   `D` and retires only covered payload in one transaction. Relay the existing
-   consumption ACK to the worker, repeating on reconnect until delivered.
-   Worker durable bookkeeping advances `D` independent of `C`. Retirement
-   requires `D == P`, no outstanding publishers, and all existing clean
-   settlement/uncertainty fences. A terminal status or epoch replacement
-   cannot release unconsumed custody. A late consumption ACK for an old epoch
-   cannot settle the current epoch. The broker may finish replay of a dead
-   epoch, but cannot mint a successful worker drain receipt from absence.
+Limit initial custody support to SystemdUser/verified boot+unit+cgroup lifetime
+ownership. Direct mode stays legacy (and prevents active Service-wide cutover while it
+is an eligible ingress peer) until a later
+explicitly tested recoverable process-tree exit proof is available; PID/leader
+exit or TCP disconnect is insufficient (`machine_broker.rs:1814-1822,2343-2347`).
+Do not invent a proof or weaken delete/replacement safeguards. Broker imports a
+worker spool only after exact terminal lifetime and exclusive former-writer
+ownership are proven. Reboot recovery must use saved incarnation identity;
+revocation/delete does not manufacture a successful drain receipt.
 
-**Storage ownership and crash recovery.** Use schema-versioned SQLite spools
-with full durable commit semantics (existing `rusqlite` dependency), separate
-from Controller Store and deletion/incarnation namespaces. A private
-Machine-owned directory binds Service/Machine; create and fsync parents,
-validate immutable scope metadata, reject linked/foreign/replaced roots, and
-use authenticated launch-owned worker epoch directories with restrictive
-permissions. A worker writes only its own epoch spool; the broker writes only
-its custody spool. Never share a writable SQLite connection across processes.
-The broker can read a worker's committed staging spool for recovery only after
-exact terminal lifetime evidence and exclusive writer ownership are proven;
-import through the same idempotent custody transaction. Never infer death
-from a stale TCP connection. The worker's uncustodied durable suffix must be
-recoverable after worker exit or reboot; preserve old epochs until D covers
-all admitted reliable rows. Place recovery metadata in the Machine-owned
-launch/epoch ledger before starting the worker. Spool cleanup is independent
-of Session Trash and must not bypass the permanent deletion/uncertain effect
-contract: deletion cancellation/retirement follows existing admitted
-terminal rules and a durable disposal receipt. If validation or disk recovery
-is unavailable, leave the affected scope unsettled and retry; no new epoch
-can borrow its identity or consume its cursor. Corruption is an explicit
-availability fault, never an automatic reset of frontier or payload.
+**Two custody boundaries, one consumption frontier.** For each reliable stream
+use monotonic contiguous `P` (durably published by worker), `C` (durably in
+Machine custody), and `D` (durably consumed by Controller), with `D <= C <= P`.
+Persist each owned frontier and original payload digest; gaps never advance a
+receipt. Frame arrival, TCP write, connection loss and snapshot observation prove
+none of these boundaries. A duplicate exact event is idempotent; conflicting
+payload or scope is quarantined, not ACKed. Never repurpose legacy `Ack` as
+custody. In active mode:
 
-**Bounded admission, pressure and lock protocol.** Charge serialized bytes,
-records, physical database/WAL/temp usage and one bounded in-flight write per
-producer; do not count just row count. Start with configurable Machine budgets
-(default proposal: 256 MiB data per epoch, 64 MiB reserved control/settlement,
-16 GiB aggregate; negotiate downward when safe capacity is lower). A max-size
-runtime frame is 32 MiB (`runtime_wire.rs:72`); admission must reserve room
-for the entire largest allowed frame or refuse before accepting ownership.
-Reserve capacity per admitted epoch/command and separate control from bulk;
-never allow a blocked epoch to monopolize capacity needed by another accepted
-epoch. A quota refusal before ownership is retryable. No finite number of
-future events can be assumed for an admitted turn: at the high watermark
-stop reading reliable output at its source and pause progress for that worker
-without killing it or losing an event. Do not just refuse new turns while
-allowing an existing reliable output stream to grow indefinitely. Backpressure
-must operate before unbounded provider-to-worker queues; Matrix cannot promise
-a third-party Provider's internal memory. Reserve exact slots for each
-accepted action's required result/settlement; bound in-flight control actions
-and defer new ones before effects. New work cannot consume reserved completion
-capacity. Lossy observations alone may drop with an explicit gap.
+1. Reserve exact encoded byte/item capacity before publication, allocate reliable
+   sequence and commit immutable WorkerEvent plus P in one durable producer
+   transaction. Only then publish snapshot changes. On lost append response,
+   inspect the same operation/digest; a volatile queue is not custody.
+2. Machine validates the original launch/epoch and sequence, durably stores
+   payload and C in one transaction, then sends distinct `CustodyAck`. Worker
+   may delete covered payload after its own durable custody-frontier update;
+   retain P, D and unresolved lifecycle evidence. This never proves retirement,
+   prompt acceptance, or disposal of uncertainty. Broker spool survives worker
+   exit, reboot and lease changes.
+3. Controller computes a pure transition plan from exact expected durable
+   Session revision and admitted epoch/ledger evidence, including all event,
+   queue, status, setting and domain changes. Commit all required effects,
+   operation receipt, durable dedup cursor D and any external-effect outbox
+   intents **atomically**, then project committed state to Hub and ACK. A
+   multi-domain operation uses one typed Store transaction; no multi-transaction
+   write-behind or saga is a consumption proof. No Hub publish or fresh external
+   effect on an uncommitted plan. External effects have their own stable identity,
+   durable outbox ownership, unknown-result reconciliation and completion receipts.
+   D may include an external-effect intent only when ownership is the complete
+   promised event effect; it is not proof that the remote action completed. If
+   settlement is required, retain D until the exact effect receipt and final
+   transaction commit; never replay an unknown effect. Telemetry may remain
+   best-effort only if not part of the effect.
+   Scope transactions to Session or genuine cross-session dependencies; use
+   bounded independent retry lanes. Never wait on global barriers or allow
+   an unrelated oversized item/poisoned FK row to satisfy or hold a local
+   receipt. No accepted reliable event may be silently dropped. A failure or
+   unknown commit retains exactly the old D; projection recovery reads the
+   durable receipt, not an in-memory highwater. Both DB backends must prove
+   the complete set of RuntimeEvent and control-frame effect plans.
+4. Machine validates current Controller lease and stream, commits D and
+   retires only covered payload in one transaction; relay consumption ACK
+   to worker, retry on reconnect. Worker durably updates D independently
+   of C. Every retirement admission and completion check (including ordinary
+   clean exit, terminal Stop, crashed drain, hibernation and replacement)
+   uses D == P plus no outstanding publishers/reservations and the existing
+   uncertainty/settlement/lifetime fences. `outbox.is_empty()` now only
+   measures payload custody; it cannot substitute for consumption. Keep
+   existing drain deadlines and abort/uncertain-hold behavior: timeout while
+   D < P aborts/holds, never emits `CrashedDrainCompleted`, drops custody,
+   or synthesizes a final ACK. A proven externally killed worker may have
+   undelivered custody; Machine owns replay, not a clean drain claim.
 
-The synchronous `AgentSink` surface must be converted at its producer
-boundaries: prepare a capacity reservation before reading/admitting the next
-reliable event or performing an effect; transfer ownership of the event to
-an independent spool writer, await commit outside all outbox/snapshot/ledger
-locks, then publish. The ACP producer has a dedicated thread (`worker.rs:710-744`),
-but not every publisher runs there. Inventory `emit`, `emit_locked`,
-`RemoteSink`, broker command and teardown/settlement callbacks. Never wait
-for quota, disk, Actor, or network progress from the ACK reader or while
-holding a lock that completion requires. Control work emitted by the pump
-uses pre-reserved slots and a bounded independently completing writer; if
-reservation cannot be made, refuse that command before execution. A disk
-error after reservation retains one bounded pending publication and stops
-that producer; retry identical append/sequence. Failure before commit is not
-custody, no false lifecycle completion. Process loss before durable publish
-remains a lost lifetime with explicit uncertainty; do not claim an event was
-published from absence. Derive exact capacities and physical storage limits
-from bounded allocations/compaction, test actual WAL growth and full disk,
-and refuse admission if the bound cannot be enforced. Configuration belongs
-in the Device TOML, not an environment variable.
+**Historical epoch consumption and lifecycle ordering (H1).** Admission
+must distinguish valid historical custody replay from live runtime authority.
+Current `native_admission::event` rejects cached worker-epoch mismatch
+(`native_admission.rs:164-203,215-245`); `highwaters.rs:328-351,449-474,542-590`
+can cap/discard and then ACK. Neither path is legal for the new reliable
+stream. On a dead/replaced epoch, resolve an immutable original launch receipt,
+Controller owner/context and exact durable epoch/turn fence; authenticate
+Machine custody against that receipt. Replay missing effects with historical
+semantics, no current-worker authorization and no fresh dispatch or credential
+use. Preserve original transcript/turn/notice/uncertain evidence and complete
+only the matching old operation; lifecycle/permission/current runtime state
+cannot regress from historical data (requires 5b's O/D/B ordering or equivalent
+complete historical projector). Clear/delete disposition is a *durably recorded*
+command-specific effect/receipt, not blanket dropping old epochs; a verified
+same-identity duplicate or explicit authorized disposal advances D only after
+that receipt. Unknown, unsupported, revoked or conflicting scope is held
+quarantined with retry/explicit domain resolution, never current live authority,
+never cap-to-ACK. Fence successor dispatch until the old prefix settles (or a
+verified command-specific durable resolution). Never confuse a terminal broker
+observation at equal sequence with replay or use sequence alone as a lifecycle
+fence. Test dead worker and replacement absent from live cache, revoked binding,
+Clear and deletion, legitimate old evidence, newer Busy and historical replay.
 
-**Wire credit and scheduling.** Controller and Machine negotiate an independent
-credit capability; per stream lease/epoch grants contain monotonically
-versioned byte and item budgets, `after D` and request identity. Grant only
-from globally reserved receive capacity; one large frame may consume the
-whole grant but cannot exceed the framing maximum. Start with one in-flight
-reliable frame per stream, fair scheduling under a 64 MiB global payload
-budget (include decoding/serialization amplification in the actual measured
-RSS/memory gate). Revoked/stale grants never authorize a send. The Machine
-forwards durable rows within credit, never reads an unlimited suffix into RAM,
-and services independent streams and bounded control capacity even when A's
-credit is zero. Controller demultiplexes before awaiting admission or Store;
-per-session ordered ingress keeps snapshots/command ACK/events in arrival
-order, with reserved control/completion slots and no unbounded tasks. Only
-release credit on durable D or explicit lease reset with the same replay
-floor. Lease replacement resets transport credit, not custody/consumption.
-A new grant can request the unconsumed suffix without a Machine-wide reconnect.
-Control/snapshot semantics remain the existing admitted ones until phase 5b's
-causal B/O split; no coalescing across an event boundary unless proven equivalent.
-If a bound fails, pause that stream, keep its durable suffix, and retry; do not
-turn normal backpressure into a connection failure. Expose bounded-class metrics
-for producer pauses, spool bytes/slots, custody/consumption lag, replay, and
-credit starvation; no per-session ID labels.
+**Reliable versus lossy sequence (H3).** The existing observation paths allocate
+normal runtime sequence on accepted lossy updates (`remote_sink.rs:535-566`,
+`request_observation/heartbeat.rs:205-217`, `worker.rs:190-204`). Legacy mode is
+unchanged. New-mode reliable sequence contains only reliable durable records;
+lossy observations use a separate unsequenced, bounded lane with explicit gap
+counters, no P/C/D or snapshot watermark increment. If an observation is to
+count as reliable it must reserve, commit and replay like any reliable event.
+Never assign a reliable sequence and then drop it or convert it to loss after
+allocation. Legacy peers cannot receive new observation discriminants. Verify
+alternating observation loss/reliable records and restart, with no reliable gap.
 
-**Mixed-version gates and rollback.** Introduce new frame discriminants only
-when both peers negotiate the appropriate minimum and explicit capabilities.
-Keep legacy WorkerEvent/Ack/Replay behavior for unchanged old epochs. Worker
-custody mode is pinned in its durable launch incarnation before first publication;
-never change it mid-epoch based on reconnect. An old worker cannot participate
-in active 2b. A new Controller and old Machine remain legacy; a new Machine
-and old Controller continue ordinary legacy framing and old semantics for
-legacy epochs. An already-custodied epoch must be served by the compatible
-Machine spool reader even if the Controller rolls back: do not discard its C-D
-suffix or send an unsupported new frame to an old Controller. An older
-Machine/worker that cannot read an outstanding custody format is not a valid
-rollback target for that epoch. Before enabling writes, deploy and verify a
-format-preserving reader/writer floor with writes disabled; downgrade/re-upgrade
-against that exact floor with outstanding reservations/lost receipts. Inert
-Controller support ships first. Build and review the exact compatible worker
-bundle, accept/publish it and advance `cowboy-workers` to that immutable source
-in a second commit, rerun the complete gate on the integrated pin commit, then
-build `.#cowboy-machine-writer-host-release` for Hawk. Retain the two schema-one
-writers, root exact-native admission, reader floors, existing saved executor
-and CLI digests/closures. Verify retained-source receipt and recovery before
-activation; activate Hawk in a quiet window first, then other Machines using
-their actual required release variants/runbook, never force recycle active
-old workers just to claim support. Enable custody only on supported epochs;
-active 2b requires all eligible ingress peers to support the negotiated bounded
-path or remain on the unchanged legacy authority. Do not enable a second
-mutable authority for unsupported workers.
+**Storage ownership and recovery.** Use schema-versioned local SQLite spools
+(existing `rusqlite` dependency), full durable commit and fsynced directory
+creation, separate from Controller Store and existing deletion/incarnation
+namespaces. Validate private roots, owner/scope, non-links and replacement fences.
+Worker writes only its epoch staging spool; Machine writes only its custody
+spool. Broker recovery reads a staging spool only with exact former-writer
+exit/ownership proof. Preserve old epochs until D covers all rows and associated
+settlement records. Permanent deletion may dispose only via existing authorized
+terminal evidence plus durable disposal acknowledgement; Trash is not disposal.
+Unavailability/corruption keeps scope unsettled, not a reset of payload/frontiers.
+Initial readers preserve unknown format fields; no writer caps advance by
+silently truncating a spool. Retain durable metadata before GC and root closure
+of accepted worker and saved execution identities.
 
-**Acceptance before active 2b.** Run the real producer, worker/broker and
-Controller frame path with 1,000+ index entries and one failing A durable
-commit plus healthy B events/ACK/heartbeats. Fill byte/item/physical quotas
-past the old 256-frame/8 MiB deferral limit; producer A pauses with no event
-loss, no B delay/reconnect, bounded Controller/Machine/worker memory and disk.
-Exercise every custody/consumption crash point (before/after commit, after
-ack sent but lost, worker/broker/process exit, lease replacement), conflicting
-replay, stale grants, mixed versions, spooled epoch retirement, explicit
-permanent deletion, disk exhaustion and recovery. Use both Controller DB
-backends and internal no-Store fixtures without adding a volatile serving mode.
-Require production-handler receipt tests, existing retirement/uncertainty
-safeguard tests, compatibility-floor binary downgrade/re-upgrade, exact gate,
-release receipts, 10-minute residency/RSS/health metrics, and no admission
-anomalies. High-risk design review and high-risk implementation review are
-required before activation (worker durable custody and acknowledgement
-semantics can lose events). The planner runs these reviews; no release is
-accepted by this design checkpoint alone.
+**Bounded async producer admission and settlement (H4).** Charge exact serialized
+bytes/items, physical SQLite/WAL/temp usage, and bounded decode/encode buffers.
+Proposed starting ceilings: 256 MiB per-epoch data, 64 MiB reserved settlement,
+16 GiB aggregate, negotiated downward by preflight and budget reservations;
+32 MiB framing maximum (`runtime_wire.rs:72`). Allocate exact encoded size and
+required control slots before accepting an action, reserve per-epoch minimum
+progress so blocked A cannot exhaust B. An admitted turn may emit arbitrarily
+many updates; stop polling its reliable output producer when its permits are
+exhausted, without blocking the ACP executor or control/ACK lane. The ACP
+connection uses `new_current_thread` (`src/acp.rs:2981-2993`); the dedicated OS
+thread is **not** permission to block it. Convert reliable sink callbacks to
+async admission/publication at producer boundaries, with a bounded capacity
+channel and independently polled ACP transport/control/response paths. Audit
+provider receive/dispatch and upstream queues, permit before retaining payload,
+no unbounded intermediary task/queue, no waiting while holding a lock or inside
+the ACK reader. If the provider API cannot selectively backpressure reliable
+output without starving control/settlement, that provider/epoch remains legacy
+until the adapter supports this contract; never activate a partial path.
+Reserve settlement slots before admitting a command or effect; commands that
+cannot reserve refuse retryably before effect, not after. Keep one bounded
+in-flight publication per producer; disk error retains the pending identity,
+pauses source, and retries the exact append. No loss or false receipt after
+accepted event. A process loss before publish is explicit lost-lifetime evidence,
+not a clean completion. Test current-thread ACP with blocked reliable output and
+permission/cancel/termination/uncertain settlement, physical quotas and recovery;
+no deadlock, no outbox-empty false retirement, no timeout-based disposal. Device
+TOML owns budgets; physical limits and reserve enforcement are gates, not just
+metrics. Do not claim a third-party Provider's internal memory is controlled.
+
+**All-frame ordered ingress and credit (H5).** New flow-control transport assigns
+broker per-Session ingress position F to every state-affecting frame (event,
+Snapshot, CommandAck, terminal/recovery status, inventory entry, control reply
+that mutates Session). F differs from reliable event sequence and B/O: replay
+preserves the original ordered envelope; durable control/snapshot evidence and
+terminal markers are scoped to the owning epoch and ordered before subsequent
+frames. Machine retains state-affecting frames until a corresponding durable
+completion receipt; a bounded broker journal or proven durable idempotent
+command ledger/observation record backs that order. No unbounded control buffer.
+Reserve bounded control slots per admitted action, charge byte/item budget for
+all frame classes. If A is blocked, its later Snapshot/CommandAck stay behind A
+in its ordered lane and consume only reserved A capacity; never evaluate them
+on the connection reader or ahead of the blocked event. Non-mutating transport
+heartbeat, lease management, credit and receipt completions bypass blocked
+Session projection but may not mutate it. Welcome is a paged/credited inventory
+of bounded per-session entries, metadata-only candidate discovery, independently
+retried unsettled inventory; no synchronous full inventory merge before reader.
+Controller reader only validates/demuxes into pre-reserved per-session queues,
+never awaits admission, hydration, Store or actor; fair independently polled
+lanes process F in order. Writer separately multiplexes bounded replies. An
+ACK completion may release its exact pending slot without projecting a later
+frame. A malformed/over-credit peer is a protocol fault; ordinary A pressure
+pauses only A. Negotiate monotonic grant version, lease/epoch, bytes/items,
+after durable F/D; grant from reserved global memory (initial proposal one
+in-flight reliable frame per stream, 64 MiB aggregate payload plus explicit
+bounded control/decode overhead). Reconnect resets grant, not durable F/D.
+Test A's blocked event followed by A's Snapshot and CommandAck, B's Busy event
+and ACK and heartbeat; B progresses while A remains unsettled, then A resumes
+in exact order. Existing `inventory.rs:125-178,181-200,224-249` and
+`remote_runtime.rs:2408-2475` are not a suitable demultiplexer unchanged.
+
+**Activation dependency and mixed-version compatibility (H2, H6, M2).**
+Phase 2a's scoped persistence lanes are useful but not atomic event-effect+D
+transactions. `highwaters.rs:405-474` performs independent worker-task/subagent
+writes, Hub projection and RAM highwater advance before durable settlement;
+`hub_events.rs:368-426,527-530` mutates and enqueues separately;
+`store_writer/dependencies.rs:328-362,386-423` can split/drop poisoned writes.
+The oversized slot and global barriers are not exact event receipts
+(`persistence_queue.rs:136,201-291`). No legacy projection, discard cap, or
+fenced highwater can authorize durable custody/consumption. There is no safe
+"receipt barrier" wrapper around that path. Move all event/control pure plans,
+transactional effects and receipts into the common authority and durable
+admission work of 2b/2/3, with 5b's historical causal ordering. **Deployment may
+be incremental, but activation is coupled:** early 5a ships inactive compatible
+Controller and Machine/worker readers/writers, flow-control/producer scaffolding
+and tests only, no authoritative new durable events, no new ACKs, no active
+runtime reservation in legacy ingress. Ship 2b/2/3/4/5b as compatible inactive
+adapters or independently proven behavior-preserving non-runtime work; do not
+activate a second writer. After all common-executor, exact-consumption,
+historical and all-frame bounded-ingress gates pass, activate the new authority
+and custody together under a durable generation fence. Do not assert that an
+inert 5a release accepted the active custody contract. Record inactive and active
+acceptance separately in ledger. This avoids the phase-2b HOL regression without
+inventing atomic durability before the common authority. A phase that needs the
+coupled cutover stays inactive until that gate; no mandatory new-format writes
+from legacy paths.
+
+Select mode before first publication, persist it per launch/epoch; no mid-epoch
+negotiation downgrade. Old worker/Machine/Controller combinations retain exactly
+legacy behavior for legacy epochs; no new authority or new reliable sequence on
+unsupported peers. New mode requires every eligible ingress peer to support the
+same complete authority/receipt and producer contract, or cutover remains off;
+no separate unrestricted legacy writer for the same Session. Existing bound
+old epochs continue legacy until safely settled and retired naturally; no forced
+recycle. A new-capability peer can reconnect with a legacy epoch in legacy mode.
+Before activating any spool/receipt format, accept exact floor binaries on all
+participating hops, with format-preserving reader/writer and *durable consume*
+ability even if new feature admission disabled. Test outstanding C-D and lost
+ACKs through downgrade/re-upgrade to that floor. A compatible rollback consumer
+may use ordinary WorkerEvent/Ack framing **only with the same durable receipt
+proof**, ACK-paced (at most one outstanding frame per stream + aggregate bound)
+selective replay, and ordered control cursor support; never flush a large suffix
+onto an old consumer. If it lacks those capabilities, it is below the floor:
+retain/quarantine C-D, refuse that stream and do not falsely ACK or send an
+unsupported frame. Match existing legacy epochs normally; fence active new-mode
+traffic from unsupported peer; production rollback below floor is forbidden.
+Old legacy Controller does not receive custody payload; a large C-D suffix never
+uses its discard/highwater ACK. Compatibility floor is not merely a schema reader.
+
+The cutover mechanism is a typed Service-owned durable activation record (not an
+implicit version check or environment flag), with generation, exact accepted
+floor receipts, peer capability set and `Disabled -> Prepared -> Enabled` CAS.
+Disabled preserves legacy production; Prepared only verifies readiness and
+reserves mode/launch identities, no authoritative custody writes. Enable requires
+all coupled gates, both backend receipts, and exact compatible live peers; commit
+record then send authenticated generation-scoped directives. Broker and worker
+persist accepted generation/mode before new launch publication, refuse stale or
+unknown directives, and acknowledge capability/activation separately from event
+receipts. New epochs begin only after each hop has recorded matching enablement;
+no partial mode switch of existing workers. Lost directive ACK retries the same
+generation. Disable stops **new** admissions but still consumes already durable
+new-mode epochs through the accepted reader/writer; it cannot erase or downgrade
+an outstanding spool. Never infer authority from an instance restart. Expose
+activation state and blocked peer/epoch reason through typed operator discovery;
+verify crash/restart at every transition and rollback while Enabled/settling.
+
+**Release order and pin scope.** Controller support first, exact integrated gate,
+then build and accept immutable compatible worker bundle (no ordinary reader-only
+Machine activation), advance `cowboy-workers` to that committed source, rerun gate
+on exact pin commit and build writer-host artifact. Retain existing deletion and
+incarnation writer schemas, root exact-native admission, reader floors. Advancing
+`cowboy-workers` changes the default `agent_cli` digest and possibly executor
+digest for *new* environments (`flake.nix:1142-1176` computes digest from pinned
+CLI and runtime). Do not claim defaults unchanged. Existing saved launch contracts
+must retain exact old executable paths/digests and closures, and recovery must
+use those saved identities; verify actual old/new digests and retain old closure
+before activating, prove recovery of both old and new bindings and lost lifetime.
+Do not rewrite a saved contract to use the new default. If old closure cannot be
+retained/recovered, stop before activation. Activate Hawk first at a quiet window,
+then other Machines per actual release variants/runbook, preserving writer
+capability and checking active turns. Record exact receipts and acceptance floor.
+
+**Gate matrix.** Inactive releases: both DBs, fail-closed executable and internal
+no-Store fixtures, legacy mixed versions with unchanged receipts, exact integrated
+complete gate and isolated binary downgrade/re-upgrade; no new durable writes.
+Active coupled gate: pure-plan/commit/project tests for every reliable and control
+frame effect, before/after commit, lost ACK, stale epoch, dead historical replay,
+Clear/delete/revocation, physical disk exhaustion, worker/broker reboot/import,
+current-thread pressure, full-byte/item budgets, active retirement D<P/timeout,
+A's ordered event+snapshot+ACK vs healthy B, large C-D rollback paced replay,
+legacy/floor interop, exact saved executor/CLI recovery, realistic inventories,
+zero demand-free hydrations and bounded RSS. Test production handlers/real frame
+pump, both SQLite/PG, no global barrier bypass; successful B durable ACK while
+A persistently fails. Only then enable compatible new epochs and record actual
+10-minute activation metrics and receipts. No phase acceptance by design alone.
 
 ## Restart, compatibility and rollback
 
@@ -1012,8 +1114,9 @@ Phase 1 is inert inventory, vocabulary and additive schema compatibility.
 It writes no new authoritative mutation state, so the previously accepted
 Controller remains a safe rollback target for this phase. The first
 active mutation-writer floor is established only after persistence
-isolation (2a), transaction-order conversion (2b) and the common executor
-(2) are activated. An inert reader is not an active writer floor.
+isolation (2a), transaction-order conversion (2b), common executor (2),
+atomic receipt ownership (3) and causal/bounded ingress (5a/5b) are accepted
+at the coupled cutover. An inert reader is not an active writer floor.
 
 For each subsequent new durable format, first ship and activate the
 compatible reader/writer that preserves, refuses conflicting operations
@@ -1060,29 +1163,25 @@ wire capabilities and activation receipt in the phase ledger.
    downgrade/re-upgrade. Activate and accept without claiming a future
    mutation-writer rollback floor.
 2. **Common ordering boundary before domain slices, with prerequisite
-   slices.** No common executor activation until 2a, 5a and 2b
-   have independently passed; retain accepted format-compatible rollback
-   targets and do not activate new durable formats until their reader/
-   writer capability has separately shipped:
+   slices.** Deploy compatible inactive adapters in order 2a, 5a, 2b, 2,
+   3, 4, 5b. The active runtime authority/custody cutover requires the coupled
+   gate at 5b, not merely the early transport compatibility release. Do not
+   activate a competing legacy writer or emit new durable formats before
+   the exact reader/writer floor is accepted:
    - **2a — persistence isolation:** replace global FIFO head blocking
      with session/dependency-scoped persistence lanes and durable acks,
      preserve real cross-session/system dependencies and barriers.
      Gate on A's sustained local failure while B commits and receives
-     its own admission ACK. This must precede any mandatory durable
-     admission or reservation path that waits for Store commit.
-   - **5a — early negotiated flow-control prerequisite:** Ship compatible
-     Controller support first, then the separately authorized Machine
-     maintenance release. Keep the legacy runtime path
-     unchanged until both ends advertise the new capability and the exact
-     worker epoch supports its retention contract. Negotiate per-session
-     credit and bounded durable replay/deferral; do not interpret absent
-     capability as support. A mixed-version Machine or Controller keeps the
-     old behavior and cannot enable ordered runtime admission. Test sustained
-     local failure A with healthy B events, acknowledgements and heartbeat,
-     including pressure past the old buffer limit; verify failed/lost ACK,
-     reconnect and downgrade/re-upgrade with unacknowledged rows. Preserve
-     saved executor digests and record the actual worker-pin decision and
-     component receipts. Activate 2b only after acceptance.
+     its own admission ACK. This accepted release is not an atomic
+     event-consumption receipt.
+   - **5a — early negotiated flow-control compatibility:** ship inactive
+     compatible Controller support first, then the authorized Machine/worker
+     maintenance release with exact accepted retained pin and writer-host
+     capability. Install spool readers/writers, producer/credit plumbing
+     and isolated tests, but keep legacy runtime semantics and no new
+     authoritative writes in production. The full active custody and ordered
+     ingress gates execute later with transactional D and historical replay.
+     Preserve saved executor/CLI bindings and record exact receipts.
    - **2b — transaction-order conversion:** install the shared
      reservation primitive on the existing Hub authority (no second
      writer), then replace portable/native account admission and other
@@ -1092,28 +1191,32 @@ wire capabilities and activation receipt in the phase ledger.
      generation fences, competing callback/actor/Store commit and lost
      ACK orders in both backends. Install all reservation plumbing
      here, not phase 4. No await of an actor under account/Session DB
-     or other needed locks.
+     or other needed locks. Ship inactive for runtime paths; do not add a
+     blocking reservation to the legacy connection pump.
    Then route *all* writers of shared eligibility, dispatch and lifecycle
    through one compatibility command executor over existing Session
    state. Convert synchronous status/drain/drop, Trash/closing/topology
    claims, Clear/widget order together, pending commits and Store
    reservation checks. Legacy adapters use the same authority, not a
    second writer. No actor residency/eviction change and no mandatory
-   durable authored acceptance until 2a and 2b are green. Gate both
+   durable authored acceptance until the coupled active gate is green. Gate both
    reservation orderings, production WS/HTTP handlers, lock-order
    tests, direct Store and setting writer ratchet and the memory-only
    contract. Do not ship an intermediate queue actor competing with
-   unfenced lifecycle, account or widget writers. Establish the first
-   active mutation-writer floor once the common executor is accepted.
+   unfenced lifecycle, account or widget writers. Install the common
+   executor and exact event-effect plan API without enabling the new runtime
+   writer; establish the active mutation-writer floor at the coupled cutover.
 3. **Durable pending and timers.** After phase 2 isolation/conversion
-   gates, enable mandatory atomic durable admission/receipt ownership
+   gates, implement mandatory atomic durable admission/receipt ownership
    in persistent mode (process-local acceptance in memory-only mode).
    Introduce versioned wheel/outbox/occurrences; migrate queue/draft + withdrawal,
    bulk activation and cross-session coordinator. Backfill and dual-write
    identity registry, retain global allocator until verified authoritative.
    Roll back only to compatible writer; gate on both backend atomicity,
    lost ACK and stale timer effects. Move folder Trash scope reservations
-   to metadata authority without requiring actors for members.
+   to metadata authority without requiring actors for members. Install typed
+   atomic event-effect+D and control-frame completion transactions; keep
+   new formats/writers inactive until compatible floor and coupled gate.
 4. **Domain proposals and background selection.** Refine Widget/Call,
    Provider, Automation, notices, execution and cleanup policies through
    the existing reservation plumbing from step 2; do not introduce a
@@ -1124,16 +1227,23 @@ wire capabilities and activation receipt in the phase ledger.
    PG/SQLite query plans and read-origin counts on realistic histories
    with failed and healthy candidates. Clear/widget common order,
    account/Session transaction conversion and writer isolation are
-   already active, not assignments to this later phase.
-5b. **Runtime causal ordering.** Phase 5a flow-control compatibility
-   is already accepted before the common executor. Route demultiplexed ingress through the same authority; implement
+   already implemented and gated, not assignments to this later phase.
+   Independently proven legacy-compatible candidate-selection fixes may be
+   activated; new authority-dependent effects stay inactive.
+5b. **Runtime causal ordering and coupled activation.** Phase 5a inactive
+   compatibility is already accepted before the common executor. Route
+   all-frame demultiplexed ingress through the same authority; implement
    O/D coverage including broker B and same-sequence terminal fence,
    and reuse phase-5a per-stream credit/deferral; shadow compare read
    projections only, never double-apply effects. Cut over by negotiated
    generation fence, not per-frame mixing. Gate on realistic inventory,
    replay including Busy at N / broker disconnect at N / replay, Busy
    worker behind blocked cold session, old-wire rollback
-   and bounded spool pressure. No unsupported Machine generation upgrade.
+   and bounded spool pressure. After the full gate, activate custody and
+   common runtime mutation authority together via the durable generation
+   record. Record the first active writer/consumer rollback floor and
+   active acceptance separately from inactive compatibility receipts. No
+   unsupported Machine generation upgrade.
 6. **Actual actor residency and bounded eviction.** After mutation writer/
    Store ratchet proves no bypasses, separate full state from index,
    introduce resident-only mailboxes and single-flight admission, then
@@ -1160,12 +1270,12 @@ for an accepted mutation-writer floor.
 | --- | --- | --- | --- | --- | --- |
 | 1 | `bdf783b3f046921e510b102df3f28b26cfdaeefc` | check-compact passed (5,804 + 1,521 Rust tests; PG/SQLite; process-local fixture and fail-closed startup) | `1796913938193619342-bdf783b3f046` | `60cab4463af2315bb7b4af89d463d77df1f787ca` (inert schema only; actual predecessor/upgrade/downgrade/re-upgrade binary cycle passed on isolated PG and SQLite) | 2026-12-10 14:56 UTC: 1,114 cold / 87 resident; hydration machine_inventory=1, errors=0; RSS 410 MiB, peak 453 MiB; restore 4,750 ms, listening 6,458 ms; all four Machines online, no admission anomaly |
 | 2a | `352409c3f7ec2b1c875f9703959fbd37ca178659` | check-compact passed (5,807 + 1,521 Rust tests; both DBs, sustained failure A / real WS withdrawal B ACK) | `1796915395717138132-352409c3f7ec` | `e108a446812d7df39bc4cf2cc5c8a427d73a562b` (actual predecessor; isolated binary downgrade/re-upgrade PG and SQLite passed against both phase 1 and actual predecessor; no new authoritative format) | 2026-12-10 15:19 UTC: 1,113 cold / 90 resident; machine_inventory=1, no other hydration/error; RSS 422 MiB, peak 456 MiB; restore 2,862 ms, listening 3,952 ms; persistence healthy, no dropped/failed/retained writes, all four Machines online, no admission anomaly |
-| 5a | design checkpoint; no production source changes | owner approved expanded worker scope; high-risk design review pending | none | unchanged; no active writer floor | diagnostic passed; see custody contract and implementation disposition |
-| 2b | not integrated or activated | blocked by transport prerequisite (see implementation disposition below) | none | unchanged; no active writer floor | no production changes |
-| 2 | pending | pending | pending | first active writer floor after acceptance | pending |
+| 5a (inactive compatibility) | design checkpoint; no production source changes | owner approved expanded worker scope; round-two design review pending | none | unchanged; no active writer floor | diagnostic passed; see custody contract and implementation disposition |
+| 2b | not integrated or activated | inactive conversion pending; active coupled gate required | none | unchanged; no active writer floor | no production changes |
+| 2 | pending | inactive compatibility gate pending | pending | first active writer floor at coupled cutover | pending |
 | 3 | pending | pending | pending | accepted format capability before writes | pending |
 | 4 | pending | pending | pending | accepted format capability before writes | pending |
-| 5b | pending | pending | pending | accepted format/wire capability before writes | pending |
+| 5b + active 5a/2b/2/3 | pending | coupled gate pending | pending | exact capable writer/consumer floor before writes | pending |
 | 6 | pending | pending | pending | accepted format capability before writes | pending |
 
 ## Acceptance and adversarial tests
@@ -1351,7 +1461,8 @@ the latter also passed against an isolated PostgreSQL fixture. The diagnostic
 is deliberately a reproduction, not a desired acceptance assertion.
 The experiment must not be merged or deployed as phase 2b.
 
-**Approved route amendment (owner decision, 2026-12-10):** split
+**Historical approved route amendment (owner decision, 2026-12-10; active
+sequencing superseded by phase-5a review disposition below):** split
 phase 5 into an early compatibility prerequisite (5a) and a later causal
 ordering cutover (5b). After phase 2a, ship inert reservation plumbing only
 if useful, then ship/activate negotiated per-session credit, durable bounded
@@ -1370,8 +1481,9 @@ would preserve the old transport but violate the reviewed shared-authority
 and lock-order invariant; it is not an acceptable active 2b cutover.
 Failing retained writes simply to release the lock is not acceptable either.
 The owner authorized the early Machine compatibility maintenance boundary
-and Controller-first release order. Phase 2b stays inactive until phase 5a
-is accepted; the earlier experiment is not a production release.
+and Controller-first release order. The earlier experiment is not a production
+release. The later round-one custody review narrowed 5a to inactive compatibility
+and coupled active 2b/2/3/5b, as specified above.
 
 **Phase 5a preflight: worker custody and writer-host boundary.**
 The approved early Controller/Machine compatibility work does not by itself
@@ -1444,6 +1556,34 @@ remain unchanged by this task. Phase 5a has not shipped, and 2b remains gated. T
 approved this worker scope, the resulting retained pin advance and
 writer-host release. See the expanded phase-5a contract above, which must
 receive the requested design review and implementation review.
+
+**Phase-5a high-risk design review round 1 (call-eh6twznd, 77bf934b7).**
+The planner supplied six high and two medium findings. Both requested
+`matrix.calls.result` reads (offsets 0 and 12000, 12000 characters) returned
+`not_found`: parent-managed calls are scoped to their originating session.
+The disposition below uses the supplied findings and directly verified code;
+no claim is made to have read the unavailable full review. All findings are
+accepted as design risks; H3 is a prospective gap, not an assertion that the
+current pre-allocation drop already creates reliable sequence holes.
+
+| Finding | Verified source at review base | Resolution in revised contract |
+| --- | --- | --- |
+| H1 | `src/remote_runtime/native_admission.rs:164-203,215-245` requires cached matching epoch; `highwaters.rs:328-351,449-474,542-590` caps/discards and ACKs | Separate historical authenticated epoch receipt and projector; no discard/cap ACK in custody mode; successor fence, exact Clear/delete disposal, coupled 5b ordering |
+| H2 | `highwaters.rs:405-474` independent domain writes, projection and RAM highwater; `src/core/hub_events.rs:368-426,527-530` Hub mutation then enqueue; `background_jobs/store_writer/dependencies.rs:328-362,386-423` poison drops/partition; `src/core/persistence_queue.rs:136,201-291` global barrier/oversized slot | Withdraw unsafe 5a active-consumption prerequisite. Inactive compatibility first; typed single-transaction effect+D/ordered-control receipt, postcommit projection and independent retry lanes in common executor/3; coupled activation only after 5b. No legacy barrier or saga substitute |
+| H3 | `src/worker/remote_sink.rs:535-566` and `request_observation/heartbeat.rs:205-217` drop before allocation if full; accepted observations go through `worker.rs:190-204` and share the sequence | Existing legacy drop-before-allocation retained. New lossy lane entirely outside reliable P/C/D and observation watermark, or durable reliable record. Test no gaps |
+| H4 | `src/acp.rs:2981-2993` current-thread cooperative connection; `worker/crashed_drain.rs:350-353,489-542` emptiness gates admission/retirement and timeout abort | Async producer admission before polling reliable source, independently progressing control, no blocking ACP thread; preserve timeout abort/uncertainty and replace emptiness checks with D==P plus publishers/fences |
+| H5 | `src/remote_runtime/inventory.rs:125-178` defers only WorkerEvent; `:181-200,224-249` awaits snapshot; `src/remote_runtime.rs:2408-2475` awaits frame handlers | Per-Session F for all state-affecting frames incl. inventory, Snapshot/CommandAck, bounded ordered control replay, independent reader/writer/lane execution; exact blocked A / healthy B frame test |
+| H6 | `flake.nix:1142-1176` calculates default executor/agent CLI from retained input; `components/machine/src/execution_host.rs:132-168,1170-1174` checks saved contract and executable identity | Explicitly report new-default digest change, retain and test saved old bindings/closures. Durable Disabled/Prepared/Enabled generation CAS, exact accepted capable floors first, separate inactive/active receipts; no ordinary reader-only release |
+| M1 | `src/worker.rs:605` generates epoch fallback; `components/machine/src/machine_broker.rs:3772-3828` accepts Hello epoch/protocol; `:1814-1822,2343-2347` refuses Direct exit proof / distinguishes leader exit | Broker-minted persisted scope/launch grant and peer identity validation before spool authority; Direct stays legacy and blocks Service cutover until exact recoverable exit proof |
+| M2 | `src/worker.rs:1087-1123` copies whole suffix; existing `highwaters.rs:449-474` legacy ACK cannot prove durable D | Compatible rollback floor must include durable consumer and ACK-paced selective replay of large C-D suffix plus ordered control; older Controller refuses that active stream and retains custody, legacy epochs unchanged; no downgrade below floor |
+
+These are conservative activation narrowings, not a reduction in durability
+or the existing serving/authentication and writer safeguards. The earlier
+5a-before-active-2b sequence is replaced by early compatible inactive 5a,
+inactive authority/receipt preparation, and coupled active 5b cutover.
+The worker bundle approved for the maintenance boundary must contain all
+required later wire capabilities before the pin advance; do not promise a
+second unplanned worker-pin advance. Implementation remains unstarted.
 
 Open design decisions for the next review (not omissions of findings):
 choose the exact representation of the durable revision/receipt and
