@@ -330,6 +330,7 @@ primary phone/desktop product path.
 - [`desktop-efficiency-redesign.md`](desktop-efficiency-redesign.md) — Desktop information density and interaction contract
 - [`desktop-code-review.md`](desktop-code-review.md) — Proposal: Desktop Code Review as a keyboard-first work-pane view (`␣V` group, read-only Vim buffer, CodeMirror split diff, MUI composition, device-local view state)
 - [`ux-principles.md`](ux-principles.md) — Core efficiency contract: bottom controls on Mobile, visible keyboard commands on Desktop, state continuity and rendered acceptance
+- [`ui-continuity.md`](ui-continuity.md) — Uninterrupted UI contract: always responsive, progressive and never blank, stable layout, no flicker; loading timeline and field signals
 - [`design-primitives.md`](design-primitives.md) — Cowboy-level vs Provider-level component architecture, design tokens, and standalone Storybook 11 CSF 4 workbench (`storybook/`)
 - [`design-system-spec.md`](design-system-spec.md) — Normative Desktop typography, icon and geometry tokens, shared loading patterns, and UI layer guardrails
 - [`desktop-ui-polish-and-spec-plan-2026-12-07.md`](desktop-ui-polish-and-spec-plan-2026-12-07.md) — Staged delegation plan for Desktop UI polish, global icon/font scaling, and formal design system specification
