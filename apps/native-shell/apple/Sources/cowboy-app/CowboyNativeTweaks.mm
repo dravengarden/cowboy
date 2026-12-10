@@ -34,8 +34,7 @@ static BOOL cowboyTrustedShellMessage(WKScriptMessage *message) {
 // owner can, by making the private WKContentView return a nil inputAccessoryView.
 // cowboy has its own in-UI send/compose affordances, so the bar is pure noise.
 //
-// A/B DIAGNOSTIC (work-items/archive/2026/07/cowboy-ios-native-shell-fixes,
-// BUG 1). After the
+// A/B DIAGNOSTIC (see web/src/mdlive/PITFALLS.md, pitfall #3). After the
 // keyboard avoider (#3) was RULED OUT on-device, this swizzle is the prime suspect
 // for the missing empty-area Paste callout: it mutates `WKContentView` — the SAME
 // private view that hosts the caret / selection / edit-menu text interaction. Set
@@ -1140,7 +1139,7 @@ __attribute__((constructor)) static void cowboyInstallLifecycleBridge(void) {
 // web arms this path off `window.__cowboyNativeShell` (injected above). A pure-web
 // PWA can't do this: WKWebView does NOT honour interactive-widget/visualViewport
 // for the keyboard, so only the native owner can shrink the viewport.
-// See work-items/archive/2026/07/cowboy-native-keyboard-ime.
+// See web/src/mdlive/PITFALLS.md, pitfalls #2 and #21–22.
 @interface CowboyKeyboardAvoider : NSObject
 + (instancetype)shared;
 - (BOOL)installLayoutGuideAvoidance;
@@ -1434,7 +1433,7 @@ __attribute__((constructor)) static void cowboyInstallLifecycleBridge(void) {
 @end
 
 // A/B DIAGNOSTIC TOGGLE
-// (work-items/archive/2026/07/cowboy-ios-native-shell-fixes, BUG 1).
+// (see web/src/mdlive/PITFALLS.md, pitfall #3).
 // Set to 1 to BUILD WITHOUT the keyboard avoider, to test whether its `wv.frame`
 // mutation is what suppresses the empty-area long-press Paste callout. With this
 // =1 the keyboard will OVERLAP the composer (no native viewport shrink) — that's

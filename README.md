@@ -277,7 +277,7 @@ The extension boundary is deliberately narrow:
 
 Start with [Installable Plugin packages](docs/plugin-packages.md), then read
 [Plugins and shared components](docs/plugin-components.md) and the normative
-[core requirements](docs/requirements.md).
+[Living Specs](specs/README.md).
 
 ## Safety and ownership
 
@@ -292,7 +292,7 @@ Start with [Installable Plugin packages](docs/plugin-packages.md), then read
 | **Modular authentication**      | Signed data-only Authentication Plugins (Better Auth, Passkeys, Password, Google, Apple, or any conforming OIDC IdP) keep client secrets and account mappings in private server config. |
 | **Data-only Plugin UI**         | Plugin surfaces have no ambient DOM, filesystem, process, network, clock, or randomness access. |
 
-The detailed contracts live in [core requirements](docs/requirements.md) and
+The detailed contracts live in [Living Specs](specs/README.md) and
 [operations](docs/architecture/11-operations.md).
 
 ## Development
@@ -336,13 +336,14 @@ non-root user. Plain `cargo test` still skips this separate group.
 
 Keep deployed SQL baselines immutable; add a migration instead of editing one
 that has shipped. Significant Provider or architecture changes must preserve
-the contracts in [docs/requirements.md](docs/requirements.md).
+the contracts in [Living Specs](specs/README.md).
 
 ## Documentation
 
 | Start here                                                | Covers                                                           |
 | --------------------------------------------------------- | ---------------------------------------------------------------- |
-| [Documentation index](docs/INDEX.md)                      | Complete architecture and product documentation                  |
+| [Living Specs](specs/README.md)                          | Canonical product and architecture requirements                  |
+| [Documentation index](docs/INDEX.md)                      | Guides, architecture explanations, and operational evidence     |
 | [Architecture overview](docs/architecture/00-overview.md) | Hub, Machines, workers, storage, and clients                     |
 | [Machine operations](docs/machine-operations.md)          | Enrollment, identity, services, and Provider installation        |
 | [Plugin packages](docs/plugin-packages.md)                | Package, typed UI, runtime, authentication, and release contract |

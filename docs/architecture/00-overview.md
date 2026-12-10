@@ -10,9 +10,11 @@ a detached ACP worker for the session. The agent keeps running when every UI is
 closed or the controller is restarted.
 
 This document set describes the implementation as it stands. The normative
-Provider package, authentication, installation, and ownership contract is
-[Matrix core requirements](../requirements.md). Operational growth and migration
-constraints are in [Operations](11-operations.md).
+contracts are the [Living Specs](../../specs/README.md), including
+[Agent Provider contracts](../../specs/domains/provider-contracts.md),
+[Plugin releases](../../specs/domains/plugin-releases.md) and
+[Provider account isolation](../../specs/domains/accounts/provider-accounts-and-isolation.md).
+Operational growth and migration guidance is in [Operations](11-operations.md).
 
 ## The one idea
 

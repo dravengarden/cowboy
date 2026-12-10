@@ -128,6 +128,19 @@ test("website does not ship the retired telemetry example", async () => {
   assert(!plugins.some((plugin) => plugin.id === "victoria"), "retired example is absent");
 });
 
+test("website routes repository and normative contract links to Matrix", async () => {
+  const html = await readFile(`${ROOT}/site/index.html`, "utf8");
+  assert(
+    html.includes('href="https://github.com/dravengarden/matrix/blob/main/specs/README.md"'),
+    "the platform contract links to Living Specs",
+  );
+  assert(!html.includes("github.com/dravengarden/cowboy"), "no stale repository links");
+  assert(
+    html.includes("cd matrix &amp;&amp; nix develop"),
+    "the clone example uses the current repository directory",
+  );
+});
+
 test("website explains telemetry activation, routing, and privacy", async () => {
   const html = await readFile(`${ROOT}/site/index.html`, "utf8");
   const start = html.indexOf('<aside class="telemetry-guide');
@@ -206,7 +219,7 @@ test("website authentication has its own category, Better Auth card, and guide",
   assert(cardHtml.includes('data-i18n="plugins.kind.authentication"'), "auth translation key");
   assert(
     cardHtml.includes(
-      'href="https://github.com/dravengarden/cowboy/tree/main/examples/authentication/better-auth"',
+      'href="https://github.com/dravengarden/matrix/tree/main/examples/authentication/better-auth"',
     ),
     "Better Auth card links directly to its source directory",
   );
