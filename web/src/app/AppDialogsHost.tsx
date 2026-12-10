@@ -1,5 +1,5 @@
 import { useSessionInfo } from "../sessions/useSessionInfo";
-import { Alert, Button, Snackbar, TextField, Typography } from "@mui/material";
+import { Alert, Button, Snackbar, Typography } from "@mui/material";
 import type React from "react";
 import {
   forwardRef,
@@ -22,11 +22,8 @@ import { useSessionTrashCount } from "../sessions/useSessionTrashCount";
 import { type DraftFlush } from "../documents/DraftEditor";
 import { leaveDrafts } from "../documents/navigation";
 import { WorkspaceDraftActions, type WorkspaceDraftAction } from "../documents/WorkspaceDraft";
-import { isImeKeyEvent } from "../imeKey";
-import { Kbd, useConfirmEnter } from "../Kbd";
 import { MOBILE_NOTICE_BOTTOM } from "../floatingComposerGeometry";
 import { useNavbarAtBottom } from "../navbarSettings";
-import { ENTER_LABEL, MOD_LABEL } from "../platform";
 import type { SessionMeta } from "../protocol";
 import { ResourceLightbox } from "../ResourceLightbox";
 import { AutomationDeepLinkDialog } from "../automations/AutomationDeepLinkDialog";
@@ -40,18 +37,16 @@ import {
   type SettingsTab,
 } from "../SettingsShell";
 import { Sheet } from "../Sheet";
-import { useSheetKeyboardDiagnostics } from "../sheetKeyboardDiagnostics";
+import { RenameHost } from "../rename/RenameHost";
 import { releaseMobileComposerFocus } from "../composer/mobileComposerFocus";
 import type { ProviderAuthShortcut } from "../providerAuthShortcut";
 import type { ErrorNotice } from "../store/types";
-import { deleteSession, renameSession, stopAndTrashSession, trashItems } from "./appDialogActions";
+import { deleteSession, stopAndTrashSession, trashItems } from "./appDialogActions";
 import { movedToTrash } from "../trashFeedback";
 import { sessionForPermanentDeleteFallback } from "../trashModel";
 import { UNDO_NOTICE_MS } from "../undoHistory";
 import { ToastStack, ToastSurface } from "../ui/toast";
-import { useSurfaceProfile } from "../surface/SurfaceProfile";
 import type { Mode as ThemeMode } from "../theme";
-import { useDialogInputFocus } from "../useDialogInputFocus";
 import type { SettingsControllerHandle } from "./AppWorkspacePrimitives";
 import { useSyncStatus } from "./useAppChromeStore";
 import { isDesktopConnectionOutage } from "../desktop/shell/resilienceModel";
@@ -155,93 +150,6 @@ function PendingDeleteDialog({
         setPendingDelete(null);
       }}
     />
-  );
-}
-
-export function RenameSessionShell({
-  session,
-  onClose,
-  onConfirm,
-}: {
-  session: SessionMeta;
-  onClose: () => void;
-  onConfirm: (title: string) => void;
-}): React.JSX.Element {
-  const [value, setValue] = useState(session.title);
-  const inputRef = useRef<HTMLInputElement>(null);
-  const navbarAtBottom = useNavbarAtBottom();
-  const desktop = useSurfaceProfile().kind === "desktop";
-  // The opener mounts this component with flushSync after synchronously
-  // closing the action menu. The hook's layout effect therefore focuses the
-  // real input inside the initiating tap, which is the only reliable way to
-  // raise iOS's software keyboard for a newly mounted field; on Desktop it
-  // claims the field again after the dialog's focus trap has settled.
-  useDialogInputFocus(inputRef, desktop);
-  // The control sample for the folder name prompt (sheetKeyboardDiagnostics).
-  useSheetKeyboardDiagnostics(
-    "session-rename",
-    !desktop,
-    () => inputRef.current?.closest("[role='dialog']") ?? null,
-  );
-  const trimmed = value.trim();
-  const canSave = trimmed.length > 0 && trimmed !== session.title;
-  const submit = (): void => {
-    if (canSave) onConfirm(trimmed);
-  };
-  useConfirmEnter(desktop, submit, { suppressBareEnter: false });
-  return (
-    <Sheet
-      forceSheet={navbarAtBottom}
-      open
-      onClose={onClose}
-      title="Rename session"
-      mobileDismiss="none"
-      actions={
-        <>
-          <Button onClick={onClose} color="inherit">
-            Cancel
-            <Kbd keys="Esc" />
-          </Button>
-          <Button
-            onClick={submit}
-            onKeyDown={(e): void => {
-              if (
-                desktop &&
-                e.key === "Enter" &&
-                !e.metaKey &&
-                !e.ctrlKey &&
-                !isImeKeyEvent(e.nativeEvent)
-              )
-                e.preventDefault();
-            }}
-            variant="contained"
-            disabled={!canSave}
-          >
-            Save
-            <Kbd
-              keys={`${MOD_LABEL}${ENTER_LABEL}`}
-              availability={canSave ? "available" : "inactive"}
-            />
-          </Button>
-        </>
-      }
-    >
-      <TextField
-        fullWidth
-        inputRef={inputRef}
-        label="Title"
-        value={value}
-        onChange={(e): void => setValue(e.target.value)}
-        onKeyDown={(e): void => {
-          if (e.key === "Enter" && !e.shiftKey && !isImeKeyEvent(e.nativeEvent)) {
-            e.preventDefault();
-            if (!desktop) submit();
-          }
-        }}
-        sx={{ mt: 1 }}
-        helperText="Shown in the sidebar and the title bar."
-      />
-    </Sheet>
   );
 }
 
@@ -351,8 +259,6 @@ export interface AppDialogsHostProps {
   setDrawerOpen: React.Dispatch<React.SetStateAction<boolean>>;
   pendingDelete: SessionMeta | null;
   setPendingDelete: React.Dispatch<React.SetStateAction<SessionMeta | null>>;
-  pendingRename: SessionMeta | null;
-  setPendingRename: React.Dispatch<React.SetStateAction<SessionMeta | null>>;
   pendingReload: SessionMeta | null;
   setPendingReload: React.Dispatch<React.SetStateAction<SessionMeta | null>>;
   pendingInfo: SessionMeta | null;
@@ -494,8 +400,6 @@ export function AppDialogsHost(props: AppDialogsHostProps): React.JSX.Element {
     setDrawerOpen,
     pendingDelete,
     setPendingDelete,
-    pendingRename,
-    setPendingRename,
     pendingReload,
     setPendingReload,
     pendingInfo,
@@ -553,20 +457,7 @@ export function AppDialogsHost(props: AppDialogsHostProps): React.JSX.Element {
                 beside the session shells: outside the Mobile drawer layer and
                 inside the keyboard-resized app box (see SessionFolderUi). */}
       <div {...{ [SESSION_FOLDER_SHEET_HOST]: "" }} />
-      {pendingRename && (
-        <RenameSessionShell
-          session={pendingRename}
-          onClose={(): void => setPendingRename(null)}
-          onConfirm={(title): void => {
-            if (pendingRename) {
-              // Optimistic rename via the title-sync engine: the new
-              // title shows instantly and converges on every terminal.
-              renameSession(pendingRename.id, title);
-            }
-            setPendingRename(null);
-          }}
-        />
-      )}
+      <RenameHost desktop={!mobile} />
       <SessionInfoShell session={pendingInfo} onClose={(): void => setPendingInfo(null)} />
       {pendingReload && (
         <SessionReloadDialog session={pendingReload} onClose={(): void => setPendingReload(null)} />

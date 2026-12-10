@@ -1,15 +1,23 @@
-import type { RenderItem } from "./derive";
+import { type toolOrigin } from "./backgroundTaskOrigins";
+export { createToolOriginLookup, toolOrigin } from "./backgroundTaskOrigins";
+import { record } from "./tools/result";
 import { callConversationId, elapsedLabel } from "./managedCalls";
-import { extractRawShellCommand, flattenShellCommandText, unwrapShellLauncher } from "./tools/shellPreview";
+import {
+  extractRawShellCommand,
+  flattenShellCommandText,
+  unwrapShellLauncher,
+} from "./tools/shellPreview";
 import type { TaskSummary } from "./backgroundTaskSummaries";
 import { compactModelDisplayLabel } from "./modelPresentation";
+import { compactTokens } from "./modelUsage";
 
 /** Only transcript-bearing tasks belong to the conversational stage. */
 export function taskHasConversation(task: TaskSummary): boolean {
   if (task.watch) return Boolean(task.watch.target);
   if (task.call) return Boolean(callConversationId(task.call));
-  if (task.unified?.kind === "command" || task.unified?.kind === "tool") return false;
+  if (task.unified?.kind === "command") return false;
   if (task.unified?.child_session_id) return true;
+  if (task.unified?.kind === "tool") return false;
   if (
     task.unified?.kind === "subagent" &&
     task.unified.output_capability === "transcript" &&
@@ -27,22 +35,17 @@ export function toolOnlyTask(task: TaskSummary): boolean {
   return !taskHasConversation(task) && task.source !== "approval";
 }
 
-export function toolOrigin(task: TaskSummary, items: readonly RenderItem[]) {
-  const row = task.unified;
-  if (!row) return undefined;
-  const matches = items.filter(
-    (item): item is Extract<RenderItem, { kind: "tool" }> =>
-      item.kind === "tool" &&
-      (item.key === String(task.anchorSeq) || row.aliases.includes(item.id)),
-  );
-  return matches.length === 1 ? matches[0] : undefined;
-}
-
 export function toolCommand(
   task: TaskSummary,
   origin?: ReturnType<typeof toolOrigin>,
 ): string | undefined {
-  return extractRawShellCommand(origin?.rawInput) ?? task.unified?.command_preview ?? undefined;
+  const nativeCommand = record(origin?.rawInput)?.["CommandLine"];
+  return (
+    extractRawShellCommand(origin?.rawInput) ??
+    (typeof nativeCommand === "string" && nativeCommand.trim() ? nativeCommand : undefined) ??
+    task.unified?.command_preview ??
+    undefined
+  );
 }
 
 export function workPreview(item: BackgroundWorkItem): string {
@@ -69,7 +72,10 @@ export function commandPreview(command: string): string {
 }
 
 export function outputTail(text: string, count = 20): string {
-  return text.trimEnd().split(/\r?\n/).slice(-count).join("\n");
+  const tail = text.trimEnd();
+  return count === 1
+    ? tail.slice(tail.lastIndexOf("\n") + 1)
+    : tail.split(/\r?\n/).slice(-count).join("\n");
 }
 
 export function taskExit(task: TaskSummary): string | undefined {
@@ -80,12 +86,14 @@ export function taskExit(task: TaskSummary): string | undefined {
 }
 
 export function backgroundCounts(items: readonly BackgroundWorkItem[], activity = 0) {
+  const count = (status: WorkStatus) => items.filter((item) => item.status === status).length;
   return {
-    running:
-      items.filter((item) => item.status === "running" || item.status === "queued").length ||
-      (items.length === 0 ? activity : 0),
-    attention: items.filter((item) => item.status === "needs_you").length,
-    failed: items.filter((item) => item.status === "failed").length,
+    attention: count("needs_you"),
+    running: count("running") || (items.every(isTerminalWork) ? activity : 0),
+    failed: count("failed"),
+    queued: count("queued"),
+    interrupted: count("interrupted"),
+    done: count("done"),
   };
 }
 
@@ -116,6 +124,11 @@ export interface BackgroundWorkItem {
   dueAtMs?: number | undefined;
   route?: string | undefined;
   usage?: number | undefined;
+  contextPercent?: number | undefined;
+  /** One-line evidence from the task itself, before optional live enrichment. */
+  activity: string;
+  seen?: boolean;
+  sortAt: number;
   verdict?: string | undefined;
   findings?: number | undefined;
   diagnostic: string;
@@ -128,10 +141,18 @@ export interface BackgroundWorkItem {
 function kindOf(task: TaskSummary): WorkKind {
   if (task.watch) return "delegate";
   if (task.call) return task.call.purpose.includes("review") ? "review" : "call";
+  if (task.unified?.kind === "call") return "call";
   if (task.source === "approval") return "approval";
   const kind = task.unified?.task_kind;
   if (kind === "timer" || kind === "cron" || kind === "workflow") return "automation";
-  if (task.source === "subagent" || kind === "subagent" || kind === "swarm") return "subagent";
+  if (
+    task.source === "subagent" ||
+    task.unified?.kind === "subagent" ||
+    kind === "subagent" ||
+    kind === "swarm"
+  )
+    return "subagent";
+  if (task.unified?.child_session_id) return "delegate";
   return "command";
 }
 
@@ -196,6 +217,9 @@ export function backgroundWorkItem(task: TaskSummary): BackgroundWorkItem {
         ? runtime + " → " + execution
         : (runtime ?? execution),
     usage: call?.usage?.total_tokens ?? (task.subagent?.tokens || undefined),
+    contextPercent: watch?.contextPercent,
+    activity: taskActivity(task, status),
+    sortAt: task.sortAt,
     verdict: call?.verdict,
     findings: call?.finding_count,
     diagnostic: task.health ?? task.chip,
@@ -205,6 +229,75 @@ export function backgroundWorkItem(task: TaskSummary): BackgroundWorkItem {
         ? { kind: "call", id: call.call_id }
         : { kind: "task", key: task.key },
   };
+}
+
+/** A status/outcome is authoritative; recent output never overrides it. */
+function taskActivity(task: TaskSummary, status: WorkStatus): string {
+  if (status === "needs_you") {
+    if (task.watch?.attention === "offline") return "Machine offline";
+    if (task.watch?.attention === "approval") return "Waiting for approval";
+    if (task.watch?.attention === "question") return "Waiting for answer to question";
+    return task.approval
+      ? [task.chip, task.subtitle].filter(Boolean).join(" · ")
+      : task.unified?.outcome_detail || task.chip;
+  }
+  if (status === "failed" || status === "interrupted") {
+    return (
+      task.call?.error?.detail ||
+      task.call?.error?.code.replaceAll("_", " ") ||
+      task.subagent?.error ||
+      task.unified?.outcome_detail ||
+      task.health ||
+      task.chip
+    );
+  }
+  if (status === "done") {
+    const verdict = task.call?.verdict?.replaceAll("_", " ");
+    const findings = task.call?.finding_count;
+    return (
+      [
+        verdict,
+        findings === undefined
+          ? undefined
+          : `${findings} ${findings === 1 ? "finding" : "findings"}`,
+      ]
+        .filter(Boolean)
+        .join(" · ") ||
+      task.unified?.outcome_detail ||
+      task.chip
+    );
+  }
+  if (task.health || status === "queued" || task.group === "stopping")
+    return task.health || task.chip;
+  const activity = task.subagent?.activity;
+  if (activity?.length && status === "running") {
+    const activeTool = activity.findLast(
+      (entry) =>
+        entry.kind === "tool" && (entry.status === "in_progress" || entry.status === "running"),
+    );
+    return oneLine(activeTool?.text ?? activity.at(-1)?.text ?? "") || task.chip;
+  }
+  return task.chip;
+}
+
+/** A single, bounded display line, even for multiline provider diagnostics. */
+export function oneLine(text: string): string {
+  return text.trim().replace(/\s+/g, " ").slice(0, 320);
+}
+
+export function workActivity(item: BackgroundWorkItem, now: number, latest?: string): string {
+  if (item.status === "running" && item.dueAtMs !== undefined && item.dueAtMs <= now)
+    return "Due · awaiting confirmation";
+  return oneLine(item.status === "running" && latest ? latest : item.activity);
+}
+
+export function workUsageLabel(item: BackgroundWorkItem): string {
+  return [
+    item.usage === undefined ? undefined : `${compactTokens(item.usage)} tok`,
+    item.contextPercent === undefined ? undefined : `${item.contextPercent}% ctx`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 /** Preserve versions for the Codex aliases that the Sidebar abbreviates to
@@ -218,21 +311,21 @@ function workModelName(model: string | undefined): string {
   return label;
 }
 
-export function workModelLabel(item: BackgroundWorkItem): string {
-  if (item.model || item.reasoning)
-    return [workModelName(item.model), item.reasoning].filter(Boolean).join(" · ");
+export function workModelParts(item: BackgroundWorkItem): {
+  model: string;
+  reasoning?: string | undefined;
+} {
   const preset = item.preset ?? "";
   const match = /^(?:[^/]+\/)?(.+)-(low|medium|high|xhigh|max|minimal)$/i.exec(preset);
-  return match ? [workModelName(match[1]), match[2]].join(" · ") : preset;
+  return {
+    model: item.model ? workModelName(item.model) : match ? workModelName(match[1]) : preset,
+    reasoning: item.reasoning ?? match?.[2],
+  };
 }
 
-export function workNeedsClock(task: TaskSummary, now: number): boolean {
-  const item = backgroundWorkItem(task);
-  return item.status === "running" || item.status === "queued"
-    ? item.startedAtMs !== undefined || item.dueAtMs !== undefined
-    : item.status === "done" &&
-        item.finishedAtMs !== undefined &&
-        now - item.finishedAtMs < 120_000;
+export function workModelLabel(item: BackgroundWorkItem): string {
+  const { model, reasoning } = workModelParts(item);
+  return [model, reasoning].filter(Boolean).join(" · ");
 }
 
 export function workTime(item: BackgroundWorkItem, now: number): string {
@@ -249,48 +342,175 @@ export function workTime(item: BackgroundWorkItem, now: number): string {
   return minutes ? minutes + "m" : "now";
 }
 
+/** Dock clocks are independent of the inspector's compact metadata. */
+export function workDockTime(item: BackgroundWorkItem, now: number): string {
+  const start = item.startedAtMs;
+  const finish = item.finishedAtMs;
+  if (finish !== undefined && isTerminalWork(item)) {
+    const duration = start === undefined ? undefined : `took ${compactDuration(start, finish)}`;
+    const age = workFinishedAge(finish, now);
+    return [duration, age].filter(Boolean).join(" · ");
+  }
+  if (start === undefined || isTerminalWork(item)) return "";
+  const hours = Math.floor(Math.max(0, now - start) / 3_600_000);
+  return hours >= 24 ? `${Math.floor(hours / 24)}d ${hours % 24}h` : elapsedLabel(start, now);
+}
+
+function compactDuration(start: number, end: number): string {
+  const seconds = Math.max(0, Math.floor((end - start) / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m`;
+  if (minutes < 1440) return `${Math.floor(minutes / 60)}h`;
+  return `${Math.floor(minutes / 1440)}d`;
+}
+
+export function workTier(item: BackgroundWorkItem): "agent" | "call" | "command" {
+  if (item.kind === "delegate" || item.kind === "subagent") return "agent";
+  if (item.kind === "command") return "command";
+  return "call";
+}
+
+const TIER_ORDER = { agent: 0, call: 1, command: 2 } as const;
+
 const ORDER: Record<WorkStatus, number> = {
   needs_you: 0,
-  failed: 1,
-  running: 2,
+  running: 1,
+  failed: 2,
   queued: 3,
   interrupted: 4,
   done: 5,
 };
 
+export const RECENT_WORK_MS = 120_000;
+
+export function isTerminalWork(item: BackgroundWorkItem): boolean {
+  return (
+    item.status === "done" ||
+    item.status === "failed" ||
+    (item.status === "interrupted" && item.finishedAtMs !== undefined)
+  );
+}
+
+export function isEarlierWork(item: BackgroundWorkItem, now: number): boolean {
+  return (
+    isTerminalWork(item) &&
+    item.finishedAtMs !== undefined &&
+    now - item.finishedAtMs >= RECENT_WORK_MS
+  );
+}
+
+export function workNeedsClock(item: BackgroundWorkItem): boolean {
+  return (
+    item.startedAtMs !== undefined || item.finishedAtMs !== undefined || item.dueAtMs !== undefined
+  );
+}
+
 export function backgroundWorkItems(
   tasks: readonly TaskSummary[],
   now: number,
   acknowledged: (key: string, marker: string) => boolean = () => false,
+  keepHistory = false,
 ): BackgroundWorkItem[] {
-  return tasks
-    .map(backgroundWorkItem)
-    .filter((item, index) => {
-      if (item.status === "failed")
-        return (
-          tasks[index]?.attention === "failed_unseen" ||
-          (tasks[index]?.source === "observed" &&
-            !acknowledged(item.key, String(item.finishedAtMs)))
-        );
-      if (item.status === "done")
-        return (
-          item.finishedAtMs !== undefined &&
-          now - item.finishedAtMs < 120_000 &&
-          !acknowledged(item.key, String(item.finishedAtMs))
-        );
-      if (item.status === "interrupted" && item.finishedAtMs !== undefined) return false;
-      return (
-        tasks[index]?.group !== "stopped" &&
-        tasks[index]?.group !== "ended" &&
-        tasks[index]?.group !== "unavailable"
-      );
-    })
-    .sort(
-      (a, b) =>
-        ORDER[a.status] - ORDER[b.status] ||
-        (a.status === "done"
-          ? (b.finishedAtMs ?? 0) - (a.finishedAtMs ?? 0)
-          : (a.startedAtMs ?? 0) - (b.startedAtMs ?? 0)) ||
-        a.key.localeCompare(b.key),
+  let actionable = keepHistory;
+  const items: BackgroundWorkItem[] = [];
+  for (const task of tasks) {
+    const item = backgroundWorkItem(task);
+    if (task.group === "unavailable" || task.group === "stopped" || task.group === "ended")
+      continue;
+    if (item.status === "failed") {
+      const unseen =
+        !acknowledged(item.key, String(item.finishedAtMs)) &&
+        (task.attention === "failed_unseen" || task.source === "observed");
+      item.seen = !unseen;
+      actionable ||= unseen || (item.finishedAtMs !== undefined && !isEarlierWork(item, now));
+    } else if (item.status === "done") {
+      item.seen = acknowledged(item.key, String(item.finishedAtMs));
+      actionable ||= !item.seen && item.finishedAtMs !== undefined && !isEarlierWork(item, now);
+    } else if (!isTerminalWork(item)) {
+      actionable = true;
+    }
+    items.push(item);
+  }
+  // A quiet transcript does not grow a permanent history ledger. While the
+  // dock has work to show, however, keep the entire known history reachable
+  // in place, including acknowledged failures and older successful attempts.
+  if (!actionable) return [];
+  return items.sort(
+    (a, b) =>
+      TIER_ORDER[workTier(a)] - TIER_ORDER[workTier(b)] ||
+      ORDER[a.status] - ORDER[b.status] ||
+      (a.status === "failed" ? Number(a.seen) - Number(b.seen) : 0) ||
+      (b.finishedAtMs ?? b.startedAtMs ?? b.sortAt) -
+        (a.finishedAtMs ?? a.startedAtMs ?? a.sortAt) ||
+      a.key.localeCompare(b.key),
+  );
+}
+
+export interface EarlierWorkGroup {
+  status: WorkStatus;
+  count: number;
+  latestAt?: number | undefined;
+  items: BackgroundWorkItem[];
+}
+
+export type DockEntry =
+  | { kind: "row"; item: BackgroundWorkItem }
+  | { kind: "earlier"; group: EarlierWorkGroup };
+
+/** The Desktop roster never groups an unseen failure. Mobile makes older
+ * failures/successes a final sheet entry, leaving live work in the snap rail. */
+export function backgroundDockEntries(
+  items: readonly BackgroundWorkItem[],
+  now: number,
+  desktop: boolean,
+): {
+  entries: DockEntry[];
+  mobileEarlier: EarlierWorkGroup[];
+  commands: BackgroundWorkItem[];
+} {
+  const earlier = new Map<WorkStatus, EarlierWorkGroup>();
+  const rows: DockEntry[] = [];
+  const commands: BackgroundWorkItem[] = [];
+  for (const item of items) {
+    if (workTier(item) === "command") {
+      commands.push(item);
+      continue;
+    }
+    const old = isEarlierWork(item, now);
+    const groupable =
+      workTier(item) !== "agent" &&
+      old &&
+      (item.status === "done" || (item.status === "failed" && (!desktop || item.seen)));
+    if (!groupable) {
+      rows.push({ kind: "row", item });
+      continue;
+    }
+    const group = earlier.get(item.status) ?? { status: item.status, count: 0, items: [] };
+    group.count++;
+    group.items.push(item);
+    if (item.finishedAtMs !== undefined)
+      group.latestAt = Math.max(group.latestAt ?? 0, item.finishedAtMs);
+    earlier.set(item.status, group);
+  }
+  if (!desktop) return { entries: rows, mobileEarlier: [...earlier.values()], commands };
+  // Insert an inline group after the individual rows of its status, not at
+  // the top of a different group; the ordered live/current facts stay first.
+  for (const group of earlier.values()) {
+    const next = rows.findIndex(
+      (row) =>
+        (row.kind === "earlier" || workTier(row.item) !== "agent") &&
+        ORDER[row.kind === "row" ? row.item.status : row.group.status] > ORDER[group.status],
     );
+    rows.splice(next < 0 ? rows.length : next, 0, { kind: "earlier", group });
+  }
+  return { entries: rows, mobileEarlier: [], commands };
+}
+
+export function backgroundDockHasBody(items: readonly BackgroundWorkItem[]): boolean {
+  return items.some((item) => !isTerminalWork(item) || (item.status === "failed" && !item.seen));
+}
+
+export function workFinishedAge(at: number, now: number): string {
+  return now - at < 1000 ? "just now" : `${compactDuration(at, now)} ago`;
 }

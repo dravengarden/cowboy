@@ -1,6 +1,7 @@
 import { sessionPlanKey } from "./accountControls";
 import type { MachineSummary, SessionMeta } from "./protocol";
 import { managedChildParent } from "./managedCalls";
+import { isReasoningOptionId } from "./runConfigPresets";
 import {
   loadUsageSnapshot,
   requestUsageRefresh,
@@ -33,6 +34,13 @@ export function useSessionModelOption(sessionId: string | undefined): string | u
     const value = sessionId
       ? state.configOptions.get(sessionId)?.find((option) => option.id === "model")?.currentValue
       : undefined;
+    return typeof value === "string" ? value : undefined;
+  });
+}
+
+export function useSessionEffortOption(sessionId: string): string | undefined {
+  return useStoreSelector((state) => {
+    const value = state.configOptions.get(sessionId)?.find((option) => isReasoningOptionId(option.id))?.currentValue;
     return typeof value === "string" ? value : undefined;
   });
 }

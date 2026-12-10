@@ -210,6 +210,37 @@ test("Ctrl-[ ends a legacy dialog's field edit but preserves workspace history k
   });
 });
 
+test("Ctrl-[ is scoped to palette Insert and widget fields, not their Normal cursor or workspace", () => {
+  const palette = new TestElement(1, ["[data-desktop-palette]"]);
+  const insert = new TestElement(2, ["[data-ui-fuzzy-mode='insert']"]);
+  insert.parentElement = palette;
+  const search = new TestElement(3, ["input"]);
+  search.parentElement = insert;
+  const form = new TestElement(4, ["[data-desktop-keys='own']"]);
+  const host = new TestElement(5, ["[data-ui-widget-field]"]);
+  host.parentElement = form;
+  const note = new TestElement(6, ["textarea"]);
+  note.parentElement = host;
+  const ctrlBracket = (target: TestElement) =>
+    event("[", target, { code: "BracketLeft", ctrlKey: true });
+  withDom([], () => {
+    assert.equal(isBrowserChord(ctrlBracket(search), { mac: false }), false);
+    assert.equal(isBrowserChord(ctrlBracket(note), { mac: false }), false);
+    assert.equal(isBrowserChord(ctrlBracket(search), { mac: false, normal: true }), true);
+    assert.equal(isBrowserChord(ctrlBracket(insert), { mac: false }), true);
+    assert.equal(isBrowserChord(ctrlBracket(host), { mac: false }), true);
+    assert.equal(isBrowserChord(ctrlBracket(form), { mac: false }), true);
+    search.parentElement = palette;
+    assert.equal(isBrowserChord(ctrlBracket(search), { mac: false }), true);
+    host.parentElement = null;
+    assert.equal(isBrowserChord(ctrlBracket(note), { mac: false }), true);
+    assert.equal(
+      isBrowserChord(event("[", note, { code: "BracketLeft", metaKey: true }), { mac: true }),
+      true,
+    );
+  });
+});
+
 test("browser shortcuts pass through, except intentional Ctrl Vim motion only outside macOS Normal", () => {
   for (const key of ["r", "w", "t", "n", "f", "p", "o", "1", "-", ","]) {
     assert.equal(isBrowserChord(event(key, null, { metaKey: true }), { mac: true }), true, key);

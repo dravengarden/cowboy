@@ -26,6 +26,7 @@ use tokio::sync::{broadcast, mpsc};
 use crate::persistence::EventReducer;
 use crate::runtime_wire::{WorkerSnapshot, WorkerState};
 
+mod activity_preview;
 mod code_scope;
 mod colocated_publication;
 mod context_rollover;
@@ -1292,6 +1293,7 @@ pub enum Outbound {
     /// holding that outbox entry can stop retrying and show why; every other
     /// client ignores an id it does not own.
     CommandResult {
+        /// Empty for a service-scoped sync rename rather than a session command.
         session_id: String,
         cmid: String,
         outcome: CommandOutcome,

@@ -4465,7 +4465,8 @@ export class AcpProxy {
       this.clearStaleReplayTools(record.sessionId, turn);
       this.turns.delete(record.sessionId);
     }
-    if (this.directNative) settleDirectNativeActivity(this, record.sessionId);
+    if (this.directNative)
+      settleDirectNativeActivity(this, record.sessionId, !this.turns.has(record.sessionId));
     await this.settleMemory(turn);
     const finishPrompt = (reply, recycleNow = false) => {
       this.endPrompt(record, reply);

@@ -4,7 +4,8 @@
 // stays — readable source is never replaced by a broken widget.
 
 import { Component, lazy, type ReactNode, Suspense, useMemo } from "react";
-import { Typography } from "@mui/material";
+import { Box } from "@mui/material";
+import { Text, UI_SPACE, uiSize } from "../ui";
 import { parseWidgetSource } from "./widgetDocument";
 
 const WidgetView = lazy(() => import("./WidgetView"));
@@ -47,14 +48,12 @@ export function WidgetFence({
   if (!parsed.ok) {
     return (
       <>
-        <Typography
-          variant="caption"
-          color="text.secondary"
-          data-widget-invalid=""
-          sx={{ display: "block", mt: 1 }}
-        >
-          {`Widget preview unavailable (${parsed.error}). Showing the source.`}
-        </Typography>
+        <Box data-widget-invalid="" sx={{ mt: uiSize(UI_SPACE.xs) }}>
+          <Text
+            role="caption"
+            tone="muted"
+          >{`Widget preview unavailable (${parsed.error}). Showing the source.`}</Text>
+        </Box>
         {fallback}
       </>
     );

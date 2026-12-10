@@ -33,6 +33,8 @@ import { flushSync } from "react-dom";
 import { desktopImeOwnsKey } from "../desktop/commands/imeShortcut";
 import { useDesktopLeaderOptional } from "../desktop/commands/leaderContext";
 import { workspaceCommandKey } from "../desktop/commands/workspaceCommandKey";
+import { moveMenuHalfPage } from "../desktop/commands/menuNavigation";
+import { inputPickerMotionKey } from "../desktop/commands/inputPickerNavigation";
 import { isManagedChild } from "../managedCalls";
 import { requestPickSession } from "../sessionPickRequest";
 import { openSessionSettings, requestNewFrom } from "../sessionSettingsOpen";
@@ -267,9 +269,10 @@ function handleDesktopSessionMenuKeyDown(
     return;
   }
   const key = workspaceCommandKey(event.nativeEvent);
+  const motion = inputPickerMotionKey(event.nativeEvent);
   const down = key === "j" || (!event.ctrlKey && key === "ArrowDown");
   const up = key === "k" || (!event.ctrlKey && key === "ArrowUp");
-  if (event.metaKey || event.altKey || (event.ctrlKey && !down && !up)) return;
+  if (event.metaKey || event.altKey || (event.ctrlKey && !motion)) return;
 
   const items = [...event.currentTarget.querySelectorAll<HTMLElement>("[data-session-shortcut]")];
   const enabled = items.filter((item) => !item.matches(":disabled, [aria-disabled='true']"));
@@ -278,6 +281,22 @@ function handleDesktopSessionMenuKeyDown(
     event.preventDefault();
     event.stopPropagation();
   };
+  if (motion === "halfDown" || motion === "halfUp") {
+    gChord.current = 0;
+    consume();
+    const list = event.currentTarget.querySelector<HTMLElement>("[data-desktop-session-menu]");
+    if (list) moveMenuHalfPage(list, motion === "halfDown");
+    return;
+  }
+  if (motion === "h" || motion === "l") {
+    gChord.current = 0;
+    consume();
+    if (!event.repeat) {
+      if (motion === "h") dismiss();
+      else enabled[current]?.click();
+    }
+    return;
+  }
   if (down || up) {
     gChord.current = 0;
     consume();
@@ -309,9 +328,9 @@ function handleDesktopSessionMenuKeyDown(
     enabled[key === "Home" ? 0 : enabled.length - 1]?.focus();
     return;
   }
-  if (key === "Escape") {
+  if (key === "Escape" && !event.shiftKey) {
     consume();
-    dismiss();
+    if (!event.repeat) dismiss();
     return;
   }
   const direct = items.find((item) => item.dataset.sessionShortcut === key.toLowerCase());
@@ -322,8 +341,14 @@ function handleDesktopSessionMenuKeyDown(
   }
 }
 
-type OpenSessionMenuProps = SessionListOverlaysProps & {
-  menuAnchor: NonNullable<SessionListOverlaysProps["menuAnchor"]>;
+type DesktopSessionMenuProps = Pick<SessionListOverlaysProps,
+  "desktop" | "menuAnchor" | "setMenuAnchor" | "setMovePicker" | "onRequestDelete" |
+  "requestRenameFromMenu" | "menuHandedOff" | "parentOf" | "detachChildSession" |
+  "menuSessionMuted" | "toggleMenuSessionNotifications" | "menuHibernate" |
+  "hibernateMenuSession" | "menuProjection" | "setMenuProjection" | "onRequestReload"
+>;
+type OpenSessionMenuProps = DesktopSessionMenuProps & {
+  menuAnchor: NonNullable<DesktopSessionMenuProps["menuAnchor"]>;
 };
 
 type CloseBeforeAction = (action: () => void) => () => void;
@@ -572,7 +597,7 @@ function DesktopSessionMenuPopup(props: OpenSessionMenuProps) {
   );
 }
 
-export function DesktopSessionMenu(props: SessionListOverlaysProps): React.JSX.Element | null {
+export function DesktopSessionMenu(props: DesktopSessionMenuProps): React.JSX.Element | null {
   const { desktop, menuAnchor } = props;
   if (!desktop || menuAnchor === null) return null;
   return <DesktopSessionMenuPopup key={menuAnchor.row.id} {...props} menuAnchor={menuAnchor} />;

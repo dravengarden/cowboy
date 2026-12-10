@@ -69,6 +69,8 @@ pub(super) fn claude_tasks(
                     .collect(),
                 outcome: None,
                 task_kind: None,
+                background_confirmed: false,
+                ended_at_ms: None,
                 started_at_ms: None,
                 due_at_ms: None,
                 detail: None,

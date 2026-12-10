@@ -1,3 +1,4 @@
+import { tokenVar } from "../ui/themes/variables";
 import { Link } from "@mui/material";
 import type { ReactNode } from "react";
 import { openExternalUrl, safeExternalUrl } from "../openExternal";
@@ -16,6 +17,7 @@ export function WidgetLinkText({
     <Link
       href={target}
       underline="hover"
+      sx={{ color: tokenVar("text.link"), fontFamily: "inherit" }}
       onClick={(event): void => {
         event.preventDefault();
         openExternalUrl(target);

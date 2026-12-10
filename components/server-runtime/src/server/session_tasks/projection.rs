@@ -27,6 +27,8 @@ pub(super) struct TaskRow {
     pub command_preview: Option<String>,
     pub started_at_ms: Option<i64>,
     pub task_kind: Option<&'static str>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub background_confirmed: bool,
     pub due_at_ms: Option<i64>,
     pub ended_at_ms: Option<i64>,
     pub updated_at_ms: i64,
@@ -67,6 +69,7 @@ impl TaskRow {
             command_preview: None,
             started_at_ms: None,
             task_kind: None,
+            background_confirmed: false,
             due_at_ms: None,
             ended_at_ms: None,
             updated_at_ms,
@@ -235,6 +238,8 @@ impl TaskRow {
         row.assignment_generation = task.assignment_generation;
         row.outcome_detail = task.outcome;
         row.task_kind = task.task_kind.map(worker_task::TaskKind::as_str);
+        row.background_confirmed = task.background_confirmed;
+        row.ended_at_ms = task.ended_at_ms;
         row.started_at_ms = task.started_at_ms;
         row.due_at_ms = task.due_at_ms;
         row.command_preview = task.detail;
@@ -446,6 +451,8 @@ mod tests {
             title: "Native command".into(),
             outcome: None,
             task_kind: None,
+            background_confirmed: false,
+            ended_at_ms: None,
             started_at_ms: None,
             due_at_ms: None,
             detail: None,
@@ -488,6 +495,8 @@ mod tests {
             Task {
                 status: Status::Failed,
                 outcome: Some("exit status 2".into()),
+                background_confirmed: true,
+                ended_at_ms: Some(95),
                 ..task
             },
             false,
@@ -495,6 +504,8 @@ mod tests {
         assert_eq!(known.status, Status::Failed);
         assert_eq!(known.outcome_detail.as_deref(), Some("exit status 2"));
         assert_eq!(known.reporting_freshness, "live");
+        assert!(known.background_confirmed);
+        assert_eq!(known.ended_at_ms, Some(95));
     }
 
     #[test]
@@ -508,6 +519,8 @@ mod tests {
             title: "Background task".into(),
             outcome: None,
             task_kind: None,
+            background_confirmed: false,
+            ended_at_ms: None,
             started_at_ms: None,
             due_at_ms: None,
             detail: None,

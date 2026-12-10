@@ -2,6 +2,7 @@ import { Box, Stack } from "@mui/material";
 import type React from "react";
 import { lazy, Suspense } from "react";
 import { flushSync } from "react-dom";
+import { requestDraftRename, requestSessionRename } from "./rename/renameTargets";
 import { AppDialogsHost } from "./app/AppDialogsHost";
 import { AppMainPaneBody, AppMobileChromeBackdrop } from "./app/AppMainPaneBody";
 import {
@@ -115,13 +116,17 @@ export function App({
     });
 
     const { mobile, drawerOpen, sessionsLoaded } = layout;
-    const { setPendingRename } = ui;
 
     const list: React.ReactElement<React.ComponentProps<typeof StoreSessionList>> = (
         <StoreSessionList
             pendingCreatedSession={layout.pendingCreatedSession}
             drafts={layout.draftLibrary.entries}
-            onDraftAction={(action) => flushSync(() => layout.setDraftAction(action))}
+            onDraftAction={(action) => flushSync(() => {
+                if (action.action === "rename") {
+                    requestDraftRename(action.draft, "sidebar", () =>
+                        layout.draftRoute.id === action.draft.id ? layout.draftBeforeLeave.current() : Promise.resolve());
+                } else layout.setDraftAction(action);
+            })}
             activeId={nav.workspaceItemKey}
             onPick={sessionFx.pick}
             onNew={layout.openNewSession}
@@ -146,7 +151,7 @@ export function App({
             onRequestInfo={(s): void => ui.setPendingInfo(s)}
             onRequestReload={(s): void => ui.setPendingReload(s)}
             onRequestRename={(s): void => {
-                flushSync(() => setPendingRename(s));
+                flushSync(() => requestSessionRename(s));
             }}
             loaded={sessionsLoaded}
             desktop={surface === "desktop"}
@@ -188,8 +193,6 @@ export function App({
             setDrawerOpen={layout.setDrawerOpen}
             pendingDelete={ui.pendingDelete}
             setPendingDelete={ui.setPendingDelete}
-            pendingRename={ui.pendingRename}
-            setPendingRename={ui.setPendingRename}
             pendingReload={ui.pendingReload}
             setPendingReload={ui.setPendingReload}
             pendingInfo={ui.pendingInfo}
@@ -367,7 +370,6 @@ export function App({
                             setDraftAction={layout.setDraftAction}
                             sessions={layout.sessions}
                             workspaceItemExists={nav.workspaceItemExists}
-                            setPendingRename={ui.setPendingRename}
                             workspaceItemKey={nav.workspaceItemKey}
                             desktopTabItems={nav.desktopTabItems}
                             desktopVisitKeys={nav.desktopVisitKeys}

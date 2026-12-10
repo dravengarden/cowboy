@@ -7,7 +7,7 @@ import {
 } from "@mui/icons-material";
 import { Box } from "@mui/material";
 import { type ReactNode, useContext, useMemo } from "react";
-import { SidebarActionsSuppressed } from "./DesktopSidebarRowChrome";
+import { SidebarActionsSuppressed, useSidebarPeekAction } from "./DesktopSidebarRowChrome";
 import type { FolderRow } from "../sessionTree";
 import { ContextDock, type ContextDockAction } from "../ui/primitives/ContextDock";
 import { UI_FONT_FAMILY, uiSize } from "../ui/tokens/designTokens";
@@ -34,6 +34,7 @@ export function DesktopSidebarFolderActions({
   hasInformationGain?: ((anchor: HTMLElement) => boolean) | undefined;
 }) {
   const suppressed = useContext(SidebarActionsSuppressed);
+  const peekAction = useSidebarPeekAction();
   const actions = useMemo<ContextDockAction[]>(() => {
     const run = (command: SessionRowCommand) => (anchor: HTMLElement) => {
       anchor.focus({ preventScroll: true });
@@ -90,8 +91,9 @@ export function DesktopSidebarFolderActions({
           onMenu(anchor);
         },
       },
+      peekAction,
     ];
-  }, [canCreate, onMenu, onNew, row.folder.name, runCommand]);
+  }, [canCreate, onMenu, onNew, row.folder.name, runCommand, peekAction]);
   return (
     <>
       <Box
@@ -124,8 +126,8 @@ export function DesktopSidebarFolderActions({
         placement="right-start"
         boundarySelector="ul.MuiList-root, [data-desktop-region='sessions.list']"
         boundaryAxis="vertical"
-        fuseOnHover
-        fuseOnFocus
+        fuseOnHover={peekAction.active}
+        fuseOnFocus={peekAction.active}
         enabled={!movePicking && !suppressed}
         actions={actions}
         tooltipContent={tooltipContent}

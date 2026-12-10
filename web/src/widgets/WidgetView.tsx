@@ -2,19 +2,29 @@
 // the inline height budget (docs/widgets.md §7.1). **Open** shows the whole
 // widget in the inspector. Lazy-loaded by the fence and notice dispatchers.
 
-import { lazy, type ReactNode, Suspense, useContext, useState } from "react";
-import { Box, IconButton, Paper, Tooltip, Typography } from "@mui/material";
-import { StatusChip } from "../StatusChip";
+import { lazy, type ReactNode, Suspense, useContext, useRef, useState } from "react";
+import { Box, IconButton, Tooltip } from "@mui/material";
+import LockOutlined from "@mui/icons-material/LockOutlined";
+import {
+  ChromeAction,
+  KeyScope,
+  Text,
+  WidgetFrame,
+  WidgetHeader,
+  UI_FONT_FAMILY,
+  UI_ICON,
+  UI_RADIUS,
+  UI_SPACE,
+  uiSize,
+  useUiTokens,
+} from "../ui";
+import { useWidgetFormKeys, WIDGET_FORM_CLAIMS } from "../desktop/commands/widgetFormKeys";
 import OpenInFullRounded from "@mui/icons-material/OpenInFullRounded";
 import WidgetsOutlined from "@mui/icons-material/WidgetsOutlined";
 import { Collapsible } from "../tools/Collapsible";
 import { relativeAge } from "../syncStatus";
 import { shortcutKey } from "../desktop/commands/imeShortcut";
-import {
-  DESKTOP_INSET_RADIUS,
-  DESKTOP_SURFACE_RADIUS,
-  desktopRowFocusSx,
-} from "../desktop/DesktopEmbeddedControl";
+import { desktopRowFocusSx } from "../desktop/DesktopEmbeddedControl";
 import { SurfaceContext } from "../surface/SurfaceProfile";
 import { useServices } from "../services/context";
 import type { ParsedDocument } from "./widgetDocument";
@@ -73,11 +83,10 @@ function Header({
   desktop,
   open,
   onOpen,
-}: Omit<WidgetCardProps, "children" | "overlay" | "foldHeight">): React.JSX.Element {
+}: Omit<WidgetCardProps, "children" | "overlay" | "foldHeight">) {
+  const tokens = useUiTokens();
   const age = relativeAge(updatedAtMs, now);
-  // Desktop: the title is the row's conversation toggle, like tool and task
-  // rows. Tab selects it; Enter or `l` opens the inspector, whose modal
-  // grammar operates the controls; Esc returns focus here.
+  const [focused, setFocused] = useState(false);
   const toggle = desktop
     ? {
         role: "button",
@@ -86,94 +95,126 @@ function Header({
         "aria-expanded": open,
         "aria-haspopup": "dialog" as const,
         "aria-label": `${title}. Open widget`,
+        onFocus: () => setFocused(true),
+        onBlur: () => setFocused(false),
         onClick: onOpen,
-        onKeyDown: (event: React.KeyboardEvent<HTMLDivElement>): void => {
+        onKeyDown: (event: React.KeyboardEvent<HTMLDivElement>) => {
           const key = shortcutKey(event.nativeEvent);
-          if (key === "Enter" || key === " ") {
+          if (
+            (key === "Enter" || key === " ") &&
+            !event.ctrlKey &&
+            !event.metaKey &&
+            !event.altKey &&
+            !event.shiftKey &&
+            !event.repeat
+          ) {
             event.preventDefault();
+            event.stopPropagation();
             onOpen();
           }
         },
+        sx: {
+          cursor: "pointer",
+          borderRadius: `${UI_RADIUS.inset}px`,
+          outline: "none",
+          "&:focus-visible": desktopRowFocusSx(),
+        },
       }
-    : {};
-  const mono = { fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace" } as const;
+    : undefined;
   return (
-    <Box sx={{ display: "flex", gap: 1, alignItems: "flex-start", minWidth: 0 }}>
-      <WidgetsOutlined
-        fontSize="small"
-        sx={{ color: "text.secondary", mt: "0.1em", flexShrink: 0 }}
-        aria-hidden
-      />
-      <Box
-        {...toggle}
-        sx={{
-          minWidth: 0,
-          flex: "1 1 auto",
-          ...(desktop
-            ? {
-                cursor: "pointer",
-                borderRadius: `${DESKTOP_INSET_RADIUS}px`,
-                mx: -0.5,
-                px: 0.5,
-                outline: "none",
-                "&:focus-visible": desktopRowFocusSx(),
-              }
-            : {}),
-        }}
-      >
-        <Typography variant="subtitle2" sx={{ fontWeight: 600, overflowWrap: "anywhere" }}>
-          {title}
-        </Typography>
-        {summary ? (
-          <Typography
-            variant="caption"
-            color="text.secondary"
-            sx={{ display: "block", overflowWrap: "anywhere" }}
-          >
-            {summary}
-          </Typography>
-        ) : null}
-      </Box>
-      {/* Centre the controls on the title's first line, whatever the target size. */}
-      <Box
-        sx={{
-          display: "flex",
-          gap: 0.75,
-          alignItems: "center",
-          flexShrink: 0,
-          mt: "-6px",
-          "@media (pointer: coarse)": { mt: "-11px" },
-        }}
-      >
-        {handle ? (
-          <Typography variant="caption" color="text.secondary" sx={mono}>
-            {`#${handle}`}
-          </Typography>
-        ) : null}
-        {age && updatedAtMs !== undefined ? (
-          <Typography
-            variant="caption"
-            color="text.secondary"
-            title={new Date(updatedAtMs).toLocaleString()}
-            sx={{ display: { xs: "none", sm: "inline" } }}
-          >
-            {age}
-          </Typography>
-        ) : null}
-        {closed ? <StatusChip label="closed" /> : null}
-        <Tooltip title="Open">
-          <IconButton
-            size="small"
-            aria-label={`Open ${title}`}
-            data-widget-open=""
-            onClick={onOpen}
-            // Touch keeps the 44 px target (§7.3).
-            sx={{ "@media (pointer: coarse)": { minWidth: 44, minHeight: 44 } }}
-          >
-            <OpenInFullRounded fontSize="small" />
-          </IconButton>
-        </Tooltip>
-      </Box>
+    <WidgetHeader
+      glyph={
+        <WidgetsOutlined aria-hidden sx={{ fontSize: UI_ICON.sm, color: tokens.text.secondary }} />
+      }
+      title={title}
+      summary={summary}
+      titleProps={toggle}
+      trailing={
+        <>
+          {handle ? (
+            <Text
+              role="micro"
+              tone="muted"
+              sx={{ fontFamily: UI_FONT_FAMILY.mono }}
+            >{`#${handle}`}</Text>
+          ) : null}
+          {age && updatedAtMs !== undefined ? (
+            <Box
+              component="span"
+              title={new Date(updatedAtMs).toLocaleString()}
+              sx={{ display: { xs: "none", sm: "inline" } }}
+            >
+              <Text role="micro" tone="muted">
+                {age}
+              </Text>
+            </Box>
+          ) : null}
+          {closed ? (
+            <Tooltip title="Closed — the agent closed this widget; its inputs are inert">
+              <Box
+                component="span"
+                data-widget-closed=""
+                role="img"
+                aria-label="Closed"
+                sx={{ display: "inline-flex", color: tokens.text.muted }}
+              >
+                <LockOutlined sx={{ fontSize: UI_ICON.xs }} />
+              </Box>
+            </Tooltip>
+          ) : null}
+          <WidgetOpenControl desktop={desktop} focused={focused} title={title} onOpen={onOpen} />
+        </>
+      }
+    />
+  );
+}
+
+function WidgetOpenControl({
+  desktop,
+  focused,
+  title,
+  onOpen,
+}: {
+  desktop: boolean;
+  focused: boolean;
+  title: string;
+  onOpen: () => void;
+}) {
+  if (!desktop)
+    return (
+      <Tooltip title="Open">
+        <IconButton
+          size="small"
+          aria-label={`Open ${title}`}
+          data-widget-open=""
+          onClick={onOpen}
+          sx={{ minWidth: 44, minHeight: 44 }}
+        >
+          <OpenInFullRounded fontSize="small" />
+        </IconButton>
+      </Tooltip>
+    );
+  // ChromeAction does not forward data attributes. Keep the existing marker
+  // on its actual focusable button rather than create a second focus target.
+  return (
+    <Box
+      component="span"
+      data-desktop-claims="Space"
+      ref={(element: HTMLElement | null) => {
+        element?.querySelector("button")?.setAttribute("data-widget-open", "");
+      }}
+    >
+      <KeyScope focused={focused}>
+        <ChromeAction
+          appearance="ghost"
+          icon={<OpenInFullRounded />}
+          label={`Open ${title}`}
+          shortcut="↵"
+          inScope={focused}
+          opens
+          onClick={onOpen}
+        />
+      </KeyScope>
     </Box>
   );
 }
@@ -193,21 +234,7 @@ export function WidgetCard({
   ...header
 }: WidgetCardProps): React.JSX.Element {
   return (
-    <Paper
-      variant="outlined"
-      data-cowboy-widget=""
-      sx={{
-        my: 1,
-        px: 1.5,
-        py: 1.25,
-        borderRadius: `${DESKTOP_SURFACE_RADIUS}px`,
-        display: "grid",
-        gap: 1,
-        minWidth: 0,
-        bgcolor: "background.paper",
-        contain: "layout paint",
-      }}
-    >
+    <WidgetFrame variant="report" data-cowboy-widget="">
       <Header {...header} />
       {foldHeight === null ? (
         children
@@ -215,7 +242,7 @@ export function WidgetCard({
         <Collapsible maxHeight={foldHeight}>{children}</Collapsible>
       )}
       {overlay}
-    </Paper>
+    </WidgetFrame>
   );
 }
 
@@ -232,11 +259,7 @@ export default function WidgetView(props: WidgetViewProps): React.JSX.Element {
   const sorts = useWidgetSorts();
   const { clock } = useServices();
   const desktop = useContext(SurfaceContext)?.kind === "desktop";
-  const body = (
-    <Box sx={{ display: "grid", gap: 1.25, minWidth: 0 }}>
-      <WidgetRenderer root={document.root} />
-    </Box>
-  );
+  const body = <WidgetBody desktop={desktop} document={document} />;
   return (
     <WidgetVerifiedContext.Provider value={props.verified === true}>
       <WidgetInteractionContext.Provider value={props.interaction ?? null}>
@@ -269,5 +292,28 @@ export default function WidgetView(props: WidgetViewProps): React.JSX.Element {
         </WidgetSortContext.Provider>
       </WidgetInteractionContext.Provider>
     </WidgetVerifiedContext.Provider>
+  );
+}
+
+function WidgetBody({ desktop, document }: { desktop: boolean; document: ParsedDocument }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const handle = useWidgetFormKeys({
+    onLeave: () =>
+      ref.current
+        ?.closest("[data-cowboy-widget]")
+        ?.querySelector<HTMLElement>("[data-desktop-widget-toggle]")
+        ?.focus({ preventScroll: true }),
+  });
+  return (
+    <Box
+      ref={ref}
+      data-desktop-keys={desktop ? "own" : undefined}
+      data-widget-form={desktop ? "" : undefined}
+      data-desktop-claims={desktop ? WIDGET_FORM_CLAIMS : undefined}
+      onKeyDown={desktop ? handle : undefined}
+      sx={{ display: "grid", gap: uiSize(UI_SPACE.sm), minWidth: 0 }}
+    >
+      <WidgetRenderer root={document.root} />
+    </Box>
   );
 }

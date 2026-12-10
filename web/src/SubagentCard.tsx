@@ -90,7 +90,7 @@ function SubagentStopConfirm({
 }: {
   open: boolean;
   title: string;
-  /** "subagent" or "call". */
+  /** "subagent", "call", or an observed background "task". */
   noun?: string;
   onClose: () => void;
   onConfirm: () => void;
@@ -123,7 +123,9 @@ function SubagentStopConfirm({
       <DialogContentText>
         {noun === "subagent"
           ? "Only this subagent stops; the session and its other subagents keep working. What it did so far stays in its activity."
-          : "Only this call stops; the session keeps working. Its conversation so far stays available."}
+          : noun === "call"
+            ? "Only this call stops; the session keeps working. Its conversation so far stays available."
+            : "Only this task stops; the session and its other work keep running."}
       </DialogContentText>
     </ConfirmSheet>
   );

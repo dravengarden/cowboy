@@ -22,6 +22,9 @@ import { applySendImagePreviews } from "./sendImagePreviews";
 import { PutBackButton } from "./PutBackButton";
 import { isRefusedInput } from "./turnRecovery";
 import { summarizeToolRow, toolTooltipRows } from "./tools/rowSummary";
+import { boundedRowText } from "./tools/matrixCodeSummary";
+import { ToolGroupHeading } from "./tools/ToolGroupHeading";
+import type { ToolRunRow } from "./transcript/transcriptToolRun";
 import { ShellCommandPreview } from "./tools/ShellCommandPreview";
 import { useUiTokens } from "./ui/primitives/useUiTokens";
 import { uiHoverRow } from "./ui/primitives/hoverStyles";
@@ -131,30 +134,37 @@ const TOOL_HEADER_PADDING_SX = {
   px: `calc(${uiSize(8)} - 1px)`,
   py: `calc(${uiSize(3)} - 1px)`,
 } as const;
+// One shared text lane. Its title/header only claims its intrinsic width
+// (up to a container-relative cap); the summary owns the remaining space.
 const TOOL_ROW_GRID = {
-  display: "grid", alignItems: "center", columnGap: uiSize(7), rowGap: 0,
+  display: "grid", alignItems: "baseline", alignContent: "center", columnGap: uiSize(7), rowGap: 0,
   ...TOOL_HEADER_PADDING_SX, position: "relative", zIndex: 1,
-  fontFamily: UI_FONT_FAMILY.ui, fontSize: UI_TYPE.base, minWidth: 0,
+  fontFamily: UI_FONT_FAMILY.ui, fontSize: UI_TYPE.sm, minWidth: 0,
+  gridTemplateColumns: `${UI_ICON.md} minmax(0, 1fr) minmax(0, max-content) ${uiSize(13.125)} ${uiSize(14.0625)}`,
+  gridTemplateAreas: '"icon summary result status arrow" "error error error error error"',
+  gridTemplateRows: "auto auto",
 } as const;
 const TOOL_DESKTOP_GRID = {
-  gridTemplateColumns: `${UI_ICON.md} minmax(0, max-content) minmax(0, 1fr) minmax(0, max-content) 1.05em 1.125em`,
-  gridTemplateAreas: '"icon title args result status arrow" "error error error error error error"',
   minHeight: `calc(${uiSize(30)} - 2px)`,
-  gridTemplateRows: "minmax(0, 1fr) auto",
   "& [data-tool-result]": { maxWidth: uiSize(170) },
   "@container tool-row (max-width: 40rem)": {
-    gridTemplateColumns: `${UI_ICON.md} minmax(0, max-content) minmax(0, 1fr) 1.05em 1.125em`,
-    gridTemplateAreas: '"icon title args status arrow" "error error error error error"',
+    gridTemplateColumns: `${UI_ICON.md} minmax(0, 1fr) ${uiSize(13.125)} ${uiSize(14.0625)}`,
+    gridTemplateAreas: '"icon summary status arrow" "error error error error"',
     "& [data-tool-result]": { display: "none" },
   },
 } as const;
 const TOOL_MOBILE_GRID = {
-  gridTemplateColumns: `${UI_ICON.md} minmax(0, 1fr) minmax(0, max-content) 1.05em 1.125em`,
-  gridTemplateAreas: '"icon title title status arrow" "args args result result arrow" "error error error error error"',
-  minHeight: 42,
-  "& [data-tool-result]": { maxWidth: uiSize(110) },
+  minHeight: 42, // 44px including the stable 1px perimeter.
+  "& [data-tool-result]": { maxWidth: "min(24cqw, 8em)" },
 } as const;
-const TOOL_ARGS_SX = { gridArea: "args", minWidth: 0, color: "text.secondary", fontFamily: UI_FONT_FAMILY.mono, fontSize: UI_TYPE.xs } as const;
+const TOOL_TEXT_LANE_SX = {
+  gridArea: "summary", display: "flex", alignItems: "baseline", gap: uiSize(7), minWidth: 0,
+} as const;
+const TOOL_ARGS_SX = {
+  flex: "1 1 0", minWidth: 0, color: "text.secondary", fontFamily: UI_FONT_FAMILY.mono,
+  // Match the x-height of the UI title at the sm step; both share a baseline.
+  fontSize: "0.92em", lineHeight: 1.43,
+} as const;
 const TOOL_CHEVRON_SX = { transform: "rotate(-90deg)", fontSize: "1.125em", color: "text.secondary", opacity: 0.55, flexShrink: 0, mr: -0.25, transition: `color ${UI_MOTION.instant}`, "@media (prefers-reduced-motion: reduce)": { transition: "none" } } as const;
 const TOOL_CHEVRON_ACTIVE_SX = { ...TOOL_CHEVRON_SX, color: "primary.main", opacity: 0.8 } as const;
 const toolCardIconSxCache = new Map<string, (theme: Theme) => Record<string, unknown>>();
@@ -342,7 +352,7 @@ const TOOL_RUN_SX = (theme: Theme) => ({
     borderBottomLeftRadius: uiSize(UI_RADIUS.control),
     borderBottomRightRadius: uiSize(UI_RADIUS.control),
   },
-  "& > :last-child > [data-tool-status]": {
+  "& > :last-child > [data-tool-status]:first-child": {
     borderTopLeftRadius: uiSize(UI_RADIUS.control),
     borderTopRightRadius: uiSize(UI_RADIUS.control),
   },
@@ -354,13 +364,17 @@ export function ToolCard({
   selected,
   onOpen,
   grouped = false,
+  sameToolGroup = false,
+  groupCount,
+  groupOutcome,
+  groupTone,
 }: {
   item: Extract<RenderItem, { kind: "tool" }>;
   desktop: boolean;
   selected: boolean;
   onOpen: (key: string) => void;
   grouped?: boolean;
-}): React.JSX.Element {
+} & Partial<Omit<ToolRunRow, "item">>): React.JSX.Element {
   const summary = useMemo(() => summarizeToolRow(item), [item]);
   const tokens = useUiTokens();
   const hasDetail = item.rawInput !== undefined || item.content !== undefined || summary.mcp !== null;
@@ -379,6 +393,15 @@ export function ToolCard({
     ]} />
   ), [item, summary, statusLabel]);
   const pathSplit = Math.max(summary.path.lastIndexOf("/"), summary.path.lastIndexOf("\\"));
+  const inlineHeading = desktop && groupCount !== undefined;
+  // Native action glyphs identify the common tools on touch. The generic
+  // MCP/other glyph does not identify its server, so retain a short inline
+  // label for an ungrouped call, never a separate title-only line.
+  const showTitle = !sameToolGroup && (desktop || !["execute", "read", "edit", "search"].includes(summary.iconKind));
+  const mobileTitle = summary.title.startsWith("Matrix ") ? "Matrix" : summary.title;
+  const args = (desktop ? summary.args : summary.mobileArgs) || (summary.path || summary.shell ? "" : running ? "Waiting for arguments…" : "No arguments");
+  const accessibleLabel = [summary.title, statusLabel, groupCount && `${groupCount} calls · ${groupOutcome}`,
+    summary.shell ? boundedRowText(summary.shell) : [summary.path, summary.args || args].filter(Boolean).join(" · ")].filter(Boolean).join(" · ");
   return (
     <Paper
       elevation={0}
@@ -391,7 +414,7 @@ export function ToolCard({
           ...openTap, role: "button", tabIndex: desktop ? -1 : 0,
           "data-haptic": "selection", "aria-expanded": selected,
           "aria-haspopup": "dialog" as const,
-          "aria-label": `${summary.title} · ${statusLabel}`,
+          "aria-label": accessibleLabel,
           "data-desktop-item-action": "default",
           ...(desktop && { "data-desktop-widget-toggle": "tool" }),
           onKeyDown: (event: React.KeyboardEvent<HTMLDivElement>): void => {
@@ -401,32 +424,41 @@ export function ToolCard({
               openDetail();
             }
           },
-        } : { role: "group", "aria-label": `${summary.title} · ${statusLabel}` })}
+        } : { role: "group", "aria-label": accessibleLabel })}
         sx={{
           ...TOOL_ROW_GRID, ...(desktop ? TOOL_DESKTOP_GRID : TOOL_MOBILE_GRID),
           ...(hasDetail && { cursor: "pointer", ...uiHoverRow(tokens, selected), outline: "none", "&:focus-visible": { bgcolor: tokens.surface.hover } }),
         }}
       >
-        <Box component="span" data-tool-icon sx={(theme) => ({ gridArea: "icon", display: "inline-flex", alignItems: "center", "& svg": { fontSize: UI_ICON.md }, ...toolCardIconSx(item.status)(theme) })}>
-          {toolIcon(summary.mcp ? "mcp" : item.toolKind, true)}
+        <Box component="span" data-tool-icon sx={(theme) => ({
+          gridArea: "icon", display: "inline-flex", alignItems: "center", justifyContent: "center",
+          "& svg": { fontSize: UI_ICON.md }, ...toolCardIconSx(item.status)(theme),
+          ...(sameToolGroup && !inlineHeading && { alignSelf: "center" }),
+        })} aria-hidden>
+          {sameToolGroup && !inlineHeading
+            ? <Box component="span" sx={{ width: uiSize(5), height: uiSize(5), borderRadius: "50%", bgcolor: (theme: Theme) => toolStatusTone(item.status, theme) }} />
+            : toolIcon(summary.iconKind, true)}
         </Box>
-        <Box data-tool-title sx={{ ...TOOL_ELLIPSIS_SX, gridArea: "title", fontWeight: UI_WEIGHT.medium, maxWidth: desktop ? `min(${uiSize(220)}, 45cqw)` : undefined }}>{summary.title}</Box>
-        <Box sx={{ ...TOOL_ARGS_SX, ...(adverse && { color: tokenVar(`status.${adverse}.fg`) }) }} data-tool-args>
-          {summary.shell
-            ? <ShellCommandPreview command={summary.shell} maxLines={desktop ? 2 : 3} fontSize={UI_TYPE.xs} />
-            : <Box sx={{ display: "flex", minWidth: 0, whiteSpace: "nowrap", overflow: "hidden" }}>
-                {summary.path && <>
-                  <Box component="span" sx={{ ...TOOL_ELLIPSIS_SX, direction: "rtl", textAlign: "left" }}>{summary.path.slice(0, pathSplit + 1)}</Box>
-                  <Box component="span" sx={{ ...TOOL_ELLIPSIS_SX, flexShrink: 0, maxWidth: "60%", fontWeight: UI_WEIGHT.strong }}>{summary.path.slice(pathSplit + 1)}</Box>
-                  {summary.args && " · "}
-                </>}
-                <Box component="span" sx={{ ...TOOL_ELLIPSIS_SX, ...(summary.path && { flexShrink: 0, maxWidth: "35%" }) }}>{summary.args}</Box>
-              </Box>}
+        <Box sx={TOOL_TEXT_LANE_SX}>
+          {inlineHeading && <ToolGroupHeading item={item} groupCount={groupCount} groupOutcome={groupOutcome} groupTone={groupTone} />}
+          {showTitle && <Box data-tool-title sx={{ ...TOOL_ELLIPSIS_SX, fontWeight: UI_WEIGHT.medium, color: "text.primary", flexShrink: 0, maxWidth: desktop ? "min(45%, 17em)" : "32%" }}>{desktop ? summary.title : mobileTitle}</Box>}
+          <Box sx={{ ...TOOL_ARGS_SX, ...(adverse && { color: tokenVar(`status.${adverse}.fg`) }) }} data-tool-args>
+            {summary.shell
+              ? <ShellCommandPreview command={summary.shell} maxLines={desktop ? 2 : 1} lineHeight={1.2} />
+              : <Box sx={{ display: "flex", alignItems: "baseline", minWidth: 0, whiteSpace: "nowrap", overflow: "hidden" }}>
+                  {summary.path && <>
+                    <Box component="span" sx={{ ...TOOL_ELLIPSIS_SX, direction: "rtl", textAlign: "left" }}>{summary.path.slice(0, pathSplit + 1)}</Box>
+                    <Box component="span" sx={{ ...TOOL_ELLIPSIS_SX, flexShrink: 0, maxWidth: args ? "65%" : "100%", fontWeight: UI_WEIGHT.strong }}>{summary.path.slice(pathSplit + 1)}</Box>
+                    {args && <Box component="span" sx={{ flexShrink: 0, px: 0.25 }} aria-hidden>·</Box>}
+                  </>}
+                  <Box component="span" sx={{ ...TOOL_ELLIPSIS_SX, ...(summary.path && { flexShrink: 0, maxWidth: "35%" }) }}>{args}</Box>
+                </Box>}
+          </Box>
         </Box>
         <Box data-tool-result sx={{ ...TOOL_ELLIPSIS_SX, gridArea: "result", fontSize: UI_TYPE.xs, color: adverse ? tokenVar(`status.${adverse}.fg`) : summary.result.startsWith("rejected") ? tokenVar("status.error.fg") : "text.secondary" }}>{summary.result}</Box>
-        <Box sx={{ gridArea: "status", display: "inline-flex" }}><ToolStatusSlot status={item.status} desktop={desktop} /></Box>
-        {hasDetail && <Box sx={{ gridArea: "arrow", display: "inline-flex" }}><ExpandMore sx={running ? TOOL_CHEVRON_ACTIVE_SX : TOOL_CHEVRON_SX} /></Box>}
-        {summary.error && <Box data-tool-error sx={{ ...TOOL_ELLIPSIS_SX, gridArea: "error", fontSize: UI_TYPE.xs, color: tokenVar("status.error.fg") }}>{summary.error}</Box>}
+        <Box sx={{ gridArea: "status", display: "inline-flex", alignSelf: "center", fontSize: UI_TYPE.base }}><ToolStatusSlot status={item.status} desktop={desktop} /></Box>
+        {hasDetail && <Box sx={{ gridArea: "arrow", display: "inline-flex", alignSelf: "center", fontSize: UI_TYPE.base }}><ExpandMore sx={running ? TOOL_CHEVRON_ACTIVE_SX : TOOL_CHEVRON_SX} /></Box>}
+        {summary.error && <Box data-tool-error sx={{ ...TOOL_ELLIPSIS_SX, gridArea: "error", fontSize: UI_TYPE.xs, lineHeight: 1.25, color: tokenVar("status.error.fg") }}>{summary.error}</Box>}
       </Box>
       {desktop && hasDetail && (
         <ContextDock

@@ -102,6 +102,8 @@ pub(super) async fn record_event(
                         .as_str()
                         .map(|s| s.chars().take(240).collect()),
                     task_kind: None,
+                    background_confirmed: false,
+                    ended_at_ms: None,
                     started_at_ms: None,
                     due_at_ms: None,
                     detail: None,

@@ -290,6 +290,8 @@ mod tests {
         task.started_at_ms = Some(90);
         task.due_at_ms = Some(200);
         task.detail = Some("Reminder".into());
+        task.background_confirmed = true;
+        task.ended_at_ms = Some(160);
         let mut extended: serde_json::Value =
             serde_json::from_str(&stored_report(&report).unwrap()).unwrap();
         extended["tasks"][0]["future_field"] = json!("ignored");
@@ -328,6 +330,8 @@ mod tests {
                 title: "Timer".into(),
                 outcome: None,
                 task_kind: Some(TaskKind::Timer),
+                background_confirmed: false,
+                ended_at_ms: None,
                 started_at_ms: Some(90),
                 due_at_ms: Some(200),
                 detail: Some("Inspect the fixture".into()),
@@ -355,6 +359,8 @@ mod tests {
             title: "Preview server".into(),
             outcome: None,
             task_kind: Some(TaskKind::Daemon),
+            background_confirmed: false,
+            ended_at_ms: None,
             started_at_ms: Some(90),
             due_at_ms: None,
             detail: None,
@@ -427,6 +433,8 @@ mod tests {
                 entity_type: EntityType::Terminal,
                 can_cancel_terminal: true,
                 task_kind: None,
+                background_confirmed: false,
+                ended_at_ms: None,
                 due_at_ms: None,
                 ..report.tasks[0].clone()
             }],

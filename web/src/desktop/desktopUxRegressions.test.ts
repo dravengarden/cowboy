@@ -55,10 +55,12 @@ test("ReviewFileTabs prevents middle-click autoscroll and supports wheel scroll"
 
 test("Command Palette scrolls selected row into view and supports Ctrl+J/K/N/P and empty state", async () => {
   const src = await readDesktop("./commands/DesktopCommandPalette.tsx");
-  assert(src.includes("scrollIntoView({ block: \"nearest\" })"));
+  const rows = await readDesktop("../ui/workbench/FuzzyPickerCompactRows.tsx");
+  assert(src.includes("<CompactFuzzyPicker"));
+  assert(rows.includes("scrollIntoView({ block: \"nearest\" })"));
   assert(src.includes('event.code === "KeyJ" || event.code === "KeyN"'));
   assert(src.includes('event.code === "KeyK" || event.code === "KeyP"'));
-  assert(src.includes("data-palette-empty"));
+  assert(rows.includes("data-palette-empty"));
 });
 
 test("Shortcuts dialog covers Code Review, leader sequences, and instant filtering", async () => {

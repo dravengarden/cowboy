@@ -28,23 +28,34 @@ Source: `web/src/desktop/desktopTabWorkingSet.ts`.
 
 Layers open and close LIFO; replacing metadata or removing a covered layer must not promote or duplicate it. DOM fallback joins the same stack as explicit registration. Covered workspace regions do not claim spotlight from the top layer.
 
-Source: `web/src/desktop/desktopLayerFocusStore.ts`.
+Desktop option popups own their native selection and local Vim motions before the enclosing modal or workspace router. A specialized picker may keep its own cursor and grammar; it must not hand motions to a covered pane.
+
+Source: `web/src/desktop/desktopLayerFocusStore.ts`, `web/src/desktop/commands/menuNavigation.ts`.
 
 - Verified-by: `test:web/src/desktop/desktopLayerFocusStore.test.ts::open and close layers in LIFO order, projecting the top kind on the root`
 - Verified-by: `test:web/src/desktop/desktopLayerFocusStore.test.ts::metadata replacement and covered removal never promote or duplicate a layer`
 - Verified-by: `test:web/src/desktop/desktopLayerFocusStore.test.ts::DOM fallback joins the same stack without replacing explicit registration`
 - Verified-by: `test:web/src/desktop/desktopLayerFocusStore.test.ts::spotlight can reach only the underlying layer, never a covered workspace or a layer above it`
+- Verified-by: `test:web/src/desktop/commands/menuNavigation.test.ts::ordinary MUI menus inherit Vim keys even inside a self-managed modal`
+- Verified-by: `test:web/src/desktop/commands/menuNavigation.test.ts::a covered popup never acquires the top layer's keys`
+- Verified-by: `test:web/src/desktop/commands/menuNavigation.test.ts::desktop installs the default popup grammar before the modal and workspace routers`
 
 ### req-wb8b04: Escape goes to the actual keyboard owner
 
 Desktop preclaims ordinary Escape against native-window dismissal, but leaves editor Escape untouched for CodeMirror/Vim and the v4 exclusive layer. Modal ownership wins over stale editor focus. Do not claim IME or unrelated keys.
 
-Source: `web/src/desktop/desktopNativeEscapeGuard.ts`.
+The widget form still unwinds on a plain Escape pre-cancelled by this native guard; other cancelled keys keep their existing owner. Its geometry-based row motions traverse the entire scroll body before the pinned answer bar. On Windows/Linux physical Ctrl-[ is only the scoped Insert-to-Normal transition (legacy modal field, widget field, or palette search); it is not a Normal-mode Peek dismissal. Inline rename's Enter/Escape commits/cancels its own field before any sidebar Peek dismissal; IME candidate keys never complete a rename.
+
+Source: `web/src/desktop/desktopNativeEscapeGuard.ts`, `web/src/desktop/commands/desktopKeyOwnership.ts`, `web/src/desktop/commands/widgetFormKeys.ts`, `web/src/rename/renameController.ts`.
 
 - Verified-by: `test:web/src/desktop/desktopNativeEscapeGuard.test.ts::Desktop preclaims modal Escape even over a stale editor focus`
 - Verified-by: `test:web/src/desktop/desktopNativeEscapeGuard.test.ts::Desktop leaves an unmodified editor Escape to CodeMirror and Vim`
 - Verified-by: `test:web/src/desktop/desktopNativeEscapeGuard.test.ts::Desktop never claims IME or unrelated keys`
 - Verified-by: `test:web/src/desktop/desktopNativeEscapeGuard.test.ts::v4 exclusive layers receive an unmodified Escape even above a stale editor`
+- Verified-by: `test:web/src/desktop/commands/widgetFormKeys.test.ts::an Escape pre-cancelled by the native fullscreen guard still unwinds the form`
+- Verified-by: `test:web/src/desktop/commands/widgetFormKeys.test.ts::row motions traverse a clipped form body before its pinned answer bar`
+- Verified-by: `test:web/src/desktop/commands/desktopKeyOwnership.test.ts::Ctrl-[ is scoped to palette Insert and widget fields, not their Normal cursor or workspace`
+- Verified-by: `test:web/src/rename/renameController.test.ts::IME owns candidate Enter and Escape, including legacy 229 and the post-composition hold`
 
 ### req-wb8b05: Vim sink belongs only to focused region
 

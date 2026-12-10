@@ -574,7 +574,7 @@ export function ConversationEmptyView({
       {kind !== "cleared" && <SessionContinuedFrom sessionId={sessionId} />}
       <ConversationEmptyHero kind={kind} title={title} preparing={preparing} detail={detail} />
       {!committed && <ConversationEmptySettingsButton facts={facts} settingsTap={settingsTap} />}
-      {!committed && <SessionStartSettings key={sessionId} sessionId={sessionId} />}
+      {!committed && <SessionStartSettings key={sessionId} sessionId={sessionId} desktop={desktop} />}
     </Stack>
   );
 }

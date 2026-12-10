@@ -60,8 +60,8 @@ export interface ContextDockProps {
   bottomObstacleSelector?: string | undefined;
   placement?: ContextDockPlacement | undefined;
   enabled?: boolean | undefined;
-  /** Show the fused tooltip info immediately on hover reveal (e.g. Sidebar
-   * side-rail inspector cards whose read-only info zone is pointer-transparent). */
+  /** Show useful fused information at the first hover reveal, e.g. while
+   * the Sidebar's sticky Peek preference is on. */
   fuseOnHover?: boolean | undefined;
   /** Also keep the full tooltip info visible while keyboard-focused (`phase === "focus"`). */
   fuseOnFocus?: boolean | undefined;
@@ -131,7 +131,7 @@ export function ContextDockActionStrip({
           <ButtonBase
             data-ui-context-dock-action={action.key}
             aria-label={`${action.label} (${action.key})`}
-            aria-pressed={action.active || undefined}
+            aria-pressed={action.active}
             aria-haspopup={action.dropdown ? "menu" : undefined}
             aria-expanded={action.dropdown ? action.dropdown === "open" : undefined}
             disabled={action.disabled}
@@ -429,8 +429,8 @@ function dockSurfaceSx(
     width: "max-content",
     maxWidth: uiSize(340),
     boxSizing: "border-box",
-    // Keep only the compact action strip, caption, and safe bridge
-    // pointer-interactive; the read-only Layer T info zone passes clicks
+    // The compact action strip, caption, safe bridge and explicit info
+    // actions (copy path) opt into pointer events. Everything else passes
     // through so moving diagonally to the adjacent pane is never trapped.
     pointerEvents: "none",
     zIndex,
@@ -466,6 +466,7 @@ function DockSurface({
   boundaryAxis,
   bottomObstacleSelector,
   fuseOnFocus,
+  hasInformationGain,
   tooltipContent,
   invoke,
 }: {
@@ -480,6 +481,7 @@ function DockSurface({
   boundaryAxis?: "both" | "vertical" | undefined;
   bottomObstacleSelector?: string | undefined;
   fuseOnFocus?: boolean | undefined;
+  hasInformationGain?: ((anchor: HTMLElement) => boolean) | undefined;
   tooltipContent?: ReactNode | (() => ReactNode);
   invoke: (key: string) => void;
 }) {
@@ -510,7 +512,9 @@ function DockSurface({
     [anchor, surface, placement, boundarySelector, boundaryAxis, bottomObstacleSelector],
   );
   const showInfo =
-    tooltipContent != null && (phase === "fused" || (phase === "focus" && Boolean(fuseOnFocus)));
+    tooltipContent != null &&
+    (phase === "fused" || (phase === "focus" && Boolean(fuseOnFocus))) &&
+    hasInformationGain?.(anchor) !== false;
   useLayoutEffect(() => {
     scheduleRef.current?.();
   }, [captionKey, phase, actions.length, showInfo]);
@@ -640,7 +644,7 @@ export function ContextDock(props: ContextDockProps) {
           containsAction: (target) =>
             contains(surface.current, target) &&
             target instanceof Element &&
-            target.closest("[data-ui-context-dock-action]") !== null,
+            target.closest("[data-ui-context-dock-action], [data-ui-context-dock-info-action]") !== null,
           containsFocus: (target) => {
             // Central keyboard routing can move native focus in window
             // capture, before Layer T sees the original keydown target
@@ -709,6 +713,7 @@ export function ContextDock(props: ContextDockProps) {
           boundaryAxis={props.boundaryAxis}
           bottomObstacleSelector={props.bottomObstacleSelector}
           fuseOnFocus={props.fuseOnFocus}
+          hasInformationGain={props.hasInformationGain}
           tooltipContent={props.tooltipContent}
           invoke={(key) => {
             const action = actions.find(
@@ -719,5 +724,28 @@ export function ContextDock(props: ContextDockProps) {
         />
       )}
     </>
+  );
+}
+
+/** A short-lived editor already owns focus and its local key claims. Keep the
+ * same exterior dock beside that persistent item for the edit's lifetime;
+ * the ordinary hover/Normal-mode host must not steal the text field's keys. */
+export function FocusedContextDock({
+  anchor,
+  ...props
+}: Omit<ContextDockProps, "anchorRef" | "anchorSelector" | "enabled"> & { anchor: HTMLElement }) {
+  const id = useId();
+  const surface = useRef<HTMLDivElement>(null);
+  return (
+    <DockSurface
+      {...props}
+      dockId={id}
+      phase="focus"
+      anchor={anchor}
+      surface={surface}
+      placement={props.placement ?? "bottom-end"}
+      fuseOnFocus
+      invoke={(key) => props.actions.find((action) => action.key === key && !action.disabled)?.onInvoke(anchor)}
+    />
   );
 }

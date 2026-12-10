@@ -97,11 +97,18 @@ export function shortcutRegistrationConflict(
 
   if (command.vimSequence && (
     !command.regions?.length ||
-    !command.regions.every((region) => region === "cockpit.doc" || region === "cockpit.artifact") ||
+    !command.regions.every(
+      (region) =>
+        region === "cockpit.doc" ||
+        region === "cockpit.artifact" ||
+        // Sessions shares its existing gg/gs prefix owner.
+        (region === "sessions.list" &&
+          command.vimSequence?.join("") === "gh"),
+    ) ||
     !command.vimSequence.length ||
     !command.vimSequence.every((key) => /^[a-zA-Z[\]-]$/.test(key))
   )) {
-    return "Vim sequences require bare, case-sensitive keys in a cockpit review region";
+    return "Vim sequences require bare, case-sensitive keys in a cockpit review region or an admitted Sessions list continuation";
   }
 
   for (const existing of registered) {
