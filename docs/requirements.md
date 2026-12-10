@@ -1,5 +1,8 @@
 # Matrix core requirements
 
+> **Canonical contract:** See [Living Specs](../specs/README.md) for current normative requirements.
+> This legacy contract is retained for historical context and existing references.
+
 Status: normative plugin and Provider platform contract. Plugin manifest schema
 1, component registry schema 3 (with immutable schema-2 history), Plugin package schema 1, Plugin release schemas
 1-2, Provider
@@ -53,6 +56,19 @@ delivery baseline, including on private networks. [Its protocol](device-transpor
 is implemented. WireGuard Option 2 is deferred roadmap work: isolated transport
 experiments do not authorize a new product mode, weaker TLS/authentication or
 changes to core authority before a reviewed bootstrap and migration design.
+
+## Lazy session residency
+
+Retained history MUST NOT determine the Controller's full-session residency.
+By default, keep a compact metadata index for every retained session and load
+full state only for live work or explicit use, with bounded recent residency and
+eviction only after durability is proven. Trash and sub-sessions are not an
+exception: default client lists must not replicate their entire history or
+metadata population. Ownership, visibility, first-snapshot correctness and
+reboot convergence MUST remain independent of residency. Existing eager paths
+are transitional and must be migrated without losing queued work or replaying
+uncertain effects. See [lazy session residency](architecture/session-residency.md)
+for the target tiers, staged cutover and acceptance conditions.
 
 ## OVH Remote deployment invariants
 

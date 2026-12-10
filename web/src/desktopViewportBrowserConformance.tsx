@@ -188,6 +188,8 @@ async function verifyScrollbackPerformance(
     return el && el.scrollHeight > el.clientHeight ? el : null;
   }, "scrollable history boundary");
   scroller.scrollTop = scroller.clientHeight - scroller.scrollHeight;
+  const existing = scroller.querySelector<HTMLElement>('[data-message-copy-role="assistant"]');
+  const originalTop = existing?.getBoundingClientRect().top;
   scroller.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -120 }));
   const sample = await waitFor(
     () => monitor.drain().samples.find((item) => item.operation === "transcript.scrollback") ?? null,
@@ -197,6 +199,10 @@ async function verifyScrollbackPerformance(
   if (sample.outcome !== "completed" || sample.surface !== surface || applied === undefined ||
       applied < 100 || sample.durationMs <= applied || !scroller.textContent?.includes(olderPrompt)) {
     throw new Error(`Unexpected scrollback performance sample: ${JSON.stringify(sample)}`);
+  }
+  if (surface === "mobile" && existing && originalTop !== undefined &&
+      Math.abs(existing.getBoundingClientRect().top - originalTop) > 0.5) {
+    throw new Error("Final scrollback boundary displaced the existing message");
   }
   requestStickToBottom(sessionId);
   await waitFor(() => Math.abs(scroller.scrollTop) < 1, "follow live restored after scrollback");
@@ -781,3 +787,5 @@ export async function runDesktopViewportBrowserConformance(
 export function runMobileSessionSwitchBrowserConformance(): Promise<string[]> {
   return runDesktopViewportBrowserConformance(false, true);
 }
+
+export { runContinuityFollowupsBrowserConformance } from "./continuityFollowupsBrowserConformance";

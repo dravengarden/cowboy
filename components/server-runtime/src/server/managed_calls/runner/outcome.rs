@@ -268,6 +268,10 @@ pub(in crate::server::managed_calls) async fn notify_parent_in(
         return;
     }
     let parent = &record.placement.parent_session_id;
+    if let Err(error) = hub.ensure_resident(parent).await {
+        tracing::warn!(%error, "completion notice recipient hydration failed");
+        return;
+    }
     let cmid = crate::store::completion_id_for_call(&record.call_id);
     // Finding 12: serialize delivery-state check and Hub enqueue with result
     // consumption and non-delivery requeues under `pending_commit_lock`.

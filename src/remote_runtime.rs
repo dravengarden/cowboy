@@ -2011,6 +2011,11 @@ async fn send_pending<W: tokio::io::AsyncWrite + Unpin + Send>(
         {
             continue;
         }
+        // A queued runtime operation (including dormant account quiesce)
+        // may emit a lifecycle edge. Admit its tail before the wire effect.
+        if let Some(id) = command.session_id() {
+            shared.hub.ensure_resident(id).await?;
+        }
         let Some(mut command) =
             reset_admission::current(shared, &key, version, command, &mut deferred)
         else {
@@ -2449,6 +2454,7 @@ async fn handle_frame<W: tokio::io::AsyncWrite + Unpin + Send>(
                 reject_foreign_frame(shared, &worker.session_id, "worker snapshot");
                 return Ok(());
             }
+            shared.hub.ensure_resident(&worker.session_id).await?;
             snapshot::observe_frame_snapshot(shared, &worker);
             let mut projected = false;
             native_admission::snapshot(shared, &worker, || {
@@ -2492,6 +2498,10 @@ async fn handle_frame<W: tokio::io::AsyncWrite + Unpin + Send>(
 }
 
 async fn adopt_snapshot(shared: &Arc<Shared>, worker: &WorkerSnapshot) {
+    if let Err(error) = shared.hub.ensure_resident(&worker.session_id).await {
+        tracing::warn!(%error, "worker adoption hydration failed");
+        return;
+    }
     let mut projected = false;
     native_admission::snapshot(shared, worker, || {
         projected = project_snapshot(shared, worker);
@@ -2533,6 +2543,10 @@ async fn merge_worker_snapshots_with_protocol(
         }
         if foreign_session(shared, &worker.session_id) {
             reject_foreign_frame(shared, &worker.session_id, "worker inventory");
+            continue;
+        }
+        if let Err(error) = shared.hub.ensure_resident(&worker.session_id).await {
+            tracing::warn!(%error, "worker inventory hydration failed");
             continue;
         }
         if shared.resetting.lock().contains(&worker.session_id) {

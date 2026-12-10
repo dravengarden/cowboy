@@ -397,6 +397,39 @@ async fn send_bootstrap_messages(
     Ok(())
 }
 
+async fn prepare_connect_bootstrap(
+    state: &AppState,
+    principal: &ProductPrincipal,
+    lazy_bootstrap: bool,
+) -> Result<(Vec<Outbound>, u64), ()> {
+    let machine_snapshot = match state.machine_snapshots.connect_message().await {
+        Ok(snapshot) => Some(snapshot),
+        Err(error) => {
+            // Never project an unavailable registry as an empty one: the
+            // browser keeps its last authoritative snapshot across reconnects.
+            tracing::warn!(%error, "loading Machine WebSocket bootstrap");
+            None
+        }
+    };
+    if !lazy_bootstrap {
+        for session in state
+            .hub
+            .session_list_filtered(|owner| principal.can_see(owner))
+        {
+            if let Err(error) = state.hub.ensure_resident(&session.id).await {
+                tracing::warn!(%error, "legacy bootstrap hydration failed");
+                return Err(());
+            }
+        }
+    }
+    Ok(connect_bootstrap_with_seq(
+        &state.hub,
+        lazy_bootstrap,
+        principal,
+        machine_snapshot,
+    ))
+}
+
 pub async fn handle_ws(
     socket: WebSocket,
     state: Arc<AppState>,
@@ -493,17 +526,11 @@ pub async fn handle_ws(
     let rx = state.hub.subscribe();
     let shutdown = state.shutdown.clone();
 
-    let machine_snapshot = match state.machine_snapshots.connect_message().await {
-        Ok(snapshot) => Some(snapshot),
-        Err(error) => {
-            // Never project an unavailable registry as an empty one: the
-            // browser keeps its last authoritative snapshot across reconnects.
-            tracing::warn!(%error, "loading Machine WebSocket bootstrap");
-            None
-        }
+    let Ok((bootstrap_messages, bootstrap_sessions_seq)) =
+        prepare_connect_bootstrap(&state, &principal, lazy_bootstrap).await
+    else {
+        return;
     };
-    let (bootstrap_messages, bootstrap_sessions_seq) =
-        connect_bootstrap_with_seq(&state.hub, lazy_bootstrap, &principal, machine_snapshot);
     let legacy_sessions =
         LegacySessionTracker::from_bootstrap(&bootstrap_messages, supports_session_deltas);
     if send_bootstrap_messages(&state, &principal, &mut sink, bootstrap_messages)

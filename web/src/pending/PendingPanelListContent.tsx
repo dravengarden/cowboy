@@ -92,10 +92,11 @@ export function PendingPanelListContent(props: PendingPanelListContentProps): Re
               WebkitOverflowScrolling: visuallyCollapsed ? "auto" : "touch",
             }),
           ...(desktop && {
+            // Allocate the focused scrollport in one layout. The disclosure
+            // fades its contents, not the workbench geometry or editor.
             maxHeight: 176,
             overflowY: "auto",
             overscrollBehavior: "contain",
-            transition: "max-height 150ms ease, padding 150ms ease",
             "[data-desktop-focused='true'] &": { maxHeight: "min(52vh, 640px)" },
           }),
         }}

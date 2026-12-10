@@ -619,6 +619,11 @@ async fn update_running(
     meta: &crate::core::SessionMeta,
     still_wanted: &(dyn Fn() -> bool + Sync),
 ) -> bool {
+    if let Err(error) = state.hub.ensure_resident(&meta.id).await {
+        tracing::warn!(%error, "provider update hydration failed");
+        return false;
+    }
+
     // Foreground wakes and memory reclamation own the same decision boundary.
     if super::session_maintenance::has_waiters(state, &meta.machine_id)
         || super::session_maintenance::memory_wait(state, &meta.machine_id).is_some()
@@ -665,6 +670,11 @@ async fn repin_dormant(
     meta: &crate::core::SessionMeta,
     target: &ResolvedProviderGeneration,
 ) -> bool {
+    if let Err(error) = state.hub.ensure_resident(&meta.id).await {
+        tracing::warn!(%error, "provider update hydration failed");
+        return false;
+    }
+
     let Ok(_decision) = super::session_reclaim::decisions(&meta.machine_id).try_lock_owned() else {
         return false;
     };

@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { readComposerSource } from "./appSource.test.ts";
 import {
   COMPOSER_STACK_DISCLOSURE_TIMEOUT,
+  composerStackDisclosureSx,
   swallowStrayDisclosureClick,
 } from "./composerStackDisclosure.ts";
 
@@ -68,4 +69,14 @@ test("the stray-click guard swallows only the paired touch click", () => {
   } finally {
     Object.assign(globalThis, { document: original });
   }
+});
+
+test("plan and pending focus geometry never interpolates height or padding", async () => {
+  for (const file of ["PlanDock.tsx", "pending/PendingPanelListContent.tsx"]) {
+    const text = await source(file);
+    assertEquals(/transition: [^\n]*(?:height|padding)/.test(text), false, file);
+  }
+  const fade = composerStackDisclosureSx(true)["& .MuiCollapse-wrapperInner"];
+  assertEquals(fade.animation?.includes("140ms"), true);
+  assertEquals(fade["@media (prefers-reduced-motion: reduce)"]?.animation, "none");
 });
