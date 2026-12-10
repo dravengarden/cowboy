@@ -4,6 +4,17 @@ export default defineSpecConfig({
   version: 1,
   visibility: "private",
   areas: {
+    "model-routing": {
+      paths: [
+        "models/**",
+        "components/server-runtime/src/server/managed_calls/selection*",
+        "components/server-runtime/src/server/managed_calls/coordinator/*_gate.rs",
+        "components/server-runtime/src/server/managed_calls/coordinator/review_routing.rs",
+        "components/server-runtime/src/server/session_api/delegation_creation.rs",
+        ".agents/skills/model-intel/**",
+      ],
+      specs: ["specs/architecture/model-routing.md"],
+    },
     "spec-review": {
       paths: [
         "web/src/desktop/artifacts/**",
