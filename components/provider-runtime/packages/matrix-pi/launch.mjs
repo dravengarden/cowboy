@@ -1,4 +1,4 @@
-// Vendored from dravengarden/matrix-pi@5355906 (just bundle): packages/acp-adapter/src/main.ts.
+// Vendored from dravengarden/matrix-pi@f07476c (just bundle): packages/acp-adapter/src/main.ts.
 // Do not edit here; change matrix-pi and re-vendor.
 
 // packages/acp-adapter/src/main.ts
@@ -313,12 +313,17 @@ function mapEvent(event, cwd) {
 }
 var TurnUsage = class {
   #rows = /* @__PURE__ */ new Map();
+  #cacheWrite = 0;
+  #observed = false;
   /** Records the final usage of one assistant message (`message_end`). */
   add(model, usage) {
     const u = record(usage);
     const num = (key) => typeof u[key] === "number" ? u[key] : 0;
     const cached = num("cacheRead");
-    const input = num("input") + cached + num("cacheWrite");
+    const write = num("cacheWrite");
+    const input = num("input") + cached + write;
+    this.#cacheWrite += write;
+    this.#observed = true;
     const output = num("output");
     const row = this.#rows.get(model) ?? {
       totalTokens: 0,
@@ -331,6 +336,28 @@ var TurnUsage = class {
     row.cachedInputTokens += cached;
     row.totalTokens += input + output;
     this.#rows.set(model, row);
+  }
+  /**
+   * Inclusive input (fresh + cache read + cache write), so Matrix can reconcile the counts. `undefined`
+   * when no assistant message reported usage.
+   */
+  acpUsage() {
+    if (!this.#observed) return void 0;
+    let input = 0;
+    let output = 0;
+    let cached = 0;
+    for (const row of this.#rows.values()) {
+      input += row.inputTokens;
+      output += row.outputTokens;
+      cached += row.cachedInputTokens;
+    }
+    return {
+      totalTokens: input + output,
+      inputTokens: input,
+      outputTokens: output,
+      cachedReadTokens: cached,
+      cachedWriteTokens: this.#cacheWrite
+    };
   }
   meta() {
     return {
@@ -707,6 +734,16 @@ var PiSession = class _PiSession {
     this.#readState(await this.#client.getState());
     return this.configOptions();
   }
+  /** Sends ACP `usage_update` (context used / window) so Matrix shows session context. */
+  async #reportContext(turn) {
+    const usage = turn.lastAssistant?.usage;
+    if (usage === void 0) return;
+    const used = (usage.input ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0) + (usage.output ?? 0);
+    const state = await this.#client.getState().catch(() => void 0);
+    const size = state?.model?.contextWindow;
+    if (size === void 0 || size <= 0) return;
+    turn.notify({ sessionUpdate: "usage_update", used, size });
+  }
   #readState(state) {
     this.#model = state.model === void 0 ? "" : `${state.model.provider}/${state.model.id}`;
     this.#effort = state.thinkingLevel;
@@ -736,7 +773,12 @@ var PiSession = class _PiSession {
         aborted = await settled;
       }
       if (turn.refusal !== void 0) throw new Error(turn.refusal);
-      return { stopReason: stopReason(aborted, turn.lastAssistant), meta: usage.meta() };
+      await this.#reportContext(turn);
+      return {
+        stopReason: stopReason(aborted, turn.lastAssistant),
+        usage: usage.acpUsage(),
+        meta: usage.meta()
+      };
     } finally {
       this.#turn = void 0;
     }
@@ -802,7 +844,7 @@ function stopReason(aborted, last) {
 
 // packages/acp-adapter/src/agent.ts
 var ADAPTER_NAME = "matrix-pi-acp";
-var ADAPTER_VERSION = "0.1.1";
+var ADAPTER_VERSION = "0.1.2";
 function parseSteering(raw) {
   const params = raw ?? {};
   if (typeof params.sessionId !== "string" || !Array.isArray(params.prompt)) {
@@ -853,7 +895,11 @@ function createAgent(settings, start = PiSession.start) {
       void client.notify("session/update", { sessionId: params.sessionId, update });
     };
     const result = await session.prompt(params.prompt, notify);
-    return { stopReason: result.stopReason, _meta: result.meta };
+    return {
+      stopReason: result.stopReason,
+      ...result.usage === void 0 ? {} : { usage: result.usage },
+      _meta: result.meta
+    };
   }).onRequest("session/set_config_option", async ({ params }) => {
     if (typeof params.value !== "string") throw new Error("matrix-pi: unsupported config value");
     const configOptions = await lookup(params.sessionId).configure(params.configId, params.value);
