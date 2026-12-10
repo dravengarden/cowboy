@@ -40,7 +40,7 @@ another agent's data or worker once a session can hold two agents:
 | Broker launch | In-memory `sessions: HashMap<String, StartSession>` (`machine_broker.rs:445`), overwritten by `mcp_launch::declare` (`machine_broker/mcp_launch.rs:442-468`) |
 | Experiments | Assignment PK `(session_id, session_created_at_ms, experiment_id)`, insert conflict target the same (`components/store/src/store/experiments/queries.rs:261`); metrics join `s.provider` (`:1396-1430`) |
 | MCP placement | `Placement { …, provider, … }`, `deny_unknown_fields` (`components/server-runtime/src/server/mcp_bindings.rs:52-62`); mismatch is `placement_changed` (`:175`) |
-| Boundaries | Marker lists are spelled out in 19 Rust and 14 Web production files, some meaning destructive Clear and some any new context (classification in F14) |
+| Boundaries | Marker lists are spelled out in 19 Rust and 13 Web production files, some meaning destructive Clear and some any new context (classification in F14) |
 | Indexes | Partial indexes list the markers in their predicates (`migrations/0086_wait_cache_observation.sql:31`, `migrations/sqlite/0060_wait_cache_observation.sql:22`, `migrations/0120_session_restore_projections.sql:2`, `migrations/sqlite/0095_session_restore_projections.sql:4`); SQLite pins them with `INDEXED BY` (`components/store/src/store/context_start.rs:123`, `components/store/src/store/sqlite/startup.rs:151`) |
 | Wire edits | Any change under `components/wire/src` refuses every retained-worker Machine release (`flake.nix:1166-1179,1278`), including the `nix flake check` rows |
 
@@ -142,13 +142,17 @@ completed stages (`components/store/src/store/provider_accounts/transitions.rs:1
    `provider_accounts/logins/native_admission.rs:780`, `ReadmitAccountSession`).
 6. **Machine session-agent namespace** at `<state_dir>/session-agents/`,
    outside `provider-auth/` so no existing scanner reads it. It holds:
-   - `advances/<sha256(session)>.json`: `{schema: 1, session_id, current:
-     AgentRef, last?: {operation_id, from: AgentRef, to: AgentRef}, aborted:
-     [operation_id…] (bounded)}`, written with the same staged-fsync-rename
-     discipline as the durable namespaces. A missing file means the session's
-     current agent is agent 1 with the Provider and account of its legacy
-     declaration or worker-exit receipt, no last advance and no tombstones;
-     an abort for such a session creates the file;
+   - `advances/<sha256(session)>.json`: `{schema: 1, session_id, current?:
+     AgentRef, last?: {operation_id, from: AgentRef, to: AgentRef,
+     from_exit}, aborted: [operation_id…] (bounded)}`, written with the same
+     staged-fsync-rename discipline as the durable namespaces.
+     - A missing file, or one without `current`, means agent 1 is current
+       with an **unrecorded** identity. Agent-1 sessions have no journal
+       until their first advance.
+     - The first `AdvanceSessionAgent` creates the file and records the
+       Controller-supplied `from` `AgentRef` as the retired agent 1.
+     - An `AbortSessionAgentAdvance` for a session without a journal writes a
+       file holding only the abort tombstone, with no `current`;
    - per-agent `worker-exits/`, `worker-donors/` and `account-stops/` files
      named `<sha256(session)>-<agent_no>.json`, and `preparations/` named
      `<sha256(json([session_id, operation]))>-<agent_no>.json`. Each is
@@ -180,7 +184,13 @@ completed stages (`components/store/src/store/provider_accounts/transitions.rs:1
 5. Placement (Machine, workspace, worktree, split keeper) belongs to the
    session. Only the account authorization inside a colocated binding is
    agent-scoped.
-6. Every S1 release is rollback-safe to its predecessor (see Migration).
+6. **Rule A.** A retired agent is fully stopped: an advance commits only
+   after its tree exit, the settlement of every stop for it, and durable
+   exit evidence. Machine stop paths and Controller stop acknowledgement
+   therefore concern only the current agent and refuse any other.
+7. **Rule B.** Interfaces that must distinguish agents take a
+   `SessionAgentKey`, never a bare session id.
+8. Every S1 release is rollback-safe to its predecessor (see Migration).
 
 ### Findings and decisions
 
@@ -276,74 +286,109 @@ uninstalled Plugin is recorded as not reactivatable; S2 enforces it.
   unchanged. Retired agents have no live launch, and the Controller's
   `referenced` set carries their pins.
 
-**F8 Account revocation of retired agents.** Decision:
-- `BeginRevocation` captures sessions whose **any** agent uses the account.
-- `SessionTarget` gains `#[serde(default, skip_serializing_if = …)]
-  agent_nos: Vec<u32>`. It is omitted when the only agent is 1, as
-  `Plan.browsers` is omitted while empty (`revocation.rs:56-58`). So a
-  receipt persisted by S1 is byte-compatible with the predecessor's
-  `deny_unknown_fields` decoder.
-- `WorkerExitRequest` gains `agent_no: Option<u32>`, omitted when 1 and
-  protocol-73 gated otherwise. It reaches `WorkerExitObservation`,
-  `PreparedBinding`, `PrepareNativeBinding` and `ReadmitAccountSession`
-  (`provider_account.rs:132-170`; `runtime_wire.rs:899`).
-- `CoreCommand::QuiesceAccountSession` (`runtime_wire.rs:894-898`) gains the
-  same optional `agent_no`. `account_stop_command_id(operation, session,
-  account)` (`provider_account.rs:142-151`) gains an `agent_no` argument: for
-  agent 1 it hashes the legacy tuple unchanged, and above agent 1 it hashes
-  `(operation, session, account, agent_no)`. So one revocation that stops two
-  agents of one session issues two distinct command ids. Every caller passes
-  it through: `RemoteRuntime::quiesce_account_session`
-  (`src/remote_runtime/account_stop.rs:145`), `WorkerExitRequest.stop_command_id`,
-  Machine `account_stop.rs`, `account_stop/transition.rs` and
-  `native_profile.rs`, store `revocation/stops.rs`, and server-accounts
-  `transitions.rs`.
-- The Controller's tree-exit and completion logic
-  (`server-accounts/.../revocation/worker_trees.rs`;
-  `store/.../revocation/readiness.rs`, `completion.rs`) confirms per
-  `(session, agent)` through `provider_account_agent_stops`. The legacy
-  per-session row (`revocation/stops.rs:217`) is written once all the
-  session's agents on that account are stopped.
-- On the Machine, quiesce and stop recovery compare the stop's `agent_no`
-  with the session's **durable current agent** from
-  `advances/<sha256(session)>.json` (agent 1 when absent), never with a live
-  worker handle. `recover_account_stops` runs at broker startup before
-  `accept_runtime_peers` (`machine_broker.rs:3556-3560`), when no handle
-  exists, and quiesce must also cover launching or dormant active agents.
-  - **Current agent:** today's behaviour (`machine_broker.rs:2236-2350`,
-    `3575-3615`).
-  - **Retired agent:** the Machine persists the per-agent stop marker, adds
-    `(session, agent_no)` to `account_quiesced_sessions`, verifies or fences
-    that agent's exit journal, and acknowledges. It never inserts the session
-    into the session-keyed `cancelled_sessions` and never calls
-    `force_recycle_failed_start`, so the active agent keeps running.
+**F8 Account revocation: Rule A, retired agents are fully stopped.**
+The Machine's account stop, quiesce and candidate code is session-keyed
+throughout, and threading retired-agent stops through it would touch every
+one of those call sites:
+- `stop_account_sessions`, `account_session_candidates`,
+  `account_worker_exit_quiesced`, `account_workers_quiesced` and
+  `native_conversation_writer_quiesced` (`machine_broker/account_unit.rs:146-187,304-430,448-464,540-573,635-675`);
+- the quiesce scope check and the `cancelled_sessions` insert
+  (`machine_broker.rs:2253-2296`) and startup stop recovery (`:3556-3615`);
+- Controller `acknowledge` (`src/remote_runtime/account_stop.rs:212-271`)
+  and departing cleanup (`src/remote_runtime/departing_cleanup.rs:95-171`).
 
-**F9 Machine journals and `durable_active_worker_binding`.** Decision:
+S1 adopts a structural rule instead (owner-approved).
+- **An advance retires only a fully stopped agent.** It commits only after
+  all of the following:
+  - the from-agent's worker tree exit is confirmed (F11 step 3);
+  - every account stop or quiesce issued for it is settled;
+  - it holds no account admission;
+  - durable exit evidence for `(session, agent_no)` is recorded on the
+    Machine, in the advance journal's `last.from_exit`, and in the Controller,
+    in the retired `session_agents` row's `exit_evidence`.
+
+  A retired agent therefore never runs again on the Machine until an owner
+  switch reactivates it through a new advance, which launches a new tree
+  under fresh admission.
+- **Revocation of a retired agent's account uses that evidence.**
+  - `BeginRevocation` captures sessions whose **any** agent uses the account.
+  - For a retired agent, the Controller records the stop as satisfied in
+    `provider_account_agent_stops` directly from the recorded exit evidence.
+    It sends no Machine stop or quiesce.
+  - The current agent is stopped as today. The legacy per-session row
+    (`revocation/stops.rs:217`) is written once every captured agent of the
+    session is satisfied. The tree-exit and completion logic
+    (`server-accounts/.../revocation/worker_trees.rs`;
+    `store/.../revocation/readiness.rs`, `completion.rs`) reads the per-agent
+    rows.
+- **Stop paths concern only the current agent.** Machine stop, quiesce,
+  candidate scans, owner stop handling and startup stop recovery, and
+  Controller `acknowledge` and departing cleanup, stay session-keyed. Each
+  command or recovered marker that names an `agent_no` (absent means 1) is
+  checked against the session's current agent from the advance journal
+  (absent means 1). On mismatch the Machine **refuses and does nothing**; it
+  never cancels, quiesces or recycles the session. So a legacy-slot stop
+  marker of retired agent 1 is kept as evidence but never quiesces a session
+  whose current agent is 2.
+- **Advancing off a quiesced agent.** An advance is refused while the session
+  is in `cancelled_sessions` for any reason other than a settled account stop
+  of the from-agent itself. On commit, the Machine removes only the
+  `cancelled_sessions` and `account_quiesced_sessions` entries that a stop of
+  the from-agent created, so the new agent is not born quiesced.
+- **Persisted and wire shapes.**
+  - `SessionTarget` gains `#[serde(default, skip_serializing_if = …)]
+    agent_nos: Vec<u32>`, omitted when the only agent is 1, as
+    `Plan.browsers` is omitted while empty (`revocation.rs:56-58`). A receipt
+    persisted by S1 is therefore byte-compatible with the predecessor's
+    `deny_unknown_fields` decoder.
+  - `WorkerExitRequest` and `CoreCommand::QuiesceAccountSession`
+    (`provider_account.rs:132-139`, `runtime_wire.rs:894-898`) gain
+    `agent_no: Option<u32>`, omitted for 1 and protocol-73 gated otherwise.
+    It names the current agent the command expects. It reaches
+    `WorkerExitObservation`, `PreparedBinding`, `PrepareNativeBinding` and
+    `ReadmitAccountSession`.
+  - The stop command identity takes a `SessionAgentKey` (Rule B, F9). For
+    agent 1 it hashes the legacy `(operation, session, account)` tuple
+    (`provider_account.rs:142-151`), and above agent 1 it adds `agent_no`.
+
+**F9 Machine journals and Rule B, type-enforced agent keys.** Decision:
 item 6, keyed by `(session, agent_no)`. Agent 1 reads the legacy files and
-agents ≥ 2 the namespace. The keying is threaded through:
-- `durable_active_worker_binding` (`worker_exit.rs:477`);
-- account admission `Reservation` (`account_admission.rs:78`; not
-  `deny_unknown_fields`, so an optional `agent_no` omitted for agent 1 is
-  additive), `WorkerEvidence` (`account_admission.rs:58`) and
-  `settle_worker_exit` (`:37-56`);
-- the worker-holder lookups `Admissions::worker_holder`
-  (`account_admission.rs:342-354`), `Broker::claim_account_stop`
-  (`account_unit/serialized.rs:761-775`) and `Broker::lock_worker_stop`
-  (`serialized.rs:415-436`). Each matches `(session, agent_no)` against
-  `Reservation.agent_no.unwrap_or(1)`. Otherwise, revoking retired agent 1's
-  account while active agent 2 holds an admission on another account fails
-  with `account admission stop scope mismatch`, or loops in `lock_worker_stop`;
-- `confirm_session_account_units_gone*` (`account_sandbox.rs:1184-1216`);
-- `account_worker_exits_scan_locked` (`worker_exit.rs:599`, used by
-  `retirement/auth.rs:125` and `account_sandbox.rs:1025`);
-- `reconcile_dormant_account_worker_exit` (`account_worker.rs:15`).
+agents ≥ 2 read the namespace.
+
+**Rule B (implementation requirement).** A `SessionAgentKey { session_id,
+agent_no }` newtype replaces the bare session id in every interface that must
+still distinguish agents, so that a missed call site fails to compile:
+- account admission `Reservation` and `WorkerEvidence`
+  (`account_admission.rs:58,78`) and `settle_worker_exit` (`:37-56`).
+  `Reservation` is not `deny_unknown_fields`, so its optional serialized
+  `agent_no`, omitted for 1, is additive;
+- worker-exit journal access: read, write and scan of `WorkerExit`, the donor
+  sidecar, `durable_active_worker_binding` (`worker_exit.rs:477`),
+  `account_worker_exits_scan_locked` results (`:599`),
+  `confirm_session_account_units_gone*` (`account_sandbox.rs:1184-1216`) and
+  `reconcile_dormant_account_worker_exit` (`account_worker.rs:15`);
+- stop command identity (`account_stop_command_id`) and its callers;
+- the advance journal and its commands.
+
+The newtype has no `From<&str>` or `From<String>`. Its only constructors are
+`SessionAgentKey::new(session, agent_no)` and
+`SessionAgentKey::current(session, &journal)`, the latter resolving the
+current agent from the advance journal (agent 1 when absent). A structure
+test fails if a listed function regains a bare session-id parameter.
+
+Under Rule A, the serialized-admission helpers `worker_holder`,
+`claim_account_stop` and `lock_worker_stop`
+(`account_admission.rs:342-354`, `account_unit/serialized.rs:415-436,761-775`)
+only ever act for the current agent. They take that agent's
+`SessionAgentKey`, because a retired agent holds no admission, and they have
+no retired-agent path. `account_quiesced_sessions` stays session-keyed for the
+same reason.
 
 The donor sidecar's rationale (`worker_exit.rs:112-116`) is the pattern: new
-data lives where a predecessor never decodes it. Quiescence has no journal;
-`account_quiesced_sessions` becomes a set of `(session, agent_no)`, rebuilt
-from both slots. The deletion, incarnation and cleanup namespaces
-(`machine_broker/{deletions,incarnations,cleanups}.rs`) are not touched by an
-advance, and the `Rebound` origin stays unwritten.
+data lives where a predecessor never decodes it. The deletion, incarnation
+and cleanup namespaces (`machine_broker/{deletions,incarnations,cleanups}.rs`)
+are not touched by an advance, and the `Rebound` origin stays unwritten.
 
 **F10 Broker launch state.** `declare` overwrites the in-memory declaration
 (`mcp_launch.rs:442-468`); `launch_adoption_changed`
@@ -353,7 +398,9 @@ declaration is immutable outside an advance.
 - A declaration or `EnsureSession` whose identity differs from the Machine's
   current agent is refused with `agent_identity_changed`.
 - A declaration without `agent_no` matches the current agent when its
-  Provider and account equal that agent's.
+  Provider and account equal that agent's recorded identity. While no
+  identity is recorded (agent 1 before any advance), it is accepted as
+  today.
 - A committed advance removes the session's in-memory declaration and its
   staged reset declaration (`recycle.rs:434-435`), so the next ensure
   declares the new agent.
@@ -372,17 +419,24 @@ store or Machine awaits; Machine handlers outlive their connection.
    `stop_requested` before writing the command, as with `StopAttempted`.
 3. **Machine.** `AdvanceSessionAgent { session_id, operation_id, from, to }`:
    - Refuses when `operation_id` is in `aborted`.
-   - Requires `from` to equal the journal's `current` (agent 1 with its
-     legacy Provider and account when the file is absent). Because
-     `AgentRef` excludes auth generation and release pins, an in-place
-     reload, auth recovery or native session transition of the current agent
-     never wedges a later advance. Also requires the from-agent's tree to
-     have exited. For a named account that is
-     `WorkerExit.tree_exited`. For the default account, which has no
-     `WorkerExit`, it is the same evidence `unlaunched` uses: no `launching`
-     entry, worker or direct PID, and an inactive unit
-     (`account_worker.rs:97-116`).
-   - Requires no held account admission.
+   - Requires `from` to equal the journal's recorded `current`. When no
+     `current` is recorded, it requires only `from.agent_no == 1`. It never
+     requires an in-memory declaration, a worker or a worker-exit receipt to
+     establish identity, so hibernated, default-account and never-launched
+     sessions advance as well. Because `AgentRef` excludes auth generation
+     and release pins, an in-place reload, auth recovery or native session
+     transition of the current agent never wedges a later advance.
+   - Requires the from-agent to be fully stopped (Rule A, F8):
+     - **Tree exit.** For a named account with a receipt, that is
+       `WorkerExit.tree_exited`. Otherwise (default account, hibernated or
+       never launched) it is the same evidence `unlaunched` uses: no
+       `launching` entry, worker or direct PID, and an inactive unit
+       (`account_worker.rs:97-116`).
+     - **Stops settled.** Every account stop or quiesce for the from-agent
+       is settled.
+     - **No admission.** It holds no account admission.
+
+     The proof is written into `last.from_exit` with the advance.
    - Writes the journal, fsyncs, and answers `Advanced{receipt}`. An exact
      replay (same operation, `from` and `to`) answers the same receipt.
      Anything else while advanced answers `Conflict{current, last}`. Anything
@@ -392,7 +446,8 @@ store or Machine awaits; Machine handlers outlive their connection.
 5. **Commit.** After flushing the write-behind barrier, one store transaction:
    - allocates the marker's event seq and updates `next_seq`;
    - writes the `agent_switched` marker (F14) and the new segment;
-   - activates the new agent and retires the old one;
+   - activates the new agent and retires the old one, storing the Machine's
+     `from_exit` proof as the retired row's `exit_evidence` (Rule A);
    - updates the projection and marks the advance `committed`.
 
    The Hub then applies the same state and advances the runtime epoch
@@ -402,8 +457,8 @@ store or Machine awaits; Machine handlers outlive their connection.
    `stop_requested` it persists `abort_requested` and sends
    `AbortSessionAgentAdvance { session_id, operation_id }`. Under the
    session's lifecycle gate, which a late `Advance` handler must also take,
-   the Machine records the operation in `aborted`, creating the journal for
-   an agent-1 session that has none (`current` = agent 1, no `last`). It
+   the Machine records the operation in `aborted`. For a session without a
+   journal it writes only that tombstone and records no `current`. It
    answers `Aborted` only if the journal does not show the operation as
    applied. Otherwise it answers `AlreadyAdvanced`, and the Controller
    commits forward.
@@ -483,12 +538,16 @@ with the projection.
   A structure test fails on a marker literal in any other production Rust or
   Web file. Test modules and the `*BrowserConformance.tsx` harnesses are
   exempt.
-- **Classification at the base** (production code; test modules excluded):
+- **Classification at the base.** Production code only; test modules and
+  test files such as `web/src/storeConnection.isolated.ts` (run as a test by
+  `web/package.json:16`) are excluded.
 
   | Predicate | Rust and SQL sites | Web sites |
   | --- | --- | --- |
-  | Destructive Clear only; the switch marker is ignored | `src/core/activity_preview.rs:46`; `src/core/runtime_reconciliation.rs:135`; `src/core/session_attention.rs:114`; `latest_context_clear_seq` (`components/store/src/store/session_lineage/turns_and_receipts.rs:556,911`); the turn-cache clear window (`components/store/src/store/turn_cache_facts/queries.rs:513-530`) | `storeTimeline.ts:49` (replaces the live timeline); `canonicalTimeline.ts:9-18` (`dropEventsBefore`); `store/inbound.ts:344-347` (`forgetSessionAuthority`); `acknowledgedCommand.ts:4-6`; `composerTimelineSlice.ts:236-245`; `managedCalls.ts:641`; `desktop/attention/attentionRequests.ts:122`; `desktop/attention/permissionReceipt.ts:26`; `storeConnection.isolated.ts:568-576`; `deriveTailSelectors.ts:35` (plan reset, which rollover does not reset either); `backgroundDockActivity.ts:15` |
-  | Context boundary, including the switch marker | `src/core.rs:199`; `src/core/context_rollover.rs:100,338`; `src/core/hub_events.rs:395`; `src/core/session_fork.rs:124,161,176`; `src/core/session_lineage.rs:386`; `src/core/session_residency.rs:282`; `src/session_context_digest.rs:176`; `src/sol_delegation_delivery.rs:127`; `components/server-runtime/src/server/managed_calls/history.rs:214`; `components/server-runtime/src/server/pinned_docs/message.rs:102-103`; `components/store/src/context_rollover.rs:237,265,363`; `components/store/src/store/context_start.rs:78,94`; `restore.rs:263`; `sqlite/startup.rs:153`; `turns_and_receipts.rs:301,648`; turn-cache markers (`turn_cache_facts/queries.rs:535,541`) | `contextBoundaries.ts:34-38`; `derive.ts:328-331` (renders the divider and resets the message cursor) |
+  | Destructive Clear only; the switch marker is ignored | `src/core/activity_preview.rs:46`; `src/core/runtime_reconciliation.rs:135`; `src/core/session_attention.rs:114`; `latest_context_clear_seq` (`components/store/src/store/session_lineage/turns_and_receipts.rs:556,911`); the turn-cache clear window (`components/store/src/store/turn_cache_facts/queries.rs:513-530`) | `storeTimeline.ts:49` (replaces the live timeline); `canonicalTimeline.ts:9-18` (`dropEventsBefore`); `store/inbound.ts:344-347` (`forgetSessionAuthority`); `acknowledgedCommand.ts:4-6`; `composerTimelineSlice.ts:236-245`; `managedCalls.ts:641`; `desktop/attention/attentionRequests.ts:122`; `desktop/attention/permissionReceipt.ts:26`; `deriveTailSelectors.ts:35` (plan reset, which rollover does not reset either); `backgroundDockActivity.ts:15` |
+  | Context boundary, including the switch marker | `src/core.rs:199`; `src/core/context_rollover.rs:100,338`; `src/core/hub_events.rs:395`; `src/core/session_fork.rs:124,161,176`; `src/core/session_lineage.rs:386`; `src/core/session_residency.rs:282`; `src/session_context_digest.rs:176`; `src/sol_delegation_delivery.rs:127`; `components/server-runtime/src/server/managed_calls/history.rs:214`; `components/server-runtime/src/server/pinned_docs/message.rs:102-103`; `components/store/src/context_rollover.rs:237,265,363`; `components/store/src/store/context_start.rs:78,94`; `restore.rs:263`; `sqlite/startup.rs:153`; `turns_and_receipts.rs:301,648` | `contextBoundaries.ts:34-38`; `derive.ts:328-331` (renders the divider and resets the message cursor) |
+  | Rollover only, through the owner's `MARKER` constant; neither predicate applies | Turn-cache `renewed` and its compaction window (`turn_cache_facts/queries.rs:535,541`), which classify `ResumeCause::ContextRenewal` and stay `context_rolled_over` only; `latest_context_rollover` (`context_start.rs:34`) | — |
+  | Turn activity: the switch marker is not working evidence | — | `web/src/store/queueParking.ts:160`, through `isTurnActivityUpdate` (`web/src/turnWaiting.ts:112-116`) |
 
 - **Per-reader semantics of the switch marker:**
   - `HistoryBoundary::from_event` (`src/core/context_rollover.rs:94-103`)
@@ -503,7 +562,7 @@ with the projection.
     so the activity index and its predicate are unchanged.
   - It is not turn activity on the Web: `isTurnActivityUpdate`
     (`web/src/turnWaiting.ts:112-116`) excludes it, because the marker is
-    written while the session is dormant. `store/queueParking.ts:156-161`
+    written while the session is dormant. `web/src/store/queueParking.ts:160`
     therefore never treats it as working evidence.
 
 **F15 Boundary indexes and `INDEXED BY`.** Decision: add
@@ -587,26 +646,45 @@ on a switch.
 
 Turn-cache resume attribution is agent-scoped. Today the previous turn is
 the session's latest `turn_end` regardless of agent (`prev_sql`,
-`turn_cache_facts/queries.rs:497-507`), and `prev_fact` and the
-lifecycle/compaction window follow it (`:513-652`). A resuming switch-back
-would compare agent 1's turn with agent 2's. Decision:
-- The previous turn is the latest `turn_end` before the current one that is
-  later than the latest destructive Clear and lies in a
-  `session_agent_segments` segment of the **same** `agent_no`.
-- `prev_fact` is read for that turn only.
-- The rollover, compaction, hibernation and worker-restart markers are
-  counted only inside that agent's segments within the window, so another
-  agent's lifecycle never classifies this agent's turn.
-- If an `agent_switched` marker activating this agent with
+`turn_cache_facts/queries.rs:497-507`). The clear, marker, lifecycle and
+prompt window queries and `prev_fact` follow it (`:513-652`), and Live,
+Replay and Backfill read Provider data from the `sessions` snapshot
+(`:441-444,613-624`). A resuming switch-back would compare agent 1's turn
+with agent 2's. Decision:
+- **Previous turn.** It is the latest `turn_end` before the current one that
+  is later than the latest destructive Clear and lies in a
+  `session_agent_segments` segment of the **same** `agent_no`. `prev_fact`
+  is read for that turn only.
+- **Every window query is restricted to that agent's segments inside the
+  window.** That covers `prompt_sql` (the turn's opening prompt), the
+  rollover and compaction markers (`renewed`, `compacted`), and the
+  hibernation and worker-restart lifecycle checks. Another agent's prompts or
+  lifecycle never classify this agent's turn. The destructive-Clear bound
+  stays session-wide, because a Clear discards every agent's context (F19).
+- **Reset.** If an `agent_switched` marker that activates this agent with
   `resumesNative: false` lies between the previous turn and this one, the
-  previous turn is reset, exactly as after a Clear.
-- A resuming switch-back keeps the previous turn and is classified with a new
-  `ResumeCause::AgentSwitch`. `ResumeCause` is a closed serde enum stored as
-  text (`turn_cache_facts/mod.rs:46-60`; column from
-  `migrations/0099_turn_cache_resume_attribution.sql:7`), so S1 ships the
-  variant as a reader and first writes it in S2.
-- Replay and backfill take the Provider for usage normalisation from the
-  turn's segment agent, not from the projection.
+  previous turn is reset, exactly as after a Clear, and the turn has no
+  resume cause.
+- **`ResumeCause::AgentSwitch`** classifies a turn whose window contains a
+  resuming (`resumesNative: true`) activation of this agent. In
+  `classify_resume_cause` (`turn_cache_facts/mod.rs:105-150`) it is checked
+  right after `!has_prior_turn` and `renewed`, and before
+  `hibernated_between`, generation, restart and native-thread changes. An
+  advance always stops the agent's tree, so those later signals are
+  consequences of the switch, not independent causes. `renewed` keeps
+  precedence because a rollover inside the agent's own segment replaced its
+  context after the switch-back.
+- **Write timing.** `resume_cause` is stored and read back as plain text
+  (`mod.rs:646`, `queries.rs:431`; column from
+  `migrations/0099_turn_cache_resume_attribution.sql:7`), so any release
+  passes an unknown value through. S1 ships the variant and its classifier
+  branch. Because the branch fires only on a resuming `agent_switched`
+  marker, which S1 never writes in production, the value is first written in
+  production by S2 (and by the S1 harness in tests).
+- **Agent data.** Live, Replay and Backfill take `provider` and
+  `provider_account_id` (for usage normalisation and the fact row) from the
+  `session_agents` row of the turn's segment agent, not from `sessions`.
+  Live projection uses the active agent, which is the same row.
 
 **F21 Wire edits and the retained worker pin.** The retained-worker releases
 assert `components/wire/src` byte-identity with the `cowboy-workers` input,
@@ -661,7 +739,7 @@ amending it.
 | --- | --- | --- |
 | **S1-R1** | `cowboy-controller-release` | No `components/wire` edit. Migrations (PostgreSQL `0122_session_agents.sql`, SQLite `0097_session_agents.sql`, registered in `src/migration_policy.rs`); mirror writes, reconciler and `active_agent_no` restore; agent-aware retention, purge, references, guards and revocation (`SessionTarget.agent_nos`); Clear and boundary predicate owners, v2 indexes and Rust readers; experiment and MCP readers; snapshot identity equality; the advance store machinery, reachable only from tests |
 | **S1-R2** | Worker-pin advance commit | All wire edits (F21), the Machine namespace, broker agent identity, the four protocol-73 commands, handle-stamped `agent_no`, and agent-scoped quiesce and stop recovery. Deployed as `cowboy-controller-release` of the same commit, Hawk `cowboy-machine-writer-host-release` and OVH `cowboy-machine-host-release` after the pin advance |
-| **S1-R3** | `cowboy-web-release` | The 14 Web marker readers move to `isContextClear` or `isContextBoundary` in `contextBoundaries.ts`, as classified in F14; `isTurnActivityUpdate` excludes the switch marker; `agent_switched` renders as a boundary and resets the message cursor (today it falls to `default: break` at `web/src/derive.ts:339`, and the next chunk can merge into the previous message) |
+| **S1-R3** | `cowboy-web-release` | The 13 Web marker readers move to `isContextClear` or `isContextBoundary` in `contextBoundaries.ts`, as classified in F14; `isTurnActivityUpdate` excludes the switch marker; `agent_switched` renders as a boundary and resets the message cursor (today it falls to `default: break` at `web/src/derive.ts:339`, and the next chunk can merge into the previous message) |
 
 Ordering:
 - R1 precedes R2, because R2's Controller code uses R1's schema.
@@ -811,63 +889,83 @@ agent of every unpurged session.
 - Verified-by: test:components/server-runtime/src/server/background_jobs/auth_retention.rs::named_retention_includes_retired_agent_pins
 - Verified-by: test:components/server-runtime/src/server/background_jobs.rs::catalog_retention_keeps_retired_agent_digests
 
-### ADDED req-sg1a06: Machine journals are keyed by session and agent
+### ADDED req-sg1a06: Machine journals and agent-distinguishing interfaces use a session agent key
 
 Machine protocol 73 advertises session agents. Agent 1 keeps the legacy
 session-keyed worker-exit, donor, stop and preparation files in their
 existing formats. Agents ≥ 2 use versioned files under a separate
 `session-agents/` root that no older scanner reads, with preparations keyed
 by session, operation and agent. These files outlive session deletion exactly
-as the legacy files do. Keyed by session and agent:
-- quiescence and admission reservations;
-- worker-holder lookup and stop claims;
-- worker-exit settlement, unit-gone confirmation and exit scans;
-- the active worker binding and previous-exit verification.
+as the legacy files do.
 
-Stop command ids include the agent above agent 1 and keep the legacy hash
-for agent 1. Stop quiesce and stop recovery compare the stop's agent with the
-session's durable current agent: a current-agent stop behaves as today, and
-a retired-agent stop is recorded, fenced and acknowledged without cancelling
-or recycling the session. An agent advance does not touch the session
-deletion, incarnation or cleanup namespaces.
+The following take a `SessionAgentKey` newtype rather than a bare session id,
+so a missed call site fails to compile, and a structure test rejects a bare
+session-id parameter in them:
+- account admission reservations and worker evidence;
+- worker-exit journal access;
+- stop command identity;
+- the advance journal.
+
+The key has no conversion from a string. Stop command ids keep the legacy
+hash for agent 1 and include the agent above it.
+
+Account stop, quiesce, candidate scans, owner stop handling and startup stop
+recovery concern only the current agent and stay session-keyed. A command or
+recovered marker naming an agent other than the current one, taken from the
+advance journal with agent 1 when absent, is refused without any effect. An
+agent advance does not touch the session deletion, incarnation or cleanup
+namespaces.
 
 - Verified-by: test:components/machine/src/machine_plugins/account_stop/worker_exit.rs::journals_are_scoped_by_session_agent
 - Verified-by: test:components/machine/src/machine_plugins/account_stop/worker_exit.rs::agent_one_keeps_the_legacy_slot_formats
 - Verified-by: test:components/machine/src/machine_broker/session_agents.rs::agent_journals_survive_delete_session_during_revocation
-- Verified-by: test:components/machine/src/machine_broker/session_agents.rs::startup_stop_recovery_of_a_retired_agent_never_recycles_the_session
-- Verified-by: test:components/machine/src/account_admission/tests.rs::retired_agent_stop_claims_only_its_own_reservation
+- Verified-by: test:components/machine/src/machine_broker/session_agents.rs::stop_naming_a_non_current_agent_is_refused_without_effect
+- Verified-by: test:components/machine/src/machine_broker/session_agents.rs::startup_recovery_ignores_a_retired_agents_legacy_stop_marker
+- Verified-by: test:components/wire/src/session_agent_key.rs::agent_distinguishing_interfaces_take_no_bare_session_id
 - Verified-by: test:components/wire/src/provider_account.rs::account_stop_command_id_keeps_the_legacy_hash_for_agent_one
 
-### ADDED req-sg1a07: Agent identity changes only through a recoverable advance
+### ADDED req-sg1a07: Agent identity changes only through a recoverable advance of a fully stopped agent
 
 The Machine refuses a declaration or ensure whose agent number, Provider or
-account differs from the session's current agent. A declaration without an
-agent number matches the current agent when its Provider and account do.
+account differs from the session's recorded current agent. A declaration
+without an agent number matches the current agent when its Provider and
+account do, and is accepted as today while agent 1's identity is unrecorded.
 
-`AdvanceSessionAgent` carries the source and target agent references
-(agent number, Provider and account; never auth generation or release pins,
-which change within an agent), and the Machine journals them durably. It
-requires the source to be the current agent, which is agent 1 when no
-journal exists, and its worker tree to have exited, with default-account exit proven
-from launch, worker, PID and unit state. It refuses an aborted operation,
-answers an exact replay with the same receipt, and answers pre-effect
-refusals distinctly. A committed advance clears the session's in-memory and
-staged reset declarations.
+`AdvanceSessionAgent` carries the source and target agent references: agent
+number, Provider and account, never auth generation or release pins, which
+change within an agent. Agent-1 sessions have no advance journal; the first
+advance creates it from the Controller-supplied source, and an abort for a
+session without a journal writes only the abort tombstone. Without a
+journal, the source must be agent 1; no declaration, worker or exit receipt
+is required, so hibernated, default-account and never-launched sessions
+advance too.
+
+**Rule A.** The source agent must be fully stopped: its worker tree exit
+confirmed, every account stop or quiesce for it settled, and no admission
+held. The Machine journals the exit proof with the advance, and the
+Controller stores it with the retired agent. A retired agent is therefore
+permanently stopped.
+
+The Machine refuses an aborted operation, answers an exact replay with the
+same receipt, and answers pre-effect refusals distinctly. A committed
+advance clears the session's in-memory and staged reset declarations, and
+only the quiescence entries created by stops of the source agent.
 
 The Controller holds an asynchronous per-session advance reservation and
 persists the planned and stop-requested phases before writing the command.
 It persists the Machine receipt on arrival. It aborts only from the planned
 phase or through a durable Machine abort tombstone, never from a read-only
-query. An abort names its session and also works for an agent-1 session
-with no journal. Otherwise the Controller commits forward after disconnect
-or either side's restart. The commit flushes buffered writes, then in one transaction
-allocates the marker sequence and writes the new agent, the retirement, the
-segment, the projection, the `agent_switched` marker and the committed
-phase. Below protocol 73 the Controller launches no session whose active
-agent is not 1.
+query, and otherwise commits forward after disconnect or either side's
+restart. The commit flushes buffered writes, then in one transaction
+allocates the marker sequence and writes the new agent, the retirement with
+its exit evidence, the segment, the projection, the `agent_switched` marker
+and the committed phase. Below protocol 73 the Controller launches no
+session whose active agent is not 1.
 
 - Verified-by: test:components/machine/src/machine_broker/session_agents.rs::declare_refuses_agent_identity_change_without_advance
 - Verified-by: test:components/machine/src/machine_broker/session_agents.rs::advance_requires_exited_tree_is_idempotent_and_survives_restart
+- Verified-by: test:components/machine/src/machine_broker/session_agents.rs::advance_refuses_an_unsettled_stop_and_records_exit_evidence
+- Verified-by: test:components/machine/src/machine_broker/session_agents.rs::first_advance_creates_the_journal_and_abort_without_journal_writes_only_a_tombstone
 - Verified-by: test:components/machine/src/machine_broker/session_agents.rs::abort_tombstone_refuses_a_late_advance_from_an_old_connection
 - Verified-by: test:components/machine/src/machine_broker/session_agents.rs::advance_after_an_in_place_auth_transition_matches_the_current_agent
 - Verified-by: test:src/remote_runtime/session_agent_advance.rs::advance_recovers_after_disconnect_and_either_restart
@@ -893,16 +991,22 @@ inode, and refuses a foreign or missing one.
 `agent_switched` is a non-destructive context boundary. Every Rust, SQL and
 Web reader uses one of two owned predicates: destructive Clear, which the
 marker is not, or context boundary, which includes Clear, rollover and the
-marker. A structure test rejects marker literals elsewhere. History
-boundary, renewal, answer-id, turn lookup, delegation delivery,
-pinned-document, managed-call history, turn-cache and user-turn readers
-recognise the marker. Timeline replacement, history drops, authority resets,
-attention, plan and missing-turn reconciliation keep reacting to Clear only.
-A resumed native context counts as holding a user turn. The marker is
-session activity but not turn activity. Turn-cache resume attribution
-compares a turn only with the previous turn of the same agent, resets after
-a non-resuming activation, and classifies a resuming switch-back as an agent
-switch. New `_v2` partial indexes
+marker. A structure test rejects marker literals elsewhere.
+
+- History boundary, renewal, answer-id, turn lookup, delegation delivery,
+  pinned-document, managed-call history and user-turn readers recognise the
+  marker.
+- Timeline replacement, history drops, authority resets, attention, plan and
+  missing-turn reconciliation keep reacting to Clear only.
+- Turn-cache renewal classification keeps reacting to rollover only.
+- A resumed native context counts as holding a user turn.
+- The marker is session activity but not turn activity.
+
+Turn-cache resume attribution scopes the previous turn, the opening prompt
+and every window query to the same agent's segments, and reads Provider and
+account from that agent. It resets after a non-resuming activation and
+classifies a resuming switch-back as an agent switch, after renewal and
+before hibernation and the other causes. New `_v2` partial indexes
 cover it; the predecessor indexes stay. Experiment assignments, MCP call
 facts, turn cache facts and cache events record their agent; metrics join
 the agent; and each session keeps one assignment per experiment until S2.
@@ -1001,10 +1105,11 @@ Source: `components/machine/src/machine_plugins/retirement/auth.rs`,
   sealed `Wipe` envelope.
 - Stop fences go only to Machines holding the account's sandbox or replica.
 - Revocation captures every session with any agent, active or retired, on
-  the account. It records stop evidence per session agent and completes a
-  session only when all its agents on the account are stopped. Stopping, or
-  recovering the stop of, a retired agent never quiesces or recycles the
-  active agent's worker.
+  the account, and records stop evidence per session agent. A retired agent
+  is satisfied from the exit evidence recorded when it was retired, with no
+  Machine stop or quiesce. Only the current agent is stopped on the Machine,
+  and a stop naming any other agent is refused without effect. A session
+  completes only when all its captured agents are satisfied.
 - A revocation receipt reports `revoking`/`unconfirmed` until completion is
   durably recorded.
 
@@ -1014,7 +1119,7 @@ Source: `components/server-accounts/src/server/provider_accounts/portable/revoca
 - Verified-by: `test:components/server-accounts/src/server/provider_accounts/portable/revocation.rs::the_vault_wipe_is_one_generation_and_replays_without_advancing`
 - Verified-by: `test:components/server-accounts/src/server/provider_accounts.rs::revocation_receipt_projects_persisted_completion_only`
 - Verified-by: `test:components/store/src/store/provider_accounts/revocation.rs::begin_revocation_captures_retired_agents_on_the_account`
-- Verified-by: `test:components/machine/src/machine_broker/session_agents.rs::quiescing_a_retired_agent_leaves_the_active_agent_running`
+- Verified-by: `test:components/store/src/store/provider_accounts/revocation.rs::retired_agent_target_is_stopped_from_exit_evidence`
 
 ### MODIFIED req-e10002 @ sha256:34871b9f8c45: Placement determines execution ownership
 
