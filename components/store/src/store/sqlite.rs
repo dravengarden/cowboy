@@ -341,40 +341,6 @@ impl From<SqliteProductDeviceRefreshTokenRow> for ProductDeviceRefreshToken {
     }
 }
 
-#[derive(sqlx::FromRow)]
-struct SqliteSessionRow {
-    id: String,
-    created_at_ms: i64,
-    provider: String,
-    provider_version: String,
-    provider_generation_digest: String,
-    provider_auth_generation: Option<i64>,
-    provider_account_id: String,
-    provider_behavior: Option<serde_json::Value>,
-    machine_id: String,
-    workspace_id: Option<String>,
-    workspace_name: Option<String>,
-    workspace_source_path: Option<String>,
-    execution_binding: Option<serde_json::Value>,
-    cwd: String,
-    title: String,
-    origin: String,
-    status: String,
-    agent_session_id: Option<String>,
-    system: bool,
-    next_seq: i64,
-    queue: serde_json::Value,
-    drafts: serde_json::Value,
-    config_options: Option<serde_json::Value>,
-    config_preferences: serde_json::Value,
-    mobile_review_state: serde_json::Value,
-    folder_id: Option<String>,
-    trashed_at_ms: Option<i64>,
-    last_usage: Option<serde_json::Value>,
-    owner_user_id: Option<String>,
-    owner_username: Option<String>,
-}
-
 const PROVIDER_USAGE_COLUMNS: &str = "machine_id, producer_id, sequence, occurred_at_ms, \
     received_at_ms, account_fingerprint, provider, agent, model, model_family, resolved_model, \
     model_revision, request_role, status, input_tokens, output_tokens, reasoning_tokens, \
@@ -2104,7 +2070,7 @@ impl SqliteStorage {
         let before = i64::try_from(before_seq).context("history cursor overflow")?;
         let limit = i64::try_from(page_size).context("history page size overflow")?;
         let rows: Vec<EventRow> = sql::query_as(
-            "SELECT seq, payload, 0 AS total_count FROM events \
+            "SELECT seq, payload FROM events \
              WHERE session_id = ?1 AND seq < ?2 ORDER BY seq DESC LIMIT ?3",
         )
         .bind(session_id)
@@ -2182,7 +2148,7 @@ impl SqliteStorage {
             .and_then(|seq| seq.checked_add(1))
             .unwrap_or(before);
         let rows: Vec<EventRow> = sql::query_as(
-            "SELECT seq, payload, 0 AS total_count FROM events \
+            "SELECT seq, payload FROM events \
              WHERE session_id = ?1 AND seq >= ?2 AND seq < ?3 ORDER BY seq",
         )
         .bind(session_id)
@@ -2323,7 +2289,7 @@ impl SqliteStorage {
         .with_context(|| format!("SELECT SQLite question turn end for {session_id}:{root_seq}"))?;
         let end = turn_end.and_then(|seq| seq.checked_add(1)).or(end);
         let rows: Vec<EventRow> = sql::query_as(
-            "SELECT seq, payload, 0 AS total_count FROM events \
+            "SELECT seq, payload FROM events \
              WHERE session_id = ?1 AND seq >= ?2 AND (?3 IS NULL OR seq < ?3) ORDER BY seq",
         )
         .bind(session_id)

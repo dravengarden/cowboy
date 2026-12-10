@@ -1,5 +1,8 @@
 # Configuration
 
+> **Canonical contract:** See [platform configuration](../specs/domains/platform-configuration.md) in the [Living Specs](../specs/README.md).
+> This document remains a configuration guide.
+
 Matrix owns its configuration. The Service (Controller) and every Device
 (Machine) each read one independent TOML file through the same framework
 (`src/config.rs`). Settings that need no UI are changed by editing that file;

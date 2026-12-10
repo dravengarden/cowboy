@@ -109,6 +109,8 @@ mod plugin_operations;
 pub use plugin_operations::PluginOperationPage;
 mod provider_action_reads;
 mod read_only;
+mod restore;
+pub use restore::{RestoreIndexRow, RestoreTail, StartupSession};
 mod sqlite;
 pub mod task_notifications;
 mod telemetry_bindings;
@@ -1584,10 +1586,6 @@ impl Store {
 
     pub async fn next_session_number(&self) -> Result<u64> {
         dispatch_storage!(self, next_session_number())
-    }
-
-    pub async fn load_all(&self) -> Result<Vec<LoadedSession>> {
-        dispatch_storage!(self, load_all())
     }
 
     pub async fn history_page(
@@ -3366,150 +3364,6 @@ impl PostgresStorage {
             .map_or(1, |value| value.saturating_add(1)))
     }
 
-    /// Load every session with only its recent event tail. Older history remains
-    /// in Postgres and is fetched by [`Self::history_page`].
-    ///
-    /// # Errors
-    /// If a query fails or a payload is unparseable.
-    #[allow(clippy::too_many_lines)] // one bounded session restore transaction
-    pub async fn load_all(&self) -> Result<Vec<LoadedSession>> {
-        let session_rows: Vec<SessionRow> = sql::query_as::<_, SessionRow>(
-            "SELECT id, round(extract(epoch FROM created_at) * 1000)::bigint AS created_at_ms, provider, provider_version, provider_generation_digest, \
-             provider_account_id, provider_auth_generation, provider_behavior, machine_id, workspace_id, workspace_name, workspace_source_path, \
-             execution_binding, cwd, title, origin, status, agent_session_id, \
-             system, next_seq, queue, drafts, \
-             config_options, config_preferences, mobile_review_state, folder_id, trashed_at_ms, last_usage, \
-             owner_user_id, \
-             (SELECT username FROM users WHERE users.id = sessions.owner_user_id) AS owner_username \
-             FROM sessions WHERE deleted_at IS NULL ORDER BY position ASC NULLS LAST, created_at ASC",
-        )
-        .fetch_all(&self.pool)
-        .await
-        .context("SELECT sessions")?;
-
-        let mut out = Vec::with_capacity(session_rows.len());
-        for row in session_rows {
-            let id = row.id.clone();
-            let Ok(account_id) = row.provider_account_id.clone().try_into() else {
-                tracing::warn!(session_id = %id, "Skipping session with invalid Provider account identity");
-                continue;
-            };
-            let event_rows: Vec<EventRow> = sql::query_as::<_, EventRow>(
-                "WITH recent AS MATERIALIZED ( \
-                     SELECT seq, payload FROM events \
-                     WHERE session_id = $1 ORDER BY seq DESC LIMIT $2 \
-                 ), sized AS ( \
-                     SELECT seq, payload, \
-                            row_number() OVER (ORDER BY seq DESC) AS recent_rank, \
-                            sum(octet_length(payload::text) + $4) \
-                                OVER (ORDER BY seq DESC) AS cumulative_bytes \
-                     FROM recent \
-                 ), totals AS ( \
-                     SELECT count(*)::bigint AS total_count \
-                     FROM events WHERE session_id = $1 \
-                 ) \
-                 SELECT sized.seq, sized.payload, totals.total_count \
-                 FROM sized CROSS JOIN totals \
-                 WHERE sized.recent_rank = 1 OR sized.cumulative_bytes <= $3 \
-                 ORDER BY sized.seq DESC",
-            )
-            .bind(&id)
-            .bind(i64::try_from(crate::model::HOT_TAIL).unwrap_or(i64::MAX))
-            .bind(i64::try_from(crate::model::HOT_TAIL_MAX_BYTES).unwrap_or(i64::MAX))
-            .bind(i64::try_from(id.len().saturating_add(64)).unwrap_or(i64::MAX))
-            .fetch_all(&self.pool)
-            .await
-            .with_context(|| format!("SELECT events for {id}"))?;
-
-            let event_count = event_rows
-                .first()
-                .and_then(|r| u64::try_from(r.total_count).ok())
-                .unwrap_or(0);
-            let last_event_at_ms: Option<i64> = sql::query_scalar(&format!(
-                "SELECT (extract(epoch FROM ts) * 1000)::bigint FROM events \
-                 WHERE session_id = $1 AND NOT ( \
-                     payload->>'kind' = 'lifecycle' \
-                     OR (payload->>'kind' = 'update' \
-                         AND payload->'update'->>'sessionUpdate' IN ({})) \
-                 ) ORDER BY seq DESC LIMIT 1",
-                crate::model::NON_ACTIVITY_SESSION_UPDATES_SQL,
-            ))
-            .bind(&id)
-            .fetch_optional(&self.pool)
-            .await
-            .with_context(|| format!("SELECT last activity for {id}"))?;
-            let mut reached_start =
-                event_count <= u64::try_from(event_rows.len()).unwrap_or(u64::MAX);
-            let mut events = Vec::with_capacity(event_rows.len());
-            for er in event_rows.into_iter().rev() {
-                let seq_for_log = er.seq;
-                // Degrade a single undecodable event to a SKIP (with a warn), not a
-                // hard error: one corrupt/legacy row must not fail the whole
-                // `load_all` and so block the daemon from starting at all (that
-                // bricks EVERY session — a blank UI for the user). Same
-                // "tolerate one bad row" philosophy as queue/drafts
-                // below. The skipped seq leaves a gap, which the client tolerates.
-                let mut payload = er.payload;
-                // The echoed prompt's cmid survives a restart so the restored
-                // Hub can refuse a resent submit and a reloaded client can retire
-                // its outbox entry from the snapshot.
-                let cmid = crate::persistence::take_persisted_cmid(&mut payload);
-                let event: Event = match serde_json::from_value(payload) {
-                    Ok(ev) => ev,
-                    Err(e) => {
-                        tracing::warn!(
-                            error = %e,
-                            session = %id,
-                            seq = seq_for_log,
-                            "skipping undecodable event during restore",
-                        );
-                        continue;
-                    }
-                };
-                let seq = u64::try_from(er.seq).unwrap_or(0);
-                events.push(Envelope {
-                    session_id: id.clone(),
-                    seq,
-                    event,
-                    cmid,
-                });
-            }
-            if crate::persistence::bound_restored_hot_log(&mut events) {
-                reached_start = false;
-            }
-            let next_seq = u64::try_from(row.next_seq).unwrap_or(0);
-            // Tolerate a malformed/legacy payload by degrading to empty rather
-            // than failing the whole restore for one bad row.
-            let queue: Vec<QueuedMessage> =
-                serde_json::from_value(row.queue.clone()).unwrap_or_default();
-            let drafts: Vec<QueuedMessage> =
-                serde_json::from_value(row.drafts.clone()).unwrap_or_default();
-            let config_options = row.config_options.clone();
-            let config_preferences = if row.config_preferences.is_object() {
-                row.config_preferences.clone()
-            } else {
-                serde_json::json!({})
-            };
-            let mobile_review_state = row.mobile_review_state.clone();
-            let folder_id = row.folder_id.clone();
-            out.push(LoadedSession {
-                meta: row.into_meta(account_id),
-                events,
-                event_count,
-                reached_start,
-                next_seq,
-                queue,
-                drafts,
-                config_options,
-                config_preferences,
-                mobile_review_state,
-                folder_id,
-                last_event_at_ms,
-            });
-        }
-        Ok(out)
-    }
-
     /// Read one cursor-addressed history page directly from Postgres.
     pub async fn history_page(
         &self,
@@ -3520,7 +3374,7 @@ impl PostgresStorage {
         let before_i64 = i64::try_from(before_seq).context("history cursor overflow")?;
         let limit = i64::try_from(page_size).context("history page size overflow")?;
         let rows: Vec<EventRow> = sql::query_as::<_, EventRow>(
-            "SELECT seq, payload, 0::bigint AS total_count FROM events \
+            "SELECT seq, payload FROM events \
              WHERE session_id = $1 AND seq < $2 ORDER BY seq DESC LIMIT $3",
         )
         .bind(session_id)
@@ -3614,7 +3468,7 @@ impl PostgresStorage {
             .and_then(|seq| seq.checked_add(1))
             .unwrap_or(before_i64);
         let rows: Vec<EventRow> = sql::query_as::<_, EventRow>(
-            "SELECT seq, payload, 0::bigint AS total_count FROM events \
+            "SELECT seq, payload FROM events \
              WHERE session_id = $1 AND seq >= $2 AND seq < $3 ORDER BY seq",
         )
         .bind(session_id)
@@ -3786,7 +3640,7 @@ impl PostgresStorage {
         .with_context(|| format!("SELECT question page turn end for {session_id}:{root_seq}"))?;
         let end = turn_end.and_then(|seq| seq.checked_add(1)).or(end);
         let rows = sql::query_as::<_, EventRow>(
-            "SELECT seq, payload, 0::bigint AS total_count FROM events \
+            "SELECT seq, payload FROM events \
              WHERE session_id = $1 AND seq >= $2 AND ($3::bigint IS NULL OR seq < $3) \
              ORDER BY seq",
         )
@@ -8665,13 +8519,19 @@ struct SessionRow {
     last_usage: Option<serde_json::Value>,
     owner_user_id: Option<String>,
     owner_username: Option<String>,
+    event_count: i64,
+    last_event_at_ms: Option<i64>,
+    context_marker: Option<String>,
+    turn_control_evidence: bool,
+    awaiting_provider_recovery: bool,
+    first_event_seq: Option<i64>,
+    last_event_seq: Option<i64>,
 }
 
 #[derive(sqlx::FromRow)]
 struct EventRow {
     seq: i64,
     payload: serde_json::Value,
-    total_count: i64,
 }
 
 /// Session and pool fixtures shared by the store's tests and the base crate's.

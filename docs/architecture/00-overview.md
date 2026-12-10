@@ -1,5 +1,8 @@
 # Matrix architecture overview
 
+> **Canonical contract:** See the [platform topology](../../specs/architecture/platform-topology.md) and [Living Specs](../../specs/README.md).
+> This overview is retained for architectural context.
+
 Matrix is a remote Agent IDE for directing coding agents across multiple
 machines. Phone and desktop clients connect to one Rust control plane; the
 control plane places each session on an enrolled Machine, and that Machine owns

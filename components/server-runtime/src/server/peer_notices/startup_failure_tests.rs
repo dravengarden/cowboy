@@ -393,6 +393,8 @@ async fn startup_failure_notice_waits_for_recipient_turn_and_survives_restart() 
 
     // A long later turn may evict the original echo. The cleanup uses cold
     // evidence rather than mistaking dispatch provenance for consumption.
+    // Simulate the runtime's first event admission after restart.
+    assert!(hub.ensure_resident("parent").await.unwrap());
     for index in 0..(cowboy::model::HOT_TAIL + cowboy::model::HOT_TAIL_TRIM_BATCH + 64) {
         hub.push(
             "parent",
