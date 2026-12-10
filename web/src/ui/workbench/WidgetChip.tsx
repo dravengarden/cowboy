@@ -27,6 +27,7 @@ export interface WidgetChipProps {
   scope?: KeyScopeKind | undefined;
   disabled?: boolean | undefined;
   busy?: boolean | undefined;
+  busyLabel?: string | undefined;
   title?: string | undefined;
   icon?: ReactNode;
   trailingIcon?: ReactNode;
@@ -49,6 +50,7 @@ export function WidgetChip({
   scope,
   disabled = false,
   busy = false,
+  busyLabel,
   icon,
   trailingIcon,
   onClick,
@@ -134,7 +136,13 @@ export function WidgetChip({
         },
       }}
     >
-      {busy ? <LoadingMark size="xs" decorative /> : icon}
+      {busy ? (
+        <Box component="span" aria-hidden aria-label={busyLabel} sx={{ display: "inline-flex" }}>
+          <LoadingMark size="xs" decorative />
+        </Box>
+      ) : (
+        icon
+      )}
       <Box component="span" sx={{ minWidth: 0, overflowWrap: "anywhere" }}>
         {children}
       </Box>

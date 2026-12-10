@@ -3,7 +3,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { isMac } from "../../platform";
 import { desktopImeOwnsKey, shortcutKey } from "../commands/imeShortcut";
 import { physicalCommandKey } from "../commands/keyIntent";
-import { isBareKey, isKeyOwnedElsewhere } from "../commands/desktopKeyOwnership";
+import { isBareKey, isEditableTarget, isKeyOwnedElsewhere } from "../commands/desktopKeyOwnership";
 import { isBareEscape } from "../../ui/primitives/KeyScope";
 import type { DesktopApprovalDockChoice } from "../DesktopApprovalDockView";
 import { approvalChoicePaths, ATTENTION_PATHS, localApprovalChoiceIndex } from "./approvalKeys";
@@ -20,6 +20,8 @@ export interface ApprovalCardControls {
   commandsActive: boolean;
   localLetters: boolean;
   canCompact: boolean;
+  formFields: boolean;
+  focusForm: () => void;
   onSendCourse?: ((text: string) => void) | undefined;
 }
 
@@ -40,6 +42,8 @@ export function useApprovalCardController(options: ApprovalCardControls) {
     full,
     hidden,
     canCompact,
+    formFields,
+    focusForm,
     localLetters,
     commandsActive,
     onSendCourse,
@@ -81,8 +85,16 @@ export function useApprovalCardController(options: ApprovalCardControls) {
       id: "approval.expand",
       title: disclosure.expanded ? "Collapse request" : "Show full request",
       path: ATTENTION_PATHS.expand,
-      available: !hidden && !disclosure.courseOpen,
+      available: !hidden && !busy && !disclosure.courseOpen,
       run: toggle,
+    });
+  if (formFields && commandsActive && !localLetters)
+    bindings.push({
+      id: "approval.form",
+      title: "Answer in the form",
+      path: ATTENTION_PATHS.form,
+      available: enabled,
+      run: focusForm,
     });
   const keysLive = useApprovalCommands(
     options.promptKey,
@@ -100,7 +112,7 @@ export function useApprovalCardController(options: ApprovalCardControls) {
     )
       return;
     const key = physicalCommandKey(event.nativeEvent).toUpperCase();
-    const index = localApprovalChoiceIndex(paths, key);
+    const index = localApprovalChoiceIndex(paths, key, formFields);
     const choice = choiceRows[index];
     if (!choice || choice.disabled) return;
     event.preventDefault();
@@ -119,9 +131,10 @@ export function useApprovalCardController(options: ApprovalCardControls) {
     onLocalKeyDown,
     focusProps: localLetters
       ? {
-          onFocus: () => setFocused(true),
+          onFocus: (event: FocusEvent<HTMLElement>) => setFocused(!isEditableTarget(event.target)),
           onBlur: (event: FocusEvent<HTMLElement>) => {
             if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false);
+            else setFocused(!isEditableTarget(event.relatedTarget));
           },
         }
       : {},

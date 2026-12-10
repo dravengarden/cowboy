@@ -55,6 +55,7 @@ if (
   suite !== "elicitation" &&
   suite !== "widgets" &&
   suite !== "widget-gallery" &&
+  suite !== "attention" &&
   suite !== "subagents" &&
   suite !== "background-tasks"
 ) {
@@ -119,6 +120,7 @@ await build({
         suite === "session-context" ||
         suite === "elicitation" ||
         suite === "widget-gallery" ||
+        suite === "attention" ||
         suite === "subagents" ||
         suite === "background-tasks"
         ? "development"
@@ -189,13 +191,16 @@ await build({
     suite === "elicitation" ||
     suite === "widgets" ||
     suite === "widget-gallery" ||
+    suite === "attention" ||
     suite === "subagents" ||
     suite === "background-tasks"
       ? { rolldownOptions: { output: { codeSplitting: false } } }
       : {}),
     lib: {
       entry: fixtureEntryUrl(
-        suite === "widget-gallery"
+        suite === "attention"
+          ? "../web/src/desktop/attention/attentionBrowserConformance.tsx"
+          : suite === "widget-gallery"
           ? "../web/src/widgetGalleryBrowserFixture.tsx"
           : suite === "session-context"
           ? "../web/src/sessionContextBrowserConformance.tsx"

@@ -15,7 +15,7 @@ import {
 import { requestStickToBottom, useSticky } from "./stickyStore";
 import { frostedPanel, frostedPill } from "./frostedGlass";
 import { haptic } from "./haptic";
-import { approvalProseSx } from "./approvalCardStyle";
+import { UI_FONT_FAMILY } from "./ui";
 import { ApprovalChoiceButtons } from "./ApprovalChoiceButtons";
 import { useAnswerKeyboardFocus } from "./answerKeyboardFocus";
 
@@ -195,7 +195,7 @@ export function PermissionOverlay({
               bgcolor: "action.hover",
               // A tool request names a command; a plain question is prose.
               ...(isQuestion
-                ? approvalProseSx
+                ? { fontFamily: UI_FONT_FAMILY.ui }
                 : { fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace" }),
               fontSize: isQuestion ? "0.875rem" : "0.8125rem",
               whiteSpace: "pre-wrap",

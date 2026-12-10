@@ -1,25 +1,28 @@
-import { cssTint, tokenVar } from "./ui/themes/variables";
 import { ScrollEdges } from "@cowboy/app-shell";
-import { useCallback, useEffect, useId, useState } from "react";
+import { type Ref, useCallback, useEffect, useState } from "react";
+import { Box, Button, Typography } from "@mui/material";
+import { EditNoteOutlined, OpenInNew, TimerOutlined } from "@mui/icons-material";
 import {
-  Box,
-  Button,
-  Checkbox,
-  FormControlLabel,
-  Radio,
-  Stack,
-  TextField,
-  Typography,
-} from "@mui/material";
-import OpenInNew from "@mui/icons-material/OpenInNew";
-import { approvalProseSx } from "./approvalCardStyle";
+  OptionList,
+  Text,
+  WidgetChip,
+  WidgetField,
+  UI_FONT_FAMILY,
+  UI_ICON,
+  UI_SPACE,
+  UI_TOUCH_TARGET,
+  UI_WEIGHT,
+  uiSize,
+  useUiTokens,
+  type WidgetOption,
+} from "./ui";
+import { handleOptionListKey } from "./desktop/commands/widgetFormKeys";
 import {
   autoResolutionSecondsLeft,
   type Elicitation,
   ELICITATION_ACCEPT,
   ELICITATION_DECLINE,
   elicitationAnswer,
-  type ElicitationChoice,
   elicitationComplete,
   type ElicitationField,
   formatCountdown,
@@ -50,23 +53,25 @@ export function useElicitationForm(
   choices: ElicitationChoiceButton[];
 } {
   const fields = elicitation?.mode === "form" ? elicitation.fields : [];
-  const [state, setState] = useState<{ requestId: string; values: ElicitationValues }>(
-    () => ({ requestId, values: initialElicitationValues(fields) }),
+  const [state, setState] = useState<{ requestId: string; values: ElicitationValues }>(() => ({
+    requestId,
+    values: initialElicitationValues(fields),
+  }));
+  const values = state.requestId === requestId ? state.values : initialElicitationValues(fields);
+  const setValue = useCallback(
+    (id: string, value: ElicitationValue): void => {
+      setState((previous) => ({
+        requestId,
+        values: {
+          ...(previous.requestId === requestId
+            ? previous.values
+            : initialElicitationValues(fields)),
+          [id]: value,
+        },
+      }));
+    },
+    [fields, requestId],
   );
-  const values = state.requestId === requestId
-    ? state.values
-    : initialElicitationValues(fields);
-  const setValue = useCallback((id: string, value: ElicitationValue): void => {
-    setState((previous) => ({
-      requestId,
-      values: {
-        ...(previous.requestId === requestId
-          ? previous.values
-          : initialElicitationValues(fields)),
-        [id]: value,
-      },
-    }));
-  }, [fields, requestId]);
   if (!elicitation) return { values, setValue, choices: [] };
   const complete = elicitationComplete(fields, values);
   const choices: ElicitationChoiceButton[] = [
@@ -78,9 +83,7 @@ export function useElicitationForm(
       run: () => {
         if (!complete) return;
         respond(
-          elicitation.mode === "url"
-            ? ELICITATION_ACCEPT
-            : elicitationAnswer(fields, values),
+          elicitation.mode === "url" ? ELICITATION_ACCEPT : elicitationAnswer(fields, values),
         );
       },
     },
@@ -105,13 +108,15 @@ export function permissionFallbackChoices(
   if (invalidElicitation) {
     const decline = options.find((o) => o.kind.toLowerCase().startsWith("reject"));
     const id = decline?.optionId ?? ELICITATION_DECLINE;
-    return [{
-      id,
-      label: decline?.name ?? "Decline",
-      reject: true,
-      disabled: false,
-      run: () => respond(id),
-    }];
+    return [
+      {
+        id,
+        label: decline?.name ?? "Decline",
+        reject: true,
+        disabled: false,
+        run: () => respond(id),
+      },
+    ];
   }
   return options.map((option) => ({
     id: option.optionId,
@@ -129,20 +134,31 @@ export function elicitationChoiceOf(optionId: string | null): string | null {
   return optionId.startsWith(`${ELICITATION_ACCEPT}:`) ? ELICITATION_ACCEPT : optionId;
 }
 
-function FieldHeading({ field }: { field: ElicitationField }): React.JSX.Element {
+function RequiredTitle({ field }: { field: ElicitationField }) {
+  const tokens = useUiTokens();
   return (
-    <Box sx={{ mb: 0.75 }}>
-      <Typography variant="body2" sx={{ fontWeight: 650 }}>
-        {field.title}
-        {field.required && (
-          <Box component="span" aria-hidden sx={{ color: "error.main", ml: 0.25 }}>*</Box>
-        )}
-      </Typography>
-      {field.description && (
-        <Typography variant="caption" sx={{ color: "text.secondary", display: "block" }}>
+    <>
+      {field.title}
+      {field.required ? (
+        <Box component="span" aria-hidden sx={{ color: tokens.tones.error.fg, ml: uiSize(2) }}>
+          *
+        </Box>
+      ) : null}
+    </>
+  );
+}
+
+function FieldHeading({ field }: { field: ElicitationField }) {
+  return (
+    <Box sx={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
+      <Text role="caption" weight={UI_WEIGHT.strong}>
+        <RequiredTitle field={field} />
+      </Text>
+      {field.description ? (
+        <Text role="caption" tone="muted">
           {field.description}
-        </Typography>
-      )}
+        </Text>
+      ) : null}
     </Box>
   );
 }
@@ -165,9 +181,13 @@ function firstSeen(key: string, now: number): number {
 }
 
 /** "Continues without your answer in 42s": the agent answers on its own. */
-function AutoResolutionCountdown(
-  { seenKey, autoResolutionMs }: { seenKey: string; autoResolutionMs: number },
-): React.JSX.Element {
+function AutoResolutionCountdown({
+  seenKey,
+  autoResolutionMs,
+}: {
+  seenKey: string;
+  autoResolutionMs: number;
+}): React.JSX.Element {
   const [now, setNow] = useState(() => Date.now());
   const since = firstSeen(seenKey, now);
   const left = autoResolutionSecondsLeft(autoResolutionMs, since, now);
@@ -178,241 +198,267 @@ function AutoResolutionCountdown(
     return (): void => globalThis.clearInterval(timer);
   }, [due]);
   return (
-    <Typography
-      variant="caption"
+    <Box
       role="timer"
       data-elicitation-countdown={left}
-      sx={{ color: left <= 10 ? "warning.main" : "text.secondary", display: "block" }}
+      sx={{ display: "flex", alignItems: "center", gap: uiSize(UI_SPACE.xs) }}
     >
-      {due
-        ? "Continuing without your answer…"
-        : `Continues without your answer in ${formatCountdown(left)}`}
-    </Typography>
-  );
-}
-
-/** An option's plain-text preview, collapsed until asked for. */
-function ChoicePreview({ preview }: { preview: string }): React.JSX.Element {
-  const [open, setOpen] = useState(false);
-  const id = useId();
-  return (
-    <Box sx={{ pl: 4, pb: 0.5 }} data-elicitation-preview={open ? "open" : "closed"}>
-      <Button
-        size="small"
-        aria-expanded={open}
-        aria-controls={id}
-        onClick={(): void => setOpen((value) => !value)}
-        sx={{ textTransform: "none", minWidth: 0, px: 0.5, py: 0, fontSize: "0.75rem" }}
+      <Text
+        role="caption"
+        tone={left <= 10 ? "warning" : "muted"}
+        sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(UI_SPACE.xs) }}
       >
-        {open ? "Hide preview" : "Show preview"}
-      </Button>
-      {open && (
-        <Box
-          id={id}
-          component="pre"
-          sx={{
-            m: 0,
-            mt: 0.25,
-            px: 1,
-            py: 0.75,
-            maxHeight: 220,
-            overflow: "auto",
-            borderRadius: 1,
-            border: 1,
-            borderColor: "divider",
-            bgcolor: "action.hover",
-            fontFamily: "monospace",
-            fontSize: "0.75rem",
-            lineHeight: 1.45,
-            whiteSpace: "pre",
-          }}
-        >
-          {preview}
-        <ScrollEdges /></Box>
-      )}
+        <TimerOutlined sx={{ fontSize: UI_ICON.xs }} />
+        {due
+          ? "Continuing without your answer…"
+          : `Continues without your answer in ${formatCountdown(left)}`}
+      </Text>
     </Box>
   );
 }
 
-// One line of choice title; the control box shares it so they align exactly.
-const CHOICE_LINE = "1.375rem";
+type FieldProps = {
+  field: ElicitationField;
+  value: ElicitationValue | undefined;
+  disabled: boolean;
+  desktop: boolean;
+  focusDefault?: boolean | undefined;
+  onChange: (value: ElicitationValue) => void;
+};
 
-/** A selectable row: the whole tile is the hit target, the selected one is
- *  tinted, and the radio/checkbox sits on the title's first line. */
-function ChoiceTile(
-  { title, description, selected, disabled, control }: {
-    title: string;
-    description: string | null;
-    selected: boolean;
-    disabled: boolean;
-    control: React.JSX.Element;
-  },
-): React.JSX.Element {
+function TextAnswer({
+  field,
+  value,
+  disabled,
+  desktop,
+  focusDefault,
+  onChange,
+  note = false,
+}: FieldProps & { note?: boolean }) {
   return (
-    <FormControlLabel
+    <WidgetField
+      density={desktop ? "compact" : "touch"}
+      ariaLabel={field.title}
       disabled={disabled}
-      data-elicitation-choice
-      data-selected={selected ? "true" : undefined}
-      control={control}
-      label={
-        <Box sx={{ minWidth: 0 }}>
-          <Typography
-            variant="body2"
-            sx={{ lineHeight: CHOICE_LINE, fontWeight: selected ? 600 : 400 }}
-          >
-            {title}
-          </Typography>
-          {description && (
-            <Typography
-              variant="caption"
-              sx={{ color: "text.secondary", display: "block", lineHeight: 1.4 }}
-            >
-              {description}
-            </Typography>
-          )}
-        </Box>
+      value={typeof value === "string" ? value : ""}
+      onChange={(event) => onChange(event.target.value)}
+      type={
+        field.secret
+          ? "password"
+          : field.kind === "number" || field.kind === "integer"
+            ? "number"
+            : "text"
       }
-      sx={(t) => ({
-        display: "flex",
-        alignItems: "flex-start",
-        gap: 1,
-        m: 0,
-        px: 1.25,
-        py: 1,
-        borderRadius: 1.5,
-        border: 1,
-        borderColor: selected ? cssTint(tokenVar("accent.solid"), 0.55) : "divider",
-        bgcolor: selected
-          ? cssTint(tokenVar("accent.solid"), t.palette.mode === "dark" ? 0.18 : 0.08)
-          : cssTint(tokenVar("surface.panel"), 0.6),
-        transition: "background-color 120ms ease, border-color 120ms ease",
-        "@media (hover: hover)": {
-          "&:hover": disabled ? {} : { borderColor: cssTint(tokenVar("accent.solid"), 0.4) },
-        },
-        "& .MuiFormControlLabel-label": { flex: 1, minWidth: 0 },
-        "& .MuiRadio-root, & .MuiCheckbox-root": {
-          p: 0,
-          height: CHOICE_LINE,
-          "& .MuiSvgIcon-root": { fontSize: "1.25rem" },
-        },
-      })}
+      multiline={field.kind === "text" && !field.secret}
+      minRows={1}
+      maxRows={note ? 4 : 6}
+      placeholder={note ? [field.title, field.description].filter(Boolean).join(" — ") : undefined}
+      inputProps={{
+        ...(desktop ? { "data-desktop-vim": "off" } : {}),
+        ...(focusDefault ? { "data-desktop-focus-default": "" } : {}),
+      }}
     />
   );
 }
 
-/** One option, and its preview outside the label so opening the preview
- *  never picks the option. */
-function ChoiceRow(
-  { choice, children }: { choice: ElicitationChoice; children: React.ReactNode },
-): React.JSX.Element {
-  if (!choice.preview) return <>{children}</>;
+function NoteRow(props: FieldProps) {
+  const tokens = useUiTokens();
+  const { desktop } = props;
   return (
-    <Box>
-      {children}
-      <ChoicePreview preview={choice.preview} />
+    <Box
+      data-widget-note-row=""
+      sx={{
+        display: "grid",
+        gridTemplateColumns: `${desktop ? UI_ICON.sm : "18px"} minmax(0, 1fr)`,
+        alignItems: "start",
+        gap: desktop ? uiSize(UI_SPACE.sm) : "10px",
+        px: desktop ? uiSize(6) : "12px",
+        py: desktop ? uiSize(2) : "4px",
+        border: "1px solid transparent",
+      }}
+    >
+      <EditNoteOutlined
+        aria-hidden
+        sx={{ fontSize: desktop ? UI_ICON.sm : "18px", mt: uiSize(6), color: tokens.text.muted }}
+      />
+      <TextAnswer {...props} note />
     </Box>
   );
 }
 
-function FieldInput({
+function ChoiceAnswer({
   field,
   value,
   disabled,
+  desktop,
+  focusDefault,
   onChange,
-}: {
-  field: ElicitationField;
-  value: ElicitationValue | undefined;
-  disabled: boolean;
-  onChange: (value: ElicitationValue) => void;
-}): React.JSX.Element {
-  switch (field.kind) {
-    case "single":
-      return (
-        <Stack role="radiogroup" aria-label={field.title} spacing={0.75}>
-          {field.choices.map((choice) => (
-            <ChoiceRow key={choice.value} choice={choice}>
-              <ChoiceTile
-                title={choice.title}
-                description={choice.description}
-                selected={value === choice.value}
-                disabled={disabled}
-                control={
-                  <Radio
-                    checked={value === choice.value}
-                    onChange={() => onChange(choice.value)}
-                  />
-                }
-              />
-            </ChoiceRow>
-          ))}
-        </Stack>
-      );
-    case "multi": {
-      const picked = Array.isArray(value) ? value : [];
-      return (
-        <Stack role="group" aria-label={field.title} spacing={0.75}>
-          {field.choices.map((choice) => (
-            <ChoiceRow key={choice.value} choice={choice}>
-              <ChoiceTile
-                title={choice.title}
-                description={choice.description}
-                selected={picked.includes(choice.value)}
-                disabled={disabled}
-                control={
-                  <Checkbox
-                    checked={picked.includes(choice.value)}
-                    onChange={(event) =>
-                      onChange(
-                        event.target.checked
-                          ? [...picked, choice.value]
-                          : picked.filter((item) => item !== choice.value),
-                      )}
-                  />
-                }
-              />
-            </ChoiceRow>
-          ))}
-        </Stack>
-      );
-    }
-    case "boolean":
-      return (
-        <FormControlLabel
-          disabled={disabled}
-          control={
-            <Checkbox
-              size="small"
-              checked={value === true}
-              onChange={(event) => onChange(event.target.checked)}
-            />
-          }
-          label={<Typography variant="body2">Yes</Typography>}
-        />
-      );
-    default:
-      return (
-        <TextField
-          fullWidth
-          size="small"
-          disabled={disabled}
-          value={typeof value === "string" ? value : ""}
-          onChange={(event) => onChange(event.target.value)}
-          type={field.secret
-            ? "password"
-            : field.kind === "number" || field.kind === "integer"
-            ? "number"
-            : "text"}
-          multiline={field.kind === "text" && !field.secret}
-          maxRows={6}
-          autoComplete="off"
-          slotProps={{ htmlInput: { "aria-label": field.title } }}
-        />
-      );
-  }
+  after,
+}: FieldProps & { after?: React.ReactNode }) {
+  const options: WidgetOption[] =
+    field.kind === "boolean"
+      ? [
+          {
+            value: "yes",
+            title: <RequiredTitle field={field} />,
+            description: field.description,
+            data: { "data-elicitation-choice": "" },
+          },
+        ]
+      : field.choices.map((choice) => ({
+          value: choice.value,
+          title: choice.title,
+          description: choice.description,
+          preview: choice.preview,
+          data: { "data-elicitation-choice": "" },
+        }));
+  const picked =
+    field.kind === "boolean"
+      ? value === true
+        ? ["yes"]
+        : []
+      : Array.isArray(value)
+        ? value
+        : typeof value === "string"
+          ? [value]
+          : [];
+  const toggle = (id: string) => {
+    if (disabled) return;
+    if (field.kind === "boolean") onChange(value !== true);
+    else if (field.kind === "multi")
+      onChange(picked.includes(id) ? picked.filter((item) => item !== id) : [...picked, id]);
+    else onChange(id);
+  };
+  const selectionTarget = options.find((option) => picked.includes(option.value)) ?? options[0];
+  return (
+    <OptionList
+      ariaLabel={field.title}
+      options={options}
+      selected={picked}
+      multiple={field.kind !== "single"}
+      disabled={disabled}
+      density={desktop ? "compact" : "touch"}
+      focusDefault={focusDefault ? selectionTarget?.value : undefined}
+      after={after}
+      onToggle={toggle}
+      onKeyDown={(event) => {
+        if (
+          handleOptionListKey(event.nativeEvent, event.currentTarget, {
+            onPick: (index) => {
+              const option = options[index];
+              if (option) toggle(option.value);
+            },
+          })
+        ) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      }}
+    />
+  );
 }
 
-/** The body of an elicitation: the agent's message and either the form
- *  fields or the link to open. The surface draws the choice buttons. */
+function isChoice(field: ElicitationField): boolean {
+  return field.kind === "single" || field.kind === "multi" || field.kind === "boolean";
+}
+
+function fieldAnswered(field: ElicitationField, values: ElicitationValues): boolean {
+  // Reuse the encoding's validity test even for optional fields. An empty
+  // optional answer is submit-valid, but still has no chosen value.
+  return elicitationComplete([{ ...field, required: true }], values);
+}
+
+function FormFields({
+  fields,
+  values,
+  setValue,
+  disabled,
+  desktop,
+}: {
+  fields: readonly ElicitationField[];
+  values: ElicitationValues;
+  setValue: (id: string, value: ElicitationValue) => void;
+  disabled: boolean;
+  desktop: boolean;
+}) {
+  const questionIds = new Set(fields.filter(isChoice).map((field) => field.id));
+  const isNote = (field: ElicitationField) =>
+    field.noteFor !== null && field.noteFor !== field.id && questionIds.has(field.noteFor);
+  const shown = fields.filter((field) => !isNote(field));
+  const target = shown.find((field) => !fieldAnswered(field, values)) ?? shown[0];
+  const propsFor = (field: ElicitationField): FieldProps => ({
+    field,
+    value: Object.hasOwn(values, field.id) ? values[field.id] : undefined,
+    disabled,
+    desktop,
+    focusDefault: desktop && !disabled && target?.id === field.id,
+    onChange: (value) => setValue(field.id, value),
+  });
+  return (
+    <>
+      {shown.map((field) => (
+        <Box
+          key={field.id}
+          data-widget-question-answered={String(fieldAnswered(field, values))}
+          sx={{ display: "flex", flexDirection: "column", gap: uiSize(UI_SPACE.xs), minWidth: 0 }}
+        >
+          {field.kind !== "boolean" ? <FieldHeading field={field} /> : null}
+          {isChoice(field) ? (
+            <ChoiceAnswer
+              {...propsFor(field)}
+              after={fields
+                .filter((note) => isNote(note) && note.noteFor === field.id)
+                .map((note) => <NoteRow key={note.id} {...propsFor(note)} />)}
+            />
+          ) : (
+            <TextAnswer {...propsFor(field)} />
+          )}
+        </Box>
+      ))}
+    </>
+  );
+}
+
+function UrlAnswer({ url, desktop }: { url: string; desktop: boolean }) {
+  const link = { href: url, target: "_blank", rel: "noopener noreferrer" };
+  return (
+    <Box
+      sx={{
+        display: "flex",
+        flexDirection: "column",
+        alignItems: "flex-start",
+        gap: uiSize(UI_SPACE.xs),
+      }}
+    >
+      {desktop ? (
+        <WidgetChip {...link} trailingIcon={<OpenInNew />}>
+          {new URL(url).host}
+        </WidgetChip>
+      ) : (
+        <Button
+          {...link}
+          size="small"
+          variant="outlined"
+          endIcon={<OpenInNew sx={{ fontSize: UI_ICON.xs }} />}
+          sx={{
+            textTransform: "none",
+            maxWidth: "100%",
+            minHeight: UI_TOUCH_TARGET.frequent,
+            overflowWrap: "anywhere",
+          }}
+        >
+          {new URL(url).host}
+        </Button>
+      )}
+      <Text role="caption" tone="muted">
+        Open the link, finish there, then choose Done.
+      </Text>
+    </Box>
+  );
+}
+
+/** The same form and encoding on both surfaces; only density and Desktop
+ * cursor grammar differ. The surrounding request owns the actual answer. */
 export function ElicitationFields({
   elicitation,
   values,
@@ -420,88 +466,80 @@ export function ElicitationFields({
   disabled,
   seenKey,
   shrinkable = false,
+  desktop = false,
+  formRef,
 }: {
   elicitation: Elicitation;
   values: ElicitationValues;
   setValue: (id: string, value: ElicitationValue) => void;
   disabled: boolean;
-  /** Identifies this request across remounts (session, seq and request id);
-   *  the auto-resolution countdown starts when a key is first drawn. */
-  seenKey?: string;
-  /** Inside a bounded card: scroll within whatever height is left, never
-   *  more than half of the visible area (the viewport less the software
-   *  keyboard, which `--kb-inset` publishes). */
-  shrinkable?: boolean;
-}): React.JSX.Element {
+  seenKey?: string | undefined;
+  shrinkable?: boolean | undefined;
+  desktop?: boolean | undefined;
+  formRef?: Ref<HTMLDivElement> | undefined;
+}) {
+  const prose = {
+    whiteSpace: "pre-wrap",
+    overflowWrap: "anywhere",
+    maxWidth: uiSize(760),
+  } as const;
   return (
-    <Stack
-      spacing={1.25}
+    <Box
+      ref={formRef}
       data-elicitation={elicitation.mode}
       sx={{
-        maxHeight: shrinkable
-          ? "min(420px, max(120px, calc((100dvh - var(--kb-inset, 0px)) / 2)))"
-          : "min(50vh, 420px)",
-        overflow: "auto",
-        pr: 0.5,
-        // The card owns the whole stack while its keyboard is up: use all of it.
-        ...(shrinkable && {
-          flex: "1 1 auto",
-          minHeight: 0,
-          "[data-answer-keyboard='true'] &": { maxHeight: "none" },
-        }),
+        display: "flex",
+        flexDirection: "column",
+        minWidth: 0,
+        gap: uiSize(UI_SPACE.sm),
+        fontFamily: UI_FONT_FAMILY.ui,
+        ...(desktop
+          ? { flexShrink: 0 }
+          : {
+              maxHeight: shrinkable
+                ? "min(420px, max(120px, calc((100dvh - var(--kb-inset, 0px)) / 2)))"
+                : "min(50vh, 420px)",
+              overflow: "auto",
+              pr: uiSize(UI_SPACE.xs),
+              ...(shrinkable
+                ? {
+                    flex: "1 1 auto",
+                    minHeight: 0,
+                    "[data-answer-keyboard='true'] &": { maxHeight: "none" },
+                  }
+                : {}),
+            }),
       }}
     >
-      <Typography
-        variant="body2"
-        sx={{ ...approvalProseSx, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}
-      >
-        {elicitation.message}
-      </Typography>
-      {elicitation.mode === "form" && elicitation.autoResolutionMs !== null &&
-        seenKey !== undefined && (
+      {desktop ? (
+        <Text role="body" as="div" sx={prose}>
+          {elicitation.message}
+        </Text>
+      ) : (
+        <Typography variant="body2" sx={{ ...prose, fontFamily: UI_FONT_FAMILY.ui }}>
+          {elicitation.message}
+        </Typography>
+      )}
+      {elicitation.mode === "form" &&
+      elicitation.autoResolutionMs !== null &&
+      seenKey !== undefined ? (
         <AutoResolutionCountdown
           seenKey={seenKey}
           autoResolutionMs={elicitation.autoResolutionMs}
         />
+      ) : null}
+      {elicitation.mode === "url" ? (
+        <UrlAnswer url={elicitation.url} desktop={desktop} />
+      ) : (
+        <FormFields
+          fields={elicitation.fields}
+          values={values}
+          setValue={setValue}
+          disabled={disabled}
+          desktop={desktop}
+        />
       )}
-      {elicitation.mode === "url"
-        ? (
-          <Box>
-            <Button
-              size="small"
-              variant="outlined"
-              endIcon={<OpenInNew fontSize="small" />}
-              href={elicitation.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              sx={{ textTransform: "none", maxWidth: "100%" }}
-            >
-              <Box
-                component="span"
-                sx={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
-              >
-                {new URL(elicitation.url).host}
-              </Box>
-            </Button>
-            <Typography
-              variant="caption"
-              sx={{ color: "text.secondary", display: "block", mt: 0.5 }}
-            >
-              Open the link, finish there, then choose Done.
-            </Typography>
-          </Box>
-        )
-        : elicitation.fields.map((field) => (
-          <Box key={field.id}>
-            <FieldHeading field={field} />
-            <FieldInput
-              field={field}
-              value={values[field.id]}
-              disabled={disabled}
-              onChange={(value) => setValue(field.id, value)}
-            />
-          </Box>
-        ))}
-    <ScrollEdges /></Stack>
+      {!desktop ? <ScrollEdges /> : null}
+    </Box>
   );
 }

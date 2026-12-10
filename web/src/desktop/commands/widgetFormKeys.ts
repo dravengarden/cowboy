@@ -24,7 +24,7 @@ export interface WidgetFormKeyOptions {
   onSubmit?: Submit | undefined;
 }
 export interface OptionListKeyOptions {
-  onPick: (value: string) => void;
+  onPick: (index: number) => void;
   onSubmit?: Submit | undefined;
 }
 
@@ -77,10 +77,10 @@ export function handleOptionListKey(
   const options = [...list.querySelectorAll<HTMLInputElement>(OPTION_INPUT)];
   const option = /^[1-9]$/.test(key) ? options[Number(key) - 1] : key === "Enter" ? target : null;
   if (!option || option.matches(":disabled, [aria-disabled='true']")) return false;
-  const value = option.getAttribute("data-widget-option-input");
-  if (value === null) return false;
+  const index = options.indexOf(option as HTMLInputElement);
+  if (index < 0) return false;
   focusModalStop(option);
-  onPick(value);
+  onPick(index);
   return consume(event);
 }
 

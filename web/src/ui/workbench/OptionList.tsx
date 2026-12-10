@@ -197,6 +197,11 @@ export function OptionRow({
   const touch = density === "touch";
   const markSize = touch ? TOUCH_MARK_SIZE : UI_ICON.sm;
   const Control = multiple ? Checkbox : Radio;
+  const inputData = {
+    tabIndex: 0,
+    "data-widget-option-input": "",
+    ...(focusDefault ? { "data-desktop-focus-default": "" } : {}),
+  };
   return (
     <Box sx={{ minWidth: 0 }}>
       <FormControlLabel
@@ -211,12 +216,7 @@ export function OptionRow({
             onChange={onToggle}
             icon={multiple ? <CheckBoxOutlineBlankRounded /> : <RadioButtonUncheckedRounded />}
             checkedIcon={multiple ? <CheckBoxRounded /> : <RadioButtonCheckedRounded />}
-            slotProps={{
-              input: {
-                ...{ "data-widget-option-input": option.value },
-                ...(focusDefault ? { "data-desktop-focus-default": "" } : {}),
-              },
-            }}
+            slotProps={{ input: inputData }}
           />
         }
         label={

@@ -17,6 +17,7 @@ import {
   OpensChevron,
   Text,
   UI_CHIP_LABEL,
+  UI_ICON,
   UI_FONT_FAMILY,
   UI_RADIUS,
   UI_TYPE,
@@ -25,7 +26,9 @@ import {
   useUiTokens,
 } from "../../ui";
 import { useDesktopAttention } from "./attentionContext";
-import { ApprovalRiskGlyph } from "./ApprovalRiskGlyph";
+import { RequestKindGlyph } from "./RequestKindGlyph";
+import { isBareEscape } from "../../ui/primitives/KeyScope";
+import { regionClaimsKey } from "../commands/desktopKeyOwnership";
 import { AttentionProviderMark, DesktopAttentionRequestCard } from "./DesktopAttentionRequestCard";
 import { useAttentionBannerCommands, useBannerFold } from "./useAttentionBannerCommands";
 import { useAttentionLayerLive } from "./useAttentionLayerLive";
@@ -162,6 +165,23 @@ export function DesktopAttentionBannerView({
   ) : null;
 }
 
+/** An unhandled Normal Escape bubbles out of the form's own-key region. */
+function handlePeekEscape(
+  event: React.KeyboardEvent<HTMLElement>,
+  controller: DesktopAttentionController,
+): void {
+  if (
+    !controller.partition.peek ||
+    !isBareEscape(event.nativeEvent) ||
+    event.defaultPrevented ||
+    regionClaimsKey(event.target, "Esc")
+  )
+    return;
+  event.preventDefault();
+  event.stopPropagation();
+  controller.closePeek();
+}
+
 function AttentionBannerLine({
   controller,
   request,
@@ -179,7 +199,7 @@ function AttentionBannerLine({
   const target = partition.target?.key === request.key;
   const position = partition.banner.indexOf(request) + 1;
   const total = partition.banner.length;
-  const glyph = { fontSize: uiSize(14) };
+  const glyph = { fontSize: UI_ICON.sm };
   return (
     <KeyLayerGate live={layerLive}>
       <KeyClaim keys={["Esc"]} active={partition.peek && layerLive}>
@@ -191,6 +211,7 @@ function AttentionBannerLine({
             data-desktop-attention-banner={partition.peek ? "peek" : "line"}
             data-desktop-attention-request={request.key}
             data-desktop-attention-fold={fold}
+            onKeyDown={(event) => handlePeekEscape(event, controller)}
             sx={{
               bgcolor: tokens.surface.elevated,
               border: `1px solid ${tokens.border.strong}`,
@@ -217,7 +238,7 @@ function AttentionBannerLine({
                 alignItems: "center",
               }}
             >
-              <ApprovalRiskGlyph risk={request.risk} />
+              <RequestKindGlyph kind={request.kind} risk={request.risk} />
               {fold < 3 ? <AttentionProviderMark request={request} /> : null}
               <Text
                 role="caption"

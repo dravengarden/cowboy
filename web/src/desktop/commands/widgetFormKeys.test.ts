@@ -155,16 +155,16 @@ function fixture() {
 
 test("digits act only inside their list, use physical codes and focus the picked input", () => {
   const { list, first, second, submit } = fixture();
-  const picks: string[] = [];
-  const handler = { onPick: (value: string) => picks.push(value) };
+  const picks: number[] = [];
+  const handler = { onPick: (index: number) => picks.push(index) };
   const digit = stroke(first, "Digit2");
   assertEquals(handleOptionListKey(digit.event, asElement(list), handler), true);
   assertEquals(digit.consumed(), true);
-  assertEquals(picks, ["two"]);
+  assertEquals(picks, [1]);
   assertEquals(second.focused, 1);
   const enter = stroke(second, "Enter");
   assertEquals(handleOptionListKey(enter.event, asElement(list), handler), true);
-  assertEquals(picks, ["two", "two"]);
+  assertEquals(picks, [1, 1]);
   for (const event of [
     stroke(submit, "Digit1"),
     stroke(first, "Digit9"),
