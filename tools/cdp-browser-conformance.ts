@@ -50,7 +50,7 @@ const ENTRIES: Readonly<Record<string, [string, number]>> = {
   elicitation: ["runElicitationBrowserConformance", 6],
   widgets: ["runWidgetsBrowserConformance", 17],
   subagents: ["runSubagentsBrowserConformance", 7],
-  "background-line": ["runBackgroundLineBrowserConformance", 5],
+  "background-line": ["runBackgroundLineBrowserConformance", 6],
   "background-tasks": ["runBackgroundTasksBrowserConformance", 12],
 };
 const selected = ENTRIES[suite];

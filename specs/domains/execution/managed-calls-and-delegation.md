@@ -47,13 +47,19 @@ Maintain one durable transcript anchor per task identity. Reconnect
 reconciles anchored observations against current worker incarnation and
 watermark; terminal updates outside the recent tail must still repair
 the original row. Passive command output reads do not consume completion
-notices.
+notices. A native task is never classified as an undeliverable Matrix result.
+Only an explicit terminal non-delivery notice reason (parent_unavailable or
+turn_not_completed) that will not be retried on wake is undeliverable;
+owner unavailability alone and queued notices remain unknown.
 
 Source: `components/server-runtime/src/server/background_tasks.rs`,
-`components/server-runtime/src/server/background_commands.rs`.
+`components/server-runtime/src/server/background_commands.rs`,
+`components/server-runtime/src/server/session_tasks/projection.rs`.
 
 - Verified-by: `test:components/server-runtime/src/server/background_tasks_tests.rs::sqlite_background_tasks_reconciliation_contract`
 - Verified-by: `test:components/server-runtime/src/server/background_commands/passive_read_tests.rs::sqlite_task_output_keeps_command_completion_notices`
+- Verified-by: `test:components/server-runtime/src/server/session_tasks/projection.rs::delivery_projection_requires_affirmative_evidence`
+- Verified-by: `test:components/server-runtime/src/server/session_tasks/projection.rs::hibernated_owner_only_pins_explicitly_lost_matrix_notice`
 
 ### req-e1000g: Child lifecycle is independent of parent presentation
 

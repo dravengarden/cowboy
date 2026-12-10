@@ -1,4 +1,3 @@
-import { BackgroundLine } from "./BackgroundTasksBar";
 import { mergeCowboySkillCommands } from "./integration/cowboySkillExpansion";
 import { useComposerStoreSlices } from "./composer/useComposerStoreSlices";
 import { Box } from "@mui/material";
@@ -510,7 +509,6 @@ export function ComposerWorkspace({
         resumeMobileKeyboardSurface={resumeMobileKeyboardSurface}
         editorRef={editorRef}
       />
-      {!desktop && <BackgroundLine sessionId={sessionId} desktop={false} />}
       <ComposerDesktopWorkbench
         sessionId={sessionId}
         desktop={desktop}

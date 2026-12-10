@@ -25,14 +25,13 @@ import { openBackgroundTask } from "./backgroundTaskInspectorState";
 import { dispatchLocateTask, focusTaskApprovalSurface } from "./tasks/taskEvents";
 import { requestPickSession } from "./sessionPickRequest";
 import { openDelegatedTask } from "./delegation/useDelegatedInputs";
-import { useBackgroundTasks } from "./useBackgroundTasks";
 import { useBoundStopConfirm } from "./tasks/useBoundStopConfirm";
 import { SubagentStopConfirm } from "./SubagentCard";
 import { openBackgroundLineAgents } from "./backgroundWorkNavigation";
 import { Keycap } from "./ui/primitives/Keycap";
 import { tokenVar } from "./ui/themes/variables";
 import { uiFocusItemSx } from "./ui/primitives/focusStyles";
-import { uiSize, UI_TOUCH_TARGET, UI_TYPE } from "./ui/tokens/designTokens";
+import { uiSize, UI_MOTION, UI_TOUCH_TARGET, UI_TYPE } from "./ui/tokens/designTokens";
 
 const GAP = 4;
 const keySx = {
@@ -177,9 +176,14 @@ function chipSx(desktop: boolean, attention: boolean) {
     borderRadius: "4px",
     font: "inherit",
     textAlign: "left",
-    bgcolor: attention ? tokenVar("status.warning.bg") : "transparent",
+    // Keep the semantic tint on a separate paint layer from ButtonBase's
+    // coarse-pointer hover/focus background overrides.
+    bgcolor: "transparent",
+    backgroundImage: attention
+      ? `linear-gradient(${tokenVar("status.warning.bg")}, ${tokenVar("status.warning.bg")})`
+      : undefined,
     "&:focus": {
-      bgcolor: "action.focus",
+      bgcolor: attention ? "transparent" : "action.focus",
       ...uiFocusItemSx(true),
     },
   } as const;
@@ -503,15 +507,33 @@ export function BackgroundTasksBarView({
   );
 }
 
-export function BackgroundLine({ sessionId, desktop }: { sessionId: string; desktop: boolean }) {
-  const background = useBackgroundTasks(sessionId);
+/** A stable, left-aligned tail slot inside the column-reverse transcript.
+ * Commit intrinsic chip height in one layout, then fade new content rather
+ * than relaying out the scrolling transcript on every animation frame.
+ * The reverse-flow bottom (scrollTop=0) remains the follow anchor. */
+export function TranscriptBackgroundLine({ sessionId, desktop, tasks, now }: BarProps) {
   return (
-    <BackgroundTasksBarView
-      sessionId={sessionId}
-      desktop={desktop}
-      tasks={background.tasks}
-      onSelectSession={desktop ? openDelegatedTask : requestPickSession}
-    />
+    <Box
+      data-transcript-background-slot
+      sx={{
+        width: "100%",
+        display: "flow-root",
+        flex: "0 0 auto",
+        "@keyframes backgroundLineEnter": { from: { opacity: 0 }, to: { opacity: 1 } },
+        "& > [data-background-line]": {
+          animation: `backgroundLineEnter ${UI_MOTION.fast}`,
+          "@media (prefers-reduced-motion: reduce)": { animation: "none" },
+        },
+      }}
+    >
+      <BackgroundTasksBarView
+        sessionId={sessionId}
+        desktop={desktop}
+        tasks={tasks}
+        {...(now === undefined ? {} : { now })}
+        onSelectSession={desktop ? openDelegatedTask : requestPickSession}
+      />
+    </Box>
   );
 }
 
