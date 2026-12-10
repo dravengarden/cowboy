@@ -236,8 +236,9 @@ summary. A Provider upgrade (or the daily audit reporting drift) runs:
 
 1. **Inventory:** read the new runtime's native model catalogue and ACP config
    options; regenerate the affected `models/models.json` entries and diff them.
-2. **Evidence:** collect only for current models (the curated set below plus
-   newly offered candidates). Benchmarks need at least two independent
+2. **Evidence:** collect only for the current generation of each family (the
+   curated set below plus newly offered successors); never benchmark, pilot or
+   score a superseded generation. Benchmarks need at least two independent
    lineages (existing `methodology.toml`). Community and user reports
    (forums, issue trackers, practitioner write-ups) are a separate qualitative
    axis: a claim becomes a model-fact `behaviour` only when at least three
@@ -259,8 +260,11 @@ ledger show use above a small threshold in the last 30 days; the user pinned
 it (`keep` list in the delegation Skill Config).
 
 Prune candidates also include, regardless of the rules above: models absent
-from the native catalogue or announced as retired; a generation superseded by
-a successor that has left its provisional window; effort steps no routing row
+from the native catalogue or announced as retired; every generation older
+than the newest one Matrix runs in that family (for example anything before
+Opus 5.5 or GPT-6.2 Sol), removed in the same upgrade that verifies the
+successor runs, without waiting for its provisional window (which only delays
+tier ranking); effort steps no routing row
 uses; and cross-vendor models resold inside another vendor's subscription with
 lower quota than the vendor's own Provider (for example Claude or GPT models in
 the Antigravity/Gemini Ultra subscription while `claude-code`/`codex` exist).
@@ -310,7 +314,10 @@ removed preset or model.
    the existing blind adjudication. Until then the current rows stay.
 5. **Curated set:** the first pass runs with N+1 and prunes only after user
    approval; expected first candidates are Antigravity `claude-opus-high` and
-   `claude-sonnet-high`, and unused effort steps.
+   `claude-sonnet-high`, Codex `luna-6-max` (GPT-6 generation; its current
+   use as a cheap fallback must move to a current-generation preset first),
+   unused effort steps, and superseded-generation targets and observations in
+   `models/`.
 6. **Outside Matrix:** Columbus `CLAUDE.md` review policy and Hawk global
    guidance adopt the three classes, and Columbus gains a `.matrix/risk.toml`.
 
@@ -389,8 +396,10 @@ avoid facts, confidence, evidence age) for agents.
 
 ### ADDED req-pr8nsq: Providers expose only a curated preset set
 
-Presets that are not the default, not referenced by routing or escalation, not
-used in the last 30 days and not pinned by the user, plus retired, superseded,
+Each upgrade keeps only the newest generation per model family and removes
+older generations as soon as the successor is verified; presets that are not
+the default, not referenced by routing or escalation, not used in the last 30
+days and not pinned by the user, plus retired, superseded,
 unused-effort and lower-quota cross-vendor presets, are proposed for removal
 with evidence and removed only in a user-approved signed release; no running
 session breaks, Catalog history is kept, and a check rejects any remaining
