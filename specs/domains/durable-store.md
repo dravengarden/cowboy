@@ -71,6 +71,7 @@ Existing rows survive, and the new constraints are enforced afterwards.
 - Verified-by: `test:src/migration_policy.rs::sqlite_generic_provider_actions_migration_preserves_rows_and_accepts_plugin_ids`
 - Verified-by: `test:src/migration_policy.rs::sqlite_passkey_frequency_migration_tightens_retired_values`
 - Verified-by: `test:src/migration_policy.rs::sqlite_session_auth_method_migration_preserves_legacy_sessions`
+- Verified-by: `test:src/migration_policy.rs::sqlite_pinned_doc_plugin_resource_migration_preserves_rows_and_enforces_constraint`
 
 ### req-6d2w4e: Backend parity through shared contracts
 
