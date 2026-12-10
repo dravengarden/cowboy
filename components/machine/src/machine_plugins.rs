@@ -593,7 +593,7 @@ impl MachinePluginStore {
                 }
             }
             store.operations.installations.enable(&existing)?;
-            store.operations.install_attempts.finish_abandoned_staging()
+            store.settle_abandoned_installations()
         })
         .await
         .context("installation tracking setup task failed")?

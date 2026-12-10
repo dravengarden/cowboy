@@ -234,8 +234,9 @@ pub enum InstallOutcome {
 impl InstallOutcome {
     /// Staging is content-addressed preparation only. Reaching activation
     /// first requires durably advancing the receipt to `Activating`, so a
-    /// completed failure that still names `Staging` proves the active
-    /// installation was never touched. A fresh install still needs new
+    /// completed failure naming `Staging` proves the active installation was
+    /// never touched (including recovery of an abandoned Activating attempt
+    /// whose durable installation transition never began). A fresh install still needs new
     /// Service authority and an exact target CAS.
     pub const fn retryable_staging_failure(&self) -> bool {
         matches!(

@@ -127,6 +127,53 @@ different Service default. Usual account, generation and executor admission
 still applies to the selected placement. Internally reserved creation requests
 (such as native forks and continuations) retain their preselected placement.
 
+A Provider's preference list may also name two placement tokens:
+`@execution`, the request's execution (project) Machine, which means native
+placement on whichever Machine owns the project, and `@parent`, the
+authenticated parent session's runtime Machine (skipped when there is none).
+When a Provider's list contains either token, that list alone defines the
+leading order: the parent is no longer implicitly first, and each token is
+resolved in place. The caller's later fallbacks are unchanged (the execution
+Machine and other registered Machines for managed calls, the target, Service
+default and enrolled Machines for delegation, and the sole allowed runtime or
+Service default for session creation). A list without tokens keeps the
+established parent-first order. For example,
+`MATRIX_PROVIDER_PREFERRED_RUNTIME_MACHINES=codex=@execution,codex=ovh,antigravity=@execution,antigravity=ovh`
+keeps a Claude parent on OVH from pulling its Codex and Antigravity children
+onto OVH. Tokens are candidates like any Machine: host restrictions (such as
+`claude-code=ovh`), project placement, connection, an Active Provider
+installation and draining still apply, and an Antigravity managed call never
+resolves `@execution` to its own execution Machine because it must run split.
+Startup rejects any other `@` token, and `--provider-runtime-machine` accepts
+only Machine IDs.
+
+The Provider `*` applies a list to every Provider without entries of its own;
+a Provider's own entries replace the `*` list entirely. The single rule
+`MATRIX_PROVIDER_PREFERRED_RUNTIME_MACHINES=*=@execution,*=ovh` therefore
+means: run natively on the project Machine when the Provider can run there,
+otherwise use an OVH runtime against the project Machine. Host restrictions
+still filter each candidate, so `claude-code` restricted to OVH skips
+`@execution` and lands on OVH. `*` is not accepted by
+`--provider-runtime-machine`.
+
+Every automatic candidate passed over is logged at info level with the
+Provider, execution Machine, candidate and a reason: `restricted`,
+`placement_policy`, `not_enrolled`, `not_installed`, `draining`,
+`provider_changing` (the Provider is being installed, upgraded or removed
+there), `not_connected`, `full`, `split_only`, or, for managed calls and
+delegation, the readiness or admission reason (for example
+`runtime_policy`, `machine_unavailable`, `authentication_required`,
+`preset_not_installed`). The messages are `automatic session runtime candidate
+skipped`, `managed call runtime candidate skipped` and `delegation runtime
+candidate skipped`.
+
+Automatic selection also skips a candidate whose live sessions (plus pending
+creates) have reached its reported `capacity.max_sessions` while a later
+eligible candidate has room. If every eligible candidate is full, the first
+one is still chosen and ordinary creation admission reclaims an idle slot or
+refuses. An explicit runtime (the request field or a directory
+`runtime_machine` default) never falls back.
+
 Both host lists are Controller startup configuration, not new persisted or
 agent-editable fields. Use the preference environment variable in host
 configuration for rollback compatibility: an older Controller ignores the
