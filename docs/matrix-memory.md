@@ -165,8 +165,10 @@ links with `resources/read`. Zion's own environment uses `ZION_*`, including
 The former memory Plugin ID `matrix` is retired. Before upgrading the
 Controller, Machines and Provider generations:
 
-- Uninstall the old memory Plugin through the signed Plugin lifecycle while
-  the old reader is still running. Replace its desired entries in
+- Uninstall the old memory Plugin through the signed Plugin lifecycle.
+  Retained signed packages remain readable for inventory and retirement,
+  including after the upgrade, but cannot be installed or enrolled anew.
+  Replace its desired entries in
   `machine-plugins.json` (or the host's equivalent declaration) with the
   released `zion` Plugin. Remove old memory Plugin Catalog entries through
   the normal publication/retirement workflow; no live state files are edited
@@ -183,7 +185,10 @@ Controller, Machines and Provider generations:
 - Deploy the compatible Zion release, including its storage/ID migration,
   alongside the new Matrix sources and signed Provider/Plugin generations.
   Reload sessions to pick up the new generation; an existing process is
-  not retrofitted. The Controller and Web must upgrade together: Tools
+  not retrofitted. A retained Zion session mounted on the Machine-private
+  `/mcp/direct` URL continues to work across Machine restarts; the relay and
+  descriptor readers normalize it to `/mcp`, never a retired Zion route.
+  The Controller and Web must upgrade together: Tools
   documents now use only `memory`, and a transactional startup migration
   renames stored switches and rebinds matching calls-per-turn limits without
   changing their values.

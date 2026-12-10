@@ -237,7 +237,9 @@ impl AcpMemory {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let mcp_path = match memory.get("mcp_path") {
             None | Some(Value::Null) => "/mcp".to_owned(),
-            Some(Value::String(path)) if path == "/mcp" => path.clone(),
+            Some(Value::String(path)) if matches!(path.as_str(), "/mcp" | "/mcp/direct") => {
+                "/mcp".to_owned()
+            }
             Some(other) => anyhow::bail!("unsupported memory mcp_path: {other}"),
         };
         let memory = Arc::new(Self {
@@ -748,6 +750,24 @@ mod tests {
         foreign["memory"]["protocol"] = json!("matrix_http_v1");
         std::fs::write(&path, foreign.to_string()).unwrap();
         assert!(AcpMemory::from_descriptor(&path, false).unwrap().is_none());
+    }
+
+    #[test]
+    fn retained_direct_zion_descriptor_uses_canonical_mcp_path() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("session.json");
+        let mut descriptor = json!({"schema": 1, "memory": {
+            "protocol": "zion_http_v1",
+            "plugin": {"id": "zion"},
+            "mcp_path": "/mcp/direct",
+            "relay": {"endpoint": "http://127.0.0.1:1234", "token": "t", "state_dir": root.path().join("outbox")},
+        }});
+        std::fs::write(&path, descriptor.to_string()).unwrap();
+        let memory = AcpMemory::from_descriptor(&path, false).unwrap().unwrap();
+        assert_eq!(memory.mcp_path, "/mcp");
+        descriptor["memory"]["mcp_path"] = json!("/mcp/blitz");
+        std::fs::write(&path, descriptor.to_string()).unwrap();
+        assert!(AcpMemory::from_descriptor(&path, false).is_err());
     }
 
     #[tokio::test]

@@ -4,16 +4,29 @@
 import { realpathSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { MEMORY_TOOLS, sessionExtensions, supportsMemoryProtocol } from "@cowboy/memory-client";
+import {
+  canonicalMemoryMcpPath,
+  MEMORY_TOOLS,
+  sessionExtensions,
+  supportsMemoryProtocol,
+} from "@cowboy/memory-client";
 
 const MAX_BODY = 1024 * 1024;
-const METHODS = new Set(["initialize", "notifications/initialized", "tools/list", "tools/call"]);
+const METHODS = new Set([
+  "initialize",
+  "notifications/initialized",
+  "tools/list",
+  "tools/call",
+  "resources/list",
+  "resources/templates/list",
+  "resources/read",
+]);
 
 export function memoryRelay(memory) {
   if (!supportsMemoryProtocol(memory?.protocol)) return undefined;
   const server = memory.plugin?.id;
   const token = memory.relay?.token;
-  const mcpPath = memory.mcp_path ?? "/mcp";
+  const mcpPath = canonicalMemoryMcpPath(memory.mcp_path);
   const tools = Array.isArray(memory.tools) ? memory.tools : [];
   try {
     const url = new URL(memory.relay.endpoint);
@@ -29,7 +42,7 @@ export function memoryRelay(memory) {
       !token ||
       /[\s\x00-\x1f\x7f]/u.test(token) ||
       server !== "zion" ||
-      mcpPath !== "/mcp" ||
+      !mcpPath ||
       !tools.every((tool) => MEMORY_TOOLS.includes(tool))
     )
       return undefined;
@@ -115,6 +128,12 @@ export async function runMemoryMcp({
         send(errorReply(id, -32601, "Memory MCP method or tool is not available"));
       continue;
     }
+    const name =
+      method === "tools/call"
+        ? request.params.name
+        : method === "resources/read"
+          ? request.params?.uri
+          : undefined;
     try {
       const response = await transport(new URL(relay.mcpPath, relay.endpoint), {
         method: "POST",
@@ -127,7 +146,7 @@ export async function runMemoryMcp({
           "Mcp-Method": method,
           "Mcp-Protocol-Version": version,
           ...(sessionId ? { "Mcp-Session-Id": sessionId } : {}),
-          ...(method === "tools/call" ? { "Mcp-Name": request.params.name } : {}),
+          ...(typeof name === "string" ? { "Mcp-Name": name } : {}),
         },
         body: line,
       });

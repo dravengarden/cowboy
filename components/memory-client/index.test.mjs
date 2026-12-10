@@ -293,6 +293,29 @@ test("session extensions require Zion and apply the session's switches", async (
   assert.equal(assigned.relay, true);
   assert.equal(assigned.token, "assigned");
   assert.equal(assigned.mcp_path, "/mcp");
+  const retained = await memoryConfiguration("codex", {
+    extensions: {
+      schema: 1,
+      memory: {
+        ...memory,
+        surface_id: "direct_v1",
+        mcp_path: "/mcp/direct",
+        relay: {
+          endpoint: "http://127.0.0.1:3210",
+          token: "assigned",
+          state_dir: join(f.root, "relay"),
+        },
+      },
+    },
+  });
+  assert.deepEqual(retained, assigned);
+  const retainedLocal = await memoryConfiguration("codex", {
+    extensions: { schema: 1, memory: { ...memory, mcp_path: "/mcp/direct" } },
+  });
+  assert.equal(retainedLocal.mcp_path, "/mcp");
+  const retainedClient = await ZionClient.open(retainedLocal, f.descriptor);
+  assert.equal(new URL(retainedClient.mcp().url).pathname, "/mcp");
+  await retainedClient.close();
 
   for (const extensions of [
     { schema: 1, memory: null },
@@ -300,6 +323,8 @@ test("session extensions require Zion and apply the session's switches", async (
     { schema: 1, memory: { ...memory, protocol: "matrix_http_v1" } },
     { schema: 1, memory: { ...memory, plugin: { id: "matrix" } } },
     { schema: 1, memory: { ...memory, plugin: { id: "../escape" } } },
+    { schema: 1, memory: { ...memory, mcp_path: "/mcp/blitz" } },
+    { schema: 1, memory: { ...memory, mcp_path: "/mcp/direct/other" } },
     {
       schema: 1,
       memory: {

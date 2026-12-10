@@ -175,10 +175,14 @@ The Controller gates relay surfaces by the home Machine protocol version:
 | 71 and later | Direct v1 and v2 are unified on `/mcp` |
 
 These are internal Matrix relay wire assignments; the current home Machine
-always calls Zion at `/mcp`. Retired paths are refused even when discovery is
-cached. Historical experiment labels are not additional Zion backends.
+always calls Zion at `/mcp`. Retained Zion descriptors and Machine-private
+relay requests using `/mcp/direct` normalize to `/mcp`, including after a Machine
+restart. The retired Blitz path is refused even when discovery is cached.
+Neither retired path exists at Zion itself. Historical experiment labels
+are not additional Zion backends.
 
 - Verified-by: `test:components/server-runtime/src/server/memory_relay.rs::pre_62_home_machine_strips_baseline_surface_and_rejects_non_baseline_surfaces`
 - Verified-by: `test:components/server-runtime/src/server/memory_relay.rs::protocol_62_to_70_home_preserves_direct_v1_split_path_and_blocks_direct_v2`
 - Verified-by: `test:components/server-runtime/src/server/memory_relay.rs::protocol_71_home_unifies_direct_v1_and_direct_v2_on_mcp`
 - Verified-by: `test:components/machine/src/memory_relay.rs::retired_blitz_path_is_refused_even_with_cached_discovery`
+- Verified-by: `test:components/machine/src/memory_relay.rs::retained_direct_mcp_url_survives_machine_restart`

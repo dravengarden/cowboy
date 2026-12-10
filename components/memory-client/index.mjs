@@ -17,6 +17,11 @@ const UNAVAILABLE_NOTICE =
 export function supportsMemoryProtocol(protocol) {
   return protocol === "zion_http_v1";
 }
+/** A retained Zion descriptor may still name the pre-0.5 direct route.
+ * Normalize at the reader, never at the backend. */
+export function canonicalMemoryMcpPath(path) {
+  return path == null || path === "/mcp" || path === "/mcp/direct" ? "/mcp" : null;
+}
 const id = (value) =>
   typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9_.:@/-]{0,159}$/.test(value);
 const hash = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -190,8 +195,8 @@ async function resolveMemory(provider, { extensions } = {}) {
   if (!enableTools && !enableRecall && !observe) return null;
   // A Machine with a local backend uses it directly; every other Machine
   // reaches the backend through its Cowboy connection.
-  const path = memory.mcp_path ?? "/mcp";
-  if (path !== "/mcp") throw new Error("Invalid memory MCP path");
+  const path = canonicalMemoryMcpPath(memory.mcp_path);
+  if (!path) throw new Error("Invalid memory MCP path");
   let config =
     memory.relay && memory.surface_id
       ? relayConfiguration(provider, memory.relay)

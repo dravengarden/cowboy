@@ -65,7 +65,9 @@ impl MemoryBridge {
         }
         let mcp_path = match memory.get("mcp_path") {
             None | Some(Value::Null) => "/mcp".to_owned(),
-            Some(Value::String(path)) if path == "/mcp" => path.clone(),
+            Some(Value::String(path)) if matches!(path.as_str(), "/mcp" | "/mcp/direct") => {
+                "/mcp".to_owned()
+            }
             _ => return None,
         };
         let client = reqwest::Client::builder()
@@ -301,6 +303,19 @@ mod tests {
             descriptor["memory"]["protocol"] = protocol;
             assert!(MemoryBridge::from_extensions(&descriptor).is_none());
         }
+    }
+
+    #[test]
+    fn retained_direct_zion_worker_bridge_uses_canonical_mcp_path() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let mut descriptor = relay("http://127.0.0.1:4100", "t", true, true);
+        descriptor["memory"]["mcp_path"] = json!("/mcp/direct");
+        assert_eq!(
+            MemoryBridge::from_extensions(&descriptor).unwrap().mcp_path,
+            "/mcp"
+        );
+        descriptor["memory"]["mcp_path"] = json!("/mcp/blitz");
+        assert!(MemoryBridge::from_extensions(&descriptor).is_none());
     }
 
     #[tokio::test]

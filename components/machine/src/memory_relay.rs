@@ -533,15 +533,13 @@ async fn serve(
         return StatusCode::BAD_REQUEST.into_response();
     };
     let raw_path = uri.path();
-    // The loopback API exposes only Zion's canonical route. Old Machine-wire
-    // requests are handled separately, not as an HTTP alias.
-    if raw_path == "/mcp/direct" {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    let effective_path = if raw_path == "/mcp" {
+    // Retained native clients may still be mounted at the old private direct
+    // URL. Both spellings consult the session binding (including a retired
+    // Blitz binding, which is refused) and only /mcp leaves this Machine.
+    let effective_path = if matches!(raw_path, "/mcp" | "/mcp/direct") {
         relay
             .bound_mcp_path(&session)
-            .unwrap_or_else(|| raw_path.to_owned())
+            .unwrap_or_else(|| "/mcp".to_owned())
     } else {
         raw_path.to_owned()
     };
@@ -1257,30 +1255,53 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn bound_session_rewrites_generic_mcp_path_and_reloads_from_descriptor() {
+    #[test]
+    fn retained_direct_mcp_url_survives_machine_restart() {
         let root = tempfile::tempdir().unwrap();
-        let relay = MemoryRelay::start(root.path()).await.unwrap();
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let _uplink = relay.attach(tx);
+        let runtime = || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+        };
+        let before = runtime();
+        let (endpoint, token) = before.block_on(async {
+            let relay = MemoryRelay::start(root.path()).await.unwrap();
+            relay.register_session_mcp_path("sess-mem", Some("/mcp/direct"));
+            assert_eq!(relay.bound_mcp_path("sess-mem").as_deref(), Some("/mcp"));
+            (relay.endpoint.clone(), relay.token("sess-mem"))
+        });
+        // Dropping the runtime closes the old listener. The retained native
+        // bridge still has the old endpoint, token and /mcp/direct URL.
+        drop(before);
+        let sessions_dir = root.path().join("extensions/sessions");
+        std::fs::create_dir_all(&sessions_dir).unwrap();
+        for (session, path) in [("sess-mem", "/mcp/direct"), ("sess-blitz", "/mcp/blitz")] {
+            std::fs::write(
+                sessions_dir.join(format!("{session}.json")),
+                json!({"schema":1,"memory":{"protocol":"zion_http_v1","mcp_path":path}})
+                    .to_string(),
+            )
+            .unwrap();
+        }
 
-        // 1. Retained direct binding is normalized to POST /mcp at registration.
-        relay.register_session_mcp_path("sess-mem", Some("/mcp/direct"));
-        let token_mem = relay.token("sess-mem");
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
-        let endpoint = relay.endpoint.clone();
-        let relay_reply = Arc::clone(&relay);
-        let responder = tokio::spawn(async move {
-            let mut seen_paths = Vec::new();
-            for _ in 0..2 {
-                if let Some(MachineEvent::MemoryRelayRequest {
-                    request_id,
-                    request,
-                    ..
-                }) = rx.recv().await
-                {
-                    seen_paths.push(request.path);
+        runtime().block_on(async {
+            let relay = MemoryRelay::start(root.path()).await.unwrap();
+            assert_eq!(relay.endpoint, endpoint);
+            assert_eq!(relay.token("sess-mem"), token);
+            assert!(relay.session_mcp_paths.lock().is_empty());
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let _uplink = relay.attach(tx);
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            let relay_reply = Arc::clone(&relay);
+            let responder = tokio::spawn(async move {
+                for _ in 0..2 {
+                    let Some(MachineEvent::MemoryRelayRequest {
+                        request_id, session_id, request,
+                    }) = rx.recv().await else { panic!("expected relay request") };
+                    assert_eq!(session_id, "sess-mem");
+                    assert_eq!(request.path, "/mcp");
                     relay_reply.reply(
                         &request_id,
                         Response {
@@ -1289,49 +1310,33 @@ mod tests {
                         },
                     );
                 }
+            });
+            for path in ["/mcp/direct", "/mcp"] {
+                let response = client
+                    .post(format!("{endpoint}{path}"))
+                    .bearer_auth(&token)
+                    .body(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), 200);
+                assert!(response.text().await.unwrap().contains("memory_search"));
             }
-            seen_paths
+            assert_eq!(relay.bound_mcp_path("sess-mem").as_deref(), Some("/mcp"));
+            // The private compatibility alias cannot bypass authentication or
+            // a retained retired-surface binding.
+            for (bearer, status) in [("invalid".to_owned(), 401), (relay.token("sess-blitz"), 410)] {
+                let response = client
+                    .post(format!("{endpoint}/mcp/direct"))
+                    .bearer_auth(bearer)
+                    .body("{}")
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), status);
+            }
+            responder.await.unwrap();
         });
-
-        let resp1 = client
-            .post(format!("{endpoint}/mcp"))
-            .bearer_auth(&token_mem)
-            .body(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(resp1.status(), 200);
-        assert_eq!(relay.bound_mcp_path("sess-mem").as_deref(), Some("/mcp"));
-        let retired = client
-            .post(format!("{endpoint}/mcp/direct"))
-            .bearer_auth(&token_mem)
-            .body("{}")
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(retired.status(), 404);
-
-        // 2. Retained session without in-memory registration reloads mcp_path from disk descriptor.
-        let sessions_dir = root.path().join("extensions").join("sessions");
-        std::fs::create_dir_all(&sessions_dir).unwrap();
-        std::fs::write(
-            sessions_dir.join("sess-disk.json"),
-            r#"{"schema":1,"memory":{"mcp_path":"/mcp/direct","surface_id":"direct_v1"}}"#,
-        )
-        .unwrap();
-        let token_disk = relay.token("sess-disk");
-        let resp2 = client
-            .post(format!("{endpoint}/mcp"))
-            .bearer_auth(&token_disk)
-            .body(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(resp2.status(), 200);
-        assert_eq!(relay.bound_mcp_path("sess-disk").as_deref(), Some("/mcp"));
-
-        let seen_paths = responder.await.unwrap();
-        assert_eq!(seen_paths, vec!["/mcp", "/mcp"]);
     }
 
     #[tokio::test]
