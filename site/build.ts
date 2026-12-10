@@ -13,6 +13,7 @@ interface PluginManifest {
     | "authentication_provider"
     | "telemetry_backend"
     | "workspace_extension"
+    | "review_extension"
     | "memory_backend"
     | "call_profile"
     | "machine_browser";
@@ -82,6 +83,7 @@ const PLUGIN_ORDER = [
   "review",
   "zion",
   "github",
+  "vasco",
   "machine-browser",
   "better-auth",
   "passkey",
@@ -110,6 +112,11 @@ const PLUGIN_KINDS = {
     label: "Workspace extension",
     filterLabel: "Workspace extensions",
     translation: "extension",
+  },
+  review_extension: {
+    label: "Review extension",
+    filterLabel: "Review extensions",
+    translation: "review",
   },
   machine_browser: {
     label: "Machine browser",
@@ -353,7 +360,7 @@ export async function loadSitePlugins(root: string): Promise<SitePlugin[]> {
         sourcePath,
       } as const;
 
-      if (manifest.kind === "workspace_extension") {
+      if (manifest.kind === "workspace_extension" || manifest.kind === "review_extension") {
         const contract = await readJson<{
           id: string;
           version: string;
