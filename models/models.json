@@ -514,6 +514,8 @@
     "claude-deepseek/deepseek-flash-max": "deepseek-v4.1-flash",
     "codex-deepseek/deepseek-flash-max": "deepseek-v4.1-flash",
     "deepseek-harness/deepseek-flash-max": "deepseek-v4.1-flash",
+    "matrix-pi-deepseek/deepseek-flash-high": "deepseek-v4.1-flash",
+    "matrix-pi-deepseek/deepseek-flash-max": "deepseek-v4.1-flash",
     "grok/grok-high": "grok-provider-default"
   }
 }

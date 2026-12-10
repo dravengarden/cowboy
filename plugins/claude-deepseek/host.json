@@ -66,7 +66,8 @@
     "activity_agents": [
       { "id": "codex", "label": "Codex" },
       { "id": "claude", "label": "Claude Code" },
-      { "id": "deepseek-harness", "label": "DeepSeek Harness" }
+      { "id": "deepseek-harness", "label": "DeepSeek Harness" },
+      { "id": "matrix-pi-deepseek", "label": "Matrix Pi" }
     ],
     "activity_models": [
       { "id": "flash", "label": "Flash" },

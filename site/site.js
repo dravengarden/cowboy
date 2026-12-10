@@ -200,6 +200,7 @@ const zhMessages = {
   "plugins.summary.claude-deepseek":
     "运行于隔离 DeepSeek runtime、提供百万 token 通道的 Claude Code",
   "plugins.summary.deepseek-harness": "运行于隔离 DeepSeek runtime 的 DeepSeek 官方 Agent Harness",
+  "plugins.summary.matrix-pi-deepseek": "基于官方 Pi 并为 Matrix 定制的 DeepSeek 编码 Agent，提示词前缀保持字节稳定",
   "plugins.summary.zed": "为每个已连接 worktree 提供进程隔离的符号、悬停、定义与引用。",
   "plugins.summary.machine-browser":
     "运行在 Machine 上、由所有者操作的 Chromium，用于账户登录，每个账户相互隔离。",
