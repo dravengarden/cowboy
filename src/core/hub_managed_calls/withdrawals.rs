@@ -191,7 +191,19 @@ impl Hub {
             let mut editing = s.editing.clone();
             let (changed, settled_notices) =
                 apply_withdrawal_to_lists(&mut queue, &mut drafts, &mut editing, op, &clear_ids);
-            if settled_notices.is_empty() {
+            let widget_withdrawals: Vec<_> = s
+                .queue
+                .iter()
+                .filter(|row| fenced_row_ids.contains(&row.id))
+                .filter_map(|row| {
+                    row.cmid
+                        .as_ref()
+                        .filter(|id| id.starts_with("widget-"))
+                        .cloned()
+                })
+                .filter(|_| changed)
+                .collect();
+            if settled_notices.is_empty() && widget_withdrawals.is_empty() {
                 if !changed {
                     return OwnerQueueMutation::AppliedSync(false);
                 }
@@ -226,13 +238,15 @@ impl Hub {
                 }
                 // Never persist a displaced intent; the commit settles it.
                 crate::core::hub_queue::strip_displaced_intents(&mut queue);
+                let mut retired = s.pending_retired_dispatches.clone();
+                retired.extend(widget_withdrawals);
                 let Some(rx) = self.send_acked_update_pending_with_retired(
                     session_id,
                     queue.clone(),
                     drafts.clone(),
                     settled_notices.clone(),
                     Vec::new(),
-                    s.pending_retired_dispatches.clone(),
+                    retired,
                     false,
                 ) else {
                     return OwnerQueueMutation::Rejected(

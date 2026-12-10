@@ -1279,7 +1279,8 @@ impl Hub {
             return;
         }
         let trigger = crate::prompt_origin::DeliveryOrigin::from_caller(caller);
-        let (activated, owner_turn) = {
+        let wired = self.inner.dispatch_tx.lock().is_some();
+        let (activated, owner_turn, dispatch) = {
             let mut sessions = self.inner.sessions.lock();
             let Some(s) = sessions.get_mut(session_id) else {
                 return;
@@ -1289,6 +1290,7 @@ impl Hub {
             }
             let mut activated = Vec::new();
             let mut owner_turn = false;
+            let mut dispatch = None;
             let mut pos = 0;
             while pos < s.drafts.len() {
                 let draft = &s.drafts[pos];
@@ -1307,15 +1309,18 @@ impl Hub {
                     continue;
                 }
                 let id = draft.id.clone();
-                let (scheduled, owner, _) = self.stage_regular_draft_activation(
+                let (scheduled, owner, request) = self.stage_regular_draft_activation(
                     session_id,
                     s,
                     pos,
                     cmid,
                     false,
                     trigger.clone(),
-                    false,
+                    wired,
                 );
+                if request.is_some() {
+                    dispatch = request;
+                }
                 owner_turn |= owner;
                 if s.editing.as_deref() == Some(&id) {
                     s.editing = None;
@@ -1324,7 +1329,7 @@ impl Hub {
                 s.deferred_scheduled_drafts.retain(|row| row != &id);
                 activated.push((id, scheduled));
             }
-            (activated, owner_turn)
+            (activated, owner_turn, dispatch)
         };
         if activated.is_empty() {
             return;
@@ -1339,6 +1344,8 @@ impl Hub {
         }
         self.emit_pending(session_id);
         self.broadcast_session(session_id);
-        self.drain_head(session_id, true, false, Some(caller));
+        if let Some(request) = dispatch {
+            self.send_dispatch(request);
+        }
     }
 }

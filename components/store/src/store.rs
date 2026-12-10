@@ -1791,7 +1791,8 @@ impl Store {
         queue: &[QueuedMessage],
         drafts: &[QueuedMessage],
     ) -> Result<()> {
-        dispatch_storage!(self, update_pending(session_id, queue, drafts))
+        self.update_pending_with_notice_ops(session_id, queue, drafts, &[], &[], &[])
+            .await
     }
 
     pub async fn upsert_wakeup(

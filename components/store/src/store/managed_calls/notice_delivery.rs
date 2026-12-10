@@ -601,9 +601,19 @@ impl Store {
         released_claims: &[NoticeClaimRelease],
         retired_dispatches: &[String],
     ) -> Result<()> {
-        if settled_notices.is_empty() && released_claims.is_empty() && retired_dispatches.is_empty()
+        if settled_notices.is_empty()
+            && released_claims.is_empty()
+            && retired_dispatches.is_empty()
+            && !queue.iter().chain(drafts).any(|row| {
+                row.cmid
+                    .as_deref()
+                    .is_some_and(|id| id.starts_with("widget-"))
+            })
         {
-            return self.update_pending(session_id, queue, drafts).await;
+            return match &self.backend {
+                StorageBackend::Postgres(db) => db.update_pending(session_id, queue, drafts).await,
+                StorageBackend::Sqlite(db) => db.update_pending(session_id, queue, drafts).await,
+            };
         }
         let now = chrono::Utc::now().timestamp_millis();
         dispatch!(
@@ -1405,6 +1415,15 @@ macro_rules! notice_impl {
                         .bind(now_ms)
                         .execute(&mut *tx)
                         .await?;
+                }
+                // The pending snapshot and delivery settlement share this
+                // transaction. The widget's UI decision is not retired.
+                for cmid in queue.iter().chain(drafts).filter_map(|row| row.cmid.as_deref())
+                    .chain(retired_dispatches.iter().map(String::as_str))
+                    .filter(|cmid| cmid.starts_with("widget-"))
+                {
+                    sql::query("UPDATE session_widget_interactions SET delivery_settled = TRUE WHERE session_id = $1 AND cmid = $2")
+                        .bind(session_id).bind(cmid).execute(&mut *tx).await?;
                 }
                 for cmid in retired_dispatches {
                     sql::query(

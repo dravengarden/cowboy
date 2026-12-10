@@ -1518,6 +1518,60 @@ mod send_now_expiry_tests {
 mod residency_trash_tests {
     use super::*;
     #[tokio::test]
+    async fn websocket_bulk_activate_never_revives_or_reattributes_existing_head() {
+        let fixture = crate::server::peer_notices::tests::document_fixture().await;
+        let state = &fixture.state;
+        let id = "bulk-crash-held";
+        let owner = fixture.add(id, "codex", false).await.owner_user_id.unwrap();
+        let caller = crate::prompt_origin::RequestCaller::Person;
+        let old_caller = crate::prompt_origin::RequestCaller::cowboy("schedule");
+        state
+            .hub
+            .set_status(id, Status::Crashed, Some("hold".into()));
+        state.hub.submit(
+            id,
+            "old".into(),
+            vec![],
+            Some("old-cmid".into()),
+            &old_caller,
+        );
+        let before = state.hub.queue_and_drafts(id, |_| true).unwrap().0[0].clone();
+        state
+            .hub
+            .add_draft(id, "new".into(), vec![], Some("new-cmid".into()), &caller);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        state.hub.set_dispatch_tx(tx);
+        let principal = ProductPrincipal {
+            user_id: owner,
+            username: "owner".into(),
+            role: crate::admin::AdminRole::Owner,
+        };
+        let cmd = serde_json::to_string(&Inbound::ActivateAllDrafts {
+            session_id: id.into(),
+        })
+        .unwrap();
+        assert!(
+            crate::server::client_ws::handle_command(
+                state,
+                &principal,
+                &caller,
+                &cmd,
+                &mut std::collections::HashMap::new(),
+                None
+            )
+            .await
+        );
+        assert!(rx.try_recv().is_err());
+        let (queue, drafts) = state.hub.queue_and_drafts(id, |_| true).unwrap();
+        assert_eq!(queue.len(), 2);
+        assert_eq!(queue[0].cmid, before.cmid);
+        assert_eq!(queue[0].initiator, before.initiator);
+        assert_eq!(queue[0].origin, before.origin);
+        assert!(drafts.is_empty());
+        assert_eq!(state.hub.status(id), Some(Status::Crashed));
+    }
+
+    #[tokio::test]
     async fn websocket_queue_withdrawal_revalidates_trash_after_pending_commit_lock() {
         let fixture = crate::server::peer_notices::tests::document_fixture().await;
         let state = &fixture.state;
