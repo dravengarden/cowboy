@@ -608,8 +608,20 @@ execution-keeper-conformance KEEPER CLI VERSION SHA256 RECEIPT:
 
 # Exact packaged native agents with a disposable independent Zion service.
 # The source and release artifacts are inputs; no real credentials or network.
-zion-native-conformance ZION_SOURCE NATIVE_ROOT RECEIPT:
-    unshare --user --map-current-user --keep-caps --net --pid --fork --mount-proc bash -euc 'ip link set lo up; exec setpriv --inh-caps=-all --ambient-caps=-all python3 tools/zion_native_conformance.py "$@"' conformance --zion-source "{{ZION_SOURCE}}" --native-root "{{NATIVE_ROOT}}" --receipt "{{RECEIPT}}"
+# Two arguments use the pinned shell source; three retain the explicit source override.
+[positional-arguments]
+zion-native-conformance SOURCE_OR_NATIVE_ROOT ROOT_OR_RECEIPT RECEIPT="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    source="$1"
+    native_root="$2"
+    receipt="${3:-}"
+    if [[ -z "$receipt" ]]; then
+        receipt="$native_root"
+        native_root="$source"
+        source="${ZION_SOURCE_DEFAULT:?Run inside nix develop or pass an explicit Zion source}"
+    fi
+    unshare --user --map-current-user --keep-caps --net --pid --fork --mount-proc bash -euc 'ip link set lo up; exec setpriv --inh-caps=-all --ambient-caps=-all python3 tools/zion_native_conformance.py "$@"' conformance --zion-source "$source" --native-root "$native_root" --receipt "$receipt"
 
 # Actual native Provider launcher -> worker WS -> Machine manager -> keeper.
 # The PID namespace owns all detached fixture processes; no production auth.

@@ -7,7 +7,7 @@ CLI remains supported for people, unavailable capabilities and host operations.
 
 ## Problem
 
-Matrix owns live session state; Zion owns durable historical evidence. Native
+Matrix owns live session state; [Zion](https://github.com/dravengarden/zion) owns durable historical evidence. Native
 agents own execution and conversation state. The MCP surface gives an agent
 bounded access to Matrix's sessions, queue, usage, documents and managed calls.
 The `cowboy review` CLI remains a single-command shortcut to the same review

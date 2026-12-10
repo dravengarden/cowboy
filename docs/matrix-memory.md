@@ -6,6 +6,15 @@ Upstream native CLI, ACP and authentication versions are unchanged. Installation
 and native runtime acceptance are separate release receipts, not implied by
 this document.
 
+[Zion](https://github.com/dravengarden/zion) is an independent MIT-licensed memory backend.
+For offline native conformance, Matrix pins its public source in the flake lock.
+Run `nix develop -c just zion-native-conformance <native-root> <new-receipt>`
+with the packaged native artifacts; an explicit source path can precede those
+two arguments to test another checkout. The pinned public release is Rust;
+the current native conformance fixture still expects the historical Python
+service layout. A Rust fixture adapter is required before a full native
+conformance receipt can be produced using the default source.
+
 ## Reliability contract
 
 Memory is never required. A Zion, relay, Controller, disk or configuration

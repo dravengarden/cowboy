@@ -726,7 +726,7 @@
     },
     "zion-native": {
       "kind": "packaged",
-      "command": "just zion-native-conformance <zion source> <native-root> <new receipt>",
+      "command": "just zion-native-conformance [<zion source>] <native-root> <new receipt>",
       "entry": "tools/zion_native_conformance.py",
       "paths": [
         "tools/matrix_native_conformance.py",
