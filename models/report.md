@@ -203,3 +203,14 @@ refresh rather than as conclusions:
 - tau2-bench — https://github.com/sierra-research/tau2-bench (MIT)
 - ReviewBench — https://review-bench.ai (not recorded: agent-level entries only)
 - Cowboy managed-call ledger and review pilot (internal)
+
+### Model facts and agent cards (2026-12-10)
+
+The signed preset inventory is now represented independently of scored targets.
+Floating aliases resolve to the versions stated in the signed preset details;
+Grok is deliberately represented as an unversioned Provider default. Unknown
+context, quota, default effort and cache invariants remain unknown rather than
+inferred. The existing benchmark catalog is unchanged: this inventory is not
+new quality evidence. The strict reference audit is a repository integrity gate;
+historical coverage and freshness findings remain advisory refresh signals.
+The curated-set report is advisory, not permission to remove a signed preset.

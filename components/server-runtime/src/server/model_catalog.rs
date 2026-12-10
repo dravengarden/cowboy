@@ -20,6 +20,28 @@ pub fn help() -> Value {
     })
 }
 
+pub fn topic_help(topic: &str) -> Option<Value> {
+    if topic == "models" {
+        return Some(help());
+    }
+    if let Some(id) = topic.strip_prefix("models.facts.") {
+        let facts: Value =
+            serde_json::from_str(include_str!("../../../../models/models.json")).ok()?;
+        return facts["models"].get(id).cloned();
+    }
+    let card = match topic.strip_prefix("models.agents.")? {
+        "reviewer" => include_str!("../../../../models/agents/reviewer.json"),
+        "design-reviewer" => include_str!("../../../../models/agents/design-reviewer.json"),
+        "analyst" => include_str!("../../../../models/agents/analyst.json"),
+        "context-asker" => include_str!("../../../../models/agents/context-asker.json"),
+        "implementer" => include_str!("../../../../models/agents/implementer.json"),
+        "explorer" => include_str!("../../../../models/agents/explorer.json"),
+        "ui-designer" => include_str!("../../../../models/agents/ui-designer.json"),
+        _ => return None,
+    };
+    serde_json::from_str(card).ok()
+}
+
 fn revision() -> &'static str {
     static REVISION: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         let digest = Sha256::digest(SUMMARY.as_bytes());
@@ -31,6 +53,31 @@ fn revision() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn facts_and_cards_are_exact_and_unknown_topics_fail() {
+        let fact = topic_help("models.facts.gpt-6.2-sol").unwrap();
+        assert_eq!(fact["vendor"], "openai");
+        for role in [
+            "reviewer",
+            "design-reviewer",
+            "analyst",
+            "context-asker",
+            "implementer",
+            "explorer",
+            "ui-designer",
+        ] {
+            let card = topic_help(&format!("models.agents.{role}")).unwrap();
+            assert_eq!(card["id"], role);
+        }
+        for topic in [
+            "models.unknown",
+            "models.facts.missing",
+            "models.agents.missing",
+        ] {
+            assert!(topic_help(topic).is_none());
+        }
+    }
 
     #[test]
     fn the_models_topic_is_small_and_self_describing() {

@@ -1102,6 +1102,9 @@ check:
     exec just check-gate
 
 [private]
+model-intel-audit:
+    bun .agents/skills/model-intel/scripts/score.ts --audit --strict
+
 check-gate: toolchain-check
     #!/usr/bin/env bash
     set -euo pipefail
@@ -1187,7 +1190,7 @@ check-gate: toolchain-check
     background claude-remote-relay "$cargo_js"
     # Antigravity's native facade relay and PreToolUse hook live in their own workspace too.
     background antigravity-remote-relay "$cargo_js"
-    just fmt structure-check docs-index-check protocol-contract-check typecheck
+    just fmt structure-check docs-index-check protocol-contract-check typecheck model-intel-audit
     reap
     just idb-conformance-check site-check native-shell-check lint-plugins plugin-check
     reap
