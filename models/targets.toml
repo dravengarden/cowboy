@@ -216,6 +216,24 @@ provider = "deepseek-harness"
 preset = "deepseek-flash-max"
 values = { model = "[\"deepseek-official\",\"deepseek-flash\"]", reasoning_effort = "max" }
 
+[[targets]]
+id = "deepseek-v4.1-flash:max@matrix-pi-deepseek"
+vendor = "deepseek"
+model = "deepseek-v4.1-flash"
+effort = "max"
+provider = "matrix-pi-deepseek"
+preset = "deepseek-flash-max"
+values = { model = "deepseek/deepseek-flash", reasoning_effort = "max" }
+
+[[targets]]
+id = "deepseek-v4.1-flash:high@matrix-pi-deepseek"
+vendor = "deepseek"
+model = "deepseek-v4.1-flash"
+effort = "high"
+provider = "matrix-pi-deepseek"
+preset = "deepseek-flash-high"
+values = { model = "deepseek/deepseek-flash", reasoning_effort = "high" }
+
 # The Grok preset sets no model: it runs the Provider's default model.
 [[targets]]
 id = "grok-provider-default:high@grok"

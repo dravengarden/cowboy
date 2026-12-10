@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "vasco",
   "version": "0.1.0",
-  "component_release": "3.220.0",
+  "component_release": "3.221.0",
   "publisher": "cowboy-first-party",
   "kind": "review_extension",
   "entrypoint": "contract.json",

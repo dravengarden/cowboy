@@ -43,7 +43,7 @@ const UNAVAILABLE: &str =
 fn bridged(provider_id: &str) -> bool {
     matches!(
         provider_id,
-        "grok" | "deepseek-harness" | "claude-deepseek" | "codex-deepseek"
+        "grok" | "deepseek-harness" | "claude-deepseek" | "codex-deepseek" | "matrix-pi-deepseek"
     )
 }
 
@@ -708,6 +708,7 @@ mod tests {
             "deepseek-harness",
             "claude-deepseek",
             "codex-deepseek",
+            "matrix-pi-deepseek",
         ] {
             assert!(bridged(provider));
         }

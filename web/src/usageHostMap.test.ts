@@ -63,9 +63,7 @@ function restoreFirstPartyHosts(): void {
 }
 
 test("usage maps have no source-compiled first-party inventory", () => {
-  const source = readFileSync(
-    new URL("./usageHostMap.ts", import.meta.url), "utf8",
-  );
+  const source = readFileSync(new URL("./usageHostMap.ts", import.meta.url), "utf8");
   assertEquals(source.includes("bundledHostPlugins"), false);
   assertEquals(source.includes("FALLBACK_USAGE_PLUGIN_IDS"), false);
   assertEquals(source.includes('provider = "deepseek"'), false);
@@ -103,15 +101,17 @@ test("activated host inventory replaces usage account mapping", () => {
 
 test("host usage specs overlay reset ids and product labels", () => {
   try {
-    applyUsageHostPlugins([{
-      id: "grok",
-      usage: {
-        account: "xai",
-        collector: "xai-billing",
-        reset: "xai",
-        product: "Grok Build",
+    applyUsageHostPlugins([
+      {
+        id: "grok",
+        usage: {
+          account: "xai",
+          collector: "xai-billing",
+          reset: "xai",
+          product: "Grok Build",
+        },
       },
-    }]);
+    ]);
     assertEquals(usagePluginId("xai"), "grok");
     assertEquals(usageResetId("xai"), "xai");
     assertEquals(usageResetId("openai"), undefined);
@@ -125,26 +125,28 @@ test("host usage specs overlay reset ids and product labels", () => {
 
 test("host usage specs overlay parser, order, errors, and top-bar windows", () => {
   try {
-    applyUsageHostPlugins([{
-      id: "custom-codex",
-      usage: {
-        account: "openai",
-        parser: "generic-buckets",
-        error: "openai-auth",
-        order: 9,
-        top_bar_windows: [60],
-        widget: "openai-weekly",
-        empty: "Custom empty",
-        product: "Custom OpenAI",
-        available_status: "PLAN",
-        omit_empty_limits: true,
-        widget_shape: "percent",
-        widget_window: 1440,
-        error_auth: "Custom OpenAI auth",
-        error_config: "Custom OpenAI config",
-        error_fetch: "Custom OpenAI fetch",
+    applyUsageHostPlugins([
+      {
+        id: "custom-codex",
+        usage: {
+          account: "openai",
+          parser: "generic-buckets",
+          error: "openai-auth",
+          order: 9,
+          top_bar_windows: [60],
+          widget: "openai-weekly",
+          empty: "Custom empty",
+          product: "Custom OpenAI",
+          available_status: "PLAN",
+          omit_empty_limits: true,
+          widget_shape: "percent",
+          widget_window: 1440,
+          error_auth: "Custom OpenAI auth",
+          error_config: "Custom OpenAI config",
+          error_fetch: "Custom OpenAI fetch",
+        },
       },
-    }]);
+    ]);
     assertEquals(usageLimitParser("openai"), "generic-buckets");
     assertEquals(usageErrorKind("openai"), "openai-auth");
     assertEquals(usageCardOrder("openai"), 9);
@@ -180,10 +182,7 @@ test("host usage specs overlay parser, order, errors, and top-bar windows", () =
   assertEquals(usageWidgetKind("xai"), "xai-included");
   assertEquals(usageWidgetKind("deepseek"), "deepseek-balance");
   assertEquals(usageWidgetKind("future-account"), "none");
-  assertEquals(
-    usageEmptyMessage("anthropic"),
-    "Plan usage is unavailable. Refresh to try again.",
-  );
+  assertEquals(usageEmptyMessage("anthropic"), "Plan usage is unavailable. Refresh to try again.");
   assertEquals(usageEmptyMessage("future-account"), undefined);
   assertEquals(usageEmptyMessage("openai"), undefined);
   assertEquals(usageAvailableStatus("deepseek"), "API");
@@ -202,19 +201,10 @@ test("host usage specs overlay parser, order, errors, and top-bar windows", () =
     usageErrorAuth("openai"),
     "OpenAI usage authorization expired. Sign in to Codex again.",
   );
-  assertEquals(
-    usageErrorAuth("xai"),
-    "Sign in to Grok Build in Machines, then refresh xAI usage.",
-  );
+  assertEquals(usageErrorAuth("xai"), "Sign in to Grok Build in Machines, then refresh xAI usage.");
   assertEquals(usageErrorAuth("future-account"), undefined);
-  assertEquals(
-    usageErrorConfig("xai"),
-    "Grok Build usage is not configured on this Machine.",
-  );
-  assertEquals(
-    usageErrorFetch("xai"),
-    "Grok Build could not fetch xAI usage.",
-  );
+  assertEquals(usageErrorConfig("xai"), "Grok Build usage is not configured on this Machine.");
+  assertEquals(usageErrorFetch("xai"), "Grok Build could not fetch xAI usage.");
   assertEquals(usageLimitRowId("anthropic", "five_hour"), "claude-five_hour");
   assertEquals(usageLimitLabel("anthropic", "five_hour"), {
     label: "5h",
@@ -226,7 +216,12 @@ test("host usage specs overlay parser, order, errors, and top-bar windows", () =
   assertEquals(usageWidgetBalanceLabel("deepseek"), "Balance");
   assertEquals(usageWidgetSpendLabel("deepseek"), "24h spend");
   assertEquals(usageWidgetBalanceLabel("openai"), "Balance");
-  assertEquals(usageActivityAgentIds(), ["codex", "claude", "deepseek-harness"]);
+  assertEquals(usageActivityAgentIds(), [
+    "codex",
+    "claude",
+    "deepseek-harness",
+    "matrix-pi-deepseek",
+  ]);
   assertEquals(usageActivityAgentLabel("claude"), "Claude Code");
   assertEquals(usageActivityAgents("future-account"), []);
   assertEquals(usageActivityModelIds(), ["flash", "pro"]);
@@ -243,22 +238,24 @@ test("host usage specs overlay parser, order, errors, and top-bar windows", () =
 
 test("host usage specs overlay cache-protection thresholds", () => {
   try {
-    applyUsageHostPlugins([{
-      id: "claude-deepseek",
-      usage: {
-        account: "deepseek",
-        cache_protection: {
-          min_hit_tokens: 32_000,
-          min_hit_label: "32K",
-          interval_ms: 3_600_000,
-          interval_label: "1h",
-          option_name: "Prompt cache",
-          option_description: "Custom cache protection copy.",
-          option_on: "On",
-          option_off: "Off",
+    applyUsageHostPlugins([
+      {
+        id: "claude-deepseek",
+        usage: {
+          account: "deepseek",
+          cache_protection: {
+            min_hit_tokens: 32_000,
+            min_hit_label: "32K",
+            interval_ms: 3_600_000,
+            interval_label: "1h",
+            option_name: "Prompt cache",
+            option_description: "Custom cache protection copy.",
+            option_on: "On",
+            option_off: "Off",
+          },
         },
       },
-    }]);
+    ]);
     assertEquals(usageCacheMinHitTokens(), 32_000);
     assertEquals(usageCacheMinHitLabel(), "32K");
     assertEquals(usageCacheIntervalMs(), 3_600_000);
@@ -273,13 +270,15 @@ test("host usage specs overlay cache-protection thresholds", () => {
 
 test("host usage specs overlay activity model families", () => {
   try {
-    applyUsageHostPlugins([{
-      id: "claude-deepseek",
-      usage: {
-        account: "deepseek",
-        activity_models: [{ id: "flash", label: "Lite" }],
+    applyUsageHostPlugins([
+      {
+        id: "claude-deepseek",
+        usage: {
+          account: "deepseek",
+          activity_models: [{ id: "flash", label: "Lite" }],
+        },
       },
-    }]);
+    ]);
     assertEquals(usageActivityModelIds(), ["flash"]);
     assertEquals(usageActivityModelLabel("flash"), "Lite");
     assertEquals(usageActivityModelLabel("pro"), "pro");

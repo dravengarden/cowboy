@@ -1690,7 +1690,7 @@ mod tests {
         assert_eq!(loopback_origin_for("grok"), None);
         assert_eq!(
             usage_activity_agent_ids("deepseek"),
-            ["codex", "claude", "deepseek-harness"]
+            ["codex", "claude", "deepseek-harness", "matrix-pi-deepseek"]
         );
         assert_eq!(usage_activity_agent_ids("openai"), &[] as &[&str]);
         assert_eq!(

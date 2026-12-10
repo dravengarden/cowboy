@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "zion",
   "version": "1.0.4",
-  "component_release": "3.220.0",
+  "component_release": "3.221.0",
   "publisher": "cowboy-first-party",
   "kind": "memory_backend",
   "entrypoint": "contract.json",
