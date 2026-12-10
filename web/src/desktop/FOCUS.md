@@ -138,7 +138,7 @@ and in a queued-message editor), and the focused one runs.
 | `␣X` | Extensions: the installed Plugins' resources for the open session (VS Code's Ctrl+Shift+X) |
 | `␣.` | Reconnect now (only while a Retry control is shown; `.` repeats) |
 | `⌘R` / `Ctrl+R` | Reload into a ready new version while the update bar offers it (also its Retry/Cancel); otherwise the browser reloads |
-| `␣A` + letter | While an approval waits: answer it (`Y` once, `A` always, `N` no, `C` change course, `X` never; see "Approvals") |
+| `␣A` + letter | While an approval waits: answer it (`Y` once, `A` always, `N` no, `C` change course, `X` never; `F` focuses a question's form; see "Approvals") |
 | `␣U` + `E/W/T/Z` | Interface group: Source / live preview, readable width (a Draft), Theme picker (`␣UT`), Stage Zen (`␣UZ`) |
 | `␣/` `␣F` | Slash, reference or attach a file in the Prompt canvas (one file picker) |
 | `␣J` | Run next (Composer) |
@@ -938,7 +938,37 @@ way down when the request arrives cannot approve it, and approval never
 depends on which pane has focus. Letters resolve from the physical key.
 Low-risk requests render as one compact row; risky ones (writes outside the
 workspace, pushes, deploys, migrations) as a card with the risk tier, the full
-command and the choices.
+command and the choices. A question has no risk tier: its card carries the
+question glyph instead. The reserved Answer letters `E F G H I J K L M Z`
+never go to a custom option, so a letter keeps one meaning in the group and in
+a card's local keys.
+
+A question with a form (options, notes, fields) is answered in the card with
+the widget form grammar below. `␣AF` puts the cursor in the form of the
+request `␣A` targets (the selected option of the first unanswered question,
+else its first option, else the first field); `Ctrl+J` from the transcript
+lands on the same control. Its slot is the header's form chip. `Mod+Enter`
+submits a complete form; it never approves a tool permission or a call. In
+Run Configuration's Context, a form card's answer chips show their letters,
+because digits pick options there.
+
+### Widget forms
+
+Request cards (dock, Peek, Context) and published widgets run the dialog
+grammar ("Modals") on their own controls; the root owns its bare keys
+(`data-desktop-keys='own'`). `J/K` move by rows read from geometry, `H/L`
+within a row, `gg/G` to the ends, `Tab`/`Shift+Tab` cycle the root's controls,
+`I/A/Enter` edit the field under the cursor,
+`Esc` returns a field to Normal and, from Normal, leaves (the dock to its
+transcript, an inline widget to its row toggle; Peek and Run Configuration
+keep their own `Esc`). An option list is an ordered choice, so each of its
+first nine rows draws a stable digit (`1`–`9`, "Choice menus"): the digit
+picks that option of the list holding the cursor, and the list's keycaps are
+`available` only while the cursor is on one of its options. `Space` and
+`Enter` select or toggle the option under the cursor. In a widget, `Mod+Enter`
+sends the choice holding the cursor. The widget inspector keeps the modal
+grammar and adds the list digits. Layout, density and tone are specified in
+[the widget design system](../../../docs/design/widget-design-system.md).
 
 Requests are answered oldest first; the header counts the rest (`1 of 3
 waiting`). An answer is shown as taken until the session confirms it: the
