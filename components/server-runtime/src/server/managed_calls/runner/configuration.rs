@@ -83,6 +83,7 @@ pub async fn ready(
         .map_err(|error| match error.as_str() {
             "conversation_unavailable" => "conversation_unavailable",
             "account_busy" => "account_busy",
+            "account_purge_in_progress" => "account_purge_in_progress",
             "broker_capability_missing" => "broker_capability_missing",
             _ => "provider_unavailable",
         })?;
@@ -106,12 +107,6 @@ pub async fn ready(
         {
             return Err("parent_unavailable".into());
         }
-        if matches(
-            state.supervisor.observed_configuration(child).as_ref(),
-            &expected,
-        ) {
-            return Ok(());
-        }
         if matches!(
             state.hub.status(child),
             Some(Status::Crashed | Status::Interrupted)
@@ -121,11 +116,18 @@ pub async fn ready(
             let detail = state.hub.latest_crash_detail(child);
             let code = match detail.as_deref() {
                 Some("account_busy") => "account_busy",
+                Some("account_purge_in_progress") => "account_purge_in_progress",
                 Some("broker_capability_missing") => "broker_capability_missing",
                 Some("containment_unavailable") => "containment_unavailable",
                 _ => "provider_startup_failed",
             };
             return Err(Failure { code, detail });
+        }
+        if matches(
+            state.supervisor.observed_configuration(child).as_ref(),
+            &expected,
+        ) {
+            return Ok(());
         }
         if tokio::time::Instant::now() >= deadline {
             return Err(Failure {
@@ -167,6 +169,7 @@ pub(super) fn fail(code: &'static str, detail: Option<String>) -> impl FnOnce(&m
 pub(super) fn admission_failure(detail: Option<&str>) -> Option<&'static str> {
     match detail {
         Some("account_busy") => Some("account_busy"),
+        Some("account_purge_in_progress") => Some("account_purge_in_progress"),
         Some("broker_capability_missing") => Some("broker_capability_missing"),
         _ => None,
     }
@@ -175,6 +178,14 @@ pub(super) fn admission_failure(detail: Option<&str>) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_purge_start_failure_is_not_a_configuration_mismatch() {
+        assert_eq!(
+            admission_failure(Some("account_purge_in_progress")),
+            Some("account_purge_in_progress")
+        );
+    }
 
     #[test]
     fn native_equivalence_survives_the_worker_acp_codec() {

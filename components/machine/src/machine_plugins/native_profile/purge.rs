@@ -251,6 +251,7 @@ impl MachinePluginStore {
             native_session_id,
             false,
             &|| Ok(()),
+            &|| Ok(()),
         )?;
         Ok(())
     }
@@ -260,6 +261,7 @@ impl MachinePluginStore {
         native_session_id: &str,
         recovering_started: bool,
         before_first_unlink: &dyn Fn() -> Result<()>,
+        checkpoint: &dyn Fn() -> Result<()>,
     ) -> Result<bool> {
         ensure!(
             !self.account_id.is_default(),
@@ -277,6 +279,7 @@ impl MachinePluginStore {
             native_session_id,
             recovering_started,
             before_first_unlink,
+            checkpoint,
         )
     }
 
@@ -327,14 +330,59 @@ impl MachinePluginStore {
     /// `(account_id, provider_id)`, and removing the conversation artifacts
     /// through confined traversal without creating or chmod'ing directories
     /// beforehand.
+    #[cfg(test)]
     pub fn purge_native_conversation_fenced(
         &self,
         purge: &crate::provider_account::NativeConversationPurgeRequest,
     ) -> Result<NativePurgeDispatchResult> {
+        self.purge_native_conversation_until(
+            purge,
+            std::time::Instant::now() + std::time::Duration::from_secs(60),
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+    }
+
+    pub fn purge_native_conversation_until(
+        &self,
+        purge: &crate::provider_account::NativeConversationPurgeRequest,
+        deadline: std::time::Instant,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<NativePurgeDispatchResult> {
+        let checkpoint = || {
+            ensure!(
+                std::time::Instant::now() < deadline
+                    && !cancelled.load(std::sync::atomic::Ordering::Acquire),
+                "native purge attempt timed out or cancelled"
+            );
+            ensure!(
+                self.is_current_native_purge_attempt(&purge.operation_id, purge.attempt),
+                "native purge attempt superseded"
+            );
+            Ok(())
+        };
+        let result = self.purge_native_conversation_checked(purge, &checkpoint);
+        if let Err(error) = checkpoint() {
+            return Ok(NativePurgeDispatchResult::Uncertain(format!(
+                "{error:#}; retry required"
+            )));
+        }
+        result
+    }
+
+    fn purge_native_conversation_checked(
+        &self,
+        purge: &crate::provider_account::NativeConversationPurgeRequest,
+        checkpoint: &dyn Fn() -> Result<()>,
+    ) -> Result<NativePurgeDispatchResult> {
         use crate::provider_account::{
             NativeConversationPurgeObservation, NativeConversationPurgeOutcome,
         };
-        let _launch_guard = self.auth_candidates.lock();
+        let Some(_launch_guard) = self.auth_candidates.try_lock() else {
+            return Ok(NativePurgeDispatchResult::Uncertain(
+                "launch serialization busy during purge revalidation".into(),
+            ));
+        };
+        checkpoint()?;
         self.ensure_native_purge_active(&purge.account_id)?;
         if !self.is_current_native_purge_attempt(&purge.operation_id, purge.attempt) {
             return Ok(NativePurgeDispatchResult::Uncertain(format!(
@@ -374,6 +422,7 @@ impl MachinePluginStore {
         if let Some(reason) = self.check_native_purge_quiescence_locked(purge, &scoped)? {
             return defer_or_uncertain(reason);
         }
+        checkpoint()?;
         if already_started
             && !self.try_commit_native_purge_started(&purge.operation_id, purge.attempt)
         {
@@ -387,6 +436,7 @@ impl MachinePluginStore {
             &purge.native_conversation_id,
             already_started,
             &|| {
+                checkpoint()?;
                 if !self.is_current_native_purge_attempt(&purge.operation_id, purge.attempt) {
                     superseded.set(true);
                     anyhow::bail!(
@@ -406,8 +456,9 @@ impl MachinePluginStore {
                         purge.attempt
                     );
                 }
-                Ok(())
+                checkpoint()
             },
+            checkpoint,
         ) {
             Ok(unlinked) => unlinked,
             Err(error) if superseded.get() => {
@@ -415,6 +466,7 @@ impl MachinePluginStore {
             }
             Err(error) => return Err(error),
         };
+        checkpoint()?;
         if unlinked || already_started {
             write_purge_op_journal(&self.auth_base, purge, NativePurgeOpState::Completed)?;
         }
@@ -515,7 +567,10 @@ fn ensure_entry_absent(dir: &rustix::fd::OwnedFd, name: &str) -> Result<()> {
     }
 }
 
-fn read_confined_entries(dir_fd: &rustix::fd::OwnedFd) -> Result<Vec<std::ffi::CString>> {
+fn read_confined_entries(
+    dir_fd: &rustix::fd::OwnedFd,
+    checkpoint: &dyn Fn() -> Result<()>,
+) -> Result<Vec<std::ffi::CString>> {
     use rustix::fs::{Dir, Mode, OFlags, openat};
     // Open a fresh descriptor on `.` so `Dir::read_from` starts at offset 0
     // even if a caller validated the same directory descriptor beforehand.
@@ -529,6 +584,7 @@ fn read_confined_entries(dir_fd: &rustix::fd::OwnedFd) -> Result<Vec<std::ffi::C
     let mut entries = Vec::new();
     let dir_reader = Dir::read_from(&dup).context("reading confined directory")?;
     for entry in dir_reader {
+        checkpoint()?;
         let entry = entry.context("iterating confined directory")?;
         let name = entry.file_name().to_bytes();
         if name == b"." || name == b".." {
@@ -544,14 +600,17 @@ fn validate_confined_dir_tree(
     owner_uid: u32,
     pin: MountPin,
     depth: usize,
+    checkpoint: &dyn Fn() -> Result<()>,
 ) -> Result<()> {
     use rustix::fs::{AtFlags, FileType, statat};
+    checkpoint()?;
     ensure!(
         depth <= MAX_CONFINED_PURGE_DEPTH,
         "confined directory tree exceeded maximum depth"
     );
     pin.verify(dir_fd)?;
-    for name in read_confined_entries(dir_fd)? {
+    for name in read_confined_entries(dir_fd, checkpoint)? {
+        checkpoint()?;
         let meta = match statat(dir_fd, name.as_c_str(), AtFlags::SYMLINK_NOFOLLOW) {
             Ok(meta) => meta,
             Err(rustix::io::Errno::NOENT) => continue,
@@ -572,7 +631,7 @@ fn validate_confined_dir_tree(
         if kind == FileType::Directory {
             let os_name = std::os::unix::ffi::OsStrExt::from_bytes(name.as_bytes());
             if let Some(child_fd) = open_owned_pinned_dir_opt(dir_fd, os_name, owner_uid, pin)? {
-                validate_confined_dir_tree(&child_fd, owner_uid, pin, depth + 1)?;
+                validate_confined_dir_tree(&child_fd, owner_uid, pin, depth + 1, checkpoint)?;
             }
         } else {
             // Verify mount identity via byte-preserving `O_PATH | O_NOFOLLOW`
@@ -589,8 +648,10 @@ fn remove_confined_dir_tree(
     owner_uid: u32,
     pin: MountPin,
     depth: usize,
+    checkpoint: &dyn Fn() -> Result<()>,
 ) -> Result<()> {
     use rustix::fs::{AtFlags, FileType, Mode, fchmod, fstat, statat, unlinkat};
+    checkpoint()?;
     ensure!(
         depth <= MAX_CONFINED_PURGE_DEPTH,
         "confined directory tree exceeded maximum depth"
@@ -605,7 +666,8 @@ fn remove_confined_dir_tree(
     if !mode.contains(Mode::RWXU) {
         fchmod(dir_fd, mode | Mode::RWXU).context("restoring owner permissions on confined dir")?;
     }
-    for name in read_confined_entries(dir_fd)? {
+    for name in read_confined_entries(dir_fd, checkpoint)? {
+        checkpoint()?;
         let meta = match statat(dir_fd, name.as_c_str(), AtFlags::SYMLINK_NOFOLLOW) {
             Ok(meta) => meta,
             Err(rustix::io::Errno::NOENT) => continue,
@@ -626,8 +688,9 @@ fn remove_confined_dir_tree(
         if kind == FileType::Directory {
             let os_name = std::os::unix::ffi::OsStrExt::from_bytes(name.as_bytes());
             if let Some(child_fd) = open_owned_pinned_dir_opt(dir_fd, os_name, owner_uid, pin)? {
-                remove_confined_dir_tree(&child_fd, owner_uid, pin, depth + 1)?;
+                remove_confined_dir_tree(&child_fd, owner_uid, pin, depth + 1, checkpoint)?;
             }
+            checkpoint()?;
             match unlinkat(dir_fd, name.as_c_str(), AtFlags::REMOVEDIR) {
                 Ok(()) | Err(rustix::io::Errno::NOENT) => {}
                 Err(error) => {
@@ -638,6 +701,7 @@ fn remove_confined_dir_tree(
         } else {
             verify_entry_mount(dir_fd, name.as_c_str(), pin)?;
             // Unlink regular files, symlinks, etc. directly without traversing.
+            checkpoint()?;
             match unlinkat(dir_fd, name.as_c_str(), AtFlags::empty()) {
                 Ok(()) | Err(rustix::io::Errno::NOENT) => {}
                 Err(error) => {
@@ -684,6 +748,7 @@ fn purge_sqlite_unit_atomic(
     native_session_id: &str,
     owner_uid: u32,
     pin: MountPin,
+    checkpoint: &dyn Fn() -> Result<()>,
 ) -> Result<()> {
     let db = format!("{native_session_id}.db");
     let wal = format!("{native_session_id}.db-wal");
@@ -696,14 +761,17 @@ fn purge_sqlite_unit_atomic(
     // `conversations/` on EVERY attempt — including retries after an
     // interruption between unlinking `.db` and syncing the directory — BEFORE
     // touching `.db-wal` or `.db-shm`.
+    checkpoint()?;
     if present.db {
         unlink_regular_ignore_enoent(conv_fd, &db)?;
     }
     ensure_entry_absent(conv_fd, &db)?;
     rustix::fs::fsync(conv_fd).context("fsync conversations dir before removing WAL/SHM")?;
+    checkpoint()?;
     if present.wal {
         unlink_regular_ignore_enoent(conv_fd, &wal)?;
     }
+    checkpoint()?;
     if present.shm {
         unlink_regular_ignore_enoent(conv_fd, &shm)?;
     }
@@ -720,8 +788,10 @@ fn purge_antigravity_conversation_from_base(
     native_session_id: &str,
     recovering_started: bool,
     before_first_unlink: &dyn Fn() -> Result<()>,
+    checkpoint: &dyn Fn() -> Result<()>,
 ) -> Result<bool> {
     use rustix::fs::{AtFlags, unlinkat};
+    checkpoint()?;
     let owner_uid = rustix::process::geteuid().as_raw();
     let Some((native_fd, pin)) =
         open_named_native_pinned(auth_base, account, "antigravity", owner_uid)?
@@ -768,7 +838,7 @@ fn purge_antigravity_conversation_from_base(
         None => None,
     };
     if let Some(target_fd) = brain_target_fd.as_ref() {
-        validate_confined_dir_tree(target_fd, owner_uid, pin, 0)?;
+        validate_confined_dir_tree(target_fd, owner_uid, pin, 0, checkpoint)?;
     }
 
     let found_artifacts = has_sqlite || has_ann || brain_target_fd.is_some();
@@ -786,9 +856,10 @@ fn purge_antigravity_conversation_from_base(
     // and sync EVERY existing relevant parent directory (even when its entries
     // were already unlinked before the interruption) so no entry can reappear
     // on power loss after recording `Completed`.
+    checkpoint()?;
     if let Some(conv_fd) = conv_fd.as_ref() {
         if has_sqlite {
-            purge_sqlite_unit_atomic(conv_fd, native_session_id, owner_uid, pin)?;
+            purge_sqlite_unit_atomic(conv_fd, native_session_id, owner_uid, pin, checkpoint)?;
         } else if recovering_started {
             for suffix in [".db", ".db-wal", ".db-shm"] {
                 ensure_entry_absent(conv_fd, &format!("{native_session_id}{suffix}"))?;
@@ -798,6 +869,7 @@ fn purge_antigravity_conversation_from_base(
         }
     }
 
+    checkpoint()?;
     if let Some(ann_fd) = ann_fd.as_ref() {
         if has_ann {
             unlink_regular_ignore_enoent(ann_fd, &ann)?;
@@ -809,9 +881,11 @@ fn purge_antigravity_conversation_from_base(
         }
     }
 
+    checkpoint()?;
     if let Some(brain_fd) = brain_fd.as_ref() {
         if let Some(target_fd) = brain_target_fd.as_ref() {
-            remove_confined_dir_tree(target_fd, owner_uid, pin, 0)?;
+            remove_confined_dir_tree(target_fd, owner_uid, pin, 0, checkpoint)?;
+            checkpoint()?;
             match unlinkat(brain_fd, native_session_id, AtFlags::REMOVEDIR) {
                 Ok(()) | Err(rustix::io::Errno::NOENT) => {}
                 Err(error) => {
@@ -944,17 +1018,47 @@ mod tests {
         let good_pin = MountPin::of(&fd).unwrap();
         let wrong_pin = good_pin.with_mismatched_mount_for_test();
 
-        assert!(validate_confined_dir_tree(&fd, owner_uid, wrong_pin, 0).is_err());
-        assert!(remove_confined_dir_tree(&fd, owner_uid, wrong_pin, 0).is_err());
+        assert!(validate_confined_dir_tree(&fd, owner_uid, wrong_pin, 0, &|| Ok(())).is_err());
+        assert!(remove_confined_dir_tree(&fd, owner_uid, wrong_pin, 0, &|| Ok(())).is_err());
         assert!(
             keep_file.exists() && non_utf8.exists(),
             "files (including non-UTF-8 entries) under mismatched mount must never be unlinked"
         );
 
         // Under the real mount pin, both UTF-8 and non-UTF-8 entries validate and remove cleanly.
-        validate_confined_dir_tree(&fd, owner_uid, good_pin, 0).unwrap();
-        remove_confined_dir_tree(&fd, owner_uid, good_pin, 0).unwrap();
+        validate_confined_dir_tree(&fd, owner_uid, good_pin, 0, &|| Ok(())).unwrap();
+        remove_confined_dir_tree(&fd, owner_uid, good_pin, 0, &|| Ok(())).unwrap();
         assert!(!keep_file.exists() && !non_utf8.exists());
+    }
+
+    #[test]
+    fn expired_purge_attempt_reports_uncertain_and_releases_guard() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = MachinePluginStore::new_for_account_fence_test(dir.path());
+        let account: ProviderAccountId = uuid::Uuid::new_v4().to_string().try_into().unwrap();
+        let request = NativeConversationPurgeRequest {
+            operation_id: "op-expired".into(),
+            provider_id: "antigravity".into(),
+            account_id: account.clone(),
+            source_session_id: "sess-deleted".into(),
+            native_conversation_id: uuid::Uuid::new_v4().to_string(),
+            attempt: 1,
+        };
+        {
+            let _guard = store.acquire_native_purge_guard(&account);
+            let result = store
+                .purge_native_conversation_until(
+                    &request,
+                    std::time::Instant::now(),
+                    &std::sync::atomic::AtomicBool::new(false),
+                )
+                .unwrap();
+            assert!(
+                matches!(result, NativePurgeDispatchResult::Uncertain(detail) if detail.contains("timed out"))
+            );
+        }
+        assert!(store.ensure_no_native_purge_active(&account).is_ok());
+        assert_eq!(store.read_native_purge_op_state(&request).unwrap(), None);
     }
 
     #[test]

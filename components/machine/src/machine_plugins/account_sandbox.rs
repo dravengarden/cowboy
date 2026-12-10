@@ -387,15 +387,24 @@ impl MachinePluginStore {
     /// Activate the per-account native purge guard under `auth_candidates` so
     /// any in-flight launch reservation that already passed fence checks has
     /// committed its unexited worker journal before purge revalidation begins.
+    #[cfg(test)]
     pub fn acquire_native_purge_guard(&self, account: &ProviderAccountId) -> NativePurgeGuard {
-        let _launch_guard = self.auth_candidates.lock();
+        self.try_acquire_native_purge_guard(account)
+            .expect("idle launch lock")
+    }
+
+    pub fn try_acquire_native_purge_guard(
+        &self,
+        account: &ProviderAccountId,
+    ) -> Option<NativePurgeGuard> {
+        let _launch_guard = self.auth_candidates.try_lock()?;
         let mut active = self.active_native_purges.lock();
         *active.entry(account.clone()).or_insert(0) += 1;
         drop(active);
-        NativePurgeGuard {
+        Some(NativePurgeGuard {
             account_id: account.clone(),
             active: std::sync::Arc::clone(&self.active_native_purges),
-        }
+        })
     }
 
     /// Refuse worker admission, adoption, reconnect, or launch while a native
@@ -407,8 +416,7 @@ impl MachinePluginStore {
         let active = self.active_native_purges.lock();
         ensure!(
             active.get(account).copied().unwrap_or(0) == 0,
-            "native conversation purge is in progress for account {}",
-            account.as_str()
+            "account_purge_in_progress"
         );
         Ok(())
     }
