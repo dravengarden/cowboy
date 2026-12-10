@@ -18,7 +18,6 @@ order = [
   "04-providers.md",
   "05-storage.md",
   "06-server-api.md",
-  "07-confirm-inference.md",
   "08-memory.md",
   "09-frontend.md",
   "10-deploy-build.md",

@@ -221,10 +221,11 @@ never grants runtime capability):
 
    - Treat shadow turn-level idle-gap curves as advisory diagnostics, never as
      an automatic trigger to mutate `context_rollover` defaults. Never weaken
-     Antigravity's `docs/requirements.md` consumer-account boundary (automatic
-     rollover disabled; background keepalive forbidden) or merge DeepSeek's
-     independent `deepseek_cache_protection` flag with idle rollover during an
-     ordinary dependency upgrade.
+     Antigravity's consumer-account boundary (automatic rollover disabled;
+     background keepalive forbidden; see
+     [Provider account isolation](../../specs/domains/accounts/provider-accounts-and-isolation.md))
+     or merge DeepSeek's independent `deepseek_cache_protection` flag with idle
+     rollover during an ordinary dependency upgrade.
    - Update `models/cache-and-telemetry.json` when verified telemetry capabilities
      or official/empirical TTL observations change.
 

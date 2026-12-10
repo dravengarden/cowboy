@@ -6,10 +6,14 @@
 > inside one independently released, Machine-scoped Provider generation.
 > Ordinary UI installs, upgrades, and uninstalls that Provider unit and does not
 > expose ACP or adapter slots. See
-> [Matrix core requirements](../requirements.md) and
-> [Installable Provider packages](../plugin-packages.md). Authentication is a
-> separate Matrix Service-level contract: Machines receive automatic credential
-> replicas and never own an independent Provider login.
+> the Living Specs for [platform topology](../../specs/architecture/platform-topology.md),
+> [Plugin releases](../../specs/domains/plugin-releases.md) and
+> [Worker and Machine lifecycle](../../specs/domains/execution/worker-and-machine-lifecycle.md).
+> [Installable Provider packages](../plugin-packages.md) explains the implementation.
+> Authentication is a separate Matrix Service-level
+> [Provider account contract](../../specs/domains/accounts/provider-accounts-and-isolation.md):
+> Machines receive automatic credential replicas and never own an independent
+> Provider login.
 
 Matrix routes sessions and code-intelligence work to independently operated
 macOS and Linux machines. The durable boundary is a small `cowboy-machine` host

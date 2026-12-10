@@ -4,8 +4,10 @@ Status: migration preparation with Cowboy-side guards and isolated diagnostics,
 not a release-policy waiver or authorization to modify a live Catalog, Machine,
 credential or session.
 The user requested continued work after rebasing onto remote main on 2026-09-07.
-The normative [requirements](requirements.md), especially CR-3, CR-7, CR-8 and
-CR-9, continue to apply.
+The normative Living Specs continue to apply:
+[Plugin releases](../specs/domains/plugin-releases.md) (CR-3, CR-7),
+[Provider account isolation](../specs/domains/accounts/provider-accounts-and-isolation.md) (CR-8), and
+[Worker and Machine lifecycle](../specs/domains/execution/worker-and-machine-lifecycle.md) (CR-9).
 
 ## Established baseline
 

@@ -1,5 +1,5 @@
-//! A Clear's outcome, settled by the store writer itself (docs/widget-html.md
-//! §12.2). The writer is the only executor of Clear transactions and runs
+//! A Clear's outcome, settled by the store writer itself (docs/widgets.md).
+//! The writer is the only executor of Clear transactions and runs
 //! them one at a time, and each one advances its session's transcript
 //! generation in the same transaction.
 //!

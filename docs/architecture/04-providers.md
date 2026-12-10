@@ -7,8 +7,10 @@
 > encrypted, versioned replicas to Machines. The historical launch-registry
 > details retained later in this chapter document only the old-session fallback
 > that can be removed after its final generation drains. See
-> [Matrix core requirements](../requirements.md) and
-> [Installable Provider packages](../plugin-packages.md).
+> the Living Specs for [Agent Provider contracts](../../specs/domains/provider-contracts.md),
+> [Plugin releases](../../specs/domains/plugin-releases.md) and
+> [Provider account isolation](../../specs/domains/accounts/provider-accounts-and-isolation.md).
+> [Installable Provider packages](../plugin-packages.md) explains the implementation.
 
 A **Provider** is a signed package containing typed UI/logic contracts,
 content-addressed assets, an exact private runtime dependency graph, platform

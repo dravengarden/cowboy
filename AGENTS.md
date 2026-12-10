@@ -5,6 +5,13 @@ the API and the embedded React SPA, with
 one agent subprocess per session. Deployed as a NixOS service on hawk (:3333).
 Frontend specifics live in `web/AGENTS.md`; this is the cross-cutting layer.
 
+## Specifications (Vasco SDD)
+
+- [Living Specs](specs/README.md) in `specs/` are the normative contracts.
+- New work flows through `specs/changes/` using the `spec` skill.
+- `docs/` holds guides, runbooks, explanations and evidence. Do not add new
+  dated plan or design files there.
+
 ## Toolchain
 
 - Use the pinned Biome formatter and the existing Rust-based linters. Do not
@@ -196,7 +203,7 @@ list and the affected paths, and give a reason for `high`.
   analyses; use `opus-max` for high-risk Claude reviews instead.
 
 ## Architecture gotchas
-- **Agent-facing IDs ([CR-13](docs/requirements.md#cr-13))**: mint opaque,
+- **Agent-facing IDs ([CR-13 / req-g10005](specs/domains/agent-api/mcp-contract.md#req-g10005-agent-facing-short-identifiers-cr-13))**: mint opaque,
   non-secret entity IDs as prefixed lowercase Crockford Base32 (6/8/10
   characters by tier) via `model::short_id`; keep legacy IDs valid forever
   and order sessions by `created_at_ms`, not the ID. Do not shorten secrets,
@@ -224,8 +231,8 @@ list and the affected paths, and give a reason for `high`.
   step. Units start at boot, always restart (exit 75 included) and never stay
   start-limited; cross-host readiness is retried, not fatal; transient state is
   rebuilt and lost lifetimes are recovered without replaying uncertain effects.
-  See [reboot convergence](docs/requirements.md#reboot-convergence) and verify
-  without rebooting production hosts.
+  See [reboot convergence (req-4p2k7h)](specs/architecture/platform-releases.md#req-4p2k7h-reboot-convergence-is-a-product-invariant)
+  and verify without rebooting production hosts.
 - Storage moves must preserve `/tmp/codex-daemon-<uid>` as a real user-owned
   `0700` directory. Codex's native sandbox rejects a symlink there, even with
   a correctly permissioned target. See the
@@ -268,8 +275,10 @@ list and the affected paths, and give a reason for `high`.
   demand rather than expanding resident tool prompts. Preserve each setting's
   DB or Service/Device config ownership, permissions and activation rules. See
   `docs/agent-api.md` for the account preference contract.
-- The normative Provider-platform contract is `docs/requirements.md`. The
-  canonical dependency-audit and release workflow is the built-in
+- The normative Provider-platform contracts are the [Living Specs](specs/README.md),
+  especially [Agent Provider contracts](specs/domains/provider-contracts.md) and
+  [Plugin releases](specs/domains/plugin-releases.md). The canonical
+  dependency-audit and release workflow is the built-in
   `/matrix:upgrade` skill and repository-owned `docs/upgrades/README.md`;
   keep the runbooks versioned with Matrix, not in a user-home skill.
 - **One process serves frontend + backend** → daemon-down = white screen. The

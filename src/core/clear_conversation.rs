@@ -257,7 +257,7 @@ impl Hub {
     /// pending (or the session is gone). A widget write captures it at the
     /// gateway, before the worker grant is checked and before any wait, and
     /// commits only while it is unchanged under its session's widget write
-    /// order (docs/widget-html.md §12.2): a Clear that began after the
+    /// order (docs/widgets.md): a Clear that began after the
     /// capture refuses the write, and one that finished before it replaced
     /// the worker whose grant the gateway then checked.
     #[must_use]
