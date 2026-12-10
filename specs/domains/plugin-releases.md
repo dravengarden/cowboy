@@ -25,11 +25,11 @@ in components rather than another Plugin's source. Component release schema 3
 checks the actual transitive dependency closure; unchanged Plugins may retain
 their prior release label only while exact inputs still match. Retiring a
 first-party Plugin uses the explicit release removal record, never a rewrite
-of historical releases. For memory, new publication, installation and
-enrollment admit only `zion` with protocol `zion_http_v1` and the four Zion
-tools. Previously signed `matrix_http_v1` packages remain decodable and
-verifiable for Catalog inspection, Machine inventory, uninstall and
-retirement. The session must name the active backend in its private
+of historical releases. For memory, new publication, installation,
+reactivation of a retained generation and enrollment admit only `zion`
+with protocol `zion_http_v1` and tool names from the four-tool Zion catalog.
+Previously signed `matrix_http_v1` packages remain decodable and verifiable
+for Catalog inspection, Machine inventory, uninstall and retirement. The session must name the active backend in its private
 descriptor; there is no implicit host enrollment.
 
 Source: `components/plugin-sdk/src/lib.rs`,
@@ -39,7 +39,8 @@ Source: `components/plugin-sdk/src/lib.rs`,
 - Verified-by: `check:plugin-check`
 - Verified-by: `test:components/plugin-sdk/src/session_extension.rs::memory_contract_round_trips_zion_and_rejects_retired_enrollment`
 - Verified-by: `test:components/server/src/plugin_catalog_tests.rs::catalog_inspects_historical_signed_matrix_memory_release`
-- Verified-by: `test:components/machine/src/machine_plugins/retirement/tests.rs::historical_matrix_generation_handshakes_and_retires_but_cannot_enroll_or_install`
+- Verified-by: `test:components/machine/src/machine_plugins/retirement/tests.rs::historical_matrix_generation_handshakes_and_retires_but_cannot_be_used`
+- Verified-by: `test:tools/immutable-publication_test.ts::a historically signed Zion package with obsolete tools cannot be published`
 - Verified-by: `test:components/machine/src/machine_plugins/session_extensions.rs::descriptor_carries_active_extensions_and_session_switches`
 - Verified-by: `test:components/machine/src/machine_plugins.rs::zed_uses_the_same_signed_plugin_generation_lifecycle`
 

@@ -200,7 +200,7 @@ fn digest(letter: &str) -> String {
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)] // One historical generation across the complete lifecycle.
-async fn historical_matrix_generation_handshakes_and_retires_but_cannot_enroll_or_install() {
+async fn historical_matrix_generation_handshakes_and_retires_but_cannot_be_used() {
     use crate::runtime_wire::{SESSION_EXTENSIONS_SCHEMA, SessionExtensions};
     use base64::Engine as _;
 
@@ -298,7 +298,7 @@ async fn historical_matrix_generation_handshakes_and_retires_but_cannot_enroll_o
     let off = SessionExtensions {
         memory_tools: false,
         memory_recall: false,
-        ..switches
+        ..switches.clone()
     };
     assert!(store.session_extensions(off).unwrap()["memory"].is_null());
     assert!(
@@ -324,6 +324,39 @@ async fn historical_matrix_generation_handshakes_and_retires_but_cannot_enroll_o
         .uninstall("matrix", &release.artifact_digest)
         .await
         .unwrap();
+    // Uninstall retains the signed generation for saga compensation. It must
+    // not be possible to reactivate it and disrupt a new Zion enrollment.
+    let zion_gen = write_signed_active_generation(
+        &store,
+        "zion",
+        cowboy_plugin_sdk::PluginKind::MemoryBackend,
+    );
+    let zion_root = store.plugin_root("zion");
+    let runtime = zion_root
+        .join("generations")
+        .join(&zion_gen)
+        .join("content/runtime");
+    fs::create_dir_all(&runtime).unwrap();
+    fs::write(
+        runtime.join("metadata.json"),
+        br#"{"schema_version":2,"commands":{}}"#,
+    )
+    .unwrap();
+    store
+        .reactivate("zion", &format!("sha256:{zion_gen}"))
+        .await
+        .unwrap();
+    let enrolled = store.session_extensions(switches.clone()).unwrap();
+    assert_eq!(enrolled["memory"]["plugin"]["id"], "zion");
+    assert!(generation.exists());
+    let error = store
+        .reactivate("matrix", &release.artifact_digest)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("use Zion instead"), "{error}");
+    assert!(store.inventory_one("matrix").unwrap().is_none());
+    assert_eq!(store.session_extensions(switches).unwrap(), enrolled);
+
     let retirement = store
         .retire_uninstalled_generations(&BTreeMap::new(), &BTreeSet::new())
         .await

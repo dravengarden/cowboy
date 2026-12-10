@@ -107,3 +107,19 @@ test("a historically signed Matrix package cannot be published", () =>
     assertMatch(new TextDecoder().decode(child.stderr), /use Zion instead/);
     assertEquals(await readdir(root), []);
   }));
+
+test("a historically signed Zion package with obsolete tools cannot be published", () =>
+  fixture(async (root) => {
+    const source = join(import.meta.dir, "fixtures/obsolete-zion");
+    const catalog = join(root, "catalog");
+    const child = await new Command(process.execPath, { args: [
+      "tools/publish-plugin-release.ts",
+      "zion",
+      catalog,
+      join(source, "publisher.pub"),
+      source,
+    ] }).output();
+    assertNotEquals(child.code, 0);
+    assertMatch(new TextDecoder().decode(child.stderr), /install the current Zion Plugin/);
+    assertEquals(await readdir(root), []);
+  }));

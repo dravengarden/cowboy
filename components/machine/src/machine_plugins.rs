@@ -830,6 +830,7 @@ impl MachinePluginStore {
                 move || {
                     store.operations.ensure_legacy_allowed(&pid)?;
                     let (pkg, _, content) = store.verified_plugin_generation(&pid, &digest)?;
+                    pkg.validate_memory_backend_for_use()?;
                     if let Some(agent) = pkg.agent_provider()
                         && let Some(detail) = Self::account_sandbox_unavailable(agent)
                     {

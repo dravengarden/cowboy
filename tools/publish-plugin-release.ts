@@ -1,4 +1,5 @@
 import { readdir, readFile } from "node:fs/promises";
+import memoryBackendSchema from "../components/plugin-contract/memory-backend.schema.json";
 import { resolveImmutableReceipt } from "./plugin-publication-receipt.ts";
 import { vendorHosted } from "./vendor-runtime-artifacts.ts";
 import {
@@ -83,6 +84,17 @@ if (release.plugin_kind === "memory_backend") {
     payload.contract?.protocol !== "zion_http_v1"
   ) {
     throw new Error("Memory backend is retired or unsupported; use Zion instead");
+  }
+  // Match MemoryBackendContract.validate_for_use: historical verification
+  // accepts old tool names, but new publication admits only Zion's catalog.
+  const tools: unknown = payload.contract.tools;
+  const allowed = memoryBackendSchema.properties.tools.items.enum;
+  if (
+    !Array.isArray(tools) ||
+    tools.some((tool) => typeof tool !== "string" || !allowed.includes(tool)) ||
+    new Set(tools).size !== tools.length
+  ) {
+    throw new Error("Unsupported memory backend tools; install the current Zion Plugin");
   }
 }
 if (
