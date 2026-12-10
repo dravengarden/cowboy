@@ -635,6 +635,26 @@ Run both backends, including failure of a mixed batch, lost ack,
 lineage freeze, shutdown/reboot and scoped versus global barriers.
 Mandatory durable admission cannot be enabled before this gate passes.
 
+Phase-2a implementation scope: the legacy StoreWrite formats remain
+unchanged. A dependency classifier in `src/core/persistence_queue.rs`
+identifies proven Session-local intents; relationship settings,
+ancestor-dependent creation, deletion and topology/service-wide writes
+remain conservative global fences until explicit topology reservations
+are available. The actual queue drains independent ready units, splits
+failed mixed event/metadata batches into Session slices, and maintains
+per-scope retry state. Scoped Clear/freeze/pending ACKs check only their
+dependencies; explicit all-writes barriers still force the prior global
+prefix and fail if any dependency is unresolved. The sender retains
+accepted intents for capped failed lanes and preserves capacity for other
+lanes without overtaking a global fence. New sink refusals retain the
+existing explicit persistence-health signal; this step does not claim
+legacy fire-and-forget commands already have the new durable admission
+contract. Mandatory command receipts and reservation-based backpressure
+are enabled only by the later authority phases. The static inventory
+update is confined to the dependency scheduler, moved StoreWrite
+classification, and associated persistence-queue/metrics edges.
+
+
 The Index serves existence, ownership, list/metrics/MCP metadata and
 eligibility without loading an actor. Subscribe before capturing ordered
 snapshot watermark; replay strictly newer events, deduplicate at overlap.
@@ -932,7 +952,7 @@ for an accepted mutation-writer floor.
 
 | Phase | Integrated revision | Gate | Activation receipt | Rollback floor | Observation |
 | --- | --- | --- | --- | --- | --- |
-| 1 | pending | pending | pending | previous accepted Controller; inert schema only | pending |
+| 1 | `bdf783b3f046921e510b102df3f28b26cfdaeefc` | check-compact passed (5,804 + 1,521 Rust tests; PG/SQLite; process-local fixture and fail-closed startup) | `1796913938193619342-bdf783b3f046` | `60cab4463af2315bb7b4af89d463d77df1f787ca` (inert schema only; actual predecessor/upgrade/downgrade/re-upgrade binary cycle passed on isolated PG and SQLite) | 2026-12-10 14:56 UTC: 1,114 cold / 87 resident; hydration machine_inventory=1, errors=0; RSS 410 MiB, peak 453 MiB; restore 4,750 ms, listening 6,458 ms; all four Machines online, no admission anomaly |
 | 2a | pending | pending | pending | phase-compatible | pending |
 | 2b | pending | pending | pending | phase-compatible | pending |
 | 2 | pending | pending | pending | first active writer floor after acceptance | pending |

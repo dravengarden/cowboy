@@ -314,3 +314,43 @@ fn single_item_budget_rejects_overflow_even_for_control_writes() {
         ));
     }
 }
+
+#[tokio::test]
+async fn saturated_lane_preserves_accepted_intents_and_independent_capacity() {
+    let (sink, mut receiver, health) = channel(4);
+    receiver.set_limited_lanes(std::collections::HashSet::from(["a".to_owned()]));
+    let title = |session: &str, title: &str| StoreWrite::UpdateTitle {
+        session_id: session.into(),
+        title: title.into(),
+    };
+    assert!(sink.send(title("a", "first")));
+    assert!(sink.send(title("a", "second")));
+    assert!(!sink.send(title("a", "over budget")));
+    assert!(sink.send(title("b", "healthy")));
+    assert!(
+        matches!(receiver.recv_ready().await, Some(StoreWrite::UpdateTitle { session_id, .. }) if session_id == "b")
+    );
+    assert_eq!(health.pending(), 2);
+    assert!(sink.send(StoreWrite::Barrier { ack_id: None }));
+    assert!(sink.send(title("b", "after barrier")));
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(5), receiver.recv_ready())
+            .await
+            .is_err()
+    );
+    receiver.set_limited_lanes(Default::default());
+    assert!(
+        matches!(receiver.recv_ready().await, Some(StoreWrite::UpdateTitle { title, .. }) if title == "first")
+    );
+    assert!(
+        matches!(receiver.recv_ready().await, Some(StoreWrite::UpdateTitle { title, .. }) if title == "second")
+    );
+    assert!(matches!(
+        receiver.recv_ready().await,
+        Some(StoreWrite::Barrier { .. })
+    ));
+    assert!(
+        matches!(receiver.recv_ready().await, Some(StoreWrite::UpdateTitle { title, .. }) if title == "after barrier")
+    );
+    assert_eq!(health.pending(), 0);
+}
