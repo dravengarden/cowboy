@@ -1,8 +1,13 @@
 //! Phase-one bounded-tail admission. Metadata shells retain all existing
 //! identity and queue-repair semantics; only their transcript is deferred.
-use super::*;
+use super::{
+    Hub, RestoredSession, Session, context_rollover, hub_dispatch_origin, restored_owner_turn,
+    session_attention, startup_failure,
+};
 use anyhow::Context as _;
+use std::collections::HashSet;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Default)]
 pub(super) struct Metrics {
@@ -195,7 +200,8 @@ impl Hub {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use crate::core::{Envelope, Event, Status};
+    use std::sync::atomic::AtomicUsize;
 
     #[tokio::test]
     async fn cold_first_touch_matches_eager_and_shares_one_read() {

@@ -1,7 +1,10 @@
 //! Compact durable work-set projection. These predicates share the same
 //! terminal/recovery conditions as the domain recovery scans, without decoding
 //! whole Call, workflow, member or watch records at Controller admission.
-use super::*;
+use super::{StorageBackend, Store, sql};
+use anyhow::Result;
+use std::collections::HashSet;
+use std::fmt::Write as _;
 
 const RECOVERY_PINS: &str = "
 SELECT session_id FROM scheduled_wakeups
@@ -32,7 +35,6 @@ impl Store {
     pub async fn load_restore_recovery_pins(&self) -> Result<HashSet<String>> {
         let mut query = RECOVERY_PINS.to_owned();
         for table in NOTICE_TABLES {
-            use std::fmt::Write as _;
             write!(
                 query,
                 " UNION SELECT parent_session_id FROM {table} WHERE state IN ('enqueued','accepted','pending_sync') OR (state = 'unknown' AND ((reason IN ('worker_stopped','turn_unconfirmed') AND echo_seq IS NOT NULL) OR reason = 'dispatch_unconfirmed'))"

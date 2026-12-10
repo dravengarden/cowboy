@@ -290,13 +290,7 @@ impl PostgresStorage {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn selective_restore_loads_only_live_and_explicitly_pinned_tails() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::connect("sqlite::memory:", dir.path().join("artifacts"))
-            .await
-            .unwrap();
-        store.migrate().await.unwrap();
+    async fn seed_sessions(store: &Store) {
         let mut all_events = Vec::new();
         let mut highwaters = HashMap::new();
         for (id, status) in [
@@ -346,6 +340,16 @@ mod tests {
             .unwrap();
 
         store.upsert_wakeup("watch", 12345, "wake").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn selective_restore_loads_only_live_and_explicitly_pinned_tails() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::connect("sqlite::memory:", dir.path().join("artifacts"))
+            .await
+            .unwrap();
+        store.migrate().await.unwrap();
+        seed_sessions(&store).await;
         let pins = store.load_restore_recovery_pins().await.unwrap();
         assert_eq!(pins, HashSet::from(["watch".to_owned()]));
         let index = store.load_restore_index().await.unwrap();

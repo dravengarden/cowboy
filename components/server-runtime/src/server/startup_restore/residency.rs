@@ -1,5 +1,6 @@
-use super::*;
+use super::{Hub, RestoredSession, Store};
 use crate::core::settings_keys as keys;
+use anyhow::Context as _;
 use std::collections::HashSet;
 
 const RECOVERY_SETTING_PREFIXES: &[&str] = &[
@@ -115,6 +116,7 @@ pub(super) async fn load_restored_sessions(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::{Envelope, Event, Status};
 
     #[tokio::test]
     async fn startup_cold_shell_hydrates_same_snapshot_as_eager_restore() {
