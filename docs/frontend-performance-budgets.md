@@ -50,7 +50,7 @@ Follow [`client-opentelemetry.md`](client-opentelemetry.md) §Capture, retention
 and authorized aggregates strictly:
 
 - **PerformanceMonitor histograms** (`session.switch`, `transcript.scrollback`,
-  `prompt.input`, `prompt.long_input`, `transcript.stream`) are **local-only on
+  `prompt.input`, `prompt.long_input`, `transcript.stream`, `main_thread_stall`, `ui.response`) are **local-only on
   Hawk** and are NEVER exported to VictoriaMetrics. Query them only via
   `matrix-frontend-performance-report` (legacy `cowboy-frontend-performance-report`)
   or the closed daily Clio archive (`/var/lib/matrix-frontend-performance/YYYY-MM-DD.jsonl`,
@@ -64,8 +64,9 @@ and authorized aggregates strictly:
 - **Population admission**: The closed scopes are `desktop-blink`, `desktop-webkit`,
   `mobile-webkit` (including tablet), and `all` (their union). The
   2026-12-10 owner decision permits WebKit field admission conditional on
-  overhead acceptance. Keep cohorts separate; WebKit rows remain observed
-  evidence, not Blink SLO verdicts or physical-device acceptance.
+  overhead acceptance. Keep cohorts separate: Blink-calibrated operations
+  remain observed evidence on WebKit; the shared UI response budget applies
+  to each admitted cohort. Neither proves physical-device smoothness.
 - **UI lifecycle events** (`transcript.scroll.viewport_restore`,
   `transcript.scroll.gesture`): Query `<data-dir>/ui-logs` (on Hawk:
   `/var/lib/matrix/ui-logs`) via Clio.
@@ -225,11 +226,13 @@ latency (`docs/mobile-spatial-presentation.md:478-480`,
 | `PERF-DEV-02` | Mobile long-session scrollback, viewport restore & OS IME composition | No stuck loading masks, no WKWebView process reload under 500-session memory pressure | Visible blank deadlock or WebContent crash during acceptance script |
 | `PERF-DEV-03` | Desktop Safari / WebKit scrollback & session switch | Same perceptual smoothness as Desktop Blink; separate cohort | Uncompensated prepend jump `> 2 px` or stuck mask |
 
-### 4.2 Production SLOs (`prod` — Desktop Blink admitted cohort)
+### 4.2 Production SLOs (`prod` — admitted cohorts)
 
 Evaluated only on cohorts with **`>= 20` samples** and **`>= 80%` observed
 delivery coverage**; all thresholds align to existing histogram bucket edges.
-Mobile, tablet, and Desktop WebKit remain `device`-only until admission expands.
+Existing calibrated SLOs (01–05) retain their Desktop Blink scope. The shared
+UI-response budget (06) applies separately to each admitted cohort; physical
+device acceptance remains a different verification track.
 
 | ID | Operation / Signal | Instrument | Target (Bucket Upper Bound) | Escalation |
 | --- | --- | --- | --- | --- |

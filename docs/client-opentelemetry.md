@@ -287,8 +287,9 @@ a long session, scroll and page back, open and close the drawer, swipe
 Agent to Review and back, then type and commit an IME composition in the
 Prompt. Record Instruments hitches and compositor timings alongside
 keyboard, focus and scroll continuity. If idle scheduling is unavailable,
-validate a bounded no-interaction fallback in this same sequence before
-expanding admission. A Chromium mobile fixture gives coverage of shared
+validate the bounded quiet-timer fallback in this same sequence. Field
+admission may expand under the owner decision and an accepted overhead
+receipt; it does not certify physical-device acceptance. A Chromium mobile fixture gives coverage of shared
 logic while leaving native WKWebView acceptance pending.
 
 ## Design
