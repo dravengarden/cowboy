@@ -1,0 +1,175 @@
+---
+description: Read before changing SQLite lock observation, Clio histogram interpretation, request-cache rollups or turn-cache attribution.
+---
+
+# SQLite and prompt-cache evidence
+
+### req-y10001: SQLite observation must preserve lock semantics
+
+Observe SQLite's actual transaction state, not merely SQL intent. A deferred
+read transaction owns no write holder; a completed/rolled-back write clears
+its holder. Separate execution, busy wait, total hold and idle-in-transaction
+time; action time is a subset of idle time. Attribute a waiter to the
+observed holder, retaining origin and fingerprint. Do not emit a phantom
+holder for an unfinished RETURNING statement.
+
+Source: `components/sqlite-observe/src/hooks.rs`, `components/sqlite-observe/src/holder.rs`,
+`components/sqlite-observe/src/action.rs`.
+
+- Verified-by: `test:components/sqlite-observe/src/tests.rs::sqlite_observe_transaction_state_and_idle`
+- Verified-by: `test:components/sqlite-observe/src/tests.rs::sqlite_observe_contention_and_snapshot`
+- Verified-by: `test:components/sqlite-observe/src/tests.rs::sqlite_observe_returning_never_publishes_phantom_holder`
+- Verified-by: `test:components/sqlite-observe/src/tests.rs::sqlite_observe_labeled_begin_reaches_holder`
+- Verified-by: `test:components/sqlite-observe/src/tests.rs::sqlite_observe_action_guard_unwind_and_no_leak`
+
+### req-y10002: Busy handling and separate process counters
+
+Preserve SQLite's count-based busy retry schedule and configured total
+wait. Do not replace the observer's handler with a store PRAGMA.
+Handler timeouts are pool observations; driver BUSY without handler timeout
+and BUSY_SNAPSHOT are process-wide observations, not drained by each pool.
+Unknown classification must not double count a timeout.
+
+Source: `components/sqlite-observe/src/{hooks,timeout,origin}.rs`.
+
+- Verified-by: `test:components/sqlite-observe/src/tests.rs::sqlite_observe_count_based_schedule`
+- Verified-by: `test:components/sqlite-observe/src/tests.rs::sqlite_observe_matches_bundled_default_retry_count`
+- Verified-by: `test:components/sqlite-observe/src/tests.rs::sqlite_observe_no_store_pragma_can_replace_the_handler`
+- Verified-by: `test:components/sqlite-observe/src/tests.rs::sqlite_observe_busy_without_handler_is_counted`
+- Verified-by: `test:components/sqlite-observe/src/tests.rs::sqlite_observe_process_counters_are_not_drained_with_pools`
+
+### req-y10003: Histogram aggregation without duplicate populations
+
+Clio lock distributions include their detail distributions. Exclude the
+detail only when the corresponding global point is present; detail alone
+is partial coverage. Use per-series cumulative deltas with reset handling,
+not a sum of cumulative observations or a historical baseline outside the
+window. Percentiles are upper-bound estimates; an overflow-bin percentile
+is unknown, not the maximum finite bound.
+
+Source: `src/logs/sqlite_metrics.rs`, `src/logs/storage/aggregate.rs`,
+`src/logs/analysis.rs`.
+
+- Verified-by: `test:src/logs/tests.rs::sqlite_observe_metric_histogram_aggregation`
+- Verified-by: `test:src/logs/tests.rs::sqlite_observe_cumulative_histograms_use_series_deltas_and_resets`
+- Verified-by: `test:src/logs/tests.rs::sqlite_observe_overflow_percentile_is_unknown`
+- Verified-by: `test:src/logs/tests.rs::sqlite_observe_histogram_unknown_extrema_and_finite_bounds`
+
+### req-y10004: Provider request evidence uses source semantics
+
+For request diagnostics:
+- Responses input includes cache reads; writes do not increase the input
+  total. Messages input excludes reads and writes.
+- Zero-defaulted native cache fields may be unknown measurements; preserve
+  raw reported values separately, not as proven misses.
+- A positive write total with absent/zero TTL splits leaves the
+  unattributed remainder unknown-TTL; never infer a granted retention tier.
+- Keep finite logical Provider and role labels; a shared gateway producer
+  may represent DeepSeek Harness rather than Claude DeepSeek.
+
+Source: `src/logs/wait_cache.rs`.
+
+- Verified-by: `test:src/logs/wait_cache.rs::responses_read_is_a_subset_and_writes_do_not_change_input`
+- Verified-by: `test:src/logs/wait_cache.rs::positive_messages_write_with_zero_split_remains_unknown`
+- Verified-by: `test:src/logs/wait_cache.rs::partial_cache_write_split_only_counts_unattributed_remainder`
+- Verified-by: `test:src/logs/wait_cache.rs::provider_and_gateway_provider_preserve_all_seven_first_party_providers`
+- Verified-by: `test:src/logs/wait_cache.rs::gateway_provider_maps_deepseek_harness_and_keeps_other_producers`
+
+### req-y10005: Parent start clock and late correction
+
+Parent idle gaps use request starts, not completion or ingestion time.
+Keepalive/auxiliary traffic must not advance the parent clock; only
+explicit gateway parent observations share an inferred start clock.
+Late parent observations can correct the successor's idle cohort and
+retained details; finalized fields survive clock pruning. Idle, compaction
+and rollover flags are independent.
+
+Source: `src/logs/storage/wait_cache_daily/parent_clock.rs`.
+
+- Verified-by: `test:src/logs/storage/wait_cache_daily.rs::clock_uses_parent_starts_and_daily_rollups_survive_eviction_and_replay`
+- Verified-by: `test:src/logs/storage/wait_cache_daily.rs::late_parent_start_corrects_the_successor_cohort_and_detail`
+- Verified-by: `test:src/logs/storage/wait_cache_daily.rs::corrected_idle_fields_survive_clock_pruning_and_export_with_retained_detail`
+- Verified-by: `test:src/logs/storage/wait_cache_daily.rs::only_explicit_gateway_parents_share_an_inferred_start_clock`
+
+### req-y10006: Bounded revisable daily evidence
+
+Daily UTC rollups retain finite cohorts and deduplication beyond raw
+segment expiry, within a separate reservation of the configured total
+budget. Client events cannot impersonate provider observations. Corrupt,
+retired or incomplete cohorts must degrade coverage, not masquerade as
+complete. Reconciliation is a revisable snapshot, not event counts:
+a truncated/unavailable attempt cannot overwrite the last complete counts
+or claim a new coverage cursor.
+
+Source: `src/logs/storage/wait_cache_daily.rs`,
+`src/logs/storage/wait_cache_daily/files.rs`.
+
+- Verified-by: `test:src/logs/storage/wait_cache_daily.rs::clock_uses_parent_starts_and_daily_rollups_survive_eviction_and_replay`
+- Verified-by: `test:src/logs/storage/wait_cache_daily.rs::a_client_event_with_a_reserved_name_stays_out_of_provider_rollups`
+- Verified-by: `test:src/logs/storage/wait_cache_daily.rs::reconciliation_is_a_revisable_utc_snapshot_instead_of_event_counts`
+- Verified-by: `test:src/logs/storage/wait_cache_daily.rs::truncated_reconciliation_keeps_complete_counts_and_has_no_coverage_cursor`
+- Verified-by: `test:src/logs/storage/wait_cache_daily.rs::degradation_tracks_affected_days_and_suppresses_only_incomplete_cohorts`
+- Verified-by: `test:src/logs/storage/wait_cache_daily.rs::detail_and_rollup_reservation_share_the_configured_budget`
+
+### req-y10007: Cache break segments are estimates, not causes
+
+Compute the estimated prefix layer from current normalized turn usage
+(the sum over requests), not adjacent-turn token-count differences.
+Exclude first turns, renewed turns, current/prior compaction, missing
+usage/read values, input < 4096, negative cache reads, read share >= 70%,
+or uncached input < 2048.
+
+| Eligible cached read tokens | Estimated segment |
+| --- | --- |
+| < 512 | tools |
+| 512–16383 | instructions |
+| >= 16384 | history |
+
+Count across the full matching session history even when recent-turn
+detail is capped. Partition predecessor lookup by session incarnation;
+apply the same owner, Provider and account scope as the metrics.
+Never infer the exact reason for a cache miss from the estimate.
+
+Source: `components/store/src/store/turn_cache_facts/{mod,break_segments}.rs`.
+
+- Verified-by: `test:components/store/src/store/turn_cache_facts/tests.rs::break_segment_thresholds_and_boundaries`
+- Verified-by: `test:components/store/src/store/turn_cache_facts/tests.rs::sqlite_break_segments_include_prior_outside_recent_limit`
+
+### req-y10008: Cache metrics retain observation boundaries
+
+Account and session cache metrics are private no-store reads with owner
+visibility checks. Account windows are 24h, 7d (default), 30d or a valid
+custom range of at most 90 days. Keepalive capability distinguishes
+verified, mixed and unverified evidence; missing usage and unknown
+protection must not produce invented certainty.
+
+Source: `components/server-runtime/src/server/cache_metrics_api.rs`.
+
+- Verified-by: `test:components/server-runtime/src/server/cache_metrics_api.rs::route_classification_and_no_store_header_protect_private_cache_metrics`
+- Verified-by: `test:components/server-runtime/src/server/cache_metrics_api.rs::parse_window_validates_presets_and_bounded_custom_ranges`
+- Verified-by: `test:components/server-runtime/src/server/cache_metrics_api.rs::resolve_capabilities_and_keepalive_combination_represent_verified_mixed_and_unverified`
+- Verified-by: `test:components/server-runtime/src/server/cache_metrics_api.rs::account_and_session_cache_metrics_enforce_owner_visibility_and_unavailable_policy`
+- Verified-by: `test:components/server-runtime/src/server/cache_metrics_api.rs::session_cache_metrics_reports_policy_flag_null_missing_usage_and_active_work`
+
+### req-y10009: Planner heartbeat reports are observational
+
+The owner-scoped heartbeat report defaults to 7 days (1–30 allowed);
+session detail uses its owner's 7-day events. Separate request roles and
+parent write totals; dispatch and notice handoff hooks enqueue evidence,
+not instructions to wake a worker.
+
+Source: `components/server-runtime/src/server/cache_metrics_api/heartbeat.rs`.
+
+- Verified-by: `test:components/server-runtime/src/server/cache_metrics_api/heartbeat.rs::heartbeat_report_separates_request_roles_and_parent_write_totals`
+
+### req-y10010: Daily metrics delivery is not queue admission
+
+The optional exporter retries a UTC daily wait-cache report until delivery
+is acknowledged, then stops retrying that day in the running exporter.
+Refused metrics update metric failure and rejected-item health separately
+from log failures.
+
+Source: `src/observability.rs`, `src/logs/storage/wait_cache_daily/metrics.rs`.
+
+- Verified-by: `test:src/observability.rs::wait_cache_daily_export_retries_until_metrics_delivered_then_stops_for_same_day`
+- Verified-by: `test:src/observability.rs::wait_cache_metric_refusal_updates_existing_export_health`
