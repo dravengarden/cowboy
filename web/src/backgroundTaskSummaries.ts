@@ -27,6 +27,7 @@ import {
 } from "./subagents";
 import { activeRunConfigPreset, runConfigPresets } from "./runConfigPresets";
 import { type ReconciledBy } from "./backgroundTaskAuthority";
+import { contextStaleAfterCompaction } from "./contextUsageRecord";
 
 export type TaskSource = "subagent" | "call" | "approval" | "observed" | "watch";
 
@@ -85,6 +86,7 @@ export interface TaskSummary {
     state?: PeerWatch["state"];
     machine?: string | undefined;
     executionMachine?: string | undefined;
+    contextPercent?: number | undefined;
   };
 }
 
@@ -441,6 +443,10 @@ function watchSummary(
       state: watch.state,
       machine: target.machine_id,
       executionMachine: watchExecutionMachine(target),
+      contextPercent: target.context_size && target.context_size > 0 &&
+        target.context_used !== undefined && !contextStaleAfterCompaction(target)
+        ? Math.min(100, Math.max(0, Math.round(target.context_used / target.context_size * 100)))
+        : undefined,
     },
   };
 }

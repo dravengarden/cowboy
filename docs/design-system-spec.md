@@ -71,6 +71,17 @@ two different choices into an ambiguous label. Always retain the full raw
 model ID in the tooltip, and keep the exact ID in the configuration and
 selection model.
 
+The transcript Background dock follows the same density rule: expansion is
+the default, and only an explicit fold hides its rows. In Desktop use a
+shared table grid, not widely separated title/model labels: status and
+Provider identity, title, live activity or outcome, model/reasoning, remote
+Machine, known usage and time. Keep all relevant work in a bounded list.
+Use pane-width tiers for secondary facts; never hide title, status or time.
+On Mobile retain a single horizontal snap rail of compact three-line cards.
+Older terminal history may use an inline group (Desktop) or final Tasks
+sheet entry (Mobile). A visible expanded dock owns its counts; the floating
+aggregate is only a way back to folded or offscreen work.
+
 ## 2. Functional icons and status glyphs
 
 `UI_ICON_STEPS` and `UI_ICON` define the functional glyph scale:

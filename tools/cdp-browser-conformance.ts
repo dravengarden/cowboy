@@ -44,7 +44,7 @@ const ENTRIES: Readonly<Record<string, [string, number]>> = {
   elicitation: ["runElicitationBrowserConformance", 6],
   widgets: ["runWidgetsBrowserConformance", 16],
   subagents: ["runSubagentsBrowserConformance", 7],
-  "background-tasks": ["runBackgroundTasksBrowserConformance", 14],
+  "background-tasks": ["runBackgroundTasksBrowserConformance", 15],
 };
 const selected = ENTRIES[suite];
 if (!selected) throw new Error("unknown suite");

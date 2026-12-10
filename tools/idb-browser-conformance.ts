@@ -296,7 +296,7 @@ await fetch("/report/${token}", { method: "POST", body: JSON.stringify(result) }
     !Array.isArray(result.tests) ||
     result.tests.length !==
       (suite === "background-tasks"
-        ? 14
+        ? 15
         : suite === "review-diff"
           ? 8
           : suite === "session-context"

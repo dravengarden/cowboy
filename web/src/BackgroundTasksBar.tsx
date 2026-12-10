@@ -1,24 +1,32 @@
 import { Box, ButtonBase } from "@mui/material";
 import { ExpandLess, ExpandMore, ListAltOutlined } from "@mui/icons-material";
 import { persisted, useStore } from "@cowboy/state-store";
-import { useState, useLayoutEffect, useRef, type ReactNode, type RefObject } from "react";
+import {
+  useContext,
+  useMemo,
+  useState,
+  useLayoutEffect,
+  useRef,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import {
   backgroundWorkItems,
   backgroundCounts,
-  outputTail,
-  toolOrigin,
-  toolCommand,
   workNeedsClock,
+  isTerminalWork,
+  workDockTime,
   type BackgroundWorkItem,
 } from "./backgroundWorkModel";
 import type { RenderItem } from "./derive";
 import type { TaskSummary } from "./backgroundTaskSummaries";
 import { acknowledgeTask, useAcknowledgements } from "./backgroundTaskSummaries";
-import { BackgroundWorkCountsContext } from "./backgroundWorkNavigation";
-import { Sheet } from "./Sheet";
-import { BackgroundToolDetails, useBackgroundToolOutput } from "./BackgroundToolDetails";
-import { useSessionById, useSessionModelOption } from "./useSessionMetaStore";
-import { BackgroundWorkRow } from "./BackgroundWorkRow";
+import {
+  BackgroundWorkCountsContext,
+  BackgroundWorkVisibleContext,
+  BackgroundWorkVisibilityReporter,
+} from "./backgroundWorkNavigation";
+import { BackgroundDockList } from "./BackgroundDockList";
 import { openBackgroundTask } from "./backgroundTaskInspectorState";
 import { openDelegatedTask } from "./delegation/useDelegatedInputs";
 import { HintTooltip } from "./HintTooltip";
@@ -50,21 +58,108 @@ const seenWork = persisted<string[]>("cowboy:background-work:seen", [], {
 
 function markWorkSeen(sessionId: string, item: BackgroundWorkItem | undefined): void {
   if (item?.finishedAtMs === undefined) return;
-  seenWork.set([...seenWork.get(), JSON.stringify([sessionId, item.key, String(item.finishedAtMs)])].slice(-500));
+  const entry = JSON.stringify([sessionId, item.key, String(item.finishedAtMs)]);
+  if (!seenWork.get().includes(entry)) seenWork.set([...seenWork.get(), entry].slice(-500));
 }
 
-function useBackgroundWorkCounts(sessionId: string, tasks: readonly TaskSummary[], activity: number) {
+function useBackgroundWorkProjection(
+  sessionId: string,
+  tasks: readonly TaskSummary[],
+  now?: number,
+  keepHistory = false,
+) {
+  const time = now ?? Date.now();
   const acknowledged = useAcknowledgements(sessionId);
   const seen = useStore(seenWork);
-  return backgroundCounts(backgroundWorkItems(tasks, Date.now(), (key, marker) =>
-    acknowledged(key, marker) || seen.includes(JSON.stringify([sessionId, key, marker]))), activity);
+  const seenKeys = useMemo(() => new Set(seen), [seen]);
+  const items = backgroundWorkItems(
+    tasks,
+    time,
+    (key, marker) =>
+      acknowledged(key, marker) || seenKeys.has(JSON.stringify([sessionId, key, marker])),
+    keepHistory,
+  );
+  usePresentationClock(now === undefined && items.some(workNeedsClock));
+  return { items, time };
 }
 
-export function BackgroundWorkOverlay({sessionId, tasks, activity, children}: {
-  sessionId: string; tasks: readonly TaskSummary[]; activity: number; children: ReactNode;
+/** Scope the visibility handshake to this Transcript/reader, not the session
+ * globally: another tiled pane may show the same session at a different scroll position. */
+export function BackgroundWorkOverlay({
+  sessionId,
+  tasks,
+  activity,
+  children,
+  now,
+}: {
+  sessionId: string;
+  tasks: readonly TaskSummary[];
+  activity: number;
+  children: ReactNode;
+  now?: number | undefined;
 }) {
-  const counts = useBackgroundWorkCounts(sessionId, tasks, activity);
-  return <BackgroundWorkCountsContext.Provider value={counts}>{children}</BackgroundWorkCountsContext.Provider>;
+  const { items } = useBackgroundWorkProjection(sessionId, tasks, now, activity > 0);
+  const { attention, running, failed, queued, interrupted, done } = backgroundCounts(
+    items,
+    activity,
+  );
+  const counts = useMemo(
+    () => ({ attention, running, failed, queued, interrupted, done }),
+    [attention, running, failed, queued, interrupted, done],
+  );
+  const [visible, setVisible] = useState(false);
+  return (
+    <BackgroundWorkCountsContext.Provider value={counts}>
+      <BackgroundWorkVisibilityReporter.Provider value={setVisible}>
+        <BackgroundWorkVisibleContext.Provider value={visible}>
+          {children}
+        </BackgroundWorkVisibleContext.Provider>
+      </BackgroundWorkVisibilityReporter.Provider>
+    </BackgroundWorkCountsContext.Provider>
+  );
+}
+
+function useDockVisible(ref: RefObject<HTMLDivElement | null>, expanded: boolean): boolean {
+  const report = useContext(BackgroundWorkVisibilityReporter);
+  const [visible, setVisible] = useState(false);
+  useLayoutEffect(() => {
+    const node = ref.current;
+    const update = (value: boolean) => {
+      setVisible(value);
+      report?.(value);
+    };
+    if (!node || !expanded) {
+      update(false);
+      return;
+    }
+    if (typeof IntersectionObserver === "undefined") {
+      update(true);
+      return () => report?.(false);
+    }
+    const observer = new IntersectionObserver(([entry]) =>
+      update(Boolean(entry?.isIntersecting && entry.intersectionRatio > 0)),
+    );
+    observer.observe(node);
+    return () => {
+      observer.disconnect();
+      report?.(false);
+    };
+  }, [ref, expanded, report]);
+  return expanded && visible;
+}
+
+interface BarProps {
+  sessionId: string;
+  desktop: boolean;
+  tasks: readonly TaskSummary[];
+  transcriptItems?: readonly RenderItem[];
+  backgroundActivity?: number;
+  now?: number;
+  onSelectSession?: (id: string) => void;
+  renderInputs?: (item: BackgroundWorkItem) => ReactNode;
+  renderRemainingInputs?: (shown: readonly BackgroundWorkItem[]) => ReactNode;
+  hasInputs?: boolean;
+  containerRef?: RefObject<HTMLDivElement | null>;
 }
 
 export function BackgroundTasksBarView({
@@ -79,36 +174,20 @@ export function BackgroundTasksBarView({
   renderRemainingInputs,
   hasInputs = false,
   containerRef,
-}: {
-  sessionId: string;
-  desktop: boolean;
-  tasks: readonly TaskSummary[];
-  transcriptItems?: readonly RenderItem[];
-  backgroundActivity?: number;
-  now?: number;
-  onSelectSession?: (id: string) => void;
-  renderInputs?: (item: BackgroundWorkItem) => ReactNode;
-  renderRemainingInputs?: (shown: readonly BackgroundWorkItem[]) => ReactNode;
-  hasInputs?: boolean;
-  containerRef?: RefObject<HTMLDivElement | null>;
-}): React.JSX.Element | null {
+}: BarProps): React.JSX.Element | null {
   const [peekKey, setPeekKey] = useState<string | null>(null);
-  const clock = usePresentationClock(
-    now === undefined && tasks.some((task) => workNeedsClock(task, Date.now())),
-  );
-  const acknowledged = useAcknowledgements(sessionId);
-  const seen = useStore(seenWork);
-  const items = backgroundWorkItems(
+  const { items, time } = useBackgroundWorkProjection(
+    sessionId,
     tasks,
-    now ?? (clock || Date.now()),
-    (key, marker) =>
-      acknowledged(key, marker) || seen.includes(JSON.stringify([sessionId, key, marker])),
+    now,
+    backgroundActivity > 0 || hasInputs,
   );
-  const preference = useStore(foldPreference);
-  const needsYou = items.some((item) => item.status === "needs_you");
-  const folded = preference ?? (!needsYou && items.length > 3);
-  const shown = folded ? [] : items.slice(0, 5);
+  const folded = useStore(foldPreference) === true;
   const visible = items.length > 0 || backgroundActivity > 0 || hasInputs;
+  const localRef = useRef<HTMLDivElement>(null);
+  const ref = containerRef ?? localRef;
+  const expandedVisible = useDockVisible(ref, visible && !folded);
+  const tasksByKey = useMemo(() => new Map(tasks.map((task) => [task.key, task])), [tasks]);
   const marker = (
     <Box
       component="span"
@@ -118,15 +197,22 @@ export function BackgroundTasksBarView({
     />
   );
   if (!visible) return tasks.length ? marker : null;
-  const time = now ?? (clock || Date.now());
   const openAll = (event?: React.MouseEvent<HTMLElement>): void => {
     openBackgroundTask(sessionId, null, "bar", event?.currentTarget);
   };
+  const openItem = (item: BackgroundWorkItem, event: React.MouseEvent<HTMLElement>) => {
+    const task = tasksByKey.get(item.key);
+    if (task) acknowledgeTask(sessionId, task);
+    markWorkSeen(sessionId, item);
+    if (item.open.kind === "session") onSelectSession(item.open.id);
+    else openBackgroundTask(sessionId, item.key, "bar", event.currentTarget);
+  };
   return (
     <Box
-      ref={containerRef}
+      ref={ref}
       data-background-work-dock
       data-background-tasks-bar={sessionId}
+      data-background-folded={folded ? "true" : "false"}
       sx={{ borderTop: 1, borderColor: "divider", minWidth: 0 }}
     >
       {marker}
@@ -136,74 +222,44 @@ export function BackgroundTasksBarView({
         folded={folded}
         backgroundActivity={backgroundActivity}
         openAll={openAll}
+        now={time}
       />
-      {shown.map((item) => (
-        <Box data-ui-row key={item.key}>
-          {item.toolOnly ? (
-            <DockToolRow sessionId={sessionId} task={tasks.find(task => task.key === item.key)!} item={item} desktop={desktop} now={time} transcriptItems={transcriptItems}
-              expanded={peekKey === item.key} onToggle={() => { markWorkSeen(sessionId, items.find(candidate => candidate.key === peekKey)); setPeekKey(key => key === item.key ? null : item.key); }} />
-          ) : <BackgroundWorkRow
-            item={item}
-            desktop={desktop}
-            now={time}
-            onOpen={(event) => {
-              const task = tasks.find((candidate) => candidate.key === item.key);
-              if (task) acknowledgeTask(sessionId, task);
-              markWorkSeen(sessionId, item);
-              if (item.open.kind === "session") onSelectSession(item.open.id);
-              else openBackgroundTask(sessionId, item.key, "bar", event.currentTarget);
-            }}
-          />}
-          {item.open.kind === "session" &&
-          shown.find(
-            (candidate) =>
-              candidate.open.kind === "session" &&
-              candidate.open.id === (item.open.kind === "session" ? item.open.id : ""),
-          )?.key === item.key
-            ? renderInputs?.(item)
-            : null}
-        </Box>
-      ))}
-      {!folded && items.length > 5 && (
-        <ButtonBase sx={{ width: "100%", minHeight: desktop ? uiSize(32) : 44 }} onClick={openAll}>
-          +{items.length - 5} more
-        </ButtonBase>
+      {!folded && items.length > 0 && (
+        <BackgroundDockList
+          sessionId={sessionId}
+          items={items}
+          tasks={tasksByKey}
+          transcriptItems={transcriptItems}
+          desktop={desktop}
+          visible={expandedVisible}
+          now={time}
+          peekKey={peekKey}
+          onOpen={openItem}
+          onOpenAll={openAll}
+          onTogglePeek={(item) => {
+            markWorkSeen(
+              sessionId,
+              items.find((candidate) => candidate.key === peekKey),
+            );
+            setPeekKey((key) => (key === item.key ? null : item.key));
+          }}
+          renderInputs={renderInputs}
+        />
       )}
-      {renderRemainingInputs?.(shown)}
+      {/* Pending delegated-input controls are never inside the horizontal
+          rail, nor hidden by folding or the recent-history grouping. */}
+      {renderRemainingInputs?.(folded || !desktop ? [] : items)}
     </Box>
   );
 }
 
-function DockToolRow({ sessionId, task, item, desktop, now, expanded, onToggle, transcriptItems }: {
-  sessionId: string; task: TaskSummary; item: BackgroundWorkItem; desktop: boolean; now: number; expanded: boolean; onToggle: () => void; transcriptItems: readonly RenderItem[];
-}) {
-  const session = useSessionById(sessionId);
-  const model = useSessionModelOption(sessionId);
-  const output = useBackgroundToolOutput(sessionId, task);
-  const origin = toolOrigin(task, transcriptItems);
-  const rowRef = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    if (desktop && expanded) rowRef.current?.scrollIntoView({block: "nearest"});
-  }, [desktop, expanded]);
-  return <Box ref={rowRef}>
-    <BackgroundWorkRow item={{ ...item, command: toolCommand(task, origin), provider: session?.provider, model, route: item.route === session?.machine_id ? undefined : item.route }}
-      desktop={desktop} now={now} expanded={expanded} onOpen={onToggle}
-      reserveOutput={task.unified?.output_capability === "stream_offset" && item.status === "running"}
-      lastLine={outputTail(output.text, 1)} />
-    {expanded && (desktop ? <BackgroundToolDetails sessionId={sessionId} task={task} origin={origin} output={output} peek /> :
-      <Sheet open onClose={onToggle} title={item.title} forceSheet portal detent maxHeight="min(70dvh, 520px)">
-        <BackgroundToolDetails sessionId={sessionId} task={task} origin={origin} output={output} peek onOpenInspector={onToggle} onQuoted={onToggle} />
-      </Sheet>)}
-  </Box>;
-}
-
 const WORK_COUNTS = [
-  { status: "running", glyph: "◌", tone: "accent", label: "running" },
   { status: "needs_you", glyph: "!", tone: "warning", label: "needs you" },
+  { status: "running", glyph: "◌", tone: "accent", label: "running" },
   { status: "failed", glyph: "✕", tone: "error", label: "failed" },
-  { status: "done", glyph: "+", tone: "neutral", label: "recently done" },
   { status: "queued", glyph: "◷", tone: "neutral", label: "queued" },
   { status: "interrupted", glyph: "Ⅱ", tone: "warning", label: "interrupted" },
+  { status: "done", glyph: "✓", tone: "neutral", label: "done" },
 ] as const;
 
 function DockHeader({
@@ -212,41 +268,62 @@ function DockHeader({
   folded,
   backgroundActivity,
   openAll,
+  now,
 }: {
   items: readonly BackgroundWorkItem[];
   desktop: boolean;
   folded: boolean;
   backgroundActivity: number;
   openAll: (event?: React.MouseEvent<HTMLElement>) => void;
+  now: number;
 }): React.JSX.Element {
   const metrics = WORK_COUNTS.map((count) => ({
     ...count,
     count: items.filter((item) => item.status === count.status).length,
   })).filter((count) => count.count);
-  const unlisted = backgroundActivity > 0 && items.length === 0;
+  const longest = items
+    .filter((item) => item.status === "running" && item.startedAtMs !== undefined)
+    .reduce<BackgroundWorkItem | undefined>(
+      (oldest, item) => (!oldest || item.startedAtMs! < oldest.startedAtMs! ? item : oldest),
+      undefined,
+    );
   const badges = (
     <Box
       sx={{
         display: "flex",
         gap: uiSize(3),
-        overflow: "hidden",
         minWidth: 0,
-        flexShrink: desktop ? 1 : 0,
+        overflowX: "auto",
+        scrollbarWidth: "none",
+        "&::-webkit-scrollbar": { display: "none" },
       }}
     >
-      {metrics.slice(0, 5).map((metric) => (
+      {metrics.map((metric) => (
         <MicroBadge
           key={metric.status}
           id={metric.status}
           label={`${metric.count} ${metric.label}`}
           count={metric.count}
           tone={metric.tone}
-          icon={metric.glyph}
+          icon={
+            metric.status === "running" ? (
+              <LoadingMark size={9.5} tone="accent" label="Background tasks active" />
+            ) : (
+              metric.glyph
+            )
+          }
           tooltip={false}
         />
       ))}
-      {backgroundActivity > 0 && items.length === 0 && (
-        <MicroBadge id="activity" label="Unlisted background activity" icon="+" tooltip={false} />
+      {backgroundActivity > 0 && items.every(isTerminalWork) && (
+        <MicroBadge
+          id="activity"
+          label="Unlisted background activity"
+          tone="accent"
+          icon={<LoadingMark size={9.5} tone="accent" label="Background tasks active" />}
+          count={backgroundActivity}
+          tooltip={false}
+        />
       )}
     </Box>
   );
@@ -262,18 +339,15 @@ function DockHeader({
         overflow: "hidden",
       }}
     >
-      {(items.some((item) => item.status === "running") || unlisted) && (
-        <LoadingMark size={12} tone="accent" label="Background tasks active" />
-      )}
       <Text
         role="overline"
         truncate
         tone="muted"
         sx={{
-          flexShrink: 2,
-          ...(desktop && {
-            [`@container (max-width: ${220 / UI_DEFAULT_ROOT_PX}rem)`]: { display: "none" },
-          }),
+          flexShrink: 0,
+          [`@container (max-width: ${(desktop ? 250 : 190) / UI_DEFAULT_ROOT_PX}rem)`]: {
+            display: "none",
+          },
         }}
       >
         BACKGROUND
@@ -286,7 +360,7 @@ function DockHeader({
           widget={
             <MetricTooltipWidget
               title="Background work"
-              primary={items.length}
+              primary={items.length || backgroundActivity}
               primaryLabel="tasks"
               rows={metrics.map((metric) => ({ label: metric.label, value: metric.count }))}
             />
@@ -297,52 +371,86 @@ function DockHeader({
       ) : (
         badges
       )}
-      <Box sx={{ flex: 1, minWidth: 0 }} />
-      {desktop ? (
-        <>
-          <ChromeAction
-            label={folded ? "Expand background work" : "Fold background work"}
-            icon={folded ? <ExpandMore /> : <ExpandLess />}
-            disabled={items.length === 0}
-            onClick={() => foldPreference.set(!folded)}
-          />
-          <Box data-background-tasks-open sx={{ flexShrink: 0 }}>
-            <ChromeAction
-              label="Open all background work"
-              text={
-                <Box
-                  component="span"
-                  sx={{
-                    whiteSpace: "nowrap",
-                    [`@container (max-width: ${300 / UI_DEFAULT_ROOT_PX}rem)`]: { display: "none" },
-                  }}
-                >
-                  Open all
-                </Box>
-              }
-              icon={<ListAltOutlined />}
-              onClick={() => openAll()}
-            />
-          </Box>
-        </>
-      ) : (
-        <>
-          <ButtonBase
-            sx={{ minHeight: 44, minWidth: 44 }}
-            aria-label={folded ? "Expand background work" : "Fold background work"}
-            onClick={() => foldPreference.set(!folded)}
-          >
-            {folded ? <ExpandMore /> : <ExpandLess />}
-          </ButtonBase>
-          <ButtonBase
-            data-background-tasks-open
-            sx={{ minHeight: 44, minWidth: 44, px: 1, flexShrink: 0, whiteSpace: "nowrap" }}
-            onClick={openAll}
-          >
-            <Text role="micro">Open all</Text>
-          </ButtonBase>
-        </>
+      {desktop && longest && (
+        <Text
+          role="micro"
+          tabular
+          tone="muted"
+          sx={{
+            whiteSpace: "nowrap",
+            flexShrink: 0,
+            [`@container (max-width: ${560 / UI_DEFAULT_ROOT_PX}rem)`]: { display: "none" },
+          }}
+        >
+          Longest {workDockTime(longest, now)}
+        </Text>
       )}
+      <Box sx={{ flex: 1, minWidth: 0 }} />
+      <DockHeaderActions
+        desktop={desktop}
+        folded={folded}
+        empty={items.length === 0}
+        openAll={openAll}
+      />
     </Box>
+  );
+}
+
+function DockHeaderActions({
+  desktop,
+  folded,
+  empty,
+  openAll,
+}: {
+  desktop: boolean;
+  folded: boolean;
+  empty: boolean;
+  openAll: (event?: React.MouseEvent<HTMLElement>) => void;
+}) {
+  const foldLabel = folded ? "Expand background work" : "Fold background work";
+  const icon = folded ? <ExpandMore /> : <ExpandLess />;
+  const toggle = () => foldPreference.set(!folded);
+  return desktop ? (
+    <>
+      <ChromeAction label={foldLabel} icon={icon} disabled={empty} onClick={toggle} />
+      <Box data-background-tasks-open sx={{ flexShrink: 0 }}>
+        <ChromeAction
+          label="Open all background work"
+          text={
+            <Box
+              component="span"
+              sx={{
+                whiteSpace: "nowrap",
+                [`@container (max-width: ${300 / UI_DEFAULT_ROOT_PX}rem)`]: { display: "none" },
+              }}
+            >
+              Open all
+            </Box>
+          }
+          icon={<ListAltOutlined />}
+          onClick={() => openAll()}
+        />
+      </Box>
+    </>
+  ) : (
+    <>
+      <ButtonBase
+        sx={{ minHeight: 44, minWidth: 44 }}
+        aria-label={foldLabel}
+        disabled={empty}
+        onClick={toggle}
+      >
+        {icon}
+      </ButtonBase>
+      <ButtonBase
+        data-background-tasks-open
+        sx={{ minHeight: 44, minWidth: 44, px: 1, flexShrink: 0 }}
+        onClick={openAll}
+      >
+        <Text role="micro" sx={{ whiteSpace: "nowrap" }}>
+          Open all
+        </Text>
+      </ButtonBase>
+    </>
   );
 }

@@ -26,6 +26,7 @@ use tokio::sync::{broadcast, mpsc};
 use crate::persistence::EventReducer;
 use crate::runtime_wire::{WorkerSnapshot, WorkerState};
 
+mod activity_preview;
 mod code_scope;
 mod colocated_publication;
 mod context_rollover;

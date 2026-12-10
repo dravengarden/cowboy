@@ -340,10 +340,11 @@ subagent → its former card body (`SubagentDetail`); call → `CallConversation
 
 Task history keeps the entry reachable; live work and attention decorate it
 with counts/badges. The transcript aggregate reserves its chrome slot even
-when all counts are zero; the chip itself is then hidden.
-- **Desktop**: the PaneControlDock aggregate chip displays active, attention
-  and failed work. The Background inspector retains quiet task history; the
-  Agents strip is reserved for conversational children.
+when all counts are zero or the expanded dock is on-screen; the chip itself
+is hidden in either case.
+- **Desktop**: the PaneControlDock aggregate chip is the recovery entry for
+  folded or scrolled-out work. The Background inspector retains quiet task
+  history; the Agents strip is reserved for conversational children.
 - **Mobile**: `web/src/tasks/MobileSessionActivityButton.tsx` combines
   Branches & lineage with Background tasks inside the Composer's ordinary
   scrollable action track (no right-edge pin, no divider border, zero extra
@@ -354,15 +355,28 @@ when all counts are zero; the chip itself is then hidden.
   work dock, replacing the delegation wait caption. The pure
   `backgroundWorkModel.ts` projection classifies delegated executors, managed
   calls/reviews, approvals, subagents and observed commands/automations. The
-  dock and inspector roster share the same row, compact model and elapsed
-  labels. The header counts working, owner attention, failures and recent
-  completion (two minutes); queued and interrupted observations are distinct.
-  Open all retains the Tasks inspector; Space G instead reveals and unfolds
-  this dock (or opens the inspector directly if no dock is present). Desktop
-  defaults to a compact folded header above three tasks unless attention is
-  required; expanded lists cap at five rows. Mobile rows have 44px touch
-  targets and a separate metadata line. Owner inputs remain in the transcript;
-  opening an executor goes through normal session selection.
+  dock and inspector roster share the same source facts, not the same row
+  layout. The dock defaults to expanded regardless of task count. Desktop
+  uses a shared compact table: status, kind/Provider, title, live activity,
+  model/reasoning, remote Machine, usage and elapsed or duration/finish age.
+  Container-width tiers preserve the core facts; each of the known tasks is
+  reachable in a bounded scroll list with older acknowledged results grouped
+  inline. Needs-you and running work come first. Mobile uses one horizontal
+  snap rail of three-line cards (44 px minimum touch target); older failures
+  and successful results can be grouped in its final Tasks-sheet entry.
+  The header counts the listed statuses and includes the longest running
+  elapsed time when space permits. Open all retains the Tasks inspector;
+  Space G reveals and unfolds the dock or opens the inspector directly when
+  only quiet history remains. Owner inputs remain in the transcript outside
+  the rail; opening an executor goes through normal session selection.
+- **Delegate activity**: prefer the child events already in the client store.
+  When the child has no live tail, the optional
+  `GET /api/sessions/:id/info?activity_only=true` projection reads at most 64
+  hot events, returns one bounded visible assistant/tool-title line, and
+  does not hydrate a transcript or prepare a worker/configuration. The Web
+  shares one foreground poll per visible executor (20s, deferred offline or
+  hidden, stretched on constrained links). Older Controllers return ordinary
+  session info and the dock falls back to the observed task phase.
 
 #### Retired rollback switch
 
@@ -373,9 +387,10 @@ Mobile drill-in without a rollback path.
 
 ### 6.4 Keyboard, focus, Mobile
 
-- Desktop: `Tab` selects a row, and `Enter` toggles the tool-only dock peek
-  or opens a conversational task. The peek header provides Stop only with a
-  current grant. `␣G` reveals the dock; Open all opens the inspector. Inside it:
+- Desktop: `Tab` selects a row; within the dock `j/k` moves between
+  rows, `l`/native `Enter` opens, and `h` closes an expanded inline peek or
+  group. Hover/focus exposes Open and Stop with keycaps; Stop is offered only
+  with a current grant and uses the identity-bound confirmation. `␣G` reveals the dock; Open all opens the inspector. Inside it:
   `j/k` and `[`/`]` move the selection, `o` opens a Call's conversation,
   `Shift+L` locates the row, `x` Stop, `Esc`/`h` closes. Closing restores
   focus to the originating row, or the composer from the bar. Single keys are
@@ -494,7 +509,8 @@ machine from session metadata are session context, not independently reported
 command facts. Exit information comes from the source outcome, never a guessed
 status. Stop uses the existing identity-bound grant and confirmation.
 
-The floating Desktop transcript dock reserves a stable aggregate slot for
-running, attention and failed work. It is hidden at zero. Space G reveals and
-unfolds the Background dock at the transcript tail; Open all opens the inspector.
-If there is no visible dock, Space G opens the inspector directly.
+The floating Desktop transcript controls reserve a stable aggregate slot.
+The recovery chip is hidden at zero and whenever the expanded Background
+dock is visible in the transcript viewport. Space G reveals the dock and
+focuses its first task; Open all opens the inspector. If the dock is absent,
+Space G opens the inspector directly.
