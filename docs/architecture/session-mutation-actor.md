@@ -1005,8 +1005,8 @@ for an accepted mutation-writer floor.
 | Phase | Integrated revision | Gate | Activation receipt | Rollback floor | Observation |
 | --- | --- | --- | --- | --- | --- |
 | 1 | `bdf783b3f046921e510b102df3f28b26cfdaeefc` | check-compact passed (5,804 + 1,521 Rust tests; PG/SQLite; process-local fixture and fail-closed startup) | `1796913938193619342-bdf783b3f046` | `60cab4463af2315bb7b4af89d463d77df1f787ca` (inert schema only; actual predecessor/upgrade/downgrade/re-upgrade binary cycle passed on isolated PG and SQLite) | 2026-12-10 14:56 UTC: 1,114 cold / 87 resident; hydration machine_inventory=1, errors=0; RSS 410 MiB, peak 453 MiB; restore 4,750 ms, listening 6,458 ms; all four Machines online, no admission anomaly |
-| 2a | pending | pending | pending | phase-compatible | pending |
-| 2b | pending | pending | pending | phase-compatible | pending |
+| 2a | `352409c3f7ec2b1c875f9703959fbd37ca178659` | check-compact passed (5,807 + 1,521 Rust tests; both DBs, sustained failure A / real WS withdrawal B ACK) | `1796915395717138132-352409c3f7ec` | `e108a446812d7df39bc4cf2cc5c8a427d73a562b` (actual predecessor; isolated binary downgrade/re-upgrade PG and SQLite passed against both phase 1 and actual predecessor; no new authoritative format) | 2026-12-10 15:19 UTC: 1,113 cold / 90 resident; machine_inventory=1, no other hydration/error; RSS 422 MiB, peak 456 MiB; restore 2,862 ms, listening 3,952 ms; persistence healthy, no dropped/failed/retained writes, all four Machines online, no admission anomaly |
+| 2b | not integrated or activated | blocked by transport prerequisite (see implementation disposition below) | none | unchanged; no active writer floor | no production changes |
 | 2 | pending | pending | pending | first active writer floor after acceptance | pending |
 | 3 | pending | pending | pending | accepted format capability before writes | pending |
 | 4 | pending | pending | pending | accepted format capability before writes | pending |
@@ -1140,6 +1140,85 @@ The executable fixture
 reproduces both refusals. The planner accepted retaining process-local
 semantics only in internal/handler fixtures, with production authentication
 unchanged. No volatile serving mode will be implemented.
+
+**Implementation disposition — phase 2b transport prerequisite (2026-12-10).**
+The phase-2a release passed both backend gates and its production observation
+window. The next, active transaction-order conversion exposes a dependency
+on phase 5's flow control earlier than the reviewed route permits. The
+following evidence is from accepted revision `352409c3f`:
+
+- `components/server-runtime/src/server/client_commands.rs:1283-1308`
+  holds the existing per-session pending-commit mutex across the durable
+  withdrawal ACK. `background_jobs/store_writer/dependencies.rs:386-398`
+  retains/retries a retryable write, with no finite success bound. This is
+  deliberate: the phase-2a production WS gate proves a healthy Session can
+  commit while another retained write keeps failing. An authority reservation
+  must order with that same mutex, not silently introduce a second writer.
+- `src/remote_runtime/native_admission.rs:339-372,621-664` projects named
+  snapshots/events under account admission. Phase 2b must take the reservation
+  **before** that transaction; an account-stop ACK must also order with a
+  pending registration/projection to prevent stale lifecycle resurrection.
+  `src/remote_runtime.rs:1965-2005` drives buffered frames, the live reader,
+  commands and heartbeats on one serial `connected` task. Waiting for A's
+  reservation on this task stops B's unrelated frame and heartbeat progress,
+  even when B's Store lane works. This recreates head-of-line failure after
+  phase 2a's accepted independent-write guarantee.
+- Merely moving the wait off the pump is insufficient as a bounded production
+  solution on the current wire. `src/remote_runtime/inventory.rs:157-178`
+  has a connection-wide 256-frame / 8 MiB deferral limit and explicitly fails
+  the connection on overflow. `highwaters.rs:542-567` likewise reconnects
+  for unresolved admission after bounded inline retries; neither provides
+  per-session replay/credit. Reusing this for a resident Session whose write
+  can fail indefinitely introduces new connection-wide reconnects. Unbounded
+  retention instead defeats the lazy-residency and memory bounds. Discarding
+  or cumulatively ACKing uncommitted events would weaken delivery durability.
+- The current Machine broker's Controller receiver
+  (`components/machine/src/machine_broker.rs:3935-3959`) accepts CoreCommand,
+  cumulative Ack and Heartbeat, not a per-session pause/resume/replay request.
+  `machine_broker/wrap_up.rs:1283-1310,1359-1382` forwards worker events on the
+  unbounded Controller sender regardless of outstanding ACK distance;
+  `:994-1009,1218-1234` arms worker replay in the broker's connection/welcome
+  path. The Controller cannot request bounded replay of precisely A's held
+  suffix on an otherwise healthy Machine connection under this protocol.
+
+A non-shippable experiment is retained separately at
+`8712b2cca06a48cc040366a9a5cd2e979ebf3cb5` on
+`cowboy/sess-y7n7jykk-phase2b-experiment`. It converts representative
+portable/native observation, registration and binding callbacks using the
+existing pending order and reproduces the dependency; it is not a complete
+or approved authority implementation. The real `connected` pump diagnostic
+`phase2b_reservation_stalls_unrelated_frame_in_real_connection_pump` holds A's
+reservation, delivers A's account-stop ACK followed by B's WorkerEvent, and
+uses the consumed-command barrier to show B's turn and ACK cannot progress
+until A releases. The diagnostic and existing named WorkerEvent handler
+reservation/refusal contract passed (`just test-rust-filter`, 2 tests);
+the latter also passed against an isolated PostgreSQL fixture. The diagnostic
+is deliberately a reproduction, not a desired acceptance assertion.
+The experiment must not be merged or deployed as phase 2b.
+
+**Proposed route amendment (requires Machine boundary acceptance):** split
+phase 5 into an early compatibility prerequisite (5a) and a later causal
+ordering cutover (5b). After phase 2a, ship inert reservation plumbing only
+if useful, then ship/activate negotiated per-session credit, durable bounded
+replay/deferral and capability negotiation on the Machine and Controller
+before enabling ordered runtime admission in 2b. Retain exact old-wire
+fallback only for compatible rollback, with the new authority cutover
+fenced until every eligible runtime peer supports it. Gate an indefinitely
+failed A reservation plus B's surviving worker events, ACKs and heartbeat
+on the real connection, at and beyond the old buffer limit, on both DBs;
+verify old-wire downgrade/re-upgrade with unacknowledged frames. Then
+continue 2b, 2, 3, 4, 5b (broker B/O/D causal ordering), 6. No new durable
+format or active writer floor is accepted before its compatible release.
+
+Leaving the old mutable projection callbacks as an independent writer
+would preserve the old transport but violate the reviewed shared-authority
+and lock-order invariant; it is not an acceptable active 2b cutover.
+Failing retained writes simply to release the lock is not acceptable either.
+The early wire capability requires Machine/worker compatibility and separate
+maintenance authorization; an executor must not silently advance that
+boundary. Phase 2b is therefore unaccepted and no experimental change is
+activated. Preserve the accepted phase-2a release while awaiting the route
+amendment.
 
 Open design decisions for the next review (not omissions of findings):
 choose the exact representation of the durable revision/receipt and
