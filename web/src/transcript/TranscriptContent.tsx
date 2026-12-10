@@ -27,9 +27,9 @@ import {
   type ConversationEmptyContext,
   type ConversationEmptyKind,
   ConversationEmptyState,
-  ScrollbackLoadingSkeleton,
   TranscriptLoadingFill,
 } from "../TranscriptPlaceholders";
+import { ScrollbackBoundary } from "./ScrollbackBoundary";
 import { shouldShowScrollbackLoadingSkeleton } from "../transcriptViewport";
 import type { TurnForkPoint } from "../turnForkPoints";
 import { shouldShowQuietBadge } from "../turnWaiting";
@@ -454,27 +454,21 @@ function TranscriptRowsSection(props: TranscriptContentProps): React.JSX.Element
       {recycledHeight === 0 && (paging?.reachedStart ?? true) && (
         <InlineAncestorTranscript sessionId={sessionId} desktop={desktopNavigation} />
       )}
-      {paging != null &&
-        shouldShowScrollbackLoadingSkeleton({
+      <ScrollbackBoundary
+        key={sessionId}
+        visible={paging != null && shouldShowScrollbackLoadingSkeleton({
           managed: managesScrollHistory,
           desktop: desktopNavigation,
           backfillingViewport,
           beforeSeq: paging.beforeSeq,
           reachedStart: paging.reachedStart,
-        }) && (
-          <ScrollbackLoadingSkeleton
-            height={
-              scrollbackFailed
-                ? 44
-                : scrollbackLoading
-                  ? scrollbackFillHeight
-                  : SCROLLBACK_IDLE_BOUNDARY_HEIGHT
-            }
-            loading={scrollbackLoading}
-            failed={scrollbackFailed}
-            onRetry={onRetryScrollback}
-          />
-        )}
+        })}
+        reachedStart={paging?.reachedStart === true}
+        height={scrollbackFailed ? 44 : scrollbackLoading ? scrollbackFillHeight : SCROLLBACK_IDLE_BOUNDARY_HEIGHT}
+        loading={scrollbackLoading}
+        failed={scrollbackFailed}
+        onRetry={onRetryScrollback}
+      />
       {!desktopNavigation && showHistoryLoadingFill && (
         <TranscriptLoadingFill
           label={transcriptRestoreCaption(viewportBackfillPaused ? "paused" : "backfill")}

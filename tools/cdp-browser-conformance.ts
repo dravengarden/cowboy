@@ -19,6 +19,7 @@ const ENTRIES: Readonly<Record<string, [string, number]>> = {
   subscriptions: ["runSubscriptionsBrowserConformance", 155],
   "session-context": ["runSessionContextBrowserConformance", 146],
   "desktop-viewport": ["runDesktopViewportBrowserConformance", 22],
+  "continuity-followups": ["runContinuityFollowupsBrowserConformance", 1],
   "mobile-session-switch": ["runMobileSessionSwitchBrowserConformance", 3],
   "loading-progress": ["runLoadingProgressBrowserConformance", 11],
   "review-context": ["runReviewContextBrowserConformance", 8],
@@ -105,7 +106,9 @@ const page = await openFixturePage(
       ? "session-fold"
       : suite === "tool-rows"
         ? "tool-inspector"
-        : suite,
+        : suite === "continuity-followups"
+          ? "desktop-viewport"
+          : suite,
   (token) =>
     `<!doctype html><script>
 localStorage.setItem("cowboy:theme-system-default-v1", "1");
