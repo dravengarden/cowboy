@@ -10,12 +10,13 @@ the visual primitives live in [the design system specification](design-system-sp
 
 ## The principle
 
-The interface always answers, never blanks, never jumps and never flickers.
+The interface always answers, never blanks, never jumps, never flickers and
+changes at a natural pace.
 Waiting on the network or the disk is shown, not felt: the user keeps reading,
 typing and navigating while data arrives, and arriving data settles into
 place without moving what they are looking at.
 
-The four rules below make that testable. Each rule names the field signal that
+The five rules below make that testable. Each rule names the field signal that
 proves it in production; a rule without a signal is a coverage gap to close,
 not an exemption.
 
@@ -61,8 +62,8 @@ Signals: `ui.response`, `prompt.input`, `prompt.long_input`,
 
   | Elapsed without usable content | Show |
   | --- | --- |
-  | < 150 ms | Nothing new; keep the previous content or the reserved empty region |
-  | ≥ 150 ms | Content-shaped skeleton in the reserved region |
+  | < 180 ms (`UI_MOTION.asyncSpinnerDelayMs`) | Nothing new; keep the previous content or the reserved empty region |
+  | ≥ 180 ms | Content-shaped skeleton in the reserved region |
   | ≥ 1 s | Add a caption that says what is loading (`LoadingLine`) |
   | ≥ 8 s or failure | Keep what loaded; offer a retry action in place |
 
@@ -102,8 +103,9 @@ proxy for non-transcript surfaces.
 
 - A state shown is a state held. Do not oscillate between loading, content
   and loading again; do not flash a placeholder for a load that finishes
-  quickly (Rule 2 timeline). Once a skeleton is shown, keep it at least
-  300 ms or until real content replaces it, whichever is later.
+  quickly (Rule 2 timeline). Once a skeleton is shown, keep it for at least
+  `UI_MOTION.asyncSpinnerMinMs` (280 ms) or until real content replaces it,
+  whichever is later.
 - Reconnects, revalidation and background refresh update data in place and
   never remount a surface, reset its scroll, focus or selection, or replay its
   entrance animation.
@@ -117,10 +119,49 @@ Signals: `main_thread_stall` attribution and render-count invariants
 (`ci-count`), connection lifecycle anomalies. Gap: a field counter for
 placeholder re-entry (loading shown again for content already displayed).
 
+## Rule 5 — Natural pace (neither abrupt nor sluggish)
+
+Content that changes while the user watches it — streaming transcript text, a
+new message, a tool card finishing, a list re-sorting, a badge or counter
+updating, a panel opening — must change at a pace the eye reads as one calm
+motion. Too slow is felt as lag; too fast is seen as a flash. Both are defects.
+
+- Below the perception floor, do not show a state at all. A visible state that
+  lasts less than about 100 ms reads as a flicker: coalesce it away
+  (Rule 2 timeline, Rule 4 minimum display) instead of animating it.
+- Arrivals ease in, they do not pop. New rows, cards and surfaces enter with a
+  short opacity/transform transition inside geometry that was already
+  reserved: `UI_MOTION.instant` (90 ms) for small in-place changes such as
+  state glyphs and badges, `UI_MOTION.fast` (140 ms) for rows, cards and
+  popups, `UI_MOTION.sheet` (240 ms) for sheets, drawers and panes. Nothing
+  that reports content exceeds 240 ms; exits are no longer than entrances.
+- Streaming text grows at frame cadence: coalesce incoming deltas per
+  animation frame and append in place, so text flows instead of jumping in
+  chunks or flashing per token, and lines above never re-layout.
+- Moves glide, not teleport: when visible rows reorder or shift, animate the
+  displacement with a transform (FLIP) within the same token durations. Do not
+  reorder or animate the row under the pointer, the keyboard cursor or an
+  active scroll; defer until the interaction ends.
+- Fast-changing values update at a readable rate: counters, timers, token
+  counts and progress text refresh at most a few times per second and change
+  in place with tabular numerals, never re-mounting their container.
+- Motion never delays the work. Content is in the DOM and interactive at the
+  start of its transition; transitions are interruptible (the latest state
+  wins, no queued animations); input is never blocked by an animation; and
+  only compositor properties (opacity, transform) are animated on hot paths.
+- `prefers-reduced-motion: reduce` replaces movement with an instant change
+  or a brief cross-fade; it never removes the information.
+
+Signals: `transcript.stream` frame-gap peaks and `main_thread_stall` during
+streaming (sluggish), render-count and coalescing invariants in `ci-count`
+(flash and per-token churn). Gap: a field counter for sub-100 ms visible
+states (placeholder or status shown and replaced within one blink).
+
 ## Design tokens
 
 Every loading, transient and motion element uses the shared primitives and
-`web/src/ui/tokens/designTokens.ts`; continuity is not a reason for a local
+`web/src/ui/tokens/designTokens.ts` (`UI_MOTION` durations, easings and async
+loading delays); continuity is not a reason for a local
 spinner, colour, size or duration. Light and dark themes and reduced motion
 are part of acceptance.
 
@@ -135,7 +176,10 @@ show:
    content (screenshots or geometry before and after).
 3. No new render amplification or long task under the reference workload
    (`ci-count` invariant or Lab receipt).
-4. The field signal that covers it, or the coverage gap recorded here.
+4. Updates the user watches (streaming, arrivals, reorders, counters) change
+   within the `UI_MOTION` durations, with no sub-100 ms flashes, verified in
+   light and dark themes and with reduced motion.
+5. The field signal that covers it, or the coverage gap recorded here.
 
 Physical WebKit smoothness (macOS and iPhone) still requires device or field
 evidence; Chromium Lab runs do not substitute for it.
