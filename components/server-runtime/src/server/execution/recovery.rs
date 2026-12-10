@@ -898,6 +898,11 @@ async fn preflight(
     session: &str,
     allow_cached: bool,
 ) -> Result<Option<RecoveryV1>, String> {
+    state
+        .hub
+        .ensure_resident(session)
+        .await
+        .map_err(|error| error.to_string())?;
     use crate::execution_protocol::{Command, Response as KeeperResponse, Scope};
     let info = state
         .hub

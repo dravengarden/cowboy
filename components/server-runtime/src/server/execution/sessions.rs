@@ -672,6 +672,11 @@ pub(crate) fn schedule(state: &Arc<AppState>, session_id: &str) {
     let state = Arc::clone(state);
     let session_id = session_id.to_owned();
     tokio::spawn(async move {
+        if let Err(error) = state.hub.ensure_resident(&session_id).await {
+            tracing::warn!(%error, "execution preparation hydration failed");
+            state.execution_preparations.lock().remove(&session_id);
+            return;
+        }
         let prepared = prepare(&state, &session_id).await;
         if prepared.is_ok() {
             let skip_mcp_defaults = state.hub.session_info(&session_id).is_some_and(|info| {
@@ -1098,7 +1103,7 @@ pub fn delete(state: &AppState, session_id: &str) -> Result<(), String> {
         if wf_stopped && exec_closed && bg_stopped {
             supervisor.delete_session(&session_id);
             hub.delete_session(&session_id);
-        } else {
+        } else if hub.ensure_resident(&session_id).await.is_ok() {
             hub.set_status(&session_id, Status::Crashed, Some("Remote environment stop is unconfirmed. The session and worktree are retained; retry deletion when the environment is reachable.".into()));
         }
         closures.lock().remove(&session_id);

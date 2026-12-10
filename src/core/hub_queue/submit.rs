@@ -138,6 +138,10 @@ impl Hub {
             let Some(s) = sessions.get_mut(session_id) else {
                 return false;
             };
+            assert!(
+                s.cold_tail.is_none(),
+                "prompt ingress must hydrate the session first"
+            );
             if !matches!(
                 &initiator,
                 crate::prompt_origin::DeliveryOrigin::Cowboy { .. }
