@@ -425,6 +425,10 @@ impl Hub {
             let session = sessions
                 .get_mut(&expected.id)
                 .ok_or_else(|| "session no longer exists".to_owned())?;
+            if session.cold_tail.is_some() {
+                tracing::error!(session_id = %expected.id, "Provider reload requires resident admission");
+                return Err("session requires resident admission".into());
+            }
             validate_provider_reload_session(
                 session, expected, version, digest, behavior, automatic, carry,
             )?;

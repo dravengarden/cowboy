@@ -408,6 +408,19 @@ pub(in crate::core) fn strip_displaced_intents(queue: &mut [QueuedMessage]) {
 }
 
 impl Hub {
+    /// "Send now": move a queued prompt to the front, then dispatch it. This is
+    /// an EXPLICIT user action, so it may revive an exited/crashed session
+    /// (`allow_revive` = true) — unlike the auto-drain. If the agent is mid-turn it
+    /// just becomes next in line.
+    pub fn request_send_queued(
+        &self,
+        session_id: &str,
+        id: &str,
+        caller: &crate::prompt_origin::RequestCaller,
+    ) {
+        self.request_send_queued_as(session_id, id, caller, None);
+    }
+
     /// End every displaced intent under the lock that changed the queue, and
     /// write the held commands it ended. Called by each queue mutation that
     /// can move the head and before every queue snapshot: the receipts enter

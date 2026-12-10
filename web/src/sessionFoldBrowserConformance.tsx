@@ -15,6 +15,7 @@ import { SessionList } from "./SessionList";
 import { runFolderCreationBrowserChecks } from "./folderCreationBrowserChecks";
 import { checkSessionAttention } from "./sessionAttentionBrowserChecks";
 import { checkDesktopSidebarRows } from "./sessions/desktopSidebarBrowserChecks";
+export { runDesktopSidebarPeekBrowserConformance } from "./sessions/desktopSidebarPeekConformance";
 export { renderDesktopSidebarPreview } from "./sessions/desktopSidebarBrowserChecks";
 export { renderMovePickPreview } from "./sessions/movePickBrowserFixture";
 export { renderSessionAttentionPreview } from "./sessionAttentionBrowserChecks";

@@ -41,7 +41,7 @@ test("folder sheets mount beside the session shells, not inline and not on body"
   }
 
   const host = appSource.indexOf('<div {...{ [SESSION_FOLDER_SHEET_HOST]: "" }} />');
-  const rename = appSource.indexOf("{pendingRename && (", host);
+  const rename = appSource.indexOf("<RenameHost desktop={!mobile} />", host);
   assert(host >= 0);
   assert(rename > host && rename - host < 200);
 
@@ -51,7 +51,7 @@ test("folder sheets mount beside the session shells, not inline and not on body"
   const listEnd = appSource.indexOf("type WorkspaceWorkItem", list);
   const body = appSource.slice(list, listEnd);
   for (const shell of [
-    "<FolderNameShell",
+    "<CreateDialog",
     "<FolderPickerShell",
     "<ProjectPickerShell",
     "<DeleteFolderToTrashShell",
@@ -59,6 +59,10 @@ test("folder sheets mount beside the session shells, not inline and not on body"
     "<TrashMenuSheet",
   ])
     assert(body.includes(shell));
+  // A folder rename follows the same root host as the session edit, not an
+  // inline drawer-level sheet or a separate centered Desktop dialog.
+  assert(body.includes("requestFolderRename("));
+  assertEquals(body.includes("<FolderNameShell"), false);
 });
 
 test("the folder name prompt keeps a two-button action row", () => {

@@ -27,7 +27,7 @@ export interface ShellPreview {
   truncated: boolean;
 }
 
-const DEFAULT_MAX_PREVIEW_CHARS = 560;
+const DEFAULT_MAX_PREVIEW_CHARS = 2_000;
 const MAX_UNWRAP_INPUT_CHARS = 64 * 1024;
 const PREVIEW_CACHE_LIMIT = 256;
 

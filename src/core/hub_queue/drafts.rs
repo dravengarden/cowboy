@@ -337,6 +337,9 @@ impl Hub {
             let Some(s) = sessions.get_mut(session_id) else {
                 return;
             };
+            if self.reject_reserved_trash_mutation(s, None) {
+                return;
+            }
             if s.activating_recovery_drafts.contains(id)
                 || s.steer_reservations.values().any(|r| r.row_id == id)
             {
@@ -534,6 +537,9 @@ impl Hub {
             let Some(s) = sessions.get_mut(session_id) else {
                 return false;
             };
+            if self.reject_reserved_trash_mutation(s, None) {
+                return false;
+            }
             if s.activating_recovery_drafts.contains(id)
                 || s.steer_reservations.values().any(|r| r.row_id == id)
             {
@@ -620,6 +626,9 @@ impl Hub {
             let Some(s) = sessions.get_mut(session_id) else {
                 return false;
             };
+            if self.reject_reserved_trash_mutation(s, None) {
+                return false;
+            }
             if s.activating_recovery_drafts.contains(id) {
                 return false;
             }
@@ -671,6 +680,9 @@ impl Hub {
             if sessions
                 .get(to)
                 .is_some_and(|dst| self.reject_reserved_trash_mutation(dst, None))
+                || sessions
+                    .get(from)
+                    .is_some_and(|src| self.reject_reserved_trash_mutation(src, None))
             {
                 return;
             }
@@ -728,6 +740,9 @@ impl Hub {
             let Some(s) = sessions.get_mut(session_id) else {
                 return;
             };
+            if self.reject_reserved_trash_mutation(s, None) {
+                return;
+            }
             let is_reserved = |id: &str, res: &HashMap<String, SteerReservation>| {
                 res.values().any(|r| r.row_id == id)
             };
@@ -820,6 +835,9 @@ impl Hub {
         let Some(s) = sessions.get_mut(session_id) else {
             return Err(RecoveryReserveErr::NotFound);
         };
+        if s.cold_tail.is_some() || self.reject_reserved_trash_mutation(s, Some(op)) {
+            return Err(RecoveryReserveErr::NotFound);
+        }
         let Some(pos) = s.drafts.iter().position(|m| m.id == draft_id) else {
             return Err(RecoveryReserveErr::NotFound);
         };
@@ -869,6 +887,9 @@ impl Hub {
             let Some(s) = sessions.get_mut(&sid) else {
                 return Err("Session no longer exists; recovery draft was not activated");
             };
+            if s.cold_tail.is_some() || self.reject_reserved_trash_mutation(s, Some(&op)) {
+                return Err("Session unavailable; recovery draft retained");
+            }
             let Some(pos) = s.drafts.iter().position(|m| m.id == draft_id) else {
                 return Err("Recovery draft no longer exists");
             };
@@ -1082,6 +1103,9 @@ impl Hub {
             let Some(s) = sessions.get_mut(session_id) else {
                 return;
             };
+            if s.cold_tail.is_some() || self.reject_reserved_trash_mutation(s, None) {
+                return;
+            }
             if s.activating_recovery_drafts.contains(id)
                 || s.steer_reservations.values().any(|r| r.row_id == id)
             {
@@ -1278,6 +1302,9 @@ impl Hub {
             let Some(s) = sessions.get_mut(session_id) else {
                 return;
             };
+            if s.cold_tail.is_some() || self.reject_reserved_trash_mutation(s, None) {
+                return;
+            }
             let mut kept = Vec::new();
             let mut activated = Vec::new();
             for m in std::mem::take(&mut s.drafts) {

@@ -9,6 +9,7 @@
 //   background uploads never compete with active IME typing.
 
 import { type EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
+import { cursorMissingExtension } from "./cursorMissingTelemetry";
 import { Transaction } from "@codemirror/state";
 import { imageTokensInText } from "../attachments.ts";
 import {
@@ -761,7 +762,7 @@ export function richtextTelemetryExtension(
   sourceMode = false,
 ) {
   const traceId = sanitizeUiTraceId("ed", rawTraceId);
-  return ViewPlugin.fromClass(
+  const telemetry = ViewPlugin.fromClass(
     class {
       readonly tracker: RichTextViewTelemetry;
       constructor(view: EditorView) {
@@ -785,4 +786,5 @@ export function richtextTelemetryExtension(
       },
     },
   );
+  return surface === "desktop" ? [telemetry, cursorMissingExtension(rawTraceId)] : telemetry;
 }

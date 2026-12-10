@@ -171,7 +171,7 @@ fn message_id_hint(namespace: &str) -> &'static str {
     }
 }
 
-pub(super) fn read(
+pub(super) async fn read(
     hub: &crate::core::Hub,
     catalog: &crate::provider_catalog::ProviderCatalog,
     parent: &SessionMeta,
@@ -246,6 +246,16 @@ pub(super) fn read(
         "events" => {
             only_keys(&args, &["after", "before", "limit", "chars", "kinds"])?;
             let query = EventQuery::parse(&args)?;
+            hub.session_info(&id)
+                .filter(|info| visible(&info.meta, owner))
+                .ok_or("not_found")?;
+            if !hub
+                .ensure_resident(&id)
+                .await
+                .map_err(|_| "session_unavailable")?
+            {
+                return Err("not_found".into());
+            }
             let (window, reached_start) = hub
                 .log_window(&id, query.after, query.before, EVENT_WINDOW, |meta| {
                     visible(meta, owner)

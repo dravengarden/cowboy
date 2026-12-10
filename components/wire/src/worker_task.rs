@@ -106,6 +106,12 @@ pub struct Task {
     pub outcome: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_kind: Option<TaskKind>,
+    /// Direct-native command membership was confirmed after foreground
+    /// execution. Absent on legacy observations and other task sources.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub background_confirmed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_at_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

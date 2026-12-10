@@ -1,22 +1,21 @@
+import { OptionListFilter } from "./OptionListFilter";
 import { ScrollEdges } from "@cowboy/app-shell";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import {
   Alert,
   Box,
   Button,
   Divider,
   IconButton,
-  InputAdornment,
   List,
   ListItemButton,
   ListItemText,
   MenuItem,
   MenuList,
   Stack,
-  TextField,
   Typography,
 } from "@mui/material";
-import { ArrowBack, Check, ChevronRight, ExpandMore, Search } from "@mui/icons-material";
+import { ArrowBack, Check, ChevronRight, ExpandMore } from "@mui/icons-material";
 import {
   FOLDER_DEFAULT_FIELDS,
   type FolderDefaultKey,
@@ -136,6 +135,7 @@ export function FolderDefaultsEditor({
   const entries = latestProviderEntries(catalog?.providers ?? []);
   const desktop = useSurfaceProfile().kind === "desktop";
   const [search, setSearch] = useState("");
+  const choicesId = useId();
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [showHidden, setShowHidden] = useState(false);
   const content = useRef<HTMLDivElement>(null);
@@ -320,22 +320,13 @@ export function FolderDefaultsEditor({
               {field === "project" ? "No project — choose when creating" : "Use global default"}
             </Button>
           </Stack>
-          <TextField
-            size="small"
-            fullWidth
-            placeholder={`Search ${FOLDER_DEFAULT_FIELDS[field].toLowerCase()}`}
+          <OptionListFilter
             value={search}
-            onChange={(event) => setSearch(event.target.value)}
-            slotProps={{
-              input: {
-                startAdornment: (
-                  <InputAdornment position="start">
-                    <Search fontSize="small" />
-                  </InputAdornment>
-                ),
-              },
-              htmlInput: { "aria-label": "Search defaults" },
-            }}
+            onChange={setSearch}
+            placeholder={`Search ${FOLDER_DEFAULT_FIELDS[field].toLowerCase()}`}
+            label="Search defaults"
+            fullWidth
+            choicesId={desktop ? choicesId : undefined}
           />
           <Typography variant="caption" color="text.secondary">
             Choose a value for this directory
@@ -348,7 +339,7 @@ export function FolderDefaultsEditor({
               overscrollBehavior: "contain",
             }}
           >
-            <MenuList aria-label={`${FOLDER_DEFAULT_FIELDS[field]} choices`} disablePadding>
+            <MenuList id={choicesId} aria-label={`${FOLDER_DEFAULT_FIELDS[field]} choices`} disablePadding>
               {field === "project"
                 ? rows.map((row) =>
                     folderProjectMenuItem(row, {

@@ -1219,6 +1219,14 @@ reports the exact SDK version; no Matrix working directory is needed to build an
 external package. Cardea's repository owns its own release recipes using this
 tool, rather than copying the SDK or relying on an ambient compiler.
 
+Candidate component release 3.217.0 records provider-runtime 1.3.84 and
+Antigravity ACP 1.0.73 for the Background dock admission fix. Foreground
+command observation still fences recycling, but only confirmed asynchronous
+command membership reaches the task projection. The seven Plugins consuming
+provider-runtime follow its exact source closure. Other native executable pins
+and historical records are unchanged. This is source registration only; it is
+not a publication, worker-pool acceptance, or activation receipt.
+
 ## Dependency-closure release rule
 
 Release 3.152.0 records state-sync-idb 1.8.4: a value record gains a strict

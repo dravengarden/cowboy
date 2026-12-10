@@ -7,14 +7,16 @@
     clippy::must_use_candidate
 )]
 
+mod inventory;
 mod snapshot;
 use declarations::{resend_declaration, snapshot_satisfies_ensure, update_declaration};
+use inventory::{merge_worker_snapshots_with_protocol, update_worker_snapshots};
 pub use reset_lifecycle::ReloadFenceGuard;
 use reset_lifecycle::{begin_reset, reset_after_workspace_replacement};
 #[cfg(test)]
 use snapshot::apply_snapshot;
 pub use snapshot::{CrashedWorkerObservation, CrashedWorkerSighting};
-use snapshot::{project_snapshot, project_snapshot_with_protocol, queue_permission};
+use snapshot::{project_snapshot, queue_permission};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -2511,60 +2513,6 @@ async fn adopt_snapshot(shared: &Arc<Shared>, worker: &WorkerSnapshot) {
         let installed = shared.workers.lock().get(&worker.session_id).cloned();
         if let Some(installed) = installed {
             notice_recovery::retire_superseded_prompts_for_snapshot(shared, &installed);
-        }
-    }
-}
-
-async fn update_worker_snapshots(
-    shared: &Arc<Shared>,
-    workers: Vec<WorkerSnapshot>,
-    runtime_protocol: u16,
-) {
-    let ids: HashSet<_> = workers
-        .iter()
-        .map(|worker| worker.session_id.clone())
-        .collect();
-    snapshot::observe_reset_welcome_termination(shared, &workers);
-    merge_worker_snapshots_with_protocol(shared, workers, runtime_protocol).await;
-    shared.workers.lock().retain(|id, _| ids.contains(id));
-    snapshot::retain_crashed_sightings_after_welcome(shared, &ids);
-    snapshot::retain_departing_cleanup_after_welcome(shared, &ids);
-    snapshot::reconcile_recoverable_live_workers(shared);
-}
-
-async fn merge_worker_snapshots_with_protocol(
-    shared: &Arc<Shared>,
-    workers: Vec<WorkerSnapshot>,
-    runtime_protocol: u16,
-) {
-    for worker in workers {
-        if shared.shutdown.load(Ordering::Acquire) {
-            return;
-        }
-        if foreign_session(shared, &worker.session_id) {
-            reject_foreign_frame(shared, &worker.session_id, "worker inventory");
-            continue;
-        }
-        if let Err(error) = shared.hub.ensure_resident(&worker.session_id).await {
-            tracing::warn!(%error, "worker inventory hydration failed");
-            continue;
-        }
-        if shared.resetting.lock().contains(&worker.session_id) {
-            snapshot::record_welcome_draining_crashed_epoch(shared, &worker);
-            continue;
-        }
-        snapshot::observe_departing_cleanup_snapshot(shared, &worker);
-        snapshot::observe_crashed_sighting(shared, &worker);
-        let mut projected = false;
-        native_admission::snapshot(shared, &worker, || {
-            projected = project_snapshot_with_protocol(shared, &worker, runtime_protocol);
-        })
-        .await;
-        if projected {
-            let installed = shared.workers.lock().get(&worker.session_id).cloned();
-            if let Some(installed) = installed {
-                notice_recovery::retire_superseded_prompts_for_snapshot(shared, &installed);
-            }
         }
     }
 }
@@ -5855,6 +5803,97 @@ mod tests {
         assert_eq!(
             runtime.last_crashed_worker("s"),
             CrashedWorkerObservation::Absent
+        );
+    }
+
+    #[tokio::test]
+    async fn welcome_dormant_placeholder_does_not_hydrate_cold_history() {
+        let seed = Hub::new();
+        seed.create_local_session(
+            "dormant".into(),
+            "codex".into(),
+            "/tmp".into(),
+            "cold".into(),
+            crate::core::SessionOrigin::Web,
+            false,
+        );
+        let mut meta = seed.session_info("dormant").unwrap().meta;
+        meta.machine_id = "hawk".into();
+        meta.status = Status::Exited;
+        let hub = Hub::new();
+        hub.restore_reconciling_runtime_with_cold_tails(
+            vec![crate::core::RestoredSession {
+                meta,
+                log: vec![],
+                event_count: 0,
+                reached_start: true,
+                next_seq: 0,
+                queue: vec![],
+                drafts: vec![],
+                config_options: None,
+                config_preferences: serde_json::json!({}),
+                mobile_review_state: serde_json::json!({}),
+                folder_id: None,
+                last_event_at_ms: None,
+            }],
+            &std::collections::HashMap::from([(
+                "dormant".into(),
+                crate::core::ColdRestoreProjection::default(),
+            )]),
+        );
+        let runtime = RemoteRuntime::for_test(hub.clone(), Vec::new());
+        let mut worker = snapshot("dormant");
+        worker.worker_epoch = "broker-dormant".into();
+        worker.state = WorkerState::Exited;
+        worker.current_turn_id = None;
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            update_worker_snapshots(&runtime.shared, vec![worker], PROTOCOL_VERSION),
+        )
+        .await
+        .unwrap();
+        assert!(hub.snapshot("dormant").is_none());
+        assert!(
+            hub.residency_prometheus()
+                .contains("cowboy_hub_hydration_errors_total 0")
+        );
+
+        // A real surviving owner must not be silently skipped after the first
+        // unavailable tail. Keep the inventory future pending until the Store
+        // becomes available, then reconcile that same snapshot.
+        let root = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::connect("sqlite::memory:", root.path().join("artifacts"))
+            .await
+            .unwrap();
+        store.migrate().await.unwrap();
+        store
+            .insert_session(&hub.session_info("dormant").unwrap().meta)
+            .await
+            .unwrap();
+        let mut worker = snapshot("dormant");
+        worker.state = WorkerState::Running;
+        worker.current_turn_id = None;
+        let mut inventory = Box::pin(update_worker_snapshots(
+            &runtime.shared,
+            vec![worker],
+            PROTOCOL_VERSION,
+        ));
+        tokio::select! {
+            () = &mut inventory => panic!("inventory settled despite unavailable live history"),
+            () = async {
+                while !hub.residency_prometheus().contains("cowboy_hub_hydration_errors_total 1") {
+                    tokio::task::yield_now().await;
+                }
+            } => {}
+        }
+        hub.set_residency_store(store);
+        tokio::time::timeout(Duration::from_secs(5), inventory)
+            .await
+            .unwrap();
+        assert!(hub.snapshot("dormant").is_some());
+        assert!(
+            hub.residency_prometheus()
+                .contains("cowboy_hub_hydrations_total 1")
         );
     }
 

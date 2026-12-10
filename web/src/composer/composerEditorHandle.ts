@@ -39,6 +39,7 @@ import {
   linePrefixCommand,
   type MarkdownEditCommand,
 } from "./markdownEditingCommands";
+import { noteCursorTransition } from "./cursorMissingTelemetry";
 import { reportRichTextPaste, reportRichTextRemoteSync } from "./richtextTelemetry";
 
 export interface ComposerEditorHandleDeps {
@@ -120,6 +121,7 @@ function buildCmImageAndClearMethods(
         view.dispatch({
           changes: { from: 0, to: view.state.doc.length, insert: "" },
         });
+        noteCursorTransition(view, "send");
         const content = view.contentDOM;
         content.style.opacity = "0.999";
         requestAnimationFrame(() => {

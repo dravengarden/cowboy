@@ -26,6 +26,7 @@ use tokio::sync::{broadcast, mpsc};
 use crate::persistence::EventReducer;
 use crate::runtime_wire::{WorkerSnapshot, WorkerState};
 
+mod activity_preview;
 mod code_scope;
 mod colocated_publication;
 mod context_rollover;
@@ -1292,6 +1293,7 @@ pub enum Outbound {
     /// holding that outbox entry can stop retrying and show why; every other
     /// client ignores an id it does not own.
     CommandResult {
+        /// Empty for a service-scoped sync rename rather than a session command.
         session_id: String,
         cmid: String,
         outcome: CommandOutcome,
@@ -3690,10 +3692,10 @@ impl Hub {
             let Some(s) = sessions.get_mut(session_id) else {
                 return false;
             };
-            assert!(
-                s.cold_tail.is_none(),
-                "lifecycle ingress must hydrate the session first"
-            );
+            if s.cold_tail.is_some() {
+                tracing::error!(session_id, "lifecycle ingress requires resident admission");
+                return false;
+            }
             // A completed turn is reported twice: first as `TurnEnded`, then as
             // Busy -> Running. Whichever arrives first owns releasing the guard;
             // the completion latch keeps the duplicate edge from releasing the

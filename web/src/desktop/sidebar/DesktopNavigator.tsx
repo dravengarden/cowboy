@@ -1,3 +1,4 @@
+import { useRevealRenameRow } from "../../rename/useRevealRenameRow";
 import { MovePickRootRow, movePickRowStyles } from "../../sessions/SessionMovePickRows";
 import { DesktopCreateMenu, type NavigatorCreateKind } from "./DesktopCreateMenu";
 import { DesktopNavigatorTitle } from "./DesktopNavigatorTitle";
@@ -320,6 +321,7 @@ export function DesktopNavigator(props: DesktopNavigatorProps): React.JSX.Elemen
   const controller = useNavigatorState(props);
   const { state, listRef, fold, ordering, styles, runRowCommand, runFoldersAction } = controller;
   const { view, onViewChange } = useNavigatorView(props, listRef);
+  useRevealRenameRow(props.desktop !== false, state, onViewChange);
   const {
     sessions,
     activeId,
@@ -399,6 +401,7 @@ export function DesktopNavigator(props: DesktopNavigatorProps): React.JSX.Elemen
               setPinned: state.setPinned,
               listRef,
               runRowCommand,
+              runFoldersAction,
             })
           }
           data-move-picking={state.movePicking ? "true" : undefined}

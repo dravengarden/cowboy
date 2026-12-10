@@ -862,9 +862,14 @@ async fn try_finalize_persisted_turn_end(
     let Some(session_id) = run.session_id.as_deref() else {
         return false;
     };
-    let Some(stop_reason) = persisted_turn_end(state, session_id, run.command_id.as_deref()).await
-    else {
-        return false;
+    let stop_reason = match persisted_turn_end(state, session_id, run.command_id.as_deref()).await {
+        Ok(Some(reason)) => reason,
+        Ok(None) => return false,
+        Err(error) => {
+            tracing::warn!(%error, run = %run.id, "automation history unavailable; defer settlement");
+            // A transient read failure must not authorize a negative checkpoint.
+            return true;
+        }
     };
     let Ok(Some(revision)) = store.get_automation_revision(&run.revision_id).await else {
         return false;
@@ -1090,9 +1095,9 @@ pub(super) async fn load_session_history(
     state: &AppState,
     session_id: &str,
     command_id: Option<&str>,
-) -> Vec<Envelope> {
+) -> anyhow::Result<Vec<Envelope>> {
     let mut by_seq = BTreeMap::<u64, Envelope>::new();
-    let mut next_before = u64::MAX;
+    let mut next_before = i64::MAX as u64;
     if let Some((hub_evs, _, _)) = state.hub.history_page(session_id, u64::MAX) {
         if let Some(first) = hub_evs.first() {
             next_before = first.seq;
@@ -1103,20 +1108,18 @@ pub(super) async fn load_session_history(
         if command_id
             .is_some_and(|cmid| by_seq.values().any(|env| env.cmid.as_deref() == Some(cmid)))
         {
-            return by_seq.into_values().collect();
+            return Ok(by_seq.into_values().collect());
         }
     }
     if let Some(store) = state.store.as_ref() {
         let mut cursor = next_before;
         for _ in 0..MAX_HISTORY_STORE_PAGES {
-            let Ok((page, oldest_seq, has_more)) = store
+            let (page, next_before_seq, reached_start) = store
                 .history_page(session_id, cursor, HISTORY_STORE_PAGE_SIZE)
-                .await
-            else {
-                break;
-            };
+                .await?;
             if page.is_empty() {
-                break;
+                anyhow::ensure!(reached_start, "empty incomplete automation history page");
+                return Ok(by_seq.into_values().collect());
             }
             for env in page {
                 by_seq.entry(env.seq).or_insert(env);
@@ -1124,21 +1127,19 @@ pub(super) async fn load_session_history(
             if command_id
                 .is_some_and(|cmid| by_seq.values().any(|env| env.cmid.as_deref() == Some(cmid)))
             {
-                break;
+                return Ok(by_seq.into_values().collect());
             }
-            if !has_more {
-                break;
+            if reached_start {
+                return Ok(by_seq.into_values().collect());
             }
-            let Some(next) = oldest_seq else {
-                break;
-            };
-            if next >= cursor {
-                break;
-            }
+            let next = next_before_seq
+                .ok_or_else(|| anyhow::anyhow!("missing automation history cursor"))?;
+            anyhow::ensure!(next < cursor, "automation history cursor did not advance");
             cursor = next;
         }
+        anyhow::bail!("automation history exceeds recovery page budget");
     }
-    by_seq.into_values().collect()
+    Ok(by_seq.into_values().collect())
 }
 
 pub(super) fn next_slot_after_completion(

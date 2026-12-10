@@ -310,10 +310,10 @@ export function isBrowserChord(
   )
     return false;
   const key = physicalCommandKey(event).toLowerCase();
-  // FOCUS.md's legacy modal form Insert → field cursor transition also
-  // accepts Ctrl-[. Chrome's Mod+[ history binding is reserved globally,
-  // but this exact native field mode must be allowed to end its own edit.
-  // Settings and v4 exclusive layers keep their component-owned keymaps.
+  // FOCUS.md's Ctrl-[ is an Insert → Normal transition, not a global
+  // history or Normal-mode close shortcut. The compact palette (T14) and
+  // widget form (T15) explicitly own it while their actual field is focused,
+  // just like the legacy modal field cursor.
   if (
     !mac &&
     !normal &&
@@ -325,6 +325,13 @@ export function isBrowserChord(
     isEditableTarget(event.target)
   ) {
     const field = elementOf(event.target);
+    if (
+      (field?.closest("[data-desktop-palette]") &&
+        field.closest("[data-ui-fuzzy-mode='insert']")) ||
+      (field?.closest("[data-ui-widget-field]") &&
+        field.closest("[data-desktop-keys='own']"))
+    )
+      return false;
     const dialog = field?.closest("[role='dialog']");
     if (
       dialog &&

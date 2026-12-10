@@ -824,7 +824,7 @@ impl Hub {
     ) -> Option<(Vec<Envelope>, bool)> {
         let sessions = self.inner.sessions.lock();
         let s = sessions.get(session_id)?;
-        if !visible(&s.meta) {
+        if s.cold_tail.is_some() || !visible(&s.meta) {
             return None;
         }
         let end = before_seq.map_or(s.log.len(), |before| {

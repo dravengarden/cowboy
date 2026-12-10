@@ -117,7 +117,6 @@ export function useAppDialogAndSplitterState(args: {
     });
   };
   const newSessionFolderRef = useRef<string | null>(null);
-  const [pendingRename, setPendingRename] = useState<SessionMeta | null>(null);
   const [pendingInfo, setPendingInfo] = useState<SessionMeta | null>(null);
   const [pendingReload, setPendingReload] = useState<SessionMeta | null>(null);
   return {
@@ -132,8 +131,6 @@ export function useAppDialogAndSplitterState(args: {
     setPendingDelete,
     requestDelete,
     newSessionFolderRef,
-    pendingRename,
-    setPendingRename,
     pendingInfo,
     setPendingInfo,
     pendingReload,

@@ -55,6 +55,7 @@ interface LeaderEntry {
   key: string;
   command: DesktopCommand;
   enabled: boolean;
+  normal?: boolean;
 }
 
 function leaderSortKey(key: string): string {
@@ -162,6 +163,23 @@ function computeLeaderGroups(
       const command = runnable ?? list.find((c) => !!c.regions || c.contextual === true);
       if (!command) continue;
       entries.push({ key, command, enabled: runnable !== undefined });
+    }
+    // Item-scoped Normal chords are discoverable here too. They are not
+    // leader continuations: click to run, or close the leader and type them.
+    for (const command of commands) {
+      if (
+        command.contextual &&
+        command.vimSequence &&
+        desktopCommandInScope(command, focusedPane, focusedRegion) &&
+        command.when?.() !== false
+      ) {
+        entries.push({
+          key: command.vimSequence.join(""),
+          command,
+          enabled: true,
+          normal: true,
+        });
+      }
     }
   }
   const here = (entry: LeaderEntry): boolean =>
@@ -368,9 +386,14 @@ function DesktopLeaderMenuContent({
     highlight: group === "Here",
     entries: list.map((entry) => ({
       key: entry.key,
-      keyLabel: desktopLeaderLabel(entry.key).slice(DESKTOP_LEADER_GLYPH.length),
-      title: entry.command.title,
-      description: entry.command.description,
+      keyLabel: entry.normal
+        ? entry.key
+        : desktopLeaderLabel(entry.key).slice(DESKTOP_LEADER_GLYPH.length),
+      title: entry.normal ? `${entry.command.title} (Normal)` : entry.command.title,
+      normal: entry.normal,
+      description: entry.normal
+        ? [entry.command.description, "Normal mode (without leader)"].filter(Boolean).join(" · ")
+        : entry.command.description,
       enabled: entry.enabled,
       onRun: () => run(entry.command),
     })),
@@ -418,6 +441,7 @@ export interface DesktopLeaderMenuEntry {
   title: string;
   description?: string | undefined;
   enabled: boolean;
+  normal?: boolean | undefined;
   onRun: () => void;
 }
 
@@ -518,7 +542,11 @@ function LeaderMenuGroups({ groups }: { groups: readonly DesktopLeaderMenuGroup[
             >
               <ButtonBase
                 data-leader-entry={entry.key}
+                data-leader-normal-command={entry.normal ? "" : undefined}
                 disabled={!entry.enabled}
+                onPointerDown={(event) => {
+                  if (entry.normal) event.preventDefault();
+                }}
                 onClick={entry.onRun}
                 sx={entrySx(tokens, false)}
               >

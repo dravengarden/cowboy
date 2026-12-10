@@ -44,7 +44,7 @@ export function ChildFoldTooltip({
         { label: "Forks", value: summary.forks, mono: true },
       ]}
       footer={label}
-      shortcut="Z"
+      shortcut="za"
     />
   );
 }
@@ -147,7 +147,7 @@ export function DesktopSessionChildFold({
         data-session-child-fold={parentId}
         data-session-child-fold-tone={tone}
         aria-expanded={expanded}
-        aria-keyshortcuts="Z"
+        aria-keyshortcuts="H L Enter Space"
         aria-label={`${label} · ${summary.tasks} workers, ${summary.forks} forks${summary.active ? ` · ${summary.active} running` : ""}${summary.attention ? ` · ${summary.attention} need attention` : ""}`}
         onPointerDown={(event) => event.stopPropagation()}
         onClick={trigger}
@@ -177,6 +177,15 @@ export function DesktopSessionChildFold({
           boxSizing: "border-box",
           ...uiHoverBadge(tokens, { clickable: true }),
           "&:focus-visible": { outline: `1px solid ${tokenVar("border.focusItem")}` },
+          "& [data-child-fold-slot]": { display: "none" },
+          "[data-desktop-item]:focus-within &": {
+            "& [data-child-fold-chevron] > svg": { visibility: "hidden" },
+            "& [data-child-fold-slot]": { display: "inline-flex" },
+          },
+          "[data-desktop-pinned='true'] &": {
+            "& [data-child-fold-chevron] > svg": { visibility: "visible" },
+            "& [data-child-fold-slot]": { display: "none" },
+          },
         }}
       >
         <ChildFoldBadges summary={summary} />
@@ -184,6 +193,7 @@ export function DesktopSessionChildFold({
           component="span"
           data-child-fold-chevron
           sx={{
+            position: "relative",
             display: "inline-flex",
             alignItems: "center",
             justifyContent: "center",
@@ -196,10 +206,14 @@ export function DesktopSessionChildFold({
           }}
         >
           {expanded ? <ExpandLessOutlined /> : <ExpandMoreOutlined />}
+          <Box
+            component="span"
+            data-child-fold-slot
+            sx={{ position: "absolute", inset: 0, alignItems: "center", justifyContent: "center" }}
+          >
+            <Keycap keys="za" size="xs" sx={{ minWidth: uiSize(12), px: uiSize(1) }} />
+          </Box>
         </Box>
-        {tone === "idle" && (
-          <Keycap keys="Z" size="xs" sx={{ minWidth: uiSize(12), px: uiSize(2) }} />
-        )}
       </Box>
     </HintTooltip>
   );

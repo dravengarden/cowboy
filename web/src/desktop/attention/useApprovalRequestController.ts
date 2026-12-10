@@ -54,6 +54,8 @@ export function useDesktopPermissionController(
     status,
     form,
     choices,
+    courseIndex:
+      course?.kind.toLowerCase() === "change_course" ? item.options.indexOf(course) : undefined,
     onSendCourse: course
       ? (text: string) => answers.answerPermission(request, course.optionId, text)
       : undefined,

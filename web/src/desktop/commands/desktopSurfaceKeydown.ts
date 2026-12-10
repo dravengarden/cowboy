@@ -6,11 +6,13 @@ import {
 import type React from "react";
 import { isMac } from "../../platform";
 import { captureLegacyJumpPosition } from "../stage/legacyJumplistCommands";
+import { handleBackgroundDockMotion } from "../reader/backgroundDockKeys";
 import type { useDesktopWorkspace } from "../DesktopWorkspaceController";
 import { tryHandleTranscriptYank } from "../transcriptYank";
 import {
   conversationWidgets,
   type DesktopCommand,
+  desktopCommandInScope,
   isModifierKey,
   nearestConversationWidget,
   SESSIONS_ROW_EVENTS,
@@ -31,6 +33,8 @@ import { getTopDesktopFocusLayer } from "../desktopLayerFocusStore";
 import { inOwnKeysRegion, isEditableTarget, regionClaimsKey } from "./desktopKeyOwnership";
 import { shortcutKey } from "./imeShortcut";
 import type { createSpatialGChord } from "./spatialHintJump";
+import { applySessionChildFold, sessionChildFoldAction } from "../../sessions/sessionChildFoldKeys";
+import { closeFocusedSidebarPeek } from "../../sessions/useSidebarPeekCommands";
 
 // This preflight is installed alongside the hub module, not by a late lazy
 // child. It has no behavior until a Desktop hint host binds it. Active hint
@@ -56,7 +60,7 @@ if (typeof window !== "undefined") {
 type ItemChord = SurfaceKeydownContext["itemChord"];
 // The original gg timers stay with their existing list/reader owner. The
 // spatial mode can supersede a pending g without leaving a stale gg behind.
-let pendingSurfaceG: { owner: ItemChord; timer: number } | null = null;
+let pendingSurfaceG: { owner: ItemChord; timer: number; target: EventTarget | null } | null = null;
 
 export function clearSpatialSurfaceG(): void {
   const pending = pendingSurfaceG;
@@ -67,14 +71,14 @@ export function clearSpatialSurfaceG(): void {
   }
 }
 
-function armSurfaceG(owner: ItemChord): void {
+function armSurfaceG(owner: ItemChord, target: EventTarget | null): void {
   clearSpatialSurfaceG();
   const timer = globalThis.setTimeout(() => {
     if (owner.current === timer) owner.current = null;
     if (pendingSurfaceG?.timer === timer) pendingSurfaceG = null;
   }, 900);
   owner.current = timer;
-  pendingSurfaceG = { owner, timer };
+  pendingSurfaceG = { owner, timer, target };
 }
 
 function clearItemChord(owner: ItemChord): void {
@@ -137,6 +141,7 @@ export interface SurfaceKeydownContext {
   itemChord: React.MutableRefObject<number | null>;
   viewChord: React.MutableRefObject<ReturnType<typeof setTimeout> | null>;
   armPendingJumpChord: (region: string, items: readonly HTMLElement[]) => void;
+  commands: Iterable<DesktopCommand>;
 }
 
 function handleCountPrefix(event: KeyboardEvent, key: string): boolean {
@@ -151,6 +156,11 @@ function handleCountPrefix(event: KeyboardEvent, key: string): boolean {
 export function handleConversationReaderKeyDown(ctx: SurfaceKeydownContext): boolean {
   const { event, workspace, region, scrollNavigation, textEditorOwnsKey, itemChord } = ctx;
   if (!scrollNavigation || !region) return false;
+  if (workspace.mode === "normal" && !textEditorOwnsKey && handleBackgroundDockMotion(event, region)) {
+    clearItemChord(itemChord);
+    clearDesktopCount();
+    return true;
+  }
   const widgets = conversationWidgets(region);
   const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   const activeWidget = activeEl?.closest<HTMLElement>("[data-desktop-widget-toggle]") ?? null;
@@ -245,7 +255,7 @@ export function handleConversationReaderKeyDown(ctx: SurfaceKeydownContext): boo
     } else if (!event.shiftKey || key === "G") {
       if (key === "g") {
         event.preventDefault();
-        if (!event.repeat) armSurfaceG(itemChord);
+        if (!event.repeat) armSurfaceG(itemChord, event.target);
         return true;
       }
       action =
@@ -291,6 +301,27 @@ export function estimateListPageSize(items: HTMLElement[], active: number, heigh
   return average > 0 ? Math.max(1, Math.min(items.length, Math.round(height / average))) : 1;
 }
 
+/** gg owns the prefix, gs is taken by the spatial preflight, and registered
+ * list-local continuations may only use a still-owned g. */
+function registeredListGCommand(ctx: SurfaceKeydownContext, key: string): DesktopCommand | undefined {
+  if (
+    ctx.region?.dataset.desktopRegion !== "sessions.list" ||
+    pendingSurfaceG?.owner !== ctx.itemChord ||
+    pendingSurfaceG.target !== ctx.event.target ||
+    ctx.event.repeat ||
+    ctx.event.ctrlKey
+  )
+    return;
+  return [...ctx.commands].find(
+    (command) =>
+      command.vimSequence?.length === 2 &&
+      command.vimSequence[0] === "g" &&
+      command.vimSequence[1] === key &&
+      desktopCommandInScope(command, ctx.workspace.focusedPane, ctx.workspace.focusedRegion) &&
+      command.when?.() !== false,
+  );
+}
+
 function handleListViewAndChords(
   ctx: SurfaceKeydownContext,
   args: {
@@ -310,6 +341,7 @@ function handleListViewAndChords(
       event.stopPropagation();
       return true;
     }
+    const continuation = registeredListGCommand(ctx, key);
     clearItemChord(itemChord);
     if (!event.ctrlKey) {
       event.preventDefault();
@@ -317,7 +349,7 @@ function handleListViewAndChords(
       if (key === "g") {
         items[0]?.focus({ preventScroll: true });
         items[0]?.scrollIntoView({ block: "nearest" });
-      }
+      } else continuation?.run();
       return true;
     }
   }
@@ -354,6 +386,8 @@ function handleListViewAndChords(
         { top: rect.top - view.top, height: rect.height },
         { scrollTop: scroller.scrollTop, height: scroller.clientHeight },
       );
+    } else if (sessionsList && applySessionChildFold(row, sessionChildFoldAction(key))) {
+      // The focused parent's own fold wins over the general fold button.
     } else if (sessionsList && (key === "a" || key === "M" || key === "R")) {
       region?.querySelector<HTMLElement>("ul")?.dispatchEvent(
         new CustomEvent("cowboy:desktop-folders", {
@@ -370,15 +404,6 @@ function handleListViewAndChords(
   if (key === "z" && !reordering && !pinned && !event.repeat) {
     event.preventDefault();
     event.stopPropagation();
-    const row = items[active];
-    if (
-      sessionsList &&
-      viewChord.current === null &&
-      (row?.dataset.sessionHasChildren === "true" || row?.dataset.sessionParentId)
-    ) {
-      row.dispatchEvent(new CustomEvent("cowboy:desktop-toggle-children", { bubbles: true }));
-      return true;
-    }
     viewChord.current = globalThis.setTimeout(() => {
       viewChord.current = null;
     }, 1200);
@@ -407,6 +432,11 @@ function handleListViewAndChords(
     region
       ?.querySelector<HTMLElement>("ul")
       ?.dispatchEvent(new CustomEvent("cowboy:desktop-release-pin"));
+    return true;
+  }
+  if (sessionsList && key === "Escape" && closeFocusedSidebarPeek()) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
     return true;
   }
   if (sessionsList && pinned && (key === "j" || key === "k")) {
@@ -444,6 +474,16 @@ function handleListRowActionsAndCursor({
   active: number;
   sessionsList: boolean;
 }): boolean {
+  if (
+    sessionsList &&
+    region?.dataset.desktopPinned !== "true" &&
+    (key === "l" || key === "h") &&
+    applySessionChildFold(items[active], key === "l" ? "expand" : "collapse")
+  ) {
+    event.preventDefault();
+    event.stopPropagation();
+    return true;
+  }
   const rowEvent =
     sessionsList && !event.repeat ? SESSIONS_ROW_EVENTS[key.toLowerCase()] : undefined;
   if (rowEvent) {
@@ -483,7 +523,7 @@ function handleListRowActionsAndCursor({
   }
   if (key === "g") {
     event.preventDefault();
-    if (!event.repeat) armSurfaceG(itemChord);
+    if (!event.repeat) armSurfaceG(itemChord, event.target);
     return true;
   }
   let next = -1;

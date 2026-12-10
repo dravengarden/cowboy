@@ -169,16 +169,18 @@ function TranscriptFrame({
   desktopNavigation,
   topInset,
   viewportOverlay,
+  backgroundWork,
   footer,
   children,
 }: {
   desktopNavigation: boolean;
   topInset?: string | undefined;
   viewportOverlay?: React.ReactNode;
+  backgroundWork: { sessionId: string; tasks: React.ComponentProps<typeof BackgroundWorkOverlay>["tasks"]; activity: number };
   footer: React.ReactNode;
   children: React.ReactNode;
 }) {
-  return (
+  const frame = (
     <Box
       sx={(theme) => ({
         flex: 1,
@@ -212,6 +214,7 @@ function TranscriptFrame({
       {footer}
     </Box>
   );
+  return desktopNavigation && viewportOverlay ? <BackgroundWorkOverlay {...backgroundWork}>{frame}</BackgroundWorkOverlay> : frame;
 }
 
 // Callers key the Transcript by session/page to scope scroll ownership.
@@ -375,7 +378,8 @@ export function Transcript({
     <TranscriptFrame
       desktopNavigation={desktopNavigation}
       topInset={topInset}
-      viewportOverlay={viewportOverlay && <BackgroundWorkOverlay sessionId={sessionId} tasks={pres.background.tasks} activity={pres.background.backgroundActivity}>{viewportOverlay}</BackgroundWorkOverlay>}
+      viewportOverlay={viewportOverlay}
+      backgroundWork={{ sessionId, tasks: pres.background.tasks, activity: pres.background.backgroundActivity }}
       footer={
         statusBar &&
         emptyPresentation?.kind !== "blocked" &&

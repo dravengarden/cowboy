@@ -14,7 +14,7 @@ export interface DesktopCommand {
   shortcut?: string;
   /** Ordered strokes for a prefix command. Sequences are not direct shortcuts. */
   sequence?: readonly string[];
-  /** Case-sensitive Normal-mode strokes in the declared cockpit regions. */
+  /** Case-sensitive Normal-mode strokes in the declared Vim command regions. */
   vimSequence?: readonly string[];
   contexts?: DesktopPane[];
   regions?: string[];

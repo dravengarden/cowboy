@@ -1,13 +1,15 @@
 import { isImeKeyEvent } from "./imeKey";
 import { isMac } from "./platform";
 import { shortcutKey } from "./desktop/commands/imeShortcut";
+import { popupListMotion } from "./desktop/commands/menuNavigation";
+import { optionHalfPageSize } from "./ui/workbench/InputPickerChrome";
 import type { DesktopFocusLayerEntry } from "./desktop/desktopLayerFocusStore";
 import type { DeliveryPickerState } from "./wrapUpDelivery";
 
 /** Shared scoped command table. The extra Desktop verbs are enabled only
  * inside a Desktop picker; the Mobile hardware-key path is unchanged. */
 export const DELIVERY_PICKER_COMMANDS = [
-  { id: "delivery.activate", keys: ["Enter", "Mod+Enter"] },
+  { id: "delivery.activate", keys: ["Enter", "Mod+Enter", "l"] },
   { id: "delivery.next", keys: ["ArrowDown", "j", "Ctrl+J"] },
   { id: "delivery.previous", keys: ["ArrowUp", "k", "Ctrl+K"] },
   { id: "delivery.first", keys: ["Home", "g g"] },
@@ -15,7 +17,8 @@ export const DELIVERY_PICKER_COMMANDS = [
   { id: "delivery.queueFirst", keys: ["Shift+J"] },
   { id: "delivery.saveDraft", keys: ["Mod+S", "d"] },
   { id: "delivery.stop", keys: ["Mod+."] },
-  { id: "delivery.close", keys: ["Escape"] },
+  { id: "delivery.close", keys: ["Escape", "h"] },
+  { id: "delivery.page", keys: ["Ctrl+D", "Ctrl+U"] },
 ] as const;
 
 export function desktopIdleDeliveryMenu({
@@ -180,6 +183,7 @@ interface PickerCommands {
   keys?: DeliveryPickerKeys;
 }
 const owners = new WeakMap<HTMLElement, () => PickerCommands>();
+const pendingGo = new WeakMap<HTMLElement, number>();
 
 export function registerDeliveryPickerCommands(
   root: HTMLElement,
@@ -196,7 +200,19 @@ export function handleDeliveryPickerKey(event: KeyboardEvent): boolean {
   const commands = root && owners.get(root)?.();
   if (!root || !commands) return false;
   // MUI MenuItem otherwise interprets an unhandled composition Enter as click.
-  const command = deliveryPickerKey(event, commands.keys);
+  let command = deliveryPickerKey(event, commands.keys);
+  if (commands.keys?.desktop) {
+    if (command === "go") {
+      if (event.repeat) command = "consume";
+      else {
+        const now = Date.now();
+        const previous = pendingGo.get(root);
+        command = previous !== undefined && now - previous <= 1200 ? "first" : "consume";
+        if (command === "first") pendingGo.delete(root);
+        else pendingGo.set(root, now);
+      }
+    } else if (!["Alt", "Control", "Meta", "Shift"].includes(event.key)) pendingGo.delete(root);
+  }
   if (
     command === null &&
     (event.key === "Enter" || event.code === "Enter" || event.code === "NumpadEnter") &&
@@ -207,6 +223,11 @@ export function handleDeliveryPickerKey(event: KeyboardEvent): boolean {
     return true;
   }
   if (!command) {
+    if (commands.keys?.desktop && shortcutKey(event) === "Escape") {
+      // Modified Esc stays with the OS/browser, not MUI's dismiss handler.
+      event.stopPropagation();
+      return true;
+    }
     if (commands.keys?.desktop && shortcutKey(event) === null) {
       // Non-editable popup chrome must not let MUI typeahead or arrows move
       // its cursor during a native composition/post-commit hold.
@@ -231,13 +252,17 @@ export function handleDeliveryPickerKey(event: KeyboardEvent): boolean {
     command === "next" ||
     command === "previous" ||
     command === "first" ||
-    command === "last"
+    command === "last" ||
+    command === "halfDown" ||
+    command === "halfUp"
   ) {
     const rows = Array.from(root.querySelectorAll<HTMLElement>("[data-delivery-command]"));
     if (rows.length === 0) return true;
     const index = rows.indexOf(
       focused?.closest<HTMLElement>("[data-delivery-command]") as HTMLElement,
     );
+    const halfPage = command === "halfDown" || command === "halfUp";
+    const down = command === "next" || command === "halfDown";
     const next =
       rows[
         command === "first"
@@ -245,10 +270,18 @@ export function handleDeliveryPickerKey(event: KeyboardEvent): boolean {
           : command === "last"
             ? rows.length - 1
             : index < 0
-              ? command === "next"
+              ? down
                 ? 0
                 : rows.length - 1
-              : (index + (command === "next" ? 1 : rows.length - 1)) % rows.length
+              : halfPage
+                ? Math.max(
+                    0,
+                    Math.min(
+                      rows.length - 1,
+                      index + (down ? 1 : -1) * optionHalfPageSize(root, rows[index]),
+                    ),
+                  )
+                : (index + (down ? 1 : rows.length - 1)) % rows.length
       ];
     next?.focus();
     if (commands.keys?.desktop) next?.scrollIntoView({ block: "nearest" });
@@ -265,6 +298,9 @@ export function deliveryPickerKey(
   | "previous"
   | "first"
   | "last"
+  | "go"
+  | "halfDown"
+  | "halfUp"
   | "stop"
   | "close"
   | "save_draft"
@@ -276,7 +312,10 @@ export function deliveryPickerKey(
   // from native composition; the legacy Mobile Enter guard remains intact.
   if (key === null || (!desktop && key === "Enter" && isImeKeyEvent(event))) return null;
   const mod = event.metaKey || event.ctrlKey;
-  if (key === "Escape") return "close";
+  if (key === "Escape") {
+    if (desktop && (event.shiftKey || mod || event.altKey)) return null;
+    return desktop && event.repeat ? "consume" : "close";
+  }
   if (mod && key === ".") return event.repeat ? "consume" : "stop";
   if (key === "Enter") {
     if (event.repeat || event.shiftKey) return "consume";
@@ -293,13 +332,21 @@ export function deliveryPickerKey(
   // mnemonic is a separate, immediate priority action.
   if (desktop && queueFirst && !mod && !event.altKey && key === "J")
     return event.repeat ? "consume" : "front";
-  if (desktop && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
-    if (key === "j") return "next";
-    if (key === "k") return "previous";
+  if (desktop) {
+    const motion = popupListMotion(event);
+    if (motion === "ArrowDown") return "next";
+    if (motion === "ArrowUp") return "previous";
+    if (motion === "Escape") return event.repeat ? "consume" : "close";
+    if (motion === "Enter") return event.repeat ? "consume" : "activate";
+    if (motion === "halfDown" || motion === "halfUp") return motion;
+    if (motion === "End") return "last";
+    if (motion === "g") return "go";
   }
   if (mod || event.altKey || event.shiftKey) return null;
-  if (desktop && key === "Home") return "first";
-  if (desktop && key === "End") return "last";
+  if (desktop) {
+    if (key === "Home") return "first";
+    if (key === "End") return "last";
+  }
   if (key === "ArrowDown" || key === "j") return "next";
   if (key === "ArrowUp" || key === "k") return "previous";
   return null;

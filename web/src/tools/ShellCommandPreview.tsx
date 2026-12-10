@@ -20,8 +20,12 @@ const TOKEN_STYLES: Readonly<Record<ShellPreviewTokenKind, CSSProperties>> = Obj
 
 const CONTAINER_STYLE_CACHE = new Map<string, CSSProperties>();
 
-function containerStyleFor(maxLines: number, fontSize?: string): CSSProperties {
-  const key = `${maxLines}:${fontSize ?? ""}`;
+function containerStyleFor(
+  maxLines: number,
+  fontSize: string | undefined,
+  lineHeight: number,
+): CSSProperties {
+  const key = `${maxLines}:${fontSize ?? ""}:${lineHeight}`;
   let cached = CONTAINER_STYLE_CACHE.get(key);
   if (!cached) {
     cached = Object.freeze({
@@ -31,7 +35,7 @@ function containerStyleFor(maxLines: number, fontSize?: string): CSSProperties {
       overflow: "hidden",
       fontFamily: UI_FONT_FAMILY.mono,
       fontSize: fontSize ?? "inherit",
-      lineHeight: 1.43,
+      lineHeight,
       overflowWrap: "anywhere",
       wordBreak: "normal",
     });
@@ -59,6 +63,7 @@ export interface ShellCommandPreviewProps {
   command: string;
   maxLines: number;
   fontSize?: string;
+  lineHeight?: number;
 }
 
 /** Compact, syntax-highlighted raw command preview for collapsed tool rows
@@ -67,6 +72,7 @@ export const ShellCommandPreview = memo(function ShellCommandPreview({
   command,
   maxLines,
   fontSize,
+  lineHeight = 1.43,
 }: ShellCommandPreviewProps): React.JSX.Element {
   const palette = TOKEN_STYLES;
   const preview = getCachedShellPreview(command);
@@ -75,7 +81,7 @@ export const ShellCommandPreview = memo(function ShellCommandPreview({
     <div
       data-shell-preview="true"
       data-shell-preview-lines={String(maxLines)}
-      style={containerStyleFor(maxLines, fontSize)}
+      style={containerStyleFor(maxLines, fontSize, lineHeight)}
     >
       {preview.tokens.map((token, index) => {
         if (token.kind === "plain") {

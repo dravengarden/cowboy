@@ -6,9 +6,11 @@ use super::*;
 use std::ops::ControlFlow;
 
 mod fanout;
+mod sync_receipts;
 use fanout::*;
 #[cfg(test)]
 pub(crate) use fanout::{FanoutDelivery, LegacySessionTracker, resolve_fanout_delivery};
+use sync_receipts::apply_inbound_sync_with_refusal;
 
 pub fn websocket_capacity_identity(
     product_auth_enabled: bool,
@@ -981,7 +983,7 @@ fn handle_synchronous_command(
             id,
             name,
             args,
-        } => apply_inbound_sync(state, principal, &sync_state, id, &name, &args),
+        } => apply_inbound_sync_with_refusal(state, principal, &sync_state, id, &name, &args),
         Inbound::SetSessionAutoResume { .. }
         | Inbound::ResumeTurn { .. }
         | Inbound::SetSetting { .. } => Ok(()),
@@ -1422,7 +1424,9 @@ pub fn apply_inbound_sync(
         let owner = state
             .hub
             .session_info(session_id)
-            .and_then(|info| info.meta.owner_user_id);
+            .ok_or("This session no longer exists")?
+            .meta
+            .owner_user_id;
         if !principal.can_mutate(owner.as_deref()) {
             return Err("not allowed to rename this session".to_owned());
         }

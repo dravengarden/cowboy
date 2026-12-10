@@ -1,7 +1,7 @@
 import { Button, Stack, Typography } from "@mui/material";
 import { useMemo } from "react";
 import { ApprovalChoiceButtons } from "../ApprovalChoiceButtons";
-import { approvalProseSx } from "../approvalCardStyle";
+import { UI_FONT_FAMILY } from "../ui";
 import { elicitationOf, hasElicitationPayload } from "../elicitation";
 import {
   elicitationChoiceOf,
@@ -68,7 +68,7 @@ export function DelegatedQuestionSheet({
         ) : (
           <Typography
             variant="body2"
-            sx={{ ...approvalProseSx, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}
+            sx={{ fontFamily: UI_FONT_FAMILY.ui, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}
           >
             {input.summary || input.title}
           </Typography>

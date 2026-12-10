@@ -1,20 +1,18 @@
+import { OptionListFilter } from "./OptionListFilter";
 import { ScrollEdges } from "@cowboy/app-shell";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import {
   Alert,
   Box,
   Button,
   Checkbox,
   FormControlLabel,
-  InputAdornment,
   ListItemText,
   MenuItem,
   MenuList,
   Stack,
-  TextField,
   Typography,
 } from "@mui/material";
-import { Search } from "@mui/icons-material";
 import { InAppRoot } from "./SessionFolderUi";
 import { ConfirmSheet } from "./Sheet";
 import { DirectoryWorkbench } from "./DirectoryWorkbench";
@@ -67,6 +65,7 @@ export function DirectorySessionsView(
   const folder = sessionFolderById(tree, id);
   const [descendants, setDescendants] = useState(false);
   const [search, setSearch] = useState("");
+  const choicesId = useId();
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [confirm, setConfirm] = useState<SessionMeta[] | null>(null);
   const [busy, setBusy] = useState(false);
@@ -212,21 +211,12 @@ export function DirectorySessionsView(
             }
             label="Include subdirectories"
           />
-          <TextField
-            size="small"
+          <OptionListFilter
             value={search}
-            onChange={(event) => setSearch(event.target.value)}
+            onChange={setSearch}
             placeholder="Search sessions"
-            slotProps={{
-              htmlInput: { "aria-label": "Search sessions" },
-              input: {
-                startAdornment: (
-                  <InputAdornment position="start">
-                    <Search fontSize="small" />
-                  </InputAdornment>
-                ),
-              },
-            }}
+            label="Search sessions"
+            choicesId={desktop ? choicesId : undefined}
           />
           <Stack direction="row" spacing={1} alignItems="center">
             <Button
@@ -291,7 +281,7 @@ export function DirectorySessionsView(
               overscrollBehavior: "contain",
             }}
           >
-            <MenuList aria-label="Directory sessions" disablePadding>
+            <MenuList id={choicesId} aria-label="Directory sessions" disablePadding>
               {visible.map((session) => (
                 <MenuItem
                   key={session.id}

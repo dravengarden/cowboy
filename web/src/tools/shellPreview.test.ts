@@ -203,3 +203,11 @@ test("tokenizeShellPreview bounds oversized commands and caches results", () => 
   const second = getCachedShellPreview("git status -sb");
   assertEquals(first, second);
 });
+
+test("a wide collapsed command is not cut at the old 560-character boundary", () => {
+  const command = `printf '%s' ${"argument ".repeat(140)}last-argument`;
+  const preview = getCachedShellPreview(command);
+  assertEquals(preview.truncated, false);
+  assertEquals(flattenShellCommandText(command).endsWith("last-argument"), true);
+  assertEquals(getCachedShellPreview("x".repeat(3_000)).truncated, true);
+});

@@ -49,13 +49,18 @@ export async function checkSessionAttention(): Promise<void> {
     await tick();
     check(picked === "attention-2", "Selecting request navigates to its session");
     check(host.querySelectorAll("[data-session-action-needed]").length === 2, "Opening does not clear attention");
-    receiveCallApproval("attention-3", { schema: 1, caller: "codex", reason: "calls_disabled", requests: 1, agents: ["claude-code"], items: [], ttl_ms: 350 });
+    receiveCallApproval("attention-3", { schema: 1, caller: "codex", reason: "calls_disabled", requests: 1, agents: ["claude-code"], items: [], ttl_ms: 800 });
     await tick();
     check(host.textContent?.includes("3 need action"), "Call approval participates in global inbox");
-    receiveCallApproval("attention-3", { schema: 1, caller: "codex", reason: "calls_disabled", requests: 1, agents: ["claude-code"], items: [], ttl_ms: 500 });
-    await new Promise((resolve) => setTimeout(resolve, 400));
+    receiveCallApproval("attention-3", { schema: 1, caller: "codex", reason: "calls_disabled", requests: 1, agents: ["claude-code"], items: [], ttl_ms: 3000 });
+    // Check past the original expiry, well inside the refreshed lifetime.
+    // A tiny margin between real timers is not a reliable refresh test when
+    // the browser shares a host with the full compile gate.
+    await new Promise((resolve) => setTimeout(resolve, 1000));
     check(host.textContent?.includes("3 need action"), "Refresh extends a call prompt's lifetime");
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    const expiryDeadline = performance.now() + 4000;
+    while (host.textContent?.includes("3 need action") && performance.now() < expiryDeadline)
+      await tick();
     check(!host.textContent?.includes("3 need action"), "Expired calls leave inbox without opening their conversation");
     render(sessions.map((session) => ({ ...session, attention: { approvals: 0, questions: 0 } })));
     await tick();

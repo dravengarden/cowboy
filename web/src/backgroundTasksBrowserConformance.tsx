@@ -364,7 +364,9 @@ export async function runBackgroundTasksBrowserConformance(observe?: (state: str
     await waitFor(() => document.activeElement === open, "T15 focus returns to the originating row");
     passed.push("T15 desktop keyboard selection, stop confirmation, IME suppression and focus return");
 
-    // 3. The bar: one line counting tasks only, opening the inspector.
+    // 3. The dock: compact table, scaled geometry, and the inspector entry.
+    document.documentElement.style.fontSize = "10.4px";
+    await settle(2);
     const bar = document.querySelector<HTMLElement>("[data-background-tasks-bar='s']");
     check(bar, "the bar renders while a task works");
     check(bar.querySelector("[aria-label='Background tasks active']"), "the bar counts working tasks (subagent + call)");
@@ -374,7 +376,7 @@ export async function runBackgroundTasksBrowserConformance(observe?: (state: str
     check(Math.abs(header.getBoundingClientRect().height - 24 * rootPx / 10.4) <= 1,
       "desktop background header is one scaled 24-design-pixel row");
     for (const row of bar.querySelectorAll("[data-background-work-row]")) {
-      check(Math.abs(row.getBoundingClientRect().height - 32 * rootPx / 10.4) <= 1, "desktop dock rows have fixed scaled height");
+      check(Math.abs(row.getBoundingClientRect().height - 26 * rootPx / 10.4) <= 1, "desktop dock rows have fixed scaled 26px height");
     }
     bar.style.width = "220px";
     await settle();
@@ -384,7 +386,12 @@ export async function runBackgroundTasksBrowserConformance(observe?: (state: str
       opener.querySelector("svg")!.getBoundingClientRect().right <= opener.getBoundingClientRect().right,
       "the inspector entry stays inside a narrow pane",
     );
+    for (const row of bar.querySelectorAll<HTMLElement>("[data-background-work-row]")) {
+      check(Math.abs(row.getBoundingClientRect().height - 44 * rootPx / 10.4) <= 1, "narrow dock uses two scaled lines");
+      check(row.querySelector("[data-work-title]") && row.querySelector("[data-work-time]") && row.querySelector("[data-ui-status-glyph]"), "even the narrowest dock retains identity, status and time");
+    }
     bar.style.width = "";
+    document.documentElement.style.fontSize = "";
     bar.querySelector<HTMLElement>("[data-background-tasks-open] button")!.click();
     await waitFor(inspector, "the bar opens the inspector");
     check(
@@ -401,7 +408,7 @@ export async function runBackgroundTasksBrowserConformance(observe?: (state: str
       document.querySelector("[data-background-tasks-available='true']"),
       "the history stays reachable (␣G) while the bar hides",
     );
-    passed.push("the bar is one line and hides when idle");
+    passed.push("the background dock is dense, responsive, and hides only when idle");
 
     // 4. T9/T8 Stop outcomes: Disconnected and Timed out keep the state and
     // never claim Stopped; the source's final state resolves Stopping.
@@ -932,6 +939,10 @@ export async function runBackgroundTasksBrowserConformance(observe?: (state: str
   }
   const [retirement] = await runRetiredOrchestrationBrowserConformance(observe);
   passed[passed.length - 1] += `; ${retirement}`;
+  const { runBackgroundDockDensityConformance } = await import("./backgroundDockDensityBrowserConformance");
+  passed.push(await runBackgroundDockDensityConformance());
+  const { runBackgroundPriorityConformance } = await import("./backgroundPriorityBrowserConformance");
+  passed.push(await runBackgroundPriorityConformance());
   return passed;
 }
 
@@ -1283,11 +1294,11 @@ export function mountBackgroundToolPreview() {
         <CssBaseline />
         <Box sx={{ height: "100vh", p: 2, display: "flex", gap: 2 }}>
           <Box data-ui-conversation-reader sx={{ flex: 1, minWidth: 0, position: "relative", border: 1, borderColor: "divider" }}>
-            <Box sx={{ height: "100%", overflow: "auto", pb: 6, scrollPaddingBottom: "60px", display: "flex", flexDirection: "column-reverse", "& > *": {flexShrink: 0} }}>
+            <BackgroundWorkOverlay sessionId="s" tasks={zero ? [] : tasks} activity={0}>
+            <Box data-background-tool-fixture-scroller sx={{ height: "100%", overflow: "auto", pb: 6, scrollPaddingBottom: "60px", display: "flex", flexDirection: "column-reverse", "& > *": {flexShrink: 0} }}>
               <BackgroundTasksBarView sessionId="s" desktop tasks={zero ? [] : tasks} />
               <Box sx={{ height: 900, p: 2, display: "flex", flexDirection: "column", justifyContent: "flex-end", gap: 2 }}><Box>Run the workspace tests and report the status.</Box><Box sx={{ color: "text.secondary" }}>I started the native build and the remote verification job. Both are running in the background.</Box></Box>
             </Box>
-            <BackgroundWorkOverlay sessionId="s" tasks={zero ? [] : tasks} activity={0}>
               <PaneControlDock><span data-fixture-control>−/31 M · V · T · F</span><BackgroundWorkChip /><span data-fixture-clear>clear</span></PaneControlDock>
             </BackgroundWorkOverlay>
           </Box>
@@ -1310,3 +1321,5 @@ export function mountBackgroundToolPreview() {
     setZero(value: boolean) { zero = value; render(); },
   };
 }
+
+export { mountBackgroundDockDensityFixture } from "./backgroundDockDensityBrowserConformance";

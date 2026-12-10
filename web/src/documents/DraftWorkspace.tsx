@@ -1,3 +1,6 @@
+import { RenameHost } from "../rename/RenameHost";
+import { requestDraftRename } from "../rename/renameTargets";
+import { RenameLabel, renameSlot, renameSlotSx } from "../rename/renameSlots";
 import { DraftCommands } from "./DraftWorkspaceAux";
 import { DraftWorkspaceOverlays } from "./DraftWorkspaceOverlays";
 import { desktopSize } from "../surface/desktopSize";
@@ -98,7 +101,7 @@ function DraftWorkspaceBody(
     { entry: DraftMetadata; anchor: HTMLElement } | null
   >(null);
   const [naming, setNaming] = useState<
-    { kind: "folder" | "rename"; entry?: DraftMetadata } | null
+    { kind: "folder" } | null
   >(null);
   const [moving, setMoving] = useState<DraftMetadata | null>(null);
   const [deleting, setDeleting] = useState<DraftMetadata | null>(null);
@@ -165,6 +168,9 @@ function DraftWorkspaceBody(
     await owner.change(action);
     await owner.whenSynced();
   };
+  const rename = (entry: DraftMetadata) => requestDraftRename(entry, "sidebar", async () => {
+    if (entry.id === id) await beforeLeave.current();
+  });
   const move = (source: string, parent_id: string | null): void =>
     attempt(async () => {
       const entry = library.entries.find((item) => item.id === source);
@@ -348,6 +354,11 @@ function DraftWorkspaceBody(
               }}
               onKeyDown={(event) => {
                 const key = shortcutKey(event.nativeEvent);
+                if (desktop && !trash && key === "i" && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && event.target === event.currentTarget) {
+                  event.preventDefault();
+                  rename(entry);
+                  return;
+                }
                 if (
                   entry.kind !== "folder" || key === null ||
                   event.ctrlKey || event.metaKey || event.altKey
@@ -381,12 +392,16 @@ function DraftWorkspaceBody(
                   : <DescriptionOutlined fontSize="small" />}
               </ListItemIcon>
               <ListItemText
-                primary={entry.title}
+                primary={<RenameLabel>{entry.title}</RenameLabel>}
                 secondary={needle || trash
                   ? draftLocation(library.entries, entry.parent_id)
                   : undefined}
                 slotProps={{
-                  primary: { noWrap: true, fontSize: "0.95rem" },
+                  primary: {
+                    noWrap: true, fontSize: "0.95rem",
+                    ...(desktop && !trash ? renameSlot(`draft:${entry.id}`, "sidebar") : {}),
+                    sx: renameSlotSx,
+                  },
                   secondary: { noWrap: true },
                 }}
               />
@@ -632,6 +647,7 @@ function DraftWorkspaceBody(
         </Stack>
       </Box>
       <Box {...{ [SESSION_FOLDER_SHEET_HOST]: "" }} />
+      <RenameHost desktop={desktop} />
       <DraftWorkspaceOverlays
         id={id}
         folder={folder}
@@ -643,6 +659,7 @@ function DraftWorkspaceBody(
         deleting={deleting}
         setMenu={setMenu}
         setNaming={setNaming}
+        onRename={rename}
         setMoving={setMoving}
         setDeleting={setDeleting}
         attempt={attempt}

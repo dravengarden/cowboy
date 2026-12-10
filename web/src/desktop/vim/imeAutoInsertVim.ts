@@ -7,6 +7,7 @@ import {
   type ViewUpdate,
 } from "@codemirror/view";
 import { getCM, Vim, vim } from "@replit/codemirror-vim";
+import { noteCursorTransition } from "../../composer/cursorMissingTelemetry";
 import { registerVimSink } from "./vimSinkInput";
 import { clearImeStatus, setImeCommitted, setImeComposing } from "./imeStatusStore";
 import { clearVimMacroRecording, setVimMacroRecording } from "./macroStatusStore";
@@ -96,7 +97,6 @@ function visualSelectionDecorations(
 }
 
 let imeStatusOwner: VimCommandSink | null = null;
-
 /**
  * Desktop-only focus and composition owner, one instance per CM6 view.
  * The non-editable sink is the only Normal/Visual keyboard target; the
@@ -265,11 +265,13 @@ export class VimCommandSink {
   }
 
   private publishCursorOwner(): void {
-    this.sink.dataset.vimMode = this.insertMode
+    const mode = this.insertMode
       ? "insert"
       : this.cm?.state.vim?.visualMode
         ? "visual"
         : "normal";
+    if (mode !== this.sink.dataset.vimMode) noteCursorTransition(this.view, "mode_change");
+    this.sink.dataset.vimMode = mode;
     syncVimCursorOwnership(this.view.dom, this.insertMode || this.compositionActive);
   }
 

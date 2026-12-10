@@ -51,7 +51,7 @@ impl super::super::agent_api_bridge::AgentApiBridge for Bridge {
     fn recover_decisions<'a>(
         &'a self,
         state: &'a Arc<AppState>,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
         Box::pin(recover_decisions(state))
     }
 }

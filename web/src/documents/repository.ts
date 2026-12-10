@@ -110,9 +110,6 @@ export function createDraftRepository(options: RepositoryOptions) {
       create(title, parentId, kind, body, attachments),
     evictPurged: (receipts) => evictPurged(receipts),
   };
-  function makeOwner(id: string) {
-    return createDraftOwner(id, ownerHost);
-  }
   function document(id: string) {
     assertActive();
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(id)) {
@@ -120,7 +117,7 @@ export function createDraftRepository(options: RepositoryOptions) {
     }
     let owner = owners.get(id);
     if (!owner) {
-      owner = makeOwner(id);
+      owner = createDraftOwner(id, ownerHost);
       owners.set(id, owner);
     }
     return owner;
@@ -217,7 +214,7 @@ export function createDraftRepository(options: RepositoryOptions) {
   async function evictPurged(receipts: readonly PurgedDraftReceipt[]): Promise<void> {
     if (stopped || receipts.length === 0) return;
     const gone = new Set<string>();
-    const jobs: { id: string; owner: ReturnType<typeof makeOwner> | undefined }[] = [];
+    const jobs: { id: string; owner: ReturnType<typeof createDraftOwner> | undefined }[] = [];
     for (const { id, revision } of receipts) {
       const owner = owners.get(id);
       const currentRev = Math.max(
@@ -338,6 +335,9 @@ export function createDraftRepository(options: RepositoryOptions) {
   );
   return {
     document,
+    // Read a mounted/previously loaded owner's optimistic view without
+    // allocating or hydrating an owner merely to draw a picker preview.
+    peekDocument: (id: string) => (stopped ? undefined : owners.get(id)?.get().document),
     create,
     purge,
     start,

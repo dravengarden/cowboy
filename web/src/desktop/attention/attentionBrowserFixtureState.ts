@@ -30,6 +30,55 @@ function request(sessionId: string, command: string): Envelope {
   };
 }
 
+const FORM = {
+  mode: "form",
+  message: "Choose the database and checks before continuing.",
+  requestedSchema: {
+    type: "object",
+    properties: {
+      database: {
+        type: "string",
+        title: "Database",
+        oneOf: [
+          { const: "local", title: "Local" },
+          { const: "remote", title: "Remote" },
+        ],
+      },
+      checks: {
+        type: "array",
+        title: "Checks",
+        items: {
+          anyOf: [
+            { const: "types", title: "Types" },
+            { const: "tests", title: "Tests" },
+          ],
+        },
+      },
+      note: {
+        type: "string",
+        title: "Other",
+        description: "Add a note",
+        _meta: { codex: { role: "user_note", questionId: "database" } },
+      },
+    },
+    required: ["database", "checks"],
+  },
+};
+
+function formRequest(sessionId: string, seq: number): Envelope {
+  return {
+    session_id: sessionId,
+    seq,
+    kind: "permission_request",
+    request_id: "form",
+    tool_call: { title: "Choose the database and checks", _cowboy: { elicitation: FORM } },
+    options: [
+      { optionId: "accept", name: "Submit", kind: "allow_once" },
+      { optionId: "decline", name: "Decline", kind: "reject_once" },
+    ],
+  };
+}
+
 /** This fixture runs only in an isolated browser context. Pin all requests
  * in memory; the fake socket records answer envelopes without sending them. */
 export function attentionBrowserFixtureState() {
@@ -122,6 +171,21 @@ export function attentionBrowserFixtureState() {
         },
       ]);
       install(sessions, timelines);
+    },
+    addChildForm: () => {
+      const sessions = rt.state.sessions.map((row) =>
+        row.id === "child" ? { ...row, attention: { approvals: 0, questions: 1 } } : row,
+      );
+      const timelines = new Map(rt.state.timelines);
+      timelines.set("child", [...(timelines.get("child") ?? []), formRequest("child", 7)]);
+      install(sessions, timelines);
+    },
+    mainForm: () => {
+      receiveCallApproval("worker", null);
+      install(
+        [{ ...main, attention: { approvals: 0, questions: 1 } }],
+        new Map([["main", [formRequest("main", 9)]]]),
+      );
     },
     addForeign: () =>
       install(

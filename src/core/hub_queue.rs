@@ -840,6 +840,10 @@ impl Hub {
         {
             let mut sessions = self.inner.sessions.lock();
             let s = sessions.get_mut(session_id)?;
+            if s.cold_tail.is_some() {
+                tracing::error!(session_id, "forced prompt requires resident admission");
+                return None;
+            }
             if self.reject_reserved_trash_mutation(s, cmid.as_deref()) {
                 return None;
             }
@@ -909,6 +913,9 @@ impl Hub {
             let Some(s) = sessions.get_mut(session_id) else {
                 return false;
             };
+            if self.reject_reserved_trash_mutation(s, None) {
+                return false;
+            }
             if s.cancel_handoff_pending {
                 return false;
             }
@@ -1028,6 +1035,9 @@ impl Hub {
             let Some(s) = sessions.get_mut(session_id) else {
                 return;
             };
+            if self.reject_reserved_trash_mutation(s, None) {
+                return;
+            }
             if s.cancel_handoff_pending {
                 return;
             }
@@ -1049,19 +1059,6 @@ impl Hub {
             settled
         };
         self.emit_pending_with_notice_ops(session_id, settled, Vec::new());
-    }
-
-    /// "Send now": move a queued prompt to the front, then dispatch it. This is
-    /// an EXPLICIT user action, so it may revive an exited/crashed session
-    /// (`allow_revive` = true) — unlike the auto-drain. If the agent is mid-turn it
-    /// just becomes next in line.
-    pub fn request_send_queued(
-        &self,
-        session_id: &str,
-        id: &str,
-        caller: &crate::prompt_origin::RequestCaller,
-    ) {
-        self.request_send_queued_as(session_id, id, caller, None);
     }
 
     /// [`Self::request_send_queued`] for the client command `command`. Only
@@ -1109,6 +1106,9 @@ impl Hub {
             let Some(s) = sessions.get_mut(session_id) else {
                 return false;
             };
+            if self.reject_reserved_trash_mutation(s, None) {
+                return false;
+            }
             if s.steer_reservations.values().any(|r| r.row_id == id) {
                 return false;
             }
@@ -1252,6 +1252,9 @@ impl Hub {
             let Some(s) = sessions.get_mut(session_id) else {
                 return Err("This session no longer exists.");
             };
+            if s.cold_tail.is_some() || self.reject_reserved_trash_mutation(s, None) {
+                return Err("Session unavailable for steering.");
+            }
             if s.steer_reservations
                 .iter()
                 .any(|(op, r)| op != operation && r.row_id == source.id)
@@ -1440,8 +1443,6 @@ impl Hub {
         false
     }
 
-    // --- Reorder --------------------------------------------------------------
-
     /// Reorder one session's queue to the given id order, then re-broadcast +
     /// persist. Ids not in `order` keep their relative order at the end (a
     /// stable sort), so a stale/partial order can't drop messages. Also re-tries
@@ -1452,6 +1453,9 @@ impl Hub {
             let Some(s) = sessions.get_mut(session_id) else {
                 return;
             };
+            if self.reject_reserved_trash_mutation(s, None) {
+                return;
+            }
             if s.cancel_handoff_pending {
                 return;
             }
@@ -1470,6 +1474,9 @@ impl Hub {
             let Some(s) = sessions.get_mut(session_id) else {
                 return;
             };
+            if self.reject_reserved_trash_mutation(s, None) {
+                return;
+            }
             sort_by_id_order(&mut s.drafts, order, |m| &m.id);
         }
         self.emit_pending(session_id);

@@ -233,8 +233,8 @@ export function TabStripContextMenu({
           {slot(DESKTOP_TAB_KEYS.moveRight)}
         </MenuItem>
       )}
-      {menuItem.kind === "session" && <Divider />}
-      {menuItem.kind === "session" && (
+      {menuItem.kind !== "pinned_doc" && <Divider />}
+      {menuItem.kind !== "pinned_doc" && (
         <MenuItem onClick={run(() => onRename(menuKey))}>
           <ListItemText>Rename…</ListItemText>
         </MenuItem>

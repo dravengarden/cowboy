@@ -114,7 +114,7 @@ export async function verifyCollapsedShellPreviews(
       )
     );
     await wait(60);
-    for (const [surface, maxLines] of [["desktop", 2], ["mobile", 3]] as const) {
+    for (const [surface, maxLines] of [["desktop", 2], ["mobile", 1]] as const) {
       const scope = host.querySelector<HTMLElement>(`[data-preview-surface="${surface}"]`)!;
       const multi = scope.querySelector<HTMLElement>('[data-preview-case="multi"] [data-shell-preview="true"]')!;
       check(multi, `${surface}: multiline shell preview missing`);
@@ -129,7 +129,7 @@ export async function verifyCollapsedShellPreviews(
       const lineHeight = Number.parseFloat(getComputedStyle(shortEl).lineHeight);
       const rootPx = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
       const previewPx = Number.parseFloat(getComputedStyle(shortEl).fontSize);
-      check(previewPx < rootPx * 0.92 && previewPx > rootPx * 0.72, `${surface}: command preview did not scale relative to root font (${previewPx} vs ${rootPx})`);
+      check(Math.abs(previewPx / rootPx - (10.5 / 10.4) * 0.92) < 0.02, `${surface}: command preview did not match the optical sm pairing (${previewPx} vs ${rootPx})`);
       check(shortEl.getBoundingClientRect().height <= lineHeight + 2.5, `${surface}: short command grew beyond one line`);
 
       // Collapsed ToolCard replaces Done/Doing pills with a unified trailing
@@ -176,8 +176,10 @@ export async function verifyCollapsedShellPreviews(
       check(longEl.scrollHeight > longEl.clientHeight + 2, `${surface}: long command did not clamp`);
       const iconRect = longWrap.querySelector("svg")!.getBoundingClientRect();
       const iconCenter = iconRect.top + iconRect.height / 2;
-      const titleRect = longWrap.querySelector("[data-tool-title]")!.getBoundingClientRect();
-      check(Math.abs(iconCenter - (titleRect.top + titleRect.height / 2)) < 4.5, `${surface}: leading icon drifted from the title`);
+      const title = longWrap.querySelector("[data-tool-title]");
+      check(surface === "desktop" ? !!title : !title, `${surface}: redundant shell title visibility`);
+      const textRect = title?.getBoundingClientRect() ?? longEl.getBoundingClientRect();
+      check(Math.abs(iconCenter - (textRect.top + textRect.height / 2)) < 4.5, `${surface}: leading icon drifted from the text line`);
 
       const heredocEl = scope.querySelector<HTMLElement>('[data-preview-case="heredoc"] [data-shell-token="heredoc"]')!;
       check(heredocEl?.textContent?.includes("import json"), `${surface}: heredoc body missing`);
@@ -1037,4 +1039,4 @@ export async function runToolInspectorBrowserConformance(
   }
 }
 
-export { mountToolDensityFixture } from "./tools/toolRowBrowserConformance";
+export { mountToolDensityFixture, runToolRowBrowserConformance } from "./tools/toolRowBrowserConformance";
