@@ -1605,6 +1605,28 @@ would reproduce the diagnosed failure and is not approved. Record inactive
 and active receipts separately. The planner will run the requested high-risk
 implementation review before any Machine activation, with the exact commit/base.
 
+**Phase-5a implementation checkpoint (not a release/floor).** The inactive
+substrate includes scoped custody wire vocabulary with distinct P/C/D and
+F/B/S coordinates, a private bounded per-epoch SQLite payload spool with
+separate custody/consumption and confirmation-based digest reclamation,
+async producer/settlement capacity reservations, broker credit accounting,
+and ordered Controller lanes. Legacy protocol max stays 12; unexpected
+custody frames are refused rather than consumed. The actual A/B frame-handler
+fixture drives two production UndeliveredPrompt salvage handlers, withholding
+A's exact Store ACK while B's simulated durable ACK completes. A's subsequent
+Snapshot and CommandAck remain ordered behind A; B's Frame::Ack and heartbeat
+handling progress. This is a transport prerequisite proof using StoreAckSink
+fixture responses, not proof that all reliable event kinds already commit D.
+No production path opens a new-format spool or advertises custody. The
+remaining release work must wire the authenticated broker launch/epoch grants,
+producer async source boundaries, durable ordered-control journal and actual
+bounded connection reader/writer, including both backend receipt and
+restart tests. **Do not advance the single retained-worker pin on this
+checkpoint:** the complete worker-side compatibility code and all required
+wire capabilities must be in the pinned source first. The existing writer-host
+and Controller release remain unchanged until the required implementation
+review, full release gate and explicit maintenance acceptance.
+
 Open design decisions for the next review (not omissions of findings):
 choose the exact representation of the durable revision/receipt and
 identity registry after inventory of SQLite and PostgreSQL transactions;

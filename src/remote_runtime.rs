@@ -40,6 +40,7 @@ mod declarations;
 mod deferred_notice_receipts;
 pub use deferred_notice_receipts::reconcile_deferred_undelivered_notices_for_machine;
 mod cache_events;
+pub mod custody_ingress;
 mod departing_cleanup;
 mod hibernation;
 mod highwaters;
@@ -2414,6 +2415,7 @@ async fn handle_frame<W: tokio::io::AsyncWrite + Unpin + Send>(
         return Ok(());
     };
     match frame {
+        Frame::Custody { .. } => anyhow::bail!("custody protocol is inactive"),
         Frame::WorkerEvent {
             session_id,
             worker_epoch,
@@ -8753,6 +8755,152 @@ mod tests {
                 return (id, queue, op);
             }
         }
+    }
+
+    /// Inactive 5a scaffold: use the real production frame handlers and
+    /// withheld atomic salvage ACKs. This proves the transport prerequisite,
+    /// not the future atomic consumption contract for every event kind.
+    #[tokio::test]
+    async fn custody_ingress_isolates_blocked_session_and_orders_control_frames() {
+        use crate::remote_runtime::custody_ingress::OrderedIngress;
+        use crate::runtime_wire::custody::{OrderedFrame, StreamScope};
+        let health = Arc::new(crate::core::PersistenceHealth::default());
+        let (sink, mut store_rx) = crate::core::StoreSink::channel(64, health);
+        let hub = Hub::with_store(Some(sink));
+        let acks = hub.store_ack_sink();
+        for id in ["a", "b"] {
+            hub.create_local_session(
+                id.into(),
+                "antigravity".into(),
+                "/tmp".into(),
+                id.into(),
+                crate::core::SessionOrigin::Web,
+                false,
+            );
+            hub.set_status(id, Status::Running, None);
+        }
+        let runtime = r5_runtime_with_workers(
+            hub.clone(),
+            vec![
+                r5_running_worker("a", "epoch-a", 1),
+                r5_running_worker("b", "epoch-b", 1),
+            ],
+        );
+        for id in ["a", "b"] {
+            runtime
+                .try_prompt_traced_with_command_id(
+                    id,
+                    vec![serde_json::json!({"type":"text","text":id})],
+                    None,
+                    None,
+                    Some(format!("cmd-{id}")),
+                )
+                .unwrap();
+            let (ack, _, _) = r5_next_in_flight_write(&mut store_rx).await;
+            acks.complete(ack, Ok(true));
+        }
+        let scope = |id: &str| StreamScope {
+            service: "fixture".into(),
+            machine: "hawk".into(),
+            session: id.into(),
+            worker_epoch: format!("epoch-{id}"),
+            launch: format!("launch-{id}"),
+        };
+        let wrap = |id: &str, position, frame| OrderedFrame {
+            scope: scope(id),
+            position,
+            observation: None,
+            frame: Box::new(frame),
+        };
+        let event = |id: &str| Frame::WorkerEvent {
+            session_id: id.into(),
+            worker_epoch: format!("epoch-{id}"),
+            runtime_seq: 1,
+            event: RuntimeEvent::UndeliveredPrompt {
+                command_id: format!("cmd-{id}"),
+                cmid: None,
+                content: vec![serde_json::json!({"type":"text","text":id})],
+                error: "fixture".into(),
+            },
+            diagnostics: vec![],
+        };
+        let mut ingress = OrderedIngress::new(2 * 1024 * 1024, 8, 2);
+        ingress.admit_lane(scope("a"), 0, 1024 * 1024, 4).unwrap();
+        ingress.admit_lane(scope("b"), 0, 1024 * 1024, 4).unwrap();
+        ingress.enqueue(wrap("a", 1, event("a"))).unwrap();
+        ingress
+            .enqueue(wrap(
+                "a",
+                2,
+                Frame::Snapshot {
+                    worker: Box::new(r5_running_worker("a", "epoch-a", 0)),
+                },
+            ))
+            .unwrap();
+        ingress
+            .enqueue(wrap(
+                "a",
+                3,
+                Frame::CommandAck {
+                    session_id: "a".into(),
+                    command_id: "unknown".into(),
+                    accepted: true,
+                    reason: None,
+                    busy: None,
+                },
+            ))
+            .unwrap();
+        ingress.enqueue(wrap("b", 1, event("b"))).unwrap();
+        let consume = |frame: OrderedFrame| {
+            let shared = Arc::clone(&runtime.shared);
+            async move {
+                let mut wire = Vec::new();
+                handle_frame(&shared, *frame.frame, &mut wire)
+                    .await
+                    .unwrap();
+                wire
+            }
+        };
+        ingress.start_ready(consume);
+        let mut a_ack = None;
+        for _ in 0..2 {
+            let (ack, queue, _) = r5_next_in_flight_write(&mut store_rx).await;
+            if queue[0].text == "b" {
+                acks.complete(ack, Ok(true));
+            } else {
+                a_ack = Some(ack);
+            }
+        }
+        let (session, position, wire) =
+            tokio::time::timeout(Duration::from_secs(2), ingress.completed())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+        assert_eq!((session.as_str(), position), ("b", 1));
+        assert!(
+            matches!(crate::runtime_wire::read_frame(&mut wire.as_slice()).await.unwrap(), Some(Frame::Ack { session_id, runtime_seq: 1, .. }) if session_id == "b")
+        );
+        assert!(hub.queue_and_drafts("a", |_| true).unwrap().0.is_empty());
+        assert!(ingress.resume("a", 1).is_err());
+        ingress.resume("b", 1).unwrap();
+        // Pure transport heartbeat never waits on a session lane.
+        handle_frame(&runtime.shared, Frame::Heartbeat, &mut Vec::new())
+            .await
+            .unwrap();
+        acks.complete(a_ack.unwrap(), Ok(true));
+        for position in 1..=3 {
+            let (session, completed, _) =
+                tokio::time::timeout(Duration::from_secs(2), ingress.completed())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap();
+            assert_eq!((session.as_str(), completed), ("a", position));
+            ingress.resume("a", position).unwrap();
+            ingress.start_ready(consume);
+        }
+        assert_eq!(hub.queue_and_drafts("a", |_| true).unwrap().0.len(), 1);
     }
 
     #[tokio::test]

@@ -18,6 +18,7 @@ pub use crate::{delegation_goal, worker_task};
 use std::io;
 
 pub mod account_admission;
+pub mod custody;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 
@@ -1123,6 +1124,9 @@ pub enum RuntimeEvent {
 #[serde(tag = "type", rename_all = "snake_case")]
 #[allow(clippy::large_enum_variant)]
 pub enum Frame {
+    Custody {
+        message: Box<custody::CustodyMessage>,
+    },
     ExecutionRequest {
         request: Box<crate::execution_protocol::RuntimeRequest>,
     },
@@ -1351,6 +1355,14 @@ pub fn decode_runtime_frame(payload: &[u8]) -> io::Result<Frame> {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "post-edit diagnostic frame bypassed strict envelope decoder",
+        ));
+    }
+    if let Frame::Custody { message } = &frame
+        && (!message.valid() || payload.len() > MAX_FRAME_BYTES)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid custody envelope",
         ));
     }
     Ok(frame)

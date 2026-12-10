@@ -3913,6 +3913,7 @@ async fn handle_core(
                 continue;
             }
             match frame {
+                Frame::Custody { .. } => anyhow::bail!("custody protocol is inactive"),
                 Frame::PostEditInspectReply { reply } => {
                     post_edit::route_reply_to_live_worker(&broker, lease, *reply);
                 }
@@ -4312,6 +4313,7 @@ async fn handle_worker(
             continue;
         }
         match frame {
+            Frame::Custody { .. } => anyhow::bail!("custody protocol is inactive"),
             Frame::PostEditInspectRequest { request } => {
                 post_edit::handle_worker_request(
                     &broker,

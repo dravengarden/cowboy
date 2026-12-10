@@ -981,6 +981,7 @@ async fn connected(
                     return Ok(ConnectedExit::Disconnected);
                 };
                 match frame {
+                    Frame::Custody { .. } => anyhow::bail!("custody protocol is inactive"),
                     Frame::ExecutionReply { reply } => {
                         if let Some(execution) = &shared.execution { execution.complete(*reply); }
                     }

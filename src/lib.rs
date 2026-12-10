@@ -212,6 +212,8 @@ pub mod remote_runtime;
 pub use cowboy_store::review_directory;
 #[cfg(feature = "full")]
 pub mod runtime;
+#[cfg(all(unix, any(feature = "full", feature = "machine-host")))]
+pub mod runtime_custody;
 #[cfg(feature = "full")]
 pub mod runtime_router;
 #[cfg(feature = "full")]
