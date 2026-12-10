@@ -39,6 +39,18 @@ Phase 3 staged migration; do not add new dated plan/design files under `docs/`.
 - [Plugin releases](domains/plugin-releases.md) — Read before changing Plugin kinds, component pins, signed releases, Catalog selection or Machine installation.
 - [Agent Provider contracts](domains/provider-contracts.md) — Read before changing Provider authoring, native runtime bindings, typed UI, Provider variants or model selection.
 
+## specs/domains/agent-api
+
+- [Matrix MCP contract](domains/agent-api/mcp-contract.md) — Read before changing Matrix MCP discovery, bounded reads, effect admission, receipts or agent-facing identity.
+- [Skills, capabilities and bindings](domains/agent-api/skills-and-bindings.md) — Read before changing native-first capability discovery, built-in skills, agent tool policy, MCP bindings or local Operator access.
+
+## specs/domains/execution
+
+- [Scheduled automations](domains/execution/automations.md) — Read before changing scheduled run admission, dispatch, stopping or automation recovery.
+- [Managed calls and delegation](domains/execution/managed-calls-and-delegation.md) — Read before changing managed call routing, completion notices, background task projection or child session orchestration.
+- [Turns, steering and recovery](domains/execution/turns-steering-and-recovery.md) — Read before changing ACP negotiation, native turn delivery, resume, or split effect settlement.
+- [Worker and Machine lifecycle](domains/execution/worker-and-machine-lifecycle.md) — Read before changing Machine worker admission, Provider release binding, execution placement or process containment.
+
 ## specs/ui
 
 - [Spec review](ui/spec-review.md) — Review session-scoped spec inspection, immutable snapshots, annotation identity and approval when changing the document reader.

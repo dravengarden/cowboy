@@ -77,7 +77,12 @@ export default defineSpecConfig({
         "components/server-runtime/src/server/automations/**",
         "components/server-runtime/src/server/automations.rs",
       ],
-      specs: [],
+      specs: [
+        "specs/domains/execution/automations.md",
+        "specs/domains/execution/managed-calls-and-delegation.md",
+        "specs/domains/execution/turns-steering-and-recovery.md",
+        "specs/domains/execution/worker-and-machine-lifecycle.md",
+      ],
       requireSpec: false,
     },
     "providers": {
@@ -173,7 +178,10 @@ export default defineSpecConfig({
         "src/cowboy_skills_catalog/**",
         "src/cowboy_skills_catalog.rs",
       ],
-      specs: [],
+      specs: [
+        "specs/domains/agent-api/mcp-contract.md",
+        "specs/domains/agent-api/skills-and-bindings.md",
+      ],
       requireSpec: false,
     },
     "code-workspace": {
