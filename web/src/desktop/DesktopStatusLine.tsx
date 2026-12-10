@@ -14,7 +14,7 @@ import {
 } from "./DesktopStatusLineView";
 import { useExploreSessionState } from "../explore/exploreStore";
 import type { Status } from "../protocol";
-import { memo, useEffect, useState } from "react";
+import { memo, useEffect, useState, useSyncExternalStore } from "react";
 import {
   retrySyncNow,
   useDesktopStatusHasSessionItems,
@@ -398,6 +398,7 @@ export function desktopStatusLineHints(options: {
   workspaceCommandMode: boolean;
   topLayer?: DesktopFocusLayerEntry | undefined;
   transcriptVim?: TranscriptVimStatus | null;
+  backgroundActions?: number;
 }): RegionHint[] {
   if (options.topLayer) return layerHints(options.topLayer);
   if (options.resizingLayout) {
@@ -417,13 +418,13 @@ export function desktopStatusLineHints(options: {
     ];
   }
   if (options.focusedRegion === "prompt.background") {
-    const chip = document.activeElement?.closest<HTMLElement>("[data-background-line-chip]");
+    const actions = options.backgroundActions ?? 0;
     return [
       { keys: "H/L", label: "Move" },
       { keys: "J/K", label: "Line" },
-      ...(chip?.dataset.lineStop ? [{ keys: "X", label: "Stop" }] : []),
-      ...(chip?.dataset.lineLocate ? [{ keys: "Shift+L", label: "Locate" }] : []),
-      { keys: "Shift+A", label: "Ack all" },
+      ...(actions & 1 ? [{ keys: "X", label: "Stop" }] : []),
+      ...(actions & 2 ? [{ keys: "Shift+L", label: "Locate" }] : []),
+      ...(actions & 4 ? [{ keys: "Shift+A", label: "Ack all" }] : []),
       { keys: "Esc", label: "Prompt" },
     ];
   }
@@ -447,6 +448,21 @@ export function desktopStatusLineHints(options: {
     // Splitters are 1px drag hairlines and cannot host a permanent keycap.
     { keys: DESKTOP_RESIZE_HINT, label: "Resize" },
   ];
+}
+
+function backgroundActionSnapshot(): number {
+  const chip = document.activeElement?.closest<HTMLElement>("[data-background-line-chip]");
+  if (!chip) return 0;
+  return (chip.dataset.lineStop ? 1 : 0) | (chip.dataset.lineLocate ? 2 : 0) |
+    (chip.closest("[data-background-line]")?.hasAttribute("data-line-ack-all") ? 4 : 0);
+}
+function subscribeBackgroundActions(listener: () => void) {
+  document.addEventListener("focusin", listener);
+  document.addEventListener("focusout", listener);
+  return () => {
+    document.removeEventListener("focusin", listener);
+    document.removeEventListener("focusout", listener);
+  };
 }
 
 function statusPaneLabel(
@@ -586,6 +602,7 @@ export const DesktopStatusLine = memo(function DesktopStatusLine({
   stageReading?: StatusLineStageReading | undefined;
 }): React.JSX.Element {
   const countPrefix = useDesktopCountPrefix();
+  const backgroundActions = useSyncExternalStore(subscribeBackgroundActions, backgroundActionSnapshot, () => 0);
   const readerVimStatus = useTranscriptVimStatus();
   const quotaState = useDesktopShellChromeController();
   const workspace = useDesktopWorkspace();
@@ -632,6 +649,7 @@ export const DesktopStatusLine = memo(function DesktopStatusLine({
     workspaceCommandMode,
     topLayer: layerReading?.layer,
     transcriptVim,
+    backgroundActions,
   });
   const paneLabel = statusPaneLabel(
     resizingLayout,

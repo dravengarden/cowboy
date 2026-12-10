@@ -1,6 +1,5 @@
-import { revealBackgroundWork } from "../../backgroundWorkNavigation";
+import { openBackgroundLineAgents, revealBackgroundWork } from "../../backgroundWorkNavigation";
 import type { MutableRefObject } from "react";
-import { OPEN_BACKGROUND_TASKS_EVENT } from "../../backgroundTaskInspectorState";
 import { activeTasksSessionId } from "../../tasks/taskEvents";
 import type { useDesktopWorkspace } from "../DesktopWorkspaceController";
 import {
@@ -564,13 +563,8 @@ function promptCommands(live: MutableRefObject<CommandHostState>): DesktopComman
       disabledReason: "This session has no background tasks",
       consumeWhenDisabled: true,
       run: () => {
-        const reader = document.activeElement?.closest("[data-ui-conversation-reader]");
-        if (revealBackgroundWork(reader ? null : activeTasksSessionId(), reader ?? document)) return;
-        globalThis.dispatchEvent(
-          new CustomEvent(OPEN_BACKGROUND_TASKS_EVENT, {
-            detail: { sessionId: activeTasksSessionId() },
-          }),
-        );
+        const id = activeTasksSessionId();
+        if (id && !revealBackgroundWork(id)) openBackgroundLineAgents(id);
       },
     },
     {

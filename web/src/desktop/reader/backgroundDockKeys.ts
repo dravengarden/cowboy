@@ -22,21 +22,21 @@ export function handleBackgroundDockMotion(
     const i = chips.indexOf(chip) + (key === "h" ? -1 : 1) * consumeDesktopCount();
     chips[Math.max(0, Math.min(chips.length - 1, i))]?.focus({ preventScroll: true });
   } else if (key === "j" || key === "k") {
-    const rect = chip.getBoundingClientRect();
-    const candidates = chips.filter((el) =>
-      key === "j" ? el.offsetTop > chip.offsetTop : el.offsetTop < chip.offsetTop,
+    // Read every layout position once, before picking or moving focus.
+    const origin = chip.getBoundingClientRect();
+    const geometry = chips.map((el) => ({ el, rect: el.getBoundingClientRect() }));
+    const candidates = geometry.filter(({ rect }) =>
+      key === "j" ? rect.top > origin.top : rect.top < origin.top,
     );
     const nextTop =
       key === "j"
-        ? Math.min(...candidates.map((el) => el.offsetTop))
-        : Math.max(...candidates.map((el) => el.offsetTop));
+        ? Math.min(...candidates.map(({ rect }) => rect.top))
+        : Math.max(...candidates.map(({ rect }) => rect.top));
     const next = candidates
-      .filter((el) => el.offsetTop === nextTop)
+      .filter(({ rect }) => rect.top === nextTop)
       .sort(
-        (a, b) =>
-          Math.abs(a.getBoundingClientRect().left - rect.left) -
-          Math.abs(b.getBoundingClientRect().left - rect.left),
-      )[0];
+        (a, b) => Math.abs(a.rect.left - origin.left) - Math.abs(b.rect.left - origin.left),
+      )[0]?.el;
     if (next) next.focus({ preventScroll: true });
     else if (key === "j") focusPrompt();
     else focusTranscript();

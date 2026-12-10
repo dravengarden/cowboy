@@ -16,11 +16,13 @@ import {
 import { workModelLabel } from "./backgroundWorkModel";
 import { openBackgroundTask } from "./backgroundTaskInspectorState";
 import { dispatchLocateTask, focusTaskApprovalSurface } from "./tasks/taskEvents";
+import { requestPickSession } from "./sessionPickRequest";
 import { openDelegatedTask } from "./delegation/useDelegatedInputs";
 import { useBackgroundTasks } from "./useBackgroundTasks";
 import { useBoundStopConfirm } from "./tasks/useBoundStopConfirm";
 import { SubagentStopConfirm } from "./SubagentCard";
 import { openBackgroundLineAgents } from "./backgroundWorkNavigation";
+import { Keycap } from "./ui/primitives/Keycap";
 import { UI_TOUCH_TARGET } from "./ui/tokens/designTokens";
 
 const GAP = 4;
@@ -84,7 +86,10 @@ function LineContent({
     item.kind === "attention"
       ? attentionLabel(item.task, work.activity)
       : item.kind === "recent"
-        ? [failed ? "failed" : elapsed, compactLineTime(now - finished) + " ago"]
+        ? [
+            failed ? "failed" : elapsed,
+            now - finished < 60_000 ? "just now" : compactLineTime(now - finished) + " ago",
+          ]
             .filter(Boolean)
             .join(" · ")
         : elapsed;
@@ -183,6 +188,7 @@ function LineChip({
   sessionId: string;
   open: () => void;
 }) {
+  const chipRef = useRef<HTMLButtonElement>(null);
   const work = "work" in item ? item.work : undefined;
   const task = "task" in item ? item.task : undefined;
   const tooltip = work
@@ -197,49 +203,59 @@ function LineChip({
         .join(" · ")
     : "Completed · Failed · Acknowledged blockers";
   return (
-    <Tooltip title={tooltip}>
-      <ButtonBase
-        data-background-line-chip
-        data-background-work-row={work?.key}
-        data-work-status={work?.status}
-        data-line-kind={item.kind}
-        data-line-ack={task && canAcknowledge(task) ? "true" : undefined}
-        data-line-locate={task?.anchorSeq != null ? "true" : undefined}
-        data-line-stop={task?.canStop ? "true" : undefined}
-        onClick={open}
-        sx={chipSx(desktop, item.kind === "attention")}
-      >
-        <LineContent item={item} now={now} first={first} desktop={desktop} />
-        {desktop && (
-          <Box
-            component="span"
-            sx={{
-              display: "none",
-              ".MuiButtonBase-root:focus &": { display: "inline-flex" },
-              gap: "4px",
-            }}
-          >
-            <Box component="span" sx={keySx}>
-              ⏎
-            </Box>
-            {task && canAcknowledge(task) && (
+    <>
+      <Tooltip title={tooltip}>
+        <ButtonBase
+          ref={chipRef}
+          data-background-line-chip
+          data-background-work-row={work?.key}
+          data-work-status={work?.status}
+          data-line-kind={item.kind}
+          data-line-ack={task && canAcknowledge(task) ? "true" : undefined}
+          data-line-locate={task?.anchorSeq != null ? "true" : undefined}
+          data-line-stop={task?.canStop ? "true" : undefined}
+          onClick={open}
+          sx={chipSx(desktop, item.kind === "attention")}
+        >
+          <LineContent item={item} now={now} first={first} desktop={desktop} />
+          {desktop && (
+            <Box
+              component="span"
+              sx={{
+                display: "none",
+                ".MuiButtonBase-root:focus &": { display: "inline-flex" },
+                gap: "4px",
+              }}
+            >
               <Box component="span" sx={keySx}>
-                a
+                ⏎
               </Box>
-            )}
-          </Box>
-        )}
-        {task && <ChipActions sessionId={sessionId} task={task} />}
-      </ButtonBase>
-    </Tooltip>
+              {task && canAcknowledge(task) && (
+                <Box component="span" sx={keySx}>
+                  a
+                </Box>
+              )}
+            </Box>
+          )}
+        </ButtonBase>
+      </Tooltip>
+      {desktop && task && <ChipActions sessionId={sessionId} task={task} chipRef={chipRef} />}
+    </>
   );
 }
 
-function ChipActions({ sessionId, task }: { sessionId: string; task: TaskSummary }) {
+function ChipActions({
+  sessionId,
+  task,
+  chipRef,
+}: {
+  sessionId: string;
+  task: TaskSummary;
+  chipRef: RefObject<HTMLButtonElement | null>;
+}) {
   const stop = useBoundStopConfirm(sessionId, task);
-  const ref = useRef<HTMLSpanElement>(null);
   useEffect(() => {
-    const parent = ref.current?.parentElement;
+    const parent = chipRef.current;
     if (!parent) return;
     const action = (event: Event) => {
       switch ((event as CustomEvent<string>).detail) {
@@ -262,10 +278,9 @@ function ChipActions({ sessionId, task }: { sessionId: string; task: TaskSummary
     };
     parent.addEventListener("background-line-action", action);
     return () => parent.removeEventListener("background-line-action", action);
-  }, [sessionId, task, stop]);
+  }, [sessionId, task, stop, chipRef]);
   return (
     <>
-      <span ref={ref} hidden />
       {stop.open && (
         <SubagentStopConfirm
           open={stop.open}
@@ -372,6 +387,11 @@ export function BackgroundTasksBarView({
         <Box
           ref={ref}
           data-background-line
+          data-line-ack-all={
+            items.some((item) => item.kind === "attention" && canAcknowledge(item.task))
+              ? ""
+              : undefined
+          }
           data-desktop-region={desktop ? "prompt.background" : undefined}
           data-background-tasks-bar={sessionId}
           sx={{
@@ -383,7 +403,7 @@ export function BackgroundTasksBarView({
             flexShrink: 0,
             fontSize: "0.8rem",
             borderRadius: "4px",
-            "&:focus-within": {
+            "&:focus-within:not([data-desktop-focused=true])": {
               outline: desktop ? "1px solid" : undefined,
               outlineColor: "primary.main",
             },
@@ -409,16 +429,18 @@ export function BackgroundTasksBarView({
                 onClick={openAll}
               >
                 {overflowLabel(items.slice(shown))}
-                <Box
-                  component="span"
-                  sx={{
-                    ...keySx,
-                    display: "none",
-                    ".MuiButtonBase-root:focus &": { display: "inline" },
-                  }}
-                >
-                  ⏎
-                </Box>
+                {desktop && (
+                  <Box
+                    component="span"
+                    sx={{
+                      ...keySx,
+                      display: "none",
+                      ".MuiButtonBase-root:focus &": { display: "inline" },
+                    }}
+                  >
+                    ⏎
+                  </Box>
+                )}
               </ButtonBase>
             )}
           </Box>
@@ -426,9 +448,9 @@ export function BackgroundTasksBarView({
             <ButtonBase
               aria-label="Background tasks (Space G)"
               onClick={openAll}
-              sx={{ ...keySx, position: "absolute", top: "3px", right: "3px" }}
+              sx={{ position: "absolute", top: "3px", right: "3px", maxWidth: "30px" }}
             >
-              ␣G
+              <Keycap keys="␣G" size="xs" scope="global" />
             </ButtonBase>
           )}
           <LineMeasurement items={items} desktop={desktop} time={time} />
@@ -441,7 +463,12 @@ export function BackgroundTasksBarView({
 export function BackgroundLine({ sessionId, desktop }: { sessionId: string; desktop: boolean }) {
   const background = useBackgroundTasks(sessionId);
   return (
-    <BackgroundTasksBarView sessionId={sessionId} desktop={desktop} tasks={background.tasks} />
+    <BackgroundTasksBarView
+      sessionId={sessionId}
+      desktop={desktop}
+      tasks={background.tasks}
+      onSelectSession={desktop ? openDelegatedTask : requestPickSession}
+    />
   );
 }
 
