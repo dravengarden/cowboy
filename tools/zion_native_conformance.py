@@ -6,7 +6,6 @@ No production configuration, credentials, history, memories or endpoints are use
 import argparse
 import json
 from pathlib import Path
-import shutil
 import socket
 import subprocess
 import tempfile
@@ -79,7 +78,9 @@ def run_native(args, root, service):
     checks.append("enrolled_artifact_probes_need_no_native_session_binding")
 
     codex = native / "codex/package/vendor/x86_64-unknown-linux-musl/bin/codex"
-    launcher = native / "codex-adapter/app/cowboy-launch.mjs"
+    # The packaged entrypoint resolves its own exact split Node runtime. Do not
+    # bypass it with the development shell's (separately versioned) node.
+    launcher = native / "codex-adapter/bin/codex-acp"
     api = Api([{"type": "custom_tool_call", "call_id": "memory-read", "name": "exec", "namespace": "functions", "input": "text(await tools." + qualified + "(" + json.dumps(memory_arguments) + "));"}, final("memory-done")])
     environment = closed_environment(root / "codex-home")
     enroll(environment, "codex")
@@ -87,7 +88,7 @@ def run_native(args, root, service):
     home = Path(environment["CODEX_HOME"])
     home.mkdir(parents=True)
     (home / "config.toml").write_text('model = "gpt-6-astra"\nmodel_provider = "fixture"\n[model_providers.fixture]\nname = "Fixture"\n' + f'base_url = "http://127.0.0.1:{api.server_port}/v1"\nwire_api = "responses"\nenv_key = "COWBOY_OFFLINE_FIXTURE_KEY"\nrequest_max_retries = 0\nstream_max_retries = 0\n')
-    client = Executor([shutil.which("node"), str(launcher), "--cowboy-private-cli", "app-server"], 60, environment=environment, cwd=runtime)
+    client = Executor([str(launcher), "--cowboy-private-cli", "app-server"], 60, environment=environment, cwd=runtime)
     try:
         client.request("initialize", {"clientInfo": {"name": "zion-acceptance", "version": "1"}})
         client.send({"method": "initialized", "params": {}})

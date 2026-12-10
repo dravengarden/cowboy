@@ -16,6 +16,16 @@ scripted model responses and explicit session descriptors. The optional native
 worker fixture accepts `zion_source` in its input JSON and builds it before
 isolation too.
 
+For the native-root fixture, extract the Linux x86_64 runtime archives built by
+`just agent-plugin-runtime-build codex <base>` and
+`just agent-plugin-runtime-build claude-code <base>` into `codex`, `codex-adapter`,
+`claude` and `claude-adapter` subdirectories (native CLI and adapter archive,
+respectively). Verify the bytes against their `runtime-artifacts.json` bindings.
+Place each adapter's separately packaged `node` component at `runtime/node`
+under its adapter root, preserving the executable bit and digest. Both probes
+and turns then use the packaged entrypoints and Node runtime, not the shell's
+build-tool version of Node.
+
 ## Reliability contract
 
 Memory is never required. A Zion, relay, Controller, disk or configuration
