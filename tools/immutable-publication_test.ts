@@ -2,6 +2,8 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { test } from "bun:test";
+import { assertMatch, assertNotEquals, assertEquals } from "./test-assert.ts";
+import { Command } from "./lib/command.ts";
 import { copyImmutable, copyImmutableText } from "./immutable-publication.ts";
 
 async function fixture(run: (root: string) => Promise<void>) {
@@ -88,4 +90,20 @@ test("publication rejects source and target symlinks even for identical bytes", 
     if (await readFile(source, "utf8") !== "original") {
       throw new Error("publication followed a symlink");
     }
+  }));
+
+test("a historically signed Matrix package cannot be published", () =>
+  fixture(async (root) => {
+    const source = join(import.meta.dir, "../components/plugin-sdk/testdata/retired-matrix");
+    const catalog = join(root, "catalog");
+    const child = await new Command(process.execPath, { args: [
+      "tools/publish-plugin-release.ts",
+      "matrix",
+      catalog,
+      join(source, "publisher.pub"),
+      source,
+    ] }).output();
+    assertNotEquals(child.code, 0);
+    assertMatch(new TextDecoder().decode(child.stderr), /use Zion instead/);
+    assertEquals(await readdir(root), []);
   }));

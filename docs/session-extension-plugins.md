@@ -54,10 +54,13 @@ these envelopes instead of failing to decode an unknown kind.
 }
 ```
 
-`protocol` is a closed enum implemented by `cowboy.memory-client`. The
-current contract supports only `zion_http_v1`, Plugin ID `zion`, and the
-four bounded, distinct tool names shown above. They are the MCP allow-list
-a Provider may expose.
+`protocol` is a closed enum. New publication, installation and session
+enrollment support only `zion_http_v1`, Plugin ID `zion`, and the four
+bounded, distinct tool names shown above. They are the MCP allow-list a
+Provider may expose. Previously signed `matrix_http_v1` packages remain
+decodable and verifiable for Catalog inspection, Machine inventory,
+uninstallation and generation retirement; this grants no new use of the
+retired memory backend.
 
 The binding stays private to the Machine user that runs the Provider:
 `$XDG_CONFIG_HOME/cowboy/memory/zion/<client>.json` (mode 0600, owner

@@ -61,8 +61,22 @@ impl MachinePluginStore {
     /// Resolve the descriptor for one session from this Machine's active
     /// session-extension Plugins. More than one distinct active memory backend
     /// is ambiguous, so memory is then disabled rather than guessed.
-    #[allow(clippy::needless_pass_by_value, clippy::too_many_lines)]
+    #[allow(clippy::needless_pass_by_value)]
     pub fn session_extensions(&self, switches: SessionExtensions) -> Result<Value> {
+        let (descriptor, memory_refusal) = self.resolve_session_extensions(&switches)?;
+        match memory_refusal {
+            Some(error) => Err(error),
+            None => Ok(descriptor),
+        }
+    }
+
+    /// Separate an optional memory admission refusal from failure to resolve
+    /// the rest of the private launch descriptor.
+    #[allow(clippy::too_many_lines)]
+    fn resolve_session_extensions(
+        &self,
+        switches: &SessionExtensions,
+    ) -> Result<(Value, Option<anyhow::Error>)> {
         ensure!(
             switches.schema == SESSION_EXTENSIONS_SCHEMA,
             "unsupported session extension schema"
@@ -76,6 +90,7 @@ impl MachinePluginStore {
         };
         let surface_id = exp.and_then(|e| e.memory_surface_id.as_deref());
         let mut memory = Vec::new();
+        let mut memory_refusal = None;
         let mut profiles = Vec::new();
         for installed in self.inventory_non_agent()? {
             if installed.state != PluginInstallationState::Active
@@ -96,6 +111,13 @@ impl MachinePluginStore {
             });
             match package.payload {
                 PluginPayload::MemoryBackend(contract) => {
+                    if !switches.memory_tools && !switches.memory_recall {
+                        continue;
+                    }
+                    if let Err(error) = contract.validate_for_use() {
+                        memory_refusal = Some(error);
+                        continue;
+                    }
                     let effective_tools = contract.tools;
                     let mut entry = json!({
                         "plugin": plugin,
@@ -123,8 +145,14 @@ impl MachinePluginStore {
             }
         }
         // Both switches off means no memory at all, including observation.
-        let memory = select_memory_backend(memory)
-            .filter(|_| switches.memory_tools || switches.memory_recall);
+        // An unsupported active backend must not select another backend by
+        // accident. Refuse memory enrollment, but preserve the call profiles
+        // and any mandatory MCP launch plan.
+        let memory = if memory_refusal.is_none() {
+            select_memory_backend(memory)
+        } else {
+            None
+        };
         if profiles.len() > MAX_CALL_PROFILES {
             tracing::warn!(
                 profiles = profiles.len(),
@@ -150,11 +178,12 @@ impl MachinePluginStore {
         if let Some(cm) = cowboy_mcp {
             descriptor["cowboy_mcp"] = cm;
         }
-        Ok(descriptor)
+        Ok((descriptor, memory_refusal))
     }
 
     /// Atomically publish the session's descriptor (mode 0600) and return its
     /// path for the worker environment.
+    #[allow(clippy::needless_pass_by_value)]
     pub fn write_session_extensions(
         &self,
         state_dir: &Path,
@@ -164,7 +193,10 @@ impl MachinePluginStore {
         mcp: Option<&crate::mcp_binding::NativeLaunchPlan>,
     ) -> Result<PathBuf> {
         let path = descriptor_path(state_dir, session_id).context("invalid session id")?;
-        let mut descriptor = self.session_extensions(switches)?;
+        let (mut descriptor, memory_refusal) = self.resolve_session_extensions(&switches)?;
+        if let Some(error) = memory_refusal {
+            tracing::warn!(session = session_id, %error, "memory enrollment refused; session continues without memory");
+        }
         if let (Some(memory), Some(relay)) = (
             descriptor.get_mut("memory").and_then(Value::as_object_mut),
             relay,

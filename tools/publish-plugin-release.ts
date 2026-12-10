@@ -72,6 +72,19 @@ const packageDigest = await sha256(packagePath);
 if (release.package_digest !== `sha256:${packageDigest}`) {
   throw new Error("Plugin package digest mismatch");
 }
+// Verification deliberately accepts previously signed packages. Publication
+// must not reintroduce a retired backend, even with a pre-existing signature.
+if (release.plugin_kind === "memory_backend") {
+  const { payload } = JSON.parse(await readFile(packagePath, "utf8"));
+  if (
+    pluginId !== "zion" ||
+    payload?.kind !== "memory_backend" ||
+    payload.contract?.id !== "zion" ||
+    payload.contract?.protocol !== "zion_http_v1"
+  ) {
+    throw new Error("Memory backend is retired or unsupported; use Zion instead");
+  }
+}
 if (
   release.release_schema !== 4 && (release.release_schema === 2) !==
     (release.host_bundle_digest !== undefined)

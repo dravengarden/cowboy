@@ -14,6 +14,7 @@ pub const CALL_PROFILE_SCHEMA_VERSION: u16 = 1;
 pub const SESSION_EXTENSION_SDK: (u64, u64, u64) = (1, 12, 0);
 pub const ZION_MEMORY_TOOLS: [&str; 4] =
     ["memory_search", "memory_get", "memory_put", "memory_forget"];
+const MAX_HISTORICAL_TOOLS: usize = 16;
 const MAX_PURPOSES: usize = 16;
 /// Purposes core managed calls accept. Payload schema 1 may label and select
 /// among them; profile-defined purposes need a later schema and core change.
@@ -39,11 +40,13 @@ pub struct MemoryBackendContract {
     pub observe: bool,
 }
 
-/// Closed set of drivers implemented by `cowboy.memory-client`.
+/// Protocols recorded in schema-one signed packages. Only Zion can be used
+/// by current memory clients; the retired spelling remains a reader contract.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MemoryProtocol {
     ZionHttpV1,
+    MatrixHttpV1,
 }
 
 /// Purposes and agent-facing guidance for Cowboy managed agent calls. The
@@ -92,6 +95,15 @@ fn label(value: &str, maximum: usize) -> bool {
     !value.trim().is_empty() && value.len() <= maximum && !value.chars().any(char::is_control)
 }
 
+fn tool_identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value.as_bytes()[0].is_ascii_lowercase()
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+}
+
 fn platforms(targets: &[PlatformTarget]) -> bool {
     !targets.is_empty()
         && targets.len() <= 4
@@ -99,7 +111,8 @@ fn platforms(targets: &[PlatformTarget]) -> bool {
 }
 
 impl MemoryBackendContract {
-    /// Validate the closed, bounded, executable-free memory contract.
+    /// Validate the historical, bounded, executable-free signed contract.
+    /// This must not depend on which protocols can currently be enrolled.
     ///
     /// # Errors
     /// Rejects unsupported schemas, malformed text, platforms or tool names.
@@ -108,7 +121,6 @@ impl MemoryBackendContract {
             self.schema_version == MEMORY_BACKEND_SCHEMA_VERSION,
             "unsupported memory backend schema"
         );
-        ensure!(self.id == "zion", "unsupported memory backend identity");
         ensure!(
             label(&self.display_name, 128) && label(&self.description, 512),
             "invalid memory backend text"
@@ -118,11 +130,8 @@ impl MemoryBackendContract {
             "invalid memory backend platform matrix"
         );
         ensure!(
-            self.tools.len() <= ZION_MEMORY_TOOLS.len()
-                && self
-                    .tools
-                    .iter()
-                    .all(|tool| ZION_MEMORY_TOOLS.contains(&tool.as_str()))
+            self.tools.len() <= MAX_HISTORICAL_TOOLS
+                && self.tools.iter().all(|tool| tool_identifier(tool))
                 && self.tools.iter().collect::<BTreeSet<_>>().len() == self.tools.len(),
             "invalid memory backend tools"
         );
@@ -130,6 +139,43 @@ impl MemoryBackendContract {
             self.recall || self.observe || !self.tools.is_empty(),
             "memory backend offers nothing"
         );
+        Ok(())
+    }
+
+    /// Current publication, installation and enrollment policy, separate
+    /// from decoding and verifying previously signed packages.
+    ///
+    /// # Errors
+    /// Rejects retired or unsupported backends and tools outside Zion's catalog.
+    pub fn validate_for_use(&self) -> Result<()> {
+        self.validate()?;
+        ensure!(
+            self.id == "zion" && self.protocol == MemoryProtocol::ZionHttpV1,
+            "memory backend {} ({:?}) is retired or unsupported; use Zion instead (uninstall the retired Plugin and install zion)",
+            self.id,
+            self.protocol
+        );
+        ensure!(
+            self.tools
+                .iter()
+                .all(|tool| ZION_MEMORY_TOOLS.contains(&tool.as_str())),
+            "unsupported memory backend tools; install the current Zion Plugin"
+        );
+        Ok(())
+    }
+}
+
+impl crate::PluginPackage {
+    /// Check current memory backend policy at a boundary that grants new use.
+    /// Verification, inventory, uninstall and retention must use the signed
+    /// descriptor validator instead, including for historical packages.
+    ///
+    /// # Errors
+    /// Returns an error if this is no longer a supported memory backend.
+    pub fn validate_memory_backend_for_use(&self) -> Result<()> {
+        if let crate::PluginPayload::MemoryBackend(contract) = &self.payload {
+            contract.validate_for_use()?;
+        }
         Ok(())
     }
 }
@@ -296,7 +342,6 @@ mod tests {
             ("endpoint", serde_json::json!("https://matrix.example")),
             ("token", serde_json::json!("secret")),
             ("protocol", serde_json::json!("http")),
-            ("protocol", serde_json::json!("matrix_http_v1")),
         ] {
             let mut bad = valid.clone();
             bad[field] = value;
@@ -313,7 +358,7 @@ mod tests {
             assert!(
                 serde_json::from_value::<MemoryBackendContract>(bad)
                     .unwrap()
-                    .validate()
+                    .validate_for_use()
                     .is_err()
             );
         }
@@ -330,16 +375,42 @@ mod tests {
     }
 
     #[test]
-    fn memory_contract_round_trips_only_the_zion_protocol_and_identity() {
+    fn memory_contract_round_trips_zion_and_rejects_retired_enrollment() {
         let original: serde_json::Value =
             serde_json::from_str(include_str!("../../../plugins/zion/contract.json")).unwrap();
         let contract: MemoryBackendContract = serde_json::from_value(original.clone()).unwrap();
-        contract.validate().unwrap();
+        contract.validate_for_use().unwrap();
         assert_eq!(contract.protocol, MemoryProtocol::ZionHttpV1);
         assert_eq!(serde_json::to_value(contract.clone()).unwrap(), original);
-        let mut old = contract;
-        old.id = "matrix".to_owned();
-        assert!(old.validate().is_err());
+        for (id, protocol) in [
+            ("matrix", MemoryProtocol::MatrixHttpV1),
+            ("zion", MemoryProtocol::MatrixHttpV1),
+            ("matrix", MemoryProtocol::ZionHttpV1),
+        ] {
+            let mut old = contract.clone();
+            old.id = id.to_owned();
+            old.protocol = protocol;
+            old.validate().unwrap();
+            let error = old.validate_for_use().unwrap_err().to_string();
+            assert!(error.contains("use Zion instead"), "{error}");
+        }
+    }
+
+    #[test]
+    fn historical_matrix_package_retains_its_signed_identity() {
+        let bytes = include_bytes!("../testdata/retired-matrix/matrix.cowboy-plugin");
+        let release: crate::PluginRelease = serde_json::from_str(include_str!(
+            "../testdata/retired-matrix/matrix.release.json"
+        ))
+        .unwrap();
+        let package = release.validate_bytes(bytes).unwrap();
+        assert_eq!(package.canonical_bytes().unwrap(), bytes);
+        assert!(matches!(
+            &package.payload,
+            crate::PluginPayload::MemoryBackend(contract)
+                if contract.id == "matrix" && contract.protocol == MemoryProtocol::MatrixHttpV1
+        ));
+        assert!(package.validate_memory_backend_for_use().is_err());
     }
 
     #[test]
