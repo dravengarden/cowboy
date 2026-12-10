@@ -1,16 +1,19 @@
-import { ExpandLess, ExpandMore, ListAltOutlined } from "@mui/icons-material";
+import { ListAltOutlined } from "@mui/icons-material";
 import { Box, ButtonBase } from "@mui/material";
-import { type MouseEvent, type ReactNode, useState, useMemo } from "react";
+import { type MouseEvent, type ReactNode, useMemo } from "react";
 import { BackgroundDockTask } from "./BackgroundDockTask";
 import { BackgroundCommandGroup } from "./BackgroundCommandGroup";
 import { desktopDockListSx, mobileDockListSx } from "./backgroundDockLayout";
+import { callConversationId } from "./managedCalls";
+import { dispatchLocateTask } from "./tasks/taskEvents";
+import { openDelegatedTask } from "./delegation/useDelegatedInputs";
 import type { TaskSummary } from "./backgroundTaskSummaries";
 import {
   backgroundDockEntries,
   createToolOriginLookup,
   type BackgroundWorkItem,
   type EarlierWorkGroup,
-  type WorkStatus,
+  isTerminalWork,
   workFinishedAge,
   toolCommand,
 } from "./backgroundWorkModel";
@@ -18,7 +21,6 @@ import type { RenderItem } from "./derive";
 import { useBackgroundDockParentFacts } from "./useBackgroundDockActivity";
 import { Text } from "./ui/primitives/layout";
 import { MicroBadge } from "./ui/primitives/MicroBadge";
-import { uiFocusItemSx } from "./ui/primitives/focusStyles";
 import { UI_BORDER, UI_ICON, UI_RADIUS, uiSize } from "./ui/tokens/designTokens";
 
 interface DockListProps {
@@ -30,6 +32,8 @@ interface DockListProps {
   visible: boolean;
   now: number;
   peekKey: string | null;
+  historyExpanded: boolean;
+  commandsExpanded: boolean;
   onOpen: (item: BackgroundWorkItem, event: MouseEvent<HTMLElement>) => void;
   onTogglePeek: (item: BackgroundWorkItem) => void;
   onCollapseCommands: () => void;
@@ -39,7 +43,6 @@ interface DockListProps {
 
 export function BackgroundDockList(props: DockListProps) {
   const { items, desktop, now, onOpenAll } = props;
-  const [expandedHistory, setExpandedHistory] = useState<ReadonlySet<WorkStatus>>(() => new Set());
   const parent = useBackgroundDockParentFacts(props.sessionId);
   const originFor = useMemo(
     () => createToolOriginLookup(props.transcriptItems),
@@ -55,7 +58,13 @@ export function BackgroundDockList(props: DockListProps) {
     const task = props.tasks.get(item.key);
     if (!task) return null;
     return (
-      <Box key={item.key} sx={{ minWidth: 0 }}>
+      <Box
+        key={item.key}
+        data-background-dock-item
+        data-background-dock-tile={desktop && isTerminalWork(item) ? "" : undefined}
+        data-expanded={props.peekKey === item.key}
+        sx={{ minWidth: 0 }}
+      >
         <BackgroundDockTask
           sessionId={props.sessionId}
           parent={parent}
@@ -69,6 +78,22 @@ export function BackgroundDockList(props: DockListProps) {
           onOpen={(event) => props.onOpen(item, event)}
           onTogglePeek={() => props.onTogglePeek(item)}
         />
+        {desktop && task.call && callConversationId(task.call) && (
+          <button
+            hidden
+            data-background-dock-verb="conversation"
+            onClick={() => {
+              if (task.call) openDelegatedTask(callConversationId(task.call));
+            }}
+          />
+        )}
+        {desktop && task.anchorSeq !== null && (
+          <button
+            hidden
+            data-background-dock-verb="locate"
+            onClick={() => dispatchLocateTask(props.sessionId, task.key)}
+          />
+        )}
         {desktop &&
           item.open.kind === "session" &&
           firstWatch.get(item.open.id) === item.key &&
@@ -76,37 +101,34 @@ export function BackgroundDockList(props: DockListProps) {
       </Box>
     );
   };
+  const active = entries.filter((entry) => entry.kind === "row" && !isTerminalWork(entry.item));
+  const finished = entries.flatMap((entry) =>
+    entry.kind === "row"
+      ? isTerminalWork(entry.item)
+        ? [entry.item]
+        : []
+      : props.historyExpanded
+        ? entry.group.items
+        : [],
+  );
   return (
     <Box
       data-background-dock-rows={desktop ? "table" : "rail"}
       sx={desktop ? desktopDockListSx : mobileDockListSx}
     >
-      {entries.map((entry) =>
-        entry.kind === "row" ? (
-          row(entry.item)
-        ) : (
-          <Box key={entry.group.status}>
-            <HistoryRow
-              group={entry.group}
-              now={now}
-              expanded={expandedHistory.has(entry.group.status)}
-              onToggle={() => {
-                setExpandedHistory((previous) => {
-                  const next = new Set(previous);
-                  if (next.has(entry.group.status)) next.delete(entry.group.status);
-                  else next.add(entry.group.status);
-                  return next;
-                });
-              }}
-            />
-            {expandedHistory.has(entry.group.status) && entry.group.items.map(row)}
-          </Box>
-        ),
+      {desktop ? (
+        <>
+          {active.map((entry) => entry.kind === "row" && row(entry.item))}
+          <Box data-background-dock-tiles>{finished.map(row)}</Box>
+        </>
+      ) : (
+        entries.map((entry) => entry.kind === "row" && row(entry.item))
       )}
       {mobileEarlier.length > 0 && (
         <MobileHistoryCard groups={mobileEarlier} now={now} onOpen={onOpenAll} />
       )}
-      {commands.length > 0 && (
+      {desktop && props.commandsExpanded && commands.map(row)}
+      {!desktop && commands.length > 0 && (
         <BackgroundCommandGroup
           sessionId={props.sessionId}
           commands={commands.map((item) => {
@@ -138,51 +160,6 @@ function HistoryBadge({ group }: { group: EarlierWorkGroup }) {
       label={`${group.count} ${failed ? "failed" : "done"}`}
       tooltip={false}
     />
-  );
-}
-
-function HistoryRow({
-  group,
-  now,
-  expanded,
-  onToggle,
-}: {
-  group: EarlierWorkGroup;
-  now: number;
-  expanded: boolean;
-  onToggle: () => void;
-}) {
-  const label = group.status === "failed" ? "failures" : "successes";
-  return (
-    <ButtonBase
-      data-background-dock-summary={group.status}
-      data-desktop-transcript-stop="background"
-      aria-expanded={expanded}
-      aria-label={`${expanded ? "Collapse" : "Expand"} ${group.count} earlier ${label}`}
-      onClick={onToggle}
-      sx={{
-        width: "100%",
-        minWidth: 0,
-        height: uiSize(26),
-        px: uiSize(4),
-        gap: uiSize(6),
-        justifyContent: "flex-start",
-        borderRadius: `${UI_RADIUS.control}px`,
-        "&:focus-visible, &.Mui-focusVisible": uiFocusItemSx(true),
-        "&:hover": { bgcolor: "action.hover" },
-      }}
-    >
-      <HistoryBadge group={group} />
-      <Text role="micro" truncate tone="secondary" sx={{ flex: 1, textAlign: "left" }}>
-        Earlier {label}
-        {group.latestAt !== undefined && ` · latest ${workFinishedAge(group.latestAt, now)}`}
-      </Text>
-      {expanded ? (
-        <ExpandLess sx={{ fontSize: UI_ICON.sm }} />
-      ) : (
-        <ExpandMore sx={{ fontSize: UI_ICON.sm }} />
-      )}
-    </ButtonBase>
   );
 }
 

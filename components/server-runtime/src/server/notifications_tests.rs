@@ -235,6 +235,45 @@ async fn storage_contract(url: &str, root: &FsPath) {
         1
     );
 
+    // The same account ledger accepts opaque background rows and a watch's
+    // incident marker; a new incident must not inherit an earlier receipt.
+    for (key, marker) in [
+        ("native_acp:abc123", "600"),
+        ("watch:target", "offline:100:200"),
+    ] {
+        assert!(valid_task_key(key));
+        store
+            .acknowledge_task(OWNER, SESSION, key, marker, 200)
+            .await
+            .unwrap();
+        assert!(
+            store
+                .task_acknowledged(OWNER, SESSION, key, marker)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !store
+                .task_acknowledged("other", SESSION, key, marker)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !store
+                .task_acknowledged(OWNER, SESSION, key, "new")
+                .await
+                .unwrap()
+        );
+    }
+    assert_eq!(
+        store
+            .task_acknowledgements(OWNER, SESSION)
+            .await
+            .unwrap()
+            .len(),
+        3
+    );
+
     // An endpoint belongs to the account that last enrolled it.
     let row = |owner: &str| StoredSubscription {
         endpoint_sha256: "hash".into(),

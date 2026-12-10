@@ -24,9 +24,10 @@ export function revealBackgroundWork(
   dock.querySelector<HTMLElement>('[aria-label="Expand background work"]')?.click();
   requestAnimationFrame(() => {
     dock.scrollIntoView({ block: "end" });
-    const row = dock.querySelector<HTMLElement>(
-      "[data-background-work-row], [data-background-dock-summary]",
-    );
+    const row =
+      dock.querySelector<HTMLElement>('[data-work-status="needs_you"]') ??
+      dock.querySelector<HTMLElement>('[data-work-status="running"]') ??
+      dock.querySelector<HTMLElement>("[data-background-work-row], [data-background-dock-summary]");
     if (row) {
       row.focus({ preventScroll: true });
       row.scrollIntoView({ block: "nearest", inline: "nearest" });

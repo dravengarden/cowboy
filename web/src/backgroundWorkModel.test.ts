@@ -66,7 +66,7 @@ test("delegate projection uses task identity, compact preset, reason and working
   assert.deepEqual(items[0]!.open, { kind: "session", id: "executor" });
 });
 
-test("completed call is recent for two minutes and duration never ticks", () => {
+test("completed calls remain in the ledger and duration never ticks", () => {
   const task = callSummary({
     call_id: "review",
     request_id: "op",
@@ -92,16 +92,16 @@ test("completed call is recent for two minutes and duration never ticks", () => 
   });
   const [item] = backgroundWorkItems([task], now + 119_999);
   assert.equal(item?.kind, "review");
-  assert.equal(item?.route, "runtime → target");
+  assert.equal(item?.route, "target");
   assert.equal(workModelLabel(item!), "Sol 6.2 · max");
   assert.equal(workTime(item!, now + 200_000), "2m");
   assert.equal(workDockTime(item!, now + 180_000), "took 2m · 3m ago");
   assert.equal(workActivity(item!, now), "approve · 0 findings");
-  assert.equal(backgroundWorkItems([task], now + 120_000).length, 0);
+  assert.equal(backgroundWorkItems([task], now + 120_000).length, 1);
   assert.equal(
     backgroundWorkItems([task], now, (key, marker) => key === task.key && marker === String(now))
       .length,
-    0,
+    1,
   );
 });
 
@@ -186,85 +186,61 @@ test("origin links must identify one precise tool, never infer from command text
   assert.equal(toolOrigin(task!, [tool, { ...tool, key: "43" }]), undefined);
 });
 
-test("dock retains all tasks, orders newest within state, and groups only earlier acknowledged Desktop failures", () => {
+test("ledger keeps actor-required failures first, delivered failures in recent tiles, and only twelve recent results", () => {
   const running = tasks.find((task) => task.watch?.state === "running" && !task.watch.attention)!;
-  const [failed, recent, successful] = mergeUnifiedTasks([], {
-    ...observedSnapshot(observedRow()),
-    items: [
-      observedRow({
-        task_id: "old-failed",
-        status: "failed",
-        started_at_ms: 1000,
-        ended_at_ms: now - 180_000,
-        outcome_detail: "exit 2",
-      }),
-      observedRow({
-        task_id: "new-failed",
-        status: "failed",
-        started_at_ms: 2000,
-        ended_at_ms: now - 1000,
-        outcome_detail: "verification failed",
-      }),
-      observedRow({
-        task_id: "old-success",
-        status: "done",
-        started_at_ms: 3000,
-        ended_at_ms: now - 180_000,
-      }),
-    ],
+  const results = Array.from({ length: 14 }, (_, i) =>
+    callSummary({
+      call_id: "finished-" + i,
+      request_id: "req-" + i,
+      provider: "codex",
+      purpose: "review",
+      labels: {},
+      placement: { parent_session_id: "parent", machine_id: "hawk", workspace_id: "work" },
+      child_session_id: "child-" + i,
+      state: "failed",
+      created_at_ms: now - 190_000,
+      updated_at_ms: now - i * 1000,
+      finished_at_ms: now - i * 1000,
+      input_revision: null,
+      runtime_machine_id: "hawk",
+      provider_version: null,
+      cancel_requested: false,
+      has_result: false,
+      error: { code: "deadline_exceeded" },
+      notice_delivery: { state: "consumed" },
+    }),
+  );
+  const undeliverable = callSummary({
+    ...results[0]!.call!,
+    call_id: "undeliverable",
+    notice_delivery: { state: "unknown", reason: "parent_unavailable" },
   });
-  const input = [
-    ...tasks,
-    failed!,
-    recent!,
-    successful!,
-    { ...running, key: "new-run", watch: { ...running.watch!, startedAt: now - 1000 } },
+  const ordinary = [
+    callSummary({
+      ...results[0]!.call!,
+      call_id: "enqueued",
+      notice_delivery: { state: "enqueued" },
+    }),
+    callSummary({
+      ...results[0]!.call!,
+      call_id: "pending",
+      notice_delivery: { state: "pending_sync" },
+    }),
+    callSummary({
+      ...results[0]!.call!,
+      call_id: "unknown",
+      notice_delivery: { state: "unknown" },
+    }),
   ];
-  const items = backgroundWorkItems(input, now, (key) => key === "old-failed");
-  assert.deepEqual(
-    items.map((item) => item.key),
-    [
-      tasks.find((task) => task.attention === "needs_you")!.key,
-      "new-run",
-      running.key,
-      tasks.find((task) => task.watch?.state === "queued")!.key,
-      "new-failed",
-      "old-failed",
-      "old-success",
-    ],
-  );
-  assert.equal(workActivity(items.find((item) => item.key === "old-failed")!, now), "exit 2");
-  assert.equal(
-    workActivity(items.find((item) => item.key === "new-failed")!, now, "old output"),
-    "verification failed",
-  );
-  const desktop = backgroundDockEntries(items, now, true);
-  assert.deepEqual(
-    desktop.entries
-      .filter((entry) => entry.kind === "earlier")
-      .map((entry) => [entry.group.status, entry.group.count]),
-    [
-      ["failed", 1],
-      ["done", 1],
-    ],
-  );
-  const unseen = backgroundWorkItems(input, now);
-  assert(unseen.find((item) => item.key === "old-failed")?.seen === false);
-  assert(
-    backgroundDockEntries(unseen, now, true).entries.some(
-      (entry) => entry.kind === "row" && entry.item.key === "old-failed",
-    ),
-  );
-  const mobile = backgroundDockEntries(unseen, now, false);
-  assert.deepEqual(
-    mobile.mobileEarlier.map((group) => [group.status, group.count]),
-    [
-      ["failed", 1],
-      ["done", 1],
-    ],
-  );
-  assert(!mobile.entries.some((entry) => entry.kind === "row" && entry.item.key === "old-failed"));
-  assert(mobile.entries.some((entry) => entry.kind === "row" && entry.item.key === "new-failed"));
+  assert(ordinary.every((task) => task.attention === "none"));
+  const items = backgroundWorkItems([running, ...results, undeliverable, ...ordinary], now);
+  assert.equal(items[0]?.key, undeliverable.key);
+  assert.equal(items[0]?.status, "needs_you");
+  assert.equal(items[1]?.key, running.key);
+  assert.equal(items.filter((item) => item.status === "needs_you").length, 1);
+  const layout = backgroundDockEntries(items, now, true);
+  assert.equal(layout.entries.filter((entry) => entry.kind === "row").length, 14);
+  assert.equal(layout.entries.find((entry) => entry.kind === "earlier")?.group.count, 5);
 });
 
 test("delegate context usage stays unknown on stale compaction evidence", () => {

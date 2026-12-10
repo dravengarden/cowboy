@@ -22,13 +22,13 @@ import { uiSize, UI_DEFAULT_ROOT_PX } from "./ui/tokens/designTokens";
 
 const WORK_COUNTS = [
   { status: "needs_you", glyph: "!", tone: "warning", label: "needs you" },
-  { status: "failed", glyph: "✕", tone: "error", label: "failed" },
+  { status: "failed", glyph: "✕", tone: "neutral", label: "failed" },
   { status: "queued", glyph: "◷", tone: "neutral", label: "queued" },
-  { status: "interrupted", glyph: "Ⅱ", tone: "warning", label: "interrupted" },
+  { status: "interrupted", glyph: "Ⅱ", tone: "neutral", label: "interrupted" },
   { status: "done", glyph: "✓", tone: "neutral", label: "done" },
 ] as const;
 
-function dockMetrics(items: readonly BackgroundWorkItem[]) {
+function dockMetrics(items: readonly BackgroundWorkItem[], desktop: boolean) {
   const tierMetrics = (
     [
       ["agent", "agents", "◌"],
@@ -39,7 +39,7 @@ function dockMetrics(items: readonly BackgroundWorkItem[]) {
   ).map(([tier, label, glyph]) => ({
     id: tier,
     glyph,
-    tone: "accent" as const,
+    tone: "neutral" as const,
     label,
     count: items.filter(
       (item) =>
@@ -57,7 +57,38 @@ function dockMetrics(items: readonly BackgroundWorkItem[]) {
     tier: false,
   }));
   // Attention remains the first count even when the narrow header scrolls.
+  if (desktop)
+    return [
+      states[0]!,
+      {
+        id: "running",
+        label: "running",
+        glyph: "⟳",
+        tone: "neutral" as const,
+        tier: true,
+        count: items.filter((item) => item.status === "running").length,
+      },
+      ...states.slice(1),
+    ].filter((count) => count.count);
   return [states[0]!, ...tierMetrics, ...states.slice(1)].filter((count) => count.count);
+}
+
+interface DockHeaderProps {
+  items: readonly BackgroundWorkItem[];
+  desktop: boolean;
+  folded: boolean;
+  hasBody: boolean;
+  backgroundActivity: number;
+  openAll: (event?: React.MouseEvent<HTMLElement>) => void;
+  toggleFold: () => void;
+  now: number;
+  acknowledgeAll?: (() => void) | undefined;
+  older: readonly BackgroundWorkItem[];
+  commands: number;
+  historyExpanded: boolean;
+  commandsExpanded: boolean;
+  toggleHistory: () => void;
+  toggleCommands: () => void;
 }
 
 export function DockHeader({
@@ -69,17 +100,15 @@ export function DockHeader({
   openAll,
   toggleFold,
   now,
-}: {
-  items: readonly BackgroundWorkItem[];
-  desktop: boolean;
-  folded: boolean;
-  hasBody: boolean;
-  backgroundActivity: number;
-  openAll: (event?: React.MouseEvent<HTMLElement>) => void;
-  toggleFold: () => void;
-  now: number;
-}): React.JSX.Element {
-  const metrics = dockMetrics(items);
+  acknowledgeAll,
+  older,
+  commands,
+  historyExpanded,
+  commandsExpanded,
+  toggleHistory,
+  toggleCommands,
+}: DockHeaderProps): React.JSX.Element {
+  const metrics = dockMetrics(items, desktop);
   const longest = items
     .filter(
       (item) =>
@@ -89,50 +118,6 @@ export function DockHeader({
       (oldest, item) => (!oldest || item.startedAtMs! < oldest.startedAtMs! ? item : oldest),
       undefined,
     );
-  const badges = (
-    <Box
-      sx={{
-        display: "flex",
-        gap: uiSize(3),
-        minWidth: 0,
-        overflowX: "auto",
-        scrollbarWidth: "none",
-        "&::-webkit-scrollbar": { display: "none" },
-      }}
-    >
-      {metrics.map((metric) => (
-        <MicroBadge
-          key={metric.id}
-          id={metric.id}
-          label={`${metric.count} ${metric.label}`}
-          count={metric.tier && desktop ? `${metric.count} ${metric.label}` : metric.count}
-          tone={metric.tone}
-          icon={
-            !desktop && metric.id === "call" ? (
-              <CallSplitOutlined />
-            ) : !desktop && metric.id === "automation" ? (
-              <ScheduleOutlined />
-            ) : metric.tier && metric.id !== "command" ? (
-              <LoadingMark size={9.5} tone="accent" label="Background tasks active" />
-            ) : (
-              metric.glyph
-            )
-          }
-          tooltip={false}
-        />
-      ))}
-      {backgroundActivity > 0 && items.every(isTerminalWork) && (
-        <MicroBadge
-          id="activity"
-          label="Unlisted background activity"
-          tone="accent"
-          icon={<LoadingMark size={9.5} tone="accent" label="Background tasks active" />}
-          count={backgroundActivity}
-          tooltip={false}
-        />
-      )}
-    </Box>
-  );
   return (
     <Box
       sx={{
@@ -172,10 +157,36 @@ export function DockHeader({
             />
           }
         >
-          {badges}
+          {
+            <DockBadges
+              {...{
+                items,
+                desktop,
+                backgroundActivity,
+                older,
+                commands,
+                historyExpanded,
+                commandsExpanded,
+                toggleHistory,
+                toggleCommands,
+              }}
+            />
+          }
         </HintTooltip>
       ) : (
-        badges
+        <DockBadges
+          {...{
+            items,
+            desktop,
+            backgroundActivity,
+            older,
+            commands,
+            historyExpanded,
+            commandsExpanded,
+            toggleHistory,
+            toggleCommands,
+          }}
+        />
       )}
       {desktop && longest && (
         <Text
@@ -192,6 +203,34 @@ export function DockHeader({
         </Text>
       )}
       <Box sx={{ flex: 1, minWidth: 0 }} />
+      {desktop && (
+        <Text
+          role="micro"
+          tone="muted"
+          sx={{
+            whiteSpace: "nowrap",
+            display: "none",
+            "[data-background-work-dock]:focus-within &": { display: "inline" },
+            "@container (max-width: 68rem)": { display: "none !important" },
+          }}
+        >
+          j/k · l/h · o · L · x · za
+        </Text>
+      )}
+      {desktop && acknowledgeAll && (
+        <ButtonBase
+          data-background-dock-ack-all
+          onClick={acknowledgeAll}
+          sx={{
+            fontSize: "0.75rem",
+            whiteSpace: "nowrap",
+            display: "none",
+            "[data-background-work-dock]:focus-within &": { display: "inline-flex" },
+          }}
+        >
+          A · Ack all
+        </ButtonBase>
+      )}
       <DockHeaderActions
         desktop={desktop}
         folded={folded}
@@ -199,6 +238,108 @@ export function DockHeader({
         openAll={openAll}
         toggle={toggleFold}
       />
+    </Box>
+  );
+}
+
+function DockBadges({
+  items,
+  desktop,
+  backgroundActivity,
+  older,
+  commands,
+  historyExpanded,
+  commandsExpanded,
+  toggleHistory,
+  toggleCommands,
+}: Pick<
+  DockHeaderProps,
+  | "items"
+  | "desktop"
+  | "backgroundActivity"
+  | "older"
+  | "commands"
+  | "historyExpanded"
+  | "commandsExpanded"
+  | "toggleHistory"
+  | "toggleCommands"
+>) {
+  const metrics = dockMetrics(items, desktop);
+  return (
+    <Box
+      sx={{
+        display: "flex",
+        gap: uiSize(3),
+        minWidth: 0,
+        overflowX: "auto",
+        scrollbarWidth: "none",
+        "&::-webkit-scrollbar": { display: "none" },
+      }}
+    >
+      {metrics
+        .filter((metric) => !desktop || !["done", "failed", "command"].includes(metric.id))
+        .map((metric) => (
+          <MicroBadge
+            key={metric.id}
+            id={metric.id}
+            label={`${metric.count} ${metric.tier && metric.tier && metric.count === 1 ? metric.label.replace(/s$/, "") : metric.label}`}
+            count={
+              ((metric.tier && metric.id !== "running") || metric.id === "needs_you") && desktop
+                ? `${metric.count} ${metric.tier && metric.count === 1 ? metric.label.replace(/s$/, "") : metric.label}`
+                : metric.count
+            }
+            tone={metric.tone}
+            icon={
+              !desktop && metric.id === "call" ? (
+                <CallSplitOutlined />
+              ) : !desktop && metric.id === "automation" ? (
+                <ScheduleOutlined />
+              ) : metric.tier && metric.id !== "command" ? (
+                <LoadingMark size={9.5} tone="neutral" label="Background tasks active" />
+              ) : (
+                metric.glyph
+              )
+            }
+            tooltip={false}
+          />
+        ))}
+      {desktop && older.length > 0 && (
+        <ButtonBase
+          data-background-dock-summary="history"
+          data-desktop-transcript-stop="background"
+          aria-expanded={historyExpanded}
+          onClick={toggleHistory}
+          sx={{ whiteSpace: "nowrap", px: uiSize(4) }}
+        >
+          <Text role="micro" tabular>
+            ✓{older.filter((item) => item.status === "done").length} ·{" "}
+            {older.filter((item) => item.status === "failed").length}✕ {historyExpanded ? "▾" : "▸"}
+          </Text>
+        </ButtonBase>
+      )}
+      {desktop && commands > 0 && (
+        <ButtonBase
+          data-background-dock-summary="commands"
+          data-desktop-transcript-stop="background"
+          aria-expanded={commandsExpanded}
+          onClick={toggleCommands}
+          sx={{ whiteSpace: "nowrap", px: uiSize(4) }}
+        >
+          <Text role="micro" tabular>
+            ⌘{commands} {commands === 1 ? "cmd" : "cmds"} {commandsExpanded ? "▾" : "▸"}
+          </Text>
+        </ButtonBase>
+      )}
+      {backgroundActivity > 0 && items.every(isTerminalWork) && (
+        <MicroBadge
+          id="activity"
+          label="Unlisted background activity"
+          tone="neutral"
+          icon={<LoadingMark size={9.5} tone="neutral" label="Background tasks active" />}
+          count={backgroundActivity}
+          tooltip={false}
+        />
+      )}
     </Box>
   );
 }
