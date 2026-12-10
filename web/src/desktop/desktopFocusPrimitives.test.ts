@@ -474,7 +474,10 @@ test("Desktop transcript cards use the six-pixel control radius", async () => {
   expect(origin).not.toMatch(/borderRadius: 1(?:\.5)?[ ,}]/);
   expect(origin).toContain('& > [data-call-notice]');
   const notice = await readFile(new URL("../NoticeRow.tsx", import.meta.url), "utf8");
-  expect(notice).toContain(radius);
+  // L69: the shared widget frame and its focus surface use a scaled control corner.
+  expect(notice).toContain("borderRadius: uiSize(UI_RADIUS.control)");
+  const widgetFrame = await readFile(new URL("../ui/workbench/WidgetFrame.tsx", import.meta.url), "utf8");
+  expect(widgetFrame).toMatch(/borderRadius: report\s*\? uiSize\(UI_RADIUS.control\)/);
   expect(notice).not.toContain("DESKTOP_SURFACE_RADIUS");
   expect(notice).toContain('"& > [data-cowboy-widget]": { my: 0, borderRadius: "inherit" }');
   const toolRows = await readFile(new URL("../TranscriptItems.tsx", import.meta.url), "utf8");

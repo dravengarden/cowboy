@@ -44,8 +44,9 @@ const ENTRIES: Readonly<Record<string, [string, number]>> = {
   "session-maintenance": ["runSessionMaintenanceBrowserConformance", 8],
   "dormant-session": ["runDormantSessionBrowserConformance", 32],
   "outgoing-delivery": ["runOutgoingDeliveryBrowserConformance", 9],
+  attention: ["runAttentionBrowserConformance", 13],
   elicitation: ["runElicitationBrowserConformance", 6],
-  widgets: ["runWidgetsBrowserConformance", 16],
+  widgets: ["runWidgetsBrowserConformance", 17],
   subagents: ["runSubagentsBrowserConformance", 7],
   "background-tasks": ["runBackgroundTasksBrowserConformance", 16],
 };

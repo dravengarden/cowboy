@@ -153,9 +153,10 @@ const SESSIONS_LIST_HINTS: RegionHint[] = [
 ];
 
 const APPROVAL_HINTS: RegionHint[] = [
-  { keys: "Tab", label: "Next field" },
-  { keys: "␣1…", label: "Answer" },
-  { keys: "Ctrl+K", label: "Transcript" },
+  { keys: "J/K", label: "Move" },
+  { keys: "1–9", label: "Pick" },
+  { keys: "I", label: "Edit" },
+  { keys: "Esc", label: "Back" },
 ];
 
 export function desktopStatusLineRegionHints(
@@ -366,10 +367,18 @@ export function transcriptVimHints(status: TranscriptVimStatus): RegionHint[] {
     // On a narrow status bar the terminal verb and unwind must remain
     // discoverable before the longer motion inventory yields its width.
     ...(caret
-      ? [{ keys: "v/V", label: "Select" }, { keys: "y", label: "Yank line" }]
+      ? [
+          { keys: "v/V", label: "Select" },
+          { keys: "y", label: "Yank line" },
+        ]
       : [{ keys: "y/Enter", label: "Yank" }]),
     { keys: "Esc", label: caret ? "Exit caret" : "Caret", claimHint: true },
-    ...(!caret ? [{ keys: "o", label: "Other end" }, { keys: "v/V", label: "Select" }] : []),
+    ...(!caret
+      ? [
+          { keys: "o", label: "Other end" },
+          { keys: "v/V", label: "Select" },
+        ]
+      : []),
     { keys: "h/j/k/l", label: "Move" },
     { keys: "w/b/e", label: "Word" },
     { keys: "/", label: "Find" },

@@ -4,7 +4,8 @@
 // note is shown labelled as the agent's, never as product text.
 
 import { useState } from "react";
-import { Alert, Box, Typography } from "@mui/material";
+import { Box } from "@mui/material";
+import { Notice, Text, WidgetEvidence, UI_SPACE, UI_WEIGHT, uiSize } from "../ui";
 import { ConfirmSheet } from "../Sheet";
 import { requestInteraction, type InteractionRequest } from "./widgetInteractions";
 
@@ -57,34 +58,26 @@ export default function WidgetConfirm({
         onConfirm: (): void => void send(),
       }}
     >
-      <Box sx={{ display: "grid", gap: 1.5 }} data-widget-confirm="">
+      <Box sx={{ display: "grid", gap: uiSize(UI_SPACE.sm) }} data-widget-confirm="">
         {current.agentNote ? (
-          <Typography variant="body2" color="text.secondary">
-            <Box component="span" sx={{ fontWeight: 600 }}>
-              Agent note:{" "}
-            </Box>
+          <Text role="caption" tone="secondary" as="div">
+            <Text role="caption" weight={UI_WEIGHT.strong}>
+              Note from the agent:{" "}
+            </Text>
             {current.agentNote}
-          </Typography>
+          </Text>
         ) : null}
-        <Typography variant="caption" color="text.secondary">
+        <Text role="caption" tone="secondary">
           The agent receives this as your message:
-        </Typography>
-        <Box
-          data-widget-confirm-message=""
-          sx={{
-            border: 1,
-            borderColor: "divider",
-            borderRadius: 1,
-            px: 1.5,
-            py: 1,
-            bgcolor: "action.hover",
-            whiteSpace: "pre-wrap",
-            overflowWrap: "anywhere",
-          }}
-        >
-          <Typography variant="body2">{current.message}</Typography>
-        </Box>
-        {notice ? <Alert severity="warning">{notice}</Alert> : null}
+        </Text>
+        <WidgetEvidence data-widget-confirm-message="">
+          <Text role="body">{current.message}</Text>
+        </WidgetEvidence>
+        {notice ? (
+          <Notice compact tone="warning">
+            {notice}
+          </Notice>
+        ) : null}
       </Box>
     </ConfirmSheet>
   );

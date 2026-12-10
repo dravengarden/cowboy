@@ -1,3 +1,4 @@
+import { useOptionalDesktopWorkspaceActions } from "./DesktopWorkspaceController";
 import type { PendingPermission } from "../derive";
 import type { PaneSlotId } from "./stage/tilingStore";
 import { useDesktopAttention } from "./attention/attentionContext";
@@ -38,6 +39,7 @@ function StageDock({
   sessionId: string;
   paneId: PaneSlotId | null;
 }) {
+  const workspace = useOptionalDesktopWorkspaceActions();
   const dock = useStageApprovalDock(attention, sessionId, paneId);
   if (!dock.request) return null;
   return (
@@ -48,11 +50,17 @@ function StageDock({
       waiting={dock.waiting}
       position={dock.position}
       commandsActive={dock.commandsActive}
+      onLeave={
+        workspace
+          ? () => workspace.focusRegion("conversation.transcript", paneId ?? undefined)
+          : undefined
+      }
     />
   );
 }
 
 function LegacyDock({ sessionId }: { sessionId: string }) {
+  const workspace = useOptionalDesktopWorkspaceActions();
   const dock = useLegacyApprovalDock(sessionId);
   if (!dock.request) return null;
   return (
@@ -62,6 +70,7 @@ function LegacyDock({ sessionId }: { sessionId: string }) {
       answers={dock.answers}
       waiting={dock.waiting}
       commandsActive
+      onLeave={workspace ? () => workspace.focusRegion("conversation.transcript") : undefined}
     />
   );
 }
@@ -76,6 +85,7 @@ export function DesktopPermissionDock({
   item: PendingPermission;
   waiting: number;
 }) {
+  const workspace = useOptionalDesktopWorkspaceActions();
   const { request, answers } = useStandalonePermissionDock(sessionId, item);
   return (
     <DesktopAttentionRequestCard
@@ -84,6 +94,7 @@ export function DesktopPermissionDock({
       answers={answers}
       waiting={waiting}
       commandsActive
+      onLeave={workspace ? () => workspace.focusRegion("conversation.transcript") : undefined}
     />
   );
 }

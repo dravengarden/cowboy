@@ -2,6 +2,9 @@ import { Box, Button, CssBaseline } from "@mui/material";
 import { useMemo, useState } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
+import { isMac } from "../../platform";
+import { applyDocumentFontScale, LINE_HEIGHT_DEFAULT } from "../../readingSettings";
+import { UI_FONT_FAMILY } from "../../ui";
 import { BrowserProductTheme } from "../../browserProductTheme";
 import { SurfaceProvider } from "../../surface/SurfaceProfile";
 import { DesktopApprovalDock } from "../DesktopApprovalDock";
@@ -15,6 +18,7 @@ import { DesktopDelegatedQuestions } from "./DesktopDelegatedQuestions";
 import { useDesktopAttentionSummary } from "./attentionContext";
 import { useAttentionSources } from "./useAttentionSources";
 import { attentionBrowserFixtureState } from "./attentionBrowserFixtureState";
+import { DesktopEscapeGuardFixture } from "../DesktopEscapeGuardFixture";
 
 function check(value: unknown, label: string): asserts value {
   if (!value) throw new Error(label);
@@ -22,13 +26,14 @@ function check(value: unknown, label: string): asserts value {
 
 const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 25));
 
-async function key(key: string, code: string): Promise<void> {
+async function key(key: string, code: string, extra: KeyboardEventInit = {}): Promise<void> {
   (document.activeElement ?? document.body).dispatchEvent(
     new KeyboardEvent("keydown", {
       key,
       code,
       bubbles: true,
       cancelable: true,
+      ...extra,
     }),
   );
   (document.activeElement ?? document.body).dispatchEvent(
@@ -37,6 +42,7 @@ async function key(key: string, code: string): Promise<void> {
       code,
       bubbles: true,
       cancelable: true,
+      ...extra,
     }),
   );
   await settle();
@@ -125,7 +131,7 @@ function FixtureStage({ tabs, jumps }: { tabs: string[]; jumps: JumpLocation[] }
         </Box>
         <Box data-delegated-inputs-strip="desktop">Legacy delegated row</Box>
         <Summary />
-        <Button data-fixture-open-context="" onClick={() => setContext(true)}>
+        <Button data-fixture-open-context="" onClick={() => setContext((previous) => !previous)}>
           Open Context
         </Button>
         {context ? (
@@ -239,6 +245,209 @@ async function checkCallAndContext(
   ];
 }
 
+function modEnter() {
+  return key("Enter", "Enter", isMac ? { metaKey: true } : { ctrlKey: true });
+}
+
+function optionsOf(root: HTMLElement, role: "radiogroup" | "group"): HTMLInputElement[] {
+  return [
+    ...root.querySelectorAll<HTMLInputElement>(
+      `[role="${role}"][data-widget-options] input[data-widget-option-input]`,
+    ),
+  ];
+}
+
+async function checkContextForm(
+  state: ReturnType<typeof attentionBrowserFixtureState>,
+): Promise<string> {
+  state.resolve("child", "remote", "numbered-question", 6);
+  await settle();
+  state.addChildForm();
+  await settle();
+  const card = read("[data-ui-exclusive-layer] [data-desktop-approval-dock='question']");
+  check(card, "Context form is mounted");
+  check(
+    card.querySelector('[data-desktop-approval-choice="1"] kbd[aria-label="Y"]') &&
+      card.querySelector('[data-desktop-approval-choice="2"] kbd[aria-label="N"]'),
+    "Context form answers show local letters",
+  );
+  const count = state.answers.length;
+  card.focus();
+  await key("2", "Digit2");
+  check(state.answers.length === count, "outside a list, a digit never answers a form");
+  const radios = optionsOf(card, "radiogroup");
+  radios[0]!.focus();
+  await key("2", "Digit2");
+  check(
+    radios[1]!.checked && state.answers.length === count,
+    "Context digit picks the scoped option, not a wire answer",
+  );
+  const note = card.querySelector<HTMLTextAreaElement>('[aria-label="Other"]')!;
+  note.focus();
+  await key("Escape", "Escape");
+  check(
+    document.activeElement?.matches("[data-ui-widget-field]") &&
+      !document.activeElement.hasAttribute("data-desktop-field-cursor"),
+    "Context field Normal cursor remains in the card's own key scope",
+  );
+  await key("i", "KeyI");
+  check(document.activeElement === note, "I edits the Context note");
+  await key("Escape", "Escape");
+  await key("j", "KeyJ");
+  check(
+    optionsOf(card, "group").includes(document.activeElement as HTMLInputElement),
+    "J leaves the Context note for the next question",
+  );
+  read("[data-fixture-open-context]")!.click();
+  await settle();
+  read("[data-fixture-reader]")!.focus();
+  await leader("a", "f");
+  const peek = read("[data-desktop-attention-peek] [data-desktop-approval-dock='question']");
+  check(
+    peek?.contains(document.activeElement) &&
+      document.activeElement?.matches("[data-widget-option-input]"),
+    "AF opens a foreign Peek and focuses its form",
+  );
+  await key("Process", "BracketLeft", { ctrlKey: true });
+  check(!read("[data-desktop-attention-peek]"), "physical Ctrl-[ unwinds Peek from Normal");
+  return "Context form keeps letter answers and scoped option digits; Peek AF enters, Esc collapses";
+}
+
+async function checkFormGeometry(card: HTMLElement): Promise<string> {
+  const root = document.documentElement;
+  const saved = root.style.cssText;
+  try {
+    const title = card.querySelector<HTMLElement>(
+      "[data-elicitation-choice] .MuiFormControlLabel-label",
+    );
+    const prose = card.querySelector<HTMLElement>("[data-elicitation]")?.firstElementChild;
+    const probe = document.createElement("span");
+    probe.style.fontFamily = UI_FONT_FAMILY.ui;
+    document.body.append(probe);
+    const family = getComputedStyle(probe).fontFamily;
+    probe.remove();
+    check(
+      prose &&
+        title &&
+        getComputedStyle(prose).fontFamily === family &&
+        getComputedStyle(title).fontFamily === family,
+      "question prose and option labels use only the UI face",
+    );
+    for (const scale of [1, 1.25, 1.5]) {
+      applyDocumentFontScale(root, scale, LINE_HEIGHT_DEFAULT);
+      await settle();
+      const row = card.querySelector<HTMLElement>("[data-elicitation-choice]")!;
+      const chip = card.querySelector<HTMLElement>("[data-desktop-approval-choice]")!;
+      const height = row.getBoundingClientRect().height;
+      const chipHeight = chip.getBoundingClientRect().height;
+      check(
+        Math.abs(height - 28 * scale) <= 2,
+        `compact option row: ${height}px at scale ${scale}`,
+      );
+      check(
+        Math.abs(chipHeight - 24 * scale) <= 2,
+        `choice chip: ${chipHeight}px at scale ${scale}`,
+      );
+      check(
+        card.getBoundingClientRect().width <= 760 * scale + 1 &&
+          card.scrollWidth <= card.clientWidth + 1,
+        `request measure and horizontal containment at scale ${scale}`,
+      );
+    }
+    check(
+      card.querySelector("[data-widget-options] + [data-widget-note-row]"),
+      "Codex note follows its question's options",
+    );
+    check(!card.textContent?.includes("Writes"), "a question has no risk word");
+    return "UI face, row and chip geometry, measures and note placement at root 10.4/13/15.6";
+  } finally {
+    root.style.cssText = saved;
+    // The keyboard checks use the production default.
+    applyDocumentFontScale(root, 1, LINE_HEIGHT_DEFAULT);
+  }
+}
+
+async function checkFormKeys(
+  state: ReturnType<typeof attentionBrowserFixtureState>,
+): Promise<string[]> {
+  state.mainForm();
+  await settle();
+  const card = read("[data-desktop-approval-dock='question']");
+  check(card, "main form in its own dock");
+  const results = [await checkFormGeometry(card)];
+  const radios = optionsOf(card, "radiogroup");
+  const boxes = optionsOf(card, "group");
+  const first = radios[0]!,
+    second = radios[1]!;
+  const reader = read("[data-fixture-reader]")!;
+  const count = state.answers.length;
+  reader.focus();
+  await leader("a", "f");
+  check(
+    document.activeElement === first && first.hasAttribute("data-desktop-focus-default"),
+    "AF lands on the first unanswered option",
+  );
+  check(
+    first.closest("[data-widget-options]")?.querySelector('kbd[data-shortcut-state="available"]'),
+    "only the cursor's list has live digits",
+  );
+  check(
+    boxes[0]!
+      .closest("[data-widget-options]")
+      ?.querySelector('kbd[data-shortcut-state="inactive"]'),
+    "the other list's digits are inactive",
+  );
+  await key("j", "KeyJ");
+  check(document.activeElement === second && !second.checked, "j moves without picking");
+  await key("k", "KeyK");
+  check(document.activeElement === first, "k moves back");
+  await key("2", "Digit2");
+  check(document.activeElement === second && second.checked, "scoped digit picks and moves cursor");
+  check(card.querySelector('[data-widget-question-answered="true"]'), "valid answer marked");
+  await key("Process", "Digit1", { isComposing: true });
+  check(second.checked, "active IME owns the digit");
+  await modEnter();
+  check(state.answers.length === count, "incomplete form cannot submit");
+  const note = card.querySelector<HTMLTextAreaElement>('[aria-label="Other"]')!;
+  note.focus();
+  await key("1", "Digit1");
+  check(
+    second.checked && state.answers.length === count,
+    "digits in a text field are not option keys",
+  );
+  await key("Escape", "Escape");
+  check(
+    document.activeElement?.hasAttribute("data-desktop-field-cursor"),
+    "field Escape returns to Normal cursor",
+  );
+  await key("Escape", "Escape");
+  check(document.activeElement === reader, "Normal Escape leaves the dock for the same transcript");
+  await key("j", "KeyJ", { ctrlKey: true });
+  check(
+    document.activeElement === boxes[0] && boxes[0]!.hasAttribute("data-desktop-focus-default"),
+    "Ctrl+J enters the next unanswered question",
+  );
+  await key("2", "Digit2");
+  check(boxes[1]!.checked, "multi digit toggles");
+  await key("Enter", "Enter");
+  check(!boxes[1]!.checked, "Enter toggles the focused checkbox");
+  await key("2", "Digit2");
+  await modEnter();
+  check(
+    state.answers.some(
+      (answer) =>
+        answer.type === "permission" &&
+        answer.request_id === "form" &&
+        answer.option_id === 'accept:{"database":"remote","checks":["tests"]}',
+    ),
+    "complete Mod+Enter submits the checked fields",
+  );
+  results.push(
+    "AF and Ctrl+J entry, geometry motions, scoped digits/Enter, IME, two-stage Escape, and complete Mod+Enter",
+  );
+  return results;
+}
+
 /** Real hub, store selectors, dock and attention host. Only the backing
  * in-page data and navigation ports are fixtures. */
 export async function runAttentionBrowserConformance(): Promise<string[]> {
@@ -255,17 +464,22 @@ export async function runAttentionBrowserConformance(): Promise<string[]> {
         <SurfaceProvider>
           <BrowserProductTheme>
             <CssBaseline />
-            <DesktopWorkspaceProvider>
-              <DesktopCommandProvider>
-                <FixtureStage tabs={tabs} jumps={jumps} />
-              </DesktopCommandProvider>
-            </DesktopWorkspaceProvider>
+            <DesktopEscapeGuardFixture>
+              <DesktopWorkspaceProvider>
+                <DesktopCommandProvider>
+                  <FixtureStage tabs={tabs} jumps={jumps} />
+                </DesktopCommandProvider>
+              </DesktopWorkspaceProvider>
+            </DesktopEscapeGuardFixture>
           </BrowserProductTheme>
         </SurfaceProvider>,
       ),
     );
     await settle();
     check(read('[data-desktop-approval-layout="row"]'), "Read-only compacts");
+    read('[data-desktop-approval-choice="1"]')!.focus();
+    await modEnter();
+    check(state.answers.length === 0, "Mod+Enter cannot approve a permission");
     state.addForeign();
     await settle();
     read("[data-fixture-reader]")?.focus();
@@ -358,10 +572,39 @@ export async function runAttentionBrowserConformance(): Promise<string[]> {
     );
     passed.push("snooze count");
     passed.push(...(await checkCallAndContext(state)));
+    passed.push(await checkContextForm(state));
+    passed.push(...(await checkFormKeys(state)));
     return passed;
   } finally {
     root.unmount();
     element.remove();
     state.dispose();
   }
+}
+
+/** Trusted-input runner uses the same real dock/hub and fake wire as CDP
+ * conformance. A separate page keeps the older permission scenario intact. */
+export function mountAttentionFormAcceptance(): void {
+  const state = attentionBrowserFixtureState();
+  const element = document.body.appendChild(document.createElement("div"));
+  applyDocumentFontScale(document.documentElement, 1, LINE_HEIGHT_DEFAULT);
+  Object.assign(globalThis, {
+    __widgetAcceptance: { answers: state.answers, form: state.mainForm },
+  });
+  flushSync(() =>
+    createRoot(element).render(
+      <SurfaceProvider>
+        <BrowserProductTheme>
+          <CssBaseline />
+          <DesktopEscapeGuardFixture>
+            <DesktopWorkspaceProvider>
+              <DesktopCommandProvider>
+                <FixtureStage tabs={[]} jumps={[]} />
+              </DesktopCommandProvider>
+            </DesktopWorkspaceProvider>
+          </DesktopEscapeGuardFixture>
+        </BrowserProductTheme>
+      </SurfaceProvider>,
+    ),
+  );
 }

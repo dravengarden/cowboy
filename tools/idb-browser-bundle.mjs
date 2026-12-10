@@ -57,6 +57,8 @@ if (
   suite !== "boot-snapshot" &&
   suite !== "elicitation" &&
   suite !== "widgets" &&
+  suite !== "widget-gallery" &&
+  suite !== "attention" &&
   suite !== "subagents" &&
   suite !== "background-tasks"
 ) {
@@ -67,15 +69,19 @@ if (!outDir?.startsWith("/")) {
 }
 const fixtureEntryUrl = (path, base) =>
   new URL(
-    suite === "rename"
-      ? "../web/src/rename/renameBrowserFixture.tsx"
-      : suite === "desktop-palette"
-        ? "../web/src/desktop/commands/paletteBrowserConformance.tsx"
-        : suite === "delegation"
-          ? "../web/src/delegationBrowserConformance.tsx"
-          : suite === "option-popups"
-            ? "../web/src/desktop/optionPopupBrowserConformance.tsx"
-            : path,
+    suite === "widget-gallery"
+      ? "../web/src/widgetGalleryBrowserFixture.tsx"
+      : suite === "attention"
+        ? "../web/src/desktop/attention/attentionBrowserConformance.tsx"
+        : suite === "rename"
+          ? "../web/src/rename/renameBrowserFixture.tsx"
+          : suite === "desktop-palette"
+            ? "../web/src/desktop/commands/paletteBrowserConformance.tsx"
+            : suite === "delegation"
+              ? "../web/src/delegationBrowserConformance.tsx"
+              : suite === "option-popups"
+                ? "../web/src/desktop/optionPopupBrowserConformance.tsx"
+                : path,
     base,
   );
 
@@ -134,6 +140,8 @@ await build({
         suite === "client-update" ||
         suite === "session-context" ||
         suite === "elicitation" ||
+        suite === "widget-gallery" ||
+        suite === "attention" ||
         suite === "subagents" ||
         suite === "background-tasks"
         ? "development"
@@ -206,6 +214,8 @@ await build({
     suite === "session-context" ||
     suite === "elicitation" ||
     suite === "widgets" ||
+    suite === "widget-gallery" ||
+    suite === "attention" ||
     suite === "subagents" ||
     suite === "background-tasks"
       ? { rolldownOptions: { output: { codeSplitting: false } } }
