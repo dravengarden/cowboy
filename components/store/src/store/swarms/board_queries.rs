@@ -106,7 +106,7 @@ macro_rules! swarm_board_impl {
                 &self,
                 req: PostSwarmMessage,
             ) -> Result<PostSwarmMessageOutcome> {
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "swarms::post_swarm_message").await?;
                 let sw_sql = format!(
                     "SELECT {SWARM_COLS} FROM swarms WHERE swarm_id = $1{}",
                     $for_update
@@ -298,7 +298,7 @@ macro_rules! swarm_board_impl {
                 now_ms: i64,
             ) -> Result<ReadSwarmMessagesOutcome> {
                 let bounded_limit = limit.clamp(1, 100);
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "swarms::read_swarm_messages").await?;
                 let queried_channels: Vec<String> = match channel_filter {
                     Some(ch) => vec![ch.to_owned()],
                     None => {
@@ -781,7 +781,7 @@ macro_rules! swarm_board_impl {
                 let Some((runtime_machine_id, owner_user_id, provider_account_id)) = pre else {
                     return Ok(AdmitSwarmWakeOutcome::NotWaiting);
                 };
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "swarms::admit_swarm_wake").await?;
                 // Step 1: advisory lock on runtime_machine_id.
                 $lock_cap(&mut tx, &runtime_machine_id).await?;
                 // Step 2: account registry row lock.
@@ -991,7 +991,7 @@ macro_rules! swarm_board_impl {
                 let Some((runtime_machine_id, owner_user_id, provider_account_id)) = pre else {
                     return Ok(AdmitCoordinatorWakeOutcome::SwarmNotActive);
                 };
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "swarms::admit_coordinator_wake").await?;
                 $lock_cap(&mut tx, &runtime_machine_id).await?;
                 if !$check_account(&mut tx, &owner_user_id, &provider_account_id).await? {
                     sql::rollback(tx).await?;
@@ -1107,7 +1107,7 @@ macro_rules! swarm_board_impl {
                 revert_member_to_waiting: bool,
                 now_ms: i64,
             ) -> Result<bool> {
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "swarms::withdraw_unstamped_swarm_notice").await?;
                 let upd = format!(
                     "UPDATE swarm_notices \
                      SET state = 'consumed', reason = $3, \
@@ -1242,7 +1242,7 @@ macro_rules! swarm_board_impl {
                 reason: &str,
                 now_ms: i64,
             ) -> Result<bool> {
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "swarms::release_stuck_swarm_notice").await?;
                 let upd = format!(
                     "UPDATE swarm_notices \
                      SET state = 'unknown', reason = $3, \

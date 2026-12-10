@@ -51,6 +51,7 @@ pub(crate) struct ConnState {
     pub(crate) closed: AtomicBool,
     disabled: AtomicBool,
     pub(crate) timeout: AtomicU32,
+    pub(crate) action_ns: AtomicU64,
     cells: Box<[Cell]>,
     local: UnsafeCell<Local>,
     ring: ArrayQueue<RawOutlier>,
@@ -71,6 +72,7 @@ struct RawOutlier {
     exec: u64,
     count: u64,
     sql: u64,
+    action: u64,
     last: u64,
     timed_out: bool,
 }
@@ -93,6 +95,7 @@ pub struct Outlier {
     pub stmt_count: u64,
     pub sql_exec_ms: f64,
     pub idle_ms: f64,
+    pub action_ms: f64,
     pub last_fingerprint: u64,
     pub busy_timeout: bool,
     pub error_code: Option<i32>,
@@ -104,6 +107,12 @@ fn ms(ns: u64) -> f64 {
 impl ConnState {
     pub(crate) fn observed(&self) -> bool {
         !self.closed.load(Acquire) && !self.disabled.load(Relaxed)
+    }
+    pub(crate) fn observation_missing(&self) -> bool {
+        self.disabled.load(Relaxed) && !self.closed.load(Acquire)
+    }
+    pub(crate) fn holds_write_lock(&self) -> bool {
+        self.observed() && self.holder.read().connection == self.id
     }
     fn fingerprint(&self, sql: &[u8]) -> (usize, Fingerprint) {
         let hash = Fingerprint::hash(sql);
@@ -160,6 +169,10 @@ impl ConnState {
                 exec: 0,
                 count: h.count,
                 sql: h.exec,
+                action: self
+                    .action_ns
+                    .load(Relaxed)
+                    .min(duration.saturating_sub(h.exec)),
                 last,
                 timed_out: false,
             });
@@ -190,6 +203,7 @@ impl ConnState {
         let mut autocommit_hold = 0;
         if local.hold.is_none() && writing {
             let start = at.saturating_sub(exec);
+            self.action_ns.store(0, Relaxed);
             local.hold = Some(Hold {
                 key: s.key,
                 index: s.index,
@@ -231,6 +245,7 @@ impl ConnState {
                 exec,
                 count: 1,
                 sql: exec,
+                action: 0,
                 last: s.key.hash,
                 timed_out: s.timed_out,
             });
@@ -277,6 +292,7 @@ impl ConnState {
                 stmt_count: o.count,
                 sql_exec_ms: ms(o.sql),
                 idle_ms: ms(o.hold.saturating_sub(o.sql)),
+                action_ms: ms(o.action),
                 last_fingerprint: o.last,
                 busy_timeout: o.timed_out,
                 error_code: o.timed_out.then_some(ffi::SQLITE_BUSY),
@@ -511,6 +527,7 @@ pub(crate) async fn install(
         closed: AtomicBool::new(false),
         disabled: AtomicBool::new(false),
         timeout: AtomicU32::new(15000),
+        action_ns: AtomicU64::new(0),
         cells: (0..SLOTS).map(|_| Cell::default()).collect(),
         local: UnsafeCell::new(Local::default()),
         ring: ArrayQueue::new(64),
@@ -601,6 +618,7 @@ mod tests {
             exec: 0,
             count: 1,
             sql: 0,
+            action: 0,
             last: 0,
             timed_out: false,
         });
@@ -626,6 +644,7 @@ mod tests {
                 exec: 0,
                 count: 0,
                 sql: 0,
+                action: 0,
                 last: 0,
                 timed_out: false,
             });

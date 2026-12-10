@@ -10,6 +10,9 @@ frontend (`web/`). Specializes the Columbus cross-app charter
 [`mobile-spatial-presentation.md`](mobile-spatial-presentation.md),
 `tools/frontend-performance-contract_test.ts`, `tools/desktop-perf-profile.ts`,
 `tools/desktop-performance-ab.ts`, and `tools/check-ui-boundaries.ts`.
+The user-facing principle these budgets enforce (always responsive,
+progressive and never blank, stable layout, no flicker) is the
+[uninterrupted UI contract](ui-continuity.md).
 
 ---
 

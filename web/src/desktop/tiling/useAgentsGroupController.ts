@@ -6,6 +6,7 @@ import { setSessionSidebarDetached } from "../../api/sessionDetachApi";
 import { useBackgroundTasks, type BackgroundTasks } from "../../useBackgroundTasks";
 import { notify, currentSessions } from "../../store";
 import type { PaneSlotId } from "../stage/tilingStore";
+import { useStageFleetSnapshot } from "./stageFleet";
 import { useDesktopStage } from "./stageContext";
 import {
   agentPinned,
@@ -124,7 +125,8 @@ export function useAgentsGroupController(parentId: string) {
   );
   // projectAgents requires an array; only materialize it when the session
   // map changes, not on every background task update.
-  const sessions = useMemo(() => [...stage.sessions.values()], [stage.sessions]);
+  const fleet = useStageFleetSnapshot(stage.fleet);
+  const sessions = useMemo(() => [...fleet.values()], [fleet]);
   const calls = useCallApprovalSessionIds();
   const callIds = useMemo(() => new Set<string>(JSON.parse(calls)), [calls]);
   const authoritative = useStoreSelector(

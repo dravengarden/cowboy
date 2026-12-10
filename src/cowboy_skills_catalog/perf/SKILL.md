@@ -30,7 +30,7 @@ Use these two reads for all supported ranges and comparisons; never hand-read
 raw /var/lib/matrix/frontend-performance or ui-logs files on disk unless
 diagnosing a confirmed Controller reader bug.
 
-Before blaming slow confirmations/disconnects on network, check overview.sqlite: holders, waiters, busy, coverage.
+Check overview.sqlite before blaming network. Align complete exports; see docs/design/sqlite-lock-observability.md.
 
 Correlate runtime faults with diagnostics.incidents and diagnostics.logs
 (query: {window:"24h",severity:"error"}). Respect access denials; unavailable

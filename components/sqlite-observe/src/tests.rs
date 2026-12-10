@@ -61,13 +61,17 @@ async fn sqlite_observe_transaction_state_and_idle() {
         begin.fingerprint,
         stats::Fingerprint::hash(b"BEGIN IMMEDIATE")
     );
-    tokio::time::sleep(Duration::from_millis(510)).await;
+    {
+        let _timer = ActionTimer::start(&mut conn).await;
+        tokio::time::sleep(Duration::from_millis(510)).await;
+    }
     execute(&mut conn, "INSERT INTO t VALUES (1)").await;
     execute(&mut conn, "COMMIT").await;
     assert_eq!(holder(&observer), holder::Holder::default());
     let data = snapshot(&observer);
     let outlier = data.outliers.iter().find(|o| o.kind == "hold").unwrap();
     assert!(outlier.idle_ms >= 500.0);
+    assert!(outlier.action_ms >= 500.0 && outlier.action_ms <= outlier.idle_ms);
     assert_eq!(outlier.stmt_count, 3);
     execute(&mut conn, "BEGIN").await;
     execute(&mut conn, "SELECT x FROM t").await;
@@ -492,6 +496,7 @@ fn sqlite_observe_saturation_requires_full_pool() {
     sample.record(12, 0, 12, true);
     assert_eq!(sample.saturated, 1);
     assert_eq!(sample.observed_seconds, 3);
+    assert_eq!(sample.sampled_seconds, 4);
 }
 
 #[test]
@@ -597,4 +602,98 @@ fn sqlite_observe_process_counters_are_not_drained_with_pools() {
         }
     );
     assert_eq!(errors.drain(), ProcessErrors::default());
+}
+
+#[tokio::test]
+async fn sqlite_observe_connect_in_progress_is_not_missing() {
+    let observer = Observer::new("connecting".into());
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .after_connect({
+            let observer = observer.clone();
+            let entered = entered.clone();
+            let release = release.clone();
+            move |conn, _| {
+                let (observer, entered, release) =
+                    (observer.clone(), entered.clone(), release.clone());
+                Box::pin(async move {
+                    entered.notify_one();
+                    release.notified().await;
+                    observer.install(conn).await;
+                    Ok(())
+                })
+            }
+        })
+        .connect_lazy("sqlite::memory:")
+        .unwrap();
+    let acquiring = tokio::spawn({
+        let pool = pool.clone();
+        async move { pool.acquire().await.unwrap() }
+    });
+    entered.notified().await;
+    assert_eq!(pool.size(), 1);
+    assert!(observer.connections.lock().unwrap().is_empty());
+    assert!(observer.fully_observed());
+    release.notify_one();
+    let conn = acquiring.await.unwrap();
+    assert!(observer.fully_observed());
+    drop(conn);
+    pool.close().await;
+    assert!(observer.fully_observed());
+    observer.install_failed.store(true, Release);
+    assert!(!observer.fully_observed());
+}
+
+#[tokio::test]
+async fn sqlite_observe_action_guard_unwind_and_no_leak() {
+    let observer = Observer::new("action".into());
+    let mut conn = memory(&observer).await;
+    execute(&mut conn, "BEGIN IMMEDIATE").await;
+    let state = hooks::connection_state(&mut conn).await.unwrap().unwrap();
+    let timer = ActionTimer::start(&mut conn).await;
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let _timer = timer;
+        std::thread::sleep(Duration::from_millis(1));
+        panic!("action failed");
+    }));
+    assert!(result.is_err());
+    assert!(state.action_ns.load(Relaxed) >= 1_000_000);
+    execute(&mut conn, "ROLLBACK").await;
+    execute(&mut conn, "BEGIN IMMEDIATE").await;
+    assert_eq!(state.action_ns.load(Relaxed), 0);
+    execute(&mut conn, "ROLLBACK").await;
+}
+
+#[tokio::test]
+async fn sqlite_observe_labeled_begin_reaches_holder() {
+    use tracing_subscriber::prelude::*;
+    let _default =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(OriginLayer));
+    let observer = Observer::new("labeled-begin".into());
+    let installer = observer.clone();
+    let pool = ::sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .after_connect(move |conn, _| {
+            let installer = installer.clone();
+            Box::pin(async move {
+                installer.install(conn).await;
+                Ok(())
+            })
+        })
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    let tx = query_origin("test::begin", pool.begin_with("BEGIN IMMEDIATE"))
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert!(
+        observer
+            .drain()
+            .rows
+            .iter()
+            .any(|row| { row.origin == "test::begin" && row.hold.count() == 1 })
+    );
 }

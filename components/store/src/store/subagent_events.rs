@@ -109,7 +109,7 @@ macro_rules! implementation {
                             .insert(uuid);
                     }
                 }
-                let mut tx = sql::begin_with(&self.pool, $begin)
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "subagent_events::upsert_subagent_events")
                     .await
                     .context("begin subagent events")?;
                 $guard_children(&mut tx, &by_session).await?;
@@ -142,7 +142,7 @@ macro_rules! implementation {
 
             async fn delete_subagent_events(&self, session_id: &str) -> Result<()> {
                 let now_ms = chrono::Utc::now().timestamp_millis();
-                let mut tx = sql::begin_with(&self.pool, $begin)
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "subagent_events::delete_subagent_events")
                     .await
                     .context("begin delete subagent events")?;
                 $rearm_delete(&mut tx, session_id, now_ms).await?;

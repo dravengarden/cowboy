@@ -427,7 +427,7 @@ macro_rules! automation_queries_impl {
                         &input.runtime_machine_id,
                     )?;
                 }
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "automations::stage_automation_revision").await?;
                 // Serialize all owner-wide staging counts and byte budgets before inspecting rows.
                 let owner_lock = format!("owner:stage:{}", input.owner_user_id);
                 Self::lock_key_tx(&mut tx, &owner_lock, input.now_ms).await?;
@@ -806,7 +806,7 @@ macro_rules! automation_queries_impl {
                 &self,
                 input: &ConsumeChallengeInput,
             ) -> Result<AutomationRecord> {
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "automations::consume_automation_approval_challenge").await?;
                 // Uniform lock order: lock automations row FIRST using URL target + owner.
                 let auto_sql = format!(
                     "SELECT {AUTOMATION_COLS} FROM automations \
@@ -1244,7 +1244,7 @@ macro_rules! automation_queries_impl {
                 request_hash: &str,
                 now_ms: i64,
             ) -> Result<(AutomationRecord, bool)> {
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "automations::pause_automation").await?;
                 if let Some(receipt) =
                     Self::check_receipt_tx(&mut tx, owner_user_id, operation_id, request_hash)
                         .await?

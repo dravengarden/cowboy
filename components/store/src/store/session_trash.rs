@@ -127,7 +127,7 @@ macro_rules! queries {
                 startup_failure: Option<&StartupFailureTrashCheck>,
                 cascade: &[(String, String)],
             ) -> Result<TrashIdleResult> {
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "session_trash::trash_idle_sessions").await?;
                 for id in sessions {
                     let found: Option<String> = sql::query_scalar(concat!(
                         "SELECT id FROM sessions WHERE id = $1 AND trashed_at_ms IS NULL AND ",
@@ -178,7 +178,7 @@ macro_rules! queries {
             async fn set_sessions_trashed(
                 &self, sessions: &[String], trashed_at_ms: Option<i64>, cascade: &[(String, String)],
             ) -> Result<()> {
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "session_trash::set_sessions_trashed").await?;
                 Self::write_trash_state(&mut tx, sessions, trashed_at_ms, cascade).await?;
                 sql::commit(tx).await?;
                 Ok(())

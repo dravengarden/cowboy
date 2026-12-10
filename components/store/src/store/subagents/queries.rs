@@ -245,7 +245,7 @@ macro_rules! subagent_queries_impl {
                 &self,
                 req: UpsertSubagentDefinition,
             ) -> Result<UpsertSubagentDefinitionOutcome> {
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "subagents::upsert_subagent_definition").await?;
                 let exists: Option<i32> = sql::query_scalar(
                     "SELECT 1 FROM subagent_definitions WHERE parent_session_id = $1 AND name = $2",
                 )
@@ -332,7 +332,7 @@ macro_rules! subagent_queries_impl {
                 &self,
                 req: AdmitSubagentStart,
             ) -> Result<AdmitSubagentStartOutcome> {
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "subagents::admit_subagent_start").await?;
                 // Global lock order step 1: per-runtime-machine advisory lock.
                 $lock_cap_fn(&mut tx, &req.runtime_machine_id).await?;
                 let replay_sql = format!(
@@ -576,7 +576,7 @@ macro_rules! subagent_queries_impl {
                     return Ok(AdmitSubagentTurnOutcome::NotFound);
                 };
 
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "subagents::admit_subagent_turn").await?;
                 // Global lock order step 1: per-runtime-machine advisory lock.
                 $lock_cap_fn(&mut tx, &runtime_machine_id).await?;
                 let turn_replay_sql = format!(
@@ -687,7 +687,7 @@ macro_rules! subagent_queries_impl {
                 branch_name: Option<&str>,
                 now_ms: i64,
             ) -> Result<Option<SubagentSessionRecord>> {
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "subagents::mark_subagent_running").await?;
                 let upd_sql = format!(
                     "UPDATE subagent_sessions \
                      SET state = 'running', \
@@ -727,7 +727,7 @@ macro_rules! subagent_queries_impl {
                 &self,
                 req: SettleSubagentTurn,
             ) -> Result<Option<SubagentSessionRecord>> {
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "subagents::settle_subagent_turn").await?;
                 let report = req
                     .report
                     .as_deref()
@@ -853,7 +853,7 @@ macro_rules! subagent_queries_impl {
                 subagent_id: &str,
                 now_ms: i64,
             ) -> Result<Option<SubagentSessionRecord>> {
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "subagents::confirm_subagent_killed").await?;
                 let sql = format!(
                     "UPDATE subagent_sessions \
                      SET state = 'killed', cleanup_state = 'confirmed', \
@@ -906,7 +906,7 @@ macro_rules! subagent_queries_impl {
                 error: &str,
                 now_ms: i64,
             ) -> Result<Option<SubagentSessionRecord>> {
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "subagents::mark_subagent_failed_confirmed").await?;
                 let cleaned_error = sanitize_store_text(error, ERROR_MAX_BYTES);
                 let sql = format!(
                     "UPDATE subagent_sessions \

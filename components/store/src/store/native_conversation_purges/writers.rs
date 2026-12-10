@@ -1048,7 +1048,8 @@ pub(in crate::store) async fn put_fork_setting_sqlite(
     value: &serde_json::Value,
     now_ms: i64,
 ) -> Result<()> {
-    let mut tx = sql::begin_with(pool, "BEGIN IMMEDIATE").await?;
+    let mut tx =
+        sql::immediate(pool, "native_conversation_purges::put_fork_setting_sqlite").await?;
     let previous: Option<serde_json::Value> =
         sql::query_scalar("SELECT value FROM settings WHERE key = ?1")
             .bind(key)
@@ -1079,7 +1080,11 @@ pub(in crate::store) async fn compare_and_put_fork_setting_sqlite(
     value: &serde_json::Value,
     now_ms: i64,
 ) -> Result<bool> {
-    let mut tx = sql::begin_with(pool, "BEGIN IMMEDIATE").await?;
+    let mut tx = sql::immediate(
+        pool,
+        "native_conversation_purges::compare_and_put_fork_setting_sqlite",
+    )
+    .await?;
     let previous: Option<serde_json::Value> =
         sql::query_scalar("SELECT value FROM settings WHERE key = ?1")
             .bind(key)

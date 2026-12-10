@@ -37,6 +37,7 @@ import {
   sessionAvailable,
   sessionTab,
 } from "./stageModel";
+import { useStageFleetSnapshot } from "./stageFleet";
 import { useDesktopStage } from "./stageContext";
 import { useAgentsGroup } from "./agentsContext";
 import { DesktopAgentsGroup } from "./DesktopAgentsGroup";
@@ -47,6 +48,7 @@ function labelForTab(
   tab: WorkPaneTab,
   stage: ReturnType<typeof useDesktopStage>,
   agents: ReturnType<typeof useAgentsGroup>,
+  sessions = stage.sessions,
 ): string {
   const child = childKeyOf(tab);
   const agent = child && agents.all.find((row) => row.key === child);
@@ -54,7 +56,7 @@ function labelForTab(
   const surface = tab.surface;
   switch (surface.kind) {
     case "session":
-      return stage.sessions.get(surface.sessionId)?.title ?? "Session";
+      return sessions.get(surface.sessionId)?.title ?? "Session";
     case "review":
       return "Code";
     case "plan":
@@ -87,11 +89,13 @@ function WorkTabPicker({ pane }: { pane: PaneSlot }) {
   const stage = useDesktopStage();
   const agents = useAgentsGroup();
   const root = stage.root;
+  const open = stage.newTabPane === pane.id;
+  const fleet = useStageFleetSnapshot(stage.fleet, open);
   const pins = useSessionPinnedDocs(root?.id);
   const selectedSession = activeTab(stage.state, pane.id)?.surface.sessionId;
   const childPins = useSessionPinnedDocs(selectedSession !== root?.id ? selectedSession : undefined);
   if (!root) return null;
-  const tabs: WorkPaneTab[] = [
+  const tabs: WorkPaneTab[] = !open ? [] : [
     mainTab(root.id),
     ...[...pins.docs, ...childPins.docs].flatMap((doc) =>
       doc.session_id && doc.status === "active" && doc.trashed_at_ms == null
@@ -103,7 +107,7 @@ function WorkTabPicker({ pane }: { pane: PaneSlot }) {
     { id: "artifacts", surface: { kind: "artifact", itemId: "workspace", sessionId: root.id } },
     { id: "tasks:all", surface: { kind: "tasks", itemId: "all", sessionId: root.id } },
     ...agents.rows.map((agent) => agentTab(stage.state, agent.key, agent.surface)),
-    ...[...stage.sessions.values()]
+    ...[...fleet.values()]
       .filter(
         (session) =>
           sessionAvailable(session) &&
@@ -124,7 +128,7 @@ function WorkTabPicker({ pane }: { pane: PaneSlot }) {
   ];
   const options: ChoiceMenuOption<string>[] = tabs.map((tab) => ({
     id: tab.id,
-    title: tab.id === MAIN_TAB ? "Main" : labelForTab(tab, stage, agents),
+    title: tab.id === MAIN_TAB ? "Main" : labelForTab(tab, stage, agents, fleet),
     icon: tabIcon(tab.surface.kind),
   }));
   return (
@@ -133,7 +137,7 @@ function WorkTabPicker({ pane }: { pane: PaneSlot }) {
       chord="␣WN"
       triggerIcon={<AddRounded />}
       align="end"
-      open={stage.newTabPane === pane.id}
+      open={open}
       onOpenChange={(open) => {
         stage.focusPane(pane.id);
         stage.setNewTabPane(open ? pane.id : null);
