@@ -270,7 +270,7 @@ mod tests {
     #[allow(dead_code)] // Only parsing matters.
     struct PredecessorTools {
         schema: u16,
-        matrix: Value,
+        memory: Value,
         calls: PredecessorCalls,
     }
 
@@ -445,7 +445,7 @@ mod tests {
     struct PredecessorSession {
         schema: u16,
         #[serde(default)]
-        matrix: Value,
+        memory: Value,
         #[serde(default)]
         calls: PredecessorSessionCalls,
     }

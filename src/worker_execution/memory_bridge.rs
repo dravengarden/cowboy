@@ -1,4 +1,4 @@
-//! Zion/legacy Matrix memory for an account-sandboxed session (Antigravity). The unit
+//! Zion memory for an account-sandboxed session (Antigravity). The unit
 //! reaches no host loopback service, so the worker forwards the proxy's
 //! recall and learning requests to this session's relay on the runtime
 //! Machine: only to that relay, only the actions its signed configuration
@@ -49,10 +49,7 @@ impl MemoryBridge {
     #[must_use]
     pub fn from_extensions(extensions: &Value) -> Option<Self> {
         let memory = extensions.get("memory")?;
-        if !matches!(
-            memory.get("protocol")?.as_str(),
-            Some("zion_http_v1" | "matrix_http_v1")
-        ) {
+        if memory["protocol"] != "zion_http_v1" || memory["plugin"]["id"] != "zion" {
             return None;
         }
         let flag = |key: &str| memory.get(key).and_then(Value::as_bool).unwrap_or(false);
@@ -269,7 +266,7 @@ mod tests {
     use super::*;
 
     fn relay(endpoint: &str, token: &str, recall: bool, observe: bool) -> Value {
-        json!({"memory": {"protocol": "zion_http_v1", "enable_recall": recall, "observe": observe,
+        json!({"memory": {"plugin": {"id": "zion"}, "protocol": "zion_http_v1", "enable_recall": recall, "observe": observe,
             "relay": {"endpoint": endpoint, "token": token, "state_dir": "/x"}}})
     }
 
@@ -295,17 +292,30 @@ mod tests {
     }
 
     #[test]
-    fn memory_bridge_accepts_both_protocols_but_not_unknown_drivers() {
+    fn memory_bridge_accepts_only_zion() {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let mut descriptor = relay("http://127.0.0.1:4100", "t", true, true);
-        for protocol in ["zion_http_v1", "matrix_http_v1"] {
-            descriptor["memory"]["protocol"] = json!(protocol);
-            assert!(MemoryBridge::from_extensions(&descriptor).is_some());
-        }
-        for protocol in [json!("other"), Value::Null] {
+        assert!(MemoryBridge::from_extensions(&descriptor).is_some());
+        descriptor["memory"]["plugin"]["id"] = json!("matrix");
+        assert!(MemoryBridge::from_extensions(&descriptor).is_none());
+        descriptor["memory"]["plugin"]["id"] = json!("zion");
+        for protocol in [json!("matrix_http_v1"), json!("other"), Value::Null] {
             descriptor["memory"]["protocol"] = protocol;
             assert!(MemoryBridge::from_extensions(&descriptor).is_none());
         }
+    }
+
+    #[test]
+    fn retained_direct_zion_worker_bridge_uses_canonical_mcp_path() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let mut descriptor = relay("http://127.0.0.1:4100", "t", true, true);
+        descriptor["memory"]["mcp_path"] = json!("/mcp/direct");
+        assert_eq!(
+            MemoryBridge::from_extensions(&descriptor).unwrap().mcp_path,
+            "/mcp"
+        );
+        descriptor["memory"]["mcp_path"] = json!("/mcp/blitz");
+        assert!(MemoryBridge::from_extensions(&descriptor).is_none());
     }
 
     #[tokio::test]

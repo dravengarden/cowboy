@@ -113,7 +113,7 @@ All 22 Round 1 findings (`call-e63d8aa892ddfa97623d524e`) and 15 Round 2 finding
 
 4. **Rust-Broker-Derived Provenance & Live Tool Budget (`src/worker_execution/extension_broker.rs:565`, `facade-tools.mjs:476-508`, `extensions.mjs:93`)**:
    - In `extension_broker.rs:565`, attach trusted `origin` derived from `Route`: `Route::Memory` -> `"cowboy_memory"` (Priority 1), built-in Matrix control/core -> `"cowboy_core"` (Priority 1), `Route::UserServer(_)` -> `"user_mcp"` (Priority 2, even if tool name starts with `memory_`).
-   - Retained-worker fallback (when `origin` is absent): match `tool.server` strictly against the exact trusted Cowboy/Matrix server names from signed config (never `name.startsWith("memory_")`).
+   - Retained-worker fallback (when `origin` is absent): match `tool.server` strictly against the exact trusted Matrix/Zion server names from signed config (never `name.startsWith("memory_")`).
    - Enforce `AGY_MCP_MAX_TOOLS` (`90`) and `AGY_MCP_TOOL_BUDGET_BYTES` (`52_000`) across `[...baseTools, ...priority1, ...priority2]` on every emitted `tools/list`; fail proxy readiness if mandatory Priority 1 alone exceeds budget.
 
 5. **Lossless Plan Status Projection (`presentation.mjs:307`, `acp_bridge.rs`)**:

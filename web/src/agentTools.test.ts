@@ -12,9 +12,7 @@ import {
   saveSessionTools,
   subscribeSessionTools,
   TURN_LIMIT_CHOICES,
-  withMemoryKey,
   withTarget,
-  withWireKey,
 } from "./agentTools.ts";
 
 const defaults: AgentTools = {
@@ -41,7 +39,6 @@ test("review preferences inherit defaults and persist only an explicit override"
   assertEquals(overrideFor(configured, changed), { schema: 1, calls: {
     review: { claude: ["fable"], gpt: ["sol", "astra"] },
   } });
-  assertEquals(withMemoryKey(withWireKey(changed)), changed);
   // An older Controller omits the effort keys; that means Max, not a change.
   const effort = { ...configured, calls: { ...configured.calls,
     review: { ...configured.calls.review, gpt_effort: "standard" as const } } };
@@ -70,14 +67,15 @@ test("session tools serialize writes across surfaces and release after failures"
     effective: defaults,
     catalog: { call_targets: [] },
   };
-  globalThis.fetch = (() => {
+  globalThis.fetch = ((_input, init) => {
+    if (writes === 0) assertEquals(JSON.parse(String(init?.body)), { schema: 1, memory: { recall: false } });
     writes++;
     return new Promise<Response>((resolve) => {
       release = resolve;
     });
   }) as typeof fetch;
   try {
-    const first = saveSessionTools(session, { schema: 1 });
+    const first = saveSessionTools(session, { schema: 1, memory: { recall: false } });
     await assertRejects(
       () => saveSessionTools(session, { schema: 1 }),
       Error,
@@ -178,30 +176,6 @@ test("a custom choice that equals a preset becomes that preset", () => {
     ) ===
       JSON.stringify([{ agent: "codex", options: { model: "m" } }]),
   );
-});
-
-test("legacy matrix switches from an older Controller read as memory", () => {
-  const view = withMemoryKey({
-    defaults: { schema: 1, matrix: { tools: true, recall: false } },
-    override: { schema: 1, matrix: { recall: false } },
-    agents: [{ settings: { matrix: { tools: false, recall: true } } }],
-  });
-  if (
-    view.defaults.memory.recall !== false ||
-    view.override.memory.recall !== false ||
-    view.agents[0]!.settings.memory.tools !== false ||
-    "matrix" in view.defaults
-  ) throw new Error("legacy matrix key was not mapped to memory");
-});
-
-test("memory switches travel under the schema-1 matrix key", () => {
-  const wire = withWireKey({ schema: 1, memory: { recall: false } });
-  if (!("matrix" in wire) || "memory" in wire) {
-    throw new Error("memory switches must be sent as matrix");
-  }
-  if (withMemoryKey(wire).memory?.recall !== false) {
-    throw new Error("round trip lost the switch");
-  }
 });
 
 test("the call budget is per owner turn, with the new default among its choices", () => {

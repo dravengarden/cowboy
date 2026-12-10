@@ -1137,6 +1137,7 @@ impl MachinePluginStore {
 pub(super) mod tests;
 
 pub(super) fn ensure_machine_installable_kind(package: &PluginPackage) -> Result<()> {
+    package.validate_memory_backend_for_use()?;
     ensure!(
         matches!(
             package.manifest.kind,

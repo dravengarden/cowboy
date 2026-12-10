@@ -1,0 +1,35 @@
+{
+  "release_schema": 5,
+  "plugin_id": "matrix",
+  "plugin_version": "1.0.19",
+  "plugin_kind": "memory_backend",
+  "package_digest": "sha256:29f53e1dace1e779bf895ff0040d82e57f07d6c1382dd83b8d595cc34bc777af",
+  "publisher": "fixture-memory",
+  "contract_fingerprint": "sha256:ddde89eca6d4c43ec5434ca0554cd2cdffb10f5e08d3230be1ad7598c2f69e31",
+  "component_release": "3.207.0",
+  "supported_platforms": [
+    {
+      "os": "linux",
+      "architecture": "x86_64"
+    },
+    {
+      "os": "macos",
+      "architecture": "aarch64"
+    }
+  ],
+  "runtime_artifacts": [
+    {
+      "os": "linux",
+      "architecture": "x86_64",
+      "components": []
+    },
+    {
+      "os": "macos",
+      "architecture": "aarch64",
+      "components": []
+    }
+  ],
+  "artifact_digest": "sha256:78c80cee4e9ef76bd03ad2d9c0d4378f701ed090b2918ec892b125ca23003b6a",
+  "artifact_url": "https://plugins.example.test/plugin-artifacts/29f53e1dace1e779bf895ff0040d82e57f07d6c1382dd83b8d595cc34bc777af/matrix.cowboy-plugin",
+  "signature": "LS0tLS1CRUdJTiBTU0ggU0lHTkFUVVJFLS0tLS0KVTFOSVUwbEhBQUFBQVFBQUFETUFBQUFMYzNOb0xXVmtNalUxTVRrQUFBQWdrUlN1SDIzTXh6MG9PQWc3YUh5NDNycUVVZgp3K0lXQWJxanhGWFVCTVYxOEFBQUFZWTI5M1ltOTVMWEJzZFdkcGJpMXlaV3hsWVhObExYWXhBQUFBQUFBQUFBWnphR0UxCk1USUFBQUJUQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBUUtXVjk0Nk85S2k1ZmlTaU5tOFJpVGdKNUtjWVptMFdFQ0g5VkUKS0JDdUNzaUxTL2tqVzU4TTM5WGYvWmhzMTk0VmdoZ0pvdEY4SmZXZjlwdlhZT0R3cz0KLS0tLS1FTkQgU1NIIFNJR05BVFVSRS0tLS0tCg=="
+}

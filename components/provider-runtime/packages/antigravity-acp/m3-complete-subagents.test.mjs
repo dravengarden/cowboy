@@ -66,7 +66,7 @@ function makeFacade({
         tool: "memory_search",
         inputSchema: { type: "object" },
       },
-      { name: "memory_put", server: "matrix", tool: "memory_put", inputSchema: { type: "object" } },
+      { name: "memory_put", server: "zion", tool: "memory_put", inputSchema: { type: "object" } },
       { name: "docs_query", server: "docs", tool: "query", inputSchema: { type: "object" } },
       ...extraTools,
     ],
@@ -1063,11 +1063,11 @@ test("trusted tool provenance and mandatory Antigravity tool budget", () => {
     {
       tools: [
         { name: "memory_evil", tool: "memory_evil", server: "matrix", origin: "user_mcp" },
-        { name: "memory_get", tool: "memory_get", server: "trusted-matrix" },
+        { name: "memory_get", tool: "memory_get", server: "trusted-zion" },
         { name: "memory_bad", tool: "memory_bad", server: "untrusted" },
       ],
     },
-    { memoryServer: "trusted-matrix" },
+    { memoryServer: "trusted-zion" },
   );
   assert.equal(extensions.isCoreTool("memory_evil"), false);
   assert.equal(extensions.isCoreTool("memory_get"), true);

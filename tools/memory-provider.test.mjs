@@ -2,27 +2,18 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
 import { codexObservation } from "../plugins/codex/runtime/memory.mjs";
-import {
-  claudeObservation,
-  MATRIX_TOOLS,
-  memoryToolNames,
-} from "../plugins/claude-code/runtime/memory.mjs";
-test("Claude retains the exact legacy Matrix direct tools", () => {
+import { claudeObservation, memoryToolNames } from "../plugins/claude-code/runtime/memory.mjs";
+test("Claude allows only the installed Zion tools when enabled", () => {
+  const config = {
+    server: "zion",
+    tools: ["memory_search", "memory_get", "memory_put", "memory_forget"],
+    enableTools: true,
+  };
   assert.deepEqual(
-    MATRIX_TOOLS,
-    ["search", "get", "put", "forget"].map((name) => "mcp__matrix__memory_" + name),
+    memoryToolNames(config),
+    ["search", "get", "put", "forget"].map((name) => "mcp__zion__memory_" + name),
   );
-});
-test("Claude allows only the installed backend's enabled tools", () => {
-  for (const server of ["zion", "matrix"]) {
-    const config = {
-      server,
-      tools: ["memory_search"],
-      enableTools: true,
-    };
-    assert.deepEqual(memoryToolNames(config), [`mcp__${server}__memory_search`]);
-    assert.deepEqual(memoryToolNames({ ...config, enableTools: false }), []);
-  }
+  assert.deepEqual(memoryToolNames({ ...config, enableTools: false }), []);
   assert.deepEqual(memoryToolNames(null), []);
 });
 test("native capture accepts public completions and excludes thinking and images", () => {

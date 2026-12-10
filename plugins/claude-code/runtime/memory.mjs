@@ -7,18 +7,14 @@ import { join } from "node:path";
 // modules reach the memory client through these re-exports.
 import {
   callGuidance,
-  MatrixClient,
-  MEMORY_TOOLS,
+  ZionClient,
   memoryConfiguration,
   memoryToolNames,
   sessionExtensions,
 } from "@cowboy/memory-client";
-export { callGuidance, MatrixClient, memoryConfiguration, memoryToolNames, sessionExtensions };
-// Legacy Matrix enrollment without a session-extension descriptor.
-export const MATRIX_TOOLS = MEMORY_TOOLS.map((tool) => "mcp__matrix__" + tool);
-
-export function localControlPlaneName(callContext, memoryServer) {
-  return callContext ? (memoryServer === "matrix" ? "cowboy" : "matrix") : undefined;
+export { callGuidance, ZionClient, memoryConfiguration, memoryToolNames, sessionExtensions };
+export function localControlPlaneName(callContext) {
+  return callContext ? "matrix" : undefined;
 }
 
 const CONTROL_MCP = { command: "cowboy", args: ["mcp"] };
@@ -141,15 +137,12 @@ async function send(stream, frame) {
 // Local sessions retain the upstream ACP tool surface. The remote Mods facade
 // uses the same memory client but still owns every project tool separately.
 export async function localMemoryNative(executable, args) {
-  const configured = await memoryConfiguration("claude");
-  // A reserved name leaves the session without memory, like any other fault.
-  const config = configured?.server === "cowboy" ? null : configured;
-  const memory = await MatrixClient.open(config);
+  const config = await memoryConfiguration("claude");
+  const memory = await ZionClient.open(config);
   const core = localControlPlaneName(
     process.env.MATRIX_CALL_CONTEXT ?? process.env.COWBOY_CALL_CONTEXT,
-    memory?.tools ? config.server : undefined,
   );
-  const stage = await mkdtemp(join(tmpdir(), "cowboy-matrix-"));
+  const stage = await mkdtemp(join(tmpdir(), "cowboy-zion-"));
   const mcp = join(stage, "mcp.json");
   await writeFile(
     mcp,

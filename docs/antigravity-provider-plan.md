@@ -359,7 +359,7 @@ declaration").
 
 ### Phase 5 — Extras
 
-Usage card only from a documented surface; fork; Matrix memory bridge.
+Usage card only from a documented surface; fork; Zion memory bridge.
 Managed calls beyond explicit fresh read-only rounds (images, writes,
 continuations, Auto) stay out of scope.
 
@@ -397,7 +397,7 @@ continuations and Auto remain unavailable.
   `RunCommand` and `UpdatePlan`, and refuses every other name; `StopCommand`
   is not offered (the turn's end stops its commands). The surface a managed
   child must never reach is the Matrix Agent API: no Matrix MCP, folder MCP
-  or Matrix memory is attached, so it cannot start calls, read sessions or
+  or Zion memory is attached, so it cannot start calls, read sessions or
   change Matrix. The system prompt carries the managed routing instead of the
   session one.
   Repository skills are neither discovered nor listed, and no slash command

@@ -1,0 +1,35 @@
+{
+  "release_schema": 5,
+  "plugin_id": "zion",
+  "plugin_version": "1.0.1",
+  "plugin_kind": "memory_backend",
+  "package_digest": "sha256:19df0bd70f14d11821e0ef02812c49cba4c73b1b22f09167cb6b265722aa9768",
+  "artifact_digest": "sha256:68f64885dc1140a8418e5be363b6706bb012ae1e7b40762e5143fe555f0f9088",
+  "artifact_url": "https://plugins.example.test/plugin-artifacts/19df0bd70f14d11821e0ef02812c49cba4c73b1b22f09167cb6b265722aa9768/zion.cowboy-plugin",
+  "publisher": "fixture-memory",
+  "contract_fingerprint": "sha256:9d6aef37511680abb0b951182fae47e0de8bec10a891bef7de573858deb5cdcc",
+  "component_release": "3.207.0",
+  "signature": "LS0tLS1CRUdJTiBTU0ggU0lHTkFUVVJFLS0tLS0KVTFOSVUwbEhBQUFBQVFBQUFETUFBQUFMYzNOb0xXVmtNalUxTVRrQUFBQWdxZzRwMFZGNjI0RDFHTW1KTDFYdWs3ZzVmNApPNGVLeXN6QmRzNUc3U1E1MEFBQUFZWTI5M1ltOTVMWEJzZFdkcGJpMXlaV3hsWVhObExYWXhBQUFBQUFBQUFBWnphR0UxCk1USUFBQUJUQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBUUx1YXplanBFc21XWHRuZ1lGZG84dk5OSWVUWStwWlFzQ2lsd2EKQWhWQWdmTGtKdlZ4eHYvbjMzK092TjBFOHNKV3lCUmc3VHFIYTNnK092NUpONVRnUT0KLS0tLS1FTkQgU1NIIFNJR05BVFVSRS0tLS0tCg==",
+  "supported_platforms": [
+    {
+      "os": "linux",
+      "architecture": "x86_64"
+    },
+    {
+      "os": "macos",
+      "architecture": "aarch64"
+    }
+  ],
+  "runtime_artifacts": [
+    {
+      "os": "linux",
+      "architecture": "x86_64",
+      "components": []
+    },
+    {
+      "os": "macos",
+      "architecture": "aarch64",
+      "components": []
+    }
+  ]
+}

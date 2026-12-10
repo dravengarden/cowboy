@@ -17,17 +17,15 @@ test("remote Matrix control plane replaces stale native entries, independently o
     config: { url: "https://example.test" },
   }));
   const launch = (memory) => sessionMcpServers(entries, { memory, controlPlaneName: "matrix" });
-  const zion = await launch("zion");
+  const zion = await launch(true);
   assert.deepEqual(
     zion.map(({ name }) => name),
     ["docs", "matrix"],
   );
   assert.deepEqual(zion[1].argv, ["cowboy", "mcp"]);
-  // The legacy memory backend still owns its original address; the old
-  // control-plane name is unambiguous in that case.
   assert.deepEqual(
-    (await launch("matrix")).map(({ name }) => name),
-    ["docs", "cowboy"],
+    (await launch(false)).map(({ name }) => name),
+    ["zion", "docs", "matrix"],
   );
   assert.deepEqual(
     await sessionMcpServers(entries, { managed: true, controlPlaneName: "matrix" }),
@@ -37,9 +35,7 @@ test("remote Matrix control plane replaces stale native entries, independently o
 
 test("local Matrix mounting denies the stale server without replacing native settings", async (t) => {
   assert.equal(localControlPlaneName("/fixture/context"), "matrix");
-  assert.equal(localControlPlaneName("/fixture/context", "zion"), "matrix");
-  assert.equal(localControlPlaneName("/fixture/context", "matrix"), "cowboy");
-  assert.equal(localControlPlaneName(undefined, "zion"), undefined);
+  assert.equal(localControlPlaneName(undefined), undefined);
   const stage = await mkdtemp(join(tmpdir(), "matrix-native-settings-"));
   t.after(() => rm(stage, { recursive: true, force: true }));
   const settings = {

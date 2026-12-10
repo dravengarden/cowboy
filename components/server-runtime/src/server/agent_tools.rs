@@ -143,10 +143,6 @@ const MAX_TARGETS: usize = 8;
 #[serde(deny_unknown_fields)]
 pub struct AgentTools {
     pub schema: u16,
-    /// Schema 1 keeps the legacy `matrix` wire and storage key for both
-    /// Zion and Matrix installations, so deployed Web and stored settings
-    /// keep working. The backend-neutral `memory` is accepted on input.
-    #[serde(rename = "matrix", alias = "memory")]
     pub memory: MemoryTools,
     pub calls: CallsPolicy,
 }
@@ -297,7 +293,7 @@ pub fn custom_values(recorded: &str) -> Option<std::collections::BTreeMap<String
 #[serde(deny_unknown_fields)]
 pub struct SessionTools {
     pub schema: u16,
-    #[serde(default, rename = "matrix", alias = "memory")]
+    #[serde(default)]
     pub memory: MemoryOverride,
     #[serde(default)]
     pub calls: CallsOverride,
@@ -1401,7 +1397,6 @@ pub struct AgentUpdate {
 #[serde(deny_unknown_fields)]
 struct AgentToolsWire {
     schema: u16,
-    #[serde(rename = "matrix", alias = "memory")]
     memory: MemoryTools,
     calls: CallsPolicyWire,
 }
@@ -1542,7 +1537,7 @@ mod tests {
 
     #[test]
     fn continuation_keeps_memory_and_review_choices_without_widening_call_targets() {
-        let current: SessionTools = serde_json::from_value(json!({"schema":1,"matrix":{"tools":false,"recall":false},"calls":{"targets":[{"agent":"codex","preset":"astra-max"}],"review":{"claude":["opus"]}}})).unwrap();
+        let current: SessionTools = serde_json::from_value(json!({"schema":1,"memory":{"tools":false,"recall":false},"calls":{"targets":[{"agent":"codex","preset":"astra-max"}],"review":{"claude":["opus"]}}})).unwrap();
         let same = continuation_settings(current.clone(), "claude-code");
         assert!(same.validate());
         assert_eq!(same, current);
@@ -1575,21 +1570,22 @@ mod tests {
     }
 
     #[test]
-    fn memory_switches_keep_the_matrix_wire_key_and_accept_memory() {
+    fn memory_switches_use_only_the_memory_wire_key() {
         let mut stored = serde_json::to_value(AgentTools::builtin("codex")).unwrap();
-        // Deployed Web clients read and write `matrix`.
-        assert_eq!(stored["matrix"]["tools"], true);
-        assert!(stored.get("memory").is_none());
-        stored["matrix"] = serde_json::json!({"tools": false, "recall": true});
+        assert_eq!(stored["memory"]["tools"], true);
+        assert!(stored.get("matrix").is_none());
+        stored["memory"] = serde_json::json!({"tools": false, "recall": true});
         let loaded: AgentTools = serde_json::from_value(stored.clone()).unwrap();
         assert!(!loaded.memory.tools && loaded.memory.recall);
-        let renamed = stored.as_object_mut().unwrap().remove("matrix").unwrap();
-        stored["memory"] = renamed;
-        let loaded: AgentTools = serde_json::from_value(stored).unwrap();
-        assert!(!loaded.memory.tools && loaded.memory.recall);
+        let old = stored.as_object_mut().unwrap().remove("memory").unwrap();
+        stored["matrix"] = old;
+        assert!(serde_json::from_value::<AgentTools>(stored).is_err());
+        assert!(
+            serde_json::from_value::<SessionTools>(json!({"schema":1,"matrix":{"recall":false}}))
+                .is_err()
+        );
         let session: SessionTools =
-            serde_json::from_value(serde_json::json!({"schema": 1, "memory": {"recall": false}}))
-                .unwrap();
+            serde_json::from_value(json!({"schema": 1, "memory": {"recall": false}})).unwrap();
         assert_eq!(session.memory.recall, Some(false));
         let effective = AgentTools::builtin("claude-code").overlay(&session);
         assert!(effective.memory.tools && !effective.memory.recall);

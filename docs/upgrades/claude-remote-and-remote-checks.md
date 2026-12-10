@@ -55,7 +55,7 @@ The maintained routing list is `NATIVE_TOOLS` in
 `plugins/claude-code/runtime/tools.mjs`; read it rather than freezing a count
 here. Today the target tools are Bash, Read, Write, Edit, Glob, Grep,
 NotebookEdit and TaskStop. `context-mod.js` permits native TodoWrite and
-AskUserQuestion and, only for enrolled sessions, the exact Matrix memory tools
+AskUserQuestion and, only for enrolled sessions, the exact Zion memory tools
 listed in that module. Native `Agent` runs background subagents whose own tool
 calls carry `agentId` through the same routing; `SendMessage` and `TaskStop`
 reach native only for this session's registered agents. Unknown tools are
