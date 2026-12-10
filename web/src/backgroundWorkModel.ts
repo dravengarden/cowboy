@@ -352,30 +352,6 @@ export function workTime(item: BackgroundWorkItem, now: number): string {
   return minutes ? minutes + "m" : "now";
 }
 
-/** Dock clocks are independent of the inspector's compact metadata. */
-export function workDockTime(item: BackgroundWorkItem, now: number): string {
-  const start = item.startedAtMs;
-  const finish = item.finishedAtMs;
-  if (finish !== undefined && isTerminalWork(item)) {
-    const duration = start === undefined ? undefined : `took ${compactDuration(start, finish)}`;
-    const age = workFinishedAge(finish, now);
-    return [duration, age].filter(Boolean).join(" · ");
-  }
-  if (start === undefined || isTerminalWork(item)) return "";
-  if (finish !== undefined) return elapsedLabel(start, finish);
-  const hours = Math.floor(Math.max(0, now - start) / 3_600_000);
-  return hours >= 24 ? `${Math.floor(hours / 24)}d ${hours % 24}h` : elapsedLabel(start, now);
-}
-
-function compactDuration(start: number, end: number): string {
-  const seconds = Math.max(0, Math.floor((end - start) / 1000));
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m${seconds % 60 ? (seconds % 60) + "s" : ""}`;
-  if (minutes < 1440) return `${Math.floor(minutes / 60)}h`;
-  return `${Math.floor(minutes / 1440)}d`;
-}
-
 export function workTier(item: BackgroundWorkItem): "agent" | "call" | "command" {
   if (item.kind === "delegate" || item.kind === "subagent") return "agent";
   if (item.kind === "command") return "command";
@@ -393,22 +369,12 @@ const ORDER: Record<WorkStatus, number> = {
   done: 3,
 };
 
-export const RECENT_WORK_MS = 120_000;
-
 export function isTerminalWork(item: BackgroundWorkItem): boolean {
   return (
     item.status === "done" ||
     item.status === "failed" ||
     (item.status === "interrupted" &&
       (item.finishedAtMs !== undefined || item.explicitlyStopped === true))
-  );
-}
-
-export function isEarlierWork(item: BackgroundWorkItem, now: number): boolean {
-  return (
-    isTerminalWork(item) &&
-    item.finishedAtMs !== undefined &&
-    now - item.finishedAtMs >= RECENT_WORK_MS
   );
 }
 
@@ -437,8 +403,6 @@ export function backgroundWorkItems(
     if (task.acknowledgedBlocker) item.seen = true;
     items.push(item);
   }
-  // A quiet transcript retains the last twelve finished tiles; older work
-  // stays available in the history chip, rather than aging out by the clock.
   return items.sort(
     (a, b) =>
       ORDER[a.status] - ORDER[b.status] ||
@@ -447,72 +411,4 @@ export function backgroundWorkItems(
         (a.finishedAtMs ?? a.startedAtMs ?? a.sortAt) ||
       a.key.localeCompare(b.key),
   );
-}
-
-export interface EarlierWorkGroup {
-  status: WorkStatus;
-  count: number;
-  latestAt?: number | undefined;
-  items: BackgroundWorkItem[];
-}
-
-export type DockEntry =
-  | { kind: "row"; item: BackgroundWorkItem }
-  | { kind: "earlier"; group: EarlierWorkGroup };
-
-/** The Desktop roster never groups an unseen failure. Mobile makes older
- * failures/successes a final sheet entry, leaving live work in the snap rail. */
-export function backgroundDockEntries(
-  items: readonly BackgroundWorkItem[],
-  now: number,
-  desktop: boolean,
-): {
-  entries: DockEntry[];
-  mobileEarlier: EarlierWorkGroup[];
-  commands: BackgroundWorkItem[];
-} {
-  const earlier = new Map<WorkStatus, EarlierWorkGroup>();
-  const rows: DockEntry[] = [];
-  const commands: BackgroundWorkItem[] = [];
-  let finished = 0;
-  for (const item of items) {
-    if (workTier(item) === "command" && item.status !== "needs_you") {
-      commands.push(item);
-      continue;
-    }
-    const old = isEarlierWork(item, now);
-    const groupable = desktop
-      ? isTerminalWork(item) && ++finished > 12
-      : old && isTerminalWork(item);
-    if (!groupable) {
-      rows.push({ kind: "row", item });
-      continue;
-    }
-    const group = earlier.get(item.status) ?? { status: item.status, count: 0, items: [] };
-    group.count++;
-    group.items.push(item);
-    if (item.finishedAtMs !== undefined)
-      group.latestAt = Math.max(group.latestAt ?? 0, item.finishedAtMs);
-    earlier.set(item.status, group);
-  }
-  if (!desktop) return { entries: rows, mobileEarlier: [...earlier.values()], commands };
-  // Insert an inline group after the individual rows of its status, not at
-  // the top of a different group; the ordered live/current facts stay first.
-  for (const group of earlier.values()) {
-    const next = rows.findIndex(
-      (row) =>
-        (row.kind === "earlier" || workTier(row.item) !== "agent") &&
-        ORDER[row.kind === "row" ? row.item.status : row.group.status] > ORDER[group.status],
-    );
-    rows.splice(next < 0 ? rows.length : next, 0, { kind: "earlier", group });
-  }
-  return { entries: rows, mobileEarlier: [], commands };
-}
-
-export function backgroundDockHasBody(items: readonly BackgroundWorkItem[]): boolean {
-  return items.length > 0;
-}
-
-export function workFinishedAge(at: number, now: number): string {
-  return now - at < 60_000 ? "just now" : `${compactDuration(at, now - ((now - at) % 60_000))} ago`;
 }

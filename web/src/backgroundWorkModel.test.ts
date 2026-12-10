@@ -4,14 +4,13 @@ import {
   observedTaskTimeLabel,
   mergeUnifiedTasks,
 } from "./tasks/unifiedTasks";
+import { backgroundLineItems } from "./backgroundLineModel";
 import { test } from "bun:test";
 import assert from "node:assert/strict";
 import { buildTaskSummaries, callSummary } from "./backgroundTaskSummaries";
 import {
   backgroundCounts,
-  backgroundDockEntries,
   workActivity,
-  workDockTime,
   workUsageLabel,
   commandPreview,
   outputTail,
@@ -60,13 +59,11 @@ test("delegate projection uses task identity, compact preset, reason and working
   assert.equal(workModelLabel(items[0]!), "Sol 6.2 · max");
   assert.equal(workTime(items[0]!, now), "approval");
   assert.equal(workTime(items[1]!, now), "2m");
-  assert.equal(workDockTime(items[1]!, now + 12_000), "2m 12s");
-  assert.equal(workDockTime(items[0]!, now), "2m 0s");
   assert.equal(workActivity(items[0]!, now), "Waiting for approval");
   assert.deepEqual(items[0]!.open, { kind: "session", id: "executor" });
 });
 
-test("completed calls remain in the ledger and duration never ticks", () => {
+test("completed calls remain reachable and duration never ticks", () => {
   const task = callSummary({
     call_id: "review",
     request_id: "op",
@@ -95,7 +92,6 @@ test("completed calls remain in the ledger and duration never ticks", () => {
   assert.equal(item?.route, "target");
   assert.equal(workModelLabel(item!), "Sol 6.2 · max");
   assert.equal(workTime(item!, now + 200_000), "2m");
-  assert.equal(workDockTime(item!, now + 180_000), "took 2m · 3m ago");
   assert.equal(workActivity(item!, now), "approve · 0 findings");
   assert.equal(backgroundWorkItems([task], now + 120_000).length, 1);
   assert.equal(
@@ -186,7 +182,7 @@ test("origin links must identify one precise tool, never infer from command text
   assert.equal(toolOrigin(task!, [tool, { ...tool, key: "43" }]), undefined);
 });
 
-test("ledger keeps actor-required failures first, delivered failures in recent tiles, and only twelve recent results", () => {
+test("line keeps actor-required failures first and shows only the latest result", () => {
   const running = tasks.find((task) => task.watch?.state === "running" && !task.watch.attention)!;
   const results = Array.from({ length: 14 }, (_, i) =>
     callSummary({
@@ -238,9 +234,8 @@ test("ledger keeps actor-required failures first, delivered failures in recent t
   assert.equal(items[0]?.status, "needs_you");
   assert.equal(items[1]?.key, running.key);
   assert.equal(items.filter((item) => item.status === "needs_you").length, 1);
-  const layout = backgroundDockEntries(items, now, true);
-  assert.equal(layout.entries.filter((entry) => entry.kind === "row").length, 14);
-  assert.equal(layout.entries.find((entry) => entry.kind === "earlier")?.group.count, 5);
+  const line = backgroundLineItems([running, ...results, undeliverable, ...ordinary], now, () => false);
+  assert.deepEqual(line.map(item => item.kind), ["attention", "running", "recent", "tally"]);
 });
 
 test("delegate context usage stays unknown on stale compaction evidence", () => {

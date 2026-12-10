@@ -5,7 +5,7 @@ import type { TaskRow } from "./api/sessionTasks";
 import {
   ackKey,
   ackMarker,
-  callHumanBlocker,
+  failureAckMarker,
   failureRequiresHuman,
   failureNeedsAttention,
 } from "./backgroundTaskAcknowledgements";
@@ -225,16 +225,13 @@ export function callSummary(
       : active
         ? elapsedLabel(call.started_at_ms ?? call.created_at_ms, now)
         : "";
-  const blocker = callHumanBlocker(call);
   const failedUnseen =
     group === "failed" &&
     failureRequiresHuman({ call }) &&
     !(
       context.acknowledged?.(
         key,
-        blocker
-          ? "blocker:" + (call.finished_at_ms ?? call.updated_at_ms) + ":" + call.error?.code
-          : String(call.finished_at_ms ?? call.updated_at_ms),
+        failureAckMarker({ call }),
       ) ?? false
     );
   return {
@@ -648,6 +645,7 @@ export function originToolKey(items: readonly RenderItem[], requestId: string): 
 // ---------------------------------------------------------------------------
 export {
   callHumanBlocker,
+  failureAckMarker,
   acknowledgeTask,
   acknowledgedInSession,
   canAcknowledge,

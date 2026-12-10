@@ -1,13 +1,10 @@
 import { test } from "bun:test";
 import assert from "node:assert/strict";
 import {
-  backgroundDockEntries,
-  backgroundDockHasBody,
   backgroundCounts,
   backgroundWorkItems,
   workTier,
 } from "./backgroundWorkModel";
-import { commandDockLabel, commandGroupSummary } from "./backgroundCommandSummary";
 import {
   buildTaskSummaries,
   acknowledgeTask,
@@ -222,52 +219,7 @@ test("active work precedes finished history, with agent tier first among active 
     "agent",
     "command",
   ]);
-  for (const desktop of [true, false]) {
-    const layout = backgroundDockEntries(items, now, desktop);
-    assert.equal(layout.commands.length, 3);
-    assert.equal(layout.commands.filter((item) => item.status === "failed").length, 1);
-    assert.equal(
-      layout.entries.some((entry) => entry.kind === "row" && entry.item.key === child.key),
-      desktop,
-    );
-  }
-});
 
-test("command dock labels remove setup noise but keep quoted arguments and semantic commands", () => {
-  assert.equal(
-    commandDockLabel("cd '/work/a b' && env MODE=fixture git -C /work/a show --stat && echo done"),
-    "git show --stat …",
-  );
-  assert.equal(
-    commandDockLabel("systemctl status cowboy-controller 2>&1 | head -n 60"),
-    "systemctl status cowboy-controller",
-  );
-  assert.equal(
-    commandDockLabel("bash -lc 'export PATH=/bin:$PATH\nset -euo pipefail\ncd /work\nmake test'"),
-    "make test",
-  );
-  assert.equal(commandDockLabel("MODE='a b' printf '%s' 'a && b'"), "printf '%s' 'a && b'");
-  assert.equal(commandDockLabel("hostname && cat /etc/example"), "hostname …");
-  assert.equal(commandDockLabel("env -u MODE /bin/echo ready"), "echo ready");
-  assert(commandDockLabel("git show " + "x".repeat(100)).length <= 66);
-});
-
-test("command summary shows the longest-running command, actual exit, finish age, and unknown outcome honestly", () => {
-  const { tasks } = priorityFixture("mixed", delegates, now);
-  const items = backgroundDockEntries(backgroundWorkItems(tasks, now), now, true).commands;
-  const summary = commandGroupSummary(items, now);
-  assert.equal(summary.runningText, "2 commands · git show --stat fe0efce81 … 1m 12s");
-  assert.equal(summary.failureText, "1 command exit 1 · 3m ago");
-  assert.equal(summary.mobileTitle, "▸ 2 commands · ✕ 1 failed command");
-  assert.equal(summary.lead?.key, "priority-command-oldest");
-  const failure = items.find((item) => item.status === "failed")!;
-  assert.equal(
-    commandGroupSummary([{ ...failure, exit: undefined }], now).failureText,
-    "1 command failed · 3m ago",
-  );
-  assert.equal(backgroundDockHasBody([failure]), true);
-  assert.equal(backgroundDockHasBody([{ ...failure, seen: true }]), true);
-  assert.equal(backgroundDockHasBody([{ ...failure, status: "done" }]), true);
 });
 
 test("undeliverable observed failures acknowledge locally and post the account key", () => {
@@ -286,7 +238,7 @@ test("undeliverable observed failures acknowledge locally and post the account k
   });
   try {
     acknowledgeTask("priority-ack", failed);
-    const marker = String(failed.unified!.ended_at_ms);
+    const marker = "blocker:" + failed.unified!.ended_at_ms + ":undeliverable";
     assert(acknowledgedInSession("priority-ack", failed.key, marker));
     assert(!acknowledgedInSession("other-session", failed.key, marker));
     const project = mergeUnifiedTasks(
@@ -299,7 +251,6 @@ test("undeliverable observed failures acknowledge locally and post the account k
     const work = backgroundWorkItems(project, now, (key, marker) =>
       acknowledgedInSession("priority-ack", key, marker),
     );
-    assert.equal(backgroundDockHasBody(work), true);
     assert.equal(work[0]?.seen, true);
     assert.equal(posted, true);
   } finally {

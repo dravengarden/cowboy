@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { type ObservedTaskKind, type SessionTasks, type TaskRow, type TaskStatus, listSessionTasks, taskStopTarget } from "../api/sessionTasks";
 import type { TaskSummary } from "../backgroundTaskSummaries";
-import { ackMarker, callHumanBlocker, failureRequiresHuman } from "../backgroundTaskAcknowledgements";
+import { failureAckMarker, failureRequiresHuman } from "../backgroundTaskAcknowledgements";
 import type { RenderItem } from "../derive";
 import { admittedBackgroundRows } from "./backgroundAdmission";
 import { subscribeConnectionGeneration } from "../clientConnection";
@@ -152,7 +152,7 @@ function summary(row: TaskRow, prior: TaskSummary | undefined, acknowledged: (ke
   const source = prior?.source ?? "observed";
   const anchored = prior?.anchorSeq ?? row.anchor_seq;
   const unseenFailure = status.group === "failed" && failureRequiresHuman({ ...(prior?.call ? {call: prior.call} : {}), unified: row })
-    && !acknowledged(prior?.key ?? row.task_id, prior?.call && callHumanBlocker(prior.call) ? ackMarker(prior) : String(row.ended_at_ms ?? row.updated_at_ms));
+    && !acknowledged(prior?.key ?? row.task_id, failureAckMarker({ ...(prior?.call ? {call: prior.call} : {}), unified: row }));
   return {
     key: prior?.key ?? row.task_id,
     source,

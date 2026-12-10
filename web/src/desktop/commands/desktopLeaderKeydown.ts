@@ -1,3 +1,4 @@
+import { handleBackgroundDockMotion } from "../reader/backgroundDockKeys";
 import type React from "react";
 import type { createScopedVimDispatcher } from "./scopedVimCommands";
 import {
@@ -179,6 +180,7 @@ export function dispatchDesktopCommandPostIme(args: PostImeDispatchArgs): void {
   }
   if (leaderArmed.current && handleLeaderArmedKeyDown(leaderCtx)) return;
   if (handleSplitterKeyDown(event, workspace)) return;
+  if (workspace.mode === "normal" && handleBackgroundDockMotion(event, () => { workspace.focusRegion("prompt.composer"); }, () => { workspace.focusRegion("conversation.transcript"); })) return;
   if (workspace.mode === "normal" && !textEditorOwnsKey && !pendingJumpChord.current &&
       vim.feed(event, commands.current.values(), workspace.focusedPane, workspace.focusedRegion)) {
     clearPendingJumpChord();
