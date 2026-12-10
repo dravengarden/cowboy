@@ -1129,6 +1129,21 @@ following evidence is from accepted revision `352409c3f`:
   path. The Controller cannot request bounded replay of precisely A's held
   suffix on an otherwise healthy Machine connection under this protocol.
 
+A non-shippable experiment is retained separately at
+`8712b2cca06a48cc040366a9a5cd2e979ebf3cb5` on
+`cowboy/sess-y7n7jykk-phase2b-experiment`. It converts representative
+portable/native observation, registration and binding callbacks using the
+existing pending order and reproduces the dependency; it is not a complete
+or approved authority implementation. The real `connected` pump diagnostic
+`phase2b_reservation_stalls_unrelated_frame_in_real_connection_pump` holds A's
+reservation, delivers A's account-stop ACK followed by B's WorkerEvent, and
+uses the consumed-command barrier to show B's turn and ACK cannot progress
+until A releases. The diagnostic and existing named WorkerEvent handler
+reservation/refusal contract passed (`just test-rust-filter`, 2 tests);
+the latter also passed against an isolated PostgreSQL fixture. The diagnostic
+is deliberately a reproduction, not a desired acceptance assertion.
+The experiment must not be merged or deployed as phase 2b.
+
 **Proposed route amendment (requires Machine boundary acceptance):** split
 phase 5 into an early compatibility prerequisite (5a) and a later causal
 ordering cutover (5b). After phase 2a, ship inert reservation plumbing only
