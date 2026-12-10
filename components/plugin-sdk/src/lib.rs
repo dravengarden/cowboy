@@ -8,6 +8,7 @@
 mod authentication_host;
 mod cli_auth;
 mod code_intelligence;
+mod compatibility;
 #[cfg(test)]
 mod execution_tests;
 pub mod host;
@@ -17,6 +18,7 @@ mod mcp_discovery;
 mod mcp_server;
 pub use mcp_discovery::{McpToolDefinition, validate_mcp_discovery};
 mod payload_validation;
+mod review_extension;
 mod session_extension;
 mod telemetry;
 mod workspace_extension;
@@ -29,6 +31,7 @@ pub use host::*;
 pub use machine_browser::*;
 pub use mcp_server::*;
 use payload_validation::validate_payload;
+pub use review_extension::*;
 pub use session_extension::*;
 pub use telemetry::*;
 pub use workspace_extension::*;
@@ -37,9 +40,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context as _, Result, bail, ensure};
 use cowboy_provider_sdk::{
-    AgentRuntimeBinding, PACKAGE_SCHEMA_VERSION as PROVIDER_PACKAGE_SCHEMA_VERSION,
-    PlatformRuntimeArtifacts, PlatformTarget, PrivateComponentKind, ProviderArtifactFormat,
-    ProviderArtifactProbe, ProviderPackage,
+    AgentRuntimeBinding, PlatformRuntimeArtifacts, PlatformTarget, PrivateComponentKind,
+    ProviderArtifactFormat, ProviderArtifactProbe, ProviderPackage,
     RUNTIME_BINDING_SCHEMA_VERSION as PROVIDER_RUNTIME_BINDING_SCHEMA_VERSION,
     ReleasedPrivateComponent,
 };
@@ -51,7 +53,7 @@ pub const PLUGIN_SDK_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const MANIFEST_SCHEMA_VERSION: u16 = 1;
 pub const PACKAGE_SCHEMA_VERSION: u16 = 1;
 pub const RELEASE_SCHEMA_MIN_VERSION: u16 = 1;
-pub const RELEASE_SCHEMA_VERSION: u16 = 7;
+pub const RELEASE_SCHEMA_VERSION: u16 = 8;
 pub const HOST_RELEASE_SCHEMA_VERSION: u16 = 2;
 pub const WORKSPACE_RELEASE_SCHEMA_VERSION: u16 = 3;
 /// Old Catalog readers must skip execution-capable Agent payloads before
@@ -62,6 +64,8 @@ pub const SESSION_EXTENSION_RELEASE_SCHEMA_VERSION: u16 = 5;
 /// Old Catalog readers must skip the Machine browser kind, whose runtime
 /// artifact and host requirements they cannot decode.
 pub const MACHINE_BROWSER_RELEASE_SCHEMA_VERSION: u16 = 7;
+/// Old Catalog readers must skip the new review kind and workspace schema 3.
+pub const REVIEW_EXTENSION_RELEASE_SCHEMA_VERSION: u16 = 8;
 pub const AUTHENTICATION_PROVIDER_SCHEMA_MIN_VERSION: u16 = 1;
 pub const AUTHENTICATION_PROVIDER_SCHEMA_VERSION: u16 = 2;
 pub const CODE_INTELLIGENCE_SCHEMA_MIN_VERSION: u16 = 1;
@@ -95,6 +99,7 @@ pub enum PluginKind {
     CallProfile,
     McpServer,
     MachineBrowser,
+    ReviewExtension,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -152,6 +157,7 @@ pub enum PluginPayload {
     CallProfile(CallProfileContract),
     McpServer(McpServerContract),
     MachineBrowser(MachineBrowserContract),
+    ReviewExtension(ReviewExtensionContract),
 }
 
 /// Declarative identity-provider package consumed by Cowboy's built-in
@@ -413,420 +419,6 @@ pub struct PluginArtifactProbe {
     pub timeout_ms: u64,
 }
 
-impl PluginCompatibilityRequirements {
-    /// Derive the outer compatibility requirements from a release that has
-    /// already reached the Controller's trusted Catalog boundary.
-    ///
-    /// # Errors
-    /// Returns when the release, SDK dependency, payload schema, or host
-    /// capability description is inconsistent.
-    pub fn for_release(
-        package: &PluginPackage,
-        release: &PluginRelease,
-        host_bundle_schema: Option<u16>,
-        host_schema: Option<u16>,
-    ) -> Result<Self> {
-        release.validate_for(package)?;
-        let plugin_sdk_version = package
-            .manifest
-            .components
-            .iter()
-            .find(|component| component.id == "cowboy.plugin-sdk")
-            .map(|component| component.version.clone());
-        let payload_schema = match &package.payload {
-            PluginPayload::AgentProvider(provider) => provider.package_schema,
-            PluginPayload::AuthenticationProvider(contract) => contract.schema_version,
-            PluginPayload::CodeIntelligence(contract) => contract.schema_version,
-            PluginPayload::TelemetryBackend(contract) => contract.schema_version,
-            PluginPayload::WorkspaceExtension(contract) => contract.schema_version,
-            PluginPayload::MemoryBackend(contract) => contract.schema_version,
-            PluginPayload::CallProfile(contract) => contract.schema_version,
-            PluginPayload::McpServer(contract) => contract.schema_version,
-            PluginPayload::MachineBrowser(contract) => contract.schema_version,
-        };
-        let requirements = Self {
-            plugin_sdk_version,
-            manifest_schema: package.manifest.schema_version,
-            package_schema: package.package_schema,
-            release_schema: release.release_schema,
-            plugin_kind: package.manifest.kind,
-            payload_schema,
-            host_bundle_schema,
-            host_schema,
-        };
-        requirements.validate()?;
-        ensure!(
-            requirements.host_bundle_schema.is_some() == release.host_bundle_digest.is_some(),
-            "plugin host compatibility does not match the signed release"
-        );
-        Ok(requirements)
-    }
-
-    /// Validate one release-derived generic compatibility description.
-    ///
-    /// # Errors
-    /// Returns when versions or host capability fields are malformed.
-    pub fn validate(&self) -> Result<()> {
-        if let Some(version) = &self.plugin_sdk_version {
-            validate_version(version, "Plugin SDK version")?;
-        }
-        for (label, value) in [
-            ("Plugin manifest schema", self.manifest_schema),
-            ("Plugin package schema", self.package_schema),
-            ("Plugin release schema", self.release_schema),
-            ("Plugin payload schema", self.payload_schema),
-        ] {
-            ensure!(value > 0, "invalid {label}");
-        }
-        ensure!(
-            self.host_bundle_schema.is_some() == self.host_schema.is_some(),
-            "Plugin host compatibility is incomplete"
-        );
-        if let Some(schema) = self.host_bundle_schema {
-            ensure!(schema > 0, "invalid Plugin host-bundle schema");
-        }
-        if let Some(schema) = self.host_schema {
-            ensure!(schema > 0, "invalid Plugin host schema");
-        }
-        match self.release_schema {
-            RELEASE_SCHEMA_MIN_VERSION => ensure!(
-                self.host_bundle_schema.is_none(),
-                "Plugin release schema 1 cannot declare host compatibility"
-            ),
-            HOST_RELEASE_SCHEMA_VERSION => ensure!(
-                self.host_bundle_schema.is_some(),
-                "Plugin release schema 2 requires host compatibility"
-            ),
-            WORKSPACE_RELEASE_SCHEMA_VERSION => ensure!(
-                self.plugin_kind == PluginKind::WorkspaceExtension
-                    && self.host_bundle_schema.is_none(),
-                "Plugin release schema 3 is reserved for workspace extensions"
-            ),
-            EXECUTION_RELEASE_SCHEMA_VERSION => ensure!(
-                self.plugin_kind == PluginKind::AgentProvider,
-                "Plugin release schema 4 is reserved for execution-capable Agents"
-            ),
-            MCP_SERVER_RELEASE_SCHEMA => ensure!(
-                self.plugin_kind == PluginKind::McpServer && self.host_bundle_schema.is_none(),
-                "release schema 6 is reserved for MCP servers"
-            ),
-            SESSION_EXTENSION_RELEASE_SCHEMA_VERSION => ensure!(
-                matches!(
-                    self.plugin_kind,
-                    PluginKind::MemoryBackend | PluginKind::CallProfile
-                ) && self.host_bundle_schema.is_none(),
-                "Plugin release schema 5 is reserved for session extensions"
-            ),
-            MACHINE_BROWSER_RELEASE_SCHEMA_VERSION => ensure!(
-                self.plugin_kind == PluginKind::MachineBrowser && self.host_bundle_schema.is_none(),
-                "Plugin release schema 7 is reserved for Machine browsers"
-            ),
-            _ => {}
-        }
-        Ok(())
-    }
-}
-
-impl PluginContractInventory {
-    #[must_use]
-    pub fn current_machine(host_schema: u16) -> Self {
-        Self {
-            plugin_sdk_version: PLUGIN_SDK_VERSION.to_owned(),
-            min_manifest_schema: MANIFEST_SCHEMA_VERSION,
-            max_manifest_schema: MANIFEST_SCHEMA_VERSION,
-            min_package_schema: PACKAGE_SCHEMA_VERSION,
-            max_package_schema: PACKAGE_SCHEMA_VERSION,
-            min_release_schema: RELEASE_SCHEMA_MIN_VERSION,
-            max_release_schema: RELEASE_SCHEMA_VERSION,
-            min_agent_provider_schema: PROVIDER_PACKAGE_SCHEMA_VERSION,
-            max_agent_provider_schema: PROVIDER_PACKAGE_SCHEMA_VERSION,
-            min_authentication_provider_schema: AUTHENTICATION_PROVIDER_SCHEMA_MIN_VERSION,
-            max_authentication_provider_schema: AUTHENTICATION_PROVIDER_SCHEMA_VERSION,
-            min_code_intelligence_schema: CODE_INTELLIGENCE_SCHEMA_MIN_VERSION,
-            max_code_intelligence_schema: CODE_INTELLIGENCE_SCHEMA_VERSION,
-            min_host_bundle_schema: HOST_BUNDLE_SCHEMA_VERSION,
-            max_host_bundle_schema: HOST_BUNDLE_SCHEMA_VERSION,
-            min_host_schema: host_schema,
-            max_host_schema: host_schema,
-        }
-    }
-
-    /// Validate one advertised Machine capability envelope.
-    ///
-    /// # Errors
-    /// Returns when a version is malformed or a supported interval is empty.
-    pub fn validate(&self) -> Result<()> {
-        validate_version(&self.plugin_sdk_version, "Machine Plugin SDK version")?;
-        for (label, minimum, maximum) in [
-            (
-                "Plugin manifest schema",
-                self.min_manifest_schema,
-                self.max_manifest_schema,
-            ),
-            (
-                "Plugin package schema",
-                self.min_package_schema,
-                self.max_package_schema,
-            ),
-            (
-                "Plugin release schema",
-                self.min_release_schema,
-                self.max_release_schema,
-            ),
-            (
-                "Agent Provider payload schema",
-                self.min_agent_provider_schema,
-                self.max_agent_provider_schema,
-            ),
-            (
-                "Authentication Provider payload schema",
-                self.min_authentication_provider_schema,
-                self.max_authentication_provider_schema,
-            ),
-            (
-                "code-intelligence payload schema",
-                self.min_code_intelligence_schema,
-                self.max_code_intelligence_schema,
-            ),
-            (
-                "Plugin host-bundle schema",
-                self.min_host_bundle_schema,
-                self.max_host_bundle_schema,
-            ),
-            (
-                "Plugin host schema",
-                self.min_host_schema,
-                self.max_host_schema,
-            ),
-        ] {
-            ensure!(
-                minimum > 0 && minimum <= maximum,
-                "invalid {label} interval"
-            );
-        }
-        Ok(())
-    }
-
-    /// Return a typed incompatibility before package bytes cross the Machine
-    /// control channel.
-    #[must_use]
-    pub fn compatibility_problem(
-        &self,
-        requirements: &PluginCompatibilityRequirements,
-        plugin_id: &str,
-        plugin_version: &str,
-        supported_platforms: &[PlatformTarget],
-        target: &PlatformTarget,
-    ) -> Option<PluginCompatibilityProblem> {
-        if let Err(error) = self.validate() {
-            return Some(PluginCompatibilityProblem::new(
-                PluginCompatibilityCode::CapabilityInventoryInvalid,
-                format!("Cowboy Machine reported an invalid Plugin capability inventory: {error}"),
-            ));
-        }
-        if let Err(error) = requirements.validate() {
-            return Some(PluginCompatibilityProblem::new(
-                PluginCompatibilityCode::ReleaseContractInvalid,
-                format!("Plugin release has an invalid compatibility contract: {error}"),
-            ));
-        }
-        let update = |requirement: &str| {
-            format!(
-                "Plugin {plugin_id} {plugin_version} requires {requirement}. Update Cowboy Machine before installing or upgrading this Plugin."
-            )
-        };
-        if let Some(problem) = self.schema_problem(requirements, plugin_id, plugin_version) {
-            return Some(problem);
-        }
-        if let Some(required_sdk) = &requirements.plugin_sdk_version {
-            let required_sdk = Version::parse(required_sdk).ok()?;
-            let machine_sdk = Version::parse(&self.plugin_sdk_version).ok()?;
-            if required_sdk.major != machine_sdk.major || required_sdk > machine_sdk {
-                return Some(PluginCompatibilityProblem::new(
-                    PluginCompatibilityCode::PluginSdkUnsupported,
-                    update(&format!("Cowboy Plugin SDK {required_sdk}")),
-                ));
-            }
-        }
-        if !supported_platforms.contains(target) {
-            return Some(PluginCompatibilityProblem::new(
-                PluginCompatibilityCode::PlatformUnsupported,
-                format!(
-                    "Plugin {plugin_id} {plugin_version} is not published for this Cowboy Machine platform."
-                ),
-            ));
-        }
-        None
-    }
-
-    fn payload_range(&self, kind: PluginKind) -> (u16, u16, &'static str) {
-        match kind {
-            PluginKind::AgentProvider => (
-                self.min_agent_provider_schema,
-                self.max_agent_provider_schema,
-                "Agent Provider payload schema",
-            ),
-            PluginKind::AuthenticationProvider => (
-                self.min_authentication_provider_schema,
-                self.max_authentication_provider_schema,
-                "Authentication Provider payload schema",
-            ),
-            PluginKind::CodeIntelligence => (
-                self.min_code_intelligence_schema,
-                self.max_code_intelligence_schema,
-                "code-intelligence payload schema",
-            ),
-            // SDK version is already attested by challenge proof v3. Derive
-            // schema-one support from it without changing historical proofs.
-            PluginKind::WorkspaceExtension => (
-                1,
-                Version::parse(&self.plugin_sdk_version).map_or(0, |v| {
-                    if v >= Version::new(1, 10, 0) {
-                        2
-                    } else {
-                        u16::from(v >= Version::new(1, 9, 0))
-                    }
-                }),
-                "workspace extension schema (Plugin SDK 1.9/1.10)",
-            ),
-            PluginKind::TelemetryBackend => (
-                1,
-                Version::parse(&self.plugin_sdk_version).map_or(0, |version| {
-                    if version >= Version::new(1, 8, 0) {
-                        2
-                    } else {
-                        u16::from(version >= Version::new(1, 7, 0))
-                    }
-                }),
-                "telemetry payload schema (Plugin SDK 1.7/1.8)",
-            ),
-            PluginKind::McpServer => (
-                1,
-                u16::from(
-                    Version::parse(&self.plugin_sdk_version)
-                        .is_ok_and(|v| v >= Version::new(1, 13, 0)),
-                ),
-                "MCP server schema (Plugin SDK 1.13)",
-            ),
-            // Derived from the attested SDK version like the other data-only kinds.
-            PluginKind::MemoryBackend | PluginKind::CallProfile => (
-                1,
-                u16::from(
-                    Version::parse(&self.plugin_sdk_version).is_ok_and(|version| {
-                        let (major, minor, patch) = SESSION_EXTENSION_SDK;
-                        version >= Version::new(major, minor, patch)
-                    }),
-                ),
-                "session extension payload schema (Plugin SDK 1.12)",
-            ),
-            PluginKind::MachineBrowser => (
-                1,
-                u16::from(
-                    Version::parse(&self.plugin_sdk_version).is_ok_and(|version| {
-                        let (major, minor, patch) = MACHINE_BROWSER_SDK;
-                        version >= Version::new(major, minor, patch)
-                    }),
-                ),
-                "machine browser payload schema (Plugin SDK 1.14)",
-            ),
-        }
-    }
-
-    fn schema_problem(
-        &self,
-        requirements: &PluginCompatibilityRequirements,
-        plugin_id: &str,
-        plugin_version: &str,
-    ) -> Option<PluginCompatibilityProblem> {
-        let (min_payload, max_payload, payload_label) =
-            self.payload_range(requirements.plugin_kind);
-        for (value, minimum, maximum, code, label) in [
-            (
-                requirements.manifest_schema,
-                self.min_manifest_schema,
-                self.max_manifest_schema,
-                PluginCompatibilityCode::ManifestSchemaUnsupported,
-                "Plugin manifest schema",
-            ),
-            (
-                requirements.package_schema,
-                self.min_package_schema,
-                self.max_package_schema,
-                PluginCompatibilityCode::PackageSchemaUnsupported,
-                "Plugin package schema",
-            ),
-            (
-                requirements.release_schema,
-                self.min_release_schema,
-                self.max_release_schema,
-                PluginCompatibilityCode::ReleaseSchemaUnsupported,
-                "Plugin release schema",
-            ),
-            (
-                requirements.payload_schema,
-                min_payload,
-                max_payload,
-                PluginCompatibilityCode::PayloadSchemaUnsupported,
-                payload_label,
-            ),
-        ] {
-            if !(minimum..=maximum).contains(&value) {
-                return Some(plugin_requirement_problem(
-                    code,
-                    plugin_id,
-                    plugin_version,
-                    label,
-                    value,
-                ));
-            }
-        }
-        for (schema, minimum, maximum, code, label) in [
-            (
-                requirements.host_bundle_schema,
-                self.min_host_bundle_schema,
-                self.max_host_bundle_schema,
-                PluginCompatibilityCode::HostBundleSchemaUnsupported,
-                "Plugin host-bundle schema",
-            ),
-            (
-                requirements.host_schema,
-                self.min_host_schema,
-                self.max_host_schema,
-                PluginCompatibilityCode::HostSchemaUnsupported,
-                "Plugin host schema",
-            ),
-        ] {
-            if let Some(schema) = schema
-                && !(minimum..=maximum).contains(&schema)
-            {
-                return Some(plugin_requirement_problem(
-                    code,
-                    plugin_id,
-                    plugin_version,
-                    label,
-                    schema,
-                ));
-            }
-        }
-        None
-    }
-}
-
-fn plugin_requirement_problem(
-    code: PluginCompatibilityCode,
-    plugin_id: &str,
-    plugin_version: &str,
-    label: &str,
-    value: u16,
-) -> PluginCompatibilityProblem {
-    PluginCompatibilityProblem::new(
-        code,
-        format!(
-            "Plugin {plugin_id} {plugin_version} requires {label} {value}. Update Cowboy Machine before installing or upgrading this Plugin."
-        ),
-    )
-}
-
 impl PluginManifest {
     /// Validate the generic identity and exact component dependency graph.
     ///
@@ -955,7 +547,8 @@ impl PluginPackage {
             | PluginPayload::MemoryBackend(_)
             | PluginPayload::CallProfile(_)
             | PluginPayload::McpServer(_)
-            | PluginPayload::MachineBrowser(_) => None,
+            | PluginPayload::MachineBrowser(_)
+            | PluginPayload::ReviewExtension(_) => None,
         }
     }
 
@@ -978,7 +571,8 @@ impl PluginPackage {
             | PluginPayload::MemoryBackend(_)
             | PluginPayload::CallProfile(_)
             | PluginPayload::McpServer(_)
-            | PluginPayload::MachineBrowser(_) => None,
+            | PluginPayload::MachineBrowser(_)
+            | PluginPayload::ReviewExtension(_) => None,
         }
     }
 
@@ -996,6 +590,7 @@ impl PluginPackage {
                 | PluginPayload::CallProfile(_)
                 | PluginPayload::McpServer(_)
                 | PluginPayload::MachineBrowser(_)
+                | PluginPayload::ReviewExtension(_)
         ) {
             ensure!(
                 files.is_none(),
@@ -1035,8 +630,14 @@ impl PluginPackage {
             EXECUTION_RELEASE_SCHEMA_VERSION
         } else if self.manifest.kind == PluginKind::McpServer {
             MCP_SERVER_RELEASE_SCHEMA
-        } else if self.manifest.kind == PluginKind::WorkspaceExtension {
-            WORKSPACE_RELEASE_SCHEMA_VERSION
+        } else if let PluginPayload::WorkspaceExtension(contract) = &self.payload {
+            if contract.schema_version >= 3 {
+                REVIEW_EXTENSION_RELEASE_SCHEMA_VERSION
+            } else {
+                WORKSPACE_RELEASE_SCHEMA_VERSION
+            }
+        } else if self.manifest.kind == PluginKind::ReviewExtension {
+            REVIEW_EXTENSION_RELEASE_SCHEMA_VERSION
         } else if matches!(
             self.manifest.kind,
             PluginKind::MemoryBackend | PluginKind::CallProfile
@@ -1081,6 +682,9 @@ impl PluginPackage {
                 contract.supported_platforms.iter().cloned().collect()
             }
             PluginPayload::MachineBrowser(contract) => {
+                contract.supported_platforms.iter().cloned().collect()
+            }
+            PluginPayload::ReviewExtension(contract) => {
                 contract.supported_platforms.iter().cloned().collect()
             }
         }
@@ -1226,6 +830,13 @@ impl PluginRelease {
             PluginPayload::MachineBrowser(contract) => {
                 machine_browser::validate_release(contract, self)?;
             }
+            PluginPayload::ReviewExtension(contract) => {
+                session_extension::validate_data_only_release(
+                    &contract.supported_platforms,
+                    self,
+                    "review extension",
+                )?;
+            }
         }
         Ok(())
     }
@@ -1252,9 +863,10 @@ impl PluginRelease {
                 validate_digest(digest, "plugin host bundle digest")?;
             }
             WORKSPACE_RELEASE_SCHEMA_VERSION => ensure!(
-                matches!(package.payload, PluginPayload::WorkspaceExtension(_))
+                matches!(&package.payload, PluginPayload::WorkspaceExtension(contract)
+                    if matches!(contract.schema_version, 1 | 2))
                     && self.host_bundle_digest.is_none(),
-                "release schema 3 is reserved for data-only workspace extensions"
+                "release schema 3 is reserved for workspace extension schemas 1 and 2"
             ),
             MCP_SERVER_RELEASE_SCHEMA => ensure!(
                 matches!(package.payload, PluginPayload::McpServer(_))
@@ -1272,6 +884,11 @@ impl PluginRelease {
                 matches!(package.payload, PluginPayload::MachineBrowser(_))
                     && self.host_bundle_digest.is_none(),
                 "release schema 7 is reserved for Machine browsers"
+            ),
+            REVIEW_EXTENSION_RELEASE_SCHEMA_VERSION => ensure!(
+                package.minimum_release_schema() == REVIEW_EXTENSION_RELEASE_SCHEMA_VERSION
+                    && self.host_bundle_digest.is_none(),
+                "release schema 8 is reserved for data-only review extensions and workspace schema 3"
             ),
             EXECUTION_RELEASE_SCHEMA_VERSION => {
                 ensure!(

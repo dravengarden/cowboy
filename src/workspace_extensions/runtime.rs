@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use cowboy_plugin_sdk::{WorkspaceResourceFields, WorkspaceResourceView};
+use cowboy_plugin_sdk::{ReviewVarClass, WorkspaceResourceFields, WorkspaceResourceView};
 use serde_json::Value;
 
 use super::{Failure, Metadata, Remote, Resource, Response};
@@ -16,13 +16,7 @@ pub use review::read_review;
 const MAX_BODY: usize = 64 * 1024;
 
 fn segment(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 100
-        && value != "."
-        && value != ".."
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    ReviewVarClass::RepoSegment.matches(value)
 }
 
 pub(super) fn normalize_remote(name: &str, raw: &str) -> Option<Remote> {

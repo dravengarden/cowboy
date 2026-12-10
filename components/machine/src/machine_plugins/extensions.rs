@@ -333,7 +333,7 @@ mod tests {
         .unwrap();
         let bytes = package.canonical_bytes().unwrap();
         let mut desired = super::super::tests::telemetry_release(publisher, "1.0.0");
-        desired.release.release_schema = 3;
+        desired.release.release_schema = package.minimum_release_schema();
         desired.release.plugin_id = id.into();
         desired.release.plugin_version = version.into();
         desired.release.plugin_kind = PluginKind::WorkspaceExtension;

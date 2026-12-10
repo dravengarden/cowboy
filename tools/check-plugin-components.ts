@@ -1,4 +1,9 @@
 import { Command } from "./lib/command.ts";
+import pluginManifestSchema from "../components/plugin-contract/schema.json";
+import {
+  type PluginKind,
+  reviewPackageBinding,
+} from "../components/provider-ui/src/pluginKinds.ts";
 import {
   mergedComponentRegistrySource,
   readComponentRegistrySources,
@@ -37,15 +42,7 @@ interface PluginManifest {
   version: string;
   component_release: string;
   publisher: string;
-  kind:
-    | "agent_provider"
-    | "authentication_provider"
-    | "code_intelligence"
-    | "telemetry_backend"
-    | "workspace_extension"
-    | "memory_backend"
-    | "call_profile"
-    | "machine_browser";
+  kind: PluginKind;
   entrypoint: string;
   components: Array<{ id: string; version: string }>;
 }
@@ -194,6 +191,10 @@ export async function checkRepository(): Promise<void> {
     const manifest = await readJson<PluginManifest>(`plugins/${pluginId}/plugin.json`);
     assert(manifest.schema_version === 1, `${pluginId}: unsupported plugin schema`);
     assert(manifest.id === pluginId, `${pluginId}: directory identity mismatch`);
+    assert(
+      pluginManifestSchema.properties.kind.enum.includes(manifest.kind),
+      `${pluginId}: unsupported plugin kind`,
+    );
     assert(manifest.publisher.length > 0, `${pluginId}: publisher is empty`);
     validateIndependentPluginVersion(pluginId, manifest.version, active.plugins[pluginId]!);
     validatePluginComponentClosure(registry.releases, pluginId, manifest);
@@ -214,81 +215,7 @@ export async function checkRepository(): Promise<void> {
       assert(component.version === version, `${pluginId}: stale ${componentId}@${version}`);
     }
 
-    if (manifest.kind === "agent_provider") {
-      for (const componentId of [
-        "cowboy.provider-sdk",
-        "cowboy.provider-ui",
-        "cowboy.provider-runtime",
-      ]) {
-        assert(dependencies.has(componentId), `${pluginId}: missing ${componentId}`);
-      }
-      const provider = await readJson<{ id: string; version: string }>(
-        `plugins/${pluginId}/${manifest.entrypoint}`,
-      );
-      assert(provider.id === pluginId, `${pluginId}: Provider payload identity mismatch`);
-      assert(
-        provider.version === manifest.version,
-        `${pluginId}: Provider payload version mismatch`,
-      );
-    } else if (manifest.kind === "code_intelligence") {
-      assert(dependencies.has("cowboy.code-intelligence"), `${pluginId}: missing code contract`);
-      const contract = await readJson<CodeContractIdentity>(
-        `plugins/${pluginId}/${manifest.entrypoint}`,
-      );
-      assert(contract.id === pluginId, `${pluginId}: contract identity mismatch`);
-      assert(contract.version === manifest.version, `${pluginId}: contract version mismatch`);
-      // A Rust adapter is an optional private implementation, not a named
-      // Plugin identity or the only language an external engine can use.
-      const cargoPath = `plugins/${pluginId}/adapter/Cargo.toml`;
-      const cargo = await readFile(cargoPath, "utf8").catch((error) => {
-        if ((error as { code?: string }).code === "ENOENT") return undefined;
-        throw error;
-      });
-      if (cargo !== undefined) {
-        const packageBlock = cargo.split("[dependencies]", 1)[0] ?? cargo;
-        assert(
-          packageBlock.includes(`version = "${manifest.version}"`),
-          `${pluginId}: adapter package version mismatch`,
-        );
-        validateCodeAdapterRuntime(contract, manifest.version);
-      }
-    } else if (manifest.kind === "machine_browser") {
-      const contract = await readJson<MachineBrowserContractIdentity>(
-        `plugins/${pluginId}/${manifest.entrypoint}`,
-      );
-      assert(contract.id === pluginId, `${pluginId}: machine browser contract identity mismatch`);
-      assert(
-        contract.version === manifest.version,
-        `${pluginId}: machine browser contract version mismatch`,
-      );
-      // The launcher is the Plugin's own static binary; its crate version is
-      // the contract version so a published runtime cannot be relabelled.
-      const cargoPath = `plugins/${pluginId}/launcher/Cargo.toml`;
-      const cargo = await readFile(cargoPath, "utf8").catch((error) => {
-        if ((error as { code?: string }).code === "ENOENT") return undefined;
-        throw error;
-      });
-      if (cargo !== undefined) {
-        const packageBlock = cargo.split("[dependencies]", 1)[0] ?? cargo;
-        assert(
-          packageBlock.includes(`version = "${manifest.version}"`),
-          `${pluginId}: launcher package version mismatch`,
-        );
-      }
-      validateMachineBrowserContract(contract);
-    } else {
-      const contract = await readJson<{ id: string; version: string }>(
-        `plugins/${pluginId}/${manifest.entrypoint}`,
-      );
-      assert(
-        contract.id === pluginId,
-        `${pluginId}: Authentication Provider payload identity mismatch`,
-      );
-      assert(
-        contract.version === manifest.version,
-        `${pluginId}: Authentication Provider payload version mismatch`,
-      );
-    }
+    await validatePluginPayload(pluginId, manifest, dependencies);
   }
 
   const closure = await repositoryClosure(active.components, pluginEntries);
@@ -311,6 +238,99 @@ export async function checkRepository(): Promise<void> {
   console.log(
     `plugin/component graph valid: ${active.components.length} components, ${pluginEntries.length} plugins, release ${active.version}`,
   );
+}
+
+async function validatePluginPayload(
+  pluginId: string,
+  manifest: PluginManifest,
+  dependencies: Map<string, string>,
+): Promise<void> {
+  if (manifest.kind === "agent_provider") {
+    for (const componentId of [
+      "cowboy.provider-sdk",
+      "cowboy.provider-ui",
+      "cowboy.provider-runtime",
+    ]) {
+      assert(dependencies.has(componentId), `${pluginId}: missing ${componentId}`);
+    }
+    const provider = await readJson<{ id: string; version: string }>(
+      `plugins/${pluginId}/${manifest.entrypoint}`,
+    );
+    assert(provider.id === pluginId, `${pluginId}: Provider payload identity mismatch`);
+    assert(provider.version === manifest.version, `${pluginId}: Provider payload version mismatch`);
+  } else if (manifest.kind === "code_intelligence") {
+    assert(dependencies.has("cowboy.code-intelligence"), `${pluginId}: missing code contract`);
+    const contract = await readJson<CodeContractIdentity>(
+      `plugins/${pluginId}/${manifest.entrypoint}`,
+    );
+    assert(contract.id === pluginId, `${pluginId}: contract identity mismatch`);
+    assert(contract.version === manifest.version, `${pluginId}: contract version mismatch`);
+    // A Rust adapter is an optional private implementation, not a named
+    // Plugin identity or the only language an external engine can use.
+    const cargoPath = `plugins/${pluginId}/adapter/Cargo.toml`;
+    const cargo = await readFile(cargoPath, "utf8").catch((error) => {
+      if ((error as { code?: string }).code === "ENOENT") return undefined;
+      throw error;
+    });
+    if (cargo !== undefined) {
+      const packageBlock = cargo.split("[dependencies]", 1)[0] ?? cargo;
+      assert(
+        packageBlock.includes(`version = "${manifest.version}"`),
+        `${pluginId}: adapter package version mismatch`,
+      );
+      validateCodeAdapterRuntime(contract, manifest.version);
+    }
+  } else if (manifest.kind === "machine_browser") {
+    const contract = await readJson<MachineBrowserContractIdentity>(
+      `plugins/${pluginId}/${manifest.entrypoint}`,
+    );
+    assert(contract.id === pluginId, `${pluginId}: machine browser contract identity mismatch`);
+    assert(
+      contract.version === manifest.version,
+      `${pluginId}: machine browser contract version mismatch`,
+    );
+    // The launcher is the Plugin's own static binary; its crate version is
+    // the contract version so a published runtime cannot be relabelled.
+    const cargoPath = `plugins/${pluginId}/launcher/Cargo.toml`;
+    const cargo = await readFile(cargoPath, "utf8").catch((error) => {
+      if ((error as { code?: string }).code === "ENOENT") return undefined;
+      throw error;
+    });
+    if (cargo !== undefined) {
+      const packageBlock = cargo.split("[dependencies]", 1)[0] ?? cargo;
+      assert(
+        packageBlock.includes(`version = "${manifest.version}"`),
+        `${pluginId}: launcher package version mismatch`,
+      );
+    }
+    validateMachineBrowserContract(contract);
+  } else if (manifest.kind === "workspace_extension" || manifest.kind === "review_extension") {
+    const contract = await readJson<unknown>(`plugins/${pluginId}/${manifest.entrypoint}`);
+    reviewPackageBinding(
+      {
+        package_schema: 1,
+        manifest,
+        payload: { kind: manifest.kind, contract },
+      },
+      compareVersion,
+    );
+    assert(
+      !exists(`plugins/${pluginId}/host.json`),
+      `${pluginId}: data-only review Plugin cannot ship a host bundle`,
+    );
+  } else {
+    const contract = await readJson<{ id: string; version: string }>(
+      `plugins/${pluginId}/${manifest.entrypoint}`,
+    );
+    assert(
+      contract.id === pluginId,
+      `${pluginId}: Authentication Provider payload identity mismatch`,
+    );
+    assert(
+      contract.version === manifest.version,
+      `${pluginId}: Authentication Provider payload version mismatch`,
+    );
+  }
 }
 
 if (import.meta.main) await checkRepository();

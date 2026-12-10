@@ -597,6 +597,48 @@ impl PluginCatalog {
         Ok(contract.clone())
     }
 
+    /// Resolve the signed WorkspaceExtension contract for an exact Machine
+    /// installation generation. There is no latest or source-manifest fallback.
+    pub fn resolve_workspace_extension(
+        &self,
+        plugin_id: &str,
+        generation_digest: &str,
+    ) -> Result<cowboy_plugin_sdk::WorkspaceExtensionContract> {
+        let snapshot = self.state.read();
+        let (_, artifact) = snapshot
+            .external
+            .iter()
+            .find(|((id, _, digest), _)| id == plugin_id && digest == generation_digest)
+            .context("workspace extension release is not in the Catalog")?;
+        let cowboy_plugin_sdk::PluginPayload::WorkspaceExtension(contract) =
+            &artifact.package.payload
+        else {
+            anyhow::bail!("selected Plugin is not a Workspace Extension");
+        };
+        Ok(contract.clone())
+    }
+
+    /// Resolve an exact signed ReviewExtension contract, never an embedded
+    /// manifest or another generation. Callers still attest its installation
+    /// and evaluate the closed driver in the current session's context.
+    pub fn resolve_review_extension(
+        &self,
+        plugin_id: &str,
+        generation_digest: &str,
+    ) -> Result<cowboy_plugin_sdk::ReviewExtensionContract> {
+        let snapshot = self.state.read();
+        let (_, artifact) = snapshot
+            .external
+            .iter()
+            .find(|((id, _, digest), _)| id == plugin_id && digest == generation_digest)
+            .context("review extension release is not in the Catalog")?;
+        let cowboy_plugin_sdk::PluginPayload::ReviewExtension(contract) = &artifact.package.payload
+        else {
+            anyhow::bail!("selected Plugin is not a Review Extension");
+        };
+        Ok(contract.clone())
+    }
+
     pub fn published_artifact_path(&self, digest: &str, name: &str) -> Option<PathBuf> {
         let digest = digest.strip_prefix("sha256:").unwrap_or(digest);
         if digest.len() != 64
@@ -819,6 +861,10 @@ pub fn requires_newer_provider_sdk(bytes: &[u8]) -> Result<bool> {
 }
 
 pub fn read_supported_release(path: &Path) -> Result<Option<PluginRelease>> {
+    read_release_at_most(path, cowboy_plugin_sdk::RELEASE_SCHEMA_VERSION)
+}
+
+fn read_release_at_most(path: &Path, max_schema: u16) -> Result<Option<PluginRelease>> {
     use std::io::Read as _;
     use std::os::unix::fs::OpenOptionsExt as _;
 
@@ -852,7 +898,7 @@ pub fn read_supported_release(path: &Path) -> Result<Option<PluginRelease>> {
     let header: Header =
         serde_json::from_slice(&bytes).context("decoding Plugin release header")?;
     ensure!(header.release_schema > 0, "invalid Plugin release schema");
-    if header.release_schema > u32::from(cowboy_plugin_sdk::RELEASE_SCHEMA_VERSION) {
+    if header.release_schema > u32::from(max_schema) {
         tracing::warn!(
             schema = header.release_schema,
             "unsupported Plugin release skipped by Catalog reader"
@@ -1057,5 +1103,170 @@ mod publisher_key_tests {
                 "{publisher:?}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod review_extension_tests {
+    use super::*;
+    use cowboy_plugin_sdk::{PluginPayload, PluginRuntimeArtifacts};
+
+    fn write_review_release(
+        directory: &Path,
+        publisher: &crate::machine_auth::MachineIdentity,
+        manifest: &str,
+        payload: PluginPayload,
+    ) -> PluginRelease {
+        let supported_platforms = match &payload {
+            PluginPayload::WorkspaceExtension(contract) => contract.supported_platforms.clone(),
+            PluginPayload::ReviewExtension(contract) => contract.supported_platforms.clone(),
+            _ => unreachable!("review extension fixture"),
+        };
+        let manifest: PluginManifest = serde_json::from_str(manifest).unwrap();
+        let package = PluginPackage::new(
+            manifest.clone(),
+            manifest.component_release.clone(),
+            payload,
+        )
+        .unwrap();
+        let bytes = package.canonical_bytes().unwrap();
+        let mut release = PluginRelease {
+            release_schema: package.minimum_release_schema(),
+            plugin_id: manifest.id.clone(),
+            plugin_version: manifest.version,
+            plugin_kind: manifest.kind,
+            package_digest: PluginPackage::artifact_digest(&bytes),
+            artifact_digest: String::new(),
+            artifact_url: format!("https://plugins.example.test/{}.cowboy-plugin", manifest.id),
+            publisher: manifest.publisher,
+            contract_fingerprint: package.contract_fingerprint,
+            component_release: package.component_release,
+            host_bundle_digest: None,
+            signature: String::new(),
+            runtime_artifacts: supported_platforms
+                .iter()
+                .map(|target| PluginRuntimeArtifacts {
+                    os: target.os.clone(),
+                    architecture: target.architecture.clone(),
+                    components: vec![],
+                })
+                .collect(),
+            supported_platforms,
+        };
+        release.artifact_digest = release.computed_artifact_digest().unwrap();
+        release.signature = publisher
+            .sign_namespaced(PLUGIN_RELEASE_SIGNATURE_NAMESPACE, &release.proof())
+            .unwrap();
+        fs::write(
+            directory.join(format!("{}.cowboy-plugin", manifest.id)),
+            bytes,
+        )
+        .unwrap();
+        let marker = directory.join(format!("{}.release.json", manifest.id));
+        fs::write(&marker, serde_json::to_vec(&release).unwrap()).unwrap();
+        assert!(read_release_at_most(&marker, 7).unwrap().is_none());
+        assert_eq!(
+            read_supported_release(&marker).unwrap(),
+            Some(release.clone())
+        );
+        release
+    }
+
+    #[test]
+    fn exact_review_contract_readers_use_verified_schema_eight_releases() {
+        let root = tempfile::tempdir().unwrap();
+        let publisher =
+            crate::machine_auth::MachineIdentity::load_or_create(&root.path().join("publisher"))
+                .unwrap();
+        let catalog_root = root.path().join("catalog");
+        let trust = catalog_root.join("trusted-publishers");
+        fs::create_dir_all(&trust).unwrap();
+        fs::write(trust.join("cowboy-first-party.pub"), publisher.public_key()).unwrap();
+        let workspace: cowboy_plugin_sdk::WorkspaceExtensionContract =
+            serde_json::from_str(include_str!("../plugins/github/contract.json")).unwrap();
+        let review: cowboy_plugin_sdk::ReviewExtensionContract =
+            serde_json::from_str(include_str!("../plugins/vasco/contract.json")).unwrap();
+        let github = write_review_release(
+            &catalog_root,
+            &publisher,
+            include_str!("../plugins/github/plugin.json"),
+            PluginPayload::WorkspaceExtension(workspace.clone()),
+        );
+        let vasco = write_review_release(
+            &catalog_root,
+            &publisher,
+            include_str!("../plugins/vasco/plugin.json"),
+            PluginPayload::ReviewExtension(review.clone()),
+        );
+        let mut external = BTreeMap::new();
+        load_catalog_root(&catalog_root, &mut external, false).unwrap();
+        // Exercise exact lookup against a genuinely signature-verified
+        // external snapshot, independently of the source-only manifest list.
+        let catalog = PluginCatalog {
+            embedded: BTreeMap::new(),
+            state: RwLock::new(Arc::new(CatalogSnapshot {
+                external,
+                runtime: None,
+            })),
+            refresh_lock: tokio::sync::Mutex::new(()),
+            roots: vec![catalog_root],
+            plugin_dir: crate::plugin_dir::PluginDir::inspect(root.path()),
+            host_policy: HostActivationPolicy::default(),
+            disabled: BTreeSet::new(),
+        };
+        assert_eq!(
+            catalog
+                .resolve_workspace_extension("github", &github.artifact_digest)
+                .unwrap(),
+            workspace
+        );
+        assert_eq!(
+            catalog
+                .resolve_review_extension("vasco", &vasco.artifact_digest)
+                .unwrap(),
+            review
+        );
+        assert!(
+            catalog
+                .resolve_review_extension("github", &github.artifact_digest)
+                .is_err()
+        );
+        assert!(
+            catalog
+                .resolve_workspace_extension("vasco", &vasco.artifact_digest)
+                .is_err()
+        );
+        assert!(
+            catalog
+                .resolve_review_extension("vasco", &github.artifact_digest)
+                .is_err()
+        );
+        assert!(
+            catalog
+                .resolve_workspace_extension("github", &vasco.artifact_digest)
+                .is_err()
+        );
+        *catalog.state.write() = Arc::new(CatalogSnapshot {
+            external: BTreeMap::new(),
+            runtime: None,
+        });
+        assert!(
+            catalog
+                .resolve_review_extension("vasco", &vasco.artifact_digest)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn release_schema_eight_is_opaque_to_a_schema_seven_reader() {
+        let root = tempfile::tempdir().unwrap();
+        let marker = root.path().join("review.release.json");
+        fs::write(
+            &marker,
+            br#"{"release_schema":8,"plugin_kind":"review_extension","future_field":true}"#,
+        )
+        .unwrap();
+        assert!(read_release_at_most(&marker, 7).unwrap().is_none());
+        assert!(read_supported_release(&marker).is_err());
     }
 }

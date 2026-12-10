@@ -12,7 +12,8 @@ use crate::{
     AuthenticationProtocol, AuthenticationProviderContract, CODE_INTELLIGENCE_SCHEMA_MIN_VERSION,
     CODE_INTELLIGENCE_SCHEMA_VERSION, MACHINE_BROWSER_SDK, MachineBrowserContract,
     OpenIdConnectContract, PluginKind, PluginManifest, PluginPayload, TelemetryBackendContract,
-    code_intelligence, machine_browser, mcp_server, session_extension, workspace_extension,
+    code_intelligence, machine_browser, mcp_server, review_extension, session_extension,
+    workspace_extension,
 };
 
 fn validate_telemetry_payload(
@@ -71,6 +72,9 @@ pub(crate) fn validate_payload(manifest: &PluginManifest, payload: &PluginPayloa
         }
         (PluginKind::WorkspaceExtension, PluginPayload::WorkspaceExtension(contract)) => {
             workspace_extension::validate_manifest(manifest, contract)?;
+        }
+        (PluginKind::ReviewExtension, PluginPayload::ReviewExtension(contract)) => {
+            review_extension::validate_manifest(manifest, contract)?;
         }
         (PluginKind::TelemetryBackend, PluginPayload::TelemetryBackend(contract)) => {
             validate_telemetry_payload(manifest, contract)?;
