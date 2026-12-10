@@ -1,11 +1,11 @@
 //! Phase-one bounded-tail admission. Metadata shells retain all existing
 //! identity and queue-repair semantics; only their transcript is deferred.
 use super::{
-    Hub, RestoredSession, Session, context_rollover, hub_dispatch_origin, restored_owner_turn,
-    session_attention, startup_failure,
+    Hub, QueuedMessage, RestoredSession, Session, context_rollover, hub_dispatch_origin,
+    restored_owner_turn, session_attention,
 };
 use anyhow::Context as _;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -17,30 +17,84 @@ pub(super) struct Metrics {
     elapsed_ms: AtomicU64,
 }
 
+/// Small durable list inputs needed before a cold transcript is opened.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ColdRestoreProjection {
+    pub context_has_user_message: bool,
+    pub startup_history_only: bool,
+    pub awaiting_provider_recovery: bool,
+}
+
 pub(super) struct ColdTail {
     flight: Arc<tokio::sync::Mutex<()>>,
+    awaiting_provider_recovery: bool,
     pub(super) deferred_dispatches: Vec<crate::prompt_origin::PromptDispatchRecord>,
 }
 
 impl ColdTail {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(projection: &ColdRestoreProjection) -> Self {
         Self {
             flight: Arc::new(tokio::sync::Mutex::new(())),
+            awaiting_provider_recovery: projection.awaiting_provider_recovery,
             deferred_dispatches: Vec::new(),
         }
     }
 }
 
 impl Hub {
+    /// Preserve global queue/draft ID repair order even for cold shells.
+    pub(super) fn repair_restored_pending(
+        &self,
+        queue: &mut Vec<QueuedMessage>,
+        drafts: &mut Vec<QueuedMessage>,
+        seen: &mut HashSet<String>,
+    ) -> (bool, bool) {
+        use crate::agent_model::LEGACY_AUTO_CONTINUE_PREFIX;
+        let mut healed = false;
+        let queue_len = queue.len();
+        let drafts_len = drafts.len();
+        queue.retain(|message| {
+            !message
+                .cmid
+                .as_deref()
+                .is_some_and(|cmid| cmid.starts_with(LEGACY_AUTO_CONTINUE_PREFIX))
+        });
+        drafts.retain(|message| {
+            !message
+                .cmid
+                .as_deref()
+                .is_some_and(|cmid| cmid.starts_with(LEGACY_AUTO_CONTINUE_PREFIX))
+        });
+        let removed_legacy_continuation = queue.len() != queue_len || drafts.len() != drafts_len;
+        for m in queue.iter_mut().chain(drafts.iter_mut()) {
+            if !seen.insert(m.id.clone()) {
+                m.id = self.repaired_qid(&m.id);
+                seen.insert(m.id.clone());
+                healed = true;
+            }
+        }
+        (healed, removed_legacy_continuation)
+    }
+
     /// Restore shells alongside already-loaded live sessions. The coordinator
     /// must establish all live pins and admit every full-state ingress through
     /// ensure_resident before calling this startup path.
     pub fn restore_reconciling_runtime_with_cold_tails(
         &self,
         sessions: Vec<RestoredSession>,
-        cold_ids: &HashSet<String>,
+        cold_projections: &HashMap<String, ColdRestoreProjection>,
     ) {
-        self.restore_impl(sessions, &[], true, cold_ids);
+        self.restore_impl(sessions, &[], true, cold_projections);
+    }
+
+    /// A restored Trash row can resume Provider-auth recovery once visible.
+    pub fn cold_awaits_provider_recovery(&self, id: &str) -> bool {
+        self.inner
+            .sessions
+            .lock()
+            .get(id)
+            .and_then(|session| session.cold_tail.as_ref())
+            .is_some_and(|tail| tail.awaiting_provider_recovery)
     }
 
     /// Materialize a cold transcript once. A cancelled waiter or failed read
@@ -167,13 +221,6 @@ impl Hub {
             mut events,
             mut reached_start,
         } = tail;
-        session.startup_history_only = self.restored_startup_history(
-            &session.meta,
-            &events,
-            session.event_count,
-            reached_start,
-            session.next_seq,
-        ) && !startup_failure::turn_status(session.meta.status);
         session.history_boundary =
             context_rollover::HistoryBoundary::from_log(&events, reached_start);
         session.log_bytes = session_attention::prepare_restored_log(
@@ -230,7 +277,17 @@ mod tests {
         cold.event_count = 1;
         cold.next_seq = 1;
         cold.reached_start = false;
-        hub.restore_reconciling_runtime_with_cold_tails(vec![cold], &HashSet::from([id.into()]));
+        hub.restore_reconciling_runtime_with_cold_tails(
+            vec![cold],
+            &HashMap::from([(
+                id.into(),
+                ColdRestoreProjection {
+                    context_has_user_message: true,
+                    startup_history_only: false,
+                    awaiting_provider_recovery: false,
+                },
+            )]),
+        );
         assert_eq!(hub.session_info(id).unwrap().event_count, 1);
         assert!(hub.snapshot(id).is_none());
 
@@ -278,7 +335,10 @@ mod tests {
         cold.event_count = 0;
         cold.next_seq = 0;
         cold.reached_start = true;
-        hub.restore_reconciling_runtime_with_cold_tails(vec![cold], &HashSet::from([id.into()]));
+        hub.restore_reconciling_runtime_with_cold_tails(
+            vec![cold],
+            &HashMap::from([(id.into(), ColdRestoreProjection::default())]),
+        );
         hub
     }
 
@@ -349,7 +409,7 @@ mod tests {
         let hub = Hub::new();
         hub.restore_reconciling_runtime_with_cold_tails(
             vec![live, cold],
-            &HashSet::from(["cold".into()]),
+            &HashMap::from([("cold".into(), ColdRestoreProjection::default())]),
         );
         let (_, live) = hub.queue_and_drafts("live", |_| true).unwrap();
         let (_, cold) = hub.queue_and_drafts("cold", |_| true).unwrap();

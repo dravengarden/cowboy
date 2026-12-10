@@ -42,9 +42,9 @@ pub async fn restore_hub_from_store(store: &Store, hub: &Hub) -> anyhow::Result<
             .context("loading retained session identities")?,
     );
     lap!("settings");
-    let (mut restored, cold_ids) = residency::load_restored_sessions(store, hub).await?;
+    let (mut restored, cold_projections) = residency::load_restored_sessions(store, hub).await?;
     lap!("index_and_live_tails");
-    let cold_count = cold_ids.len();
+    let cold_count = cold_projections.len();
     managed_calls::prune_settled_restored_notices(store, &mut restored).await;
     withdraw_restored_peer_reminders(store, &mut restored).await;
     lap!("queue_repair");
@@ -75,7 +75,7 @@ pub async fn restore_hub_from_store(store: &Store, hub: &Hub) -> anyhow::Result<
     // one bounded reconnect window to prove ownership; only then may a
     // missing worker become Interrupted.
     hub.set_residency_store(store.clone());
-    hub.restore_reconciling_runtime_with_cold_tails(restored, &cold_ids);
+    hub.restore_reconciling_runtime_with_cold_tails(restored, &cold_projections);
     lap!("hub_restore");
     let dispatches = store
         .recent_prompt_dispatches(crate::store::prompt_dispatches::STARTUP_HYDRATE_PER_SESSION)

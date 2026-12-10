@@ -2,9 +2,8 @@
 
 Status: target architecture and staged migration. Phase 1 introduces metadata
 shells and single-flight tail admission; full residency separation and eviction
-remain later phases. Legacy crash and missing-native-id cases whose list
-projections still need tail evidence are conservatively pinned until their
-projections have a durable metadata source.
+remain later phases. Compact event indexes supply context evidence, startup
+failure proof and Provider-auth recovery eligibility without cold payload reads.
 
 ## Motivation and budget
 
@@ -138,8 +137,10 @@ closes. Measure bytes, not just row count.
    the eager compatibility API, an explicit unloaded/loaded state and an async
    single-flight admission boundary. Migrate every history-dependent ingress
    before switching startup to read only live tails. Preserve exact list fields
-   including startup failure and provider-update projections that currently
-   inspect tails: backfill them or conservatively pin unresolved rows. Keep
+   including startup failure and provider-update projections that previously
+   inspected tails: indexed durable context/turn evidence now supplies these
+   inputs without decoding cold logs. Actual unresolved Provider-auth recovery
+   remains pinned until reconciled. Keep
    global pending repair eager. Compare snapshots and dispatch against eager
    baseline; retain eager reader as release rollback. No eviction in this phase.
    Do not ship a partial lazy cutover that silently treats missing history as

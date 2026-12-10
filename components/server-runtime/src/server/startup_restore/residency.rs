@@ -1,7 +1,7 @@
 use super::{Hub, RestoredSession, Store};
-use crate::core::settings_keys as keys;
+use crate::core::{ColdRestoreProjection, settings_keys as keys};
 use anyhow::Context as _;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 const RECOVERY_SETTING_PREFIXES: &[&str] = &[
     keys::SESSION_RESOURCE_WAIT_PREFIX,
@@ -81,7 +81,7 @@ fn add_setting_pins(hub: &Hub, pins: &mut HashSet<String>) {
 pub(super) async fn load_restored_sessions(
     store: &Store,
     hub: &Hub,
-) -> anyhow::Result<(Vec<RestoredSession>, HashSet<String>)> {
+) -> anyhow::Result<(Vec<RestoredSession>, HashMap<String, ColdRestoreProjection>)> {
     let mut pins = store
         .load_restore_recovery_pins()
         .await
@@ -91,19 +91,33 @@ pub(super) async fn load_restored_sessions(
         .load_startup_sessions(&pins)
         .await
         .context("loading persisted session index and live tails")?;
-    let mut cold = HashSet::new();
+    let mut cold = HashMap::new();
     let restored = loaded
         .into_iter()
         .map(|row| {
             let ls = row.index;
+            if row.tail.is_none() {
+                let checkpoint = hub
+                    .setting(&format!(
+                        "{}{}",
+                        keys::SESSION_STARTUP_HISTORY_PREFIX,
+                        ls.meta.id
+                    ))
+                    .and_then(|value| value.as_u64());
+                cold.insert(
+                    ls.meta.id.clone(),
+                    ColdRestoreProjection {
+                        context_has_user_message: ls.context_has_user_message(),
+                        startup_history_only: ls.startup_history_only(checkpoint),
+                        awaiting_provider_recovery: ls.awaiting_provider_recovery,
+                    },
+                );
+            }
             let mut meta = ls.meta;
             hub.hydrate_session_sidebar_meta(&mut meta);
             let (log, reached_start) = match row.tail {
                 Some(tail) => (tail.events, tail.reached_start),
-                None => {
-                    cold.insert(meta.id.clone());
-                    (Vec::new(), ls.event_count == 0)
-                }
+                None => (Vec::new(), ls.event_count == 0),
             };
             RestoredSession {
                 meta,

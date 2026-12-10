@@ -37,6 +37,9 @@ struct SqliteSessionRow {
     owner_user_id: Option<String>,
     owner_username: Option<String>,
     last_event_at_ms: Option<i64>,
+    context_marker: Option<String>,
+    turn_control_evidence: bool,
+    awaiting_provider_recovery: bool,
 }
 
 impl SqliteSessionRow {
@@ -130,8 +133,7 @@ fn activity_predicate() -> String {
 // The secondary index carries the full primary key (session_id, seq) in
 // SQLite. Force the covering scan: without INDEXED BY the planner prefers
 // the much larger table because its rows are already grouped by session.
-const RESTORE_EVENT_COUNTS: &str =
-    "SELECT session_id, count(*) FROM events INDEXED BY events_seq_idx GROUP BY session_id";
+const RESTORE_EVENT_COUNTS: &str = "SELECT session_id, count(*), min(seq), max(seq) FROM events INDEXED BY events_seq_idx GROUP BY session_id";
 
 impl SqliteStorage {
     pub(in crate::store) async fn load_restore_index(&self) -> Result<Vec<RestoreIndexRow>> {
@@ -145,7 +147,19 @@ impl SqliteStorage {
              (SELECT username FROM users WHERE users.id = sessions.owner_user_id) AS owner_username, \
              (SELECT ts_ms FROM events INDEXED BY events_session_activity_idx \
               WHERE session_id = sessions.id AND {activity_predicate} \
-              ORDER BY seq DESC LIMIT 1) AS last_event_at_ms \
+              ORDER BY seq DESC LIMIT 1) AS last_event_at_ms, \
+             (SELECT json_extract(payload, '$.update.sessionUpdate') FROM events INDEXED BY events_session_context_marker_idx \
+              WHERE session_id = sessions.id AND json_extract(payload, '$.kind') = 'update' \
+                 AND json_extract(payload, '$.update.sessionUpdate') IN ('user_message_chunk','cowboy_fork_origin','context_cleared','context_rolled_over') \
+              ORDER BY seq DESC LIMIT 1) AS context_marker, \
+             EXISTS(SELECT 1 FROM events INDEXED BY events_session_turn_control_idx WHERE session_id = sessions.id AND ( \
+               json_extract(payload, '$.kind') IS NULL \
+               OR (json_extract(payload, '$.kind') = 'lifecycle' AND NOT COALESCE(json_extract(payload, '$.status') IN ('starting','running','exited','crashed'), FALSE)) \
+               OR (json_extract(payload, '$.kind') = 'update' AND json_extract(payload, '$.update.sessionUpdate') IS NULL))) AS turn_control_evidence, \
+             COALESCE((SELECT COALESCE(instr(json_extract(payload, '$.detail'), 'Provider authentication required - ') > 0, FALSE) \
+              FROM events INDEXED BY events_session_auth_recovery_idx WHERE session_id = sessions.id AND (json_extract(payload, '$.kind') = 'turn_end' \
+                OR (json_extract(payload, '$.kind') = 'lifecycle' AND json_extract(payload, '$.status') = 'crashed' AND json_extract(payload, '$.detail') IS NOT NULL)) \
+              ORDER BY seq DESC LIMIT 1), FALSE) AS awaiting_provider_recovery \
              FROM sessions WHERE deleted_at_ms IS NULL \
              ORDER BY position IS NULL, position ASC, created_at_ms ASC",
             activity_predicate = activity_predicate(),
@@ -157,22 +171,38 @@ impl SqliteStorage {
         // Startup is quiescent: collect exact counts once, then fetch the
         // independent bounded tails with limited concurrency. Ordered buffering
         // preserves the sidebar ordering and duplicate-queue-ID repair order.
-        let counts: HashMap<String, i64> = sql::query_as(RESTORE_EVENT_COUNTS)
+        let counts: Vec<(String, i64, i64, i64)> = sql::query_as(RESTORE_EVENT_COUNTS)
             .fetch_all(&self.pool)
             .await
-            .context("SELECT SQLite restore event counts")?
+            .context("SELECT SQLite restore event counts")?;
+        let counts: HashMap<_, _> = counts
             .into_iter()
+            .map(|(id, count, first, last)| (id, (count, first, last)))
             .collect();
         Ok(session_rows
             .into_iter()
             .filter_map(|row| {
-                let count = counts.get(&row.id).copied().unwrap_or(0);
-                Self::restore_index_row(row, u64::try_from(count).unwrap_or(0))
+                let (count, first, last) =
+                    counts
+                        .get(&row.id)
+                        .map_or((0, None, None), |(count, first, last)| {
+                            (
+                                u64::try_from(*count).unwrap_or(0),
+                                u64::try_from(*first).ok(),
+                                u64::try_from(*last).ok(),
+                            )
+                        });
+                Self::restore_index_row(row, count, first, last)
             })
             .collect())
     }
 
-    fn restore_index_row(row: SqliteSessionRow, event_count: u64) -> Option<RestoreIndexRow> {
+    fn restore_index_row(
+        row: SqliteSessionRow,
+        event_count: u64,
+        first_event_seq: Option<u64>,
+        last_event_seq: Option<u64>,
+    ) -> Option<RestoreIndexRow> {
         let id = row.id.clone();
         let Ok(account_id) = row.provider_account_id.clone().try_into() else {
             tracing::warn!(session_id = %id, "Skipping session with invalid Provider account identity");
@@ -191,6 +221,11 @@ impl SqliteStorage {
         let mobile_review_state = row.mobile_review_state.clone();
         let folder_id = row.folder_id.clone();
         Some(RestoreIndexRow {
+            context_marker: row.context_marker.clone(),
+            turn_control_evidence: row.turn_control_evidence,
+            awaiting_provider_recovery: row.awaiting_provider_recovery,
+            first_event_seq,
+            last_event_seq,
             meta: row.into_meta(account_id),
             event_count,
             next_seq,

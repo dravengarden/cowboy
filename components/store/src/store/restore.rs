@@ -18,6 +18,12 @@ pub struct RestoreIndexRow {
     pub mobile_review_state: serde_json::Value,
     pub folder_id: Option<String>,
     pub last_event_at_ms: Option<i64>,
+    /// Latest native-context boundary/evidence, read from a compact event index.
+    pub context_marker: Option<String>,
+    pub turn_control_evidence: bool,
+    pub awaiting_provider_recovery: bool,
+    pub first_event_seq: Option<u64>,
+    pub last_event_seq: Option<u64>,
 }
 
 /// A loaded bounded canonical transcript. An empty vector here really means
@@ -44,14 +50,52 @@ impl RestoreIndexRow {
             )
             || !self.queue.is_empty()
             || self.drafts.iter().any(|row| row.schedule.is_some())
-            // Legacy crashed rows may need the first-launch proof and
-            // unresolved Provider recovery detail before anyone opens them.
-            || self.meta.status == Status::Crashed
-            // Native-id absence is ambiguous until the tail proves whether
-            // this is an unused/cleared context or lost native context.
-            || (self.meta.trashed_at_ms.is_none()
-                && self.meta.agent_session_id.is_none()
-                && self.event_count > 0)
+            || (self.meta.status == Status::Crashed
+                && self.awaiting_provider_recovery
+                && self.meta.trashed_at_ms.is_none())
+    }
+
+    /// A durable marker supersedes inference from the bounded resident log.
+    /// Without a marker, missing sequence coverage remains conservative.
+    pub fn context_has_user_message(&self) -> bool {
+        match self.context_marker.as_deref() {
+            Some("user_message_chunk" | "cowboy_fork_origin") => true,
+            Some("context_cleared" | "context_rolled_over") => false,
+            _ => {
+                self.event_count > 0
+                    && (self.first_event_seq != Some(0)
+                        || self.last_event_seq.and_then(|seq| seq.checked_add(1))
+                            != Some(self.next_seq)
+                        || self.event_count != self.next_seq
+                        || self.event_count > crate::model::HOT_TAIL as u64)
+            }
+        }
+    }
+
+    /// A first-launch proof uses complete durable sequence coverage (or the
+    /// existing monotonic checkpoint), not just the bounded in-memory tail.
+    /// Unknown, missing or turn-bearing history never proves an unused launch.
+    pub fn startup_history_only(&self, checkpoint: Option<u64>) -> bool {
+        if self.last_event_at_ms.is_some()
+            || self.turn_control_evidence
+            || matches!(self.meta.status, Status::Busy | Status::Interrupted)
+        {
+            return false;
+        }
+        if checkpoint == Some(self.next_seq) {
+            return true;
+        }
+        if self.event_count == 0 {
+            return self.next_seq == 0;
+        }
+        let (Some(first), Some(last)) = (self.first_event_seq, self.last_event_seq) else {
+            return false;
+        };
+        last.checked_add(1) == Some(self.next_seq)
+            && last.checked_sub(first).and_then(|span| span.checked_add(1))
+                == Some(self.event_count)
+            && (first == 0
+                || checkpoint.is_some_and(|through| through >= first && through <= self.next_seq))
     }
 
     fn with_tail(self, tail: RestoreTail) -> LoadedSession {
@@ -163,6 +207,20 @@ impl PostgresStorage {
              owner_user_id, \
              (SELECT username FROM users WHERE users.id = sessions.owner_user_id) AS owner_username, \
              (SELECT count(*) FROM events WHERE session_id = sessions.id) AS event_count, \
+             (SELECT min(seq) FROM events WHERE session_id = sessions.id) AS first_event_seq, \
+             (SELECT max(seq) FROM events WHERE session_id = sessions.id) AS last_event_seq, \
+             (SELECT payload->'update'->>'sessionUpdate' FROM events \
+              WHERE session_id = sessions.id AND payload->>'kind' = 'update' \
+                AND payload->'update'->>'sessionUpdate' IN ('user_message_chunk','cowboy_fork_origin','context_cleared','context_rolled_over') \
+              ORDER BY seq DESC LIMIT 1) AS context_marker, \
+             EXISTS(SELECT 1 FROM events WHERE session_id = sessions.id AND ( \
+                payload->>'kind' IS NULL \
+                OR (payload->>'kind' = 'lifecycle' AND NOT COALESCE(payload->>'status' IN ('starting','running','exited','crashed'), FALSE)) \
+                OR (payload->>'kind' = 'update' AND payload->'update'->>'sessionUpdate' IS NULL))) AS turn_control_evidence, \
+             COALESCE((SELECT COALESCE(strpos(payload->>'detail', 'Provider authentication required - ') > 0, FALSE) \
+              FROM events WHERE session_id = sessions.id AND (payload->>'kind' = 'turn_end' \
+                OR (payload->>'kind' = 'lifecycle' AND payload->>'status' = 'crashed' AND payload->>'detail' IS NOT NULL)) \
+                ORDER BY seq DESC LIMIT 1), FALSE) AS awaiting_provider_recovery, \
              (SELECT (extract(epoch FROM ts) * 1000)::bigint FROM events \
               WHERE session_id = sessions.id AND NOT (payload->>'kind' = 'lifecycle' \
                 OR (payload->>'kind' = 'update' AND payload->'update'->>'sessionUpdate' IN ({}))) \
@@ -199,6 +257,11 @@ impl PostgresStorage {
             let mobile_review_state = row.mobile_review_state.clone();
             let folder_id = row.folder_id.clone();
             out.push(RestoreIndexRow {
+                context_marker: row.context_marker.clone(),
+                turn_control_evidence: row.turn_control_evidence,
+                awaiting_provider_recovery: row.awaiting_provider_recovery,
+                first_event_seq: row.first_event_seq.and_then(|seq| u64::try_from(seq).ok()),
+                last_event_seq: row.last_event_seq.and_then(|seq| u64::try_from(seq).ok()),
                 meta: row.into_meta(account_id),
                 event_count,
                 next_seq,
@@ -303,10 +366,13 @@ mod tests {
             ("queued", Status::Exited),
             ("scheduled", Status::Exited),
             ("watch", Status::Exited),
+            ("cold-crashed", Status::Crashed),
+            ("cold-missing-id", Status::Exited),
+            ("auth-recovery", Status::Crashed),
         ] {
             let mut meta = fixtures::session(id);
             meta.status = status;
-            meta.agent_session_id = Some(format!("native-{id}"));
+            meta.agent_session_id = (id != "cold-missing-id").then(|| format!("native-{id}"));
             store.insert_session(&meta).await.unwrap();
             store
                 .update_agent_session_id(id, meta.agent_session_id.as_deref())
@@ -316,8 +382,12 @@ mod tests {
                 session_id: id.to_owned(),
                 seq: 0,
                 cmid: Some(format!("cmid-{id}")),
-                event: Event::Update {
-                    update: serde_json::json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":id}}),
+                event: if id == "auth-recovery" {
+                    Event::Lifecycle { status: Status::Crashed, detail: Some(format!("{}credentials changed", crate::provider_behavior::PROVIDER_AUTH_REQUIRED_PREFIX)) }
+                } else {
+                    Event::Update {
+                        update: serde_json::json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":id}}),
+                    }
                 },
             });
             highwaters.insert(id.to_owned(), 1);
@@ -376,7 +446,8 @@ mod tests {
                     "starting",
                     "queued",
                     "scheduled",
-                    "watch"
+                    "watch",
+                    "auth-recovery"
                 ]
                 .map(str::to_owned)
             )
@@ -392,13 +463,16 @@ mod tests {
                 .map(|row| (&row.index.meta.id, row.tail.is_some()))
                 .collect::<Vec<_>>(),
         );
-        assert_eq!(selected.len(), 7);
+        assert_eq!(selected.len(), 10);
         for session in selected {
             let id = &session.index.meta.id;
             assert_eq!(session.index.event_count, 1);
             assert_eq!(session.index.next_seq, 1);
-            assert!(session.index.last_event_at_ms.is_some());
-            assert_eq!(session.tail.is_some(), id != "cold");
+            assert_eq!(
+                session.index.last_event_at_ms.is_some(),
+                id != "auth-recovery"
+            );
+            assert_eq!(session.tail.is_some(), !id.starts_with("cold"), "{id}");
             let tail = match session.tail {
                 Some(tail) => tail,
                 None => store
@@ -414,5 +488,73 @@ mod tests {
             );
             assert_eq!(tail.events[0].seq, 0);
         }
+    }
+
+    #[tokio::test]
+    async fn durable_projection_proves_context_and_startup_without_cold_tail() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::connect("sqlite::memory:", dir.path().join("artifacts"))
+            .await
+            .unwrap();
+        store.migrate().await.unwrap();
+        let mut meta = fixtures::session("legacy-failure");
+        meta.status = Status::Crashed;
+        store.insert_session(&meta).await.unwrap();
+        let mut context = fixtures::session("context");
+        context.status = Status::Exited;
+        store.insert_session(&context).await.unwrap();
+        let rows = [
+            Envelope {
+                session_id: meta.id.clone(),
+                seq: 0,
+                cmid: None,
+                event: Event::Lifecycle {
+                    status: Status::Crashed,
+                    detail: Some("failed before work".into()),
+                },
+            },
+            Envelope {
+                session_id: context.id.clone(),
+                seq: 0,
+                cmid: None,
+                event: Event::Update {
+                    update: serde_json::json!({"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"hello"}}),
+                },
+            },
+        ];
+        let mut highwaters = HashMap::from([(meta.id.clone(), 1), (context.id.clone(), 1)]);
+        store.upsert_event_batch(&rows, &highwaters).await.unwrap();
+        let selected = store.load_startup_sessions(&HashSet::new()).await.unwrap();
+        assert!(selected.iter().all(|row| row.tail.is_none()));
+        let failed = selected
+            .iter()
+            .find(|row| row.index.meta.id == meta.id)
+            .unwrap();
+        assert!(failed.index.startup_history_only(None));
+        assert!(!failed.index.context_has_user_message());
+        let used = selected
+            .iter()
+            .find(|row| row.index.meta.id == context.id)
+            .unwrap();
+        assert!(used.index.context_has_user_message());
+        assert!(!used.index.startup_history_only(None));
+
+        highwaters.insert(context.id.clone(), 2);
+        let cleared = Envelope {
+            session_id: context.id.clone(),
+            seq: 1,
+            cmid: None,
+            event: Event::Update {
+                update: serde_json::json!({"sessionUpdate":"context_cleared"}),
+            },
+        };
+        store
+            .upsert_event_batch(&[cleared], &highwaters)
+            .await
+            .unwrap();
+        let index = store.load_restore_index().await.unwrap();
+        let used = index.iter().find(|row| row.meta.id == context.id).unwrap();
+        assert!(!used.context_has_user_message());
+        assert!(!used.startup_history_only(None));
     }
 }

@@ -8521,6 +8521,11 @@ struct SessionRow {
     owner_username: Option<String>,
     event_count: i64,
     last_event_at_ms: Option<i64>,
+    context_marker: Option<String>,
+    turn_control_evidence: bool,
+    awaiting_provider_recovery: bool,
+    first_event_seq: Option<i64>,
+    last_event_seq: Option<i64>,
 }
 
 #[derive(sqlx::FromRow)]

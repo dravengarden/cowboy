@@ -141,6 +141,9 @@ impl Session {
     /// No echo from the discarded context can match the next context.
     pub(super) fn clear_transcript_tail(&mut self) {
         self.cold_tail = None;
+        if self.restored_context_has_user_message.is_some() {
+            self.restored_context_has_user_message = Some(false);
+        }
         self.log.clear();
         self.history_boundary = context_rollover::HistoryBoundary::Known(None);
         self.log_bytes = 0;
@@ -380,6 +383,18 @@ impl Hub {
             // preamble and the next content block is not a new turn boundary.
             if repeated_live_lifecycle(&s.log, &event) {
                 return None;
+            }
+            if let Some(proven) = &mut s.restored_context_has_user_message
+                && let Event::Update { update } = &event
+            {
+                match update
+                    .get("sessionUpdate")
+                    .and_then(serde_json::Value::as_str)
+                {
+                    Some("user_message_chunk" | session_fork::FORK_ORIGIN_UPDATE) => *proven = true,
+                    Some("context_cleared" | crate::context_rollover::MARKER) => *proven = false,
+                    _ => {}
+                }
             }
             let seq = s.next_seq;
             let mut subagent_ending = None;
