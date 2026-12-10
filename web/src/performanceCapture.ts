@@ -1,3 +1,5 @@
+import { startUiResponseCapture } from "./uiResponseCapture";
+import { schedulePerformanceIdle, performanceIdleSampleLimit } from "./performanceIdle";
 import type { PerformanceEngine, PerformancePlatform } from "./frontendPerformancePolicy";
 import { startFrontendPerformanceSignals } from "./frontendPerformanceSignals";
 import { OtlpTransport } from "./otelTransport";
@@ -14,7 +16,6 @@ import { newUuid } from "./uuid";
 
 const CHECK_INTERVAL_MS = 5 * 60_000;
 const MIN_IDLE_BUDGET_MS = 8;
-const MAX_SAMPLES_PER_CHECK = 16;
 const MAX_IDLE_TURNS_PER_CHECK = 4;
 const OPERATIONS = Object.keys(performanceOperations) as PerformanceOperation[];
 const EMPTY_COVERAGE: PerformanceCoverage = {
@@ -28,6 +29,7 @@ function periodicCheck(check: () => void): () => void {
 
 interface CaptureOptions {
   monitor: BufferedPerformanceMonitor;
+  uiResponse?: boolean;
   surface: PerformanceSurface;
   platform: PerformancePlatform;
   engine: PerformanceEngine;
@@ -41,6 +43,7 @@ interface CaptureOptions {
  * telemetry timer and page-exit beacon never flush this queue. */
 export function startPerformanceCapture({
   monitor,
+  uiResponse = false,
   surface,
   platform,
   engine,
@@ -49,8 +52,7 @@ export function startPerformanceCapture({
   interactionBusy = isUiTelemetryBusy,
   scheduleCheck = periodicCheck,
 }: CaptureOptions): { stop(): void; readonly droppedSamples: number } {
-  if (!monitor.enabled || typeof requestIdleCallback !== "function" ||
-    typeof cancelIdleCallback !== "function") {
+  if (!monitor.enabled) {
     return { stop() {}, droppedSamples: 0 };
   }
   const transport = suppliedTransport ?? new OtlpTransport(async (url, init) => {
@@ -70,7 +72,7 @@ export function startPerformanceCapture({
     build: document.querySelector<HTMLMetaElement>('meta[name="cowboy-web-build"]')?.content ?? "unknown",
   };
   const attempted = new Map<PerformanceOperation, { sequence: number; counts: PerformanceCoverage; at: number }>();
-  let idle: number | undefined;
+  let idle: (() => void) | undefined;
   let stopped = false;
   let pageHidden = false;
   let collecting = false;
@@ -87,7 +89,7 @@ export function startPerformanceCapture({
     try {
       if (monitor.pending > 0 || monitor.revision !== capturedRevision) {
         capturedRevision = monitor.revision;
-        const { samples, dropped } = monitor.drain(MAX_SAMPLES_PER_CHECK);
+        const { samples, dropped } = monitor.drain(performanceIdleSampleLimit());
         droppedSamples += dropped;
         const at = Date.now();
         for (const operation of OPERATIONS) {
@@ -115,16 +117,16 @@ export function startPerformanceCapture({
   const schedule = (): void => {
     if (turns === 0 || idle !== undefined || collecting || !canSend() ||
       (monitor.pending === 0 && monitor.revision === capturedRevision && transport.pendingItems === 0)) return;
-    idle = requestIdleCallback((deadline) => {
+    idle = schedulePerformanceIdle((budget) => {
       idle = undefined;
       turns--;
-      if (deadline.timeRemaining() >= MIN_IDLE_BUDGET_MS) void collect().catch(() => {});
+      if (budget >= MIN_IDLE_BUDGET_MS) void collect().catch(() => {});
     });
   };
 
   const cancelIdle = (): void => {
     if (idle === undefined) return;
-    cancelIdleCallback(idle);
+    idle();
     idle = undefined;
   };
   const onPageHide = (): void => {
@@ -139,6 +141,7 @@ export function startPerformanceCapture({
     turns = MAX_IDLE_TURNS_PER_CHECK;
     schedule();
   });
+  const stopUiResponse = uiResponse ? startUiResponseCapture(monitor, surface) : () => {};
   const stopSignals = startFrontendPerformanceSignals(monitor, surface, engine);
   const stop = (): void => {
     if (stopped) return;
@@ -146,6 +149,7 @@ export function startPerformanceCapture({
     cancelCheck();
     cancelIdle();
     stopSignals();
+    stopUiResponse();
     transport.stop();
     monitor.reset();
     globalThis.removeEventListener("cowboy:product-sign-out", stop);

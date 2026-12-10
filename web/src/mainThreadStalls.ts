@@ -1,3 +1,5 @@
+import type { StallContext } from "./stallContext";
+import { schedulePerformanceIdle, performanceIdleSampleLimit } from "./performanceIdle";
 // The same bounded memory-only monitor and delta encoder used by the
 // interaction pilot. Stall transport is independent so that a Controller
 // rolled back before main_thread_stall_v1 cannot refuse other operations.
@@ -8,6 +10,7 @@ import {
   createPerformanceMonitor,
   type BufferedPerformanceMonitor,
   type PerformanceCoverage,
+  type PerformanceSurface,
   recordMainThreadStall,
   MAIN_THREAD_STALL_THRESHOLD_MS,
 } from "./services/performanceMonitor";
@@ -60,6 +63,7 @@ const EMPTY_COVERAGE: PerformanceCoverage = {
 };
 
 interface StallCaptureOptions {
+  surface?: PerformanceSurface;
   platform: PerformancePlatform;
   engine: PerformanceEngine;
   admitted: () => boolean;
@@ -76,20 +80,20 @@ function periodicCheck(check: () => void): () => void {
 }
 
 export interface MainThreadStallCapture {
-  record(startedMs: number, durationMs: number): void;
+  record(startedMs: number, durationMs: number, context?: StallContext): void;
   stop(): void;
 }
 
 /** Checks off the interaction path. No extra observer, exit flush, poll when
  * the pilot is off, or capture before a live capability observation. */
 export function startMainThreadStallCapture({
-  platform, engine, admitted, onRefused,
+  surface = "desktop", platform, engine, admitted, onRefused,
   monitor = createPerformanceMonitor(), transport: suppliedTransport,
   scheduleCheck = periodicCheck,
 }: StallCaptureOptions): MainThreadStallCapture {
   const page = newUuid();
   const identity = {
-    surface: "desktop" as const, platform, engine,
+    surface, platform, engine,
     build: document.querySelector<HTMLMetaElement>('meta[name="cowboy-web-build"]')?.content ?? "unknown",
   };
   let prior = EMPTY_COVERAGE;
@@ -97,7 +101,7 @@ export function startMainThreadStallCapture({
   let fromMs = Date.now();
   let revision = 0;
   let turns = 0;
-  let idle: number | undefined;
+  let idle: (() => void) | undefined;
   let collecting = false;
   let stopped = false;
   let hidden = false;
@@ -120,7 +124,7 @@ export function startMainThreadStallCapture({
     try {
       if (monitor.pending > 0 || monitor.revision !== revision) {
         revision = monitor.revision;
-        const { samples } = monitor.drain(16);
+        const { samples } = monitor.drain(performanceIdleSampleLimit());
         const current = monitor.coverage("main_thread_stall");
         const now = Date.now();
         const { bytes, points } = encodePerformanceBatch("main_thread_stall", samples, identity, {
@@ -140,14 +144,14 @@ export function startMainThreadStallCapture({
   const schedule = (): void => {
     if (turns === 0 || idle !== undefined || collecting || !canSend() ||
       (monitor.pending === 0 && revision === monitor.revision && transport.pendingItems === 0)) return;
-    idle = requestIdleCallback((deadline) => {
+    idle = schedulePerformanceIdle((budget) => {
       idle = undefined;
       turns--;
-      if (deadline.timeRemaining() >= 8) void collect().catch(() => {});
+      if (budget >= 8) void collect().catch(() => {});
     });
   };
   const cancelIdle = (): void => {
-    if (idle !== undefined) cancelIdleCallback(idle);
+    if (idle !== undefined) idle();
     idle = undefined;
   };
   const onPageHide = (): void => { hidden = true; cancelIdle(); };
@@ -171,9 +175,9 @@ export function startMainThreadStallCapture({
   globalThis.addEventListener("pageshow", onPageShow);
   document.addEventListener("visibilitychange", onVisibility);
   return {
-    record(startedMs, durationMs) {
+    record(startedMs, durationMs, context) {
       if (!stopped && admitted() && !hidden && document.visibilityState === "visible") {
-        recordMainThreadStall(monitor, startedMs, durationMs);
+        recordMainThreadStall(monitor, startedMs, durationMs, surface, context);
       }
     },
     stop,

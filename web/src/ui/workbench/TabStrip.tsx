@@ -1,3 +1,4 @@
+import { presentUiResponse } from "@cowboy/app-shell";
 import { Box, ButtonBase, Popover, type SxProps, type Theme } from "@mui/material";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
@@ -465,6 +466,7 @@ export function TabStrip({
 }: TabStripProps): React.JSX.Element {
   const tokens = useUiTokens();
   const isT1 = level === "t1";
+  useEffect(() => { presentUiResponse("view"); }, [activeId]);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const trailingRef = useRef<HTMLDivElement | null>(null);
   const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null);

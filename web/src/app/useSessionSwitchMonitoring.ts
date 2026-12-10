@@ -1,3 +1,4 @@
+import { noteStallInteraction } from "../stallContext";
 import { useContext, useEffect, useLayoutEffect } from "react";
 import { useServices } from "../services/context";
 import type {
@@ -39,6 +40,7 @@ export function beginSessionSwitch(
   if (previous?.target === target && previous.accepted) return undefined;
   if (previous) finish(monitor, previous, "superseded");
   if (target === current || target.startsWith("draft:")) return undefined;
+  noteStallInteraction("session_switch");
   const handle = monitor.begin("session.switch", surface);
   if (!handle) return undefined;
   if (alreadyPresented) monitor.attributeSource(handle, "memory");

@@ -1,3 +1,5 @@
+import { presentUiResponse } from "@cowboy/app-shell";
+import { noteStallInteraction } from "./stallContext";
 import { navigationHaptic, prepareNavigationHaptic } from "./haptic";
 import {
   mobileSpatialDrawerShadow,
@@ -396,6 +398,7 @@ export function bindMobileSpatialDrawer({
       onSettled?.();
     };
     render(targetOffset);
+    if (releaseOffset !== targetOffset) presentUiResponse("view");
     settleTimer = globalThis.setTimeout(finish, duration + 20);
   };
 
@@ -540,6 +543,7 @@ export function bindMobileSpatialDrawer({
       (!opening && swipe.direction !== "left")
     ) return;
     const claimed = !gesture.locked;
+    noteStallInteraction("swipe");
     if (!gesture.locked) {
       gesture.locked = true;
       gestureTarget.setAttribute("data-mobile-drawer-claimed", "true");

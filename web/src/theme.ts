@@ -1,3 +1,4 @@
+import { presentUiResponse } from "@cowboy/app-shell";
 import { uiSize, UI_FONT_FAMILY, UI_ICON, UI_RADIUS, UI_TYPE } from "./ui/tokens/designTokens";
 import { uiFocusItemSx } from "./ui/primitives/focusStyles";
 import { desktopSize } from "./surface/desktopSize";
@@ -424,15 +425,17 @@ function backdropComponents(
               : modal,
       },
     },
-    ...(!coarse && {
-      MuiDialog: {
+    MuiDialog: {
+      defaultProps: { TransitionProps: { onEnter: () => presentUiResponse("overlay") } },
+      ...(!coarse && {
         // Dialog-specific slot sx can override the generic Backdrop. Keep
         // the painted modal host on the same material as ModalLayer.
         styleOverrides: { root: { "& > .MuiBackdrop-root:not(.MuiBackdrop-invisible)": modal } },
-      },
-    }),
+      }),
+    },
+    MuiDrawer: { defaultProps: { SlideProps: { onEnter: () => presentUiResponse("overlay") } } },
     MuiPopover: {
-      defaultProps: coarse ? {} : { disableScrollLock: true },
+      defaultProps: { ...(coarse ? {} : { disableScrollLock: true }), TransitionProps: { onEnter: () => presentUiResponse("overlay") } },
       styleOverrides: {
         root: ({ theme }) => ({
           // An undo/error snackbar cannot obscure an open menu.

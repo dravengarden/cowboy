@@ -493,6 +493,8 @@ struct DurationBudget {
     breach_p95_ms: Option<f64>,
     recurring_over_ms: Option<f64>,
     recurring_count: Option<u64>,
+    #[serde(default)]
+    kinds: Vec<String>,
 }
 
 static BUDGETS: LazyLock<ProductionBudgets> = LazyLock::new(|| {
@@ -504,17 +506,33 @@ static BUDGETS: LazyLock<ProductionBudgets> = LazyLock::new(|| {
 });
 
 fn budget(labels: &Labels) -> Option<&'static DurationBudget> {
-    if labels.outcome != "completed"
-        || labels.surface != "desktop"
-        || labels.engine != "blink"
-        || !matches!(labels.platform, "web" | "macos")
-    {
+    if labels.outcome != "completed" {
+        return None;
+    }
+    // UI response uses the same explicit paint boundary across admitted cohorts.
+    // Existing interaction SLOs retain their calibrated Desktop Blink scope.
+    let admitted = if labels.operation == "ui.response" {
+        matches!(
+            (labels.surface, labels.engine, labels.platform),
+            ("desktop", "blink" | "webkit", "web" | "macos")
+                | ("mobile" | "tablet", "webkit", "ios" | "web" | "macos")
+        )
+    } else {
+        labels.surface == "desktop"
+            && labels.engine == "blink"
+            && matches!(labels.platform, "web" | "macos")
+    };
+    if !admitted {
         return None;
     }
     BUDGETS.duration_slos.iter().find(|budget| {
         budget.operation == labels.operation
             && budget.milestone == labels.milestone
             && budget.source == labels.source
+            && (budget.kinds.is_empty()
+                || labels.context.get("kind").is_some_and(|kind| {
+                    budget.kinds.iter().any(|allowed| allowed.as_str() == *kind)
+                }))
     })
 }
 
@@ -983,7 +1001,7 @@ fn blocking_overview(
         omitted_runtime_incidents: 0,
         storage,
         sqlite,
-        pilot: json!({"enabled":sources.pilot_scope == "desktop-blink", "scope":sources.pilot_scope}),
+        pilot: json!({"enabled":sources.pilot_scope != "off", "scope":sources.pilot_scope}),
         cacheable,
     })
 }

@@ -1,3 +1,5 @@
+import { uiResponseLabels } from "../web/src/uiResponseLabels.ts";
+import { stallContextLabels } from "../web/src/stallContext.ts";
 import { isAbsolute } from "node:path";
 import { parseArgs } from "node:util";
 import {
@@ -106,7 +108,16 @@ function addRecord(state: Rollup, raw: unknown, instrument: string, milestones: 
   const engine = dimension(attrs, "engine", ["blink", "webkit", "gecko", "other"]) ?? "unknown";
   const source =
     dimension(attrs, "source", ["memory", "replica", "network", "unknown"]) ?? "unknown";
-  const labels = { platform, surface, engine, build, source, milestone, outcome };
+  const labels: Record<string, string> = { platform, surface, engine, build, source, milestone, outcome };
+  const context = instrument === performanceOperations["ui.response"].metric && milestone !== "coverage"
+    ? uiResponseLabels : milestone === "context" || milestone === "observed" ? stallContextLabels : undefined;
+  if (context) {
+    for (const [key, allowed] of Object.entries(context)) {
+      const label = dimension(attrs, key, allowed);
+      if (label === null) { state.issues.add("incompatible_dimensions"); return; }
+      labels[key] = label;
+    }
+  }
   const population = [platform, surface, engine, build].join("/");
   const key = Object.values(labels).join("/");
   if (delivery) {

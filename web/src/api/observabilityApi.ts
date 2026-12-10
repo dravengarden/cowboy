@@ -1,3 +1,5 @@
+import { uiResponseLabels, type UiResponseLabels } from "../uiResponseLabels";
+import { stallContextLabels, type StallContext } from "../stallContext";
 import { apiFetch } from "./httpClient";
 
 export const OBSERVABILITY_WINDOWS = ["1h", "24h", "7d"] as const;
@@ -84,7 +86,7 @@ export interface DeliveryCounts {
   sequence_gaps: number;
 }
 
-export interface SloRow {
+export interface SloRow extends Partial<StallContext>, Partial<UiResponseLabels> {
   operation: string;
   milestone: string;
   platform: string;
@@ -313,6 +315,9 @@ function sloRow(value: unknown): boolean {
       "source",
       "outcome",
     ]) &&
+    ((value.milestone !== "context" && value.milestone !== "observed") ||
+      Object.entries(stallContextLabels).every(([key, allowed]) => oneOf(value[key], allowed))) &&
+    (value.operation !== "ui.response" || Object.entries(uiResponseLabels).every(([key, allowed]) => oneOf(value[key], allowed))) &&
     number(value.sample_count) &&
     nullableNumber(value.delivery_ratio) &&
     oneOf(value.coverage_status, COVERAGE_STATUSES) &&

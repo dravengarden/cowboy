@@ -1,3 +1,4 @@
+import { presentUiResponse } from "./ui-response.ts";
 // max-lines + max-lines-per-function are disabled for THIS file only: it's the
 // most gesture/animation-dense component here — a single cohesive sheet whose
 // WHY-dense comments (the house style — every non-obvious geometry/gesture
@@ -673,6 +674,7 @@ export function DetentSheet(
       return;
     }
     const { level: l, close } = markDetentSheetOpen();
+    presentUiResponse("overlay");
     // `level` is only knowable AFTER markDetentSheetOpen() imperatively
     // registers this sheet (mount/unmount side effects), so storing the
     // returned depth via setState here is the correct pattern — not the

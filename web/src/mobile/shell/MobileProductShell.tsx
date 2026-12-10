@@ -1,3 +1,5 @@
+import { presentUiResponse } from "@cowboy/app-shell";
+import { noteStallInteraction } from "../../stallContext";
 import { useDraftRoute } from "../../documents/navigation";
 import { useReviewOpenRequest } from "../../useReviewOpenRequest";
 import { openMobileProduct } from "../appPagerMotion";
@@ -71,6 +73,15 @@ const MODAL_OVERLAY_SELECTOR = [
   "[role='dialog'][aria-modal='true']",
   "[data-mobile-pager-modal='true']",
 ].join(",");
+
+function claimPagerSwipe(gesture: PagerGesture, agentPage: HTMLElement, reviewPage: HTMLElement): boolean {
+  noteStallInteraction("swipe");
+  if (gesture.locked) return false;
+  gesture.locked = true;
+  agentPage.style.transition = "none";
+  reviewPage.style.transition = "none";
+  return true;
+}
 
 function restoredProduct(): MobileProduct {
   return globalThis.localStorage?.getItem(PRODUCT_STORAGE_KEY) === "review"
@@ -270,6 +281,7 @@ export function MobileProductShell(
       reviewPage.style.transition = transition;
       render(targetOffset, width);
       const changed = next !== productRef.current;
+      if (changed) presentUiResponse("view");
       productRef.current = next;
       settleTimer = globalThis.setTimeout(() => {
         agentPage.style.removeProperty("transition");
@@ -413,12 +425,7 @@ export function MobileProductShell(
           gesture.dominance,
         );
       if (!swipe || !pagerDirectionAllowed(gesture.product, deltaX)) return;
-      const claimed = !gesture.locked;
-      if (!gesture.locked) {
-        gesture.locked = true;
-        agentPage.style.transition = "none";
-        reviewPage.style.transition = "none";
-      }
+      const claimed = claimPagerSwipe(gesture, agentPage, reviewPage);
       event.preventDefault();
       event.stopPropagation();
       const now = performance.now();

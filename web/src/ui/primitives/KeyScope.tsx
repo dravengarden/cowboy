@@ -1,3 +1,4 @@
+import { presentUiResponse } from "@cowboy/app-shell";
 import {
   createContext,
   type ReactNode,
@@ -221,6 +222,7 @@ export function useFocusLayer(entry: FocusLayerEntry, active: boolean): void {
   useLayoutEffect(() => {
     if (!active || !activation) return;
     focusLayerStore.push(latest.current, activation.order);
+    presentUiResponse("overlay");
     const release = acquireFocusLayerObservation();
     return () => {
       focusLayerStore.remove(id);

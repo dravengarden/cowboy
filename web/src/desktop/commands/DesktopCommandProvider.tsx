@@ -1,3 +1,4 @@
+import { expectUiResponse, presentUiResponse } from "@cowboy/app-shell";
 import { GlobalStyles } from "@mui/material";
 import type React from "react";
 import {
@@ -162,6 +163,20 @@ function leaderSpaceKeyUpHandler(
       return;
     }
     consume(event);
+  };
+}
+
+function withUiResponseKeydown(
+  dispatch: (event: KeyboardEvent) => void,
+  leaderArmed: React.MutableRefObject<boolean>,
+): (event: KeyboardEvent) => void {
+  return (event) => {
+    const prevented = event.defaultPrevented;
+    const armed = leaderArmed.current;
+    dispatch(event);
+    if (prevented || !event.defaultPrevented || !event.isTrusted || event.isComposing) return;
+    if (!armed && leaderArmed.current) expectUiResponse("overlay", event);
+    else presentUiResponse("action", event);
   };
 }
 
@@ -351,7 +366,7 @@ function useDesktopCommandKeydownBridge(args: DesktopCommandKeydownBridgeArgs): 
         overlayOwnsKeys,
       });
     };
-    return bindCommandKeyEvents(onKeyDown, leaderSpaceKeyUpHandler(swallowSpaceKeyUp), () => {
+    return bindCommandKeyEvents(withUiResponseKeydown(onKeyDown, leaderArmed), leaderSpaceKeyUpHandler(swallowSpaceKeyUp), () => {
       vim.clear();
       clearMenuNavigationChord();
       clearPopupKeyboardCursor();

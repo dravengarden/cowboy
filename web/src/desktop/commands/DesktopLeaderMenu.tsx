@@ -1,5 +1,6 @@
+import { presentUiResponse } from "@cowboy/app-shell";
 import { ScrollEdges } from "@cowboy/app-shell";
-import { type ReactNode, useEffect, useReducer, useState } from "react";
+import { type ReactNode, useLayoutEffect, useEffect, useReducer, useState } from "react";
 import { Box, ButtonBase, Portal, Stack, Typography } from "@mui/material";
 import { HintTooltip } from "../../HintTooltip";
 import { Keycap } from "../../ui/primitives/Keycap";
@@ -327,6 +328,7 @@ function DesktopLeaderMenuContent({
   const registry = useDesktopCommands();
   const workspace = useDesktopWorkspace();
   const hints = useDesktopHints();
+  useLayoutEffect(() => { presentUiResponse("overlay"); }, [leader.layer]);
 
   const run = (command: DesktopCommand): void => {
     if (command.id.startsWith("group.")) {

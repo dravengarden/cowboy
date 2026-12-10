@@ -72,9 +72,24 @@ async function keyboard(page: FixturePage): Promise<number> {
   return quantile(samples, 0.5);
 }
 
+async function uiResponse(page: FixturePage): Promise<void> {
+  await page.evaluate(`(() => {
+    const row = document.querySelector("[data-desktop-item]");
+    if (!(row instanceof HTMLElement)) throw new Error("No session row for UI response");
+    row.focus();
+    return true;
+  })()`);
+  await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: " ", code: "Space", text: " " });
+  await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: " ", code: "Space" });
+  await Bun.sleep(650);
+  await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape" });
+  await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape" });
+}
+
 async function checkAdditionalOperations(page: FixturePage): Promise<string[]> {
   await page.evaluate(`(cowboyPerf.setPilot(true), cowboyPerf.observeUploadInstruments(), true)`);
   await page.evaluate("cowboyPerf.switchSessions(1)");
+  await uiResponse(page);
   await keyboard(page);
   await page.evaluate(`(document.addEventListener("keydown", () => {
     const end = performance.now() + 65;
@@ -93,7 +108,7 @@ async function checkAdditionalOperations(page: FixturePage): Promise<string[]> {
     await Bun.sleep(125);
     instruments = await page.evaluate<string[]>("cowboyPerf.uploadInstruments()");
     if (
-      ["prompt_input", "prompt_long_input", "transcript_stream"].every((name) =>
+      ["prompt_input", "prompt_long_input", "transcript_stream", "ui_response"].every((name) =>
         instruments.includes(`cowboy.client.performance.${name}.duration`),
       )
     )
@@ -121,6 +136,7 @@ async function trial(page: FixturePage, enabled: boolean): Promise<Trial> {
   const switchUploads = (await page.evaluate<number>("cowboyPerf.uploads()")) - before;
   await page.evaluate("cowboyPerf.switchSessions(1)");
   await page.evaluate(`globalThis.trialStream = cowboyPerf.measure(() => cowboyPerf.stream(4400)); true`);
+  await uiResponse(page);
   const input = await keyboard(page);
   const streamRun = await page.evaluate<{ p95FrameMs: number; longTasks: number }>("trialStream");
   // A real idle deadline is intentionally opportunistic. Give the same short,

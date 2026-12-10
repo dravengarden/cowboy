@@ -1,3 +1,4 @@
+import { presentUiResponse } from "@cowboy/app-shell";
 import { isDesktopSplitterId } from "./desktopSplitterKeyboard";
 import { activeDesktopComposerScope } from "./editorInsert";
 import {
@@ -450,6 +451,7 @@ export function DesktopWorkspaceProvider({
   const state = useDesktopWorkspaceFocus();
   useDesktopWorkspaceFocusSync(state);
   const { focusedPane, focusedRegion, mode, selectedSplitter, collapsedPanes } = state;
+  useEffect(() => { presentUiResponse("view"); }, [focusedPane, collapsedPanes]);
   const latest = useRef(state);
   latest.current = state;
   const actions = useMemo<DesktopWorkspaceActions>(

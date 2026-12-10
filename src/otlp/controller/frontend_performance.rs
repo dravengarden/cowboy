@@ -21,6 +21,45 @@ const COUNTERS: &[(&str, i64)] = &[
     ("pending_before", 64),
 ];
 
+const STALL_CONTEXT: &[(&str, &[&str])] = &[
+    (
+        "interaction",
+        &[
+            "typing",
+            "ime",
+            "scroll",
+            "swipe",
+            "session_switch",
+            "ui_response",
+            "idle",
+        ],
+    ),
+    ("mounted", &["unknown", "0", "1-49", "50-199", "200+"]),
+    ("ws_messages", &["0", "1-4", "5-19", "20+"]),
+    ("react_commits", &["0", "1-4", "5-19", "20+"]),
+    ("stream", &["active", "inactive"]),
+    ("visibility", &["visible"]),
+    ("detector", &["heartbeat", "frame_gap"]),
+];
+
+const UI_RESPONSE_CONTEXT: &[(&str, &[&str])] = &[
+    ("kind", &["overlay", "view", "action"]),
+    ("trigger", &["key", "pointer", "touch"]),
+];
+
+fn context_schema(
+    instrument: &str,
+    milestone: &str,
+) -> &'static [(&'static str, &'static [&'static str])] {
+    if instrument == "cowboy.client.performance.ui_response.duration" && milestone != "coverage" {
+        UI_RESPONSE_CONTEXT
+    } else if matches!(milestone, "context" | "observed") {
+        STALL_CONTEXT
+    } else {
+        &[]
+    }
+}
+
 fn integer(attrs: &[KeyValue], key: &str) -> Option<i64> {
     match attrs
         .iter()
@@ -61,7 +100,7 @@ pub(super) fn sanitize(
     surface: &str,
     owner: &str,
     milestones: &[&str],
-    session_switch: bool,
+    instrument: &str,
 ) -> Result<()> {
     let attrs = &point.attributes;
     let mut result = vec![text("platform", platform), text("surface", surface)];
@@ -124,7 +163,16 @@ pub(super) fn sanitize(
                 && integer(attrs, "dropped_buffer").unwrap_or_default() <= ended,
             "inconsistent frontend performance delivery counts"
         );
-        if session_switch && milestone != "coverage" {
+        if matches!(milestone, "context" | "observed") {
+            ensure!(engine == "webkit", "invalid stall context engine");
+        }
+        for (key, allowed) in context_schema(instrument, milestone) {
+            let label = value_text(attrs, key)
+                .filter(|value| allowed.contains(value))
+                .ok_or_else(|| anyhow::anyhow!("invalid stall context label"))?;
+            result.push(text(key, label));
+        }
+        if instrument == super::SESSION_SWITCH_DURATION && milestone != "coverage" {
             let source = value_text(attrs, "source").unwrap_or("unknown");
             ensure!(
                 ["memory", "replica", "network", "unknown"].contains(&source),
@@ -137,11 +185,21 @@ pub(super) fn sanitize(
     Ok(())
 }
 
-pub(super) fn allows_desktop_blink(point: &metrics::HistogramDataPoint) -> bool {
+pub(super) fn allows_population(point: &metrics::HistogramDataPoint, scope: &str) -> bool {
     let attrs = &point.attributes;
-    value_text(attrs, "surface") == Some("desktop")
-        && value_text(attrs, "engine") == Some("blink")
-        && matches!(value_text(attrs, "platform"), Some("web" | "macos"))
+    let population = match (
+        value_text(attrs, "surface"),
+        value_text(attrs, "engine"),
+        value_text(attrs, "platform"),
+    ) {
+        (Some("desktop"), Some("blink"), Some("web" | "macos")) => "desktop-blink",
+        (Some("desktop"), Some("webkit"), Some("web" | "macos")) => "desktop-webkit",
+        (Some("mobile" | "tablet"), Some("webkit"), Some("ios" | "web" | "macos")) => {
+            "mobile-webkit"
+        }
+        _ => return false,
+    };
+    scope == "all" || scope == population
 }
 
 /// Local Clio reader projection of the same closed wire registry.
@@ -160,6 +218,7 @@ pub(crate) mod evidence {
     pub(crate) fn operation(instrument: &str) -> Option<&'static str> {
         Some(match instrument {
             SESSION_SWITCH_DURATION => "session.switch",
+            "cowboy.client.performance.ui_response.duration" => "ui.response",
             TRANSCRIPT_SCROLLBACK_DURATION => "transcript.scrollback",
             "cowboy.client.performance.prompt_input.duration" => "prompt.input",
             "cowboy.client.performance.prompt_long_input.duration" => "prompt.long_input",
@@ -179,6 +238,8 @@ pub(crate) mod evidence {
         pub(crate) build: String,
         pub(crate) source: &'static str,
         pub(crate) outcome: &'static str,
+        #[serde(flatten)]
+        pub(crate) context: BTreeMap<&'static str, &'static str>,
     }
 
     #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -233,6 +294,10 @@ pub(crate) mod evidence {
         Some(Labels {
             operation: op,
             milestone,
+            context: super::context_schema(instrument, milestone)
+                .iter()
+                .map(|(key, allowed)| Some((*key, dimension(attrs, key, allowed)?)))
+                .collect::<Option<_>>()?,
             platform: dimension(attrs, "platform", &["web", "macos", "ios", "other"])?,
             surface: dimension(attrs, "surface", &["desktop", "tablet", "mobile", "other"])?,
             engine: dimension(attrs, "engine", &["blink", "webkit", "gecko", "other"])
@@ -530,6 +595,45 @@ pub(crate) mod evidence {
                 total.sequence_gaps += last.sequence - first.sequence + 1 - sequences.len() as u64;
             }
             Some(total)
+        }
+    }
+}
+
+#[cfg(test)]
+mod admission_tests {
+    use super::*;
+
+    #[test]
+    fn scope_admits_only_its_closed_engine_and_surface_population() {
+        for (surface, platform, engine, expected) in [
+            ("desktop", "macos", "blink", "desktop-blink"),
+            ("desktop", "macos", "webkit", "desktop-webkit"),
+            ("mobile", "ios", "webkit", "mobile-webkit"),
+            ("tablet", "ios", "webkit", "mobile-webkit"),
+            ("desktop", "ios", "webkit", ""),
+            ("mobile", "web", "blink", ""),
+            ("desktop", "web", "gecko", ""),
+        ] {
+            let point = metrics::HistogramDataPoint {
+                attributes: vec![
+                    text("surface", surface),
+                    text("platform", platform),
+                    text("engine", engine),
+                ],
+                ..Default::default()
+            };
+            for scope in [
+                "off",
+                "desktop-blink",
+                "desktop-webkit",
+                "mobile-webkit",
+                "all",
+            ] {
+                assert_eq!(
+                    allows_population(&point, scope),
+                    !expected.is_empty() && (scope == expected || scope == "all")
+                );
+            }
         }
     }
 }

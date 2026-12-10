@@ -166,7 +166,7 @@ export interface AuthStatus {
   capacity?: ProductCapacityServerPolicy;
   logout?: ProductLogoutServerPolicy;
   automation?: ProductAutomationServerPolicy;
-  frontend_performance_scope?: "off" | "desktop-blink";
+  frontend_performance_scope?: FrontendPerformanceScope;
   frontend_performance_capabilities?: string[];
   providers?: ProductOidcProvider[];
   host_plugins?: AuthHostPlugin[];
@@ -310,13 +310,21 @@ function parseAuthOidcProviders(rawProviders: unknown): ProductOidcProvider[] {
   });
 }
 
+export type FrontendPerformanceScope = "off" | "desktop-blink" | "desktop-webkit" | "mobile-webkit" | "all";
+function isFrontendPerformanceScope(value: unknown): value is FrontendPerformanceScope {
+  return value === "off" || value === "desktop-blink" || value === "desktop-webkit" ||
+    value === "mobile-webkit" || value === "all";
+}
+
 export const MAIN_THREAD_STALL_CAPABILITY = "main_thread_stall_v1";
 
 // An optional wire compatibility observation, NOT a grant to collect. These
 // responses are decoded by the live auth-status probe; cached ProductMe
 // records never carry it. The stall observer must ALSO check the admitted
-// live pilot principal and its Desktop Blink surface before recording.
+// live pilot principal and its admitted surface before recording.
 let mainThreadStallCapabilityUser: string | null = null;
+let uiResponseCapabilityUser: string | null = null;
+export function hasUiResponseCapability(user: string | null): boolean { return user !== null && user === uiResponseCapabilityUser; }
 const performanceCapabilityListeners = new Set<() => void>();
 
 export function hasMainThreadStallCapability(user: string | null): boolean {
@@ -330,11 +338,13 @@ export function subscribePerformanceCapabilities(listener: () => void): () => vo
 
 export function authStatusFromJson(value: unknown): AuthStatus | undefined {
   const status = parseAuthStatus(value);
-  const user = status?.frontend_performance_scope === "desktop-blink" &&
+  const user = status?.frontend_performance_scope && status.frontend_performance_scope !== "off" &&
     status.frontend_performance_capabilities?.includes(MAIN_THREAD_STALL_CAPABILITY)
     ? status.me?.user_id ?? null
     : null;
-  if (mainThreadStallCapabilityUser !== user) {
+  const uiUser = status?.frontend_performance_scope && status.frontend_performance_scope !== "off" && status.frontend_performance_capabilities?.includes("ui_response_v1") ? status.me?.user_id ?? null : null;
+  if (mainThreadStallCapabilityUser !== user || uiResponseCapabilityUser !== uiUser) {
+    uiResponseCapabilityUser = uiUser;
     mainThreadStallCapabilityUser = user;
     for (const listener of performanceCapabilityListeners) {
       try { listener(); } catch { /* Optional diagnostics cannot break authentication. */ }
@@ -427,7 +437,7 @@ function parseAuthStatus(value: unknown): AuthStatus | undefined {
   ) {
     status.logout = logout as ProductLogoutServerPolicy;
   }
-  if (record.frontend_performance_scope === "desktop-blink" || record.frontend_performance_scope === "off") {
+  if (isFrontendPerformanceScope(record.frontend_performance_scope)) {
     status.frontend_performance_scope = record.frontend_performance_scope;
   }
   const capabilities = record.frontend_performance_capabilities;

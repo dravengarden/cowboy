@@ -61,9 +61,11 @@ and authorized aggregates strictly:
   750, 1000 ms`, `web/src/services/performanceMonitor.ts:1-4`) and require
   **`>= 20` samples** and **`>= 80%` observed delivery coverage**. All `prod`
   thresholds below snap to existing bucket edges.
-- **Population admission**: Only `desktop-blink` is currently admitted in
-  production. Mobile, tablet, and Desktop WebKit rows are `device`-acceptance
-  only until Controller admission expands.
+- **Population admission**: The closed scopes are `desktop-blink`, `desktop-webkit`,
+  `mobile-webkit` (including tablet), and `all` (their union). The
+  2026-12-10 owner decision permits WebKit field admission conditional on
+  overhead acceptance. Keep cohorts separate; WebKit rows remain observed
+  evidence, not Blink SLO verdicts or physical-device acceptance.
 - **UI lifecycle events** (`transcript.scroll.viewport_restore`,
   `transcript.scroll.gesture`): Query `<data-dir>/ui-logs` (on Hawk:
   `/var/lib/matrix/ui-logs`) via Clio.
@@ -81,7 +83,8 @@ integration rules before production admission:
 1. **Zero hot-path impact**: Capture uses bounded in-memory buffers only
    (`MAX_ACTIVE = 32`, `MAX_PENDING_PER_OPERATION = 32`), performs zero DOM or
    storage reads during interaction, drains every 5 minutes in bounded idle
-   slices (`<= 16` samples/callback, max 4 callbacks), and yields immediately
+   slices (`<= 16` samples/callback, max 4 callbacks; one sample per on-time
+   quiet timer turn for WebKit without native idle scheduling), and yields immediately
    to active scroll, IME composition, hidden documents, or offline state
    (`docs/client-opentelemetry.md` §Capture).
 2. **Same-build A/B overhead proof**: Enabling or expanding
@@ -136,6 +139,8 @@ Changing measurements or profile shares never belong in this section.
 | `PERF-CI-11` | Detached Transcript `onScroll` performs `0` storage writes and `0` anchor DOM probes per frame (persists exact anchor on settle) | `web/src/transcriptScrollPerf.test.ts` |
 | `PERF-CI-12` | Viewport restore (`Restoring ...` mask) enforces `<= 800 ms` soft budget (max `2` older-page seeks) with non-destructive offset fallback and an independent `setTimeout` watchdog `<= 1,500 ms` (verified with fake timers; never requires user scroll to clear) | `web/src/transcript/useTranscriptAnchorEffects.test.ts` |
 | `PERF-CI-13` | Streaming Mermaid diagrams mount `0` repeated spinners before fence close and keep stable component identity; `bootSnapshot` yields cooperatively and cancels when leaving resting state; `useQuietMinutes` isolates ticks from row trees; single-session mutations do not trigger speculative bootstraps, full-table IDB rewrites, or fleet-wide delivery-options refreshes | `web/src/MermaidDiagram.test.ts`, `web/src/transcriptSessionCache.test.ts`, `web/src/replica.test.ts`, `web/src/deliveryPolicy.test.ts` |
+| `PERF-CI-14` | WebKit stalls: one 100 ms heartbeat while visible, no idle or hidden frame loop, overlapping observations counted once, 32 buffered samples and bounded OTLP body | `web/src/webkitStallProbe.test.ts` |
+| `PERF-CI-15` | UI response: unclaimed input schedules zero callbacks; one claimed response uses at most two frame callbacks and one timeout, no DOM reads, supersession/visibility cleanup | `web/src/uiResponseCapture.test.ts` |
 
 ### 2.3 Static anti-pattern ratchet (`ci-static` — Phase 2)
 
@@ -233,6 +238,7 @@ Mobile, tablet, and Desktop WebKit remain `device`-only until admission expands.
 | `PERF-PROD-03` | `prompt.long_input` (`>= 50 ms` Event Timing keydowns) | Clio `cowboy-frontend-performance-report` | Low count per active typing hour (bounded against baseline cohort) | Sustained spike above baseline cohort |
 | `PERF-PROD-04` | `transcript.scroll.viewport_restore` | Clio `<data-dir>/ui-logs` | Cached `p95 <= 150 ms`; `timed_out=true` rate `< 0.5%` | Any `timed_out=true` spike or `> 1,500 ms` restore |
 | `PERF-PROD-05` | `cowboy.client.long_tasks` (`> 500 ms` Blink) | Local Clio `main_thread_stall` aggregates (VictoriaMetrics remains advisory) | Recurring `> 500 ms` Blink tasks `= 0` outside cold boot | Recurring `> 500 ms` Blink tasks -> P0 triage |
+| `PERF-PROD-06` | `ui.response` paint | Local Clio, distinct engine/surface/kind/trigger cohorts | Overlay/view p95 <= 100 ms | p95 > 250 ms escalates; action observed only |
 
 ---
 

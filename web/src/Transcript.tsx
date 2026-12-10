@@ -10,7 +10,8 @@ import { TranscriptBackgroundLine } from "./BackgroundTasksBar";
 
 import { Box } from "@mui/material";
 import type React from "react";
-import { useMemo } from "react";
+import { useLayoutEffect, useMemo } from "react";
+import { noteStallCommit } from "./stallContext";
 import { useForkEligible } from "./useTranscriptAuxStore";
 import { BackgroundTasksInspector } from "./BackgroundTasksInspector";
 import { conversationClearEnterMs, conversationClearExitMs } from "./conversationClearance";
@@ -268,6 +269,7 @@ export function Transcript({
     liveTail,
     refs,
   });
+  useLayoutEffect(() => { noteStallCommit(pres.mountedItems.length); });
   const { clearPhase, optimisticMsgs } = pres;
   const { padding, lineHeight } = useReadingSettings();
   const scaleContext = useTranscriptScaleContext(refs.parentRef, desktopNavigation);
