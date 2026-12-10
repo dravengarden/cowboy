@@ -881,6 +881,74 @@ fn discovery_and_receipts_do_not_dump_the_whole_catalog_or_result() {
     assert_eq!(page["range"]["next"], 30);
 }
 
+#[test]
+fn advertised_tools_documents_match_the_typed_policy_readers() {
+    use crate::server::agent_tools::{AgentTools, AgentUpdate, SessionTools};
+
+    // Use the field names advertised in each operation rather than silently
+    // constructing a correct document independently of discovery.
+    fn document(types: &str, name: &str, values: [Value; 3]) -> Value {
+        let declaration = types
+            .lines()
+            .find_map(|line| line.strip_prefix(&format!("type {name}={{")))
+            .unwrap()
+            .split_once("};")
+            .unwrap()
+            .0;
+        // Split only top-level members (the policy objects themselves contain
+        // commas). The three slots are schema, memory switches and call policy.
+        let mut depth = 0;
+        let fields = declaration.split(|character| {
+            match character {
+                '{' => depth += 1,
+                '}' => depth -= 1,
+                _ => {}
+            }
+            depth == 0 && character == ','
+        });
+        let keys: Vec<_> = fields
+            .map(|field| field.split_once(':').unwrap().0.trim_end_matches('?'))
+            .collect();
+        assert_eq!(keys.len(), values.len(), "{name}");
+        Value::Object(keys.into_iter().map(str::to_owned).zip(values).collect())
+    }
+
+    let expected = AgentTools::builtin("codex");
+    let defaults = serde_json::to_value(&expected).unwrap();
+    let session = json!({"schema":1,"memory":{"tools":false,"recall":false},
+                         "calls":{"enabled":false,"max_per_turn":1}});
+    for operation in ["tools.defaults_set", "tools.session_set"] {
+        let discovery = catalog::describe(operation).unwrap();
+        let types = discovery["types"].as_str().unwrap();
+        let body = document(
+            types,
+            "AgentTools",
+            [
+                defaults["schema"].clone(),
+                defaults["memory"].clone(),
+                defaults["calls"].clone(),
+            ],
+        );
+        let update: AgentUpdate = serde_json::from_value(json!({"settings":body})).unwrap();
+        assert_eq!(update.tools().unwrap(), Some(expected.clone()));
+        let body = document(
+            types,
+            "SessionTools",
+            [
+                session["schema"].clone(),
+                session["memory"].clone(),
+                session["calls"].clone(),
+            ],
+        );
+        let parsed: SessionTools = serde_json::from_value(body).unwrap();
+        assert!(parsed.validate());
+        assert_eq!(
+            parsed,
+            serde_json::from_value::<SessionTools>(session.clone()).unwrap()
+        );
+    }
+}
+
 mod machine_scope_and_tools {
     use super::super::{machine_scope, tools_widening};
     use crate::core::{Hub, SessionMeta, SessionOrigin, SessionRegistration};
