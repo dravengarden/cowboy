@@ -1,7 +1,7 @@
 # Matrix service configuration (`matrix-service.toml`; legacy `cowboy-service.toml` remains supported during Phase B transition).
 # Canonical service origin: https://matrix.stormbird.xyz (legacy https://cowboy.stormbird.xyz accepted during transition).
 # Control-plane environment variables prefer `MATRIX_*` and fall back to `COWBOY_*` when unset;
-# Zion memory backend variables (`ZION_*` / `COWBOY_MATRIX_*`) stay separate.
+# Zion memory backend variables (`ZION_*`) stay separate.
 # Every setting is optional; the values below are the defaults.
 # Validate edits with `cowboy config check --scope service`; see docs/configuration.md.
 schema = 1

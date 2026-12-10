@@ -325,7 +325,6 @@ const MCP_WIDGETS: Record<string, McpWidget> = {
   "zion:memory_get": { primary: "id", label: "Memory ID", language: "text" },
   "zion:memory_forget": { primary: "id", label: "Memory ID", language: "text" },
   "zion:memory_put": { primary: "body", label: "Memory", language: "markdown" },
-  "zion:memory_receipt": { primary: "operation", label: "Operation ID", language: "text" },
 };
 
 const mcpTool: Renderer = (ctx) => {
@@ -336,7 +335,7 @@ const mcpTool: Renderer = (ctx) => {
     (typeof args.help === "string"
       ? { primary: "help", label: "Help topic", language: "text" }
       : typeof args.code === "string"
-      ? { primary: "code", label: "Program", language: args.language === "js" ? "javascript" : mcp.tool === "memory_search" ? "python" : "typescript" }
+      ? { primary: "code", label: "Program", language: args.language === "js" ? "javascript" : "typescript" }
       : typeof args.function === "string"
       ? { primary: "function", label: "Script", language: "javascript" }
       : typeof args.query === "string"

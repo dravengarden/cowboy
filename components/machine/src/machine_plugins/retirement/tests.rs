@@ -34,8 +34,8 @@ fn write_signed_active_generation(
             include_str!("../../../../../plugins/zed/contract.json"),
         ),
         cowboy_plugin_sdk::PluginKind::MemoryBackend => (
-            include_str!("../../../../../plugins/matrix/plugin.json"),
-            include_str!("../../../../../plugins/matrix/contract.json"),
+            include_str!("../../../../../plugins/zion/plugin.json"),
+            include_str!("../../../../../plugins/zion/contract.json"),
         ),
         cowboy_plugin_sdk::PluginKind::CallProfile => (
             include_str!("../../../../../plugins/review/plugin.json"),
@@ -198,6 +198,173 @@ fn digest(letter: &str) -> String {
     format!("sha256:{}", name(letter))
 }
 
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // One historical generation across the complete lifecycle.
+async fn historical_matrix_generation_handshakes_and_retires_but_cannot_be_used() {
+    use crate::runtime_wire::{SESSION_EXTENSIONS_SCHEMA, SessionExtensions};
+    use base64::Engine as _;
+
+    let root = tempfile::tempdir().unwrap();
+    let store = MachinePluginStore::new(root.path(), Platform::Linux, "x86_64".into()).unwrap();
+    let bytes =
+        include_bytes!("../../../../plugin-sdk/testdata/retired-matrix/matrix.cowboy-plugin");
+    let release_json =
+        include_bytes!("../../../../plugin-sdk/testdata/retired-matrix/matrix.release.json");
+    let publisher = include_str!("../../../../plugin-sdk/testdata/retired-matrix/publisher.pub");
+    let release: cowboy_plugin_sdk::PluginRelease = serde_json::from_slice(release_json).unwrap();
+    let desired = crate::machine_protocol::DesiredPlugin {
+        release: release.clone(),
+        package_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+        publisher_public_key: publisher.to_owned(),
+        host_bundle_base64: None,
+    };
+    let error = store.install(&desired).await.unwrap_err().to_string();
+    assert!(error.contains("use Zion instead"), "{error}");
+    let plugin = store.plugin_root("matrix");
+    assert!(!plugin.exists());
+
+    // A generation installed before the upgrade, including its original
+    // signed bytes and empty runtime metadata. Do not go through today's
+    // installer to construct historical state.
+    let gen_name = digest_generation_name(&release.artifact_digest).unwrap();
+    let generation = plugin.join("generations").join(&gen_name);
+    let content = generation.join("content");
+    fs::create_dir_all(content.join("runtime")).unwrap();
+    fs::write(content.join("package.cowboy-plugin"), bytes).unwrap();
+    fs::write(content.join("plugin-release.json"), release_json).unwrap();
+    fs::write(content.join("publisher.pub"), publisher).unwrap();
+    fs::write(
+        content.join("runtime/metadata.json"),
+        br#"{"schema_version":2,"commands":{}}"#,
+    )
+    .unwrap();
+    fs::write(
+        content.join("plugin-inventory.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "plugin_id": release.plugin_id,
+            "plugin_version": release.plugin_version,
+            "plugin_kind": release.plugin_kind,
+            "generation_digest": release.artifact_digest,
+            "contract_fingerprint": release.contract_fingerprint,
+            "state": PluginInstallationState::Active,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    restore_generation_link(&plugin.join("active"), Some(&gen_name)).unwrap();
+    drop(store);
+    let store = MachinePluginStore::new(root.path(), Platform::Linux, "x86_64".into()).unwrap();
+
+    // This is the same inventory that is placed in the signed Machine Hello.
+    let hello = store.inventory_for_hello().await.unwrap();
+    assert_eq!(hello.len(), 1);
+    assert_eq!(hello[0].plugin_id, "matrix");
+    assert_eq!(hello[0].generation_digest, release.artifact_digest);
+    assert_eq!(hello[0].state, PluginInstallationState::Active);
+    assert_eq!(
+        classify_signed_generation_kind("matrix", &gen_name, &generation),
+        Some(cowboy_plugin_sdk::PluginKind::MemoryBackend)
+    );
+    let switches = SessionExtensions {
+        schema: SESSION_EXTENSIONS_SCHEMA,
+        memory_tools: true,
+        memory_recall: true,
+        experiment: None,
+    };
+    let error = store
+        .session_extensions(switches.clone())
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("use Zion instead"), "{error}");
+    // A refused optional memory enrollment must not block an unrelated
+    // mandatory MCP launch binding.
+    let plan: crate::mcp_binding::NativeLaunchPlan = serde_json::from_value(serde_json::json!({
+        "schema":1,"command":"/bin/cowboy",
+        "bindings":[{"name":"suger","descriptor":"/private/suger.json"}]
+    }))
+    .unwrap();
+    let path = store
+        .write_session_extensions(
+            root.path(),
+            "new-session",
+            switches.clone(),
+            None,
+            Some(&plan),
+        )
+        .unwrap();
+    let descriptor: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert!(descriptor["memory"].is_null());
+    assert_eq!(descriptor["mcp"], serde_json::to_value(plan).unwrap());
+    let off = SessionExtensions {
+        memory_tools: false,
+        memory_recall: false,
+        ..switches.clone()
+    };
+    assert!(store.session_extensions(off).unwrap()["memory"].is_null());
+    assert!(
+        store
+            .install(&desired)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("use Zion instead")
+    );
+
+    // The retained signed data-only package contributes no runtime digests,
+    // but must not block reclamation of an unrelated aged cache blob.
+    let payload = b"unreferenced runtime fixture";
+    let digest = PluginPackage::artifact_digest(payload);
+    artifact_cache::ensure_cached(root.path(), &digest, payload).unwrap();
+    let retired =
+        artifact_cache::retire_unreferenced(root.path(), &store.root, std::time::Duration::ZERO)
+            .unwrap();
+    assert_eq!(retired.files, 1);
+    assert!(generation.exists());
+    store
+        .uninstall("matrix", &release.artifact_digest)
+        .await
+        .unwrap();
+    // Uninstall retains the signed generation for saga compensation. It must
+    // not be possible to reactivate it and disrupt a new Zion enrollment.
+    let zion_gen = write_signed_active_generation(
+        &store,
+        "zion",
+        cowboy_plugin_sdk::PluginKind::MemoryBackend,
+    );
+    let zion_root = store.plugin_root("zion");
+    let runtime = zion_root
+        .join("generations")
+        .join(&zion_gen)
+        .join("content/runtime");
+    fs::create_dir_all(&runtime).unwrap();
+    fs::write(
+        runtime.join("metadata.json"),
+        br#"{"schema_version":2,"commands":{}}"#,
+    )
+    .unwrap();
+    store
+        .reactivate("zion", &format!("sha256:{zion_gen}"))
+        .await
+        .unwrap();
+    let enrolled = store.session_extensions(switches.clone()).unwrap();
+    assert_eq!(enrolled["memory"]["plugin"]["id"], "zion");
+    assert!(generation.exists());
+    let error = store
+        .reactivate("matrix", &release.artifact_digest)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("use Zion instead"), "{error}");
+    assert!(store.inventory_one("matrix").unwrap().is_none());
+    assert_eq!(store.session_extensions(switches).unwrap(), enrolled);
+
+    let retirement = store
+        .retire_uninstalled_generations(&BTreeMap::new(), &BTreeSet::new())
+        .await
+        .unwrap();
+    assert_eq!(retirement[0].retired, vec![release.artifact_digest]);
+    assert!(!generation.exists());
+}
+
 /// A browser Plugin with signed active generation plus rollback `b` and `c..e`.
 fn browser_store() -> (
     tempfile::TempDir,
@@ -338,7 +505,7 @@ async fn code_and_session_extension_generations_keep_active_rollback_and_retire_
     let store = MachinePluginStore::new(root.path(), Platform::Linux, "x86_64".to_owned()).unwrap();
     for (plugin_id, kind) in [
         ("zed", cowboy_plugin_sdk::PluginKind::CodeIntelligence),
-        ("matrix", cowboy_plugin_sdk::PluginKind::MemoryBackend),
+        ("zion", cowboy_plugin_sdk::PluginKind::MemoryBackend),
         ("review", cowboy_plugin_sdk::PluginKind::CallProfile),
     ] {
         let active_gen = write_signed_active_generation(&store, plugin_id, kind);

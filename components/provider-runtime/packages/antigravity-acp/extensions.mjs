@@ -1,5 +1,5 @@
 // The session's extensions for `agy`: Cowboy MCP, the folder's MCP bindings
-// (Suger, ...), Matrix memory's tools, and owner-authored target `~/.claude.json`
+// (Suger, ...), Zion memory's tools, and owner-authored target `~/.claude.json`
 // stdio MCP servers (R2). The worker runs the servers on the target and answers
 // for them (`src/worker_execution/extension_broker.rs`); this side only lists
 // their tools as tools of the one `cowboy` facade server, so `agy`'s
@@ -124,7 +124,7 @@ export class Extensions {
     this._capabilitySyncPromise = null;
   }
 
-  /** Whether this extension tool belongs to Cowboy MCP or Matrix memory (Priority 1). */
+  /** Whether this extension tool belongs to Cowboy MCP or Zion memory (Priority 1). */
   isCoreTool(name) {
     const route = this.routes.get(name);
     if (!route) return false;
@@ -268,7 +268,7 @@ export class Extensions {
       return CONTROL_TOOLS.has(route.tool) && !route.tool.endsWith("_execute");
     }
     if (
-      ["zion", "matrix"].includes(route.server) ||
+      route.server === "zion" ||
       route.tool.startsWith("memory_") ||
       route.origin === "cowboy_memory"
     ) {

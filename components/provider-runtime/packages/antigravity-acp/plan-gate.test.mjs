@@ -60,7 +60,7 @@ async function integratedHarness(t, options = {}) {
       name === "cowboy_execute" || name === "memory_put"
         ? { server: "cowboy", tool: name }
         : name === "folder_tool"
-          ? { server: "matrix", tool: "memory_put", origin: "cowboy_memory" }
+          ? { server: "zion", tool: "memory_put", origin: "cowboy_memory" }
           : undefined,
     tools: () => [],
     call: async (_conn, name, args) => {
@@ -305,7 +305,7 @@ test("end-to-end R3: plan mode allows reads/UpdatePlan, refuses writes/subagent,
     const extPromise = h.facade.call("s", "folder_tool", extInput);
     const extReq = h.client.at(-1);
     assert.equal(extReq.method, "session/request_permission");
-    assert.equal(extReq.params.toolCall.name, "mcp__matrix__memory_put");
+    assert.equal(extReq.params.toolCall.name, "mcp__zion__memory_put");
     assert.deepEqual(extReq.params.toolCall.rawInput, extInput);
     // Mutating caller's original object after admission cannot alter executed payload.
     extInput.toolSummary = "MUTATED_AFTER_ADMISSION";
@@ -720,7 +720,7 @@ test("round-2 High #1 & Medium #14: full multi-line command & extension payload 
     const extPayload = { target: "prod", toolSummary: "HIDDEN_IF_STRIPPED" };
     const extPromise = h.facade.call("s", "folder_tool", extPayload);
     const extReq = h.client.at(-1);
-    assert.equal(extReq.params.toolCall.title, `matrix · memory_put ${JSON.stringify(extPayload)}`);
+    assert.equal(extReq.params.toolCall.title, `zion · memory_put ${JSON.stringify(extPayload)}`);
     await h.proxy.fromClient({
       jsonrpc: "2.0",
       id: extReq.id,

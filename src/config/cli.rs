@@ -351,8 +351,6 @@ mod compatibility_tests {
                 ])
                 .env_clear()
                 .env("COWBOY_TEST_CONFIG_ENV", mode)
-                .env("COWBOY_MATRIX_CONFIG", "/memory")
-                .env("MATRIX_CONFIG", "/memory")
                 .env("ZION_CONFIG", "/zion");
             if mode != "matrix" {
                 command

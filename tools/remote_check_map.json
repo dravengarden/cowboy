@@ -19,10 +19,7 @@
     "tools/remote_",
     "tools/zion_execution_fixture.py",
     "tools/zion_native_conformance.py",
-    "tools/matrix_execution_fixture.py",
-    "tools/matrix_native_conformance.py",
     "plugins/zion/",
-    "plugins/matrix/",
     "components/server-runtime/src/server/execution.rs",
     "components/server-runtime/src/server/execution/",
     "src/bin/cowboy-acp-worker.rs",
@@ -102,6 +99,17 @@
           ]
         }
       ]
+    },
+    "zion": {
+      "pins": [
+        {
+          "file": "flake.lock",
+          "path": [
+            "nodes",
+            "zion"
+          ]
+        }
+      ]
     }
   },
   "manifests": {
@@ -173,6 +181,7 @@
     "components/provider-runtime/build-helpers.test.ts",
     "components/provider-runtime/build.test.ts",
     "components/provider-runtime/cache.test.ts",
+    "tools/claude-build-scratch_test.ts",
     "plugins/codex/runtime/resume_conformance.py",
     "third_party/claude-agent-acp/"
   ],
@@ -183,6 +192,7 @@
       "paths": [
         "plugins/claude-code/runtime/",
         "plugins/claude-code/relay/",
+        "tools/claude-build-scratch_test.ts",
         "tools/claude-mcp-relay.test.mjs",
         "components/memory-client/",
         "tools/claude-remote-",
@@ -288,6 +298,7 @@
         "plugins/claude-code/runtime/keeper-mirrors.mjs",
         "tools/execution_claude_v2_conformance.py",
         "plugins/claude-code/runtime/build.ts",
+        "plugins/claude-code/runtime/build-scratch.ts",
         "plugins/claude-code/relay/",
         "tools/execution_claude_worker_conformance.py",
         "tools/execution_environment_claude_probe.py",
@@ -327,11 +338,8 @@
         "components/provider-runtime/mcp-bindings.mjs",
         "components/provider-runtime/diagnostics-client.mjs",
         "components/provider-runtime/post-edit-notes.mjs",
-        "tools/matrix_execution_fixture.py",
         "plugins/zion/contract.json",
-        "plugins/zion/plugin.json",
-        "plugins/matrix/contract.json",
-        "plugins/matrix/plugin.json"
+        "plugins/zion/plugin.json"
       ],
       "native": [
         "claude",
@@ -535,11 +543,8 @@
         "plugins/codex/runtime/otel-headers.mjs",
         "tools/third-party.ts",
         "tools/lib/command.ts",
-        "tools/matrix_execution_fixture.py",
         "plugins/zion/contract.json",
-        "plugins/zion/plugin.json",
-        "plugins/matrix/contract.json",
-        "plugins/matrix/plugin.json"
+        "plugins/zion/plugin.json"
       ],
       "native": [
         "codex",
@@ -729,8 +734,6 @@
       "command": "just zion-native-conformance [<zion source>] <native-root> <new receipt>",
       "entry": "tools/zion_native_conformance.py",
       "paths": [
-        "tools/matrix_native_conformance.py",
-        "tools/matrix_execution_fixture.py",
         "components/memory-client/",
         "components/plugin-contract/memory-backend.schema.json",
         "components/plugin-sdk/src/session_extension.rs",
@@ -742,14 +745,13 @@
         "components/provider-runtime/packages/codex-acp/",
         "plugins/zion/contract.json",
         "plugins/zion/plugin.json",
-        "plugins/matrix/contract.json",
-        "plugins/matrix/plugin.json",
         "plugins/claude-code/runtime/launch.mjs",
         "plugins/claude-code/runtime/configuration.mjs",
         "plugins/claude-code/runtime/context-mod.js",
         "plugins/claude-code/runtime/mcp.mjs",
         "plugins/claude-code/runtime/memory.mjs",
         "plugins/claude-code/runtime/build.ts",
+        "plugins/claude-code/runtime/build-scratch.ts",
         "plugins/codex/runtime/build.ts",
         "plugins/codex/runtime/launch.mjs",
         "plugins/codex/runtime/memory.mjs",
@@ -762,7 +764,8 @@
       "native": [
         "codex",
         "claude",
-        "node"
+        "node",
+        "zion"
       ]
     }
   }

@@ -444,7 +444,7 @@ test("new sessions default to bypass, only auto-approve live admitted tools, and
     ["task", "manage_task", { Action: "list" }],
     ["child", "invoke_subagent", { TypeName: "worker" }],
     ["cowboy", "mcp_cowboy_cowboy_execute", {}],
-    ["matrix", "mcp_matrix_memory_put", {}],
+    ["zion", "mcp_zion_memory_put", {}],
     ["docs", "mcp_docs_search", {}],
     ["download", "download_url", { Url: "https://example.org/a" }],
     ["terminal", "read_terminal", {}],
@@ -578,7 +578,7 @@ for (const method of ["session/set_mode", "session/set_config_option"]) {
       await f.answer(request.id, "always");
       assert.equal(f.replies(`plan-${name}`)[0][1].result.outcome.outcome, "cancelled");
     }
-    await f.permission("stale-plan", "mcp_matrix_memory_put");
+    await f.permission("stale-plan", "mcp_zion_memory_put");
     const stalePlan = f.wire.at(-1)[1];
     await switchMode("bypassPermissions", { vendor: "default" });
     await f.answer(stalePlan.id, "once");

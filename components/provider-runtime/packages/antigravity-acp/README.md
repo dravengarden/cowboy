@@ -25,7 +25,7 @@ browser servers. URL reads allow any HTTP(S) URL in writable mode and restrict
 plan mode to public HTTP(S) literal destinations.
 
 The colocated proxy attaches the session's native Cowboy stdio MCP server
-and optional Matrix memory client/stdio transport, along with the owner's
+and optional Zion memory client/stdio transport, along with the owner's
 configured local stdio MCP servers (`~/.claude.json`, `~/.gemini/config/mcp_config.json`,
 `~/.gemini/antigravity-cli/mcp_config.json`, and `<cwd>/.mcp.json`). It projects
 the real host's `AGENTS.md`, optional `~/.gemini/GEMINI.md`, and host/worktree
@@ -67,7 +67,7 @@ ships it directly inside the signed Antigravity Provider plugin (`provider_adapt
 | `plan-gate.mjs`               | Call correlation and plan-mode dispatch enforcement (R3)                  |
 | `diagnostics-client.mjs`      | Separate `/diagnostics` WS client for post-edit diagnostic pulls (R4)     |
 | `post-edit-notes.mjs`         | LF-SHA256 hashing, 16 KiB note formatting, and tokenized dedupe (R4)      |
-| `memory.mjs`                  | Matrix memory over the worker's `cowboy/memory` bridge                    |
+| `memory.mjs`                  | Zion memory over the worker's `cowboy/memory` bridge                      |
 | `presentation.mjs`            | Facade calls as native tool calls (kind, title, path, diff, result)       |
 | `facade.mjs`                  | MCP tools over the one execution `Connection`                             |
 | `facade-relay.mjs`            | stdio MCP server `agy` launches; relays to the proxy's socket             |

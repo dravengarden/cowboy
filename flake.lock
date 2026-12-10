@@ -8821,17 +8821,17 @@
     "zion": {
       "flake": false,
       "locked": {
-        "lastModified": 1796875849,
-        "narHash": "sha256-Wnjjh03uIzUKBhNlf0J8RCFRavemgoQgp+eYh4dZCnU=",
+        "lastModified": 1796886813,
+        "narHash": "sha256-HDXcJ7NZrQqSopIBVJ2Iq/ubFm4hcaFNCKRN3cUOYXg=",
         "owner": "dravengarden",
         "repo": "zion",
-        "rev": "3865312b96b5701ecdf9e4bccbda6d2326fe636e",
+        "rev": "5d7210fb773b8ad2b3897c320611d7daadbbf4c6",
         "type": "github"
       },
       "original": {
         "owner": "dravengarden",
         "repo": "zion",
-        "rev": "3865312b96b5701ecdf9e4bccbda6d2326fe636e",
+        "rev": "5d7210fb773b8ad2b3897c320611d7daadbbf4c6",
         "type": "github"
       }
     }

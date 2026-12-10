@@ -667,7 +667,7 @@ registers a `PendingAck` entry holding `{ call_id, connection_id, ledger, guard:
      3. Filter out any server whose name:
         - starts with `"cowboy"` (case-insensitive);
         - collides (case-insensitive) with ANY Phase-1 server name;
-        - collides (case-insensitive) with `plan.memory_server` (e.g. `"matrix"`).
+        - collides (case-insensitive) with `plan.memory_server` (`"zion"`).
         Record omitted note with reason code `"reserved_name_collision"`.
      4. Start remaining servers (up to 16) with bounded concurrency
         **`MAX_USER_MCP_CONCURRENCY = 4`**, per-server init + `tools/list`

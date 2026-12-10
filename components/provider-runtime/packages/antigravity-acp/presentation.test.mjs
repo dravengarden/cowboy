@@ -207,11 +207,11 @@ test("an extension's MCP result is shown block by block, bounded", () => {
 test("an extension call shows as its MCP call without agy's narration", () => {
   const shown = presentExtension(
     call("mcp_cowboy_memory_search", { query: "cache", toolSummary: "Search memory" }),
-    { server: "matrix", tool: "memory_search" },
+    { server: "zion", tool: "memory_search" },
   );
-  assert.equal(shown.name, "mcp__matrix__memory_search");
+  assert.equal(shown.name, "mcp__zion__memory_search");
   assert.equal(shown.kind, "other");
-  assert.equal(shown.title, "matrix · memory_search");
+  assert.equal(shown.title, "zion · memory_search");
   assert.deepEqual(shown.rawInput, { query: "cache" });
   const titled = presentExtension(
     { ...call("mcp_cowboy_cowboy_read", undefined), title: "Cowboy read" },

@@ -826,7 +826,7 @@ impl AutomationSpecV1 {
             diags.push(Diagnostic::new(
                 "incompatible_memory_topic",
                 "prompt.memory_topic",
-                "`read_only_offline` disables Matrix memory recall/ingestion; `prompt.memory_topic` must be null",
+                "`read_only_offline` disables Zion memory recall/ingestion; `prompt.memory_topic` must be null",
                 "Set `prompt.memory_topic` to `null`.",
             ));
         }
@@ -950,7 +950,7 @@ impl AutomationSpecV1 {
             diags.push(Diagnostic::new(
                 "incompatible_memory_topic",
                 "prompt.memory_topic",
-                "`strict_inputs` cannot request external Matrix `memory_topic` recall",
+                "`strict_inputs` cannot request external Zion `memory_topic` recall",
                 "Set `prompt.memory_topic` to `null`.",
             ));
         }

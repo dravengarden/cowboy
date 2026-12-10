@@ -10,7 +10,7 @@ import { namespaceMcpProcesses } from "./execution-mcp.mjs";
 // launcher reaches the memory client through these re-exports.
 import {
   callGuidance,
-  MatrixClient,
+  ZionClient,
   memoryConfiguration,
   sessionExtensions,
 } from "@cowboy/memory-client";
@@ -24,20 +24,17 @@ export function agentApiConfiguration({
   cwd,
   callContext,
   servers = [],
-  memoryServer,
   command = "cowboy",
 } = {}) {
   if (!environmentId && !callContext) return [];
   if (environmentId && (typeof cwd !== "string" || !cwd.startsWith("/"))) {
     throw new Error("Remote Matrix MCP requires its target working directory");
   }
-  const name = agentApiServerName(servers, memoryServer);
+  const name = agentApiServerName(servers);
   // Only disable native servers that actually exist. A bare enabled=false
   // table for an absent server is not valid native MCP configuration.
   const configuration = ["cowboy", "matrix"].flatMap((server) =>
-    servers.includes(server) &&
-    server !== name &&
-    !(server === "matrix" && memoryServer === "matrix")
+    servers.includes(server) && server !== name
       ? ["-c", `mcp_servers.${server}.enabled=false`]
       : [],
   );
@@ -57,8 +54,8 @@ export function agentApiConfiguration({
 
 // Native config layers merge tables, including obsolete URL/env fields.
 // Use a fresh name instead of mixing transports or inheriting stale wiring.
-export function agentApiServerName(servers = [], memoryServer) {
-  const names = new Set([...servers, memoryServer]);
+export function agentApiServerName(servers = []) {
+  const names = new Set(servers);
   if (!names.has("matrix")) return "matrix";
   let name = "matrix_session";
   for (let suffix = 2; names.has(name); suffix++) {
@@ -114,17 +111,16 @@ export function nativeMcpServerNames(executable, configuration) {
 
 /**
  * The exact native names of the MCP servers the bridge injects for a launch:
- * Cowboy MCP for executor or call-context sessions, and Matrix when its
+ * Cowboy MCP for executor or call-context sessions, and Zion when its
  * backend tools are enabled. `listServers` returns the natively configured
  * names and runs only when Cowboy MCP needs a collision-free name.
  * Mirrors `runNative`, which assembles these servers.
  */
 export function injectedMcpServerNames({ cowboy, memory, listServers }) {
   const names = [];
-  const memoryServer =
-    memory?.server !== "cowboy" && memory?.enableTools === true ? memory.server : undefined;
+  const memoryServer = memory?.enableTools === true ? "zion" : undefined;
   if (cowboy) {
-    names.push(agentApiServerName(listServers(), memoryServer));
+    names.push(agentApiServerName(listServers()));
   }
   if (memoryServer) names.push(memoryServer);
   return names;
@@ -228,12 +224,6 @@ export async function handleTurnStartMemory(message, memory, env = process.env) 
   }
 }
 
-export function alternateMemoryServerDisableArguments(server, nativeServers = []) {
-  if (server !== "zion" && server !== "matrix") return [];
-  const legacy = server === "zion" ? "matrix" : "zion";
-  return nativeServers.includes(legacy) ? ["-c", `mcp_servers.${legacy}.enabled=false`] : [];
-}
-
 async function runNative(args, execution, descriptor) {
   const config = await memoryConfiguration("codex");
   const callContext = process.env.MATRIX_CALL_CONTEXT ?? process.env.COWBOY_CALL_CONTEXT;
@@ -255,30 +245,25 @@ async function runNative(args, execution, descriptor) {
       cwd: descriptor?.binding.workspace.cwd,
       callContext,
       servers: nativeNames,
-      memoryServer: config?.enableTools ? config.server : undefined,
     }),
   );
   process.env.COWBOY_PRIVATE_CODEX_ARGUMENTS = JSON.stringify(configuration);
-  // A reserved name or any other unusable memory leaves the session without it.
-  const memory = config?.server === "cowboy" ? null : await MatrixClient.open(config, descriptor);
+  const memory = await ZionClient.open(config, descriptor);
   if (!memory) return await execution.main(args);
   const mcp = memory.mcp();
   configuration.push("-c", "memories.generate_memories=false", "-c", "memories.use_memories=false");
   // The backend's MCP tools are exposed only when the session enables them.
   if (memory.tools) {
-    configuration.push(...alternateMemoryServerDisableArguments(config.server, nativeNames));
     const server = "mcp_servers." + config.server;
     configuration.push(
       "-c",
       server + ".url=" + JSON.stringify(mcp.url),
       "-c",
-      server + '.env_http_headers={Authorization="COWBOY_MATRIX_AUTHORIZATION"}',
+      server + '.env_http_headers={Authorization="ZION_AUTHORIZATION"}',
       "-c",
       server +
         '.http_headers={"X-Zion-Binding"=' +
         JSON.stringify(mcp.headers["X-Zion-Binding"]) +
-        ' ,"X-Matrix-Binding"=' +
-        JSON.stringify(mcp.headers["X-Matrix-Binding"]) +
         "}",
       // Only the tools the installed backend declares are exposed.
       "-c",
@@ -292,7 +277,7 @@ async function runNative(args, execution, descriptor) {
       env: {
         ...process.env,
         COWBOY_PRIVATE_CODEX_ARGUMENTS: JSON.stringify(configuration),
-        COWBOY_MATRIX_AUTHORIZATION: mcp.headers.Authorization,
+        ZION_AUTHORIZATION: mcp.headers.Authorization,
       },
       stdio: ["pipe", "pipe", "inherit"],
     },

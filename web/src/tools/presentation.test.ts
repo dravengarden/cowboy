@@ -48,7 +48,7 @@ test("MCP identity keeps qualified names and tools with their own server argumen
     assertEquals(identity?.arguments.code, "return 1");
   }
   assertEquals(mcpIdentity("mcp__future__name__with__separators", {})?.tool, "name__with__separators");
-  assertEquals(mcpIdentity("", { server: "matrix", tool: "memory_search", arguments: '{"query":"hello"}' })?.arguments.query, "hello");
+  assertEquals(mcpIdentity("", { server: "zion", tool: "memory_search", arguments: '{"query":"hello"}' })?.arguments.query, "hello");
 });
 
 test("MCP headings describe Matrix help/actions and Zion operations across providers", () => {
@@ -56,9 +56,9 @@ test("MCP headings describe Matrix help/actions and Zion operations across provi
     const base = { provider, toolName: "", kind: "search", title: "" };
     assertEquals(toolHeading({ ...base, rawInput: { server: "cowboy", tool: "cowboy_read", arguments: { help: "calls" } } }), "Matrix help · calls");
     assertEquals(toolHeading({ ...base, rawInput: { server: "cowboy", tool: "cowboy_execute", arguments: { action: "review.start" } } }), "Matrix · review.start");
-    assertEquals(toolHeading({ ...base, toolName: "mcp__matrix__memory_search", rawInput: { query: "UX" } }), "Search memory");
+    assertEquals(toolHeading({ ...base, toolName: "mcp__matrix__memory_search", rawInput: { query: "UX" } }), "Memory search");
     assertEquals(toolHeading({ ...base, toolName: "mcp__zion__memory_search", rawInput: { query: "UX" } }), "Search memory");
-    assertEquals(toolUsesRawOnly({ ...base, rawInput: { server: "matrix", tool: "memory_search", arguments: {} } }), false);
+    assertEquals(toolUsesRawOnly({ ...base, rawInput: { server: "zion", tool: "memory_search", arguments: {} } }), false);
   }
   assertEquals(toolCopyText({ title: "mcp.cowboy.cowboy_read", rawInput: { code: "return await cowboy.session.info()" }, content: { structuredContent: { status: "busy" } } }), 'return await cowboy.session.info()\n\n{\n  "status": "busy"\n}');
 });
@@ -130,6 +130,6 @@ test("Matrix control tools and legacy aliases share presentation, not Zion memor
     assertEquals(toolHeading({ ...base, toolName: `mcp__matrix__matrix_${suffix}` }), toolHeading({ ...base, toolName: `mcp__cowboy__cowboy_${suffix}` }));
     assertEquals(toolVariantLabel({ ...base, toolName: `mcp__matrix__matrix_${suffix}` }), toolVariantLabel({ ...base, toolName: `mcp__cowboy__cowboy_${suffix}` }));
   }
-  assertEquals(mcpPresentationIdentity(mcpIdentity("mcp__matrix__memory_get")!), "zion:memory_get");
+  assertEquals(mcpPresentationIdentity(mcpIdentity("mcp__matrix__memory_get")!), "matrix:memory_get");
   assertEquals(mcpPresentationIdentity(mcpIdentity("mcp__zion__memory_get")!), "zion:memory_get");
 });

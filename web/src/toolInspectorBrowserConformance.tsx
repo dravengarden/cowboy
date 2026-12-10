@@ -517,16 +517,16 @@ export async function runToolInspectorBrowserConformance(
         hits: [{
           title: "Tool result UX",
           snippet: "Preserve structured results",
-          ref: { id: "memory-1", revision: 3 },
+          ref: { id: "mem-01234567", revision: 3 },
         }],
         truncated: false,
       },
     }),
   );
-  items.push(mcp("absent", "matrix", "memory_get", { id: "historical" }));
-  items.push(mcp("record", "matrix", "memory_get", { id: "memory-1" }, {
+  items.push(mcp("absent", "zion", "memory_get", { id: "mem-76543210" }));
+  items.push(mcp("record", "zion", "memory_get", { id: "mem-01234567" }, {
     structuredContent: {
-      id: "memory-1",
+      id: "mem-01234567",
       revision: 3,
       title: "Tool result UX",
       body: "Readable **memory body**",

@@ -54,11 +54,11 @@ test("messages, ordinary tools, and another MCP server end a run", () => {
   ]);
 });
 
-test("Matrix aliases group together but legacy memory remains a separate Zion run", () => {
+test("Matrix control aliases group together, separate from Zion", () => {
   const items = [
     mcp("1", "cowboy", "cowboy_read"),
     mcp("2", "matrix", "matrix_status"),
-    mcp("3", "matrix", "memory_get"),
+    mcp("3", "zion", "memory_get"),
     mcp("4", "zion", "memory_search"),
   ];
   assertEquals(toolRuns(items).map((run) => [run.server, run.tools.map((tool) => tool.key)]), [

@@ -178,7 +178,7 @@ test("Zion and generic MCP rows retain identifying fields and structured result 
   assert.equal(row.title, "Search memory");
   assert.equal(row.args, "tool density");
   assert.equal(row.result, "3 hits");
-  assert.equal(mcp("zion", "memory_get", { id: "memory-id" }).args, "memory-id");
+  assert.equal(mcp("zion", "memory_get", { id: "mem-01234567" }).args, "mem-01234567");
   assert.equal(
     mcp("docs", "lookup", { query: "rust", page: 2, filters: { score: 3 }, extra: "omitted" }).args,
     "query=rust · page=2 · filters={…}",

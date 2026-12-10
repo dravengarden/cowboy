@@ -23,8 +23,6 @@ const READ_ONLY_MCP: &[&str] = &[
     "mcp_cowboy_cowboy_receipt",
     "mcp_zion_memory_search",
     "mcp_zion_memory_get",
-    "mcp_matrix_memory_search",
-    "mcp_matrix_memory_get",
 ];
 
 pub(super) fn decide(name: Option<&str>, args: Option<&Value>) -> Value {

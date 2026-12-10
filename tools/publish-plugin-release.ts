@@ -1,4 +1,5 @@
 import { readdir, readFile } from "node:fs/promises";
+import memoryBackendSchema from "../components/plugin-contract/memory-backend.schema.json";
 import { resolveImmutableReceipt } from "./plugin-publication-receipt.ts";
 import { vendorHosted } from "./vendor-runtime-artifacts.ts";
 import {
@@ -71,6 +72,30 @@ if (!release.signature.trim()) throw new Error("Plugin release is unsigned");
 const packageDigest = await sha256(packagePath);
 if (release.package_digest !== `sha256:${packageDigest}`) {
   throw new Error("Plugin package digest mismatch");
+}
+// Verification deliberately accepts previously signed packages. Publication
+// must not reintroduce a retired backend, even with a pre-existing signature.
+if (release.plugin_kind === "memory_backend") {
+  const { payload } = JSON.parse(await readFile(packagePath, "utf8"));
+  if (
+    pluginId !== "zion" ||
+    payload?.kind !== "memory_backend" ||
+    payload.contract?.id !== "zion" ||
+    payload.contract?.protocol !== "zion_http_v1"
+  ) {
+    throw new Error("Memory backend is retired or unsupported; use Zion instead");
+  }
+  // Match MemoryBackendContract.validate_for_use: historical verification
+  // accepts old tool names, but new publication admits only Zion's catalog.
+  const tools: unknown = payload.contract.tools;
+  const allowed = memoryBackendSchema.properties.tools.items.enum;
+  if (
+    !Array.isArray(tools) ||
+    tools.some((tool) => typeof tool !== "string" || !allowed.includes(tool)) ||
+    new Set(tools).size !== tools.length
+  ) {
+    throw new Error("Unsupported memory backend tools; install the current Zion Plugin");
+  }
 }
 if (
   release.release_schema !== 4 && (release.release_schema === 2) !==

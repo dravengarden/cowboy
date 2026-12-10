@@ -622,7 +622,18 @@ zion-native-conformance SOURCE_OR_NATIVE_ROOT ROOT_OR_RECEIPT RECEIPT="":
         native_root="$source"
         source="${ZION_SOURCE_DEFAULT:?Run inside nix develop or pass an explicit Zion source}"
     fi
-    unshare --user --map-current-user --keep-caps --net --pid --fork --mount-proc bash -euc 'ip link set lo up; exec setpriv --inh-caps=-all --ambient-caps=-all python3 tools/zion_native_conformance.py "$@"' conformance --zion-source "$source" --native-root "$native_root" --receipt "$receipt"
+    zion="$(just --quiet zion-fixture-build "$source")"
+    unshare --user --map-current-user --keep-caps --net --pid --fork --mount-proc bash -euc 'ip link set lo up; exec setpriv --inh-caps=-all --ambient-caps=-all python3 tools/zion_native_conformance.py "$@"' conformance --zion-binary "$zion" --native-root "$native_root" --receipt "$receipt"
+
+# Build the exact Zion source while dependency fetching is still allowed.
+[private]
+[positional-arguments]
+zion-fixture-build SOURCE:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    out="$(nix build --no-link --print-out-paths "path:$(realpath "$1")#zion")"
+    test -x "$out/bin/zion"
+    printf '%s\n' "$out/bin/zion"
 
 # Actual native Provider launcher -> worker WS -> Machine manager -> keeper.
 # The PID namespace owns all detached fixture processes; no production auth.
@@ -631,6 +642,8 @@ execution-worker-conformance INPUT RECEIPT:
     cargo test --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib --no-run
     # Namespace setup needs capabilities; native sandbox helpers expect an ordinary user afterward.
     # The target's home is a fresh directory: its user files are fixtures, never this account's.
+    source="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("zion_source") or "")' "{{INPUT}}")"; \
+      if [ -n "$source" ]; then ZION_FIXTURE_BINARY="$(just --quiet zion-fixture-build "$source")" && export ZION_FIXTURE_BINARY || exit 1; fi; \
     unshare --user --map-current-user --keep-caps --net --pid --fork --mount-proc bash -euc 'ip link set lo up; export COWBOY_TEST_EXECUTION_INPUT="$1" COWBOY_TEST_EXECUTION_RECEIPT="$2" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"; export HOME="$(mktemp -d)"; exec setpriv --inh-caps=-all --ambient-caps=-all cargo test --offline --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib native_worker_execution -- --ignored --nocapture' conformance "{{INPUT}}" "{{RECEIPT}}"
 
 # A packaged managed Claude turn through a real read-only keeper (see
@@ -766,6 +779,8 @@ antigravity-remote-relay:
 
 # Node and Python suites over sources and the prepared execution host.
 claude-remote-scripts: claude-remote-prepare
+    bun test tools/claude-build-scratch_test.ts
+    bun x --no-install biome format tools/claude-build-scratch_test.ts
     node --import ./tools/register-memory-client.mjs --test plugins/claude-code/runtime/*.test.mjs components/memory-client/*.test.mjs tools/memory-provider.test.mjs tools/claude-remote-routing.test.mjs tools/claude-remote-agents.test.mjs tools/claude-remote-permissions.test.mjs tools/claude-remote-hooks.test.mjs tools/claude-remote-shell.test.mjs tools/claude-remote-shell-jobs.test.mjs tools/claude-remote-context.test.mjs tools/claude-remote-skills.test.mjs tools/claude-remote-mcp.test.mjs tools/claude-remote-native-baseline.test.mjs tools/claude-remote-hooks-baseline.test.mjs tools/claude-remote-mods-baseline.test.mjs tools/claude-remote-permissions-baseline.test.mjs tools/claude-remote-context-baseline.test.mjs tools/claude-remote-tools-baseline.test.mjs
     bun x --no-install biome format plugins/claude-code/runtime
     node --import ./tools/register-memory-client.mjs --test tools/claude-remote-privacy.test.mjs

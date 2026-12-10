@@ -195,14 +195,11 @@ async fn antigravity_collector_attaches_without_opening_listener_or_mutating_env
 }
 
 #[test]
-fn launch_prefix_fingerprint_is_deterministic_and_sensitive_to_matrix_and_structural_changes() {
+fn launch_prefix_fingerprint_is_deterministic_and_sensitive_to_memory_and_structural_changes() {
     let (mut a, prep_a) = fixture_input("codex");
     let mut b = a.clone();
     let mut spec_a = prep_a.spec;
-    // Exercise legacy memory detection independently of the test runner's session.
-    spec_a
-        .remove_env
-        .extend(["COWBOY_SESSION_EXTENSIONS", "COWBOY_MATRIX_CONFIG"]);
+    spec_a.remove_env.push("COWBOY_SESSION_EXTENSIONS");
     let mut spec_b = spec_a.clone();
     a.mcp_plan = Some(Box::new(crate::mcp_binding::NativeLaunchPlan {
         schema: 1,
@@ -238,10 +235,18 @@ fn launch_prefix_fingerprint_is_deterministic_and_sensitive_to_matrix_and_struct
     assert!(fp_a.bytes().all(|ch| ch.is_ascii_hexdigit()));
     assert_eq!(fp_a, fp_b);
 
-    // Matrix memory enrollment changes the launch signature without hashing secret values
-    spec_b
-        .env
-        .insert("COWBOY_MEMORY_DESCRIPTOR".into(), "/tmp/mem.json".into());
+    // Zion enrollment changes the launch signature without hashing paths or credentials.
+    let root = tempfile::tempdir().unwrap();
+    let descriptor = root.path().join("extensions.json");
+    std::fs::write(
+        &descriptor,
+        r#"{"schema":1,"memory":{"plugin":{"id":"zion"},"protocol":"zion_http_v1"}}"#,
+    )
+    .unwrap();
+    spec_b.env.insert(
+        "COWBOY_SESSION_EXTENSIONS".into(),
+        descriptor.display().to_string(),
+    );
     let fp_mem = metadata::compute_launch_prefix_fingerprint(&b, &spec_b);
     assert_ne!(fp_a, fp_mem);
 
@@ -436,7 +441,7 @@ fn launch_prefix_fingerprint_detects_session_extensions_memory_and_call_context(
     std::fs::write(&ext_no_mem, r#"{"schema":1,"memory":null}"#).unwrap();
     std::fs::write(
         &ext_with_mem,
-        r#"{"schema":1,"memory":{"server":"matrix"}}"#,
+        r#"{"schema":1,"memory":{"plugin":{"id":"zion"},"protocol":"zion_http_v1"}}"#,
     )
     .unwrap();
 
@@ -461,8 +466,10 @@ fn launch_prefix_fingerprint_detects_session_extensions_memory_and_call_context(
         .insert("COWBOY_CALL_CONTEXT".into(), "/tmp/call-ctx.json".into());
     assert_ne!(fp2, metadata::compute_launch_prefix_fingerprint(&args, &s3));
 
-    // When COWBOY_SESSION_EXTENSIONS explicitly disables memory, legacy COWBOY_MATRIX_CONFIG does not override it.
+    // Old enrollment variables do not enroll a session, even without a descriptor.
     let mut s1_legacy = s1.clone();
+    s1_legacy.env.remove("COWBOY_SESSION_EXTENSIONS");
+    s1_legacy.remove_env.push("COWBOY_SESSION_EXTENSIONS");
     s1_legacy.env.insert(
         "COWBOY_MATRIX_CONFIG".into(),
         "/tmp/legacy-matrix.json".into(),

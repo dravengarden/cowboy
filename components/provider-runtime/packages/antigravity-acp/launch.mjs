@@ -1060,7 +1060,7 @@ async function connectedRuntime({
   // their own and the first session waits for them, not `initialize`. A
   // managed child or a Tier B subagent with allow_mcp=false has neither;
   // Swarm and Stage 4 workflow child agents always keep Extensions open for
-  // Cowboy MCP while gating local Matrix memory on `allow_mcp`.
+  // Cowboy MCP while gating local Zion memory on `allow_mcp`.
   const disableExtensions = managed || subagentPolicy?.allow_mcp === false;
   const disableMemory =
     disableExtensions ||
@@ -1076,9 +1076,11 @@ async function connectedRuntime({
   const extensions = disableExtensions
     ? Promise.resolve(undefined)
     : Extensions.open(connection, {
-        memoryServer: descriptor.extensions?.memory?.tools
-          ? (descriptor.extensions.memory.server_name ?? "matrix")
-          : undefined,
+        memoryServer:
+          descriptor.extensions?.memory?.tools &&
+          descriptor.extensions.memory.server_name === "zion"
+            ? "zion"
+            : undefined,
       }).then((ready) => {
         facade.extensions = ready;
         facade.tools();

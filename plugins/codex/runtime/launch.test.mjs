@@ -33,7 +33,6 @@ import { chmodSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
   agentApiServerName,
-  alternateMemoryServerDisableArguments,
   handleTurnStartMemory,
   injectedMcpServerNames,
   shouldSkipDelegationMemoryRecall,
@@ -96,14 +95,6 @@ test("Cowboy MCP avoids native table merges with existing server configuration",
   const fresh = agentApiConfiguration({ callContext: "/fixture/context" });
   assert.equal(fresh.length, 2, "no override tables for absent servers");
   assert.match(fresh[1], /^mcp_servers.matrix=\{/);
-  const legacyMemory = agentApiConfiguration({
-    callContext: "/fixture/context",
-    servers: ["matrix", "cowboy"],
-    memoryServer: "matrix",
-  });
-  assert.deepEqual(legacyMemory.slice(0, 2), ["-c", "mcp_servers.cowboy.enabled=false"]);
-  assert.equal(legacyMemory.length, 4);
-  assert.match(legacyMemory[3], /^mcp_servers.matrix_session=\{/);
 });
 
 test("managed profile refuses sandbox-bypassing allow rules", () => {
@@ -256,8 +247,8 @@ test("the bridge identifies its injected MCP servers", () => {
     agentApiServerName(["cowboy", "matrix", "matrix_session", "matrix_session_2"]),
     "matrix_session_3",
   );
-  const matrix = {
-    server: "matrix",
+  const zion = {
+    server: "zion",
     tools: ["memory_search"],
     enableTools: true,
   };
@@ -266,39 +257,23 @@ test("the bridge identifies its injected MCP servers", () => {
     listed.push(true);
     return ["cowboy", "chrome-devtools"];
   };
-  assert.deepEqual(injectedMcpServerNames({ cowboy: true, memory: matrix, listServers }), [
-    "matrix_session",
+  assert.deepEqual(injectedMcpServerNames({ cowboy: true, memory: zion, listServers }), [
     "matrix",
+    "zion",
   ]);
-  assert.deepEqual(
-    injectedMcpServerNames({ cowboy: true, memory: { ...matrix, server: "zion" }, listServers }),
-    ["matrix", "zion"],
-  );
-  // The injected Cowboy name avoids the Matrix name exactly as the bridge does.
+  // Zion recall without enabled tools injects no memory MCP server.
   assert.deepEqual(
     injectedMcpServerNames({
       cowboy: true,
-      memory: { ...matrix, server: "matrix_session" },
-      listServers: () => ["matrix"],
-    }),
-    ["matrix_session_2", "matrix_session"],
-  );
-  // Matrix without enabled tools injects no MCP server; recall still works.
-  assert.deepEqual(
-    injectedMcpServerNames({
-      cowboy: true,
-      memory: { ...matrix, enableTools: false },
+      memory: { ...zion, enableTools: false },
       listServers: () => [],
     }),
     ["matrix"],
   );
   listed.length = 0;
-  assert.deepEqual(injectedMcpServerNames({ cowboy: false, memory: matrix, listServers }), [
-    "matrix",
-  ]);
+  assert.deepEqual(injectedMcpServerNames({ cowboy: false, memory: zion, listServers }), ["zion"]);
   assert.deepEqual(injectedMcpServerNames({ cowboy: false, memory: null, listServers }), []);
-  assert.equal(listed.length, 0, "only Cowboy MCP naming lists native servers");
-  // Injected names do not include configured user servers.
+  assert.equal(listed.length, 0, "only core MCP naming lists native servers");
   assert.doesNotMatch(
     JSON.stringify(injectedMcpServerNames({ cowboy: true, memory: null, listServers })),
     /chrome-devtools/,
@@ -338,57 +313,24 @@ test("ordinary startup awaits enabled configured and injected servers", () => {
   assert.deepEqual(awaitedMcpServerNames([], [], [], false), []);
 });
 
-test("memory transition only disables an alternate native MCP server that exists", () => {
-  assert.deepEqual(alternateMemoryServerDisableArguments("zion", []), []);
-  assert.deepEqual(alternateMemoryServerDisableArguments("zion", ["chrome-devtools"]), []);
-  assert.deepEqual(alternateMemoryServerDisableArguments("zion", ["matrix", "other"]), [
-    "-c",
-    "mcp_servers.matrix.enabled=false",
-  ]);
-  assert.deepEqual(alternateMemoryServerDisableArguments("matrix", ["zion"]), [
-    "-c",
-    "mcp_servers.zion.enabled=false",
-  ]);
-  assert.deepEqual(alternateMemoryServerDisableArguments("custom", ["matrix", "zion"]), []);
-});
-
-test("memory startup does not await the native server disabled by the transition alias", () => {
+test("Zion startup does not disable an independent Matrix control-plane server", () => {
   const native = [
     { name: "matrix", enabled: true },
     { name: "zion", enabled: true },
     { name: "other", enabled: true },
   ];
-  for (const server of ["zion", "matrix"]) {
-    const memory = { server, enableTools: true };
-    const injected = injectedMcpServerNames({ cowboy: false, memory });
-    assert.deepEqual(awaitedMcpServerNames(native, [], injected, false, memory), [server, "other"]);
-    const alternate = server === "zion" ? "matrix" : "zion";
-    assert.deepEqual(awaitedMcpServerNames([], [], [...injected, alternate], false, memory), [
-      server,
-    ]);
-    // Without injected memory tools the bridge does not disable either
-    // alias, and explicitly configured user servers still need startup wait.
-    assert.deepEqual(awaitedMcpServerNames(native, [], [], false, { server, enableTools: false }), [
-      "matrix",
-      "zion",
-      "other",
-    ]);
-  }
-  assert.deepEqual(awaitedMcpServerNames(native, [], ["zion"], false, null), [
-    "matrix",
-    "zion",
-    "other",
-  ]);
-  const zion = { server: "zion", enableTools: true };
-  const injected = injectedMcpServerNames({
+  const memory = { server: "zion", enableTools: true };
+  const injected = injectedMcpServerNames({ cowboy: false, memory });
+  assert.deepEqual(awaitedMcpServerNames(native, [], injected, false), ["matrix", "zion", "other"]);
+  const both = injectedMcpServerNames({
     cowboy: true,
-    memory: zion,
+    memory,
     listServers: () => ["cowboy"],
   });
-  assert.deepEqual(injected, ["matrix", "zion"]);
+  assert.deepEqual(both, ["matrix", "zion"]);
   assert.deepEqual(
-    awaitedMcpServerNames([{ name: "cowboy", enabled: true }], [], injected, true, zion),
-    injected,
+    awaitedMcpServerNames([{ name: "cowboy", enabled: true }], [], both, true),
+    both,
   );
 });
 
