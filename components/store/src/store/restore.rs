@@ -207,7 +207,7 @@ impl PostgresStorage {
                                 OVER (ORDER BY seq DESC) AS cumulative_bytes \
                      FROM recent \
                  ) \
-                 SELECT sized.seq, sized.payload, 0::bigint AS total_count \
+                 SELECT sized.seq, sized.payload \
                  FROM sized \
                  WHERE sized.recent_rank = 1 OR sized.cumulative_bytes <= $3 \
                  ORDER BY sized.seq DESC",

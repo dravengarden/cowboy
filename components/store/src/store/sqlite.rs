@@ -2070,7 +2070,7 @@ impl SqliteStorage {
         let before = i64::try_from(before_seq).context("history cursor overflow")?;
         let limit = i64::try_from(page_size).context("history page size overflow")?;
         let rows: Vec<EventRow> = sql::query_as(
-            "SELECT seq, payload, 0 AS total_count FROM events \
+            "SELECT seq, payload FROM events \
              WHERE session_id = ?1 AND seq < ?2 ORDER BY seq DESC LIMIT ?3",
         )
         .bind(session_id)
@@ -2148,7 +2148,7 @@ impl SqliteStorage {
             .and_then(|seq| seq.checked_add(1))
             .unwrap_or(before);
         let rows: Vec<EventRow> = sql::query_as(
-            "SELECT seq, payload, 0 AS total_count FROM events \
+            "SELECT seq, payload FROM events \
              WHERE session_id = ?1 AND seq >= ?2 AND seq < ?3 ORDER BY seq",
         )
         .bind(session_id)
@@ -2289,7 +2289,7 @@ impl SqliteStorage {
         .with_context(|| format!("SELECT SQLite question turn end for {session_id}:{root_seq}"))?;
         let end = turn_end.and_then(|seq| seq.checked_add(1)).or(end);
         let rows: Vec<EventRow> = sql::query_as(
-            "SELECT seq, payload, 0 AS total_count FROM events \
+            "SELECT seq, payload FROM events \
              WHERE session_id = ?1 AND seq >= ?2 AND (?3 IS NULL OR seq < ?3) ORDER BY seq",
         )
         .bind(session_id)

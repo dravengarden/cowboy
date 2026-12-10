@@ -224,7 +224,7 @@ impl SqliteStorage {
                             OVER (ORDER BY seq DESC) AS cumulative_bytes \
                  FROM recent \
              ) \
-             SELECT sized.seq, e.payload, 0 AS total_count \
+             SELECT sized.seq, e.payload \
              FROM sized JOIN events e ON e.session_id = ?1 AND e.seq = sized.seq \
              WHERE sized.recent_rank = 1 OR sized.cumulative_bytes <= ?3 \
              ORDER BY sized.seq DESC",
