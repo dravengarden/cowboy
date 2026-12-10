@@ -6,7 +6,12 @@ import { flushSync } from "react-dom";
 import codex from "../../plugins/codex/provider.json";
 import claude from "../../plugins/claude-code/provider.json";
 import { BackgroundTasksBarView, BackgroundWorkOverlay } from "./BackgroundTasksBar";
-import { buildTaskSummaries, type TaskSummary } from "./backgroundTaskSummaries";
+import {
+  buildTaskSummaries,
+  setAcknowledgementTransport,
+  receiveTaskAcknowledgements,
+  type TaskSummary,
+} from "./backgroundTaskSummaries";
 import { priorityFixture } from "./backgroundPriorityFixture.test-support";
 import { observedRow, observedSnapshot } from "./tasks/observedTaskFixture.test-support";
 import { mergeUnifiedTasks } from "./tasks/unifiedTasks";
@@ -619,6 +624,36 @@ export async function runBackgroundDockDensityConformance() {
       () => !document.querySelector("[data-subagent-stop-confirm]"),
       "cancel keeps the task running",
     );
+    fixture.setTasks((tasks) => [...tasks]);
+    const attention = find('[data-work-status="needs_you"]');
+    const sent: string[] = [];
+    setAcknowledgementTransport(async (_session, ack) => {
+      sent.push(ack.task_key);
+      receiveTaskAcknowledgements(SESSION, [ack]);
+      return true;
+    });
+    try {
+      attention.focus();
+      await settle();
+      check(
+        attention
+          .closest("[data-background-dock-entry]")
+          ?.querySelector("[data-background-dock-ack]")
+          ?.textContent?.includes("Acknowledge"),
+        "selected human blocker exposes explicit acknowledge",
+      );
+      press(attention, "a");
+      await waitFor(
+        () => sent.includes("call:attempt-0"),
+        "acknowledgement reaches account transport",
+      );
+      await waitFor(
+        () => !find('[data-work-status="needs_you"]'),
+        "acknowledged work moves out of attention",
+      );
+    } finally {
+      setAcknowledgementTransport(null);
+    }
     return "dense background table, width tiers, live preview, elapsed, mobile rail, focus/Stop, inline history and chip recovery";
   } finally {
     fixture.close();

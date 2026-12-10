@@ -366,6 +366,7 @@ export function workDockTime(item: BackgroundWorkItem, now: number): string {
     return [duration, age].filter(Boolean).join(" · ");
   }
   if (start === undefined || isTerminalWork(item)) return "";
+  if (finish !== undefined) return elapsedLabel(start, finish);
   const hours = Math.floor(Math.max(0, now - start) / 3_600_000);
   return hours >= 24 ? `${Math.floor(hours / 24)}d ${hours % 24}h` : elapsedLabel(start, now);
 }
@@ -529,7 +530,5 @@ export function backgroundDockHasBody(items: readonly BackgroundWorkItem[]): boo
 }
 
 export function workFinishedAge(at: number, now: number): string {
-  return now - at < 1000
-    ? "just now"
-    : `${compactDuration(at, now - (Math.max(0, now - at) % (now - at >= 60_000 ? 60_000 : 1000)))} ago`;
+  return now - at < 60_000 ? "just now" : `${compactDuration(at, now - ((now - at) % 60_000))} ago`;
 }
