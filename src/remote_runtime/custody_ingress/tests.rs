@@ -83,10 +83,8 @@ async fn custody_ingress_panic_and_cancel_release_exact_lane_only_after_join() {
     lanes.enqueue(frame(a.clone(), 1)).unwrap();
     lanes.enqueue(frame(b.clone(), 1)).unwrap();
     lanes.start_ready(|f| async move {
-        if f.scope.session == "a" {
-            panic!("fixture panic")
-        }
-        std::future::pending::<()>().await
+        assert!(f.scope.session != "a", "fixture panic");
+        std::future::pending::<()>().await;
     });
     let Completion::Fenced {
         session,
