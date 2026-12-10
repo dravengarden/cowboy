@@ -7,384 +7,56 @@
 use super::delegation::ApprovalTargetResolution;
 use super::detail::{Detail, DocState};
 use super::*;
-use spec_review::model::{change_dir, change_id};
 use spec_review::read::clean_path;
 
-pub const MAX_MATCHERS_PER_PLUGIN: usize = 16;
-pub const MAX_SEGMENTS_PER_MATCHER: usize = 12;
-pub const MAX_VAR_LEN: usize = 128;
-pub const CLIENT_MESSAGE_SCAN_CAP_BYTES: usize = 64 * 1024;
+mod active;
+mod matchers;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RecognizerKind {
-    WorkspacePath,
-    Uri,
+pub(in crate::server) use active::*;
+pub(in crate::server) use matchers::*;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginResourceRef {
+    pub plugin_id: String,
+    pub kind: String,
+    pub uri: String,
+    pub key: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum VarClass {
-    AlnumDash,
-    Hex64,
-    Uint,
-    Slug,
+pub enum ResolvedResource {
+    WorkspaceFile(String),
+    Spec { path: String, change_id: String },
+    Plugin(PluginResourceRef),
 }
 
-impl VarClass {
-    pub fn matches(self, value: &str) -> bool {
-        if value.is_empty() || value.len() > MAX_VAR_LEN {
-            return false;
-        }
-        match self {
-            Self::AlnumDash => value
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'),
-            Self::Hex64 => {
-                value.len() == 64
-                    && value
-                        .bytes()
-                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-            }
-            Self::Uint => value.bytes().all(|b| b.is_ascii_digit()),
-            Self::Slug => {
-                !value.starts_with('-')
-                    && !value.ends_with('-')
-                    && !value.contains("--")
-                    && value
-                        .bytes()
-                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-            }
-        }
+/// Resolve generic resource references using the active signed matcher and its
+/// bound protocol, never a Plugin ID switch or an arbitrary URL fetch.
+pub fn resolve_resource_uri(active: &ActiveReviews, uri: &str) -> Result<ResolvedResource> {
+    if uri.is_empty() || uri.len() > 2048 || uri.chars().any(char::is_control) {
+        return Err(Failure::invalid("Invalid resource URI"));
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum MatcherSegment {
-    Literal {
-        value: String,
-    },
-    Var {
-        name: String,
-        class: VarClass,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        prefix: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        suffix: Option<String>,
-    },
-}
-
-impl MatcherSegment {
-    fn validate(&self) -> Result<()> {
-        match self {
-            Self::Literal { value } => {
-                if value.is_empty()
-                    || value.len() > MAX_VAR_LEN
-                    || value.contains('/')
-                    || value.chars().any(char::is_control)
-                {
-                    return Err(Failure::invalid("Invalid recognizer literal segment"));
-                }
+    match resolve_recognizers(&active.recognizers, uri) {
+        RecognizerMatch::Plugin(matched) => {
+            if active.workspace(&matched.plugin_id).is_some() {
+                return super::resource_snapshot::resource_ref(matched, uri)
+                    .map(ResolvedResource::Plugin);
             }
-            Self::Var {
-                name,
-                prefix,
-                suffix,
-                ..
-            } => {
-                if name.is_empty()
-                    || name.len() > 32
-                    || !name
-                        .bytes()
-                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-                {
-                    return Err(Failure::invalid("Invalid recognizer variable name"));
-                }
-                for fix in [prefix.as_deref(), suffix.as_deref()].into_iter().flatten() {
-                    if fix.len() > 32 || fix.contains('/') || fix.chars().any(char::is_control) {
-                        return Err(Failure::invalid("Invalid recognizer variable affix"));
+            let driver = active
+                .driver(&matched.plugin_id)
+                .ok_or_else(|| Failure::unavailable("Review driver unavailable"))?;
+            match driver.protocol {
+                cowboy_plugin_sdk::ReviewDriverProtocol::VascoSpecV1 => {
+                    match spec_review::approval::normalize_change_spec(uri) {
+                        Some((path, change_id)) => Ok(ResolvedResource::Spec { path, change_id }),
+                        None if driver.legacy && clean_path(uri) => {
+                            Ok(ResolvedResource::WorkspaceFile(uri.into()))
+                        }
+                        None => Err(Failure::invalid("Invalid change specification resource")),
                     }
                 }
             }
         }
-        Ok(())
-    }
-
-    fn matches(&self, raw: &str) -> bool {
-        match self {
-            Self::Literal { value } => raw == value,
-            Self::Var {
-                class,
-                prefix,
-                suffix,
-                ..
-            } => {
-                let mut rest = raw;
-                if let Some(p) = prefix.as_deref() {
-                    let Some(stripped) = rest.strip_prefix(p) else {
-                        return false;
-                    };
-                    rest = stripped;
-                }
-                if let Some(s) = suffix.as_deref() {
-                    let Some(stripped) = rest.strip_suffix(s) else {
-                        return false;
-                    };
-                    rest = stripped;
-                }
-                class.matches(rest)
-            }
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CompanionTokenKind {
-    Sha256Hex64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DeclarativeRecognizer {
-    pub id: String,
-    pub plugin_id: String,
-    pub label: String,
-    pub kind: RecognizerKind,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scheme: Option<String>,
-    pub segments: Vec<MatcherSegment>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub companion_token: Option<CompanionTokenKind>,
-}
-
-impl DeclarativeRecognizer {
-    pub fn validate(&self) -> Result<()> {
-        if self.id.is_empty()
-            || self.plugin_id.is_empty()
-            || self.label.is_empty()
-            || self.segments.is_empty()
-            || self.segments.len() > MAX_SEGMENTS_PER_MATCHER
-        {
-            return Err(Failure::invalid(
-                "Recognizer violates segment count or identifier bounds",
-            ));
-        }
-        if self.kind == RecognizerKind::Uri
-            && self.scheme.as_deref().is_none_or(|s| {
-                s.is_empty() || !s.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
-            })
-        {
-            return Err(Failure::invalid(
-                "URI recognizer requires a lowercase scheme",
-            ));
-        }
-        for segment in &self.segments {
-            segment.validate()?;
-        }
-        Ok(())
-    }
-
-    pub fn matches(&self, input: &str) -> bool {
-        match self.kind {
-            RecognizerKind::WorkspacePath => {
-                if !clean_path(input) {
-                    return false;
-                }
-                let parts: Vec<&str> = input.split('/').collect();
-                parts.len() == self.segments.len()
-                    && parts
-                        .iter()
-                        .zip(&self.segments)
-                        .all(|(part, seg)| seg.matches(part))
-            }
-            RecognizerKind::Uri => {
-                let Some(scheme) = self.scheme.as_deref() else {
-                    return false;
-                };
-                let Some(rest) = input.strip_prefix(&format!("{scheme}://")) else {
-                    return false;
-                };
-                let trimmed = rest
-                    .split(['?', '#'])
-                    .next()
-                    .unwrap_or(rest)
-                    .trim_end_matches('/');
-                let parts: Vec<&str> = trimmed.split('/').collect();
-                parts.len() == self.segments.len()
-                    && parts
-                        .iter()
-                        .zip(&self.segments)
-                        .all(|(part, seg)| seg.matches(part))
-            }
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum RecognizerMatch<'a> {
-    Plugin(&'a DeclarativeRecognizer),
-    CoreWorkspaceFallback,
-    Conflict(Vec<String>),
-    None,
-}
-
-/// Specific active Plugin matchers take precedence over Core's generic
-/// `workspace_file` fallback. Overlapping matchers from distinct Plugins fail
-/// closed for explicit disambiguation.
-pub fn resolve_recognizers<'a>(
-    recognizers: &'a [DeclarativeRecognizer],
-    input: &str,
-) -> RecognizerMatch<'a> {
-    let mut matched: Vec<&'a DeclarativeRecognizer> = Vec::new();
-    let mut plugins: Vec<String> = Vec::new();
-    for recognizer in recognizers {
-        if recognizer.matches(input) {
-            matched.push(recognizer);
-            if !plugins.contains(&recognizer.plugin_id) {
-                plugins.push(recognizer.plugin_id.clone());
-            }
-        }
-    }
-    if plugins.len() > 1 {
-        plugins.sort();
-        return RecognizerMatch::Conflict(plugins);
-    }
-    if let Some(first) = matched.first() {
-        return RecognizerMatch::Plugin(first);
-    }
-    if clean_path(input) {
-        RecognizerMatch::CoreWorkspaceFallback
-    } else {
-        RecognizerMatch::None
-    }
-}
-
-pub fn validate_plugin_recognizers(recognizers: &[DeclarativeRecognizer]) -> Result<()> {
-    let mut per_plugin: HashMap<&str, usize> = HashMap::new();
-    for recognizer in recognizers {
-        recognizer.validate()?;
-        let count = per_plugin.entry(recognizer.plugin_id.as_str()).or_default();
-        *count += 1;
-        if *count > MAX_MATCHERS_PER_PLUGIN {
-            return Err(Failure::invalid(
-                "Plugin exceeds maximum declarative recognizer count",
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// Gated internal M1 driver recognizer for Vasco change specs. Advertised ONLY
-/// when the Vasco evaluator runtime is available; silent otherwise.
-pub fn vasco_change_recognizer() -> DeclarativeRecognizer {
-    DeclarativeRecognizer {
-        id: "vasco.change_spec".into(),
-        plugin_id: "vasco".into(),
-        label: "Vasco change spec".into(),
-        kind: RecognizerKind::WorkspacePath,
-        scheme: None,
-        segments: vec![
-            MatcherSegment::Literal {
-                value: "specs".into(),
-            },
-            MatcherSegment::Literal {
-                value: "changes".into(),
-            },
-            MatcherSegment::Var {
-                name: "change_dir".into(),
-                class: VarClass::Slug,
-                prefix: Some("chg-".into()),
-                suffix: None,
-            },
-            MatcherSegment::Literal {
-                value: "spec.md".into(),
-            },
-        ],
-        companion_token: Some(CompanionTokenKind::Sha256Hex64),
-    }
-}
-
-pub async fn active_recognizers_with_vasco_flag(
-    vasco_available: bool,
-) -> Vec<DeclarativeRecognizer> {
-    let recognizers = if vasco_available {
-        vec![vasco_change_recognizer()]
-    } else {
-        Vec::new()
-    };
-    if validate_plugin_recognizers(&recognizers).is_ok() {
-        recognizers
-    } else {
-        Vec::new()
-    }
-}
-
-pub async fn active_recognizers() -> Vec<DeclarativeRecognizer> {
-    let vasco_available = spec_review::shared_service().vasco.version().await.is_ok();
-    active_recognizers_with_vasco_flag(vasco_available).await
-}
-
-#[derive(Serialize)]
-pub struct AdvertisedRecognizersResponse {
-    pub scan_cap_bytes: usize,
-    pub recognizers: Vec<DeclarativeRecognizer>,
-}
-
-pub async fn advertised_recognizers_response() -> AdvertisedRecognizersResponse {
-    AdvertisedRecognizersResponse {
-        scan_cap_bytes: CLIENT_MESSAGE_SCAN_CAP_BYTES,
-        recognizers: active_recognizers().await,
-    }
-}
-
-pub struct ResolvedResource {
-    pub kind: PinnedDocSourceKind,
-    pub path: String,
-    pub change_id: Option<String>,
-}
-
-/// Resolve a generic `docs.present` `{ kind: "resource", uri }` against active
-/// review drivers and Core workspace fallback.
-pub async fn resolve_resource_uri(uri: &str) -> Result<ResolvedResource> {
-    let recognizers = active_recognizers().await;
-    resolve_resource_uri_with(&recognizers, uri)
-}
-
-pub fn resolve_resource_uri_with(
-    recognizers: &[DeclarativeRecognizer],
-    uri: &str,
-) -> Result<ResolvedResource> {
-    if uri.is_empty() || uri.len() > 2048 || uri.chars().any(char::is_control) {
-        return Err(Failure::invalid("Invalid resource URI"));
-    }
-    match resolve_recognizers(recognizers, uri) {
-        RecognizerMatch::Plugin(matched) if matched.plugin_id == "vasco" => {
-            if let Some(dir) = change_dir(uri)
-                && uri == format!("{dir}/spec.md")
-                && let Some(id) = change_id(dir)
-            {
-                Ok(ResolvedResource {
-                    kind: PinnedDocSourceKind::VascoSpec,
-                    path: uri.to_owned(),
-                    change_id: Some(id.to_owned()),
-                })
-            } else {
-                Ok(ResolvedResource {
-                    kind: PinnedDocSourceKind::WorkspaceFile,
-                    path: uri.to_owned(),
-                    change_id: None,
-                })
-            }
-        }
-        RecognizerMatch::Plugin(_) => Err(Failure::invalid(
-            "External plugin resource persistence requires Milestone 2 storage",
-        )),
-        RecognizerMatch::CoreWorkspaceFallback => Ok(ResolvedResource {
-            kind: PinnedDocSourceKind::WorkspaceFile,
-            path: uri.to_owned(),
-            change_id: None,
-        }),
+        RecognizerMatch::CoreWorkspaceFallback => Ok(ResolvedResource::WorkspaceFile(uri.into())),
         RecognizerMatch::Conflict(_) => Err(Failure::conflict(
             "Multiple review plugins match this resource",
         )),
@@ -458,6 +130,7 @@ pub struct ReviewContentMeta {
 pub struct ReviewVerification {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub canonical_digest: Option<String>,
+    pub canonical_digest_kind: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub derived_state: Option<String>,
     pub approvable: bool,
@@ -500,14 +173,10 @@ pub struct ReviewProjection {
     pub approval_action: Option<ReviewApprovalAction>,
 }
 
-fn valid_sha256_digest(digest: &str) -> bool {
-    digest
-        .strip_prefix("sha256:")
-        .is_some_and(|hex| VarClass::Hex64.matches(hex))
-}
-
 fn canonical_uri_of(doc: &SessionPinnedDoc) -> String {
-    if let Some(path) = &doc.workspace_path {
+    if let Some(uri) = &doc.resource_uri {
+        uri.clone()
+    } else if let Some(path) = &doc.workspace_path {
         path.clone()
     } else if let Some(message_id) = &doc.message_id {
         format!("message:{message_id}")
@@ -582,113 +251,169 @@ fn wrap_relay_directive(
         header.push_str(&format!(" | Digest: {digest}"));
     }
     format!(
-        "{header}\nRelay only to session {source_session_id}; do not execute it in this session.\nDirective for {source_session_id}:\n{inner_directive}"
+        "{header}\nRelay only to session {source_session_id}; do not execute it in this session.\n{inner_directive}"
     )
 }
 
+type Directive = (String, String, Option<String>);
+
+#[derive(Default)]
 struct EvaluatedDirective {
     canonical_digest: Option<String>,
+    canonical_digest_kind: Option<&'static str>,
     derived_state: Option<String>,
     baseline_ref: Option<String>,
     blocked_reason: Option<String>,
-    directive: Option<(String, String, Option<String>)>,
+    directive: Option<Directive>,
+}
+
+fn evaluate_spec(
+    detail: &Detail,
+    driver: Option<&ReviewDriver>,
+    is_relay: bool,
+    initial_blocked: Option<String>,
+) -> EvaluatedDirective {
+    let mut evaluated = EvaluatedDirective {
+        blocked_reason: initial_blocked,
+        ..Default::default()
+    };
+    let Some(driver) = driver else {
+        evaluated.blocked_reason = Some("Spec review driver unavailable".into());
+        return evaluated;
+    };
+    let doc = &detail.doc;
+    let spec = detail.spec.as_ref();
+    evaluated.derived_state = spec.and_then(|s| s.derived_state.clone());
+    evaluated.baseline_ref = spec.and_then(|s| s.approved_blob.clone()).or_else(|| {
+        spec.and_then(|s| s.spec_meta.as_ref())
+            .and_then(|meta| meta.pointer("/approved/blob"))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    });
+    let Some(file) = spec.filter(|file| doc.workspace_path.as_deref() == Some(&file.path)) else {
+        evaluated
+            .blocked_reason
+            .get_or_insert_with(|| "No complete spec approval digest".into());
+        return evaluated;
+    };
+    let Some(verified) = spec_review::approval::VerifiedChange::from_file(file) else {
+        evaluated
+            .blocked_reason
+            .get_or_insert_with(|| "No complete spec approval digest".into());
+        return evaluated;
+    };
+    evaluated.canonical_digest = Some(verified.digest.to_owned());
+    evaluated.canonical_digest_kind = Some("vasco_spec_v1");
+    evaluated.directive = verified
+        .directive(
+            driver,
+            Some(&doc.id),
+            doc.session_id.as_deref(),
+            &doc.title,
+            is_relay,
+        )
+        .map(|action| (action.summary_label, action.directive, action.zh_suffix));
+    if evaluated.directive.is_none() {
+        evaluated
+            .blocked_reason
+            .get_or_insert_with(|| "No valid review approval template for this resource".into());
+    }
+    evaluated
 }
 
 fn evaluate_directive(
     detail: &Detail,
     canonical_uri: &str,
-    is_vasco: bool,
+    driver: Option<&ReviewDriver>,
+    is_relay: bool,
     initial_blocked: Option<String>,
 ) -> EvaluatedDirective {
     let doc = &detail.doc;
-    let mut blocked_reason = initial_blocked;
-    let mut canonical_digest: Option<String> = None;
-    let mut derived_state: Option<String> = None;
-    let mut baseline_ref: Option<String> = None;
-    let mut directive: Option<(String, String, Option<String>)> = None;
-
-    if is_vasco {
-        let spec = detail.spec.as_ref();
-        derived_state = spec.and_then(|s| s.derived_state.clone());
-        baseline_ref = spec.and_then(|s| s.approved_blob.clone()).or_else(|| {
-            spec.and_then(|s| s.spec_meta.as_ref())
-                .and_then(|meta| meta.pointer("/approved/blob"))
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        });
-        let expected_id = doc
-            .workspace_path
+    if doc.source_kind == PinnedDocSourceKind::PluginResource {
+        return EvaluatedDirective {
+            blocked_reason: Some("read_only_resource".into()),
+            ..Default::default()
+        };
+    }
+    if doc.source_kind == PinnedDocSourceKind::VascoSpec {
+        return evaluate_spec(detail, driver, is_relay, initial_blocked);
+    }
+    let mut evaluated = EvaluatedDirective {
+        blocked_reason: initial_blocked,
+        ..Default::default()
+    };
+    let directive = if doc.source_kind == PinnedDocSourceKind::SessionMessage {
+        let Some(message_id) = doc
+            .message_id
             .as_deref()
-            .and_then(change_dir)
-            .and_then(change_id);
-        let spec_meta_id = spec
-            .and_then(|s| s.spec_meta.as_ref())
-            .and_then(|meta| meta["id"].as_str());
-        let spec_digest = spec.and_then(|s| s.digest.as_deref());
-        let valid_spec = expected_id.is_some()
-            && spec.is_some_and(|s| doc.workspace_path.as_deref() == Some(s.path.as_str()))
-            && spec_meta_id == expected_id
-            && spec_digest.is_some_and(valid_sha256_digest);
-        if valid_spec {
-            let id = expected_id.unwrap();
-            let digest = spec_digest.unwrap().to_owned();
-            let path = doc.workspace_path.as_deref().unwrap_or(canonical_uri);
-            canonical_digest = Some(digest.clone());
-            directive = Some((
-                format!("Approve {id}"),
-                format!(
-                    "Approved {path} (digest: {digest}).\nRun `vasco spec approve {id} --digest={digest}`, commit the approval checkpoint, and proceed with implementation."
-                ),
-                Some(format!(
-                    "Reviewed via verified Chinese machine translation of canonical EN digest {digest}."
-                )),
-            ));
-        } else if blocked_reason.is_none() {
-            blocked_reason = Some("No complete Vasco approval digest for this change".into());
-        }
-    } else if doc.source_kind == PinnedDocSourceKind::SessionMessage {
-        if let Some(message_id) = doc.message_id.as_deref()
-            && !doc.title.trim().is_empty()
-        {
-            canonical_digest = Some(doc.snapshot_sha.clone());
-            directive = Some((
-                format!("Approve \"{}\"", doc.title),
-                format!(
-                    "Approved pinned plan \"{}\" ({}, ref: {} / {}). Proceed with implementation.",
-                    doc.title, doc.revision_label, doc.id, message_id
-                ),
-                None,
-            ));
-        } else if blocked_reason.is_none() {
-            blocked_reason = Some("Pinned message reference unavailable".into());
-        }
+            .filter(|_| !doc.title.trim().is_empty())
+        else {
+            evaluated
+                .blocked_reason
+                .get_or_insert_with(|| "Pinned message reference unavailable".into());
+            return evaluated;
+        };
+        (
+            format!(r#"Approve "{}""#, doc.title),
+            format!(
+                r#"Approved pinned plan "{}" ({}, ref: {} / {}). Proceed with implementation."#,
+                doc.title, doc.revision_label, doc.id, message_id
+            ),
+            None,
+        )
     } else {
-        canonical_digest = Some(doc.snapshot_sha.clone());
-        directive = Some((
+        (
             format!("Approve {canonical_uri}"),
             format!("Approved {canonical_uri} @ {}", doc.revision_label),
             None,
-        ));
-    }
-
-    EvaluatedDirective {
-        canonical_digest,
-        derived_state,
-        baseline_ref,
-        blocked_reason,
-        directive,
-    }
+        )
+    };
+    evaluated.canonical_digest = Some(doc.snapshot_sha.clone());
+    evaluated.canonical_digest_kind = Some("snapshot_sha256");
+    evaluated.directive = Some(directive);
+    evaluated
 }
 
-/// Build the additive `ReviewProjection` for a `PinnedDocDetail` using
-/// Controller-derived state, digest, and authoritative delegation routing.
+fn resource_kind_and_plugin(
+    doc: &SessionPinnedDoc,
+    driver: Option<&ReviewDriver>,
+    active: &ActiveReviews,
+) -> (String, Option<ReviewPluginRef>) {
+    let (kind, plugin) = match doc.source_kind {
+        PinnedDocSourceKind::VascoSpec => (
+            "plugin_resource",
+            driver.map(|driver| ReviewPluginRef {
+                id: driver.plugin_id.clone(),
+                version: driver.version.clone(),
+                capability: "vasco_spec_v1".into(),
+            }),
+        ),
+        PinnedDocSourceKind::PluginResource => (
+            "plugin_resource",
+            doc.resource_plugin_id.as_ref().map(|id| ReviewPluginRef {
+                id: id.clone(),
+                version: active
+                    .workspace(id)
+                    .map(|identity| identity.plugin_version.clone()),
+                capability: doc.resource_kind.clone().unwrap_or_default(),
+            }),
+        ),
+        PinnedDocSourceKind::WorkspaceFile => ("workspace_file", None),
+        PinnedDocSourceKind::SessionMessage => ("session_message", None),
+        PinnedDocSourceKind::DraftRef => ("draft_ref", None),
+    };
+    (kind.into(), plugin)
+}
+
+/// Build the additive projection from verified state and the originating
+/// Session's current Plugin authority. Stored snapshots never grant approval.
 pub fn build_projection(
     detail: &Detail,
     target: &ApprovalTargetResolution,
     source_repo: Option<String>,
+    active: &ActiveReviews,
 ) -> ReviewProjection {
     let doc = &detail.doc;
-    let lifecycle = ReviewLifecycle::from(detail.state);
     let canonical_uri = canonical_uri_of(doc);
     let provenance = ReviewProvenance {
         machine_id: detail.provenance.machine_id.clone(),
@@ -702,24 +427,10 @@ pub fn build_projection(
             detail.provenance.machine_id.as_deref(),
         ),
     };
-    let is_vasco = doc.source_kind == PinnedDocSourceKind::VascoSpec
-        || detail.spec.is_some()
-        || doc.workspace_path.as_deref().and_then(change_dir).is_some();
-    let (resource_kind, plugin) = match doc.source_kind {
-        PinnedDocSourceKind::VascoSpec => (
-            "plugin_resource".to_owned(),
-            Some(ReviewPluginRef {
-                id: "vasco".into(),
-                version: None,
-                capability: "vasco_spec_v1".into(),
-            }),
-        ),
-        PinnedDocSourceKind::WorkspaceFile => ("workspace_file".to_owned(), None),
-        PinnedDocSourceKind::SessionMessage => ("session_message".to_owned(), None),
-        PinnedDocSourceKind::DraftRef => ("draft_ref".to_owned(), None),
-        PinnedDocSourceKind::PluginResource => ("plugin_resource".to_owned(), None),
-    };
-
+    let driver = (doc.source_kind == PinnedDocSourceKind::VascoSpec)
+        .then(|| active.spec_driver(doc.workspace_path.as_deref()).ok())
+        .flatten();
+    let (resource_kind, plugin) = resource_kind_and_plugin(doc, driver, active);
     let truncated =
         detail.snapshot_truncated || detail.spec.as_ref().is_some_and(|spec| spec.truncated);
     let initial_blocked = blocked_reason_for_state(detail.state)
@@ -730,41 +441,42 @@ pub fn build_projection(
                 .disk_changed
                 .then(|| "Reload the changed document before approving".into())
         });
-    let eval = evaluate_directive(detail, &canonical_uri, is_vasco, initial_blocked);
+    let is_relay = target.delegated
+        || (target.target_session_id.is_some()
+            && target.target_session_id.as_deref() != doc.session_id.as_deref());
+    let eval = evaluate_directive(detail, &canonical_uri, driver, is_relay, initial_blocked);
     let approvable = eval.blocked_reason.is_none()
         && target.target_session_id.is_some()
         && eval.directive.is_some();
-
-    let approval_action = eval.directive.map(|(summary_label, directive, zh_suffix)| {
-        let is_relay = target.delegated
-            || (target.target_session_id.as_deref().is_some()
-                && target.target_session_id.as_deref() != doc.session_id.as_deref());
-        if is_relay {
-            let source_id = doc.session_id.as_deref().unwrap_or("unknown");
-            ReviewApprovalAction {
-                kind: ApprovalActionKind::RelayDirective,
-                summary_label,
-                directive: wrap_relay_directive(
-                    source_id,
-                    target.task_id.as_deref(),
-                    &provenance,
-                    &canonical_uri,
-                    &doc.id,
-                    eval.canonical_digest.as_deref(),
-                    &directive,
-                ),
-                zh_suffix,
+    let approval_action = if approvable {
+        eval.directive.map(|(summary_label, directive, zh_suffix)| {
+            if is_relay {
+                ReviewApprovalAction {
+                    kind: ApprovalActionKind::RelayDirective,
+                    summary_label,
+                    directive: wrap_relay_directive(
+                        doc.session_id.as_deref().unwrap_or("unknown"),
+                        target.task_id.as_deref(),
+                        &provenance,
+                        &canonical_uri,
+                        &doc.id,
+                        eval.canonical_digest.as_deref(),
+                        &directive,
+                    ),
+                    zh_suffix,
+                }
+            } else {
+                ReviewApprovalAction {
+                    kind: ApprovalActionKind::PromptDirective,
+                    summary_label,
+                    directive,
+                    zh_suffix,
+                }
             }
-        } else {
-            ReviewApprovalAction {
-                kind: ApprovalActionKind::PromptDirective,
-                summary_label,
-                directive,
-                zh_suffix,
-            }
-        }
-    });
-
+        })
+    } else {
+        None
+    };
     ReviewProjection {
         owner_session_id: doc.session_id.clone(),
         approval_target_session_id: target.target_session_id.clone(),
@@ -777,13 +489,14 @@ pub fn build_projection(
             canonical_uri,
             provenance,
         },
-        lifecycle,
+        lifecycle: ReviewLifecycle::from(detail.state),
         content: ReviewContentMeta {
             renderer: "markdown_bilingual",
             truncated,
         },
         verification: ReviewVerification {
             canonical_digest: eval.canonical_digest,
+            canonical_digest_kind: eval.canonical_digest_kind,
             derived_state: eval.derived_state,
             approvable,
             blocked_reason: eval

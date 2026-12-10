@@ -2,7 +2,8 @@
 //! authority. The only mutation is the Controller's session pin; no repository
 //! path is ever a write target or an evaluator working directory.
 
-use super::{CodeState, code_reads, no_store_json};
+use super::{CodeReadScope, CodeState, code_reads, no_store_json, pinned_docs::resources};
+use crate::plugin_catalog::PluginCatalog;
 use axum::{
     Extension, Json, Router,
     extract::{Path, Query, State},
@@ -13,6 +14,7 @@ use axum::{
 use serde::Deserialize;
 use std::sync::Arc;
 
+pub(super) mod approval;
 pub(super) mod bundle;
 pub(super) mod history;
 pub(super) mod model;
@@ -47,22 +49,24 @@ pub(super) fn shared_service() -> &'static Arc<Service> {
     &SERVICE
 }
 
-pub fn routes() -> Router<Arc<CodeState>> {
-    service_routes(Arc::clone(shared_service()))
+pub fn routes(catalog: Arc<PluginCatalog>) -> Router<Arc<CodeState>> {
+    service_routes(Arc::clone(shared_service()), catalog)
 }
 
-fn service_routes(service: Arc<Service>) -> Router<Arc<CodeState>> {
+fn service_routes(service: Arc<Service>, catalog: Arc<PluginCatalog>) -> Router<Arc<CodeState>> {
     Router::new()
         .route("/api/sessions/{id}/specs", get(list))
         .route("/api/sessions/{id}/specs/file", get(file))
         .route("/api/sessions/{id}/specs/blob/{oid}", get(blob))
         .route("/api/sessions/{id}/specs/pin", put(pin))
         .layer(Extension(service))
+        .layer(Extension(catalog))
 }
 
 async fn list(
     State(state): State<Arc<CodeState>>,
     Extension(service): Extension<Arc<Service>>,
+    Extension(catalog): Extension<Arc<PluginCatalog>>,
     authority: code_reads::Authority,
     Path(id): Path<String>,
 ) -> Response {
@@ -71,10 +75,17 @@ async fn list(
     }
     let session_id = id.as_str();
     code_reads::scoped(authority, session_id, |context| async move {
-        let owner = match &context.scope {
-            super::CodeReadScope::Session(scope) => scope.session().owner_user_id(),
-            _ => return ReadError::NotFound.into_response(),
+        let CodeReadScope::Session(scope) = &context.scope else {
+            return ReadError::NotFound.into_response();
         };
+        let owner = scope.session().owner_user_id();
+        let machine = scope.session().machine_id();
+        if !resources::for_machine(&state, &catalog, machine)
+            .await
+            .has_spec_driver()
+        {
+            return no_store_json(StatusCode::OK, Inspection::default());
+        }
         let mut inspection = match service
             .selection(state.store.as_ref(), session_id, owner)
             .await
@@ -85,6 +96,12 @@ async fn list(
         match Reader::new(&state, &context) {
             Ok(reader) => inspect(&service.vasco, &reader, session_id, &mut inspection).await,
             Err(error) => inspection.diagnose(error.message()),
+        }
+        if !resources::for_machine(&state, &catalog, machine)
+            .await
+            .has_spec_driver()
+        {
+            inspection = Inspection::default();
         }
         no_store_json(StatusCode::OK, inspection)
     })
@@ -199,6 +216,7 @@ struct FileQuery {
 async fn file(
     State(state): State<Arc<CodeState>>,
     Extension(service): Extension<Arc<Service>>,
+    Extension(catalog): Extension<Arc<PluginCatalog>>,
     authority: code_reads::Authority,
     Path(id): Path<String>,
     Query(query): Query<FileQuery>,
@@ -211,13 +229,37 @@ async fn file(
     }
     let session_id = id.as_str();
     code_reads::scoped(authority, session_id, |context| async move {
+        let CodeReadScope::Session(scope) = &context.scope else {
+            return ReadError::NotFound.into_response();
+        };
+        let machine = scope.session().machine_id();
+        let active = resources::for_machine(&state, &catalog, machine).await;
+        let driver = match active.spec_driver(Some(&query.path)) {
+            Ok(driver) => driver,
+            Err(error) => return error.into_response(),
+        };
         let result = async {
             let reader = Reader::new(&state, &context)?;
             bundle::spec_file(&reader, &service.vasco, session_id, query.path).await
         }
         .await;
         match result {
-            Ok(file) => no_store_json(StatusCode::OK, file),
+            Ok(mut file) => {
+                let active = resources::for_machine(&state, &catalog, machine).await;
+                if active.spec_driver(Some(&file.path)).ok() != Some(driver) {
+                    return driver_unavailable();
+                }
+                file.approval_action =
+                    approval::VerifiedChange::from_file(&file).and_then(|change| {
+                        let title = file
+                            .spec_meta
+                            .as_ref()
+                            .and_then(|m| m["title"].as_str())
+                            .unwrap_or("");
+                        change.directive(driver, None, Some(session_id), title, false)
+                    });
+                no_store_json(StatusCode::OK, file)
+            }
             Err(error) => error.into_response(),
         }
     })
@@ -226,6 +268,7 @@ async fn file(
 
 async fn blob(
     State(state): State<Arc<CodeState>>,
+    Extension(catalog): Extension<Arc<PluginCatalog>>,
     authority: code_reads::Authority,
     Path((id, oid)): Path<(String, String)>,
 ) -> Response {
@@ -237,7 +280,23 @@ async fn blob(
     }
     let session_id = id.as_str();
     code_reads::scoped(authority, session_id, |context| async move {
+        let CodeReadScope::Session(scope) = &context.scope else {
+            return ReadError::NotFound.into_response();
+        };
+        let machine = scope.session().machine_id();
+        if !resources::for_machine(&state, &catalog, machine)
+            .await
+            .has_spec_driver()
+        {
+            return driver_unavailable();
+        }
         let result = async { Reader::new(&state, &context)?.blob(&oid).await }.await;
+        if !resources::for_machine(&state, &catalog, machine)
+            .await
+            .has_spec_driver()
+        {
+            return driver_unavailable();
+        }
         match result {
             Ok(text) => no_store_json(
                 StatusCode::OK,
@@ -270,6 +329,7 @@ struct PinRequest {
 async fn pin(
     State(state): State<Arc<CodeState>>,
     Extension(service): Extension<Arc<Service>>,
+    Extension(catalog): Extension<Arc<PluginCatalog>>,
     authenticated: Option<Extension<super::AuthenticatedProductRequest>>,
     headers: HeaderMap,
     Path(id): Path<String>,
@@ -287,6 +347,10 @@ async fn pin(
     ) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
+    let driver_available = request.active_spec_id.is_none()
+        || resources::for_session(&state, &catalog, &id)
+            .await
+            .has_spec_driver();
     let Some(principal) = credential
         .current(super::ProductRequestAuth::from(state.as_ref()))
         .await
@@ -309,6 +373,9 @@ async fn pin(
     {
         return ReadError::InvalidPath.into_response();
     }
+    if !driver_available {
+        return driver_unavailable();
+    }
     match service
         .pins
         .set(state.store.as_ref(), &id, request.active_spec_id.clone())
@@ -329,5 +396,12 @@ fn pin_unavailable() -> Response {
     no_store_json(
         StatusCode::SERVICE_UNAVAILABLE,
         serde_json::json!({"error": "Spec pin store unavailable"}),
+    )
+}
+
+fn driver_unavailable() -> Response {
+    no_store_json(
+        StatusCode::SERVICE_UNAVAILABLE,
+        serde_json::json!({"error": "Spec review driver unavailable"}),
     )
 }

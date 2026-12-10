@@ -1136,17 +1136,52 @@ export interface CodeApi { // passive counts over files this session tracked; ne
 const DOCS_TOPIC_SDK: &str = r#"export interface Cowboy{docs:{
 list():Promise<{docs:PinnedDoc[];active_spec_id:string|null;specs:unknown}>;
 read(doc_id:string,q?:TextWindow):Promise<{doc:PinnedDoc;state:"live"|"unavailable"|"closed_in_git"|"removed"|"deleted_draft"|"detached";text:string;range:TextRange;disk_changed:boolean;snapshot_truncated:boolean;spec:unknown;review_projection?:unknown}>}}
-type PinnedDoc={id:string;session_id:string|null;title:string;source_kind:"vasco_spec"|"workspace_file"|"session_message"|"draft_ref";workspace_path:string|null;change_id:string|null;message_id:string|null;presented_by:"agent"|"human";revision_label:string;spec_digest:string|null;request_feedback?:boolean};
+type PinnedDoc={id:string;session_id:string|null;title:string;source_kind:"workspace_file"|"session_message"|"draft_ref"|"plugin_resource"|(string & {});workspace_path:string|null;change_id:string|null;message_id:string|null;presented_by:"agent"|"human";revision_label:string;spec_digest:string|null;resource_plugin_id?:string|null;resource_kind?:string|null;resource_uri?:string|null;resource_key?:string|null;request_feedback?:boolean};
 "#;
 
-const DOCS_ACTION: &str = r#"// Present reviewable resources (workspace docs, specs, or Markdown plans) via docs.present instead of copying into standalone Drafts.
-// matrix_execute({action:"docs.present",operation,arguments:{source:{kind:"resource"|"workspace_file"|"session_message"|"vasco_spec",uri?,path?,change_id?,message_id?,revision_label?},title?,summary?,request_feedback?:boolean,update_doc_id?}}).
-// resource: workspace path or recognized URI (preferred; resolves through active review drivers); workspace_file: path; session_message: durable native message ID or "<session>:<first event seq>"; vasco_spec: legacy alias (path or change_id).
+const DOCS_ACTION: &str = r#"// Present reviewable resources (workspace documents, recognized URLs, or Markdown plans) via docs.present instead of copying into standalone Drafts.
+// matrix_execute({action:"docs.present",operation,arguments:{source:{kind:"resource"|"workspace_file"|"session_message",uri?,path?,message_id?,revision_label?},title?,summary?,request_feedback?:boolean,update_doc_id?}}).
+// resource: workspace path or recognized URI (preferred; resolves through active review plugins); workspace_file: path; session_message: durable native message ID or "<session>:<first event seq>".
 // Set request_feedback:true when waiting on human review/approval; Controller persists it for pending-review notices and Attention.
-// Controller derives digest/state and captures source bytes; title/summary are display text. No human active-spec pin is changed.
+// Controller derives any canonical digest/state and captures source bytes; title/summary are display text. External resource snapshots are read-only.
 // Receipt: matrix_receipt({domain:"docs",operation}); committed pin and card ("committed"|"refused"|"cleared") are independent.
 // Replay identical operation/input; a pending receipt never authorizes a second presentation. Read text with {offset,chars}.
 "#;
+
+/// Static discovery describes only the Core protocol. Append guidance from
+/// the calling Session's active, verified review declarations after live
+/// dispatch (including exact-operation aliases and batched help). Never
+/// cache this appendix with the capability-filtered, static SDK revision.
+pub async fn append_docs_guidance<F: std::future::Future<Output = Vec<String>>>(
+    topic: &str,
+    value: &mut serde_json::Value,
+    guidance: impl FnOnce() -> F,
+) {
+    let Some(parts) = cowboy::agent_mcp::help_topics(topic) else {
+        return;
+    };
+    let docs: Vec<_> = parts
+        .iter()
+        .copied()
+        .filter(|part| part.split('.').next() == Some("docs"))
+        .collect();
+    if docs.is_empty() {
+        return;
+    }
+    let guidance = guidance().await;
+    if guidance.is_empty() {
+        return;
+    }
+    if parts.len() == 1 {
+        value["review_guidance"] = serde_json::json!(guidance);
+    } else {
+        for part in docs {
+            if let Some(card) = value["topics"].get_mut(part) {
+                card["review_guidance"] = serde_json::json!(guidance);
+            }
+        }
+    }
+}
 
 /// Write side and document model of `widgets`; only in `help("widgets")`.
 const WIDGETS_TRANSPORT: &str = r##"

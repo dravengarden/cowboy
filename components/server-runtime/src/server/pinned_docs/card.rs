@@ -149,7 +149,7 @@ async fn perform(
         None => None,
     };
     let current = session_for_pin(state, owner, &meta.id)?;
-    let resolved_source = request.source.resolve(true).await?;
+    let resolved_source = request.source.resolve(state, &current, true).await?;
     let (source, live) = source::capture(state, &current, resolved_source).await?;
     if existing.as_ref().is_some_and(|doc| {
         doc.closed_commit_sha.is_some()
@@ -335,7 +335,8 @@ fn notice(
             "source_kind":doc.source_kind,"title":doc.title,"title_source":doc.title_source,
             "summary":doc.summary,"revision_label":doc.revision_label,"spec_digest":doc.spec_digest,
             "spec_state":spec_state,"workspace_path":doc.workspace_path,"change_id":doc.change_id,
-            "message_id":doc.message_id,"request_feedback":feedback,"presented_by":doc.presented_by
+            "message_id":doc.message_id,"resource_uri":doc.resource_uri,"resource_plugin_id":doc.resource_plugin_id,
+            "resource_kind":doc.resource_kind,"resource_key":doc.resource_key,"request_feedback":feedback,"presented_by":doc.presented_by
         }}
     })
 }

@@ -130,7 +130,11 @@ impl Fixture {
     }
 
     fn unauthed_router(&self) -> Router {
-        service_routes(Arc::clone(&self.service)).with_state(Arc::clone(&self.state))
+        service_routes(
+            Arc::clone(&self.service),
+            Arc::new(PluginCatalog::open(self.temp.path(), None).unwrap()),
+        )
+        .with_state(Arc::clone(&self.state))
     }
 
     fn router(&self) -> Router {

@@ -1,7 +1,7 @@
 //! Project current text when its source can be read and the last durable
 //! snapshot otherwise. Never overwrite a snapshot just because it was viewed.
 
-use super::resources::ReviewProjection;
+use super::resources::{self, ActiveReviews, ReviewProjection};
 use super::source::{Live, Observation, Source};
 use super::workspace::Provenance;
 use super::*;
@@ -86,7 +86,7 @@ impl Detail {
         })
     }
 
-    fn populate_projection(&mut self, state: &AppState) {
+    fn populate_projection(&mut self, state: &AppState, active: &ActiveReviews) {
         let Some(session_id) = self.doc.session_id.as_deref() else {
             let target = super::delegation::ApprovalTargetResolution {
                 target_session_id: None,
@@ -94,7 +94,12 @@ impl Detail {
                 delegated: false,
                 task_id: None,
             };
-            self.review_projection = Some(super::resources::build_projection(self, &target, None));
+            self.review_projection = Some(resources::build_projection(
+                self,
+                &target,
+                None,
+                &ActiveReviews::default(),
+            ));
             return;
         };
         let target =
@@ -104,11 +109,16 @@ impl Detail {
             .session_info(session_id)
             .filter(|info| info.meta.owner_user_id.as_deref() == Some(&self.doc.owner_user_id))
             .and_then(|info| info.meta.workspace_name.or(info.meta.workspace_id));
-        self.review_projection = Some(super::resources::build_projection(
-            self,
-            &target,
-            source_repo,
-        ));
+        let projection = resources::build_projection(self, &target, source_repo, active);
+        if let Some(spec) = self.spec.as_mut() {
+            spec.approval_action = projection.approval_action.clone();
+        }
+        self.review_projection = Some(projection);
+    }
+
+    fn plugin_unavailable(&mut self) {
+        self.state = DocState::Unavailable;
+        self.diagnostic = Some("Review plugin unavailable".into());
     }
 
     fn set_live(&mut self, live: Live) {
@@ -133,16 +143,21 @@ impl Detail {
         doc: SessionPinnedDoc,
         live: Live,
     ) -> Result<Self> {
+        // Observe current plugin authority before the final durable origin
+        // check, so a deletion during that lookup cannot return live bytes.
+        let active = active_reviews(state, &doc).await;
         let current = find_doc(state, &doc.owner_user_id, &doc.id).await?;
         let mut detail = Self::stored(state, current).await?;
         if detail.doc.session_id.is_some() {
             if detail.originating_session_status.as_deref() == Some("deleted") {
                 detail.set_deleted_origin();
-            } else {
+            } else if source_is_active(&detail.doc, &active) {
                 detail.set_live(live);
+            } else {
+                detail.plugin_unavailable();
             }
         }
-        detail.populate_projection(state);
+        detail.populate_projection(state, &active);
         Ok(detail)
     }
 
@@ -172,7 +187,28 @@ impl Detail {
             })),
             "closed_in":self.closed_in,"living_spec_targets":self.living_spec_targets,
             "originating_session_status":self.originating_session_status,"diagnostic":self.diagnostic,
+            "review_projection":self.review_projection,
         })
+    }
+}
+
+async fn active_reviews(state: &AppState, doc: &SessionPinnedDoc) -> ActiveReviews {
+    if matches!(
+        doc.source_kind,
+        PinnedDocSourceKind::VascoSpec | PinnedDocSourceKind::PluginResource
+    ) && let Some(id) = doc.session_id.as_deref()
+    {
+        resources::for_session(&state.code, &state.plugin_catalog, id).await
+    } else {
+        ActiveReviews::default()
+    }
+}
+
+fn source_is_active(doc: &SessionPinnedDoc, active: &ActiveReviews) -> bool {
+    match doc.source_kind {
+        PinnedDocSourceKind::VascoSpec => active.spec_driver(doc.workspace_path.as_deref()).is_ok(),
+        PinnedDocSourceKind::PluginResource => resource_snapshot::source_is_active(active, doc),
+        _ => true,
     }
 }
 
@@ -192,17 +228,20 @@ fn origin_status(meta: &SessionMeta) -> String {
 pub(super) async fn read(state: &AppState, doc: SessionPinnedDoc) -> Result<Detail> {
     let mut detail = Detail::stored(state, doc).await?;
     let Some(session_id) = detail.doc.session_id.clone() else {
-        detail.populate_projection(state);
+        detail.populate_projection(state, &ActiveReviews::default());
         return Ok(detail);
     };
     if detail.originating_session_status.as_deref() == Some("deleted") {
         detail.set_deleted_origin();
-        detail.populate_projection(state);
+        detail.populate_projection(state, &ActiveReviews::default());
         return Ok(detail);
     }
-    let observed = match detail.doc.source_kind {
+    let mut observed = match detail.doc.source_kind {
         PinnedDocSourceKind::VascoSpec | PinnedDocSourceKind::WorkspaceFile => {
             workspace::observe(state, &detail.doc, &session_id).await
+        }
+        PinnedDocSourceKind::PluginResource => {
+            resource_snapshot::observe(state, &detail.doc, &session_id).await
         }
         _ => {
             match source::observe_non_file(
@@ -218,23 +257,33 @@ pub(super) async fn read(state: &AppState, doc: SessionPinnedDoc) -> Result<Deta
             }
         }
     };
+    let active = active_reviews(state, &detail.doc).await;
+    if !source_is_active(&detail.doc, &active) {
+        match &mut observed {
+            Observation::Live(_) | Observation::Missing => {
+                observed = Observation::Unavailable("Review plugin unavailable".into())
+            }
+            Observation::Closed { targets, .. } => targets.clear(),
+            _ => {}
+        }
+    }
     // Purge is independent of our doc lock. A detached row must not receive
     // live bytes or be reattached by a refresh that raced that transaction.
     let current = find_doc(state, &detail.doc.owner_user_id, &detail.doc.id).await?;
     if current.session_id.is_none() {
         let mut stored = Detail::stored(state, current).await?;
-        stored.populate_projection(state);
+        stored.populate_projection(state, &ActiveReviews::default());
         return Ok(stored);
     }
     detail.doc = current;
     let Some(meta) = origin(state, &detail.doc.owner_user_id, &session_id).await? else {
         detail.set_deleted_origin();
-        detail.populate_projection(state);
+        detail.populate_projection(state, &ActiveReviews::default());
         return Ok(detail);
     };
     detail.originating_session_status = Some(origin_status(&meta));
     let mut detail = apply(state, detail, observed).await?;
-    detail.populate_projection(state);
+    detail.populate_projection(state, &active);
     Ok(detail)
 }
 
@@ -288,9 +337,11 @@ pub(super) async fn reload_observed(state: &AppState, detail: &mut Detail) -> Re
     let Some(revision) = detail.observed_revision.take() else {
         return Ok(()); // unavailable, closed, removed, detached, or message fallback
     };
+    let active = active_reviews(state, &detail.doc).await;
     let current = find_doc(state, &detail.doc.owner_user_id, &detail.doc.id).await?;
     let Some(session_id) = &current.session_id else {
         *detail = Detail::stored(state, current).await?;
+        detail.populate_projection(state, &ActiveReviews::default());
         return Ok(());
     };
     if origin(state, &current.owner_user_id, session_id)
@@ -299,6 +350,15 @@ pub(super) async fn reload_observed(state: &AppState, detail: &mut Detail) -> Re
     {
         *detail = Detail::stored(state, current).await?;
         detail.set_deleted_origin();
+        detail.populate_projection(state, &ActiveReviews::default());
+        return Ok(());
+    }
+    // An explicit reload cannot refresh a retired review source. Preserve
+    // the durable snapshot if a plugin disappeared during credential checks.
+    if !source_is_active(&current, &active) {
+        *detail = Detail::stored(state, current).await?;
+        detail.plugin_unavailable();
+        detail.populate_projection(state, &active);
         return Ok(());
     }
     let doc = match store(state)?
@@ -319,16 +379,27 @@ pub(super) async fn reload_observed(state: &AppState, detail: &mut Detail) -> Re
                 find_doc(state, &detail.doc.owner_user_id, &detail.doc.id).await?,
             )
             .await?;
+            detail.populate_projection(state, &ActiveReviews::default());
             return Ok(());
         }
         Err(error) => return Err(error.into()),
     };
     let stored = Detail::stored(state, doc).await?;
+    if stored.doc.session_id.is_none()
+        || stored.originating_session_status.as_deref() == Some("deleted")
+    {
+        *detail = stored;
+        if detail.doc.session_id.is_some() {
+            detail.set_deleted_origin();
+        }
+        detail.populate_projection(state, &ActiveReviews::default());
+        return Ok(());
+    }
     detail.doc = stored.doc;
     detail.previous_text = stored.previous_text;
     detail.snapshot_truncated = stored.snapshot_truncated || detail.observed_truncated;
     detail.disk_changed = false;
     detail.originating_session_status = stored.originating_session_status;
-    detail.populate_projection(state);
+    detail.populate_projection(state, &active);
     Ok(())
 }
