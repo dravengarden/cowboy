@@ -105,10 +105,17 @@ Decisions within C (each was weighed in two design-review rounds):
 
 1. A session has exactly one active agent; the projection equals it once the
    strict check is enabled.
-2. Runtime frames, Machine launch state and account journals are accepted
-   only for the active agent; a retired agent's worker can never act.
+2. Only the active agent can launch, adopt or reconnect a worker, and runtime
+   frames are accepted only from it. Retired agents keep their account
+   journals, quiescence and revocation evidence and their auth-generation
+   retention until the session is deleted, so account revocation and
+   generation retention still see them; they never run again unless an owner
+   switch makes one active.
 3. A switch never moves, drops or duplicates work or notices; it is admitted
-   only when no turn, notice attempt or Provider-bound work is open.
+   only when no turn, notice attempt or Provider-bound work is open, and only
+   for owner-interactive sessions: managed-call children, automation-run
+   sessions, orchestrated children (subagent, swarm member, workflow agent)
+   and system sessions are never switchable.
 4. Native conversations, auth generations and usage are retained, purged and
    attributed under the Provider and account of the agent that produced
    them.
@@ -126,13 +133,16 @@ acceptance, written against the code slice it touches.
 
 | Phase | Scope | Exit criterion |
 | --- | --- | --- |
-| **S1 Agent foundation** | `session_agents` with agent 1 per session and projection reconciliation; `agent_no` on runtime wire, native tracking, usage and telemetry; agent-aware native retention, references, purge and auth-generation retention; Machine capability, journals and launch state keyed by session and agent; recoverable agent-advance protocol; colocated and split execution-binding transitions designed and proven | No behaviour change; rollback to the previous release is clean; a Machine and Controller test harness can advance an agent end to end |
-| **S2 In-place switch** | Controller switch sequence and preconditions, agent-scoped state reset, agent-scoped settings (experiments, MCP bindings, capabilities, config revert), context boundary and Turn-0 digest, API and web UI | A dormant session switches Provider and account on Hawk with work running and no lost or duplicated notice |
-| **S3 Session-owned work** | Store view with owner and participant roles, admission locks, durable approvals, peer and approval notice ledgers, creator grants by grantor, restore pins | Trash, purge and restore use only the view; peer and approval notices survive restart exactly once |
+| **S1 Agent foundation** | `session_agents` with agent 1 per session and projection reconciliation; `agent_no` on runtime wire, native tracking, usage and telemetry; agent-aware native retention, references, purge and auth-generation retention; Machine capability, journals and launch state keyed by session and agent; recoverable agent-advance protocol; colocated and split execution-binding transitions designed and proven; all read-side awareness a later switch writes (`agent_switched` marker schema, boundary predicates and SQLite indexes, agent-scoped experiment assignment and MCP binding placement schemas) | No behaviour change; rollback to the previous release is clean; a Machine and Controller test harness can advance an agent end to end |
+| **S2 In-place switch** | Controller switch sequence and preconditions, agent-scoped state reset, writing agent-scoped settings (experiments, MCP bindings, capabilities, config revert) into the S1 schemas, Turn-0 digest, API and web UI | A dormant session switches Provider and account on Hawk with work running and no lost or duplicated notice |
+| **S3 Session-owned work** | Store view with owner and participant roles, admission locks, durable approvals, peer and approval notice ledgers, restore pins | Trash, purge and restore use only the view; peer and approval notices survive restart exactly once |
 | S4 Fork take-over (deferred) | Ownership transfer between sessions | Reconsidered after S1–S3 |
 
-Phases ship in order S1 → S3 → S2 or S1 → S2 → S3; S2 requires S1, and S3
-is independent of S2.
+Phases ship in order **S1 → S3 → S2**. S2 requires S1 (agent schema,
+Machine protocol, read-side awareness) and S3 (a switch relies on durable
+peer and approval notices, admission locks and the work view to keep
+invariant 3). S3 requires only the current code. Rolling back S2 to S3, or
+S3 to S1, never meets data its predecessor cannot read.
 
 ### Review findings carried into phases
 
@@ -141,7 +151,9 @@ The two design-review rounds on this change (Antigravity Neon,
 close; each phase specification lists the ones it owns and reports their
 disposition:
 
-- **S1:** Machine account worker exit, stop, donor and quiescence journals
+- **S1:** `agent_switched` marker fields, boundary predicates and indexes;
+  experiment assignment keys and MCP binding placement schemas; retired-agent
+  journals kept for revocation and retention; Machine account worker exit, stop, donor and quiescence journals
   and `durable_active_worker_binding` keyed by session only; Broker launch
   state immutability; recoverable agent advance across disconnect and
   restart; Machine rollback below the new journals; colocated attestation and
@@ -159,10 +171,9 @@ disposition:
   closing, lineage pins, workspace preparation, unconfirmed cleanup);
   complete agent-scoped cache reset (experiment overrides, missing
   generation marks, RemoteRuntime config and repair maps, call grants,
-  stored config options and usage); experiment assignment keys; MCP binding
-  placement; `agent_switched` marker fields, boundary predicates and indexes;
-  resumed vs fresh Turn-0 digest; stale client config caches; R4 → R3
-  rollback.
+  stored config options and usage); writing experiment assignments and MCP
+  binding placement per agent; resumed vs fresh Turn-0 digest; stale client
+  config caches; S2 → S3 rollback; non-switchable session kinds.
 - **S3:** view roles for participants, unconfirmed cleanup and unsettled
   notices; purge of prompt dispatches; admission locks for peer watches,
   approvals, swarms and scheduled wakeups; approval request identity and
@@ -171,7 +182,8 @@ disposition:
   or stranding; copy and restore coverage of new tables.
 - **S4 (deferred):** creator cascades on `parent_session_id`, request-id
   uniqueness, owner reads in runner and coordinator, peer-watch birth
-  timestamps, cross-session budget turns, creator-grant authority.
+  timestamps, cross-session budget turns, creator-grant authority and keying
+  creator grants by grantor.
 
 ## Migration / Compatibility
 
@@ -198,8 +210,10 @@ A session's Provider, account, release and preset belong to a sequence of
 session agents with exactly one active agent whose values the session row
 projects. An agent switch on the same Machine and workspace keeps the session
 id, transcript, queue, settings and owned work. It is admitted only on a
-Machine with the session-agents capability and only when the documented
-preconditions hold (no live turn, settled notice attempts, no Provider-bound
+Machine with the session-agents capability, only for owner-interactive
+sessions (never managed-call children, automation-run sessions, orchestrated
+children or system sessions), and only when the documented preconditions
+hold (no live turn, settled notice attempts, no Provider-bound
 active work, no pending preparation, reload, Clear or Trash); it holds a
 switch reservation, hibernates an idle worker, flushes buffered writes, runs
 creation-time account admission and binding preparation, commits the new
@@ -229,12 +243,16 @@ does not blocklist the retired agent's native id.
 ### ADDED req-sa4k03: One work predicate decides Trash, purge and restore for every kind
 
 Managed calls, peer watches, pending approvals, background commands,
-subagents, swarms, workflows and scheduled wakeups each expose their owner
-and their Trash- and purge-blocking state through one store view, which
-reproduces the per-kind rules and is the only predicate Trash, hard purge and
-restore pins use. Each work row keeps an immutable creator and a current
-owner; peer-watch and approval admission lock the owner row. Pending
-approvals are durable.
+subagents, swarms, workflows, scheduled wakeups and automation runs each
+expose, through one store view, every session they involve with its role
+(owner or participant such as child, member, agent or watch target) and
+whether it blocks Trash, blocks hard purge or pins restore, including
+unconfirmed cleanup and unsettled notices after the item is terminal. The
+view reproduces today's per-kind rules and is the only work predicate
+Trash, hard purge and restore pins use; non-work purge guards such as
+unfinished Plugin uninstalls stay in force. Admission of peer watches,
+approvals, swarm members and scheduled wakeups locks the owner session row
+so it serialises with Trash. Pending approvals are durable.
 
 - Verified-by: test:components/store/src/store/session_work.rs::view_matches_per_kind_trash_and_purge_rules
 - Verified-by: test:components/store/src/store/storage_contract_tests/trash_cascade.rs::peer_watch_admission_serializes_with_trash
@@ -267,10 +285,10 @@ work read-only.
 
 A working session refuses the move because hibernating it would lose work.
 This covers a busy or in-flight turn, native background tasks, a pinned
-colocated worker, or any work the session owns that the session work view
-marks as blocking Trash (managed call, peer watch, pending approval,
-background command, subagent, swarm, workflow or scheduled wakeup). One
-working member refuses the whole batch.
+colocated worker, or any work the session work view marks as blocking Trash
+for that session (managed call, peer watch, pending approval, background
+command, subagent, swarm, workflow, scheduled wakeup or automation run, as
+owner or participant). One working member refuses the whole batch.
 
 - The write-behind barrier flushes first. One SQL transaction then rechecks
   every row (PostgreSQL `FOR UPDATE`, SQLite `BEGIN IMMEDIATE`). Any refusal
