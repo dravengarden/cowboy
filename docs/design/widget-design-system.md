@@ -609,3 +609,11 @@ attention README) is a follow-up (§12).
   Context pane's measure. Trusted question-form acceptance uses an isolated
   second page with the actual attention hub/dock and a captured wire, leaving
   the original permission-acceptance scenario and its assertions intact.
+- Run Configuration already treats the generic dialog field-cursor marker
+  as a cursor of its outer pane. A Normal widget field inside Context keeps
+  the same helper-driven focus target but drops that outer marker; its own
+  InputBase paints the control focus. This leaves the card's J/K and I/A
+  grammar with the card without changing the Run Configuration router.
+- Mobile widget and document buttons retain MUI's small-button component; the
+  local coarse-pointer rule keeps the required physical 44 px minimum above
+  the theme's generic 40 px small-button floor.

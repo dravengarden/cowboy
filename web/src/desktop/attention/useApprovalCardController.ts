@@ -4,7 +4,7 @@ import { isMac } from "../../platform";
 import { desktopImeOwnsKey, shortcutKey } from "../commands/imeShortcut";
 import { physicalCommandKey } from "../commands/keyIntent";
 import { isBareKey, isEditableTarget, isKeyOwnedElsewhere } from "../commands/desktopKeyOwnership";
-import { isBareEscape } from "../../ui/primitives/KeyScope";
+import { keepWidgetFieldInOwnRegion } from "../commands/widgetFormKeys";
 import type { DesktopApprovalDockChoice } from "../DesktopApprovalDockView";
 import { approvalChoicePaths, ATTENTION_PATHS, localApprovalChoiceIndex } from "./approvalKeys";
 import type { ApprovalRisk } from "./approvalRisk";
@@ -129,7 +129,10 @@ export function useApprovalCardController(options: ApprovalCardControls) {
     onLocalKeyDown,
     focusProps: localLetters
       ? {
-          onFocus: (event: FocusEvent<HTMLElement>) => setFocused(!isEditableTarget(event.target)),
+          onFocus: (event: FocusEvent<HTMLElement>) => {
+            if (event.target instanceof HTMLElement) keepWidgetFieldInOwnRegion(event.target);
+            setFocused(!isEditableTarget(event.target));
+          },
           onBlur: (event: FocusEvent<HTMLElement>) => {
             if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false);
             else setFocused(!isEditableTarget(event.relatedTarget));
@@ -184,8 +187,16 @@ export function useCompactApprovalRow(candidate: boolean, signature: string) {
 
 export function courseFieldAction(event: KeyboardEvent): "back" | "send" | null {
   if (desktopImeOwnsKey(event)) return null;
-  if (isBareEscape(event)) return "back";
   const key = shortcutKey(event);
+  if (
+    key === "Escape" &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !event.shiftKey &&
+    !event.altKey &&
+    !event.repeat
+  )
+    return "back";
   const modifier = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
   return key === "Enter" && modifier && !event.altKey && !event.shiftKey && !event.repeat
     ? "send"

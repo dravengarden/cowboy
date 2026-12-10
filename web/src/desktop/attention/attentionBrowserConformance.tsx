@@ -281,6 +281,22 @@ async function checkContextForm(
     radios[1]!.checked && state.answers.length === count,
     "Context digit picks the scoped option, not a wire answer",
   );
+  const note = card.querySelector<HTMLTextAreaElement>('[aria-label="Other"]')!;
+  note.focus();
+  await key("Escape", "Escape");
+  check(
+    document.activeElement?.matches("[data-ui-widget-field]") &&
+      !document.activeElement.hasAttribute("data-desktop-field-cursor"),
+    "Context field Normal cursor remains in the card's own key scope",
+  );
+  await key("i", "KeyI");
+  check(document.activeElement === note, "I edits the Context note");
+  await key("Escape", "Escape");
+  await key("j", "KeyJ");
+  check(
+    optionsOf(card, "group").includes(document.activeElement as HTMLInputElement),
+    "J leaves the Context note for the next question",
+  );
   read("[data-fixture-open-context]")!.click();
   await settle();
   read("[data-fixture-reader]")!.focus();
@@ -291,8 +307,8 @@ async function checkContextForm(
       document.activeElement?.matches("[data-widget-option-input]"),
     "AF opens a foreign Peek and focuses its form",
   );
-  await key("Escape", "Escape");
-  check(!read("[data-desktop-attention-peek]"), "Normal Escape unwinds Peek rather than the card");
+  await key("Process", "BracketLeft", { ctrlKey: true });
+  check(!read("[data-desktop-attention-peek]"), "physical Ctrl-[ unwinds Peek from Normal");
   return "Context form keeps letter answers and scoped option digits; Peek AF enters, Esc collapses";
 }
 

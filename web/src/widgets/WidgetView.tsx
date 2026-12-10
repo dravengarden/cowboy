@@ -100,7 +100,14 @@ function Header({
         onClick: onOpen,
         onKeyDown: (event: React.KeyboardEvent<HTMLDivElement>) => {
           const key = shortcutKey(event.nativeEvent);
-          if (key === "Enter" || key === " ") {
+          if (
+            (key === "Enter" || key === " ") &&
+            !event.ctrlKey &&
+            !event.metaKey &&
+            !event.altKey &&
+            !event.shiftKey &&
+            !event.repeat
+          ) {
             event.preventDefault();
             event.stopPropagation();
             onOpen();

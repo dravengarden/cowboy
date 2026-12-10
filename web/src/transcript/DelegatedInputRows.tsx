@@ -23,6 +23,7 @@ import { haptic } from "../haptic";
 import { usePermissionResponse } from "../permissionResponse";
 import { SurfaceContext } from "../surface/SurfaceProfile";
 import { RequestKindGlyph } from "../desktop/attention/RequestKindGlyph";
+import { attentionOwner, callAttention } from "../desktop/attention/attentionRequests";
 import { classifyApprovalRisk } from "../desktop/attention/approvalRisk";
 import {
   Notice,
@@ -220,6 +221,12 @@ function DesktopDelegatedRow({
   const { input } = entry;
   const kindLabel = delegatedInputKindLabel(input);
   const detail = delegatedInputDetail(input);
+  const risk =
+    input.kind === "call_approval"
+      ? callAttention(attentionOwner(input.child), delegatedCallApproval(input)).risk
+      : input.kind === "permission"
+        ? classifyApprovalRisk(detail ?? input.title)
+        : "write";
   const firstAllow = choices.findIndex((choice) => !choice.reject);
   return (
     <Box
@@ -254,10 +261,7 @@ function DesktopDelegatedRow({
           minWidth: 0,
         }}
       >
-        <RequestKindGlyph
-          kind={input.kind === "call_approval" ? "call" : input.kind}
-          risk={input.kind === "permission" ? classifyApprovalRisk(detail ?? input.title) : "write"}
-        />
+        <RequestKindGlyph kind={input.kind === "call_approval" ? "call" : input.kind} risk={risk} />
         <Text role="caption" weight={UI_WEIGHT.strong}>
           {kindLabel}
         </Text>

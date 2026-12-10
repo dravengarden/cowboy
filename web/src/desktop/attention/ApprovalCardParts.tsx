@@ -9,6 +9,7 @@ import {
   WidgetChip,
   WidgetEvidence,
   WidgetField,
+  UI_BORDER,
   UI_ICON,
   UI_SPACE,
   uiSize,
@@ -74,6 +75,7 @@ export function ApprovalUnfold({
       aria-label={expanded ? "Collapse request" : "Show full request"}
       aria-expanded={expanded}
       icon={expanded ? <UnfoldLessRounded /> : <UnfoldMoreRounded />}
+      iconSize="sm"
       onClick={onToggle}
     >
       {""}
@@ -158,6 +160,8 @@ export function ChangeCourseField({
               justifyContent: "space-between",
               flexWrap: "wrap",
               gap: uiSize(UI_SPACE.xs),
+              borderTop: UI_BORDER.subtle,
+              pt: uiSize(UI_SPACE.sm),
             }}
           >
             <WidgetChip disabled={busy} onClick={onBack} shortcut="Esc" inScope={focused}>

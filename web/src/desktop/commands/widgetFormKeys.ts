@@ -14,7 +14,6 @@ import {
 
 export const WIDGET_FORM_CLAIMS = "Mod+Enter";
 const OPTION_INPUT = "input[data-widget-option-input]";
-const FIELD_CURSOR = "[data-desktop-field-cursor]";
 const goPending = new WeakMap<HTMLElement, { at: number; target: HTMLElement }>();
 
 type Submit = () => boolean;
@@ -56,6 +55,28 @@ function escapeKey(event: KeyboardEvent, key: string): boolean {
     !event.shiftKey &&
     (event.ctrlKey ? key === "[" : key === "Escape")
   );
+}
+
+export function isWidgetEscapeKey(event: KeyboardEvent): boolean {
+  const key = shortcutKey(event);
+  return key !== null && escapeKey(event, key);
+}
+
+/** Run Configuration uses the modal field marker to mean an OUTER pane
+ * cursor. A widget field in Context is still inside the card's own grammar;
+ * its InputBase paints focus-within even without the outer marker. */
+export function keepWidgetFieldInOwnRegion(target: HTMLElement): void {
+  if (
+    target.hasAttribute("data-ui-widget-field") &&
+    target.closest("[data-desktop-approval-framing='context']")
+  ) {
+    target.removeAttribute("data-desktop-field-cursor");
+  }
+}
+
+function focusWidgetStop(stop: HTMLElement): void {
+  focusModalStop(stop);
+  if (isModalTextField(stop)) keepWidgetFieldInOwnRegion(fieldCursorHost(stop));
 }
 
 function inside(event: KeyboardEvent, root: HTMLElement): HTMLElement | null {
@@ -169,8 +190,10 @@ export function handleWidgetFormKey(
     return target.matches("button, a[href], [role='button'], summary") ? consume(event) : false;
   }
   if (escapeKey(event, key)) {
-    if (isModalTextField(target)) enterModalNormal(target);
-    else if (onLeave) onLeave();
+    if (isModalTextField(target)) {
+      enterModalNormal(target);
+      keepWidgetFieldInOwnRegion(fieldCursorHost(target));
+    } else if (onLeave) onLeave();
     else return false;
     return consume(event);
   }
@@ -181,15 +204,15 @@ export function handleWidgetFormKey(
   if (key === "Tab") {
     const delta = event.shiftKey ? -1 : 1;
     const index = current ? stops.indexOf(current) : event.shiftKey ? 0 : -1;
-    focusModalStop(stops[(index + delta + stops.length) % stops.length]!);
+    focusWidgetStop(stops[(index + delta + stops.length) % stops.length]!);
     return consume(event);
   }
   if (isModalTextField(target)) return false; // Insert keeps native typing.
   if (
     !event.repeat &&
-    target.matches(FIELD_CURSOR) &&
     current &&
     isModalTextField(current) &&
+    fieldCursorHost(current) === target &&
     (key === "i" || key === "a" || key === "Enter")
   ) {
     editField(current, key === "a");
@@ -201,13 +224,13 @@ export function handleWidgetFormKey(
       key === "G" ||
       (pending !== undefined && pending.target === target && Date.now() - pending.at <= 1000)
     ) {
-      focusModalStop(key === "G" ? stops.at(-1)! : stops[0]!);
+      focusWidgetStop(key === "G" ? stops.at(-1)! : stops[0]!);
     } else goPending.set(root, { at: Date.now(), target });
     return consume(event);
   }
   const next = moveRow(stops, current, key);
   if (next) {
-    focusModalStop(next);
+    focusWidgetStop(next);
     return consume(event);
   }
   // Usually native Enter activates a chip. Use its physical identity on

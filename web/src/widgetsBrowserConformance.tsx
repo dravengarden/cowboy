@@ -6,6 +6,7 @@ import { Box, CssBaseline } from "@mui/material";
 import { approval, comparison, statusTable } from "../../contracts/widget-v1.examples.ts";
 import { isMac } from "./platform";
 import { UI_FONT_FAMILY } from "./ui";
+import { inspectorChoiceChecks, pressWidget } from "./widgets/widgetChoiceBrowserChecks";
 import { BrowserProductTheme } from "./browserProductTheme";
 import { Markdown } from "./Markdown";
 import { parseWidgetValue } from "./widgets/widgetDocument";
@@ -112,7 +113,7 @@ export async function runWidgetsBrowserConformance(): Promise<string[]> {
   passed.push(await desktopKeyChecks(container));
   passed.push(await imageChecks(container));
   const interaction = await interactionChecks(container);
-  await inspectorChoiceChecks(container);
+  await inspectorChoiceChecks(container, decisionWidget, DESKTOP);
   passed.push(`${interaction}; inspector digits and Mod+Enter`);
   passed.push(await mobileChoiceGeometryChecks(container));
 
@@ -489,77 +490,6 @@ const DESKTOP: SurfaceProfile = {
   finePointer: true,
   hover: true,
 };
-
-async function pressWidget(key: string, code: string, extra: KeyboardEventInit = {}) {
-  (document.activeElement ?? document.body).dispatchEvent(
-    new KeyboardEvent("keydown", { key, code, bubbles: true, cancelable: true, ...extra }),
-  );
-  await new Promise((resolve) => setTimeout(resolve, 25));
-}
-
-async function inspectorChoiceChecks(container: HTMLElement): Promise<void> {
-  const parsed = parseWidgetValue(decisionWidget);
-  check(parsed.ok, "inspector choice fixture");
-  const calls: { values: string[]; message_sha256?: string }[] = [];
-  setInteractionTransport(async (_session, _widget, request) => {
-    calls.push(request);
-    return { status: 200, body: { message: "Inspector choice", message_sha256: "preview" } };
-  });
-  const root = createRoot(container);
-  try {
-    flushSync(() =>
-      root.render(
-        <SurfaceContext.Provider value={DESKTOP}>
-          <BrowserProductTheme>
-            <CssBaseline />
-            <DesktopWorkspaceProvider>
-              <DesktopCommandProvider>
-                <WidgetView
-                  document={parsed.document}
-                  verified
-                  interaction={{
-                    sessionId: "s",
-                    widgetId: "w",
-                    revision: 1,
-                    closed: false,
-                    decided: {},
-                  }}
-                />
-              </DesktopCommandProvider>
-            </DesktopWorkspaceProvider>
-          </BrowserProductTheme>
-        </SurfaceContext.Provider>,
-      ),
-    );
-    const opener = await waitFor(
-      () => container.querySelector<HTMLElement>("[data-widget-open]"),
-      "inspector Open",
-    );
-    opener.click();
-    const inspector = await waitFor(
-      () => document.querySelector<HTMLElement>("[data-widget-inspector]"),
-      "choice inspector",
-    );
-    const options = [
-      ...inspector.querySelectorAll<HTMLInputElement>('[data-widget-choice="cache"] input'),
-    ];
-    options[0]!.focus();
-    await pressWidget("2", "Digit2");
-    check(options[1]!.checked, "inspector digit picks second option");
-    await pressWidget("Enter", "Enter", isMac ? { metaKey: true } : { ctrlKey: true });
-    await waitFor(
-      () => document.querySelector("[data-widget-confirm-message]"),
-      "inspector submit previews",
-    );
-    check(
-      calls.length === 1 && calls[0]!.values[0] === "logs" && !calls[0]!.message_sha256,
-      "inspector Mod+Enter only previews the selected choice",
-    );
-  } finally {
-    root.unmount();
-    setInteractionTransport(null);
-  }
-}
 
 function press(key: string): void {
   (document.activeElement ?? document.body).dispatchEvent(

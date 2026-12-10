@@ -30,6 +30,7 @@ export interface WidgetChipProps {
   busyLabel?: string | undefined;
   title?: string | undefined;
   icon?: ReactNode;
+  iconSize?: "xs" | "sm" | undefined;
   trailingIcon?: ReactNode;
   onClick?: (() => void) | undefined;
   href?: string | undefined;
@@ -52,6 +53,7 @@ export function WidgetChip({
   busy = false,
   busyLabel,
   icon,
+  iconSize = "xs",
   trailingIcon,
   onClick,
   href,
@@ -129,9 +131,9 @@ export function WidgetChip({
         ...uiFocusControlChromeSx(true, bg),
         "&.Mui-disabled": { bgcolor: bg, color: fg, opacity: 1 },
         "& .MuiSvgIcon-root": {
-          fontSize: UI_ICON.xs,
-          width: UI_ICON.xs,
-          height: UI_ICON.xs,
+          fontSize: UI_ICON[iconSize],
+          width: UI_ICON[iconSize],
+          height: UI_ICON[iconSize],
           flexShrink: 0,
         },
       }}

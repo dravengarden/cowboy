@@ -27,7 +27,7 @@ import {
 } from "../../ui";
 import { useDesktopAttention } from "./attentionContext";
 import { RequestKindGlyph } from "./RequestKindGlyph";
-import { isBareEscape } from "../../ui/primitives/KeyScope";
+import { isWidgetEscapeKey } from "../commands/widgetFormKeys";
 import { regionClaimsKey } from "../commands/desktopKeyOwnership";
 import { AttentionProviderMark, DesktopAttentionRequestCard } from "./DesktopAttentionRequestCard";
 import { useAttentionBannerCommands, useBannerFold } from "./useAttentionBannerCommands";
@@ -172,7 +172,7 @@ function handlePeekEscape(
 ): void {
   if (
     !controller.partition.peek ||
-    !isBareEscape(event.nativeEvent) ||
+    !isWidgetEscapeKey(event.nativeEvent) ||
     event.defaultPrevented ||
     regionClaimsKey(event.target, "Esc")
   )
@@ -259,7 +259,8 @@ function AttentionBannerLine({
                   textOverflow: "ellipsis",
                   whiteSpace: "nowrap",
                   color: tokens.text.secondary,
-                  fontFamily: UI_FONT_FAMILY.mono,
+                  fontFamily:
+                    request.kind === "permission" ? UI_FONT_FAMILY.mono : UI_FONT_FAMILY.ui,
                   fontSize: UI_TYPE.md,
                 }}
               >

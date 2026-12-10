@@ -281,6 +281,7 @@ function ButtonInput({
           sx={{
             textTransform: "none",
             minHeight: UI_TOUCH_TARGET.frequent,
+            "@media (pointer: coarse)": { minHeight: UI_TOUCH_TARGET.frequent },
             maxWidth: "100%",
             ...(node.variant === "text" ? {} : { px: { xs: 2, sm: 1.5 } }),
           }}
@@ -412,6 +413,7 @@ function ChoiceInput({ node }: { node: Of<"choice"> }): React.JSX.Element {
                 sx={{
                   textTransform: "none",
                   minHeight: UI_TOUCH_TARGET.frequent,
+                  "@media (pointer: coarse)": { minHeight: UI_TOUCH_TARGET.frequent },
                   px: { xs: 2, sm: 1.5 },
                   maxWidth: "100%",
                 }}

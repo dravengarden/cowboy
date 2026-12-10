@@ -429,7 +429,7 @@ function CompactApprovalContent({
           overflow: "hidden",
           textOverflow: "ellipsis",
           whiteSpace: "nowrap",
-          fontFamily: UI_FONT_FAMILY.mono,
+          fontFamily: kind === "permission" ? UI_FONT_FAMILY.mono : UI_FONT_FAMILY.ui,
           fontSize: UI_TYPE.md,
           color: tokens.text.primary,
         }}

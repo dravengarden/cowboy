@@ -444,6 +444,7 @@ function UrlAnswer({ url, desktop }: { url: string; desktop: boolean }) {
             textTransform: "none",
             maxWidth: "100%",
             minHeight: UI_TOUCH_TARGET.frequent,
+            "@media (pointer: coarse)": { minHeight: UI_TOUCH_TARGET.frequent },
             overflowWrap: "anywhere",
           }}
         >

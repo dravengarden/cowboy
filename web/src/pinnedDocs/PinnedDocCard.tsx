@@ -96,7 +96,11 @@ export function PinnedDocCard({ card, readOnly = false }: { card: Card; readOnly
                 size="small"
                 variant={label === "Open Review" ? "contained" : "outlined"}
                 disabled={readOnly || !host}
-                sx={{ textTransform: "none", minHeight: UI_TOUCH_TARGET.frequent }}
+                sx={{
+                  textTransform: "none",
+                  minHeight: UI_TOUCH_TARGET.frequent,
+                  "@media (pointer: coarse)": { minHeight: UI_TOUCH_TARGET.frequent },
+                }}
                 onClick={onClick}
               >
                 {label}
