@@ -17,4 +17,11 @@ export default defineSpecChange({
     at: "2026-12-10T10:30:44.716Z",
     by: "draven <dravengarden@gmail.com>",
   },
+  amendments: [
+    {
+      reason: "S1 merges to main before S2/S3: the 13 S2/S3 test anchors become planned manual notes until those phases add the tests",
+      at: "2026-12-10T23:12:09.573Z",
+      priorDigest: "sha256:19aa88b71f3db24b6051b3e144e1b2746910ef8c9302bb8a34f855b650eef4d7",
+    },
+  ],
 });

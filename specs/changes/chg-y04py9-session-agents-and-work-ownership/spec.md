@@ -220,10 +220,10 @@ creation-time account admission and binding preparation, commits the new
 agent, retirement, projection, transcript marker and epoch advance together,
 and clears agent-scoped in-memory state.
 
-- Verified-by: test:components/server-runtime/src/server/session_agents.rs::switch_keeps_session_identity_queue_and_work
-- Verified-by: test:components/server-runtime/src/server/session_agents.rs::switch_refuses_unsettled_notices_and_provider_bound_work
-- Verified-by: test:components/server-runtime/src/server/session_agents.rs::buffered_writes_of_the_old_agent_never_land_after_switch
-- Verified-by: test:components/store/src/store/session_agents.rs::projection_equals_the_active_agent
+- Verified-by: manual:planned for S2/S3 — test:components/server-runtime/src/server/session_agents.rs::switch_keeps_session_identity_queue_and_work
+- Verified-by: manual:planned for S2/S3 — test:components/server-runtime/src/server/session_agents.rs::switch_refuses_unsettled_notices_and_provider_bound_work
+- Verified-by: manual:planned for S2/S3 — test:components/server-runtime/src/server/session_agents.rs::buffered_writes_of_the_old_agent_never_land_after_switch
+- Verified-by: manual:planned for S2/S3 — test:components/store/src/store/session_agents.rs::projection_equals_the_active_agent
 
 ### ADDED req-sa4k02: Workers, Machines and native conversations are bound to their agent
 
@@ -238,7 +238,7 @@ does not blocklist the retired agent's native id.
 
 - Verified-by: test:src/remote_runtime.rs::frames_from_a_retired_agent_are_rejected
 - Verified-by: test:components/machine/src/machine_plugins/account_stop/worker_exit.rs::journals_are_scoped_by_session_agent
-- Verified-by: test:components/store/src/store/native_conversation_purges.rs::purge_and_references_cover_every_agent_of_a_session
+- Verified-by: manual:planned for S2/S3 — test:components/store/src/store/native_conversation_purges.rs::purge_and_references_cover_every_agent_of_a_session
 
 ### ADDED req-sa4k03: One work predicate decides Trash, purge and restore for every kind
 
@@ -254,9 +254,9 @@ unfinished Plugin uninstalls stay in force. Admission of peer watches,
 approvals, swarm members and scheduled wakeups locks the owner session row
 so it serialises with Trash. Pending approvals are durable.
 
-- Verified-by: test:components/store/src/store/session_work.rs::view_matches_per_kind_trash_and_purge_rules
-- Verified-by: test:components/store/src/store/storage_contract_tests/trash_cascade.rs::peer_watch_admission_serializes_with_trash
-- Verified-by: test:components/server-runtime/src/server/managed_calls/approval.rs::pending_approval_survives_restart
+- Verified-by: manual:planned for S2/S3 — test:components/store/src/store/session_work.rs::view_matches_per_kind_trash_and_purge_rules
+- Verified-by: manual:planned for S2/S3 — test:components/store/src/store/storage_contract_tests/trash_cascade.rs::peer_watch_admission_serializes_with_trash
+- Verified-by: manual:planned for S2/S3 — test:components/server-runtime/src/server/managed_calls/approval.rs::pending_approval_survives_restart
 
 ### ADDED req-sa4k04: Every completion notice uses the durable notice contract
 
@@ -267,9 +267,9 @@ distinct notice ids and batch settlement for waves. Notices go to the item's
 owner (swarm member notices to the member) at most once, whichever agent is
 active; uncertain delivery is fenced, never resent.
 
-- Verified-by: test:components/server-runtime/src/server/peer_notices.rs::peer_notice_and_reminders_are_delivered_once_after_restart
-- Verified-by: test:components/server-runtime/src/server/session_agents.rs::notice_is_delivered_once_across_an_agent_switch
-- Verified-by: test:components/server-runtime/src/server/managed_calls/approval.rs::approval_outcome_notice_is_durable
+- Verified-by: manual:planned for S2/S3 — test:components/server-runtime/src/server/peer_notices.rs::peer_notice_and_reminders_are_delivered_once_after_restart
+- Verified-by: manual:planned for S2/S3 — test:components/server-runtime/src/server/session_agents.rs::notice_is_delivered_once_across_an_agent_switch
+- Verified-by: manual:planned for S2/S3 — test:components/server-runtime/src/server/managed_calls/approval.rs::approval_outcome_notice_is_durable
 
 ### ADDED req-sa4k06: Clients show agents and owned work
 
@@ -278,7 +278,7 @@ agent segments and switch points; the switch control replaces Replace for
 same-Machine changes and lists blocking work; Fork shows the source's active
 work read-only.
 
-- Verified-by: test:web/src/sessionAgents.test.ts::switch_marker_and_segments_render
+- Verified-by: manual:planned for S2/S3 — test:web/src/sessionAgents.test.ts::switch_marker_and_segments_render
 - Verified-by: manual:Hawk — delegate from a Codex planner session, switch it to Claude in place while the executor runs; the completion reaches the session once and the Claude agent handles it
 
 ### MODIFIED req-6d2x7b @ sha256:6dd43debc92e: The Trash move is atomic and idle-only
@@ -303,7 +303,7 @@ owner or participant). One working member refuses the whole batch.
 - Verified-by: `test:components/server-runtime/src/server/session_trash.rs::unpinned_colocated_worker_clears_worker_pinned_and_moves_to_trash`
 - Verified-by: `test:components/store/src/store/background_commands/tests.rs::sqlite_task_admission_racing_trash`
 - Verified-by: `test:components/store/src/store/storage_contract_tests/trash_cascade.rs::sqlite_trash_cascade_membership_is_atomic`
-- Verified-by: `test:components/store/src/store/session_work.rs::view_matches_per_kind_trash_and_purge_rules`
+- Verified-by: manual:planned for S2/S3 — test:components/store/src/store/session_work.rs::view_matches_per_kind_trash_and_purge_rules
 
 ### MODIFIED req-6d2x7c @ sha256:d23e84780d18: Explicit Trash carries a recorded cascade
 
