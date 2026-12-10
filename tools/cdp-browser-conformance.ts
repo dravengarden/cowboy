@@ -101,15 +101,17 @@ if (suite === "draft-documents") {
 
 const page = await openFixturePage(
   endpoint,
-  suite === "background-line" ? "background-tasks" : suite === "draft-queue-lifecycle"
-    ? "desktop-composer"
-    : suite === "sidebar-peek"
-      ? "session-fold"
-      : suite === "tool-rows"
-        ? "tool-inspector"
-        : suite === "continuity-followups"
-          ? "desktop-viewport"
-          : suite,
+  suite === "background-line"
+    ? "background-tasks"
+    : suite === "draft-queue-lifecycle"
+      ? "desktop-composer"
+      : suite === "sidebar-peek"
+        ? "session-fold"
+        : suite === "tool-rows"
+          ? "tool-inspector"
+          : suite === "continuity-followups"
+            ? "desktop-viewport"
+            : suite,
   (token) =>
     `<!doctype html><script>
 localStorage.setItem("cowboy:theme-system-default-v1", "1");
