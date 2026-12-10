@@ -14,7 +14,7 @@ pub(super) use coordinator::cancel_call;
 pub use coordinator::{
     Coordinator, authorize, code_changes, code_observation_head, creator_grants, delete_child,
     dispatch_calls, dispatch_calls_from, dispatch_calls_with_options, handle, image_capabilities,
-    mcp_parent, mcp_ready, parent_deleted, touch_code_observation,
+    mcp_parent, mcp_ready, parent_deleted, resolve_models, shadow_route, touch_code_observation,
 };
 pub use history::pin_bounds;
 pub use notice_delivery::{
@@ -273,6 +273,36 @@ pub async fn decide_approval(
     StatusCode::NO_CONTENT.into_response()
 }
 
+fn ensure_approval_notice(request: &mut crate::managed_calls::Request) {
+    let key = crate::managed_calls::review::NOTIFY;
+    if !request.labels.contains_key(key) && request.labels.len() < crate::managed_calls::MAX_LABELS
+    {
+        request.labels.insert(key.to_owned(), "parent".to_owned());
+        if !crate::managed_calls::valid_labels(&request.labels) {
+            request.labels.remove(key);
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn approval_continuation_preserves_all_routing_labels() {
+    let mut request = crate::managed_calls::Request::parse(&serde_json::to_vec(&json!({
+        "schema":1,"request_id":"op","purpose":"review","instruction":"Check",
+        "context":{"scope":"current-worktree"},"access":"read-only",
+        "conversation":{"mode":"continue","child_session_id":"sess-1"},
+        "labels":{"review_risk":"high","review_class":"critical","review_category":"blast_radius",
+            "route_role":"reviewer","route_traits":"rust","escalated_from":"call-1","escalation_trigger":"blocked",
+            "selection_reason":"concrete","title":"Review","round":"2"},
+        "routing":{"paths":["src/lib.rs"]}
+    })).unwrap()).unwrap();
+    let original = request.labels.clone();
+    ensure_approval_notice(&mut request);
+    assert_eq!(request.labels.remove("notify").as_deref(), Some("parent"));
+    assert_eq!(request.labels, original);
+    assert!(request.validate().is_ok());
+}
+
 fn handle_deferred_approvals(
     state: Arc<AppState>,
     parent: String,
@@ -322,12 +352,7 @@ fn handle_deferred_approvals(
             };
             let op_id = call.request.request_id.clone();
             let preset_name = call.preset.clone().unwrap_or_else(|| "astra-max".into());
-            let notify_key = crate::managed_calls::review::NOTIFY;
-            if !call.request.labels.contains_key(notify_key) && call.request.labels.len() < 8 {
-                call.request
-                    .labels
-                    .insert(notify_key.to_owned(), "parent".to_owned());
-            }
+            ensure_approval_notice(&mut call.request);
             let action_preset = match call.request.conversation {
                 crate::managed_calls::Conversation::Continue { .. } => None,
                 crate::managed_calls::Conversation::Fresh {} => call.preset.clone(),

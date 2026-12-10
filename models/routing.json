@@ -4,6 +4,63 @@
   "note": "Review and design review tiers (docs/review-routing.md). `auto` rows choose the automatic preset in order; when a tier defines `quota_ample` and the target account has fresh quota headroom relative to reset time, `quota_ample.auto` takes priority. `allow` rows bound the explicit presets a routine review may name (a high-risk review uses Opus Max on Claude and Sol Max on Codex; Fable presets are strictly restricted to explicit human user requests, and Astra Max is restricted to explicit human requests or approval). Rows match runnable presets by family, optional exact model and optional efforts. Costs: top-level fields are paired-pilot medians on identical inputs (null when not measured); `field` holds ledger medians on mixed inputs.",
   "providers": {
     "codex": {
+      "elevated": {
+        "auto": [
+          {
+            "family": "sol",
+            "model": "gpt-6.2-sol",
+            "efforts": [
+              "xhigh"
+            ]
+          }
+        ]
+      },
+      "critical": {
+        "auto": [
+          {
+            "family": "sol",
+            "model": "gpt-6.2-sol",
+            "efforts": [
+              "max"
+            ]
+          }
+        ]
+      },
+      "delegate": {
+        "routine": {
+          "auto": [
+            {
+              "family": "sol",
+              "model": "gpt-6.2-sol",
+              "efforts": [
+                "medium"
+              ]
+            }
+          ]
+        },
+        "elevated": {
+          "auto": [
+            {
+              "family": "sol",
+              "model": "gpt-6.2-sol",
+              "efforts": [
+                "high"
+              ]
+            }
+          ]
+        },
+        "critical": {
+          "auto": [
+            {
+              "family": "sol",
+              "model": "gpt-6.2-sol",
+              "efforts": [
+                "max"
+              ]
+            }
+          ]
+        }
+      },
       "high": {
         "auto": [
           {
@@ -94,6 +151,26 @@
       }
     },
     "claude-code": {
+      "elevated": {
+        "auto": [
+          {
+            "family": "opus",
+            "efforts": [
+              "high"
+            ]
+          }
+        ]
+      },
+      "critical": {
+        "auto": [
+          {
+            "family": "opus",
+            "efforts": [
+              "max"
+            ]
+          }
+        ]
+      },
       "high": {
         "auto": [
           {
@@ -162,6 +239,28 @@
       }
     },
     "antigravity": {
+      "elevated": {
+        "auto": [
+          {
+            "family": "gemini-neon",
+            "model": "gemini-4-neon",
+            "efforts": [
+              "high"
+            ]
+          }
+        ]
+      },
+      "critical": {
+        "auto": [
+          {
+            "family": "gemini-neon",
+            "model": "gemini-4-neon",
+            "efforts": [
+              "xhigh"
+            ]
+          }
+        ]
+      },
       "high": {
         "auto": [
           {

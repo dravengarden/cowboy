@@ -32,7 +32,21 @@ struct Tiers {
     #[serde(default)]
     economy: Option<Tier>,
     #[serde(default)]
+    elevated: Option<Tier>,
+    #[serde(default)]
+    critical: Option<Tier>,
+    #[serde(default)]
+    delegate: Option<DelegateTiers>,
+    #[serde(default)]
     analysis: Option<AnalysisTiers>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DelegateTiers {
+    routine: Tier,
+    elevated: Tier,
+    critical: Tier,
 }
 
 #[derive(Deserialize)]
@@ -527,4 +541,68 @@ pub(super) fn fresh_remaining_percent(quota: Option<(&Value, i64)>) -> Option<f6
             (0.0..=100.0).contains(&used).then_some(100.0 - used)
         })
         .reduce(f64::min)
+}
+
+/// Shadow-only class rows. Unlike legacy admission, absence never widens a ceiling.
+pub(super) fn shadow_rows(
+    provider: &str,
+    role: &str,
+    class: crate::machine_protocol::execution::Class,
+    pool: &[Value],
+    include_allow: bool,
+) -> Vec<Value> {
+    use crate::machine_protocol::execution::Class;
+    let Some(tiers) = TABLE.as_ref().and_then(|t| t.providers.get(provider)) else {
+        return vec![];
+    };
+    let delegation = matches!(role, "implementer" | "explorer" | "ui-designer");
+    if matches!(role, "analyst" | "context-asker") {
+        let Some(analysis) = &tiers.analysis else {
+            return vec![];
+        };
+        let (first, second) = if role == "context-asker" && !analysis.context_ask.is_empty() {
+            (&analysis.context_ask, &analysis.auto)
+        } else {
+            (&analysis.auto, &analysis.context_ask)
+        };
+        return first
+            .iter()
+            .chain(second)
+            .flat_map(|row| {
+                let mut matches: Vec<_> = pool
+                    .iter()
+                    .filter(|p| row.matches_analysis(p))
+                    .cloned()
+                    .collect();
+                matches.sort_by_key(|p| {
+                    row.efforts
+                        .iter()
+                        .position(|e| e == effort(p))
+                        .unwrap_or(usize::MAX)
+                });
+                matches
+            })
+            .collect();
+    }
+    let tier = if delegation {
+        tiers.delegate.as_ref().map(|d| match class {
+            Class::Routine => &d.routine,
+            Class::Elevated => &d.elevated,
+            Class::Critical => &d.critical,
+        })
+    } else {
+        None
+    }
+    .or_else(|| match class {
+        Class::Routine => tiers.routine.as_ref(),
+        Class::Elevated => tiers.elevated.as_ref().or(tiers.routine.as_ref()),
+        Class::Critical => tiers.critical.as_ref().or(tiers.high.as_ref()),
+    });
+    let Some(tier) = tier else { return vec![] };
+    tier.auto
+        .iter()
+        .chain(tier.allow.iter().filter(|_| include_allow))
+        .flat_map(|row| pool.iter().filter(|p| row.matches_analysis(p)))
+        .cloned()
+        .collect()
 }

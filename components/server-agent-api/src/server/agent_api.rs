@@ -489,37 +489,8 @@ impl Host for SessionHost<'_> {
                 .map_err(str::to_owned)
             }
             "preferences.get" => self.preference_read(&args).await,
-            "calls.capabilities" => {
-                only_keys(&args, &["capability", "if_revision"])?;
-                if let Some(capability) = args.get("capability") {
-                    let capability = capability.as_str().ok_or("invalid_argument")?;
-                    if !cowboy_provider_sdk::ManagedRuntimeProfile::ImageV1
-                        .capabilities()
-                        .contains(&capability)
-                    {
-                        return Err("unsupported_capability".into());
-                    }
-                    let if_revision = args
-                        .get("if_revision")
-                        .map(|value| value.as_str().ok_or("invalid_argument"))
-                        .transpose()?;
-                    let value = super::managed_calls::image_capabilities(
-                        self.state,
-                        self.meta,
-                        self.ledger,
-                        capability,
-                        if_revision,
-                    )
-                    .await;
-                    actions::read_parent(&self.state.hub, self.state.store.as_ref(), self.meta)
-                        .await?;
-                    return Ok(value);
-                }
-                if args.get("if_revision").is_some() {
-                    return Err("invalid_argument".into());
-                }
-                self.calls(Action::Capabilities {}).await
-            }
+            "models.resolve" => self.resolve_models(args).await,
+            "calls.capabilities" => self.call_capabilities(&args).await,
             "calls.inspect" => {
                 only_keys(&args, &["call_id"])?;
                 let call_id = arg_str(&args, "call_id")?.to_owned();
@@ -897,6 +868,44 @@ impl SessionHost<'_> {
         )
         .await
         .map_err(str::to_owned)
+    }
+
+    async fn resolve_models(&self, args: Value) -> Result<Value, String> {
+        let result =
+            super::managed_calls::resolve_models(self.state, self.meta, self.ledger, args).await?;
+        actions::read_parent(&self.state.hub, self.state.store.as_ref(), self.meta).await?;
+        Ok(result)
+    }
+
+    async fn call_capabilities(&self, args: &Value) -> Result<Value, String> {
+        only_keys(args, &["capability", "if_revision"])?;
+        if let Some(capability) = args.get("capability") {
+            let capability = capability.as_str().ok_or("invalid_argument")?;
+            if !cowboy_provider_sdk::ManagedRuntimeProfile::ImageV1
+                .capabilities()
+                .contains(&capability)
+            {
+                return Err("unsupported_capability".into());
+            }
+            let if_revision = args
+                .get("if_revision")
+                .map(|value| value.as_str().ok_or("invalid_argument"))
+                .transpose()?;
+            let value = super::managed_calls::image_capabilities(
+                self.state,
+                self.meta,
+                self.ledger,
+                capability,
+                if_revision,
+            )
+            .await;
+            actions::read_parent(&self.state.hub, self.state.store.as_ref(), self.meta).await?;
+            return Ok(value);
+        }
+        if args.get("if_revision").is_some() {
+            return Err("invalid_argument".into());
+        }
+        self.calls(Action::Capabilities {}).await
     }
 
     async fn calls(&self, action: Action) -> Result<Value, String> {

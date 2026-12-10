@@ -52,6 +52,8 @@ mod preflight;
 pub(in crate::server::managed_calls) mod readiness;
 mod replay;
 mod review_routing;
+pub use review_routing::{resolve_models, shadow_route};
+pub(super) mod risk_profile;
 mod turn_budget;
 pub use observation::touch as touch_code_observation;
 pub use observation::{changes as code_changes, head as code_observation_head};
@@ -835,6 +837,7 @@ async fn capabilities(state: &AppState, meta: &crate::core::SessionMeta, ledger:
         "fable_requires_user_request": true,
         "review_preferences": policy.review,
         "review_input_reuse": true,
+        "routing_resolver": 2,
         "quota": quota,
         "providers": providers,
         "capabilities": [
@@ -1073,15 +1076,13 @@ async fn start(
     // that inserted the record writes it: an identical concurrent admission
     // observes the same record and must not replace its provenance.
     if record.call_id == call_id {
-        super::wait_observation::note_admission(
-            state,
-            &meta.id,
-            &record,
-            &request.request_id,
-            origin,
-        );
+        review_routing::note_admitted_route(
+            state, meta, &record, &request, submitted, preset, origin,
+        )
+        .await;
+    } else {
+        super::runner::ensure_runner(state, &record);
     }
-    super::runner::ensure_runner(state, &record);
     state.managed_calls.notify();
     envelope(&wait_started(state, ledger, &record, deadline).await)
 }

@@ -4,6 +4,22 @@ export default defineSpecConfig({
   version: 1,
   visibility: "private",
   areas: {
+    "model-routing": {
+      paths: [
+        "models/**",
+        "components/server-runtime/src/server/managed_calls/selection.rs",
+        "components/server-runtime/src/server/managed_calls/selection/**",
+        "components/server-runtime/src/server/model_catalog.rs",
+        "components/server-agent-api/src/server/agent_api/actions.rs",
+        "components/server-agent-api/src/server/agent_api/control/delegate.rs",
+        "components/store/src/store/preferences/skills.rs",
+        "components/server-runtime/src/server/managed_calls/coordinator/*_gate.rs",
+        "components/server-runtime/src/server/managed_calls/coordinator/review_routing.rs",
+        "components/server-runtime/src/server/session_api/delegation_creation.rs",
+        ".agents/skills/model-intel/**",
+      ],
+      specs: ["specs/architecture/model-routing.md"],
+    },
     "platform": {
       paths: [
         "flake.nix",

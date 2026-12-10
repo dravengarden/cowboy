@@ -6,6 +6,7 @@ use crate::managed_calls::service::ReviewRoundCounts;
 use crate::store::preferences::skills::ReviewSkillConfig;
 use serde_json::{Value, json};
 
+pub(super) mod resolve;
 mod rounds;
 mod routing;
 pub(super) mod skills;
