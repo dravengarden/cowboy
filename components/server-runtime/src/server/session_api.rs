@@ -6,24 +6,13 @@ use super::*;
 mod creation_defaults;
 mod creation_workspace;
 mod delegation_creation;
+mod info;
 mod sidebar_detach;
 use creation_workspace::creation_workspace;
 pub use delegation_creation::SessionDelegationTask;
 use delegation_creation::{agent_creation_inheritance, apply_agent_creation_settings};
+pub use info::{SessionInfoQuery, api_session_info};
 pub use sidebar_detach::api_session_sidebar_detach;
-
-pub async fn api_session_info(
-    State(state): State<Arc<AppState>>,
-    Path(session_id): Path<String>,
-) -> Response {
-    match state.hub.session_info(&session_id) {
-        Some(mut info) => {
-            info.meta = info.meta.for_client();
-            Json(info).into_response()
-        }
-        None => (StatusCode::NOT_FOUND, "unknown session").into_response(),
-    }
-}
 
 pub async fn session_reload_target(
     state: &Arc<AppState>,

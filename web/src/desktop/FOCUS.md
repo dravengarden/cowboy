@@ -1138,9 +1138,17 @@ session state, not a global top-bar action. While Conversation is focused:
   stopped opens that row's Stop confirmation (`Mod+Enter` stops it, `Esc`
   keeps it running). The row draws the key on its Stop button only while it
   holds focus; with no task row selected the key does nothing.
-- Conversational task rows open their conversation or inspector; tool-only rows
-  in the Background dock toggle one inline details/output peek with `Enter` or
-  click. Open in inspector selects the task in the shared roster. Inside
+- The expanded Background dock is a bounded list inside the transcript tail.
+  Focus a dock row (or reveal with `␣G`): `j/k` or arrows move within its
+  visible list, `l`/native `Enter` open the selected task and `h` closes its
+  inline peek or history group. Hover/focus shows Open (`L`) and granted Stop
+  (`X`) without moving the columns; the common Stop confirmation still owns
+  confirmation. Conversational tasks open their conversation or inspector;
+  the trailing command summary expands/collapses inline with `l`/native
+  `Enter`/click and `h`. Individual tool-only rows toggle one inline
+  details/output peek. `h` from a command child closes its peek first, then
+  collapses the group and restores focus to the summary. Open in inspector
+  selects the task in the shared roster. Inside
   it `j/k` and `[`/`]` move the selection (stable by task while groups
   reorder), `o` opens a Call's conversation, `Shift+L` locates the row, `x`
   opens Stop, `Esc`/`h` close it and return focus to the originating row (or
@@ -1862,4 +1870,53 @@ these keys beside itself for its current mode (Normal: `J` body, `I` edit,
 `Esc` back; Insert: `Esc` normal, `↵` body). Every action is also in the
 Command Palette.
 
-The legacy `ManagedCallsDock` and `calls_dock_legacy` preference are retired; ␣G reveals the transcript Background dock (including from its aggregate chip); use Open all for the inspector. If the dock is absent, ␣G opens Tasks directly.
+### Background dock
+
+The transcript Background dock is expanded by default regardless of item
+count while work is actionable; only explicit user folding of the whole dock
+persists. A recent quiet result leaves just the header, and a quiet transcript
+without current work or unacknowledged/recent results keeps history in the
+inspector. Only independently asynchronous commands belong here, never
+synchronous tool results (even nonzero exits). A provider's background
+membership or returned background handle is evidence; ordinary in-progress
+tool rows are not. The Desktop order is A: delegates and subagents/linked
+children (individual rows, no grouping), B: reviews and managed calls in
+the same grid, C: a single collapsed background command summary at the
+bottom. Non-shell tasks such as timers keep their rows. Within each tier
+needs-you and running work come first, then unseen/seen failures, queued
+work and completion history, newest first within each status. Show the whole
+admitted list in a bounded scroll region, never a five-row cutoff or a
+"+N more" detour. Older acknowledged call failures and successful attempts
+may expand inline.
+
+Desktop rows are a shared grid (~26 scaled px) with status, kind/Provider,
+task title, live activity/outcome, model and reasoning, remote Machine,
+known usage/context and elapsed or duration/finish age. The activity column
+uses the space between the identity and the configuration. Container-width
+tiers remove Machine, then usage, then reasoning; below ~520 design px the
+activity occupies a second line. Even in an extreme split the status, title
+and time remain. Hover/focus actions take a reserved grid lane, never swap
+out useful facts. The floating PaneControlDock count chip is a recovery
+entry only: it is hidden when the expanded dock is on screen, and appears
+when folded or scrolled away, without shifting adjacent controls.
+
+The command summary uses one dense line for the running count, longest-running
+shortened command and elapsed time, last reported output line, and actual
+background failures with known exit/finish age. The summary uses `l` (or native
+`Enter` or click) to expand inline, `h` to collapse; its expansion preference
+is session-specific. `h` from an expanded command closes its inline detail
+before collapsing the group. Raw commands survive in tooltips, accessible
+names and Details; remove setup/pipes only from the short label. Header counts
+distinguish active agents, calls and commands.
+
+Mobile uses a single horizontal snap rail of three-line A/B cards (status,
+title and time; Provider, model/reasoning and remote Machine; activity).
+Older call attempts may use a sheet entry. Commands occupy only a trailing
+count/failed summary card that opens the existing Tasks sheet; they never
+expand into individual rail cards. Pending delegated-input controls remain
+reachable outside the rail.
+
+The legacy `ManagedCallsDock` and `calls_dock_legacy` preference are retired;
+`␣G` reveals and focuses the transcript Background dock (including from its
+aggregate recovery chip); Open all enters the inspector. If the dock is
+absent, `␣G` opens Tasks directly.

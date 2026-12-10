@@ -313,7 +313,7 @@ await fetch("/report/${token}", { method: "POST", body: JSON.stringify(result) }
       (suite === "option-popups"
         ? 9
         : suite === "background-tasks"
-          ? 14
+          ? 16
           : suite === "review-diff"
             ? 8
             : suite === "session-context"

@@ -19,6 +19,8 @@ pub(super) struct DirectNativeActivity {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     known_count: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    background_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     tasks: Option<Vec<DirectNativeTask>>,
 }
 
@@ -33,6 +35,10 @@ struct DirectNativeTask {
     outcome: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     task_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    background_confirmed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ended_at_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     started_at_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -93,6 +99,10 @@ impl DirectNativeTask {
                 .as_ref()
                 .map(|value| value.chars().take(240).collect()),
             task_kind,
+            background_confirmed: self.background_confirmed,
+            ended_at_ms: self.ended_at_ms.filter(|&end| {
+                !status.is_active() && end > 0 && started_at_ms.is_none_or(|start| end >= start)
+            }),
             started_at_ms,
             due_at_ms,
             detail: self
@@ -144,7 +154,8 @@ fn observe(
     // The connection is dedicated to this worker. Only this proxy's report
     // can clear its pin; a prompt or another source reporting zero says
     // nothing about a native daemon. Legacy active frames remain unknown.
-    activity.direct_native_background_tasks = pins.unwrap_or_default();
+    activity.direct_native_background_tasks =
+        notification.background_count.or(pins).unwrap_or_default();
     activity
         .pins
         .observe(session_id, Source::DirectNativeObserved, pins);
@@ -274,6 +285,40 @@ mod tests {
     }
 
     #[test]
+    fn direct_native_foreground_pins_do_not_become_background_activity() {
+        let sink = local_sink();
+        let mut activity = launch_activity("antigravity", DIRECT_NATIVE_ARG);
+        let foreground = serde_json::from_value(json!({
+            "sessionId": "native-session", "state": "active",
+            "knownCount": 2, "backgroundCount": 0, "tasks": []
+        }))
+        .unwrap();
+        observe(&sink, SESSION, &mut activity, &foreground);
+        assert_eq!(
+            sink.0.worker_pins(SESSION),
+            Some(2),
+            "recycling is still fenced"
+        );
+        assert_eq!(sink.0.worker_background_level(SESSION), 0);
+        assert!(sink.1.lock().last().unwrap().tasks.is_empty());
+
+        let mixed = serde_json::from_value(json!({
+            "sessionId": "native-session", "state": "active",
+            "knownCount": 2, "backgroundCount": 1,
+            "tasks": [{
+                "entityType": "terminal", "taskId": "cmd:async",
+                "status": "running", "title": "Build", "taskKind": "command", "backgroundConfirmed": true
+            }]
+        }))
+        .unwrap();
+        observe(&sink, SESSION, &mut activity, &mixed);
+        assert_eq!(sink.0.worker_pins(SESSION), Some(2));
+        assert_eq!(sink.0.worker_background_level(SESSION), 1);
+        assert_eq!(sink.1.lock().last().unwrap().tasks.len(), 1);
+        assert!(sink.1.lock().last().unwrap().tasks[0].background_confirmed);
+    }
+
+    #[test]
     fn direct_native_idle_does_not_clear_another_background_source() {
         let sink = local_sink();
         let mut activity = launch_activity("antigravity", DIRECT_NATIVE_ARG);
@@ -366,6 +411,8 @@ mod tests {
                 title: "Schedule".into(),
                 outcome: None,
                 task_kind: kind,
+                background_confirmed: false,
+                ended_at_ms: None,
                 started_at_ms: start,
                 due_at_ms: due,
                 detail,

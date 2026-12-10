@@ -36,12 +36,12 @@ import { Text } from "./ui/primitives/layout";
 import { UI_BORDER, UI_FONT_FAMILY, UI_RADIUS, uiSize } from "./ui/tokens/designTokens";
 import { usePresentationClock } from "./tasks/presentationClock";
 
-export function useBackgroundToolOutput(sessionId: string, task: TaskSummary) {
+export function useBackgroundToolOutput(sessionId: string, task: TaskSummary, enabled = true) {
   return useTaskOutput(
     sessionId,
     task.unified?.task_id ?? task.key,
     !isTaskEnded(task),
-    task.unified?.output_capability === "stream_offset",
+    enabled && task.unified?.output_capability === "stream_offset",
     500,
   );
 }

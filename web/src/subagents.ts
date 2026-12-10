@@ -20,8 +20,8 @@ export const SUBAGENT_STOP_KEY = "X";
 export function focusedSubagentStop(): HTMLButtonElement | null {
   const active = globalThis.document?.activeElement;
   if (!(active instanceof HTMLElement)) return null;
-  const stop = active.closest<HTMLElement>("[data-subagent-row], [data-task-row]")
-    ?.querySelector<HTMLButtonElement>("[data-subagent-stop], [data-task-stop]");
+  const stop = active.closest<HTMLElement>("[data-subagent-row], [data-task-row], [data-background-dock-entry]")
+    ?.querySelector<HTMLButtonElement>("[data-subagent-stop], [data-task-stop], [data-background-dock-stop] button");
   return stop && !stop.disabled ? stop : null;
 }
 
