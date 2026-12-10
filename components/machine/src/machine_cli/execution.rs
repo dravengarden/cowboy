@@ -29,6 +29,7 @@ mod liveness;
 mod preparation;
 mod recovery;
 mod retention;
+mod risk_profile;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -571,6 +572,9 @@ impl Manager {
                 }
                 None => Response::CallGateway,
             },
+            Action::InspectRiskProfile { cwd, root, base } => {
+                self.inspect_risk_profile(cwd, root, base, workspaces).await
+            }
             action @ (Action::DeliverManagedArtifact { .. }
             | Action::PrepareManagedRound { .. }
             | Action::PreflightManagedRound { .. }) => {

@@ -52,6 +52,7 @@ mod preflight;
 pub(in crate::server::managed_calls) mod readiness;
 mod replay;
 mod review_routing;
+mod risk_profile;
 mod turn_budget;
 pub use observation::touch as touch_code_observation;
 pub use observation::{changes as code_changes, head as code_observation_head};

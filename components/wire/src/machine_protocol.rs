@@ -93,11 +93,10 @@ pub const NATIVE_CREDENTIAL_DONOR_PROTOCOL_VERSION: u16 = 69;
 pub const COLOCATED_FORK_WORKSPACE_PROTOCOL_VERSION: u16 = 69;
 /// Protocol 70 adds the opt-in non-Git in-place colocated workspace mode.
 pub const COLOCATED_IN_PLACE_WORKSPACE_PROTOCOL_VERSION: u16 = 70;
-/// Protocol 71 normalizes `/mcp/direct` to `/mcp`, accepts `direct_v1` and
-/// `direct_v2` on `/mcp`, and returns HTTP 410 `retired_matrix_surface` for
-/// `/mcp/blitz`.
+/// Protocol 71 unifies the Matrix MCP surface.
 pub const UNIFIED_MATRIX_SURFACE_PROTOCOL_VERSION: u16 = 71;
-pub const MACHINE_PROTOCOL_VERSION: u16 = UNIFIED_MATRIX_SURFACE_PROTOCOL_VERSION;
+pub const RISK_PROFILE_PROTOCOL_VERSION: u16 = 72;
+pub const MACHINE_PROTOCOL_VERSION: u16 = RISK_PROFILE_PROTOCOL_VERSION;
 pub mod account_admission;
 pub mod colocated;
 pub mod native_promotion;
