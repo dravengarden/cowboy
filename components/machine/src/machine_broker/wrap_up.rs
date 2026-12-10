@@ -1321,6 +1321,9 @@ impl super::Broker {
         event: crate::runtime_wire::RuntimeEvent,
         diagnostics: Vec<crate::runtime_trace::SpanRecord>,
     ) {
+        let Some(agent_no) = self.worker_agent_no(session_id, connection_id, &worker_epoch) else {
+            return;
+        };
         let cancelled = self.cancelled_sessions.lock();
         if cancelled.contains(session_id) {
             let permanently_deleted = self
@@ -1346,6 +1349,7 @@ impl super::Broker {
                     protocol,
                     outer,
                     Frame::WorkerEvent {
+                        agent_no,
                         session_id: event_session,
                         worker_epoch,
                         runtime_seq,
@@ -1373,6 +1377,7 @@ impl super::Broker {
                 protocol,
                 outer,
                 Frame::WorkerEvent {
+                    agent_no,
                     session_id: event_session,
                     worker_epoch,
                     runtime_seq,
@@ -1522,11 +1527,13 @@ mod tests {
 
     fn sample_snapshot(provider: Option<&str>) -> WorkerSnapshot {
         WorkerSnapshot {
+            agent_no: None,
             session_id: "s1".into(),
             worker_epoch: "e1".into(),
             generation: "g1".into(),
             executable: None,
             launch: provider.map(|p| crate::runtime_wire::StartSession {
+                agent_no: None,
                 session_id: "s1".into(),
                 provider: p.into(),
                 provider_version: "0.2.35".into(),
@@ -1942,6 +1949,7 @@ mod tests {
         broker.workers.lock().insert(
             "s1".into(),
             super::super::WorkerPeer {
+                agent_no: None,
                 connection_id: 1,
                 epoch: "e1".into(),
                 tx: worker_tx,
@@ -2252,6 +2260,7 @@ mod tests {
         broker.workers.lock().insert(
             session_id.into(),
             super::super::WorkerPeer {
+                agent_no: None,
                 connection_id: 1,
                 epoch: epoch.into(),
                 tx: worker_tx,
@@ -2453,6 +2462,7 @@ mod tests {
         broker.workers.lock().insert(
             "s1".into(),
             super::super::WorkerPeer {
+                agent_no: None,
                 connection_id: 1,
                 epoch: "e1".into(),
                 tx: w1_tx,
@@ -2540,6 +2550,7 @@ mod tests {
         broker.workers.lock().insert(
             "s1".into(),
             super::super::WorkerPeer {
+                agent_no: None,
                 connection_id: 2,
                 epoch: "e2".into(),
                 tx: w2_tx,
@@ -2606,6 +2617,7 @@ mod tests {
         broker.workers.lock().insert(
             "s1".into(),
             super::super::WorkerPeer {
+                agent_no: None,
                 connection_id: 1,
                 epoch: "e1".into(),
                 tx: w_tx,
@@ -2763,6 +2775,7 @@ mod tests {
         broker.workers.lock().insert(
             "s-evict".into(),
             super::super::WorkerPeer {
+                agent_no: None,
                 connection_id: 1,
                 epoch: "epoch-new".into(),
                 tx: w_tx,
@@ -2920,6 +2933,7 @@ mod tests {
         broker.workers.lock().insert(
             "s-evict".into(),
             super::super::WorkerPeer {
+                agent_no: None,
                 connection_id: 2,
                 epoch: "epoch-new".into(),
                 tx: w2_tx,
@@ -3173,6 +3187,7 @@ mod tests {
         broker.workers.lock().insert(
             "s-r11-h6".into(),
             super::super::WorkerPeer {
+                agent_no: None,
                 connection_id: 1,
                 epoch: "10-1".into(),
                 tx: w_tx,
@@ -3416,6 +3431,7 @@ mod tests {
         broker.workers.lock().insert(
             "s-depart-cache".into(),
             super::super::WorkerPeer {
+                agent_no: None,
                 connection_id: 1,
                 epoch: "epoch-depart".into(),
                 tx,
@@ -3768,6 +3784,7 @@ mod tests {
         broker.workers.lock().insert(
             "s-exp-legacy-reset".to_owned(),
             super::super::WorkerPeer {
+                agent_no: None,
                 connection_id: 1,
                 epoch: "epoch-depart".into(),
                 tx: worker_tx,

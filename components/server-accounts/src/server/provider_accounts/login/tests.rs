@@ -116,6 +116,7 @@ async fn binding_preparation_requires_exact_typed_current_connection_receipt() {
             operation: "migration".into(),
             stopped: WorkerExitObservation {
                 request: WorkerExitRequest {
+                    agent_no: None,
                     account_id: executor.account_id.clone(),
                     session_id: "session".into(),
                     stop_command_id: Some("stop".into()),
@@ -202,6 +203,7 @@ async fn worker_exit_requires_typed_scoped_current_connection_evidence() {
         let control = MachineControl::default();
         let (executor, mut commands) = fixture(&root, &control, "exit-machine", 7);
         let request = WorkerExitRequest {
+            agent_no: None,
             stop_command_id: None,
             account_id: executor.account_id.clone(),
             session_id: "session".into(),

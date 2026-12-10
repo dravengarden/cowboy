@@ -475,9 +475,11 @@ async fn try_handle_new_worker_event(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn handle_worker_event<W: AsyncWrite + Unpin + Send>(
     shared: &Shared,
     session_id: String,
+    agent_no: Option<u32>,
     worker_epoch: String,
     runtime_seq: u64,
     event: RuntimeEvent,
@@ -488,6 +490,9 @@ pub(super) async fn handle_worker_event<W: AsyncWrite + Unpin + Send>(
         // Never projected and never acknowledged: an honest worker
         // cannot reach this, and an ACK would claim consumption.
         reject_foreign_frame(shared, &session_id, "worker event");
+        return Ok(());
+    }
+    if !shared.hub.matches_runtime_agent(&session_id, agent_no) {
         return Ok(());
     }
     let highwaters = std::sync::Arc::clone(&shared.highwaters.lock());
@@ -515,7 +520,9 @@ pub(super) async fn handle_worker_event<W: AsyncWrite + Unpin + Send>(
             .ensure_resident(&session_id, "worker_event")
             .await?;
         for attempt in 0..=RETRYABLE_EVENT_BACKOFF_MS.len() {
-            if shared.shutdown.load(Ordering::Acquire) {
+            if shared.shutdown.load(Ordering::Acquire)
+                || !shared.hub.matches_runtime_agent(&session_id, agent_no)
+            {
                 return Ok(());
             }
             match try_handle_new_worker_event(
@@ -677,6 +684,7 @@ mod tests {
         for (index, event) in events.into_iter().enumerate() {
             let seq = index as u64 + 1;
             let frame = Frame::WorkerEvent {
+                agent_no: None,
                 session_id: id.into(),
                 worker_epoch: snap.worker_epoch.clone(),
                 runtime_seq: seq,
@@ -739,6 +747,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn retired_agent_turn_end_and_uncertain_effect_are_not_recorded() {
+        let hub = super::super::tests::active_two_fixture();
+        let mut worker = super::super::tests::snapshot("agent-fixture");
+        worker.agent_no = Some(2);
+        worker.launch.as_mut().unwrap().agent_no = Some(2);
+        worker.current_turn_id = Some("current-turn".into());
+        worker.state = WorkerState::Busy;
+        let rt = RemoteRuntime::for_test(hub.clone(), vec![worker.clone()]);
+        let events = [
+            RuntimeEvent::TurnEnded {
+                turn_id: "current-turn".into(),
+                stop_reason: "end_turn".into(),
+                usage: None,
+            },
+            RuntimeEvent::Update {
+                update: crate::runtime_wire::uncertain_effect_update(
+                    &crate::runtime_wire::UncertainEffect {
+                        method: "fixture".into(),
+                        sequence: 1,
+                    },
+                ),
+                cmid: None,
+            },
+        ];
+        let mut bytes = Vec::new();
+        for (index, event) in events.into_iter().enumerate() {
+            super::handle_worker_event(
+                &rt.shared,
+                "agent-fixture".into(),
+                None,
+                worker.worker_epoch.clone(),
+                index as u64 + 1,
+                event,
+                vec![],
+                &mut bytes,
+            )
+            .await
+            .unwrap();
+        }
+        assert!(bytes.is_empty());
+        assert_eq!(rt.worker_snapshot("agent-fixture"), Some(worker));
+        assert_eq!(hub.status("agent-fixture"), Some(Status::Busy));
+    }
+
+    #[tokio::test]
     async fn replayed_events_across_reconnect_are_acked_without_duplicating_turn_end() {
         let hub = Hub::new();
         hub.create_local_session(
@@ -757,6 +810,7 @@ mod tests {
         first.attach_highwaters(Arc::clone(&shared_highwaters));
         let mut first_written = Vec::new();
         let turn_ended = Frame::WorkerEvent {
+            agent_no: None,
             session_id: "sess-replay".to_owned(),
             worker_epoch: "epoch-1".to_owned(),
             runtime_seq: 1,
@@ -802,6 +856,7 @@ mod tests {
         );
 
         let next_event = Frame::WorkerEvent {
+            agent_no: None,
             session_id: "sess-replay".to_owned(),
             worker_epoch: "epoch-1".to_owned(),
             runtime_seq: 2,
@@ -842,6 +897,7 @@ mod tests {
         disconnected.disconnect();
 
         let frame = Frame::WorkerEvent {
+            agent_no: None,
             session_id: "sess-fence".to_owned(),
             worker_epoch: "epoch-1".to_owned(),
             runtime_seq: 1,
@@ -929,6 +985,7 @@ mod tests {
         let first = RemoteRuntime::for_test(hub.clone(), Vec::new());
         first.attach_highwaters(Arc::clone(&shared_highwaters));
         let make_turn = |seq: u64| Frame::WorkerEvent {
+            agent_no: None,
             session_id: "sess-named-retry".to_owned(),
             worker_epoch: "epoch-1".to_owned(),
             runtime_seq: seq,
@@ -1029,6 +1086,7 @@ mod tests {
         });
         let shared_highwaters = Arc::new(RuntimeHighwaters::new());
         let frame = Frame::WorkerEvent {
+            agent_no: None,
             session_id: "sess-retry-cap".to_owned(),
             worker_epoch: "epoch-poison".to_owned(),
             runtime_seq: 1,

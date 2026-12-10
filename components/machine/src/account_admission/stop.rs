@@ -66,8 +66,8 @@ impl Admissions {
 
     /// The broker's explicit owner session-stop and account-stop routes also
     /// use this exact fence; a dormant or Concurrent session has no holder.
-    pub fn begin_worker_stop(&self, session: &str) -> Result<Option<StopTicket>> {
-        self.worker_holder(session)?
+    pub fn begin_worker_stop(&self, key: &SessionAgentKey) -> Result<Option<StopTicket>> {
+        self.worker_holder(key)?
             .map(|holder| self.begin_stop(&holder))
             .transpose()
     }

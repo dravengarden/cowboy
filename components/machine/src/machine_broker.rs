@@ -36,6 +36,7 @@ mod cleanups;
 mod core_overflow;
 mod deleted_session_cleanup;
 mod runtime_cleanup;
+mod session_agents;
 pub(crate) use runtime_cleanup::execution_namespace_root;
 mod crashed_drain;
 pub mod deletions;
@@ -329,6 +330,8 @@ struct Controller {
 
 #[derive(Clone)]
 struct WorkerPeer {
+    /// Verified launch identity, not a field reported by the worker.
+    agent_no: Option<u32>,
     connection_id: u64,
     epoch: String,
     tx: mpsc::UnboundedSender<Frame>,
@@ -632,6 +635,7 @@ impl Broker {
             let exit_detail =
                 Self::dormant_exit_detail(state, &session_id, &failures, &terminal_exits);
             snapshots.push(WorkerSnapshot {
+                agent_no: session.agent_no,
                 session_id: session_id.clone(),
                 worker_epoch: format!("broker-{session_id}"),
                 generation: session.generation.clone(),
@@ -1126,6 +1130,18 @@ impl Broker {
         if !self.worker_matches(&session_id, connection_id, &snapshot.worker_epoch) {
             return false;
         }
+        let Some(agent_no) =
+            self.worker_agent_no(&session_id, connection_id, &snapshot.worker_epoch)
+        else {
+            return false;
+        };
+        snapshot.agent_no = agent_no;
+        if let Some(launch) = snapshot.launch.as_mut() {
+            launch.agent_no = agent_no;
+            if self.verify_agent_declaration(launch).is_err() {
+                return false;
+            }
+        }
         let mut state = snapshot.state;
         let launch = snapshot.launch.clone();
         // Keep declaration validation and replacement in one critical section.
@@ -1293,7 +1309,7 @@ impl Broker {
         if let Some(exit) = self
             .args
             .provider_store
-            .account_worker_exit(&registration.session_id)?
+            .account_worker_exit_current(&registration.session_id)?
         {
             ensure!(
                 !exit.tree_exited,
@@ -1361,6 +1377,12 @@ impl Broker {
                 commands.insert(generation.clone(), PathBuf::from(executable));
             }
         }
+        let current_number = self
+            .args
+            .provider_store
+            .current_agent_key(&session_id)?
+            .agent_no();
+        let agent_no = (current_number != 1).then_some(current_number);
         let mut workers = self.workers.lock();
         if let Some(account) = &named_account {
             self.args
@@ -1392,6 +1414,9 @@ impl Broker {
                 drain_requested,
             ),
         );
+        let peer = workers.get_mut(&session_id).expect("just inserted");
+        peer.agent_no = agent_no;
+        peer.snapshot.agent_no = agent_no;
         let (replaced_same_epoch_pid, restored_state) = Self::apply_same_epoch_reconnect(
             replaced.as_ref(),
             &epoch,
@@ -1856,7 +1881,8 @@ impl Broker {
         match self
             .args
             .provider_store
-            .durable_active_worker_binding(session_id)
+            .current_agent_key(session_id)
+            .and_then(|key| self.args.provider_store.durable_active_worker_binding(&key))
         {
             Ok(Some((account, binding, active_donor))) => {
                 launch.provider_account_id != account
@@ -1948,9 +1974,15 @@ impl Broker {
         true
     }
 
-    async fn ensure_session(self: &Arc<Self>, session: StartSession) {
+    async fn ensure_session(self: &Arc<Self>, mut session: StartSession) {
         let ensure_seq =
             Some(active_ensure_ingress_seq().unwrap_or_else(|| self.next_ensure_seq()));
+        let gate = self.session_lifecycle_gate(&session.session_id);
+        let guard = gate.lock().await;
+        if let Err(error) = self.verify_agent_declaration(&mut session) {
+            self.reject_admission_ensure(&session, ensure_seq, error);
+            return;
+        }
         let lease = match self.claim_worker_ensure(&session) {
             Ok(lease) => lease,
             Err(error) => {
@@ -1958,8 +1990,6 @@ impl Broker {
                 return;
             }
         };
-        let gate = self.session_lifecycle_gate(&session.session_id);
-        let guard = gate.lock().await;
         crate::account_admission::worker_scope(
             lease,
             &self.args.provider_store,
@@ -1970,16 +2000,20 @@ impl Broker {
 
     async fn ensure_session_in_lifecycle(
         self: &Arc<Self>,
-        session: StartSession,
+        mut session: StartSession,
         _guard: &tokio::sync::MutexGuard<'_, ()>,
         require_active_lease: bool,
         ensure_seq: Option<u64>,
     ) {
+        if let Err(error) = self.verify_agent_declaration(&mut session) {
+            self.reject_admission_ensure(&session, ensure_seq, error);
+            return;
+        }
         if let Some(lease) = crate::account_admission::current()
             && let Err(error) = lease.check_worker(
                 &session.provider,
                 &session.provider_account_id,
-                &session.session_id,
+                &session.agent_key(),
             )
         {
             self.reject_admission_ensure(&session, ensure_seq, error);
@@ -2233,17 +2267,31 @@ impl Broker {
         });
     }
 
+    #[cfg(test)]
     async fn quiesce_account_session(
         self: &Arc<Self>,
         session_id: String,
         command_id: String,
         account_id: crate::provider_account::ProviderAccountId,
     ) {
+        self.quiesce_account_session_for_agent(session_id, command_id, account_id, None)
+            .await;
+    }
+
+    async fn quiesce_account_session_for_agent(
+        self: &Arc<Self>,
+        session_id: String,
+        command_id: String,
+        account_id: crate::provider_account::ProviderAccountId,
+        agent_no: Option<u32>,
+    ) {
+        if agent_no == Some(0) {
+            self.command_rejected(&session_id, command_id, "agent_identity_changed".into());
+            return;
+        }
+        let key = crate::provider_account::SessionAgentKey::new(&session_id, agent_no.unwrap_or(1));
         let gate = self.session_lifecycle_gate(&session_id);
-        let (ticket, _guard) = match self
-            .lock_worker_stop(&session_id, Some(&account_id), &gate)
-            .await
-        {
+        let (ticket, _guard) = match self.lock_worker_stop(&key, Some(&account_id), &gate).await {
             Ok(locked) => locked,
             Err(error) => {
                 self.reject_admission_command(&session_id, command_id, &error);
@@ -2365,7 +2413,7 @@ impl Broker {
     // Wire dispatch remains gated until Controller admission is connected.
     async fn readmit_account_session(
         self: &Arc<Self>,
-        session: StartSession,
+        mut session: StartSession,
         binding: &crate::provider_account::PreparedBinding,
     ) -> Result<()> {
         // Serialize durable stop-marker release and broker declaration against
@@ -2374,11 +2422,17 @@ impl Broker {
         let _account_gate = self
             .lock_optional_account_fence(&session.provider_account_id)
             .await;
-        let id = &session.session_id;
+        let id = session.session_id.clone();
+        let id = &id;
         let gate = self.session_lifecycle_gate(id);
         let _guard = gate.lock().await;
+        self.verify_agent_declaration(&mut session)?;
         if let Some(lease) = crate::account_admission::current() {
-            lease.check_worker(&session.provider, &session.provider_account_id, id)?;
+            lease.check_worker(
+                &session.provider,
+                &session.provider_account_id,
+                &session.agent_key(),
+            )?;
         }
         self.check_deletion_journal()?;
         if let Some(journal) = self.deletion_journal.lock().as_ref() {
@@ -2651,7 +2705,7 @@ impl Broker {
             && self
                 .args
                 .provider_store
-                .account_worker_exit(session)
+                .account_worker_exit_current(session)
                 .ok()
                 .flatten()
                 .is_some_and(|receipt| {
@@ -3562,7 +3616,10 @@ async fn run_broker_with_runtime_cleanup(
 
 async fn recover_account_stops(
     broker: Arc<Broker>,
-    stops: Vec<(String, crate::provider_account::ProviderAccountId)>,
+    stops: Vec<(
+        crate::provider_account::SessionAgentKey,
+        crate::provider_account::ProviderAccountId,
+    )>,
 ) {
     let stopping = Arc::clone(&broker);
     recover_account_stops_with(broker, stops, move |session| {
@@ -3574,7 +3631,10 @@ async fn recover_account_stops(
 
 async fn recover_account_stops_with<F, Fut>(
     broker: Arc<Broker>,
-    stops: Vec<(String, crate::provider_account::ProviderAccountId)>,
+    stops: Vec<(
+        crate::provider_account::SessionAgentKey,
+        crate::provider_account::ProviderAccountId,
+    )>,
     mut stop: F,
 ) where
     F: FnMut(String) -> Fut,
@@ -3584,9 +3644,18 @@ async fn recover_account_stops_with<F, Fut>(
         return;
     }
     let mut pending: VecDeque<_> = stops.into();
-    while let Some((session, account)) = pending.pop_front() {
+    while let Some((key, account)) = pending.pop_front() {
+        let session = key.session_id().to_owned();
         let gate = broker.session_lifecycle_gate(&session);
         let guard = gate.lock().await;
+        match broker.args.provider_store.current_agent_key(&session) {
+            Ok(current) if current != key => continue,
+            Ok(_) => {}
+            Err(error) => {
+                tracing::error!(%session, %error, "account stop recovery agent unconfirmed");
+                return;
+            }
+        }
         if !broker
             .args
             .provider_store
@@ -3621,7 +3690,7 @@ async fn recover_account_stops_with<F, Fut>(
                 "durable account stop recovered; credentials and stop intent retained"
             );
         } else {
-            pending.push_back((session, account));
+            pending.push_back((key, account));
         }
         drop(guard);
         if !stopped && !pending.is_empty() {
@@ -4266,12 +4335,13 @@ async fn handle_core_command(broker: &Arc<Broker>, command: CoreCommand) {
             broker.handle_drain_crashed_command(cmd).await
         }
         CoreCommand::QuiesceAccountSession {
+            agent_no,
             session_id,
             command_id,
             account_id,
         } => {
             broker
-                .quiesce_account_session(session_id, command_id, account_id)
+                .quiesce_account_session_for_agent(session_id, command_id, account_id, agent_no)
                 .await;
         }
         CoreCommand::ReadmitAccountSession {
@@ -4376,6 +4446,7 @@ async fn handle_worker(
                 }
             }
             Frame::WorkerEvent {
+                agent_no: _,
                 session_id: event_session,
                 worker_epoch,
                 runtime_seq,
@@ -4568,6 +4639,7 @@ mod tests {
     #[test]
     fn session_context_environment_accepts_only_known_provider_budgets() {
         let mut session = StartSession {
+            agent_no: None,
             session_id: "s".to_owned(),
             provider: "claude-deepseek".to_owned(),
             provider_version: String::new(),
@@ -4722,6 +4794,7 @@ mod tests {
         broker.sessions.lock().insert(
             "sess-heartbeat-reset".to_owned(),
             StartSession {
+                agent_no: None,
                 session_id: "sess-heartbeat-reset".to_owned(),
                 provider: "codex".to_owned(),
                 provider_version: String::new(),
@@ -4812,6 +4885,7 @@ mod tests {
         broker.sessions.lock().insert(
             session_id.to_owned(),
             StartSession {
+                agent_no: None,
                 session_id: session_id.to_owned(),
                 provider: "codex".to_owned(),
                 provider_version: String::new(),
@@ -5042,6 +5116,7 @@ mod tests {
             host_ipv4_only_egress: None,
         });
         let session = StartSession {
+            agent_no: None,
             session_id: "sess-fast-failure".to_owned(),
             provider: "codex".to_owned(),
             provider_version: String::new(),
@@ -5246,6 +5321,7 @@ mod tests {
         broker.sessions.lock().insert(
             "sess-1".to_owned(),
             StartSession {
+                agent_no: None,
                 session_id: "sess-1".to_owned(),
                 provider: "codex".to_owned(),
                 provider_version: String::new(),
@@ -5359,6 +5435,7 @@ mod tests {
         broker.sessions.lock().insert(
             "sess-1".to_owned(),
             StartSession {
+                agent_no: None,
                 session_id: "sess-1".to_owned(),
                 provider: "claude-code".to_owned(),
                 provider_version: String::new(),
@@ -5537,6 +5614,7 @@ mod tests {
             broker.sessions.lock().insert(
                 session_id.to_owned(),
                 StartSession {
+                    agent_no: None,
                     session_id: session_id.to_owned(),
                     provider: "codex".to_owned(),
                     provider_version: String::new(),
@@ -5639,6 +5717,7 @@ mod tests {
             })
             .expect("register worker");
         let launch = StartSession {
+            agent_no: None,
             session_id: "sess-1".to_owned(),
             provider: "codex".to_owned(),
             provider_version: String::new(),
@@ -5668,6 +5747,7 @@ mod tests {
         };
         broker.update_snapshot(
             WorkerSnapshot {
+                agent_no: None,
                 session_id: "sess-1".to_owned(),
                 worker_epoch: "epoch-1".to_owned(),
                 generation: "gen-1".to_owned(),
@@ -5992,6 +6072,7 @@ mod tests {
             host_ipv4_only_egress: None,
         });
         let launch = StartSession {
+            agent_no: None,
             session_id: "sess-launch".to_owned(),
             provider: "codex".to_owned(),
             provider_version: String::new(),
@@ -6080,7 +6161,7 @@ mod tests {
         assert!(store.account_stop_matches("never", &account).unwrap());
         assert!(
             store
-                .account_worker_exit("never")
+                .account_worker_exit_current("never")
                 .unwrap()
                 .is_some_and(|receipt| receipt.unlaunched && receipt.tree_exited)
         );
@@ -6096,7 +6177,12 @@ mod tests {
                 ..
             })
         ));
-        assert!(store.account_worker_exit("starting").unwrap().is_none());
+        assert!(
+            store
+                .account_worker_exit_current("starting")
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -6284,7 +6370,7 @@ mod tests {
         broker
             .args
             .provider_store
-            .record_account_worker_exit("sess-1", &account, launch)
+            .record_account_worker_exit_current("sess-1", &account, launch)
             .unwrap();
         let (tx, _) = mpsc::unbounded_channel();
         let result = broker.register_worker(WorkerRegistration {
@@ -6388,7 +6474,10 @@ mod tests {
         // A substituted account is not authority to stop any process.
         recover_account_stops_with(
             Arc::clone(&broker),
-            vec![("stopped-a".into(), Default::default())],
+            vec![(
+                crate::provider_account::SessionAgentKey::new("stopped-a", 1),
+                Default::default(),
+            )],
             |_| async {
                 panic!("invalid recovery evidence must have no process effect");
             },
@@ -6547,7 +6636,7 @@ mod tests {
             !broker
                 .args
                 .provider_store
-                .account_worker_exit("named")
+                .account_worker_exit_current("named")
                 .unwrap()
                 .unwrap()
                 .tree_exited
@@ -6579,7 +6668,7 @@ mod tests {
         broker
             .args
             .provider_store
-            .record_account_worker_exit("sess-1", &account, launch)
+            .record_account_worker_exit_current("sess-1", &account, launch)
             .unwrap();
         assert!(broker.force_recycle_failed_start("sess-1").await);
         assert!(!broker.workers.lock().contains_key("sess-1"));
@@ -8673,6 +8762,7 @@ mod tests {
             broker.sessions.lock().insert(
                 session_id.to_owned(),
                 StartSession {
+                    agent_no: None,
                     session_id: session_id.to_owned(),
                     provider: provider.to_owned(),
                     provider_version: String::new(),
@@ -8747,6 +8837,7 @@ mod tests {
         broker.sessions.lock().insert(
             "sess-late".to_owned(),
             StartSession {
+                agent_no: None,
                 session_id: "sess-late".to_owned(),
                 provider: "codex".to_owned(),
                 provider_version: String::new(),
@@ -8842,6 +8933,7 @@ mod tests {
         broker.sessions.lock().insert(
             "sess-ready".to_owned(),
             StartSession {
+                agent_no: None,
                 session_id: "sess-ready".to_owned(),
                 provider: "codex".to_owned(),
                 provider_version: String::new(),
@@ -8873,6 +8965,7 @@ mod tests {
         broker.sessions.lock().insert(
             "sess-fallback".to_owned(),
             StartSession {
+                agent_no: None,
                 session_id: "sess-fallback".to_owned(),
                 provider: "codex".to_owned(),
                 provider_version: String::new(),
@@ -8993,6 +9086,7 @@ mod tests {
             host_ipv4_only_egress: None,
         });
         let launch = StartSession {
+            agent_no: None,
             session_id: "sess-1".to_owned(),
             provider: "codex".to_owned(),
             provider_version: String::new(),
@@ -9067,6 +9161,7 @@ mod tests {
         }));
         broker
             .ensure_session(StartSession {
+                agent_no: None,
                 session_id: "sess-adopt".to_owned(),
                 provider: "codex".to_owned(),
                 provider_version: String::new(),
@@ -9149,6 +9244,7 @@ mod tests {
 
         broker
             .ensure_session(StartSession {
+                agent_no: None,
                 session_id: "sess-terminal".to_owned(),
                 provider: "codex".to_owned(),
                 provider_version: String::new(),
@@ -9249,6 +9345,7 @@ mod tests {
 
         broker
             .ensure_session(StartSession {
+                agent_no: None,
                 session_id: "sess-retired".to_owned(),
                 provider: "codex".to_owned(),
                 provider_version: String::new(),
@@ -9330,6 +9427,7 @@ mod tests {
 
         broker
             .ensure_session(StartSession {
+                agent_no: None,
                 session_id: "sess-dormant".to_owned(),
                 provider: "codex".to_owned(),
                 provider_version: String::new(),
@@ -9402,6 +9500,7 @@ mod tests {
         broker.sessions.lock().insert(
             "sess-reset".to_owned(),
             StartSession {
+                agent_no: None,
                 session_id: "sess-reset".to_owned(),
                 provider: "codex".to_owned(),
                 provider_version: String::new(),
@@ -9480,6 +9579,7 @@ mod tests {
         broker.sessions.lock().insert(
             "sess-reset-race".to_owned(),
             StartSession {
+                agent_no: None,
                 session_id: "sess-reset-race".to_owned(),
                 provider: "codex".to_owned(),
                 provider_version: String::new(),
@@ -9791,6 +9891,7 @@ mod tests {
         write_frame(
             &mut worker_stream,
             &Frame::WorkerEvent {
+                agent_no: None,
                 session_id: "sess-deleted-final-event".to_owned(),
                 diagnostics: Vec::new(),
                 worker_epoch: "epoch-deleted-final-event".to_owned(),
@@ -9883,6 +9984,7 @@ mod tests {
         write_frame(
             &mut worker_stream,
             &Frame::WorkerEvent {
+                agent_no: None,
                 session_id: "sess-reset-no-ctrl".to_owned(),
                 diagnostics: Vec::new(),
                 worker_epoch: "epoch-reset-no-ctrl".to_owned(),
@@ -10085,6 +10187,7 @@ mod tests {
             }
         });
         let session = StartSession {
+            agent_no: None,
             session_id: "sess-replacement".to_owned(),
             provider: "codex".to_owned(),
             provider_version: String::new(),
@@ -10266,6 +10369,7 @@ mod tests {
         broker.sessions.lock().insert(
             "sess-delete".to_owned(),
             StartSession {
+                agent_no: None,
                 session_id: "sess-delete".to_owned(),
                 provider: "codex".to_owned(),
                 provider_version: String::new(),
@@ -10361,6 +10465,7 @@ mod tests {
         broker.sessions.lock().insert(
             "sess-connected-delete".to_owned(),
             StartSession {
+                agent_no: None,
                 session_id: "sess-connected-delete".to_owned(),
                 provider: "codex".to_owned(),
                 provider_version: String::new(),
@@ -10519,6 +10624,7 @@ mod tests {
         broker.sessions.lock().insert(
             id.to_owned(),
             StartSession {
+                agent_no: None,
                 session_id: id.to_owned(),
                 provider: "codex".to_owned(),
                 provider_version: String::new(),
@@ -10836,6 +10942,7 @@ mod tests {
         let error = broker
             .spawn_with_fallback(
                 StartSession {
+                    agent_no: None,
                     session_id: "sess-deleted".to_owned(),
                     provider: "codex".to_owned(),
                     provider_version: String::new(),
@@ -10900,6 +11007,7 @@ mod tests {
         }));
         *broker.previous_generation.lock() = Some("gen-machine".to_owned());
         let named = StartSession {
+            agent_no: None,
             session_id: "sess-named".to_owned(),
             provider: "claude-code".to_owned(),
             provider_version: "1".to_owned(),
@@ -11034,6 +11142,7 @@ mod tests {
             &mut worker_writer,
             &Frame::Snapshot {
                 worker: Box::new(WorkerSnapshot {
+                    agent_no: None,
                     session_id: "sess-1".to_owned(),
                     worker_epoch: "epoch-1".to_owned(),
                     generation: "gen-1".to_owned(),
@@ -11074,6 +11183,7 @@ mod tests {
             Some(Frame::Snapshot { .. })
         ));
         let event = Frame::WorkerEvent {
+            agent_no: None,
             diagnostics: Vec::new(),
             session_id: "sess-1".to_owned(),
             worker_epoch: "epoch-1".to_owned(),
@@ -11211,6 +11321,7 @@ mod tests {
             })
             .expect("register worker");
         let launch = StartSession {
+            agent_no: None,
             session_id: "sess-agy-1".to_owned(),
             provider: "antigravity".to_owned(),
             provider_version: String::new(),
@@ -11529,6 +11640,7 @@ mod tests {
             .unwrap();
 
         let old_launch = StartSession {
+            agent_no: None,
             session_id: "sess-portable-carry".into(),
             provider: pkg_old.manifest.id.clone(),
             provider_version: "3.6.56".into(),
@@ -11652,7 +11764,7 @@ mod tests {
 
         // After the old worker exits, spawn carry proof prepares AND commits cleanly.
         store
-            .record_account_worker_exit("sess-portable-carry", &account, old_launch_id)
+            .record_account_worker_exit_current("sess-portable-carry", &account, old_launch_id)
             .unwrap();
         let carry = store
             .prepare_contained_account_worker_carry(&new_launch)

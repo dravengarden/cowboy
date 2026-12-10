@@ -95,6 +95,7 @@ mod clear_conversation;
 mod lost_execution;
 mod owner_turn_loss;
 mod runtime_epoch_fence;
+mod session_agent_advance;
 mod session_broadcast;
 pub use clear_conversation::{ClearCommit, ClearEpoch};
 pub use runtime_epoch_fence::RuntimeEpoch;
@@ -1654,6 +1655,8 @@ struct HubInner {
     residency_metrics: session_residency::Metrics,
     reserved_session_ids: Mutex<HashSet<String>>,
     context_edits: Mutex<HashSet<String>>,
+    agent_advance_reservations: Mutex<HashMap<String, String>>,
+    agent_advance_gates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// User Clears begun per session ([`Hub::clear_epoch`]).
     clear_epochs: Mutex<HashMap<String, u64>>,
     auth_parents: Mutex<HashMap<String, AuthParentEntry>>,
@@ -1849,6 +1852,8 @@ impl Hub {
                 settings: Mutex::new(HashMap::new()),
                 rollover_policy_epoch: std::sync::atomic::AtomicU64::new(0),
                 context_edits: Mutex::new(HashSet::new()),
+                agent_advance_reservations: Mutex::new(HashMap::new()),
+                agent_advance_gates: Mutex::new(HashMap::new()),
                 clear_epochs: Mutex::new(HashMap::new()),
                 auth_parents: Mutex::new(HashMap::new()),
                 purged_sidebar_continuations: Mutex::new(HashMap::new()),
@@ -3107,6 +3112,9 @@ impl Hub {
     fn remove_session(&self, session_id: &str, persist: bool) -> bool {
         let removed_owner = {
             let mut sessions = self.inner.sessions.lock();
+            if self.agent_advance_reserved(session_id) {
+                return false;
+            }
             let mut order = self.inner.order.lock();
             let before = session_parent::sidebar_roots(&sessions);
             let removed_owner = sessions.remove(session_id).map(|session| {
@@ -3252,7 +3260,8 @@ impl Hub {
     ) -> Result<ContextEditGuard, String> {
         let sessions = self.inner.sessions.lock();
         let session = sessions.get(id).ok_or("Session unavailable")?;
-        if (!allow_queued && !session.queue.is_empty())
+        if self.agent_advance_reserved(id)
+            || (!allow_queued && !session.queue.is_empty())
             || session.dispatch_pending.is_some()
             || session.delivery_hold.is_some()
         {
@@ -3268,7 +3277,8 @@ impl Hub {
     }
 
     fn context_allows_dispatch(&self, id: &str, cmid: Option<&str>) -> bool {
-        !self.inner.context_edits.lock().contains(id)
+        !self.agent_advance_reserved(id)
+            && !self.inner.context_edits.lock().contains(id)
             && crate::session_context::allows_dispatch(self, id, cmid)
     }
 

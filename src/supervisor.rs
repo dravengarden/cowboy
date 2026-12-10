@@ -18,7 +18,9 @@ mod delivery;
 mod hibernation;
 pub use hibernation::KeepaliveRuntimeProof;
 pub mod launch_gate;
+mod launch_preferences;
 mod runtime_policy;
+mod session_agent_advance;
 mod session_lifecycle;
 use launch_gate::refuse_trashed;
 
@@ -491,6 +493,7 @@ impl Supervisor {
             None
         };
         runtime.ensure(StartSession {
+            agent_no: (meta.active_agent_no != 1).then_some(meta.active_agent_no),
             session_id: session_id.to_owned(),
             provider: spec.id.clone(),
             provider_version: meta.provider_version,
@@ -830,6 +833,9 @@ impl Supervisor {
     /// caller keeps its prompt queued; the drain sends it once it is running.
     pub fn wake_for_queued_prompt(&self, session_id: &str) -> Result<(), String> {
         let _lifecycle = self.lifecycle.lock();
+        if self.hub.agent_advance_reserved(session_id) {
+            return Err("session agent advance is pending".into());
+        }
         refuse_trashed(&self.hub, session_id)?;
         if self.should_hold_native_restore_failure(session_id) {
             return Err(crate::provider_behavior::NATIVE_RESTORE_TIMEOUT_HOLD.to_owned());
@@ -1059,6 +1065,7 @@ impl Supervisor {
             None
         };
         Ok(StartSession {
+            agent_no: (meta.active_agent_no != 1).then_some(meta.active_agent_no),
             session_id: meta.id,
             provider: meta.provider,
             provider_version: meta.provider_version,
@@ -1088,41 +1095,6 @@ impl Supervisor {
         })
     }
 
-    fn launch_preferences(
-        &self,
-        meta: &crate::model::SessionMeta,
-    ) -> (
-        Option<crate::deepseek_context::ContextBudget>,
-        Option<bool>,
-        Option<serde_json::Map<String, serde_json::Value>>,
-    ) {
-        let configuration = session_configuration(meta);
-        let Some(preferences) = self.hub.config_preferences(&meta.id) else {
-            return (None, None, None);
-        };
-        let native = preferences
-            .as_object()
-            .filter(|_| !meta.system && !self.hub.is_managed_child(&meta.id))
-            .map(|preferences| {
-                preferences
-                    .iter()
-                    .filter(|(key, value)| {
-                        !key.is_empty()
-                            && (value.is_string() || value.is_boolean())
-                            && !crate::managed_config::is_managed(&configuration, key)
-                            && !crate::managed_config::is_internal_preference_key(key)
-                    })
-                    .map(|(key, value)| (key.clone(), value.clone()))
-                    .collect()
-            })
-            .filter(|map| crate::runtime_wire::initial_config_preferences_json(map).is_some());
-        (
-            crate::managed_config::context_budget(&configuration, &preferences),
-            crate::managed_config::cache_protection(&configuration, &preferences),
-            native,
-        )
-    }
-
     /// The live worker's self-reported `cache_protection` launch policy, if a
     /// live worker currently owns `session_id`:
     /// - `None`: no live worker
@@ -1147,6 +1119,9 @@ impl Supervisor {
     ///
     /// Returns `true` if the session had a live worker.
     pub fn delete_session(&self, session_id: &str) -> bool {
+        if self.hub.agent_advance_reserved(session_id) {
+            return false;
+        }
         let Ok(runtime) = self.runtime_for_session(session_id) else {
             return false;
         };
@@ -1220,6 +1195,9 @@ impl Supervisor {
         marker: (u64, u64, u64),
     ) -> bool {
         let _lifecycle = self.lifecycle.lock();
+        if self.hub.agent_advance_reserved(session_id) {
+            return false;
+        }
         let dormant = self.is_dormant_locked(session_id, Some(agent_session_id));
         if dormant {
             // Marker first: if only it persists, the old context resumes
@@ -1237,6 +1215,9 @@ impl Supervisor {
     /// its permanent-delete tombstone cannot poison the replacement launch.
     pub fn reset_session(&self, session_id: &str) -> Result<(), String> {
         let _lifecycle = self.lifecycle.lock();
+        if self.hub.agent_advance_reserved(session_id) {
+            return Err("session agent advance is pending".into());
+        }
         refuse_trashed(&self.hub, session_id)?;
         // A dormant session has no worker to replace. Its native id is already
         // forgotten, so the next prompt's wake starts a fresh context.
@@ -1265,6 +1246,9 @@ impl Supervisor {
         confirm_active_turn: bool,
     ) -> Result<(), String> {
         let _lifecycle = self.lifecycle.lock();
+        if self.hub.agent_advance_reserved(session_id) {
+            return Err("session agent advance is pending".into());
+        }
         refuse_trashed(&self.hub, session_id)?;
         let meta = self
             .hub
@@ -1385,6 +1369,9 @@ impl Supervisor {
         carry: Option<&crate::core::NamedReleaseCarry>,
     ) -> Result<(), String> {
         let _lifecycle = self.lifecycle.lock();
+        if self.hub.agent_advance_reserved(&expected.id) {
+            return Err("session agent advance is pending".into());
+        }
         self.refuse_colocated_launch(&expected.id)?;
         let runtime = self.runtime_for_session(&expected.id)?;
         if !runtime.connected() {
@@ -1532,11 +1519,13 @@ mod tests {
 
     fn worker_snapshot(cwd: &str) -> WorkerSnapshot {
         WorkerSnapshot {
+            agent_no: None,
             session_id: "s".to_owned(),
             worker_epoch: "old-worker".to_owned(),
             generation: "test-generation".to_owned(),
             executable: Some("/bin/false".to_owned()),
             launch: Some(StartSession {
+                agent_no: None,
                 session_id: "s".to_owned(),
                 provider: "codex".to_owned(),
                 provider_version: String::new(),
@@ -1983,6 +1972,7 @@ mod tests {
             target,
             stopped: crate::provider_account::WorkerExitObservation {
                 request: crate::provider_account::WorkerExitRequest {
+                    agent_no: None,
                     session_id: "s".into(),
                     account_id: original.provider_account_id,
                     stop_command_id: Some("stop".into()),

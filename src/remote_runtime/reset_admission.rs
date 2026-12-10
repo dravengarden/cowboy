@@ -240,6 +240,7 @@ fn fallback_denied_session(
             .get(session_id)
             .cloned()
             .unwrap_or_else(|| StartSession {
+                agent_no: None,
                 session_id: session_id.to_owned(),
                 provider: String::new(),
                 provider_version: String::new(),
@@ -1562,6 +1563,7 @@ mod tests {
         super::super::handle_frame(
             &runtime.shared,
             Frame::WorkerEvent {
+                agent_no: None,
                 session_id: "kept".into(),
                 worker_epoch: worker.worker_epoch.clone(),
                 runtime_seq: 5,

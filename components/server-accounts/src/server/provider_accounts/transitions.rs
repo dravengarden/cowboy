@@ -229,7 +229,7 @@ pub async fn complete(
                 std::future::ready((|| {
                     current()?;
                     runtime.readmit_account_session(
-                        &crate::session_agent_key::SessionAgentKey::new(&session.session_id, 1),
+                        &session.agent_key(),
                         session.clone(),
                         admission.clone(),
                     )
@@ -445,6 +445,12 @@ pub async fn stop(
         .native_session_transition(owner, operation)
         .await?
         .context("transition_not_found")?;
+    let active_agent_no = state
+        .hub
+        .session_info(&intent.request.session_id)
+        .map_or(1, |info| info.meta.active_agent_no);
+    let agent_key =
+        crate::session_agent_key::SessionAgentKey::new(&intent.request.session_id, active_agent_no);
     let machine = &intent.request.machine_id;
     let Some(runtime) = state.runtime_router.runtime(machine) else {
         return Ok(None);
@@ -484,7 +490,7 @@ pub async fn stop(
             // Namespace prevents collisions with account-wide revocation commands.
             runtime.quiesce_account_session(
                 &format!("migration:{operation}"),
-                &crate::session_agent_key::SessionAgentKey::new(&intent.request.session_id, 1),
+                &agent_key,
                 &intent.request.account_id,
             )
         })
@@ -501,9 +507,10 @@ pub async fn stop(
             &connection,
             machine,
             &WorkerExitRequest {
+                agent_no: (agent_key.agent_no() != 1).then_some(agent_key.agent_no()),
                 stop_command_id: Some(crate::session_agent_key::account_stop_command_id(
                     &format!("migration:{operation}"),
-                    &crate::session_agent_key::SessionAgentKey::new(&intent.request.session_id, 1),
+                    &agent_key,
                     &intent.request.account_id,
                 )),
                 account_id: intent.request.account_id.clone(),

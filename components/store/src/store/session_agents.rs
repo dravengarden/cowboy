@@ -113,8 +113,7 @@ macro_rules! merge_fence {
 merge_fence!(merge_clear_fence_pg, sqlx::Postgres);
 merge_fence!(merge_clear_fence_sqlite, sqlx::Sqlite);
 
-#[cfg(any(test, feature = "test-support"))]
-pub(in crate::store) mod advance;
+pub mod advance;
 
 #[cfg(test)]
 mod tests {

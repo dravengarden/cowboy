@@ -1,11 +1,10 @@
 //! Per-launch containment journal. Intent and process exit are distinct facts.
-use super::{
-    MachinePluginStore, ProviderAccountId, atomic_write, marker_name, native_identity,
-    prepare_private_directory,
-};
+use super::{MachinePluginStore, ProviderAccountId, marker_name, native_identity};
+use crate::provider_account::SessionAgentKey;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{fs, path::PathBuf};
+mod scan;
 
 /// Only an observed mismatch of prepared portable credentials is retryable.
 #[derive(Debug)]
@@ -37,41 +36,11 @@ impl MachinePluginStore {
     }
 }
 
-/// Result of scanning durable per-session worker exit journals for one account.
-#[derive(Debug, Default)]
-pub struct AccountWorkerExitScan {
-    pub exits: Vec<WorkerExit>,
-    pub errors: Vec<String>,
-}
-
-/// Recognize temporary files created by `atomic_write`: `.<name>.<pid>.<seq>.partial`.
-fn is_atomic_write_partial(name: &str) -> bool {
-    let Some(stem) = name
-        .strip_prefix('.')
-        .and_then(|s| s.strip_suffix(".partial"))
-    else {
-        return false;
-    };
-    let mut parts = stem.rsplitn(3, '.');
-    let Some(seq) = parts.next() else {
-        return false;
-    };
-    let Some(pid) = parts.next() else {
-        return false;
-    };
-    let Some(base) = parts.next() else {
-        return false;
-    };
-    !base.is_empty()
-        && !pid.is_empty()
-        && pid.bytes().all(|b| b.is_ascii_digit())
-        && !seq.is_empty()
-        && seq.bytes().all(|b| b.is_ascii_digit())
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkerExit {
+    #[serde(skip, default = "legacy_agent_number")]
+    pub agent_no: u32,
     schema: u32,
     pub session: String,
     pub account: ProviderAccountId,
@@ -117,6 +86,8 @@ pub struct WorkerBinding {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WorkerDonorSidecar {
+    #[serde(skip, default = "legacy_agent_number")]
+    agent_no: u32,
     schema: u32,
     session: String,
     account: ProviderAccountId,
@@ -127,6 +98,16 @@ struct WorkerDonorSidecar {
     active_launch: Option<uuid::Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     active_credential_generation: Option<u64>,
+}
+
+const fn legacy_agent_number() -> u32 {
+    1
+}
+
+impl WorkerExit {
+    pub fn key(&self) -> SessionAgentKey {
+        SessionAgentKey::new(&self.session, self.agent_no)
+    }
 }
 
 impl WorkerBinding {
@@ -178,7 +159,7 @@ fn bound_launch_survives_restart_and_rejects_generation_changes() {
     let first = store.begin_bound_account_worker(&launch).unwrap();
     assert!(store.begin_bound_account_worker(&launch).is_err());
     store
-        .record_account_worker_exit(&launch.session_id, &launch.provider_account_id, first)
+        .record_account_worker_exit_current(&launch.session_id, &launch.provider_account_id, first)
         .unwrap();
     drop(store);
     let store = open();
@@ -229,6 +210,7 @@ fn an_unlaunched_session_is_fenced_and_observably_exited() {
     let observe = |session: &str| {
         store
             .observe_account_worker_exit(&crate::provider_account::WorkerExitRequest {
+                agent_no: None,
                 stop_command_id: None,
                 account_id: account.clone(),
                 session_id: session.into(),
@@ -260,7 +242,7 @@ fn an_unlaunched_session_is_fenced_and_observably_exited() {
             .is_err()
     );
     store
-        .record_account_worker_exit("ran", &account, launch)
+        .record_account_worker_exit_current("ran", &account, launch)
         .unwrap();
     assert!(
         store
@@ -376,6 +358,10 @@ impl MachinePluginStore {
     ) -> Result<Option<crate::provider_account::WorkerExitObservation>> {
         let _guard = self.auth_candidates.lock();
         ensure!(!request.account_id.is_default(), "named account required");
+        let key = self.current_agent_key(&request.session_id)?;
+        if request.agent_no.unwrap_or(1) != key.agent_no() {
+            return Ok(None);
+        }
         if !self.account_stop_matches(&request.session_id, &request.account_id)? {
             return Ok(None);
         }
@@ -388,7 +374,7 @@ impl MachinePluginStore {
             return Ok(None);
         }
         Ok(self
-            .account_worker_exit(&request.session_id)?
+            .account_worker_exit(&key)?
             .filter(|receipt| receipt.account == request.account_id && receipt.tree_exited)
             .map(|receipt| crate::provider_account::WorkerExitObservation {
                 request: request.clone(),
@@ -404,19 +390,22 @@ impl MachinePluginStore {
         self.auth_base.join("session-account-worker-donors")
     }
 
-    fn account_worker_donor_sidecar(&self, session: &str) -> Result<Option<WorkerDonorSidecar>> {
-        let root = self.worker_donor_root();
-        match fs::symlink_metadata(&root) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            result => ensure!(result?.is_dir(), "invalid worker donor namespace"),
-        }
-        let name = marker_name(session);
-        match fs::symlink_metadata(root.join(&name)) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            result => ensure!(result?.is_file(), "invalid worker donor sidecar"),
-        }
-        let sidecar: WorkerDonorSidecar =
-            serde_json::from_slice(&native_identity::read_login_file(&root, &name, 4096)?)?;
+    fn account_worker_donor_sidecar(
+        &self,
+        key: &SessionAgentKey,
+    ) -> Result<Option<WorkerDonorSidecar>> {
+        let session = key.session_id();
+        let Some(mut sidecar): Option<WorkerDonorSidecar> = self.read_agent_record(
+            key,
+            "worker-donors",
+            self.worker_donor_root(),
+            &marker_name(session),
+            8192,
+        )?
+        else {
+            return Ok(None);
+        };
+        sidecar.agent_no = key.agent_no();
         let active_ok = match (sidecar.active_launch, sidecar.active_credential_generation) {
             (None, None) => true,
             (Some(launch), Some(cred)) => {
@@ -442,22 +431,28 @@ impl MachinePluginStore {
         Ok(Some(sidecar))
     }
 
-    fn persist_worker_donor_sidecar(&self, sidecar: &WorkerDonorSidecar) -> Result<()> {
-        let bytes = serde_json::to_vec(sidecar)?;
+    fn persist_worker_donor_sidecar(
+        &self,
+        key: &SessionAgentKey,
+        sidecar: &WorkerDonorSidecar,
+    ) -> Result<()> {
         ensure!(
-            bytes.len() <= 4096,
-            "worker donor sidecar exceeds read limit"
+            key.session_id() == sidecar.session && key.agent_no() == sidecar.agent_no,
+            "donor sidecar scope mismatch"
         );
-        let root = self.worker_donor_root();
-        prepare_private_directory(&root)?;
-        atomic_write(&root.join(marker_name(&sidecar.session)), &bytes, 0o600)?;
-        fs::File::open(&root)?.sync_all()?;
-        fs::File::open(&self.auth_base)?.sync_all()?;
-        Ok(())
+        self.write_agent_record(
+            key,
+            "worker-donors",
+            self.worker_donor_root(),
+            &marker_name(key.session_id()),
+            sidecar,
+            4096,
+        )
     }
 
-    fn clear_active_worker_donor_launch(&self, session: &str, launch: uuid::Uuid) {
-        let Ok(Some(mut sidecar)) = self.account_worker_donor_sidecar(session) else {
+    fn clear_active_worker_donor_launch(&self, key: &SessionAgentKey, launch: uuid::Uuid) {
+        let session = key.session_id();
+        let Ok(Some(mut sidecar)) = self.account_worker_donor_sidecar(key) else {
             return;
         };
         if sidecar.active_launch != Some(launch) {
@@ -465,7 +460,7 @@ impl MachinePluginStore {
         }
         sidecar.active_launch = None;
         sidecar.active_credential_generation = None;
-        if let Err(error) = self.persist_worker_donor_sidecar(&sidecar) {
+        if let Err(error) = self.persist_worker_donor_sidecar(key, &sidecar) {
             tracing::warn!(session, %error, "clearing active worker donor launch failed");
         }
     }
@@ -476,22 +471,39 @@ impl MachinePluginStore {
     #[allow(clippy::type_complexity)]
     pub fn durable_active_worker_binding(
         &self,
-        session: &str,
+        key: &SessionAgentKey,
     ) -> Result<Option<(ProviderAccountId, Option<(String, u64)>, Option<u64>)>> {
-        let Some(exit) = self.account_worker_exit(session)? else {
+        let Some(exit) = self.account_worker_exit(key)? else {
             return Ok(None);
         };
         if exit.tree_exited {
             return Ok(None);
         }
         let active_donor = self
-            .account_worker_donor_sidecar(session)?
+            .account_worker_donor_sidecar(key)?
             .filter(|sidecar| {
                 sidecar.account == exit.account && sidecar.active_launch == Some(exit.launch)
             })
             .and_then(|sidecar| sidecar.active_credential_generation);
         let binding = exit.binding.map(|b| (b.provider, b.generation));
         Ok(Some((exit.account, binding, active_donor)))
+    }
+
+    pub(in crate::machine_plugins) fn retained_agent_auth_pins(
+        &self,
+        key: &SessionAgentKey,
+    ) -> Result<Vec<u64>> {
+        let mut pins = Vec::new();
+        if let Some(exit) = self.account_worker_exit(key)? {
+            if let Some(binding) = exit.binding {
+                pins.push(binding.generation);
+            }
+        }
+        if let Some(donor) = self.account_worker_donor_sidecar(key)? {
+            pins.push(donor.effective_generation_floor);
+            pins.extend(donor.active_credential_generation);
+        }
+        Ok(pins)
     }
 
     fn ensure_account_donor_admits(
@@ -535,19 +547,23 @@ impl MachinePluginStore {
     }
 
     /// Absence is unknown; reading never creates an exit observation.
-    pub fn account_worker_exit(&self, session: &str) -> Result<Option<WorkerExit>> {
-        let root = self.worker_exit_root();
-        match fs::symlink_metadata(&root) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            result => ensure!(result?.is_dir(), "invalid worker exit namespace"),
-        }
-        let name = marker_name(session);
-        match fs::symlink_metadata(root.join(&name)) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            result => ensure!(result?.is_file(), "invalid worker exit receipt"),
-        }
-        let receipt: WorkerExit =
-            serde_json::from_slice(&native_identity::read_login_file(&root, &name, 8192)?)?;
+    pub fn account_worker_exit_current(&self, session: &str) -> Result<Option<WorkerExit>> {
+        self.account_worker_exit(&self.current_agent_key(session)?)
+    }
+
+    pub fn account_worker_exit(&self, key: &SessionAgentKey) -> Result<Option<WorkerExit>> {
+        let session = key.session_id();
+        let Some(mut receipt): Option<WorkerExit> = self.read_agent_record(
+            key,
+            "worker-exits",
+            self.worker_exit_root(),
+            &marker_name(session),
+            8192,
+        )?
+        else {
+            return Ok(None);
+        };
+        receipt.agent_no = key.agent_no();
         ensure!(
             receipt.schema == 1
                 && receipt.session == session
@@ -583,76 +599,6 @@ impl MachinePluginStore {
         Ok(Some(receipt))
     }
 
-    /// Enumerate durable worker launch receipts matching `(account,
-    /// provider_id)` without aborting on an interrupted `.partial` temp file
-    /// or an unreadable receipt from another entry. Callers still fail closed
-    /// on non-empty `errors` AFTER sweeping every discovered candidate.
-    pub fn account_worker_exits_scan(
-        &self,
-        account: &ProviderAccountId,
-        provider_id: &str,
-    ) -> Result<AccountWorkerExitScan> {
-        let _guard = self.auth_candidates.lock();
-        self.account_worker_exits_scan_locked(account, provider_id)
-    }
-
-    pub(in crate::machine_plugins) fn account_worker_exits_scan_locked(
-        &self,
-        account: &ProviderAccountId,
-        provider_id: &str,
-    ) -> Result<AccountWorkerExitScan> {
-        ensure!(!account.is_default(), "named account required");
-        let root = self.worker_exit_root();
-        match fs::symlink_metadata(&root) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(AccountWorkerExitScan::default());
-            }
-            result => ensure!(result?.is_dir(), "invalid worker exit namespace"),
-        }
-        let mut scan = AccountWorkerExitScan::default();
-        for entry in fs::read_dir(&root)? {
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(error) => {
-                    scan.errors
-                        .push(format!("reading worker exit entry: {error}"));
-                    continue;
-                }
-            };
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if is_atomic_write_partial(&name) {
-                continue;
-            }
-            let parse_one = || -> Result<Option<WorkerExit>> {
-                ensure!(
-                    fs::symlink_metadata(root.join(&name))?.is_file(),
-                    "invalid worker exit receipt {name}"
-                );
-                let receipt: WorkerExit =
-                    serde_json::from_slice(&native_identity::read_login_file(&root, &name, 8192)?)?;
-                ensure!(
-                    marker_name(&receipt.session) == name,
-                    "worker exit receipt name mismatch for {name}"
-                );
-                let validated = self
-                    .account_worker_exit(&receipt.session)?
-                    .ok_or_else(|| anyhow::anyhow!("worker exit receipt disappeared"))?;
-                Ok((validated.account == *account
-                    && validated
-                        .binding
-                        .as_ref()
-                        .is_none_or(|binding| binding.provider == provider_id))
-                .then_some(validated))
-            };
-            match parse_one() {
-                Ok(Some(validated)) => scan.exits.push(validated),
-                Ok(None) => {}
-                Err(error) => scan.errors.push(format!("{name}: {error:#}")),
-            }
-        }
-        Ok(scan)
-    }
-
     /// Serialize systemd launch-gate token release with durable account fence
     /// persistence under `auth_candidates`, rechecking session stop and
     /// named-account fence immediately before writing the token synchronously.
@@ -665,7 +611,7 @@ impl MachinePluginStore {
     ) -> Result<()> {
         let _guard = self.auth_candidates.lock();
         let receipt = self
-            .account_worker_exit(session)?
+            .account_worker_exit_current(session)?
             .ok_or_else(|| anyhow::anyhow!("worker launch missing"))?;
         ensure!(
             receipt.launch == launch
@@ -752,9 +698,11 @@ impl MachinePluginStore {
                         && expected.session_generation == binding.generation,
                     "native donor launch evidence scope mismatch before launch gate release"
                 );
-                let sidecar = self.account_worker_donor_sidecar(session)?.ok_or_else(|| {
-                    anyhow::anyhow!("native donor sidecar missing before launch gate release")
-                })?;
+                let sidecar = self
+                    .account_worker_donor_sidecar(&self.current_agent_key(session)?)?
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("native donor sidecar missing before launch gate release")
+                    })?;
                 ensure!(
                     sidecar.account == receipt.account
                         && sidecar.active_launch == Some(receipt.launch)
@@ -769,7 +717,7 @@ impl MachinePluginStore {
                 && self.binding_supports_native_donor_fence(binding) =>
             {
                 let effective = self
-                    .account_worker_donor_sidecar(session)?
+                    .account_worker_donor_sidecar(&self.current_agent_key(session)?)?
                     .filter(|sidecar| {
                         sidecar.account == receipt.account
                             && sidecar.active_launch == Some(receipt.launch)
@@ -806,7 +754,10 @@ impl MachinePluginStore {
         launch: &crate::runtime_wire::StartSession,
         receipt: &WorkerExit,
     ) -> Result<bool> {
-        if !receipt.tree_exited || receipt.account != launch.provider_account_id {
+        if !receipt.tree_exited
+            || receipt.account != launch.provider_account_id
+            || receipt.agent_no != launch.agent_no.unwrap_or(1)
+        {
             return Ok(false);
         }
         if receipt.unlaunched && receipt.binding.is_none() {
@@ -829,7 +780,7 @@ impl MachinePluginStore {
         launch: &crate::runtime_wire::StartSession,
         replacing: bool,
     ) -> Result<bool> {
-        let previous = self.account_worker_exit(&launch.session_id)?;
+        let previous = self.account_worker_exit(&launch.agent_key())?;
         if launch.provider_account_id.is_default() {
             return Ok(previous.is_none() && launch.provider_credential_auth_generation.is_none());
         }
@@ -845,7 +796,7 @@ impl MachinePluginStore {
                 return Ok(false);
             }
         }
-        let sidecar = self.account_worker_donor_sidecar(&launch.session_id)?;
+        let sidecar = self.account_worker_donor_sidecar(&launch.agent_key())?;
         let floor = sidecar
             .as_ref()
             .filter(|s| {
@@ -1059,7 +1010,7 @@ impl MachinePluginStore {
             return Ok(None);
         }
         let incoming = WorkerBinding::from_launch(launch)?;
-        let Some(old) = self.account_worker_exit(&launch.session_id)? else {
+        let Some(old) = self.account_worker_exit(&launch.agent_key())? else {
             return Ok(None);
         };
         let Some(previous) = old.binding else {
@@ -1101,7 +1052,7 @@ impl MachinePluginStore {
         carry: Option<&VerifiedReleaseCarry>,
     ) -> Result<uuid::Uuid> {
         let ((), id) = self.begin_account_worker_binding_with_spawn(
-            &launch.session_id,
+            &launch.agent_key(),
             &launch.provider_account_id,
             Some(WorkerBinding::from_launch(launch)?),
             launch.provider_credential_auth_generation,
@@ -1132,7 +1083,7 @@ impl MachinePluginStore {
         F: FnOnce(uuid::Uuid) -> Result<T>,
     {
         self.begin_account_worker_binding_with_spawn(
-            &launch.session_id,
+            &launch.agent_key(),
             &launch.provider_account_id,
             Some(WorkerBinding::from_launch(launch)?),
             launch.provider_credential_auth_generation,
@@ -1162,7 +1113,7 @@ impl MachinePluginStore {
         account: &ProviderAccountId,
     ) -> Result<uuid::Uuid> {
         let ((), id) = self.begin_account_worker_binding_with_spawn(
-            session,
+            &self.current_agent_key(session)?,
             account,
             None,
             None,
@@ -1177,13 +1128,13 @@ impl MachinePluginStore {
 
     fn verify_previous_worker_exit_locked(
         &self,
-        session: &str,
+        key: &SessionAgentKey,
         account: &ProviderAccountId,
         binding: Option<&WorkerBinding>,
         credential_auth_generation: Option<u64>,
         carry: Option<&VerifiedReleaseCarry>,
     ) -> Result<()> {
-        let Some(old) = self.account_worker_exit(session)? else {
+        let Some(old) = self.account_worker_exit(key)? else {
             return Ok(());
         };
         ensure!(
@@ -1222,12 +1173,11 @@ impl MachinePluginStore {
         );
         if let Some(binding) = binding
             && let Some(previous_sidecar) =
-                self.account_worker_donor_sidecar(session)?
-                    .filter(|sidecar| {
-                        sidecar.account == *account
-                            && sidecar.provider == binding.provider
-                            && sidecar.generation == binding.generation
-                    })
+                self.account_worker_donor_sidecar(key)?.filter(|sidecar| {
+                    sidecar.account == *account
+                        && sidecar.provider == binding.provider
+                        && sidecar.generation == binding.generation
+                })
         {
             let incoming_effective = credential_auth_generation.unwrap_or(binding.generation);
             ensure!(
@@ -1328,7 +1278,7 @@ impl MachinePluginStore {
 
     fn persist_worker_donor_sidecar_for_launch(
         &self,
-        session: &str,
+        key: &SessionAgentKey,
         account: &ProviderAccountId,
         launch: uuid::Uuid,
         binding: Option<&WorkerBinding>,
@@ -1337,7 +1287,7 @@ impl MachinePluginStore {
         let Some(binding) = binding else {
             return Ok(());
         };
-        let existing = self.account_worker_donor_sidecar(session)?;
+        let existing = self.account_worker_donor_sidecar(key)?;
         let prev_floor = existing
             .as_ref()
             .filter(|s| {
@@ -1352,16 +1302,20 @@ impl MachinePluginStore {
             "worker native credential donor generation cannot decrease below durable floor"
         );
         if credential_auth_generation.is_some() || existing.is_some() {
-            self.persist_worker_donor_sidecar(&WorkerDonorSidecar {
-                schema: 1,
-                session: session.into(),
-                account: account.clone(),
-                provider: binding.provider.clone(),
-                generation: binding.generation,
-                effective_generation_floor: prev_floor.max(effective),
-                active_launch: Some(launch),
-                active_credential_generation: credential_auth_generation,
-            })?;
+            self.persist_worker_donor_sidecar(
+                key,
+                &WorkerDonorSidecar {
+                    agent_no: key.agent_no(),
+                    schema: 1,
+                    session: key.session_id().into(),
+                    account: account.clone(),
+                    provider: binding.provider.clone(),
+                    generation: binding.generation,
+                    effective_generation_floor: prev_floor.max(effective),
+                    active_launch: Some(launch),
+                    active_credential_generation: credential_auth_generation,
+                },
+            )?;
         }
         Ok(())
     }
@@ -1369,7 +1323,7 @@ impl MachinePluginStore {
     #[allow(clippy::too_many_arguments)]
     fn begin_account_worker_binding_with_spawn<T, F>(
         &self,
-        session: &str,
+        key: &SessionAgentKey,
         account: &ProviderAccountId,
         binding: Option<WorkerBinding>,
         credential_auth_generation: Option<u64>,
@@ -1382,6 +1336,11 @@ impl MachinePluginStore {
     where
         F: FnOnce(uuid::Uuid) -> Result<T>,
     {
+        let session = key.session_id();
+        ensure!(
+            self.current_agent_key(session)? == *key,
+            "agent_identity_changed"
+        );
         ensure!(
             !account.is_default()
                 && !session.is_empty()
@@ -1411,7 +1370,7 @@ impl MachinePluginStore {
             launch_native_donor,
         )?;
         self.verify_previous_worker_exit_locked(
-            session,
+            key,
             account,
             binding.as_ref(),
             credential_auth_generation,
@@ -1419,6 +1378,7 @@ impl MachinePluginStore {
         )?;
         let launch = uuid::Uuid::new_v4();
         let mut receipt = WorkerExit {
+            agent_no: key.agent_no(),
             schema: 1,
             session: session.into(),
             account: account.clone(),
@@ -1437,14 +1397,14 @@ impl MachinePluginStore {
         // (`tree_exited = false`) so a sidecar write/fsync failure never leaves
         // an unstarted worker durably recorded as live.
         self.persist_worker_donor_sidecar_for_launch(
-            session,
+            key,
             account,
             launch,
             receipt.binding.as_ref(),
             credential_auth_generation,
         )?;
-        if let Err(error) = self.persist_worker_exit(&receipt) {
-            self.clear_active_worker_donor_launch(session, launch);
+        if let Err(error) = self.persist_worker_exit(&receipt.key(), &receipt) {
+            self.clear_active_worker_donor_launch(&receipt.key(), launch);
             return Err(error);
         }
         match spawn_fn(launch) {
@@ -1473,12 +1433,13 @@ impl MachinePluginStore {
                 // an unstarted process as active. Keep unknown state if recording
                 // fails. Preserve durable `effective_generation_floor`.
                 receipt.tree_exited = true;
-                self.persist_worker_exit(&receipt).map_err(|record_err| {
-                    anyhow::anyhow!(
-                        "spawn failed ({error:#}); recording non-start failed: {record_err:#}"
-                    )
-                })?;
-                self.clear_active_worker_donor_launch(session, launch);
+                self.persist_worker_exit(&receipt.key(), &receipt)
+                    .map_err(|record_err| {
+                        anyhow::anyhow!(
+                            "spawn failed ({error:#}); recording non-start failed: {record_err:#}"
+                        )
+                    })?;
+                self.clear_active_worker_donor_launch(&receipt.key(), launch);
                 Err(error)
             }
         }
@@ -1504,7 +1465,7 @@ impl MachinePluginStore {
         );
         let boot = current_boot()?;
         let _guard = self.auth_candidates.lock();
-        if let Some(old) = self.account_worker_exit(session)? {
+        if let Some(old) = self.account_worker_exit_current(session)? {
             ensure!(
                 old.unlaunched && old.tree_exited && old.account == *account,
                 "session has a worker launch journal"
@@ -1519,21 +1480,25 @@ impl MachinePluginStore {
         } else {
             self.persist_account_stop_locked(session, account, None)?;
         }
-        self.persist_worker_exit(&WorkerExit {
-            schema: 1,
-            session: session.into(),
-            account: account.clone(),
-            launch: uuid::Uuid::new_v4(),
-            tree_exited: true,
-            binding: None,
-            readmission: None,
-            boot,
-            rebooted_into: None,
-            systemd: None,
-            containment: None,
-            launcher: None,
-            unlaunched: true,
-        })
+        self.persist_worker_exit(
+            &self.current_agent_key(session)?,
+            &WorkerExit {
+                agent_no: self.current_agent_key(session)?.agent_no(),
+                schema: 1,
+                session: session.into(),
+                account: account.clone(),
+                launch: uuid::Uuid::new_v4(),
+                tree_exited: true,
+                binding: None,
+                readmission: None,
+                boot,
+                rebooted_into: None,
+                systemd: None,
+                containment: None,
+                launcher: None,
+                unlaunched: true,
+            },
+        )
     }
 
     /// A new kernel boot ends every process from the recorded old boot. The
@@ -1548,14 +1513,14 @@ impl MachinePluginStore {
     /// a newer worker exited. Missing legacy containment remains unknown.
     pub async fn terminate_account_worker_tree(&self, session: &str) -> Result<()> {
         self.reconcile_account_worker_boot(session)?;
-        let Some(receipt) = self.account_worker_exit(session)? else {
+        let Some(receipt) = self.account_worker_exit_current(session)? else {
             return Ok(());
         };
         if !receipt.tree_exited
             && let Some(identity) = &receipt.containment
         {
             identity.terminate().await?;
-            self.record_account_worker_exit(session, &receipt.account, receipt.launch)?;
+            self.record_account_worker_exit(&receipt.key(), &receipt.account, receipt.launch)?;
         }
         Ok(())
     }
@@ -1566,7 +1531,7 @@ impl MachinePluginStore {
             "invalid current boot"
         );
         let _guard = self.auth_candidates.lock();
-        let Some(mut receipt) = self.account_worker_exit(session)? else {
+        let Some(mut receipt) = self.account_worker_exit_current(session)? else {
             return Ok(());
         };
         if !receipt.tree_exited
@@ -1575,7 +1540,7 @@ impl MachinePluginStore {
         {
             receipt.tree_exited = true;
             receipt.rebooted_into = Some(current);
-            self.persist_worker_exit(&receipt)?;
+            self.persist_worker_exit(&receipt.key(), &receipt)?;
         }
         Ok(())
     }
@@ -1583,15 +1548,25 @@ impl MachinePluginStore {
     /// The owning reaper needs child wait and cgroup-empty confirmation. The
     /// spawn owner may also record a synchronous spawn failure (no execution).
     /// Stale owners cannot complete a replacement launch.
-    pub fn record_account_worker_exit(
+    pub fn record_account_worker_exit_current(
         &self,
         session: &str,
         account: &ProviderAccountId,
         launch: uuid::Uuid,
     ) -> Result<()> {
+        self.record_account_worker_exit(&self.current_agent_key(session)?, account, launch)
+    }
+
+    pub fn record_account_worker_exit(
+        &self,
+        key: &SessionAgentKey,
+        account: &ProviderAccountId,
+        launch: uuid::Uuid,
+    ) -> Result<()> {
+        let session = key.session_id();
         let _guard = self.auth_candidates.lock();
         let mut receipt = self
-            .account_worker_exit(session)?
+            .account_worker_exit(key)?
             .ok_or_else(|| anyhow::anyhow!("worker launch missing"))?;
         ensure!(
             receipt.account == *account && receipt.launch == launch,
@@ -1604,9 +1579,9 @@ impl MachinePluginStore {
         self.launch_native_carry
             .lock()
             .remove(&(session.to_owned(), launch));
-        let persisted = self.persist_worker_exit(&receipt);
+        let persisted = self.persist_worker_exit(&receipt.key(), &receipt);
         if persisted.is_ok() {
-            self.clear_active_worker_donor_launch(session, launch);
+            self.clear_active_worker_donor_launch(key, launch);
         }
         persisted
     }
@@ -1620,7 +1595,7 @@ impl MachinePluginStore {
     ) -> Result<()> {
         let _guard = self.auth_candidates.lock();
         let mut receipt = self
-            .account_worker_exit(session)?
+            .account_worker_exit_current(session)?
             .ok_or_else(|| anyhow::anyhow!("worker launch missing"))?;
         ensure!(
             receipt.account == *account && receipt.launch == launch,
@@ -1639,21 +1614,23 @@ impl MachinePluginStore {
             "worker systemd binding conflict"
         );
         receipt.systemd = Some(binding);
-        self.persist_worker_exit(&receipt)
+        self.persist_worker_exit(&receipt.key(), &receipt)
     }
 
-    pub(super) fn persist_worker_exit(&self, receipt: &WorkerExit) -> Result<()> {
-        let bytes = serde_json::to_vec(receipt)?;
-        ensure!(
-            bytes.len() <= 4096,
-            "worker exit journal exceeds read limit"
-        );
-        let root = self.worker_exit_root();
-        prepare_private_directory(&root)?;
-        atomic_write(&root.join(marker_name(&receipt.session)), &bytes, 0o600)?;
-        fs::File::open(&root)?.sync_all()?;
-        fs::File::open(&self.auth_base)?.sync_all()?;
-        Ok(())
+    pub(super) fn persist_worker_exit(
+        &self,
+        key: &SessionAgentKey,
+        receipt: &WorkerExit,
+    ) -> Result<()> {
+        ensure!(*key == receipt.key(), "worker exit key mismatch");
+        self.write_agent_record(
+            key,
+            "worker-exits",
+            self.worker_exit_root(),
+            &marker_name(key.session_id()),
+            receipt,
+            if key.agent_no() == 1 { 4096 } else { 8192 },
+        )
     }
 }
 
@@ -1730,7 +1707,7 @@ mod tests {
         }
 
         pub(crate) fn set_worker_exit_boot_for_test(&self, session: &str, boot: uuid::Uuid) {
-            let mut receipt = self.account_worker_exit(session).unwrap().unwrap();
+            let mut receipt = self.account_worker_exit_current(session).unwrap().unwrap();
             assert!(!receipt.tree_exited && receipt.containment.is_none());
             receipt.boot = Some(boot);
             if let Some(binding) = &mut receipt.systemd {
@@ -1739,17 +1716,17 @@ mod tests {
             if let Some(launcher) = &mut receipt.launcher {
                 launcher.boot = boot;
             }
-            self.persist_worker_exit(&receipt).unwrap();
+            self.persist_worker_exit(&receipt.key(), &receipt).unwrap();
         }
 
         pub(crate) fn retire_unbound_worker_launcher_for_test(&self, session: &str) {
-            let mut receipt = self.account_worker_exit(session).unwrap().unwrap();
+            let mut receipt = self.account_worker_exit_current(session).unwrap().unwrap();
             assert!(!receipt.tree_exited && receipt.systemd.is_none());
             let launcher = receipt.launcher.as_mut().unwrap();
             // Simulate PID reuse, with the original boot and PID namespace.
             launcher.start += 1;
             assert!(launcher.exited().unwrap());
-            self.persist_worker_exit(&receipt).unwrap();
+            self.persist_worker_exit(&receipt.key(), &receipt).unwrap();
         }
 
         #[cfg(target_os = "linux")]
@@ -1758,11 +1735,11 @@ mod tests {
             session: &str,
             launcher: crate::cgroup::ProcessOwner,
         ) {
-            let mut receipt = self.account_worker_exit(session).unwrap().unwrap();
+            let mut receipt = self.account_worker_exit_current(session).unwrap().unwrap();
             assert!(!receipt.tree_exited && receipt.systemd.is_none());
             receipt.containment.as_mut().unwrap().owner = launcher.clone();
             receipt.launcher = Some(launcher);
-            self.persist_worker_exit(&receipt).unwrap();
+            self.persist_worker_exit(&receipt.key(), &receipt).unwrap();
         }
     }
 
@@ -1772,13 +1749,19 @@ mod tests {
         let store = MachinePluginStore::new(temp.path(), Platform::Linux, "x86_64".into()).unwrap();
         let account = uuid::Uuid::new_v4().to_string().try_into().unwrap();
         store.begin_account_worker("s", &account).unwrap();
-        let mut receipt = store.account_worker_exit("s").unwrap().unwrap();
+        let mut receipt = store.account_worker_exit_current("s").unwrap().unwrap();
         let old_boot = uuid::Uuid::new_v4();
         receipt.boot = Some(old_boot);
-        store.persist_worker_exit(&receipt).unwrap();
+        store.persist_worker_exit(&receipt.key(), &receipt).unwrap();
         store.reconcile_worker_boot("s", Some(old_boot)).unwrap();
         store.reconcile_worker_boot("s", None).unwrap();
-        assert!(!store.account_worker_exit("s").unwrap().unwrap().tree_exited);
+        assert!(
+            !store
+                .account_worker_exit_current("s")
+                .unwrap()
+                .unwrap()
+                .tree_exited
+        );
         assert!(
             store
                 .reconcile_worker_boot("s", Some(uuid::Uuid::nil()))
@@ -1789,7 +1772,7 @@ mod tests {
             .unwrap();
         drop(store);
         let store = MachinePluginStore::new(temp.path(), Platform::Linux, "x86_64".into()).unwrap();
-        let recovered = store.account_worker_exit("s").unwrap().unwrap();
+        let recovered = store.account_worker_exit_current("s").unwrap().unwrap();
         assert!(recovered.tree_exited);
         assert!(recovered.rebooted_into.is_some());
         assert_eq!(recovered.boot, Some(old_boot));
@@ -1798,19 +1781,25 @@ mod tests {
         assert_ne!(replacement, receipt.launch);
         assert!(
             store
-                .record_account_worker_exit("s", &account, receipt.launch)
+                .record_account_worker_exit_current("s", &account, receipt.launch)
                 .is_err()
         );
         // Legacy journals without a boot stamp cannot infer a reboot.
-        let mut unknown = store.account_worker_exit("s").unwrap().unwrap();
+        let mut unknown = store.account_worker_exit_current("s").unwrap().unwrap();
         unknown.boot = None;
-        store.persist_worker_exit(&unknown).unwrap();
+        store.persist_worker_exit(&unknown.key(), &unknown).unwrap();
         store
             .reconcile_worker_boot("s", Some(uuid::Uuid::new_v4()))
             .unwrap();
-        assert!(!store.account_worker_exit("s").unwrap().unwrap().tree_exited);
+        assert!(
+            !store
+                .account_worker_exit_current("s")
+                .unwrap()
+                .unwrap()
+                .tree_exited
+        );
         unknown.boot = Some(uuid::Uuid::nil());
-        store.persist_worker_exit(&unknown).unwrap();
+        store.persist_worker_exit(&unknown.key(), &unknown).unwrap();
         assert!(store.reconcile_account_worker_boot("s").is_err());
     }
 
@@ -1819,27 +1808,34 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let store = MachinePluginStore::new(temp.path(), Platform::Linux, "x86_64".into()).unwrap();
         let account = uuid::Uuid::new_v4().to_string().try_into().unwrap();
-        assert!(store.account_worker_exit("s").unwrap().is_none());
+        assert!(store.account_worker_exit_current("s").unwrap().is_none());
         assert!(!store.worker_exit_root().exists());
         let first = store.begin_account_worker("s", &account).unwrap();
         drop(store);
         let store = MachinePluginStore::new(temp.path(), Platform::Linux, "x86_64".into()).unwrap();
-        assert!(!store.account_worker_exit("s").unwrap().unwrap().tree_exited);
+        assert!(
+            !store
+                .account_worker_exit_current("s")
+                .unwrap()
+                .unwrap()
+                .tree_exited
+        );
         assert!(store.begin_account_worker("s", &account).is_err());
         let other = uuid::Uuid::new_v4().to_string().try_into().unwrap();
         assert!(
             store
-                .record_account_worker_exit("s", &other, first)
+                .record_account_worker_exit_current("s", &other, first)
                 .is_err()
         );
         store
-            .record_account_worker_exit("s", &account, first)
+            .record_account_worker_exit_current("s", &account, first)
             .unwrap();
         store
-            .record_account_worker_exit("s", &account, first)
+            .record_account_worker_exit_current("s", &account, first)
             .unwrap();
         let second = store.begin_account_worker("s", &account).unwrap();
         let request = crate::provider_account::WorkerExitRequest {
+            agent_no: None,
             stop_command_id: None,
             account_id: account.clone(),
             session_id: "s".into(),
@@ -1853,10 +1849,16 @@ mod tests {
         assert_ne!(first, second);
         assert!(
             store
-                .record_account_worker_exit("s", &account, first)
+                .record_account_worker_exit_current("s", &account, first)
                 .is_err()
         );
-        assert!(!store.account_worker_exit("s").unwrap().unwrap().tree_exited);
+        assert!(
+            !store
+                .account_worker_exit_current("s")
+                .unwrap()
+                .unwrap()
+                .tree_exited
+        );
         store.stop_account_session("s", &account).unwrap();
         assert!(
             store
@@ -1865,12 +1867,12 @@ mod tests {
                 .is_none()
         );
         store
-            .record_account_worker_exit("s", &account, second)
+            .record_account_worker_exit_current("s", &account, second)
             .unwrap();
         assert!(store.begin_account_worker("s", &account).is_err());
         drop(store);
         let store = MachinePluginStore::new(temp.path(), Platform::Linux, "x86_64".into()).unwrap();
-        let receipt = store.account_worker_exit("s").unwrap().unwrap();
+        let receipt = store.account_worker_exit_current("s").unwrap().unwrap();
         assert!(receipt.tree_exited);
         assert_eq!(receipt.launch, second);
         assert_eq!(
@@ -1882,6 +1884,7 @@ mod tests {
             second
         );
         let wrong = crate::provider_account::WorkerExitRequest {
+            agent_no: None,
             account_id: other,
             ..request
         };
@@ -1903,10 +1906,11 @@ fn tree_observation_is_bound_to_the_current_stop_command() {
     let account: ProviderAccountId = uuid::Uuid::new_v4().to_string().try_into().unwrap();
     let launch = store.begin_account_worker("s", &account).unwrap();
     store
-        .record_account_worker_exit("s", &account, launch)
+        .record_account_worker_exit_current("s", &account, launch)
         .unwrap();
     store.stop_account_session("s", &account).unwrap();
     let mut request = crate::provider_account::WorkerExitRequest {
+        agent_no: None,
         account_id: account.clone(),
         session_id: "s".into(),
         stop_command_id: Some("stop-a".into()),
@@ -1941,7 +1945,7 @@ fn tree_observation_is_bound_to_the_current_stop_command() {
     let store = open();
     assert_eq!(
         store.account_stops().unwrap(),
-        vec![("s".into(), account.clone())]
+        vec![(SessionAgentKey::new("s", 1), account.clone())]
     );
     assert!(store.begin_account_worker("s", &account).is_err());
     request.stop_command_id = Some("stop-b".into());
@@ -1980,9 +1984,12 @@ fn r4_f9_retained_declaration_exit_check_rejects_bindingless_and_unrelated_gener
     // Binding-less non-unlaunched exited receipt MUST fail closed.
     let legacy_id = store.begin_account_worker("sess-legacy", &account).unwrap();
     store
-        .record_account_worker_exit("sess-legacy", &account, legacy_id)
+        .record_account_worker_exit_current("sess-legacy", &account, legacy_id)
         .unwrap();
-    let legacy_receipt = store.account_worker_exit("sess-legacy").unwrap().unwrap();
+    let legacy_receipt = store
+        .account_worker_exit_current("sess-legacy")
+        .unwrap()
+        .unwrap();
     assert!(
         !store
             .account_worker_exit_matches_retained(&launch, &legacy_receipt)
@@ -1997,9 +2004,12 @@ fn r4_f9_retained_declaration_exit_check_rejects_bindingless_and_unrelated_gener
     prior_launch.provider_auth_generation = Some(2);
     let prior_id = store.begin_bound_account_worker(&prior_launch).unwrap();
     store
-        .record_account_worker_exit("sess-prior", &account, prior_id)
+        .record_account_worker_exit_current("sess-prior", &account, prior_id)
         .unwrap();
-    let prior_receipt = store.account_worker_exit("sess-prior").unwrap().unwrap();
+    let prior_receipt = store
+        .account_worker_exit_current("sess-prior")
+        .unwrap()
+        .unwrap();
     assert!(
         !store
             .account_worker_exit_matches_retained(&launch, &prior_receipt)
@@ -2009,10 +2019,10 @@ fn r4_f9_retained_declaration_exit_check_rejects_bindingless_and_unrelated_gener
     // Exact matching exited receipt passes.
     let exact_id = store.begin_bound_account_worker(&launch).unwrap();
     store
-        .record_account_worker_exit(&launch.session_id, &account, exact_id)
+        .record_account_worker_exit_current(&launch.session_id, &account, exact_id)
         .unwrap();
     let exact_receipt = store
-        .account_worker_exit(&launch.session_id)
+        .account_worker_exit_current(&launch.session_id)
         .unwrap()
         .unwrap();
     assert!(
@@ -2026,7 +2036,7 @@ fn r4_f9_retained_declaration_exit_check_rejects_bindingless_and_unrelated_gener
         .fence_unlaunched_account_session("sess-unlaunched", &account)
         .unwrap();
     let unlaunched_receipt = store
-        .account_worker_exit("sess-unlaunched")
+        .account_worker_exit_current("sess-unlaunched")
         .unwrap()
         .unwrap();
     assert!(
@@ -2034,4 +2044,60 @@ fn r4_f9_retained_declaration_exit_check_rejects_bindingless_and_unrelated_gener
             .account_worker_exit_matches_retained(&launch, &unlaunched_receipt)
             .unwrap()
     );
+}
+
+#[cfg(test)]
+#[test]
+fn journals_are_scoped_by_session_agent() {
+    let root = tempfile::tempdir().unwrap();
+    let store = MachinePluginStore::new(
+        root.path(),
+        crate::machine_protocol::Platform::Linux,
+        "x86_64".into(),
+    )
+    .unwrap();
+    let account: ProviderAccountId = uuid::Uuid::new_v4().to_string().parse().unwrap();
+    let one = SessionAgentKey::new("scope", 1);
+    let two = SessionAgentKey::new("scope", 2);
+    store
+        .fence_unlaunched_account_session("scope", &account)
+        .unwrap();
+    let first = store.account_worker_exit(&one).unwrap().unwrap();
+    let mut second = first.clone();
+    second.agent_no = 2;
+    second.launch = uuid::Uuid::new_v4();
+    store.persist_worker_exit(&two, &second).unwrap();
+    assert_eq!(store.account_worker_exit(&one).unwrap(), Some(first));
+    assert_eq!(store.account_worker_exit(&two).unwrap(), Some(second));
+    let scan = store
+        .account_worker_exits_scan(&account, "fixture")
+        .unwrap();
+    assert!(scan.errors.is_empty());
+    let keys: std::collections::HashSet<_> = scan.exits.iter().map(WorkerExit::key).collect();
+    assert_eq!(keys, std::collections::HashSet::from([one, two]));
+}
+
+#[cfg(test)]
+#[test]
+fn agent_one_keeps_the_legacy_slot_formats() {
+    let root = tempfile::tempdir().unwrap();
+    let store = MachinePluginStore::new(
+        root.path(),
+        crate::machine_protocol::Platform::Linux,
+        "x86_64".into(),
+    )
+    .unwrap();
+    let account: ProviderAccountId = uuid::Uuid::new_v4().to_string().parse().unwrap();
+    store
+        .fence_unlaunched_account_session("scope", &account)
+        .unwrap();
+    let key = SessionAgentKey::new("scope", 1);
+    let raw = fs::read(store.worker_exit_root().join(marker_name("scope"))).unwrap();
+    let legacy: WorkerExit = serde_json::from_slice(&raw).unwrap();
+    assert_eq!(legacy, store.account_worker_exit(&key).unwrap().unwrap());
+    let value: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+    assert!(value.get("agent_no").is_none() && value.get("record").is_none());
+    let stop = fs::read(store.account_stop_root().join(marker_name("scope"))).unwrap();
+    assert_eq!(stop, serde_json::to_vec(&(1u32, "scope", account)).unwrap());
+    assert!(!store.session_agents_root().exists());
 }

@@ -193,7 +193,11 @@ impl Broker {
             tracing::error!(session = session_id, %error, "worker boot evidence unconfirmed");
             return false;
         }
-        match self.args.provider_store.account_worker_exit(session_id) {
+        match self
+            .args
+            .provider_store
+            .account_worker_exit_current(session_id)
+        {
             Ok(Some(receipt)) if !receipt.tree_exited => return false,
             Err(error) => {
                 tracing::error!(session = session_id, %error, "worker exit journal unconfirmed");
@@ -1079,8 +1083,11 @@ impl Broker {
             return;
         }
         if let Some(lease) = &admission
-            && let Err(error) =
-                lease.check_worker(&session.provider, &session.provider_account_id, &session_id)
+            && let Err(error) = lease.check_worker(
+                &session.provider,
+                &session.provider_account_id,
+                &session.agent_key(),
+            )
         {
             self.reject_admission_command(&session_id, command_id, &error);
             return;

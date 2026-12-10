@@ -66,6 +66,7 @@ async fn deliver(runtime: &RemoteRuntime, epoch: &str, first_seq: u64, events: V
         handle_frame(
             &runtime.shared,
             Frame::WorkerEvent {
+                agent_no: None,
                 session_id: "s".to_owned(),
                 worker_epoch: epoch.to_owned(),
                 runtime_seq: first_seq + offset,

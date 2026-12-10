@@ -1,5 +1,5 @@
-//! The R1 store-side advance state machine is compiled only into tests.
-//! Protocol-73 dispatch and recovery are supplied by R2.
+//! Durable Controller-side advance state machine. Initiation is reserved for the
+//! protocol-73 harness until the owner switch release.
 use super::super::{StorageBackend, Store, observed_sql as sql};
 use crate::session_agent_key::SessionAgentKey;
 use anyhow::{Result, ensure};
@@ -7,15 +7,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(in crate::store) struct AgentRef {
+pub struct AgentRef {
     pub agent_no: u32,
     pub provider: String,
     pub provider_account_id: String,
 }
 
 /// Full target projection (retired agents can be reactivated).
-#[derive(Debug, Clone)]
-pub(in crate::store) struct Target {
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Target {
     pub identity: AgentRef,
     pub version: String,
     pub digest: String,
@@ -28,7 +28,7 @@ pub(in crate::store) struct Target {
 
 // R2 will validate the Machine receipt before admitting this store operation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(in crate::store) struct ExitProof {
+pub struct ExitProof {
     pub tree_exited: bool,
     pub stops_settled: bool,
     pub admission_released: bool,
@@ -41,29 +41,51 @@ impl ExitProof {
 
 macro_rules! journal {
     ($plan:ident, $phase:ident, $commit:ident, $db:ty, $event_stamp:literal, $event_time:literal) => {
-        async fn $plan(tx: &mut sqlx::Transaction<'_, $db>, key: &SessionAgentKey, op: &str, from: &AgentRef, to: &AgentRef) -> Result<()> {
+        async fn $plan(tx: &mut sqlx::Transaction<'_, $db>, key: &SessionAgentKey, op: &str, from: &AgentRef, to: &AgentRef, target: Option<&Target>) -> Result<()> {
             ensure!(key.agent_no()==from.agent_no && from.agent_no!=to.agent_no && to.agent_no>0, "advance identity mismatch");
             let current: (i32,String,String) = sql::query_as("SELECT agent_no,provider,provider_account_id FROM session_agents WHERE session_id=$1 AND state='active'").bind(key.session_id()).fetch_one(&mut **tx).await?;
             ensure!(current==(i32::try_from(from.agent_no)?,from.provider.clone(),from.provider_account_id.clone()), "advance source changed");
+            let mut to_json = serde_json::to_value(to)?;
+            if let Some(target) = target {
+                ensure!(target.identity == *to, "advance target identity mismatch");
+                let retained:Option<(String,String,String,Option<String>,Option<i64>)> = sql::query_as("SELECT state,provider,provider_account_id,agent_session_id,uninstalled_at_ms FROM session_agents WHERE session_id=$1 AND agent_no=$2")
+                    .bind(key.session_id()).bind(i32::try_from(to.agent_no)?).fetch_optional(&mut **tx).await?;
+                if let Some((state,provider,account,native,uninstalled))=retained {
+                    ensure!(state=="retired" && provider==to.provider && account==to.provider_account_id && native==target.native && uninstalled.is_none(), "advance target changed");
+                }
+                if let Some(native)=&target.native {
+                    let foreign:bool=sql::query_scalar("SELECT EXISTS(SELECT 1 FROM session_agents WHERE session_id=$1 AND agent_no<>$2 AND agent_session_id=$3 UNION ALL SELECT 1 FROM session_native_conversations WHERE session_id=$1 AND agent_no<>$2 AND native_conversation_id=$3)")
+                        .bind(key.session_id()).bind(i32::try_from(to.agent_no)?).bind(native).fetch_one(&mut **tx).await?;
+                    ensure!(!foreign,"native conversation belongs to another agent");
+                    let fence:Option<Value>=sql::query_scalar("SELECT value FROM settings WHERE key=$1").bind(format!("session_cleared_native:{}",key.session_id())).fetch_optional(&mut **tx).await?;
+                    if let Some(fence)=fence { let ids:Vec<String>=serde_json::from_value(fence)?; ensure!(!ids.contains(native),"native conversation was cleared"); }
+                }
+                to_json["target"] = serde_json::to_value(target)?;
+            }
             let stamp=chrono::Utc::now().timestamp_millis();
             sql::query("INSERT INTO session_agent_advances(session_id,operation_id,from_agent,to_agent,phase,created_at_ms,updated_at_ms) VALUES ($1,$2,$3,$4,'planned',$5,$5) ON CONFLICT(session_id,operation_id) DO NOTHING")
-                .bind(key.session_id()).bind(op).bind(serde_json::to_value(from)?).bind(serde_json::to_value(to)?).bind(stamp).execute(&mut **tx).await?;
+                .bind(key.session_id()).bind(op).bind(serde_json::to_value(from)?).bind(&to_json).bind(stamp).execute(&mut **tx).await?;
             let (old_from,old_to): (Value,Value) = sql::query_as("SELECT from_agent,to_agent FROM session_agent_advances WHERE session_id=$1 AND operation_id=$2").bind(key.session_id()).bind(op).fetch_one(&mut **tx).await?;
-            ensure!(old_from==serde_json::to_value(from)? && old_to==serde_json::to_value(to)?, "operation reused");
+            ensure!(old_from==serde_json::to_value(from)? && old_to==to_json, "operation reused");
             Ok(())
         }
-        async fn $phase(tx: &mut sqlx::Transaction<'_, $db>, key: &SessionAgentKey, op:&str, from:&str, to:&str, receipt:Option<&ExitProof>) -> Result<()> {
+        async fn $phase(tx: &mut sqlx::Transaction<'_, $db>, key: &SessionAgentKey, op:&str, from:&str, to:&str, receipt:Option<&ExitProof>, machine_receipt:Option<&Value>) -> Result<()> {
             let allowed = matches!((from,to), ("planned","stop_requested"|"aborted")|("stop_requested","machine_advanced"|"abort_requested")|("abort_requested","machine_advanced"|"aborted"));
             ensure!(allowed, "invalid advance transition");
             ensure!(to!="machine_advanced" || receipt.is_some_and(ExitProof::complete), "incomplete exit proof");
+            let mut receipt=receipt.map(serde_json::to_value).transpose()?;
+            if let (Some(value),Some(machine))=(&mut receipt,machine_receipt) { value["machine_receipt"]=machine.clone(); }
             let result=sql::query("UPDATE session_agent_advances SET phase=$4,receipt=$5,updated_at_ms=$6 WHERE session_id=$1 AND operation_id=$2 AND phase=$3")
-                .bind(key.session_id()).bind(op).bind(from).bind(to).bind(receipt.map(serde_json::to_value).transpose()?).bind(chrono::Utc::now().timestamp_millis()).execute(&mut **tx).await?;
+                .bind(key.session_id()).bind(op).bind(from).bind(to).bind(receipt).bind(chrono::Utc::now().timestamp_millis()).execute(&mut **tx).await?;
             ensure!(result.rows_affected()==1, "advance phase changed");
             Ok(())
         }
         async fn $commit(tx: &mut sqlx::Transaction<'_, $db>, key: &SessionAgentKey, op:&str, target:&Target) -> Result<()> {
             let (from,to,phase,receipt): (Value,Value,String,Option<Value>)=sql::query_as("SELECT from_agent,to_agent,phase,receipt FROM session_agent_advances WHERE session_id=$1 AND operation_id=$2").bind(key.session_id()).bind(op).fetch_one(&mut **tx).await?;
             let from: AgentRef=serde_json::from_value(from)?;
+            if let Some(persisted)=to.get("target") {
+                ensure!(serde_json::from_value::<Target>(persisted.clone())? == *target,"advance target projection changed");
+            }
             let to: AgentRef=serde_json::from_value(to)?;
             ensure!(from.agent_no==key.agent_no() && to==target.identity, "advance identity mismatch");
             if phase=="committed" { return Ok(()); }
@@ -128,7 +150,7 @@ journal!(
 macro_rules! write {
     ($name:ident, $pg:ident, $sqlite:ident, $($arg:ident: $ty:ty),*) => {
         impl Store {
-            pub(in crate::store) async fn $name(&self, $($arg:$ty),*) -> Result<()> {
+            pub async fn $name(&self, $($arg:$ty),*) -> Result<()> {
                 match &self.backend {
                     StorageBackend::Postgres(db) => {
                         let mut tx=sql::begin(&db.pool).await?;
@@ -146,6 +168,124 @@ macro_rules! write {
         }
     }
 }
-write!(plan_agent_advance,plan_pg,plan_sqlite,key:&SessionAgentKey,op:&str,from:&AgentRef,to:&AgentRef);
-write!(phase_agent_advance,phase_pg,phase_sqlite,key:&SessionAgentKey,op:&str,from:&str,to:&str,receipt:Option<&ExitProof>);
+write!(plan_agent_advance_inner,plan_pg,plan_sqlite,key:&SessionAgentKey,op:&str,from:&AgentRef,to:&AgentRef,target:Option<&Target>);
+write!(phase_agent_advance_inner,phase_pg,phase_sqlite,key:&SessionAgentKey,op:&str,from:&str,to:&str,receipt:Option<&ExitProof>,machine_receipt:Option<&Value>);
 write!(commit_agent_advance,commit_pg,commit_sqlite,key:&SessionAgentKey,op:&str,target:&Target);
+
+#[derive(Debug, Clone)]
+pub struct AdvanceRecord {
+    pub from: AgentRef,
+    pub target: Target,
+    pub phase: String,
+    pub receipt: Option<Value>,
+}
+
+impl Store {
+    pub async fn plan_agent_advance(
+        &self,
+        key: &SessionAgentKey,
+        op: &str,
+        from: &AgentRef,
+        to: &AgentRef,
+    ) -> Result<()> {
+        self.plan_agent_advance_inner(key, op, from, to, None).await
+    }
+
+    pub async fn plan_agent_advance_target(
+        &self,
+        key: &SessionAgentKey,
+        op: &str,
+        from: &AgentRef,
+        target: &Target,
+    ) -> Result<()> {
+        self.plan_agent_advance_inner(key, op, from, &target.identity, Some(target))
+            .await
+    }
+
+    pub async fn phase_agent_advance(
+        &self,
+        key: &SessionAgentKey,
+        op: &str,
+        from: &str,
+        to: &str,
+        proof: Option<&ExitProof>,
+    ) -> Result<()> {
+        self.phase_agent_advance_inner(key, op, from, to, proof, None)
+            .await
+    }
+
+    pub async fn record_machine_agent_advance(
+        &self,
+        key: &SessionAgentKey,
+        op: &str,
+        phase: &str,
+        receipt: &cowboy_wire::session_agent_advance::AdvanceReceipt,
+    ) -> Result<()> {
+        let row = self
+            .load_agent_advance(key.session_id(), op)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("advance missing"))?;
+        ensure!(
+            receipt.operation_id == op
+                && receipt.from.agent_no == row.from.agent_no
+                && receipt.from.provider == row.from.provider
+                && receipt.from.provider_account_id.as_str() == row.from.provider_account_id
+                && receipt.to.agent_no == row.target.identity.agent_no
+                && receipt.to.provider == row.target.identity.provider
+                && receipt.to.provider_account_id.as_str()
+                    == row.target.identity.provider_account_id
+                && receipt.from_exit.complete(),
+            "Machine advance receipt mismatch"
+        );
+        let proof = ExitProof {
+            tree_exited: receipt.from_exit.tree_exited,
+            stops_settled: receipt.from_exit.stops_settled,
+            admission_released: receipt.from_exit.admission_released,
+        };
+        self.phase_agent_advance_inner(
+            key,
+            op,
+            phase,
+            "machine_advanced",
+            Some(&proof),
+            Some(&serde_json::to_value(receipt)?),
+        )
+        .await
+    }
+
+    pub async fn load_agent_advance(
+        &self,
+        session: &str,
+        op: &str,
+    ) -> Result<Option<AdvanceRecord>> {
+        let query = "SELECT from_agent,to_agent,phase,receipt FROM session_agent_advances WHERE session_id=$1 AND operation_id=$2";
+        let row: Option<(Value, Value, String, Option<Value>)> = match &self.backend {
+            StorageBackend::Postgres(db) => {
+                sql::query_as(query)
+                    .bind(session)
+                    .bind(op)
+                    .fetch_optional(&db.pool)
+                    .await?
+            }
+            StorageBackend::Sqlite(db) => {
+                sql::query_as(query)
+                    .bind(session)
+                    .bind(op)
+                    .fetch_optional(&db.pool)
+                    .await?
+            }
+        };
+        let Some((from, to, phase, receipt)) = row else {
+            return Ok(None);
+        };
+        let target = to
+            .get("target")
+            .ok_or_else(|| anyhow::anyhow!("advance target projection missing"))?;
+        Ok(Some(AdvanceRecord {
+            from: serde_json::from_value(from)?,
+            target: serde_json::from_value(target.clone())?,
+            phase,
+            receipt,
+        }))
+    }
+}

@@ -56,6 +56,7 @@ mod prompt_tracking;
 mod protocol_gate;
 mod reset_admission;
 mod reset_lifecycle;
+pub mod session_agent_advance;
 mod startup_watch;
 pub mod turn_end;
 mod worker_authority;
@@ -2413,6 +2414,7 @@ async fn handle_frame<W: tokio::io::AsyncWrite + Unpin + Send>(
     };
     match frame {
         Frame::WorkerEvent {
+            agent_no,
             session_id,
             worker_epoch,
             runtime_seq,
@@ -2422,6 +2424,7 @@ async fn handle_frame<W: tokio::io::AsyncWrite + Unpin + Send>(
             highwaters::handle_worker_event(
                 shared,
                 session_id,
+                agent_no,
                 worker_epoch,
                 runtime_seq,
                 event,
@@ -2506,10 +2509,13 @@ async fn handle_frame<W: tokio::io::AsyncWrite + Unpin + Send>(
             inventory::project_standalone_snapshot(shared, &worker).await?;
         }
         Frame::CrashedWorkerDrained {
+            agent_no,
             session_id,
             worker_epoch,
         } => {
-            snapshot::handle_crashed_worker_drained_frame(shared, &session_id, &worker_epoch);
+            if shared.hub.matches_runtime_agent(&session_id, agent_no) {
+                snapshot::handle_crashed_worker_drained_frame(shared, &session_id, &worker_epoch);
+            }
         }
         Frame::Welcome {
             workers, protocol, ..
@@ -4148,11 +4154,13 @@ pub(crate) mod tests {
 
     pub fn snapshot(session_id: &str) -> WorkerSnapshot {
         WorkerSnapshot {
+            agent_no: None,
             session_id: session_id.to_owned(),
             worker_epoch: "epoch-1".to_owned(),
             generation: "gen-1".to_owned(),
             executable: Some("/bin/false".to_owned()),
             launch: Some(StartSession {
+                agent_no: None,
                 session_id: session_id.to_owned(),
                 provider: "codex".to_owned(),
                 provider_version: String::new(),
@@ -5205,6 +5213,7 @@ pub(crate) mod tests {
             .insert("named".into(), session.clone());
         runtime.shared.protocol.store(2, Ordering::Release);
         let quiesce = CoreCommand::QuiesceAccountSession {
+            agent_no: None,
             session_id: "named".into(),
             command_id: "quiesce".into(),
             account_id: session.provider_account_id.clone(),
@@ -5321,8 +5330,94 @@ pub(crate) mod tests {
         runtime
     }
 
+    pub(super) fn active_two_fixture() -> Hub {
+        let hub = Hub::new();
+        hub.create_local_session(
+            "agent-fixture".into(),
+            "codex".into(),
+            "/tmp".into(),
+            "agent fixture".into(),
+            crate::model::SessionOrigin::Web,
+            false,
+        );
+        let mut meta = hub.session_info("agent-fixture").unwrap().meta;
+        meta.active_agent_no = 2;
+        meta.agent_count = 2;
+        meta.status = Status::Busy;
+        hub.restore_reconciling_runtime(vec![crate::core::RestoredSession {
+            meta,
+            log: vec![],
+            event_count: 0,
+            reached_start: true,
+            next_seq: 0,
+            queue: vec![],
+            drafts: vec![],
+            config_options: None,
+            config_preferences: serde_json::json!({}),
+            mobile_review_state: serde_json::Value::Null,
+            folder_id: None,
+            last_event_at_ms: None,
+        }]);
+        hub
+    }
+
+    #[tokio::test]
+    async fn frames_from_a_retired_agent_are_rejected() {
+        let hub = active_two_fixture();
+        let mut current = snapshot("agent-fixture");
+        current.agent_no = Some(2);
+        current.launch.as_mut().unwrap().agent_no = Some(2);
+        let runtime = RemoteRuntime::for_test(hub.clone(), vec![current.clone()]);
+        let mut retired = current.clone();
+        retired.agent_no = None;
+        retired.launch.as_mut().unwrap().agent_no = None;
+        retired.worker_epoch = "retired-epoch".into();
+        let mut bytes = Vec::new();
+        handle_frame(
+            &runtime.shared,
+            Frame::Snapshot {
+                worker: Box::new(retired),
+            },
+            &mut bytes,
+        )
+        .await
+        .unwrap();
+        handle_frame(
+            &runtime.shared,
+            Frame::CrashedWorkerDrained {
+                agent_no: None,
+                session_id: "agent-fixture".into(),
+                worker_epoch: current.worker_epoch.clone(),
+            },
+            &mut bytes,
+        )
+        .await
+        .unwrap();
+        handle_frame(
+            &runtime.shared,
+            Frame::WorkerEvent {
+                agent_no: None,
+                session_id: "agent-fixture".into(),
+                worker_epoch: current.worker_epoch.clone(),
+                runtime_seq: 1,
+                event: RuntimeEvent::Status {
+                    state: WorkerState::Exited,
+                    detail: None,
+                },
+                diagnostics: vec![],
+            },
+            &mut bytes,
+        )
+        .await
+        .unwrap();
+        assert!(bytes.is_empty());
+        assert_eq!(runtime.worker_snapshot("agent-fixture"), Some(current));
+        assert_eq!(hub.status("agent-fixture"), Some(Status::Busy));
+    }
+
     fn wakeup_frame(session_id: &str) -> Frame {
         Frame::WorkerEvent {
+            agent_no: None,
             session_id: session_id.to_owned(),
             worker_epoch: "attacker".to_owned(),
             diagnostics: Vec::new(),
@@ -5515,6 +5610,7 @@ pub(crate) mod tests {
             handle_frame(
                 &runtime.shared,
                 Frame::WorkerEvent {
+                    agent_no: None,
                     session_id: "s".into(),
                     worker_epoch: snapshot("s").worker_epoch,
                     runtime_seq: 1,
@@ -5541,6 +5637,7 @@ pub(crate) mod tests {
                     }
                 } else {
                     Frame::WorkerEvent {
+                        agent_no: None,
                         session_id: "s".into(),
                         worker_epoch: snapshot("s").worker_epoch,
                         runtime_seq: 2,
@@ -5960,6 +6057,7 @@ pub(crate) mod tests {
         handle_frame(
             &runtime.shared,
             Frame::WorkerEvent {
+                agent_no: None,
                 session_id: "dormant".into(),
                 worker_epoch: "epoch-1".into(),
                 runtime_seq: 5,
@@ -7452,6 +7550,7 @@ pub(crate) mod tests {
         handle_frame(
             &runtime.shared,
             Frame::WorkerEvent {
+                agent_no: None,
                 session_id: "s".to_owned(),
                 worker_epoch: "old-worker".to_owned(),
                 diagnostics: Vec::new(),
@@ -8088,6 +8187,7 @@ pub(crate) mod tests {
         handle_frame(
             &runtime.shared,
             Frame::WorkerEvent {
+                agent_no: None,
                 session_id: "s".to_owned(),
                 worker_epoch: "epoch-1".to_owned(),
                 diagnostics: Vec::new(),
@@ -8248,6 +8348,7 @@ pub(crate) mod tests {
             handle_frame(
                 &runtime.shared,
                 Frame::WorkerEvent {
+                    agent_no: None,
                     session_id: "s".to_owned(),
                     worker_epoch: epoch.clone(),
                     runtime_seq,
@@ -8290,6 +8391,7 @@ pub(crate) mod tests {
             handle_frame(
                 &runtime.shared,
                 Frame::WorkerEvent {
+                    agent_no: None,
                     session_id: "s".to_owned(),
                     worker_epoch: epoch.clone(),
                     runtime_seq,
@@ -8317,6 +8419,7 @@ pub(crate) mod tests {
         write_frame(
             &mut broker,
             &Frame::WorkerEvent {
+                agent_no: None,
                 session_id: "s".into(),
                 worker_epoch: "epoch-1".into(),
                 runtime_seq: 1,
@@ -8472,11 +8575,13 @@ pub(crate) mod tests {
             serde_json::to_value(&binding_v1).expect("serialize binding"),
         );
         let worker = WorkerSnapshot {
+            agent_no: None,
             session_id: "s".to_owned(),
             worker_epoch: "epoch-exit".to_owned(),
             generation: "gen-1".to_owned(),
             executable: Some("/bin/false".to_owned()),
             launch: Some(StartSession {
+                agent_no: None,
                 session_id: "s".to_owned(),
                 provider: "antigravity".to_owned(),
                 provider_version: "1.0.0".to_owned(),
@@ -8550,6 +8655,7 @@ pub(crate) mod tests {
             handle_frame(
                 &runtime.shared,
                 Frame::WorkerEvent {
+                    agent_no: None,
                     session_id: "s".to_owned(),
                     worker_epoch: "epoch-exit".to_owned(),
                     runtime_seq: 1,
@@ -8697,6 +8803,7 @@ pub(crate) mod tests {
         pending_prompt_count: u64,
     ) -> WorkerSnapshot {
         WorkerSnapshot {
+            agent_no: None,
             session_id: session_id.into(),
             worker_epoch: epoch.into(),
             generation: "gen-1".into(),
@@ -8806,6 +8913,7 @@ pub(crate) mod tests {
             handle_frame(
                 &shared,
                 Frame::WorkerEvent {
+                    agent_no: None,
                     session_id: "s-h1".into(),
                     worker_epoch: "epoch-h1".into(),
                     runtime_seq: 1,
@@ -9005,6 +9113,7 @@ pub(crate) mod tests {
 
         // Reconnect snapshot: Running with pending_prompt_count == 1 (accepted prompt waiting on config fence).
         let mut snap = WorkerSnapshot {
+            agent_no: None,
             session_id: "s-h5".into(),
             worker_epoch: "epoch-h5".into(),
             generation: "gen-1".into(),

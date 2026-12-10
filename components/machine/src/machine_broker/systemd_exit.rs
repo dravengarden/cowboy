@@ -131,7 +131,7 @@ async fn finish_launch(
         return confirm(store, session).await;
     }
     store.reconcile_account_worker_boot(session)?;
-    let Some(receipt) = store.account_worker_exit(session)? else {
+    let Some(receipt) = store.account_worker_exit_current(session)? else {
         return Ok(());
     };
     if receipt.tree_exited || receipt.launch != launch {
@@ -149,13 +149,13 @@ async fn finish_launch(
     let _ = tokio::time::timeout(Duration::from_secs(5), stop.status()).await;
     collected(&show(unit).await?, unit)?;
     let current = store
-        .account_worker_exit(session)?
+        .account_worker_exit_current(session)?
         .context("worker launch missing")?;
     ensure!(
         current.launch == launch && current.systemd.is_none(),
         "worker launch changed during refused-launch settlement"
     );
-    store.record_account_worker_exit(session, &current.account, launch)
+    store.record_account_worker_exit_current(session, &current.account, launch)
 }
 
 fn fields(text: &str) -> Result<BTreeMap<&str, &str>> {
@@ -257,7 +257,7 @@ fn binding(text: &str, unit: &str, launch: uuid::Uuid, boot: uuid::Uuid) -> Resu
 
 pub(super) async fn capture(store: &MachinePluginStore, session: &str, unit: &str) -> Result<()> {
     let receipt = store
-        .account_worker_exit(session)?
+        .account_worker_exit_current(session)?
         .context("worker launch missing")?;
     if receipt.tree_exited {
         return Ok(());
@@ -320,7 +320,7 @@ pub(super) async fn settle_unbound_exited_launcher(
     unit: &str,
     request_stop: bool,
 ) -> Result<bool> {
-    let Some(receipt) = store.account_worker_exit(session)? else {
+    let Some(receipt) = store.account_worker_exit_current(session)? else {
         return Ok(false);
     };
     if receipt.tree_exited
@@ -349,7 +349,7 @@ pub(super) async fn settle_unbound_exited_launcher(
     }
     collected(&show(unit).await?, unit)?;
     let current = store
-        .account_worker_exit(session)?
+        .account_worker_exit_current(session)?
         .context("worker launch missing")?;
     ensure!(
         current.launch == receipt.launch && current.systemd.is_none(),
@@ -360,7 +360,7 @@ pub(super) async fn settle_unbound_exited_launcher(
         // second collected observation across the journal recheck.
         collected(&show(unit).await?, unit)?;
     }
-    store.record_account_worker_exit(session, &current.account, current.launch)?;
+    store.record_account_worker_exit_current(session, &current.account, current.launch)?;
     Ok(true)
 }
 
@@ -370,7 +370,7 @@ pub(super) async fn stop_allowed(
     unit: &str,
 ) -> Result<bool> {
     store.reconcile_account_worker_boot(session)?;
-    let Some(receipt) = store.account_worker_exit(session)? else {
+    let Some(receipt) = store.account_worker_exit_current(session)? else {
         return Ok(true);
     };
     if receipt.tree_exited {
@@ -388,7 +388,7 @@ pub(super) async fn stop_allowed(
         return Ok(false);
     }
     let receipt = store
-        .account_worker_exit(session)?
+        .account_worker_exit_current(session)?
         .context("worker launch missing")?;
     let expected = receipt.systemd.context("worker unit was not observed")?;
     ensure!(
@@ -436,7 +436,7 @@ pub(super) async fn confirm_recycled(
     unit: &str,
 ) -> Result<()> {
     store.reconcile_account_worker_boot(session)?;
-    if let Some(receipt) = store.account_worker_exit(session)? {
+    if let Some(receipt) = store.account_worker_exit_current(session)? {
         if !receipt.tree_exited
             && receipt.systemd.is_none()
             && settle_unbound_exited_launcher(store, session, unit, true).await?
@@ -447,7 +447,7 @@ pub(super) async fn confirm_recycled(
     }
     collected(&show(unit).await?, unit)?;
     ensure!(
-        store.account_worker_exit(session)?.is_none(),
+        store.account_worker_exit_current(session)?.is_none(),
         "worker launch appeared during stop observation"
     );
     collected(&show(unit).await?, unit)
@@ -481,7 +481,7 @@ async fn confirm_replaced_with_unit(
     const ATTEMPTS: u32 = 20;
     for attempt in 1..=ATTEMPTS {
         store.reconcile_account_worker_boot(session)?;
-        match store.account_worker_exit(session)? {
+        match store.account_worker_exit_current(session)? {
             Some(receipt) if !receipt.tree_exited => {
                 if receipt.systemd.is_none()
                     && let Some(unit) = unit
@@ -506,7 +506,7 @@ async fn confirm_replaced_with_unit(
 pub(super) async fn confirm(store: &MachinePluginStore, session: &str) -> Result<()> {
     store.reconcile_account_worker_boot(session)?;
     let receipt = store
-        .account_worker_exit(session)?
+        .account_worker_exit_current(session)?
         .context("worker launch missing")?;
     if receipt.tree_exited {
         return Ok(());
@@ -522,7 +522,7 @@ pub(super) async fn confirm(store: &MachinePluginStore, session: &str) -> Result
     // Reject a replacement or queued restart appearing during the filesystem
     // observation. The launch journal prevents Cowboy replacing this worker.
     stopped(&show(&binding.unit).await?, &binding)?;
-    store.record_account_worker_exit(session, &receipt.account, receipt.launch)
+    store.record_account_worker_exit_current(session, &receipt.account, receipt.launch)
 }
 
 #[cfg(test)]
@@ -581,7 +581,7 @@ mod tests {
                     .unwrap();
                 assert!(
                     store
-                        .account_worker_exit(&session)
+                        .account_worker_exit_current(&session)
                         .unwrap()
                         .unwrap()
                         .systemd
@@ -607,7 +607,7 @@ mod tests {
                 confirm(&reopened, &session).await.unwrap();
                 assert!(
                     reopened
-                        .account_worker_exit(&session)
+                        .account_worker_exit_current(&session)
                         .unwrap()
                         .unwrap()
                         .tree_exited
@@ -657,7 +657,7 @@ mod tests {
         .await
         .unwrap();
         assert!(confirm(&store, "s").await.is_err());
-        let saved = store.account_worker_exit("s").unwrap().unwrap();
+        let saved = store.account_worker_exit_current("s").unwrap().unwrap();
         let bound = saved.systemd.unwrap();
         tokio::time::timeout(Duration::from_secs(2), async {
             loop {
@@ -694,7 +694,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            store.account_worker_exit("s").unwrap().unwrap().systemd,
+            store
+                .account_worker_exit_current("s")
+                .unwrap()
+                .unwrap()
+                .systemd,
             Some(bound)
         );
         let status = Command::new("systemctl")
@@ -705,7 +709,13 @@ mod tests {
         assert!(status.success());
         let _ = child.wait().await.unwrap();
         confirm(&store, "s").await.unwrap();
-        assert!(store.account_worker_exit("s").unwrap().unwrap().tree_exited);
+        assert!(
+            store
+                .account_worker_exit_current("s")
+                .unwrap()
+                .unwrap()
+                .tree_exited
+        );
         confirm(&store, "s").await.unwrap();
         assert!(!stop_allowed(&store, "s", &unit).await.unwrap());
     }
@@ -781,7 +791,13 @@ mod tests {
                 .contains("previous worker tree exit unconfirmed")
         );
         confirm_replaced(&store, "s").await.unwrap();
-        assert!(store.account_worker_exit("s").unwrap().unwrap().tree_exited);
+        assert!(
+            store
+                .account_worker_exit_current("s")
+                .unwrap()
+                .unwrap()
+                .tree_exited
+        );
         store.begin_account_worker("s", &account).unwrap();
     }
 

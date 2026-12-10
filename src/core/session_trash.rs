@@ -371,7 +371,8 @@ impl Hub {
                 if !actor.sees_all && session.meta.owner_user_id != actor.user_id {
                     return Err("not allowed to change this session".into());
                 }
-                if session.clear_pending
+                if self.agent_advance_reserved(id)
+                    || session.clear_pending
                     || self
                         .inner
                         .notice_claims

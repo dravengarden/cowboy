@@ -613,6 +613,7 @@ async fn stop_planned_session(
         );
         return Ok(Step::Stopped(evidence));
     }
+    let key = store.current_revocation_agent_key(target, account).await?;
     let Some(machine) = &target.machine_id else {
         return Ok(Step::Pending);
     };
@@ -635,22 +636,18 @@ async fn stop_planned_session(
             .context("machine_enrollment_missing")?,
     };
     let pending = store
-        .dispatch_provider_account_stop(owner, operation, &evidence, || {
+        .dispatch_provider_account_agent_stop(owner, operation, &key, &evidence, || {
             anyhow::ensure!(
                 current(router, machine, &runtime, epoch),
                 "machine_connection_changed"
             );
-            runtime.quiesce_account_session(
-                operation,
-                &crate::session_agent_key::SessionAgentKey::new(session, 1),
-                &evidence.account_id,
-            )
+            runtime.quiesce_account_session(operation, &key, &evidence.account_id)
         })
         .await?;
     match pending.wait(Duration::from_secs(60)).await {
         Outcome::Stopped => {
             let evidence = store
-                .record_provider_account_stop(owner, operation, &evidence, || {
+                .record_provider_account_agent_stop(owner, operation, &key, &evidence, || {
                     current(router, machine, &runtime, epoch)
                 })
                 .await?;

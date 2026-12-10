@@ -11,6 +11,14 @@ pub(super) async fn update_worker_snapshots(
     workers: Vec<WorkerSnapshot>,
     runtime_protocol: u16,
 ) {
+    let workers: Vec<_> = workers
+        .into_iter()
+        .filter(|worker| {
+            shared
+                .hub
+                .matches_runtime_agent(&worker.session_id, worker.agent_no)
+        })
+        .collect();
     shared.inventory_seen.store(false, Ordering::Release);
     let ids: HashSet<_> = workers
         .iter()
@@ -37,6 +45,12 @@ pub(super) fn defer_or_skip_snapshot(
     protocol: u16,
     welcome: bool,
 ) -> bool {
+    if !shared
+        .hub
+        .matches_runtime_agent(&worker.session_id, worker.agent_no)
+    {
+        return true;
+    }
     if !worker.has_connected_owner()
         && matches!(worker.state, WorkerState::Exited | WorkerState::Crashed)
         && !worker.owns_in_flight_turn()
@@ -127,6 +141,7 @@ pub(super) fn defer_worker_event(
     frame: Frame,
 ) -> anyhow::Result<Option<Frame>> {
     let Frame::WorkerEvent {
+        agent_no,
         session_id,
         worker_epoch,
         runtime_seq,
@@ -137,6 +152,9 @@ pub(super) fn defer_worker_event(
     };
     if foreign_session(shared, session_id) {
         return Ok(Some(frame));
+    }
+    if !shared.hub.matches_runtime_agent(session_id, *agent_no) {
+        return Ok(None);
     }
     // A replay of an already consumed event needs only its ACK, not history.
     if shared
@@ -202,6 +220,12 @@ pub(super) async fn merge_worker_snapshots_with_protocol(
 }
 
 async fn project_welcome_snapshot(shared: &Arc<Shared>, worker: &WorkerSnapshot, protocol: u16) {
+    if !shared
+        .hub
+        .matches_runtime_agent(&worker.session_id, worker.agent_no)
+    {
+        return;
+    }
     if shared.resetting.lock().contains(&worker.session_id) {
         snapshot::record_welcome_draining_crashed_epoch(shared, worker);
         return;
@@ -225,6 +249,12 @@ pub(super) async fn project_standalone_snapshot(
     shared: &Arc<Shared>,
     worker: &WorkerSnapshot,
 ) -> anyhow::Result<()> {
+    if !shared
+        .hub
+        .matches_runtime_agent(&worker.session_id, worker.agent_no)
+    {
+        return Ok(());
+    }
     snapshot::observe_frame_snapshot(shared, worker);
     let mut projected = false;
     native_admission::snapshot(shared, worker, || {
@@ -293,6 +323,7 @@ pub(super) async fn drain_ready_ingress<W: tokio::io::AsyncWrite + Unpin + Send>
             .unwrap_or_default();
         for (frame, _) in frames {
             let Frame::WorkerEvent {
+                agent_no,
                 session_id,
                 worker_epoch,
                 runtime_seq,
@@ -305,6 +336,7 @@ pub(super) async fn drain_ready_ingress<W: tokio::io::AsyncWrite + Unpin + Send>
             highwaters::handle_worker_event(
                 shared,
                 session_id,
+                agent_no,
                 worker_epoch,
                 runtime_seq,
                 event,

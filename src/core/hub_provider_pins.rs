@@ -650,30 +650,43 @@ impl Hub {
     /// provider account receives a snapshot whose launch spec does not match
     /// the session's bound execution/provider tuple.
     pub fn matches_runtime_snapshot_binding(&self, worker: &WorkerSnapshot) -> bool {
-        !self.session_info(&worker.session_id).is_some_and(|info| {
-            if !self.matches_delegation_launch(worker) {
-                return true;
-            }
-            let enforce_binding = info.meta.execution_binding.is_some()
-                || !info.meta.provider_account_id.is_default()
-                || self.is_provider_reload_pin_fenced_for_reconcile(&worker.session_id, &info.meta);
-            let Some(launch) = worker.launch.as_ref() else {
-                return enforce_binding;
-            };
-            // Every pre-73 launch implicitly belongs to agent 1. Pins
-            // remain conditional so surviving default-account workers can
-            // still reconcile their release.
-            info.meta.active_agent_no != 1
-                || launch.execution_binding != info.meta.execution_binding
-                || launch.provider != info.meta.provider
-                || launch.provider_account_id != info.meta.provider_account_id
-                || (enforce_binding
-                    && (launch.provider_version != info.meta.provider_version
-                        || launch.provider_generation_digest
-                            != info.meta.provider_generation_digest
-                        || launch.provider_auth_generation != info.meta.provider_auth_generation
-                        || launch.cwd != info.meta.cwd))
-        })
+        self.matches_runtime_agent(&worker.session_id, worker.agent_no)
+            && !self.session_info(&worker.session_id).is_some_and(|info| {
+                if !self.matches_delegation_launch(worker) {
+                    return true;
+                }
+                let enforce_binding = info.meta.execution_binding.is_some()
+                    || !info.meta.provider_account_id.is_default()
+                    || self.is_provider_reload_pin_fenced_for_reconcile(
+                        &worker.session_id,
+                        &info.meta,
+                    );
+                let Some(launch) = worker.launch.as_ref() else {
+                    return enforce_binding;
+                };
+                // Pins remain conditional so surviving default-account workers can
+                // still reconcile their release.
+                info.meta.active_agent_no != launch.agent_no.unwrap_or(1)
+                    || launch.execution_binding != info.meta.execution_binding
+                    || launch.provider != info.meta.provider
+                    || launch.provider_account_id != info.meta.provider_account_id
+                    || (enforce_binding
+                        && (launch.provider_version != info.meta.provider_version
+                            || launch.provider_generation_digest
+                                != info.meta.provider_generation_digest
+                            || launch.provider_auth_generation
+                                != info.meta.provider_auth_generation
+                            || launch.cwd != info.meta.cwd))
+            })
+    }
+
+    /// Frame identity is admitted before any account or turn effect.
+    pub fn matches_runtime_agent(&self, session_id: &str, agent_no: Option<u32>) -> bool {
+        let sessions = self.inner.sessions.lock();
+        let active = sessions
+            .get(session_id)
+            .map_or(1, |session| session.meta.active_agent_no);
+        agent_no.unwrap_or(1) == active
     }
 
     /// True when `worker` is a broker-only placeholder for a session still
@@ -688,7 +701,9 @@ impl Hub {
     }
 
     pub fn reconcile_provider_release(&self, worker: &WorkerSnapshot) {
-        if !self.matches_delegation_launch(worker) {
+        if !self.matches_runtime_agent(&worker.session_id, worker.agent_no)
+            || !self.matches_delegation_launch(worker)
+        {
             return;
         }
         // Only a worker that still runs defines the release. An exited worker's
@@ -713,7 +728,8 @@ impl Hub {
             if self.is_provider_reload_pin_fenced_for_reconcile(&worker.session_id, &session.meta) {
                 return;
             }
-            if session.meta.provider != launch.provider
+            if session.meta.active_agent_no != launch.agent_no.unwrap_or(1)
+                || session.meta.provider != launch.provider
                 || session.meta.provider_account_id != launch.provider_account_id
                 || session
                     .meta

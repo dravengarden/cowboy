@@ -1205,6 +1205,7 @@ mod tests {
         let owner = "revocation-owner";
         evidence.tree_exit = Some(crate::provider_account::WorkerExitObservation {
             request: crate::provider_account::WorkerExitRequest {
+                agent_no: None,
                 stop_command_id: None,
                 account_id: evidence.account_id.clone(),
                 session_id: evidence.session_id.clone(),

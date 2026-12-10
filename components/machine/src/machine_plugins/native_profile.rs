@@ -1707,11 +1707,16 @@ pub(in crate::machine_plugins) mod tests {
         }))
         .unwrap();
         let launch = store.begin_bound_account_worker(&old).unwrap();
-        let command = account_stop_command_id("migration:move", "session", &id);
+        let command = account_stop_command_id(
+            "migration:move",
+            &crate::provider_account::SessionAgentKey::new("session", 1),
+            &id,
+        );
         let binding = PreparedBinding {
             operation: "move".into(),
             stopped: WorkerExitObservation {
                 request: WorkerExitRequest {
+                    agent_no: None,
                     account_id: id.clone(),
                     session_id: "session".into(),
                     stop_command_id: Some(command.clone()),
@@ -1727,7 +1732,7 @@ pub(in crate::machine_plugins) mod tests {
             .unwrap();
         assert!(store.readmit_account_binding(&binding, &package).is_err());
         store
-            .record_account_worker_exit("session", &id, launch)
+            .record_account_worker_exit_current("session", &id, launch)
             .unwrap();
         store.readmit_account_binding(&binding, &package).unwrap();
         assert!(!store.account_session_stopped("session").unwrap());
@@ -1757,7 +1762,7 @@ pub(in crate::machine_plugins) mod tests {
         let next_launch = store.begin_bound_account_worker(&next).unwrap();
         assert_ne!(launch, next_launch);
         store
-            .record_account_worker_exit("session", &id, next_launch)
+            .record_account_worker_exit_current("session", &id, next_launch)
             .unwrap();
         store
             .stop_account_session_scoped("session", &id, &command)
@@ -1788,11 +1793,16 @@ pub(in crate::machine_plugins) mod tests {
         let package = package();
         ready(&scoped, &package);
         let launch = store.begin_account_worker("session", &id).unwrap();
-        let command = account_stop_command_id("migration:move-1", "session", &id);
+        let command = account_stop_command_id(
+            "migration:move-1",
+            &crate::provider_account::SessionAgentKey::new("session", 1),
+            &id,
+        );
         let binding = PreparedBinding {
             operation: "move-1".into(),
             stopped: WorkerExitObservation {
                 request: WorkerExitRequest {
+                    agent_no: None,
                     account_id: id.clone(),
                     session_id: "session".into(),
                     stop_command_id: Some(command.clone()),
@@ -1809,7 +1819,7 @@ pub(in crate::machine_plugins) mod tests {
             .unwrap();
         assert!(store.prepare_account_binding(&binding, &package).is_err());
         store
-            .record_account_worker_exit("session", &id, launch)
+            .record_account_worker_exit_current("session", &id, launch)
             .unwrap();
         let mut wrong = binding.clone();
         wrong.stopped.launch_id = uuid::Uuid::new_v4();

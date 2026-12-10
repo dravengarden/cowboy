@@ -672,3 +672,34 @@ fn colocated_registration_uses_only_equal_antigravity_machines() {
     );
     assert!(new_intent("session", "hawk", &workspace, &account, None, Some(false)).is_err());
 }
+
+#[cfg(test)]
+#[test]
+fn colocated_account_rebind_keeps_marker_identity() {
+    let pending: ColocatedPendingV1 = serde_json::from_value(serde_json::json!({
+        "schema": 1, "phase": "colocated_pending_v1", "preparation_id": "first",
+        "session_id": "session", "machine_id": "hawk", "workspace_id": "repo",
+        "source_path": "/src/repo", "account_id": "86d71674-0063-4bb1-ada9-396e0c55bc7e",
+        "base_session_id": "seed", "include_uncommitted": true
+    }))
+    .unwrap();
+    let original = pending
+        .finalize(
+            crate::execution_environment::WorkspaceLocation {
+                id: "repo".into(),
+                worktree_id: "session".into(),
+                source_path: "/src/repo".into(),
+                cwd: "/worktrees/session".into(),
+            },
+            "incarnation".into(),
+        )
+        .unwrap();
+    let target = "d7607d77-2c50-4d28-aaab-53cf0d9aa296".parse().unwrap();
+    let rebound = original.rebind_account(&target).unwrap();
+    assert!(rebound.accepts_launch("antigravity", "session", &target, "/worktrees/session"));
+    assert!(!original.accepts_launch("antigravity", "session", &target, "/worktrees/session"));
+    let mut expected = original.clone();
+    expected.pending.account_id = target;
+    assert_eq!(rebound, expected);
+    assert!(rebound.rebind_account(&Default::default()).is_err());
+}

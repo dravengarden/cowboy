@@ -562,7 +562,7 @@ impl Hub {
         }
     }
 
-    fn apply_canonical_hot_log(s: &mut Session, seq: u64, canonical: Envelope) {
+    pub(super) fn apply_canonical_hot_log(s: &mut Session, seq: u64, canonical: Envelope) {
         match s
             .log
             .binary_search_by_key(&canonical.seq, |entry| entry.seq)
@@ -585,7 +585,7 @@ impl Hub {
         }
     }
 
-    fn finish_pushed_event(
+    pub(super) fn finish_pushed_event(
         &self,
         session_id: &str,
         envelope: Envelope,

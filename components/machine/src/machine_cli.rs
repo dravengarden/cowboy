@@ -36,6 +36,7 @@ mod command_login;
 use command_login::login_account_store;
 mod command_plugins;
 mod command_provider_auth;
+mod command_session_agents;
 mod command_sessions;
 mod command_telemetry;
 pub mod execution;
@@ -2597,6 +2598,12 @@ fn handle_machine_command(
                 context.events,
             ));
         }
+        command @ (MachineCommand::AdvanceSessionAgent { .. }
+        | MachineCommand::QuerySessionAgent { .. }
+        | MachineCommand::AbortSessionAgentAdvance { .. }
+        | MachineCommand::AttestExistingColocated { .. }) => {
+            command_session_agents::handle(command, context)
+        }
         command @ (MachineCommand::Execution { .. }
         | MachineCommand::CodeBufferNavigation { .. }
         | MachineCommand::CodeBufferSync { .. }
@@ -4702,6 +4709,7 @@ mod tests {
         let ensure = |cwd: String| Frame::CoreCommand {
             command: CoreCommand::EnsureSession {
                 session: StartSession {
+                    agent_no: None,
                     session_id: "session".to_owned(),
                     provider: "codex".to_owned(),
                     provider_version: String::new(),

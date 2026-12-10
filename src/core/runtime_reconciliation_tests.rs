@@ -243,6 +243,7 @@ pub(super) fn restored_busy(id: &str) -> RestoredSession {
 
 pub(super) fn worker_snapshot(session_id: &str, worker_epoch: &str) -> WorkerSnapshot {
     WorkerSnapshot {
+        agent_no: None,
         session_id: session_id.to_owned(),
         worker_epoch: worker_epoch.to_owned(),
         generation: "gen-1".to_owned(),

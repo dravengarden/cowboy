@@ -82,6 +82,9 @@ impl Admissions {
                     && record.fence > 0
                     && !record.boot_id.is_nil()
                     && !record.operation_id.is_empty()
+                    && record
+                        .agent_no
+                        .is_none_or(|number| number > 0 && record.session_id.is_some())
                     && (record.state != AdmissionState::Spawned || record.containment.is_some())
                     && (record.systemd_unit.is_none() || record.containment.is_some())
                     && record

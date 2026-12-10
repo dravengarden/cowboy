@@ -1467,11 +1467,13 @@ mod crashed_drain_tests {
 
     fn crashed_snapshot(session_id: &str, epoch: &str) -> WorkerSnapshot {
         WorkerSnapshot {
+            agent_no: None,
             session_id: session_id.to_owned(),
             worker_epoch: epoch.to_owned(),
             generation: "gen-1".to_owned(),
             executable: Some("/bin/false".to_owned()),
             launch: Some(StartSession {
+                agent_no: None,
                 session_id: session_id.to_owned(),
                 provider: "codex".to_owned(),
                 provider_version: "1.0.0".to_owned(),

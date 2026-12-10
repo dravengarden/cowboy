@@ -184,6 +184,7 @@ impl RemoteRuntime {
         self.queue(
             command_id.clone(),
             CoreCommand::QuiesceAccountSession {
+                agent_no: (key.agent_no() != 1).then_some(key.agent_no()),
                 session_id: session_id.into(),
                 command_id: command_id.clone(),
                 account_id: account_id.clone(),
@@ -216,6 +217,7 @@ fn command_supported_for_readmission(
 ) -> bool {
     !session.provider_account_id.is_default()
         && crate::managed_calls::valid_id(&binding.operation)
+        && session.agent_no.unwrap_or(1) == binding.stopped.request.agent_no.unwrap_or(1)
         && session.session_id == binding.stopped.request.session_id
         && session.provider_account_id == binding.stopped.request.account_id
         && session.provider_account_id == binding.target.account_id
@@ -228,7 +230,8 @@ fn command_supported_for_readmission(
 }
 
 fn current_scope(shared: &Shared, key: &SessionAgentKey, account: &ProviderAccountId) -> bool {
-    key.agent_no() == 1
+    (key.agent_no() == 1
+        || shared.machine_protocol >= crate::machine_protocol::SESSION_AGENTS_PROTOCOL_VERSION)
         && shared
             .hub
             .session_info(key.session_id())
@@ -242,16 +245,19 @@ fn current_scope(shared: &Shared, key: &SessionAgentKey, account: &ProviderAccou
             })
 }
 
-fn command_scope(command: &CoreCommand) -> Option<(&str, &ProviderAccountId)> {
+fn command_scope(command: &CoreCommand) -> Option<(&str, u32, &ProviderAccountId)> {
     match command {
         CoreCommand::QuiesceAccountSession {
             session_id,
+            agent_no,
             account_id,
             ..
-        } => Some((session_id, account_id)),
-        CoreCommand::ReadmitAccountSession { session, .. } => {
-            Some((&session.session_id, &session.provider_account_id))
-        }
+        } => Some((session_id, agent_no.unwrap_or(1), account_id)),
+        CoreCommand::ReadmitAccountSession { session, .. } => Some((
+            &session.session_id,
+            session.agent_no.unwrap_or(1),
+            &session.provider_account_id,
+        )),
         _ => None,
     }
 }
@@ -261,11 +267,15 @@ pub(super) fn pending_scope_error(
     id: &str,
     command: &CoreCommand,
 ) -> Option<&'static str> {
-    let (session, account) = command_scope(command)?;
+    let (session, agent_no, account) = command_scope(command)?;
     // A detached observer does not erase the queued command's agent identity.
     let key = shared.account_stop_keys.lock().get(id).cloned();
-    (!key.is_some_and(|key| key.session_id() == session && current_scope(shared, &key, account)))
-        .then_some("session_agent_changed")
+    (!key.is_some_and(|key| {
+        key.session_id() == session
+            && key.agent_no() == agent_no
+            && current_scope(shared, &key, account)
+    }))
+    .then_some("session_agent_changed")
 }
 
 /// Account transport acknowledgements are handled here, before generic
@@ -283,7 +293,7 @@ pub(super) fn acknowledge(
         // any cleanup authority after its scoped pending command is gone.
         return command_id.starts_with("account-stop-");
     };
-    let Some((session_id, account_id)) = command_scope(command) else {
+    let Some((session_id, _, account_id)) = command_scope(command) else {
         return false;
     };
     let fence = shared.projection_fence.lock();
@@ -715,7 +725,7 @@ async fn stale_agent_stop_ack_never_retires_successor_or_departure() {
     assert!(
         runtime
             .quiesce_account_session("revoke", &SessionAgentKey::new("agent-race", 2), &account)
-            .is_err()
+            .is_ok()
     );
     assert!(
         runtime

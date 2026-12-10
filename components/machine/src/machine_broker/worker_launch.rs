@@ -706,7 +706,10 @@ pub(super) fn snapshot_matches_retained_launch(
     incoming.map_or_else(
         || !super::mcp_launch::requires_launch(previous) && previous.delegation_launch.is_none(),
         |launch| {
-            super::mcp_launch::binding_matches(previous, launch)
+            previous.agent_no.unwrap_or(1) == launch.agent_no.unwrap_or(1)
+                && previous.provider == launch.provider
+                && previous.provider_account_id == launch.provider_account_id
+                && super::mcp_launch::binding_matches(previous, launch)
                 && previous.delegation_launch == launch.delegation_launch
         },
     )

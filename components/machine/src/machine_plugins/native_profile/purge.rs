@@ -288,7 +288,7 @@ impl MachinePluginStore {
         purge: &crate::provider_account::NativeConversationPurgeRequest,
         scoped: &Self,
     ) -> Result<Option<String>> {
-        if let Some(receipt) = self.account_worker_exit(&purge.source_session_id)?
+        if let Some(receipt) = self.account_worker_exit_current(&purge.source_session_id)?
             && !receipt.tree_exited
         {
             return Ok(Some(
@@ -1194,7 +1194,7 @@ mod tests {
         // Once the other worker confirms exit, retry finishes WAL removal (with
         // unconditional directory fsync after proving .db absent) and records Completed.
         store
-            .record_account_worker_exit("sess-other", &account, other_launch)
+            .record_account_worker_exit_current("sess-other", &account, other_launch)
             .unwrap();
         let done = store.purge_native_conversation_fenced(&req).unwrap();
         assert!(matches!(

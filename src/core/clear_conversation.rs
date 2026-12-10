@@ -45,7 +45,8 @@ impl Hub {
             let session = sessions
                 .get_mut(session_id)
                 .ok_or("session no longer exists")?;
-            if session.trash_pending
+            if self.agent_advance_reserved(session_id)
+                || session.trash_pending
                 || session.meta.trashed_at_ms.is_some()
                 || session.clear_pending
                 || session.cold_tail.is_some()

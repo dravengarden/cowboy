@@ -223,7 +223,7 @@ impl Broker {
             &session.provider_account_id,
             crate::machine_protocol::account_admission::HolderKind::Worker,
             &uuid::Uuid::new_v4().to_string(),
-            Some(&session.session_id),
+            Some(&session.agent_key()),
         )
     }
 
@@ -235,7 +235,7 @@ impl Broker {
         self.args.provider_store.admissions.replace_worker(
             &session.provider,
             &session.provider_account_id,
-            &session.session_id,
+            &session.agent_key(),
         )
     }
 
@@ -414,25 +414,26 @@ impl Broker {
     /// acquire a new stop fence while holding the lifecycle guard.
     pub(in crate::machine_broker) async fn lock_worker_stop<'a>(
         &self,
-        session: &str,
+        key: &crate::provider_account::SessionAgentKey,
         account: Option<&crate::provider_account::ProviderAccountId>,
         gate: &'a tokio::sync::Mutex<()>,
     ) -> Result<(
         Option<crate::account_admission::StopTicket>,
         tokio::sync::MutexGuard<'a, ()>,
     )> {
-        let admissions = &self.args.provider_store.admissions;
-        loop {
-            let ticket = match account {
-                Some(account) => self.claim_account_stop(session, account)?,
-                None => admissions.begin_worker_stop(session)?,
-            };
-            let guard = gate.lock().await;
-            if ticket.is_some() || admissions.worker_holder(session)?.is_none() {
-                return Ok((ticket, guard));
-            }
-            drop(guard);
-        }
+        let guard = gate.lock().await;
+        ensure!(
+            self.args
+                .provider_store
+                .current_agent_key(key.session_id())?
+                == *key,
+            "agent_identity_changed"
+        );
+        let ticket = match account {
+            Some(account) => self.claim_account_stop(key, account)?,
+            None => self.args.provider_store.admissions.begin_worker_stop(key)?,
+        };
+        Ok((ticket, guard))
     }
 
     pub(in crate::machine_broker) async fn handle_owner_stop(
@@ -444,9 +445,14 @@ impl Broker {
         // cleanup. Whichever controller command acquires this fence last
         // owns the session lifecycle decision.
         let cleanup_gate = self.session_lifecycle_gate(&session_id);
-        let (ticket, _cleanup_guard) = match self
-            .lock_worker_stop(&session_id, None, &cleanup_gate)
-            .await
+        let key = match self.args.provider_store.current_agent_key(&session_id) {
+            Ok(key) => key,
+            Err(error) => {
+                self.reject_admission_command(&session_id, command_id, &error);
+                return;
+            }
+        };
+        let (ticket, _cleanup_guard) = match self.lock_worker_stop(&key, None, &cleanup_gate).await
         {
             Ok(locked) => locked,
             Err(error) => {
@@ -602,7 +608,7 @@ async fn reap_admitted_worker(reaper: WorkerReaper) {
                 || direct_pid.is_none()
                 || contained_launch.is_some_and(|launch| {
                     provider_store
-                        .record_account_worker_exit(&session_id, &provider_account, launch)
+                        .record_account_worker_exit_current(&session_id, &provider_account, launch)
                         .is_ok()
                 }));
         if recorded && direct_pid.is_some() {
@@ -723,7 +729,8 @@ impl Broker {
             "worker launch still in progress"
         );
         let admissions = &self.args.provider_store.admissions;
-        let Some(holder) = admissions.worker_holder(session)? else {
+        let key = self.args.provider_store.current_agent_key(session)?;
+        let Some(holder) = admissions.worker_holder(&key)? else {
             return Ok(SerializedCutover(None));
         };
         // Do not hold broker mutexes across admission journal I/O.
@@ -752,7 +759,7 @@ impl Broker {
         Ok(SerializedCutover(admissions.replace_worker(
             &holder.busy.provider,
             &holder.busy.account_id,
-            session,
+            &key,
         )?))
     }
 }
@@ -760,11 +767,11 @@ impl Broker {
 impl Broker {
     pub(in crate::machine_broker) fn claim_account_stop(
         &self,
-        session: &str,
+        key: &crate::provider_account::SessionAgentKey,
         account: &crate::provider_account::ProviderAccountId,
     ) -> Result<Option<crate::account_admission::StopTicket>> {
         let admissions = &self.args.provider_store.admissions;
-        if let Some(holder) = admissions.worker_holder(session)? {
+        if let Some(holder) = admissions.worker_holder(key)? {
             ensure!(
                 &holder.busy.account_id == account,
                 "account admission stop scope mismatch"
@@ -777,7 +784,8 @@ impl Broker {
     pub(in crate::machine_broker) fn admit_worker_registration(&self, session: &str) -> Result<()> {
         use crate::machine_protocol::account_admission::AdmissionState;
         let admissions = &self.args.provider_store.admissions;
-        if let Some(holder) = admissions.worker_holder(session)? {
+        let key = self.args.provider_store.current_agent_key(session)?;
+        if let Some(holder) = admissions.worker_holder(&key)? {
             ensure!(
                 holder.state == AdmissionState::Spawned && !holder.replacing,
                 "account worker registration fenced"
@@ -804,7 +812,7 @@ impl Broker {
             lease.check_worker(
                 &session.provider,
                 &session.provider_account_id,
-                &session.session_id,
+                &session.agent_key(),
             )?;
         } else {
             if let Some(holder) =
@@ -951,7 +959,7 @@ mod account_admission_tests {
         let incumbent = broker.claim_worker_spawn(&launch).unwrap().unwrap();
         let admissions = &broker.args.provider_store.admissions;
         let before = admissions
-            .worker_holder(&launch.session_id)
+            .worker_holder(&launch.agent_key())
             .unwrap()
             .unwrap();
         let (tx, mut rx) = mpsc::unbounded_channel();
@@ -971,7 +979,7 @@ mod account_admission_tests {
         assert!(incumbent.check().is_ok());
         assert_eq!(
             admissions
-                .worker_holder(&launch.session_id)
+                .worker_holder(&launch.agent_key())
                 .unwrap()
                 .unwrap(),
             before
@@ -988,7 +996,7 @@ mod account_admission_tests {
         let incumbent = broker.claim_worker_spawn(&launch).unwrap().unwrap();
         let admissions = &broker.args.provider_store.admissions;
         let before = admissions
-            .worker_holder(&launch.session_id)
+            .worker_holder(&launch.agent_key())
             .unwrap()
             .unwrap();
         let (tx, mut rx) = mpsc::unbounded_channel();
@@ -1011,7 +1019,7 @@ mod account_admission_tests {
         assert_eq!(broker.try_admit_rollout_cutover(&launch.session_id), None);
         assert_eq!(
             admissions
-                .worker_holder(&launch.session_id)
+                .worker_holder(&launch.agent_key())
                 .unwrap()
                 .unwrap(),
             before
@@ -1036,7 +1044,7 @@ mod account_admission_tests {
             assert_eq!(broker.try_admit_rollout_cutover(&launch.session_id), None);
             assert_eq!(
                 admissions
-                    .worker_holder(&launch.session_id)
+                    .worker_holder(&launch.agent_key())
                     .unwrap()
                     .unwrap(),
                 before
@@ -1052,7 +1060,7 @@ mod account_admission_tests {
         assert_eq!(broker.try_admit_rollout_cutover(&launch.session_id), None);
         assert_eq!(
             admissions
-                .worker_holder(&launch.session_id)
+                .worker_holder(&launch.agent_key())
                 .unwrap()
                 .unwrap(),
             before
@@ -1067,7 +1075,7 @@ mod account_admission_tests {
         let incumbent = broker.claim_worker_spawn(&launch).unwrap().unwrap();
         let admissions = &broker.args.provider_store.admissions;
         let before = admissions
-            .worker_holder(&launch.session_id)
+            .worker_holder(&launch.agent_key())
             .unwrap()
             .unwrap();
         let (tx, _rx) = mpsc::unbounded_channel();
@@ -1095,7 +1103,7 @@ mod account_admission_tests {
         reset.await;
         assert_eq!(
             admissions
-                .worker_holder(&launch.session_id)
+                .worker_holder(&launch.agent_key())
                 .unwrap()
                 .unwrap(),
             before
@@ -1145,7 +1153,7 @@ mod account_admission_tests {
                     .args
                     .provider_store
                     .admissions
-                    .worker_holder(&launch.session_id)
+                    .worker_holder(&launch.agent_key())
                     .unwrap()
                     .is_none()
             );
@@ -1179,7 +1187,7 @@ mod account_admission_tests {
                 .args
                 .provider_store
                 .admissions
-                .worker_holder(&launch.session_id)
+                .worker_holder(&launch.agent_key())
                 .unwrap()
                 .is_none()
         );
@@ -1221,7 +1229,7 @@ mod account_admission_tests {
                 .args
                 .provider_store
                 .admissions
-                .worker_holder(&launch.session_id)
+                .worker_holder(&launch.agent_key())
                 .unwrap()
                 .is_none()
         );

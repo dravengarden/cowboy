@@ -101,6 +101,43 @@ impl Store {
             .map(|value| serde_json::from_str(&value))
             .transpose()?)
     }
+    pub async fn current_revocation_agent_key(
+        &self,
+        target: &SessionTarget,
+        account: &crate::provider_account::ProviderAccountId,
+    ) -> Result<SessionAgentKey> {
+        let query = "SELECT agent_no,provider_account_id FROM session_agents WHERE session_id=$1 AND state='active'";
+        let row: Option<(i32, String)> = match &self.backend {
+            StorageBackend::Postgres(db) => {
+                sql::query_as(query)
+                    .bind(&target.session_id)
+                    .fetch_optional(&db.pool)
+                    .await?
+            }
+            StorageBackend::Sqlite(db) => {
+                sql::query_as(query)
+                    .bind(&target.session_id)
+                    .fetch_optional(&db.pool)
+                    .await?
+            }
+        };
+        let number = if let Some((number, current_account)) = row {
+            anyhow::ensure!(
+                current_account == account.as_str(),
+                "stop_requires_current_agent"
+            );
+            u32::try_from(number)?
+        } else {
+            anyhow::ensure!(target.agent_nos == [1], "stop_requires_current_agent");
+            1
+        };
+        anyhow::ensure!(
+            number > 0 && target.agent_nos.contains(&number),
+            "stop_scope_mismatch"
+        );
+        Ok(SessionAgentKey::new(&target.session_id, number))
+    }
+
     pub async fn revocation_target_retired(
         &self,
         owner: &str,
@@ -183,6 +220,7 @@ pub(in crate::store::provider_accounts) async fn seed_stop_fixture(
     let mut strong = weak.clone();
     strong.tree_exit = Some(crate::provider_account::WorkerExitObservation {
         request: crate::provider_account::WorkerExitRequest {
+            agent_no: None,
             account_id: weak.account_id.clone(),
             session_id: weak.session_id.clone(),
             stop_command_id: None,
