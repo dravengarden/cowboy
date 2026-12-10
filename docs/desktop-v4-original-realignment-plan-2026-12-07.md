@@ -323,7 +323,7 @@ executor: codex/sol-6-2-max — Multi-surface Work Stage, floating FollowBar, ze
 
 ### Wave 2 — Integration, Browser Visual/Zero-CLS Acceptance & Live Production Deploy (Planner)
 
-1. Verify each Wave 1 branch (`R1`, `R2`, `R3`) on its own diff and test output, then merge sequentially into `/srv/storage/fast0/agent/worktrees/cowboy/new-design-canvas`.
+1. Verify each Wave 1 branch (`R1`, `R2`, `R3`) on its own diff and test output, then merge sequentially into `$FAST0_ROOT/agent/worktrees/cowboy/new-design-canvas`.
 2. Reconcile any cross-surface tests or browser conformance fixtures (`shortcutRegistrationPolicy.test.ts`, `desktopComposerBrowserConformance`, `appSource.test.ts`, `ResilienceSurfaces.test.ts`).
 3. Run the full quality gate:
    - `nix develop -c bash -c 'bun run typecheck'`

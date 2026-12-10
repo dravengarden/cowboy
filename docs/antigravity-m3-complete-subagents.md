@@ -1,7 +1,7 @@
 # Stage 2 (M3): Complete Antigravity Subagents — Cross-Turn Wakeup, Multi-Turn Reuse, Dynamic Definitions & Isolated Target Worktrees
 
-**Status**: Design Revision 4 (finalized pre-implementation spec; closes all Round 1, Round 2, and Round 3 findings from `call-90a712939d6264f82a00fc7f`, `call-a8fc40446f91ac51f495ef27`, and `call-45232be04d514641fb456b63`)  
-**Scope**: Stage 2 (`feat/m3-complete-subagents`) following Stage 1 (`docs/antigravity-d3-background-commands.md`, release `3.174.0`, Machine protocol 57).  
+**Status**: Design Revision 4 (finalized pre-implementation spec; closes all Round 1, Round 2, and Round 3 findings from `call-90a712939d6264f82a00fc7f`, `call-a8fc40446f91ac51f495ef27`, and `call-45232be04d514641fb456b63`)
+**Scope**: Stage 2 (`feat/m3-complete-subagents`) following Stage 1 (`docs/antigravity-d3-background-commands.md`, release `3.174.0`, Machine protocol 57).
 **Out of scope**: Stage 3 (Cowboy-hosted Swarm) and Stage 4 (Target-hosted `run_workflow`).
 
 ---

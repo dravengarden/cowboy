@@ -6,7 +6,7 @@ Status: Approved by owner (2026-12-06). Ready for wave-based delegation via `dis
 - Parity baseline: [`desktop-cockpit-v4-parity.md`](desktop-cockpit-v4-parity.md).
 - Keyboard contract: [`../web/src/desktop/FOCUS.md`](../web/src/desktop/FOCUS.md).
 - Sub-specs: [`design/color-system.md`](design/color-system.md), [`design/artifact-browser.md`](design/artifact-browser.md), [`design/attention-banner.md`](design/attention-banner.md), [`architecture/extensible-engine-and-ui-system.md`](architecture/extensible-engine-and-ui-system.md).
-- Integration branch & worktree: `feat/new-design-canvas` at `/srv/storage/fast0/agent/worktrees/cowboy/new-design-canvas` (merged onto latest `origin/main`).
+- Integration branch & worktree: `feat/new-design-canvas` at `$FAST0_ROOT/agent/worktrees/cowboy/new-design-canvas` (merged onto latest `origin/main`).
 
 ---
 

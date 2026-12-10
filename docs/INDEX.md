@@ -15,6 +15,8 @@ primary phone/desktop product path.
 
 ## Reading order
 
+- [Living Specs](../specs/README.md) — canonical English Vasco requirements and verification evidence
+
 - [`design/color-usage-audit.md`](design/color-usage-audit.md) — Static colour inventory and semantic-role migration candidates
 
 - [`workspace-documents.md`](workspace-documents.md) — Unified Draft/Session navigation, shared directories, content ownership, migration and Undo

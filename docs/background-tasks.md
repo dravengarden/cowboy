@@ -59,7 +59,7 @@ Rows leave the pane when their watches end.
 User decisions (2026-10-31): accept the §9 decisions; add the durable
 `transcript_anchors` table in Phase 1; keep the Calls rollback switch for two
 Web releases or 14 days, whichever is longer (see
-[Rollback switch](#rollback-switch)); include the approval-binding fix in
+[Rollback switch](#retired-rollback-switch)); include the approval-binding fix in
 Phase 1.
 
 ## 1. Review findings and resolutions

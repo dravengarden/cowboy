@@ -18,3 +18,17 @@ managed by Vasco SDD (`vasco spec`).
 New Matrix changes flow through `specs/changes/` and Living Specs under `specs/`.
 Historical guides, runbooks, and pre-pilot documents remain under `docs/` until
 Phase 3 staged migration; do not add new dated plan/design files under `docs/`.
+
+## Living Spec index
+
+<!-- vasco:auto-index:start -->
+
+## specs/domains
+
+- [Document translation](domains/doc-translation.md) — Read before changing block translation, viewport scheduling, deterministic verification or the Controller translation cache.
+
+## specs/ui
+
+- [Spec review](ui/spec-review.md) — Review session-scoped spec inspection, immutable snapshots, annotation identity and approval when changing the document reader.
+
+<!-- vasco:auto-index:end -->

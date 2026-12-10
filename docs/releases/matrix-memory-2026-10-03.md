@@ -53,7 +53,7 @@ immutable and are not accepted rollout pins.
 Matrix 0.1.1 runs from product revision
 `55eaa3f22543489ef13c20c933e5fa6de34c52d2`, zipapp SHA-256
 `f4628e58dbc4dd23d1c727721273b6cc1b12dde1036f76d9fedc36dab0bd88a8`.
-The private `/home/ubuntu/matrix-ovh` repository is separate from the product.
+The private `$OVH_HOME/matrix-ovh` repository is separate from the product.
 The loopback server and background learning/checkpoint worker are enabled user
 services. Each standard Provider has 55 explicit Hawk/Falcon project mappings.
 

@@ -13,7 +13,7 @@ that exception.
 
 Antigravity 0.2.44 retired `account_sandbox_v1` and the
 `cowboy-account-sandbox` daemon. The current user units and IPv4-only address
-family restriction are the [deployed baseline](architecture/04-providers.md#antigravity).
+family restriction are the [deployed baseline](architecture/04-providers.md#colocated-direct-native-antigravity).
 The [historical account design](antigravity-real-accounts-design.md#why-separate-os-identities)
 records why same-user Landlock was insufficient and the earlier OVH
 system-unit spike. Its [R3-3 profile](antigravity-real-accounts-design.md)
