@@ -25,7 +25,11 @@ Phase 3 staged migration; do not add new dated plan/design files under `docs/`.
 
 ## specs/domains
 
+- [Client state synchronization](domains/client-state-sync.md) — Read before changing the product sync dataset, WebSocket sync, replicated client state, the IndexedDB outbox, draft-document CAS or client command idempotency.
 - [Document translation](domains/doc-translation.md) — Read before changing block translation, viewport scheduling, deterministic verification or the Controller translation cache.
+- [Durable store and migration policy](domains/durable-store.md) — Read before adding a migration, changing SQLite/PostgreSQL storage, load-time tolerance or a revision-guarded write in the Controller store.
+- [Zion memory integration](domains/memory-integration.md) — Read before changing Zion memory delivery, relay routing, project/executor binding, fail-open budgets or how Provider adapters disable native memory.
+- [Session deletion lifecycle](domains/session-deletion-lifecycle.md) — Read before changing Session Trash, restore, retention, permanent deletion, or the Machine deletion journal, incarnation and writer admission.
 
 ## specs/ui
 
