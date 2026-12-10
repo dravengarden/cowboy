@@ -19,6 +19,7 @@ const ENTRIES: Readonly<Record<string, [string, number]>> = {
   subscriptions: ["runSubscriptionsBrowserConformance", 155],
   "session-context": ["runSessionContextBrowserConformance", 146],
   "desktop-viewport": ["runDesktopViewportBrowserConformance", 22],
+  "continuity-followups": ["runContinuityFollowupsBrowserConformance", 1],
   "mobile-session-switch": ["runMobileSessionSwitchBrowserConformance", 3],
   "loading-progress": ["runLoadingProgressBrowserConformance", 11],
   "review-context": ["runReviewContextBrowserConformance", 8],
@@ -94,7 +95,8 @@ if (suite === "draft-documents") {
 
 const page = await openFixturePage(
   endpoint,
-  suite === "draft-queue-lifecycle" ? "desktop-composer" : suite,
+  suite === "draft-queue-lifecycle" ? "desktop-composer" :
+    suite === "continuity-followups" ? "desktop-viewport" : suite,
   (token) =>
     `<!doctype html><script>
 localStorage.setItem("cowboy:theme-system-default-v1", "1");

@@ -1,4 +1,5 @@
 import { keyframes } from "@mui/material";
+import { UI_MOTION } from "./ui/tokens/designTokens";
 import { isPairedTouchClick } from "./touchGestures";
 
 // Composer-stack disclosures (Plan, Queue, Drafts, Calls) sit in normal flow
@@ -20,7 +21,7 @@ export function composerStackDisclosureSx(open: boolean) {
   return {
     "& .MuiCollapse-wrapperInner": open
       ? {
-        animation: `${reveal} 160ms ease-out`,
+        animation: `${reveal} ${UI_MOTION.fast}`,
         "@media (prefers-reduced-motion: reduce)": { animation: "none" },
       }
       : {},
