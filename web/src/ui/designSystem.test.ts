@@ -39,6 +39,7 @@ import {
   UI_ICON,
   UI_ICON_STEPS,
   UI_RADIUS,
+  UI_MOTION,
   UI_TYPE,
   UI_TYPOGRAPHY_VARIANTS,
   UI_WEIGHT,
@@ -557,6 +558,8 @@ test("transcript's three loading stages retain announcements, wave shapes and re
       assertStringIncludes(hydrate, 'aria-label="Loading chat history"');
       assertStringIncludes(hydrate, "Restoring fixture agent conversation");
       assertStringIncludes(hydrate, "MuiSkeleton-wave");
+      assertStringIncludes(hydrate, `0ms ${UI_MOTION.asyncSpinnerDelayMs}ms forwards`);
+      assertStringIncludes(hydrate, "0ms 1000ms forwards");
       assertStringIncludes(hydrate, `height:${uiSize(desktop ? 38 : 28)};`);
 
       const fill = render(
