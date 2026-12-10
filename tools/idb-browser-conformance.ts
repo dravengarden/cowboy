@@ -39,6 +39,7 @@ if (
   suite !== "desktop-composer" &&
   suite !== "session-move" &&
   suite !== "session-fold" &&
+  suite !== "sidebar-peek" &&
   suite !== "startup-failed" &&
   suite !== "draft-documents" &&
   suite !== "editor-plugin-sandbox" &&
@@ -131,7 +132,12 @@ const legacyEntry =
                                                                       : suite === "review-recovery"
                                                                         ? "runReviewRecoveryBrowserConformance"
                                                                         : "runProviderManagementBrowserConformance";
-const entry = suite === "delegation" ? "runDelegationBrowserConformance" : legacyEntry;
+const entry =
+  suite === "sidebar-peek"
+    ? "runDesktopSidebarPeekBrowserConformance"
+    : suite === "delegation"
+      ? "runDelegationBrowserConformance"
+      : legacyEntry;
 if (!browser?.startsWith("/nix/store/") || (!browser.endsWith("/bin/firefox") && !chromium)) {
   throw new Error("pass an absolute pinned /nix/store browser /bin/firefox or /bin/chromium path");
 }
@@ -142,7 +148,11 @@ let deadline: ReturnType<typeof setTimeout> | undefined;
 try {
   const bundle = `${temporary}/fixture.js`;
   const built = await new Command("node", {
-    args: ["tools/idb-browser-bundle.mjs", temporary, suite],
+    args: [
+      "tools/idb-browser-bundle.mjs",
+      temporary,
+      suite === "sidebar-peek" ? "session-fold" : suite,
+    ],
     stdout: "null",
     stderr: "inherit",
   }).output();
@@ -303,7 +313,9 @@ await fetch("/report/${token}", { method: "POST", body: JSON.stringify(result) }
             ? 146
             : suite === "sign-in"
               ? 5
-              : suite === "session-move" || suite === "editor-plugin-sandbox"
+              : suite === "session-move" ||
+                  suite === "editor-plugin-sandbox" ||
+                  suite === "sidebar-peek"
                 ? 4
                 : suite === "outgoing-delivery"
                   ? 9

@@ -29,6 +29,8 @@ import {
   DesktopSessionRowActions,
 } from "./sessions/DesktopSidebarRowChrome";
 import { compactDesktopSessionMeta } from "./sessions/desktopSessionMeta";
+import { DesktopSessionPeekCard } from "./sessions/SidebarSessionPeekCard";
+import { SidebarPeekPath } from "./sessions/SidebarPeekPath";
 import {
   desktopSessionFacts,
   desktopSessionMetadataRows,
@@ -337,15 +339,15 @@ export function DesktopSessionRowTitle({
   );
   const badges = desktopSessionFacts(s, facts, handedOff);
   const identity = { session: s, model: configuredModel, account: facts.account };
-  const info = () => (
-    <SessionIdentityTooltip
+  const info = (copyPaths = false) => (
+    <DesktopSessionPeekCard
       session={s}
       model={configuredModel}
-      metadata={identity}
+      account={facts.account}
       badges={badges}
       attention={facts.attention}
-      childCount={foldedChildren?.length}
       childSummary={childSummary}
+      copyPaths={copyPaths}
     />
   );
   return (
@@ -360,7 +362,7 @@ export function DesktopSessionRowTitle({
           title={title}
           titleHint={s.title}
           titleDetail={sessionListProjectLabel(s)}
-          titleWidget={info}
+          titleWidget={() => info()}
           active={active}
           actions={actions}
         />
@@ -371,7 +373,7 @@ export function DesktopSessionRowTitle({
           session={s}
           handedOff={handedOff}
           runCommand={runCommand}
-          tooltipContent={info}
+          tooltipContent={() => info(true)}
         />
       )}
     </Stack>
@@ -381,9 +383,11 @@ export function DesktopSessionRowTitle({
 export function FolderIdentityTooltip({
   row,
   folders,
+  copyPaths = false,
 }: {
   row: FolderRow;
   folders?: SessionFoldersValue | undefined;
+  copyPaths?: boolean;
 }) {
   const f = row.folder;
   const defaults = folders ? resolveFolderDefaults(folders, f.id).values : f.defaults;
@@ -392,7 +396,11 @@ export function FolderIdentityTooltip({
     { label: "Project", value: project || "Unbound" },
     ...(folders ? [{ label: "Location", value: sessionFolderLocation(folders, f.id) }] : []),
     ...(defaults?.review_directory
-      ? [{ label: "Review directory", value: defaults.review_directory, mono: true }]
+      ? [{
+          label: "Review directory",
+          value: <SidebarPeekPath label="Review directory" value={defaults.review_directory} copy={copyPaths} />,
+          mono: true,
+        }]
       : []),
     ...(defaults?.machine ? [{ label: "Machine", value: defaults.machine }] : []),
     { label: "Sessions", value: row.sessionCount, mono: true },

@@ -482,8 +482,8 @@ function pageHelpers() {
 // States
 // ---------------------------------------------------------------------------
 
-const COCKPIT = "app-cowboy-live-app--desktop-live-workspace";
-const APPROVAL = "app-cowboy-live-app--desktop-pending-approval";
+const COCKPIT = "app-matrix-live-app--desktop-live-workspace";
+const APPROVAL = "app-matrix-live-app--desktop-pending-approval";
 type Ctx = { c: CdpSession; notes: string[] };
 interface StateDef {
   id: string;

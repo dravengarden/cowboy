@@ -14,6 +14,7 @@ import type { DesktopSplitterId, useDesktopWorkspace } from "../DesktopWorkspace
 import { vimSinkAwaitsInput } from "../vim/vimSinkInput";
 import {
   handleConversationReaderKeyDown,
+  clearSpatialSurfaceG,
   handleDirectCommandKeyDown,
   handleListRegionKeyDown,
 } from "./desktopSurfaceKeydown";
@@ -150,6 +151,7 @@ export function dispatchDesktopCommandPostIme(args: PostImeDispatchArgs): void {
   }
   if (matchesDesktopWorkspacePrefix(event) && workspace.selectedSplitter === null) {
     vim.clear();
+    clearSpatialSurfaceG();
     event.preventDefault();
     event.stopImmediatePropagation();
     clearPendingJumpChord();
@@ -167,6 +169,7 @@ export function dispatchDesktopCommandPostIme(args: PostImeDispatchArgs): void {
     !isKeyOwnedElsewhere(event, { appLevelKey: "Space", layerChecked: true })
   ) {
     vim.clear();
+    clearSpatialSurfaceG();
     event.preventDefault();
     event.stopImmediatePropagation();
     swallowSpaceKeyUp.current = true;
@@ -211,6 +214,7 @@ export function dispatchDesktopCommandPostIme(args: PostImeDispatchArgs): void {
     itemChord,
     viewChord,
     armPendingJumpChord,
+    commands: commands.current.values(),
   };
   if (handleConversationReaderKeyDown(surfaceCtx)) return;
   if (!textEditorOwnsKey && !scrollNavigation && workspace.mode === "normal" &&

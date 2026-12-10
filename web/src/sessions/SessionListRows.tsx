@@ -245,7 +245,7 @@ export function DesktopFolderActionsWithHint({
       {...props}
       tooltipContent={() => (
         <>
-          <FolderIdentityTooltip row={row} folders={getFolders?.() ?? folders} />
+          <FolderIdentityTooltip row={row} folders={getFolders?.() ?? folders} copyPaths />
           <Box sx={{ borderTop: `1px solid ${tokenVar("border.subtle")}` }}>
             <FolderActionsTooltip canCreate={canCreate} />
           </Box>

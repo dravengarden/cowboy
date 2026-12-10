@@ -23,7 +23,7 @@ import {
 } from "./desktopKeyOwnership";
 import { useDesktopCommandRegistry } from "./useDesktopCommandRegistry";
 import { useLeaderSpotlightState } from "./useLeaderSpotlightState";
-import { handleDirectCommandKeyDown } from "./desktopSurfaceKeydown";
+import { clearSpatialSurfaceG, handleDirectCommandKeyDown } from "./desktopSurfaceKeydown";
 import {
   desktopShouldBlockStaleVimSink,
   desktopVimSinkShouldHandleKeys,
@@ -162,7 +162,10 @@ function bindCommandKeyEvents(
 ) {
   globalThis.addEventListener("keydown", onKeyDown, true);
   globalThis.addEventListener("keyup", onKeyUp, true);
-  const resetVim = installVimSequenceReset(clearVim);
+  const resetVim = installVimSequenceReset(() => {
+    clearVim();
+    clearSpatialSurfaceG();
+  });
   return () => {
     globalThis.removeEventListener("keydown", onKeyDown, true);
     globalThis.removeEventListener("keyup", onKeyUp, true);
@@ -187,9 +190,15 @@ function useDesktopCommandKeydownBridge(args: DesktopCommandKeydownBridgeArgs): 
   useEffect(() => {
     const vim = createScopedVimDispatcher();
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.ctrlKey || event.metaKey || event.altKey) vim.clear();
+      if (event.ctrlKey || event.metaKey || event.altKey) {
+        vim.clear();
+        clearSpatialSurfaceG();
+      }
       if (remoteViewerOwnsKey(event) || event.defaultPrevented) {
         vim.clear();
+        // gs preflight clears the list prefix itself; other exclusive
+        // owners must not leave a list-local gh armed behind them.
+        clearSpatialSurfaceG();
         return;
       }
       const workspace = workspaceRef.current;
@@ -204,6 +213,7 @@ function useDesktopCommandKeydownBridge(args: DesktopCommandKeydownBridgeArgs): 
       // It never overrides the classifier once the input method owns a key.
       if (desktopImeOwnsKey(event)) {
         vim.clear();
+        clearSpatialSurfaceG();
         if (
           desktopShouldBlockStaleVimSink({
             targetIsVimSink: normalCommandSink,

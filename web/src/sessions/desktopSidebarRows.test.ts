@@ -237,12 +237,13 @@ test("Both fold surfaces retain the live relation counts, spinner and expanded c
         assert(!markup.includes('data-ui-micro-badge="info"'));
       }
       assertEquals(markup.includes("data-child-fold-chevron"), desktop);
-      assertEquals(markup.includes('aria-keyshortcuts="Z"'), desktop);
+      assertEquals(markup.includes('aria-keyshortcuts="H L Enter Space"'), desktop);
+      assertEquals(markup.includes('aria-label="za"'), desktop);
     }
   }
 });
 
-test("Idle Desktop fold advertises Z without crowding active and attention summaries", () => {
+test("Desktop fold puts the za slot on its chevron, including when idle", () => {
   for (const desktop of [true, false]) {
     const markup = renderToStaticMarkup(
       createElement(SessionChildFoldBadge, {
@@ -253,7 +254,8 @@ test("Idle Desktop fold advertises Z without crowding active and attention summa
         onToggle: () => {},
       }),
     );
-    assertEquals(markup.includes('aria-label="Z"'), desktop);
+    assertEquals(markup.includes('aria-label="za"'), desktop);
+    assertEquals(markup.includes("data-child-fold-slot"), desktop);
   }
 });
 
@@ -287,7 +289,7 @@ test("Exterior row actions advertise live command bindings without reserving tit
       tooltipContent: "Full identity",
     }),
   );
-  assertStringIncludes(idle, 'data-ui-context-dock-keys="R M , F X S"');
+  assertStringIncludes(idle, 'data-ui-context-dock-keys="R M , F X S gh"');
   const handedOffIdle = renderToStaticMarkup(
     createElement(DesktopSessionRowActions, {
       session: quietSidebarSession,
@@ -296,7 +298,7 @@ test("Exterior row actions advertise live command bindings without reserving tit
       tooltipContent: "Full identity",
     }),
   );
-  assertStringIncludes(handedOffIdle, 'data-ui-context-dock-keys="R M , X S"');
+  assertStringIncludes(handedOffIdle, 'data-ui-context-dock-keys="R M , X S gh"');
   assert(!idle.includes("<button"));
   const title = renderToStaticMarkup(
     createElement(DesktopSidebarRowText, {

@@ -185,8 +185,18 @@ export const NAVIGATION: ShortcutRow[] = [
   },
   { keys: ["zz", "zt", "zb"], title: "Scroll the cursor row to the centre / top / bottom" },
   {
-    keys: ["za", "zM", "zR"],
-    title: "Sessions: fold button, close every folder, open every folder",
+    keys: ["gh", "Esc"],
+    title: "Sessions: toggle details peek / close peek",
+    description: "The details card follows the cursor across rows while Peek is on; remembered on this device",
+  },
+  {
+    keys: ["l", "zo", "h", "zc", "za"],
+    title: "Sessions: expand / collapse / toggle linked children of the cursor row",
+    description: "Enter opens the session. On other rows za invokes the sidebar fold button",
+  },
+  {
+    keys: ["zM", "zR"],
+    title: "Sessions: close every folder, open every folder",
   },
   { keys: ["A"], title: "Sessions: new session in the cursor row's directory" },
   {
