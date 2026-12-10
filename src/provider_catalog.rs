@@ -213,6 +213,41 @@ mod service_catalog {
             combined
         }
 
+        #[cfg(any(test, feature = "test-support"))]
+        pub fn install_fixture_package(&self, package: ProviderPackage) -> (String, String) {
+            let provider = package.manifest.id.clone();
+            let version = package.manifest.version.clone();
+            let digest = ProviderPackage::artifact_digest(&package.canonical_bytes().unwrap());
+            let entry = CatalogEntry {
+                provider_id: provider.clone(),
+                provider_version: version.clone(),
+                package_digest: digest.clone(),
+                artifact_digest: Some(digest.clone()),
+                authentication_scope: package.manifest.authentication.portable_schema.clone(),
+                release_state: AgentPluginReleaseState::Ready,
+                release_detail: None,
+                publisher: package.manifest.publisher.clone(),
+                contract_fingerprint: package.contract_fingerprint.clone(),
+                supported_platforms: package
+                    .manifest
+                    .runtime
+                    .platforms
+                    .iter()
+                    .map(|payload| PlatformTarget {
+                        os: payload.os.clone(),
+                        architecture: payload.architecture.clone(),
+                    })
+                    .collect(),
+                manifest: default_account_ui(&package),
+                compatibility_requirements: None,
+            };
+            self.external.write().insert(
+                (provider, version.clone(), digest.clone()),
+                CatalogArtifact { entry, package },
+            );
+            (version, digest)
+        }
+
         pub fn package(
             &self,
             provider_id: &str,

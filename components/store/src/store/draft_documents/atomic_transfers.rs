@@ -102,7 +102,7 @@ macro_rules! update_session_pending_tx {
         let mut drafts_json = serde_json::to_value($drafts).context("serialize drafts")?;
         strip_nul(&mut queue_json);
         strip_nul(&mut drafts_json);
-        let changed = sql::query("UPDATE sessions SET queue = $1, drafts = $2, updated_at = now() WHERE id = $3 AND trashed_at_ms IS NULL AND deleted_at_ms IS NULL")
+        let changed = sql::query("UPDATE sessions SET queue = $1, drafts = $2, updated_at = now() WHERE id = $3 AND trashed_at_ms IS NULL AND deleted_at IS NULL")
             .bind(&queue_json)
             .bind(&drafts_json)
             .bind($session_id)

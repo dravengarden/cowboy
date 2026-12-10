@@ -1451,6 +1451,135 @@ mod provider_residency_tests {
     use super::*;
 
     #[tokio::test]
+    async fn provider_recovery_passes_settle_ready_failure_once_per_generation() {
+        let health = Arc::new(crate::core::PersistenceHealth::default());
+        let (sink, rx) = crate::core::StoreSink::channel(128, health.clone());
+        let fixture = crate::server::peer_notices::tests::document_fixture_with_hub(
+            Hub::with_store(Some(sink)),
+        )
+        .await;
+        let state = &fixture.state;
+        let mut source: cowboy_provider_sdk::StandardProviderSource =
+            serde_json::from_str(include_str!("../../../../plugins/grok/provider.json")).unwrap();
+        source.id = "portable-fixture".into();
+        source
+            .authentication
+            .methods
+            .retain(|method| method.native_identity.is_none());
+        let package = cowboy_provider_sdk::build_package(source.compile().unwrap()).unwrap();
+        let (version, digest) = state
+            .provider_catalog
+            .install_fixture_package(package.clone());
+        let bundle = crate::machine_protocol::PortableCredentialBundle {
+            portable_schema: package.manifest.authentication.portable_schema.clone(),
+            method_id: "xai-account".into(),
+            values: BTreeMap::from([("auth_json".into(), "e30=".into())]),
+        };
+        let ready = state
+            .provider_auth
+            .commit(&package, &bundle, None, None)
+            .unwrap();
+        let id = "provider-recovery-settled";
+        state.hub.create_session(crate::core::SessionRegistration {
+            id: id.into(),
+            provider: package.manifest.id.clone(),
+            provider_account_id: Default::default(),
+            provider_version: version,
+            provider_generation_digest: digest,
+            provider_auth_generation: Some(0),
+            provider_behavior: Some(crate::provider_behavior::legacy_behavior(
+                &package.manifest.id,
+            )),
+            machine_id: "hawk".into(),
+            workspace_id: None,
+            workspace_name: None,
+            workspace_source_path: None,
+            execution_binding: None,
+            cwd: fixture._root.path().display().to_string(),
+            title: "fixture".into(),
+            origin: crate::core::SessionOrigin::Api,
+            system: false,
+            owner_user_id: None,
+            owner_username: None,
+        });
+        let store = state.store.as_ref().unwrap();
+        store
+            .insert_session(&state.hub.session_info(id).unwrap().meta)
+            .await
+            .unwrap();
+        let (shutdown_tx, shutdown) = tokio::sync::watch::channel(false);
+        let writer = tokio::spawn(run_store_writer_with_acks(
+            store.clone(),
+            rx,
+            health,
+            shutdown,
+            Some(state.hub.store_ack_sink()),
+        ));
+        let runtime = crate::remote_runtime::RemoteRuntime::for_test(state.hub.clone(), vec![]);
+        runtime.connect_for_test();
+        state.runtime_router.install("hawk".into(), runtime.clone());
+        state.hub.set_status(
+            id,
+            Status::Crashed,
+            Some(crate::provider::provider_auth_required_detail(
+                &package.manifest.id,
+                true,
+            )),
+        );
+        let replicas = BTreeMap::from([(
+            package.manifest.id.clone(),
+            ProviderDistributionOutcome {
+                synchronized_generations: BTreeMap::from([("hawk".into(), ready.auth_generation)]),
+                ..Default::default()
+            },
+        )]);
+        let statuses = [ready];
+        assert_eq!(
+            recover_failed_provider_sessions(state, &statuses, &replicas).await,
+            vec![id.to_owned()]
+        );
+        assert_eq!(state.hub.status(id), Some(Status::Starting));
+        // This is the same lifecycle transition emitted by a replacement
+        // worker's Ready frame. The native-home generation remains pinned.
+        state.hub.set_status(id, Status::Running, None);
+        let revision = state.hub.status_revision(id);
+        let commands = runtime.pending_for_test().len();
+        assert_eq!(
+            state
+                .hub
+                .session_info(id)
+                .unwrap()
+                .meta
+                .provider_auth_generation,
+            Some(0)
+        );
+        for _ in 0..3 {
+            assert!(
+                recover_failed_provider_sessions(state, &statuses, &replicas)
+                    .await
+                    .is_empty()
+            );
+            assert_eq!(state.hub.status_revision(id), revision);
+            assert_eq!(runtime.pending_for_test().len(), commands);
+        }
+        let receipt_key = format!(
+            "{}{id}",
+            crate::core::settings_keys::SESSION_PROVIDER_AUTH_RECOVERY_PREFIX
+        );
+        assert!(state.hub.setting(&receipt_key).is_some());
+        assert!(matches!(
+            state.hub.store_barrier().unwrap().await,
+            Ok(Ok(true))
+        ));
+        assert_eq!(
+            store.get_setting(&receipt_key).await.unwrap(),
+            state.hub.setting(&receipt_key)
+        );
+        shutdown_tx.send(true).unwrap();
+        writer.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn restored_provider_auth_failure_retries_unavailable_cold_tail() {
         let root = tempfile::tempdir().unwrap();
         let store = crate::store::Store::connect("sqlite::memory:", root.path().join("artifacts"))

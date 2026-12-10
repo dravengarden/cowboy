@@ -141,6 +141,7 @@ impl Session {
     /// No echo from the discarded context can match the next context.
     pub(super) fn clear_transcript_tail(&mut self) {
         self.cold_tail = None;
+        self.provider_auth_recovery_attempt = None;
         if self.restored_context_has_user_message.is_some() {
             self.restored_context_has_user_message = Some(false);
         }

@@ -26,18 +26,26 @@ impl Fixture {
         hub: Hub,
         service: &str,
     ) -> Self {
+        Self::with_hub_url(agent_api, hub, service, None, None).await
+    }
+
+    pub async fn with_hub_url(
+        agent_api: Arc<dyn agent_api_bridge::AgentApiBridge>,
+        hub: Hub,
+        service: &str,
+        url: Option<&str>,
+        shutdown: Option<watch::Receiver<bool>>,
+    ) -> Self {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let root = tempfile::tempdir().unwrap();
         let path = root.path();
-        let store = Store::connect(
-            &format!(
-                "sqlite://{}?mode=rwc",
-                path.join("capabilities.sqlite").display()
-            ),
-            path.join("artifacts"),
-        )
-        .await
-        .unwrap();
+        let sqlite = format!(
+            "sqlite://{}?mode=rwc",
+            path.join("capabilities.sqlite").display()
+        );
+        let store = Store::connect(url.unwrap_or(&sqlite), path.join("artifacts"))
+            .await
+            .unwrap();
         store.migrate().await.unwrap();
         store
             .insert_user(&crate::store::ProductUser {
@@ -98,7 +106,7 @@ impl Fixture {
             supervisor,
             store: Some(store),
             persistence_health: None,
-            shutdown: watch::channel(false).1,
+            shutdown: shutdown.unwrap_or_else(|| watch::channel(false).1),
             runtime_health: Arc::default(),
             runtime_router,
             machine_control,

@@ -115,7 +115,7 @@ impl Store {
     ) -> Result<bool> {
         let sql = "SELECT COUNT(*) FROM session_widget_interactions i \
              JOIN session_widgets w ON w.session_id = i.session_id AND w.widget_id = i.widget_id \
-             WHERE i.session_id = $1 AND i.cmid = $2 AND i.retired = FALSE AND w.cleared = FALSE \
+             WHERE i.session_id = $1 AND i.cmid = $2 AND i.retired = FALSE AND i.delivery_settled = FALSE AND w.cleared = FALSE \
              AND COALESCE((SELECT c.generation FROM session_widget_clears c WHERE c.session_id = $1), 0) = $3 \
              AND (i.generation IS NULL OR i.generation = $3)";
         macro_rules! read {
@@ -200,7 +200,7 @@ impl Store {
     ) -> Result<Vec<(super::order::WidgetAdmission, String, String)>> {
         let select = "SELECT i.session_id, i.cmid, i.message, i.generation FROM session_widget_interactions i \
              JOIN session_widgets w ON w.session_id = i.session_id AND w.widget_id = i.widget_id \
-             WHERE i.retired = FALSE AND w.cleared = FALSE AND i.created_at_ms >= $1 ";
+             WHERE i.retired = FALSE AND i.delivery_settled = FALSE AND w.cleared = FALSE AND i.created_at_ms >= $1 ";
         let rows: Vec<(String, String, String, Option<i64>)> = match &self.backend {
             StorageBackend::Postgres(db) => sql::query_as(&format!(
                 "{select} AND NOT EXISTS (SELECT 1 FROM events e WHERE e.session_id = i.session_id \

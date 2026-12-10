@@ -720,13 +720,25 @@ mod id_tests {
 
     #[tokio::test]
     async fn archive_restore_handler_serializes_both_trash_reservation_orders() {
+        archive_restore_handler_contract(None).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "run nix develop -c just test-postgres (isolated fixture)"]
+    async fn postgres_archive_restore_handler_serializes_both_trash_reservation_orders() {
+        let url = std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap();
+        archive_restore_handler_contract(Some(&url)).await;
+    }
+
+    async fn archive_restore_handler_contract(url: Option<&str>) {
         let (sink, mut writes) = crate::core::StoreSink::channel(
             64,
             Arc::new(crate::core::PersistenceHealth::default()),
         );
         let hub = crate::core::Hub::with_store(Some(sink));
         let fixture =
-            crate::server::peer_notices::tests::document_fixture_with_hub(hub.clone()).await;
+            crate::server::peer_notices::tests::document_fixture_with_hub_url(hub.clone(), url)
+                .await;
         let state = fixture.state.clone();
         let store = state.store.as_ref().unwrap().clone();
         let session = "draft-trash-race";
@@ -804,6 +816,42 @@ mod id_tests {
                 .deleted
         );
         drop(trash);
+        // A durable Trash can win even if the Hub has not observed it yet.
+        // Exercise the actual database predicate and transaction rollback.
+        store
+            .set_sessions_trashed(&[session.into()], Some(3))
+            .await
+            .unwrap();
+        let mut refused = Box::pin(run_restore_to_session(
+            state.clone(),
+            store.clone(),
+            owner.clone(),
+            draft_id.clone(),
+            request(),
+        ));
+        let ack = loop {
+            tokio::select! {
+                result = &mut refused => panic!("restore bypassed barrier: {result:?}"),
+                write = writes.recv() => {
+                    if let Some(crate::core::StoreWrite::Barrier {ack_id:Some(ack)}) = write {break ack;}
+                }
+            }
+        };
+        hub.store_ack_sink().complete(ack, Ok(true));
+        assert!(refused.await.is_err());
+        assert!(
+            store
+                .draft_document(&owner, &draft_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .deleted
+        );
+        store
+            .set_sessions_trashed(&[session.into()], None)
+            .await
+            .unwrap();
+
         let mut restore = Box::pin(run_restore_to_session(
             state.clone(),
             store.clone(),

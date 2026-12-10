@@ -183,6 +183,7 @@ async fn recover_pending_decisions(
             continue;
         }
         let write = store.order_widget_write(&admission).await;
+        let _pending = hub.pending_commit_lock(&session_id).await;
         if admissible_hub(hub, &session_id).is_err() {
             settled = false;
             continue;
@@ -334,6 +335,7 @@ async fn send(
     decision: &interactions::Decision,
 ) -> Response {
     let session_id = write.session_id();
+    let _pending = state.hub.pending_commit_lock(session_id).await;
     if !matches!(state.hub.ensure_resident(session_id).await, Ok(true)) {
         return unavailable();
     }
@@ -429,6 +431,170 @@ async fn send(
 mod tests {
     use super::*;
     use crate::prompt_origin::RequestCaller;
+
+    struct RecoveryTickBridge(tokio::sync::mpsc::UnboundedSender<()>);
+    impl crate::server::agent_api_bridge::AgentApiBridge for RecoveryTickBridge {
+        fn status(
+            &self,
+            _: &Arc<AppState>,
+            _: &crate::core::SessionMeta,
+            _: &crate::managed_calls::protocol::Grant,
+        ) -> Value {
+            unreachable!()
+        }
+        fn invoke<'a>(
+            &'a self,
+            _: &'a Arc<AppState>,
+            _: &'a crate::core::SessionMeta,
+            _: &'a crate::managed_calls::service::Ledger,
+            _: &'a str,
+            _: Value,
+            _: Option<&'a str>,
+            _: crate::server::agent_api_bridge::Invocation,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send + 'a>> {
+            unreachable!()
+        }
+        fn read<'a>(
+            &'a self,
+            _: &'a Arc<AppState>,
+            _: &'a crate::machine_control::ConnectionToken,
+            _: &'a crate::managed_calls::protocol::Grant,
+            _: &'a crate::core::SessionMeta,
+            _: &'a crate::managed_calls::service::Ledger,
+            _: crate::server::agent_api_bridge::AgentApiProgram,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send + 'a>> {
+            unreachable!()
+        }
+        fn recover_decisions<'a>(
+            &'a self,
+            state: &'a Arc<AppState>,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
+            Box::pin(async move {
+                let result = super::recover_decisions(state).await;
+                let _ = self.0.send(());
+                result
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn confirmed_paused_widget_prompt_withdrawal_survives_reconciler_ticks() {
+        use crate::core::{Hub, PersistenceHealth, StoreSink};
+        let (tick_tx, mut ticks) = tokio::sync::mpsc::unbounded_channel();
+        let (shutdown_tx, shutdown) = tokio::sync::watch::channel(false);
+        let health = Arc::new(PersistenceHealth::default());
+        let (sink, rx) = StoreSink::channel(128, health.clone());
+        let hub = Hub::with_store(Some(sink));
+        let fixture = crate::server::capability_exposure::test_support::Fixture::with_hub_url(
+            Arc::new(RecoveryTickBridge(tick_tx)),
+            hub.clone(),
+            "widget-recovery-ticks",
+            None,
+            Some(shutdown.clone()),
+        )
+        .await;
+        let state = &fixture.state;
+        let store = state.store.as_ref().unwrap();
+        let id = "widget-withdrawn";
+        let owner = fixture.add(id, "codex", false).await.owner_user_id.unwrap();
+        hub.set_status(id, crate::core::Status::Exited, None);
+        hub.set_paused(id, true);
+        let writer = tokio::spawn(crate::server::background_jobs::run_store_writer_with_acks(
+            store.clone(),
+            rx,
+            health,
+            shutdown.clone(),
+            Some(hub.store_ack_sink()),
+        ));
+        let principal = crate::product_auth::ProductPrincipal {
+            user_id: owner,
+            username: "owner".into(),
+            role: crate::admin::AdminRole::Owner,
+        };
+        let auth = crate::server::AuthenticatedProductRequest {
+            principal: principal.clone(),
+            caller: RequestCaller::Person,
+            cookie_session: None,
+            device_identity: None,
+            permissions: None,
+        };
+        let admission = store.admit_widget_write(id).await.unwrap();
+        let write = store.order_widget_write(&admission).await;
+        let document = json!({"schema":"cowboy.widget/1","title":"T","root":{"type":"button","id":"approve","label":"Approve","action":{"kind":"prompt"}}});
+        use crate::store::session_widgets::{PublishOutcome, WriteExtras};
+        assert!(matches!(
+            store
+                .publish_session_widget(&write, "w", &document, 1, WriteExtras::default())
+                .await
+                .unwrap(),
+            PublishOutcome::Committed(_)
+        ));
+        drop(write);
+        let widget = store.session_widget(id, "w").await.unwrap().unwrap();
+        let decision = interactions::decide(
+            &widget.document,
+            &widget.handle,
+            widget.revision,
+            "approve",
+            &[],
+        )
+        .unwrap();
+        let cmid = interactions::decision_cmid(id, "w", widget.revision, &decision);
+        let response = api_widget_interaction(
+            State(state.clone()),
+            Extension(auth),
+            Path((id.into(), "w".into())),
+            Json(InteractionRequest {
+                revision: widget.revision,
+                node_id: "approve".into(),
+                values: vec![],
+                message_sha256: Some(digest(&decision.message)),
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let queued = hub.queue_and_drafts(id, |_| true).unwrap().0;
+        assert_eq!(queued.len(), 1);
+        let cmd = serde_json::to_string(&crate::core::Inbound::RemoveQueued {
+            session_id: id.into(),
+            id: queued[0].id.clone(),
+            cmid: None,
+        })
+        .unwrap();
+        assert!(
+            crate::server::client_ws::handle_command(
+                state,
+                &principal,
+                &RequestCaller::Person,
+                &cmd,
+                &mut std::collections::HashMap::new(),
+                None
+            )
+            .await
+        );
+        assert!(hub.queue_and_drafts(id, |_| true).unwrap().0.is_empty());
+        assert!(store.widget_interaction(id, &cmid).await.unwrap().is_some());
+        assert!(
+            store
+                .undelivered_widget_decisions(0)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let reconciler = tokio::spawn(crate::server::execution::reconciler::run(state.clone()));
+        // Advance the real reconciler interval, and wait for each completed
+        // recovery pass rather than relying on scheduling or sleep timing.
+        tokio::time::pause();
+        for _ in 0..3 {
+            tokio::time::advance(std::time::Duration::from_secs(31)).await;
+            ticks.recv().await.expect("reconciler tick");
+            assert!(hub.queue_and_drafts(id, |_| true).unwrap().0.is_empty());
+        }
+        tokio::time::resume();
+        shutdown_tx.send(true).unwrap();
+        reconciler.await.unwrap();
+        writer.await.unwrap();
+    }
 
     #[tokio::test]
     async fn widget_recovery_retries_failed_cold_admission() {

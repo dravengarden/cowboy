@@ -52,6 +52,7 @@ mod hub_subagents;
 mod hub_wrap_up;
 pub use hub_config::ConfigOptionFilter;
 use hub_config::ConfigPreviews;
+use hub_provider_pins::unresolved_crash_detail_for_session;
 pub use hub_wrap_up::{
     DraftWrapUpOutcome, FrontSubmitOutcome, QueuedWrapUpOutcome, WrapUpFollowUp,
 };
@@ -602,6 +603,7 @@ struct Session {
     log: Vec<Envelope>,
     /// Present until a restored cold tail has been installed under the Hub lock.
     cold_tail: Option<session_residency::ColdTail>,
+    provider_auth_recovery_attempt: Option<(u64, u64)>,
     restored_context_has_user_message: Option<bool>,
     /// Soft heap estimate for `log`, maintained alongside canonical upserts so
     /// large tool payloads are bounded without serializing every text chunk.
@@ -730,24 +732,6 @@ fn latest_crash_detail_for_session(session: &Session) -> Option<&str> {
             .then_some(detail);
         }
         seen_detail_less_crash = true;
-    }
-    None
-}
-
-/// Return the newest crash detail that has not been followed by a clean turn
-/// completion. A live worker can project `Running` again after a recoverable
-/// Provider failure, so current status alone is not enough to decide whether
-/// refreshed credentials still need to be applied to that session.
-fn unresolved_crash_detail_for_session(session: &Session) -> Option<&str> {
-    for envelope in session.log.iter().rev() {
-        match &envelope.event {
-            Event::TurnEnd { .. } => return None,
-            Event::Lifecycle {
-                status: Status::Crashed,
-                detail: Some(detail),
-            } => return Some(detail),
-            _ => {}
-        }
     }
     None
 }
@@ -2381,6 +2365,7 @@ impl Hub {
                         native_fork_staging: self.native_fork_staging(&id),
                         log,
                         cold_tail: cold.map(session_residency::ColdTail::new),
+                        provider_auth_recovery_attempt: None,
                         restored_context_has_user_message: cold
                             .map(|projection| projection.context_has_user_message),
                         log_bytes,
@@ -3062,6 +3047,7 @@ impl Hub {
                     native_fork_staging: self.native_fork_staging(&id),
                     log: Vec::new(),
                     cold_tail: None,
+                    provider_auth_recovery_attempt: None,
                     restored_context_has_user_message: None,
                     log_bytes: 0,
                     event_count: 0,
@@ -3755,6 +3741,7 @@ impl Hub {
             let auto_revive_exit =
                 self.update_exit_revive_flags(session_id, s, was, status, detail.as_deref());
             s.meta.recoverable_live_worker = false;
+            self.observe_provider_auth_recovery_transition(s, was, status);
             s.meta.status = status;
             s.startup_history_only &= !startup_failure::turn_status(status);
             (settled_update, auto_revive_exit)

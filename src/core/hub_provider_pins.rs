@@ -50,6 +50,25 @@ fn update_failure_key(machine_id: &str, provider: &str, digest: &str) -> String 
     )
 }
 
+/// Most recent unresolved detailed crash. Sequence identity survives
+/// status-only Running snapshots; Clear never reuses sequence numbers.
+fn unresolved_crash_for_session(session: &super::Session) -> Option<(u64, &str)> {
+    for envelope in session.log.iter().rev() {
+        match &envelope.event {
+            Event::TurnEnd { .. } => return None,
+            Event::Lifecycle {
+                status: Status::Crashed,
+                detail: Some(detail),
+            } => return Some((envelope.seq, detail)),
+            _ => {}
+        }
+    }
+    None
+}
+pub(super) fn unresolved_crash_detail_for_session(session: &super::Session) -> Option<&str> {
+    unresolved_crash_for_session(session).map(|(_, detail)| detail)
+}
+
 impl Hub {
     /// Remember an unattended update that left a session crashed. The release
     /// hold is durable: a Controller restart must not let one bad release crash
@@ -156,6 +175,19 @@ impl Hub {
             let session = sessions
                 .get_mut(session_id)
                 .ok_or_else(|| format!("unknown session {session_id:?}"))?;
+            let Some((failure_seq, _)) = unresolved_crash_for_session(session) else {
+                return Ok(false);
+            };
+            let key = format!(
+                "{}{session_id}",
+                settings_keys::SESSION_PROVIDER_AUTH_RECOVERY_PREFIX
+            );
+            let settled = self
+                .setting(&key)
+                .and_then(|value| serde_json::from_value::<(u64, u64)>(value).ok());
+            if settled == Some((failure_seq, next_generation)) {
+                return Ok(false);
+            }
             if session.trash_pending
                 || session.meta.trashed_at_ms.is_some()
                 || session.cold_tail.is_some()
@@ -167,6 +199,7 @@ impl Hub {
             {
                 false
             } else {
+                session.provider_auth_recovery_attempt = Some((failure_seq, next_generation));
                 session.meta.status = Status::Starting;
                 session.lifecycle_epoch = session.lifecycle_epoch.wrapping_add(1);
                 true
@@ -190,6 +223,39 @@ impl Hub {
         );
         self.broadcast_session(session_id);
         Ok(true)
+    }
+
+    /// A successful replacement's Ready transition settles the exact
+    /// failure/generation, without changing the native-home generation pin.
+    /// Install the receipt under the session lock before exposing Running.
+    pub(super) fn observe_provider_auth_recovery_transition(
+        &self,
+        session: &mut super::Session,
+        was: Status,
+        status: Status,
+    ) {
+        if status == Status::Starting {
+            return;
+        }
+        let Some(attempt) = session.provider_auth_recovery_attempt.take() else {
+            return;
+        };
+        if was != Status::Starting || !matches!(status, Status::Running | Status::Busy) {
+            return;
+        }
+        let key = format!(
+            "{}{}",
+            settings_keys::SESSION_PROVIDER_AUTH_RECOVERY_PREFIX,
+            session.meta.id
+        );
+        let value = serde_json::json!(attempt);
+        self.inner
+            .settings
+            .lock()
+            .insert(key.clone(), value.clone());
+        if let Some(tx) = self.inner.store_tx.as_ref() {
+            let _ = tx.send(StoreWrite::PutSetting { key, value });
+        }
     }
 
     /// Move a dormant (exited, workerless) session's binding to another
