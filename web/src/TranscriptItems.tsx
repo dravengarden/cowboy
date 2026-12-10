@@ -1,5 +1,5 @@
 import { cssTint, tokenVar, shadeVar } from "./ui/themes/variables";
-import { UI_FONT_FAMILY, UI_RADIUS, UI_TYPE, UI_WEIGHT, UI_ICON, UI_BORDER, uiSize } from "./ui/tokens/designTokens";
+import { UI_MOTION, UI_FONT_FAMILY, UI_RADIUS, UI_TYPE, UI_WEIGHT, UI_ICON, UI_BORDER, uiSize } from "./ui/tokens/designTokens";
 import { MessageWithActions } from "./MessageActions";
 import { ContextDock } from "./ui/primitives/ContextDock";
 import { EntityTooltipWidget } from "./ui/tooltip/TooltipWidgets";
@@ -155,13 +155,13 @@ const TOOL_MOBILE_GRID = {
   "& [data-tool-result]": { maxWidth: uiSize(110) },
 } as const;
 const TOOL_ARGS_SX = { gridArea: "args", minWidth: 0, color: "text.secondary", fontFamily: UI_FONT_FAMILY.mono, fontSize: UI_TYPE.xs } as const;
-const TOOL_CHEVRON_SX = { transform: "rotate(-90deg)", fontSize: "1.125em", color: "text.secondary", opacity: 0.55, flexShrink: 0, mr: -0.25, transition: "color 280ms ease-out" } as const;
+const TOOL_CHEVRON_SX = { transform: "rotate(-90deg)", fontSize: "1.125em", color: "text.secondary", opacity: 0.55, flexShrink: 0, mr: -0.25, transition: `color ${UI_MOTION.instant}`, "@media (prefers-reduced-motion: reduce)": { transition: "none" } } as const;
 const TOOL_CHEVRON_ACTIVE_SX = { ...TOOL_CHEVRON_SX, color: "primary.main", opacity: 0.8 } as const;
 const toolCardIconSxCache = new Map<string, (theme: Theme) => Record<string, unknown>>();
 function toolCardIconSx(status: string): (theme: Theme) => Record<string, unknown> {
   let cached = toolCardIconSxCache.get(status);
   if (!cached) {
-    cached = (theme: Theme) => ({ color: toolCardIconColor(status, theme), transition: "color 280ms ease-out" });
+    cached = (theme: Theme) => ({ color: toolCardIconColor(status, theme), transition: `color ${UI_MOTION.instant}`, "@media (prefers-reduced-motion: reduce)": { transition: "none" } });
     toolCardIconSxCache.set(status, cached);
   }
   return cached;
