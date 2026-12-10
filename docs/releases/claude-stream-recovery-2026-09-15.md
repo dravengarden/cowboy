@@ -124,8 +124,8 @@ independently. An authenticated UI compatibility report is not claimed.
 
 ## Remaining installation boundary
 
-The [release-cowboy-plugin skill](../../.agents/skills/release-cowboy-plugin/SKILL.md)
-states: "do not call a Machine installation or upgrade endpoint unless the
+The release-cowboy-plugin skill used at the time (now superseded by the
+[Plugin publication runbook](../upgrades/plugin-publication.md)) stated: "do not call a Machine installation or upgrade endpoint unless the
 user separately asks to install it on a specific Machine." The installation
 route also requires an authenticated Operator; a publication signature or
 filesystem access cannot supply that authority.
@@ -139,5 +139,5 @@ this task.
 
 The signed release is retained under this task worktree's
 `dist/plugins/claude-code/`. Local build logs and accepted Linux/reader receipts
-are under `/home/draven/tmp/cowboy-stream-diagnosis-20260915/release/`. No
+are under `$HAWK_HOME/tmp/cowboy-stream-diagnosis-20260915/release/`. No
 production credential was used in the fixtures or copied into these receipts.

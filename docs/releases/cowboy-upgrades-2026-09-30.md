@@ -86,7 +86,7 @@ GitHub 0.1.0's previously blocked publication is complete; see the
 
 ## Evidence
 
-Task evidence is retained in `/home/draven/tmp/cowboy-upgrades-20260930`. The
+Task evidence is retained in `$HAWK_HOME/tmp/cowboy-upgrades-20260930`. The
 initial production snapshot records 18 ACP workers and the exact component
 profiles. Runtime probes use temporary homes and fake authentication, never the
 Service credential. Production upgrades use the existing delegated Operator and

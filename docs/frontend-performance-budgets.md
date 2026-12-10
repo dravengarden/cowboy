@@ -11,7 +11,7 @@ frontend (`web/`). Specializes the Columbus cross-app charter
 `tools/frontend-performance-contract_test.ts`, `tools/desktop-perf-profile.ts`,
 `tools/desktop-performance-ab.ts`, and `tools/check-ui-boundaries.ts`.
 The user-facing principle these budgets enforce (always responsive,
-progressive and never blank, stable layout, no flicker) is the
+progressive and never blank, stable layout, no flicker, natural pace) is the
 [uninterrupted UI contract](ui-continuity.md).
 
 ---

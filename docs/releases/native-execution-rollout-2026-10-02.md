@@ -97,7 +97,7 @@ current. No installation reconciliation fence remains.
 - All six Linux runtime artifacts passed their owned probes and exact final
   worker coexistence checks. The final immutable SDK reproduced the signed
   data-only package bytes.
-- The actual Hawk service arguments, environment and `/home/draven` workspace
+- The actual Hawk service arguments, environment and `$HAWK_HOME` workspace
   root passed the intended Controller configuration preflight with all six newly
   published defaults. OVH is the configured runtime. Telemetry writer and
   managed-background policies remain unconfigured.

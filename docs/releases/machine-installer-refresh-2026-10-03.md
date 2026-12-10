@@ -37,9 +37,9 @@ delivery by switching the resident Mac Machine and its runtime bundle.
 ## macbook-air installation receipt
 
 All five bootstrap executables were built in the clean isolated worktree
-`/Users/dravenchen/worktrees/cowboy/installer-refresh-20261003` at `ca7a73c2`.
+`$MAC_HOME/worktrees/cowboy/installer-refresh-20261003` at `ca7a73c2`.
 The installer was installed at
-`/Users/dravenchen/.local/bin/cowboy-machine-install` with SHA-256
+`$MAC_HOME/.local/bin/cowboy-machine-install` with SHA-256
 `d5ed5aa4993a81a1de65985da080a8c0cde41e2adbfd3f3af4fce79b9199fe3b`.
 
 The installed executable successfully ran `--refresh --no-start` against the

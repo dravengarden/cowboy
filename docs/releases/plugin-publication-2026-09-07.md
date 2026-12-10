@@ -95,7 +95,7 @@ Controller SHA-256 is
 SHA-256 is `60c9dbf781b47a2ea055fdd542fb556922c5c48d45ee47f30238b4503cae9fa9`.
 The source commit is published on `cowboy/sess-1788279284752`. Falcon
 independently completed the same exact Machine output from its clean task
-worktree `/home/draven/worktrees/cowboy/plugin-full-rollout-20260907`. No stable
+worktree `$HAWK_HOME/worktrees/cowboy/plugin-full-rollout-20260907`. No stable
 checkout was edited or used as a deployment source.
 
 ## Initial live-transition blockers
@@ -128,7 +128,7 @@ strategy. Never delete authority markers or rewrite applied migrations to make
 the bridge start.
 
 A freshly fetched, clean Columbus task worktree was prepared at
-`/home/draven/worktrees/columbus/cowboy-plugin-full-rollout-20260907`, based on
+`$HAWK_HOME/worktrees/columbus/cowboy-plugin-full-rollout-20260907`, based on
 active/fresh-main `a8722843904e17462add70af0f9743d2d4815546`. It has no policy
 changes or deployment. Component publication does not implicitly authorize a
 separate NixOS service-policy maintenance switch.

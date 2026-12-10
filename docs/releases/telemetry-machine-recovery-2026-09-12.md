@@ -38,7 +38,7 @@ runtime or aggregate NixOS release was activated by this slice.
 
 Both transactions used the clean isolated Columbus activator source
 `42b3845233ebba35874fdc712c19a5400eb05876` at
-`/home/draven/worktrees/columbus/cowboy-controller-recovery-20260912`, refreshed
+`$HAWK_HOME/worktrees/columbus/cowboy-controller-recovery-20260912`, refreshed
 against its remote main. They ran in independent root systemd units.
 
 Controller first, through `cowboy-controller-activate <release> '' candidate`:

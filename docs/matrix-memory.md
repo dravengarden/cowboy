@@ -93,15 +93,17 @@ projection. Isolated variants never load these files.
   "provider": "codex",
   "endpoint": "http://127.0.0.1:7331",
   "token": "PROVISION_A_PRIVATE_MATRIX_CLIENT_TOKEN",
-  "state_dir": "/home/ubuntu/.local/state/matrix-delivery",
+  "state_dir": "$OVH_HOME/.local/state/matrix-delivery",
   "projects": [
     {"workspace": "cowboy", "machine": "hawk", "project": "cowboy"},
     {"workspace": "cowboy", "machine": "falcon", "project": "cowboy"},
-    {"path": "/home/ubuntu/cowboy", "machine": "ovh", "project": "cowboy"}
+    {"path": "$OVH_HOME/cowboy", "machine": "ovh", "project": "cowboy"}
   ]
 }
 ```
 
+Replace `$OVH_HOME` with the absolute runtime user home on OVH before
+writing the JSON (the example placeholders are not shell expansions).
 Use actual registered workspace IDs. Remote sessions need exactly one
 workspace/executor mapping. Local sessions need an exact enrolled cwd; unknown
 worktrees need their own mapping or a session-aware launcher. There is no

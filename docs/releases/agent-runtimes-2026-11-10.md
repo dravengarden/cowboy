@@ -71,7 +71,7 @@ a filesystem-boundary line; from `/tmp` it is identical. The not-offered
 
 ## Verification
 
-Receipts are under `/srv/storage/fast0/agent/tmp/fable52-upgrade/`. Every
+Receipts are under `$FAST0_ROOT/agent/tmp/fable52-upgrade/`. Every
 fixture used a loopback scripted API and fake credentials; no real model
 request was made.
 

@@ -158,7 +158,9 @@ an apparent success to save a tap.
 ## Uninterrupted use
 
 The interface never interrupts the work: it always answers input, never shows
-a blank screen, never moves content the user is reading and never flickers.
+a blank screen, never moves content the user is reading, never flickers, and
+changes content at a natural pace: short token-timed transitions, neither
+abrupt flashes nor sluggish animation.
 Network and storage waits are shown progressively, in place, with the shared
 loading primitives. See the [uninterrupted UI contract](ui-continuity.md).
 

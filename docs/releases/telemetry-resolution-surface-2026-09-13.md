@@ -47,7 +47,7 @@ Actual Web root: `/nix/store/s0li9aw0bx49rxx368iczjpz9x6fdasb-cowboy-web-0.1.0`.
 
 The existing machine-owned activator in the unchanged Hawk closure was used
 through the clean isolated Columbus worktree
-`/home/draven/worktrees/columbus/cowboy-controller-recovery-20260912`
+`$HAWK_HOME/worktrees/columbus/cowboy-controller-recovery-20260912`
 (`de1f6c6504146de3633271fc223d3aaa3c449212`). No aggregate lock or host
 configuration was changed and no host/Machine transaction was dispatched.
 

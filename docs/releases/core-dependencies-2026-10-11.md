@@ -103,4 +103,4 @@ releases as `ready`, and the convergence dry run is empty on all four.
   first failed at 08:24 with `managed review configuration is immutable`. It
   was left as found.
 
-Evidence is retained in `/home/draven/tmp/cowboy-upgrades-20261010` on Hawk.
+Evidence is retained in `$HAWK_HOME/tmp/cowboy-upgrades-20261010` on Hawk.
