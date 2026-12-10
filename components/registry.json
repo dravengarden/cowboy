@@ -74418,9 +74418,6 @@
         "zed": "1.39.20",
         "zion": "1.0.4"
       },
-      "plugin_additions": [
-        "vasco"
-      ],
       "closure": {
         "component_dependencies": {
           "cowboy.plugin-contract": [],
