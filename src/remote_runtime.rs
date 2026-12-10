@@ -8960,6 +8960,40 @@ pub(crate) mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn custody_live_controller_handler_refuses_without_ack_or_projection() {
+        let hub = Hub::new();
+        hub.create_local_session(
+            "a".into(),
+            "codex".into(),
+            "/tmp".into(),
+            "a".into(),
+            crate::core::SessionOrigin::Web,
+            false,
+        );
+        let runtime =
+            r5_runtime_with_workers(hub.clone(), vec![r5_running_worker("a", "epoch-a", 0)]);
+        let before = runtime.shared.workers.lock().clone();
+        let status = hub.status("a");
+        let mut wire = Vec::new();
+        let error = handle_frame(
+            &runtime.shared,
+            Frame::Custody {
+                message: Box::new(crate::runtime_wire::custody::CustodyMessage::Activation {
+                    generation: 1,
+                    mode: crate::runtime_wire::custody::ActivationMode::Enabled,
+                }),
+            },
+            &mut wire,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("inactive"));
+        assert!(wire.is_empty());
+        assert_eq!(*runtime.shared.workers.lock(), before);
+        assert_eq!(hub.status("a"), status);
+    }
+
     async fn custody_ingress_fixture() -> (
         Arc<RemoteRuntime>,
         Hub,
@@ -9008,6 +9042,7 @@ pub(crate) mod tests {
         use crate::remote_runtime::custody_ingress::OrderedIngress;
         use crate::runtime_wire::custody::{OrderedFrame, StreamScope};
         let scope = |id: &str| StreamScope {
+            agent_no: 1,
             service: "fixture".into(),
             machine: "hawk".into(),
             session: id.into(),
@@ -9021,6 +9056,7 @@ pub(crate) mod tests {
             frame: Box::new(frame),
         };
         let event = |id: &str| Frame::WorkerEvent {
+            agent_no: None,
             session_id: id.into(),
             worker_epoch: format!("epoch-{id}"),
             runtime_seq: 1,
@@ -9067,11 +9103,13 @@ pub(crate) mod tests {
     /// not the future atomic consumption contract for every event kind.
     #[tokio::test]
     async fn custody_ingress_isolates_blocked_session_and_orders_control_frames() {
+        use crate::remote_runtime::custody_ingress::Completion;
         use crate::runtime_wire::custody::OrderedFrame;
         let (runtime, hub, mut store_rx, acks) = custody_ingress_fixture().await;
         let mut ingress = custody_ingress_frames();
-        let consume = |frame: OrderedFrame| {
-            let shared = Arc::clone(&runtime.shared);
+        let consume_shared = Arc::clone(&runtime.shared);
+        let consume = move |frame: OrderedFrame| {
+            let shared = Arc::clone(&consume_shared);
             async move {
                 let mut wire = Vec::new();
                 handle_frame(&shared, *frame.frame, &mut wire)
@@ -9080,7 +9118,7 @@ pub(crate) mod tests {
                 wire
             }
         };
-        ingress.start_ready(consume);
+        ingress.start_ready(consume.clone());
         let mut a_ack = None;
         for _ in 0..2 {
             let (ack, queue, _) = r5_next_in_flight_write(&mut store_rx).await;
@@ -9090,12 +9128,18 @@ pub(crate) mod tests {
                 a_ack = Some(ack);
             }
         }
-        let (session, position, wire) =
-            tokio::time::timeout(Duration::from_secs(2), ingress.completed())
-                .await
-                .unwrap()
-                .unwrap()
-                .unwrap();
+        let Completion::Completed {
+            session,
+            position,
+            result: wire,
+        } = tokio::time::timeout(Duration::from_secs(2), ingress.completed())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+        else {
+            panic!("expected B completion")
+        };
         assert_eq!((session.as_str(), position), ("b", 1));
         assert!(
             matches!(crate::runtime_wire::read_frame(&mut wire.as_slice()).await.unwrap(), Some(Frame::Ack { session_id, runtime_seq: 1, .. }) if session_id == "b")
@@ -9109,15 +9153,21 @@ pub(crate) mod tests {
             .unwrap();
         acks.complete(a_ack.unwrap(), Ok(true));
         for position in 1..=3 {
-            let (session, completed, _) =
-                tokio::time::timeout(Duration::from_secs(2), ingress.completed())
-                    .await
-                    .unwrap()
-                    .unwrap()
-                    .unwrap();
+            let Completion::Completed {
+                session,
+                position: completed,
+                ..
+            } = tokio::time::timeout(Duration::from_secs(2), ingress.completed())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap()
+            else {
+                panic!("expected A completion")
+            };
             assert_eq!((session.as_str(), completed), ("a", position));
             ingress.resume("a", position).unwrap();
-            ingress.start_ready(consume);
+            ingress.start_ready(consume.clone());
         }
         assert_eq!(hub.queue_and_drafts("a", |_| true).unwrap().0.len(), 1);
     }

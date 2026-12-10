@@ -1705,6 +1705,28 @@ wire capabilities must be in the pinned source first. The existing writer-host
 and Controller release remain unchanged until the required implementation
 review, full release gate and explicit maintenance acceptance.
 
+**Inactive substrate implementation review (call-rhff0cky, base ee67fdf47,
+head 85ae27f12).** The planner reported 2 high and 2 medium findings and
+confirmed Disabled production semantics, contiguous durable P/C/D spool,
+async producer reservation and inactive wire compatibility. All supplied
+findings are valid; the fixes retain the reviewed activation boundary.
+
+| Finding | Resolution |
+| --- | --- |
+| H1 | `custody_ingress` tracks JoinSet task IDs and exact lane, rejects new frames while Awaiting/Fenced/Aborting, aborts and drains exact running task before releasing budget; cancelled/raced success does not advance F/D. Multiple admitted epoch/launch scopes share one ordered Session lane. |
+| H2 | `runtime_custody/credit` retains each outstanding position and exact encoded byte charge, accepts monotonic partial replenishment up to sent cursor and deducts outstanding items/bytes without resetting next. |
+| M1 | `runtime_custody/spool` cleans validated uncommitted staging and rollback journal only under owner lock with final path absent and explicit create; failed creation retries, final path or ambiguous ownership remains untouched. |
+| M2 | Deterministic tests cover hot and torn-prewrite journal reopen, digest corruption, physical page exhaustion and settlement, exact live worker/broker/Controller refusal, lane error/panic/cancel/re-admission and partial grant. |
+
+Integration with `80e30835a` retained the upstream extracted runtime codec;
+only the custody validation was ported to it. Upstream now has per-Session
+agent numbers: the new, still inactive custody scope includes exact
+`agent_no` and validates it on worker events/snapshots/retirement frames;
+all authorized agent/epoch scopes share Session F, never parallel writers.
+No upstream legacy behavior was changed. The substrate review is not a
+release acceptance; no confirmation round is requested. The pre-Machine
+review is reserved for the complete integration.
+
 Open design decisions for the next review (not omissions of findings):
 choose the exact representation of the durable revision/receipt and
 identity registry after inventory of SQLite and PostgreSQL transactions;

@@ -3,16 +3,19 @@
 use crate::runtime_wire::custody::{OrderedFrame, StreamScope};
 use anyhow::{Result, ensure};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     future::Future,
 };
-use tokio::task::JoinSet;
+use tokio::task::{AbortHandle, Id, JoinError, JoinSet};
 
-/// All retained allocations are charged until the consumer finishes. One
-/// independently progressing consumer per Session; input never waits on it.
+const MAX_SCOPES_PER_LANE: usize = 128;
+
+/// Reserved encoded-frame capacity, one independently progressing consumer per
+/// Session. A lease owner must also bound decoded payload/response allocations.
 pub struct OrderedIngress<T: Send + 'static> {
     lanes: HashMap<String, Lane>,
-    running: JoinSet<(String, usize, u64, T)>,
+    running: JoinSet<T>,
+    tasks: HashMap<Id, Task>,
     reserved_bytes: usize,
     reserved_items: usize,
     byte_limit: usize,
@@ -22,11 +25,19 @@ pub struct OrderedIngress<T: Send + 'static> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum State {
     Idle,
-    Running,
+    Running(Id),
     Awaiting(u64),
+    Fenced,
+    Aborting(Id),
+}
+struct Task {
+    session: String,
+    position: u64,
+    bytes: usize,
+    abort: AbortHandle,
 }
 struct Lane {
-    scope: StreamScope,
+    scopes: HashSet<StreamScope>,
     queued: VecDeque<(usize, OrderedFrame)>,
     state: State,
     last: u64,
@@ -35,11 +46,32 @@ struct Lane {
     byte_limit: usize,
     item_limit: usize,
 }
+
+/// A task exit is not an effect receipt. A caller must explicitly resume after
+/// verifying durable success; a failed or panicked lane remains fenced until
+/// abort and re-admission from its durable cursor.
+pub enum Completion<T> {
+    Completed {
+        session: String,
+        position: u64,
+        result: T,
+    },
+    Fenced {
+        session: String,
+        position: u64,
+        error: JoinError,
+    },
+    Aborted {
+        session: String,
+    },
+}
+
 impl<T: Send + 'static> OrderedIngress<T> {
     pub fn new(byte_limit: usize, item_limit: usize, lane_limit: usize) -> Self {
         Self {
             lanes: HashMap::new(),
             running: JoinSet::new(),
+            tasks: HashMap::new(),
             reserved_bytes: 0,
             reserved_items: 0,
             byte_limit,
@@ -48,8 +80,8 @@ impl<T: Send + 'static> OrderedIngress<T> {
         }
     }
 
-    /// `after` is the durable F cursor, supplied only by the future admitted
-    /// lease's receipt lookup. Never seed a replay position from a peer frame.
+    /// `after` is the durable per-Session F cursor, supplied only by the
+    /// admitted lease's receipt lookup. Never seed it from a peer frame.
     pub fn admit_lane(
         &mut self,
         scope: StreamScope,
@@ -79,7 +111,7 @@ impl<T: Send + 'static> OrderedIngress<T> {
         self.lanes.insert(
             scope.session.clone(),
             Lane {
-                scope,
+                scopes: HashSet::from([scope]),
                 queued: VecDeque::new(),
                 state: State::Idle,
                 last: after,
@@ -92,8 +124,42 @@ impl<T: Send + 'static> OrderedIngress<T> {
         Ok(())
     }
 
+    /// Admit another already-authenticated epoch/launch on the same Session F
+    /// lane, not a parallel writer. Historical and successor frames share F.
+    /// This does not authorize the underlying event effects.
+    pub fn admit_scope(&mut self, scope: StreamScope) -> Result<()> {
+        ensure!(scope.valid(), "invalid ordered scope");
+        let lane = self
+            .lanes
+            .get_mut(&scope.session)
+            .ok_or_else(|| anyhow::anyhow!("missing lane"))?;
+        ensure!(
+            matches!(lane.state, State::Idle | State::Running(_)),
+            "ordered lane fenced"
+        );
+        ensure!(
+            lane.scopes.iter().all(|s| s.service == scope.service
+                && s.machine == scope.machine
+                && s.session == scope.session),
+            "ordered lane owner changed"
+        );
+        ensure!(
+            lane.scopes.iter().all(|s| s.agent_no != scope.agent_no
+                || s.worker_epoch != scope.worker_epoch
+                || s.launch == scope.launch),
+            "conflicting ordered epoch launch"
+        );
+        if !lane.scopes.contains(&scope) {
+            ensure!(
+                lane.scopes.len() < MAX_SCOPES_PER_LANE,
+                "ordered scope budget exhausted"
+            );
+            lane.scopes.insert(scope);
+        }
+        Ok(())
+    }
+
     /// On refusal the caller retains custody and does not advance a grant.
-    /// Charge actual serialized envelope bytes, not the claimed on-wire size.
     pub fn enqueue(&mut self, frame: OrderedFrame) -> Result<()> {
         ensure!(frame.valid(), "invalid ordered frame scope");
         let bytes = serde_json::to_vec(&frame)?.len();
@@ -106,10 +172,17 @@ impl<T: Send + 'static> OrderedIngress<T> {
             .get_mut(&frame.scope.session)
             .ok_or_else(|| anyhow::anyhow!("unadmitted ordered lane"))?;
         ensure!(
+            matches!(lane.state, State::Idle | State::Running(_)),
+            "ordered lane fenced"
+        );
+        ensure!(
             Some(frame.position) == lane.last.checked_add(1),
             "ordered frame gap or replay"
         );
-        ensure!(lane.scope == frame.scope, "ordered lane scope changed");
+        ensure!(
+            lane.scopes.contains(&frame.scope),
+            "ordered lane scope not admitted"
+        );
         ensure!(
             lane.items < lane.item_limit && bytes <= lane.byte_limit.saturating_sub(lane.bytes),
             "ordered ingress per-lane allocation exhausted"
@@ -121,11 +194,9 @@ impl<T: Send + 'static> OrderedIngress<T> {
         Ok(())
     }
 
-    /// Start at most one frame per lane. A consumer must return a durable
-    /// outcome before the caller advances F/D; this type never emits ACKs.
     pub fn start_ready<F, Fut>(&mut self, consume: F)
     where
-        F: Fn(OrderedFrame) -> Fut,
+        F: Fn(OrderedFrame) -> Fut + Clone + Send + 'static,
         Fut: Future<Output = T> + Send + 'static,
     {
         for (session, lane) in &mut self.lanes {
@@ -133,30 +204,72 @@ impl<T: Send + 'static> OrderedIngress<T> {
                 continue;
             }
             if let Some((bytes, frame)) = lane.queued.pop_front() {
-                lane.state = State::Running;
-                let session = session.clone();
                 let position = frame.position;
-                let future = consume(frame);
-                self.running
-                    .spawn(async move { (session, bytes, position, future.await) });
+                let consume = consume.clone();
+                // Invoke the constructor inside the task, so a panic during
+                // consumer construction has the same exact task identity.
+                let abort = self.running.spawn(async move { consume(frame).await });
+                let id = abort.id();
+                lane.state = State::Running(id);
+                self.tasks.insert(
+                    id,
+                    Task {
+                        session: session.clone(),
+                        position,
+                        bytes,
+                        abort,
+                    },
+                );
             }
         }
     }
 
-    /// Completion releases allocated memory, not custody. A failed result
-    /// must fence this lane/lease before starting another frame.
-    pub async fn completed(&mut self) -> Result<Option<(String, u64, T)>> {
-        let Some(result) = self.running.join_next().await else {
+    pub async fn completed(&mut self) -> Result<Option<Completion<T>>> {
+        let Some(joined) = self.running.join_next_with_id().await else {
             return Ok(None);
         };
-        let (session, bytes, position, result) = result?;
-        let lane = self.lanes.get_mut(&session).expect("running lane retained");
+        let id = match &joined {
+            Ok((id, _)) => *id,
+            Err(error) => error.id(),
+        };
+        let task = self
+            .tasks
+            .remove(&id)
+            .ok_or_else(|| anyhow::anyhow!("untracked ordered ingress task"))?;
+        let lane = self
+            .lanes
+            .get_mut(&task.session)
+            .ok_or_else(|| anyhow::anyhow!("missing running ordered lane"))?;
+        ensure!(
+            matches!(lane.state, State::Running(current) | State::Aborting(current) if current == id),
+            "ordered lane task mismatch"
+        );
         lane.items -= 1;
-        lane.bytes -= bytes;
-        lane.state = State::Awaiting(position);
-        // The consumer proof is external; leave the lane fenced until the
-        // caller explicitly resumes it after examining the result.
-        Ok(Some((session, position, result)))
+        lane.bytes -= task.bytes;
+        if lane.state == State::Aborting(id) {
+            self.drop_lane(&task.session);
+            return Ok(Some(Completion::Aborted {
+                session: task.session,
+            }));
+        }
+        match joined {
+            Ok((_, result)) => {
+                lane.state = State::Awaiting(task.position);
+                Ok(Some(Completion::Completed {
+                    session: task.session,
+                    position: task.position,
+                    result,
+                }))
+            }
+            Err(error) => {
+                lane.state = State::Fenced;
+                Ok(Some(Completion::Fenced {
+                    session: task.session,
+                    position: task.position,
+                    error,
+                }))
+            }
+        }
     }
 
     pub fn resume(&mut self, session: &str, position: u64) -> Result<()> {
@@ -171,6 +284,38 @@ impl<T: Send + 'static> OrderedIngress<T> {
         lane.state = State::Idle;
         Ok(())
     }
+
+    /// Abandon only volatile allocation, never F/D or spool custody. Running
+    /// work is cancelled and its exact join must be drained by `completed`
+    /// before capacity or a new lane can be granted. A successful task that
+    /// raced cancellation is also discarded here: reopen from durable F.
+    /// Returns true if retired immediately, false if its join is pending.
+    pub fn abort_lane(&mut self, session: &str) -> Result<bool> {
+        let lane = self
+            .lanes
+            .get_mut(session)
+            .ok_or_else(|| anyhow::anyhow!("missing lane"))?;
+        match lane.state {
+            State::Running(id) => {
+                let task = self
+                    .tasks
+                    .get(&id)
+                    .ok_or_else(|| anyhow::anyhow!("missing ordered task"))?;
+                lane.queued.clear();
+                lane.items = 1;
+                lane.bytes = task.bytes;
+                lane.state = State::Aborting(id);
+                task.abort.abort();
+                Ok(false)
+            }
+            State::Aborting(_) => Ok(false),
+            _ => {
+                self.drop_lane(session);
+                Ok(true)
+            }
+        }
+    }
+
     pub fn retire_lane(&mut self, session: &str) -> Result<()> {
         let lane = self
             .lanes
@@ -180,9 +325,15 @@ impl<T: Send + 'static> OrderedIngress<T> {
             lane.state == State::Idle && lane.items == 0 && lane.queued.is_empty(),
             "ordered lane still owns work"
         );
-        self.reserved_bytes -= lane.byte_limit;
-        self.reserved_items -= lane.item_limit;
-        self.lanes.remove(session);
+        self.drop_lane(session);
         Ok(())
     }
+    fn drop_lane(&mut self, session: &str) {
+        let lane = self.lanes.remove(session).expect("retiring known lane");
+        self.reserved_bytes -= lane.byte_limit;
+        self.reserved_items -= lane.item_limit;
+    }
 }
+
+#[cfg(test)]
+mod tests;

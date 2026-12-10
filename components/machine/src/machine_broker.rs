@@ -4397,13 +4397,16 @@ async fn handle_worker(
     observed: &Arc<liveness::Connection>,
 ) -> Result<()> {
     while let Some(frame) = liveness::read_frame(reader, observed).await? {
+        anyhow::ensure!(
+            !matches!(&frame, Frame::Custody { .. }),
+            "custody protocol is inactive"
+        );
         broker.touch_worker(session_id, connection_id);
         if !broker.worker_matches(session_id, connection_id, epoch) {
             tracing::warn!(session = session_id, %epoch, "ignoring frame from fenced worker");
             continue;
         }
         match frame {
-            Frame::Custody { .. } => anyhow::bail!("custody protocol is inactive"),
             Frame::PostEditInspectRequest { request } => {
                 post_edit::handle_worker_request(
                     &broker,
@@ -9852,6 +9855,67 @@ mod tests {
         assert!(broker.workers.lock().is_empty());
         assert!(broker.replacing.lock().is_empty());
         assert!(broker.sessions.lock().contains_key("named"));
+    }
+
+    #[tokio::test]
+    async fn custody_live_broker_handlers_refuse_without_ack_or_projection() {
+        let broker = Arc::new(Broker::new(MachineBrokerArgs {
+            socket: PathBuf::from("/tmp/unused.sock"),
+            worker_command: PathBuf::from("/bin/false"),
+            desired_generation: "gen-1".into(),
+            spawn_mode: SpawnMode::Direct,
+            worker_environment: BTreeMap::new(),
+            provider_store: test_provider_store(),
+            worktree_root: PathBuf::from("/tmp/unused-worktrees").into(),
+            configured_workspaces: None,
+            worker_ready_timeout: Duration::from_millis(100),
+            call_context_root: None,
+            memory_relay: None,
+            host_ipv4_only_egress: None,
+        }));
+        let (controller_tx, mut controller_rx) = mpsc::unbounded_channel();
+        let lease = broker.install_controller(controller_tx);
+        let (peer_tx, mut peer_rx) = mpsc::unbounded_channel();
+        broker
+            .register_worker(WorkerRegistration {
+                session_id: "s".into(),
+                epoch: "e".into(),
+                generation: "gen-1".into(),
+                executable: Some("/bin/false".into()),
+                fallback_for: None,
+                connection_id: 11,
+                tx: peer_tx,
+            })
+            .unwrap();
+        while controller_rx.try_recv().is_ok() {}
+        while peer_rx.try_recv().is_ok() {}
+        let before = broker.workers.lock()["s"].snapshot.clone();
+        let seen = broker.workers.lock()["s"].last_seen;
+        let frame = Frame::Custody {
+            message: Box::new(crate::runtime_wire::custody::CustodyMessage::Activation {
+                generation: 1,
+                mode: crate::runtime_wire::custody::ActivationMode::Enabled,
+            }),
+        };
+        let (mut client, stream) = UnixStream::pair().unwrap();
+        let (mut reader, _writer) = stream.into_split();
+        write_frame(&mut client, &frame).await.unwrap();
+        let error = handle_core(Arc::clone(&broker), lease, &mut reader)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("inactive"));
+        let (mut client, stream) = UnixStream::pair().unwrap();
+        let (mut reader, _writer) = stream.into_split();
+        let observed = broker.liveness.connect("s", 11, "e", None, None);
+        write_frame(&mut client, &frame).await.unwrap();
+        let error = handle_worker(Arc::clone(&broker), 11, "s", "e", &mut reader, &observed)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("inactive"));
+        assert!(controller_rx.try_recv().is_err());
+        assert!(peer_rx.try_recv().is_err());
+        assert_eq!(broker.workers.lock()["s"].snapshot, before);
+        assert_eq!(broker.workers.lock()["s"].last_seen, seen);
     }
 
     #[tokio::test]

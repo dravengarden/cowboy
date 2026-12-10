@@ -5,12 +5,14 @@ use crate::runtime_wire::{
     custody::{CreditGrant, CustodyMessage, OrderedFrame},
 };
 use anyhow::{Result, ensure};
+use std::collections::VecDeque;
 
 pub struct CreditWindow {
     grant: CreditGrant,
     next: u64,
     items: u32,
     bytes: u64,
+    in_flight: VecDeque<(u64, u64)>,
 }
 impl CreditWindow {
     /// Construct only from an authenticated, already reserved lease grant.
@@ -33,6 +35,7 @@ impl CreditWindow {
             items: grant.items,
             bytes: grant.bytes,
             grant,
+            in_flight: VecDeque::new(),
         })
     }
     /// Reject a stale grant. A replacement must start at a verified durable
@@ -53,11 +56,25 @@ impl CreditWindow {
         ensure!(
             grant.after_position == durable_position
                 && grant.after_consumed == durable_consumed
-                && durable_position == self.next.saturating_sub(1)
+                && durable_position >= self.grant.after_position
+                && durable_position <= self.next.saturating_sub(1)
                 && durable_consumed >= self.grant.after_consumed,
             "custody grant overtakes unresolved frame"
         );
-        *self = Self::new(grant)?;
+        // Validate before altering the previous grant or outstanding charges.
+        Self::new(grant.clone())?;
+        while self
+            .in_flight
+            .front()
+            .is_some_and(|(position, _)| *position <= durable_position)
+        {
+            self.in_flight.pop_front();
+        }
+        let retained_bytes: u64 = self.in_flight.iter().map(|(_, bytes)| *bytes).sum();
+        let retained_items = u32::try_from(self.in_flight.len()).expect("bounded by granted items");
+        self.bytes = grant.bytes.saturating_sub(retained_bytes);
+        self.items = grant.items.saturating_sub(retained_items);
+        self.grant = grant;
         Ok(())
     }
     /// Charge exact encoded bytes before send. Refusal leaves every cursor
@@ -87,6 +104,7 @@ impl CreditWindow {
             .ok_or_else(|| anyhow::anyhow!("custody position exhausted"))?;
         self.items -= 1;
         self.bytes -= encoded_bytes;
+        self.in_flight.push_back((frame.position, encoded_bytes));
         self.next = next;
         Ok(Some(encoded))
     }
@@ -98,6 +116,7 @@ mod tests {
     fn grant(id: &str) -> CreditGrant {
         CreditGrant {
             scope: StreamScope {
+                agent_no: 1,
                 service: "s".into(),
                 machine: "m".into(),
                 session: id.into(),
@@ -145,5 +164,69 @@ mod tests {
         assert!(aw.replace(next.clone(), 0, 0).is_err());
         aw.replace(next, 1, 0).unwrap();
         assert!(aw.charge(&frame(&a, 2)).unwrap().is_some());
+    }
+    #[test]
+    fn custody_credit_partial_replenishment_keeps_outstanding_charges_and_next() {
+        let g = CreditGrant {
+            items: 3,
+            bytes: 4096,
+            ..grant("a")
+        };
+        let mut window = CreditWindow::new(g.clone()).unwrap();
+        let mut sizes = Vec::new();
+        for position in 1..=3 {
+            sizes.push(window.charge(&frame(&g, position)).unwrap().unwrap().len() as u64);
+        }
+        let next = CreditGrant {
+            version: 2,
+            after_position: 1,
+            after_consumed: 1,
+            bytes: sizes[1] + sizes[2],
+            ..g.clone()
+        };
+        window.replace(next.clone(), 1, 1).unwrap();
+        assert_eq!(window.next, 4);
+        assert_eq!(window.items, 1);
+        assert_eq!(window.bytes, 0);
+        assert!(window.charge(&frame(&g, 4)).unwrap().is_none());
+        assert!(
+            window
+                .replace(
+                    CreditGrant {
+                        version: 3,
+                        after_position: 0,
+                        ..next.clone()
+                    },
+                    0,
+                    1
+                )
+                .is_err()
+        );
+        assert!(
+            window
+                .replace(
+                    CreditGrant {
+                        version: 3,
+                        after_position: 4,
+                        ..next.clone()
+                    },
+                    4,
+                    1
+                )
+                .is_err()
+        );
+        assert_eq!(window.in_flight.len(), 2);
+        let next = CreditGrant {
+            version: 3,
+            after_position: 2,
+            after_consumed: 2,
+            bytes: 4096,
+            ..g.clone()
+        };
+        window.replace(next, 2, 2).unwrap();
+        assert_eq!(window.next, 4);
+        assert_eq!(window.bytes, 4096 - sizes[2]);
+        assert_eq!(window.items, 2);
+        assert!(window.charge(&frame(&g, 4)).unwrap().is_some());
     }
 }

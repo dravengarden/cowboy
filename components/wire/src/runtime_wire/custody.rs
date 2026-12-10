@@ -9,6 +9,7 @@ pub const CUSTODY_RUNTIME_PROTOCOL_VERSION: u16 = 13;
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StreamScope {
+    pub agent_no: u32,
     pub service: String,
     pub machine: String,
     pub session: String,
@@ -18,15 +19,16 @@ pub struct StreamScope {
 
 impl StreamScope {
     pub fn valid(&self) -> bool {
-        [
-            &self.service,
-            &self.machine,
-            &self.session,
-            &self.worker_epoch,
-            &self.launch,
-        ]
-        .iter()
-        .all(|s| !s.is_empty() && s.len() <= 512 && !s.contains('\0'))
+        self.agent_no > 0
+            && [
+                &self.service,
+                &self.machine,
+                &self.session,
+                &self.worker_epoch,
+                &self.launch,
+            ]
+            .iter()
+            .all(|s| !s.is_empty() && s.len() <= 512 && !s.contains('\0'))
     }
 }
 
@@ -108,24 +110,32 @@ impl OrderedFrame {
         }
         match self.frame.as_ref() {
             Frame::WorkerEvent {
+                agent_no,
                 session_id,
                 worker_epoch,
                 runtime_seq,
                 ..
             } => {
-                session_id == &self.scope.session
+                agent_no.unwrap_or(1) == self.scope.agent_no
+                    && session_id == &self.scope.session
                     && worker_epoch == &self.scope.worker_epoch
                     && *runtime_seq != 0
             }
             Frame::Snapshot { worker } => {
-                worker.session_id == self.scope.session
+                worker.agent_no.unwrap_or(1) == self.scope.agent_no
+                    && worker.session_id == self.scope.session
                     && worker.worker_epoch == self.scope.worker_epoch
             }
             Frame::CommandAck { session_id, .. } => session_id == &self.scope.session,
             Frame::CrashedWorkerDrained {
+                agent_no,
                 session_id,
                 worker_epoch,
-            } => session_id == &self.scope.session && worker_epoch == &self.scope.worker_epoch,
+            } => {
+                agent_no.unwrap_or(1) == self.scope.agent_no
+                    && session_id == &self.scope.session
+                    && worker_epoch == &self.scope.worker_epoch
+            }
             _ => false,
         }
     }
@@ -214,6 +224,7 @@ mod tests {
     fn custody_wire_round_trip_and_scope_refusal() {
         use super::super::{Frame, decode_runtime_frame};
         let scope = StreamScope {
+            agent_no: 1,
             service: "s".into(),
             machine: "m".into(),
             session: "a".into(),

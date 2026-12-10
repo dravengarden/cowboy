@@ -1499,6 +1499,69 @@ mod tests {
     use super::*;
     use tokio::net::UnixListener;
 
+    #[tokio::test]
+    async fn custody_live_worker_connection_refuses_without_ack_or_projection() {
+        let (shared, mut notify) = shared();
+        let before = shared.snapshot();
+        let (worker, mut broker) = UnixStream::pair().unwrap();
+        let (cmd, _commands) = mpsc::unbounded_channel();
+        let mut cmd = Some(cmd);
+        let (_done, mut done) = mpsc::channel(1);
+        let mut signal = None;
+        let mut deadline = None;
+        let run = connected(
+            worker,
+            Arc::clone(&shared),
+            &mut cmd,
+            &mut notify,
+            &mut done,
+            &mut signal,
+            &mut deadline,
+        );
+        let peer = async move {
+            assert!(matches!(
+                read_frame(&mut broker).await.unwrap(),
+                Some(Frame::Hello { .. })
+            ));
+            write_frame(
+                &mut broker,
+                &Frame::Welcome {
+                    protocol: PROTOCOL_VERSION,
+                    controller_epoch: 1,
+                    workers: vec![],
+                },
+            )
+            .await
+            .unwrap();
+            write_frame(
+                &mut broker,
+                &Frame::Custody {
+                    message: Box::new(crate::runtime_wire::custody::CustodyMessage::Activation {
+                        generation: 1,
+                        mode: crate::runtime_wire::custody::ActivationMode::Enabled,
+                    }),
+                },
+            )
+            .await
+            .unwrap();
+            assert!(matches!(
+                read_frame(&mut broker).await.unwrap(),
+                Some(Frame::Snapshot { .. })
+            ));
+            assert!(
+                read_frame(&mut broker).await.unwrap().is_none(),
+                "no frame after refusal"
+            );
+        };
+        let (result, ()) =
+            tokio::time::timeout(Duration::from_secs(2), async { tokio::join!(run, peer) })
+                .await
+                .unwrap();
+        assert!(result.err().unwrap().to_string().contains("inactive"));
+        assert_eq!(shared.snapshot(), before);
+        assert!(shared.outbox.lock().is_empty());
+    }
+
     #[test]
     fn initial_snapshot_preserves_resumed_thread_and_delivery_capabilities() {
         let mut launch: crate::runtime_wire::StartSession =

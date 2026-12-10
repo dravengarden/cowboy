@@ -107,7 +107,10 @@ pub fn decode_runtime_frame(payload: &[u8]) -> io::Result<Frame> {
     if let Frame::Custody { message } = &frame
         && (!message.valid() || payload.len() > MAX_FRAME_BYTES)
     {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid custody envelope"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid custody envelope",
+        ));
     }
     Ok(frame)
 }

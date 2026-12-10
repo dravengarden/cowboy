@@ -151,45 +151,38 @@ impl Spool {
         fs2::FileExt::try_lock_exclusive(&lock).context("custody spool already owned")?;
         let path = root.join("spool.sqlite");
         let temporary = root.join("spool.creating");
-        ensure!(
-            temporary.symlink_metadata().is_err(),
-            "unresolved custody creation"
-        );
+        let staging_journal = root.join("spool.creating-journal");
         let scope_json = serde_json::to_string(scope)?;
         if create {
-            ensure!(
-                path.symlink_metadata().is_err(),
-                "custody spool already exists"
-            );
-            OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .custom_flags(libc::O_NOFOLLOW)
-                .open(&temporary)?;
-            let mut db = Self::connection(&temporary)?;
-            db.execute_batch(
-                "PRAGMA page_size=4096; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;",
-            )?;
-            db.pragma_update(None, "max_page_count", pages)?;
-            let tx = db.transaction()?;
-            tx.execute_batch("CREATE TABLE meta (id INTEGER PRIMARY KEY CHECK(id=1), scope TEXT NOT NULL, role TEXT NOT NULL, physical INTEGER NOT NULL, quota INTEGER NOT NULL, records INTEGER NOT NULL, p INTEGER NOT NULL, c INTEGER NOT NULL, d INTEGER NOT NULL, g INTEGER NOT NULL); CREATE TABLE custody_records (seq INTEGER PRIMARY KEY, digest BLOB NOT NULL, payload BLOB);")?;
-            tx.pragma_update(None, "application_id", APPLICATION_ID)?;
-            tx.pragma_update(None, "user_version", SCHEMA)?;
-            tx.execute(
-                "INSERT INTO meta VALUES (1,?1,?2,?3,?4,?5,0,0,0,0)",
-                params![
-                    scope_json,
-                    role.name(),
-                    budget.physical_bytes,
-                    budget.payload_bytes,
-                    budget.records
-                ],
-            )?;
-            tx.commit()?;
-            drop(db);
-            fs::rename(&temporary, &path)?;
+            ensure!(!Self::exists(&path)?, "custody spool already exists");
+            // Only uncommitted creation artifacts can be removed, under the
+            // exclusive owner lock, before the final path ever existed.
+            Self::clear_creation(&root, &dir, &lock)?;
+            let result = (|| {
+                Self::create_database(&temporary, &scope_json, role, budget, pages)?;
+                Owner::same(&root, &dir, true)?;
+                Owner::same(&root.join("owner.lock"), &lock, false)?;
+                ensure!(
+                    !Self::exists(&path)? && !Self::exists(&staging_journal)?,
+                    "custody creation path changed"
+                );
+                fs::rename(&temporary, &path)?;
+                Ok(())
+            })();
+            if let Err(error) = result {
+                // A final name is never removed, even on ambiguous rename.
+                Self::clear_creation(&root, &dir, &lock)
+                    .context("cleaning failed custody creation")?;
+                return Err(error);
+            }
+            // After rename, an uncertain directory fsync is not permission
+            // to unlink the committed path; reopen using create=false.
             dir.sync_all()?;
+        } else {
+            ensure!(
+                !Self::exists(&temporary)? && !Self::exists(&staging_journal)?,
+                "unresolved custody creation"
+            );
         }
         Owner::private(&path, false)?;
         let file = OpenOptions::new()
@@ -245,6 +238,75 @@ impl Spool {
         };
         spool.validate_records()?;
         Ok(spool)
+    }
+
+    fn exists(path: &Path) -> Result<bool> {
+        match path.symlink_metadata() {
+            Ok(_) => Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error.into()),
+        }
+    }
+    fn clear_creation(root: &Path, dir: &File, lock: &File) -> Result<()> {
+        Owner::same(root, dir, true)?;
+        Owner::same(&root.join("owner.lock"), lock, false)?;
+        ensure!(
+            !Self::exists(&root.join("spool.sqlite"))?,
+            "refuse to clean staging beside committed spool"
+        );
+        let stages = [
+            root.join("spool.creating"),
+            root.join("spool.creating-journal"),
+        ];
+        // Validate all artifacts before unlinking any of them.
+        for stage in &stages {
+            if Self::exists(stage)? {
+                Owner::private(stage, false)?;
+            }
+        }
+        for stage in &stages {
+            if Self::exists(stage)? {
+                fs::remove_file(stage)?;
+            }
+        }
+        dir.sync_all()?;
+        Ok(())
+    }
+    fn create_database(
+        temporary: &Path,
+        scope_json: &str,
+        role: Role,
+        budget: Budget,
+        pages: u64,
+    ) -> Result<()> {
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(temporary)?;
+        let mut db = Self::connection(temporary)?;
+        db.execute_batch(
+            "PRAGMA page_size=4096; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;",
+        )?;
+        db.pragma_update(None, "max_page_count", pages)?;
+        let tx = db.transaction()?;
+        tx.execute_batch("CREATE TABLE meta (id INTEGER PRIMARY KEY CHECK(id=1), scope TEXT NOT NULL, role TEXT NOT NULL, physical INTEGER NOT NULL, quota INTEGER NOT NULL, records INTEGER NOT NULL, p INTEGER NOT NULL, c INTEGER NOT NULL, d INTEGER NOT NULL, g INTEGER NOT NULL); CREATE TABLE custody_records (seq INTEGER PRIMARY KEY, digest BLOB NOT NULL, payload BLOB);")?;
+        tx.pragma_update(None, "application_id", APPLICATION_ID)?;
+        tx.pragma_update(None, "user_version", SCHEMA)?;
+        tx.execute(
+            "INSERT INTO meta VALUES (1,?1,?2,?3,?4,?5,0,0,0,0)",
+            params![
+                scope_json,
+                role.name(),
+                budget.physical_bytes,
+                budget.payload_bytes,
+                budget.records
+            ],
+        )?;
+        tx.commit()?;
+        drop(db);
+        Ok(())
     }
 
     fn connection(path: &Path) -> Result<Connection> {
