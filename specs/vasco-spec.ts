@@ -215,7 +215,10 @@ export default defineSpecConfig({
         "web/src/review/**",
         "web/src/codeBuffers/**",
       ],
-      specs: [],
+      specs: [
+        "specs/domains/code-workspace/code-and-buffers.md",
+        "specs/domains/code-workspace/workspaces-and-artifacts.md",
+      ],
       requireSpec: false,
     },
     "web": {
@@ -225,7 +228,12 @@ export default defineSpecConfig({
         "storybook/**",
         "site/**",
       ],
-      specs: [],
+      specs: [
+        "specs/ui/web/background-work-and-navigation.md",
+        "specs/ui/web/composer-transcript-and-mobile.md",
+        "specs/ui/web/desktop-cockpit-and-shortcuts.md",
+        "specs/ui/web/shell-continuity-and-perf.md",
+      ],
       requireSpec: false,
     },
     "native-client": {
@@ -233,7 +241,9 @@ export default defineSpecConfig({
         "apps/native-shell/**",
         "apps/macos-installer/**",
       ],
-      specs: [],
+      specs: [
+        "specs/domains/native-client.md",
+      ],
       requireSpec: false,
     },
     "observability": {
@@ -262,7 +272,11 @@ export default defineSpecConfig({
         "web/src/observability/**",
         "web/src/usage/**",
       ],
-      specs: [],
+      specs: [
+        "specs/domains/observability/sqlite-and-cache-metrics.md",
+        "specs/domains/observability/telemetry-and-logs.md",
+        "specs/domains/observability/usage.md",
+      ],
       requireSpec: false,
     },
     "spec-review": {
