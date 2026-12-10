@@ -77,6 +77,7 @@ const PLUGIN_ORDER = [
   "codex-deepseek",
   "claude-deepseek",
   "deepseek-harness",
+  "matrix-pi-deepseek",
   "zed",
   "review",
   "zion",
