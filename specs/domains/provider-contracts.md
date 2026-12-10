@@ -1,0 +1,150 @@
+---
+description: Read before changing Provider authoring, native runtime bindings, typed UI, Provider variants or model selection.
+---
+
+# Agent Provider contracts
+
+### req-6m3v9a: Provider-agnostic host (CR-1, CR-2)
+
+Core owns shell, scheduling, lifecycle, persistence and typed extension
+interfaces. Ordinary UI presents the Provider rather than its ACP adapter,
+gateway, agent CLI or model protocol. Developer diagnostics may expose
+those internals.
+
+Codex, Claude Code, Antigravity, Grok, Codex DeepSeek and Claude DeepSeek
+are independently versioned Agent Provider Plugins. Their manifests select
+runtime and presentation; Code intelligence is a separate Plugin kind.
+
+Source: `plugins/*/plugin.json`, `components/provider-sdk/src/lib.rs`,
+`components/provider-ui/src/index.ts`.
+
+- Verified-by: `test:web/src/providerSdk.test.ts::Machine Plugin inventory projects only Agent capability entries`
+- Verified-by: `test:web/src/providerSdk.test.ts::Machine Provider UI resolves the exact installed package`
+
+### req-6m3v9b: Exact runtime and sidecar binding (CR-3, CR-6)
+
+Every native launch uses generation-local declared component commands.
+Arguments and environment bindings are closed typed values; a declared
+session sidecar has its own loopback endpoint and readiness contract.
+A release must bind every declared platform and private component exactly.
+
+Managed native profiles are signed capabilities, not inferred from a Provider
+name or another runtime's features. Discovery and execution remain separate.
+
+Source: `components/provider-sdk/src/lib.rs`, `src/provider/mod.rs`.
+
+- Verified-by: `test:components/provider-sdk/src/lib.rs::managed_profiles_validate_runtime_links_and_reject_unknown_modes`
+- Verified-by: `test:web/src/providerSdk.test.ts::Provider SDK links session sidecars, components, and auth projections`
+- Verified-by: `test:web/src/providerSdk.test.ts::Provider SDK rejects runtime bindings that do not export their launch command`
+
+### req-6m3v9c: Typed closed presentation (CR-4)
+
+Providers compose data-only Matrix primitives in approved slots; the host
+owns interaction, responsive layout, focus, motion, accessibility and error
+isolation. No executable UI or arbitrary markup/style injection.
+
+- Activity indicators, vector gradients and Transcript variants are bounded
+  typed records. Host schema 2 requires Transcript presentation schema 1;
+  host schema 1 forbids it.
+- Service authentication is rendered once, with account vs API-key
+  presentation derived from auth methods. Machine cards use the exact
+  installed package; a newer Catalog entry is an upgrade target.
+- Configuration-option and tool presentation are closed declared records,
+  not per-Provider renderer branches.
+
+Source: `components/provider-sdk/src/lib.rs`,
+`components/provider-ui/src/index.ts`.
+
+- Verified-by: `test:web/src/providerSdk.test.ts::Provider UI schema 2 accepts bounded gradient and activity IR`
+- Verified-by: `test:components/provider-sdk/src/lib.rs::transcript_presentation_schema_and_tokens_fail_closed`
+- Verified-by: `test:web/src/providerSdk.test.ts::Provider UI accepts only closed Service authentication presentations`
+- Verified-by: `test:web/src/providerSdk.test.ts::Provider SDK validates closed signed tool presentation links`
+
+### req-6m3v9d: Linked behavior and effect ownership (CR-5)
+
+Closed typed state, messages, expressions, reducers and effects are checked
+by SDK and host; mismatched types or unknown schema members fail closed.
+There is no executable behavior escape hatch.
+
+| Surface | Lifecycle effect |
+| --- | --- |
+| Setup | Service authentication/logout |
+| Empty | Machine installation |
+| Settings | Machine upgrade/uninstall |
+
+The host may block lifecycle capabilities independently of the UI IR.
+Documentation links are lifecycle-neutral. New schema members require a
+versioned host implementation.
+
+Source: `components/provider-sdk/src/lib.rs`,
+`components/provider-ui/src/index.ts`.
+
+- Verified-by: `test:web/src/providerSdk.test.ts::Provider SDK validates and executes linked typed logic`
+- Verified-by: `test:web/src/providerSdk.test.ts::Provider SDK rejects assignment type drift before rendering`
+- Verified-by: `test:components/provider-sdk/src/lib.rs::lifecycle_effects_cannot_escape_their_typed_ui_surface`
+- Verified-by: `test:web/src/providerSdk.test.ts::Provider UI rejects v2 nodes in v1 and unknown future interfaces`
+
+### req-6m3v9e: Agent decoder contract (CR-6)
+
+Current Rust and TypeScript Provider SDK is 3.9.0. Compatibility is same
+major and no newer than the validating host for new authoring; retained
+historical packages still undergo structural validation.
+
+| Layer | Schema / contract |
+| --- | --- |
+| Provider package / runtime binding | 2 / 2 |
+| UI / host presentation | 1–2 / 1–2 |
+| Logic / auth | 1 / 1 |
+| Controller / Machine Provider contract | 2 / 4 |
+
+Fingerprints, closed schemas, assets, runtime bindings, exact dependency
+links, platform and authentication contracts are validated independently of
+SDK version. Agent compatibility complements the generic Plugin predicate.
+
+Source: `components/provider-sdk/Cargo.toml`,
+`components/provider-sdk/src/lib.rs`, `components/provider-ui/src/index.ts`.
+
+- Verified-by: `test:components/provider-sdk/src/lib.rs::provider_sdk_versions_are_compatibility_checked`
+- Verified-by: `test:components/provider-sdk/src/lib.rs::machine_contract_inventory_rejects_new_host_schema_before_install`
+- Verified-by: `test:web/src/providerSdk.test.ts::Provider SDK rejects incompatible authoring SDK versions before rendering`
+- Verified-by: `test:web/src/providerSdk.test.ts::a retained older-SDK generation still renders but never installs`
+
+### req-6m3v9f: Variant runtime isolation
+
+Codex DeepSeek and Claude DeepSeek own separate mutable runtime homes;
+sharing an adapter executable does not imply sharing configuration or state.
+
+- Codex DeepSeek uses its own `CODEX_HOME`; Claude DeepSeek uses its own
+  `CLAUDE_CONFIG_DIR`. Neither reads or links the standard runtime's
+  settings, credentials, history, Plugins or skills.
+- Provider manifest environment removal and managed routing protect each
+  variant's runtime contract from inherited settings. Creation refuses
+  unsafe home boundaries.
+
+Source: `src/provider/mod.rs`, `plugins/codex-deepseek/provider.json`,
+`plugins/claude-deepseek/provider.json`, their `host.json` descriptors.
+
+- Verified-by: `test:src/provider/mod.rs::deepseek_home_never_reads_or_links_openai_codex_state`
+- Verified-by: `test:src/provider/mod.rs::codex_deepseek_home_does_not_read_or_link_standard_plugins_and_skills`
+- Verified-by: `test:src/provider/mod.rs::claude_deepseek_config_never_reads_or_links_standard_claude_state`
+- Verified-by: `test:src/provider/mod.rs::claude_deepseek_config_does_not_read_or_link_standard_plugins_and_skills`
+- Verified-by: `test:src/provider/mod.rs::isolated_homes_reject_symlink_boundaries_for_every_convention`
+
+### req-6m3v9g: Model evidence is not selection authority
+
+The versioned evidence summary is embedded in the Controller and served on
+demand as revisioned model help; it does not authorize a model or require a
+Machine release. Explicit user choice, preferences and applicable call
+admission remain authoritative.
+
+Managed-call routing uses `models/routing.json` schema 1. Match resolved
+model family/value and effort rather than preset IDs, which can map to
+different models in different signed generations. A missing evidence tier
+does not invent a recommendation.
+
+Source: `components/server-runtime/src/server/model_catalog.rs`,
+`components/server-runtime/src/server/managed_calls/selection/routing.rs`.
+
+- Verified-by: `test:components/server-runtime/src/server/model_catalog.rs::the_models_topic_is_small_and_self_describing`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/selection.rs::routing_tiers_choose_and_bound_reviewers_within_the_family_lists`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/selection.rs::analysis_routing_picks_cheap_presets_without_widening_reviewers`
