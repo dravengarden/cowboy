@@ -4369,7 +4369,8 @@
         "crane": "crane_37",
         "nixpkgs": "nixpkgs_76",
         "rust-overlay": "rust-overlay_76",
-        "vasco": "vasco_2"
+        "vasco": "vasco_2",
+        "zion": "zion"
       }
     },
     "rust-overlay": {
@@ -8814,6 +8815,23 @@
         "owner": "dravengarden",
         "repo": "vasco",
         "rev": "27001c17ef4ac85a675dcefd6d0d504734df92d9",
+        "type": "github"
+      }
+    },
+    "zion": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1796875849,
+        "narHash": "sha256-Wnjjh03uIzUKBhNlf0J8RCFRavemgoQgp+eYh4dZCnU=",
+        "owner": "dravengarden",
+        "repo": "zion",
+        "rev": "3865312b96b5701ecdf9e4bccbda6d2326fe636e",
+        "type": "github"
+      },
+      "original": {
+        "owner": "dravengarden",
+        "repo": "zion",
+        "rev": "3865312b96b5701ecdf9e4bccbda6d2326fe636e",
         "type": "github"
       }
     }

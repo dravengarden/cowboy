@@ -30,7 +30,13 @@
     inputs.nixpkgs.follows = "nixpkgs";
   };
 
-  outputs = { self, nixpkgs, rust-overlay, crane, cowboy-workers, blitz-mcp, vasco }:
+  # Public Zion source for offline native conformance; no transitive flake inputs.
+  inputs.zion = {
+    url = "github:dravengarden/zion/3865312b96b5701ecdf9e4bccbda6d2326fe636e";
+    flake = false;
+  };
+
+  outputs = { self, nixpkgs, rust-overlay, crane, cowboy-workers, blitz-mcp, vasco, zion }:
     let
       system = "x86_64-linux";
       pkgs = import nixpkgs {
@@ -1524,6 +1530,7 @@
         # Rust toolchain plus opt-in sccache, and the frontend toolchain
         # (Cowboy's pinned Bun; node 24 remains for the Agent Plugin launchers,
         # which run on Node in production and are tested on it).
+        ZION_SOURCE_DEFAULT = "${zion}";
         COWBOY_BUN_VERSION = bun.version;
         COWBOY_NODE_VERSION = cowboy-nodejs.version;
         # tikv-jemalloc-sys links this instead of building jemalloc in every
