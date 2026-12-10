@@ -6,7 +6,8 @@ import { optimisticQuestionKey } from "../explore/optimisticPages";
 import type { useBackgroundTasks, useStopStates } from "../useBackgroundTasks";
 import type { RenderItem } from "../derive";
 import { groupToolRuns } from "../deriveChunks";
-import { sameToolRun, toolRunInputs, type ToolRunInputs } from "./transcriptToolRun";
+import { sameToolRun, toolRunInputs, toolRunRows, type ToolRunInputs } from "./transcriptToolRun";
+import { ToolGroupHeading } from "../tools/ToolGroupHeading";
 import { importantHaptic } from "../haptic";
 import { InlineAncestorTranscript } from "../InlineAncestorTranscript";
 import { mobileTranscriptTailGap } from "../mobileComposerPrimitives";
@@ -327,11 +328,18 @@ const TranscriptRow = memo(function TranscriptRow({
 });
 
 const TranscriptToolRow = memo(function TranscriptToolRow({
-  item, desktop, selected, located, streaming, onOpen,
+  item, desktop, selected, located, streaming, onOpen, sameToolGroup, groupCount, groupOutcome, groupTone,
 }: ComponentProps<typeof ToolCard> & { located: boolean; streaming: boolean }): React.JSX.Element {
   return (
     <TranscriptRowFrame item={item} streaming={streaming} desktop={desktop} located={located} grouped>
-      <ToolCard item={item} desktop={desktop} selected={selected} onOpen={onOpen} grouped />
+      {/* On Desktop the heading shares the first row's text lane to preserve
+          T9 density. Mobile gives it a compact line of its own so it cannot
+          displace that child's useful arguments. The row frame owns its
+          height for recycling and keeps the heading out of keyboard order. */}
+      {!desktop && groupCount !== undefined && <ToolGroupHeading item={item} groupCount={groupCount} groupOutcome={groupOutcome} groupTone={groupTone} mobile />}
+      <ToolCard item={item} desktop={desktop} selected={selected} onOpen={onOpen} grouped
+        sameToolGroup={sameToolGroup ?? false} groupCount={desktop ? groupCount : undefined}
+        groupOutcome={desktop ? groupOutcome : undefined} groupTone={desktop ? groupTone : undefined} />
     </TranscriptRowFrame>
   );
 });
@@ -343,8 +351,8 @@ export const TranscriptToolRun = memo(function TranscriptToolRun({
 }: ToolRunInputs): React.JSX.Element {
   return (
     <ToolRunCard>
-      {group.slice().reverse().map((item) => item.kind === "tool" && (
-        <TranscriptToolRow key={item.key} item={item} desktop={desktop}
+      {toolRunRows(group).reverse().map(({ item, ...groupProps }) => (
+        <TranscriptToolRow key={item.key} item={item} desktop={desktop} {...groupProps}
           selected={item.key === selectedToolKey} located={item.key === locatedToolKey}
           streaming={item.key === streamingRowKey} onOpen={openTool} />
       ))}

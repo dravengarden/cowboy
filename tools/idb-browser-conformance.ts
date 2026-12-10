@@ -15,6 +15,7 @@ if (themeMode !== "light" && themeMode !== "dark") {
   throw new Error("unknown theme mode");
 }
 if (
+  suite !== "tool-rows" &&
   suite !== "delegation" &&
   suite !== "idb" &&
   suite !== "idb-outbox" &&
@@ -131,7 +132,12 @@ const legacyEntry =
                                                                       : suite === "review-recovery"
                                                                         ? "runReviewRecoveryBrowserConformance"
                                                                         : "runProviderManagementBrowserConformance";
-const entry = suite === "delegation" ? "runDelegationBrowserConformance" : legacyEntry;
+const entry =
+  suite === "tool-rows"
+    ? "runToolRowBrowserConformance"
+    : suite === "delegation"
+      ? "runDelegationBrowserConformance"
+      : legacyEntry;
 if (!browser?.startsWith("/nix/store/") || (!browser.endsWith("/bin/firefox") && !chromium)) {
   throw new Error("pass an absolute pinned /nix/store browser /bin/firefox or /bin/chromium path");
 }
@@ -142,7 +148,11 @@ let deadline: ReturnType<typeof setTimeout> | undefined;
 try {
   const bundle = `${temporary}/fixture.js`;
   const built = await new Command("node", {
-    args: ["tools/idb-browser-bundle.mjs", temporary, suite],
+    args: [
+      "tools/idb-browser-bundle.mjs",
+      temporary,
+      suite === "tool-rows" ? "tool-inspector" : suite,
+    ],
     stdout: "null",
     stderr: "inherit",
   }).output();
@@ -359,7 +369,9 @@ await fetch("/report/${token}", { method: "POST", body: JSON.stringify(result) }
                                                                   ? 17
                                                                   : suite === "delegation"
                                                                     ? 17
-                                                                    : 6) ||
+                                                                    : suite === "tool-rows"
+                                                                      ? 3
+                                                                      : 6) ||
     !result.tests.every((test) => typeof test === "string")
   ) {
     throw new Error(`browser conformance failed: ${JSON.stringify(result)}`);

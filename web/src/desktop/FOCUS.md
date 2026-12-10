@@ -1120,6 +1120,17 @@ session state, not a global top-bar action. While Conversation is focused:
   to the Prompt when it was opened from the bar or `␣G`). Its single keys are
   ignored during IME composition and inside text fields.
 
+Transcript tool rows use the compact argument lane in
+[`docs/design-system-spec.md`](../../../docs/design-system-spec.md):
+width-driven visual ellipsis (bounded payload projection, no short JS display
+cut), paired `sm` UI title and optically matched mono summary on one baseline.
+Adjacent same-identity calls share one count/outcome heading inside the first
+row frame, not a new focus target. The Desktop heading shares its first
+child's title lane; other children omit repeated titles. `j/k`, widget
+navigation, `Enter` and ContextDock act on each original row, including
+failed children. Mobile uses one argument line per touch row, a separate
+compact group heading, and no redundant native tool title.
+
 Any navigation away from the latest output holds following. `G`, or enabling
 Following again, returns to the latest output. Under the Single-Home Shortcut
 Hint contract (`docs/design-system-spec.md` §3.2), the status line shows only
