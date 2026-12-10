@@ -54,6 +54,7 @@ if (
   suite !== "boot-snapshot" &&
   suite !== "elicitation" &&
   suite !== "widgets" &&
+  suite !== "widget-gallery" &&
   suite !== "subagents" &&
   suite !== "background-tasks"
 ) {
@@ -117,6 +118,7 @@ await build({
         suite === "client-update" ||
         suite === "session-context" ||
         suite === "elicitation" ||
+        suite === "widget-gallery" ||
         suite === "subagents" ||
         suite === "background-tasks"
         ? "development"
@@ -186,13 +188,16 @@ await build({
     suite === "session-context" ||
     suite === "elicitation" ||
     suite === "widgets" ||
+    suite === "widget-gallery" ||
     suite === "subagents" ||
     suite === "background-tasks"
       ? { rolldownOptions: { output: { codeSplitting: false } } }
       : {}),
     lib: {
       entry: fixtureEntryUrl(
-        suite === "session-context"
+        suite === "widget-gallery"
+          ? "../web/src/widgetGalleryBrowserFixture.tsx"
+          : suite === "session-context"
           ? "../web/src/sessionContextBrowserConformance.tsx"
           : suite === "elicitation"
             ? "../web/src/elicitationBrowserConformance.tsx"
