@@ -291,7 +291,7 @@ benchmark evidence.
 
 - Verified-by: test:components/server-runtime/src/server/managed_calls/selection/resolve.rs::resolution_writes_receipt
 
-### ADDED req-ug5rfs: The upgrade flow refreshes manifests and the agent guide
+### ADDED req-wg5rfs: The upgrade flow refreshes manifests and the agent guide
 
 A Provider upgrade regenerates its manifest from the native catalogue, collects
 evidence only for current models, admits a community behaviour claim only with
