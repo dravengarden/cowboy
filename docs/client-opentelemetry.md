@@ -294,6 +294,37 @@ receipt marks loadavg >= 4 or CPU some avg10 > 5 invalid. These frame gaps
 are not Long Tasks API entries, and this microbenchmark is not the product
 or physical Apple-device acceptance suite.
 
+### 2026-12-10 WebKit and UI response rollout receipt
+
+**Lab overhead accepted; shipped; field verification pending.** The accepted
+same-build A/B revision was `74356dfb49706898fec89136886cfa982f34bc1f`.
+On Hawk, after six quiet minutes, both runs stayed inside load1 < 4 and
+CPU some avg10 <= 5 throughout (16:50–17:02 UTC; two earlier noisy attempts
+were discarded). Chrome 151 passed all bounds: 24/24 overlapping switch
+uploads, +0.625 ms paired switch median (95% upper bound +2.7 ms against
+12 ms), zero added long tasks, zero median input-delay and p95 frame-gap
+delta. WebKitGTK 2.54.2 passed the isolated microbenchmark with zero paired
+median delta for timer p95, frame p95 and gaps >= 50 ms, and successful
+enabled-arm stall and trusted-input response uploads. Hawk receipts and
+noise trace: `/tmp/webkit-reserved-window-20261210T115819Z/attempt-3/`
+and the parent `trace.jsonl`.
+
+The rebased release `07063ffabc28cf15562f1fb81e5aa162dccc3cc9` passed the
+full gate and was published to main. Hawk committed Controller activation
+`1796923166241655752-07063ffabc28` before Web activation
+`1796923212447061887-07063ffabc28`; health, version and Machine presence
+passed. The validated live pilot remains enabled with scope `all`.
+
+At 17:52 UTC, the overview reported zero accepted, refused, dropped or
+errored records and zero WebKit SLO rows. The owner decision is to defer
+field acceptance to ordinary device use, without forcing a reload or
+continuing to poll. Desktop and mobile WebKit collection and `ui.response`
+coverage remain unverified. On later use, confirm accepted > 0 and nonempty
+`main_thread_stall` and `ui.response` cohorts by engine and surface in
+`diagnostics.observability_overview`; apply the existing coverage verdicts
+before interpreting percentiles. Physical Apple-device smoothness acceptance
+also remains separate and pending.
+
 ### Physical iPhone acceptance
 
 Mobile field collection and physical smoothness acceptance are distinct. The latter remains gated pending real device evidence. Use an isolated
