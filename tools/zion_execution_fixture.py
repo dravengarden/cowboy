@@ -161,6 +161,8 @@ class ZionService:
 
 class ZionFixture:
     def __init__(self, inputs, root, descriptor_path, provider, environment):
+        require("matrix_source" not in inputs,
+                "matrix_source is retired; remove it and use zion_source for memory conformance")
         self.enabled = bool(inputs.get("zion_source"))
         self.allowed_tools = set()
         if not self.enabled:

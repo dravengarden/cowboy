@@ -12,9 +12,9 @@ import {
   rm,
   writeFile,
 } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createClaudeBuildScratch } from "./build-scratch.ts";
 
 const root = dirname(fileURLToPath(import.meta.url));
 // One arena and a one-second dirty decay: on OVH (Node 24, a transcript-like
@@ -45,10 +45,11 @@ const { cacheRoot, env: environment, npmCi } = await resolveBuildContext(reposit
 // worktree membership: the native SDK's default listSessions includes other
 // worktrees' sessions. Use private host scratch, as in the Codex builder, so
 // only the repositories explicitly created by the tests affect discovery.
-const temporary = await mkdtemp(join(tmpdir(), "claude-build-"));
-for (const key of ["TMPDIR", "TMP", "TEMP"]) environment[key] = temporary;
+let temporary: string | undefined;
 let complete = false;
 try {
+  temporary = await createClaudeBuildScratch(repository);
+  for (const key of ["TMPDIR", "TMP", "TEMP"]) environment[key] = temporary;
   const sourceRoot = `${stage}/source`;
   const adapter = JSON.parse(
     await output_of(process.execPath, [
@@ -324,7 +325,7 @@ try {
     }
     await rm(stage, { recursive: true });
   } finally {
-    await rm(temporary, { recursive: true, force: true });
+    if (temporary) await rm(temporary, { recursive: true, force: true });
   }
 }
 

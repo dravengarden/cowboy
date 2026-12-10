@@ -6,12 +6,14 @@ import socket
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import Mock
 
 from claude_native_behavior_probe import stable
 from execution_claude_worker_conformance import PHASES
+from execution_environment_probe import ProbeFailure
 from remote_impact import imports, impact, pinned_changes
 from zion_execution_fixture import ZionFixture, ZionService, MEMORY_TOOLS, write_binding
-from zion_native_conformance import valid_tool_inventory
+from zion_native_conformance import check_claude_inventory, valid_tool_inventory
 from plugin_runtime_conformance import closed_environment
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -155,6 +157,34 @@ class MemoryFixtureTest(unittest.TestCase):
         self.assertEqual(disabled.allowed_tools, set())
         self.assertEqual(disabled.accept([]), [])
 
+    def test_retired_matrix_source_is_rejected_even_with_zion(self):
+        for inputs in [{"matrix_source": "/old"},
+                       {"matrix_source": "/old", "zion_source": "/new"},
+                       {"matrix_source": None}]:
+            with self.subTest(inputs=inputs):
+                with self.assertRaisesRegex(ProbeFailure, "matrix_source is retired.*zion_source"):
+                    ZionFixture(inputs, None, None, "claude", {})
+
+    def test_claude_memory_acceptance_requires_the_scripted_native_retrieval_history(self):
+        fixture = ZionFixture({}, None, None, "claude", {})
+        fixture.enabled = True
+        fixture.marker = "ZION_REMOTE_PROOF"
+        fixture.before = 0
+        fixture.service = Mock()
+        native_history = [
+            {"messages": [{"content": fixture.marker}]},
+            {"messages": [{"content": [{"type": "tool_result", "content": fixture.marker}]}]},
+        ]
+        checks = fixture.accept(native_history)
+        self.assertEqual(checks, ["zion_memory_uses_runtime_service_with_bound_target_scope",
+                                  "zion_remote_turns_are_durably_captured"])
+        fixture.service.wait_for_capture.assert_called_once_with(0)
+        # The subsequent ACP probe only scripts Bash, not memory_get. Its
+        # history must not be passed to the first turn's memory assertion.
+        with self.assertRaisesRegex(ProbeFailure, "Remote memory tool returned no scoped data"):
+            fixture.accept([native_history[0],
+                            {"messages": [{"content": [{"type": "tool_result", "content": "acp-once"}]}]}])
+
     def test_zion_binding_exercises_canonical_private_lookup_and_descriptor(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -176,6 +206,20 @@ class MemoryFixtureTest(unittest.TestCase):
         self.assertTrue(valid_tool_inventory(MEMORY_TOOLS))
         self.assertFalse(valid_tool_inventory((*MEMORY_TOOLS, "memory_read")))
         self.assertFalse(valid_tool_inventory(MEMORY_TOOLS[:-1]))
+
+    def test_claude_inventory_checks_all_zion_tools_and_retired_namespaces(self):
+        names = ["mcp__zion__" + name for name in MEMORY_TOOLS]
+
+        def requests(tools):
+            return [{"tools": [{"name": tool} for tool in tools]}]
+
+        check_claude_inventory(requests(names + ["Bash", "mcp__matrix__matrix_read", "mcp__matrix__cowboy_status"]))
+        for invalid in [names[:-1], names + ["mcp__zion__status"],
+                        names + ["mcp__matrix__memory_get"], names + ["mcp__matrix__status"],
+                        names + ["mcp__blitz__read"], names + ["mcp__other__memory_search"]]:
+            with self.subTest(tools=invalid):
+                with self.assertRaises(ProbeFailure):
+                    check_claude_inventory(requests(invalid))
 
     @unittest.skipUnless(os.environ.get("ZION_FIXTURE_BINARY") and
                          [name for _, name in socket.if_nameindex()] == ["lo"],
@@ -234,6 +278,20 @@ class PinnedChangesTest(unittest.TestCase):
                          (["codex"], []))
         self.assertEqual(self.compare(path, base, {"version": "1", "runtime": {"dependencies": [1], "entrypoint": "b"}}),
                          ([], [path]))
+
+    def test_zion_pin_only_change_selects_zion_native(self):
+        path = "flake.lock"
+        before = {"nodes": {"zion": {"locked": {"rev": "old"}}, "other": {"locked": {"rev": "same"}}}}
+        after = {"nodes": {**before["nodes"], "zion": {"locked": {"rev": "new"}}}}
+        native, manifests = self.compare(path, before, after)
+        self.assertEqual(native, ["zion"])
+        self.assertEqual(manifests, [])
+        selected = suites([path], native_changed=native, manifests_changed=manifests)
+        self.assertIn({"native": ["zion"]}, selected["zion-native"]["because"])
+        other = {"nodes": {**before["nodes"], "other": {"locked": {"rev": "new"}}}}
+        native, manifests = self.compare(path, before, other)
+        self.assertEqual(native, [])
+        self.assertNotIn("zion-native", suites([path], native_changed=native, manifests_changed=manifests))
 
 
 class CheckMapTest(unittest.TestCase):

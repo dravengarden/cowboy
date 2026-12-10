@@ -45,8 +45,13 @@ def check_codex_inventory(client, thread):
 
 def check_claude_inventory(requests):
     prefix = "mcp__zion__"
-    advertised = {definition["name"] for request in requests for definition in request.get("tools", [])
-                  if definition.get("name", "").startswith("mcp__") and "__memory_" in definition["name"]}
+    names = {definition.get("name", "") for request in requests for definition in request.get("tools", [])}
+    # The separate Matrix control-plane MCP server is not a memory backend.
+    control_tools = {f"mcp__matrix__{family}_{tool}" for family in ("matrix", "cowboy")
+                     for tool in ("status", "read", "execute", "receipt")}
+    advertised = {name for name in names - control_tools
+                  if name.startswith((prefix, "mcp__matrix__", "mcp__blitz__"))
+                  or (name.startswith("mcp__") and "__memory_" in name)}
     require(all(name.startswith(prefix) for name in advertised),
             "Native Claude exposed a non-Zion memory namespace")
     require(valid_tool_inventory([name.removeprefix(prefix) for name in advertised]),

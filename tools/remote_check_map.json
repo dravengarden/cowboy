@@ -99,6 +99,17 @@
           ]
         }
       ]
+    },
+    "zion": {
+      "pins": [
+        {
+          "file": "flake.lock",
+          "path": [
+            "nodes",
+            "zion"
+          ]
+        }
+      ]
     }
   },
   "manifests": {
@@ -170,6 +181,7 @@
     "components/provider-runtime/build-helpers.test.ts",
     "components/provider-runtime/build.test.ts",
     "components/provider-runtime/cache.test.ts",
+    "tools/claude-build-scratch_test.ts",
     "plugins/codex/runtime/resume_conformance.py",
     "third_party/claude-agent-acp/"
   ],
@@ -180,6 +192,7 @@
       "paths": [
         "plugins/claude-code/runtime/",
         "plugins/claude-code/relay/",
+        "tools/claude-build-scratch_test.ts",
         "tools/claude-mcp-relay.test.mjs",
         "components/memory-client/",
         "tools/claude-remote-",
@@ -285,6 +298,7 @@
         "plugins/claude-code/runtime/keeper-mirrors.mjs",
         "tools/execution_claude_v2_conformance.py",
         "plugins/claude-code/runtime/build.ts",
+        "plugins/claude-code/runtime/build-scratch.ts",
         "plugins/claude-code/relay/",
         "tools/execution_claude_worker_conformance.py",
         "tools/execution_environment_claude_probe.py",
@@ -737,6 +751,7 @@
         "plugins/claude-code/runtime/mcp.mjs",
         "plugins/claude-code/runtime/memory.mjs",
         "plugins/claude-code/runtime/build.ts",
+        "plugins/claude-code/runtime/build-scratch.ts",
         "plugins/codex/runtime/build.ts",
         "plugins/codex/runtime/launch.mjs",
         "plugins/codex/runtime/memory.mjs",
@@ -749,7 +764,8 @@
       "native": [
         "codex",
         "claude",
-        "node"
+        "node",
+        "zion"
       ]
     }
   }
