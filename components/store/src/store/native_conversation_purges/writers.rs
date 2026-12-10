@@ -217,138 +217,50 @@ pub(in crate::store) async fn rearm_deferred_sqlite(
     Ok(())
 }
 
-pub(in crate::store) async fn collect_purging_session_scope_pg(
-    tx: &mut Transaction<'_, Postgres>,
-    session_id: &str,
-) -> Result<Option<PurgedSessionNativeScope>> {
-    let row: Option<(String, String, String, Option<String>)> = sql::query_as(
-        "SELECT machine_id, provider, provider_account_id, agent_session_id \
-         FROM sessions WHERE id = $1",
-    )
-    .bind(session_id)
-    .fetch_optional(&mut **tx)
-    .await
-    .with_context(|| format!("read PG session scope for native purge {session_id}"))?;
-    let Some((machine_id, provider_id, account_id, agent_session_id)) = row else {
-        return Ok(None);
-    };
-    if !supports_native_conversation_purge(&provider_id, &account_id) {
-        return Ok(None);
+macro_rules! collect_scopes {
+    ($name:ident, $db:ty, $event_id:literal, $event_kind:literal, $valid_id:literal) => {
+        pub(in crate::store) async fn $name(
+            tx: &mut Transaction<'_, $db>,
+            session_id: &str,
+        ) -> Result<Vec<PurgedSessionNativeScope>> {
+            let agents: Vec<(i32, String, String, String, Option<String>)> = sql::query_as(
+                "SELECT a.agent_no, s.machine_id, a.provider, a.provider_account_id, a.agent_session_id FROM sessions s JOIN session_agents a ON a.session_id=s.id WHERE s.id=$1"
+            ).bind(session_id).fetch_all(&mut **tx).await?;
+            let mut scopes = Vec::new();
+            for (agent_no, machine_id, provider_id, account_id, root) in agents {
+                if !supports_native_conversation_purge(&provider_id, &account_id) { continue; }
+                let roots: Vec<String> = sql::query_scalar("SELECT native_conversation_id FROM session_native_conversations WHERE session_id=$1 AND agent_no=$2")
+                    .bind(session_id).bind(agent_no).fetch_all(&mut **tx).await?;
+                let children: Vec<String> = sql::query_scalar("SELECT DISTINCT child_id FROM subagent_events WHERE session_id=$1 AND agent_no=$2")
+                    .bind(session_id).bind(agent_no).fetch_all(&mut **tx).await?;
+                let anchors: Vec<String> = sql::query_scalar("SELECT DISTINCT anchor_key FROM transcript_anchors WHERE session_id=$1 AND agent_no=$2 AND anchor_key LIKE 'subagent:%'")
+                    .bind(session_id).bind(agent_no).fetch_all(&mut **tx).await?;
+                let legacy: Vec<String> = sql::query_scalar(concat!(
+                    "SELECT DISTINCT ", $event_id, " FROM events e WHERE e.session_id=$1 AND ", $event_kind, "=$3 AND ", $event_id, " IS NOT NULL AND ", $valid_id, " AND COALESCE((SELECT agent_no FROM session_agent_segments seg WHERE seg.session_id=e.session_id AND seg.start_seq <= e.seq ORDER BY seg.start_seq DESC LIMIT 1),1)=$2"
+                )).bind(session_id).bind(agent_no).bind(SUBAGENT_UPDATE).fetch_all(&mut **tx).await?;
+                scopes.push(PurgedSessionNativeScope {
+                    agent_no, machine_id, provider_id, account_id, session_id: session_id.to_owned(),
+                    native_ids: collect_candidate_uuids(root, roots, children, anchors, legacy),
+                });
+            }
+            Ok(scopes)
+        }
     }
-    let tracked_roots: Vec<String> = sql::query_scalar(
-        "SELECT native_conversation_id FROM session_native_conversations WHERE session_id = $1",
-    )
-    .bind(session_id)
-    .fetch_all(&mut **tx)
-    .await
-    .context("read PG session_native_conversations for purge")?;
-    let subagents: Vec<String> =
-        sql::query_scalar("SELECT DISTINCT child_id FROM subagent_events WHERE session_id = $1")
-            .bind(session_id)
-            .fetch_all(&mut **tx)
-            .await
-            .context("read PG subagent_events for purge")?;
-    let anchors: Vec<String> = sql::query_scalar(
-        "SELECT DISTINCT anchor_key FROM transcript_anchors \
-         WHERE session_id = $1 AND anchor_key LIKE 'subagent:%'",
-    )
-    .bind(session_id)
-    .fetch_all(&mut **tx)
-    .await
-    .context("read PG transcript_anchors for purge")?;
-    let event_children: Vec<String> = sql::query_scalar(
-        "SELECT DISTINCT payload->'update'->>'sessionId' FROM events \
-         WHERE session_id = $1 \
-           AND payload->'update'->>'sessionUpdate' = $2 \
-           AND payload->'update'->>'sessionId' IS NOT NULL",
-    )
-    .bind(session_id)
-    .bind(SUBAGENT_UPDATE)
-    .fetch_all(&mut **tx)
-    .await
-    .context("read PG legacy subagent events for purge")?;
-    let native_ids = collect_candidate_uuids(
-        agent_session_id,
-        tracked_roots,
-        subagents,
-        anchors,
-        event_children,
-    );
-    Ok(Some(PurgedSessionNativeScope {
-        machine_id,
-        provider_id,
-        account_id,
-        session_id: session_id.to_owned(),
-        native_ids,
-    }))
 }
-
-pub(in crate::store) async fn collect_purging_session_scope_sqlite(
-    tx: &mut Transaction<'_, Sqlite>,
-    session_id: &str,
-) -> Result<Option<PurgedSessionNativeScope>> {
-    let row: Option<(String, String, String, Option<String>)> = sql::query_as(
-        "SELECT machine_id, provider, provider_account_id, agent_session_id \
-         FROM sessions WHERE id = ?1",
-    )
-    .bind(session_id)
-    .fetch_optional(&mut **tx)
-    .await
-    .with_context(|| format!("read SQLite session scope for native purge {session_id}"))?;
-    let Some((machine_id, provider_id, account_id, agent_session_id)) = row else {
-        return Ok(None);
-    };
-    if !supports_native_conversation_purge(&provider_id, &account_id) {
-        return Ok(None);
-    }
-    let tracked_roots: Vec<String> = sql::query_scalar(
-        "SELECT native_conversation_id FROM session_native_conversations WHERE session_id = ?1",
-    )
-    .bind(session_id)
-    .fetch_all(&mut **tx)
-    .await
-    .context("read SQLite session_native_conversations for purge")?;
-    let subagents: Vec<String> =
-        sql::query_scalar("SELECT DISTINCT child_id FROM subagent_events WHERE session_id = ?1")
-            .bind(session_id)
-            .fetch_all(&mut **tx)
-            .await
-            .context("read SQLite subagent_events for purge")?;
-    let anchors: Vec<String> = sql::query_scalar(
-        "SELECT DISTINCT anchor_key FROM transcript_anchors \
-         WHERE session_id = ?1 AND anchor_key LIKE 'subagent:%'",
-    )
-    .bind(session_id)
-    .fetch_all(&mut **tx)
-    .await
-    .context("read SQLite transcript_anchors for purge")?;
-    let event_children: Vec<String> = sql::query_scalar(
-        "SELECT DISTINCT json_extract(payload, '$.update.sessionId') FROM events \
-         WHERE session_id = ?1 \
-           AND json_type(payload, '$.update.sessionUpdate') = 'text' \
-           AND json_extract(payload, '$.update.sessionUpdate') = ?2 \
-           AND json_type(payload, '$.update.sessionId') = 'text'",
-    )
-    .bind(session_id)
-    .bind(SUBAGENT_UPDATE)
-    .fetch_all(&mut **tx)
-    .await
-    .context("read SQLite legacy subagent events for purge")?;
-    let native_ids = collect_candidate_uuids(
-        agent_session_id,
-        tracked_roots,
-        subagents,
-        anchors,
-        event_children,
-    );
-    Ok(Some(PurgedSessionNativeScope {
-        machine_id,
-        provider_id,
-        account_id,
-        session_id: session_id.to_owned(),
-        native_ids,
-    }))
-}
+collect_scopes!(
+    collect_purging_session_scope_pg,
+    Postgres,
+    "payload->'update'->>'sessionId'",
+    "payload->'update'->>'sessionUpdate'",
+    "TRUE"
+);
+collect_scopes!(
+    collect_purging_session_scope_sqlite,
+    Sqlite,
+    "json_extract(payload, '$.update.sessionId')",
+    "json_extract(payload, '$.update.sessionUpdate')",
+    "json_type(payload, '$.update.sessionId')='text'"
+);
 
 pub(in crate::store) async fn enqueue_purged_session_scope_pg(
     tx: &mut Transaction<'_, Postgres>,
@@ -396,15 +308,15 @@ pub(in crate::store) async fn track_agent_session_id_change_pg(
     new_agent_session_id: Option<&str>,
     now_ms: i64,
 ) -> Result<()> {
-    let row: Option<(String, String, String, Option<String>)> = sql::query_as(
-        "SELECT machine_id, provider, provider_account_id, agent_session_id \
+    let row: Option<(String, String, String, Option<String>, i32)> = sql::query_as(
+        "SELECT machine_id, provider, provider_account_id, agent_session_id, COALESCE((SELECT agent_no FROM session_agents WHERE session_id=sessions.id AND state='active'),1) \
          FROM sessions WHERE id = $1 FOR UPDATE",
     )
     .bind(session_id)
     .fetch_optional(&mut **tx)
     .await
     .context("read PG session before agent_session_id update")?;
-    let Some((machine_id, provider_id, account_id, old_agent_session_id)) = row else {
+    let Some((machine_id, provider_id, account_id, old_agent_session_id, agent_no)) = row else {
         return Ok(());
     };
     if !supports_native_conversation_purge(&provider_id, &account_id) {
@@ -414,32 +326,42 @@ pub(in crate::store) async fn track_agent_session_id_change_pg(
     let old_uuid = old_agent_session_id.as_deref().and_then(canonical_uuid);
     if let Some(new_id) = &new_uuid {
         ensure_not_purging_pg(tx, &machine_id, &provider_id, &account_id, new_id).await?;
-        sql::query(
-            "INSERT INTO session_native_conversations(session_id, native_conversation_id, created_at_ms, released_at_ms) \
-             VALUES ($1, $2, $3, NULL) \
-             ON CONFLICT (session_id, native_conversation_id) DO UPDATE SET released_at_ms = NULL",
+        let tracked = sql::query(
+            "INSERT INTO session_native_conversations(session_id, native_conversation_id, created_at_ms, released_at_ms, agent_no) \
+             VALUES ($1, $2, $3, NULL, $4) \
+             ON CONFLICT (session_id, native_conversation_id) DO UPDATE SET released_at_ms = NULL WHERE session_native_conversations.agent_no = excluded.agent_no",
         )
         .bind(session_id)
         .bind(new_id)
         .bind(now_ms)
+        .bind(agent_no)
         .execute(&mut **tx)
         .await
         .context("record PG session native root")?;
+        anyhow::ensure!(
+            tracked.rows_affected() == 1,
+            "native conversation belongs to another agent"
+        );
     }
     if let Some(old_id) = &old_uuid
         && new_uuid.as_deref() != Some(old_id.as_str())
     {
-        sql::query(
-            "INSERT INTO session_native_conversations(session_id, native_conversation_id, created_at_ms, released_at_ms) \
-             VALUES ($1, $2, $3, $3) \
-             ON CONFLICT (session_id, native_conversation_id) DO UPDATE SET released_at_ms = $3",
+        let tracked = sql::query(
+            "INSERT INTO session_native_conversations(session_id, native_conversation_id, created_at_ms, released_at_ms, agent_no) \
+             VALUES ($1, $2, $3, $3, $4) \
+             ON CONFLICT (session_id, native_conversation_id) DO UPDATE SET released_at_ms = $3 WHERE session_native_conversations.agent_no = excluded.agent_no",
         )
         .bind(session_id)
         .bind(old_id)
         .bind(now_ms)
+        .bind(agent_no)
         .execute(&mut **tx)
         .await
         .context("mark PG released session native root")?;
+        anyhow::ensure!(
+            tracked.rows_affected() == 1,
+            "native conversation belongs to another agent"
+        );
         enqueue_one_and_rearm_pg(
             tx,
             &machine_id,
@@ -460,15 +382,15 @@ pub(in crate::store) async fn track_agent_session_id_change_sqlite(
     new_agent_session_id: Option<&str>,
     now_ms: i64,
 ) -> Result<()> {
-    let row: Option<(String, String, String, Option<String>)> = sql::query_as(
-        "SELECT machine_id, provider, provider_account_id, agent_session_id \
+    let row: Option<(String, String, String, Option<String>, i32)> = sql::query_as(
+        "SELECT machine_id, provider, provider_account_id, agent_session_id, COALESCE((SELECT agent_no FROM session_agents WHERE session_id=sessions.id AND state='active'),1) \
          FROM sessions WHERE id = ?1",
     )
     .bind(session_id)
     .fetch_optional(&mut **tx)
     .await
     .context("read SQLite session before agent_session_id update")?;
-    let Some((machine_id, provider_id, account_id, old_agent_session_id)) = row else {
+    let Some((machine_id, provider_id, account_id, old_agent_session_id, agent_no)) = row else {
         return Ok(());
     };
     if !supports_native_conversation_purge(&provider_id, &account_id) {
@@ -478,32 +400,42 @@ pub(in crate::store) async fn track_agent_session_id_change_sqlite(
     let old_uuid = old_agent_session_id.as_deref().and_then(canonical_uuid);
     if let Some(new_id) = &new_uuid {
         ensure_not_purging_sqlite(tx, &machine_id, &provider_id, &account_id, new_id).await?;
-        sql::query(
-            "INSERT INTO session_native_conversations(session_id, native_conversation_id, created_at_ms, released_at_ms) \
-             VALUES (?1, ?2, ?3, NULL) \
-             ON CONFLICT (session_id, native_conversation_id) DO UPDATE SET released_at_ms = NULL",
+        let tracked = sql::query(
+            "INSERT INTO session_native_conversations(session_id, native_conversation_id, created_at_ms, released_at_ms, agent_no) \
+             VALUES (?1, ?2, ?3, NULL, ?4) \
+             ON CONFLICT (session_id, native_conversation_id) DO UPDATE SET released_at_ms = NULL WHERE session_native_conversations.agent_no = excluded.agent_no",
         )
         .bind(session_id)
         .bind(new_id)
         .bind(now_ms)
+        .bind(agent_no)
         .execute(&mut **tx)
         .await
         .context("record SQLite session native root")?;
+        anyhow::ensure!(
+            tracked.rows_affected() == 1,
+            "native conversation belongs to another agent"
+        );
     }
     if let Some(old_id) = &old_uuid
         && new_uuid.as_deref() != Some(old_id.as_str())
     {
-        sql::query(
-            "INSERT INTO session_native_conversations(session_id, native_conversation_id, created_at_ms, released_at_ms) \
-             VALUES (?1, ?2, ?3, ?3) \
-             ON CONFLICT (session_id, native_conversation_id) DO UPDATE SET released_at_ms = ?3",
+        let tracked = sql::query(
+            "INSERT INTO session_native_conversations(session_id, native_conversation_id, created_at_ms, released_at_ms, agent_no) \
+             VALUES (?1, ?2, ?3, ?3, ?4) \
+             ON CONFLICT (session_id, native_conversation_id) DO UPDATE SET released_at_ms = ?3 WHERE session_native_conversations.agent_no = excluded.agent_no",
         )
         .bind(session_id)
         .bind(old_id)
         .bind(now_ms)
+        .bind(agent_no)
         .execute(&mut **tx)
         .await
         .context("mark SQLite released session native root")?;
+        anyhow::ensure!(
+            tracked.rows_affected() == 1,
+            "native conversation belongs to another agent"
+        );
         enqueue_one_and_rearm_sqlite(
             tx,
             &machine_id,
@@ -525,53 +457,46 @@ pub(in crate::store) async fn enqueue_released_on_clear_pg(
     clearing_root: bool,
     now_ms: i64,
 ) -> Result<()> {
-    if !clearing_transcript && !clearing_root {
+    if !clearing_transcript {
+        if clearing_root {
+            track_agent_session_id_change_pg(tx, session_id, None, now_ms).await?;
+        }
         return Ok(());
     }
-    let Some(scope) = collect_purging_session_scope_pg(tx, session_id).await? else {
-        return Ok(());
-    };
-    let current_root: Option<String> = sql::query_scalar::<_, Option<String>>(
-        "SELECT agent_session_id FROM sessions WHERE id = $1",
-    )
-    .bind(session_id)
-    .fetch_optional(&mut **tx)
-    .await?
-    .flatten()
-    .and_then(|value| canonical_uuid(&value));
-    let mut released = BTreeSet::new();
-    if clearing_root && let Some(root) = &current_root {
-        sql::query(
-            "INSERT INTO session_native_conversations(session_id, native_conversation_id, created_at_ms, released_at_ms) \
-             VALUES ($1, $2, $3, $3) \
-             ON CONFLICT (session_id, native_conversation_id) DO UPDATE SET released_at_ms = $3",
-        )
-        .bind(session_id)
-        .bind(root)
-        .bind(now_ms)
-        .execute(&mut **tx)
-        .await
-        .context("mark PG cleared session root released")?;
-        released.insert(root.clone());
-    }
-    if clearing_transcript {
+    let scopes = collect_purging_session_scope_pg(tx, session_id).await?;
+    // Full Clear releases attributed children and roots. The historical
+    // transcript-only store primitive still preserves an explicitly retained root.
+    let active: Option<(i32, Option<String>)> = sql::query_as(
+        "SELECT agent_no, agent_session_id FROM session_agents WHERE session_id=$1 AND state='active'"
+    ).bind(session_id).fetch_optional(&mut **tx).await?;
+    for scope in scopes {
         for id in &scope.native_ids {
-            if clearing_root || current_root.as_deref() != Some(id.as_str()) {
-                released.insert(id.clone());
+            if !clearing_root
+                && active.as_ref().is_some_and(|(number, root)| {
+                    *number == scope.agent_no && root.as_deref() == Some(id)
+                })
+            {
+                continue;
             }
+            sql::query("INSERT INTO session_native_conversations(session_id,native_conversation_id,created_at_ms,released_at_ms,agent_no) VALUES ($1,$2,$3,$3,$4) ON CONFLICT(session_id,native_conversation_id) DO UPDATE SET released_at_ms=excluded.released_at_ms WHERE session_native_conversations.agent_no=excluded.agent_no")
+                .bind(session_id).bind(id).bind(now_ms).bind(scope.agent_no).execute(&mut **tx).await?;
+            enqueue_one_and_rearm_pg(
+                tx,
+                &scope.machine_id,
+                &scope.provider_id,
+                &scope.account_id,
+                session_id,
+                id,
+                now_ms,
+            )
+            .await?;
         }
     }
-    for native_id in released {
-        enqueue_one_and_rearm_pg(
-            tx,
-            &scope.machine_id,
-            &scope.provider_id,
-            &scope.account_id,
-            session_id,
-            &native_id,
-            now_ms,
-        )
-        .await?;
+    if clearing_root {
+        sql::query("UPDATE session_agents SET agent_session_id=NULL WHERE session_id=$1")
+            .bind(session_id)
+            .execute(&mut **tx)
+            .await?;
     }
     Ok(())
 }
@@ -583,53 +508,46 @@ pub(in crate::store) async fn enqueue_released_on_clear_sqlite(
     clearing_root: bool,
     now_ms: i64,
 ) -> Result<()> {
-    if !clearing_transcript && !clearing_root {
+    if !clearing_transcript {
+        if clearing_root {
+            track_agent_session_id_change_sqlite(tx, session_id, None, now_ms).await?;
+        }
         return Ok(());
     }
-    let Some(scope) = collect_purging_session_scope_sqlite(tx, session_id).await? else {
-        return Ok(());
-    };
-    let current_root: Option<String> = sql::query_scalar::<_, Option<String>>(
-        "SELECT agent_session_id FROM sessions WHERE id = ?1",
-    )
-    .bind(session_id)
-    .fetch_optional(&mut **tx)
-    .await?
-    .flatten()
-    .and_then(|value| canonical_uuid(&value));
-    let mut released = BTreeSet::new();
-    if clearing_root && let Some(root) = &current_root {
-        sql::query(
-            "INSERT INTO session_native_conversations(session_id, native_conversation_id, created_at_ms, released_at_ms) \
-             VALUES (?1, ?2, ?3, ?3) \
-             ON CONFLICT (session_id, native_conversation_id) DO UPDATE SET released_at_ms = ?3",
-        )
-        .bind(session_id)
-        .bind(root)
-        .bind(now_ms)
-        .execute(&mut **tx)
-        .await
-        .context("mark SQLite cleared session root released")?;
-        released.insert(root.clone());
-    }
-    if clearing_transcript {
+    let scopes = collect_purging_session_scope_sqlite(tx, session_id).await?;
+    // Full Clear releases attributed children and roots. The historical
+    // transcript-only store primitive still preserves an explicitly retained root.
+    let active: Option<(i32, Option<String>)> = sql::query_as(
+        "SELECT agent_no, agent_session_id FROM session_agents WHERE session_id=$1 AND state='active'"
+    ).bind(session_id).fetch_optional(&mut **tx).await?;
+    for scope in scopes {
         for id in &scope.native_ids {
-            if clearing_root || current_root.as_deref() != Some(id.as_str()) {
-                released.insert(id.clone());
+            if !clearing_root
+                && active.as_ref().is_some_and(|(number, root)| {
+                    *number == scope.agent_no && root.as_deref() == Some(id)
+                })
+            {
+                continue;
             }
+            sql::query("INSERT INTO session_native_conversations(session_id,native_conversation_id,created_at_ms,released_at_ms,agent_no) VALUES ($1,$2,$3,$3,$4) ON CONFLICT(session_id,native_conversation_id) DO UPDATE SET released_at_ms=excluded.released_at_ms WHERE session_native_conversations.agent_no=excluded.agent_no")
+                .bind(session_id).bind(id).bind(now_ms).bind(scope.agent_no).execute(&mut **tx).await?;
+            enqueue_one_and_rearm_sqlite(
+                tx,
+                &scope.machine_id,
+                &scope.provider_id,
+                &scope.account_id,
+                session_id,
+                id,
+                now_ms,
+            )
+            .await?;
         }
     }
-    for native_id in released {
-        enqueue_one_and_rearm_sqlite(
-            tx,
-            &scope.machine_id,
-            &scope.provider_id,
-            &scope.account_id,
-            session_id,
-            &native_id,
-            now_ms,
-        )
-        .await?;
+    if clearing_root {
+        sql::query("UPDATE session_agents SET agent_session_id=NULL WHERE session_id=$1")
+            .bind(session_id)
+            .execute(&mut **tx)
+            .await?;
     }
     Ok(())
 }
@@ -683,7 +601,7 @@ pub(in crate::store) async fn guard_session_child_uuids_pg(
     let mut checks: BTreeMap<String, Vec<(String, String, String)>> = BTreeMap::new();
     for (session_id, uuids) in by_session {
         let row: Option<(String, String, String)> = sql::query_as(
-            "SELECT machine_id, provider, provider_account_id FROM sessions WHERE id = $1",
+            "SELECT s.machine_id, a.provider, a.provider_account_id FROM sessions s JOIN session_agents a ON a.session_id=s.id WHERE s.id = $1 AND a.state='active'",
         )
         .bind(session_id)
         .fetch_optional(&mut **tx)
@@ -720,7 +638,7 @@ pub(in crate::store) async fn guard_session_child_uuids_sqlite(
     }
     for (session_id, uuids) in by_session {
         let row: Option<(String, String, String)> = sql::query_as(
-            "SELECT machine_id, provider, provider_account_id FROM sessions WHERE id = ?1",
+            "SELECT s.machine_id, a.provider, a.provider_account_id FROM sessions s JOIN session_agents a ON a.session_id=s.id WHERE s.id = ?1 AND a.state='active'",
         )
         .bind(session_id)
         .fetch_optional(&mut **tx)
@@ -924,25 +842,13 @@ pub(in crate::store) async fn rearm_on_delete_subagent_events_pg(
     session_id: &str,
     now_ms: i64,
 ) -> Result<()> {
-    let row: Option<(String, String, String)> = sql::query_as(
-        "SELECT machine_id, provider, provider_account_id FROM sessions WHERE id = $1",
-    )
-    .bind(session_id)
-    .fetch_optional(&mut **tx)
-    .await?;
-    let Some((machine_id, provider_id, account_id)) = row else {
-        return Ok(());
-    };
-    if !supports_native_conversation_purge(&provider_id, &account_id) {
-        return Ok(());
-    }
-    let children: Vec<String> =
-        sql::query_scalar("SELECT DISTINCT child_id FROM subagent_events WHERE session_id = $1")
-            .bind(session_id)
-            .fetch_all(&mut **tx)
-            .await?;
-    for child in children {
-        if let Some(uuid) = canonical_uuid(&child) {
+    let children: Vec<(String,String,String,String)> = sql::query_as(
+        "SELECT DISTINCT s.machine_id,a.provider,a.provider_account_id,e.child_id FROM subagent_events e JOIN session_agents a ON a.session_id=e.session_id AND a.agent_no=e.agent_no JOIN sessions s ON s.id=e.session_id WHERE e.session_id=$1"
+    ).bind(session_id).fetch_all(&mut **tx).await?;
+    for (machine_id, provider_id, account_id, child) in children {
+        if supports_native_conversation_purge(&provider_id, &account_id)
+            && let Some(uuid) = canonical_uuid(&child)
+        {
             rearm_deferred_pg(tx, &machine_id, &provider_id, &account_id, &uuid, now_ms).await?;
         }
     }
@@ -954,25 +860,13 @@ pub(in crate::store) async fn rearm_on_delete_subagent_events_sqlite(
     session_id: &str,
     now_ms: i64,
 ) -> Result<()> {
-    let row: Option<(String, String, String)> = sql::query_as(
-        "SELECT machine_id, provider, provider_account_id FROM sessions WHERE id = ?1",
-    )
-    .bind(session_id)
-    .fetch_optional(&mut **tx)
-    .await?;
-    let Some((machine_id, provider_id, account_id)) = row else {
-        return Ok(());
-    };
-    if !supports_native_conversation_purge(&provider_id, &account_id) {
-        return Ok(());
-    }
-    let children: Vec<String> =
-        sql::query_scalar("SELECT DISTINCT child_id FROM subagent_events WHERE session_id = ?1")
-            .bind(session_id)
-            .fetch_all(&mut **tx)
-            .await?;
-    for child in children {
-        if let Some(uuid) = canonical_uuid(&child) {
+    let children: Vec<(String,String,String,String)> = sql::query_as(
+        "SELECT DISTINCT s.machine_id,a.provider,a.provider_account_id,e.child_id FROM subagent_events e JOIN session_agents a ON a.session_id=e.session_id AND a.agent_no=e.agent_no JOIN sessions s ON s.id=e.session_id WHERE e.session_id=$1"
+    ).bind(session_id).fetch_all(&mut **tx).await?;
+    for (machine_id, provider_id, account_id, child) in children {
+        if supports_native_conversation_purge(&provider_id, &account_id)
+            && let Some(uuid) = canonical_uuid(&child)
+        {
             rearm_deferred_sqlite(tx, &machine_id, &provider_id, &account_id, &uuid, now_ms)
                 .await?;
         }

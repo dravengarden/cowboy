@@ -11,6 +11,10 @@ use sha2::Digest as _;
 
 const PUBLISHED_POSTGRES_MIGRATIONS: &[(&str, &str)] = &[
     (
+        "0123_session_agents.sql",
+        "c56d0fa71002c5818236fae832676fbcdce35adbdd492724527746095b17d570",
+    ),
+    (
         "0122_widget_delivery_settlement.sql",
         "c8636437926a5808c399347a1688efd1729f74b4c01c91c4098edc6de069f25d",
     ),
@@ -368,6 +372,10 @@ const PUBLISHED_POSTGRES_MIGRATIONS: &[(&str, &str)] = &[
     ),
 ];
 const PUBLISHED_SQLITE_MIGRATIONS: &[(&str, &str)] = &[
+    (
+        "0098_session_agents.sql",
+        "b0d505ca74e9bb84443a43917eaf6e9749b5d8659548331d7bb66637eae8e272",
+    ),
     (
         "0097_widget_delivery_settlement.sql",
         "506f5732468af1cf44fef9015d98e6f7da7d996a00c3fc2ed35d7e627f34a458",
@@ -1009,4 +1017,42 @@ fn baselines_preserve_predecessor_rollback_ledgers() {
     assert!(sqlite.contains("Preserve predecessor rollback compatibility"));
     assert_eq!(postgres.matches("'legacy compatibility'").count(), 33);
     assert_eq!(sqlite.matches("'legacy compatibility'").count(), 7);
+}
+
+#[test]
+fn sqlite_session_agents_preserves_predecessor_rows_and_conflict_targets() {
+    let c = rusqlite::Connection::open_in_memory().unwrap();
+    c.execute_batch("PRAGMA foreign_keys=ON;
+       CREATE TABLE sessions(id TEXT PRIMARY KEY,provider TEXT NOT NULL,provider_account_id TEXT NOT NULL,provider_version TEXT NOT NULL,provider_generation_digest TEXT NOT NULL,provider_auth_generation INTEGER,provider_behavior TEXT,config_preferences TEXT,execution_binding TEXT,agent_session_id TEXT,created_at_ms INTEGER);
+       CREATE TABLE provider_account_operations(owner_user_id TEXT,operation_id TEXT,PRIMARY KEY(owner_user_id,operation_id));
+       CREATE TABLE session_native_conversations(session_id TEXT,native_conversation_id TEXT,PRIMARY KEY(session_id,native_conversation_id));
+       CREATE TABLE subagent_events(session_id TEXT);
+       CREATE TABLE transcript_anchors(session_id TEXT);
+       CREATE TABLE session_experiment_assignments(session_id TEXT,session_created_at_ms INTEGER,experiment_id TEXT,layer TEXT,arm_id TEXT,PRIMARY KEY(session_id,session_created_at_ms,experiment_id));
+       CREATE UNIQUE INDEX idx_sea_one_effective_per_layer ON session_experiment_assignments(session_id,session_created_at_ms,layer) WHERE arm_id IS NOT NULL;
+       CREATE TABLE experiment_mcp_call_facts(session_id TEXT);
+       CREATE TABLE turn_cache_facts(session_id TEXT);
+       CREATE TABLE session_cache_events(session_id TEXT);
+       CREATE TABLE events(session_id TEXT,seq INTEGER,payload TEXT);
+       CREATE INDEX events_context_boundary_idx ON events(session_id,seq DESC) WHERE json_extract(payload,'$.update.sessionUpdate') IN ('context_cleared','context_rolled_over');
+       CREATE INDEX events_session_context_marker_idx ON events(session_id,seq DESC,json_extract(payload,'$.update.sessionUpdate')) WHERE json_extract(payload,'$.kind')='update' AND json_extract(payload,'$.update.sessionUpdate') IN ('user_message_chunk','cowboy_fork_origin','context_cleared','context_rolled_over');
+       INSERT INTO sessions VALUES ('legacy','codex','default','1','digest',7,NULL,'{}',NULL,'native',5);
+       INSERT INTO session_native_conversations VALUES ('legacy','native');
+       INSERT INTO session_experiment_assignments VALUES ('legacy',5,'e','prompt','a');").unwrap();
+    c.execute_batch(include_str!("../migrations/sqlite/0098_session_agents.sql"))
+        .unwrap();
+    let agent: (i64,String,i64,String)=c.query_row("SELECT agent_no,provider,provider_auth_generation,agent_session_id FROM session_agents WHERE session_id='legacy'",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
+    assert_eq!(agent, (1, "codex".into(), 7, "native".into()));
+    let segment: (i64, i64) = c
+        .query_row(
+            "SELECT start_seq,agent_no FROM session_agent_segments WHERE session_id='legacy'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(segment, (0, 1));
+    c.execute_batch("INSERT INTO session_native_conversations(session_id,native_conversation_id) VALUES ('legacy','native') ON CONFLICT(session_id,native_conversation_id) DO NOTHING;
+       INSERT INTO session_experiment_assignments(session_id,session_created_at_ms,experiment_id,layer,arm_id) VALUES ('legacy',5,'e','prompt','a') ON CONFLICT(session_id,session_created_at_ms,experiment_id) DO NOTHING;
+       SELECT seq FROM events INDEXED BY events_context_boundary_idx WHERE session_id='legacy' AND json_extract(payload,'$.update.sessionUpdate') IN ('context_cleared','context_rolled_over');
+       SELECT seq FROM events INDEXED BY events_session_context_marker_idx WHERE session_id='legacy' AND json_extract(payload,'$.kind')='update' AND json_extract(payload,'$.update.sessionUpdate') IN ('user_message_chunk','cowboy_fork_origin','context_cleared','context_rolled_over');").unwrap();
 }

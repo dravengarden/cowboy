@@ -132,7 +132,7 @@ impl Hub {
                             ..
                         } => Some(false),
                         Event::Update { update }
-                            if update["sessionUpdate"] == "context_cleared" =>
+                            if update["sessionUpdate"] == crate::context_rollover::CLEAR_UPDATE =>
                         {
                             Some(false)
                         }
@@ -246,4 +246,49 @@ impl Hub {
                 .insert(session_id.to_owned(), s.lifecycle_epoch);
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn agent_switch_after_a_completed_turn_is_not_an_interruption() {
+    use super::Envelope;
+    use super::runtime_reconciliation_tests::restored_busy;
+    let hub = Hub::new();
+    let mut row = restored_busy("switched");
+    row.log = vec![
+        Envelope {
+            session_id: "switched".into(),
+            seq: 0,
+            cmid: None,
+            event: Event::Update {
+                update: serde_json::json!({"sessionUpdate":"user_message_chunk"}),
+            },
+        },
+        Envelope {
+            session_id: "switched".into(),
+            seq: 1,
+            cmid: None,
+            event: Event::TurnEnd {
+                stop_reason: "end_turn".into(),
+                usage: None,
+            },
+        },
+        Envelope {
+            session_id: "switched".into(),
+            seq: 2,
+            cmid: None,
+            event: Event::Update {
+                update: serde_json::json!({"sessionUpdate":crate::context_rollover::AGENT_SWITCH_UPDATE}),
+            },
+        },
+    ];
+    row.next_seq = 3;
+    row.event_count = 3;
+    hub.restore_reconciling_runtime(vec![row]);
+    let revision = {
+        let sessions = hub.inner.sessions.lock();
+        let s = &sessions["switched"];
+        (s.meta.status, s.lifecycle_epoch)
+    };
+    assert!(!hub.reconcile_missing_turn_at("switched", Status::Running, revision));
 }

@@ -393,7 +393,9 @@ impl Hub {
                     .and_then(serde_json::Value::as_str)
                 {
                     Some("user_message_chunk" | session_fork::FORK_ORIGIN_UPDATE) => *proven = true,
-                    Some("context_cleared" | crate::context_rollover::MARKER) => *proven = false,
+                    Some(kind) if crate::context_rollover::is_boundary_update(kind) => {
+                        *proven = crate::context_rollover::resumes_native(update)
+                    }
                     _ => {}
                 }
             }

@@ -671,7 +671,7 @@ const PG_PURGE_GUARDS_SQL: &str = "\
      WHERE (wa.parent_session_id = sessions.id OR wa.session_id = sessions.id) \
      AND NOT (wa.state IN ('killed', 'failed') AND wa.cleanup_state = 'confirmed')) \
  AND NOT EXISTS (SELECT 1 FROM plugin_uninstall_operations AS operation \
-     WHERE operation.machine_id = sessions.machine_id AND operation.plugin_id = sessions.provider \
+     WHERE operation.machine_id = sessions.machine_id AND (operation.plugin_id = sessions.provider OR EXISTS (SELECT 1 FROM session_agents a WHERE a.session_id=sessions.id AND a.provider=operation.plugin_id)) \
      AND operation.phase NOT IN ('completed', 'compensated', 'aborted'))";
 
 /// Purge expired soft-deleted sessions while archiving referenced lineage
@@ -721,14 +721,12 @@ pub(in crate::store) async fn purge_deleted_pg(
     let mut native_scopes = std::collections::HashMap::new();
     for session_id in &purging {
         crate::store::turn_cache_facts::project_missing_for_session_pg(&mut tx, session_id).await?;
-        if let Some(scope) =
+        let scopes =
             crate::store::native_conversation_purges::writers::collect_purging_session_scope_pg(
                 &mut tx, session_id,
             )
-            .await?
-        {
-            native_scopes.insert(session_id.clone(), scope);
-        }
+            .await?;
+        native_scopes.insert(session_id.clone(), scopes);
     }
 
     let actually_purged: Vec<(String, Option<String>)> = if purging.is_empty() {
@@ -750,7 +748,7 @@ pub(in crate::store) async fn purge_deleted_pg(
     crate::store::session_pinned_docs::purge_session_pins_pg(&mut tx, &actually_purged, now_ms)
         .await?;
     for (session_id, _) in &actually_purged {
-        if let Some(scope) = native_scopes.get(session_id) {
+        for scope in native_scopes.get(session_id).into_iter().flatten() {
             crate::store::native_conversation_purges::writers::enqueue_purged_session_scope_pg(
                 &mut tx, scope, now_ms,
             )
@@ -877,4 +875,44 @@ async fn prune_pg_artifacts(storage: &PostgresStorage) -> Result<()> {
         tracing::info!(artifacts_removed, "purged unreferenced event artifacts");
     }
     Ok(())
+}
+
+#[cfg(test)]
+async fn purge_waits_for_uninstall_of_any_agent_provider_contract(url: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = crate::store::Store::connect(url, dir.path().join("artifacts"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    store
+        .insert_session(&crate::store::fixtures::session("guarded"))
+        .await
+        .unwrap();
+    crate::store::fixtures::advance_agent(&store, "guarded", 2, "claude-code", "default", None)
+        .await;
+    store.execute_for_test("INSERT INTO plugin_uninstall_operations(operation_id,service_id,machine_id,plugin_id,intent,intent_sha256,phase,created_at_ms,updated_at_ms) VALUES ('op','svc','hawk','codex','{}','digest','prepared',0,0)").await.unwrap();
+    store.delete_session("guarded").await.unwrap();
+    assert_eq!(store.purge_deleted(-1).await.unwrap(), 0);
+    store
+        .execute_for_test(
+            "UPDATE plugin_uninstall_operations SET phase='completed' WHERE operation_id='op'",
+        )
+        .await
+        .unwrap();
+    assert_eq!(store.purge_deleted(-1).await.unwrap(), 1);
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn purge_waits_for_uninstall_of_any_agent_provider() {
+    purge_waits_for_uninstall_of_any_agent_provider_contract("sqlite::memory:").await;
+}
+#[cfg(test)]
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
+async fn postgres_purge_waits_for_uninstall_of_any_agent_provider() {
+    purge_waits_for_uninstall_of_any_agent_provider_contract(
+        &std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap(),
+    )
+    .await;
 }

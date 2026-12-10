@@ -4,7 +4,7 @@ pub use cowboy::{
     account_controls, admin, agent_model, auth_plugins, client_auth, config, core, machine_control,
     machine_protocol, managed_calls, persistence, plugin_catalog, plugin_host, plugin_runtime,
     product_auth, provider, provider_account, provider_catalog, provider_service, remote_runtime,
-    runtime_router, runtime_wire, store, supervisor, usage,
+    runtime_router, runtime_wire, session_agent_key, store, supervisor, usage,
 };
 
 pub mod server;

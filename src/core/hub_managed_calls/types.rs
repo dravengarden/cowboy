@@ -245,6 +245,7 @@ pub struct StoreAckSink {
 struct StoreAckInner {
     next_id: AtomicU64,
     waiters: Mutex<HashMap<u64, tokio::sync::oneshot::Sender<Result<bool, String>>>>,
+    clear_fences: Mutex<HashMap<u64, std::sync::Weak<Mutex<Option<serde_json::Value>>>>>,
 }
 
 impl StoreAckSink {
@@ -255,17 +256,43 @@ impl StoreAckSink {
         (id, rx)
     }
 
+    pub(in crate::core) fn register_clear_fence(
+        &self,
+        id: u64,
+        fence: &Arc<Mutex<Option<serde_json::Value>>>,
+    ) {
+        self.inner
+            .clear_fences
+            .lock()
+            .insert(id, Arc::downgrade(fence));
+    }
+
+    pub fn complete_clear_fence(&self, id: u64, fence: serde_json::Value) {
+        if let Some(slot) = self
+            .inner
+            .clear_fences
+            .lock()
+            .remove(&id)
+            .and_then(|slot| slot.upgrade())
+        {
+            *slot.lock() = Some(fence);
+        }
+    }
+
     pub fn complete(&self, id: u64, result: Result<bool, String>) {
+        self.inner.clear_fences.lock().remove(&id);
         if let Some(tx) = self.inner.waiters.lock().remove(&id) {
             let _ = tx.send(result);
         }
     }
 
     pub fn cancel(&self, id: u64) {
+        self.inner.clear_fences.lock().remove(&id);
         self.inner.waiters.lock().remove(&id);
     }
 
     pub fn fail_all(&self, reason: &str) {
+        self.inner.clear_fences.lock().clear();
         let waiters = std::mem::take(&mut *self.inner.waiters.lock());
         for (_, tx) in waiters {
             let _ = tx.send(Err(reason.to_owned()));

@@ -22,7 +22,7 @@ async fn test_store() -> (tempfile::TempDir, Store) {
     (dir, store)
 }
 
-async fn create_owner(store: &Store, id: &str, username: &str) {
+pub(super) async fn create_owner(store: &Store, id: &str, username: &str) {
     let now = chrono::Utc::now().timestamp_millis();
     store
         .insert_user(&ProductUser {
@@ -38,7 +38,7 @@ async fn create_owner(store: &Store, id: &str, username: &str) {
         .unwrap();
 }
 
-fn sample_cowboy_spec(id: &str) -> ExperimentSpec {
+pub(super) fn sample_cowboy_spec(id: &str) -> ExperimentSpec {
     serde_json::from_value(json!({
         "schema": 1,
         "id": id,
@@ -120,7 +120,7 @@ fn ready_cowboy_enrollment() -> SessionEnrollmentInput {
     }
 }
 
-fn sample_session(id: &str, owner: &str, provider: &str) -> SessionMeta {
+pub(super) fn sample_session(id: &str, owner: &str, provider: &str) -> SessionMeta {
     let mut meta = crate::store::fixtures::session(id);
     meta.owner_user_id = Some(owner.to_owned());
     meta.provider = provider.to_owned();
@@ -884,7 +884,7 @@ async fn arm_delivery_compatibility_fails_closed_without_verified_shim_or_target
     );
 }
 
-async fn start_experiment_for_test(
+pub(super) async fn start_experiment_for_test(
     store: &Store,
     owner: &str,
     spec: &ExperimentSpec,
@@ -1068,6 +1068,7 @@ fn guardrail_window_excludes_blocking_wait_latency() {
     for (op, duration) in [("calls.wait", 60_000), ("calls.result", 20)] {
         fold_call_fact_row(
             RawFactRow {
+                agent_no: 1,
                 session_id: "s".into(),
                 session_created_at_ms: 1,
                 subagent_id: None,
@@ -1090,7 +1091,7 @@ fn guardrail_window_excludes_blocking_wait_latency() {
             &mut BTreeMap::new(),
         );
     }
-    let calls = &state.window_calls_by_session[&("s".into(), 1)];
+    let calls = &state.window_calls_by_session[&("s".into(), 1, 1)];
     assert_eq!(calls.len(), 2);
     assert_eq!(
         calls.iter().filter_map(|c| c.3).collect::<Vec<_>>(),

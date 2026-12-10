@@ -47,6 +47,7 @@ impl SqliteStorage {
     ) -> Result<()> {
         self.clear_conversation_inner(session_id, Some(calls_before_ms), fence, &[])
             .await
+            .map(|_| ())
     }
 
     /// See `PostgresStorage::clear_conversation_inner`.
@@ -56,9 +57,22 @@ impl SqliteStorage {
         transcript: Option<i64>,
         fence: Option<crate::store::session_metadata::ClearFence<'_>>,
         also: &[crate::store::session_metadata::ClearFence<'_>],
-    ) -> Result<()> {
+    ) -> Result<Option<serde_json::Value>> {
         let mut tx = sql::immediate(&self.pool, "sessions::clear_conversation_inner").await?;
         let now = now_ms();
+        let merged = if let (Some((key, proposed)), Some(_)) = (fence, transcript) {
+            Some(
+                crate::store::session_agents::merge_clear_fence_sqlite(
+                    &mut tx, session_id, key, proposed,
+                )
+                .await?,
+            )
+        } else {
+            fence.map(|(_, value)| value.clone())
+        };
+        let fence = fence
+            .zip(merged.as_ref())
+            .map(|((key, _), value)| (key, value));
         crate::store::native_conversation_purges::writers::enqueue_released_on_clear_sqlite(
             &mut tx,
             session_id,
@@ -105,6 +119,7 @@ impl SqliteStorage {
             .execute(&mut *tx)
             .await
             .with_context(|| format!("UPDATE SQLite session agent_session_id {session_id}"))?;
+            crate::store::session_agents::mirror_sqlite(&mut tx, session_id).await?;
         }
         for (key, value) in fence.into_iter().chain(also.iter().copied()) {
             sql::query(
@@ -122,7 +137,7 @@ impl SqliteStorage {
         sql::commit(tx)
             .await
             .context(crate::store::session_metadata::CommitUnconfirmed)?;
-        Ok(())
+        Ok(merged)
     }
 }
 
@@ -168,6 +183,7 @@ impl SqliteStorage {
             .with_context(|| {
                 format!("UPDATE SQLite session metadata batch {}", entry.session_id)
             })?;
+            crate::store::session_agents::mirror_sqlite(&mut tx, &entry.session_id).await?;
         }
         sql::commit(tx).await?;
         Ok(())
@@ -247,6 +263,7 @@ impl SqliteStorage {
         .await
         .with_context(|| format!("INSERT SQLite session {}", meta.id))?;
         if result.rows_affected() == 1 {
+            crate::store::session_agents::mirror_sqlite(&mut tx, &meta.id).await?;
             let assignments =
                 crate::store::experiments::enroll_session_in_tx_sqlite(&mut tx, meta, enrollment)
                     .await?;

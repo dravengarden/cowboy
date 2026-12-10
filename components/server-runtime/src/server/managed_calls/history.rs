@@ -211,7 +211,7 @@ pub fn render(events: &[Envelope]) -> Vec<Rendered> {
                 open = false;
                 tool_records(envelope.seq, update, tool == "tool_call", &mut records);
             }
-            Some(boundary @ ("context_cleared" | crate::context_rollover::MARKER)) => {
+            Some(boundary) if crate::context_rollover::is_boundary_update(boundary) => {
                 open = false;
                 records.push(Rendered {
                     seq: envelope.seq,

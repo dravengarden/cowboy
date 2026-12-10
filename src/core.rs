@@ -198,7 +198,7 @@ fn current_context_has_user_message(session: &Session) -> bool {
             return true;
         }
         if crate::context_rollover::is_context_boundary(envelope) {
-            return false;
+            return matches!(&envelope.event, Event::Update { update } if crate::context_rollover::resumes_native(update));
         }
     }
     !session.reached_start
@@ -2934,6 +2934,7 @@ impl Hub {
             owner_username,
         } = registration;
         SessionMeta {
+            active_agent_no: 1,
             continued_from: None,
             handoff_resumed: false,
             forked_from: None,
@@ -3641,7 +3642,7 @@ impl Hub {
             session_id,
             Event::Update {
                 update: serde_json::json!({
-                    "sessionUpdate": "context_cleared",
+                    "sessionUpdate": crate::context_rollover::CLEAR_UPDATE,
                     "at": at,
                 }),
             },
@@ -4154,3 +4155,14 @@ mod compaction_usage_tests;
 mod session_meta_wire_tests;
 
 pub(crate) use runtime_reconciliation::normal_turn_completion;
+
+#[cfg(test)]
+#[test]
+fn resumed_agent_switch_preserves_the_native_context() {
+    let hub = Hub::new();
+    hub.restore_reconciling_runtime(vec![runtime_reconciliation_tests::restored_busy(
+        "switched",
+    )]);
+    hub.push("switched",Event::Update {update:serde_json::json!({"sessionUpdate":crate::context_rollover::AGENT_SWITCH_UPDATE,"resumesNative":true})});
+    assert!(hub.context_has_user_message("switched"));
+}

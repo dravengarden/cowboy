@@ -643,6 +643,7 @@ mod tests {
 
         let make_assign =
             |exposure_state: ExposureState, target_json: &str| SessionExperimentAssignmentRecord {
+                agent_no: 1,
                 session_id: "sess-1".to_owned(),
                 session_created_at_ms: 1,
                 experiment_id: "exp-matrix".to_owned(),

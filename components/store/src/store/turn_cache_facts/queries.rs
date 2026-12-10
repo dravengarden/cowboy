@@ -68,6 +68,7 @@ impl Default for BackfillState {
 
 #[derive(Debug)]
 struct SessionSnapshot {
+    agent_no: i32,
     session_created_at_ms: i64,
     owner_user_id: Option<String>,
     provider: String,
@@ -436,15 +437,17 @@ macro_rules! impl_turn_cache_backend {
         async fn $session_snapshot_fn(
             tx: &mut sqlx::Transaction<'_, $db>,
             session_id: &str,
+            seq: i64,
         ) -> Result<Option<SessionSnapshot>> {
             let snap_sql = concat!(
                 "SELECT ", $sess_created_expr, " AS session_created_at_ms, \
-                        owner_user_id, provider, provider_account_id, provider_version, \
-                        provider_generation_digest, agent_session_id, last_usage, config_preferences, config_options \
-                 FROM sessions WHERE id = $1"
+                        owner_user_id, a.agent_no, a.provider, a.provider_account_id, a.provider_version, \
+                        a.provider_generation_digest, a.agent_session_id, last_usage, a.config_preferences, config_options \
+                 FROM sessions s JOIN (SELECT session_id,agent_no,provider,provider_account_id,provider_version,provider_generation_digest,agent_session_id,config_preferences FROM session_agents) a ON a.session_id=s.id AND a.agent_no=COALESCE((SELECT agent_no FROM session_agent_segments WHERE session_id=s.id AND start_seq <= $2 ORDER BY start_seq DESC LIMIT 1),1) WHERE s.id = $1"
             );
             let row = sql::query(snap_sql)
             .bind(session_id)
+            .bind(seq)
             .fetch_optional(&mut **tx)
             .await
             .with_context(|| format!("read session metadata for cache projection {session_id}"))?;
@@ -458,6 +461,7 @@ macro_rules! impl_turn_cache_backend {
             let raw_version: String = row.try_get("provider_version")?;
             let raw_digest: String = row.try_get("provider_generation_digest")?;
             Ok(Some(SessionSnapshot {
+                agent_no: row.try_get("agent_no")?,
                 session_created_at_ms: row.try_get("session_created_at_ms")?,
                 owner_user_id: row.try_get("owner_user_id")?,
                 provider: row.try_get("provider")?,
@@ -488,7 +492,7 @@ macro_rules! impl_turn_cache_backend {
             usage: Option<&TurnUsage>,
             mode: ProjectionMode,
         ) -> Result<bool> {
-            let Some(session) = $session_snapshot_fn(tx, session_id).await? else {
+            let Some(session) = $session_snapshot_fn(tx, session_id, seq).await? else {
                 return Ok(false);
             };
             // Locate the immediate preceding canonical TurnEnd directly in
@@ -497,12 +501,13 @@ macro_rules! impl_turn_cache_backend {
             let prev_sql = concat!(
                 "SELECT seq, ", $ts_expr, " AS ts_ms \
                  FROM events \
-                 WHERE session_id = $1 AND seq < $2 AND ", $kind_expr, " = 'turn_end' \
+                 WHERE session_id = $1 AND seq < $2 AND COALESCE((SELECT agent_no FROM session_agent_segments seg WHERE seg.session_id=events.session_id AND seg.start_seq<=events.seq ORDER BY seg.start_seq DESC LIMIT 1),1)=$3 AND ", $kind_expr, " = 'turn_end' \
                  ORDER BY seq DESC LIMIT 1"
             );
             let prev: Option<(i64, i64)> = sql::query_as(prev_sql)
                 .bind(session_id)
                 .bind(seq)
+                .bind(session.agent_no)
                 .fetch_optional(&mut **tx)
                 .await?;
 
@@ -516,12 +521,13 @@ macro_rules! impl_turn_cache_backend {
                 "SELECT MAX(seq) FROM events \
                  WHERE session_id = $1 AND seq > $2 AND seq < $3 \
                    AND ", $kind_expr, " = 'update' \
-                   AND ", $update_expr, " = 'context_cleared'"
+                   AND ", $update_expr, " = $4"
             );
             let cleared_seq: Option<i64> = sql::query_scalar(clear_sql)
                 .bind(session_id)
                 .bind(window_start)
                 .bind(seq)
+                .bind(crate::context_rollover::CLEAR_UPDATE)
                 .fetch_one(&mut **tx)
                 .await?;
             if let Some(cs) = cleared_seq {
@@ -530,20 +536,36 @@ macro_rules! impl_turn_cache_backend {
                 window_start = cs;
             }
 
+            let switched_sql = concat!("SELECT seq,payload FROM events WHERE session_id=$1 AND seq>$2 AND seq<$3 AND COALESCE((SELECT agent_no FROM session_agent_segments seg WHERE seg.session_id=events.session_id AND seg.start_seq<=events.seq ORDER BY seg.start_seq DESC LIMIT 1),1)=$4 AND ", $update_expr, "=$5 ORDER BY seq");
+            let switched: Vec<(i64, Value)> = sql::query_as(switched_sql).bind(session_id).bind(window_start).bind(seq).bind(session.agent_no).bind(crate::context_rollover::AGENT_SWITCH_UPDATE).fetch_all(&mut **tx).await?;
+            let mut agent_switched = false;
+            for (marker_seq, payload) in switched {
+                if crate::context_rollover::resumes_native(&payload["update"]) {
+                    agent_switched = true;
+                } else {
+                    prev_turn_seq = None;
+                    prev_turn_end_ms = None;
+                    window_start = marker_seq;
+                    agent_switched = false;
+                }
+            }
+
             let markers_sql = concat!(
                 "SELECT \
-                   CAST(COALESCE(MAX(CASE WHEN ", $update_expr, " = 'context_rolled_over' THEN 1 ELSE 0 END), 0) AS BIGINT), \
+                   CAST(COALESCE(MAX(CASE WHEN ", $update_expr, " = $5 THEN 1 ELSE 0 END), 0) AS BIGINT), \
                    CAST(COALESCE(MAX(CASE WHEN ", $update_expr, " = 'compaction_update' \
                                      AND ", $status_expr, " = 'completed' THEN 1 ELSE 0 END), 0) AS BIGINT) \
                  FROM events \
-                 WHERE session_id = $1 AND seq > $2 AND seq < $3 \
+                 WHERE session_id = $1 AND seq > $2 AND seq < $3 AND COALESCE((SELECT agent_no FROM session_agent_segments seg WHERE seg.session_id=events.session_id AND seg.start_seq<=events.seq ORDER BY seg.start_seq DESC LIMIT 1),1)=$4 \
                    AND ", $kind_expr, " = 'update' \
-                   AND ", $update_expr, " IN ('context_rolled_over', 'compaction_update')"
+                   AND ", $update_expr, " IN ($5, 'compaction_update')"
             );
             let (renewed_i, compacted_i): (i64, i64) = sql::query_as(markers_sql)
                 .bind(session_id)
                 .bind(window_start)
                 .bind(seq)
+                .bind(session.agent_no)
+                .bind(crate::context_rollover::MARKER)
                 .fetch_one(&mut **tx)
                 .await?;
             let renewed = renewed_i != 0;
@@ -552,7 +574,7 @@ macro_rules! impl_turn_cache_backend {
             let prompt_sql = concat!(
                 "SELECT ", $ts_expr, " AS ts_ms, payload \
                  FROM events \
-                 WHERE session_id = $1 AND seq > $2 AND seq < $3 \
+                 WHERE session_id = $1 AND seq > $2 AND seq < $3 AND COALESCE((SELECT agent_no FROM session_agent_segments seg WHERE seg.session_id=events.session_id AND seg.start_seq<=events.seq ORDER BY seg.start_seq DESC LIMIT 1),1)=$4 \
                    AND ", $kind_expr, " = 'update' \
                    AND ", $update_expr, " = 'user_message_chunk' \
                    AND COALESCE(", $delivery_expr, ", '') != 'current_turn' \
@@ -562,6 +584,7 @@ macro_rules! impl_turn_cache_backend {
                 .bind(session_id)
                 .bind(window_start)
                 .bind(seq)
+                .bind(session.agent_no)
                 .fetch_optional(&mut **tx)
                 .await?;
             let (prompt_origin, idle_gap_ms) = match prompt_row {
@@ -583,13 +606,14 @@ macro_rules! impl_turn_cache_backend {
                                      AND ", $lifecycle_detail_expr, " = 'hibernated' THEN 1 ELSE 0 END), 0) AS BIGINT), \
                    CAST(COALESCE(MAX(CASE WHEN ", $lifecycle_status_expr, " IN ('starting', 'exited') THEN 1 ELSE 0 END), 0) AS BIGINT) \
                  FROM events \
-                 WHERE session_id = $1 AND seq > $2 AND seq < $3 \
+                 WHERE session_id = $1 AND seq > $2 AND seq < $3 AND COALESCE((SELECT agent_no FROM session_agent_segments seg WHERE seg.session_id=events.session_id AND seg.start_seq<=events.seq ORDER BY seg.start_seq DESC LIMIT 1),1)=$4 \
                    AND ", $kind_expr, " = 'lifecycle'"
             );
             let (hibernated_i, restarted_i): (i64, i64) = sql::query_as(lifecycle_sql)
                 .bind(session_id)
                 .bind(window_start)
                 .bind(seq)
+                .bind(session.agent_no)
                 .fetch_one(&mut **tx)
                 .await?;
             let hibernated_between = hibernated_i != 0;
@@ -628,6 +652,7 @@ macro_rules! impl_turn_cache_backend {
             };
             let resume_cause = classify_resume_cause(&ResumeCauseInput {
                 has_prior_turn: prev_turn_end_ms.is_some(),
+                agent_switched,
                 renewed,
                 compacted,
                 prev_compacted: prev_fact.as_ref().is_some_and(|(_, _, _, _, c)| *c),
@@ -661,14 +686,15 @@ macro_rules! impl_turn_cache_backend {
                         prev_turn_end_ms, idle_gap_ms, renewed, compacted, usage_observed, \
                         total_tokens, inclusive_input_tokens, cached_read_tokens, \
                         cache_write_tokens, other_uncached_input_tokens, output_tokens, \
-                        reasoning_tokens, accounting_source, agent_session_id, resume_cause \
+                        reasoning_tokens, accounting_source, agent_session_id, resume_cause, agent_no \
                      ) VALUES ( \
                         $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, \
-                        $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, 'turn_end', $25, $26 \
+                        $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, 'turn_end', $25, $26, $27 \
                      ) ON CONFLICT (session_id, session_created_at_ms, turn_end_seq) DO UPDATE SET \
                         occurred_at_ms = EXCLUDED.occurred_at_ms, \
                         owner_user_id = EXCLUDED.owner_user_id, \
                         provider = EXCLUDED.provider, \
+                        agent_no = EXCLUDED.agent_no, \
                         provider_account_id = EXCLUDED.provider_account_id, \
                         stop_reason = EXCLUDED.stop_reason, \
                         prompt_origin = EXCLUDED.prompt_origin, \
@@ -693,10 +719,10 @@ macro_rules! impl_turn_cache_backend {
                         prev_turn_end_ms, idle_gap_ms, renewed, compacted, usage_observed, \
                         total_tokens, inclusive_input_tokens, cached_read_tokens, \
                         cache_write_tokens, other_uncached_input_tokens, output_tokens, \
-                        reasoning_tokens, accounting_source, agent_session_id, resume_cause \
+                        reasoning_tokens, accounting_source, agent_session_id, resume_cause, agent_no \
                      ) VALUES ( \
                         $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, \
-                        $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, 'turn_end', $25, $26 \
+                        $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, 'turn_end', $25, $26, $27 \
                      ) ON CONFLICT (session_id, session_created_at_ms, turn_end_seq) DO NOTHING"
                 }
             };
@@ -728,6 +754,7 @@ macro_rules! impl_turn_cache_backend {
                 .bind(normalized.and_then(|n| n.reasoning_tokens))
                 .bind(agent_session_id)
                 .bind(resume_cause)
+                .bind(session.agent_no)
                 .execute(&mut **tx)
                 .await
                 .with_context(|| format!("UPSERT turn_cache_facts {session_id}/{seq}"))?;

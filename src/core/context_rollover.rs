@@ -97,7 +97,7 @@ impl HistoryBoundary {
         };
         match update["sessionUpdate"].as_str()? {
             MARKER => Some(Self::Known(update["before"].as_u64())),
-            "context_cleared" => Some(Self::Known(None)),
+            kind if crate::context_rollover::is_boundary_update(kind) => Some(Self::Known(None)),
             _ => None,
         }
     }
@@ -334,9 +334,8 @@ impl Hub {
                     return update.get("before").and_then(serde_json::Value::as_u64)
                         == Some(before);
                 }
-                Some(
-                    "context_cleared" | "agent_message_chunk" | "agent_thought_chunk" | "tool_call",
-                ) => return false,
+                Some("agent_message_chunk" | "agent_thought_chunk" | "tool_call") => return false,
+                Some(kind) if crate::context_rollover::is_boundary_update(kind) => return false,
                 _ => {}
             }
         }
@@ -754,4 +753,23 @@ mod tests {
         assert!(!hub.restore_observed_rollover_boundary("session", Some(13), 13));
         assert_eq!(hub.observes_rollover_boundary("session", 13), Some(false));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn history_boundary_and_renewal_pending_recognize_agent_switched() {
+    let hub = Hub::new();
+    hub.restore_reconciling_runtime(vec![
+        crate::core::runtime_reconciliation_tests::restored_busy("switched"),
+    ]);
+    let marker = Event::Update {
+        update: serde_json::json!({"sessionUpdate":crate::context_rollover::AGENT_SWITCH_UPDATE,"resumesNative":true}),
+    };
+    assert!(matches!(
+        HistoryBoundary::from_event(&marker),
+        Some(HistoryBoundary::Known(None))
+    ));
+    hub.mark_context_rolled_over("switched", 13, 1, 2);
+    hub.push("switched", marker);
+    assert!(!hub.renewal_pending("switched", 13));
 }

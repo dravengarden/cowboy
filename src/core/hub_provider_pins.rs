@@ -657,16 +657,22 @@ impl Hub {
             let enforce_binding = info.meta.execution_binding.is_some()
                 || !info.meta.provider_account_id.is_default()
                 || self.is_provider_reload_pin_fenced_for_reconcile(&worker.session_id, &info.meta);
-            enforce_binding
-                && !worker.launch.as_ref().is_some_and(|launch| {
-                    launch.execution_binding == info.meta.execution_binding
-                        && launch.provider == info.meta.provider
-                        && launch.provider_account_id == info.meta.provider_account_id
-                        && launch.provider_version == info.meta.provider_version
-                        && launch.provider_generation_digest == info.meta.provider_generation_digest
-                        && launch.provider_auth_generation == info.meta.provider_auth_generation
-                        && launch.cwd == info.meta.cwd
-                })
+            let Some(launch) = worker.launch.as_ref() else {
+                return enforce_binding;
+            };
+            // Every pre-73 launch implicitly belongs to agent 1. Pins
+            // remain conditional so surviving default-account workers can
+            // still reconcile their release.
+            info.meta.active_agent_no != 1
+                || launch.execution_binding != info.meta.execution_binding
+                || launch.provider != info.meta.provider
+                || launch.provider_account_id != info.meta.provider_account_id
+                || (enforce_binding
+                    && (launch.provider_version != info.meta.provider_version
+                        || launch.provider_generation_digest
+                            != info.meta.provider_generation_digest
+                        || launch.provider_auth_generation != info.meta.provider_auth_generation
+                        || launch.cwd != info.meta.cwd))
         })
     }
 
@@ -828,4 +834,17 @@ fn validate_provider_reload_session(
         candidate.require_runtime_launch()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn default_account_snapshot_with_another_agent_identity_is_rejected() {
+    let hub = Hub::new();
+    hub.restore_reconciling_runtime(vec![super::runtime_reconciliation_tests::restored_busy(
+        "fixture",
+    )]);
+    let mut worker = crate::remote_runtime::tests::snapshot("fixture");
+    assert!(hub.matches_runtime_snapshot_binding(&worker));
+    worker.launch.as_mut().unwrap().provider = "claude-code".into();
+    assert!(!hub.matches_runtime_snapshot_binding(&worker));
 }

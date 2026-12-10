@@ -157,7 +157,7 @@ impl Store {
 }
 
 macro_rules! queries {
-    ($backend:ty, $begin:literal, $lock:literal, $deleted:literal, $updated:literal) => {
+    ($backend:ty, $begin:literal, $lock:literal, $deleted:literal, $updated:literal, $mirror:path) => {
         impl $backend {
             async fn prepare_colocated_binding(
                 &self,
@@ -220,6 +220,7 @@ macro_rules! queries {
                         .await?;
                         anyhow::ensure!(stored_cwd == *cwd && stored.0 == *candidate,
                             "stored colocated workspace differs from the candidate");
+                        $mirror(&mut tx, &pending.session_id).await?;
                         ColocatedPreparation::Finalized(Box::new(stored.0))
                     }
                     (ColocatedPreparation::Finalized(stored), Some((candidate, _)))
@@ -238,14 +239,16 @@ queries!(
     "BEGIN",
     " FOR UPDATE",
     "deleted_at",
-    "updated_at = now()"
+    "updated_at = now()",
+    super::session_agents::mirror_pg
 );
 queries!(
     SqliteStorage,
     "BEGIN IMMEDIATE",
     "",
     "deleted_at_ms",
-    "updated_at_ms = CAST(unixepoch('subsec') * 1000 AS INTEGER)"
+    "updated_at_ms = CAST(unixepoch('subsec') * 1000 AS INTEGER)",
+    super::session_agents::mirror_sqlite
 );
 
 #[cfg(test)]

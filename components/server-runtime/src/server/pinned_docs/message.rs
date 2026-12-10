@@ -98,10 +98,9 @@ impl Message {
                     | "notice"
                     | "compaction_update"
                     | "compaction_summary_chunk"
-                    | "cowboy_fork_origin"
-                    | "context_cleared"
-                    | "context_rolled_over",
+                    | "cowboy_fork_origin",
                 ) => Step::End,
+                Some(kind) if crate::context_rollover::is_boundary_update(kind) => Step::End,
                 _ => Step::Continue,
             };
         }

@@ -386,7 +386,7 @@ pub(super) async fn clear_transcript_projections_pg(
         .await
         .with_context(|| format!("DELETE transcript anchors for {session_id}"))?;
     sql::query(
-        "INSERT INTO transcript_anchors(session_id, anchor_key, seq, created_at_ms) VALUES ($1, $2, 0, $3)",
+        "INSERT INTO transcript_anchors(session_id, anchor_key, seq, created_at_ms, agent_no) VALUES ($1, $2, 0, $3, COALESCE((SELECT agent_no FROM session_agents WHERE session_id=$1 AND state='active'),1))",
     )
     .bind(session_id)
     .bind(crate::transcript_anchors::BACKFILL_SENTINEL)
@@ -418,7 +418,7 @@ pub(super) async fn clear_transcript_projections_sqlite(
         .await
         .with_context(|| format!("DELETE SQLite transcript anchors for {session_id}"))?;
     sql::query(
-        "INSERT INTO transcript_anchors(session_id, anchor_key, seq, created_at_ms) VALUES (?1, ?2, 0, ?3)",
+        "INSERT INTO transcript_anchors(session_id, anchor_key, seq, created_at_ms, agent_no) VALUES (?1, ?2, 0, ?3, COALESCE((SELECT agent_no FROM session_agents WHERE session_id=?1 AND state='active'),1))",
     )
     .bind(session_id)
     .bind(crate::transcript_anchors::BACKFILL_SENTINEL)

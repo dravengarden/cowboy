@@ -97,6 +97,7 @@ async fn store_writer_coalesces_metadata_and_preserves_clear_ordering() {
     store.migrate().await.expect("migrate");
 
     let mut meta = cowboy::core::SessionMeta {
+        active_agent_no: 1,
         continued_from: None,
         handoff_resumed: false,
         forked_from: None,
@@ -287,6 +288,7 @@ async fn store_writer_flushes_metadata_before_turn_end_and_before_fork_setting()
     store.migrate().await.expect("migrate");
 
     let meta = cowboy::core::SessionMeta {
+        active_agent_no: 1,
         continued_from: None,
         handoff_resumed: false,
         forked_from: None,
@@ -434,6 +436,7 @@ async fn store_writer_flushes_metadata_before_turn_end_and_before_fork_setting()
 
 pub(super) fn test_session_meta(id: &str) -> cowboy::model::SessionMeta {
     cowboy::model::SessionMeta {
+        active_agent_no: 1,
         continued_from: None,
         handoff_resumed: false,
         forked_from: None,

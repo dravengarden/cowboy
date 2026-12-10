@@ -273,8 +273,8 @@ macro_rules! implementation {
                 let mut found = 0;
                 for (child, (anchor, newest, _)) in children {
                     let inserted = sql::query(
-                        "INSERT INTO transcript_anchors(session_id, anchor_key, seq, created_at_ms) \
-                         VALUES ($1, $2, $3, $4) ON CONFLICT(session_id, anchor_key) DO NOTHING",
+                        "INSERT INTO transcript_anchors(session_id, anchor_key, seq, created_at_ms, agent_no) \
+                         VALUES ($1, $2, $3, $4, COALESCE((SELECT agent_no FROM session_agent_segments WHERE session_id=$1 AND start_seq<=$3 ORDER BY start_seq DESC LIMIT 1),1)) ON CONFLICT(session_id, anchor_key) DO NOTHING",
                     )
                     .bind(session_id)
                     .bind(format!("{SUBAGENT_PREFIX}{child}"))

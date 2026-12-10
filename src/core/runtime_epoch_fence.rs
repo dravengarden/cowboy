@@ -188,7 +188,9 @@ impl Hub {
             && !cleared.contains(&native)
         {
             cleared.push(native);
-            let excess = cleared.len().saturating_sub(MAX_CLEARED_NATIVE);
+            let excess = cleared
+                .len()
+                .saturating_sub(MAX_CLEARED_NATIVE.max(cleared.len() - 1));
             cleared.drain(..excess);
         }
         (cleared_key(session_id), serde_json::json!(cleared))
@@ -301,4 +303,16 @@ mod tests {
         hub.prepare_context_reset("s");
         assert!(!hub.admit_runtime_epoch("s", "old", Some("agent-1")));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn advance_does_not_blocklist_the_retired_native_id() {
+    let hub = Hub::new();
+    hub.restore_reconciling_runtime(vec![super::runtime_reconciliation_tests::restored_busy(
+        "switched",
+    )]);
+    hub.set_agent_session_id("switched", "retired-native".into());
+    hub.push("switched",super::Event::Update{update:serde_json::json!({"sessionUpdate":crate::context_rollover::AGENT_SWITCH_UPDATE})});
+    assert!(hub.cleared_native("switched").is_empty());
 }

@@ -19,9 +19,9 @@ pub struct Evidence {
 impl Evidence {
     pub fn require_transition_stop(&self, operation: &str) -> Result<()> {
         self.require_tree_exit()?;
-        let command = crate::provider_account::account_stop_command_id(
+        let command = crate::session_agent_key::account_stop_command_id(
             &format!("migration:{operation}"),
-            &self.session_id,
+            &crate::session_agent_key::SessionAgentKey::new(&self.session_id, 1),
             &self.account_id,
         );
         anyhow::ensure!(
@@ -87,7 +87,7 @@ impl Store {
                 .bind(owner).bind(operation).fetch_one(&mut *tx).await?;
             let receipt: Receipt = serde_json::from_str(&value)?;
             anyhow::ensure!(receipt.account_id == scope.account_id && receipt.revocation.as_ref().is_some_and(|plan|
-                plan.sessions.iter().any(|target| target.session_id == scope.session_id
+                plan.sessions.iter().any(|target| target.agent_nos.contains(&1) && target.session_id == scope.session_id
                     && target.machine_id.as_ref() == Some(&scope.machine_id))), "stop_scope_mismatch");
             let value: String = sql::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
                 .bind(owner).fetch_one(&mut *tx).await?;
@@ -100,6 +100,10 @@ impl Store {
             let key: Option<String> = sql::query_scalar("SELECT encryption_public_key FROM machines WHERE id=$1")
                 .bind(&scope.machine_id).fetch_one(&mut *tx).await?;
             anyhow::ensure!(key.is_some_and(|key| crate::digest::hex_sha256(key.as_bytes()) == scope.recipient_fingerprint), "machine_enrollment_changed");
+            let active: Option<i32> = sql::query_scalar("SELECT agent_no FROM session_agents WHERE session_id=$1 AND state='active' AND provider_account_id=$2").bind(&scope.session_id).bind(scope.account_id.as_str()).fetch_optional(&mut *tx).await?;
+            let any_agent: bool = sql::query_scalar("SELECT EXISTS(SELECT 1 FROM session_agents WHERE session_id=$1)").bind(&scope.session_id).fetch_one(&mut *tx).await?;
+            let legacy_only=receipt.revocation.as_ref().is_some_and(|plan|plan.sessions.iter().any(|target|target.session_id==scope.session_id&&target.agent_nos==[1]));
+            anyhow::ensure!(active==Some(1) || !any_agent && legacy_only, "stop_requires_current_agent_protocol_73");
             enqueue()?;
             sql::commit(tx).await?;
         }}; }
@@ -182,10 +186,19 @@ impl Store {
             let locked = sqlite_observe::query_origin("provider_accounts::stops", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
                 .bind(owner).execute(&mut *tx)).await?;
             anyhow::ensure!(locked.rows_affected() == 1, "account_unavailable");
-            let old: Option<String> = sql::query_scalar("SELECT value FROM provider_account_stops WHERE owner_user_id=$1 AND operation_id=$2 AND session_id=$3")
+            let agent_old: Option<String> = sql::query_scalar("SELECT value FROM provider_account_agent_stops WHERE owner_user_id=$1 AND operation_id=$2 AND session_id=$3 AND agent_no=1")
                 .bind(owner).bind(operation).bind(&evidence.session_id).fetch_optional(&mut *tx).await?;
+            let old:Option<Evidence>=if let Some(value)=agent_old {
+                match serde_json::from_str::<super::agent_stops::AgentStop>(&value)? {
+                    super::agent_stops::AgentStop::Current {evidence}=>Some(evidence),
+                    super::agent_stops::AgentStop::Retired {..}=>anyhow::bail!("retired_agent_stop_forbidden"),
+                }
+            } else {
+                let value: Option<String> = sql::query_scalar("SELECT value FROM provider_account_stops WHERE owner_user_id=$1 AND operation_id=$2 AND session_id=$3")
+                    .bind(owner).bind(operation).bind(&evidence.session_id).fetch_optional(&mut *tx).await?;
+                value.map(|value|serde_json::from_str(&value)).transpose()?
+            };
             if let Some(old) = old {
-                let old: Evidence = serde_json::from_str(&old)?;
                 if &old == evidence { return Ok(old); }
                 let mut upgraded = old.clone();
                 upgraded.tree_exit.clone_from(&evidence.tree_exit);
@@ -200,7 +213,7 @@ impl Store {
                 .bind(owner).bind(operation).fetch_one(&mut *tx).await?;
             let receipt: Receipt = serde_json::from_str(&value)?;
             anyhow::ensure!(receipt.account_id == evidence.account_id && receipt.revocation.as_ref().is_some_and(|plan|
-                plan.sessions.iter().any(|target| target.session_id == evidence.session_id
+                plan.sessions.iter().any(|target| target.agent_nos.contains(&1) && target.session_id == evidence.session_id
                     && target.machine_id.as_ref() == Some(&evidence.machine_id))), "stop_scope_mismatch");
             let value: String = sql::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
                 .bind(owner).fetch_one(&mut *tx).await?;
@@ -214,8 +227,20 @@ impl Store {
                 .bind(&evidence.machine_id).fetch_one(&mut *tx).await?;
             anyhow::ensure!(key.is_some_and(|key| crate::digest::hex_sha256(key.as_bytes()) == evidence.recipient_fingerprint), "machine_enrollment_changed");
             anyhow::ensure!(connection_is_current(), "machine_connection_changed");
-            sql::query("INSERT INTO provider_account_stops (owner_user_id,operation_id,session_id,value) VALUES ($1,$2,$3,$4) ON CONFLICT (owner_user_id,operation_id,session_id) DO UPDATE SET value=excluded.value")
-                .bind(owner).bind(operation).bind(&evidence.session_id).bind(serde_json::to_string(evidence)?).execute(&mut *tx).await?;
+            let active: Option<i32> = sql::query_scalar("SELECT agent_no FROM session_agents WHERE session_id=$1 AND state='active' AND provider_account_id=$2").bind(&evidence.session_id).bind(evidence.account_id.as_str()).fetch_optional(&mut *tx).await?;
+            let any_agent: bool = sql::query_scalar("SELECT EXISTS(SELECT 1 FROM session_agents WHERE session_id=$1)").bind(&evidence.session_id).fetch_one(&mut *tx).await?;
+            let legacy_only=receipt.revocation.as_ref().is_some_and(|plan|plan.sessions.iter().any(|target|target.session_id==evidence.session_id&&target.agent_nos==[1]));
+            anyhow::ensure!(active==Some(1) || !any_agent && legacy_only, "stop_requires_current_agent_protocol_73");
+            let value=serde_json::to_string(&super::agent_stops::AgentStop::Current {evidence:evidence.clone()})?;
+            sql::query("INSERT INTO provider_account_agent_stops(owner_user_id,operation_id,session_id,agent_no,value) VALUES ($1,$2,$3,1,$4) ON CONFLICT (owner_user_id,operation_id,session_id,agent_no) DO UPDATE SET value=excluded.value")
+                .bind(owner).bind(operation).bind(&evidence.session_id).bind(value).execute(&mut *tx).await?;
+            let target=receipt.revocation.as_ref().and_then(|plan|plan.sessions.iter().find(|target|target.session_id==evidence.session_id)).ok_or_else(||anyhow::anyhow!("stop_scope_mismatch"))?;
+            let captured:Vec<i32>=sql::query_scalar("SELECT agent_no FROM provider_account_agent_stops WHERE owner_user_id=$1 AND operation_id=$2 AND session_id=$3")
+                .bind(owner).bind(operation).bind(&evidence.session_id).fetch_all(&mut *tx).await?;
+            if target.agent_nos.iter().all(|number|i32::try_from(*number).is_ok_and(|number|captured.contains(&number))) {
+                sql::query("INSERT INTO provider_account_stops (owner_user_id,operation_id,session_id,value) VALUES ($1,$2,$3,$4) ON CONFLICT (owner_user_id,operation_id,session_id) DO UPDATE SET value=excluded.value")
+                    .bind(owner).bind(operation).bind(&evidence.session_id).bind(serde_json::to_string(evidence)?).execute(&mut *tx).await?;
+            }
             sql::commit(tx).await?;
             evidence.clone()
         }}; }

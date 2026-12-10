@@ -8,6 +8,7 @@ impl SessionRow {
     ) -> SessionMeta {
         let last_usage = decode_last_usage(self.last_usage, &self.id);
         SessionMeta {
+            active_agent_no: u32::try_from(self.active_agent_no).unwrap_or(1),
             continued_from: None,
             handoff_resumed: false,
             forked_from: None,
@@ -224,16 +225,14 @@ impl Store {
         let fence = checked_fence(Some((fence_key, fence)))?;
         let fence = fence.as_ref().map(|(key, value)| (*key, value));
         match &self.backend {
-            StorageBackend::Postgres(backend) => {
-                backend
-                    .clear_conversation_inner(session_id, None, fence, &[])
-                    .await
-            }
-            StorageBackend::Sqlite(backend) => {
-                backend
-                    .clear_conversation_inner(session_id, None, fence, &[])
-                    .await
-            }
+            StorageBackend::Postgres(backend) => backend
+                .clear_conversation_inner(session_id, None, fence, &[])
+                .await
+                .map(|_| ()),
+            StorageBackend::Sqlite(backend) => backend
+                .clear_conversation_inner(session_id, None, fence, &[])
+                .await
+                .map(|_| ()),
         }
     }
 
@@ -249,7 +248,7 @@ impl Store {
         fence: Option<ClearFence<'_>>,
         turn_lost: Option<ClearFence<'_>>,
         cleared_worker: Option<ClearFence<'_>>,
-    ) -> Result<()> {
+    ) -> Result<Option<serde_json::Value>> {
         let fence = checked_fence(fence)?;
         let fence = fence.as_ref().map(|(key, value)| (*key, value));
         let turn_lost = checked_fence(turn_lost)?;
@@ -283,6 +282,7 @@ impl PostgresStorage {
     ) -> Result<()> {
         self.clear_conversation_inner(session_id, Some(calls_before_ms), fence, &[])
             .await
+            .map(|_| ())
     }
 
     /// `transcript`: delete it, archiving Calls created before this time.
@@ -294,9 +294,22 @@ impl PostgresStorage {
         transcript: Option<i64>,
         fence: Option<ClearFence<'_>>,
         also: &[ClearFence<'_>],
-    ) -> Result<()> {
+    ) -> Result<Option<serde_json::Value>> {
         let now_ms = chrono::Utc::now().timestamp_millis();
         let mut tx = sql::begin(&self.pool).await?;
+        let merged = if let (Some((key, proposed)), Some(_)) = (fence, transcript) {
+            Some(
+                crate::store::session_agents::merge_clear_fence_pg(
+                    &mut tx, session_id, key, proposed,
+                )
+                .await?,
+            )
+        } else {
+            fence.map(|(_, value)| value.clone())
+        };
+        let fence = fence
+            .zip(merged.as_ref())
+            .map(|((key, _), value)| (key, value));
         crate::store::native_conversation_purges::writers::enqueue_released_on_clear_pg(
             &mut tx,
             session_id,
@@ -341,9 +354,10 @@ impl PostgresStorage {
             .execute(&mut *tx)
             .await
             .with_context(|| format!("UPDATE session agent_session_id {session_id}"))?;
+            crate::store::session_agents::mirror_pg(&mut tx, session_id).await?;
         }
         sql::commit(tx).await.context(CommitUnconfirmed)?;
-        Ok(())
+        Ok(merged)
     }
 
     pub async fn update_session_usage(
@@ -542,6 +556,7 @@ impl PostgresStorage {
             .execute(&mut *tx)
             .await
             .with_context(|| format!("UPDATE session metadata batch {}", entry.session_id))?;
+            crate::store::session_agents::mirror_pg(&mut tx, &entry.session_id).await?;
         }
         sql::commit(tx).await?;
         Ok(())
@@ -827,6 +842,7 @@ impl PostgresStorage {
         .await
         .with_context(|| format!("INSERT session {}", m.id))?;
         if result.rows_affected() == 1 {
+            crate::store::session_agents::mirror_pg(&mut tx, &m.id).await?;
             let assignments =
                 crate::store::experiments::enroll_session_in_tx_pg(&mut tx, m, enrollment).await?;
             sql::commit(tx).await?;

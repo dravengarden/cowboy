@@ -86,9 +86,9 @@ impl RemoteRuntime {
                 .generation
                 .clone_from(&self.shared.desired_generation);
         }
-        let command_id = crate::provider_account::account_stop_command_id(
+        let command_id = crate::session_agent_key::account_stop_command_id(
             &format!("readmission:{}", binding.operation),
-            &session.session_id,
+            &crate::session_agent_key::SessionAgentKey::new(&session.session_id, 1),
             &session.provider_account_id,
         );
         let mut waiters = self.shared.account_stops.lock();
@@ -156,8 +156,11 @@ impl RemoteRuntime {
                 && session_id.len() <= 512,
             "invalid_stop_scope"
         );
-        let command_id =
-            crate::provider_account::account_stop_command_id(operation, session_id, account_id);
+        let command_id = crate::session_agent_key::account_stop_command_id(
+            operation,
+            &crate::session_agent_key::SessionAgentKey::new(session_id, 1),
+            account_id,
+        );
         let mut waiters = self.shared.account_stops.lock();
         anyhow::ensure!(!waiters.contains_key(&command_id), "stop_observer_exists");
         let (sender, receiver) = oneshot::channel();

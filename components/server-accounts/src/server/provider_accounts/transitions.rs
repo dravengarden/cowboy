@@ -497,9 +497,9 @@ pub async fn stop(
             &connection,
             machine,
             &WorkerExitRequest {
-                stop_command_id: Some(crate::provider_account::account_stop_command_id(
+                stop_command_id: Some(crate::session_agent_key::account_stop_command_id(
                     &format!("migration:{operation}"),
-                    &intent.request.session_id,
+                    &crate::session_agent_key::SessionAgentKey::new(&intent.request.session_id, 1),
                     &intent.request.account_id,
                 )),
                 account_id: intent.request.account_id.clone(),

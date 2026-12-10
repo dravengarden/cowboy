@@ -122,10 +122,7 @@ pub fn is_agent_output(event: &Event) -> bool {
 
 fn turn_boundary(event: &Event) -> bool {
     matches!(event, Event::TurnEnd { .. })
-        || matches!(
-            update_kind(event),
-            Some("context_cleared" | crate::context_rollover::MARKER)
-        )
+        || update_kind(event).is_some_and(crate::context_rollover::is_boundary_update)
 }
 
 fn ordinary_echo(envelope: &Envelope) -> Option<&Value> {

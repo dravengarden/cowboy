@@ -61,7 +61,7 @@ pub async fn prune(store: &Store) {
 impl Store {
     async fn record_cache_events(&self, events: &[CacheEvent]) -> Result<()> {
         let sql = format!(
-            "INSERT INTO session_cache_events ({COLUMNS}) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) \
+            "INSERT INTO session_cache_events ({COLUMNS},agent_no) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,COALESCE((SELECT agent_no FROM session_agents WHERE session_id=$1 AND state='active'),1)) \
              ON CONFLICT (session_id,event_id,kind) DO NOTHING"
         );
         macro_rules! write {

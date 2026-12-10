@@ -499,6 +499,8 @@ macro_rules! implement_journal {
                     ensure!(changed.rows_affected() == 1, "uninstall session identity or deletion state changed");
                     ($seal_delete)(&mut tx, session, now).await?;
                 }
+                sql::query("UPDATE session_agents SET uninstalled_at_ms=$3 WHERE state='retired' AND provider=$2 AND session_id IN (SELECT id FROM sessions WHERE machine_id=$1)")
+                    .bind(&intent.machine_id).bind(&intent.plugin_id).bind(now).execute(&mut *tx).await?;
                 sql::commit(tx).await.context("committing uninstall and session deletion")
             }
         }

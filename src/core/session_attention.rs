@@ -111,7 +111,7 @@ impl PendingActions {
                         }
                     });
                 }
-                if update["sessionUpdate"] == "context_cleared" {
+                if update["sessionUpdate"] == crate::context_rollover::CLEAR_UPDATE {
                     self.requests.clear();
                 }
             }

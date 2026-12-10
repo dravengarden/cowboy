@@ -15,7 +15,7 @@ pub async fn run(
         .context("revocation missing")?;
     let plan = receipt.revocation.context("revocation plan missing")?;
     Ok(json!(batch::bounded_pass(&plan.sessions, |target| async {
-        let result = observe(state, owner, operation, &target.session_id).await;
+        let result = if store.revocation_target_retired(owner,operation,target).await.unwrap_or(false) { Ok(json!({"retired": true})) } else { observe(state, owner, operation, &target.session_id).await.map(|tree|json!(tree)) };
         json!({"session": target.session_id, "state": if result.is_ok() { "tree_exit_recorded" } else { "unconfirmed" }, "evidence": result.ok()})
     }).await))
 }
@@ -27,10 +27,26 @@ async fn observe(
     session: &str,
 ) -> Result<crate::provider_account::WorkerExitObservation> {
     let store = state.store.as_ref().context("store unavailable")?;
-    let mut evidence = store
+    let key = crate::session_agent_key::SessionAgentKey::new(session, 1);
+    let legacy = store
         .provider_account_stop(owner, operation, session)
+        .await?;
+    let mut evidence = match store
+        .provider_account_agent_stop(owner, operation, &key)
         .await?
-        .context("session stop unconfirmed")?;
+    {
+        Some(crate::store::provider_accounts::revocation::agent_stops::AgentStop::Current {
+            evidence,
+        }) => crate::store::provider_accounts::revocation::agent_stops::current_evidence(
+            &evidence,
+            legacy.as_ref(),
+        )
+        .clone(),
+        Some(crate::store::provider_accounts::revocation::agent_stops::AgentStop::Retired {
+            ..
+        }) => anyhow::bail!("retired agent has no Machine stop"),
+        None => legacy.context("session stop unconfirmed")?,
+    };
     if let Some(tree) = evidence.tree_exit {
         return Ok(tree);
     }

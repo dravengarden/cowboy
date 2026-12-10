@@ -2893,7 +2893,7 @@ fn handle_rejected_command(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     // T6: the Controller names the worker incarnation of every subagent

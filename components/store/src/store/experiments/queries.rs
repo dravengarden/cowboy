@@ -111,6 +111,7 @@ fn plan_fork_inherited_assignment(
     let target_json = resolved_target_for_arm(exp.layer, arm, readiness).to_string();
     Some((
         SessionExperimentAssignmentRecord {
+            agent_no: i32::try_from(meta.active_agent_no).unwrap_or(1),
             session_id: meta.id.clone(),
             session_created_at_ms,
             experiment_id: exp.id.clone(),
@@ -181,6 +182,7 @@ fn plan_session_assignment_for_experiment(
     if let Some(reason) = ineligible_reason {
         return Ok(Some((
             SessionExperimentAssignmentRecord {
+                agent_no: i32::try_from(meta.active_agent_no).unwrap_or(1),
                 session_id: meta.id.clone(),
                 session_created_at_ms,
                 experiment_id: exp.id.clone(),
@@ -213,6 +215,7 @@ fn plan_session_assignment_for_experiment(
     let target_json = resolved_target_for_arm(exp.layer, arm, readiness).to_string();
     Ok(Some((
         SessionExperimentAssignmentRecord {
+            agent_no: i32::try_from(meta.active_agent_no).unwrap_or(1),
             session_id: meta.id.clone(),
             session_created_at_ms,
             experiment_id: exp.id.clone(),
@@ -256,9 +259,10 @@ macro_rules! impl_experiments_backend {
                 "INSERT INTO session_experiment_assignments \
                  (session_id, session_created_at_ms, experiment_id, experiment_revision, layer, \
                   arm_id, assignment_prob_bps, assignment_source, exposure_state, ineligible_reason, \
-                  resolved_target_json, assigned_at_ms) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) \
-                 ON CONFLICT (session_id, session_created_at_ms, experiment_id) DO NOTHING",
+                  resolved_target_json, assigned_at_ms, agent_no) \
+                 SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, COALESCE((SELECT agent_no FROM session_agents WHERE session_id=$1 AND state='active'),1) \
+                 WHERE NOT EXISTS (SELECT 1 FROM session_experiment_assignments WHERE session_id=$1 AND session_created_at_ms=$2 AND experiment_id=$3) \
+                 ON CONFLICT (session_id, session_created_at_ms, agent_no, experiment_id) DO NOTHING",
             )
             .bind(&rec.session_id)
             .bind(rec.session_created_at_ms)
@@ -382,6 +386,7 @@ macro_rules! impl_experiments_backend {
             let source_raw: String = row.try_get("assignment_source")?;
             let exp_raw: String = row.try_get("exposure_state")?;
             Ok(SessionExperimentAssignmentRecord {
+                agent_no: row.try_get("agent_no")?,
                 session_id: row.try_get("session_id")?,
                 session_created_at_ms: row.try_get("session_created_at_ms")?,
                 experiment_id: row.try_get("experiment_id")?,
@@ -502,6 +507,7 @@ macro_rules! impl_experiments_backend {
                 let readiness = enrollment_ctx.endpoint_readiness.get(&cap_key);
                 let target_json = resolved_target_for_arm(exp.layer, arm, readiness).to_string();
                 let record = SessionExperimentAssignmentRecord {
+                    agent_no: i32::try_from(meta.active_agent_no).unwrap_or(1),
                     session_id: meta.id.clone(),
                     session_created_at_ms,
                     experiment_id: exp.id.clone(),
@@ -1009,7 +1015,7 @@ macro_rules! impl_experiments_backend {
                 session_id: &str,
             ) -> Result<Vec<SessionExperimentAssignmentRecord>> {
                 let rows: Vec<$row_ty> = sql::query(
-                    "SELECT session_id, session_created_at_ms, experiment_id, experiment_revision, \
+                    "SELECT session_id, session_created_at_ms, agent_no, experiment_id, experiment_revision, \
                      layer, arm_id, assignment_prob_bps, assignment_source, exposure_state, \
                      ineligible_reason, resolved_target_json, assigned_at_ms \
                      FROM session_experiment_assignments \
@@ -1032,7 +1038,7 @@ macro_rules! impl_experiments_backend {
                 offset: usize,
             ) -> Result<Vec<SessionExperimentAssignmentRecord>> {
                 let rows: Vec<$row_ty> = sql::query(
-                    "SELECT a.session_id, a.session_created_at_ms, a.experiment_id, \
+                    "SELECT a.session_id, a.session_created_at_ms, a.agent_no, a.experiment_id, \
                      a.experiment_revision, a.layer, a.arm_id, a.assignment_prob_bps, \
                      a.assignment_source, a.exposure_state, a.ineligible_reason, \
                      a.resolved_target_json, a.assigned_at_ms \
@@ -1147,9 +1153,9 @@ macro_rules! impl_experiments_backend {
                           occurred_at_ms, ingested_at_ms, provider, model_bucket, server, tool_name, \
                           mode, inner_op, inner_call_bucket, help_topic, is_repeat_help, is_paginated, \
                           discovery_source, status, error_code, truncated, response_bytes, duration_ms, \
-                          safety_flag) \
+                          safety_flag, agent_no) \
                          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, \
-                                 $16, $17, $18, $19, $20, $21, $22, $23, $24) \
+                                 $16, $17, $18, $19, $20, $21, $22, $23, $24, COALESCE((SELECT agent_no FROM session_agents WHERE session_id=$1 AND state='active'),1)) \
                          ON CONFLICT (session_id, session_created_at_ms, producer_kind, event_id) DO NOTHING",
                     )
                     .bind(&fact.session_id)
@@ -1264,7 +1270,7 @@ macro_rules! impl_experiments_backend {
                 window_start_ms: i64,
             ) -> Result<CallAggState> {
                 let fact_rows: Vec<$row_ty> = sql::query(
-                    "SELECT f.session_id, f.session_created_at_ms, f.subagent_id, \
+                    "SELECT f.session_id, f.session_created_at_ms, f.agent_no, f.subagent_id, \
                      f.occurred_at_ms, f.provider, f.model_bucket, f.server, f.tool_name, \
                      f.mode, f.inner_op, f.is_repeat_help, f.is_paginated, f.status, \
                      f.truncated, f.duration_ms, f.safety_flag \
@@ -1275,6 +1281,7 @@ macro_rules! impl_experiments_backend {
                          WHERE a.experiment_id = $2 \
                            AND a.session_id = f.session_id \
                            AND a.session_created_at_ms = f.session_created_at_ms \
+                           AND a.agent_no=f.agent_no \
                            AND (a.layer NOT IN ('cowboy_mcp', 'matrix_mcp') \
                              OR (a.layer = 'cowboy_mcp' AND f.server = 'cowboy') \
                              OR (a.layer = 'matrix_mcp' AND f.server = 'matrix')) \
@@ -1287,11 +1294,12 @@ macro_rules! impl_experiments_backend {
                 .await?;
 
                 let mut state = CallAggState::default();
-                let mut streak_state: BTreeMap<(String, i64), (String, u32)> = BTreeMap::new();
+                let mut streak_state: BTreeMap<(String, i64, i32), (String, u32)> = BTreeMap::new();
                 for r in &fact_rows {
                     let row = RawFactRow {
                         session_id: r.try_get("session_id")?,
                         session_created_at_ms: r.try_get("session_created_at_ms")?,
+                        agent_no: r.try_get("agent_no")?,
                         subagent_id: r.try_get("subagent_id")?,
                         occurred_at_ms: r.try_get("occurred_at_ms")?,
                         provider: r.try_get("provider")?,
@@ -1316,9 +1324,9 @@ macro_rules! impl_experiments_backend {
                 &self,
                 experiment_id: &str,
                 cutoff_ms: i64,
-            ) -> Result<BTreeMap<(String, i64), SessionTurnAgg>> {
+            ) -> Result<BTreeMap<(String, i64, i32), SessionTurnAgg>> {
                 let turn_rows: Vec<$row_ty> = sql::query(
-                    "SELECT t.session_id, t.session_created_at_ms, t.provider, t.model, \
+                    "SELECT t.session_id, t.session_created_at_ms, COALESCE(t.agent_no,1) AS agent_no, t.provider, t.model, \
                      t.stop_reason, t.prompt_origin, t.usage_observed, t.total_tokens \
                      FROM turn_cache_facts t \
                      WHERE t.occurred_at_ms <= $1 \
@@ -1327,6 +1335,7 @@ macro_rules! impl_experiments_backend {
                          WHERE a.experiment_id = $2 \
                            AND a.session_id = t.session_id \
                            AND a.session_created_at_ms = t.session_created_at_ms \
+                           AND a.agent_no=COALESCE(t.agent_no,1) \
                        )",
                 )
                 .bind(cutoff_ms)
@@ -1334,7 +1343,7 @@ macro_rules! impl_experiments_backend {
                 .fetch_all(&self.pool)
                 .await?;
 
-                let mut turn_aggs: BTreeMap<(String, i64), SessionTurnAgg> = BTreeMap::new();
+                let mut turn_aggs: BTreeMap<(String, i64, i32), SessionTurnAgg> = BTreeMap::new();
                 for r in &turn_rows {
                     let sid: String = r.try_get("session_id")?;
                     let sc: i64 = r.try_get("session_created_at_ms")?;
@@ -1345,7 +1354,8 @@ macro_rules! impl_experiments_backend {
                     let usage_observed: i32 = r.try_get("usage_observed")?;
                     let total_tokens: Option<i64> = r.try_get("total_tokens")?;
 
-                    let agg = turn_aggs.entry((sid, sc)).or_default();
+                    let agent: i32 = r.try_get("agent_no")?;
+                    let agg = turn_aggs.entry((sid, sc, agent)).or_default();
                     if prompt_origin == "human" || prompt_origin.is_empty() {
                         agg.human_turns += 1;
                         if stop_reason == "EndTurn" || stop_reason == "end_turn" {
@@ -1390,12 +1400,12 @@ macro_rules! impl_experiments_backend {
                 let spec = exp.parsed_spec()?;
 
                 let assign_rows: Vec<$row_ty> = sql::query(
-                    "SELECT a.session_id, a.session_created_at_ms, a.experiment_id, \
+                    "SELECT a.session_id, a.session_created_at_ms, a.agent_no, a.experiment_id, \
                      a.experiment_revision, a.layer, a.arm_id, a.assignment_prob_bps, \
                      a.assignment_source, a.exposure_state, a.ineligible_reason, \
-                     a.resolved_target_json, a.assigned_at_ms, s.provider AS session_provider \
+                     a.resolved_target_json, a.assigned_at_ms, sa.provider AS session_provider \
                      FROM session_experiment_assignments a \
-                     JOIN sessions s ON s.id = a.session_id \
+                     JOIN session_agents sa ON sa.session_id=a.session_id AND sa.agent_no=a.agent_no \
                      WHERE a.experiment_id = $1 AND a.assigned_at_ms <= $2",
                 )
                 .bind(experiment_id)
@@ -1404,12 +1414,12 @@ macro_rules! impl_experiments_backend {
                 .await?;
 
                 let mut assignments = Vec::with_capacity(assign_rows.len());
-                let mut session_provider_map: BTreeMap<(String, i64), String> = BTreeMap::new();
+                let mut session_provider_map: BTreeMap<(String, i64, i32), String> = BTreeMap::new();
                 for r in &assign_rows {
                     let rec = $dec_assign(r)?;
                     let prov: String = r.try_get("session_provider")?;
                     session_provider_map.insert(
-                        (rec.session_id.clone(), rec.session_created_at_ms),
+                        (rec.session_id.clone(), rec.session_created_at_ms, rec.agent_no),
                         prov,
                     );
                     assignments.push(rec);
@@ -1481,3 +1491,93 @@ impl_experiments_backend!(
     "owner_user_id IS $1",
     "BEGIN IMMEDIATE"
 );
+
+#[cfg(test)]
+async fn one_assignment_per_experiment_contract(url: &str) {
+    use crate::store::StorageBackend;
+    let dir = tempfile::tempdir().unwrap();
+    let store = crate::store::Store::connect(url, dir.path().join("artifacts"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    super::tests::create_owner(&store, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner").await;
+    let spec = super::tests::sample_cowboy_spec("fixture-exp");
+    let exp = super::tests::start_experiment_for_test(
+        &store,
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        &spec,
+        "agent-fixture",
+    )
+    .await;
+    let meta =
+        super::tests::sample_session("switched", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "codex");
+    store.insert_session(&meta).await.unwrap();
+    let created:i64=match &store.backend {
+        StorageBackend::Postgres(db)=>sql::query_scalar("SELECT round(extract(epoch FROM created_at)*1000)::bigint FROM sessions WHERE id='switched'").fetch_one(&db.pool).await.unwrap(),
+        StorageBackend::Sqlite(db)=>sql::query_scalar("SELECT created_at_ms FROM sessions WHERE id='switched'").fetch_one(&db.pool).await.unwrap(),
+    };
+    let record = SessionExperimentAssignmentRecord {
+        session_id: meta.id.clone(),
+        agent_no: 1,
+        session_created_at_ms: created,
+        experiment_id: exp,
+        experiment_revision: 1,
+        layer: ExperimentLayer::CowboyMcp,
+        arm_id: None,
+        assignment_prob_bps: None,
+        assignment_source: AssignmentSource::Ineligible,
+        exposure_state: ExposureState::AssignedUnexposed,
+        ineligible_reason: None,
+        resolved_target_json: "{}".into(),
+        assigned_at_ms: 0,
+    };
+    match &store.backend {
+        StorageBackend::Postgres(db) => {
+            let mut tx = sql::begin(&db.pool).await.unwrap();
+            insert_assignment_row_tx_pg(&mut tx, &record).await.unwrap();
+            sql::commit(tx).await.unwrap();
+        }
+        StorageBackend::Sqlite(db) => {
+            let mut tx = sql::begin(&db.pool).await.unwrap();
+            insert_assignment_row_tx_sqlite(&mut tx, &record)
+                .await
+                .unwrap();
+            sql::commit(tx).await.unwrap();
+        }
+    }
+    crate::store::fixtures::advance_agent(&store, "switched", 2, "claude-code", "default", None)
+        .await;
+    match &store.backend {
+        StorageBackend::Postgres(db) => {
+            let mut tx = sql::begin(&db.pool).await.unwrap();
+            insert_assignment_row_tx_pg(&mut tx, &record).await.unwrap();
+            sql::commit(tx).await.unwrap();
+        }
+        StorageBackend::Sqlite(db) => {
+            let mut tx = sql::begin(&db.pool).await.unwrap();
+            insert_assignment_row_tx_sqlite(&mut tx, &record)
+                .await
+                .unwrap();
+            sql::commit(tx).await.unwrap();
+        }
+    }
+    let query = "SELECT a.agent_no,sa.provider FROM session_experiment_assignments a JOIN session_agents sa ON sa.session_id=a.session_id AND sa.agent_no=a.agent_no WHERE a.session_id='switched'";
+    let assigned: Vec<(i32, String)> = match &store.backend {
+        StorageBackend::Postgres(db) => sql::query_as(query).fetch_all(&db.pool).await.unwrap(),
+        StorageBackend::Sqlite(db) => sql::query_as(query).fetch_all(&db.pool).await.unwrap(),
+    };
+    assert_eq!(assigned, vec![(1, "codex".into())]);
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn one_assignment_per_experiment_until_s2_and_metrics_join_the_agent() {
+    one_assignment_per_experiment_contract("sqlite::memory:").await;
+}
+#[cfg(test)]
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
+async fn postgres_one_assignment_per_experiment_until_s2() {
+    one_assignment_per_experiment_contract(&std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap())
+        .await;
+}

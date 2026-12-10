@@ -11,6 +11,7 @@ use crate::model::{SessionMeta, SessionOrigin};
 #[must_use]
 pub fn session(id: &str) -> SessionMeta {
     SessionMeta {
+        active_agent_no: 1,
         continued_from: None,
         handoff_resumed: false,
         forked_from: None,
@@ -90,4 +91,77 @@ impl Store {
             StorageBackend::Sqlite(db) => TestPool::Sqlite(&db.pool),
         }
     }
+}
+
+/// Advance a dormant fixture using the R1 journal and confirmed synthetic
+/// exit proof. This module is excluded from ordinary product builds.
+pub async fn advance_agent(
+    store: &Store,
+    id: &str,
+    agent_no: u32,
+    provider: &str,
+    account: &str,
+    native: Option<&str>,
+) {
+    use super::session_agents::advance::{AgentRef, ExitProof, Target};
+    use crate::session_agent_key::SessionAgentKey;
+    let old = store
+        .load_restore_index()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|row| row.meta.id == id)
+        .unwrap()
+        .meta;
+    let key = SessionAgentKey::new(id, old.active_agent_no);
+    let from = AgentRef {
+        agent_no: old.active_agent_no,
+        provider: old.provider,
+        provider_account_id: old.provider_account_id.as_str().to_owned(),
+    };
+    let to = AgentRef {
+        agent_no,
+        provider: provider.into(),
+        provider_account_id: account.into(),
+    };
+    let op = uuid::Uuid::new_v4().to_string();
+    store
+        .plan_agent_advance(&key, &op, &from, &to)
+        .await
+        .unwrap();
+    store
+        .phase_agent_advance(&key, &op, "planned", "stop_requested", None)
+        .await
+        .unwrap();
+    store
+        .phase_agent_advance(
+            &key,
+            &op,
+            "stop_requested",
+            "machine_advanced",
+            Some(&ExitProof {
+                tree_exited: true,
+                stops_settled: true,
+                admission_released: true,
+            }),
+        )
+        .await
+        .unwrap();
+    store
+        .commit_agent_advance(
+            &key,
+            &op,
+            &Target {
+                identity: to,
+                version: "fixture".into(),
+                digest: "fixture-digest".into(),
+                auth_generation: Some(2),
+                behavior: None,
+                preferences: serde_json::json!({}),
+                binding: None,
+                native: native.map(str::to_owned),
+            },
+        )
+        .await
+        .unwrap();
 }

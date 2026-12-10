@@ -163,6 +163,7 @@ fn restore_keeps_measuring_idle_time_from_the_newest_durable_event() {
 pub(super) fn restored_busy(id: &str) -> RestoredSession {
     RestoredSession {
         meta: SessionMeta {
+            active_agent_no: 1,
             continued_from: None,
             handoff_resumed: false,
             forked_from: None,

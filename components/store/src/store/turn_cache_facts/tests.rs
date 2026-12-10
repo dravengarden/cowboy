@@ -23,6 +23,7 @@ fn sample_user(id: &str, username: &str) -> ProductUser {
 
 fn sample_meta(id: &str, owner: &str, provider: &str, account: &str) -> SessionMeta {
     SessionMeta {
+        active_agent_no: 1,
         continued_from: None,
         handoff_resumed: false,
         forked_from: None,
@@ -1158,6 +1159,7 @@ fn phase4c_classify_resume_cause_distinguishes_all_boundaries_without_guessing()
     };
 
     let base = ResumeCauseInput {
+        agent_switched: false,
         has_prior_turn: true,
         renewed: false,
         compacted: false,
@@ -1505,17 +1507,8 @@ async fn sqlite_phase4c_resume_cause_attribution_and_aggregation() {
         .expect("turns 1..6");
 
     // Turn 7 (seq 13): provider generation rolls gen-1 -> gen-2 -> worker_epoch_change.
-    {
-        let StorageBackend::Sqlite(db) = &store.backend else {
-            unreachable!();
-        };
-        sql::query(
-            "UPDATE sessions SET provider_generation_digest = 'gen-2' WHERE id = 'sess-800'",
-        )
-        .execute(&db.pool)
-        .await
-        .expect("bump generation");
-    }
+    meta.provider_generation_digest = "gen-2".to_owned();
+    store.reload_provider(&meta).await.expect("bump generation");
     store
         .upsert_event_batch(
             &[
@@ -2248,4 +2241,79 @@ async fn sqlite_break_segments_include_prior_outside_recent_limit() {
         metrics.recent_turns[2].break_segment.as_deref(),
         Some("history")
     );
+}
+
+async fn resume_attribution_compares_turns_of_the_same_agent_contract(url: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::connect(url, dir.path().join("artifacts"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    let id = "switched-turns";
+    let turn = |seq| Envelope {
+        session_id: id.into(),
+        seq,
+        cmid: None,
+        event: Event::TurnEnd {
+            stop_reason: "end_turn".into(),
+            usage: None,
+        },
+    };
+    store
+        .insert_session(&crate::store::fixtures::session(id))
+        .await
+        .unwrap();
+    store
+        .update_agent_session_id(id, Some("native-one"))
+        .await
+        .unwrap();
+    store
+        .upsert_event_batch(&[turn(0)], &HashMap::from([(id.into(), 1)]))
+        .await
+        .unwrap();
+    crate::store::fixtures::advance_agent(&store, id, 2, "claude-code", "default", None).await;
+    store
+        .upsert_event_batch(&[turn(2)], &HashMap::from([(id.into(), 3)]))
+        .await
+        .unwrap();
+    crate::store::fixtures::advance_agent(&store, id, 1, "codex", "default", Some("native-one"))
+        .await;
+    store
+        .upsert_event_batch(&[turn(4)], &HashMap::from([(id.into(), 5)]))
+        .await
+        .unwrap();
+    let query = "SELECT turn_end_seq,agent_no,provider,resume_cause FROM turn_cache_facts WHERE session_id=$1 ORDER BY turn_end_seq";
+    let rows: Vec<(i64, i32, String, Option<String>)> = match &store.backend {
+        crate::store::StorageBackend::Postgres(db) => sql::query_as(query)
+            .bind(id)
+            .fetch_all(&db.pool)
+            .await
+            .unwrap(),
+        crate::store::StorageBackend::Sqlite(db) => sql::query_as(query)
+            .bind(id)
+            .fetch_all(&db.pool)
+            .await
+            .unwrap(),
+    };
+    assert_eq!(
+        rows,
+        vec![
+            (0, 1, "codex".into(), None),
+            (2, 2, "claude-code".into(), None),
+            (4, 1, "codex".into(), Some("agent_switch".into()))
+        ]
+    );
+}
+
+#[tokio::test]
+async fn resume_attribution_compares_turns_of_the_same_agent() {
+    resume_attribution_compares_turns_of_the_same_agent_contract("sqlite::memory:").await;
+}
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
+async fn postgres_resume_attribution_compares_turns_of_the_same_agent() {
+    resume_attribution_compares_turns_of_the_same_agent_contract(
+        &std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap(),
+    )
+    .await;
 }

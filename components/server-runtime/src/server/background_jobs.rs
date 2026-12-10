@@ -916,6 +916,7 @@ async fn clear_context(store: &Store, write: &StoreWrite) -> anyhow::Result<()> 
                     setting(cleared_worker),
                 )
                 .await
+                .map(|_| ())
         }
         _ => anyhow::bail!("not a Clear store write"),
     }
@@ -1642,4 +1643,24 @@ mod provider_residency_tests {
         let (_, recovered_detail) = admit_provider_auth_recovery(&hub, id).await.unwrap();
         assert_eq!(recovered_detail, detail);
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn catalog_retention_keeps_retired_agent_digests() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::connect("sqlite::memory:", dir.path().join("artifacts"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    let mut meta = crate::store::fixtures::session("retired");
+    meta.provider_generation_digest = "a".repeat(64);
+    store.insert_session(&meta).await.unwrap();
+    crate::store::fixtures::advance_agent(&store, "retired", 2, "claude-code", "default", None)
+        .await;
+    let mut keep = crate::plugin_catalog::CatalogKeepSet::default();
+    for (_, _, digest) in store.deleted_session_generations().await.unwrap() {
+        keep.insert(&digest);
+    }
+    assert_eq!(keep.len(), 1);
 }
