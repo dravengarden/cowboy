@@ -435,8 +435,8 @@ pub(super) fn shadow_intent(setting: &Value, create: &Value) -> (Value, Value) {
     )
 }
 
-pub(super) async fn record_shadow(
-    state: &AppState,
+pub(super) fn record_shadow(
+    state: &std::sync::Arc<AppState>,
     parent: &SessionMeta,
     result: &Value,
     shadow: Option<(Value, Value)>,
@@ -447,7 +447,7 @@ pub(super) async fn record_shadow(
             .is_some_and(|v| (200..300).contains(&v))
         && let Some(id) = result["result"]["session_id"].as_str()
     {
-        web::managed_calls::shadow_route(state, parent, id, "delegation", intent, live).await;
+        web::managed_calls::shadow_route(state, parent, id, "delegation", intent, live);
     }
 }
 

@@ -128,7 +128,7 @@ pub(in crate::server::agent_api) async fn apply(
                 Err(code) => errors::dispatch_refusal(&input.name, code),
             }
         };
-        delegate::record_shadow(&state, &parent, &result, shadow).await;
+        delegate::record_shadow(&state, &parent, &result, shadow);
         // Successful creation transfers the reservation to its watch inside
         // dispatch; every other result frees the untransferred slot here.
         wait.set_delegation_reservation(None);

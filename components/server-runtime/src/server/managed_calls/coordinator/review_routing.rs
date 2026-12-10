@@ -1238,7 +1238,23 @@ fn locked_provider(
 }
 
 /// Receipt failures must not affect the admitted call or delegated session.
-pub async fn shadow_route(
+/// Record a shadow route receipt off the admission path: the resolver may wait
+/// on a Machine risk-profile read, and shadow routing must never delay a call.
+pub fn shadow_route(
+    state: &std::sync::Arc<AppState>,
+    meta: &crate::core::SessionMeta,
+    id: &str,
+    kind: &str,
+    intent: Value,
+    live: Value,
+) {
+    let (state, meta, id, kind) = (state.clone(), meta.clone(), id.to_owned(), kind.to_owned());
+    tokio::spawn(async move {
+        shadow_route_now(&state, &meta, &id, &kind, intent, live).await;
+    });
+}
+
+async fn shadow_route_now(
     state: &AppState,
     meta: &crate::core::SessionMeta,
     id: &str,
@@ -1312,5 +1328,5 @@ pub(super) async fn note_admitted_route(
         json!({"provider":record.provider,"preset":record.preset,"configuration":record.configuration,"selection":record.selection}),
         generation,
     );
-    shadow_route(state, meta, &record.call_id, "call", intent, live).await;
+    shadow_route(state, meta, &record.call_id, "call", intent, live);
 }
