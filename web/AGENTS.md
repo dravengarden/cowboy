@@ -122,7 +122,7 @@ covering reading content; Desktop keeps useful commands visible and uses its
 keyboard grammar. The Code Review bottom workbench follows this contract.
 Every surface also follows the
 [uninterrupted UI contract](../docs/ui-continuity.md): always responsive,
-progressive and never blank, stable layout, no flicker.
+progressive and never blank, stable layout, no flicker, natural pace.
 
 Mobile cover readers and inspectors use the shared `Sheet.islandContext` (or
 `MobileSheetContextDock` for direct DetentSheet owners) to place identity and
