@@ -221,7 +221,7 @@ export function FolderNameShell({
   const navbarAtBottom = useNavbarAtBottom();
   const desktop = useSurfaceProfile().kind === "desktop";
   // Mounted with flushSync inside the opening tap so iOS raises the keyboard
-  // for the real input (the same contract as RenameSessionShell).
+  // for the real input (the same contract as MobileRenameSheet).
   useDialogInputFocus(inputRef, desktop);
   useSheetKeyboardDiagnostics(
     "session-folder-name",

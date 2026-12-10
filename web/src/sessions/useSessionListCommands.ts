@@ -1,3 +1,4 @@
+import { requestFolderRename } from "../rename/renameTargets";
 import { pinnedDocId } from "../pinnedDocs/model";
 import { executePinnedDocRow } from "./pinnedDocRowCommands";
 import type React from "react";
@@ -262,7 +263,7 @@ export function executeSessionRowCommand(
       });
       return;
     case "rename":
-      if (folder) ctx.setNamePrompt({ mode: "rename", folder });
+      if (folder) requestFolderRename(folder);
       else if (session) ctx.onRequestRename(session);
       return;
     case "newSession":
@@ -385,7 +386,7 @@ export function handleDesktopSessionListKeyDown({
   ) => void;
   runFoldersAction: (action: string, rowKey: string | null) => void;
 }): void {
-  if (!desktop) return;
+  if (!desktop || (event.target instanceof Element && event.target.closest("input, textarea, [contenteditable=true]"))) return;
   if (desktopImeOwnsKey(event.nativeEvent)) {
     event.stopPropagation();
     return;

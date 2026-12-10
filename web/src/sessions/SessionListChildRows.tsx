@@ -1,3 +1,4 @@
+import { RenameLabel, renameSlot, renameSlotSx } from "../rename/renameSlots";
 import { cssTint, tokenVar } from "../ui/themes/variables";
 import {
   ChevronRight,
@@ -466,9 +467,11 @@ function ChildRowTitle({
   const title = (
     <Typography
       data-desktop-row-title={desktop ? true : undefined}
+      {...renameSlot(s.id, "sidebar")}
       variant="body2"
       noWrap
       sx={{
+        ...renameSlotSx,
         flex: 1,
         minWidth: 0,
         fontSize: desktop ? UI_TYPE.sm : "0.875rem",
@@ -482,7 +485,7 @@ function ChildRowTitle({
         color: selected || row.needsAttention ? "text.primary" : "text.secondary",
       }}
     >
-      {s.title}
+      <RenameLabel>{s.title}</RenameLabel>
     </Typography>
   );
   return (

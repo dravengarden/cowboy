@@ -7,7 +7,7 @@ const source = await readStoreSource();
 
 test("a synced rename adopts its outbox baseline before the durable write", () => {
   const register = source.indexOf("function registerSync<");
-  const mutate = source.indexOf("mutate: (name, args): void => {", register);
+  const mutate = source.indexOf("const mutate = <K extends keyof M & string>", register);
   const durable = source.indexOf("store.mutateDurably(name, args, id)", mutate);
   assert(register >= 0 && mutate > register && durable > mutate);
   // The sidebar is interactive while the outbox read is still in flight, so the

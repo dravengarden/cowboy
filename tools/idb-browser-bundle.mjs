@@ -5,6 +5,7 @@ import { build } from "../web/node_modules/vite/dist/node/index.js";
 const outDir = process.argv[2];
 const suite = process.argv[3] ?? "idb";
 if (
+  suite !== "rename" &&
   suite !== "desktop-palette" &&
   suite !== "desktop-viewport" &&
   suite !== "mobile-session-switch" &&
@@ -66,13 +67,15 @@ if (!outDir?.startsWith("/")) {
 }
 const fixtureEntryUrl = (path, base) =>
   new URL(
-    suite === "desktop-palette"
-      ? "../web/src/desktop/commands/paletteBrowserConformance.tsx"
-      : suite === "delegation"
-        ? "../web/src/delegationBrowserConformance.tsx"
-        : suite === "option-popups"
-          ? "../web/src/desktop/optionPopupBrowserConformance.tsx"
-          : path,
+    suite === "rename"
+      ? "../web/src/rename/renameBrowserFixture.tsx"
+      : suite === "desktop-palette"
+        ? "../web/src/desktop/commands/paletteBrowserConformance.tsx"
+        : suite === "delegation"
+          ? "../web/src/delegationBrowserConformance.tsx"
+          : suite === "option-popups"
+            ? "../web/src/desktop/optionPopupBrowserConformance.tsx"
+            : path,
     base,
   );
 
@@ -86,7 +89,8 @@ await build({
   publicDir: false,
   define: {
     "process.env.NODE_ENV": JSON.stringify(
-      suite === "desktop-palette" ||
+      suite === "rename" ||
+        suite === "desktop-palette" ||
         suite === "desktop-viewport" ||
         suite === "mobile-session-switch" ||
         suite === "provider-ui" ||
@@ -168,7 +172,8 @@ await build({
     minify: false,
     // CodeMirror's language loaders otherwise extract shared static chunks.
     // Keep the isolated runner's one served/hashed artifact, not an open file server.
-    ...(suite === "desktop-palette" ||
+    ...(suite === "rename" ||
+    suite === "desktop-palette" ||
     suite === "desktop-viewport" ||
     suite === "mobile-session-switch" ||
     suite === "desktop-perf" ||

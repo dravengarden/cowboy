@@ -247,6 +247,12 @@ export function renameSessionFolder(id: string, name: string): void {
   foldersSync.mutate("rename", { id, name });
 }
 
+/** Same optimistic folders outbox, with the exact operation's receipt. */
+export function renameSessionFolderAcknowledged(id: string, name: string): Promise<void> {
+  if (normalizeSessionFolderName(name) === null) return Promise.reject(new Error("Invalid folder name"));
+  return foldersSync.mutateAcknowledged("rename", { id, name });
+}
+
 export function moveSessionFolder(id: string, parent: string | null): void {
   if (folderIsWithin(foldersSync.view(), parent, id)) return;
   foldersSync.mutate("move", { id, parent });
@@ -297,6 +303,12 @@ export function renameSession(sessionId: string, title: string): void {
   const trimmed = title.trim();
   if (trimmed === "") return;
   titleSync.mutate("rename", { session_id: sessionId, title: trimmed });
+}
+
+export function renameSessionAcknowledged(sessionId: string, title: string): Promise<void> {
+  const trimmed = title.trim();
+  if (!trimmed) return Promise.reject(new Error("Title cannot be empty"));
+  return titleSync.mutateAcknowledged("rename", { session_id: sessionId, title: trimmed });
 }
 
 // --- Reorder (drag) ---------------------------------------------------------

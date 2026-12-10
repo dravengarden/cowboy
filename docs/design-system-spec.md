@@ -253,6 +253,26 @@ from selected values and remains in its own focus layer, including inside
 an exclusive modal. Use the Desktop popup dispatcher rather than a new
 per-field key handler. Native OS selects are touch-only.
 
+### 3.4.1 Inline title edits
+
+A one-field identity edit is not a Desktop modal. Sessions, folders, Draft
+rows and named work tabs use the same inline rename transaction: replace the
+title text with a native single-line field of identical font, weight, baseline
+and reserved dimensions. Paint a clip-safe 1 CSS px focus perimeter from
+`border.focus`; no floating label, large inset, redundant helper or row
+reflow. Enter Insert with the full title selected. The row's ContextDock
+advertises Save (`↵`) and Cancel (`Esc`); the field owns text and IME keys.
+Return saves, Escape restores, blur saves valid changed text, and empty or
+unchanged input restores without a write. An unavailable trigger reveals the
+sidebar item before falling back to a compact anchored field.
+
+Show the optimistic title and a quiet pending cue until its mutation receipt.
+On definite refusal, revert the label and retain the authored text in a retry
+notice; never conflate uncertain delivery and rejection. Touch uses the same
+transaction in a keyboard-safe bottom sheet: cockpit field style, accessible
+unfloated name, sentence-case Save/Cancel shared actions at least 44 CSS px
+high, and Return/Done to save. Do not duplicate a title editor per entity.
+
 ### 3.5 N-layer Focus & Shortcut Stack
 
 Desktop focus is an **ordered, arbitrarily nested** stack of workspace,

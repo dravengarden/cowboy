@@ -1,15 +1,16 @@
+import { flushSync } from "react-dom";
+import { requestSessionRename } from "./rename/renameTargets";
+import { useSurfaceProfile } from "./surface/SurfaceProfile";
 import { desktopSize } from "./surface/desktopSize";
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import { Box, ButtonBase, CircularProgress, Collapse, Divider, IconButton, Stack, Typography, useMediaQuery } from "@mui/material";
 import { Close, ExpandMore } from "@mui/icons-material";
 import { type SessionAction } from "./agentCommands";
 import { SessionReloadDialog } from "./SessionReloadDialog";
 import { ProviderUpdateDialog } from "./ProviderUpdateDialog";
 import { Kbd, useConfirmEnter } from "./Kbd";
-import { MobileDecisionActions } from "./MobileDecisionActions";
 import { providerName } from "./providerPresentation";
 import { type TranscriptProjection } from "./explore/exploreStore";
-import { renameSession } from "./composerSheet/useComposerSheetStore";
 import { haptic } from "./haptic";
 import { useNetworkActionState } from "./NetworkActionFeedback";
 import type { ConfigOptionChange } from "./configOptionMutation";
@@ -160,44 +161,16 @@ export function ComposerSheet({
   }, [open, session?.id]);
   useComposerSheetFocus(open, focus, session?.id);
   const showAgentDetails = recommendedPresets.length === 0 || customizeAgent;
-  const displayTitle = session?.title.startsWith(`${session.provider} · `)
-    ? session.title.slice(session.provider.length + 3)
-    : session?.title ?? "";
-  const [title, setTitle] = useState(displayTitle);
-  const [titleFocused, setTitleFocused] = useState(false);
-  const titleInputRef = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    setTitle(displayTitle);
-    setTitleFocused(false);
-  }, [displayTitle, open]);
-  const trimmedTitle = title.trim();
-  const titleDirty = trimmedTitle !== displayTitle;
-  const saveTitle = (): void => {
-    if (session && trimmedTitle && titleDirty) {
-      renameSession(session.id, trimmedTitle);
-    } else if (!trimmedTitle) {
-      setTitle(displayTitle);
-    }
-    titleInputRef.current?.blur();
-    setTitleFocused(false);
-  };
-  const saveTitleAndClose = (): void => {
-    if (!trimmedTitle) return;
-    saveTitle();
-    setSessionActionsExpanded(false);
-    setWorkspaceOptionsExpanded(false);
-    setCmdConfirm(null);
-    setReloadConfirm(false);
-    onClose();
-  };
-  const cancelTitle = (): void => {
-    setTitle(displayTitle);
-    titleInputRef.current?.blur();
-    setTitleFocused(false);
+  const desktop = useSurfaceProfile().kind === "desktop";
+  const renameTitle = (anchor: HTMLElement) => {
+    if (!session) return;
+    if (desktop) requestSessionRename(session, "title", anchor);
+    else flushSync(() => {
+      onClose();
+      requestSessionRename(session, "title");
+    });
   };
   const close = (): void => {
-    setTitle(displayTitle);
-    setTitleFocused(false);
     setSessionActionsExpanded(false);
     setWorkspaceOptionsExpanded(false);
     setCmdConfirm(null);
@@ -212,7 +185,6 @@ export function ComposerSheet({
   useConfirmEnter(cmdConfirm !== null, () => {
     void confirmSessionAction();
   });
-  const editingTitle = titleFocused || titleDirty;
   return (
     <>
       <Sheet
@@ -222,23 +194,8 @@ export function ComposerSheet({
       cover={useSheetSurface}
       wide
       mobileDismiss={useSheetSurface ? "none" : "header"}
-      floatingActions={useSheetSurface ? !editingTitle : true}
-      actions={useSheetSurface
-        ? (
-          editingTitle
-            ? (
-              <MobileDecisionActions
-                shelf
-                onCancel={cancelTitle}
-                confirmLabel="Save"
-                onConfirm={saveTitleAndClose}
-                confirmDisabled={!trimmedTitle}
-                preserveFocus
-              />
-            )
-            : <MobileSheetDismiss onClose={close} />
-        )
-        : undefined}
+      floatingActions
+      actions={useSheetSurface ? <MobileSheetDismiss onClose={close} /> : undefined}
       title={useSheetSurface ? undefined : (
         <Stack
           direction="row"
@@ -457,12 +414,7 @@ export function ComposerSheet({
           <Divider />
           <SessionInfoSection
             session={session}
-            title={title}
-            titleInputRef={titleInputRef}
-            onTitleChange={setTitle}
-            onTitleFocusChange={setTitleFocused}
-            onTitleSave={saveTitle}
-            saveOnBlur={!useSheetSurface}
+            onRenameTitle={renameTitle}
             compactAction={compactAction}
             clearAction={clearAction}
             compacting={compacting}

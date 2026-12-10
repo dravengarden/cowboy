@@ -354,7 +354,7 @@ const PASS_IN_DIALOG = new Set(["1", "2", "3", "4", "5", "6", "7", "8", "9", "["
  */
 export function handleInputVimKey(event: KeyboardEvent): boolean {
   const field = inputVimField(event.target);
-  if (!field) return false;
+  if (!field || (event.key === "Escape" && field.closest("[data-desktop-escape='close']"))) return false;
   const consume = (): true => {
     event.preventDefault();
     event.stopImmediatePropagation();

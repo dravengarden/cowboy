@@ -18,7 +18,7 @@ function hostFor(target: EventTarget | null): ContextDockHost | undefined {
   let element = typeof Element !== "undefined" && target instanceof Element ? target : null;
   for (; element; element = element.parentElement) {
     const host = hosts.get(element as HTMLElement);
-    if (host) return host;
+    if (host) return host.anchor.hasAttribute("data-ui-inline-editing") ? undefined : host;
   }
   return undefined;
 }
@@ -32,7 +32,7 @@ export function registerContextDock(host: ContextDockHost): () => void {
 }
 
 export function contextDockOwnsHint(target: Element): boolean {
-  return Boolean(target.closest("[data-ui-context-dock]") || hostFor(target));
+  return Boolean(target.closest("[data-ui-context-dock], [data-ui-inline-editing]") || hostFor(target));
 }
 
 export function hasContextDockAction(anchor: HTMLElement, key: string): boolean {
