@@ -932,7 +932,7 @@ for an accepted mutation-writer floor.
 
 | Phase | Integrated revision | Gate | Activation receipt | Rollback floor | Observation |
 | --- | --- | --- | --- | --- | --- |
-| 1 | pending | pending | pending | previous accepted Controller; inert schema only | pending |
+| 1 | `bdf783b3f046921e510b102df3f28b26cfdaeefc` | check-compact passed (5,804 + 1,521 Rust tests; PG/SQLite; process-local fixture and fail-closed startup) | `1796913938193619342-bdf783b3f046` | `60cab4463af2315bb7b4af89d463d77df1f787ca` (inert schema only; actual predecessor/upgrade/downgrade/re-upgrade binary cycle passed on isolated PG and SQLite) | 2026-12-10 14:56 UTC: 1,114 cold / 87 resident; hydration machine_inventory=1, errors=0; RSS 410 MiB, peak 453 MiB; restore 4,750 ms, listening 6,458 ms; all four Machines online, no admission anomaly |
 | 2a | pending | pending | pending | phase-compatible | pending |
 | 2b | pending | pending | pending | phase-compatible | pending |
 | 2 | pending | pending | pending | first active writer floor after acceptance | pending |
