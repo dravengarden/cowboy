@@ -6,7 +6,7 @@ import { Markdown } from "../Markdown";
 import { Action, Notice, Text } from "../ui";
 import { usePinnedDocDetail } from "./usePinnedDocDetail";
 import { openMobileDoc, type MobileDocRequest } from "./navigation";
-import { DOC_STATE_LABELS } from "./model";
+import { DOC_STATE_LABELS, reviewSnapshotOf } from "./model";
 import { useMobileFilePreview } from "./useMobileFilePreview";
 import { useSegmentedDocument } from "../desktop/docReview/useReviewedDocument";
 import { useDocViewport } from "../desktop/docReview/useDocViewport";
@@ -80,6 +80,7 @@ function SnapshotScroller({
 function PinnedSheet({ request }: { request: Extract<MobileDocRequest, { kind: "pinned_doc" }> }) {
   const view = usePinnedDocDetail(request.id);
   const detail = view.detail;
+  const snapshot = detail ? reviewSnapshotOf(detail) : undefined;
   const title = detail?.doc.title ?? "Pinned document";
   const status = detail
     ? DOC_STATE_LABELS[view.error ? "unavailable" : detail.state]
@@ -111,6 +112,12 @@ function PinnedSheet({ request }: { request: Extract<MobileDocRequest, { kind: "
           <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
             <StatusChip label={status} />
             <Text tone="muted">Read-only snapshot</Text>
+            {snapshot?.resourceLabel && <StatusChip label={snapshot.resourceLabel} />}
+            {snapshot?.externalUrl && (
+              <a href={snapshot.externalUrl} target="_blank" rel="noopener noreferrer">
+                Open external resource
+              </a>
+            )}
             {detail?.review_projection?.delegated && (
               <StatusChip
                 label={

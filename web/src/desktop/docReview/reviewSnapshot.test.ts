@@ -270,3 +270,9 @@ test("relay approval intent binds both target Planner and source session/HEAD", 
     false,
   );
 });
+
+test("plugin resource without approval action cannot fall back to a generic prompt", () => {
+  const resource: ReviewSnapshot = { kind: "plugin_resource", revision: digest, text: "# PR" };
+  assert.equal(approvalPrompt(path, resource, "en"), "");
+  assert.ok(approvalDisabledReason({ path, snapshot: resource, stale: false, mode: "en", translationsVerified: true }));
+});

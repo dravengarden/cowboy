@@ -418,6 +418,8 @@ function DocHeader({ c, props }: { c: Controller; props: DocReviewProps }) {
         {c.reviewed.spec?.derived_state && (
           <Text tone="muted">{c.reviewed.spec.derived_state}</Text>
         )}
+        {c.reviewed.resourceLabel && <Chip size="small" variant="outlined" label={c.reviewed.resourceLabel} />}
+        {c.reviewed.externalUrl && <a href={c.reviewed.externalUrl} target="_blank" rel="noopener noreferrer">Open external resource</a>}
         {provenance && (
           <Chip
             size="small"

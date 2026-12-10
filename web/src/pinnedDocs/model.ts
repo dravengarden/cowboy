@@ -47,7 +47,7 @@ export function preferredPin(pins: SessionPinnedDocs) {
 
 export function docPath(doc: SessionPinnedDoc): string {
   return (
-    doc.workspace_path ??
+    doc.resource_uri ?? doc.workspace_path ??
     (doc.message_id ? `reply:${doc.message_id}` : doc.draft_id ? `draft:${doc.draft_id}` : doc.id)
   );
 }
@@ -61,13 +61,31 @@ export const DOC_STATE_LABELS: Record<PinnedDocState, string> = {
   detached: "Originating session deleted",
 };
 
+export function externalResourceUrl(uri: string | null | undefined): string | undefined {
+  if (!uri?.startsWith("https://")) return undefined;
+  try {
+    const url = new URL(uri);
+    return url.username || url.password ? undefined : url.href;
+  } catch {
+    return undefined;
+  }
+}
+
+export function matchingResourcePin(pins: SessionPinnedDocs, uri: string) {
+  return activeSessionDocs(pins).find((doc) => doc.resource_uri === uri || doc.workspace_path === uri);
+}
+
 export function reviewSnapshotOf(detail: PinnedDocDetail): ReviewSnapshot {
   const { doc, provenance, review_projection: proj } = detail;
   const canonicalDigest = proj?.verification.canonical_digest ?? detail.spec?.digest ?? undefined;
-  const approvalAction = proj?.approval_action ?? detail.spec?.approval_action ?? undefined;
+  const approvalAction = proj?.approval_action ?? (doc.source_kind === "plugin_resource" ? undefined : detail.spec?.approval_action ?? undefined);
+  const externalUrl = doc.source_kind === "plugin_resource" ? externalResourceUrl(proj?.resource.canonical_uri ?? doc.resource_uri) : undefined;
+  const resourceLabel = doc.source_kind === "plugin_resource" ? (proj?.resource.provenance.label ?? doc.resource_plugin_id ?? "Plugin resource") : undefined;
   const unknownSourceKind = !isKnownPinnedSourceKind(doc.source_kind);
   return {
     kind: doc.source_kind,
+    ...(externalUrl ? { externalUrl } : {}),
+    ...(resourceLabel ? { resourceLabel } : {}),
     docId: doc.id,
     title: doc.title,
     text: detail.text,

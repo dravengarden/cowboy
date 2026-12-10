@@ -25,6 +25,7 @@ export type PluginKind =
   | "code_intelligence"
   | "telemetry_backend"
   | "workspace_extension"
+  | "review_extension"
   | "memory_backend"
   | "call_profile"
   | "mcp_server"
@@ -278,7 +279,7 @@ const range = (value: unknown) => Array.isArray(value) && value.length === 2 && 
 const pluginKind = (value: unknown) =>
   oneOf(
     value,
-    "agent_provider authentication_provider code_intelligence telemetry_backend workspace_extension memory_backend call_profile mcp_server machine_browser",
+    "agent_provider authentication_provider code_intelligence telemetry_backend workspace_extension review_extension memory_backend call_profile mcp_server machine_browser",
   );
 
 function plugin(value: unknown): boolean {

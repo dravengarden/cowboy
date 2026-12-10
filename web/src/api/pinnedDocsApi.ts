@@ -5,7 +5,8 @@ export type KnownPinnedDocSourceKind =
   | "vasco_spec"
   | "workspace_file"
   | "session_message"
-  | "draft_ref";
+  | "draft_ref"
+  | "plugin_resource";
 export type PinnedDocSourceKind = KnownPinnedDocSourceKind | (string & {});
 export type PinnedDocStatus = "active" | "unpinned";
 export type PinnedDocState =
@@ -25,7 +26,7 @@ export type ReviewLifecycle =
   | "detached";
 
 export type RecognizerKind = "workspace_path" | "uri";
-export type VarClass = "alnum_dash" | "hex64" | "uint" | "slug";
+export type VarClass = "alnum_dash" | "hex64" | "uint" | "slug" | "repo_segment" | "host_label";
 export type CompanionTokenKind = "sha256_hex64";
 
 export type MatcherSegment =
@@ -130,6 +131,10 @@ export interface SessionPinnedDoc {
   summary: string | null;
   change_id: string | null;
   workspace_path: string | null;
+  resource_plugin_id?: string | null;
+  resource_kind?: string | null;
+  resource_uri?: string | null;
+  resource_key?: string | null;
   message_id: string | null;
   draft_id: string | null;
   machine_id: string | null;
@@ -175,7 +180,7 @@ export interface SessionPinnedDocs {
   delegation_task_id?: string | null;
 }
 
-export interface CreatePinnedDoc {
+export interface LegacyCreatePinnedDoc {
   source_kind: PinnedDocSourceKind;
   path?: string;
   change_id?: string;
@@ -184,6 +189,8 @@ export interface CreatePinnedDoc {
   title?: string;
   revision_label?: string;
 }
+
+export type CreatePinnedDoc = LegacyCreatePinnedDoc | { source: { kind: "resource"; uri: string } };
 
 export interface PatchPinnedDoc {
   status?: PinnedDocStatus;
@@ -242,6 +249,7 @@ const KNOWN_SOURCE_KINDS = new Set<string>([
   "workspace_file",
   "session_message",
   "draft_ref",
+  "plugin_resource",
 ]);
 const KNOWN_STATES = new Set<string>([
   "live",
@@ -388,8 +396,8 @@ export function fetchDelegatedReviews(plannerSessionId: string, signal?: AbortSi
   });
 }
 
-export function fetchReviewRecognizers(signal?: AbortSignal) {
-  return request<AdvertisedRecognizersResponse>("/api/review-recognizers", {
+export function fetchReviewRecognizers(sessionId: string, signal?: AbortSignal) {
+  return request<AdvertisedRecognizersResponse>(`/api/review-recognizers?session_id=${encodeURIComponent(sessionId)}`, {
     signal: signal ?? null,
   });
 }

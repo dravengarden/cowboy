@@ -19,6 +19,10 @@ function matchesVarClass(kind: VarClass, value: string): boolean {
       return /^[0-9a-f]{64}$/.test(value);
     case "uint":
       return /^[0-9]+$/.test(value);
+    case "repo_segment":
+      return value.length <= 100 && value !== "." && value !== ".." && /^[A-Za-z0-9._-]+$/.test(value);
+    case "host_label":
+      return !value.startsWith(".") && !value.endsWith(".") && !value.includes("..") && /^[a-z0-9.-]+$/.test(value);
     case "slug":
       return !value.startsWith("-") && !value.endsWith("-") && !value.includes("--") && /^[a-z0-9-]+$/.test(value);
   }
@@ -112,7 +116,9 @@ export function scanTranscriptReviewReferences(
   recognizers: readonly DeclarativeRecognizer[],
   scanCapBytes = DEFAULT_SCAN_CAP_BYTES,
 ): TranscriptReviewReference[] {
-  const bounded = text.length > scanCapBytes ? text.slice(0, scanCapBytes) : text;
+  const cap = Math.max(0, Math.min(DEFAULT_SCAN_CAP_BYTES, scanCapBytes));
+  const bytes = new TextEncoder().encode(text.slice(0, cap + 1));
+  const bounded = new TextDecoder().decode(bytes.subarray(0, cap));
   const digests = [...bounded.matchAll(SHA256_TOKEN_RE)].map((m) => m[1]!);
   const singleDigest = digests.length === 1 ? digests[0] : undefined;
   const seen = new Set<string>();
@@ -133,6 +139,7 @@ export function scanTranscriptReviewReferences(
   if (recognizers.length === 0) return results;
 
   for (const match of bounded.matchAll(CANDIDATE_TOKEN_RE)) {
+    if (bytes.length > cap && match.index + match[0].length === bounded.length) continue;
     const token = stripTrailingPunctuation(match[0]!);
     if (!token || seen.has(`ref:${token}`)) continue;
     const resolution = resolveAdvertisedRecognizers(recognizers, token);

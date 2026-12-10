@@ -25,6 +25,7 @@ type MachinePluginKind =
   | "code_intelligence"
   | "telemetry_backend"
   | "workspace_extension"
+  | "review_extension"
   | "memory_backend"
   | "call_profile"
   | "mcp_server"
@@ -216,6 +217,7 @@ export function decodeInstallEvidence(value: unknown, legacy = false): InstallEv
         "code_intelligence",
         "telemetry_backend",
         "workspace_extension",
+        "review_extension",
         "memory_backend",
         "call_profile",
         "mcp_server",
