@@ -627,6 +627,44 @@ an upward dependency from the badge primitive. An aggregate container sets every
 folder activity), with the actual action shortcut when applicable. See
 §3.8 for Layer T's information-gain and anti-storm rules.
 
+### Transcript tool rows — compact argument lane
+
+A collapsed tool row is a projection, not a replacement for the inspector.
+Preserve ordinary argument text after whitespace normalization: no fixed
+100-character (or similar width-independent) display ellipsis. Bound pathological
+fields at 2,000 characters and keep parsing bounded; only CSS or the bounded
+shell preview decides what fits the current pane. The inspector and copy
+surfaces keep their original payloads. Matrix/Cowboy read programs summarize
+literal SDK call names, primary literal context and repeated call occurrences
+without executing the program; an unrecognized program shows collapsed code.
+Execute actions and help topics belong to the arguments, not the tool title.
+Search queries precede abbreviated session IDs so distinguishing terms survive
+a narrow pane; Mobile may omit the generic `control.apply` wrapper when its
+named operation and identifying arguments are present.
+
+The UI title uses `UI_TYPE.sm` / medium weight in primary ink, with a mono
+argument at the same optical size (0.92em of that title step) in secondary ink.
+Use one baseline-aligned, flexible text lane. Arguments take all the width
+remaining before the result, fixed status and disclosure slots. At narrow
+Desktop widths the result yields, not the argument lane. Mobile uses a single
+argument line beside the icon and a trailing status, at least 44px of touch
+height; drop redundant native tool titles, and keep only a short inline label
+when the kind glyph cannot identify the tool. Adverse diagnostics retain their
+own visible line and semantic tint/perimeter.
+
+Within the existing transcript tool run, two or more adjacent calls of the
+same tool identity share one heading with the count and aggregate outcome.
+Compatibility MCP aliases share an identity; another tool or a non-tool item
+ends the group. Display elapsed execution time only when it is evidenced by
+all the calls (unmeasured MCP calls do not invent a duration). Desktop shares
+the first child's existing text lane with the heading to retain T9 density;
+Mobile gives the heading a compact separate line so the child's arguments
+remain visible. Other child lines omit the repetitive name, using the status
+spine and their own arguments, result and trailing status. The heading is not
+a new transcript item or keyboard target: every child retains its canonical
+row key, focus surface, ContextDock, error treatment, and inspector access.
+The first row frame owns the heading's height for history recycling.
+
 ### Transcript: three loading stages
 
 The same shapes apply to all three stages; these are integration rules, not

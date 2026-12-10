@@ -15,6 +15,7 @@ if (themeMode !== "light" && themeMode !== "dark") {
   throw new Error("unknown theme mode");
 }
 if (
+  suite !== "tool-rows" &&
   suite !== "desktop-palette" &&
   suite !== "sidebar-peek" &&
   suite !== "delegation" &&
@@ -135,7 +136,9 @@ const legacyEntry =
                                                                         ? "runReviewRecoveryBrowserConformance"
                                                                         : "runProviderManagementBrowserConformance";
 const entry =
-  suite === "sidebar-peek"
+  suite === "tool-rows"
+    ? "runToolRowBrowserConformance"
+    : suite === "sidebar-peek"
     ? "runDesktopSidebarPeekBrowserConformance"
     : suite === "desktop-palette"
     ? "runDesktopPaletteBrowserConformance"
@@ -154,7 +157,7 @@ let deadline: ReturnType<typeof setTimeout> | undefined;
 try {
   const bundle = `${temporary}/fixture.js`;
   const built = await new Command("node", {
-    args: ["tools/idb-browser-bundle.mjs", temporary, suite === "sidebar-peek" ? "session-fold" : suite],
+    args: ["tools/idb-browser-bundle.mjs", temporary, suite === "sidebar-peek" ? "session-fold" : suite === "tool-rows" ? "tool-inspector" : suite],
     stdout: "null",
     stderr: "inherit",
   }).output();
@@ -310,7 +313,9 @@ await fetch("/report/${token}", { method: "POST", body: JSON.stringify(result) }
     !("tests" in result) ||
     !Array.isArray(result.tests) ||
     result.tests.length !==
-      (suite === "option-popups"
+      (suite === "tool-rows"
+        ? 3
+        : suite === "option-popups"
         ? 9
         : suite === "background-tasks"
           ? 16
