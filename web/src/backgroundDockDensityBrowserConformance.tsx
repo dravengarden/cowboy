@@ -525,7 +525,10 @@ export async function runBackgroundDockDensityConformance() {
     }
     fixture.setTasks((tasks) => [...tasks]);
     await settle();
+    fixture.render(true, 1220);
+    await settle();
     row().focus();
+    await settle();
     press(row(), "k");
     await waitFor(() => document.activeElement === rows()[0], "k selects attention");
     press(rows()[0]!, "j");

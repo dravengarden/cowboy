@@ -37,6 +37,19 @@ const foldPreference = persisted<boolean | null>("cowboy:background-work:folded"
   serialize: JSON.stringify,
   deserialize: (raw) => (raw === "true" ? true : raw === "false" ? false : null),
 });
+const expandedCommands = persisted<string[]>("cowboy:background-work:expanded-commands", [], {
+  serialize: JSON.stringify,
+  deserialize: (raw) => {
+    try {
+      const value: unknown = JSON.parse(raw);
+      return Array.isArray(value)
+        ? value.filter((id): id is string => typeof id === "string").slice(-500)
+        : [];
+    } catch {
+      return [];
+    }
+  },
+});
 const seenWork = persisted<string[]>("cowboy:background-work:seen", [], {
   serialize: JSON.stringify,
   deserialize: (raw) => {
@@ -173,7 +186,7 @@ export function BackgroundTasksBarView({
   containerRef,
 }: BarProps): React.JSX.Element | null {
   const [historyExpanded, setHistoryExpanded] = useState(false);
-  const [commandsExpanded, setCommandsExpanded] = useState(false);
+  const commandsExpanded = useStore(expandedCommands).includes(sessionId);
   const [peekKey, setPeekKey] = useState<string | null>(null);
   const { items, time } = useBackgroundWorkProjection(
     sessionId,
@@ -270,7 +283,8 @@ export function BackgroundTasksBarView({
         toggleCommands={() => {
           foldPreference.set(false);
           if (commandsExpanded) closePeek();
-          setCommandsExpanded(!commandsExpanded);
+          const old = expandedCommands.get().filter((id) => id !== sessionId);
+          expandedCommands.set(commandsExpanded ? old : [...old, sessionId].slice(-500));
         }}
       />
       {!folded && hasBody && (
