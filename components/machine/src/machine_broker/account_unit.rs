@@ -580,7 +580,11 @@ impl Broker {
         native_conversation_id: &str,
     ) -> Result<bool> {
         let gate = self.session_lifecycle_gate(sid);
-        let _guard = gate.lock().await;
+        // GC is best-effort: never queue behind a session lifecycle operation
+        // while holding the account fence (or the active purge guard).
+        let Ok(_guard) = gate.try_lock() else {
+            return Ok(false);
+        };
         let declaration_pins_target = |launch: &StartSession| {
             launch.provider == provider_id
                 && &launch.provider_account_id == account_id
@@ -2155,14 +2159,16 @@ fi
 
         // H5: While NativePurgeGuard is held, broker refuses both ensure/adopt and worker reconnect.
         let guard = store.acquire_native_purge_guard(&account);
+        let (ctrl_tx, mut ctrl_rx) = tokio::sync::mpsc::unbounded_channel();
+        broker.install_controller(ctrl_tx);
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let launch = StartSession {
             session_id: "sess-adopt".to_owned(),
             provider: "antigravity".to_owned(),
-            provider_version: String::new(),
-            provider_generation_digest: String::new(),
+            provider_version: "0.2.52".into(),
+            provider_generation_digest: "sha256:currentgen".into(),
             provider_account_id: account.clone(),
-            provider_auth_generation: None,
+            provider_auth_generation: Some(2),
             provider_credential_auth_generation: None,
             provider_behavior: None,
             cwd: "/tmp".to_owned(),
@@ -2184,14 +2190,38 @@ fi
             delegation_launch: None,
             initial_config_preferences: None,
         };
-        broker.ensure_session(launch).await;
+        broker.ensure_session(launch.clone()).await;
+        assert!(matches!(
+            ctrl_rx.try_recv().unwrap(),
+            Frame::CommandAck { accepted: false, reason: Some(reason), .. }
+                if reason == "account_purge_in_progress"
+        ));
         assert!(
             !broker.sessions.lock().contains_key("sess-adopt"),
             "adopt_only session must not be declared during active native purge"
         );
         // Reconnect for a session known in durable exit journal must also fail while guard is held.
         // Drop guard first to open a new worker launch, then re-acquire guard and reject reconnect.
+        assert_eq!(
+            store
+                .begin_bound_account_worker(&launch)
+                .unwrap_err()
+                .to_string(),
+            "account_purge_in_progress"
+        );
         drop(guard);
+        let launch_id = store.begin_bound_account_worker(&launch).unwrap();
+        store
+            .record_account_worker_exit(&launch.session_id, &account, launch_id)
+            .unwrap();
+        // This fixture has no installed Provider/auth generation. Retry the
+        // final declaration admission once its unrelated binding checks pass.
+        broker.admit_adopt_only_ensure(launch, None).await;
+        assert!(broker.sessions.lock().contains_key("sess-adopt"));
+        assert!(matches!(
+            ctrl_rx.try_recv().unwrap(),
+            Frame::CommandAck { accepted: true, .. }
+        ));
         let reconnect_launch = store
             .begin_account_worker("sess-reconnect", &account)
             .unwrap();
@@ -2208,9 +2238,7 @@ fi
             })
             .unwrap_err();
         assert!(
-            reg_err
-                .to_string()
-                .contains("native conversation purge is in progress"),
+            reg_err.to_string().contains("account_purge_in_progress"),
             "unexpected reconnect error: {reg_err:#}"
         );
         drop(guard2);

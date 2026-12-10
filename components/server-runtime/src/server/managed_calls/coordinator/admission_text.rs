@@ -10,6 +10,12 @@ pub fn error_view(error: Option<&crate::managed_calls::lifecycle::CallError>) ->
     if error.code == "account_busy" {
         value["retryable"] = json!(true);
     }
+    if error.code == "account_purge_in_progress" {
+        value["retryable"] = json!(true);
+        value["hint"] = json!(
+            "native conversation cleanup temporarily blocks this account from starting; retry the call on the same account and preset after cleanup finishes"
+        );
+    }
     if let Some(hint) = error.detail.as_deref().and_then(input_hint) {
         value["hint"] = json!(hint);
     }
@@ -73,6 +79,21 @@ pub fn input_hint(detail: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn purge_refusal_explains_retry_on_the_same_account() {
+        let error =
+            crate::managed_calls::lifecycle::CallError::new("account_purge_in_progress", None);
+        let view = error_view(Some(&error));
+        assert_eq!(view["code"], "account_purge_in_progress");
+        assert_eq!(view["retryable"], true);
+        assert!(
+            view["hint"]
+                .as_str()
+                .unwrap()
+                .contains("same account and preset")
+        );
+    }
 
     #[test]
     fn startup_failure_explains_recovery_without_changing_the_preset() {
