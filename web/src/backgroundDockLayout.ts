@@ -139,4 +139,5 @@ export const mobileDockListSx: SxProps<Theme> = {
     minWidth: 0,
     scrollSnapAlign: "start",
   },
+  "& > [data-background-dock-summary=commands-mobile]": { flex: "0 0 min(70%, 260px)" },
 };

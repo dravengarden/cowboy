@@ -941,6 +941,8 @@ export async function runBackgroundTasksBrowserConformance(observe?: (state: str
   passed[passed.length - 1] += `; ${retirement}`;
   const { runBackgroundDockDensityConformance } = await import("./backgroundDockDensityBrowserConformance");
   passed.push(await runBackgroundDockDensityConformance());
+  const { runBackgroundPriorityConformance } = await import("./backgroundPriorityBrowserConformance");
+  passed.push(await runBackgroundPriorityConformance());
   return passed;
 }
 

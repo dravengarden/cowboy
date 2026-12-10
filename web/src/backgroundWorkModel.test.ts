@@ -227,9 +227,9 @@ test("dock retains all tasks, orders newest within state, and groups only earlie
       tasks.find((task) => task.attention === "needs_you")!.key,
       "new-run",
       running.key,
+      tasks.find((task) => task.watch?.state === "queued")!.key,
       "new-failed",
       "old-failed",
-      tasks.find((task) => task.watch?.state === "queued")!.key,
       "old-success",
     ],
   );

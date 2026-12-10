@@ -2,6 +2,7 @@ import { ExpandLess, ExpandMore, ListAltOutlined } from "@mui/icons-material";
 import { Box, ButtonBase } from "@mui/material";
 import { type MouseEvent, type ReactNode, useState, useMemo } from "react";
 import { BackgroundDockTask } from "./BackgroundDockTask";
+import { BackgroundCommandGroup } from "./BackgroundCommandGroup";
 import { desktopDockListSx, mobileDockListSx } from "./backgroundDockLayout";
 import type { TaskSummary } from "./backgroundTaskSummaries";
 import {
@@ -11,6 +12,7 @@ import {
   type EarlierWorkGroup,
   type WorkStatus,
   workFinishedAge,
+  toolCommand,
 } from "./backgroundWorkModel";
 import type { RenderItem } from "./derive";
 import { useBackgroundDockParentFacts } from "./useBackgroundDockActivity";
@@ -30,6 +32,7 @@ interface DockListProps {
   peekKey: string | null;
   onOpen: (item: BackgroundWorkItem, event: MouseEvent<HTMLElement>) => void;
   onTogglePeek: (item: BackgroundWorkItem) => void;
+  onCollapseCommands: () => void;
   onOpenAll: (event?: MouseEvent<HTMLElement>) => void;
   renderInputs?: ((item: BackgroundWorkItem) => ReactNode) | undefined;
 }
@@ -42,7 +45,7 @@ export function BackgroundDockList(props: DockListProps) {
     () => createToolOriginLookup(props.transcriptItems),
     [props.transcriptItems],
   );
-  const { entries, mobileEarlier } = backgroundDockEntries(items, now, desktop);
+  const { entries, mobileEarlier, commands } = backgroundDockEntries(items, now, desktop);
   const firstWatch = new Map<string, string>();
   for (const item of items) {
     if (item.open.kind === "session" && !firstWatch.has(item.open.id))
@@ -102,6 +105,23 @@ export function BackgroundDockList(props: DockListProps) {
       )}
       {mobileEarlier.length > 0 && (
         <MobileHistoryCard groups={mobileEarlier} now={now} onOpen={onOpenAll} />
+      )}
+      {commands.length > 0 && (
+        <BackgroundCommandGroup
+          sessionId={props.sessionId}
+          commands={commands.map((item) => {
+            const task = props.tasks.get(item.key);
+            return task ? { ...item, command: toolCommand(task, originFor(task)) } : item;
+          })}
+          now={now}
+          desktop={desktop}
+          visible={props.visible}
+          tasks={props.tasks}
+          originFor={originFor}
+          row={row}
+          onOpenAll={onOpenAll}
+          onCollapse={props.onCollapseCommands}
+        />
       )}
     </Box>
   );

@@ -27,6 +27,7 @@ export interface TaskRow extends TaskTarget {
   command_preview: string | null;
   started_at_ms: number | null;
   task_kind?: ObservedTaskKind | null;
+  background_confirmed?: boolean;
   due_at_ms?: number | null;
   ended_at_ms: number | null;
   updated_at_ms: number;

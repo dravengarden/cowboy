@@ -730,12 +730,16 @@ export function acknowledgeTask(sessionId: string, task: TaskSummary): void {
     ? subagentMarker(task.subagent)
     : task.call
       ? String(task.call.finished_at_ms ?? task.call.updated_at_ms)
-      : "";
+      : task.source === "observed" && task.unified
+        ? String(task.unified.ended_at_ms ?? task.unified.updated_at_ms)
+        : "";
   if (!marker) return;
   const entry = sessionEntryOf(sessionId, entryOf(task.key, marker));
   const current = acknowledgements.get();
   if (!current.includes(entry)) acknowledgements.set([...current, entry]);
-  sendAcknowledgement(sessionId, { task_key: task.key, marker });
+  // Observed provider rows have device-local acknowledgements. The account
+  // endpoint only accepts subagent and Call keys.
+  if (task.source !== "observed") sendAcknowledgement(sessionId, { task_key: task.key, marker });
 }
 
 // ---------------------------------------------------------------------------

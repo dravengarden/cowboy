@@ -1,5 +1,4 @@
-import { Box, ButtonBase } from "@mui/material";
-import { ExpandLess, ExpandMore, ListAltOutlined } from "@mui/icons-material";
+import { Box } from "@mui/material";
 import { persisted, useStore } from "@cowboy/state-store";
 import {
   useContext,
@@ -13,9 +12,8 @@ import {
 import {
   backgroundWorkItems,
   backgroundCounts,
+  backgroundDockHasBody,
   workNeedsClock,
-  isTerminalWork,
-  workDockTime,
   type BackgroundWorkItem,
 } from "./backgroundWorkModel";
 import type { RenderItem } from "./derive";
@@ -27,16 +25,10 @@ import {
   BackgroundWorkVisibilityReporter,
 } from "./backgroundWorkNavigation";
 import { BackgroundDockList } from "./BackgroundDockList";
+import { DockHeader } from "./BackgroundDockHeader";
 import { openBackgroundTask } from "./backgroundTaskInspectorState";
 import { openDelegatedTask } from "./delegation/useDelegatedInputs";
-import { HintTooltip } from "./HintTooltip";
 import { usePresentationClock } from "./tasks/presentationClock";
-import { Text } from "./ui/primitives/layout";
-import { MicroBadge } from "./ui/primitives/MicroBadge";
-import { LoadingMark } from "./ui/primitives/StatusBadge";
-import { ChromeAction } from "./ui/workbench/ChromeAction";
-import { MetricTooltipWidget } from "./ui/tooltip/TooltipWidgets";
-import { uiSize, UI_DEFAULT_ROOT_PX } from "./ui/tokens/designTokens";
 
 const foldPreference = persisted<boolean | null>("cowboy:background-work:folded", null, {
   serialize: JSON.stringify,
@@ -182,11 +174,12 @@ export function BackgroundTasksBarView({
     now,
     backgroundActivity > 0 || hasInputs,
   );
+  const hasBody = backgroundDockHasBody(items);
   const folded = useStore(foldPreference) === true;
   const visible = items.length > 0 || backgroundActivity > 0 || hasInputs;
   const localRef = useRef<HTMLDivElement>(null);
   const ref = containerRef ?? localRef;
-  const expandedVisible = useDockVisible(ref, visible && !folded);
+  const expandedVisible = useDockVisible(ref, visible && (!folded || !hasBody));
   const tasksByKey = useMemo(() => new Map(tasks.map((task) => [task.key, task])), [tasks]);
   const marker = (
     <Box
@@ -207,24 +200,37 @@ export function BackgroundTasksBarView({
     if (item.open.kind === "session") onSelectSession(item.open.id);
     else openBackgroundTask(sessionId, item.key, "bar", event.currentTarget);
   };
+  const closePeek = () => {
+    if (peekKey) {
+      const task = tasksByKey.get(peekKey);
+      if (task) acknowledgeTask(sessionId, task);
+      markWorkSeen(
+        sessionId,
+        items.find((candidate) => candidate.key === peekKey),
+      );
+    }
+    setPeekKey(null);
+  };
   return (
     <Box
       ref={ref}
       data-background-work-dock
       data-background-tasks-bar={sessionId}
-      data-background-folded={folded ? "true" : "false"}
+      data-background-folded={folded || !hasBody ? "true" : "false"}
       sx={{ borderTop: 1, borderColor: "divider", minWidth: 0 }}
     >
       {marker}
       <DockHeader
         items={items}
         desktop={desktop}
-        folded={folded}
+        folded={folded || !hasBody}
+        hasBody={hasBody}
         backgroundActivity={backgroundActivity}
         openAll={openAll}
+        toggleFold={() => foldPreference.set(!folded)}
         now={time}
       />
-      {!folded && items.length > 0 && (
+      {!folded && hasBody && (
         <BackgroundDockList
           sessionId={sessionId}
           items={items}
@@ -236,221 +242,22 @@ export function BackgroundTasksBarView({
           peekKey={peekKey}
           onOpen={openItem}
           onOpenAll={openAll}
-          onTogglePeek={(item) => {
-            markWorkSeen(
-              sessionId,
-              items.find((candidate) => candidate.key === peekKey),
+          onCollapseCommands={() => {
+            const peek = items.find(
+              (candidate) => candidate.key === peekKey && candidate.kind === "command",
             );
-            setPeekKey((key) => (key === item.key ? null : item.key));
+            if (peek) closePeek();
+          }}
+          onTogglePeek={(item) => {
+            closePeek();
+            if (peekKey !== item.key) setPeekKey(item.key);
           }}
           renderInputs={renderInputs}
         />
       )}
       {/* Pending delegated-input controls are never inside the horizontal
           rail, nor hidden by folding or the recent-history grouping. */}
-      {renderRemainingInputs?.(folded || !desktop ? [] : items)}
+      {renderRemainingInputs?.(folded || !desktop || !hasBody ? [] : items)}
     </Box>
-  );
-}
-
-const WORK_COUNTS = [
-  { status: "needs_you", glyph: "!", tone: "warning", label: "needs you" },
-  { status: "running", glyph: "◌", tone: "accent", label: "running" },
-  { status: "failed", glyph: "✕", tone: "error", label: "failed" },
-  { status: "queued", glyph: "◷", tone: "neutral", label: "queued" },
-  { status: "interrupted", glyph: "Ⅱ", tone: "warning", label: "interrupted" },
-  { status: "done", glyph: "✓", tone: "neutral", label: "done" },
-] as const;
-
-function DockHeader({
-  items,
-  desktop,
-  folded,
-  backgroundActivity,
-  openAll,
-  now,
-}: {
-  items: readonly BackgroundWorkItem[];
-  desktop: boolean;
-  folded: boolean;
-  backgroundActivity: number;
-  openAll: (event?: React.MouseEvent<HTMLElement>) => void;
-  now: number;
-}): React.JSX.Element {
-  const metrics = WORK_COUNTS.map((count) => ({
-    ...count,
-    count: items.filter((item) => item.status === count.status).length,
-  })).filter((count) => count.count);
-  const longest = items
-    .filter((item) => item.status === "running" && item.startedAtMs !== undefined)
-    .reduce<BackgroundWorkItem | undefined>(
-      (oldest, item) => (!oldest || item.startedAtMs! < oldest.startedAtMs! ? item : oldest),
-      undefined,
-    );
-  const badges = (
-    <Box
-      sx={{
-        display: "flex",
-        gap: uiSize(3),
-        minWidth: 0,
-        overflowX: "auto",
-        scrollbarWidth: "none",
-        "&::-webkit-scrollbar": { display: "none" },
-      }}
-    >
-      {metrics.map((metric) => (
-        <MicroBadge
-          key={metric.status}
-          id={metric.status}
-          label={`${metric.count} ${metric.label}`}
-          count={metric.count}
-          tone={metric.tone}
-          icon={
-            metric.status === "running" ? (
-              <LoadingMark size={9.5} tone="accent" label="Background tasks active" />
-            ) : (
-              metric.glyph
-            )
-          }
-          tooltip={false}
-        />
-      ))}
-      {backgroundActivity > 0 && items.every(isTerminalWork) && (
-        <MicroBadge
-          id="activity"
-          label="Unlisted background activity"
-          tone="accent"
-          icon={<LoadingMark size={9.5} tone="accent" label="Background tasks active" />}
-          count={backgroundActivity}
-          tooltip={false}
-        />
-      )}
-    </Box>
-  );
-  return (
-    <Box
-      sx={{
-        display: "flex",
-        alignItems: "center",
-        gap: uiSize(4),
-        minHeight: desktop ? uiSize(24) : 44,
-        containerType: "inline-size",
-        px: desktop ? uiSize(2) : 0,
-        overflow: "hidden",
-      }}
-    >
-      <Text
-        role="overline"
-        truncate
-        tone="muted"
-        sx={{
-          flexShrink: 0,
-          [`@container (max-width: ${(desktop ? 250 : 190) / UI_DEFAULT_ROOT_PX}rem)`]: {
-            display: "none",
-          },
-        }}
-      >
-        BACKGROUND
-      </Text>
-      {desktop ? (
-        <HintTooltip
-          title=""
-          density="card"
-          tooltipGroup="toolbar"
-          widget={
-            <MetricTooltipWidget
-              title="Background work"
-              primary={items.length || backgroundActivity}
-              primaryLabel="tasks"
-              rows={metrics.map((metric) => ({ label: metric.label, value: metric.count }))}
-            />
-          }
-        >
-          {badges}
-        </HintTooltip>
-      ) : (
-        badges
-      )}
-      {desktop && longest && (
-        <Text
-          role="micro"
-          tabular
-          tone="muted"
-          sx={{
-            whiteSpace: "nowrap",
-            flexShrink: 0,
-            [`@container (max-width: ${560 / UI_DEFAULT_ROOT_PX}rem)`]: { display: "none" },
-          }}
-        >
-          Longest {workDockTime(longest, now)}
-        </Text>
-      )}
-      <Box sx={{ flex: 1, minWidth: 0 }} />
-      <DockHeaderActions
-        desktop={desktop}
-        folded={folded}
-        empty={items.length === 0}
-        openAll={openAll}
-      />
-    </Box>
-  );
-}
-
-function DockHeaderActions({
-  desktop,
-  folded,
-  empty,
-  openAll,
-}: {
-  desktop: boolean;
-  folded: boolean;
-  empty: boolean;
-  openAll: (event?: React.MouseEvent<HTMLElement>) => void;
-}) {
-  const foldLabel = folded ? "Expand background work" : "Fold background work";
-  const icon = folded ? <ExpandMore /> : <ExpandLess />;
-  const toggle = () => foldPreference.set(!folded);
-  return desktop ? (
-    <>
-      <ChromeAction label={foldLabel} icon={icon} disabled={empty} onClick={toggle} />
-      <Box data-background-tasks-open sx={{ flexShrink: 0 }}>
-        <ChromeAction
-          label="Open all background work"
-          text={
-            <Box
-              component="span"
-              sx={{
-                whiteSpace: "nowrap",
-                [`@container (max-width: ${300 / UI_DEFAULT_ROOT_PX}rem)`]: { display: "none" },
-              }}
-            >
-              Open all
-            </Box>
-          }
-          icon={<ListAltOutlined />}
-          onClick={() => openAll()}
-        />
-      </Box>
-    </>
-  ) : (
-    <>
-      <ButtonBase
-        sx={{ minHeight: 44, minWidth: 44 }}
-        aria-label={foldLabel}
-        disabled={empty}
-        onClick={toggle}
-      >
-        {icon}
-      </ButtonBase>
-      <ButtonBase
-        data-background-tasks-open
-        sx={{ minHeight: 44, minWidth: 44, px: 1, flexShrink: 0 }}
-        onClick={openAll}
-      >
-        <Text role="micro" sx={{ whiteSpace: "nowrap" }}>
-          Open all
-        </Text>
-      </ButtonBase>
-    </>
   );
 }

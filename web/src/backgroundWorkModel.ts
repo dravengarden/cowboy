@@ -1,4 +1,6 @@
-import type { RenderItem } from "./derive";
+import { type toolOrigin } from "./backgroundTaskOrigins";
+export { createToolOriginLookup, toolOrigin } from "./backgroundTaskOrigins";
+import { record } from "./tools/result";
 import { callConversationId, elapsedLabel } from "./managedCalls";
 import {
   extractRawShellCommand,
@@ -13,8 +15,9 @@ import { compactTokens } from "./modelUsage";
 export function taskHasConversation(task: TaskSummary): boolean {
   if (task.watch) return Boolean(task.watch.target);
   if (task.call) return Boolean(callConversationId(task.call));
-  if (task.unified?.kind === "command" || task.unified?.kind === "tool") return false;
+  if (task.unified?.kind === "command") return false;
   if (task.unified?.child_session_id) return true;
+  if (task.unified?.kind === "tool") return false;
   if (
     task.unified?.kind === "subagent" &&
     task.unified.output_capability === "transcript" &&
@@ -32,50 +35,17 @@ export function toolOnlyTask(task: TaskSummary): boolean {
   return !taskHasConversation(task) && task.source !== "approval";
 }
 
-export function toolOrigin(task: TaskSummary, items: readonly RenderItem[]) {
-  const row = task.unified;
-  if (!row) return undefined;
-  const matches = items.filter(
-    (item): item is Extract<RenderItem, { kind: "tool" }> =>
-      item.kind === "tool" &&
-      (item.key === String(task.anchorSeq) || row.aliases.includes(item.id)),
-  );
-  return matches.length === 1 ? matches[0] : undefined;
-}
-
-/** The dense dock may have many commands. Index the transcript once rather
- * than scanning it again for every tool row on a streaming update. */
-export function createToolOriginLookup(items: readonly RenderItem[]) {
-  type Tool = Extract<RenderItem, { kind: "tool" }>;
-  type Origin = { tool: Tool };
-  const byKey = new Map<string, Origin[]>();
-  const byId = new Map<string, Origin[]>();
-  const add = (map: Map<string, Origin[]>, key: string, origin: Origin) => {
-    const entries = map.get(key);
-    if (entries) entries.push(origin);
-    else map.set(key, [origin]);
-  };
-  for (const item of items) {
-    if (item.kind !== "tool") continue;
-    const origin = { tool: item };
-    add(byKey, item.key, origin);
-    add(byId, item.id, origin);
-  }
-  return (task: TaskSummary): Tool | undefined => {
-    if (!task.unified) return undefined;
-    const matches = new Set(byKey.get(String(task.anchorSeq)) ?? []);
-    for (const alias of task.unified.aliases) {
-      for (const candidate of byId.get(alias) ?? []) matches.add(candidate);
-    }
-    return matches.size === 1 ? matches.values().next().value?.tool : undefined;
-  };
-}
-
 export function toolCommand(
   task: TaskSummary,
   origin?: ReturnType<typeof toolOrigin>,
 ): string | undefined {
-  return extractRawShellCommand(origin?.rawInput) ?? task.unified?.command_preview ?? undefined;
+  const nativeCommand = record(origin?.rawInput)?.["CommandLine"];
+  return (
+    extractRawShellCommand(origin?.rawInput) ??
+    (typeof nativeCommand === "string" && nativeCommand.trim() ? nativeCommand : undefined) ??
+    task.unified?.command_preview ??
+    undefined
+  );
 }
 
 export function workPreview(item: BackgroundWorkItem): string {
@@ -171,10 +141,18 @@ export interface BackgroundWorkItem {
 function kindOf(task: TaskSummary): WorkKind {
   if (task.watch) return "delegate";
   if (task.call) return task.call.purpose.includes("review") ? "review" : "call";
+  if (task.unified?.kind === "call") return "call";
   if (task.source === "approval") return "approval";
   const kind = task.unified?.task_kind;
   if (kind === "timer" || kind === "cron" || kind === "workflow") return "automation";
-  if (task.source === "subagent" || kind === "subagent" || kind === "swarm") return "subagent";
+  if (
+    task.source === "subagent" ||
+    task.unified?.kind === "subagent" ||
+    kind === "subagent" ||
+    kind === "swarm"
+  )
+    return "subagent";
+  if (task.unified?.child_session_id) return "delegate";
   return "command";
 }
 
@@ -387,6 +365,14 @@ function compactDuration(start: number, end: number): string {
   return `${Math.floor(minutes / 1440)}d`;
 }
 
+export function workTier(item: BackgroundWorkItem): "agent" | "call" | "command" {
+  if (item.kind === "delegate" || item.kind === "subagent") return "agent";
+  if (item.kind === "command") return "command";
+  return "call";
+}
+
+const TIER_ORDER = { agent: 0, call: 1, command: 2 } as const;
+
 const ORDER: Record<WorkStatus, number> = {
   needs_you: 0,
   running: 1,
@@ -437,7 +423,7 @@ export function backgroundWorkItems(
         !acknowledged(item.key, String(item.finishedAtMs)) &&
         (task.attention === "failed_unseen" || task.source === "observed");
       item.seen = !unseen;
-      actionable ||= unseen;
+      actionable ||= unseen || (item.finishedAtMs !== undefined && !isEarlierWork(item, now));
     } else if (item.status === "done") {
       item.seen = acknowledged(item.key, String(item.finishedAtMs));
       actionable ||= !item.seen && item.finishedAtMs !== undefined && !isEarlierWork(item, now);
@@ -452,6 +438,7 @@ export function backgroundWorkItems(
   if (!actionable) return [];
   return items.sort(
     (a, b) =>
+      TIER_ORDER[workTier(a)] - TIER_ORDER[workTier(b)] ||
       ORDER[a.status] - ORDER[b.status] ||
       (a.status === "failed" ? Number(a.seen) - Number(b.seen) : 0) ||
       (b.finishedAtMs ?? b.startedAtMs ?? b.sortAt) -
@@ -480,13 +467,21 @@ export function backgroundDockEntries(
 ): {
   entries: DockEntry[];
   mobileEarlier: EarlierWorkGroup[];
+  commands: BackgroundWorkItem[];
 } {
   const earlier = new Map<WorkStatus, EarlierWorkGroup>();
   const rows: DockEntry[] = [];
+  const commands: BackgroundWorkItem[] = [];
   for (const item of items) {
+    if (workTier(item) === "command") {
+      commands.push(item);
+      continue;
+    }
     const old = isEarlierWork(item, now);
     const groupable =
-      old && (item.status === "done" || (item.status === "failed" && (!desktop || item.seen)));
+      workTier(item) !== "agent" &&
+      old &&
+      (item.status === "done" || (item.status === "failed" && (!desktop || item.seen)));
     if (!groupable) {
       rows.push({ kind: "row", item });
       continue;
@@ -498,16 +493,22 @@ export function backgroundDockEntries(
       group.latestAt = Math.max(group.latestAt ?? 0, item.finishedAtMs);
     earlier.set(item.status, group);
   }
-  if (!desktop) return { entries: rows, mobileEarlier: [...earlier.values()] };
+  if (!desktop) return { entries: rows, mobileEarlier: [...earlier.values()], commands };
   // Insert an inline group after the individual rows of its status, not at
   // the top of a different group; the ordered live/current facts stay first.
   for (const group of earlier.values()) {
     const next = rows.findIndex(
-      (row) => ORDER[row.kind === "row" ? row.item.status : row.group.status] > ORDER[group.status],
+      (row) =>
+        (row.kind === "earlier" || workTier(row.item) !== "agent") &&
+        ORDER[row.kind === "row" ? row.item.status : row.group.status] > ORDER[group.status],
     );
     rows.splice(next < 0 ? rows.length : next, 0, { kind: "earlier", group });
   }
-  return { entries: rows, mobileEarlier: [] };
+  return { entries: rows, mobileEarlier: [], commands };
+}
+
+export function backgroundDockHasBody(items: readonly BackgroundWorkItem[]): boolean {
+  return items.some((item) => !isTerminalWork(item) || (item.status === "failed" && !item.seen));
 }
 
 export function workFinishedAge(at: number, now: number): string {

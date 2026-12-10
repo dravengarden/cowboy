@@ -27,6 +27,10 @@ for (const theme of ["light", "dark"]) {
       throw new Error("Timed out: " + expr);
     };
     await wait("!!window.t10");
+    await wait("!!document.querySelector('[data-background-dock-summary=commands]')");
+    await page.evaluate(
+      "document.querySelector('[data-background-dock-summary=commands]').click(); true",
+    );
     await wait("document.querySelector('[data-background-last-line]')?.textContent.includes('28')");
     const row = "[data-background-work-row=native-command]";
     const remote = "[data-background-work-row=remote-command]";

@@ -356,16 +356,42 @@ is hidden in either case.
   `backgroundWorkModel.ts` projection classifies delegated executors, managed
   calls/reviews, approvals, subagents and observed commands/automations. The
   dock and inspector roster share the same source facts, not the same row
-  layout. The dock defaults to expanded regardless of task count. Desktop
-  uses a shared compact table: status, kind/Provider, title, live activity,
-  model/reasoning, remote Machine, usage and elapsed or duration/finish age.
-  Container-width tiers preserve the core facts; each of the known tasks is
-  reachable in a bounded scroll list with older acknowledged results grouped
-  inline. Needs-you and running work come first. Mobile uses one horizontal
-  snap rail of three-line cards (44 px minimum touch target); older failures
-  and successful results can be grouped in its final Tasks-sheet entry.
-  The header counts the listed statuses and includes the longest running
-  elapsed time when space permits. Open all retains the Tasks inspector;
+  layout. Admission is based on an independent background lifetime, not the
+  existence or failure of a shell tool row. Claude and Codex use their native
+  background membership (or the explicit Matrix background-command ledger).
+  Antigravity's direct-native adapter keeps open foreground calls as recycle
+  pins without publishing them as background tasks. A returned background
+  handle or confirmed persistent start establishes background membership. For
+  older provider calls without a declared wait, an owner command still open
+  at a settled prompt also establishes an independent lifetime; synchronous completions, including
+  nonzero exits, remain in the transcript. The optional confirmed-background
+  and finish-time fields preserve admitted outcomes across reports. Retained
+  adapters' legacy rows are filtered only using a unique originating tool and
+  its provider wait/result evidence; missing history is not outcome evidence.
+
+  The dock defaults to expanded for actionable work regardless of task count.
+  Desktop orders three tiers: **A** delegated Sessions/watches and subagents
+  (including linked children) in full rows, never grouped; **B** reviews and
+  managed calls in the same grid (verdict/findings in activity), with other
+  non-shell tasks and the existing earlier-call history grouping; **C** actual
+  background commands in one trailing, initially collapsed summary line.
+  Within a tier needs-you and running work precede failures, queued work and
+  completion history. The compact grid has status, kind/Provider, title, live
+  activity, model/reasoning, remote Machine, known usage and elapsed or
+  duration/finish age. Container-width tiers preserve the core facts; every
+  admitted task stays reachable in the bounded list. The command summary
+  reports running count, the longest running semantic command label/time and
+  its last available output line, plus real failures/known exit and finish age.
+  Only the collapsed lead needs output watching; expanding reveals individual
+  dense rows, not another card. Expansion persists per session on this device.
+  Setup prefixes and output-limiting suffixes are removed only from displayed
+  command labels; full recorded commands remain in accessible names, tooltips
+  and Details. Mobile uses one horizontal snap rail of three-line A/B cards
+  (44 px minimum touch target), then a single summary card for C opening the
+  existing Tasks sheet. Earlier call history can use a sheet entry before C.
+  Header running counts distinguish agents, calls and commands; failure counts
+  include only admitted work. Recent quiet results use the header only; old
+  quiet history remains in Tasks. Open all retains the Tasks inspector;
   Space G reveals and unfolds the dock or opens the inspector directly when
   only quiet history remains. Owner inputs remain in the transcript outside
   the rail; opening an executor goes through normal session selection.
@@ -389,7 +415,9 @@ Mobile drill-in without a rollback path.
 
 - Desktop: `Tab` selects a row; within the dock `j/k` moves between
   rows, `l`/native `Enter` opens, and `h` closes an expanded inline peek or
-  group. Hover/focus exposes Open and Stop with keycaps; Stop is offered only
+  group. The command summary uses those same keys and click to expand/collapse
+  inline. From a command child, `h` first closes its open detail, then
+  collapses the command group and returns focus to its summary. Hover/focus exposes Open and Stop with keycaps; Stop is offered only
   with a current grant and uses the identity-bound confirmation. `␣G` reveals the dock; Open all opens the inspector. Inside it:
   `j/k` and `[`/`]` move the selection, `o` opens a Call's conversation,
   `Shift+L` locates the row, `x` Stop, `Esc`/`h` closes. Closing restores

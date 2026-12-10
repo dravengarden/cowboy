@@ -5,6 +5,7 @@ import { WORK_KIND_ICONS, workMetadata } from "./BackgroundWorkRow";
 import {
   type BackgroundWorkItem,
   workActivity,
+  workTier,
   workDockTime,
   workModelLabel,
   workModelParts,
@@ -12,6 +13,7 @@ import {
   workUsageLabel,
 } from "./backgroundWorkModel";
 import { HintTooltip } from "./HintTooltip";
+import { commandDockLabel, fullCommandLabel } from "./backgroundCommandSummary";
 import { providerLabel } from "./managedCalls";
 import { ProviderIcon } from "./ProviderIcon";
 import { uiFocusItemSx } from "./ui/primitives/focusStyles";
@@ -252,6 +254,26 @@ function MobileDockFacts({
   );
 }
 
+function dockRowLabel(
+  item: BackgroundWorkItem,
+  fullTitle: string,
+  timer: string,
+  activity: string,
+) {
+  return [
+    fullTitle,
+    item.status.replace("_", " "),
+    timer || "time not reported",
+    item.provider,
+    workModelLabel(item),
+    item.route,
+    workUsageLabel(item),
+    activity,
+  ]
+    .filter(Boolean)
+    .join(", ");
+}
+
 export function BackgroundDockRow({
   item,
   desktop,
@@ -265,26 +287,22 @@ export function BackgroundDockRow({
   const tokens = useUiTokens();
   const [focused, setFocused] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
-  const title = item.toolOnly ? workPreview(item) : item.title;
+  const title =
+    item.kind === "command"
+      ? commandDockLabel(fullCommandLabel(item))
+      : item.toolOnly
+        ? workPreview(item)
+        : item.title;
+  const fullTitle = item.kind === "command" ? fullCommandLabel(item) : title;
   const activity = workActivity(item, now, latest);
   const timer = workDockTime(item, now);
   const facts = { item, title, activity, timer, lastLine };
-  const label = [
-    title,
-    item.status.replace("_", " "),
-    timer || "time not reported",
-    item.provider,
-    workModelLabel(item),
-    item.route,
-    workUsageLabel(item),
-    activity,
-  ]
-    .filter(Boolean)
-    .join(", ");
+  const label = dockRowLabel(item, fullTitle, timer, activity);
   if (!desktop)
     return (
       <ButtonBase
         data-background-work-row={item.key}
+        data-work-tier={workTier(item)}
         data-work-status={item.status}
         data-work-diagnostic={item.diagnostic}
         aria-label={label}
@@ -330,7 +348,7 @@ export function BackgroundDockRow({
         tooltipGroup="list"
         widget={
           <EntityTooltipWidget
-            title={title}
+            title={fullTitle}
             subtitle={item.kind}
             rows={[
               ...workMetadata(item),
@@ -344,6 +362,7 @@ export function BackgroundDockRow({
         <ButtonBase
           ref={button}
           data-background-work-row={item.key}
+          data-work-tier={workTier(item)}
           data-work-status={item.status}
           data-work-diagnostic={item.diagnostic}
           data-desktop-transcript-stop="background"

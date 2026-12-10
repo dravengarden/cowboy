@@ -28,6 +28,16 @@ export function handleBackgroundDockMotion(event: KeyboardEvent, region: HTMLEle
     next?.scrollIntoView({ block: "nearest", inline: "nearest" });
   } else if (key === "l" || (key === "h" && row.getAttribute("aria-expanded") === "true")) {
     if (!event.repeat && (key === "h" || row.getAttribute("aria-expanded") !== "true")) row.click();
+  } else if (key === "h") {
+    const group = row.closest<HTMLElement>("[data-background-command-group]");
+    const summary = group?.querySelector<HTMLElement>(
+      '[data-background-dock-summary="commands"][aria-expanded="true"]',
+    );
+    if (!summary) return false;
+    if (!event.repeat) {
+      summary.focus({ preventScroll: true });
+      summary.click();
+    }
   } else return false;
   event.preventDefault();
   event.stopPropagation();

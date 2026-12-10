@@ -234,6 +234,9 @@ function rememberTask(proxy, key, entry) {
     previous.task.startedAtMs === entry.task.startedAtMs &&
     previous.task.dueAtMs === entry.task.dueAtMs &&
     previous.task.detail === entry.task.detail &&
+    previous.task.outcome === entry.task.outcome &&
+    previous.task.endedAtMs === entry.task.endedAtMs &&
+    previous.background === entry.background &&
     previous.nativeTaskId === entry.nativeTaskId &&
     previous.durationMs === entry.durationMs &&
     previous.registeredAtMs === entry.registeredAtMs &&
@@ -255,7 +258,14 @@ function finishTasks(proxy, predicate, status) {
   const handles = new Set();
   for (const [key, entry] of [...proxy.directNativeTasks]) {
     if (!isActive(entry) || !predicate(entry)) continue;
-    rememberTask(proxy, key, { ...entry, task: { ...entry.task, status } });
+    const endedAtMs =
+      entry.name === "run_command" && entry.background
+        ? Math.floor((proxy.directNativeNow ?? Date.now)())
+        : undefined;
+    rememberTask(proxy, key, {
+      ...entry,
+      task: { ...entry.task, status, ...(endedAtMs !== undefined ? { endedAtMs } : {}) },
+    });
     handles.add(entry.handle);
   }
   for (const entry of proxy.directNativeTasks.values()) {
@@ -304,6 +314,26 @@ function observeTask(proxy, handle, sessionId, id, name, rawInput, update, previ
       ? immediateStatus(update, name)
       : undefined) ??
     (reason && status === "completed" ? "running" : (TERMINAL.get(status) ?? "running"));
+  // Open ACP calls pin the worker, but are foreground until the provider
+  // actually returns a background handle (or confirms a persistent start).
+  // A requested daemon that exits inside its wait window is still foreground.
+  const background =
+    name !== "run_command" ||
+    Boolean(
+      previous?.background ||
+        learnedId ||
+        (reason && status === "completed" && taskStatus === "running"),
+    );
+  const exit =
+    name === "run_command" && taskStatus !== "running"
+      ? [outputText(update.rawOutput), outputText(update.content)]
+          .join("\n")
+          .match(/\bCommand exited with code (-?\d+)\./i)?.[1]
+      : undefined;
+  const endedAtMs =
+    name === "run_command" && background && taskStatus !== "running"
+      ? (previous?.task.endedAtMs ?? Math.floor((proxy.directNativeNow ?? Date.now)()))
+      : undefined;
   const title = taskTitle(name, rawInput) ?? previous?.task.title ?? fallback;
   const durationSeconds = name === "schedule" ? scheduleDurationSeconds(rawInput) : undefined;
   const durationMs =
@@ -318,6 +348,7 @@ function observeTask(proxy, handle, sessionId, id, name, rawInput, update, previ
     handle,
     name,
     reason,
+    background,
     sessionId,
     nativeTaskId: learnedId,
     durationMs,
@@ -328,6 +359,8 @@ function observeTask(proxy, handle, sessionId, id, name, rawInput, update, previ
       taskId,
       status: taskStatus,
       title,
+      ...(exit !== undefined ? { outcome: `exit ${exit}` } : {}),
+      ...(endedAtMs !== undefined ? { endedAtMs } : {}),
       ...taskMetadata(proxy, name, rawInput, title, previous?.task),
     },
   });
@@ -607,19 +640,27 @@ function observeBackgroundTool(proxy, sessionId, owner, turn, update) {
 function taskSnapshot(proxy) {
   const active = [];
   const ended = [];
+  const foregroundEnded = [];
   const unrepresented = new Set(proxy.directNativeOpenTools.keys());
+  let activeTaskCount = 0;
   for (const [key, entry] of proxy.directNativeTasks) {
+    const background = entry.name !== "run_command" || entry.background;
+    // Mark confirmed command membership on the wire so retained Web clients
+    // can distinguish it from the legacy mixed foreground/background rows.
+    const task =
+      entry.name === "run_command" && background
+        ? { ...entry.task, backgroundConfirmed: true }
+        : entry.task;
     if (isActive(entry)) {
-      active.push(entry.task);
+      activeTaskCount++;
+      if (background) active.push(task);
       unrepresented.delete(entry.handle);
-    } else {
-      ended.push([key, entry.task]);
-    }
+    } else (background ? ended : foregroundEnded).push([key, task]);
   }
-  // Retain an exact count even when more than 64 tasks are active. Keep
-  // bounded terminal tombstones for delayed native updates, even when they
-  // no longer fit in the most-recent terminal rows of the wire snapshot.
-  for (const [key] of ended.slice(0, Math.max(0, ended.length - MAX_OPEN_TOOLS))) {
+  // Keep pin accounting and bounded tombstones independent of presentation.
+  // A burst of foreground commands cannot displace real background history.
+  const tombstones = foregroundEnded.concat(ended);
+  for (const [key] of tombstones.slice(0, Math.max(0, tombstones.length - MAX_OPEN_TOOLS))) {
     proxy.directNativeTasks.delete(key);
   }
   const tasks = active
@@ -630,7 +671,11 @@ function taskSnapshot(proxy) {
         .map(([, task]) => task),
     )
     .slice(0, MAX_TASKS);
-  return { tasks, activeTaskCount: active.length + unrepresented.size };
+  return {
+    tasks,
+    activeTaskCount: activeTaskCount + unrepresented.size,
+    backgroundCount: active.length,
+  };
 }
 
 function oneShotTimerExpiry(proxy, sessionId, entry) {
@@ -743,7 +788,7 @@ export function releaseDirectNativeActivity(proxy, sessionId) {
   proxy.directNativeLastActivity = undefined;
 }
 
-export function settleDirectNativeActivity(proxy, sessionId) {
+export function settleDirectNativeActivity(proxy, sessionId, promptEnded = false) {
   if (proxy.directNativeModeFile.owner !== sessionId || proxy.closing) return;
   if (
     proxy.directNativePinReasons.has("cowboy_child") &&
@@ -752,7 +797,21 @@ export function settleDirectNativeActivity(proxy, sessionId) {
     proxy.directNativePinReasons.delete("cowboy_child");
   }
   reconcileExpiredTimers(proxy, sessionId);
-  const { tasks, activeTaskCount } = taskSnapshot(proxy);
+  // A still-open owner command at the prompt boundary demonstrably outlived
+  // foreground execution even if this version of the provider omitted an ID.
+  if (promptEnded) {
+    for (const entry of proxy.directNativeTasks.values()) {
+      const wait = proxy.directNativeOpenTools.get(entry.handle)?.rawInput?.WaitMsBeforeAsync;
+      if (
+        entry.name === "run_command" &&
+        entry.sessionId === sessionId &&
+        isActive(entry) &&
+        !(Number(wait) > 0)
+      )
+        entry.background = true;
+    }
+  }
+  const { tasks, activeTaskCount, backgroundCount } = taskSnapshot(proxy);
   scheduleTimerReconciliation(proxy, sessionId);
   const hasIndeterminate = proxy.directNativePinReasons.size > 0;
   const state = hasIndeterminate || activeTaskCount > 0 ? "active" : "idle";
@@ -763,7 +822,16 @@ export function settleDirectNativeActivity(proxy, sessionId) {
   else if (!proxy.turns.size && !proxy.reservedTurns.size) proxy.directNativePinned = false;
   if (state === "idle" && tasks.length === 0 && proxy.directNativeLastActivity === undefined)
     return;
-  publish(proxy, { sessionId, state, knownCount, tasks });
+  publish(proxy, {
+    sessionId,
+    state,
+    knownCount,
+    // knownCount is the recycle pin level, not necessarily dock activity.
+    // Older readers ignore this optional field; newer readers retain the
+    // legacy fallback when talking to an older adapter.
+    ...(knownCount !== null && backgroundCount !== knownCount ? { backgroundCount } : {}),
+    tasks,
+  });
 }
 
 export function observeDirectNativeActivity(proxy, { sessionId, update } = {}) {

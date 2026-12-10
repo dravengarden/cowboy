@@ -7,6 +7,9 @@ import codex from "../../plugins/codex/provider.json";
 import claude from "../../plugins/claude-code/provider.json";
 import { BackgroundTasksBarView, BackgroundWorkOverlay } from "./BackgroundTasksBar";
 import { buildTaskSummaries, type TaskSummary } from "./backgroundTaskSummaries";
+import { priorityFixture } from "./backgroundPriorityFixture.test-support";
+import type { RenderItem } from "./derive";
+import { ToolCard, ToolRunCard } from "./TranscriptItems";
 import { closeBackgroundTasks, inspectorState } from "./backgroundTaskInspectorState";
 import { BrowserProductTheme } from "./browserProductTheme";
 import {
@@ -199,6 +202,9 @@ export async function mountBackgroundDockDensityFixture() {
   });
 
   let tasks = baseTasks;
+  let transcriptItems: RenderItem[] = [];
+  let scenario: "density" | "sync" | "mixed" | "quiet" = "density";
+  let barSession = SESSION;
   let selected: string | undefined;
   let now = NOW;
   const container = document.createElement("div");
@@ -225,7 +231,7 @@ export async function mountBackgroundDockDensityFixture() {
             <DesktopWorkspaceProvider>
               <DesktopCommandProvider>
                 <FixtureStopCommand />
-                <BackgroundWorkOverlay sessionId={SESSION} tasks={tasks} activity={0} now={now}>
+                <BackgroundWorkOverlay sessionId={barSession} tasks={tasks} activity={0} now={now}>
                   <Box
                     data-ui-conversation-reader
                     data-desktop-pane="conversation"
@@ -257,14 +263,34 @@ export async function mountBackgroundDockDensityFixture() {
                       }}
                     >
                       <BackgroundTasksBarView
-                        sessionId={SESSION}
+                        sessionId={barSession}
                         desktop={desktop}
                         tasks={tasks}
+                        transcriptItems={transcriptItems}
                         now={now}
                         onSelectSession={(id) => {
                           selected = id;
                         }}
                       />
+                      {transcriptItems.length > 0 && (
+                        <ToolRunCard>
+                          {transcriptItems.flatMap((item) =>
+                            item.kind === "tool"
+                              ? [
+                                  <Box key={item.key} data-key={item.key}>
+                                    <ToolCard
+                                      item={item}
+                                      desktop={desktop}
+                                      selected={false}
+                                      onOpen={() => {}}
+                                      grouped
+                                    />
+                                  </Box>,
+                                ]
+                              : [],
+                          )}
+                        </ToolRunCard>
+                      )}
                       <Box
                         sx={{
                           height: 1150,
@@ -276,9 +302,17 @@ export async function mountBackgroundDockDensityFixture() {
                           maxWidth: 720,
                         }}
                       >
-                        <Box>Show useful information without opening another card.</Box>
+                        <Box>
+                          {scenario === "sync"
+                            ? "Two foreground commands failed; the failures belong to their transcript rows."
+                            : "Show useful information without opening another card."}
+                        </Box>
                         <Box sx={{ color: "text.secondary" }}>
-                          The keyboard task is still running. These reviews are the prior attempts.
+                          {scenario === "mixed"
+                            ? "Two delegated tasks, a completed review and three actual background commands."
+                            : scenario === "sync"
+                              ? "Both commands completed within the provider’s five-second synchronous wait window."
+                              : "The keyboard task is still running. These reviews are the prior attempts."}
                         </Box>
                       </Box>
                     </Box>
@@ -319,6 +353,15 @@ export async function mountBackgroundDockDensityFixture() {
           ? { ...task, attention: "none" }
           : task,
       );
+      render(desktopSurface, width);
+    },
+    setPriorityScenario(mode: "sync" | "mixed" | "quiet") {
+      scenario = mode;
+      ({ tasks, transcriptItems } = priorityFixture(mode, baseTasks, now));
+      render(desktopSurface, width);
+    },
+    setBarSession(sessionId: string) {
+      barSession = sessionId;
       render(desktopSurface, width);
     },
     setTasks(value: (tasks: readonly TaskSummary[]) => TaskSummary[]) {

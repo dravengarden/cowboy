@@ -302,7 +302,7 @@ export function useBackgroundTasks(
   const selectTimeline = useMemo(() => createBackgroundTimelineSelector(hasProvidedItems), [hasProvidedItems]);
   const timeline = useStoreSelector((snapshot) => selectTimeline(snapshot.timelines.get(sessionId) ?? EMPTY_TIMELINE));
   const machines = useStoreSelector((snapshot) => snapshot.machines);
-  const backgroundActivity = useStoreSelector((snapshot) =>
+  const reportedActivity = useStoreSelector((snapshot) =>
     snapshot.sessionsById.get(sessionId)?.background_tasks ?? 0
   );
   const watches = usePeerWatches(sessionId);
@@ -381,8 +381,16 @@ export function useBackgroundTasks(
       unreachableMachines,
       callsStale: error !== null && observedAt !== null,
       acknowledged,
-    }), unified);
+    }), unified, items, acknowledged);
   }, [items, authority, unified, calls, approval, pending, stopStates, unreachableMachines, error, observedAt, acknowledged, catalog, watches, watchTargets, watchTargetConfigs]);
+  const backgroundActivity = useMemo(() => {
+    if (!unified) return reportedActivity;
+    const admitted = new Set(tasks.flatMap((task) => task.unified ? [task.unified.task_id] : []));
+    const excludedActive = unified.items.filter((row) =>
+      !admitted.has(row.task_id) && ["queued", "starting", "running", "waiting_input", "stopping"].includes(row.status),
+    ).length;
+    return Math.max(0, reportedActivity - excludedActive);
+  }, [unified, tasks, reportedActivity]);
   // A rejected subagent Stop surfaces as a session error while it waits.
   useEffect(() => {
     if (!lastError || lastError.sessionId !== sessionId) return;
