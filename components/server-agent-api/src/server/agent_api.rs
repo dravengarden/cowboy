@@ -820,7 +820,14 @@ impl SessionHost<'_> {
                 if let Some(topic) = args.get("topic").and_then(Value::as_str) {
                     *self.observed_help_topic.lock() = Some(topic.to_owned());
                 }
-                manifest::help(args, &self.exposure, self.meta)?
+                let mut value = manifest::help(args, &self.exposure, self.meta)?;
+                crate::agent_api::append_docs_guidance(
+                    args["topic"].as_str().unwrap_or_default(),
+                    &mut value,
+                    || super::pinned_docs::review_guidance(self.state, self.meta),
+                )
+                .await;
+                value
             }
             "widgets.list" | "widgets.read" => {
                 widgets::read(self.state, self.meta, op, args).await?

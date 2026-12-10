@@ -281,3 +281,9 @@ test("MCP installation receipts remain distinct from session admission", () => {
   assertEquals(history.operations[0].plugin_kind, "mcp_server");
   assertEquals(history.execution_authorized, false);
 });
+
+test("review extension installation receipts are admitted", () => {
+  const value = fixture();
+  value.operations[0].plugin_kind = "review_extension";
+  assertEquals(decodeInstallHistory(value).operations[0].plugin_kind, "review_extension");
+});

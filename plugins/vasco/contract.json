@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "id": "vasco",
+  "version": "0.1.0",
+  "display_name": "Vasco",
+  "description": "Review and approve Vasco change specifications through Matrix's bounded spec review driver.",
+  "supported_platforms": [
+    {
+      "os": "linux",
+      "architecture": "x86_64"
+    }
+  ],
+  "driver": "vasco_spec_v1",
+  "recognizers": [
+    {
+      "id": "vasco-change-spec-file",
+      "label": "Vasco change spec",
+      "kind": "workspace_path",
+      "segments": [
+        {
+          "type": "literal",
+          "value": "specs"
+        },
+        {
+          "type": "literal",
+          "value": "changes"
+        },
+        {
+          "type": "var",
+          "name": "change_dir",
+          "class": "slug",
+          "prefix": "chg-"
+        },
+        {
+          "type": "literal",
+          "value": "spec.md"
+        }
+      ],
+      "resource_kind": "vasco_spec",
+      "companion_token": "sha256_hex64"
+    },
+    {
+      "id": "vasco-change-dir",
+      "label": "Vasco change spec",
+      "kind": "workspace_path",
+      "segments": [
+        {
+          "type": "literal",
+          "value": "specs"
+        },
+        {
+          "type": "literal",
+          "value": "changes"
+        },
+        {
+          "type": "var",
+          "name": "change_dir",
+          "class": "slug",
+          "prefix": "chg-"
+        }
+      ],
+      "resource_kind": "vasco_spec",
+      "companion_token": "sha256_hex64"
+    }
+  ],
+  "approval": {
+    "prompt_template": "Approve Vasco spec {{change_id}} ({{digest}}): run `vasco spec approve {{change_id}} --digest={{digest}}`.",
+    "relay_template": "Approved delegated Vasco spec {{change_id}} (doc {{doc_id}}, session {{source_session_id}}, {{digest}}). Relay approval to the executor and instruct it to run `vasco spec approve {{change_id}} --digest={{digest}}`."
+  },
+  "guidance": "Present a Vasco change spec when review or approval is required via docs.present({ source: { kind: \"resource\", uri: \"specs/changes/<change_dir>/spec.md\" }, request_feedback: true }). Use the Controller's verified digest for approval; do not synthesize it from the Markdown snapshot."
+}

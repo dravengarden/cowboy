@@ -53,6 +53,10 @@ fn input() -> PinnedDocInput {
         workspace_path: Some("specs/changes/chg-abcdefgh/plan.md".into()),
         message_id: None,
         draft_id: None,
+        resource_plugin_id: None,
+        resource_kind: None,
+        resource_uri: None,
+        resource_key: None,
         request_feedback: false,
         revision: PinnedDocRevision {
             revision_label: "Revision 1".into(),
@@ -1248,4 +1252,103 @@ async fn postgres_pinned_docs_copy_round_trip() {
             .len(),
         1
     );
+}
+
+async fn plugin_resource_contract(store: &Store) -> SessionPinnedDoc {
+    let mut resource = input();
+    resource.source_kind = PinnedDocSourceKind::PluginResource;
+    resource.change_id = None;
+    resource.workspace_path = None;
+    resource.resource_plugin_id = Some("review-plugin".into());
+    resource.resource_kind = Some("issue".into());
+    resource.resource_uri = Some("https://example.com/issues/42".into());
+    resource.resource_key = Some("issue-42".into());
+    let doc = store
+        .create_or_update_pinned_doc(OWNER_A, SESSION_A, None, &resource, "original", NOW)
+        .await
+        .unwrap();
+    assert_eq!(doc.source_kind, resource.source_kind);
+    assert_eq!(doc.resource_plugin_id, resource.resource_plugin_id);
+    assert_eq!(doc.resource_kind, resource.resource_kind);
+    assert_eq!(doc.resource_uri, resource.resource_uri);
+    assert_eq!(doc.resource_key, resource.resource_key);
+    assert_eq!(read_doc(store, OWNER_A, &doc.id).await, doc);
+    resource.resource_key = Some("issue-43".into());
+    let updated = store
+        .create_or_update_pinned_doc(
+            OWNER_A,
+            SESSION_A,
+            Some(&doc.id),
+            &resource,
+            "updated",
+            NOW + 1,
+        )
+        .await
+        .unwrap();
+    assert_eq!(updated.resource_key, resource.resource_key);
+    assert_eq!(updated.previous_snapshot_sha, Some(doc.snapshot_sha));
+    assert_eq!(read_doc(store, OWNER_A, &doc.id).await, updated);
+    for index in 0..4 {
+        let mut invalid = resource.clone();
+        match index {
+            0 => invalid.resource_plugin_id = None,
+            1 => invalid.resource_kind = None,
+            2 => invalid.resource_uri = None,
+            _ => invalid.resource_key = None,
+        }
+        for id in [None, Some(updated.id.as_str())] {
+            let error = store
+                .create_or_update_pinned_doc(OWNER_A, SESSION_A, id, &invalid, "invalid", NOW + 2)
+                .await
+                .unwrap_err();
+            let db = error
+                .downcast_ref::<sqlx::Error>()
+                .unwrap()
+                .as_database_error()
+                .unwrap();
+            assert_eq!(db.kind(), sqlx::error::ErrorKind::CheckViolation);
+        }
+    }
+    assert_eq!(
+        store
+            .list_session_pinned_docs(OWNER_A, SESSION_A)
+            .await
+            .unwrap(),
+        vec![updated.clone()]
+    );
+    updated
+}
+
+#[tokio::test]
+async fn sqlite_pinned_docs_plugin_resource() {
+    let root = tempfile::tempdir().unwrap();
+    let url = format!("sqlite://{}", root.path().join("docs.sqlite3").display());
+    let store = fixture(&url, root.path()).await;
+    plugin_resource_contract(&store).await;
+}
+
+#[tokio::test]
+#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
+async fn postgres_pinned_docs_plugin_resource() {
+    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated database URL");
+    let root = tempfile::tempdir().unwrap();
+    let store = fixture(&url, root.path()).await;
+    let doc = plugin_resource_contract(&store).await;
+    let destination = format!("sqlite://{}", root.path().join("copied.sqlite3").display());
+    postgres_to_sqlite(&url, &destination, root.path().join("copied-artifacts"))
+        .await
+        .unwrap();
+    let copied = Store::connect(&destination, root.path().join("copied-artifacts"))
+        .await
+        .unwrap();
+    assert_eq!(read_doc(&copied, OWNER_A, &doc.id).await, doc);
+    for digest in [
+        doc.snapshot_sha.as_str(),
+        doc.previous_snapshot_sha.as_deref().unwrap(),
+    ] {
+        assert_eq!(
+            snapshot(&copied, OWNER_A, digest).await,
+            snapshot(&store, OWNER_A, digest).await
+        );
+    }
 }

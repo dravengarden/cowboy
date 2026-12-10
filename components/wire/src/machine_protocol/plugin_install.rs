@@ -136,6 +136,7 @@ impl InstallStep {
                     | PluginKind::CodeIntelligence
                     | PluginKind::TelemetryBackend
                     | PluginKind::WorkspaceExtension
+                    | PluginKind::ReviewExtension
                     | PluginKind::MemoryBackend
                     | PluginKind::CallProfile
                     | PluginKind::MachineBrowser

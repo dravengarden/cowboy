@@ -826,6 +826,64 @@ impl MachinePluginStore {
         .await
     }
 
+    pub(super) async fn install_inner(
+        &self,
+        desired: &DesiredPlugin,
+        verified: VerifiedInstallPackage,
+        guard: &mut InstallGuard<'_>,
+        lifecycle: &mut Option<LifecycleGuard>,
+    ) -> Result<PluginInventory> {
+        guard.validate_for(self, desired)?;
+        let VerifiedInstallPackage {
+            package: plugin_package,
+            host_bundle,
+            host_bundle_bytes,
+        } = verified;
+        guard.phase(self, InstallPhase::Staging, lifecycle).await?;
+        {
+            let store = self.clone();
+            let publisher = plugin_package.manifest.publisher.clone();
+            let key = desired.publisher_public_key.clone();
+            let lease_check = guard.lease_check();
+            Self::run_with_lifecycle(lifecycle, "publisher pin task failed", move || {
+                lease_check.check()?;
+                store.pin_publisher(&publisher, &key)
+            })
+            .await?;
+        }
+        if matches!(
+            plugin_package.payload,
+            PluginPayload::CodeIntelligence(_)
+                | PluginPayload::TelemetryBackend(_)
+                | PluginPayload::WorkspaceExtension(_)
+                | PluginPayload::ReviewExtension(_)
+                | PluginPayload::MemoryBackend(_)
+                | PluginPayload::CallProfile(_)
+                | PluginPayload::McpServer(_)
+                | PluginPayload::MachineBrowser(_)
+        ) {
+            return self
+                .install_non_agent_plugin(
+                    &plugin_package,
+                    desired,
+                    host_bundle.as_ref(),
+                    host_bundle_bytes.as_deref(),
+                    guard,
+                    lifecycle,
+                )
+                .await;
+        }
+        self.install_agent_plugin(
+            &plugin_package,
+            desired,
+            host_bundle.as_ref(),
+            host_bundle_bytes.as_deref(),
+            guard,
+            lifecycle,
+        )
+        .await
+    }
+
     #[allow(clippy::too_many_lines)] // One fenced non-Agent Plugin install flow.
     pub(super) async fn install_non_agent_plugin(
         &self,
@@ -1145,6 +1203,7 @@ pub(super) fn ensure_machine_installable_kind(package: &PluginPackage) -> Result
                 | cowboy_plugin_sdk::PluginKind::CodeIntelligence
                 | cowboy_plugin_sdk::PluginKind::TelemetryBackend
                 | cowboy_plugin_sdk::PluginKind::WorkspaceExtension
+                | cowboy_plugin_sdk::PluginKind::ReviewExtension
                 | cowboy_plugin_sdk::PluginKind::MemoryBackend
                 | cowboy_plugin_sdk::PluginKind::CallProfile
                 | cowboy_plugin_sdk::PluginKind::McpServer

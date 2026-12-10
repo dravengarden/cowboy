@@ -2,6 +2,8 @@ import { test } from "bun:test";
 import assert from "node:assert/strict";
 import {
   checkedDetail,
+  createPinnedDoc,
+  fetchReviewRecognizers,
   checkedList,
   isKnownPinnedSourceKind,
   type PinnedDocDetail,
@@ -64,11 +66,11 @@ function sampleDetail(overrides: Partial<PinnedDocDetail> = {}): PinnedDocDetail
 }
 
 test("unknown future source_kind and state degrade safely to read-only", () => {
-  const futureDoc = sampleDoc({ source_kind: "plugin_resource" });
+  const futureDoc = sampleDoc({ source_kind: "future_resource" });
   assert.equal(isKnownPinnedSourceKind(futureDoc.source_kind), false);
   const list = checkedList({ docs: [futureDoc] });
   assert.equal(list.docs.length, 1);
-  assert.equal(list.docs[0]?.source_kind, "plugin_resource");
+  assert.equal(list.docs[0]?.source_kind, "future_resource");
 
   const detail = checkedDetail({
     ...sampleDetail({ doc: futureDoc }),
@@ -81,4 +83,47 @@ test("unknown future source_kind and state degrade safely to read-only", () => {
     () => checkedDetail({ ...sampleDetail(), state: "" as PinnedDocDetail["state"] }),
     /invalid pinned document snapshot/,
   );
+});
+
+test("plugin resource metadata is admitted", () => {
+  const doc = sampleDoc({
+    source_kind: "plugin_resource",
+    resource_uri: "https://github.com/owner/repo/pull/42",
+    resource_plugin_id: "github",
+    resource_kind: "github-pr",
+    resource_key: "owner/repo/42",
+  });
+  assert.equal(isKnownPinnedSourceKind(doc.source_kind), true);
+  assert.equal(checkedDetail(sampleDetail({ doc })).doc, doc);
+});
+
+test("resource presentation and recognizers use the owning session", async () => {
+  const original = globalThis.fetch;
+  const uri = "https://github.com/owner/repo/issues/42";
+  const calls: string[] = [];
+  try {
+    globalThis.fetch = async (url, init) => {
+      calls.push(String(url));
+      if (init?.method === "POST") {
+        assert.deepEqual(JSON.parse(String(init.body)), { source: { kind: "resource", uri } });
+        return Response.json(
+          sampleDetail({ doc: sampleDoc({ source_kind: "plugin_resource", resource_uri: uri }) }),
+        );
+      }
+      return Response.json({ scan_cap_bytes: 65536, recognizers: [] });
+    };
+    await fetchReviewRecognizers("sess-1");
+    await fetchReviewRecognizers("sess-2");
+    assert.equal(
+      (await createPinnedDoc("sess-1", { source: { kind: "resource", uri } })).doc.resource_uri,
+      uri,
+    );
+    assert.deepEqual(calls, [
+      "/api/review-recognizers?session_id=sess-1",
+      "/api/review-recognizers?session_id=sess-2",
+      "/api/sessions/sess-1/pinned-docs",
+    ]);
+  } finally {
+    globalThis.fetch = original;
+  }
 });

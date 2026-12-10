@@ -62,6 +62,7 @@ impl Test {
             .unwrap();
         let token = issue_token(store, OWNER_ID, "pinned-a").await;
         let other_token = issue_token(store, OTHER_OWNER, "pinned-b").await;
+        set_machine_inventory(state, "hawk", "epoch", 7).await;
         let (tx, commands) = tokio::sync::mpsc::unbounded_channel();
         state
             .machine_control
@@ -167,9 +168,10 @@ impl Test {
         {
             req.extensions_mut().insert(auth);
         }
-        let router = routes()
-            .with_state(Arc::clone(self.state()))
-            .merge(spec_review::routes().with_state(Arc::clone(&self.state().code)));
+        let router = routes().with_state(Arc::clone(self.state())).merge(
+            spec_review::routes(Arc::clone(&self.state().plugin_catalog))
+                .with_state(Arc::clone(&self.state().code)),
+        );
         let response = router.oneshot(req).await.unwrap();
         let status = response.status();
         let bytes = to_bytes(response.into_body(), 20 * 1024 * 1024)
@@ -760,85 +762,42 @@ async fn pinned_docs_rest_owner_folder_cleanup_and_viewer_isolation() {
 
 #[tokio::test]
 async fn gated_vasco_driver_emits_zero_recognizers_when_unavailable() {
-    let disabled = super::resources::active_recognizers_with_vasco_flag(false).await;
-    assert!(disabled.is_empty());
-    let enabled = super::resources::active_recognizers_with_vasco_flag(true).await;
-    assert_eq!(enabled.len(), 1);
-    assert_eq!(enabled[0].plugin_id, "vasco");
-    // Without active recognizers, a spec path falls back cleanly to workspace_file.
-    let fallback = super::resources::resolve_resource_uri_with(
-        &disabled,
-        "specs/changes/chg-a1b2c3-demo/spec.md",
-    )
-    .unwrap();
-    assert_eq!(fallback.kind, PinnedDocSourceKind::WorkspaceFile);
-    assert!(fallback.change_id.is_none());
+    review_plugins::assert_disabled_vasco().await;
 }
 
 #[test]
 fn declarative_recognizers_enforce_bounds_precedence_and_plugin_conflict() {
     use super::resources::{
-        DeclarativeRecognizer, MatcherSegment, RecognizerKind, RecognizerMatch, VarClass,
-        resolve_recognizers, validate_plugin_recognizers, vasco_change_recognizer,
+        DeclarativeRecognizer, RecognizerMatch, resolve_recognizers, validate_plugin_recognizers,
+        vasco_change_recognizer,
     };
+    use cowboy_plugin_sdk::ReviewMatcherSegment;
     let vasco = vasco_change_recognizer();
-    // Active Plugin matcher takes precedence over Core workspace_file fallback.
     assert!(matches!(
-        resolve_recognizers(std::slice::from_ref(&vasco), "specs/changes/chg-a1b2c3-demo/spec.md"),
+        resolve_recognizers(std::slice::from_ref(&vasco), SPEC),
         RecognizerMatch::Plugin(r) if r.plugin_id == "vasco"
     ));
     assert_eq!(
         resolve_recognizers(std::slice::from_ref(&vasco), "docs/design.md"),
         RecognizerMatch::CoreWorkspaceFallback
     );
-    // Overlapping matchers from distinct Plugins fail closed to Conflict.
-    let rival = DeclarativeRecognizer {
-        id: "rival.spec".into(),
-        plugin_id: "rival".into(),
-        ..vasco.clone()
-    };
+    let rival = DeclarativeRecognizer::new("rival", vasco.spec.clone());
     assert_eq!(
-        resolve_recognizers(
-            &[vasco.clone(), rival],
-            "specs/changes/chg-a1b2c3-demo/spec.md"
-        ),
+        resolve_recognizers(&[vasco.clone(), rival], SPEC),
         RecognizerMatch::Conflict(vec!["rival".into(), "vasco".into()])
     );
-    // Segment count cap (>12) is rejected.
-    let too_many_segments = DeclarativeRecognizer {
-        id: "bad.deep".into(),
-        plugin_id: "bad".into(),
-        label: "Too deep".into(),
-        kind: RecognizerKind::WorkspacePath,
-        scheme: None,
-        segments: (0..13)
-            .map(|i| MatcherSegment::Literal {
-                value: format!("seg{i}"),
-            })
-            .collect(),
-        companion_token: None,
-    };
-    assert!(too_many_segments.validate().is_err());
-    // Per-plugin recognizer count cap (>16) is rejected.
+    let mut bad = vasco.clone();
+    bad.spec.segments = (0..13)
+        .map(|i| ReviewMatcherSegment::Literal {
+            value: format!("seg{i}"),
+        })
+        .collect();
+    assert!(validate_plugin_recognizers(&[bad]).is_err());
     let too_many: Vec<_> = (0..17)
-        .map(|i| DeclarativeRecognizer {
-            id: format!("p.{i}"),
-            plugin_id: "p".into(),
-            label: format!("P {i}"),
-            kind: RecognizerKind::Uri,
-            scheme: Some("https".into()),
-            segments: vec![
-                MatcherSegment::Literal {
-                    value: "example.com".into(),
-                },
-                MatcherSegment::Var {
-                    name: "id".into(),
-                    class: VarClass::Uint,
-                    prefix: None,
-                    suffix: None,
-                },
-            ],
-            companion_token: None,
+        .map(|i| {
+            let mut r = vasco.clone();
+            r.spec.id = format!("spec-{i}");
+            r
         })
         .collect();
     assert!(validate_plugin_recognizers(&too_many).is_err());
@@ -973,3 +932,37 @@ async fn delegation_approval_target_routes_to_planner_replace_successor_and_fail
 }
 
 mod remote;
+
+mod review_plugins;
+
+async fn set_machine_inventory(
+    state: &AppState,
+    machine: &str,
+    epoch: &str,
+    max_release_schema: u16,
+) {
+    // Fixture-only enrolled identity and attested hello; keep both the store's
+    // connection epoch and live MachineControl inventory coherent.
+    let store = state.store.as_ref().unwrap();
+    let public_key = "ssh-ed25519 QUJD";
+    store.execute_for_test(&format!(
+        "INSERT INTO machines(id,display_name,connection_mode,platform,architecture,status,public_key) VALUES ('{machine}','{machine}','local','linux','x86_64','offline','{public_key}') ON CONFLICT(id) DO UPDATE SET public_key=excluded.public_key"
+    )).await.unwrap();
+    let mut contracts = cowboy_plugin_sdk::PluginContractInventory::current_machine(1);
+    contracts.max_release_schema = max_release_schema;
+    if max_release_schema < 8 {
+        contracts.plugin_sdk_version = "1.25.1".into();
+    }
+    store
+        .machine_connected(
+            machine,
+            public_key,
+            epoch,
+            "linux",
+            "x86_64",
+            "local",
+            &json!({"plugin_contracts":contracts,"plugins":[]}),
+        )
+        .await
+        .unwrap();
+}

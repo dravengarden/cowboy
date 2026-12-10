@@ -504,3 +504,47 @@ fn interrupted_reconciliation_keeps_the_fence_until_terminal_progress_commits() 
     drop(owner);
     assert!(fences.read().get(&slot()).is_none());
 }
+
+#[tokio::test]
+async fn review_extension_uses_the_non_agent_install_journal_and_exact_machine_receipt() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::connect("sqlite::memory:", root.path().join("artifacts"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    let mut intent = fixture("review-extension-install");
+    intent.plugin_id = "vasco".into();
+    intent.plugin_kind = cowboy_plugin_sdk::PluginKind::ReviewExtension;
+    store.begin_plugin_install(&intent).await.unwrap();
+    let fences = fences(None);
+    let target = (intent.machine_id.clone(), intent.plugin_id.clone());
+    let mut fence = InstallationFence::acquire(&fences, target).unwrap();
+    fence.disposition = Disposition::Uncertain;
+    let effects = MockEffects {
+        sync: false,
+        ..MockEffects::default()
+    };
+    assert_eq!(
+        super::super::coordinate(&effects, &mut fence, &mut Progress::new(&store, &intent))
+            .await
+            .unwrap(),
+        Outcome::Installed
+    );
+    assert_eq!(effects.syncs.load(Ordering::SeqCst), 0);
+    assert_eq!(effects.installs.load(Ordering::SeqCst), 1);
+    let saved = store
+        .plugin_install_operation(&intent.operation_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.phase, InstallPhase::Completed);
+    assert_eq!(
+        saved.intent.plugin_kind,
+        cowboy_plugin_sdk::PluginKind::ReviewExtension
+    );
+    let receipt = saved.machine_receipt.unwrap();
+    assert!(receipt.matches(&intent.machine_step().unwrap()));
+    assert!(matches!(receipt.outcome, InstallOutcome::Applied { .. }));
+    drop(fence);
+    assert!(fences.read().is_empty());
+}

@@ -55,7 +55,6 @@ mod session_extensions;
 mod telemetry;
 mod uninstall;
 mod worker_contract;
-use crate::machine_protocol::plugin_install::InstallPhase;
 use installation::{InstallGuard, ensure_machine_installable_kind};
 
 pub use operations::lease::{CodeBufferSyncInvocation, CodeBufferSyncOwner};
@@ -752,63 +751,6 @@ impl MachinePluginStore {
         })
     }
 
-    async fn install_inner(
-        &self,
-        desired: &DesiredPlugin,
-        verified: VerifiedInstallPackage,
-        guard: &mut InstallGuard<'_>,
-        lifecycle: &mut Option<LifecycleGuard>,
-    ) -> Result<PluginInventory> {
-        guard.validate_for(self, desired)?;
-        let VerifiedInstallPackage {
-            package: plugin_package,
-            host_bundle,
-            host_bundle_bytes,
-        } = verified;
-        guard.phase(self, InstallPhase::Staging, lifecycle).await?;
-        {
-            let store = self.clone();
-            let publisher = plugin_package.manifest.publisher.clone();
-            let key = desired.publisher_public_key.clone();
-            let lease_check = guard.lease_check();
-            Self::run_with_lifecycle(lifecycle, "publisher pin task failed", move || {
-                lease_check.check()?;
-                store.pin_publisher(&publisher, &key)
-            })
-            .await?;
-        }
-        if matches!(
-            plugin_package.payload,
-            PluginPayload::CodeIntelligence(_)
-                | PluginPayload::TelemetryBackend(_)
-                | PluginPayload::WorkspaceExtension(_)
-                | PluginPayload::MemoryBackend(_)
-                | PluginPayload::CallProfile(_)
-                | PluginPayload::McpServer(_)
-                | PluginPayload::MachineBrowser(_)
-        ) {
-            return self
-                .install_non_agent_plugin(
-                    &plugin_package,
-                    desired,
-                    host_bundle.as_ref(),
-                    host_bundle_bytes.as_deref(),
-                    guard,
-                    lifecycle,
-                )
-                .await;
-        }
-        self.install_agent_plugin(
-            &plugin_package,
-            desired,
-            host_bundle.as_ref(),
-            host_bundle_bytes.as_deref(),
-            guard,
-            lifecycle,
-        )
-        .await
-    }
-
     /// Re-activate one already verified, retained generation. The Controller
     /// uses this only as uninstall-saga compensation when its durable session
     /// transaction fails after the Machine has removed the active link.
@@ -846,6 +788,7 @@ impl MachinePluginStore {
             plugin_package.manifest.kind,
             cowboy_plugin_sdk::PluginKind::TelemetryBackend
                 | cowboy_plugin_sdk::PluginKind::WorkspaceExtension
+                | cowboy_plugin_sdk::PluginKind::ReviewExtension
                 | cowboy_plugin_sdk::PluginKind::MemoryBackend
                 | cowboy_plugin_sdk::PluginKind::CallProfile
                 | cowboy_plugin_sdk::PluginKind::McpServer
@@ -5631,7 +5574,7 @@ mod tests {
         installation::tests::assert_retained_lifecycle(store, desired).await;
     }
 
-    /// A signed, data-only session extension release built from its
+    /// A signed, data-only extension release built from its
     /// first-party package source.
     pub(super) fn session_extension_release(
         publisher: &crate::machine_auth::MachineIdentity,
@@ -5646,7 +5589,10 @@ mod tests {
             cowboy_plugin_sdk::PluginKind::CallProfile => {
                 PluginPayload::CallProfile(serde_json::from_str(contract).unwrap())
             }
-            kind => panic!("not a session extension: {kind:?}"),
+            cowboy_plugin_sdk::PluginKind::ReviewExtension => {
+                PluginPayload::ReviewExtension(serde_json::from_str(contract).unwrap())
+            }
+            kind => panic!("not a data-only extension: {kind:?}"),
         };
         let package = PluginPackage::new(
             manifest.clone(),
@@ -5695,6 +5641,7 @@ mod tests {
         match &package.payload {
             PluginPayload::MemoryBackend(contract) => contract.supported_platforms.clone(),
             PluginPayload::CallProfile(contract) => contract.supported_platforms.clone(),
+            PluginPayload::ReviewExtension(contract) => contract.supported_platforms.clone(),
             _ => Vec::new(),
         }
     }
@@ -5765,6 +5712,49 @@ mod tests {
             );
         }
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn review_extension_installs_reactivates_and_uses_non_agent_install_receipts() {
+        let root = tempfile::tempdir().unwrap();
+        let publisher =
+            crate::machine_auth::MachineIdentity::load_or_create(&root.path().join("publisher"))
+                .unwrap();
+        let store = MachinePluginStore::new(
+            &root.path().join("machine"),
+            Platform::Linux,
+            "x86_64".into(),
+        )
+        .unwrap();
+        let desired = session_extension_release(
+            &publisher,
+            include_str!("../../../plugins/vasco/plugin.json"),
+            include_str!("../../../plugins/vasco/contract.json"),
+        );
+        assert_eq!(desired.release.release_schema, 8);
+        let installed = store.install(&desired).await.unwrap();
+        assert_eq!(
+            installed.plugin_kind,
+            cowboy_plugin_sdk::PluginKind::ReviewExtension
+        );
+        assert!(installed.auth_generation.is_none());
+        assert!(!store.auth_provider_root("vasco").exists());
+        assert_eq!(
+            store.inventory_non_agent().unwrap(),
+            vec![installed.clone()]
+        );
+        store
+            .uninstall("vasco", &installed.generation_digest)
+            .await
+            .unwrap();
+        assert!(store.inventory().unwrap().is_empty());
+        let restored = store
+            .reactivate("vasco", &installed.generation_digest)
+            .await
+            .unwrap();
+        assert_eq!(restored.generation_digest, installed.generation_digest);
+        assert_eq!(restored.plugin_kind, installed.plugin_kind);
+        assert_installation_cas(&store, &desired).await;
     }
 
     pub(super) use super::telemetry_release;

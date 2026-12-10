@@ -13,6 +13,7 @@ pub(super) fn is_retainable_non_browser_kind(kind: cowboy_plugin_sdk::PluginKind
             | cowboy_plugin_sdk::PluginKind::CodeIntelligence
             | cowboy_plugin_sdk::PluginKind::MemoryBackend
             | cowboy_plugin_sdk::PluginKind::CallProfile
+            | cowboy_plugin_sdk::PluginKind::ReviewExtension
     )
 }
 

@@ -14,8 +14,9 @@ import type { Envelope, SessionMeta } from "../protocol";
 import { docCardOfNotice } from "./docCard";
 import { pinnedDoc, pinnedDetail, PIN_FOLDER, PIN_ID, PIN_SESSION } from "./pinnedDocs.fixture";
 import { scanTranscriptReviewReferences } from "../desktop/docReview/reviewRecognizers";
+import { openResourcePinId } from "./useReviewRecognizers";
 import { approvalRefreshMatches } from "./approval";
-import { pinnedDocKey, preferredPin, reviewSnapshotOf, liveSidebarDocs } from "./model";
+import { pinnedDocKey, preferredPin, reviewSnapshotOf, liveSidebarDocs, matchingResourcePin } from "./model";
 import { buildSessionTree, desktopSessionParents, sessionTreeRowKey } from "../sessionTree";
 import { buildTrashTree } from "../trashModel";
 import { createTilingState, decodeTilingState, openPaneTab } from "../desktop/stage/tilingStore";
@@ -443,4 +444,62 @@ test("delegated reviews project into palette Delegated group and transcript scan
   assert.equal(refs[0]?.value, childDoc.id);
   assert.equal(refs[1]?.kind, "plugin_resource");
   assert.equal(refs[1]?.quotedDigest, digest);
+});
+
+test("external URL recognizers enforce bounded ASCII segment classes", () => {
+  const recognizers = [{
+    id: "github-pr", plugin_id: "github", label: "PR", kind: "uri", scheme: "https",
+    segments: [
+      { type: "var", name: "host", class: "host_label" },
+      { type: "var", name: "owner", class: "repo_segment" },
+      { type: "var", name: "repo", class: "repo_segment" },
+      { type: "literal", value: "pull" },
+      { type: "var", name: "id", class: "uint" },
+    ],
+  }] as const;
+  const scan = (text: string) => scanTranscriptReviewReferences(text, [{ ...recognizers[0], segments: [...recognizers[0].segments] }]);
+  const url = "https://github.com/Owner/repo.name/pull/42";
+  assert.equal(scan(`See (${url}).`)[0]?.value, url);
+  for (const bad of ["https://GitHub.com/o/r/pull/42", "https://a..b/o/r/pull/42", "https://github.com/../r/pull/42", `https://github.com/o/${"a".repeat(101)}/pull/42`]) {
+    assert.equal(scan(bad).length, 0, bad);
+  }
+  assert.equal(scan("é".repeat(32768) + url).length, 0);
+});
+
+test("resource pins match either canonical URI or legacy workspace path and project provenance", () => {
+  const uri = "https://github.com/owner/repo/issues/42";
+  const doc = pinnedDoc({ source_kind: "plugin_resource", resource_uri: uri, resource_plugin_id: "github" });
+  assert.equal(matchingResourcePin({ docs: [doc], active_spec_id: null }, uri), doc);
+  const legacy = pinnedDoc({ workspace_path: uri });
+  assert.equal(matchingResourcePin({ docs: [legacy], active_spec_id: null }, uri), legacy);
+  const snapshot = reviewSnapshotOf(pinnedDetail(doc));
+  assert.equal(snapshot.externalUrl, uri);
+  assert.equal(snapshot.resourceLabel, "github");
+  assert.equal(snapshot.unknownSourceKind, undefined);
+});
+
+test("opening an external review reuses an existing pin or presents it once", async () => {
+  const uri = "https://github.com/owner/repo/pull/42";
+  const doc = pinnedDoc({ source_kind: "plugin_resource", resource_uri: uri });
+  const original = globalThis.fetch;
+  let existing = true;
+  let posts = 0;
+  try {
+    globalThis.fetch = async (url, init) => {
+      assert.equal(String(url), `/api/sessions/${PIN_SESSION}/pinned-docs`);
+      if (init?.method === "POST") {
+        posts++;
+        assert.deepEqual(JSON.parse(String(init.body)), { source: { kind: "resource", uri } });
+        return Response.json(pinnedDetail(doc));
+      }
+      return Response.json({ docs: existing ? [doc] : [], active_spec_id: null });
+    };
+    assert.equal(await openResourcePinId(PIN_SESSION, uri), doc.id);
+    assert.equal(posts, 0);
+    existing = false;
+    assert.deepEqual(await Promise.all([openResourcePinId(PIN_SESSION, uri), openResourcePinId(PIN_SESSION, uri)]), [doc.id, doc.id]);
+    assert.equal(posts, 1);
+  } finally {
+    globalThis.fetch = original;
+  }
 });

@@ -96,13 +96,11 @@ async fn pinned_docs_history_deadline_keeps_last_snapshot_and_never_marks_remove
         .unwrap()
         .unwrap();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    set_machine_inventory(test.state(), "hawk", "remote", 7).await;
     let token = test
         .state()
         .machine_control
         .install("hawk".into(), "remote".into(), false, 70, tx);
-    // The pure observation uses only Machine requests, not DB waits; pause
-    // the clock after fixture setup so the history lookup timeout is exact.
-    tokio::time::pause();
     let observe = workspace::observe(test.state(), &doc, SESSION);
     tokio::pin!(observe);
     let result = loop {
@@ -122,7 +120,9 @@ async fn pinned_docs_history_deadline_keeps_last_snapshot_and_never_marks_remove
                     "read" => {
                         assert_eq!(payload["operation"]["type"],"repository");
                         // No history response before the Controller's 10s deadline.
+                        tokio::time::pause();
                         tokio::time::advance(std::time::Duration::from_secs(11)).await;
+                        tokio::time::resume();
                         continue;
                     }
                     _ => panic!("unexpected request {payload}"),
@@ -131,8 +131,45 @@ async fn pinned_docs_history_deadline_keeps_last_snapshot_and_never_marks_remove
             }
         }
     };
-    tokio::time::resume();
     assert!(
         matches!(result, source::Observation::Unavailable(message) if message.contains("timed out"))
     );
+}
+
+#[tokio::test]
+async fn pinned_docs_upgraded_machine_without_spec_driver_never_scans_workspace() {
+    let test = Test::new().await;
+    set_machine_inventory(test.state(), "hawk", "strict-remote", 8).await;
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let token =
+        test.state()
+            .machine_control
+            .install("hawk".into(), "strict-remote".into(), false, 70, tx);
+    let (status, list) = {
+        let path = format!("/api/sessions/{SESSION}/specs");
+        let read = test.owner(Method::GET, &path, None);
+        tokio::pin!(read);
+        loop {
+            tokio::select! {
+                result = &mut read => break result,
+                command = rx.recv() => {
+                    let MachineCommand::AdapterRequest { adapter,payload,request_id,.. } = command.unwrap() else { panic!("unexpected Machine request"); };
+                    assert_eq!(adapter, session_code::ADAPTER);
+                    let result = match payload["action"].as_str().unwrap() {
+                        "observe" => Ok(json!({"incarnation":"1".repeat(32)})),
+                        "verify" => Ok(json!({"current":true})),
+                        _ => panic!("Inactive review driver attempted a workspace read"),
+                    };
+                    reply(test.state(), &token, request_id, result);
+                }
+            }
+        }
+    };
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list["available"], false);
+    assert_eq!(list["active_changes"], json!([]));
+    let meta = test.state().hub.session_info(SESSION).unwrap().meta;
+    let list = agent_list(test.state(), &meta).await.unwrap();
+    assert_eq!(list["specs"]["active_change_count"], 0);
+    assert!(rx.try_recv().is_err());
 }

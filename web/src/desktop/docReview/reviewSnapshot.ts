@@ -19,6 +19,7 @@ export type DocReviewKind =
   | "session_plan"
   | "message_ref"
   | "cowboy_draft"
+  | "plugin_resource"
   | (string & {});
 
 export interface ReviewSnapshot {
@@ -49,6 +50,8 @@ export interface ReviewSnapshot {
   delegationTaskId?: string | null;
   quotedDigest?: string;
   unknownSourceKind?: boolean;
+  externalUrl?: string;
+  resourceLabel?: string;
 }
 
 /** Legacy readers express these two states with separate fields. A poll's
@@ -72,7 +75,7 @@ export function reviewDocumentKey(
 }
 
 function effectiveApprovalAction(snapshot: ReviewSnapshot): ReviewApprovalAction | undefined {
-  return snapshot.approvalAction ?? snapshot.spec?.approval_action ?? undefined;
+  return snapshot.approvalAction ?? (snapshot.kind === "plugin_resource" ? undefined : snapshot.spec?.approval_action ?? undefined);
 }
 
 function effectiveCanonicalDigest(snapshot: ReviewSnapshot): string | undefined {
@@ -103,6 +106,8 @@ export function sameReviewSnapshot(a: ReviewSnapshot, b: ReviewSnapshot): boolea
     a.title === b.title &&
     a.revisionLabel === b.revisionLabel &&
     a.snapshotSha === b.snapshotSha &&
+    a.externalUrl === b.externalUrl &&
+    a.resourceLabel === b.resourceLabel &&
     a.unknownSourceKind === b.unknownSourceKind
   );
 }
@@ -145,7 +150,7 @@ export function approvalDisabledReason(args: {
   if (!quotedDigestMatchesCanonical(snapshot.quotedDigest, canonical))
     return "Quoted digest does not match Controller-verified digest";
   const action = effectiveApprovalAction(snapshot);
-  if (snapshot.spec || snapshot.kind === "vasco_spec") {
+  if (snapshot.spec || snapshot.kind === "vasco_spec" || snapshot.kind === "plugin_resource") {
     if (
       !action?.directive ||
       !canonical ||
@@ -181,7 +186,7 @@ export function approvalPrompt(path: string, snapshot: ReviewSnapshot, mode: Rea
       ? `${action.directive}\n${action.zh_suffix}`
       : action.directive;
   }
-  if (snapshot.kind === "vasco_spec" || snapshot.spec) return "";
+  if (snapshot.kind === "vasco_spec" || snapshot.kind === "plugin_resource" || snapshot.spec) return "";
   if (isPinnedMessage(snapshot)) {
     if (!snapshot.docId || !snapshot.messageId || !snapshot.title) return "";
     return `Approved pinned plan "${snapshot.title}" (${snapshot.revisionLabel ?? snapshot.revision}, ref: ${snapshot.docId} / ${snapshot.messageId}). Proceed with implementation.`;

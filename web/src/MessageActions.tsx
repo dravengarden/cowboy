@@ -652,7 +652,7 @@ export function MessageWithActions({
     >
       {children}
       {desktop && !isUser && copyable && (
-        <TranscriptReviewChips host={host} text={copyable.markdown} />
+        <TranscriptReviewChips host={host} sessionId={sessionId} text={copyable.markdown} />
       )}
       {desktop && (
         <DesktopMessageDock

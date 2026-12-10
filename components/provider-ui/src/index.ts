@@ -3,6 +3,8 @@ import {
   type PluginKind,
   machinePluginKinds,
   pluginKinds,
+  pluginPayloadInterval,
+  reviewReleaseSchemaMatches,
 } from "./pluginKinds.ts";
 import { levitationBelowFloor, validDisplay } from "./displayContract.ts";
 import {
@@ -2665,6 +2667,7 @@ export function validatePluginCompatibilityRequirements(
     (input.host_bundle_schema === undefined) !== (input.host_schema === undefined) ||
     (input.release_schema === 1 && input.host_bundle_schema !== undefined) ||
     (input.release_schema === 2 && input.host_bundle_schema === undefined) ||
+    !reviewReleaseSchemaMatches(input, compareProviderVersions) ||
     (input.release_schema === 3 &&
       (input.plugin_kind !== "workspace_extension" || input.host_bundle_schema !== undefined)) ||
     (input.release_schema === 4 && input.plugin_kind !== "agent_provider") ||
@@ -2734,64 +2737,6 @@ function pluginCompatibilityProblem(
     },
     target,
   );
-}
-
-function pluginPayloadInterval(
-  requirements: PluginCompatibilityRequirements,
-  inventory: PluginContractInventory,
-) {
-  return requirements.plugin_kind === "agent_provider"
-    ? ([
-        inventory.min_agent_provider_schema,
-        inventory.max_agent_provider_schema,
-        "Agent Provider payload schema",
-      ] as const)
-    : requirements.plugin_kind === "authentication_provider"
-      ? ([
-          inventory.min_authentication_provider_schema,
-          inventory.max_authentication_provider_schema,
-          "Authentication Provider payload schema",
-        ] as const)
-      : requirements.plugin_kind === "workspace_extension"
-        ? ([
-            1,
-            compareProviderVersions(inventory.plugin_sdk_version, "1.9.0") >= 0 ? 1 : 0,
-            "workspace extension payload schema (Plugin SDK 1.9)",
-          ] as const)
-        : requirements.plugin_kind === "telemetry_backend"
-          ? ([
-              1,
-              compareProviderVersions(inventory.plugin_sdk_version, "1.8.0") >= 0
-                ? 2
-                : compareProviderVersions(inventory.plugin_sdk_version, "1.7.0") >= 0
-                  ? 1
-                  : 0,
-              "telemetry payload schema (Plugin SDK 1.7/1.8)",
-            ] as const)
-          : requirements.plugin_kind === "mcp_server"
-            ? ([
-                1,
-                compareProviderVersions(inventory.plugin_sdk_version, "1.13.0") >= 0 ? 1 : 0,
-                "MCP server payload schema (Plugin SDK 1.13)",
-              ] as const)
-            : requirements.plugin_kind === "memory_backend" ||
-                requirements.plugin_kind === "call_profile"
-              ? ([
-                  1,
-                  compareProviderVersions(inventory.plugin_sdk_version, "1.12.0") >= 0 ? 1 : 0,
-                  "session extension payload schema (Plugin SDK 1.12)",
-                ] as const)
-              : requirements.plugin_kind === "machine_browser"
-                ? ([
-                    1,
-                    compareProviderVersions(inventory.plugin_sdk_version, "1.14.0") >= 0 ? 1 : 0,
-                    "machine browser payload schema (Plugin SDK 1.14)",
-                  ] as const)
-                : ([
-                    inventory.min_code_intelligence_schema,
-                    inventory.max_code_intelligence_schema,
-                    "code-intelligence payload schema",
-                  ] as const);
 }
 
 export function genericPluginCompatibilityProblem(
@@ -2889,7 +2834,7 @@ export function genericPluginCompatibilityProblem(
       };
     }
   }
-  const payloadInterval = pluginPayloadInterval(requirements, inventory);
+  const payloadInterval = pluginPayloadInterval(requirements, inventory, compareProviderVersions);
   const payload = unsupported(
     requirements.payload_schema,
     payloadInterval[0],
