@@ -2,12 +2,14 @@
 // own controls, with list-scoped digits rather than a second global router.
 import { type KeyboardEvent as ReactKeyboardEvent, useCallback } from "react";
 import { isMac } from "../../platform";
+import { isBrowserChord } from "./desktopKeyOwnership";
 import { desktopImeOwnsKey, shortcutKey } from "./imeShortcut";
 import {
   enterModalNormal,
   fieldCursorHost,
   focusModalStop,
   isModalTextField,
+  type ModalBox,
   modalRows,
   modalStops,
 } from "./modalNavigation";
@@ -53,7 +55,7 @@ function escapeKey(event: KeyboardEvent, key: string): boolean {
     !event.metaKey &&
     !event.altKey &&
     !event.shiftKey &&
-    (event.ctrlKey ? key === "[" : key === "Escape")
+    (event.ctrlKey ? key === "[" && !isBrowserChord(event) : key === "Escape")
   );
 }
 
@@ -134,19 +136,40 @@ function rect(stop: HTMLElement) {
     : cursor;
 }
 
+/** The request card keeps its answer footer outside the bounded form body.
+ * Offscreen controls can paint behind/below that footer; using their screen
+ * rectangles alone would move J from a note into Decline before the next
+ * question. Reconstruct the body's unscrolled geometry and place subsequent
+ * controls after its full content. The actual focus still scrolls into view. */
+function widgetStopRects(root: HTMLElement, stops: HTMLElement[]): Map<HTMLElement, ModalBox> {
+  const body = root.querySelector<HTMLElement>("[data-widget-scroll-body]");
+  const overflow = body ? Math.max(0, body.scrollHeight - body.clientHeight) : 0;
+  let passedBody = false;
+  return new Map(stops.map((stop) => {
+    const box = rect(stop);
+    const inBody = body?.contains(stop) ?? false;
+    if (inBody) passedBody = true;
+    const offset = inBody ? body!.scrollTop : passedBody ? overflow : 0;
+    return [stop, { top: box.top + offset, bottom: box.bottom + offset, left: box.left, right: box.right }];
+  }));
+}
+
 function moveRow(
+  root: HTMLElement,
   stops: HTMLElement[],
   current: HTMLElement | undefined,
   key: string,
 ): HTMLElement | undefined {
-  const rows = modalRows(stops, rect);
+  const boxes = widgetStopRects(root, stops);
+  const box = (stop: HTMLElement) => boxes.get(stop)!;
+  const rows = modalRows(stops, box);
   const rowIndex = current ? rows.findIndex((row) => row.includes(current)) : -1;
   if (key === "j" || key === "k") {
     const next =
       rowIndex < 0 ? (key === "j" ? 0 : rows.length - 1) : rowIndex + (key === "j" ? 1 : -1);
     const row = rows[Math.max(0, Math.min(rows.length - 1, next))];
     if (!row) return undefined;
-    const centre = (stop: HTMLElement) => (rect(stop).left + rect(stop).right) / 2;
+    const centre = (stop: HTMLElement) => (box(stop).left + box(stop).right) / 2;
     const x = current ? centre(current) : 0;
     return row.reduce((best, candidate) =>
       Math.abs(centre(candidate) - x) < Math.abs(centre(best) - x) ? candidate : best,
@@ -231,7 +254,7 @@ export function handleWidgetFormKey(
     } else goPending.set(root, { at: Date.now(), target });
     return consume(event);
   }
-  const next = moveRow(stops, current, key);
+  const next = moveRow(root, stops, current, key);
   if (next) {
     focusWidgetStop(next);
     return consume(event);

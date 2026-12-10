@@ -1541,7 +1541,8 @@ v4-scale-audit OUT="":
     bun tools/cdp-v4-scale-audit.ts http://127.0.0.1:9222 "http://127.0.0.1:$(cat "$dir/port")" "$out"
 
 # Keyboard-ownership conformance of the Desktop Cockpit v4 drafts (L70–L82) in
-# isolated Chrome: real keys through scripted states at 65% and 100%. Targets the
+# isolated Chrome: real keys through scripted states at the default 100% and
+# largest supported 125% display scale (0.65 and 0.8125 physical). Targets the
 # dev Storybook unless `--url <origin>` (e.g. a static snapshot) is given; see
 # `--help`. Reports and failing-state screenshots land in
 # $TMPDIR/v4-key-audit/<timestamp>; exits 1 on any I1–I5 failure.

@@ -282,6 +282,13 @@ async function checkContextForm(
     radios[1]!.checked && state.answers.length === count,
     "Context digit picks the scoped option, not a wire answer",
   );
+  // A short viewport pins the answer bar before the later options' screen
+  // rectangles. The form cursor must follow the entire scroll body first.
+  const body = card.querySelector<HTMLElement>("[data-widget-scroll-body]")!;
+  const previousMaxHeight = body.style.maxHeight;
+  body.style.maxHeight = "112px";
+  await settle();
+  check(body.scrollHeight > body.clientHeight, "Context form exercises a clipped scroll body");
   const note = card.querySelector<HTMLTextAreaElement>('[aria-label="Other"]')!;
   note.focus();
   await key("Escape", "Escape");
@@ -296,8 +303,11 @@ async function checkContextForm(
   await key("j", "KeyJ");
   check(
     optionsOf(card, "group").includes(document.activeElement as HTMLInputElement),
-    "J leaves the Context note for the next question",
+    `J leaves the Context note for the next question; focus=${document.activeElement?.outerHTML.slice(0, 400)}`,
   );
+  await key("k", "KeyK");
+  check(document.activeElement?.contains(note), "K returns from the later question to the note");
+  body.style.maxHeight = previousMaxHeight;
   read("[data-fixture-open-context]")!.click();
   await settle();
   read("[data-fixture-reader]")!.focus();
@@ -309,7 +319,11 @@ async function checkContextForm(
     "AF opens a foreign Peek and focuses its form",
   );
   await key("Process", "BracketLeft", { ctrlKey: true });
-  check(!read("[data-desktop-attention-peek]"), "physical Ctrl-[ unwinds Peek from Normal");
+  if (!isMac) {
+    check(read("[data-desktop-attention-peek]"), "Linux browser Ctrl-[ stays reserved from Normal");
+    await key("Escape", "Escape");
+  }
+  check(!read("[data-desktop-attention-peek]"), "Normal Esc (macOS also Ctrl-[) unwinds Peek");
   return "Context form keeps letter answers and scoped option digits; Peek AF enters, Esc collapses";
 }
 

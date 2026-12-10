@@ -10,6 +10,9 @@ class Control {
   attrs = new Map<string, string>();
   focused = 0;
   clicked = 0;
+  scrollTop = 0;
+  scrollHeight = 20;
+  clientHeight = 20;
   value = "draft";
   selectionStart: number | null = 0;
   selectionEnd = 0;
@@ -146,12 +149,47 @@ function fixture() {
   };
   const first = option("one", 0);
   const second = option("two", 32);
-  const host = new Control([".MuiInputBase-root", "[data-desktop-vim='off']"], root, 64);
+  const host = new Control([".MuiInputBase-root", "[data-desktop-vim='off']", "[data-ui-widget-field]"], root, 64);
   const field = new Textarea(["textarea"], host, 64);
   const submit = new Control(["button"], root, 96);
   const decline = new Control(["button"], root, 96, 80);
   return { root, list, first, second, host, field, submit, decline };
 }
+
+test("row motions traverse a clipped form body before its pinned answer bar", () => {
+  const root = new Control(["[data-desktop-keys='own']"]);
+  const body = new Control(["[data-widget-scroll-body]"], root, 0);
+  body.scrollTop = 40;
+  body.clientHeight = 120;
+  body.scrollHeight = 220;
+  const host = new Control([".MuiInputBase-root", "[data-desktop-vim='off']", "[data-ui-widget-field]"], body, 96);
+  const field = new Textarea(["textarea"], host, 96);
+  const next = new Input(
+    ["input:not([type='hidden'])", "input[data-widget-option-input]"],
+    body,
+    136,
+  );
+  const last = new Input(
+    ["input:not([type='hidden'])", "input[data-widget-option-input]"],
+    body,
+    168,
+  );
+  const decline = new Control(["button"], root, 126);
+  // On screen the footer intersects the next option, but its logical row
+  // follows the entire form. Native focus will reveal each option in turn.
+  assertEquals(handleWidgetFormKey(stroke(host, "KeyJ").event, asElement(root), {}), true);
+  assertEquals(next.focused, 1);
+  assertEquals(decline.focused, 0);
+  assertEquals(handleWidgetFormKey(stroke(next, "KeyJ").event, asElement(root), {}), true);
+  assertEquals(last.focused, 1);
+  assertEquals(handleWidgetFormKey(stroke(last, "KeyJ").event, asElement(root), {}), true);
+  assertEquals(decline.focused, 1);
+  assertEquals(handleWidgetFormKey(stroke(decline, "KeyK").event, asElement(root), {}), true);
+  assertEquals(last.focused, 2);
+  assertEquals(handleWidgetFormKey(stroke(next, "KeyK").event, asElement(root), {}), true);
+  assertEquals(host.focused, 1);
+  assertEquals(field.focused, 0);
+});
 
 test("digits act only inside their list, use physical codes and focus the picked input", () => {
   const { list, first, second, submit } = fixture();
@@ -221,6 +259,7 @@ test("field Escape goes to Normal before leaving; Mod+Enter is opt-in and IME ow
   assertEquals(field.focused, 1);
   assertEquals(field.selectionStart, 5);
   assertEquals(act(field, "BracketLeft", { ctrlKey: true }), true);
+  if (!isMac) assertEquals(act(host, "BracketLeft", { ctrlKey: true }), false);
   assertEquals(act(host, "Escape"), true);
   assertEquals(left, 1);
   const modifiers = isMac ? { metaKey: true } : { ctrlKey: true };

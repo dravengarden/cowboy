@@ -351,7 +351,7 @@ adds its digits and `Mod+Enter` (§6.3).
 
 | Key | Action |
 |---|---|
-| `J` / `K` | Next / previous row: rows are read from geometry over the root's controls (options, fields, preview toggles, header and footer chips) |
+| `J` / `K` | Next / previous row: rows are read from logical geometry over the root's controls (options, fields, preview toggles, header and footer chips). Traverse the entire scroll body before the pinned answer footer, including controls currently below its viewport. |
 | `H` / `L` | Left / right within a row (the action bar, header chips) |
 | `gg` / `G` | First / last control |
 | `Tab` / `Shift+Tab` | Next / previous control of the root, wrapping inside it (widgets.md §7.5) |
@@ -359,7 +359,7 @@ adds its digits and `Mod+Enter` (§6.3).
 | `Space` | Native: select or toggle the focused option, press the focused chip |
 | `Enter` | On an option: select or toggle; on a field's Normal cursor: edit; on a chip: press |
 | `I` / `A` | Edit the field under the cursor (`A` at its end) |
-| `Esc` / `Ctrl-[` | In a field: back to Normal with the cursor on the field. In Normal: leave (§6.2) |
+| `Esc` / `Ctrl-[` | In a field: back to Normal with the cursor on the field. In Normal: leave with Esc (Ctrl-[ is a local alias on macOS only; Windows/Linux retain browser ownership, per FOCUS.md). |
 | `Mod+Enter` | A question card: Submit when the form is complete. A widget choice: Send its selection. It never approves a tool permission or a call. |
 | `Ctrl+H/J/K/L` | Window motion (unchanged) |
 | `␣` / `Cmd/Alt+K` | Leader (Space only where no native toggle owns it) |

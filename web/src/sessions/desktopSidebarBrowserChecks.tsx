@@ -18,6 +18,13 @@ function check(value: unknown, message: string): asserts value {
   if (!value) throw new Error(message);
 }
 
+async function waitForPaint(condition: () => boolean, message: string): Promise<void> {
+  const deadline = performance.now() + 3000;
+  while (!condition() && performance.now() < deadline)
+    await new Promise<void>((resolve) => setTimeout(resolve, 25));
+  check(condition(), message);
+}
+
 function tokenColor(name: string, property: "backgroundColor" | "color" = "color"): string {
   const el = document.createElement("span");
   el.style[property] = `var(--cb-${name})`;
@@ -198,6 +205,14 @@ async function openSessionMenu(row: HTMLElement, keyboard = false) {
   check(menu?.getAttribute("role") === "menu", "session actions must be an anchored menu");
   const paper = menu.closest<HTMLElement>(".MuiPopover-paper");
   check(paper && !paper.closest("[role='dialog']"), "session actions still open a dialog");
+  // Grow starts on a painted frame. A fixed timer on a loaded build host can
+  // expire before the CSS transform finishes; keep the exact final geometry
+  // assertions, but measure only after the menu has finished its entrance.
+  await waitForPaint(() => {
+    const style = getComputedStyle(paper);
+    return style.opacity === "1" &&
+      (style.transform === "none" || new DOMMatrix(style.transform).isIdentity);
+  }, "session actions menu did not finish its entrance");
   const menuBounds = paper.getBoundingClientRect();
   // Popover keeps its 16px viewport margin if a low row would make the
   // menu spill below the window (headless Chromium has a shorter viewport).
@@ -482,9 +497,9 @@ export async function checkDesktopSidebarRows(): Promise<string> {
     const rowHeight = parent.getBoundingClientRect().height;
     parent.focus();
     await tick();
-    check(
-      getComputedStyle(parent).backgroundColor ===
-        tokenColor("element-selected", "backgroundColor"),
+    const selectedFill = tokenColor("element-selected", "backgroundColor");
+    await waitForPaint(
+      () => getComputedStyle(parent).backgroundColor === selectedFill,
       "cursor fill does not match semantic selected",
     );
     for (const item of [parent, row("draft:sidebar-draft")]) {
@@ -539,9 +554,9 @@ export async function checkDesktopSidebarRows(): Promise<string> {
     const current = row("sidebar-quiet");
     current.focus();
     await tick();
-    check(
-      getComputedStyle(current).backgroundColor ===
-        tokenColor("element-selectedHover", "backgroundColor"),
+    const currentFill = tokenColor("element-selectedHover", "backgroundColor");
+    await waitForPaint(
+      () => getComputedStyle(current).backgroundColor === currentFill,
       "current + cursor fill must be deeper",
     );
     folder.focus();

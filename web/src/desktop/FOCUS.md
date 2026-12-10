@@ -1616,7 +1616,13 @@ and installed PWAs. Every registered command must pass both checked-in audits:
   established semantic or is a standard Vim reader motion in an exclusively
   owned context. The current browser exceptions are `Ctrl/Cmd+S` Save pending/document edits and
   Conversation `Ctrl+D/U/F/B`, window motion and the scoped
-  Input-with-Options Control motions. `Mod+Z` is native Undo in text
+  Input-with-Options Control motions. Physical `Ctrl-[` is also the scoped
+  Insert → Normal transition of a modal field, a widget field, or the
+  Command Palette's actual search input, never a workspace history key.
+  On Windows/Linux it remains browser-owned from Normal; use plain `Esc`
+  to close a widget or Peek. macOS `Cmd+[`/ `Cmd+]` stay reserved, and
+  physical `Ctrl-[` can alias local widget Escape there.
+  `Mod+Z` is native Undo in text
   editors; only an enabled Undo notification outside those editors claims
   it (`undo.notice`, also admitted by the macOS audit). macOS additionally
   treats `Cmd+.` Stop as a matching native-style semantic action. Additions require an explicit

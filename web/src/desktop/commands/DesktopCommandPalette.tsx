@@ -34,7 +34,7 @@ function handlePaletteKeyDown(
   const modified = event.ctrlKey || event.metaKey || event.altKey;
   const bare = !modified && !event.shiftKey;
   const ctrlNav = event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
-  if (controls.mode === "insert" && ctrlNav && key === "[") {
+  if (controls.mode === "insert" && ctrlNav && key === "[" && !isBrowserChord(native)) {
     consume();
     if (!event.repeat) controls.normal();
     return;
