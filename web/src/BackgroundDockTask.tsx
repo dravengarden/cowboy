@@ -3,7 +3,7 @@ import { Box } from "@mui/material";
 import { useMemo, useLayoutEffect, useRef, type MouseEvent } from "react";
 import { BackgroundDockRow } from "./BackgroundDockRow";
 import { BackgroundToolDetails, useBackgroundToolOutput } from "./BackgroundToolDetails";
-import type { TaskSummary } from "./backgroundTaskSummaries";
+import { type TaskSummary, canAcknowledge, acknowledgeTask } from "./backgroundTaskSummaries";
 import {
   type BackgroundWorkItem,
   outputTail,
@@ -155,16 +155,21 @@ function DockToolTask({
 }
 
 function ActionRow({ sessionId, task, ...props }: ActionRowProps) {
+  const ack = canAcknowledge(task) ? () => acknowledgeTask(sessionId, task) : undefined;
   return props.desktop && task.canStop ? (
-    <StoppableRow sessionId={sessionId} task={task} {...props} />
+    <StoppableRow sessionId={sessionId} task={task} {...props} onAcknowledge={ack} />
   ) : (
-    <BackgroundDockRow {...props} />
+    <BackgroundDockRow {...props} onAcknowledge={ack} />
   );
 }
 
 /** The dock uses the same current-grant confirmation as the transcript and
  * inspector. It never manufactures a Stop grant or optimistically ends work. */
-function StoppableRow({ sessionId, task, ...props }: ActionRowProps) {
+function StoppableRow({
+  sessionId,
+  task,
+  ...props
+}: ActionRowProps & { onAcknowledge?: (() => void) | undefined }) {
   const stop = useBoundStopConfirm(sessionId, task);
   return (
     <>

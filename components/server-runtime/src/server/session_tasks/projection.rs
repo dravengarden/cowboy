@@ -21,6 +21,7 @@ pub(super) struct TaskRow {
     pub source: &'static str,
     pub status: Status,
     pub needs_user_action: bool,
+    pub result_delivery: &'static str,
     pub outcome_detail: Option<String>,
     pub reporting_freshness: &'static str,
     pub title: String,
@@ -63,6 +64,7 @@ impl TaskRow {
             source,
             status,
             needs_user_action: status == Status::WaitingInput,
+            result_delivery: "unknown",
             outcome_detail: None,
             reporting_freshness: "live",
             title,
@@ -276,6 +278,33 @@ impl TaskRow {
     }
 }
 
+fn owner_unavailable(state: &AppState, meta: &SessionMeta) -> bool {
+    meta.closing
+        || matches!(
+            state.hub.status(&meta.id),
+            Some(
+                crate::core::Status::Exited
+                    | crate::core::Status::Crashed
+                    | crate::core::Status::Interrupted
+            )
+        )
+}
+
+fn result_delivery(
+    state: Option<crate::store::NoticeDeliveryState>,
+    unavailable: bool,
+    reason: Option<&str>,
+) -> &'static str {
+    use crate::store::NoticeDeliveryState::*;
+    match state {
+        Some(Accepted | Consumed) => "delivered",
+        _ if unavailable || matches!(reason, Some("parent_unavailable" | "turn_not_completed")) => {
+            "undeliverable"
+        }
+        _ => "unknown",
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Projection {
     pub tasks: Vec<TaskRow>,
@@ -304,7 +333,25 @@ pub(super) async fn load(state: &AppState, meta: &SessionMeta) -> anyhow::Result
             &command.target_machine_id,
             crate::machine_protocol::BACKGROUND_COMMANDS_PROTOCOL_VERSION,
         );
-        tasks.push(TaskRow::command(command, live));
+        let delivery = if command.state == BackgroundCommandState::Failed {
+            let completion_id = crate::store::background_commands::completion_id_for_bg_command(
+                &command.command_id,
+            );
+            store
+                .background_command_notice(&meta.id, &completion_id)
+                .await?
+        } else {
+            None
+        };
+        let mut row = TaskRow::command(command, live);
+        row.result_delivery = result_delivery(
+            delivery.as_ref().map(|notice| notice.state),
+            owner_unavailable(state, meta),
+            delivery
+                .as_ref()
+                .and_then(|notice| notice.reason.as_deref()),
+        );
+        tasks.push(row);
     }
     for rec in subagents
         .into_iter()
@@ -325,10 +372,25 @@ pub(super) async fn load(state: &AppState, meta: &SessionMeta) -> anyhow::Result
                     live.worker_epoch == turn.delivery_worker_epoch
                         && live.turn_id == turn.delivery_turn_id
                 });
-            tasks.push(TaskRow::subagent(&rec, turn, cancellable));
+            let mut row = TaskRow::subagent(&rec, turn, cancellable);
+            row.result_delivery = result_delivery(None, owner_unavailable(state, meta), None);
+            tasks.push(row);
         }
     }
-    tasks.extend(calls.into_iter().map(TaskRow::call));
+    let ids: Vec<_> = calls.iter().map(|call| call.call_id.clone()).collect();
+    let deliveries = store
+        .call_notice_deliveries_for_parent(&meta.id, &ids)
+        .await?;
+    for call in calls {
+        let delivery = deliveries.get(&call.call_id);
+        let mut row = TaskRow::call(call);
+        row.result_delivery = result_delivery(
+            delivery.map(|notice| notice.state),
+            owner_unavailable(state, meta),
+            delivery.and_then(|notice| notice.reason.as_deref()),
+        );
+        tasks.push(row);
+    }
     let runtime = state
         .runtime_router
         .runtime(&meta.machine_id)
@@ -370,6 +432,7 @@ pub(super) async fn load(state: &AppState, meta: &SessionMeta) -> anyhow::Result
             && worker.is_some_and(|worker| worker.worker_epoch == observation.worker_incarnation);
         for task in &observation.report.tasks {
             let mut row = TaskRow::observed(&observation, task.clone(), live);
+            row.result_delivery = result_delivery(None, owner_unavailable(state, meta), None);
             if row.terminal_target.as_ref().is_some_and(|target| {
                 runtime.as_ref().is_some_and(|runtime| {
                     runtime.can_cancel_acp_terminal(&meta.id, &target.worker_epoch)
@@ -395,6 +458,20 @@ pub(super) async fn load(state: &AppState, meta: &SessionMeta) -> anyhow::Result
 mod tests {
     use super::*;
     use worker_task::{EntityType, Report, Source, Task};
+
+    #[test]
+    fn delivery_projection_requires_affirmative_evidence() {
+        use crate::store::NoticeDeliveryState::*;
+        assert_eq!(result_delivery(Some(Consumed), true, None), "delivered");
+        assert_eq!(result_delivery(Some(Accepted), false, None), "delivered");
+        assert_eq!(result_delivery(Some(Enqueued), false, None), "unknown");
+        assert_eq!(result_delivery(Some(Unknown), false, None), "unknown");
+        assert_eq!(
+            result_delivery(Some(Unknown), false, Some("parent_unavailable")),
+            "undeliverable"
+        );
+        assert_eq!(result_delivery(None, true, None), "undeliverable");
+    }
 
     #[test]
     fn observed_session_tasks_project_structured_metadata() {

@@ -21,6 +21,7 @@ export interface TaskRow extends TaskTarget {
   source: string;
   status: TaskStatus;
   needs_user_action: boolean;
+  result_delivery?: "delivered" | "undeliverable" | "unknown";
   outcome_detail: string | null;
   reporting_freshness: "live" | "stale" | "unreported";
   title: string;

@@ -45,8 +45,8 @@ export function isTerminalAgentSection(section: AgentSection): boolean {
 }
 
 function taskSection(task: TaskSummary): AgentSection {
-  if (task.group === "failed" || task.attention === "failed_unseen") return "failed";
-  if (task.attention === "needs_you" || task.group === "needs_you") return "needs";
+  if (task.attention === "needs_you" || task.group === "needs_you" || task.attention === "failed_unseen") return "needs";
+  if (task.group === "failed") return "failed";
   return ["done", "stopped", "ended"].includes(task.group) ? "done" : "running";
 }
 

@@ -11,6 +11,7 @@ import {
   workModelParts,
   workPreview,
   workUsageLabel,
+  isTerminalWork,
 } from "./backgroundWorkModel";
 import { HintTooltip } from "./HintTooltip";
 import { commandDockLabel, fullCommandLabel } from "./backgroundCommandSummary";
@@ -41,6 +42,7 @@ interface DockRowProps {
   lastLine?: string | undefined;
   expanded?: boolean | undefined;
   onOpen: (event: MouseEvent<HTMLElement>) => void;
+  onAcknowledge?: (() => void) | undefined;
   stopAction?: ((focused: boolean, focusRow: () => void) => ReactNode) | undefined;
 }
 
@@ -57,6 +59,24 @@ function WorkKindGlyph({ item }: { item: BackgroundWorkItem }) {
 }
 
 function WorkStatusGlyph({ item }: { item: BackgroundWorkItem }) {
+  const tokens = useUiTokens();
+  if (item.status === "failed" || (item.status === "interrupted" && isTerminalWork(item)))
+    return (
+      <Box
+        component="span"
+        data-ui-status-glyph
+        aria-label={item.status === "failed" ? "failed" : "stopped"}
+        sx={{
+          color: item.status === "failed" ? tokens.tones.error.solid : "text.secondary",
+          opacity: 0.8,
+          fontSize: UI_ICON.sm,
+          lineHeight: 1,
+        }}
+      >
+        {item.status === "failed" ? "✕" : "Ⅱ"}
+      </Box>
+    );
+
   const status =
     item.status === "needs_you"
       ? "interrupted"
@@ -168,8 +188,7 @@ function DesktopDockFacts({
           gap: uiSize(3),
         }}
       >
-        <WorkKindGlyph item={item} />
-        <ProviderMark item={item} desktop />
+        {item.provider ? <ProviderMark item={item} desktop /> : <WorkKindGlyph item={item} />}
       </Box>
       <Box data-work-title sx={{ ...cellSx, gridColumn: "title" }}>
         <Text role={item.toolOnly ? "mono" : "body"} truncate weight={UI_WEIGHT.medium}>
@@ -185,11 +204,6 @@ function DesktopDockFacts({
       <Box data-work-machine sx={{ ...cellSx, gridColumn: "machine" }}>
         <Text role="micro" truncate tone="muted">
           {item.route}
-        </Text>
-      </Box>
-      <Box data-work-usage sx={{ ...cellSx, gridColumn: "usage" }}>
-        <Text role="micro" tabular truncate tone="muted">
-          {workUsageLabel(item)}
         </Text>
       </Box>
       <Box data-work-time sx={{ ...cellSx, gridColumn: "time", textAlign: "right" }}>
@@ -283,6 +297,7 @@ export function BackgroundDockRow({
   expanded,
   onOpen,
   stopAction,
+  onAcknowledge,
 }: DockRowProps) {
   const tokens = useUiTokens();
   const [focused, setFocused] = useState(false);
@@ -298,35 +313,9 @@ export function BackgroundDockRow({
   const timer = workDockTime(item, now);
   const facts = { item, title, activity, timer, lastLine };
   const label = dockRowLabel(item, fullTitle, timer, activity);
-  if (!desktop)
+  if (!desktop || isTerminalWork(item))
     return (
-      <ButtonBase
-        data-background-work-row={item.key}
-        data-work-tier={workTier(item)}
-        data-work-status={item.status}
-        data-work-diagnostic={item.diagnostic}
-        aria-label={label}
-        aria-expanded={expanded}
-        onClick={onOpen}
-        sx={{
-          display: "flex",
-          flexDirection: "column",
-          alignItems: "stretch",
-          justifyContent: "center",
-          width: "100%",
-          minWidth: 0,
-          minHeight: 44,
-          gap: uiSize(2),
-          px: uiSize(6),
-          py: uiSize(4),
-          border: UI_BORDER.subtle,
-          borderRadius: `${UI_RADIUS.control}px`,
-          bgcolor: tokens.surface.panel,
-          textAlign: "left",
-        }}
-      >
-        <MobileDockFacts {...facts} />
-      </ButtonBase>
+      <CompactDockCard {...{ item, desktop, facts, label, expanded, onOpen, onAcknowledge }} />
     );
   return (
     <Box
@@ -337,6 +326,7 @@ export function BackgroundDockRow({
         if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocused(false);
       }}
       sx={{
+        opacity: item.seen ? 0.65 : 1,
         "& [data-background-dock-actions]": { display: "none" },
         "&:focus-within [data-background-dock-actions]": { display: "flex" },
         "@media (hover: hover)": { "&:hover [data-background-dock-actions]": { display: "flex" } },
@@ -400,20 +390,139 @@ export function BackgroundDockRow({
         }}
       >
         <KeyScope focused={focused}>
-          <ChromeAction
-            label="Open"
-            icon={<OpenInNew />}
-            appearance="ghost"
-            shortcut="L"
-            inScope={focused}
-            onClick={() => {
-              button.current?.focus({ preventScroll: true });
-              button.current?.click();
-            }}
-          />
+          {!onAcknowledge && (
+            <ChromeAction
+              label="Open"
+              icon={<OpenInNew />}
+              appearance="ghost"
+              shortcut="L"
+              inScope={focused}
+              onClick={() => {
+                button.current?.focus({ preventScroll: true });
+                button.current?.click();
+              }}
+            />
+          )}
+          {onAcknowledge && (
+            <ButtonBase
+              data-background-dock-ack
+              onClick={onAcknowledge}
+              sx={{ fontSize: UI_TYPE.xs, whiteSpace: "nowrap" }}
+            >
+              <Box
+                component="kbd"
+                sx={{
+                  border: UI_BORDER.subtle,
+                  borderRadius: uiSize(2),
+                  mr: uiSize(3),
+                  px: uiSize(2),
+                }}
+              >
+                a
+              </Box>{" "}
+              Acknowledge
+            </ButtonBase>
+          )}
           {stopAction?.(focused, () => button.current?.focus({ preventScroll: true }))}
         </KeyScope>
       </Box>
+    </Box>
+  );
+}
+
+function CompactDockCard({
+  item,
+  desktop,
+  facts,
+  label,
+  expanded,
+  onOpen,
+  onAcknowledge,
+}: Pick<DockRowProps, "item" | "desktop" | "expanded" | "onOpen" | "onAcknowledge"> & {
+  facts: Parameters<typeof MobileDockFacts>[0];
+  label: string;
+}) {
+  const tokens = useUiTokens();
+  const { title, timer } = facts;
+  if (desktop)
+    return (
+      <ButtonBase
+        data-background-work-row={item.key}
+        data-work-tier={workTier(item)}
+        data-work-status={item.status}
+        data-desktop-transcript-stop="background"
+        aria-label={label}
+        aria-expanded={expanded}
+        onClick={onOpen}
+        sx={{
+          display: "grid",
+          gridTemplateColumns: "auto auto minmax(0, 1fr)",
+          gap: uiSize(4),
+          width: "100%",
+          minWidth: 0,
+          px: uiSize(5),
+          py: uiSize(3),
+          textAlign: "left",
+          ...uiHoverRow(tokens, false),
+          "&:focus-visible, &.Mui-focusVisible": uiFocusItemSx(true),
+        }}
+      >
+        <WorkStatusGlyph item={item} />
+        {item.provider ? <ProviderMark item={item} desktop /> : <WorkKindGlyph item={item} />}
+        <Text data-work-title role="body" truncate>
+          {title}
+        </Text>
+        <Box
+          sx={{
+            gridColumn: "1 / -1",
+            display: "flex",
+            justifyContent: "space-between",
+            gap: uiSize(4),
+            minWidth: 0,
+          }}
+        >
+          <ModelLabel item={item} />
+          <Text data-work-time role="micro" tabular tone="muted" sx={{ whiteSpace: "nowrap" }}>
+            {item.status === "interrupted" && "stopped · "}
+            {timer || "—"}
+          </Text>
+        </Box>
+      </ButtonBase>
+    );
+  return (
+    <Box>
+      <ButtonBase
+        data-background-work-row={item.key}
+        data-work-tier={workTier(item)}
+        data-work-status={item.status}
+        data-work-diagnostic={item.diagnostic}
+        aria-label={label}
+        aria-expanded={expanded}
+        onClick={onOpen}
+        sx={{
+          display: "flex",
+          flexDirection: "column",
+          alignItems: "stretch",
+          justifyContent: "center",
+          width: "100%",
+          minWidth: 0,
+          minHeight: 44,
+          gap: uiSize(2),
+          px: uiSize(6),
+          py: uiSize(4),
+          border: UI_BORDER.subtle,
+          borderRadius: `${UI_RADIUS.control}px`,
+          bgcolor: tokens.surface.panel,
+          textAlign: "left",
+        }}
+      >
+        <MobileDockFacts {...facts} />
+      </ButtonBase>
+      {onAcknowledge && (
+        <ButtonBase data-background-dock-ack onClick={onAcknowledge}>
+          Acknowledge
+        </ButtonBase>
+      )}
     </Box>
   );
 }

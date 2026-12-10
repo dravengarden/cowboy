@@ -370,12 +370,12 @@ export async function runBackgroundTasksBrowserConformance(observe?: (state: str
     const bar = document.querySelector<HTMLElement>("[data-background-tasks-bar='s']");
     check(bar, "the bar renders while a task works");
     check(bar.querySelector("[aria-label='Background tasks active']"), "the bar counts working tasks (subagent + call)");
-    check(bar.querySelector("[aria-label='1 failed']"), "an unseen failure is counted");
+    check(bar.querySelector("[data-work-status=needs_you], [data-work-status=failed]"), "failure remains reachable after inspector acknowledgement");
     const rootPx = parseFloat(getComputedStyle(document.documentElement).fontSize);
     const header = bar.querySelector("[data-background-tasks-open]")!.parentElement!;
     check(Math.abs(header.getBoundingClientRect().height - 24 * rootPx / 10.4) <= 1,
       "desktop background header is one scaled 24-design-pixel row");
-    for (const row of bar.querySelectorAll("[data-background-work-row]")) {
+    for (const row of bar.querySelectorAll("[data-background-dock-entry] [data-background-work-row]")) {
       check(Math.abs(row.getBoundingClientRect().height - 26 * rootPx / 10.4) <= 1, "desktop dock rows have fixed scaled 26px height");
     }
     bar.style.width = "220px";
@@ -386,7 +386,7 @@ export async function runBackgroundTasksBrowserConformance(observe?: (state: str
       opener.querySelector("svg")!.getBoundingClientRect().right <= opener.getBoundingClientRect().right,
       "the inspector entry stays inside a narrow pane",
     );
-    for (const row of bar.querySelectorAll<HTMLElement>("[data-background-work-row]")) {
+    for (const row of bar.querySelectorAll<HTMLElement>("[data-background-dock-entry] [data-background-work-row]")) {
       check(Math.abs(row.getBoundingClientRect().height - 44 * rootPx / 10.4) <= 1, "narrow dock uses two scaled lines");
       check(row.querySelector("[data-work-title]") && row.querySelector("[data-work-time]") && row.querySelector("[data-ui-status-glyph]"), "even the narrowest dock retains identity, status and time");
     }
@@ -773,6 +773,7 @@ export async function runBackgroundTasksBrowserConformance(observe?: (state: str
       [snapshot(2, "b", { state: "idle", stopReason: "end_turn", result: "Found stale cache." })],
       [call({
         call_id: "call-failed-schema",
+        notice_delivery: { state: "consumed" },
         labels: { title: "Carrack V2 Phase 4 review" },
         state: "failed",
         error: { code: "structured_output_invalid" },

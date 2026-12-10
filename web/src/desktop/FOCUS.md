@@ -1953,49 +1953,14 @@ Command Palette.
 
 ### Background dock
 
-The transcript Background dock is expanded by default regardless of item
-count while work is actionable; only explicit user folding of the whole dock
-persists. A recent quiet result leaves just the header, and a quiet transcript
-without current work or unacknowledged/recent results keeps history in the
-inspector. Only independently asynchronous commands belong here, never
-synchronous tool results (even nonzero exits). A provider's background
-membership or returned background handle is evidence; ordinary in-progress
-tool rows are not. The Desktop order is A: delegates and subagents/linked
-children (individual rows, no grouping), B: reviews and managed calls in
-the same grid, C: a single collapsed background command summary at the
-bottom. Non-shell tasks such as timers keep their rows. Within each tier
-needs-you and running work come first, then unseen/seen failures, queued
-work and completion history, newest first within each status. Show the whole
-admitted list in a bounded scroll region, never a five-row cutoff or a
-"+N more" detour. Older acknowledged call failures and successful attempts
-may expand inline.
-
-Desktop rows are a shared grid (~26 scaled px) with status, kind/Provider,
-task title, live activity/outcome, model and reasoning, remote Machine,
-known usage/context and elapsed or duration/finish age. The activity column
-uses the space between the identity and the configuration. Container-width
-tiers remove Machine, then usage, then reasoning; below ~520 design px the
-activity occupies a second line. Even in an extreme split the status, title
-and time remain. Hover/focus actions take a reserved grid lane, never swap
-out useful facts. The floating PaneControlDock count chip is a recovery
-entry only: it is hidden when the expanded dock is on screen, and appears
-when folded or scrolled away, without shifting adjacent controls.
-
-The command summary uses one dense line for the running count, longest-running
-shortened command and elapsed time, last reported output line, and actual
-background failures with known exit/finish age. The summary uses `l` (or native
-`Enter` or click) to expand inline, `h` to collapse; its expansion preference
-is session-specific. `h` from an expanded command closes its inline detail
-before collapsing the group. Raw commands survive in tooltips, accessible
-names and Details; remove setup/pipes only from the short label. Header counts
-distinguish active agents, calls and commands.
-
-Mobile uses a single horizontal snap rail of three-line A/B cards (status,
-title and time; Provider, model/reasoning and remote Machine; activity).
-Older call attempts may use a sheet entry. Commands occupy only a trailing
-count/failed summary card that opens the existing Tasks sheet; they never
-expand into individual rail cards. Pending delegated-input controls remain
-reachable outside the rail.
+The Background ledger is actor-ordered: pending input and unresolved delivery
+first, then running, then finished results by finish time. Desktop shows
+active rows and twelve recent finished tiles; older work and commands expand
+from header chips. Mobile uses the horizontal snap rail.
+`j/k` moves linearly through header chips, rows and tiles; `l` or Enter opens
+the selected item, `h` collapses, `x` requests a granted Stop, and
+`a` / `A` acknowledge the selected / all acknowledgeable blockers.
+Pending approval and questions cannot be acknowledged.
 
 The legacy `ManagedCallsDock` and `calls_dock_legacy` preference are retired;
 `␣G` reveals and focuses the transcript Background dock (including from its

@@ -138,6 +138,7 @@ export function priorityFixture(
     row("latest", second, { started_at_ms: now - 18_000 }),
     row("failed", failed, {
       status: "failed",
+      result_delivery: "delivered",
       started_at_ms: now - 200_000,
       ended_at_ms: now - 180_000,
       outcome_detail: "exit 1",

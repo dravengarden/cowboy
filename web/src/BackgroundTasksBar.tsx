@@ -2,6 +2,7 @@ import { Box } from "@mui/material";
 import { persisted, useStore } from "@cowboy/state-store";
 import {
   useContext,
+  useEffect,
   useMemo,
   useState,
   useLayoutEffect,
@@ -13,12 +14,13 @@ import {
   backgroundWorkItems,
   backgroundCounts,
   backgroundDockHasBody,
+  backgroundDockEntries,
   workNeedsClock,
   type BackgroundWorkItem,
 } from "./backgroundWorkModel";
 import type { RenderItem } from "./derive";
 import type { TaskSummary } from "./backgroundTaskSummaries";
-import { acknowledgeTask, useAcknowledgements } from "./backgroundTaskSummaries";
+import { acknowledgeTask, canAcknowledge, useAcknowledgements } from "./backgroundTaskSummaries";
 import {
   BackgroundWorkCountsContext,
   BackgroundWorkVisibleContext,
@@ -26,6 +28,7 @@ import {
 } from "./backgroundWorkNavigation";
 import { BackgroundDockList } from "./BackgroundDockList";
 import { DockHeader } from "./BackgroundDockHeader";
+import { focusTaskApprovalSurface } from "./tasks/taskEvents";
 import { openBackgroundTask } from "./backgroundTaskInspectorState";
 import { openDelegatedTask } from "./delegation/useDelegatedInputs";
 import { usePresentationClock } from "./tasks/presentationClock";
@@ -71,7 +74,9 @@ function useBackgroundWorkProjection(
       acknowledged(key, marker) || seenKeys.has(JSON.stringify([sessionId, key, marker])),
     keepHistory,
   );
-  usePresentationClock(now === undefined && items.some(workNeedsClock));
+  usePresentationClock(
+    now === undefined && items.some((item) => workNeedsClock(item) && !item.finishedAtMs),
+  );
   return { items, time };
 }
 
@@ -167,6 +172,8 @@ export function BackgroundTasksBarView({
   hasInputs = false,
   containerRef,
 }: BarProps): React.JSX.Element | null {
+  const [historyExpanded, setHistoryExpanded] = useState(false);
+  const [commandsExpanded, setCommandsExpanded] = useState(false);
   const [peekKey, setPeekKey] = useState<string | null>(null);
   const { items, time } = useBackgroundWorkProjection(
     sessionId,
@@ -174,12 +181,22 @@ export function BackgroundTasksBarView({
     now,
     backgroundActivity > 0 || hasInputs,
   );
+  const groups = backgroundDockEntries(items, time, desktop);
+  const older = groups.entries.flatMap((entry) =>
+    entry.kind === "earlier" ? entry.group.items : [],
+  );
   const hasBody = backgroundDockHasBody(items);
   const folded = useStore(foldPreference) === true;
   const visible = items.length > 0 || backgroundActivity > 0 || hasInputs;
   const localRef = useRef<HTMLDivElement>(null);
   const ref = containerRef ?? localRef;
   const expandedVisible = useDockVisible(ref, visible && (!folded || !hasBody));
+  const [, refresh] = useState(0);
+  useEffect(() => {
+    if (!expandedVisible || now !== undefined) return;
+    const timer = setInterval(() => refresh((value) => value + 1), 60_000);
+    return () => clearInterval(timer);
+  }, [expandedVisible, now]);
   const tasksByKey = useMemo(() => new Map(tasks.map((task) => [task.key, task])), [tasks]);
   const marker = (
     <Box
@@ -195,6 +212,7 @@ export function BackgroundTasksBarView({
   };
   const openItem = (item: BackgroundWorkItem, event: React.MouseEvent<HTMLElement>) => {
     const task = tasksByKey.get(item.key);
+    if (task?.source === "approval" && focusTaskApprovalSurface(sessionId, task)) return;
     if (task) acknowledgeTask(sessionId, task);
     markWorkSeen(sessionId, item);
     if (item.open.kind === "session") onSelectSession(item.open.id);
@@ -217,7 +235,14 @@ export function BackgroundTasksBarView({
       data-background-work-dock
       data-background-tasks-bar={sessionId}
       data-background-folded={folded || !hasBody ? "true" : "false"}
-      sx={{ borderTop: 1, borderColor: "divider", minWidth: 0 }}
+      sx={{
+        borderTop: 1,
+        borderColor: "divider",
+        minWidth: 0,
+        width: "100%",
+        maxWidth: desktop ? "100ch" : undefined,
+        mx: "auto",
+      }}
     >
       {marker}
       <DockHeader
@@ -229,6 +254,24 @@ export function BackgroundTasksBarView({
         openAll={openAll}
         toggleFold={() => foldPreference.set(!folded)}
         now={time}
+        older={older}
+        commands={groups.commands.length}
+        historyExpanded={historyExpanded}
+        commandsExpanded={commandsExpanded}
+        acknowledgeAll={
+          tasks.some(canAcknowledge)
+            ? () => tasks.filter(canAcknowledge).forEach((task) => acknowledgeTask(sessionId, task))
+            : undefined
+        }
+        toggleHistory={() => {
+          foldPreference.set(false);
+          setHistoryExpanded(!historyExpanded);
+        }}
+        toggleCommands={() => {
+          foldPreference.set(false);
+          if (commandsExpanded) closePeek();
+          setCommandsExpanded(!commandsExpanded);
+        }}
       />
       {!folded && hasBody && (
         <BackgroundDockList
@@ -240,6 +283,8 @@ export function BackgroundTasksBarView({
           visible={expandedVisible}
           now={time}
           peekKey={peekKey}
+          historyExpanded={historyExpanded}
+          commandsExpanded={commandsExpanded}
           onOpen={openItem}
           onOpenAll={openAll}
           onCollapseCommands={() => {
@@ -250,6 +295,8 @@ export function BackgroundTasksBarView({
           }}
           onTogglePeek={(item) => {
             closePeek();
+            const task = tasksByKey.get(item.key);
+            if (task) acknowledgeTask(sessionId, task);
             if (peekKey !== item.key) setPeekKey(item.key);
           }}
           renderInputs={renderInputs}

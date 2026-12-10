@@ -4,11 +4,11 @@ import { UI_DEFAULT_ROOT_PX, UI_TYPE, uiSize } from "./ui/tokens/designTokens";
 
 const tracks = {
   status: uiSize(16),
-  identity: uiSize(32),
+  identity: uiSize(16),
   title: `minmax(${uiSize(76)}, 1.1fr)`,
-  activity: "minmax(0, 2.4fr)",
-  model: uiSize(128),
-  machine: uiSize(108),
+  activity: "minmax(0, 1fr)",
+  model: uiSize(112),
+  machine: uiSize(74),
   usage: uiSize(94),
   time: uiSize(118),
   actions: uiSize(94),
@@ -51,7 +51,7 @@ export const desktopDockListSx: SxProps<Theme> = {
   ...desktopScrollbarSx,
   [entry]: {
     display: "grid",
-    gridTemplateColumns: columns([]),
+    gridTemplateColumns: columns(["usage"]),
     gridTemplateRows: "1fr",
     columnGap: uiSize(5),
     height: uiSize(26),
@@ -59,14 +59,12 @@ export const desktopDockListSx: SxProps<Theme> = {
     minWidth: 0,
     alignItems: "center",
   },
-  [query(970)]: {
-    [entry]: { gridTemplateColumns: columns(["machine"]) },
+  [usage]: { display: "none" },
+  [query(750)]: {
+    [entry]: { gridTemplateColumns: columns(["machine", "usage"]) },
     [route]: { display: "none" },
   },
-  [query(800)]: {
-    [entry]: { gridTemplateColumns: columns(["machine", "usage"]) },
-    [usage]: { display: "none" },
-  },
+
   [query(650)]: {
     [entry]: {
       gridTemplateColumns: columns(["machine", "usage"], {
@@ -102,6 +100,19 @@ export const desktopDockListSx: SxProps<Theme> = {
     [model]: { gridRow: "2" },
     [activity]: { gridColumn: "title" },
   },
+  "& [data-background-dock-tiles]": {
+    display: "grid",
+    gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 34ch), 1fr))",
+    gap: uiSize(4),
+    padding: uiSize(3),
+  },
+  "& [data-background-dock-tile]": {
+    minWidth: 0,
+    border: "1px solid",
+    borderColor: "divider",
+    borderRadius: uiSize(4),
+  },
+  "& [data-background-dock-tile][data-expanded=true]": { gridColumn: "1 / -1" },
   // Extreme split widths still retain the three invariant facts.
   [query(300)]: {
     [entry]: {
