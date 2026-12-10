@@ -156,6 +156,42 @@ impl Broker {
         }
     }
 
+    /// Caller holds the session lifecycle gate. An old operation cannot replay
+    /// an accepted reset receipt for a successor or claim its account admission.
+    pub(super) fn validate_reset_admission(
+        &self,
+        session: &StartSession,
+        command: &str,
+        use_staged: bool,
+    ) -> bool {
+        self.verify_reset_agent(&mut session.clone(), command)
+            && self.reset_admission_ready(&session.session_id, command, use_staged)
+    }
+
+    pub(super) async fn claim_current_reset_worker(
+        &self,
+        session: &StartSession,
+        command: &str,
+        use_staged: bool,
+        required: bool,
+    ) -> Option<Option<crate::account_admission::Lease>> {
+        let gate = self.session_lifecycle_gate(&session.session_id);
+        let _guard = gate.lock().await;
+        let mut validated = session.clone();
+        if !self.verify_reset_agent(&mut validated, command)
+            || (required && !self.reset_admission_ready(&session.session_id, command, use_staged))
+        {
+            return None;
+        }
+        match self.claim_worker_replacement(&validated) {
+            Ok(lease) => Some(lease),
+            Err(error) => {
+                self.reject_admission_command(&session.session_id, command.to_owned(), &error);
+                None
+            }
+        }
+    }
+
     pub(super) async fn verify_reset_agent_preflight(
         &self,
         session: &mut StartSession,
@@ -623,11 +659,18 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let broker = broker(root.path());
         let first = agent(1, Default::default());
-        let second = agent(2, Default::default());
+        let mut second = first.clone();
+        second.agent_no = 2;
         assert!(matches!(
             advance(&broker, "op", first.clone(), second).await,
             Outcome::Advanced { .. }
         ));
+        assert!(
+            broker
+                .claim_current_reset_worker(&declaration(&first), "late-admission", false, false)
+                .await
+                .is_none()
+        );
         // Exercise the reset entry point used by recovery, before it can claim
         // any admission, rotate incarnation or cancel the successor.
         broker

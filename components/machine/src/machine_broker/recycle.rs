@@ -865,7 +865,12 @@ impl Broker {
 
     /// A replay or a known read-only refusal must not revoke the incumbent's
     /// dispatch fence. Repeat these checks after obtaining the lifecycle gate.
-    fn reset_admission_ready(&self, session_id: &str, command_id: &str, use_staged: bool) -> bool {
+    pub(super) fn reset_admission_ready(
+        &self,
+        session_id: &str,
+        command_id: &str,
+        use_staged: bool,
+    ) -> bool {
         if !lease_active(self) || self.replay_recorded_reset_outcome(session_id, command_id) {
             return false;
         }
@@ -905,15 +910,16 @@ impl Broker {
         use_staged: bool,
     ) -> bool {
         let id = &session.session_id;
-        if !self.reset_admission_ready(id, command_id, use_staged) {
-            return false;
-        }
         let _account = self
             .lock_optional_account_fence(&session.provider_account_id)
             .await;
         let gate = self.session_lifecycle_gate(id);
+        let guard = gate.lock().await;
+        if !self.validate_reset_admission(session, command_id, use_staged) {
+            return false;
+        }
         let _guard = match self
-            .wait_for_crashed_drain_before_reset(id, &gate, gate.lock().await)
+            .wait_for_crashed_drain_before_reset(id, &gate, guard)
             .await
         {
             Ok(guard) => guard,
@@ -929,7 +935,7 @@ impl Broker {
                 return false;
             }
         };
-        if !self.reset_admission_ready(id, command_id, use_staged) {
+        if !self.validate_reset_admission(session, command_id, use_staged) {
             return false;
         }
         let staged = if use_staged {
@@ -955,6 +961,7 @@ impl Broker {
         resolved.adopt_only = false;
         if resolved.provider != session.provider
             || resolved.provider_account_id != session.provider_account_id
+            || resolved.agent_key() != session.agent_key()
         {
             self.command_rejected(
                 id,
@@ -982,20 +989,14 @@ impl Broker {
             }
         };
         if required
-            && (!self
+            && !self
                 .preflight_serialized_reset(session, peeked_seq, command_id, use_staged)
                 .await
-                || !self.reset_admission_ready(&session.session_id, command_id, use_staged))
         {
             return None;
         }
-        match self.claim_worker_replacement(session) {
-            Ok(lease) => Some(lease),
-            Err(error) => {
-                self.reject_admission_command(&session.session_id, command_id.to_owned(), &error);
-                None
-            }
-        }
+        self.claim_current_reset_worker(session, command_id, use_staged, required)
+            .await
     }
 
     fn resolve_reset_target_locked(
