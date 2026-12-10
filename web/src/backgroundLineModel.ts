@@ -1,3 +1,4 @@
+import { terminalGroup } from "./subagents";
 import { type TaskSummary, canAcknowledge } from "./backgroundTaskSummaries";
 import { ackKey, ackMarker, failureRequiresHuman } from "./backgroundTaskAcknowledgements";
 import {
@@ -27,7 +28,7 @@ export function backgroundLineItems(
     const work = backgroundWorkItem(task);
     if (
       task.acknowledgedBlocker ||
-      ((canAcknowledge(task) || (task.group === "failed" && failureRequiresHuman(task))) &&
+      ((canAcknowledge(task) || (terminalGroup(task.group) && failureRequiresHuman(task))) &&
         acknowledged(ackKey(task), ackMarker(task)))
     ) {
       tally.acknowledged++;

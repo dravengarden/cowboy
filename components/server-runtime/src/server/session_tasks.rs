@@ -588,6 +588,18 @@ mod tests {
                 worker_task::Status::Running
             };
             assert_eq!(row.status, expected, "case {index}");
+            assert_eq!(
+                row.result_delivery,
+                if matches!(
+                    status,
+                    Status::Exited | Status::Interrupted | Status::Crashed
+                ) {
+                    "unknown"
+                } else {
+                    "delivered"
+                },
+                "case {index}"
+            );
             assert_eq!(row.reporting_freshness, freshness, "case {index}");
             let count = u32::from(expected.is_active());
             assert_eq!(

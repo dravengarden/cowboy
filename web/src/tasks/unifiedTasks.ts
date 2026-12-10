@@ -6,7 +6,7 @@ import type { RenderItem } from "../derive";
 import { admittedBackgroundRows } from "./backgroundAdmission";
 import { subscribeConnectionGeneration } from "../clientConnection";
 import { elapsedLabel } from "../managedCalls";
-import type { DisplayGroup } from "../subagents";
+import { terminalGroup, type DisplayGroup } from "../subagents";
 
 interface ActiveRead {
   snapshot: SessionTasks | null;
@@ -151,7 +151,7 @@ function summary(row: TaskRow, prior: TaskSummary | undefined, acknowledged: (ke
   const stale = row.reporting_freshness === "stale";
   const source = prior?.source ?? "observed";
   const anchored = prior?.anchorSeq ?? row.anchor_seq;
-  const unseenFailure = status.group === "failed" && failureRequiresHuman({ ...(prior?.call ? {call: prior.call} : {}), unified: row })
+  const unseenFailure = terminalGroup(status.group) && failureRequiresHuman({ ...(prior?.call ? {call: prior.call} : {}), unified: row })
     && !acknowledged(prior?.key ?? row.task_id, failureAckMarker({ ...(prior?.call ? {call: prior.call} : {}), unified: row }));
   return {
     key: prior?.key ?? row.task_id,
