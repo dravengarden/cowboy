@@ -560,7 +560,15 @@ motion claims (`data-desktop-claims`) so the capture-phase workspace router
 (`regionMotionKey`) yields before local handling. A picker is not a new
 workspace region, and it must not send the cursor to another pane.
 An exclusive floating picker is its own key scope: disable the dock's
-underlying slots, not the popup's local hint strip.
+underlying slots, not the popup's local hint strip. MUI Autocomplete gets
+this grammar automatically from the Desktop popup dispatcher
+(`commands/menuNavigation.ts`): it keeps the input's DOM focus and moves
+MUI's actual active descendant. A plain search paired with a MUI MenuList
+declares its list ID with `aria-controls`; the same dispatcher keeps and
+paints its active descendant while typing. Other searchable/tree pickers
+keep their own hierarchy and use the input-picker motion port above.
+Letters in Insert are never menu typeahead or workspace motions, even
+when the results are empty.
 
 Use **Control**, never Command, for these bindings. On macOS, `Cmd+H` is
 intercepted by WindowServer (Hide App), `Cmd+L` focuses the Chrome/Safari
@@ -1370,17 +1378,59 @@ fixed vocabulary and never change.
 
 ### Vim list grammar
 
-Every Desktop menu, listbox and Select popup speaks the Vim list grammar:
-`j/k` move, `gg/G` jump to the first/last row, `l` (or `Enter`) activates and
-`h` (or `Esc`) closes. The central dispatcher re-dispatches these as the native
-Arrow/Home/End/Enter/Escape keys MUI handles (`menuNavigation.ts`), so disabled
-rows, wrap and focus-visible stay MUI's and no menu adds a local key handler.
-Letters resolve from physical codes; a text field inside a popup owns its keys.
+**Every option popup/dropdown on Desktop**, including ordinary MUI
+`Select`, `TextField select`, `Menu` and `MenuList`, speaks one list grammar:
+
+| Key | Action |
+| --- | --- |
+| `j/k` (or arrows) | Next/previous enabled option, with the list's native wrap or clamp |
+| `gg/G` | First/last option |
+| `Ctrl+D/U` | Half a visible page down/up, clamped |
+| `l` / `Enter` | Activate the focused option (or enter a submenu) |
+| `h` / `Esc` | Close this popup/submenu only; restore the trigger |
+| `h/l` in a horizontal option group | Move left/right; Enter chooses, Esc closes |
+
+Space and native Tab keep their widget semantics; unrelated typeahead
+letters and browser/OS chords retain their native owner. A focused text
+search uses [Input-with-Options Navigation](#input-with-options-navigation-ctrlhjkl)
+instead: Control motions and arrows move options while plain letters type.
+All motions use the physical, IME-safe key identity.
+
+`commands/menuNavigation.ts` runs in `DesktopCommandProvider` **before**
+the modal/region/workspace dispatch. It resolves the actual option list,
+including a portaled list inside an exclusive form, an Autocomplete with
+focus still on its input, and a cursor parked on a popup's Paper. The
+underlying modal's `data-desktop-keys="own"` does not disable a child
+MUI popup. The dispatcher consumes the original Vim strokes before
+MUI typeahead, drives native Arrow/Home/End/Escape and existing option
+activation/focus restoration, and keeps selection separate from the
+visible cursor. It never runs on Mobile.
+
+New MUI menus and selects need **no handler or opt-in**. A custom
+non-MUI list in a Popover supplies `data-desktop-option-list`, an ARIA
+menu/listbox role and real focusable option rows (add
+`aria-orientation="horizontal"` for horizontal choices). A legacy inline
+picker can keep its clamped edges with `data-desktop-list-wrap="false"`;
+a whole-modal option list may declare `data-desktop-list-dismiss="modal"`
+to alias its existing Esc dismissal. Other inline filter lists return to
+their linked search on h. Only a picker
+with a genuine local cursor, hierarchy, or action grammar may opt out
+at its own list boundary with `data-desktop-keys="own"`; keep its existing
+motions and declare its claims. ChoiceMenu's stable labelled mnemonics
+and session row actions deliberately retain their visible H/L actions
+(e.g. Hibernate/Reload or Recovery history); Esc/Enter always close/choose,
+and Ctrl+H/L supply the unambiguous close/choose aliases. The shared
+delivery registry retains its explicit disabled-action and priority
+semantics.
+
 Desktop never renders a native `<select>`: its popup belongs to the operating
 system and no page key reaches it. A Select that keeps the platform picker on
-touch switches to a list on Desktop. A panel that places its cursor while it
-loads stops at the first user input and never takes focus from an open list,
-or the menu's focus trap parks it on the popup frame where `j/k` start nowhere.
+touch switches to a MUI list on Desktop. A panel that places its cursor while
+it loads stops at the first user input and never steals focus from an open
+list. The `option-popups` browser-conformance gate exercises the common
+dispatcher, including nested forms and a native MUI Autocomplete; the
+trusted Run configuration acceptance exercises the actual Installation
+picker by leader and pointer.
 A keyboard-first picker (the delivery picker) always paints its cursor row and
 names its keys in a quiet hint line, without a divider. In the Composer,
 `Ctrl-n`/`Ctrl-p` walk a visible completion list, as in Vim Insert mode.

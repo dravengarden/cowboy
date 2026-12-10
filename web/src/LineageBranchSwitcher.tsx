@@ -8,7 +8,9 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { createPortal } from "react-dom";
 import { releaseMobileComposerFocus } from "./composer/mobileComposerFocus";
 import { layerAbove } from "./desktop/commands/desktopKeyOwnership";
-import { shortcutKey } from "./desktop/commands/imeShortcut";
+import { branchModalAction, canOpenBranch } from "./lineage/branchModalKeys";
+import { optionHalfPageSize } from "./ui/workbench/InputPickerChrome";
+export { branchModalAction } from "./lineage/branchModalKeys";
 import {
   isInteractiveControl,
   isTopmostDialog,
@@ -68,39 +70,6 @@ export {
 
 export { useBranchRelationCount };
 
-function canOpenBranch(entry: SwitcherEntry | undefined): boolean {
-  return !!entry && (entry.section === "current" || entry.openable || isHopPeekable(entry.hop));
-}
-
-type BranchModalAction =
-  | { kind: "move"; index: number }
-  | { kind: "open"; entry: SwitcherEntry }
-  | { kind: "peek"; hop: LineageHop }
-  | { kind: "fork" | "close" };
-
-/** The same modal-local keymap drives the cursor and the visible keycaps. */
-export function branchModalAction(
-  event: KeyboardEvent,
-  entries: readonly SwitcherEntry[],
-  activeIndex: number,
-): BranchModalAction | null {
-  if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) {
-    return null;
-  }
-  const key = shortcutKey(event);
-  if (key === "j" || key === "ArrowDown" || key === "k" || key === "ArrowUp") {
-    if (!entries.length) return null;
-    const delta = key === "j" || key === "ArrowDown" ? 1 : -1;
-    return { kind: "move", index: Math.max(0, Math.min(entries.length - 1, activeIndex + delta)) };
-  }
-  if (event.repeat) return null;
-  const chosen = entries[activeIndex];
-  if (key === "Enter" && chosen && canOpenBranch(chosen)) return { kind: "open", entry: chosen };
-  if (key === "p" && isHopPeekable(chosen?.hop)) return { kind: "peek", hop: chosen.hop };
-  if (key === "f") return { kind: "fork" };
-  if (key === "Escape") return { kind: "close" };
-  return null;
-}
 
 interface DesktopBranchListProps {
   sessionId: string;
@@ -405,6 +374,7 @@ export function DesktopBranchSwitcherView({
 }): React.JSX.Element {
   const tokens = useUiTokens();
   const frame = useRef<HTMLDivElement>(null);
+  const go = useRef<number | null>(null);
   const [nativeActionFocused, setNativeActionFocused] = useState(false);
   const margin = `${UI_VIEWPORT_MARGIN_PX * 2}px`;
   useLayoutEffect(() => {
@@ -423,11 +393,16 @@ export function DesktopBranchSwitcherView({
     // a dialog layered above it (e.g. the history preview) must take over.
     if (covered || modalHandlerShouldSkip(event.nativeEvent, frame.current, { allowPopup: true }))
       return;
-    const action = branchModalAction(event.nativeEvent, list.entries, list.activeIndex);
+    const options = frame.current?.querySelector<HTMLElement>("[data-lineage-branch-list]");
+    const row = options?.querySelector<HTMLElement>('[data-lineage-row-index]');
+    const action = branchModalAction(event.nativeEvent, list.entries, list.activeIndex, go,
+      options ? optionHalfPageSize(options, row ?? undefined) : 8);
     if (!action || (action.kind === "open" && actionOwnsEnter(event.target))) return;
     event.preventDefault();
     event.stopPropagation();
     switch (action.kind) {
+      case "consume":
+        break;
       case "move":
         list.onSelectIndex(action.index);
         frame.current

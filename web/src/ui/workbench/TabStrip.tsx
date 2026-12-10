@@ -277,7 +277,13 @@ function TabOverflowMenu({
         } as Record<string, unknown>,
       }}
     >
-      <Box sx={{ display: "flex", flexDirection: "column", gap: "2px" }}>
+      <Box
+        role="menu"
+        aria-label="More tabs"
+        data-desktop-option-list
+        tabIndex={-1}
+        sx={{ display: "flex", flexDirection: "column", gap: "2px" }}
+      >
         {items.map((item) => {
           const active = item.id === activeId;
           return (
@@ -293,6 +299,7 @@ function TabOverflowMenu({
               }}
             >
               <ButtonBase
+                role="menuitem"
                 onClick={() => {
                   onSelect(item.id);
                   onDismiss();
@@ -351,6 +358,7 @@ function TabOverflowMenu({
               </ButtonBase>
               {item.closable && onCloseTab ? (
                 <ButtonBase
+                  role="menuitem"
                   aria-label={`Close ${item.label}`}
                   onClick={() => onCloseTab(item.id)}
                   sx={{

@@ -226,7 +226,14 @@ Desktop filterable option surfaces use the workbench's
   visible control is not repeated.
 
 Follow the [Input-with-Options keyboard contract](../web/src/desktop/FOCUS.md#input-with-options-navigation-ctrlhjkl)
-without changing Mobile search, keyboard or touch geometry.
+without changing Mobile search, keyboard or touch geometry. Every Desktop
+option popup, including MUI Select, Menu, MenuList and Autocomplete, uses
+the [shared Vim list grammar](../web/src/desktop/FOCUS.md#vim-list-grammar):
+non-text lists take `hjkl`, ends and page motions, while focused searches
+take Control motions and keep plain input. The popup's cursor is distinct
+from selected values and remains in its own focus layer, including inside
+an exclusive modal. Use the Desktop popup dispatcher rather than a new
+per-field key handler. Native OS selects are touch-only.
 
 ### 3.5 N-layer Focus & Shortcut Stack
 

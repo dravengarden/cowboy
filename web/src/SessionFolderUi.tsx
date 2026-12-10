@@ -34,7 +34,7 @@ import {
   LabelOutlined,
   ViewListOutlined,
 } from "@mui/icons-material";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { isImeKeyEvent } from "./imeKey";
@@ -296,6 +296,43 @@ export function FolderNameShell({
   );
 }
 
+function FolderPickerTopLevel({ rootLabel, current, onPick, desktop }: {
+  rootLabel: string; current: string | null; onPick: (folder: string | null) => void; desktop: boolean;
+}) {
+  return (
+    <ListItemButton
+            data-folder-pick=""
+            role={desktop ? "option" : undefined}
+            aria-selected={desktop ? current === null : undefined}
+            selected={current === null}
+            disabled={current === null}
+            onClick={(): void => {
+              if (current !== null) onPick(null);
+            }}
+            sx={{
+              position: "sticky",
+              top: 0,
+              zIndex: 1,
+              bgcolor: "background.paper",
+              borderBottom: 1,
+              borderColor: "divider",
+              "&&.Mui-disabled": { opacity: 1, color: "text.secondary" },
+              "&.Mui-selected": { bgcolor: "background.paper" },
+            }}
+          >
+            <ListItemIcon sx={{ minWidth: 36 }}>
+              {current === null ? <CheckIcon /> : <ViewListOutlined />}
+            </ListItemIcon>
+            <ListItemText
+              primary={rootLabel}
+              secondary={current === null
+                ? "Current location"
+                : "Outside all folders"}
+            />
+          </ListItemButton>
+  );
+}
+
 export function FolderPickerShell({
   title,
   rootLabel = "Global · top level",
@@ -321,6 +358,7 @@ export function FolderPickerShell({
   const desktop = useSurfaceProfile().kind === "desktop";
   const rows = flattenFolders(value, exclude);
   const [query, setQuery] = useState("");
+  const choicesId = useId();
   const matchingRows = rows.filter(({ folder }) =>
     `${sessionFolderLocation(value, folder.id)} ${folder.project ?? ""}`
       .toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())
@@ -370,6 +408,7 @@ export function FolderPickerShell({
             size="small"
             fullWidth
             label="Find folder"
+            slotProps={{ htmlInput: desktop ? { "aria-controls": choicesId } : {} }}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             sx={{ mt: 1 }}
@@ -377,44 +416,25 @@ export function FolderPickerShell({
         )}
         <List
           dense
+          id={choicesId}
+          role={desktop ? "listbox" : undefined}
+          aria-label={desktop ? title : undefined}
+          data-desktop-option-list={desktop ? "" : undefined}
+          data-desktop-list-wrap="false"
+          data-desktop-list-dismiss="modal"
           ref={listRef}
           onKeyDown={pickerKeyDown}
           sx={{ maxHeight: "min(60vh, 480px)", overflowY: "auto", mx: -1 }}
         >
-          <ListItemButton
-            data-folder-pick=""
-            selected={current === null}
-            disabled={current === null}
-            onClick={(): void => {
-              if (current !== null) onPick(null);
-            }}
-            sx={{
-              position: "sticky",
-              top: 0,
-              zIndex: 1,
-              bgcolor: "background.paper",
-              borderBottom: 1,
-              borderColor: "divider",
-              "&&.Mui-disabled": { opacity: 1, color: "text.secondary" },
-              "&.Mui-selected": { bgcolor: "background.paper" },
-            }}
-          >
-            <ListItemIcon sx={{ minWidth: 36 }}>
-              {current === null ? <CheckIcon /> : <ViewListOutlined />}
-            </ListItemIcon>
-            <ListItemText
-              primary={rootLabel}
-              secondary={current === null
-                ? "Current location"
-                : "Outside all folders"}
-            />
-          </ListItemButton>
+          <FolderPickerTopLevel {...{ rootLabel, current, onPick, desktop }} />
           {matchingRows.map(({ folder, depth }) => {
             const isCurrent = folder.id === current;
             return (
               <ListItemButton
                 key={folder.id}
                 data-folder-pick={folder.id}
+                role={desktop ? "option" : undefined}
+                aria-selected={desktop ? isCurrent : undefined}
                 selected={isCurrent}
                 disabled={isCurrent}
                 onClick={(): void => {
@@ -507,12 +527,19 @@ export function ProjectPickerShell({
         </Typography>
         <List
           dense
+          role={desktop ? "listbox" : undefined}
+          aria-label={desktop ? "Project labels" : undefined}
+          data-desktop-option-list={desktop ? "" : undefined}
+          data-desktop-list-wrap="false"
+          data-desktop-list-dismiss="modal"
           ref={listRef}
           onKeyDown={pickerKeyDown}
           sx={{ maxHeight: "min(60vh, 480px)", overflowY: "auto", mx: -1 }}
         >
           <ListItemButton
             data-folder-pick=""
+            role={desktop ? "option" : undefined}
+            aria-selected={desktop ? folder.project === null : undefined}
             selected={folder.project === null}
             onClick={(): void => onPick(null)}
           >
@@ -527,6 +554,8 @@ export function ProjectPickerShell({
               <ListItemButton
                 key={label}
                 data-folder-pick={label}
+                role={desktop ? "option" : undefined}
+                aria-selected={desktop ? isCurrent : undefined}
                 selected={isCurrent}
                 onClick={(): void => onPick(label)}
               >

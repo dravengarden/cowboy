@@ -1,5 +1,5 @@
 import { ScrollEdges } from "@cowboy/app-shell";
-import { useState } from "react";
+import { useId, useState } from "react";
 import {
   Box,
   IconButton,
@@ -18,32 +18,11 @@ import { reviewDirectoryLabel } from "./reviewDirectoryDefault";
 import { reviewDirectoryRows } from "./reviewDirectoryRows";
 import { useSurfaceProfile } from "./surface/SurfaceProfile";
 
-/** One picker for directory creation, directory defaults and session overrides. */
-export function ReviewDirectoryPicker(
-  { value, inherited, machines, sessions = [], onChange }: {
-    value: string | null | undefined;
-    inherited: string | null | undefined;
-    machines: readonly MachineSummary[];
-    sessions?: readonly SessionMeta[];
-    onChange: (value: string | null | undefined) => void;
-  },
-): React.JSX.Element {
-  const desktop = useSurfaceProfile().kind === "desktop";
-  const [query, setQuery] = useState("");
-  const [collapsed, setCollapsed] = useState(new Set<string>());
-  const [showHidden, setShowHidden] = useState(false);
-  const groups = machines.map((machine) => ({
-    machine,
-    ...reviewDirectoryRows(machine, sessions, collapsed, query, value, showHidden),
-  }));
-  const hiddenCount = groups.reduce((total, group) => total + group.hiddenCount, 0);
-  const mode = (
-    id: string,
-    title: string,
-    description: string,
-    selected: boolean,
-    next: string | null | undefined,
-  ) => (
+function ReviewDirectoryMode({ id, title, description, selected, next, desktop, onChange }: {
+  id: string; title: string; description: string; selected: boolean; next: string | null | undefined;
+  desktop: boolean; onChange: (value: string | null | undefined) => void;
+}) {
+  return (
     <ListItemButton
       data-review-directory={id}
       selected={selected}
@@ -67,6 +46,30 @@ export function ReviewDirectoryPicker(
       {selected && <Check color="primary" fontSize="small" />}
     </ListItemButton>
   );
+}
+
+/** One picker for directory creation, directory defaults and session overrides. */
+export function ReviewDirectoryPicker(
+  { value, inherited, machines, sessions = [], onChange }: {
+    value: string | null | undefined;
+    inherited: string | null | undefined;
+    machines: readonly MachineSummary[];
+    sessions?: readonly SessionMeta[];
+    onChange: (value: string | null | undefined) => void;
+  },
+): React.JSX.Element {
+  const desktop = useSurfaceProfile().kind === "desktop";
+  const [query, setQuery] = useState("");
+  const choicesId = useId();
+  const [collapsed, setCollapsed] = useState(new Set<string>());
+  const [showHidden, setShowHidden] = useState(false);
+  const groups = machines.map((machine) => ({
+    machine,
+    ...reviewDirectoryRows(machine, sessions, collapsed, query, value, showHidden),
+  }));
+  const hiddenCount = groups.reduce((total, group) => total + group.hiddenCount, 0);
+  const mode = (id: string, title: string, description: string, selected: boolean, next: string | null | undefined) =>
+    <ReviewDirectoryMode {...{ id, title, description, selected, next, desktop, onChange }} />;
   const choice = (
     id: string,
     name: string,
@@ -108,6 +111,8 @@ export function ReviewDirectoryPicker(
           </IconButton>
         )}
         <ListItemButton
+          role={desktop ? "option" : undefined}
+          aria-selected={desktop ? value === id : undefined}
           selected={value === id}
           data-review-directory={id}
           onClick={() => onChange(id)}
@@ -171,7 +176,7 @@ export function ReviewDirectoryPicker(
         onChange={(event) => setQuery(event.target.value)}
         placeholder="Find a project or worktree"
         slotProps={{
-          htmlInput: { "aria-label": "Find a Review directory" },
+          htmlInput: { "aria-label": "Find a Review directory", ...(desktop ? { "aria-controls": choicesId } : {}) },
           input: {
             startAdornment: (
               <InputAdornment position="start">
@@ -182,6 +187,11 @@ export function ReviewDirectoryPicker(
         }}
       />
       <Box
+        id={choicesId}
+        role={desktop ? "listbox" : undefined}
+        aria-label={desktop ? "Review directories" : undefined}
+        data-desktop-option-list={desktop ? "" : undefined}
+        data-desktop-list-wrap="false"
         sx={{
           overflowY: "auto",
           minHeight: 0,
@@ -196,7 +206,7 @@ export function ReviewDirectoryPicker(
               {machine.display_name}
               {machine.connected ? "" : " · Offline"}
             </Typography>
-            <List disablePadding aria-label={`${machine.display_name} code directories`}>
+            <List disablePadding role={desktop ? "group" : undefined} aria-label={`${machine.display_name} code directories`}>
               {rows.map(({ entry, depth, branch }) =>
                 choice(
                   entry.id,
@@ -216,6 +226,7 @@ export function ReviewDirectoryPicker(
         )}
         {!query.trim() && hiddenCount > 0 && (
           <ListItemButton
+            data-desktop-option={desktop ? "" : undefined}
             aria-expanded={showHidden}
             onClick={() => setShowHidden(!showHidden)}
             sx={{ minHeight: desktop ? 44 : 48, borderRadius: 1 }}

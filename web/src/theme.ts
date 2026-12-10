@@ -1,4 +1,5 @@
 import { uiSize, UI_FONT_FAMILY, UI_ICON, UI_RADIUS, UI_TYPE } from "./ui/tokens/designTokens";
+import { uiFocusItemSx } from "./ui/primitives/focusStyles";
 import { desktopSize } from "./surface/desktopSize";
 import { loadingProgress, loadingProgressKeyframes } from "./loadingProgress";
 import { thoughtLensGlobals } from "./thoughtSurface";
@@ -215,6 +216,12 @@ const cowboyComponents: NonNullable<ThemeOptions["components"]> = {
     styleOverrides: {
       root: {
         WebkitTapHighlightColor: "transparent",
+        // Only the Desktop option dispatcher emits these cursor markers.
+        // Paint inward so even flush menu rows keep all four focus edges.
+        "&&[data-desktop-popup-cursor], &&[data-desktop-search-cursor]": {
+          ...uiFocusItemSx(true),
+          backgroundColor: tokenVar("accent.focusFill"),
+        },
         [`html.${COARSE_POINTER_ROOT_CLASS} &`]: {
           "&:not(.MuiButton-contained):not([aria-selected='true']):not([aria-pressed='true']):not(.Mui-selected):hover, &:not(.MuiButton-contained):not([aria-selected='true']):not([aria-pressed='true']):not(.Mui-selected).Mui-focusVisible":
             {
@@ -526,7 +533,8 @@ export function createCowboyTheme(
             root: ({ theme }) => ({
               fontSize: UI_TYPE.md,
               "@media (hover: hover) and (pointer: fine)": {
-                "&:focus-visible": {
+                "&:focus-visible, &.Mui-focusVisible": {
+                  ...uiFocusItemSx(true),
                   backgroundColor: theme.palette.action.focus,
                 },
               },
