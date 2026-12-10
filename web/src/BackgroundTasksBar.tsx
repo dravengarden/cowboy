@@ -16,6 +16,7 @@ import {
   backgroundDockHasBody,
   backgroundDockEntries,
   workNeedsClock,
+  isTerminalWork,
   type BackgroundWorkItem,
 } from "./backgroundWorkModel";
 import type { RenderItem } from "./derive";
@@ -50,46 +51,14 @@ const expandedCommands = persisted<string[]>("cowboy:background-work:expanded-co
     }
   },
 });
-const seenWork = persisted<string[]>("cowboy:background-work:seen", [], {
-  serialize: JSON.stringify,
-  deserialize: (raw) => {
-    try {
-      const list: unknown = JSON.parse(raw);
-      return Array.isArray(list)
-        ? list.filter((entry): entry is string => typeof entry === "string")
-        : [];
-    } catch {
-      return [];
-    }
-  },
-});
-
-function markWorkSeen(sessionId: string, item: BackgroundWorkItem | undefined): void {
-  if (item?.finishedAtMs === undefined) return;
-  const entry = JSON.stringify([sessionId, item.key, String(item.finishedAtMs)]);
-  if (!seenWork.get().includes(entry)) seenWork.set([...seenWork.get(), entry].slice(-500));
-}
-
 function useBackgroundWorkProjection(
   sessionId: string,
   tasks: readonly TaskSummary[],
   now?: number,
-  keepHistory = false,
 ) {
   const time = now ?? Date.now();
   const acknowledged = useAcknowledgements(sessionId);
-  const seen = useStore(seenWork);
-  const seenKeys = useMemo(() => new Set(seen), [seen]);
-  const items = backgroundWorkItems(
-    tasks,
-    time,
-    (key, marker) =>
-      acknowledged(key, marker) || seenKeys.has(JSON.stringify([sessionId, key, marker])),
-    keepHistory,
-  );
-  usePresentationClock(
-    now === undefined && items.some((item) => workNeedsClock(item) && !item.finishedAtMs),
-  );
+  const items = backgroundWorkItems(tasks, time, acknowledged);
   return { items, time };
 }
 
@@ -108,7 +77,7 @@ export function BackgroundWorkOverlay({
   children: ReactNode;
   now?: number | undefined;
 }) {
-  const { items } = useBackgroundWorkProjection(sessionId, tasks, now, activity > 0);
+  const { items } = useBackgroundWorkProjection(sessionId, tasks, now);
   const { attention, running, failed, queued, interrupted, done } = backgroundCounts(
     items,
     activity,
@@ -188,12 +157,7 @@ export function BackgroundTasksBarView({
   const [historyExpanded, setHistoryExpanded] = useState(false);
   const commandsExpanded = useStore(expandedCommands).includes(sessionId);
   const [peekKey, setPeekKey] = useState<string | null>(null);
-  const { items, time } = useBackgroundWorkProjection(
-    sessionId,
-    tasks,
-    now,
-    backgroundActivity > 0 || hasInputs,
-  );
+  const { items, time } = useBackgroundWorkProjection(sessionId, tasks, now);
   const groups = backgroundDockEntries(items, time, desktop);
   const older = groups.entries.flatMap((entry) =>
     entry.kind === "earlier" ? entry.group.items : [],
@@ -204,6 +168,13 @@ export function BackgroundTasksBarView({
   const localRef = useRef<HTMLDivElement>(null);
   const ref = containerRef ?? localRef;
   const expandedVisible = useDockVisible(ref, visible && (!folded || !hasBody));
+  usePresentationClock(
+    now === undefined &&
+      expandedVisible &&
+      items.some(
+        (item) => workNeedsClock(item) && !isTerminalWork(item) && item.finishedAtMs === undefined,
+      ),
+  );
   const [, refresh] = useState(0);
   useEffect(() => {
     if (!expandedVisible || now !== undefined) return;
@@ -227,7 +198,6 @@ export function BackgroundTasksBarView({
     const task = tasksByKey.get(item.key);
     if (task?.source === "approval" && focusTaskApprovalSurface(sessionId, task)) return;
     if (task) acknowledgeTask(sessionId, task);
-    markWorkSeen(sessionId, item);
     if (item.open.kind === "session") onSelectSession(item.open.id);
     else openBackgroundTask(sessionId, item.key, "bar", event.currentTarget);
   };
@@ -235,10 +205,6 @@ export function BackgroundTasksBarView({
     if (peekKey) {
       const task = tasksByKey.get(peekKey);
       if (task) acknowledgeTask(sessionId, task);
-      markWorkSeen(
-        sessionId,
-        items.find((candidate) => candidate.key === peekKey),
-      );
     }
     setPeekKey(null);
   };

@@ -10,6 +10,7 @@ export interface PeerWatch {
   started_at_ms: number;
   state: "queued" | "running";
   attention: "approval" | "question" | "offline" | null;
+  attention_since_ms?: number;
   last_reminder: { kind: "approval" | "question" | "idle"; at_ms: number } | null;
   preset: string | null;
   provider?: string;

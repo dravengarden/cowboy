@@ -469,6 +469,19 @@ export async function runBackgroundDockDensityConformance() {
     await waitFor(() => rows().length === 16, "older results expand inline");
     header.click();
     await waitFor(() => rows().length === 14, "history collapses");
+    const tile = find("[data-background-dock-tile] [data-background-work-row]");
+    tile.click();
+    await waitFor(
+      () => find("[data-background-conversation-details]"),
+      "finished tile opens inline",
+    );
+    check(tile.getAttribute("aria-expanded") === "true", "tile details are expanded");
+    tile.click();
+    await waitFor(
+      () => !find("[data-background-conversation-details]"),
+      "finished tile collapses inline",
+    );
+
     await waitFor(
       () => text("[data-work-activity]").includes("Run browser conformance"),
       "local activity",

@@ -58,6 +58,8 @@ struct Row {
     kind: String,
     task_id: Option<String>,
     started_at_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    attention_since_ms: Option<u64>,
     #[serde(flatten)]
     observed: Observation,
     last_reminder: Option<WatchReminder>,
@@ -187,6 +189,7 @@ impl Registry {
                 kind: watch.record.kind.clone(),
                 task_id,
                 started_at_ms: u64::try_from(watch.record.started_at_ms).unwrap_or_default(),
+                attention_since_ms: None,
                 observed: Observation {
                     state: WatchState::from_progress(progress),
                     attention: None,
@@ -217,6 +220,9 @@ impl Registry {
         };
         if row.observed == observed && reminder.is_none() {
             return false;
+        }
+        if row.observed.attention != observed.attention {
+            row.attention_since_ms = observed.attention.map(|_| now_ms());
         }
         row.observed = observed;
         if let Some(kind) = reminder {
@@ -675,6 +681,12 @@ mod tests {
         assert!(registry.update(&key, token, running.clone(), Some(Reminder::Question)));
         let row = &registry.snapshot("sender", Some("owner"))[0];
         assert!(row.observed == running);
+        assert!(row.attention_since_ms.is_some());
+        assert!(!registry.update(&key, token, running.clone(), None));
+        assert_eq!(
+            registry.snapshot("sender", Some("owner"))[0].attention_since_ms,
+            row.attention_since_ms
+        );
         let reminder = row.last_reminder.as_ref().unwrap();
         assert_eq!(reminder.kind, Reminder::Question);
         assert!(reminder.at_ms >= row.started_at_ms);
@@ -683,6 +695,11 @@ mod tests {
             ..running
         };
         assert!(registry.update(&key, token, answered, None));
+        assert!(
+            registry.snapshot("sender", Some("owner"))[0]
+                .attention_since_ms
+                .is_none()
+        );
         assert!(
             registry.snapshot("sender", Some("owner"))[0]
                 .last_reminder

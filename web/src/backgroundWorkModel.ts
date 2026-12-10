@@ -134,6 +134,7 @@ export interface BackgroundWorkItem {
   /** One-line evidence from the task itself, before optional live enrichment. */
   activity: string;
   seen?: boolean;
+  explicitlyStopped?: boolean;
   sortAt: number;
   verdict?: string | undefined;
   findings?: number | undefined;
@@ -197,6 +198,7 @@ export function backgroundWorkItem(task: TaskSummary): BackgroundWorkItem {
     command: toolCommand(task),
     exit: taskExit(task),
     status,
+    explicitlyStopped: task.group === "stopped" || task.group === "ended",
     attentionReason:
       status === "needs_you"
         ? (watch?.attention ??
@@ -403,7 +405,8 @@ export function isTerminalWork(item: BackgroundWorkItem): boolean {
   return (
     item.status === "done" ||
     item.status === "failed" ||
-    (item.status === "interrupted" && item.finishedAtMs !== undefined)
+    (item.status === "interrupted" &&
+      (item.finishedAtMs !== undefined || item.explicitlyStopped === true))
   );
 }
 
@@ -423,38 +426,25 @@ export function workNeedsClock(item: BackgroundWorkItem): boolean {
 
 export function backgroundWorkItems(
   tasks: readonly TaskSummary[],
-  now: number,
+  _now: number,
   acknowledged: (key: string, marker: string) => boolean = () => false,
-  keepHistory = false,
 ): BackgroundWorkItem[] {
-  let actionable = keepHistory;
   const items: BackgroundWorkItem[] = [];
   for (const task of tasks) {
+    if (task.group === "unavailable") continue;
     const item = backgroundWorkItem(task);
     if (canAcknowledge(task) && acknowledged(ackKey(task), ackMarker(task))) {
       item.status = task.group === "failed" ? "failed" : "interrupted";
       item.seen = true;
       item.attentionReason = undefined;
-    }
-    if (task.group === "unavailable") continue;
-    if (item.status === "failed") {
-      const unseen =
-        !acknowledged(item.key, String(item.finishedAtMs)) && task.attention === "failed_unseen";
-      item.seen ||= !unseen;
-      actionable ||= unseen || (item.finishedAtMs !== undefined && !isEarlierWork(item, now));
-    } else if (item.status === "done") {
-      item.seen = acknowledged(item.key, String(item.finishedAtMs));
-      actionable ||= !item.seen && item.finishedAtMs !== undefined && !isEarlierWork(item, now);
-    } else if (!isTerminalWork(item)) {
-      actionable = true;
+    } else if (task.group === "failed" && acknowledged(ackKey(task), ackMarker(task))) {
+      item.seen = true;
     }
     if (task.acknowledgedBlocker) item.seen = true;
     items.push(item);
   }
-  // A quiet transcript does not grow a permanent history ledger. While the
-  // dock has work to show, however, keep the entire known history reachable
-  // in place, including acknowledged failures and older successful attempts.
-  if (!actionable) return [];
+  // A quiet transcript retains the last twelve finished tiles; older work
+  // stays available in the history chip, rather than aging out by the clock.
   return items.sort(
     (a, b) =>
       ORDER[a.status] - ORDER[b.status] ||

@@ -180,7 +180,7 @@ export function ackKey(task: TaskSummary): string {
 
 export function ackMarker(task: TaskSummary): string {
   return task.watch
-    ? "offline:" + task.watch.startedAt
+    ? "offline:" + (task.watch.attentionSince ?? task.watch.startedAt)
     : callHumanBlocker(task.call)
       ? "blocker:" +
         (task.call?.finished_at_ms ?? task.call?.updated_at_ms) +

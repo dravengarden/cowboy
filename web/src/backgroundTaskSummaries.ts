@@ -84,6 +84,7 @@ export interface TaskSummary {
     providerDigest: string | undefined;
     startedAt: number;
     attention?: PeerWatch["attention"];
+    attentionSince?: number | undefined;
     taskId?: string | null | undefined;
     model?: string | null | undefined;
     reasoning?: string | null | undefined;
@@ -460,6 +461,7 @@ function watchSummary(
       providerDigest: target.provider_generation_digest,
       startedAt: watch.started_at_ms,
       attention,
+      attentionSince: watch.attention_since_ms,
       taskId: watch.task_id,
       model:
         options?.find((option) => option.id === "model")?.currentValue?.toString() ?? watch.model,

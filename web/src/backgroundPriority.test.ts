@@ -299,7 +299,8 @@ test("undeliverable observed failures acknowledge locally and post the account k
     const work = backgroundWorkItems(project, now, (key, marker) =>
       acknowledgedInSession("priority-ack", key, marker),
     );
-    assert.equal(backgroundDockHasBody(work), false);
+    assert.equal(backgroundDockHasBody(work), true);
+    assert.equal(work[0]?.seen, true);
     assert.equal(posted, true);
   } finally {
     setAcknowledgementTransport(null);

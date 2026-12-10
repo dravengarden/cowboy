@@ -403,7 +403,7 @@ export async function runBackgroundTasksBrowserConformance(observe?: (state: str
     await waitFor(() => inspector() === null, "closing from the bar");
     scene(backgroundOf([snapshot(2, "b", { state: "idle", stopReason: "end_turn" })]), true);
     await settle();
-    check(!document.querySelector("[data-background-tasks-bar='s']"), "the bar hides when nothing needs attention");
+    check(document.querySelector("[data-background-tasks-bar='s'] [data-background-dock-tile]"), "a quiet finished result stays reachable in the ledger");
     check(
       document.querySelector("[data-background-tasks-available='true']"),
       "the history stays reachable (␣G) while the bar hides",

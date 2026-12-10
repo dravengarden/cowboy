@@ -34,11 +34,11 @@ Source: `web/src/backgroundWorkModel.ts`, `web/src/tasks/backgroundAdmission.ts`
 
 ### req-wb8d03: Elapsed and scheduled state rely on evidence
 
-Completed calls are recent for two minutes and their duration no longer ticks. Scheduled waits retain observed deadline; elapsed deadline is not evidence of completion. Aggregate counts are disjoint and quiet at zero.
+Completed calls remain reachable in the ledger; their duration no longer ticks. Scheduled waits retain observed deadline; elapsed deadline is not evidence of completion. Aggregate counts are disjoint and quiet at zero.
 
 Source: `web/src/backgroundWorkModel.ts`.
 
-- Verified-by: `test:web/src/backgroundWorkModel.test.ts::completed call is recent for two minutes and duration never ticks`
+- Verified-by: `test:web/src/backgroundWorkModel.test.ts::completed calls remain in the ledger and duration never ticks`
 - Verified-by: `test:web/src/backgroundWorkModel.test.ts::scheduled waits retain the observed deadline and never infer completion`
 - Verified-by: `test:web/src/backgroundWorkModel.test.ts::aggregate counts are disjoint and quiet when zero`
 

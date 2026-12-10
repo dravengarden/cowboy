@@ -463,6 +463,7 @@ function CompactDockCard({
           px: uiSize(5),
           py: uiSize(3),
           textAlign: "left",
+          opacity: item.seen ? 0.65 : 1,
           ...uiHoverRow(tokens, false),
           "&:focus-visible, &.Mui-focusVisible": uiFocusItemSx(true),
         }}
@@ -519,7 +520,11 @@ function CompactDockCard({
         <MobileDockFacts {...facts} />
       </ButtonBase>
       {onAcknowledge && (
-        <ButtonBase data-background-dock-ack onClick={onAcknowledge}>
+        <ButtonBase
+          data-background-dock-ack
+          onClick={onAcknowledge}
+          sx={{ minHeight: 44, width: "100%" }}
+        >
           Acknowledge
         </ButtonBase>
       )}

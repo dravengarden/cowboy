@@ -22,9 +22,9 @@ import { uiSize, UI_DEFAULT_ROOT_PX } from "./ui/tokens/designTokens";
 
 const WORK_COUNTS = [
   { status: "needs_you", glyph: "!", tone: "warning", label: "needs you" },
-  { status: "failed", glyph: "✕", tone: "error", label: "failed" },
+  { status: "failed", glyph: "✕", tone: "neutral", label: "failed" },
   { status: "queued", glyph: "◷", tone: "neutral", label: "queued" },
-  { status: "interrupted", glyph: "Ⅱ", tone: "warning", label: "interrupted" },
+  { status: "interrupted", glyph: "Ⅱ", tone: "neutral", label: "interrupted" },
   { status: "done", glyph: "✓", tone: "neutral", label: "done" },
 ] as const;
 
@@ -203,6 +203,20 @@ export function DockHeader({
         </Text>
       )}
       <Box sx={{ flex: 1, minWidth: 0 }} />
+      {desktop && (
+        <Text
+          role="micro"
+          tone="muted"
+          sx={{
+            whiteSpace: "nowrap",
+            display: "none",
+            "[data-background-work-dock]:focus-within &": { display: "inline" },
+            "@container (max-width: 68rem)": { display: "none !important" },
+          }}
+        >
+          j/k · l/h · o · L · x · za
+        </Text>
+      )}
       {desktop && acknowledgeAll && (
         <ButtonBase
           data-background-dock-ack-all

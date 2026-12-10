@@ -825,6 +825,7 @@ fn valid_task_key(key: &str) -> bool {
                     | "tier_b_durable"
                     | "managed_call"
                     | "native_acp"
+                    | "tier_a_subagent"
                     | "direct_native_observed"
                     | "remote_claude_keeper"
             ) && id.len() <= 300

@@ -66,7 +66,7 @@ test("delegate projection uses task identity, compact preset, reason and working
   assert.deepEqual(items[0]!.open, { kind: "session", id: "executor" });
 });
 
-test("completed call is recent for two minutes and duration never ticks", () => {
+test("completed calls remain in the ledger and duration never ticks", () => {
   const task = callSummary({
     call_id: "review",
     request_id: "op",
@@ -97,11 +97,11 @@ test("completed call is recent for two minutes and duration never ticks", () => 
   assert.equal(workTime(item!, now + 200_000), "2m");
   assert.equal(workDockTime(item!, now + 180_000), "took 2m · 3m ago");
   assert.equal(workActivity(item!, now), "approve · 0 findings");
-  assert.equal(backgroundWorkItems([task], now + 120_000).length, 0);
+  assert.equal(backgroundWorkItems([task], now + 120_000).length, 1);
   assert.equal(
     backgroundWorkItems([task], now, (key, marker) => key === task.key && marker === String(now))
       .length,
-    0,
+    1,
   );
 });
 
