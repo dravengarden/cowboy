@@ -1,0 +1,213 @@
+---
+description: Read before changing Provider sign-in, named-account credential storage, generation delivery, retention or per-account Machine admission.
+---
+
+# Provider accounts and isolation
+
+Provider credentials belong to the Matrix Service (CR-8), scoped per
+Provider account. The `default` account is the legacy Service account;
+every other account is a named, owner-registered `ProviderAccountId`.
+
+### req-a8k2pa: Card-family defaults are retired (CR-8)
+
+- Card-family Providers (cards `anthropic`, `deepseek`, `openai`, `xai`)
+  have no usable `default` account: sign-in, credential commit and session
+  creation refuse with `named_account_required`, even without a root vault
+  entry. Non-card Providers may still create on `default`.
+- Controller startup refuses to run while any card-family root-vault
+  credential is not `signed_out`.
+- Named-only Providers (Antigravity) need an admitted, unblocked account.
+- Named creation needs a named credential path and the rollout gate; it never
+  falls back to `default`.
+
+Source: `components/server-accounts/src/server/provider_accounts.rs`,
+`components/server-accounts/src/server/provider_accounts/retirement.rs`.
+
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/retirement.rs::no_session_is_created_on_a_card_default_even_without_a_root_entry`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/retirement.rs::startup_refuses_a_live_card_credential_until_it_is_signed_out`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts.rs::rollout_cannot_enable_unsupported_provider_or_fall_back_to_default`
+
+### req-a8k2pb: Named sign-in storage (CR-8)
+
+A named sign-in runs on one owner-selected Machine; `default` is refused.
+
+| Provider kind | Credential home | Generation source |
+| --- | --- | --- |
+| Native-only (Claude) | That Machine's per-account native home; no vault | DB claim at dispatch |
+| Other | The account's own vault, serving every Machine | Portable scope `auth_generation` |
+
+A vault sign-in needs a vault-capable Machine (`machine_update_required`
+otherwise). Providers sharing a portable scope share one vault.
+
+Source: `components/server-accounts/src/server/provider_accounts/login.rs`.
+
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/login/tests.rs::claude_sign_ins_stay_native_and_others_land_in_the_account_vault`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/login/tests.rs::one_subscription_can_login_independently_on_two_machines`
+
+### req-a8k2pc: Owner-scoped login requests (CR-8)
+
+- A login executor is managed only when owner and Provider both match.
+  Another user's concurrent login on the same scope gets 409 without
+  disclosure; the same owner resumes without a second `BeginLogin`.
+- Default-account reconciliation never reaps or resumes a named request.
+- Start/commit/submit bodies reject `owner_user_id`, `account_id`,
+  `provider_id` and `credentials`; legacy default bodies reject
+  `account_id`/`subscription_id` instead of defaulting.
+
+Source: `components/server-runtime/src/server/provider_auth_flow.rs`,
+`components/server-accounts/src/server/provider_accounts/login/operations.rs`.
+
+- Verified-by: `test:components/server-runtime/src/server/provider_auth_resume_tests.rs::login_management_requires_both_owner_and_provider`
+- Verified-by: `test:components/server-runtime/src/server/provider_auth_resume_tests.rs::legacy_auth_requests_reject_unsupported_scope_instead_of_using_default`
+
+### req-a8k2pd: Fenced resume, submission and promotion (CR-8)
+
+- Resume repeats machine, method, Provider version, generation digest and
+  owner; any difference is 409.
+- A code with newline, NUL or over 4096 bytes is 400 and never sent.
+- Submission is checked under the executor lock shared with cancellation and
+  promotion: refused (404) after `promotion_started`, removal, deadline, or
+  Machine connection replacement (even with a reused epoch string).
+- Promotion commits against `expected_generation` at most once; failure stays
+  retryable, a duplicate after success is a no-op.
+
+Source: `components/server-runtime/src/server/provider_auth_flow.rs`.
+
+- Verified-by: `test:components/server-runtime/src/server/provider_auth_resume_tests.rs::login_resume_requires_the_same_method_and_signed_release`
+- Verified-by: `test:components/server-runtime/src/server/provider_auth_resume_tests.rs::rejected_and_cancelled_login_submissions_never_reach_the_machine`
+- Verified-by: `test:components/server-runtime/src/server/provider_auth_resume_tests.rs::failed_credential_promotion_can_retry_but_success_commits_only_once`
+
+### req-a8k2pe: Forward-only generations per scope (CR-8)
+
+- A fork of the Service `default` account may retain a generation at or below
+  current (Service token refresh); never above current, never none.
+- A named account's generation advances only on a real sign-in.
+- A vault promoted from a native login starts above the native generation;
+  nothing below that floor is retained.
+
+Source: `components/server-accounts/src/server/provider_accounts/registration.rs`.
+
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/registration.rs::a_fork_keeps_only_a_service_refresh_generation`
+
+### req-a8k2pf: Per-account delivery reconciler (CR-8)
+
+- One durable loop (10 s, plus nudges on Machine connect/inventory) sends the
+  current root-vault and per-account portable generations to each connected
+  enrolled Machine lacking an acknowledgement, then recomputes distribution.
+- Failed recipients back off 5 s, 15 s, 60 s, 5 m, 15 m, 1 h (cap), keyed by
+  Machine ID; reconnect resets it and a newer generation sends immediately.
+- Only inventory reporting materialization `Failed` or an older generation
+  forgets an acknowledgement; `NotInstalled` or newer does not.
+
+Source: `components/server-runtime/src/server/provider_auth_flow/reconciler.rs`.
+
+- Verified-by: `test:components/server-runtime/src/server/provider_auth_flow/reconciler.rs::a_failed_recipient_backs_off_until_it_reconnects`
+- Verified-by: `test:components/server-runtime/src/server/provider_auth_flow/reconciler.rs::only_contradicting_evidence_forgets_an_acknowledgement`
+
+### req-a8k2pg: Portable API-key credentials (CR-8, CR-12)
+
+- The credential body accepts only `method` and `secret`.
+- The trimmed secret becomes the Provider's signed portable bundle. Blank,
+  multi-line, NUL-bearing or oversized secrets and unknown methods refuse
+  with a constant code that never echoes the secret.
+- Commit responses carry `Cache-Control: no-store`; reads expose only state
+  and generation, never the key.
+- Scheduling requires a `Ready` generation; `SignedOut`, `Expired` and
+  `Error` refuse with sign-in guidance.
+
+Source: `components/server-accounts/src/server/provider_accounts/portable.rs`.
+
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/portable.rs::credential_requests_accept_only_method_and_secret`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/portable.rs::an_entered_key_becomes_the_signed_bundle_without_echoing_it`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/portable.rs::scheduling_needs_a_ready_account_key`
+
+### req-a8k2ph: Secrets out of metadata and diagnostics (CR-12)
+
+- The shared account metadata writer (HTTP, CLI, MCP) rejects `owner`,
+  `machine_id`, `token` and `password`, and requires `dataset`.
+- Shared Machine diagnostics hide `LoginChallenge` events and
+  `provider-login-*` command results.
+- Native identity evidence must match the signed recipe; an owner-declared
+  subject must equal the named card's own ID.
+
+Source: `components/server-accounts/src/server/provider_accounts.rs`,
+`components/server-runtime/src/server/provider_auth_flow.rs`.
+
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts.rs::http_account_edits_never_accept_authority_or_credentials`
+- Verified-by: `test:components/server-runtime/src/server/provider_auth_resume_tests.rs::shared_machine_diagnostics_exclude_native_login_details`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts.rs::native_evidence_must_match_the_signed_recipe`
+
+### req-a8k2pj: Default vs named retention adapters
+
+| Adapter | Scope | Request |
+| --- | --- | --- |
+| `AUTH_ADAPTER` | `default` only | `AuthRequest { provider_id, referenced }` |
+| `NAMED_ACCOUNT_AUTH_ADAPTER` (`provider-account-auth-generation-retention`) | named only | `NamedAccountAuthRequest { provider_id, account_id, referenced, native }` |
+
+- The default wire shape is unchanged so older Machines keep serving it.
+- Both deny unknown fields, reject generation 0 and cap at `MAX_REFERENCED`.
+- `NativeAuthRetention` is `KeepAll`, `ActiveNative{generation}` or
+  `Portable{generation}`; the latter two require a positive generation in
+  `referenced`.
+- The Controller snapshots admission before session pins, requests every
+  named account with a nonzero generation (even idle) and never drops a
+  session pin; `Portable` applies only to a `Ready` account.
+
+Source: `src/generation_retention.rs`,
+`components/server-runtime/src/server/background_jobs/auth_retention.rs`.
+
+- Verified-by: `test:src/generation_retention.rs::named_auth_request_requires_a_named_scope_and_pinned_admission_floor`
+- Verified-by: `test:src/generation_retention.rs::auth_requests_bound_and_reject_generation_zero`
+- Verified-by: `test:components/server-runtime/src/server/background_jobs/auth_retention.rs::named_auth_generation_retention_scopes_include_idle_accounts_and_never_drop_session_pins`
+
+### req-a8k2pk: Machine-side generation retention
+
+- Kept: `referenced`; `runtime/current` and `materialized/current`; the latest
+  envelope and reconciled generations; the two newest per tree; anything
+  within `AUTH_GENERATION_GRACE` (24 h); live process homes; for named
+  accounts, active worker journal pins and donors.
+- Removal uses a unique tombstone, runtime copy before materialized copy. A
+  missing or invalid `current` link retires nothing.
+- A named pass never creates or follows an account path (links refused),
+  skips while a non-worker admission holder exists, and holds the account
+  fence, observation guard and lifecycle lock.
+- Native profiles are a separate lineage; pending login/logout defers them.
+
+Source: `components/machine/src/machine_plugins/retirement/auth.rs`,
+`components/machine/src/machine_plugins/native_profile/retention.rs`.
+
+- Verified-by: `test:components/machine/src/machine_plugins/retirement/auth.rs::retire_auth_named_keeps_scope_current_reconciled_referenced_grace_and_live`
+- Verified-by: `test:components/machine/src/machine_plugins/retirement/auth.rs::retire_auth_named_does_not_create_or_follow_an_account_path`
+- Verified-by: `test:components/machine/src/machine_plugins/native_profile/retention.rs::native_profile_retirement_defers_pending_login_and_logout`
+
+### req-a8k2pm: Vault wipe and revocation receipts (CR-8)
+
+- Wiping an account vault commits one `SignedOut` generation for every
+  Provider in the scope; a replay does not advance it. Machines receive a
+  sealed `Wipe` envelope.
+- Stop fences go only to Machines holding the account's sandbox or replica.
+- A revocation receipt reports `revoking`/`unconfirmed` until completion is
+  durably recorded.
+
+Source: `components/server-accounts/src/server/provider_accounts/portable/revocation.rs`,
+`components/server-accounts/src/server/provider_accounts/revocation.rs`.
+
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/portable/revocation.rs::the_vault_wipe_is_one_generation_and_replays_without_advancing`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts.rs::revocation_receipt_projects_persisted_completion_only`
+
+### req-a8k2pn: Per-account Machine admission
+
+- Admission is keyed per `(provider, account_id)`. Without a policy file it is
+  `Concurrent`; a `Serialized` policy admits one holder (Worker, Usage, Login
+  or Logout) at a time and returns the incumbent's `AccountBusy` to others.
+- Each claim raises the fence; only the same session may replace its worker
+  reservation, invalidating the old lease immediately.
+- After a stop begins, the lease cannot spawn and new claims are refused.
+- Callers below `SERIALIZED_ACCOUNT_ADMISSION_PROTOCOL_VERSION` get
+  `CAPABILITY_MISSING` when a policy or holder exists.
+
+Source: `components/machine/src/account_admission.rs`.
+
+- Verified-by: `test:components/machine/src/account_admission/tests.rs::account_admission_simultaneous_claimants_and_concurrent_policy`
+- Verified-by: `test:components/machine/src/account_admission/tests.rs::account_admission_replacement_keeps_operation_and_fences_old_owner`
+- Verified-by: `test:components/machine/src/account_admission/tests.rs::account_admission_cancel_between_reserve_and_spawn`

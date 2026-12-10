@@ -133,7 +133,11 @@ export default defineSpecConfig({
         "components/machine/src/account_admission/**",
         "components/machine/src/account_admission.rs",
       ],
-      specs: [],
+      specs: [
+        "specs/domains/accounts/provider-accounts-and-isolation.md",
+        "specs/domains/accounts/product-auth-and-security.md",
+        "specs/domains/accounts/preferences-and-controls.md",
+      ],
       requireSpec: false,
     },
     "state": {
