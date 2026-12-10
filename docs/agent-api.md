@@ -7,7 +7,7 @@ CLI remains supported for people, unavailable capabilities and host operations.
 
 ## Problem
 
-Matrix owns live session state; Zion owns durable historical evidence. Native
+Matrix owns live session state; [Zion](https://github.com/dravengarden/zion) owns durable historical evidence. Native
 agents own execution and conversation state. The MCP surface gives an agent
 bounded access to Matrix's sessions, queue, usage, documents and managed calls.
 The `cowboy review` CLI remains a single-command shortcut to the same review
@@ -156,7 +156,7 @@ authorizing a model, and is embedded in the Controller so a catalog refresh
 needs only a Controller release. The help index lists it.
 
 Resource `cowboy://sdk/v1` also obtains the current Controller's strict
-declaration ([`components/server/src/agent_api.rs`](../components/server/src/agent_api.rs) `SDK`). `matrix_read`
+declaration ([`components/server-runtime/src/agent_api.rs`](../components/server-runtime/src/agent_api.rs) `SDK`). `matrix_read`
 runs CODE as `async ({matrix}) => { CODE }`, or a module exporting a default
 function with `format: "module"`; `language: "js"` selects JavaScript.
 
@@ -280,7 +280,7 @@ Use `sessions.delegate` to create an executor from a task brief. Give
 SHA or a branch to merge before beginning the brief. Matrix prepends the v3
 executor contract, forces notifications on, and returns the creation receipt
 with `task_id`. The child exposes the task metadata under `sessions.info`
-`delegation`. See [sessions.delegate v1](sessions-delegate.md#v1-scope).
+`delegation`. See [sessions.delegate v1](sessions-delegate.md#v1-scope-after-the-design-review).
 
 Codex executors (the `codex` Provider) default to native Goal Mode on ACP
 v1 and v2. The goal-mode v3 executor contract allows autonomous continuation

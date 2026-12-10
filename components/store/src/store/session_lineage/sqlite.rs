@@ -100,7 +100,7 @@ fn decode_json_rows(raw: Vec<(i64, String)>) -> Vec<(i64, serde_json::Value)> {
 
 impl SqliteStorage {
     pub(super) async fn upsert_lineage_edge(&self, edge: &LineageEdge) -> Result<()> {
-        let mut tx = sql::begin_with(&self.pool, "BEGIN IMMEDIATE").await?;
+        let mut tx = sql::immediate(&self.pool, "session_lineage::upsert_lineage_edge").await?;
         let hop_order = i32::try_from(edge.hop_order.max(1)).unwrap_or(1);
         sql::query(
             "INSERT INTO session_lineage_edges ( \
@@ -659,7 +659,7 @@ pub(in crate::store) async fn purge_deleted_sqlite(
 ) -> Result<u64> {
     let now_ms = Utc::now().timestamp_millis();
     let retention_ms = retention_days.saturating_mul(86_400_000);
-    let mut tx = sql::begin_with(&storage.pool, "BEGIN IMMEDIATE").await?;
+    let mut tx = sql::immediate(&storage.pool, "session_lineage::purge_deleted_sqlite").await?;
     let select_sql = format!(
         "SELECT id FROM sessions WHERE deleted_at_ms IS NOT NULL \
          AND COALESCE(purge_after_at_ms, deleted_at_ms + ?1) <= ?2 {SQLITE_PURGE_GUARDS_SQL}"

@@ -685,7 +685,7 @@ Completed implementation and deterministic evidence:
   differing/identical writes, and rejecting source/target symlinks.
 - Cardea independently owns its new **1.2.0** host-bound release pipeline in
   commit **d54b994**, branch `codex/cowboy-plugin-host-20260906`. Its clean task
-  worktree is `/srv/storage/fast0/agent/worktrees/cardea/cowboy-plugin-host-20260906`.
+  worktree is `$FAST0_ROOT/agent/worktrees/cardea/cowboy-plugin-host-20260906`.
   Its complete Rust/verifier/tools/wasm/lint/format gate and dependency audits
   pass. The package owns only OIDC login presentation; issuer, PAR, client
   authentication, manual approval and account policy are unchanged. The Cardea
@@ -772,7 +772,7 @@ Behavior evidence so far, before final clean rebuilding:
   A new owned `just native-plugin-conformance` compiles this bridge into a real
   WKWebView test app on a fresh disposable Simulator; record its execution
   separately. It does not claim a full Tauri or physical-device build.
-- The Mac's existing `/Users/dravenchen/cowboy-shell` has no Git metadata and
+- The Mac's existing `$MAC_HOME/cowboy-shell` has no Git metadata and
   was not overwritten or treated as reproducible release input. At this
   checkpoint only the current branch's native overlay had been located.
   **Later correction:** the full shell already existed in this same Cowboy

@@ -61,7 +61,7 @@ AIR-only.
 
 ## Verification
 
-Receipts are under `/srv/storage/fast0/agent/tmp/plugin-upgrades-20261030/`.
+Receipts are under `$FAST0_ROOT/agent/tmp/plugin-upgrades-20261030/`.
 
 | Gate | Result |
 | --- | --- |

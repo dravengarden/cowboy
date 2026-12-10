@@ -219,7 +219,7 @@ macro_rules! implementation {
             async fn backfill_subagent_anchors(&self, session_id: &str) -> Result<Option<usize>> {
                 // Reads before it writes: a SQLite snapshot upgraded after another
                 // commit fails at once, whatever the busy timeout says.
-                let mut tx = sql::begin_with(&self.pool, $begin).await.context("begin anchor backfill")?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "transcript_anchors::backfill_subagent_anchors").await.context("begin anchor backfill")?;
                 let done: bool = sql::query_scalar(
                     "SELECT EXISTS(SELECT 1 FROM transcript_anchors WHERE session_id = $1 AND anchor_key = $2)",
                 )

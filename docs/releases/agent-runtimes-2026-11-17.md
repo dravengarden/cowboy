@@ -73,8 +73,8 @@ launch patch writes. Its new LiveShare bundle is opt-in.
 
 ## Verification
 
-Receipts are under `/srv/storage/fast0/agent/tmp/agent-deps-2026-11-17/` and,
-for Codex, `/srv/storage/fast0/agent/tmp/codex-deps-2026-11-17/`. Every fixture
+Receipts are under `$FAST0_ROOT/agent/tmp/agent-deps-2026-11-17/` and,
+for Codex, `$FAST0_ROOT/agent/tmp/codex-deps-2026-11-17/`. Every fixture
 used a loopback scripted API and fake credentials.
 
 | Gate | Result |

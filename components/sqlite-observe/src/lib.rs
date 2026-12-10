@@ -3,11 +3,13 @@
 //! to this crate, installed only while SQLx's locked handle owns the database.
 #![allow(unsafe_code)]
 
+mod action;
 mod holder;
 mod hooks;
 mod origin;
 mod stats;
 mod timeout;
+pub use action::ActionTimer;
 pub use hooks::Outlier;
 pub use origin::{ErrorScope, OriginLayer, origin, query_origin};
 pub use stats::{BUCKETS, Distribution, Row};
@@ -16,7 +18,7 @@ pub use timeout::BusyTimeoutGuard;
 use hooks::ConnState;
 use std::sync::{
     Arc, Mutex, OnceLock, Weak,
-    atomic::{AtomicU64, Ordering::*},
+    atomic::{AtomicBool, AtomicU64, Ordering::*},
 };
 use std::time::Instant;
 
@@ -85,6 +87,7 @@ pub struct Observer {
     retired: Arc<crossbeam_queue::ArrayQueue<Arc<ConnState>>>,
     retired_dropped: Arc<AtomicU64>,
     unobserved: AtomicU64,
+    install_failed: AtomicBool,
     sample: Mutex<PoolSample>,
 }
 impl Observer {
@@ -96,6 +99,7 @@ impl Observer {
             retired: Arc::new(crossbeam_queue::ArrayQueue::new(64)),
             retired_dropped: Arc::new(AtomicU64::new(0)),
             unobserved: AtomicU64::new(0),
+            install_failed: AtomicBool::new(false),
             sample: Mutex::new(PoolSample::default()),
         });
         POOLS.lock().unwrap().push(Arc::downgrade(&observer));
@@ -103,6 +107,7 @@ impl Observer {
     }
     pub async fn install(self: &Arc<Self>, conn: &mut sqlx::SqliteConnection) {
         if hooks::install(self, conn).await.is_err() {
+            self.install_failed.store(true, Release);
             self.unobserved.fetch_add(1, Relaxed);
         }
     }
@@ -139,6 +144,7 @@ impl Observer {
             snapshot.sample = sample.clone();
             sample.saturated = 0;
             sample.observed_seconds = 0;
+            sample.sampled_seconds = 0;
             sample.max_used = sample.used;
         }
         let mut conns: Vec<_> = {
@@ -169,12 +175,14 @@ pub struct PoolSample {
     pub saturated: u64,
     pub max_used: u64,
     pub observed_seconds: u64,
+    pub sampled_seconds: u64,
     pub db_bytes: Option<u64>,
     pub wal_bytes: Option<u64>,
     pub freelist: Option<u64>,
 }
 impl PoolSample {
     fn record(&mut self, size: u32, idle: u64, max: u32, fully_observed: bool) {
+        self.sampled_seconds += 1;
         self.observed_seconds += u64::from(fully_observed);
         self.idle = idle;
         self.used = u64::from(size).saturating_sub(idle);
@@ -183,6 +191,21 @@ impl PoolSample {
     }
 }
 impl Observer {
+    fn fully_observed(&self) -> bool {
+        // SQLx reserves pool size before after_connect completes. Only
+        // registered, live handles can have disabled hooks. An install
+        // failure may leave an untracked usable handle until pool shutdown;
+        // conservatively withhold completeness for the lifetime of this pool.
+        !self.install_failed.load(Acquire)
+            && self
+                .connections
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(Weak::upgrade)
+                .all(|c| !c.observation_missing())
+    }
+
     pub fn start_sampler(
         self: &Arc<Self>,
         pool: sqlx::SqlitePool,
@@ -203,14 +226,6 @@ impl Observer {
                 }
                 let idle = pool.num_idle() as u64;
                 let size = pool.size();
-                let observed = observer
-                    .connections
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .filter_map(Weak::upgrade)
-                    .filter(|c| c.observed())
-                    .count();
 
                 {
                     let mut sample = observer.sample.lock().unwrap();
@@ -218,7 +233,7 @@ impl Observer {
                         size,
                         idle,
                         pool.options().get_max_connections(),
-                        observed >= size as usize,
+                        observer.fully_observed(),
                     );
                 }
                 seconds += 1;

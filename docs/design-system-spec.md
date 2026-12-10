@@ -188,7 +188,10 @@ buttons, text placeholders or large rounded panels. Avoid oversized radii,
 double outlines and redundant elevation.
 
 Use `UI_SPACE` (2, 4, 8, 12, 16, 24, 32 design px) with `uiSize`, or
-`Stack` gaps. Use the shared `UI_MOTION` timings for controls and sheets.
+`Stack` gaps. Use the shared `UI_MOTION` timings for controls and sheets;
+which duration applies to content updates (streaming, arrivals, reorders,
+counters) is set by the natural-pace rule of the
+[uninterrupted UI contract](ui-continuity.md).
 Motion must not change measured chrome geometry; respect reduced motion,
 keep Mobile swipe surfaces cheap to composite and never add a second
 decorative animation to the same signal.
@@ -526,6 +529,10 @@ No per-component MUI `action.selected` or panel-fill substitute for hover.
 A selected/open control likewise retains its accent tint.
 
 ## 4. Canonical loading patterns
+
+When and how long each loading state appears (delay, caption, retry, minimum
+display time, no blank frames) is governed by the
+[uninterrupted UI contract](ui-continuity.md).
 
 Use [`web/src/ui/primitives/Loading.tsx`](../web/src/ui/primitives/Loading.tsx)
 and `LoadingMark` from the shared primitives rather than custom spinners,

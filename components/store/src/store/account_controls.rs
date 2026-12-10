@@ -238,7 +238,7 @@ macro_rules! implementation {
             }
 
             pub(super) async fn set_account_state(&self, change: &StateChange<'_>) -> Result<Option<Control>> {
-                let mut tx = sql::begin_with(&self.pool, $begin).await.context("begin account state")?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "account_controls::set_account_state").await.context("begin account state")?;
                 let current: Option<i64> = sql::query_scalar(
                     "SELECT revision FROM provider_account_controls WHERE account_id = $1",
                 )
@@ -288,7 +288,7 @@ macro_rules! implementation {
             }
 
             pub(super) async fn raise_account_state(&self, raise: &Raise<'_>) -> Result<bool> {
-                let mut tx = sql::begin_with(&self.pool, $begin).await.context("begin account raise")?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "account_controls::raise_account_state").await.context("begin account raise")?;
                 let current: Option<(String, String, Option<i64>, i64)> = sql::query_as(
                     "SELECT state, reason, until_ms, revision FROM provider_account_controls \
                      WHERE account_id = $1",

@@ -1,7 +1,7 @@
 # Stage 4: Target-Hosted `run_workflow` for Antigravity (Design — Revision 4)
 
-Status: **Design (Revision 4 — Ready for Implementation; All Round 1/2/3 Design Review Findings Resolved)**  
-Target release: **Component Release `3.179.0`** (`provider-runtime 1.3.54`, `antigravity 0.2.59`, `cowboy-antigravity-acp 1.0.47`), **Machine Protocol 60** (`WORKFLOWS_PROTOCOL_VERSION = 60`), migrations `0107_workflows.sql` (PostgreSQL) and `0082_workflows.sql` (SQLite).  
+Status: **Design (Revision 4 — Ready for Implementation; All Round 1/2/3 Design Review Findings Resolved)**
+Target release: **Component Release `3.179.0`** (`provider-runtime 1.3.54`, `antigravity 0.2.59`, `cowboy-antigravity-acp 1.0.47`), **Machine Protocol 60** (`WORKFLOWS_PROTOCOL_VERSION = 60`), migrations `0107_workflows.sql` (PostgreSQL) and `0082_workflows.sql` (SQLite).
 Baseline: `origin/main` at `a3c41f41f`, building directly on Stage 1 (`docs/antigravity-d3-background-commands.md`, Protocol 57), Stage 2 (`docs/antigravity-m3-complete-subagents.md`, Protocol 58), and Stage 3 (`docs/antigravity-stage3-swarm-design.md`, Protocol 59).
 
 **In scope**: Full Target-hosted dynamic Python workflows matching Antigravity's native `run-workflow` skill (`Script` / `ScriptPath`, `Args`, `Cwd`, `Description`, `WaitMsBeforeAsync`, top-level `await`, `log`, `phase`, `agent` single-shot & multi-turn with strict JSON Schema `Finish` enforcement, `parallel` with fail-fast sibling cancellation, `pipeline`, `trajectory`, and `call_tool`), durable Controller-owned persistence and completion notices (`NoticeKind::Workflow`), unified runtime-Machine capacity accounting, trusted fail-closed `WorkflowAgentLaunchPolicy`, Antigravity ACP facade (`RunWorkflow`, `StopWorkflow`, `Finish`), and Web Tasks Pane visualization.

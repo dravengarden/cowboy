@@ -190,7 +190,7 @@ usage through the 3.19.20 collector. Local and public `/healthz` return 200.
   two-second wait was not load tolerant; `aef3d926` on `main` has since
   bounded that wait instead.
 
-Evidence is retained in `/home/draven/tmp/cowboy-upgrades-20261010` on Hawk:
+Evidence is retained in `$HAWK_HOME/tmp/cowboy-upgrades-20261010` on Hawk:
 probe receipts, conformance inputs and receipts per candidate, the release
 build, Linux and macOS receipts, publication, Catalog readers and each
 Machine's inventory before and after.

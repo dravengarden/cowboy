@@ -84,7 +84,7 @@ identity digest. No Machine binary activation or forced session restart ran.
   publication and twice afterwards.
 
 Private local evidence is retained at
-`/home/draven/tmp/cowboy-agent-release-20260916/`. The publication receipt is
+`$HAWK_HOME/tmp/cowboy-agent-release-20260916/`. The publication receipt is
 `/var/lib/cowboy/plugin-catalog/receipts/claude-code-3.1.25-88e7b0d1a832102e09fc1d2cc3f968a831046c357a89d7d59b1977792204d1f9.json`.
 Temporary Mac probe files were removed. Host delegation remains enabled for
 future authorized agent releases; `cowboy operator disable` revokes it.

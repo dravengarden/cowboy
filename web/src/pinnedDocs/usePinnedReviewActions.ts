@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import type { PinnedDocDetail } from "../api/pinnedDocsApi";
 import { updatePinnedDoc, removePinnedDoc, knownPinnedDoc } from "./library";
 import { usePinnedDocDetail } from "./usePinnedDocDetail";
+import { useStageSession } from "../desktop/tiling/stageFleet";
 import { useDesktopStage } from "../desktop/tiling/stageContext";
 import { openStageRef, movePinnedDocInStage } from "../desktop/tiling/usePinnedStageRoutes";
 import { pinnedReviewTab, sessionAvailable, writableSession } from "../desktop/tiling/stageModel";
@@ -27,7 +28,7 @@ export function usePinnedReviewActions(id: string, close?: () => void) {
   const detail = read.detail;
   const doc = detail?.doc;
   const trashed = !!doc && docInTrash(doc, folders);
-  const origin = doc?.session_id ? stage.sessions.get(doc.session_id) : undefined;
+  const origin = useStageSession(stage.fleet, doc?.session_id);
   const run = (action: () => Promise<unknown>) => {
     if (mutation.current || read.busy) return;
     mutation.current = true;

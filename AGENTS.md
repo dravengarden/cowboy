@@ -329,7 +329,10 @@ list and the affected paths, and give a reason for `high`.
 Efficiency is the core UX criterion. Follow [the core UX principles](docs/ux-principles.md):
 Mobile keeps frequent controls in a bottom workbench and content above;
 Desktop keeps commands visible and keyboard reachable. Verify rendered task
-flows, not just static source or visual tidiness.
+flows, not just static source or visual tidiness. Use is never interrupted:
+no dropped input, blank screens, layout jumps or flicker; loads are progressive
+and updates change at a natural, token-timed pace
+([uninterrupted UI contract](docs/ui-continuity.md)).
 
 For design tokens, Matrix-level vs Provider-level component boundaries, and
 interactive UI prototypes, see [`docs/design-primitives.md`](docs/design-primitives.md)

@@ -54,7 +54,7 @@ macro_rules! swarm_lifecycle_impl {
                 let Some(swarm_id) = pre_swarm_id else {
                     return Ok(None);
                 };
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "swarms::settle_swarm_member_turn").await?;
                 // Global lock order: lock swarms row BEFORE swarm_members.
                 let sw_lock = format!(
                     "SELECT swarm_id FROM swarms WHERE swarm_id = $1{}",
@@ -255,7 +255,7 @@ macro_rules! swarm_lifecycle_impl {
                 now_ms: i64,
             ) -> Result<Option<SwarmRecord>> {
                 let safe_plan = sanitize_store_text(plan_json, PLAN_JSON_MAX_BYTES);
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "swarms::set_swarm_plan").await?;
                 let sql = format!(
                     "UPDATE swarms \
                      SET plan_json = $2, last_activity_at_ms = {}(last_activity_at_ms, $3), \
@@ -425,7 +425,7 @@ macro_rules! swarm_lifecycle_impl {
                 {
                     return Ok(ClaimSwarmTaskOutcome::NoTask);
                 }
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "swarms::claim_next_swarm_task").await?;
                 let sw_sql = format!(
                     "SELECT {SWARM_COLS} FROM swarms WHERE swarm_id = $1{}",
                     $for_update
@@ -563,7 +563,7 @@ macro_rules! swarm_lifecycle_impl {
                 op: Option<(&str, &str, &str)>,
                 now_ms: i64,
             ) -> Result<CompleteSwarmTaskOutcome> {
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "swarms::complete_swarm_task").await?;
                 // Global lock order: lock swarms row BEFORE swarm_tasks.
                 let sw_sql = format!(
                     "SELECT {SWARM_COLS} FROM swarms WHERE swarm_id = $1{}",
@@ -683,7 +683,7 @@ macro_rules! swarm_lifecycle_impl {
                 error: Option<&str>,
                 now_ms: i64,
             ) -> Result<Option<SwarmMemberRecord>> {
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "swarms::mark_swarm_member_stopping").await?;
                 let sw_lock = format!(
                     "SELECT swarm_id FROM swarms WHERE swarm_id = $1{}",
                     $for_update
@@ -734,7 +734,7 @@ macro_rules! swarm_lifecycle_impl {
                 let Some(swarm_id) = pre_swarm_id else {
                     return Ok(None);
                 };
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "swarms::confirm_swarm_member_killed").await?;
                 let sw_lock = format!(
                     "SELECT swarm_id FROM swarms WHERE swarm_id = $1{}",
                     $for_update
@@ -789,7 +789,7 @@ macro_rules! swarm_lifecycle_impl {
                 let Some(swarm_id) = pre_swarm_id else {
                     return Ok(None);
                 };
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "swarms::confirm_swarm_member_failed").await?;
                 let sw_lock = format!(
                     "SELECT swarm_id FROM swarms WHERE swarm_id = $1{}",
                     $for_update
@@ -836,7 +836,7 @@ macro_rules! swarm_lifecycle_impl {
                 swarm_id: &str,
                 now_ms: i64,
             ) -> Result<Option<SwarmRecord>> {
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "swarms::mark_swarm_closing").await?;
                 let sw_sql = format!(
                     "UPDATE swarms \
                      SET state = 'closing', updated_at_ms = {}(updated_at_ms + 1, $2) \
@@ -946,7 +946,7 @@ macro_rules! swarm_lifecycle_impl {
                 body: &str,
                 now_ms: i64,
             ) -> Result<Option<SwarmMessageRecord>> {
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "swarms::try_record_stall_and_post").await?;
                 let upd = format!(
                     "UPDATE swarms \
                      SET last_stall_notified_seq = $2, \

@@ -21,7 +21,7 @@ base_commit: 10168fd431a3265aba74e82140b0c18d9ae8fce0
 
 ### 0.1 Completed Phase 1 Baseline
 
-- **Worktree**: `/srv/storage/fast0/agent/worktrees/cowboy/acp-upgrade-and-native-bg`
+- **Worktree**: `$FAST0_ROOT/agent/worktrees/cowboy/acp-upgrade-and-native-bg`
 - **Branch**: `task/acp-upgrade-and-native-bg`
 - **Commit**: `10168fd431a3265aba74e82140b0c18d9ae8fce0` (`chore(acp): upgrade agent-client-protocol 5.6.1, codex-acp 2.13.0, claude-agent-acp 0.114.0`)
   - Rust `agent-client-protocol` `3.6.0` -> `5.6.1` (`agent-client-protocol-schema` `1.13.0` -> `1.22.0`).
@@ -33,9 +33,9 @@ base_commit: 10168fd431a3265aba74e82140b0c18d9ae8fce0
 
 ### 0.2 Hard Execution Rules for Implementers (GPT Sol)
 
-1. **Worktree Isolation**: Stay strictly inside `/srv/storage/fast0/agent/worktrees/cowboy/acp-upgrade-and-native-bg`. Never edit `/home/draven/columbus` or `/home/draven/columbus/projects/cowboy`.
+1. **Worktree Isolation**: Stay strictly inside `$FAST0_ROOT/agent/worktrees/cowboy/acp-upgrade-and-native-bg`. Never edit `$COLUMBUS_ROOT` or `$COLUMBUS_ROOT/projects/cowboy`.
 2. **Always Run `just check-compact` in Foreground**: Matrix `background: true` (`bg-*`) commands execute inside `__bg-init` (`components/machine/src/background_commands/init.rs:167`), which masks `/sys/fs/cgroup` with read-only `tmpfs`, causing `cowboy-machine::machine_plugins::account_sandbox::tests::same_boot_direct_usage_unit_recovers_while_daemon_alive_when_containment_exited` to fail with `containment is not cgroup v2`. Always run `nix develop -c just check-compact` in a foreground command session with real `cgroup2fs` and PATH prefix `/run/wrappers/bin:/run/current-system/sw/bin:/etc/profiles/per-user/draven/bin:$PATH`.
-3. **Never Bypass Host Guards**: Respect `columbus-scratch` (>= 214 GiB free on `/srv/storage/fast0`) and `COWBOY_GATE_SLOTS`. Never run destructive host cleanup without user approval.
+3. **Never Bypass Host Guards**: Respect `columbus-scratch` (>= 214 GiB free on `$FAST0_ROOT`) and `COWBOY_GATE_SLOTS`. Never run destructive host cleanup without user approval.
 4. **Release, Migration, & Contract Discipline**:
    - **Compatible-Readers-Before-Writers**: Deploy compatible readers (forward SQL migrations for BOTH PostgreSQL and SQLite, optional wire fields, legacy-scalar fallback, retained-worker capability flags, layout-aware purge) BEFORE enabling new writers.
    - Whenever `Cargo.lock` changes, refresh `cowboy-cargo-deps` in `flake.nix`.
@@ -277,7 +277,7 @@ In `docs/antigravity-real-accounts-design.md:72`, Goal 3 requires that even if a
    - `managed-read-only` requires the signed read-only profile and its managed execution binding. The Target's profile still has to agree during readiness.
    - `direct-native` is refused until a verified colocated binding and a live per-launch attestation are available.
 
-2. **Linux confinement prerequisite `[R3-3]`**. The [current architecture](architecture/04-providers.md#antigravity) uses daemonless user units and a shared account-native home. The retired `account_sandbox_v1` launcher cannot supply confinement. Design a supported platform supervisor with separate identities, protected policy and credentials, workspace mounts appropriate to the role, closed IPC and process boundaries, and verified egress. A1 must cover hook-independent denial for restricted tools, including access to the account's own credentials. If the vendor's tool and credential access cannot be separated, keep that role unavailable. For writable Option 2A, add a Linux canary proving isolation from sibling accounts, other providers' credentials, host state and out-of-unit launches, with hooks disabled and synthetic data. The own-account exception is limited to the interactive role already specified in §3.0.
+2. **Linux confinement prerequisite `[R3-3]`**. The [current architecture](architecture/04-providers.md#colocated-direct-native-antigravity) uses daemonless user units and a shared account-native home. The retired `account_sandbox_v1` launcher cannot supply confinement. Design a supported platform supervisor with separate identities, protected policy and credentials, workspace mounts appropriate to the role, closed IPC and process boundaries, and verified egress. A1 must cover hook-independent denial for restricted tools, including access to the account's own credentials. If the vendor's tool and credential access cannot be separated, keep that role unavailable. For writable Option 2A, add a Linux canary proving isolation from sibling accounts, other providers' credentials, host state and out-of-unit launches, with hooks disabled and synthetic data. The own-account exception is limited to the interactive role already specified in §3.0.
 
 3. **Shared native HOME and single-UUID purge (R3 #1)**. Every credential-owning operation uses the vendor-managed account `native/home`. Matrix never places credentials into a session directory by copying, moving, linking or mounting them. Defer per-session HOME until vendor support and custody are established. Record UUID ownership and layout before dispatch, and reconcile interrupted registration conservatively. A purge deletes only the claimed UUID's conversation database and sidecars, annotation and brain artifacts, using bounded path resolution and the existing live-reference checks. Test context renewal with both UUIDs present and retain replacement history. Fence purge dispatch on a Controller/Machine capability when any new layout or purge contract requires compatible readers. Preserve legacy shared-layout records and never remove the shared home during a conversation purge.
 
@@ -372,7 +372,7 @@ Reconcile intent, ownership and exit evidence on broker restart. Hold the reserv
 ### 4.3 Gate 3: Darwin 104-Byte Short Private Socket Root for BOTH `facade.sock` AND `owner.sock` (R1 #22; R2 disp #22)
 
 - Move BOTH `facade.sock` (`launch.mjs:583`) AND `owner.sock` + crash-cleanup discovery (`launch.mjs:390-425`) into a short private socket root (`/tmp/cb-agy-XXXXXX/`, `0700` owner check, mirroring `plugins/claude-code/runtime/launch.mjs:428`).
-- Enforce `Buffer.byteLength(socketPath) + 1 <= (process.platform === "darwin" ? 104 : 108)` with exact boundary unit tests (`103` path bytes passes, `104` path bytes fails on Darwin) and long `/var/folders/.../T/` `TMPDIR` coverage.
+- Enforce `Buffer.byteLength(socketPath) + 1 <= (process.platform === "darwin" ? 104 : 108)` with exact boundary unit tests (`103` path bytes passes, `104` path bytes fails on Darwin) and long `the Darwin per-user temporary directory` `TMPDIR` coverage.
 - The Gate 3 socket tests ran on MacBook Air (Darwin arm64) with a long `TMPDIR`. Both socket paths stayed within the private runtime root. The boundary tests passed, and crash cleanup removed only the private directory with a confirmed dead owner.
 
 ### 4.4 Gate 4: Darwin Machine MCP Transport Parity (R1 #11)

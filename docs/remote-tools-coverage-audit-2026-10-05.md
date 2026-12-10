@@ -2086,7 +2086,7 @@ accepts a `"phases"` subset. Against main's history it selects nothing for the
 3.19.0 and 3.19.1 version-only releases, the full Claude run for the 3.18.0
 change to `tools.mjs`, and the Rust tests, both worker suites and the session
 gate for the `machine_transport` heartbeat fix. The flow is in
-[remote checks by change](../.agents/skills/release-cowboy-plugin/references/remote-checks.md).
+[remote checks by change](upgrades/claude-remote-and-remote-checks.md#remote-execution-checks-by-change).
 
 ## Source map
 

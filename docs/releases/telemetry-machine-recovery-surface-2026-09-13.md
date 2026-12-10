@@ -45,7 +45,7 @@ were not substituted for these final source manifests or live profiles.
 
 This task used the installed machine-owned Controller activator through the
 clean isolated Columbus worktree
-`/home/draven/worktrees/columbus/cowboy-controller-recovery-20260912`, unchanged
+`$HAWK_HOME/worktrees/columbus/cowboy-controller-recovery-20260912`, unchanged
 at `de1f6c6504146de3633271fc223d3aaa3c449212`.
 
 Controller transaction `1789266371823109300-a6f20d0096e8` completed with

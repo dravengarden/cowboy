@@ -1,6 +1,6 @@
 # Matrix × Vasco Integration: Session-Bound Immutable Doc/Spec Review, Pinned Markdown Tabs & Vasco Provider Plugin
 
-Status: **Revision 3 (Design Review Complete)** — Incorporates Opus Max Round 1 (`call-rkkt1gwb`, 4 High / 8 Medium / 1 Low) and Round 2 (`call-15ax82vs`, zero Critical/High remaining; R1–R5 closed)  
+Status: **Revision 3 (Design Review Complete)** — Incorporates Opus Max Round 1 (`call-rkkt1gwb`, 4 High / 8 Medium / 1 Low) and Round 2 (`call-15ax82vs`, zero Critical/High remaining; R1–R5 closed)
 Scope: `dravengarden/matrix` (`dravengarden/vasco` remains 100% open-source and Matrix-free)
 
 ---

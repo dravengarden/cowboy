@@ -38,6 +38,7 @@ import {
 } from "./stageModel";
 import { usePromptBinding } from "./usePromptBinding";
 import { useStageGeometry } from "./useStageGeometry";
+import { useStageFleet, useStagePaneSessions, useStableStageMap, useStableStageRoot, type StageFleet } from "./stageFleet";
 import { stageResizePatch, type StageSplit } from "./stageGeometry";
 
 const NO_PARENTS = new Map<string, string>();
@@ -181,46 +182,11 @@ function useStableStageGeometry(...args: Parameters<typeof useStageGeometry>) {
   );
 }
 
-export function useDesktopStageController(options: DesktopStageOptions) {
-  const { root, rootKey, drafts, parents = NO_PARENTS, routeChildId } = options;
-  const sessions = useMemo(
-    () => new Map(options.sessions.map((session) => [session.id, session])),
-    [options.sessions],
-  );
-  const { tiling, state, getLayout } = useLayoutStore(rootKey);
-  // Direct links and sidebar route arrivals keep their child reader on the
-  // root layout. Do not replay this when an unrelated session updates.
-  const routeChild = routeChildId ? sessions.get(routeChildId) : undefined;
-  const routeArrival = useRef<string | null>(null);
-  useLayoutEffect(() => {
-    const arrival = routeChildId && rootKey ? JSON.stringify([rootKey, routeChildId]) : null;
-    if (routeArrival.current === arrival) return;
-    routeArrival.current = arrival;
-    if (!rootKey || !routeChild) return;
-    tiling.update((state) =>
-      uniqueVisibleSurfaces(showWorkTab(
-        state, state.focusedPaneId, stageSessionTab(state, routeChild, rootKey, parents),
-      )),
-    );
-    // The shell's ambient consumers (e.g. Code Review) must also bind to
-    // Main. The child remains selected in the owner's persisted stage.
-    options.selectWorkspaceItem(rootKey);
-  }, [rootKey, routeChildId, routeChild, tiling, parents, options.selectWorkspaceItem]);
-  const prompt = useStablePromptBinding(rootKey ?? "__empty__", state, sessions);
-  const nav = useStableStageNavigation({
-    ...options,
-    parents,
-    sessions,
-    tiling,
-    state,
-    getLayout,
-    snapshotPrompt: prompt.snapshot,
-  });
-  const standalone = rootKey?.startsWith("draft:") ?? false;
-  const readOnly = !!root?.system || (!!root && !writableSession(root) && !prompt.bound);
-  const hasPrompt = !!root && !standalone && !readOnly;
-  const geometry = useStableStageGeometry(state, hasPrompt);
-  const visiblePanes = useMemo(() => (root ? visiblePaneSlots(state) : []), [root, state]);
+function useVisibleAttentionPanes(
+  root: SessionMeta | null,
+  state: import("../stage/tilingStore").TilingState,
+  sessions: ReadonlyMap<string, SessionMeta>,
+) {
   const projectedAttentionPanes = useMemo(
     () => (root ? visibleSessionPanes(state, sessions) : []),
     [root, state, sessions],
@@ -236,7 +202,52 @@ export function useDesktopStageController(options: DesktopStageOptions) {
   ) {
     attentionPanes.current = projectedAttentionPanes;
   }
-  const visibleAttentionPanes = attentionPanes.current;
+  return attentionPanes.current;
+}
+
+export function useDesktopStageController(options: DesktopStageOptions) {
+  const { rootKey, drafts, routeChildId } = options;
+  const root = useStableStageRoot(options.root);
+  const parents = useStableStageMap(options.parents ?? NO_PARENTS);
+  const fleet = useStageFleet(options.sessions);
+  const allSessions = fleet.get();
+  const { tiling, state, getLayout } = useLayoutStore(rootKey);
+  // Direct links and sidebar route arrivals keep their child reader on the
+  // root layout. Do not replay this when an unrelated session updates.
+  const routeChild = routeChildId ? allSessions.get(routeChildId) : undefined;
+  const routeArrival = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const arrival = routeChildId && rootKey ? JSON.stringify([rootKey, routeChildId]) : null;
+    if (routeArrival.current === arrival) return;
+    routeArrival.current = arrival;
+    if (!rootKey || !routeChild) return;
+    tiling.update((state) =>
+      uniqueVisibleSurfaces(showWorkTab(
+        state, state.focusedPaneId, stageSessionTab(state, routeChild, rootKey, parents),
+      )),
+    );
+    // The shell's ambient consumers (e.g. Code Review) must also bind to
+    // Main. The child remains selected in the owner's persisted stage.
+    options.selectWorkspaceItem(rootKey);
+  }, [rootKey, routeChildId, routeChild, tiling, parents, options.selectWorkspaceItem]);
+  const paneSessions = useStagePaneSessions(allSessions, state, root?.id ?? null);
+  const prompt = useStablePromptBinding(rootKey ?? "__empty__", state, paneSessions);
+  const sessions = useStagePaneSessions(allSessions, state, root?.id ?? null, prompt.state.target?.sessionId);
+  const nav = useStableStageNavigation({
+    ...options,
+    parents,
+    sessions: allSessions,
+    tiling,
+    state,
+    getLayout,
+    snapshotPrompt: prompt.snapshot,
+  });
+  const standalone = rootKey?.startsWith("draft:") ?? false;
+  const readOnly = !!root?.system || (!!root && !writableSession(root) && !prompt.bound);
+  const hasPrompt = !!root && !standalone && !readOnly;
+  const geometry = useStableStageGeometry(state, hasPrompt);
+  const visiblePanes = useMemo(() => (root ? visiblePaneSlots(state) : []), [root, state]);
+  const visibleAttentionPanes = useVisibleAttentionPanes(root, state, sessions);
   useObservedStageSessions(
     useMemo(
       () =>
@@ -262,6 +273,8 @@ export function useDesktopStageController(options: DesktopStageOptions) {
     setMenu,
     setNavigatorView,
   });
+  const reloadRef = useRef(options.onReload);
+  reloadRef.current = options.onReload;
   const paneActions = useMemo(
     () =>
       stagePaneActions({
@@ -270,16 +283,17 @@ export function useDesktopStageController(options: DesktopStageOptions) {
         nav,
         geometry,
         visiblePanes,
-        sessions,
-        onReload: options.onReload,
+        fleet,
+        onReload: (session) => reloadRef.current(session),
       }),
-    [tiling, state, nav, geometry, visiblePanes, sessions, options.onReload],
+    [tiling, state, nav, geometry, visiblePanes, fleet],
   );
   return useMemo(
     () => ({
       root,
       rootKey,
       parents,
+      fleet,
       sessions,
       drafts,
       standalone,
@@ -307,6 +321,7 @@ export function useDesktopStageController(options: DesktopStageOptions) {
       root,
       rootKey,
       parents,
+      fleet,
       sessions,
       drafts,
       standalone,
@@ -398,7 +413,7 @@ function stagePaneActions({
   nav,
   geometry,
   visiblePanes,
-  sessions,
+  fleet,
   onReload,
 }: {
   tiling: ReturnType<typeof createTilingStore>;
@@ -406,13 +421,13 @@ function stagePaneActions({
   nav: ReturnType<typeof useStageNavigation>;
   geometry: ReturnType<typeof useStageGeometry>;
   visiblePanes: readonly import("../stage/tilingStore").PaneSlot[];
-  sessions: ReadonlyMap<string, SessionMeta>;
+  fleet: StageFleet;
   onReload: DesktopStageOptions["onReload"];
 }) {
   return {
     reloadPane: (id = state.focusedPaneId) => {
       const sid = activeTab(tiling.get(), id)?.surface.sessionId;
-      const session = sid ? sessions.get(sid) : undefined;
+      const session = sid ? fleet.get().get(sid) : undefined;
       if (sessionAvailable(session) && !session.system) onReload(session);
     },
     focusedTab: activeTab(state),

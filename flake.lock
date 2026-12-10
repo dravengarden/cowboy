@@ -4369,7 +4369,8 @@
         "crane": "crane_37",
         "nixpkgs": "nixpkgs_76",
         "rust-overlay": "rust-overlay_76",
-        "vasco": "vasco_2"
+        "vasco": "vasco_2",
+        "zion": "zion"
       }
     },
     "rust-overlay": {
@@ -8803,17 +8804,34 @@
         ]
       },
       "locked": {
-        "lastModified": 1796854355,
-        "narHash": "sha256-uswtJ9fREn9Aj55iJvcFfQ3DDGR2FGYEvV+6Hlpkc3U=",
+        "lastModified": 1796875050,
+        "narHash": "sha256-COmuQwa54k1Rp2LPYVtybB7O+MK/oikafNYa9sRdHec=",
         "owner": "dravengarden",
         "repo": "vasco",
-        "rev": "27001c17ef4ac85a675dcefd6d0d504734df92d9",
+        "rev": "134d21fb6309e546d8526443d593bba9376ed2ee",
         "type": "github"
       },
       "original": {
         "owner": "dravengarden",
         "repo": "vasco",
-        "rev": "27001c17ef4ac85a675dcefd6d0d504734df92d9",
+        "rev": "134d21fb6309e546d8526443d593bba9376ed2ee",
+        "type": "github"
+      }
+    },
+    "zion": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1796875849,
+        "narHash": "sha256-Wnjjh03uIzUKBhNlf0J8RCFRavemgoQgp+eYh4dZCnU=",
+        "owner": "dravengarden",
+        "repo": "zion",
+        "rev": "3865312b96b5701ecdf9e4bccbda6d2326fe636e",
+        "type": "github"
+      },
+      "original": {
+        "owner": "dravengarden",
+        "repo": "zion",
+        "rev": "3865312b96b5701ecdf9e4bccbda6d2326fe636e",
         "type": "github"
       }
     }

@@ -237,7 +237,7 @@ cowboy-machine-install \
   --refresh --no-start \
   --controller-url https://cowboy.example \
   --service-id svc-0123456789abcdef0123456789abcdef \
-  --state-dir /Users/me/.local/state/cowboy-machine \
+  --state-dir "$HOME/.local/state/cowboy-machine" \
   --workspace cowboy=/path/to/cowboy \
   --plugin-operation-admission
 ```
@@ -326,7 +326,7 @@ the durable provider-usage outbox. Run it as the Machine service user against
 the same state root:
 
 ```bash
-COWBOY_MACHINE_STATE_DIR=/home/draven/.local/state/cowboy-machine \
+COWBOY_MACHINE_STATE_DIR="$HOME/.local/state/cowboy-machine" \
   /nix/var/nix/profiles/columbus-components/cowboy-machine/bin/cowboy-machine \
   --provider-usage-status | jq .
 ```
@@ -473,7 +473,7 @@ PID: a replacement runs as another process, so the old PID is already gone
 2. Take the row's `worker_pid` and `generation` from
    `GET /api/session-maintenance` (`crashed_workers`), and the Machine
    service's broker socket (`<state-dir>/run/m`, for example
-   `/home/ubuntu/.local/state/cowboy-machine/services/<service-id>/run/m` on
+   `$OVH_HOME/.local/state/cowboy-machine/services/<service-id>/run/m` on
    OVH; it is the worker's `--socket` argument).
 3. Run the read-only verifier for the Machine's OS, as the Machine's service
    user, immediately before signalling. Signal only when it prints
