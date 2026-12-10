@@ -131,10 +131,6 @@ pub async fn repair_call_anchors(hub: &Hub, store: &Store) {
         {
             continue;
         }
-        let request_id = match store.managed_call(&parent, &call_id).await {
-            Ok(Some(record)) => record.request_id,
-            _ => continue,
-        };
         loop {
             match hub.ensure_resident(&parent).await {
                 Ok(true) => break,
@@ -145,6 +141,10 @@ pub async fn repair_call_anchors(hub: &Hub, store: &Store) {
                 }
             }
         }
+        let request_id = match store.managed_call(&parent, &call_id).await {
+            Ok(Some(record)) => record.request_id,
+            _ => continue,
+        };
         push_call_anchor(
             hub,
             &parent,

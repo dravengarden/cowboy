@@ -1061,19 +1061,6 @@ impl Hub {
         self.emit_pending_with_notice_ops(session_id, settled, Vec::new());
     }
 
-    /// "Send now": move a queued prompt to the front, then dispatch it. This is
-    /// an EXPLICIT user action, so it may revive an exited/crashed session
-    /// (`allow_revive` = true) — unlike the auto-drain. If the agent is mid-turn it
-    /// just becomes next in line.
-    pub fn request_send_queued(
-        &self,
-        session_id: &str,
-        id: &str,
-        caller: &crate::prompt_origin::RequestCaller,
-    ) {
-        self.request_send_queued_as(session_id, id, caller, None);
-    }
-
     /// [`Self::request_send_queued`] for the client command `command`. Only
     /// the requested row is sent: another terminal may remove or reorder it
     /// between the promotion and the dispatch, and the replacement head is not
@@ -1265,6 +1252,9 @@ impl Hub {
             let Some(s) = sessions.get_mut(session_id) else {
                 return Err("This session no longer exists.");
             };
+            if s.cold_tail.is_some() || self.reject_reserved_trash_mutation(s, None) {
+                return Err("Session unavailable for steering.");
+            }
             if s.steer_reservations
                 .iter()
                 .any(|(op, r)| op != operation && r.row_id == source.id)

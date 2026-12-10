@@ -59,11 +59,10 @@ impl RestoreIndexRow {
     /// The indexed marker covers the entire canonical history; gaps alone
     /// cannot prove a user turn.
     pub fn context_has_user_message(&self) -> bool {
-        match self.context_marker.as_deref() {
-            Some("user_message_chunk" | "cowboy_fork_origin") => true,
-            Some("context_cleared" | "context_rolled_over") => false,
-            _ => false,
-        }
+        matches!(
+            self.context_marker.as_deref(),
+            Some("user_message_chunk" | "cowboy_fork_origin")
+        )
     }
 
     /// A first-launch proof uses complete durable sequence coverage (or the

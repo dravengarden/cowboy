@@ -835,6 +835,9 @@ impl Hub {
         let Some(s) = sessions.get_mut(session_id) else {
             return Err(RecoveryReserveErr::NotFound);
         };
+        if s.cold_tail.is_some() || self.reject_reserved_trash_mutation(s, Some(op)) {
+            return Err(RecoveryReserveErr::NotFound);
+        }
         let Some(pos) = s.drafts.iter().position(|m| m.id == draft_id) else {
             return Err(RecoveryReserveErr::NotFound);
         };
@@ -884,6 +887,9 @@ impl Hub {
             let Some(s) = sessions.get_mut(&sid) else {
                 return Err("Session no longer exists; recovery draft was not activated");
             };
+            if s.cold_tail.is_some() || self.reject_reserved_trash_mutation(s, Some(&op)) {
+                return Err("Session unavailable; recovery draft retained");
+            }
             let Some(pos) = s.drafts.iter().position(|m| m.id == draft_id) else {
                 return Err("Recovery draft no longer exists");
             };
