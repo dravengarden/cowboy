@@ -16,18 +16,33 @@ for (const theme of ["light", "dark"]) {
     const { width, height, deviceScaleFactor } = mobile
       ? { width: 390, height: 844, deviceScaleFactor: 2 }
       : { width: 1280, height: 900, deviceScaleFactor: 1 };
-    const page = await openFixturePage(endpoint, "widget-gallery", () => `<!doctype html>
+    const page = await openFixturePage(
+      endpoint,
+      "widget-gallery",
+      () => `<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <script>
 localStorage.setItem("cowboy:theme-system-default-v1", "1");
 localStorage.setItem("cowboy-theme-mode", ${JSON.stringify(theme)});
 globalThis.CowboyDeviceProof = { proof: async () => "fixture", resetChallenge() {}, install() {} };
-</script><div id="gallery"></div>`);
+</script><div id="gallery"></div>`,
+    );
     try {
-      await page.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor, mobile });
-      await page.send("Emulation.setTouchEmulationEnabled", { enabled: mobile, maxTouchPoints: mobile ? 5 : 1 });
+      await page.send("Emulation.setDeviceMetricsOverride", {
+        width,
+        height,
+        deviceScaleFactor,
+        mobile,
+      });
+      await page.send("Emulation.setTouchEmulationEnabled", {
+        enabled: mobile,
+        maxTouchPoints: mobile ? 5 : 1,
+      });
       await page.send("Emulation.setEmulatedMedia", {
-        features: [{ name: "pointer", value: mobile ? "coarse" : "fine" }, { name: "hover", value: mobile ? "none" : "hover" }],
+        features: [
+          { name: "pointer", value: mobile ? "coarse" : "fine" },
+          { name: "hover", value: mobile ? "none" : "hover" },
+        ],
       });
       const states = await page.evaluate<string[]>(`(async () => {
         globalThis.gallery = await import("/fixture.js");
@@ -35,14 +50,21 @@ globalThis.CowboyDeviceProof = { proof: async () => "fixture", resetChallenge() 
       })()`);
       for (const state of states) {
         await page.evaluate(`gallery.mount(${JSON.stringify(surface)}, ${JSON.stringify(state)})`);
-        const clip = await page.evaluate<{ x: number; y: number; width: number; height: number; scale: number } | null>(`(() => {
+        const clip = await page.evaluate<{
+          x: number;
+          y: number;
+          width: number;
+          height: number;
+          scale: number;
+        } | null>(`(() => {
           const rect = document.querySelector("[data-widget-gallery-root]")?.getBoundingClientRect();
           if (!rect || rect.width < 1 || rect.height < 1) return null;
           const x = Math.max(0, rect.left), y = Math.max(0, rect.top);
           return { x, y, width: Math.min(innerWidth - x, Math.ceil(rect.width)), height: Math.min(innerHeight - y, Math.ceil(rect.height)), scale: 1 };
         })()`);
         const result = await page.send("Page.captureScreenshot", {
-          format: "png", fromSurface: true,
+          format: "png",
+          fromSurface: true,
           ...(clip && clip.width > 0 && clip.height > 0 ? { clip } : {}),
         });
         const file = `${out}/${surface}-${theme}-${state}.png`;
