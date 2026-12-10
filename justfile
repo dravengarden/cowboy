@@ -1008,19 +1008,22 @@ structure-check:
 perf-antipattern-check:
     bun tools/check-perf-antipatterns.ts
 
-# The Machine and code-adapter packages compile hand-listed source closures
-# (machine-src, code-adapter-src in flake.nix), which a full-checkout cargo run
-# never sees. Type-check inside the exact filtered trees with the package
-# features, so a module missing from a closure fails here rather than in a
-# release build. One shared target directory keeps reruns incremental.
+# Release packages compile hand-listed source closures which a full-checkout
+# cargo run never sees. Type-check inside the exact filtered trees with the
+# package features, including the Plugin SDK's test targets (and their embedded
+# fixtures), so a missing source fails here rather than in a release build.
+# One shared target directory keeps reruns incremental.
 release-sources-check:
     #!/usr/bin/env bash
     set -euo pipefail
     target="$PWD/target/release-sources"
     # A stable tree path keeps Cargo fingerprints valid between runs.
     scratch="$target/trees"
-    # Evaluate and materialize both source closures in one Nix invocation.
-    readarray -t built_sources < <(nix build --no-link --print-out-paths .#cowboy-machine-src .#cowboy-code-adapter-src)
+    # Evaluate and materialize the closures in one Nix invocation; preserve
+    # its exit code rather than masking a failure in process substitution.
+    built_sources="$(nix build --no-link --print-out-paths .#cowboy-machine-src .#cowboy-code-adapter-src .#cowboy-plugin-pack-src)"
+    readarray -t built_sources <<< "$built_sources"
+    test "${#built_sources[@]}" -eq 3
     check() {
       local output="$1" source="$2"; shift 2
       local tree="$scratch/$output"
@@ -1045,6 +1048,7 @@ release-sources-check:
       --bin cowboy-machine --bin cowboy-machine-install --bin cowboy-execution-host
     check cowboy-code-adapter-src "${built_sources[1]}" --no-default-features --features code-adapter \
       --bin cowboy-code-adapter
+    check cowboy-plugin-pack-src "${built_sources[2]}" --tests -p cowboy-plugin-sdk
 
 test: test-rust zed-test test-web
 
