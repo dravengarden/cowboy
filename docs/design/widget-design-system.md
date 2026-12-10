@@ -354,6 +354,7 @@ adds its digits and `Mod+Enter` (§6.3).
 | `J` / `K` | Next / previous row: rows are read from geometry over the root's controls (options, fields, preview toggles, header and footer chips) |
 | `H` / `L` | Left / right within a row (the action bar, header chips) |
 | `gg` / `G` | First / last control |
+| `Tab` / `Shift+Tab` | Next / previous control of the root, wrapping inside it (widgets.md §7.5) |
 | `1`–`9` | Pick option n of the option list holding the cursor (single: select; multi: toggle) |
 | `Space` | Native: select or toggle the focused option, press the focused chip |
 | `Enter` | On an option: select or toggle; on a field's Normal cursor: edit; on a chip: press |
@@ -413,8 +414,10 @@ aliases. Letter aliases are unchanged.
 ### 6.5 Status line
 
 `conversation.approval` hints: `J/K Move` · `1–9 Pick` · `I Edit` ·
-`⌘↵ Submit` (only while the target is a question form) · `Esc Back`. The stale
-`␣1… Answer` goes; answers are on the chips (single-home rule).
+`Esc Back`. The stale `␣1… Answer` and `Tab Next field` go; answers are on
+the chips (single-home rule). `Mod+Enter` is the dialog confirm chord and is
+documented in FOCUS "Widget forms", not repeated as a residual hint, because
+the status line cannot tell a form card from a permission card.
 
 ### 6.6 Unchanged
 
