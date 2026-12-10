@@ -216,6 +216,20 @@ pub async fn device_capacity(state: &AppState, machine_id: &str) -> Option<usize
     Some(capacity.max_sessions as usize)
 }
 
+/// Whether `machine` already holds as many live sessions (plus pending
+/// creates) as its reported `capacity.max_sessions`. Automatic runtime
+/// selection tries another eligible Machine first; admission still decides
+/// whether a create on a full Machine reclaims a slot or is refused.
+pub fn at_capacity(state: &AppState, machine: &crate::store::MachineRecord) -> bool {
+    let capacity: crate::machine_protocol::MachineCapacity = machine
+        .inventory
+        .get("capacity")
+        .cloned()
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default();
+    occupied(state, &machine.id) >= capacity.max_sessions as usize
+}
+
 pub fn candidates(state: &AppState, machine_id: &str) -> Vec<Candidate> {
     candidates_in(&state.hub, &state.runtime_router, machine_id)
 }
