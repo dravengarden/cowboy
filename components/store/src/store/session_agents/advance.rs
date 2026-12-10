@@ -49,6 +49,18 @@ macro_rules! journal {
             ensure!(pending==0,"another advance pending");
             let current: (i32,String,String) = sql::query_as("SELECT agent_no,provider,provider_account_id FROM session_agents WHERE session_id=$1 AND state='active'").bind(key.session_id()).fetch_one(&mut **tx).await?;
             ensure!(current==(i32::try_from(from.agent_no)?,from.provider.clone(),from.provider_account_id.clone()), "advance source changed");
+            let (owner, placement): (Option<String>,Option<Value>) = sql::query_as("SELECT owner_user_id,execution_binding FROM sessions WHERE id=$1").bind(key.session_id()).fetch_one(&mut **tx).await?;
+            if let Some(placement)=placement {
+                let binding=crate::execution_environment::ExecutionBinding::from_record(placement);
+                ensure!(binding.decode().is_ok() || binding.colocated().is_some(),"unresolved execution placement prevents agent advance");
+            }
+            if let Some(owner)=owner {
+                let receipts: Vec<String>=sql::query_scalar("SELECT result FROM provider_account_operations WHERE owner_user_id=$1").bind(&owner).fetch_all(&mut **tx).await?;
+                for receipt in receipts {
+                    let receipt: crate::store::provider_accounts::Receipt=serde_json::from_str(&receipt)?;
+                    ensure!(receipt.revocation_completed || receipt.account_id.as_str()!=to.provider_account_id || receipt.revocation.is_none(), "target account revocation pending");
+                }
+            }
             let mut to_json = serde_json::to_value(to)?;
             if let Some(target) = target {
                 ensure!(target.identity == *to, "advance target identity mismatch");

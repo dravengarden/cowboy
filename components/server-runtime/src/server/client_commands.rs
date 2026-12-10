@@ -448,7 +448,7 @@ pub fn reset_session_command(
                                 return;
                             }
                             let result = match recovery {
-                                Some(intent) => state.supervisor.recover_execution_session(&session_id, intent),
+                                Some(intent) => state.supervisor.recover_execution_handoff(&session_id, intent),
                                 None => state.supervisor.reset_session(&session_id),
                             };
                             state.hub.end_clear_conversation(&session_id);

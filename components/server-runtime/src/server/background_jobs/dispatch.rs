@@ -115,7 +115,7 @@ pub async fn dispatch_one(state: Arc<AppState>, req: DispatchReq) {
 }
 
 enum PreflightOutcome {
-    Ready(Option<Box<crate::execution_environment::RecoveryV1>>),
+    Ready(Option<Box<crate::supervisor::RecoveryHandoff>>),
     Retain(String),
     WorkspaceWait(String),
 }
@@ -628,7 +628,7 @@ fn send_under_dispatch_fence(
     content: &[serde_json::Value],
     blocks: Vec<ContentBlock>,
     cmid: Option<&String>,
-    recovery: Option<crate::execution_environment::RecoveryV1>,
+    recovery: Option<crate::supervisor::RecoveryHandoff>,
     explicit_command_id: Option<String>,
 ) -> SyncSendOutcome {
     let dispatch_fence = state.plugin_lifecycle_fences.read();

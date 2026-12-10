@@ -3,6 +3,19 @@
 use super::Broker;
 
 impl Broker {
+    pub(super) fn admitted_snapshot_for_peer(
+        &self,
+        session: &str,
+        connection_id: u64,
+        epoch: &str,
+    ) -> Option<crate::runtime_wire::WorkerSnapshot> {
+        self.workers
+            .lock()
+            .get(session)
+            .filter(|peer| peer.connection_id == connection_id && peer.epoch == epoch)
+            .map(|peer| peer.snapshot.clone())
+    }
+
     /// Read the agent number only from the handle that owns this connection.
     /// The nested option distinguishes an absent handle from legacy agent one.
     pub(super) fn worker_agent_no(
@@ -26,7 +39,7 @@ use crate::{
     provider_account::SessionAgentKey,
     runtime_wire::StartSession,
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context as _, Result, ensure};
 
 use super::{DurableStateView, SpawnMode, worker_unit_name};
 
@@ -202,6 +215,87 @@ impl Broker {
         self.verify_reset_agent(session, command_id)
     }
 
+    /// Before registering a predecessor peer, bind its authenticated socket
+    /// PID to the actual process-group or unit owner under the lifecycle gate.
+    pub(super) async fn adopt_agent_registration(
+        &self,
+        session: &str,
+        epoch: &str,
+        peer_pid: Option<u32>,
+    ) -> Result<()> {
+        ensure!(
+            !self.cancelled_sessions.lock().contains(session) && !self.permanently_deleted(session),
+            "session was deleted"
+        );
+        let store = &self.args.provider_store;
+        let key = store.current_agent_key(session)?;
+        let owner = store.agent_launch_owner(session)?;
+        if let Some(owner) = owner.as_ref().filter(|owner| {
+            !owner.exited && owner.agent_no == key.agent_no() && owner.epoch == epoch
+        }) {
+            ensure!(
+                owner
+                    .boot
+                    .zip(crate::boot_identity::current()?)
+                    .is_none_or(|(old, now)| old == now),
+                "worker belongs to a previous boot"
+            );
+            ensure!(
+                owner
+                    .pid
+                    .zip(peer_pid)
+                    .is_none_or(|(expected, actual)| expected == actual),
+                "worker process owner changed"
+            );
+            return Ok(());
+        }
+        ensure!(
+            key.agent_no() == 1 && store.session_agent_journal(&key)?.current.is_none(),
+            "worker has no verified agent launch"
+        );
+        let pid = peer_pid.context("legacy worker process ownership unavailable")?;
+        let direct = self.args.spawn_mode == SpawnMode::Direct;
+        if owner.as_ref().is_some_and(|owner| owner.direct) {
+            self.confirm_direct_launch_absence(session)?;
+        } else if direct && owner.is_some() {
+            let unit = format!("{}.service", worker_unit_name(&self.args.socket, session));
+            ensure!(
+                super::systemd_exit::unit_inactive(&unit).await?,
+                "previous worker unit exit unconfirmed"
+            );
+        }
+        if direct {
+            let actual = rustix::process::Pid::from_raw(i32::try_from(pid)?)
+                .context("invalid worker pid")?;
+            ensure!(
+                rustix::process::getpgid(Some(actual))? == actual,
+                "legacy Direct worker is not its process group owner"
+            );
+            ensure!(
+                self.direct_worker_pids
+                    .lock()
+                    .get(session)
+                    .is_none_or(|known| *known == pid),
+                "legacy Direct process owner changed"
+            );
+        } else {
+            let unit = format!("{}.service", worker_unit_name(&self.args.socket, session));
+            ensure!(
+                super::systemd_exit::unit_owns_worker(&unit, pid).await?,
+                "legacy worker unit owner unconfirmed"
+            );
+        }
+        store.persist_agent_launch_owner(&crate::machine_plugins::session_agents::LaunchOwner {
+            session_id: session.into(),
+            agent_no: 1,
+            epoch: epoch.into(),
+            direct,
+            boot: crate::boot_identity::current()?,
+            pid: Some(pid),
+            exited: false,
+        })
+    }
+
     pub(super) fn registration_agent_key(
         &self,
         session: &str,
@@ -273,13 +367,25 @@ impl Broker {
         // never-launched/default-account session instead has no live owner.
         let store = &self.args.provider_store;
         self.confirm_direct_launch_absence(session)?;
-        if let Some(exit) = store.account_worker_exit(key)? {
+        let exit = store.account_worker_exit(key)?;
+        if self.args.spawn_mode == SpawnMode::Direct {
+            ensure!(
+                store.agent_launch_owner(session)?.is_some()
+                    || exit.as_ref().is_some_and(|exit| exit.tree_exited),
+                "legacy Direct worker absence unconfirmed"
+            );
+        }
+        if let Some(exit) = exit {
             ensure!(
                 exit.account == from.provider_account_id && exit.tree_exited,
                 "worker tree exit unconfirmed"
             );
         }
-        if self.args.spawn_mode == SpawnMode::SystemdUser {
+        if self.args.spawn_mode == SpawnMode::SystemdUser
+            || store
+                .agent_launch_owner(session)?
+                .is_some_and(|owner| !owner.direct)
+        {
             let unit = format!("{}.service", worker_unit_name(&self.args.socket, session));
             ensure!(
                 super::systemd_exit::unit_inactive(&unit).await?,
@@ -439,6 +545,7 @@ impl Broker {
             return Ok(conflict(journal));
         }
         if crate::machine_plugins::session_agents::agent_journal_exhausted(&journal) {
+            store.persist_session_agent_journal(&key, &journal)?;
             return Ok(Outcome::Aborted);
         }
         if !journal.aborted.contains(&operation) {
@@ -540,6 +647,20 @@ mod tests {
     }
 
     async fn advance(broker: &Arc<Broker>, op: &str, from: AgentRef, to: AgentRef) -> Outcome {
+        let store = &broker.args.provider_store;
+        if store.agent_launch_owner("fixture").unwrap().is_none() {
+            store
+                .persist_agent_launch_owner(&crate::machine_plugins::session_agents::LaunchOwner {
+                    session_id: "fixture".into(),
+                    agent_no: from.agent_no,
+                    epoch: "fixture-terminated".into(),
+                    direct: true,
+                    boot: crate::boot_identity::current().unwrap(),
+                    pid: None,
+                    exited: true,
+                })
+                .unwrap();
+        }
         broker
             .advance_session_agent("fixture".into(), op.into(), from, to)
             .await
@@ -605,6 +726,140 @@ mod tests {
                 .unwrap()
                 .agent_no(),
             2
+        );
+    }
+
+    #[tokio::test]
+    async fn direct_legacy_adoption_survives_restart_and_rollback_epoch() {
+        let root = tempfile::tempdir().unwrap();
+        let first = broker(root.path());
+        let from = agent(1, Default::default());
+        let to = agent(2, Default::default());
+        assert!(matches!(
+            first
+                .advance_session_agent("fixture".into(), "unknown".into(), from.clone(), to.clone())
+                .await
+                .unwrap(),
+            Outcome::Refused { .. }
+        ));
+        let mut command = tokio::process::Command::new("sleep");
+        command.arg("60").kill_on_drop(true);
+        command.process_group(0);
+        let mut legacy = command.spawn().unwrap();
+        let pid = legacy.id().unwrap();
+        first
+            .adopt_agent_registration("fixture", "legacy", Some(pid))
+            .await
+            .unwrap();
+        drop(first);
+        let second = broker(root.path());
+        assert!(matches!(
+            second
+                .advance_session_agent("fixture".into(), "live".into(), from.clone(), to.clone())
+                .await
+                .unwrap(),
+            Outcome::Refused { .. }
+        ));
+        legacy.kill().await.unwrap();
+        let mut replacement = command.spawn().unwrap();
+        second
+            .adopt_agent_registration("fixture", "rollback", replacement.id())
+            .await
+            .unwrap();
+        assert_eq!(
+            second
+                .registration_agent_key("fixture", "rollback")
+                .unwrap()
+                .agent_no(),
+            1
+        );
+        assert!(second.registration_agent_key("fixture", "legacy").is_err());
+        replacement.kill().await.unwrap();
+        assert!(matches!(
+            second
+                .advance_session_agent("fixture".into(), "after-exit".into(), from, to)
+                .await
+                .unwrap(),
+            Outcome::Advanced { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn exhausted_abort_reconfirms_sync_after_rename_failure() {
+        let root = tempfile::tempdir().unwrap();
+        let first = broker(root.path());
+        let key = SessionAgentKey::new("fixture", 1);
+        let mut journal = Journal::empty("fixture".into());
+        journal.aborted = (0..4096).map(|i| format!("op-{i}")).collect();
+        first.args.provider_store.fail_next_agent_journal_sync();
+        assert!(
+            first
+                .args
+                .provider_store
+                .persist_session_agent_journal(&key, &journal)
+                .is_err()
+        );
+        drop(first);
+        let second = broker(root.path());
+        second.args.provider_store.fail_next_agent_journal_sync();
+        assert!(
+            second
+                .abort_session_agent_advance("fixture".into(), "late".into())
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            second
+                .abort_session_agent_advance("fixture".into(), "late".into())
+                .await
+                .unwrap(),
+            Outcome::Aborted
+        );
+        assert_eq!(
+            second
+                .args
+                .provider_store
+                .session_agent_journal(&key)
+                .unwrap(),
+            journal
+        );
+    }
+
+    #[tokio::test]
+    async fn removed_worker_cannot_forward_snapshot_through_replacement() {
+        let root = tempfile::tempdir().unwrap();
+        let broker = broker(root.path());
+        let register = |epoch: &str, connection_id| {
+            let (tx, _rx) = mpsc::unbounded_channel();
+            broker
+                .register_worker(WorkerRegistration {
+                    session_id: "fixture".into(),
+                    epoch: epoch.into(),
+                    generation: "fixture".into(),
+                    executable: None,
+                    fallback_for: None,
+                    connection_id,
+                    tx,
+                })
+                .unwrap();
+        };
+        register("old", 1);
+        assert!(
+            broker
+                .admitted_snapshot_for_peer("fixture", 1, "old")
+                .is_some()
+        );
+        broker.remove_worker("fixture", 1).unwrap();
+        register("new", 2);
+        assert!(
+            broker
+                .admitted_snapshot_for_peer("fixture", 1, "old")
+                .is_none()
+        );
+        assert!(
+            broker
+                .admitted_snapshot_for_peer("fixture", 2, "new")
+                .is_some()
         );
     }
 

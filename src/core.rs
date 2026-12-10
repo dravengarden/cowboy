@@ -96,6 +96,7 @@ mod lost_execution;
 mod owner_turn_loss;
 mod runtime_epoch_fence;
 mod session_agent_advance;
+pub use session_agent_advance::ExecutionMaintenanceGuard;
 mod session_broadcast;
 pub use clear_conversation::{ClearCommit, ClearEpoch};
 pub use runtime_epoch_fence::RuntimeEpoch;

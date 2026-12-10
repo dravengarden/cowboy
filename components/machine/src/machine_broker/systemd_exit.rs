@@ -179,13 +179,25 @@ async fn show(unit: &str) -> Result<String> {
                 "--user",
                 "show",
                 unit,
-                "--property=Id,LoadState,ActiveState,Job,InvocationID,ControlGroup,Environment",
+                "--property=Id,LoadState,ActiveState,Job,InvocationID,ControlGroup,Environment,MainPID",
             ])
             .output(),
     )
     .await??;
     ensure!(output.status.success(), "unit query failed");
     String::from_utf8(output.stdout).context("invalid unit encoding")
+}
+
+/// Authenticate adoption against the exact service's kernel-reported owner.
+pub(super) async fn unit_owns_worker(unit: &str, pid: u32) -> Result<bool> {
+    let text = show(unit).await?;
+    let fields = fields(&text)?;
+    Ok(fields.get("Id") == Some(&unit)
+        && matches!(fields.get("ActiveState"), Some(&"active" | &"activating"))
+        && fields
+            .get("MainPID")
+            .and_then(|value| value.parse::<u32>().ok())
+            == Some(pid))
 }
 
 /// True when no incarnation of `unit` is loaded or running.

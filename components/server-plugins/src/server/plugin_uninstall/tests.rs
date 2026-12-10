@@ -697,3 +697,61 @@ fn foreign_or_incomplete_confirmation_does_not_consume_the_owner_preview() {
     .unwrap();
     assert!(plans.is_empty());
 }
+
+#[tokio::test]
+async fn pending_advance_refusal_releases_uninstall_fence_without_operation() {
+    use crate::store::session_agents::advance::AgentRef;
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::connect("sqlite::memory:", root.path().join("artifacts"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    let meta = crate::store::fixtures::session("sess-fenced");
+    store.insert_session(&meta).await.unwrap();
+    let key = cowboy::session_agent_key::SessionAgentKey::new(&meta.id, 1);
+    let from = AgentRef {
+        agent_no: 1,
+        provider: meta.provider.clone(),
+        provider_account_id: meta.provider_account_id.as_str().into(),
+    };
+    let to = AgentRef {
+        agent_no: 2,
+        provider: "claude-code".into(),
+        provider_account_id: "default".into(),
+    };
+    store
+        .plan_agent_advance(&key, "advance", &from, &to)
+        .await
+        .unwrap();
+    let mut intent = fixture("advance-fence");
+    intent.machine_id = meta.machine_id.clone();
+    intent.plugin_id = meta.provider.clone();
+    intent.session_ids = vec![meta.id];
+    intent.active_session_ids.clear();
+    intent.live_session_ids.clear();
+    let fences: PluginLifecycleFences = Arc::new(Default::default());
+    let slot = (intent.machine_id.clone(), intent.plugin_id.clone());
+    let mut fence = OperationFence::acquire(&fences, slot.clone()).unwrap();
+    assert!(
+        fence
+            .begin(&store, &intent)
+            .await
+            .unwrap_err()
+            .is::<crate::store::UninstallPreEffectRefusal>()
+    );
+    drop(fence);
+    assert!(!fences.read().contains_key(&slot));
+    assert!(
+        store
+            .plugin_uninstall_operation(&intent.operation_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    store
+        .phase_agent_advance(&key, "advance", "planned", "aborted", None)
+        .await
+        .unwrap();
+    let mut retry = OperationFence::acquire(&fences, slot).unwrap();
+    retry.begin(&store, &intent).await.unwrap();
+}

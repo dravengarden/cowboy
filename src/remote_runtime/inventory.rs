@@ -251,11 +251,22 @@ async fn project_welcome_snapshot(shared: &Arc<Shared>, worker: &WorkerSnapshot,
     }
 }
 
+fn discard_rejected_snapshot(shared: &Shared, worker: &WorkerSnapshot) {
+    let mut pending = shared.pending_inventory.lock();
+    if pending
+        .get(&worker.session_id)
+        .is_some_and(|(queued, _, _)| queued == worker)
+    {
+        pending.remove(&worker.session_id);
+    }
+}
+
 pub(super) async fn project_standalone_snapshot(
     shared: &Arc<Shared>,
     worker: &WorkerSnapshot,
 ) -> anyhow::Result<()> {
     if shared.hub.agent_advance_reserved(&worker.session_id) {
+        discard_rejected_snapshot(shared, worker);
         return Ok(());
     }
     let gate = shared.hub.agent_advance_gate(&worker.session_id);
@@ -264,6 +275,7 @@ pub(super) async fn project_standalone_snapshot(
         .hub
         .matches_runtime_agent(&worker.session_id, worker.agent_no)
     {
+        discard_rejected_snapshot(shared, worker);
         return Ok(());
     }
     snapshot::observe_frame_snapshot(shared, worker);

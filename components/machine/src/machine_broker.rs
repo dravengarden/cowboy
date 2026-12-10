@@ -3883,22 +3883,29 @@ async fn handle_peer(broker: Arc<Broker>, stream: UnixStream) -> Result<()> {
             } else {
                 None
             };
+            let peer_pid = reader.as_ref().peer_cred().ok().and_then(|peer| peer.pid());
+            let peer_pid_u32 = peer_pid.and_then(|pid| u32::try_from(pid).ok());
             let lifecycle = broker.session_lifecycle_gate(&session_id);
             let lifecycle_guard = lifecycle.lock().await;
-            let registered = broker.register_worker_inner(
-                WorkerRegistration {
-                    session_id: session_id.clone(),
-                    epoch: epoch.clone(),
-                    generation: generation.clone(),
-                    executable,
-                    fallback_for,
-                    connection_id,
-                    tx: tx.clone(),
-                },
-                false,
-                resumed_drain,
-                hello.reports_worker_pins,
-            );
+            let ownership = broker
+                .adopt_agent_registration(&session_id, &epoch, peer_pid_u32)
+                .await;
+            let registered = ownership.and_then(|()| {
+                broker.register_worker_inner(
+                    WorkerRegistration {
+                        session_id: session_id.clone(),
+                        epoch: epoch.clone(),
+                        generation: generation.clone(),
+                        executable,
+                        fallback_for,
+                        connection_id,
+                        tx: tx.clone(),
+                    },
+                    false,
+                    resumed_drain,
+                    hello.reports_worker_pins,
+                )
+            });
             drop(lifecycle_guard);
             if let Err(error) = registered {
                 let _ = tx.send(Frame::Reject {
@@ -3908,10 +3915,8 @@ async fn handle_peer(broker: Arc<Broker>, stream: UnixStream) -> Result<()> {
                 let _ = writer_task.await;
                 return Ok(());
             }
-            let peer_pid = reader.as_ref().peer_cred().ok().and_then(|peer| peer.pid());
             let unit = (broker.args.spawn_mode == SpawnMode::SystemdUser)
                 .then(|| worker_unit_name(&broker.args.socket, &session_id));
-            let peer_pid_u32 = peer_pid.and_then(|pid| u32::try_from(pid).ok());
             broker.attach_worker_peer_pid(&session_id, connection_id, peer_pid_u32);
             let observed =
                 broker
@@ -4431,11 +4436,13 @@ async fn handle_worker(
                 } else {
                     Vec::new()
                 };
-                let mut worker = broker
-                    .workers
-                    .lock()
-                    .get(session_id)
-                    .map_or_else(|| *worker, |peer| peer.snapshot.clone());
+                let Some(mut worker) = broker.admitted_snapshot_for_peer(
+                    session_id,
+                    connection_id,
+                    &worker.worker_epoch,
+                ) else {
+                    continue;
+                };
                 worker.crashed_drain_active =
                     broker.has_crashed_drain_for_epoch(session_id, &worker.worker_epoch);
                 let flush_crashed_rollout =

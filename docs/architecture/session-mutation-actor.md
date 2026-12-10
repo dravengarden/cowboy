@@ -267,6 +267,18 @@ phase-2 retirement rule; no existing edge is reduced or reclassified.
 | `src/remote_runtime/inventory.rs` | `ordering:runtime_projection_guard` (0 → 1) | L | F2/F11, R2 review 3: cold terminal snapshot admission and synchronous observation share the advance exclusion | typed agent-scoped observation |
 | `src/remote_runtime/session_agent_advance.rs` | `call:restore_agent_advance_reservations` (0 → 1) | L | F11, R2 review 1: resume the persisted operation without rechecking fresh dormancy | typed advance recovery |
 
+#### R2 second-review corrections
+
+The three counted additions below use the same scope and shared-executor
+retirement rule. The moved status edge retains its original classification;
+no prior inventory count is reduced.
+
+| Source | Counted edge | Scope | S1 requirement | Retirement at shared executor |
+| --- | --- | --- | --- | --- |
+| `components/server-plugins/src/server/plugin_uninstall.rs` | `call:begin_checked_plugin_uninstall` (0 → 1) | D | F6/F11, review A/G: validate approved session impact and pending advances before the durable uninstall intent, preserving definite refusal | typed Plugin transaction reservation |
+| `components/store/src/store/plugin_operations.rs` | `call:begin_plugin_uninstall_inner` (0 → 2) | D | F6/F11, review A/G: checked writer and test-only compatibility adapter share the uninstall transaction | typed Plugin transaction reservation; retain fixture adapter |
+| `src/supervisor/session_agent_advance.rs` | `call:set_status` (0 → 1) | L | F11/F13, review D: moved recovery replacement status publication to agent-checked handoff owner | typed lifecycle receipt projection |
+
 ## Ordering and admission
 
 Each logical Session has an ordered command position for diagnostics,

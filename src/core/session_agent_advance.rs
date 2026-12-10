@@ -69,6 +69,11 @@ impl Hub {
             || state.dispatch_pending.is_some()
             || state.delivery_hold.is_some()
             || state.active_turn_id.is_some()
+            || state
+                .meta
+                .execution_binding
+                .as_ref()
+                .is_some_and(|binding| binding.decode().is_err() && binding.colocated().is_none())
             || state.meta.closing
             || state.clear_pending
             || state.trash_pending

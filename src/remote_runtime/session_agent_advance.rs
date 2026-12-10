@@ -138,6 +138,12 @@ impl AgentAdvanceDriver<'_> {
         if retain_split_binding(meta, target, execution_jsonrpc)? {
             return Ok(());
         }
+        ensure!(
+            meta.execution_binding
+                .as_ref()
+                .is_none_or(|binding| binding.colocated().is_some()),
+            "unresolved execution placement prevents agent advance"
+        );
         if target.identity.provider != "antigravity" {
             target.binding = None;
             return Ok(());
@@ -663,6 +669,58 @@ mod tests {
         assert!(!hub.matches_runtime_agent("fixture", Some(2)));
         hub.release_agent_advance("fixture", "op");
         assert!(hub.matches_runtime_agent("fixture", None));
+    }
+
+    #[tokio::test]
+    async fn restart_at_durable_recovery_intent_refuses_agent_advance() {
+        let root = tempfile::tempdir().unwrap();
+        let store = store_at(root.path()).await;
+        let mut meta = crate::store::fixtures::session("fixture");
+        meta.status = Status::Exited;
+        let recovery = crate::execution_environment::RecoveryV1 {
+            schema: 1,
+            phase: "recovering".into(),
+            operation_id: "recover-fixture".into(),
+            previous: crate::execution_environment::fixture().decode().unwrap(),
+        };
+        meta.execution_binding = Some(crate::execution_environment::ExecutionBinding::from_record(
+            serde_json::to_value(recovery).unwrap(),
+        ));
+        store.insert_session(&meta).await.unwrap();
+        drop(store);
+        let store = store_at(root.path()).await;
+        let (hub, supervisor) = restored(&store, root.path()).await;
+        assert!(
+            hub.session_info("fixture")
+                .unwrap()
+                .meta
+                .execution_binding
+                .unwrap()
+                .recovery()
+                .is_some()
+        );
+        assert!(
+            supervisor
+                .reserve_session_agent_advance("fixture", "switch")
+                .is_err()
+        );
+        let machine = MachineControl::default();
+        let driver = AgentAdvanceDriver {
+            hub: &hub,
+            supervisor: &supervisor,
+            store: &store,
+            machine: &machine,
+        };
+        assert!(
+            driver
+                .prepare_target(
+                    &hub.session_info("fixture").unwrap().meta,
+                    &mut target(),
+                    true
+                )
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]

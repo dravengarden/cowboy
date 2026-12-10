@@ -466,3 +466,34 @@ async fn nonterminal_agent_advance_and_plugin_uninstall_exclude_each_other() {
             .contains("uninstall pending")
     );
 }
+
+#[tokio::test]
+async fn checked_uninstall_refuses_impact_approved_before_agent_advance() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::connect("sqlite::memory:", root.path().join("artifacts"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    let meta = crate::store::fixtures::session("sess-impact");
+    store.insert_session(&meta).await.unwrap();
+    let mut intent = fixture("stale-impact");
+    intent.machine_id = meta.machine_id.clone();
+    intent.plugin_id = meta.provider.clone();
+    intent.session_ids = vec![meta.id.clone()];
+    intent.active_session_ids.clear();
+    intent.live_session_ids.clear();
+    crate::store::fixtures::advance_agent(&store, &meta.id, 2, "claude-code", "default", None)
+        .await;
+    let error = store
+        .begin_checked_plugin_uninstall(&intent)
+        .await
+        .unwrap_err();
+    assert!(error.is::<UninstallPreEffectRefusal>());
+    assert!(
+        store
+            .plugin_uninstall_operation(&intent.operation_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}

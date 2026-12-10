@@ -5377,6 +5377,32 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn cold_deferred_snapshot_from_retired_agent_does_not_block_successor() {
+        let hub = active_two_fixture();
+        let runtime = RemoteRuntime::for_test(hub.clone(), vec![]);
+        let mut stale = snapshot("agent-fixture");
+        stale.agent_no = None;
+        runtime.shared.pending_inventory.lock().insert(
+            "agent-fixture".into(),
+            (stale.clone(), crate::runtime_wire::PROTOCOL_VERSION, false),
+        );
+        inventory::drain_admitted_inventory(&runtime.shared)
+            .await
+            .unwrap();
+        assert!(
+            !runtime
+                .shared
+                .pending_inventory
+                .lock()
+                .contains_key("agent-fixture")
+        );
+        assert!(inventory::command_admitted(
+            &runtime.shared,
+            "agent-fixture"
+        ));
+    }
+
+    #[tokio::test]
     async fn frame_and_snapshot_admission_refuse_retiring_agent_before_commit() {
         let hub = active_two_fixture();
         let mut current = snapshot("agent-fixture");

@@ -265,6 +265,7 @@
     "call:record_plugin_install_receipt": 1
   },
   "components/server-plugins/src/server/plugin_uninstall.rs": {
+    "call:begin_checked_plugin_uninstall": 1,
     "call:begin_plugin_uninstall": 1,
     "call:commit_plugin_uninstall": 1,
     "call:delete_session": 1,
@@ -1344,6 +1345,7 @@
     "call:begin_with": 2
   },
   "components/store/src/store/plugin_operations.rs": {
+    "call:begin_plugin_uninstall_inner": 2,
     "sql:update:session_agents": 1,
     "sql:update:sessions": 2
   },
@@ -2405,7 +2407,8 @@
     "call:admit_idle_hibernation": 1
   },
   "src/supervisor/session_agent_advance.rs": {
-    "call:reserve_agent_advance": 1
+    "call:reserve_agent_advance": 1,
+    "call:set_status": 1
   },
   "src/supervisor/session_lifecycle.rs": {
     "call:set_status": 1,

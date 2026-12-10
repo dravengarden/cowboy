@@ -182,8 +182,32 @@ macro_rules! dispatch {
     };
 }
 
+/// A refusal established before the uninstall intent INSERT. No Machine
+/// effect or durable operation can have originated from this attempt.
+#[derive(Debug)]
+pub struct UninstallPreEffectRefusal(pub &'static str);
+impl std::fmt::Display for UninstallPreEffectRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for UninstallPreEffectRefusal {}
+
 impl Store {
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn begin_plugin_uninstall(&self, intent: &UninstallIntent) -> Result<()> {
+        self.begin_plugin_uninstall_inner(intent, false).await
+    }
+
+    pub async fn begin_checked_plugin_uninstall(&self, intent: &UninstallIntent) -> Result<()> {
+        self.begin_plugin_uninstall_inner(intent, true).await
+    }
+
+    async fn begin_plugin_uninstall_inner(
+        &self,
+        intent: &UninstallIntent,
+        check_impact: bool,
+    ) -> Result<()> {
         intent.validate()?;
         ensure!(
             intent.expires_at_ms >= chrono::Utc::now().timestamp_millis(),
@@ -194,7 +218,10 @@ impl Store {
             document.len() <= MAX_INTENT_BYTES,
             "uninstall intent exceeds its budget"
         );
-        dispatch!(self, begin_plugin_uninstall(intent, &document))
+        dispatch!(
+            self,
+            begin_plugin_uninstall(intent, &document, check_impact)
+        )
     }
 
     pub async fn plugin_uninstall_operation(&self, id: &str) -> Result<Option<Operation>> {
@@ -319,7 +346,7 @@ impl Store {
 }
 
 macro_rules! implement_journal {
-    ($backend:ty, $durability:literal, $lock:literal, $delete:literal, $current:literal, $seal_delete:expr, $contains:literal, $collation:literal) => {
+    ($backend:ty, $durability:literal, $lock:literal, $delete:literal, $not_deleted:literal, $current:literal, $seal_delete:expr, $contains:literal, $collation:literal) => {
         impl $backend {
             async fn plugin_uninstall_resolution(&self, operation: &str) -> Result<Option<ResolutionReceipt>> {
                 sql::query_as::<_, ResolutionRecord>(
@@ -375,12 +402,21 @@ macro_rules! implement_journal {
                 Ok(ResolutionReceipt { intent: intent.clone(), resolved_at_ms: now })
             }
 
-            async fn begin_plugin_uninstall(&self, intent: &UninstallIntent, document: &str) -> Result<()> {
+            async fn begin_plugin_uninstall(&self, intent: &UninstallIntent, document: &str, check_impact: bool) -> Result<()> {
                 let mut tx = sql::begin(&self.pool).await?;
                 sql::query($durability).execute(&mut *tx).await?;
                 sql::query($lock).execute(&mut *tx).await?;
                 let advances: Vec<(serde_json::Value,serde_json::Value)> = sql::query_as("SELECT a.from_agent,a.to_agent FROM session_agent_advances a JOIN sessions s ON s.id=a.session_id WHERE s.machine_id=$1 AND a.phase NOT IN ('committed','aborted')").bind(&intent.machine_id).fetch_all(&mut *tx).await?;
-                ensure!(!advances.iter().any(|(from,to)| from["provider"]==intent.plugin_id || to["provider"]==intent.plugin_id), "Session agent advance pending");
+                if advances.iter().any(|(from,to)| from["provider"]==intent.plugin_id || to["provider"]==intent.plugin_id) {
+                    return Err(UninstallPreEffectRefusal("Session agent advance pending").into());
+                }
+                if check_impact {
+                    let mut ids: Vec<String> = sql::query_scalar(concat!("SELECT id FROM sessions WHERE machine_id=$1 AND provider=$2 AND ", $not_deleted)).bind(&intent.machine_id).bind(&intent.plugin_id).fetch_all(&mut *tx).await?;
+                    ids.sort();
+                    if ids != intent.session_ids {
+                        return Err(UninstallPreEffectRefusal("Uninstall impact changed; refresh the plan").into());
+                    }
+                }
 
                 let now = chrono::Utc::now().timestamp_millis();
                 let inserted = sql::query(
@@ -516,6 +552,7 @@ implement_journal!(
     "LOCK TABLE plugin_uninstall_operations, plugin_install_operations, plugin_install_staging_resolutions IN SHARE ROW EXCLUSIVE MODE",
     "UPDATE sessions SET deleted_at = to_timestamp($2::bigint::double precision / 1000), purge_after_at = to_timestamp($3::bigint::double precision / 1000) \
      WHERE id = $1 AND machine_id = $4 AND provider = $5 AND deleted_at IS NULL",
+    "deleted_at IS NULL",
     "UPDATE machines SET id = id WHERE id = $1 AND connection_epoch = $2 AND revoked_at IS NULL",
     |tx, session, _now| crate::store::session_lineage::seal_lineage_on_delete_pg(tx, session),
     "strpos",
@@ -531,6 +568,7 @@ implement_journal!(
     "UPDATE plugin_uninstall_operations SET phase = phase WHERE 0",
     "UPDATE sessions SET deleted_at_ms = $2, purge_after_at_ms = $3 \
      WHERE id = $1 AND machine_id = $4 AND provider = $5 AND deleted_at_ms IS NULL",
+    "deleted_at_ms IS NULL",
     "UPDATE machines SET id = id WHERE id = $1 AND connection_epoch = $2 AND revoked_at_ms IS NULL",
     |tx, session, now| crate::store::session_lineage::seal_lineage_on_delete_sqlite(
         tx, session, now

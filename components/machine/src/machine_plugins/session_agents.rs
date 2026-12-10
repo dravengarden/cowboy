@@ -8,6 +8,10 @@ use anyhow::{Context as _, Result, ensure};
 use sha2::{Digest as _, Sha256};
 use std::{collections::HashSet, fs, path::PathBuf};
 
+#[cfg(test)]
+static FAIL_ADVANCE_SYNC: std::sync::LazyLock<parking_lot::Mutex<HashSet<PathBuf>>> =
+    std::sync::LazyLock::new(Default::default);
+
 const MAX_OPERATIONS: usize = 4096;
 
 /// A persisted full journal is an irreversible refusal fence for every new
@@ -66,6 +70,13 @@ fn name(session: &str) -> String {
 }
 
 impl MachinePluginStore {
+    #[cfg(test)]
+    pub(crate) fn fail_next_agent_journal_sync(&self) {
+        FAIL_ADVANCE_SYNC
+            .lock()
+            .insert(self.session_agents_root().join("advances"));
+    }
+
     pub(crate) fn session_agents_root(&self) -> PathBuf {
         self.auth_base
             .parent()
@@ -123,6 +134,11 @@ impl MachinePluginStore {
         prepare_private_directory(&namespace)?;
         prepare_private_directory(&root)?;
         atomic_write(&root.join(name(key.session_id())), &data, 0o600)?;
+        #[cfg(test)]
+        ensure!(
+            !FAIL_ADVANCE_SYNC.lock().remove(&root),
+            "injected post-rename sync failure"
+        );
         fs::File::open(&root)?.sync_all()?;
         fs::File::open(&namespace)?.sync_all()?;
         fs::File::open(

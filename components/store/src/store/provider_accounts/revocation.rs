@@ -228,6 +228,7 @@ mod tests {
 async fn retired_revocation_fixture(
     url: &str,
     retire_first: bool,
+    revoke_now: bool,
 ) -> (tempfile::TempDir, crate::store::Store, ProviderAccountId) {
     use super::{Change, Mutation, MutationResult};
     let dir = tempfile::tempdir().unwrap();
@@ -274,28 +275,83 @@ async fn retired_revocation_fixture(
     if retire_first {
         crate::store::fixtures::advance_agent(&store, "retired", 2, "codex", "default", None).await;
     }
-    let MutationResult::Applied(_) = store
-        .mutate_provider_accounts(
-            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "revoke",
-            &Mutation {
-                expected_revision: created.registry.revision,
-                change: Change::BeginRevocation {
-                    id: account.clone(),
+    if revoke_now {
+        let MutationResult::Applied(_) = store
+            .mutate_provider_accounts(
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "revoke",
+                &Mutation {
+                    expected_revision: created.registry.revision,
+                    change: Change::BeginRevocation {
+                        id: account.clone(),
+                    },
                 },
-            },
-        )
-        .await
-        .unwrap()
-    else {
-        panic!()
-    };
+            )
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+    }
     (dir, store, account)
 }
 #[cfg(test)]
 #[tokio::test]
+async fn switch_back_refuses_retired_target_captured_by_pending_revocation() {
+    use crate::store::session_agents::advance::AgentRef;
+    let (_dir, store, account) = retired_revocation_fixture("sqlite::memory:", true, true).await;
+    let key = crate::session_agent_key::SessionAgentKey::new("retired", 2);
+    let from = AgentRef {
+        agent_no: 2,
+        provider: "codex".into(),
+        provider_account_id: "default".into(),
+    };
+    let to = AgentRef {
+        agent_no: 1,
+        provider: "claude-code".into(),
+        provider_account_id: account.as_str().into(),
+    };
+    assert!(
+        store
+            .plan_agent_advance(&key, "switch-back", &from, &to)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("target account revocation pending")
+    );
+    assert!(store.pending_agent_advances().await.unwrap().is_empty());
+    // Reverse the interleaving: once the target activation is durably planned,
+    // a new revocation cannot capture stale retirement evidence.
+    let (_dir, store, account) = retired_revocation_fixture("sqlite::memory:", true, false).await;
+    let to = AgentRef {
+        provider_account_id: account.as_str().into(),
+        ..to
+    };
+    store
+        .plan_agent_advance(&key, "switch-back", &from, &to)
+        .await
+        .unwrap();
+    let outcome = store
+        .mutate_provider_accounts(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "revoke",
+            &super::Mutation {
+                expected_revision: 1,
+                change: super::Change::BeginRevocation { id: account },
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome,
+        super::MutationResult::Invalid("session_agent_advance_pending")
+    );
+}
+
+#[cfg(test)]
+#[tokio::test]
 async fn advance_settles_revocation_that_captured_the_active_agent() {
-    let (_dir, store, _account) = retired_revocation_fixture("sqlite::memory:", false).await;
+    let (_dir, store, _account) = retired_revocation_fixture("sqlite::memory:", false, true).await;
     let key = crate::session_agent_key::SessionAgentKey::new("retired", 1);
     assert!(
         store
@@ -317,7 +373,7 @@ async fn advance_settles_revocation_that_captured_the_active_agent() {
 
 #[cfg(test)]
 async fn begin_revocation_captures_retired_agents_on_the_account_contract(url: &str) {
-    let (_dir, store, _account) = retired_revocation_fixture(url, true).await;
+    let (_dir, store, _account) = retired_revocation_fixture(url, true, true).await;
     let plan = store
         .provider_account_receipt("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "revoke")
         .await
@@ -337,7 +393,7 @@ async fn begin_revocation_captures_retired_agents_on_the_account_contract(url: &
 }
 #[cfg(test)]
 async fn retired_agent_target_is_stopped_from_exit_evidence_contract(url: &str) {
-    let (_dir, store, _account) = retired_revocation_fixture(url, true).await;
+    let (_dir, store, _account) = retired_revocation_fixture(url, true, true).await;
     let proof = store
         .provider_account_agent_stop(
             "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
