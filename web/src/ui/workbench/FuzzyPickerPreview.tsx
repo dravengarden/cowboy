@@ -1,4 +1,6 @@
 import { Box } from "@mui/material";
+import type { ReactNode } from "react";
+import { ScrollEdges } from "@cowboy/app-shell";
 import {
   UI_FONT_FAMILY,
   UI_RADIUS,
@@ -206,6 +208,15 @@ export function QueryChips({
   );
 }
 
+/** Compact palettes keep activation hints in the shared footer. Extra
+ * excerpts are typed, read-only sections rather than another action dock. */
+export interface CompactPreviewDetails {
+  readonly status?: ReactNode;
+  readonly sections?: readonly { readonly label: string; readonly text: string }[];
+  readonly loading?: boolean;
+  readonly message?: string | undefined;
+}
+
 export function FuzzyPickerPreview({
   result,
   tokens,
@@ -214,6 +225,7 @@ export function FuzzyPickerPreview({
   onSelectSplit,
   onInspectItem,
   normalKeysLive,
+  compactDetails,
 }: {
   result: PickerResult | undefined;
   tokens: CowboyUiTokens;
@@ -222,10 +234,14 @@ export function FuzzyPickerPreview({
   onSelectSplit: ((item: FuzzyPickerItem) => void) | undefined;
   onInspectItem: ((item: FuzzyPickerItem) => void) | undefined;
   normalKeysLive: boolean;
+  compactDetails?: CompactPreviewDetails | undefined;
 }): React.JSX.Element {
   if (!result) {
     return (
-      <Box sx={{ flex: 1, display: "grid", placeItems: "center", p: uiSize(20) }}>
+      <Box
+        data-ui-fuzzy-preview={compactDetails ? "empty" : undefined}
+        sx={{ flex: 1, display: "grid", placeItems: "center", p: uiSize(20) }}
+      >
         <Text role="caption" tone="muted">
           No matching items to preview
         </Text>
@@ -233,27 +249,18 @@ export function FuzzyPickerPreview({
     );
   }
   const item = result.item.payload;
-  const matchedFields = result.matches
-    .filter((m) => m.field !== "title" && fieldText(item, m.field))
-    .map((m) => ({
-      field: m.field,
-      indices: m.indices,
-      label:
-        m.field === "subtitle"
-          ? "Details"
-          : (result.item.fields.find((f) => f.name === m.field)?.label ?? m.field),
-      text: fieldText(item, m.field) ?? "",
-    }));
   return (
     <Box
       data-ui-fuzzy-preview={item.id}
+      aria-busy={compactDetails?.loading || undefined}
       sx={{
         flex: 1,
         minWidth: 0,
+        ...(compactDetails && { minHeight: 0 }),
         display: "flex",
         flexDirection: "column",
-        gap: uiSize(12),
-        p: `${uiSize(14)} ${uiSize(16)}`,
+        gap: uiSize(compactDetails ? 8 : 12),
+        p: compactDetails ? uiSize(12) : `${uiSize(14)} ${uiSize(16)}`,
         bgcolor: tokens.surface.canvas,
         overflowY: "auto",
       }}
@@ -274,90 +281,211 @@ export function FuzzyPickerPreview({
             <Highlighted text={item.title} indices={matchesFor(result, "title")} tokens={tokens} />
           </Text>
         </Box>
-        <RowTrailingBadge row={item} />
+        {compactDetails?.status ?? <RowTrailingBadge row={item} />}
       </Box>
 
-      {matchedFields.length ? (
-        <Box
-          data-ui-fuzzy-matched=""
-          sx={{ display: "flex", flexDirection: "column", gap: uiSize(4) }}
-        >
-          <Text role="overline" tone="muted">
-            Matched in
-          </Text>
-          {matchedFields.map((m) => (
-            <Box
-              key={m.field}
-              sx={{
-                display: "grid",
-                gridTemplateColumns: `minmax(${uiSize(64)}, max-content) minmax(0, 1fr)`,
-                columnGap: uiSize(10),
-                alignItems: "baseline",
-              }}
-            >
-              <Text role="micro" tone="muted">
-                {m.label}
-              </Text>
-              <Text role="mono" sx={{ fontSize: UI_TYPE.sm, overflowWrap: "anywhere" }}>
-                <Highlighted text={m.text.slice(0, 240)} indices={m.indices} tokens={tokens} />
-              </Text>
-            </Box>
-          ))}
-        </Box>
-      ) : null}
+      <PreviewMatches result={result} tokens={tokens} compact={!!compactDetails} />
 
-      <PreviewMetadata item={item} now={now} />
+      <PreviewMetadata item={item} now={now} compact={!!compactDetails} />
 
-      {item.previewBody ? (
-        <Surface
-          variant="panel"
-          radius="control"
-          padding="sm"
-          sx={{ flex: 1, minHeight: uiSize(100) }}
-        >
-          <Text role="overline" tone="muted" as="div" sx={{ mb: uiSize(6) }}>
-            Preview
-          </Text>
-          <Text
-            role="reading"
-            tone="secondary"
-            sx={{ fontSize: UI_TYPE.base, whiteSpace: "pre-wrap" }}
-          >
-            <Highlighted
-              text={item.previewBody}
-              indices={matchesFor(result, "body")}
-              tokens={tokens}
-            />
-          </Text>
-        </Surface>
-      ) : null}
-
-      <Box
-        sx={{ display: "flex", alignItems: "center", gap: uiSize(6), flexWrap: "wrap", mt: "auto" }}
-      >
-        <Action variant="primary" shortcut="↵" onClick={() => onSelect(item)}>
-          Open
-        </Action>
-        {onSelectSplit ? (
-          <Action variant="secondary" shortcut="⌘↵" onClick={() => onSelectSplit(item)}>
-            Open in split
-          </Action>
-        ) : null}
-        {onInspectItem ? (
-          <KeyScope focused={normalKeysLive}>
-            <Action variant="secondary" shortcut="S" onClick={() => onInspectItem(item)}>
-              Settings
-            </Action>
-          </KeyScope>
-        ) : null}
-      </Box>
+      <PreviewBody item={item} result={result} tokens={tokens} compact={!!compactDetails} />
+      {compactDetails ? (
+        <CompactPreviewContent details={compactDetails} />
+      ) : (
+        <PreviewActions
+          item={item}
+          onSelect={onSelect}
+          onSelectSplit={onSelectSplit}
+          onInspectItem={onInspectItem}
+          normalKeysLive={normalKeysLive}
+        />
+      )}
     </Box>
   );
 }
 
-function PreviewMetadata({ item, now }: { item: FuzzyPickerItem; now: number }) {
+function compactMatchAlreadyShown(item: FuzzyPickerItem, field: string): boolean {
+  // The compact metadata and description are already visible. Keep a
+  // separate "Matched in" reading only for genuinely hidden search fields.
+  if (field === "body" || field.startsWith("meta:")) return true;
+  if (field === "shortcut") return !!item.previewMeta?.some((meta) => meta.label === "Shortcut");
+  return field === "subtitle" && !!item.previewBody && item.previewBody === item.subtitle;
+}
+
+function PreviewMatches({
+  result,
+  tokens,
+  compact,
+}: {
+  result: PickerResult;
+  tokens: CowboyUiTokens;
+  compact: boolean;
+}) {
+  const item = result.item.payload;
+  const matchedFields = result.matches
+    .filter(
+      (m) =>
+        m.field !== "title" &&
+        fieldText(item, m.field) &&
+        !(compact && compactMatchAlreadyShown(item, m.field)),
+    )
+    .map((m) => ({
+      field: m.field,
+      indices: m.indices,
+      label:
+        m.field === "subtitle"
+          ? "Details"
+          : (result.item.fields.find((f) => f.name === m.field)?.label ?? m.field),
+      text: fieldText(item, m.field) ?? "",
+    }));
+  return matchedFields.length ? (
+    <Box data-ui-fuzzy-matched="" sx={{ display: "flex", flexDirection: "column", gap: uiSize(4) }}>
+      <Text role="overline" tone="muted">
+        Matched in
+      </Text>
+      {matchedFields.map((m) => (
+        <Box
+          key={m.field}
+          sx={{
+            display: "grid",
+            gridTemplateColumns: `minmax(${uiSize(64)}, max-content) minmax(0, 1fr)`,
+            columnGap: uiSize(10),
+            alignItems: "baseline",
+          }}
+        >
+          <Text role="micro" tone="muted">
+            {m.label}
+          </Text>
+          <Text role="mono" sx={{ fontSize: UI_TYPE.sm, overflowWrap: "anywhere" }}>
+            <Highlighted text={m.text.slice(0, 240)} indices={m.indices} tokens={tokens} />
+          </Text>
+        </Box>
+      ))}
+    </Box>
+  ) : null;
+}
+
+function PreviewBody({
+  item,
+  result,
+  tokens,
+  compact,
+}: {
+  item: FuzzyPickerItem;
+  result: PickerResult;
+  tokens: CowboyUiTokens;
+  compact: boolean;
+}) {
+  return item.previewBody ? (
+    <Surface
+      variant="panel"
+      radius="control"
+      padding="sm"
+      sx={compact ? { flexShrink: 0 } : { flex: 1, minHeight: uiSize(100) }}
+    >
+      <Text role="overline" tone="muted" as="div" sx={{ mb: uiSize(6) }}>
+        Preview
+      </Text>
+      <Text
+        role={compact ? "caption" : "reading"}
+        tone="secondary"
+        sx={{
+          fontSize: compact ? UI_TYPE.md : UI_TYPE.base,
+          whiteSpace: "pre-wrap",
+          ...(compact && { overflowWrap: "anywhere" }),
+        }}
+      >
+        <Highlighted text={item.previewBody} indices={matchesFor(result, "body")} tokens={tokens} />
+      </Text>
+    </Surface>
+  ) : null;
+}
+
+function CompactPreviewContent({ details }: { details: CompactPreviewDetails }) {
   return (
-    <Surface variant="subtle" radius="control" padding="sm">
+    <>
+      {details.sections?.map((section) => (
+        <Surface
+          key={section.label}
+          variant="panel"
+          radius="control"
+          padding="sm"
+          sx={{ flexShrink: 0 }}
+        >
+          <Text role="overline" tone="muted" as="div" sx={{ mb: uiSize(4) }}>
+            {section.label}
+          </Text>
+          <Text
+            role="caption"
+            tone="secondary"
+            sx={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}
+          >
+            {section.text}
+          </Text>
+        </Surface>
+      ))}
+      {details.message && (
+        <Text role="micro" tone="muted">
+          {details.message}
+        </Text>
+      )}
+      <ScrollEdges />
+    </>
+  );
+}
+
+function PreviewActions({
+  item,
+  onSelect,
+  onSelectSplit,
+  onInspectItem,
+  normalKeysLive,
+}: {
+  item: FuzzyPickerItem;
+  onSelect: (item: FuzzyPickerItem) => void;
+  onSelectSplit: ((item: FuzzyPickerItem) => void) | undefined;
+  onInspectItem: ((item: FuzzyPickerItem) => void) | undefined;
+  normalKeysLive: boolean;
+}) {
+  return (
+    <Box
+      sx={{ display: "flex", alignItems: "center", gap: uiSize(6), flexWrap: "wrap", mt: "auto" }}
+    >
+      <Action variant="primary" shortcut="↵" onClick={() => onSelect(item)}>
+        Open
+      </Action>
+      {onSelectSplit ? (
+        <Action variant="secondary" shortcut="⌘↵" onClick={() => onSelectSplit(item)}>
+          Open in split
+        </Action>
+      ) : null}
+      {onInspectItem ? (
+        <KeyScope focused={normalKeysLive}>
+          <Action variant="secondary" shortcut="S" onClick={() => onInspectItem(item)}>
+            Settings
+          </Action>
+        </KeyScope>
+      ) : null}
+    </Box>
+  );
+}
+
+function PreviewMetadata({
+  item,
+  now,
+  compact,
+}: {
+  item: FuzzyPickerItem;
+  now: number;
+  compact: boolean;
+}) {
+  return (
+    <Surface
+      variant="subtle"
+      radius="control"
+      padding="sm"
+      sx={compact ? { flexShrink: 0 } : undefined}
+    >
       <Box
         sx={{
           display: "grid",
@@ -366,18 +494,22 @@ function PreviewMetadata({ item, now }: { item: FuzzyPickerItem; now: number }) 
           columnGap: uiSize(12),
         }}
       >
-        <Text role="micro" tone="muted">
-          Kind
-        </Text>
-        <Text role="mono" sx={{ fontSize: UI_TYPE.sm }}>
-          {item.category ?? item.scope}
-        </Text>
-        <Text role="micro" tone="muted">
-          Last used
-        </Text>
-        <Text role="mono" sx={{ fontSize: UI_TYPE.sm }}>
-          {formatRecentAge(item.lastUsedAt, now)}
-        </Text>
+        {!compact && (
+          <>
+            <Text role="micro" tone="muted">
+              Kind
+            </Text>
+            <Text role="mono" sx={{ fontSize: UI_TYPE.sm }}>
+              {item.category ?? item.scope}
+            </Text>
+            <Text role="micro" tone="muted">
+              Last used
+            </Text>
+            <Text role="mono" sx={{ fontSize: UI_TYPE.sm }}>
+              {formatRecentAge(item.lastUsedAt, now)}
+            </Text>
+          </>
+        )}
         {item.previewMeta?.map((meta) => (
           <Box key={meta.label} sx={{ display: "contents" }}>
             <Text role="micro" tone="muted">

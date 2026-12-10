@@ -177,6 +177,9 @@ test("migrated transcript, Markdown and Desktop glyphs and text use scale helper
     "desktop/review/DesktopReviewView.tsx",
     "desktop/sidebar/DesktopNavigator.tsx",
     "desktop/commands/DesktopCommandPalette.tsx",
+    "desktop/commands/DesktopPalettePreview.tsx",
+    "ui/workbench/FuzzyPickerCompact.tsx",
+    "ui/workbench/FuzzyPickerCompactRows.tsx",
     "desktop/commands/DesktopRecentDialog.tsx",
     "desktop/commands/ShortcutCatalogViews.tsx",
   ];

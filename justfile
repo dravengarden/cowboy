@@ -88,7 +88,7 @@ desktop-browser-gate CDP_ENDPOINT="http://127.0.0.1:9222" OUT="/tmp/cowboy-deskt
     firefox="$(nix build --no-link --print-out-paths .#cowboy-idb-test-browser)/bin/firefox"
     chromium="$(nix build --no-link --print-out-paths .#cowboy-chromium-test-browser)/bin/chromium"
     for browser in "$firefox" "$chromium"; do
-      for suite in desktop-composer draft-documents session-fold sheet-keyboard; do
+      for suite in desktop-palette desktop-composer draft-documents session-fold sheet-keyboard; do
         for theme in light dark; do
           echo "== $(basename "$browser") $suite $theme"
           unshare --user --map-current-user --keep-caps --net bash -euc \
@@ -115,6 +115,7 @@ cdp-browser-conformance ENDPOINT SUITE THEME="light":
 # dialog leader, Vim/IME ownership, the Draft page) in a running Chrome, then
 # the shortcut audit: every visible control must show a keyboard slot.
 desktop-keyboard-acceptance ENDPOINT OUT:
+    bun tools/cdp-palette-acceptance.ts "{{ENDPOINT}}" "{{OUT}}" after
     bun tools/cdp-keyboard-acceptance.ts "{{ENDPOINT}}" "{{OUT}}"
     bun tools/cdp-keyboard-acceptance.ts "{{ENDPOINT}}" "{{OUT}}" draft
     bun tools/cdp-keyboard-acceptance.ts "{{ENDPOINT}}" "{{OUT}}" approval

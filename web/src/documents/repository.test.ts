@@ -984,3 +984,17 @@ test("legacy UUID and sd drafts remain editable, movable and trashable", async (
   }
   await repo.dispose();
 });
+
+test("read-only document preview uses an existing owner without allocating or fetching another", async () => {
+  const fixtureData = fixture();
+  const repository = fixtureData.create();
+  assertEquals(repository.peekDocument("not-open"), undefined);
+  assertEquals(fixtureData.requests, []);
+  const id = await repository.create("Preview", null, "document", "Local document body");
+  const before = fixtureData.requests.length;
+  assertEquals(repository.peekDocument(id)?.body, "Local document body");
+  assertEquals(repository.peekDocument("not-open"), undefined);
+  assertEquals(fixtureData.requests.length, before);
+  await repository.dispose();
+  assertEquals(repository.peekDocument(id), undefined);
+});

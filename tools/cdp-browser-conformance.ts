@@ -26,6 +26,7 @@ const ENTRIES: Readonly<Record<string, [string, number]>> = {
   "info-metrics": ["runInfoMetricsBrowserConformance", 38],
   "about-layout": ["runAboutLayoutBrowserConformance", 15],
   "desktop-composer": ["runDesktopComposerBrowserConformance", 33],
+  "desktop-palette": ["runDesktopPaletteBrowserConformance", 8],
   "draft-queue-lifecycle": ["runDraftQueueLifecycleBrowserConformance", 4],
   "draft-documents": ["runDraftDocumentsBrowserConformance", 12],
   "editor-plugin-sandbox": ["runEditorPluginSandboxBrowserConformance", 4],
