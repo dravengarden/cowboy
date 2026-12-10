@@ -56,6 +56,21 @@ const running = [
 const done = task("Map Hub eager restore architecture", "completed", 18);
 const failed = task("ordinary failed call", "failed", 4);
 const blocker = task("Claude · Lynx", "failed", 45, true);
+const { call: _call, ...agentSeed } = running[2]!;
+const olderAgent = {
+  ...agentSeed,
+  key: "delegate-fixture",
+  source: "watch" as const,
+  watch: {
+    target: "delegate",
+    provider: "codex",
+    providerVersion: undefined,
+    providerDigest: undefined,
+    startedAt: now - 2 * minute,
+    taskId: "delegate-fixture",
+    state: "running" as const,
+  },
+};
 const many = [
   ...running,
   ...Array.from({ length: 14 }, (_, i) =>
@@ -87,12 +102,16 @@ export function mountBackgroundLineFixture() {
   const host = document.createElement("div");
   document.body.append(host);
   let renderError: unknown;
+  const previousFont = document.documentElement.style.fontSize;
+  const previousUiUnit = document.documentElement.style.getPropertyValue("--cowboy-ui-unit");
   const root = createRoot(host, {
     onUncaughtError: (error) => {
       renderError = error;
     },
   });
   const render = (desktop: boolean, width: number, variant: string) => {
+    document.documentElement.style.fontSize = desktop ? "10.4px" : "16px";
+    document.documentElement.style.setProperty("--cowboy-ui-unit", desktop ? "10.4px" : "16px");
     const sessionId = "line-" + variant;
     if (variant === "acknowledged")
       receiveTaskAcknowledgements(sessionId, [
@@ -143,6 +162,10 @@ export function mountBackgroundLineFixture() {
     dispose: () => {
       root.unmount();
       host.remove();
+      document.documentElement.style.fontSize = previousFont;
+      if (previousUiUnit)
+        document.documentElement.style.setProperty("--cowboy-ui-unit", previousUiUnit);
+      else document.documentElement.style.removeProperty("--cowboy-ui-unit");
     },
   };
 }
@@ -184,6 +207,18 @@ export async function runBackgroundLineBrowserConformance(): Promise<string[]> {
         if (width <= 640) check(overflow?.textContent?.includes("⟳"), "hidden running count");
       }
     }
+    const priority = backgroundLineItems(
+      [running[0]!, olderAgent, running[1]!, blocker, done],
+      now,
+      () => false,
+    );
+    check(
+      priority
+        .slice(0, 4)
+        .map((item) => ("task" in item ? item.task.key : ""))
+        .join(",") === [blocker.key, olderAgent.key, running[1]!.key, running[0]!.key].join(","),
+      "attention, delegate tier, longest-running call first",
+    );
     passed.push("priority, line cap, hidden running and containment at five widths");
     fixture.render(true, 1300, "failure");
     await frame();
@@ -213,6 +248,7 @@ export async function runBackgroundLineBrowserConformance(): Promise<string[]> {
     await frame();
     check(revealBackgroundWork("line-overflow"), "focus line");
     check(document.activeElement === chips()[0], "first chip focus");
+    check(!revealBackgroundWork("line-overflow"), "second reveal falls through to Agents");
     const prompt = { count: 0 },
       transcript = { count: 0 };
     const key = (key: string, code = "") => {

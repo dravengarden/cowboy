@@ -25,7 +25,7 @@ import { openBackgroundLineAgents } from "./backgroundWorkNavigation";
 import { Keycap } from "./ui/primitives/Keycap";
 import { tokenVar } from "./ui/themes/variables";
 import { uiFocusItemSx } from "./ui/primitives/focusStyles";
-import { uiSize, UI_TOUCH_TARGET } from "./ui/tokens/designTokens";
+import { uiSize, UI_TOUCH_TARGET, UI_TYPE } from "./ui/tokens/designTokens";
 
 const GAP = 4;
 const keySx = {
@@ -131,7 +131,9 @@ function LineContent({
           fontWeight: item.kind === "attention" ? 700 : 400,
         }}
       >
-        {work.title}
+        {item.kind === "running" && work.title.length > 30
+          ? work.title.slice(0, 29).trimEnd() + "…"
+          : work.title}
       </Box>
       <Box
         component="span"
@@ -161,7 +163,7 @@ function chipSx(desktop: boolean, attention: boolean) {
     alignItems: "center",
     gap: "4px",
     px: "5px",
-    height: desktop ? 24 : UI_TOUCH_TARGET.frequent,
+    height: desktop ? uiSize(24) : UI_TOUCH_TARGET.frequent,
     maxWidth: "100%",
     minWidth: 0,
     whiteSpace: "nowrap",
@@ -402,9 +404,9 @@ export function BackgroundTasksBarView({
             minWidth: 0,
             width: "100%",
             boxSizing: "border-box",
-            pr: desktop ? "36px" : 0,
+            pr: desktop ? uiSize(36) : 0,
             flexShrink: 0,
-            fontSize: "0.8rem",
+            fontSize: desktop ? UI_TYPE.base : "0.8rem",
             borderRadius: "4px",
             "&:focus-within:not([data-desktop-focused=true])": {
               outline: desktop ? "1px solid" : undefined,
@@ -451,7 +453,7 @@ export function BackgroundTasksBarView({
             <ButtonBase
               aria-label="Background tasks (Space G)"
               onClick={openAll}
-              sx={{ position: "absolute", top: "3px", right: "3px", maxWidth: "30px" }}
+              sx={{ position: "absolute", top: "3px", right: "3px", maxWidth: uiSize(30) }}
             >
               <Keycap keys="␣G" size="xs" scope="global" />
             </ButtonBase>
@@ -493,7 +495,7 @@ function LineMeasurement({
         visibility: "hidden",
         pointerEvents: "none",
         left: 0,
-        right: desktop ? "36px" : 0,
+        right: desktop ? uiSize(36) : 0,
         top: 0,
         height: 0,
         overflow: "hidden",
