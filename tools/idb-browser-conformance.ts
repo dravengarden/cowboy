@@ -41,6 +41,7 @@ const ENTRIES: Readonly<Record<string, [string, number, string?]>> = {
   "continuity-followups": ["runContinuityFollowupsBrowserConformance", 1, "desktop-viewport"],
   "option-popups": ["runOptionPopupBrowserConformance", 9],
   "desktop-palette": ["runDesktopPaletteBrowserConformance", 8],
+  rename: ["runRenameBrowserConformance", 4],
   "session-move": ["runSessionMoveBrowserConformance", 4],
   "session-fold": ["runSessionFoldBrowserConformance", 9],
   "sidebar-peek": ["runDesktopSidebarPeekBrowserConformance", 4, "session-fold"],

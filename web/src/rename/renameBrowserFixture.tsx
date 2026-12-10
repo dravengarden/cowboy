@@ -2,12 +2,14 @@
  * so trusted browser keys can prove optimism, confirmation and refusal without
  * touching any real workspace or signed-in profile. */
 import { CssBaseline } from "@mui/material";
+import { Fragment } from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { App } from "../App";
 import { BrowserProductTheme } from "../browserProductTheme";
 import { DesktopCommandProvider } from "../desktop/commands/DesktopCommandProvider";
 import { DesktopWorkspaceProvider } from "../desktop/DesktopWorkspaceController";
+import { DesktopEscapeGuardFixture } from "../desktop/DesktopEscapeGuardFixture";
 import { SurfaceScope } from "../surface/SurfaceProfile";
 import { managementEntryFixture } from "../providerManagement.fixture";
 import { loadProviderCatalog, resetProviderCatalog } from "../providerCatalogRegistry";
@@ -246,6 +248,7 @@ export async function mountRenameBrowserFixture(surface: "desktop" | "touch") {
   container.style.cssText = "height:100dvh;width:100vw;overflow:hidden";
   document.body.append(container);
   const root = createRoot(container);
+  const EscapeGuard = surface === "desktop" ? DesktopEscapeGuardFixture : Fragment;
   flushSync(() =>
     root.render(
       <BrowserProductTheme>
@@ -269,13 +272,22 @@ export async function mountRenameBrowserFixture(surface: "desktop" | "touch") {
                 }
           }
         >
-          <DesktopWorkspaceProvider>
-            <DesktopCommandProvider>
-              <App surface={surface} themeMode="light" onSetThemeMode={() => {}} />
-            </DesktopCommandProvider>
-          </DesktopWorkspaceProvider>
+          <EscapeGuard>
+            <DesktopWorkspaceProvider>
+              <DesktopCommandProvider>
+                <App surface={surface} themeMode="light" onSetThemeMode={() => {}} />
+              </DesktopCommandProvider>
+            </DesktopWorkspaceProvider>
+          </EscapeGuard>
         </SurfaceScope>
       </BrowserProductTheme>,
     ),
   );
+  return probe;
+}
+
+export async function runRenameBrowserConformance(): Promise<string[]> {
+  const probe = await mountRenameBrowserFixture("desktop");
+  const { checkRenameBrowser } = await import("./renameBrowserChecks");
+  return checkRenameBrowser(probe);
 }
