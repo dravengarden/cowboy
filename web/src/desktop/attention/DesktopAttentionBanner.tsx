@@ -165,7 +165,11 @@ export function DesktopAttentionBannerView({
   ) : null;
 }
 
-/** An unhandled Normal Escape bubbles out of the form's own-key region. */
+/** An unhandled Normal Escape bubbles out of the form's own-key region. A
+ *  handled one stops propagating; `defaultPrevented` says nothing here,
+ *  because Desktop's native fullscreen guard pre-cancels every plain Escape.
+ *  Keys from portalled layers (menus) reach this React ancestor too: only an
+ *  Escape from inside the banner's own DOM closes Peek. */
 function handlePeekEscape(
   event: React.KeyboardEvent<HTMLElement>,
   controller: DesktopAttentionController,
@@ -173,7 +177,7 @@ function handlePeekEscape(
   if (
     !controller.partition.peek ||
     !isWidgetEscapeKey(event.nativeEvent) ||
-    event.defaultPrevented ||
+    !(event.target instanceof Node && event.currentTarget.contains(event.target)) ||
     regionClaimsKey(event.target, "Esc")
   )
     return;

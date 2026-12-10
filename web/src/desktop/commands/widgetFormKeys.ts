@@ -177,10 +177,13 @@ export function handleWidgetFormKey(
   root: HTMLElement,
   { onLeave, onSubmit }: WidgetFormKeyOptions,
 ): boolean {
-  if (event.defaultPrevented || desktopImeOwnsKey(event)) return false;
+  if (desktopImeOwnsKey(event)) return false;
   const target = inside(event, root);
   const key = shortcutKey(event);
-  if (!target || key === null) return false;
+  // Desktop's native fullscreen guard pre-cancels every plain Escape in
+  // capture without consuming it; the form must still unwind, as the
+  // transcript reader does. Any other cancelled key already has an owner.
+  if (!target || key === null || (event.defaultPrevented && key !== "Escape")) return false;
   const pending = goPending.get(root);
   goPending.delete(root);
   if (modEnter(event, key)) {

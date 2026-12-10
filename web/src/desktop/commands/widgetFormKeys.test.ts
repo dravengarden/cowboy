@@ -235,3 +235,21 @@ test("field Escape goes to Normal before leaving; Mod+Enter is opt-in and IME ow
   );
   assertEquals(sent, 1);
 });
+
+test("an Escape pre-cancelled by the native fullscreen guard still unwinds the form", () => {
+  const { root, field, host, first } = fixture();
+  let left = 0;
+  // DesktopApp's capture guard calls preventDefault on every plain Escape
+  // before React sees it; any other key that arrives cancelled has an owner.
+  const cancelled = (target: Control, code: string, key = "Escape") => {
+    const stroked = stroke(target, code, { key, keyCode: key === "Escape" ? 27 : 0 });
+    stroked.event.preventDefault();
+    return handleWidgetFormKey(stroked.event, asElement(root), { onLeave: () => left++ });
+  };
+  assertEquals(cancelled(field, "Escape"), true);
+  assertEquals(host.focused, 1);
+  assertEquals(cancelled(host, "Escape"), true);
+  assertEquals(left, 1);
+  assertEquals(cancelled(first, "KeyJ", "j"), false);
+  assertEquals(cancelled(first, "Tab", "Tab"), false);
+});

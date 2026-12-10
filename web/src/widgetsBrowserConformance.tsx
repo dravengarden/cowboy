@@ -5,6 +5,7 @@ import { flushSync } from "react-dom";
 import { Box, CssBaseline } from "@mui/material";
 import { approval, comparison, statusTable } from "../../contracts/widget-v1.examples.ts";
 import { isMac } from "./platform";
+import { DesktopEscapeGuardFixture } from "./desktop/DesktopEscapeGuardFixture";
 import { UI_FONT_FAMILY } from "./ui";
 import { inspectorChoiceChecks, pressWidget } from "./widgets/widgetChoiceBrowserChecks";
 import { BrowserProductTheme } from "./browserProductTheme";
@@ -393,14 +394,16 @@ async function interactionChecks(container: HTMLElement): Promise<string> {
         <SurfaceContext.Provider value={DESKTOP}>
           <BrowserProductTheme>
             <CssBaseline />
-            <Box sx={{ width: 760, p: 1 }}>
-              <WidgetView
-                document={parsed.document}
-                verified
-                handle="w9"
-                interaction={{ sessionId: "s", widgetId: "w", revision: 3, closed: false, decided }}
-              />
-            </Box>
+            <DesktopEscapeGuardFixture>
+              <Box sx={{ width: 760, p: 1 }}>
+                <WidgetView
+                  document={parsed.document}
+                  verified
+                  handle="w9"
+                  interaction={{ sessionId: "s", widgetId: "w", revision: 3, closed: false, decided }}
+                />
+              </Box>
+            </DesktopEscapeGuardFixture>
           </BrowserProductTheme>
         </SurfaceContext.Provider>,
       ),
@@ -417,6 +420,22 @@ async function interactionChecks(container: HTMLElement): Promise<string> {
     ][1]!;
     flushSync(() => logs.click());
     check(!send.disabled, "a selection enables Send");
+    send.click();
+    await waitFor(
+      () => document.querySelector<HTMLElement>("[data-widget-confirm-message]"),
+      "a clicked Send previews the message",
+    );
+    // Read through a function: `check` asserts, and a narrowed length would
+    // make the later count look impossible to the type checker.
+    const previews = (): number => calls.filter((call) => !call.message_sha256).length;
+    check(calls.length === 1 && previews() === 1, "a clicked Send only previews");
+    [...document.querySelectorAll<HTMLButtonElement>("button")]
+      .find((button) => button.textContent?.trim().startsWith("Cancel"))!
+      .click();
+    await waitFor(
+      () => !document.querySelector("[data-widget-confirm]"),
+      "Cancel closes the preview",
+    );
     const first = container.querySelector<HTMLInputElement>('[data-widget-choice="cache"] input')!;
     logs.focus();
     await pressWidget("1", "Digit1");
@@ -446,7 +465,7 @@ async function interactionChecks(container: HTMLElement): Promise<string> {
       quoted.textContent?.endsWith("Old logs"),
       `the exact message is shown (${quoted.textContent})`,
     );
-    check(calls.length === 1 && !calls[0]!.message_sha256, "the first request only previews");
+    check(previews() === 2 && !calls.at(-1)!.message_sha256, "Mod+Enter also only previews");
     changeNext = true;
     document.querySelector<HTMLElement>("[data-widget-confirm-send]")!.click();
     await waitFor(
@@ -506,21 +525,23 @@ async function desktopKeyChecks(container: HTMLElement): Promise<string> {
       <SurfaceContext.Provider value={DESKTOP}>
         <BrowserProductTheme>
           <CssBaseline />
-          <DesktopWorkspaceProvider>
-            <DesktopCommandProvider>
-              <Box data-desktop-pane="conversation" sx={{ width: 900, height: 700 }}>
-                <Box
-                  data-desktop-region="conversation.transcript"
-                  data-desktop-navigation="scroll"
-                  data-desktop-focus-default
-                  tabIndex={-1}
-                  sx={{ height: 1, overflow: "auto", p: 1 }}
-                >
-                  <Markdown text={fence(longWidget)} />
+          <DesktopEscapeGuardFixture>
+            <DesktopWorkspaceProvider>
+              <DesktopCommandProvider>
+                <Box data-desktop-pane="conversation" sx={{ width: 900, height: 700 }}>
+                  <Box
+                    data-desktop-region="conversation.transcript"
+                    data-desktop-navigation="scroll"
+                    data-desktop-focus-default
+                    tabIndex={-1}
+                    sx={{ height: 1, overflow: "auto", p: 1 }}
+                  >
+                    <Markdown text={fence(longWidget)} />
+                  </Box>
                 </Box>
-              </Box>
-            </DesktopCommandProvider>
-          </DesktopWorkspaceProvider>
+              </DesktopCommandProvider>
+            </DesktopWorkspaceProvider>
+          </DesktopEscapeGuardFixture>
         </BrowserProductTheme>
       </SurfaceContext.Provider>,
     ),

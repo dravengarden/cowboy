@@ -18,6 +18,7 @@ import { DesktopDelegatedQuestions } from "./DesktopDelegatedQuestions";
 import { useDesktopAttentionSummary } from "./attentionContext";
 import { useAttentionSources } from "./useAttentionSources";
 import { attentionBrowserFixtureState } from "./attentionBrowserFixtureState";
+import { DesktopEscapeGuardFixture } from "../DesktopEscapeGuardFixture";
 
 function check(value: unknown, label: string): asserts value {
   if (!value) throw new Error(label);
@@ -463,11 +464,13 @@ export async function runAttentionBrowserConformance(): Promise<string[]> {
         <SurfaceProvider>
           <BrowserProductTheme>
             <CssBaseline />
-            <DesktopWorkspaceProvider>
-              <DesktopCommandProvider>
-                <FixtureStage tabs={tabs} jumps={jumps} />
-              </DesktopCommandProvider>
-            </DesktopWorkspaceProvider>
+            <DesktopEscapeGuardFixture>
+              <DesktopWorkspaceProvider>
+                <DesktopCommandProvider>
+                  <FixtureStage tabs={tabs} jumps={jumps} />
+                </DesktopCommandProvider>
+              </DesktopWorkspaceProvider>
+            </DesktopEscapeGuardFixture>
           </BrowserProductTheme>
         </SurfaceProvider>,
       ),
@@ -593,11 +596,13 @@ export function mountAttentionFormAcceptance(): void {
       <SurfaceProvider>
         <BrowserProductTheme>
           <CssBaseline />
-          <DesktopWorkspaceProvider>
-            <DesktopCommandProvider>
-              <FixtureStage tabs={[]} jumps={[]} />
-            </DesktopCommandProvider>
-          </DesktopWorkspaceProvider>
+          <DesktopEscapeGuardFixture>
+            <DesktopWorkspaceProvider>
+              <DesktopCommandProvider>
+                <FixtureStage tabs={[]} jumps={[]} />
+              </DesktopCommandProvider>
+            </DesktopWorkspaceProvider>
+          </DesktopEscapeGuardFixture>
         </BrowserProductTheme>
       </SurfaceProvider>,
     ),

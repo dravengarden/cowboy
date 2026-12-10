@@ -7,6 +7,7 @@ import { isMac } from "../platform";
 import { SurfaceContext, type SurfaceProfile } from "../surface/SurfaceProfile";
 import { DesktopWorkspaceProvider } from "../desktop/DesktopWorkspaceController";
 import { DesktopCommandProvider } from "../desktop/commands/DesktopCommandProvider";
+import { DesktopEscapeGuardFixture } from "../desktop/DesktopEscapeGuardFixture";
 import WidgetView from "./WidgetView";
 import { parseWidgetValue } from "./widgetDocument";
 import { setInteractionTransport } from "./widgetInteractions";
@@ -50,21 +51,23 @@ export async function inspectorChoiceChecks(
         <SurfaceContext.Provider value={desktop}>
           <BrowserProductTheme>
             <CssBaseline />
-            <DesktopWorkspaceProvider>
-              <DesktopCommandProvider>
-                <WidgetView
-                  document={parsed.document}
-                  verified
-                  interaction={{
-                    sessionId: "s",
-                    widgetId: "w",
-                    revision: 1,
-                    closed: false,
-                    decided: {},
-                  }}
-                />
-              </DesktopCommandProvider>
-            </DesktopWorkspaceProvider>
+            <DesktopEscapeGuardFixture>
+              <DesktopWorkspaceProvider>
+                <DesktopCommandProvider>
+                  <WidgetView
+                    document={parsed.document}
+                    verified
+                    interaction={{
+                      sessionId: "s",
+                      widgetId: "w",
+                      revision: 1,
+                      closed: false,
+                      decided: {},
+                    }}
+                  />
+                </DesktopCommandProvider>
+              </DesktopWorkspaceProvider>
+            </DesktopEscapeGuardFixture>
           </BrowserProductTheme>
         </SurfaceContext.Provider>,
       ),
