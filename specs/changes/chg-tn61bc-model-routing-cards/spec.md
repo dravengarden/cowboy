@@ -343,7 +343,7 @@ only for `critical` with one of `security_compromise`,
 server-verified owner authorization; otherwise it is refused with
 `preset_outside_class`.
 
-- Verified-by: test:components/server-runtime/src/server/managed_calls/selection/resolve.rs::max_effort_requires_critical_or_user
+- Verified-by: test:components/server-runtime/src/server/managed_calls/selection/resolve.rs::above_ceiling_requires_critical_or_owner
 
 ### ADDED req-rs7dtm: One resolver chooses bindings for calls and delegation
 
