@@ -1,5 +1,8 @@
 # Zion memory boundary
 
+> **Canonical contract:** See [Zion memory integration](../../specs/domains/memory-integration.md) in the [Living Specs](../../specs/README.md).
+> This chapter is retained for architectural context.
+
 Zion owns long-term extraction, consolidation, retrieval, revision, forgetting
 and checkpointing. It is a separate product and filesystem instance repository,
 not a Matrix database table or Controller endpoint. Native agents still own
