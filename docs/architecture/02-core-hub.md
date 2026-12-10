@@ -2,8 +2,8 @@
 
 `src/core.rs` is the heart of cowboy. The **Hub** (`Arc<HubInner>`) is the
 in-memory arbiter for current session mutations. The current implementation
-keeps every retained session in memory; [lazy residency](session-residency.md)
-is the target contract, not yet the implementation. It
+keeps a shell for every retained session, but cold transcript tails are loaded
+on first use; [lazy residency](session-residency.md) defines the target tiers. It
 assigns the global ordering, fans events out to all clients, and emits
 persistence intents to the write-behind writer.
 

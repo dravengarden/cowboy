@@ -50,3 +50,27 @@ pub fn command_session_id(cmd: &Inbound) -> Option<String> {
         | Inbound::SetSetting { .. } => None,
     }
 }
+
+pub(super) async fn ensure_command_tail(
+    state: &AppState,
+    principal: &ProductPrincipal,
+    cmd: &Inbound,
+    primary: Option<&str>,
+) -> anyhow::Result<()> {
+    if let Some(id) = primary {
+        state.hub.ensure_resident(id).await?;
+    }
+    if let Inbound::MoveDraft { to_session, .. } = cmd {
+        state.hub.ensure_resident(to_session).await?;
+    }
+    if let Inbound::Sync { state: scope, .. } = cmd
+        && let Some(id) = session_id_from_sync_state(scope)
+        && state
+            .hub
+            .session_info(id)
+            .is_some_and(|info| principal.can_mutate(info.meta.owner_user_id.as_deref()))
+    {
+        state.hub.ensure_resident(id).await?;
+    }
+    Ok(())
+}

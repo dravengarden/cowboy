@@ -1,10 +1,11 @@
-//! Warm restore of the Hub from durable state at Controller startup.
+//! Index and live-tail restore of the Hub from durable state at Controller startup.
 
 use super::*;
+mod residency;
 
 /// Warm the Hub from durable state before any client connects: settings,
-/// Draft directories, workspace orders, session folders, every session with
-/// its recent events, transcript anchors and subagent marks, continuations,
+/// Draft directories, workspace orders, session folders, all metadata and
+/// live session tails, transcript anchors and subagent marks, continuations,
 /// forks and artifacts. Persisted Busy turns stay guarded until their Machine
 /// runtime has had one bounded reconnect window.
 pub async fn restore_hub_from_store(store: &Store, hub: &Hub) -> anyhow::Result<()> {
@@ -33,9 +34,7 @@ pub async fn restore_hub_from_store(store: &Store, hub: &Hub) -> anyhow::Result<
         .await
         .context("loading session folders")?;
     hub.restore_session_folders(folders);
-    // Warm restore — sessions + events come back exactly as the daemon
-    // left them, so on a fresh process every WS client's first snapshot
-    // is correct.
+    // Restore the identity index before admitting any client or Machine.
     hub.remember_session_ids(
         store
             .retained_session_ids()
@@ -43,29 +42,9 @@ pub async fn restore_hub_from_store(store: &Store, hub: &Hub) -> anyhow::Result<
             .context("loading retained session identities")?,
     );
     lap!("settings");
-    let loaded = store.load_all().await.context("loading persisted state")?;
-    lap!("load_all");
-    let mut restored: Vec<_> = loaded
-        .into_iter()
-        .map(|ls| {
-            let mut meta = ls.meta;
-            hub.hydrate_session_sidebar_meta(&mut meta);
-            RestoredSession {
-                meta,
-                log: ls.events,
-                event_count: ls.event_count,
-                reached_start: ls.reached_start,
-                next_seq: ls.next_seq,
-                queue: ls.queue,
-                drafts: ls.drafts,
-                config_options: ls.config_options,
-                config_preferences: ls.config_preferences,
-                mobile_review_state: ls.mobile_review_state,
-                folder_id: ls.folder_id,
-                last_event_at_ms: ls.last_event_at_ms,
-            }
-        })
-        .collect();
+    let (mut restored, cold_ids) = residency::load_restored_sessions(store, hub).await?;
+    lap!("index_and_live_tails");
+    let cold_count = cold_ids.len();
     managed_calls::prune_settled_restored_notices(store, &mut restored).await;
     withdraw_restored_peer_reminders(store, &mut restored).await;
     lap!("queue_repair");
@@ -95,7 +74,8 @@ pub async fn restore_hub_from_store(store: &Store, hub: &Hub) -> anyhow::Result<
     // persisted Busy turns guarded until their Machine runtime has had
     // one bounded reconnect window to prove ownership; only then may a
     // missing worker become Interrupted.
-    hub.restore_reconciling_runtime(restored);
+    hub.set_residency_store(store.clone());
+    hub.restore_reconciling_runtime_with_cold_tails(restored, &cold_ids);
     lap!("hub_restore");
     let dispatches = store
         .recent_prompt_dispatches(crate::store::prompt_dispatches::STARTUP_HYDRATE_PER_SESSION)
@@ -133,7 +113,7 @@ pub async fn restore_hub_from_store(store: &Store, hub: &Hub) -> anyhow::Result<
     }
     hub.set_artifacts(store.artifacts());
     timings.push(("sidebar_and_freeze", phase.elapsed().as_millis()));
-    tracing::info!(restored = restored_count, elapsed_ms = started.elapsed().as_millis(), phases_ms = ?timings, "persistence wired");
+    tracing::info!(restored = restored_count, resident = restored_count - cold_count, cold = cold_count, elapsed_ms = started.elapsed().as_millis(), phases_ms = ?timings, "persistence wired");
     Ok(())
 }
 

@@ -4,6 +4,14 @@ use super::*;
 use anyhow::Context as _;
 use std::sync::Arc;
 
+#[derive(Default)]
+pub(super) struct Metrics {
+    hydrations: AtomicU64,
+    joined: AtomicU64,
+    errors: AtomicU64,
+    elapsed_ms: AtomicU64,
+}
+
 pub(super) struct ColdTail {
     flight: Arc<tokio::sync::Mutex<()>>,
     pub(super) deferred_dispatches: Vec<crate::prompt_origin::PromptDispatchRecord>,
@@ -66,7 +74,14 @@ impl Hub {
             };
             Arc::clone(&cold.flight)
         };
-        let _guard = flight.lock().await;
+        let metrics = &self.inner.residency_metrics;
+        let _guard = match flight.try_lock() {
+            Ok(guard) => guard,
+            Err(_) => {
+                metrics.joined.fetch_add(1, Ordering::Relaxed);
+                flight.lock().await
+            }
+        };
         let (count, next_seq, status) = {
             let sessions = self.inner.sessions.lock();
             let Some(session) = sessions.get(id) else {
@@ -82,7 +97,13 @@ impl Hub {
             (session.event_count, session.next_seq, session.meta.status)
         };
         let started = std::time::Instant::now();
-        let tail = read(count).await?;
+        let tail = match read(count).await {
+            Ok(tail) => tail,
+            Err(error) => {
+                metrics.errors.fetch_add(1, Ordering::Relaxed);
+                return Err(error);
+            }
+        };
         let mut sessions = self.inner.sessions.lock();
         let Some(session) = sessions.get_mut(id) else {
             return Ok(false);
@@ -99,11 +120,36 @@ impl Hub {
             "session changed during tail admission"
         );
         self.install_restored_tail(id, session, tail);
+        metrics.hydrations.fetch_add(1, Ordering::Relaxed);
+        metrics.elapsed_ms.fetch_add(
+            u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
         tracing::debug!(
             elapsed_ms = started.elapsed().as_millis(),
             "hydrated cold session tail"
         );
         Ok(true)
+    }
+
+    /// Counts use no session identity labels; hydration time is a cumulative sum.
+    pub fn residency_prometheus(&self) -> String {
+        let (cold, resident) = {
+            let sessions = self.inner.sessions.lock();
+            let cold = sessions
+                .values()
+                .filter(|session| session.cold_tail.is_some())
+                .count();
+            (cold, sessions.len() - cold)
+        };
+        let metrics = &self.inner.residency_metrics;
+        format!(
+            "# TYPE cowboy_hub_residency gauge\ncowboy_hub_residency{{tier=\"cold\"}} {cold}\ncowboy_hub_residency{{tier=\"resident\"}} {resident}\n# TYPE cowboy_hub_hydrations_total counter\ncowboy_hub_hydrations_total {}\n# TYPE cowboy_hub_hydrate_joins_total counter\ncowboy_hub_hydrate_joins_total {}\n# TYPE cowboy_hub_hydration_errors_total counter\ncowboy_hub_hydration_errors_total {}\n# TYPE cowboy_hub_hydration_milliseconds_total counter\ncowboy_hub_hydration_milliseconds_total {}\n",
+            metrics.hydrations.load(Ordering::Relaxed),
+            metrics.joined.load(Ordering::Relaxed),
+            metrics.errors.load(Ordering::Relaxed),
+            metrics.elapsed_ms.load(Ordering::Relaxed),
+        )
     }
 
     fn install_restored_tail(

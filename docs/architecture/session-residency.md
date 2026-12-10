@@ -1,8 +1,10 @@
 # Lazy session residency
 
-Status: target architecture and staged migration; the existing Hub still restores
-every retained session. The first storage preparation slice is not the residency
-cutover.
+Status: target architecture and staged migration. Phase 1 introduces metadata
+shells and single-flight tail admission; full residency separation and eviction
+remain later phases. Legacy crash and missing-native-id cases whose list
+projections still need tail evidence are conservatively pinned until their
+projections have a durable metadata source.
 
 ## Motivation and budget
 

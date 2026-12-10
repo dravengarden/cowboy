@@ -41,6 +41,7 @@ pub(in crate::server::agent_api) async fn apply(
         &input.input,
         delegation.is_some(),
     )?;
+    ensure_target_tails(state, parent, &input.name, &input.input).await?;
     if input.name == "sessions.create" {
         spawn::Spawn::check(&input.input)?;
     }
@@ -151,6 +152,41 @@ pub(in crate::server::agent_api) async fn apply(
     submission_reply_at(task, pending, reply_deadline)
         .await
         .map_err(Into::into)
+}
+
+async fn ensure_target_tails(
+    state: &AppState,
+    parent: &SessionMeta,
+    name: &str,
+    input: &Value,
+) -> Result<(), ActionError> {
+    state
+        .hub
+        .ensure_resident(&parent.id)
+        .await
+        .map_err(|_| "unavailable")?;
+    for id in ["session_id", "to_session"]
+        .into_iter()
+        .filter_map(|key| input[key].as_str())
+    {
+        state
+            .hub
+            .ensure_resident(id)
+            .await
+            .map_err(|_| "unavailable")?;
+    }
+    if name == "sync.apply"
+        && let Some(id) = input["state"]
+            .as_str()
+            .and_then(web::session_id_from_sync_state)
+    {
+        state
+            .hub
+            .ensure_resident(id)
+            .await
+            .map_err(|_| "unavailable")?;
+    }
+    Ok(())
 }
 
 pub(super) fn operation_digest(mut args: Value) -> String {

@@ -977,12 +977,12 @@ pub async fn prehandle_command(
     if refuse_command(state, principal, cmd, session_id_for_err, &authored_cmid) {
         return Some(false);
     }
-    if let Some(id) = session_id_for_err.as_deref()
-        && let Err(error) = state.hub.ensure_resident(id).await
+    if let Err(error) =
+        residency::ensure_command_tail(state, principal, cmd, session_id_for_err.as_deref()).await
     {
         tracing::warn!(%error, "session command hydration failed");
         state.hub.broadcast_error(
-            Some(id.to_owned()),
+            session_id_for_err.clone(),
             "session temporarily unavailable".to_owned(),
         );
         return Some(false);

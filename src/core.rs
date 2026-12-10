@@ -1660,6 +1660,7 @@ struct HubInner {
     mcp_launch: Mutex<Option<std::sync::Arc<mcp_launch::Resolver>>>,
     sessions: Mutex<HashMap<String, Session>>,
     residency_store: Mutex<Option<crate::store::Store>>,
+    residency_metrics: session_residency::Metrics,
     reserved_session_ids: Mutex<HashSet<String>>,
     context_edits: Mutex<HashSet<String>>,
     /// User Clears begun per session ([`Hub::clear_epoch`]).
@@ -1852,6 +1853,7 @@ impl Hub {
                 mcp_launch: Mutex::new(None),
                 sessions: Mutex::new(HashMap::new()),
                 residency_store: Mutex::new(None),
+                residency_metrics: session_residency::Metrics::default(),
                 reserved_session_ids: Mutex::new(HashSet::new()),
                 settings: Mutex::new(HashMap::new()),
                 rollover_policy_epoch: std::sync::atomic::AtomicU64::new(0),
@@ -3698,6 +3700,10 @@ impl Hub {
             let Some(s) = sessions.get_mut(session_id) else {
                 return false;
             };
+            assert!(
+                s.cold_tail.is_none(),
+                "lifecycle ingress must hydrate the session first"
+            );
             // A completed turn is reported twice: first as `TurnEnded`, then as
             // Busy -> Running. Whichever arrives first owns releasing the guard;
             // the completion latch keeps the duplicate edge from releasing the

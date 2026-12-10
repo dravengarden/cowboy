@@ -364,6 +364,10 @@ impl Hub {
         let (envelope, attention_changed, inputs_changed, native_wait_started, cleared_handoff) = {
             let mut sessions = self.inner.sessions.lock();
             let s = sessions.get_mut(session_id)?;
+            assert!(
+                s.cold_tail.is_none(),
+                "event ingress must hydrate the session first"
+            );
             if let Some(tid) = expected_turn_id
                 && s.active_turn_id
                     .as_deref()

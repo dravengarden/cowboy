@@ -344,6 +344,7 @@ async fn drive(state: &AppState, pending: ColocatedPendingV1) -> Result<()> {
     let Some(store) = &state.store else {
         return Ok(());
     };
+    state.hub.ensure_resident(&pending.session_id).await?;
     let Some(_guard) = DriverGuard::acquire(&state.workspace_preparations, &pending.session_id)
     else {
         return Ok(());

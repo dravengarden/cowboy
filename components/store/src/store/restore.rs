@@ -2,6 +2,8 @@
 //! never masquerades as a loaded session with an empty log.
 use super::*;
 
+mod pins;
+
 /// Persisted metadata needed for the phase-one Hub shell, with no events.
 pub struct RestoreIndexRow {
     pub meta: SessionMeta,
@@ -40,6 +42,14 @@ impl RestoreIndexRow {
             )
             || !self.queue.is_empty()
             || self.drafts.iter().any(|row| row.schedule.is_some())
+            // Legacy crashed rows may need the first-launch proof and
+            // unresolved Provider recovery detail before anyone opens them.
+            || self.meta.status == Status::Crashed
+            // Native-id absence is ambiguous until the tail proves whether
+            // this is an unused/cleared context or lost native context.
+            || (self.meta.trashed_at_ms.is_none()
+                && self.meta.agent_session_id.is_none()
+                && self.event_count > 0)
     }
 
     fn with_tail(self, tail: RestoreTail) -> LoadedSession {
@@ -289,6 +299,7 @@ mod tests {
         ] {
             let mut meta = fixtures::session(id);
             meta.status = status;
+            meta.agent_session_id = Some(format!("native-{id}"));
             store.insert_session(&meta).await.unwrap();
             all_events.push(Envelope {
                 session_id: id.to_owned(),
@@ -319,10 +330,10 @@ mod tests {
             .await
             .unwrap();
 
-        let selected = store
-            .load_startup_sessions(&HashSet::from(["watch".to_owned()]))
-            .await
-            .unwrap();
+        store.upsert_wakeup("watch", 12345, "wake").await.unwrap();
+        let pins = store.load_restore_recovery_pins().await.unwrap();
+        assert_eq!(pins, HashSet::from(["watch".to_owned()]));
+        let selected = store.load_startup_sessions(&pins).await.unwrap();
         assert_eq!(selected.len(), 7);
         for session in selected {
             let id = &session.index.meta.id;

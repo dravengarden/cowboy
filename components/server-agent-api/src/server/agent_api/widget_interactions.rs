@@ -165,6 +165,10 @@ pub(in crate::server) async fn recover_decisions(state: &AppState) {
         if admissible(state, &session_id).is_err() {
             continue;
         }
+        if let Err(error) = state.hub.ensure_resident(&session_id).await {
+            tracing::warn!(%error, "widget decision recovery hydration failed");
+            continue;
+        }
         let write = store.order_widget_write(&admission).await;
         match store.widget_prompt_deliverable(&write, &cmid).await {
             Ok(true) => {
