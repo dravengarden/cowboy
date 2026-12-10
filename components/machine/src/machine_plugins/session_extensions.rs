@@ -43,14 +43,8 @@ pub fn descriptor_path(state_dir: &Path, session_id: &str) -> Option<PathBuf> {
     })
 }
 
-/// Zion and Matrix are aliases for the same enrollments (both resolve
-/// through the Zion-first binding lookup). Only the canonical signed
-/// contract participates when both are installed; other multiple backends
-/// are still ambiguous.
+/// Multiple active memory backends are ambiguous; do not guess.
 fn select_memory_backend(mut backends: Vec<Value>) -> Option<Value> {
-    if backends.iter().any(|entry| entry["plugin"]["id"] == "zion") {
-        backends.retain(|entry| entry["plugin"]["id"] != "matrix");
-    }
     if backends.len() > 1 {
         tracing::warn!(
             backends = backends.len(),
@@ -58,7 +52,9 @@ fn select_memory_backend(mut backends: Vec<Value>) -> Option<Value> {
         );
         return None;
     }
-    backends.pop()
+    backends
+        .pop()
+        .filter(|entry| entry["plugin"]["id"] == "zion")
 }
 
 impl MachinePluginStore {
@@ -100,18 +96,7 @@ impl MachinePluginStore {
             });
             match package.payload {
                 PluginPayload::MemoryBackend(contract) => {
-                    let effective_tools: Vec<String> = contract
-                        .tools
-                        .iter()
-                        .filter(|t| {
-                            !matches!(installed.plugin_id.as_str(), "zion" | "matrix")
-                                || matches!(
-                                    t.as_str(),
-                                    "memory_search" | "memory_get" | "memory_put" | "memory_forget"
-                                )
-                        })
-                        .cloned()
-                        .collect();
+                    let effective_tools = contract.tools;
                     let mut entry = json!({
                         "plugin": plugin,
                         "protocol": contract.protocol,
@@ -264,17 +249,17 @@ mod tests {
         let empty = store.session_extensions(switches.clone()).unwrap();
         assert!(empty["memory"].is_null() && empty["calls"].is_null());
 
-        let matrix = super::super::tests::session_extension_release(
+        let zion = super::super::tests::session_extension_release(
             &publisher,
-            include_str!("../../../../plugins/matrix/plugin.json"),
-            include_str!("../../../../plugins/matrix/contract.json"),
+            include_str!("../../../../plugins/zion/plugin.json"),
+            include_str!("../../../../plugins/zion/contract.json"),
         );
         let review = super::super::tests::session_extension_release(
             &publisher,
             include_str!("../../../../plugins/review/plugin.json"),
             include_str!("../../../../plugins/review/contract.json"),
         );
-        let installed = store.install(&matrix).await.unwrap();
+        let installed = store.install(&zion).await.unwrap();
         store.install(&review).await.unwrap();
         let path = store
             .write_session_extensions(&root.join("state"), "sess-1", switches.clone(), None, None)
@@ -285,9 +270,9 @@ mod tests {
         );
         let descriptor: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         let memory = &descriptor["memory"];
-        assert_eq!(memory["plugin"]["id"], "matrix");
+        assert_eq!(memory["plugin"]["id"], "zion");
         assert_eq!(memory["plugin"]["digest"], installed.generation_digest);
-        assert_eq!(memory["protocol"], "matrix_http_v1");
+        assert_eq!(memory["protocol"], "zion_http_v1");
         assert_eq!(memory["tools"].as_array().unwrap().len(), 4);
         assert_eq!(memory["enable_tools"], true);
         assert_eq!(memory["enable_recall"], false);
@@ -327,7 +312,7 @@ mod tests {
         assert_eq!(direct_desc["memory"]["tools"].as_array().unwrap().len(), 4);
         assert_eq!(direct_desc["cowboy_mcp"]["profile"], "v2_compact");
         store
-            .uninstall("matrix", &installed.generation_digest)
+            .uninstall("zion", &installed.generation_digest)
             .await
             .unwrap();
         assert!(store.session_extensions(switches).unwrap()["memory"].is_null());
@@ -335,81 +320,15 @@ mod tests {
     }
 
     #[test]
-    fn memory_backend_deduplication_does_not_choose_between_distinct_services() {
+    fn memory_backend_selection_does_not_choose_between_distinct_services() {
         let entry = |id: &str| json!({"plugin": {"id": id}});
-        for ids in [["zion", "matrix"], ["matrix", "zion"]] {
-            let selected = select_memory_backend(ids.into_iter().map(entry).collect()).unwrap();
-            assert_eq!(selected["plugin"]["id"], "zion");
-        }
-        for ids in [["zion", "other"], ["matrix", "other"]] {
-            assert!(select_memory_backend(ids.into_iter().map(entry).collect()).is_none());
-        }
-        assert!(
-            select_memory_backend(vec![entry("matrix"), entry("zion"), entry("other")]).is_none()
-        );
-    }
-
-    #[tokio::test]
-    async fn memory_backend_aliases_publish_one_signed_descriptor() {
-        let root = tempfile::tempdir().unwrap();
-        let publisher =
-            crate::machine_auth::MachineIdentity::load_or_create(&root.path().join("publisher"))
-                .unwrap();
-        let store = MachinePluginStore::new(
-            &root.path().join("machine"),
-            crate::machine_protocol::Platform::Linux,
-            "x86_64".into(),
-        )
-        .unwrap();
-        let matrix = super::super::tests::session_extension_release(
-            &publisher,
-            include_str!("../../../../plugins/matrix/plugin.json"),
-            include_str!("../../../../plugins/matrix/contract.json"),
-        );
-        let zion = super::super::tests::session_extension_release(
-            &publisher,
-            include_str!("../../../../plugins/zion/plugin.json"),
-            include_str!("../../../../plugins/zion/contract.json"),
-        );
-        let switches = SessionExtensions {
-            schema: SESSION_EXTENSIONS_SCHEMA,
-            memory_tools: true,
-            memory_recall: true,
-            experiment: None,
-        };
-        let memory = || store.session_extensions(switches.clone()).unwrap()["memory"].clone();
-        let old = store.install(&matrix).await.unwrap();
-        assert_eq!(memory()["plugin"]["id"], "matrix");
-        assert_eq!(memory()["protocol"], "matrix_http_v1");
-
-        let current = store.install(&zion).await.unwrap();
-        let selected = memory();
-        assert_eq!(selected["plugin"]["id"], "zion");
-        assert_eq!(selected["plugin"]["digest"], current.generation_digest);
-        assert_eq!(selected["protocol"], "zion_http_v1");
+        assert!(select_memory_backend(vec![]).is_none());
+        assert!(select_memory_backend(vec![entry("matrix")]).is_none());
         assert_eq!(
-            selected["tools"],
-            json!(["memory_search", "memory_get", "memory_put", "memory_forget"])
+            select_memory_backend(vec![entry("zion")]),
+            Some(entry("zion"))
         );
-        assert_eq!(selected["enable_tools"], true);
-        assert_eq!(selected["enable_recall"], true);
-        assert_eq!(selected["observe"], true);
-        let disabled = SessionExtensions {
-            memory_tools: false,
-            memory_recall: false,
-            ..switches.clone()
-        };
-        assert!(store.session_extensions(disabled).unwrap()["memory"].is_null());
-
-        store
-            .uninstall("matrix", &old.generation_digest)
-            .await
-            .unwrap();
-        assert_eq!(memory(), selected);
-        store
-            .uninstall("zion", &current.generation_digest)
-            .await
-            .unwrap();
-        assert!(memory().is_null());
+        assert!(select_memory_backend(vec![entry("zion"), entry("other")]).is_none());
+        assert!(select_memory_backend(vec![entry("matrix"), entry("zion")]).is_none());
     }
 }

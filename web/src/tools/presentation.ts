@@ -39,9 +39,6 @@ export function mcpPresentationIdentity({ server, tool }: McpIdentity): string {
   if (["matrix", "cowboy"].includes(server) && /^(matrix|cowboy)_(read|execute|receipt|status)$/.test(tool)) {
     return `matrix:${tool.replace(/^cowboy_/, "matrix_")}`;
   }
-  if (["matrix", "zion"].includes(server) && tool.startsWith("memory_")) {
-    return `zion:${tool}`;
-  }
   return `${server}:${tool}`;
 }
 
@@ -54,11 +51,9 @@ export function mcpHeading(mcp: McpIdentity): string {
     return humanize(identity.slice("matrix:".length));
   }
   if (identity.startsWith("zion:memory_")) {
-    if (mcp.tool === "memory_read" && typeof args.help === "string") return `Zion help · ${args.help}`;
     const titles: Record<string, string> = {
       memory_search: "Search memory", memory_get: "Read memory", memory_put: "Save memory",
-      memory_forget: "Forget memory", memory_read: "Read memory", memory_execute: "Update memory",
-      memory_receipt: "Memory receipt",
+      memory_forget: "Forget memory",
     };
     if (titles[mcp.tool]) return titles[mcp.tool]!;
   }

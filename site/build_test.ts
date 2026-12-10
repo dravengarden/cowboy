@@ -81,7 +81,6 @@ test("website catalog follows every first-party Plugin manifest", async () => {
     "apple",
     "github",
     "zion",
-    "matrix",
     "review",
   ];
   for (const id of currentFirstParty) {
@@ -91,6 +90,10 @@ test("website catalog follows every first-party Plugin manifest", async () => {
     );
   }
 
+  assert(
+    !plugins.some((plugin) => plugin.id === "matrix"),
+    "retired memory Plugin must not be advertised",
+  );
   const codex = plugins.find((plugin) => plugin.id === "codex");
   assert(codex, "Codex should remain in the website catalog");
   assertEquals(codex.accentLight, "#29252F", "Codex light website accent");

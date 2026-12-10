@@ -72,7 +72,7 @@ pub(super) fn derive(
     // An ordinary bound session always has Cowboy MCP; the target keeper
     // adds the session's call context to every process it starts.
     let mut servers = vec![ServerPlan {
-        name: "cowboy".to_owned(),
+        name: "matrix".to_owned(),
         argv: vec![command.clone(), "mcp".to_owned()],
         required: false,
     }];
@@ -115,22 +115,18 @@ pub(super) fn derive(
             .into_iter()
             .flatten()
             .filter_map(name)
-            .take(32)
+            .filter(|tool| {
+                matches!(
+                    tool.as_str(),
+                    "memory_search" | "memory_get" | "memory_put" | "memory_forget"
+                )
+            })
+            .take(4)
             .collect()
     } else {
         Vec::new()
     };
-    let memory_server = settings
-        .and_then(|memory| memory.get("plugin"))
-        .and_then(|plugin| plugin.get("id"))
-        .and_then(name)
-        // Keep the legacy reserved name for sessions without a backend.
-        .unwrap_or_else(|| "matrix".to_owned());
-    // Keep a retained legacy Matrix memory session's server name intact.
-    // Otherwise the control plane owns the canonical Matrix namespace.
-    if memory_server != "matrix" || memory_tools.is_empty() {
-        servers[0].name = "matrix".to_owned();
-    }
+    let memory_server = "zion".to_owned();
     // A signed binding can have a name from before this namespace existed.
     // Distinguish it from the control-plane route; its grant and argv stay
     // unchanged. Use the same native binding namespace as the providers.
@@ -250,16 +246,15 @@ mod tests {
             vec!["cowboy".to_owned(), "mcp".to_owned()]
         );
 
-        // A retained legacy descriptor names its own server, not a second
-        // compatibility bridge.
+        // A retired descriptor cannot publish memory; core MCP stays mounted.
         let mut legacy = extensions.clone();
         legacy["memory"]["plugin"]["id"] = json!("matrix");
         legacy["memory"]["protocol"] = json!("matrix_http_v1");
         let derived = derive(Some(&legacy), true, "sess-1");
-        assert_eq!(derived.plan.memory_server, "matrix");
-        assert_eq!(derived.plan.servers[0].name, "cowboy");
-        assert_eq!(derived.summary["memory"]["server_name"], "matrix");
-        assert!(derived.memory.is_some());
+        assert_eq!(derived.plan.servers[0].name, "matrix");
+        assert!(derived.summary["memory"].is_null());
+        assert!(derived.plan.memory_tools.is_empty());
+        assert!(derived.memory.is_none());
     }
 
     #[test]

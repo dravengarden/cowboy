@@ -22,8 +22,7 @@
       "const": 1
     },
     "id": {
-      "type": "string",
-      "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+      "const": "zion"
     },
     "version": {
       "type": "string",
@@ -70,18 +69,19 @@
       }
     },
     "protocol": {
-      "enum": [
-        "zion_http_v1",
-        "matrix_http_v1"
-      ]
+      "const": "zion_http_v1"
     },
     "tools": {
       "type": "array",
-      "maxItems": 16,
+      "maxItems": 4,
       "uniqueItems": true,
       "items": {
-        "type": "string",
-        "pattern": "^[a-z][a-z0-9_]{0,63}$"
+        "enum": [
+          "memory_search",
+          "memory_get",
+          "memory_put",
+          "memory_forget"
+        ]
       }
     },
     "recall": {

@@ -5,9 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import {
-  MatrixClient,
   ZionClient,
-  matrixConfiguration,
   memoryConfiguration,
   memoryToolNames,
   sessionExtensions,
@@ -15,7 +13,7 @@ import {
 } from "./index.mjs";
 
 async function fixture(t) {
-  const root = await mkdtemp(join(tmpdir(), "matrix-client-test-"));
+  const root = await mkdtemp(join(tmpdir(), "zion-client-test-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const requests = [];
   let available = true;
@@ -37,7 +35,7 @@ async function fixture(t) {
     }
     const result =
       request.url === "/v1/context"
-        ? { text: "[Matrix memory]\nCurrent revision only." }
+        ? { text: "[Zion memory]\nCurrent revision only." }
         : { events: ["observation:e0"] };
     response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(result));
   });
@@ -104,25 +102,31 @@ async function writeBinding(home, server, config) {
 
 test("host configuration refuses wrong Provider, insecure transport and symlinks", async (t) => {
   const f = await fixture(t);
-  const path = join(f.root, "config.json");
-  await writeFile(path, JSON.stringify(f.config), { mode: 0o600 });
-  assert.equal((await matrixConfiguration("codex", { path })).provider, "codex");
-  await assert.rejects(matrixConfiguration("claude", { path }), /Invalid/);
-  const link = join(f.root, "link");
-  await symlink(path, link);
-  await assert.rejects(matrixConfiguration("codex", { path: link }), /private regular/);
-  await chmod(path, 0o644);
-  await assert.rejects(matrixConfiguration("codex", { path }), /private regular/);
+  const home = fixtureConfigHome(t, f.root);
+  const path = await writeBinding(home, "zion", f.config);
+  assert.equal((await zionConfiguration("codex")).provider, "codex");
+  const claude = await writeBinding(home, "zion", { ...f.config, provider: "claude" });
+  await writeFile(claude, JSON.stringify(f.config));
+  await assert.rejects(zionConfiguration("claude"), /Invalid/);
+  const original = path + ".original";
+  await rm(path);
+  await writeFile(original, JSON.stringify(f.config), { mode: 0o600 });
+  await symlink(original, path);
+  await assert.rejects(zionConfiguration("codex"), /private regular/);
+  await rm(path);
+  await writeFile(path, JSON.stringify(f.config), { mode: 0o644 });
+  await assert.rejects(zionConfiguration("codex"), /private regular/);
   await chmod(path, 0o600);
   await writeFile(path, JSON.stringify({ ...f.config, endpoint: "http://remote.invalid" }));
-  await assert.rejects(matrixConfiguration("codex", { path }), /Invalid/);
-  assert.equal(await matrixConfiguration("codex", { path: join(f.root, "absent") }), null);
+  await assert.rejects(zionConfiguration("codex"), /Invalid/);
+  await rm(path);
+  assert.equal(await zionConfiguration("codex"), null);
 });
 
 test("logical project identity spans Machines and ignores task directory names", async (t) => {
   const f = await fixture(t);
-  const first = await MatrixClient.open(f.config, f.descriptor);
-  const second = await MatrixClient.open(f.config, {
+  const first = await ZionClient.open(f.config, f.descriptor);
+  const second = await ZionClient.open(f.config, {
     binding: {
       id: "other-session",
       workspace: { id: "different-project-id" },
@@ -137,7 +141,7 @@ test("logical project identity spans Machines and ignores task directory names",
   assert.equal(second.binding.project, first.binding.project);
   assert.notEqual(second.binding.machine, first.binding.machine);
   // Without a usable mapping the session simply has no memory.
-  assert.equal(await MatrixClient.open(f.config, undefined, { cwd: "/other/cowboy" }), null);
+  assert.equal(await ZionClient.open(f.config, undefined, { cwd: "/other/cowboy" }), null);
   // A new Machine or workspace needs no enrollment; the service checks grants.
   const placed = (workspace, machine) => ({
     binding: {
@@ -146,10 +150,10 @@ test("logical project identity spans Machines and ignores task directory names",
       environment: { machine_id: machine },
     },
   });
-  const newMachine = await MatrixClient.open(f.config, placed("project-123", "ovh"));
+  const newMachine = await ZionClient.open(f.config, placed("project-123", "ovh"));
   assert.equal(newMachine.binding.project, "cowboy");
   assert.equal(newMachine.binding.machine, "ovh");
-  const newWorkspace = await MatrixClient.open(f.config, placed("fresh", "hawk"));
+  const newWorkspace = await ZionClient.open(f.config, placed("fresh", "hawk"));
   assert.equal(newWorkspace.binding.project, "fresh");
   await newMachine.close();
   await newWorkspace.close();
@@ -161,7 +165,7 @@ test("logical project identity spans Machines and ignores task directory names",
 
 test("outage retains completed turns for restart delivery without stale recall", async (t) => {
   const f = await fixture(t);
-  const client = await MatrixClient.open(f.config, f.descriptor);
+  const client = await ZionClient.open(f.config, f.descriptor);
   assert.match(await client.begin("Use the release receipt."), /Current revision/);
   f.setAvailable(false);
   assert.match(
@@ -201,7 +205,7 @@ test("outage retains completed turns for restart delivery without stale recall",
 
 test("current evidence is delivered once despite concurrent flush, then retired on receipt", async (t) => {
   const f = await fixture(t);
-  const client = await MatrixClient.open(f.config, f.descriptor);
+  const client = await ZionClient.open(f.config, f.descriptor);
   let release;
   f.setObserveWait(new Promise((resolve) => (release = resolve)));
   const begin = client.begin("Verify the exact release.");
@@ -229,7 +233,7 @@ test("current evidence is delivered once despite concurrent flush, then retired 
 
 test("context failure does not replay already acknowledged user evidence", async (t) => {
   const f = await fixture(t);
-  const client = await MatrixClient.open(f.config, f.descriptor);
+  const client = await ZionClient.open(f.config, f.descriptor);
   f.setContextAvailable(false);
   assert.match(await client.begin("Use fresh facts."), /unavailable/);
   await client.delivery;
@@ -244,44 +248,33 @@ test("context failure does not replay already acknowledged user evidence", async
   );
 });
 
-test("session extensions select the backend binding and switches", async (t) => {
+test("session extensions require Zion and apply the session's switches", async (t) => {
   const f = await fixture(t);
   const home = fixtureConfigHome(t, f.root);
-  const legacy = join(f.root, "legacy.json");
-  await writeFile(legacy, JSON.stringify(f.config), { mode: 0o600 });
   const memory = {
-    plugin: { id: "matrix", version: "1.0.0", digest: "sha256:x" },
-    protocol: "matrix_http_v1",
+    plugin: { id: "zion", version: "1.0.2", digest: "sha256:x" },
+    protocol: "zion_http_v1",
     tools: ["memory_search", "memory_get"],
     recall: true,
     observe: true,
     enable_tools: true,
     enable_recall: false,
   };
-  // Without a descriptor the legacy enrollment keeps every capability.
-  const old = await memoryConfiguration("codex", {
-    extensions: null,
-    legacyPath: legacy,
-  });
-  assert.equal(old.enableRecall && old.enableTools && old.observe, true);
-  assert.equal(memoryToolNames(old).length, 4);
-  // The Matrix Plugin falls back to the legacy enrollment.
-  const fallback = await memoryConfiguration("codex", {
-    extensions: { schema: 1, memory },
-    legacyPath: legacy,
-  });
-  assert.equal(fallback.enableRecall, false);
-  assert.deepEqual(memoryToolNames(fallback), [
-    "mcp__matrix__memory_search",
-    "mcp__matrix__memory_get",
+  const options = { extensions: { schema: 1, memory } };
+  assert.equal(await memoryConfiguration("codex", options), null);
+  // Old files do not enroll the session, even when a Zion descriptor exists.
+  await writeBinding(home, "matrix", f.config);
+  await mkdir(join(home, "matrix"), { mode: 0o700 });
+  await writeFile(join(home, "matrix", "codex.json"), JSON.stringify(f.config), { mode: 0o600 });
+  assert.equal(await memoryConfiguration("codex", options), null);
+  const path = await writeBinding(home, "zion", f.config);
+  assert.equal(await memoryConfiguration("codex", { extensions: null }), null);
+  const selected = await memoryConfiguration("codex", options);
+  assert.equal(selected.enableRecall, false);
+  assert.deepEqual(memoryToolNames(selected), [
+    "mcp__zion__memory_search",
+    "mcp__zion__memory_get",
   ]);
-  // The Cowboy binding path wins over the legacy file.
-  await writeBinding(home, "matrix", { ...f.config, state_dir: join(f.root, "bound") });
-  const preferred = await memoryConfiguration("codex", {
-    extensions: { schema: 1, memory },
-    legacyPath: legacy,
-  });
-  assert.equal(preferred.state_dir, join(f.root, "bound"));
   const assigned = await memoryConfiguration("codex", {
     extensions: {
       schema: 1,
@@ -296,26 +289,17 @@ test("session extensions select the backend binding and switches", async (t) => 
         },
       },
     },
-    legacyPath: legacy,
   });
   assert.equal(assigned.relay, true);
   assert.equal(assigned.token, "assigned");
   assert.equal(assigned.mcp_path, "/mcp");
-  // Another backend never reads the Matrix enrollment.
-  assert.equal(
-    await memoryConfiguration("codex", {
-      extensions: {
-        schema: 1,
-        memory: { ...memory, plugin: { ...memory.plugin, id: "other" } },
-      },
-      legacyPath: legacy,
-    }),
-    null,
-  );
-  // No backend, an unknown protocol, or everything off means no memory.
+
   for (const extensions of [
     { schema: 1, memory: null },
     { schema: 1, memory: { ...memory, protocol: "unknown" } },
+    { schema: 1, memory: { ...memory, protocol: "matrix_http_v1" } },
+    { schema: 1, memory: { ...memory, plugin: { id: "matrix" } } },
+    { schema: 1, memory: { ...memory, plugin: { id: "../escape" } } },
     {
       schema: 1,
       memory: {
@@ -326,37 +310,22 @@ test("session extensions select the backend binding and switches", async (t) => 
       },
     },
   ]) {
-    assert.equal(await memoryConfiguration("codex", { extensions, legacyPath: legacy }), null);
+    assert.equal(await memoryConfiguration("codex", { extensions }), null);
   }
-  // An invalid descriptor costs memory, never the launch.
-  assert.equal(
-    await memoryConfiguration("codex", {
-      extensions: {
-        schema: 1,
-        memory: { ...memory, plugin: { id: "../escape" } },
-      },
-    }),
-    null,
-  );
+  await chmod(path, 0o644);
+  assert.equal(await memoryConfiguration("codex", options), null);
 });
 
-test("Zion-first bindings select one client and one tool namespace for both protocol aliases", async (t) => {
+test("Zion publishes only its four tools and sends only its binding header", async (t) => {
   const f = await fixture(t);
   const home = fixtureConfigHome(t, f.root);
-  const legacyPath = join(f.root, "absent.json");
-  const legacy = {
-    ...f.config,
-    state_dir: join(f.root, "legacy-queue"),
-  };
-  const matrixPath = await writeBinding(home, "matrix", legacy);
-  const zionPath = await writeBinding(home, "zion", f.config);
-  const options = (server, protocol) => ({
-    legacyPath,
+  await writeBinding(home, "zion", f.config);
+  const config = await memoryConfiguration("codex", {
     extensions: {
       schema: 1,
       memory: {
-        plugin: { id: server },
-        protocol,
+        plugin: { id: "zion" },
+        protocol: "zion_http_v1",
         tools: ["memory_search", "memory_get", "memory_put", "memory_forget", "memory_read"],
         enable_tools: true,
         enable_recall: true,
@@ -364,61 +333,29 @@ test("Zion-first bindings select one client and one tool namespace for both prot
       },
     },
   });
-  // Retained Matrix descriptors keep their signed identity while using the
-  // same preferred binding as a Zion descriptor.
-  const old = await memoryConfiguration("codex", options("matrix", "matrix_http_v1"));
-  const current = await memoryConfiguration("codex", options("zion", "zion_http_v1"));
-  assert.equal(old.server, "matrix");
-  assert.equal(old.state_dir, f.config.state_dir);
-  assert.equal(current.server, "zion");
-  assert.equal(current.state_dir, f.config.state_dir);
-  for (const config of [old, current]) {
-    assert.equal(config.tools.length, 4);
-    assert.ok(memoryToolNames(config).every((name) => name.startsWith(`mcp__${config.server}__`)));
-  }
-  assert.equal(MatrixClient, ZionClient);
-  assert.equal(matrixConfiguration, zionConfiguration);
-  assert.deepEqual(await zionConfiguration("codex"), f.config);
-  const preDescriptor = await memoryConfiguration("codex", { extensions: null, legacyPath });
-  assert.equal(preDescriptor.server, "zion");
-
-  const client = await ZionClient.open(current, f.descriptor);
+  assert.equal(config.server, "zion");
+  assert.equal(config.tools.length, 4);
+  assert.ok(memoryToolNames(config).every((name) => name.startsWith("mcp__zion__")));
+  const client = await ZionClient.open(config, f.descriptor);
   const mcpHeaders = client.mcp().headers;
+  assert.deepEqual(Object.keys(mcpHeaders).sort(), ["Authorization", "X-Zion-Binding"]);
   assert.equal(mcpHeaders["X-Zion-Binding"], JSON.stringify(client.binding));
-  assert.equal(mcpHeaders["X-Matrix-Binding"], mcpHeaders["X-Zion-Binding"]);
   assert.match(await client.begin("Observe this exactly once."), /Current revision/);
   await client.delivery;
   assert.equal(f.requests.filter((r) => r.path === "/v1/context").length, 1);
   assert.equal(f.requests.filter((r) => r.path === "/v1/observe").length, 1);
   for (const request of f.requests) {
     assert.deepEqual(JSON.parse(request.headers["x-zion-binding"]), request.binding);
-    assert.equal(request.headers["x-matrix-binding"], request.headers["x-zion-binding"]);
+    assert.equal(request.headers["x-matrix-binding"], undefined);
   }
   await client.close();
   await client.delivery;
   assert.equal(f.requests.filter((r) => r.path === "/v1/observe").length, 2);
-
-  // The fallback is permitted on absence only and doesn't change which
-  // descriptor was selected by the Machine.
-  await chmod(zionPath, 0o644);
-  assert.equal(await memoryConfiguration("codex", options("zion", "zion_http_v1")), null);
-  await rm(zionPath);
-  const fallback = await memoryConfiguration("codex", options("zion", "zion_http_v1"));
-  assert.equal(fallback.server, "zion");
-  assert.equal(fallback.state_dir, legacy.state_dir);
-  const preDescriptorFallback = await memoryConfiguration("codex", {
-    extensions: null,
-    legacyPath,
-  });
-  assert.equal(preDescriptorFallback.server, "matrix");
-  await rm(matrixPath);
-  assert.equal(await memoryConfiguration("codex", options("zion", "zion_http_v1")), null);
 });
 
 test("a Zion enrollment never overrides disabled extensions or enrolls an isolated Provider", async (t) => {
   const f = await fixture(t);
   const home = fixtureConfigHome(t, f.root);
-  const legacyPath = join(f.root, "absent.json");
   await writeBinding(home, "zion", f.config);
   const memory = {
     plugin: { id: "zion" },
@@ -429,26 +366,23 @@ test("a Zion enrollment never overrides disabled extensions or enrolls an isolat
     observe: true,
   };
   for (const provider of ["claude", "codex-deepseek", "claude-deepseek"]) {
-    assert.equal(
-      await memoryConfiguration(provider, { extensions: { schema: 1, memory }, legacyPath }),
-      null,
-    );
+    assert.equal(await memoryConfiguration(provider, { extensions: { schema: 1, memory } }), null);
   }
   for (const extensions of [
     await sessionExtensions({ path: "disabled" }),
     { schema: 1, memory: { ...memory, enable_tools: false, enable_recall: false, observe: false } },
     { schema: 1, memory: { ...memory, protocol: "unknown" } },
   ]) {
-    assert.equal(await memoryConfiguration("codex", { extensions, legacyPath }), null);
+    assert.equal(await memoryConfiguration("codex", { extensions }), null);
   }
 });
 
 test("a Machine without a local backend uses the session's relay", async (t) => {
   const f = await fixture(t);
-  fixtureConfigHome(t, f.root);
+  const home = fixtureConfigHome(t, f.root);
   const memory = {
-    plugin: { id: "matrix" },
-    protocol: "matrix_http_v1",
+    plugin: { id: "zion" },
+    protocol: "zion_http_v1",
     tools: ["memory_search"],
     enable_tools: true,
     enable_recall: true,
@@ -459,36 +393,23 @@ test("a Machine without a local backend uses the session's relay", async (t) => 
       state_dir: join(f.root, "relay", "session-123"),
     },
   };
-  const absent = join(f.root, "absent.json");
   const config = await memoryConfiguration("claude", {
     extensions: { schema: 1, memory },
-    legacyPath: absent,
   });
   assert.equal(config.relay, true);
-  assert.equal(config.server, "matrix");
-  const zion = await memoryConfiguration("claude", {
-    extensions: {
-      schema: 1,
-      memory: { ...memory, plugin: { id: "zion" }, protocol: "zion_http_v1" },
-    },
-    legacyPath: absent,
-  });
-  assert.equal(zion.relay, true);
-  assert.equal(zion.server, "zion");
-  assert.equal(zion.state_dir, config.state_dir);
-  const client = await MatrixClient.open(config);
+  assert.equal(config.server, "zion");
+  const client = await ZionClient.open(config);
   assert.equal(client.mcp().headers.Authorization, "Bearer " + config.token);
   await client.close();
   await client.delivery;
   // A local enrollment stays direct: the relay adds a dependency.
-  const local = join(f.root, "local.json");
-  await writeFile(local, JSON.stringify({ ...f.config, provider: "claude" }), { mode: 0o600 });
+  await writeBinding(home, "zion", { ...f.config, provider: "claude" });
   const direct = await memoryConfiguration("claude", {
     extensions: { schema: 1, memory },
-    legacyPath: local,
   });
   assert.equal(direct.relay, undefined);
   assert.equal(direct.token, f.config.token);
+  await rm(join(home, "cowboy", "memory", "zion", "claude.json"));
   // Only this Machine's loopback relay is ever accepted.
   assert.equal(
     await memoryConfiguration("claude", {
@@ -499,7 +420,6 @@ test("a Machine without a local backend uses the session's relay", async (t) => 
           relay: { ...memory.relay, endpoint: "http://example.com" },
         },
       },
-      legacyPath: absent,
     }),
     null,
   );
@@ -508,12 +428,7 @@ test("a Machine without a local backend uses the session's relay", async (t) => 
 test("historical and current recall headers are both excluded from observations", async (t) => {
   const f = await fixture(t);
   const client = await ZionClient.open(f.config, f.descriptor);
-  for (const header of [
-    "[Matrix memory]",
-    "[Zion memory]",
-    "Matrix memory is fallible historical evidence",
-    "Zion memory is fallible historical evidence",
-  ]) {
+  for (const header of ["[Zion memory]", "Zion memory is fallible historical evidence"]) {
     client.add("assistant", header + "\nrecalled text");
   }
   await client.close();
@@ -523,7 +438,7 @@ test("historical and current recall headers are both excluded from observations"
 
 test("an outage costs one wait, not one per turn", async (t) => {
   const f = await fixture(t);
-  const client = await MatrixClient.open(f.config, f.descriptor);
+  const client = await ZionClient.open(f.config, f.descriptor);
   f.setAvailable(false);
   assert.match(await client.begin("first"), /unavailable/);
   await client.delivery;
@@ -536,14 +451,14 @@ test("an outage costs one wait, not one per turn", async (t) => {
   f.setAvailable(true);
   await client.flush();
   assert.equal(client.unavailableUntil, 0);
-  assert.match(await client.begin("third"), /Matrix memory\]/);
+  assert.match(await client.begin("third"), /Zion memory\]/);
   await client.close();
   await client.delivery;
 });
 
 test("no memory failure reaches the agent", async (t) => {
   const f = await fixture(t);
-  const client = await MatrixClient.open(f.config, f.descriptor);
+  const client = await ZionClient.open(f.config, f.descriptor);
   // A full or unwritable queue: every enqueue fails.
   client.enqueue = () => Promise.reject(new Error("no space left on device"));
   assert.match(await client.begin("question"), /unavailable/);
@@ -555,7 +470,7 @@ test("no memory failure reaches the agent", async (t) => {
 
 test("a stalled service delays a turn by a bounded time", async (t) => {
   const f = await fixture(t);
-  const client = await MatrixClient.open(f.config, f.descriptor);
+  const client = await ZionClient.open(f.config, f.descriptor);
   client.request = () => new Promise(() => {});
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const reply = client.begin("question");
@@ -595,7 +510,7 @@ test("descriptor file must be private", async (t) => {
 
 test("recall off sends no context request; tools off omits the write hint", async (t) => {
   const f = await fixture(t);
-  const quiet = await MatrixClient.open(
+  const quiet = await ZionClient.open(
     { ...f.config, enableRecall: false, enableTools: true, observe: true },
     f.descriptor,
   );
@@ -606,7 +521,7 @@ test("recall off sends no context request; tools off omits the write hint", asyn
     false,
   );
   await quiet.close();
-  const silent = await MatrixClient.open(
+  const silent = await ZionClient.open(
     { ...f.config, enableRecall: false, enableTools: false, observe: true },
     f.descriptor,
   );
@@ -620,7 +535,7 @@ test("recall off sends no context request; tools off omits the write hint", asyn
 
 test("recall works for a backend that does not observe", async (t) => {
   const f = await fixture(t);
-  const client = await MatrixClient.open(
+  const client = await ZionClient.open(
     { ...f.config, enableRecall: true, enableTools: false, observe: false },
     f.descriptor,
   );

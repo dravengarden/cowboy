@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Weak};
 use std::time::Duration;
 
-use anyhow::{Context as _, Result, bail, ensure};
+use anyhow::{Context as _, Result, ensure};
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, State};
@@ -302,7 +302,7 @@ impl MemoryRelay {
         let listener = bind(persisted.port).await?;
         persisted.port = listener.local_addr()?.port();
         store(&record, &persisted)?;
-        let discovery_path = directory.join("memory-mcp-discovery.json");
+        let discovery_path = directory.join("zion-mcp-discovery.json");
         let discovery = std::fs::read(&discovery_path)
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
@@ -646,28 +646,18 @@ fn home_binding(config: &Path, provider: &str) -> Result<HomeBinding> {
                 .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'),
         "invalid memory client"
     );
-    // One binding for both Plugin ids. A broken preferred binding is an
-    // outage, not permission to silently use a different credential.
-    for path in [
-        config.join(format!("cowboy/memory/zion/{name}.json")),
-        config.join(format!("cowboy/memory/matrix/{name}.json")),
-        config.join(format!("matrix/{name}.json")),
-    ] {
-        if let Some(bytes) = read_private(&path)? {
-            let binding: HomeBinding =
-                serde_json::from_slice(&bytes).context("parsing memory binding")?;
-            ensure!(
-                binding.schema == 1 && binding.provider == name,
-                "memory binding belongs to another client"
-            );
-            ensure!(
-                permitted_endpoint(&binding.endpoint),
-                "memory endpoint would expose its credential"
-            );
-            return Ok(binding);
-        }
-    }
-    bail!("no memory binding for {name}");
+    let path = config.join(format!("cowboy/memory/zion/{name}.json"));
+    let bytes = read_private(&path)?.with_context(|| format!("no memory binding for {name}"))?;
+    let binding: HomeBinding = serde_json::from_slice(&bytes).context("parsing memory binding")?;
+    ensure!(
+        binding.schema == 1 && binding.provider == name,
+        "memory binding belongs to another client"
+    );
+    ensure!(
+        permitted_endpoint(&binding.endpoint),
+        "memory endpoint would expose its credential"
+    );
+    Ok(binding)
 }
 
 /// HTTPS, or plain HTTP on this host only: the same rule as Provider clients.
@@ -792,17 +782,14 @@ fn backend_request(
     let client = HOME_CLIENT
         .as_ref()
         .map_err(|error| anyhow::anyhow!("{error}"))?;
-    // Both header names carry the authoritative binding, never a caller's
-    // claim. The same request works with a retained Matrix or a Zion server,
-    // with no retry of an observe or MCP mutation to negotiate the name.
+    // Only the home Machine sets Zion's authoritative binding header.
     let selected = selected.to_string();
     let mut outgoing = client
         .post(url)
         .timeout(deadline)
         .bearer_auth(&binding.token)
         .header(header::CONTENT_TYPE, "application/json")
-        .header("X-Zion-Binding", &selected)
-        .header("X-Matrix-Binding", &selected);
+        .header("X-Zion-Binding", &selected);
     for (name, value) in &request.headers {
         outgoing = outgoing.header(name, value);
     }
@@ -903,7 +890,7 @@ mod tests {
     }
 
     #[test]
-    fn memory_backend_requests_set_both_binding_headers_from_the_authoritative_identity() {
+    fn memory_backend_requests_set_only_zion_binding_from_the_authoritative_identity() {
         let home = binding(json!([{"workspace":"w","machine":"hawk","project":"p"}]));
         let session = identity(Some("w"), "hawk");
         for path in ["/v1/context", "/mcp"] {
@@ -919,7 +906,7 @@ mod tests {
             let headers = outgoing.headers();
             let selected = backend_binding(&session, "p".to_owned()).to_string();
             assert_eq!(headers["x-zion-binding"], selected);
-            assert_eq!(headers["x-matrix-binding"], selected);
+            assert!(!headers.contains_key("x-matrix-binding"));
             let body: Value =
                 serde_json::from_slice(outgoing.body().unwrap().as_bytes().unwrap()).unwrap();
             if path == "/v1/context" {
@@ -935,7 +922,7 @@ mod tests {
     }
 
     #[test]
-    fn memory_home_binding_prefers_zion_and_falls_back_only_when_absent() {
+    fn memory_home_binding_reads_only_zion() {
         let root = tempfile::tempdir().unwrap();
         let write = |directory: &str, endpoint: &str| {
             let directory = root.path().join(directory);
@@ -949,30 +936,27 @@ mod tests {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
             path
         };
-        let legacy = write("matrix", "https://legacy.example");
-        let matrix = write("cowboy/memory/matrix", "https://matrix.example");
-        let zion = write("cowboy/memory/zion", "https://zion.example");
+        write("matrix", "https://legacy.example");
+        write("cowboy/memory/matrix", "https://matrix.example");
         let resolve = || home_binding(root.path(), "codex");
+        assert!(resolve().is_err());
+        let zion = write("cowboy/memory/zion", "https://zion.example");
         assert_eq!(resolve().unwrap().endpoint, "https://zion.example");
-        // A bad canonical file does not fall through to either old binding.
+        // A bad canonical file disables memory.
         std::fs::set_permissions(&zion, std::fs::Permissions::from_mode(0o644)).unwrap();
         assert!(resolve().is_err());
         std::fs::remove_file(zion).unwrap();
-        assert_eq!(resolve().unwrap().endpoint, "https://matrix.example");
-        std::fs::remove_file(matrix).unwrap();
-        assert_eq!(resolve().unwrap().endpoint, "https://legacy.example");
+        assert!(resolve().is_err());
         // Other Providers, including isolated variants, never inherit Codex's binding.
         for provider in ["claude-code", "codex-deepseek", "claude-deepseek"] {
             assert!(home_binding(root.path(), provider).is_err());
         }
-        std::fs::remove_file(legacy).unwrap();
-        assert!(resolve().is_err());
     }
 
     #[test]
     fn claude_code_uses_its_backend_client_and_bindings_stay_private() {
         let root = tempfile::tempdir().unwrap();
-        let directory = root.path().join("cowboy/memory/matrix");
+        let directory = root.path().join("cowboy/memory/zion");
         std::fs::create_dir_all(&directory).unwrap();
         let path = directory.join("claude.json");
         let binding = |provider: &str, endpoint: &str| {
@@ -984,12 +968,12 @@ mod tests {
         // A copied credential or a plaintext remote endpoint is refused.
         for (provider, endpoint) in [
             ("codex", "http://127.0.0.1:1"),
-            ("claude", "http://matrix.example:7331"),
+            ("claude", "http://zion.example:7331"),
         ] {
             std::fs::write(&path, binding(provider, endpoint)).unwrap();
             assert!(home_binding(root.path(), "claude-code").is_err());
         }
-        std::fs::write(&path, binding("claude", "https://matrix.example")).unwrap();
+        std::fs::write(&path, binding("claude", "https://zion.example")).unwrap();
         assert!(home_binding(root.path(), "claude-code").is_ok());
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
         assert!(home_binding(root.path(), "claude-code").is_err());

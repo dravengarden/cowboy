@@ -432,13 +432,7 @@ mod tests {
         assert_eq!(explicit.data_dir, PathBuf::from("/explicit"));
         assert_eq!(explicit.bind.to_string(), "127.0.0.1:7777");
         assert_eq!(explicit.database_url(), Some("sqlite::memory:"));
-        for (name, value) in [
-            ("MATRIX_CONFIG", "legacy-memory"),
-            ("COWBOY_MATRIX_CONFIG", "memory-descriptor"),
-            ("ZION_CONFIG", "zion-memory"),
-        ] {
-            assert_eq!(std::env::var(name).as_deref(), Ok(value));
-        }
+        assert_eq!(std::env::var("ZION_CONFIG").as_deref(), Ok("zion-memory"));
     }
 
     #[test]
@@ -453,8 +447,6 @@ mod tests {
                 ])
                 .env_clear()
                 .env("COWBOY_TEST_DUAL_ENV", mode)
-                .env("MATRIX_CONFIG", "legacy-memory")
-                .env("COWBOY_MATRIX_CONFIG", "memory-descriptor")
                 .env("ZION_CONFIG", "zion-memory");
             if matches!(mode, "legacy" | "both" | "invalid") {
                 command.envs([

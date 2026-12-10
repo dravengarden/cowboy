@@ -34,7 +34,7 @@ Round 1 (live in 0.2.27) gave Antigravity:
 - glob search;
 - the continuation hint;
 - the proxy-hosted `Subagent`;
-- Matrix MCP, Matrix memory and folder bindings through the worker extension
+- Matrix MCP, Zion memory and folder bindings through the worker extension
   broker.
 
 The closest reference for the rest is Claude's remote runtime

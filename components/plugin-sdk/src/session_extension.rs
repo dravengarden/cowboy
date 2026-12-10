@@ -12,7 +12,8 @@ pub const MEMORY_BACKEND_SCHEMA_VERSION: u16 = 1;
 pub const CALL_PROFILE_SCHEMA_VERSION: u16 = 1;
 /// Plugin SDK release that introduced both session extension kinds.
 pub const SESSION_EXTENSION_SDK: (u64, u64, u64) = (1, 12, 0);
-const MAX_TOOLS: usize = 16;
+pub const ZION_MEMORY_TOOLS: [&str; 4] =
+    ["memory_search", "memory_get", "memory_put", "memory_forget"];
 const MAX_PURPOSES: usize = 16;
 /// Purposes core managed calls accept. Payload schema 1 may label and select
 /// among them; profile-defined purposes need a later schema and core change.
@@ -43,8 +44,6 @@ pub struct MemoryBackendContract {
 #[serde(rename_all = "snake_case")]
 pub enum MemoryProtocol {
     ZionHttpV1,
-    // Preserve the old serialization (including signed contract fingerprints).
-    MatrixHttpV1,
 }
 
 /// Purposes and agent-facing guidance for Cowboy managed agent calls. The
@@ -89,15 +88,6 @@ fn guidance_placeholders_known(guidance: &str) -> bool {
     true
 }
 
-fn identifier(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 64
-        && value.as_bytes()[0].is_ascii_lowercase()
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
-}
-
 fn label(value: &str, maximum: usize) -> bool {
     !value.trim().is_empty() && value.len() <= maximum && !value.chars().any(char::is_control)
 }
@@ -118,6 +108,7 @@ impl MemoryBackendContract {
             self.schema_version == MEMORY_BACKEND_SCHEMA_VERSION,
             "unsupported memory backend schema"
         );
+        ensure!(self.id == "zion", "unsupported memory backend identity");
         ensure!(
             label(&self.display_name, 128) && label(&self.description, 512),
             "invalid memory backend text"
@@ -127,8 +118,11 @@ impl MemoryBackendContract {
             "invalid memory backend platform matrix"
         );
         ensure!(
-            self.tools.len() <= MAX_TOOLS
-                && self.tools.iter().all(|tool| identifier(tool))
+            self.tools.len() <= ZION_MEMORY_TOOLS.len()
+                && self
+                    .tools
+                    .iter()
+                    .all(|tool| ZION_MEMORY_TOOLS.contains(&tool.as_str()))
                 && self.tools.iter().collect::<BTreeSet<_>>().len() == self.tools.len(),
             "invalid memory backend tools"
         );
@@ -262,10 +256,10 @@ mod tests {
 
     pub(crate) fn memory() -> serde_json::Value {
         serde_json::json!({
-            "schema_version": 1, "id": "matrix", "version": "1.0.0",
-            "display_name": "Matrix", "description": "Shared memory",
+            "schema_version": 1, "id": "zion", "version": "1.0.0",
+            "display_name": "Zion", "description": "Shared memory",
             "supported_platforms": [{"os": "linux", "architecture": "x86_64"}],
-            "protocol": "matrix_http_v1",
+            "protocol": "zion_http_v1",
             "tools": ["memory_search", "memory_get"], "recall": true, "observe": true
         })
     }
@@ -282,7 +276,7 @@ mod tests {
 
     fn manifest(kind: &str, sdk: &str) -> crate::PluginManifest {
         serde_json::from_value(serde_json::json!({
-            "schema_version": 1, "id": if kind == "memory_backend" { "matrix" } else { "review" },
+            "schema_version": 1, "id": if kind == "memory_backend" { "zion" } else { "review" },
             "version": "1.0.0", "component_release": "3.53.0", "publisher": "fixture",
             "kind": kind, "entrypoint": "contract.json",
             "components": [{"id": "cowboy.plugin-contract", "version": "1.11.0"},
@@ -302,6 +296,7 @@ mod tests {
             ("endpoint", serde_json::json!("https://matrix.example")),
             ("token", serde_json::json!("secret")),
             ("protocol", serde_json::json!("http")),
+            ("protocol", serde_json::json!("matrix_http_v1")),
         ] {
             let mut bad = valid.clone();
             bad[field] = value;
@@ -309,6 +304,7 @@ mod tests {
         }
         for tools in [
             serde_json::json!(["Memory-Search"]),
+            serde_json::json!(["memory_read"]),
             serde_json::json!(["memory_get", "memory_get"]),
             serde_json::json!((0..17).map(|i| format!("tool_{i}")).collect::<Vec<_>>()),
         ] {
@@ -334,23 +330,16 @@ mod tests {
     }
 
     #[test]
-    fn memory_contract_round_trips_both_zion_and_legacy_protocols() {
-        for (source, protocol) in [
-            (
-                include_str!("../../../plugins/zion/contract.json"),
-                MemoryProtocol::ZionHttpV1,
-            ),
-            (
-                include_str!("../../../plugins/matrix/contract.json"),
-                MemoryProtocol::MatrixHttpV1,
-            ),
-        ] {
-            let original: serde_json::Value = serde_json::from_str(source).unwrap();
-            let contract: MemoryBackendContract = serde_json::from_value(original.clone()).unwrap();
-            contract.validate().unwrap();
-            assert_eq!(contract.protocol, protocol);
-            assert_eq!(serde_json::to_value(contract).unwrap(), original);
-        }
+    fn memory_contract_round_trips_only_the_zion_protocol_and_identity() {
+        let original: serde_json::Value =
+            serde_json::from_str(include_str!("../../../plugins/zion/contract.json")).unwrap();
+        let contract: MemoryBackendContract = serde_json::from_value(original.clone()).unwrap();
+        contract.validate().unwrap();
+        assert_eq!(contract.protocol, MemoryProtocol::ZionHttpV1);
+        assert_eq!(serde_json::to_value(contract.clone()).unwrap(), original);
+        let mut old = contract;
+        old.id = "matrix".to_owned();
+        assert!(old.validate().is_err());
     }
 
     #[test]

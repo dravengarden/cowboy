@@ -127,7 +127,7 @@ try {
       await writeFile(
         `${destination}/app/${filename}`,
         (await readFile(`${root}/${source}`, "utf8"))
-          .replaceAll('"@cowboy/memory-client"', '"./matrix-client.mjs"')
+          .replaceAll('"@cowboy/memory-client"', '"./zion-client.mjs"')
           .replaceAll(
             '"../../../components/provider-runtime/mcp-bindings.mjs"',
             '"./mcp-bindings.mjs"',
@@ -149,9 +149,9 @@ try {
     }
     await copyFile(
       `${repository}/components/memory-client/index.mjs`,
-      `${destination}/app/matrix-client.mjs`,
+      `${destination}/app/zion-client.mjs`,
     );
-    digests["matrix-client.mjs"] = await sha256(`${destination}/app/matrix-client.mjs`);
+    digests["zion-client.mjs"] = await sha256(`${destination}/app/zion-client.mjs`);
     await copyFile(
       `${repository}/components/provider-runtime/mcp-bindings.mjs`,
       `${destination}/app/mcp-bindings.mjs`,

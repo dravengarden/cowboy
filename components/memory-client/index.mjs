@@ -14,10 +14,8 @@ const BEGIN_BUDGET_MS = 5000;
 const FINISH_BUDGET_MS = 1000;
 const UNAVAILABLE_NOTICE =
   "[Zion memory unavailable for this turn. Continue normally and verify facts directly.]";
-const BINDING_DIRECTORY = ["cowboy", "memory"];
-const BACKEND_ALIASES = ["zion", "matrix"];
 export function supportsMemoryProtocol(protocol) {
-  return protocol === "zion_http_v1" || protocol === "matrix_http_v1";
+  return protocol === "zion_http_v1";
 }
 const id = (value) =>
   typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9_.:@/-]{0,159}$/.test(value);
@@ -110,7 +108,7 @@ async function privateFile(path, limit) {
 }
 
 /** The session's extension descriptor written by the runtime Machine, or
- * `null` when the Machine predates session extensions. */
+ * `null` when there is no session descriptor. */
 const DISABLED = Object.freeze({ schema: 1, memory: null, calls: null });
 
 export async function sessionExtensions({ path = process.env.COWBOY_SESSION_EXTENSIONS } = {}) {
@@ -138,34 +136,13 @@ function configHome() {
     : join(userInfo().homedir, ".config");
 }
 
-/** Both Plugin ids share one enrollment. Fall back only when a file is
- * absent, never when a preferred file exists but is unsafe or invalid. */
-async function localConfiguration(provider, plugin, legacyPath) {
-  const shared = BACKEND_ALIASES.includes(plugin);
-  for (const server of shared ? BACKEND_ALIASES : [plugin]) {
-    const config = await readConfiguration(
-      provider,
-      join(configHome(), ...BINDING_DIRECTORY, server, provider + ".json"),
-    );
-    if (config) return { config, server };
-  }
-  if (!shared) return null;
-  const config = await readConfiguration(
+/** Read the Machine-private Zion binding, in its only supported location. */
+export async function zionConfiguration(provider) {
+  return await readConfiguration(
     provider,
-    legacyPath ??
-      process.env.COWBOY_MATRIX_CONFIG ??
-      join(userInfo().homedir, ".config", "matrix", provider + ".json"),
+    join(configHome(), "cowboy", "memory", "zion", provider + ".json"),
   );
-  return config && { config, server: "matrix" };
 }
-
-/** Read a specific enrollment, or find the preferred Zion/Matrix binding. */
-export async function zionConfiguration(provider, { path } = {}) {
-  if (path != null) return await readConfiguration(provider, path);
-  return (await localConfiguration(provider, "zion"))?.config ?? null;
-}
-// Keep the original public export for existing Provider runtimes.
-export { zionConfiguration as matrixConfiguration };
 
 /** The session's Machine relay. Its endpoint and token are scoped to this
  * session, and the Controller supplies the identity, so no project mapping
@@ -190,11 +167,8 @@ function relayConfiguration(provider, relay) {
   };
 }
 
-/** Memory for one Provider session. With a descriptor, the installed
- * backend and the session's switches decide; its Machine-private binding
- * lives at $XDG_CONFIG_HOME/cowboy/memory/<plugin>/<provider>.json, and the
- * Zion and Matrix Plugins also accept the legacy ~/.config/matrix enrollment.
- * Without a descriptor the host enrollment applies with every capability on. */
+/** Memory requires a session descriptor naming the installed Zion backend.
+ * Its switches apply even when a Machine-private binding exists. */
 export async function memoryConfiguration(provider, options) {
   try {
     return await resolveMemory(provider, options);
@@ -204,27 +178,12 @@ export async function memoryConfiguration(provider, options) {
   }
 }
 
-async function resolveMemory(provider, { extensions, legacyPath } = {}) {
+async function resolveMemory(provider, { extensions } = {}) {
+  // These adapters must never reuse another Provider's binding or relay.
+  if (!["codex", "claude"].includes(provider)) return null;
   const descriptor = extensions === undefined ? await sessionExtensions() : extensions;
-  if (descriptor === null) {
-    const local = await localConfiguration(provider, "zion", legacyPath);
-    return (
-      local && {
-        ...local.config,
-        server: local.server,
-        tools: [...MEMORY_TOOLS],
-        enableTools: true,
-        enableRecall: true,
-        observe: true,
-      }
-    );
-  }
-  const memory = descriptor.memory;
-  if (!memory || !supportsMemoryProtocol(memory.protocol)) return null;
-  const plugin = memory.plugin?.id;
-  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(plugin ?? "")) {
-    throw new Error("Invalid memory backend identity");
-  }
+  const memory = descriptor?.memory;
+  if (memory?.plugin?.id !== "zion" || !supportsMemoryProtocol(memory.protocol)) return null;
   const enableTools = memory.enable_tools === true;
   const enableRecall = memory.enable_recall === true;
   const observe = memory.observe === true;
@@ -232,24 +191,22 @@ async function resolveMemory(provider, { extensions, legacyPath } = {}) {
   // A Machine with a local backend uses it directly; every other Machine
   // reaches the backend through its Cowboy connection.
   const path = memory.mcp_path ?? "/mcp";
-  if (!["/mcp", "/mcp/direct"].includes(path)) throw new Error("Invalid memory MCP path");
+  if (path !== "/mcp") throw new Error("Invalid memory MCP path");
   let config =
-    memory.relay && (memory.surface_id || path !== "/mcp")
+    memory.relay && memory.surface_id
       ? relayConfiguration(provider, memory.relay)
-      : (await localConfiguration(provider, plugin, legacyPath))?.config;
+      : await zionConfiguration(provider);
   config ??= relayConfiguration(provider, memory.relay);
   if (!config) return null;
   let tools = Array.isArray(memory.tools) ? memory.tools : [];
   if (!tools.every((tool) => /^[a-z][a-z0-9_]{0,63}$/.test(tool))) {
     throw new Error("Invalid memory backend tools");
   }
-  if (BACKEND_ALIASES.includes(plugin)) {
-    tools = tools.filter((tool) => MEMORY_TOOLS.includes(tool));
-  }
+  tools = tools.filter((tool) => MEMORY_TOOLS.includes(tool));
   return {
     ...config,
-    mcp_path: path === "/mcp/direct" ? "/mcp" : path,
-    server: plugin,
+    mcp_path: path,
+    server: "zion",
     tools,
     enableTools: enableTools && tools.length > 0,
     enableRecall,
@@ -315,15 +272,9 @@ function selectBinding(config, descriptor, cwd, session) {
   return selected;
 }
 
-/** The old server reads only the legacy header; Zion reads either and
- * rejects a conflict. Send the exact same binding, never retry an effect
- * with a different header to discover which server is running. */
+/** The backend always receives the selected binding under Zion's header. */
 function bindingHeaders(binding) {
-  const value = JSON.stringify(binding);
-  return {
-    "X-Zion-Binding": value,
-    "X-Matrix-Binding": value,
-  };
+  return { "X-Zion-Binding": JSON.stringify(binding) };
 }
 
 export class ZionClient {
@@ -463,7 +414,7 @@ export class ZionClient {
     if (
       !text.trim() ||
       !["user", "assistant", "tool"].includes(role) ||
-      /\[(?:Zion|Matrix) memory|(?:Zion|Matrix) memory is fallible historical evidence/.test(text)
+      /\[Zion memory|Zion memory is fallible historical evidence/.test(text)
     )
       return;
     // Leave headroom for JSON framing and Chinese UTF-8; do not retain images/reasoning.
@@ -596,6 +547,3 @@ export class ZionClient {
     await this.finish();
   }
 }
-
-// Same client and outbox, not a second compatibility implementation.
-export { ZionClient as MatrixClient };

@@ -126,7 +126,7 @@ part of the primary phone/desktop product path.
 - [`widget-apps-dom.md`](widget-apps-dom.md) — Widget apps phase B design: full-DOM apps in an opaque sandboxed frame from a same-origin `/app-shell` route with its own headers (empty Connection-Allowlist, strict CSP), network-free boot, per-engine admission proven by egress probes, best-effort containment, and phase C trust tiers
 - [`widget-apps-mcp.md`](widget-apps-mcp.md) — Widget apps phase C design (draft): signed static MCP Apps views from bound Plugin MCP servers, owner-granted per-session capabilities, a per-grant `/mcp-app/` route, the MCP Apps bridge over the existing relay, and acceptance
 - [`widgets.md`](widgets.md) — Matrix Widgets design (for review): agent-authored structured UI documents over Matrix MCP, anchored transcript rows, a MUI renderer with Mobile/Desktop behaviour per component, actions that become user messages, measured token budget and phases
-- [`session-extension-plugins.md`](session-extension-plugins.md) — `memory_backend` (Matrix) and `call_profile` (Review) Plugin kinds, Machine-private memory bindings and staged delivery to sessions
+- [`session-extension-plugins.md`](session-extension-plugins.md) — `memory_backend` (Zion) and `call_profile` (Review) Plugin kinds, Machine-private memory bindings and staged delivery to sessions
 - [`machine-browser.md`](machine-browser.md) — Design: optional `machine_browser` Plugin, owner-operated Chromium on a Machine for account sign-in, core instance manager, stream channel, viewer and acceptance matrix
 - [`mcp-bindings.md`](mcp-bindings.md) — Signed MCP installation, explicit session policy, epoch/CAS revocation and remaining relay integration
 - [`mcp-plugin-authoring.md`](mcp-plugin-authoring.md) — Third-party MCP Plugin procedure: contract, sources, build/sign/publish, install and session grant
@@ -583,7 +583,7 @@ part of the primary phone/desktop product path.
   silent credential renewal, independent device keys, and revocation boundaries
 - [`product-cli.md`](product-cli.md) — One-year device login and the `session`,
   `api` and `send` commands that reach every Web UI capability from the CLI
-- [`matrix-memory.md`](matrix-memory.md) — Explicit Matrix enrollment, shared recall/capture, and native memory cutover
+- [`matrix-memory.md`](matrix-memory.md) — Explicit Zion enrollment, shared recall/capture, and native memory cutover
 - [`releases/matrix-codeact-2026-10-05.md`](releases/matrix-codeact-2026-10-05.md) — TS/JS CodeAct, native and Remote acceptance, signed Claude 3.4.7 on OVH, and feedback limits
 - [`releases/matrix-memory-2026-10-03.md`](releases/matrix-memory-2026-10-03.md) — Matrix 0.1.1 on OVH, signed Codex/Claude installs, cross-Provider learning, and acceptance limits
 - [`releases/usage-execution-2026-10-01.md`](releases/usage-execution-2026-10-01.md) — Account usage placement release, production pins and remaining OVH Anthropic timeout

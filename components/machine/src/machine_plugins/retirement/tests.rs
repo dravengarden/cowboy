@@ -34,8 +34,8 @@ fn write_signed_active_generation(
             include_str!("../../../../../plugins/zed/contract.json"),
         ),
         cowboy_plugin_sdk::PluginKind::MemoryBackend => (
-            include_str!("../../../../../plugins/matrix/plugin.json"),
-            include_str!("../../../../../plugins/matrix/contract.json"),
+            include_str!("../../../../../plugins/zion/plugin.json"),
+            include_str!("../../../../../plugins/zion/contract.json"),
         ),
         cowboy_plugin_sdk::PluginKind::CallProfile => (
             include_str!("../../../../../plugins/review/plugin.json"),
@@ -338,7 +338,7 @@ async fn code_and_session_extension_generations_keep_active_rollback_and_retire_
     let store = MachinePluginStore::new(root.path(), Platform::Linux, "x86_64".to_owned()).unwrap();
     for (plugin_id, kind) in [
         ("zed", cowboy_plugin_sdk::PluginKind::CodeIntelligence),
-        ("matrix", cowboy_plugin_sdk::PluginKind::MemoryBackend),
+        ("zion", cowboy_plugin_sdk::PluginKind::MemoryBackend),
         ("review", cowboy_plugin_sdk::PluginKind::CallProfile),
     ] {
         let active_gen = write_signed_active_generation(&store, plugin_id, kind);

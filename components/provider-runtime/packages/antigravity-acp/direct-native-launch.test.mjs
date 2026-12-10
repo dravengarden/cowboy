@@ -288,7 +288,7 @@ async function memoryFixture(t) {
     } else if (req.url === "/v1/observe") {
       res.end(JSON.stringify({ events: ["fixture"] }));
       reportObservation(message);
-    } else if (req.url === "/mcp/direct") {
+    } else if (req.url === "/mcp") {
       if (message.method === "notifications/initialized") {
         res.writeHead(202).end();
         return;
@@ -298,7 +298,7 @@ async function memoryFixture(t) {
           ? {
               protocolVersion: "2025-11-25",
               capabilities: { tools: {} },
-              serverInfo: { name: "matrix", version: "fixture" },
+              serverInfo: { name: "zion", version: "fixture" },
             }
           : message.method === "tools/list"
             ? {
@@ -346,7 +346,7 @@ async function runBridge(server, messages) {
   return stdout.trim().split("\n").map(JSON.parse);
 }
 
-test("native launch attaches Cowboy, direct Matrix recall/observe and stdio MCP, and the owner's context and skills", async (t) => {
+test("native launch attaches Cowboy, direct Zion recall/observe and stdio MCP, and the owner's context and skills", async (t) => {
   const memory = await memoryFixture(t);
   let extensionsPath;
   const f = fixture(t, {
@@ -360,13 +360,13 @@ test("native launch attaches Cowboy, direct Matrix recall/observe and stdio MCP,
             profiles: [{ guidance: "Call {{peer}} with {{peer_command}}. Fixture call guidance." }],
           },
           memory: {
-            plugin: { id: "matrix" },
-            protocol: "matrix_http_v1",
+            plugin: { id: "zion" },
+            protocol: "zion_http_v1",
             enable_recall: true,
             observe: true,
             enable_tools: true,
             tools: ["memory_search"],
-            mcp_path: "/mcp/direct",
+            mcp_path: "/mcp",
             relay: { endpoint: memory.endpoint, token: memory.token },
           },
         }),
@@ -425,7 +425,7 @@ test("native launch attaches Cowboy, direct Matrix recall/observe and stdio MCP,
   assert.equal(initialized.result.localHook, "force_ask");
   assert.deepEqual(
     new Set(initialized.result.servers.split(",")),
-    new Set(["cowboy", "matrix", "docs", "global", "extra"]),
+    new Set(["matrix", "zion", "docs", "global", "extra"]),
   );
   const opened = await f.call("session/new", {
     cwd: f.cwd,
@@ -440,9 +440,9 @@ test("native launch attaches Cowboy, direct Matrix recall/observe and stdio MCP,
   const seen = opened.result.seen;
   const servers = Object.fromEntries(seen.mcpServers.map((server) => [server.name, server]));
   assert.equal(seen.mcpServers.length, 6);
-  assert.equal(servers.cowboy.command, "/fixture/bin/cowboy");
-  assert.deepEqual(servers.cowboy.args, ["mcp"]);
-  assert.deepEqual(servers.cowboy.env, [
+  assert.equal(servers.matrix.command, "/fixture/bin/cowboy");
+  assert.deepEqual(servers.matrix.args, ["mcp"]);
+  assert.deepEqual(servers.matrix.env, [
     { name: "COWBOY_CALL_CONTEXT", value: join(f.root, "call-context.json") },
     { name: "COWBOY_SESSION_EXTENSIONS", value: extensionsPath },
   ]);
@@ -455,9 +455,9 @@ test("native launch attaches Cowboy, direct Matrix recall/observe and stdio MCP,
   assert.equal(servers.global.command, "global-server");
   assert.equal(servers.extra.command, "extra-server");
   assert.equal(servers.caller.command, "caller-server");
-  assert.equal(servers.matrix.command, process.execPath);
-  assert.ok(servers.matrix.args.at(-1).endsWith("/direct-native-memory-mcp.mjs"));
-  assert.deepEqual(servers.matrix.env, [
+  assert.equal(servers.zion.command, process.execPath);
+  assert.ok(servers.zion.args.at(-1).endsWith("/direct-native-memory-mcp.mjs"));
+  assert.deepEqual(servers.zion.env, [
     { name: "COWBOY_SESSION_EXTENSIONS", value: extensionsPath },
   ]);
   assert.ok(!JSON.stringify(seen).includes(memory.token));
@@ -528,8 +528,8 @@ test("native launch attaches Cowboy, direct Matrix recall/observe and stdio MCP,
   const active = join(f.root, "active-plugin");
   symlinkSync(here, active, "dir");
   const bridge = {
-    ...servers.matrix,
-    args: [...servers.matrix.args.slice(0, -1), join(active, "direct-native-memory-mcp.mjs")],
+    ...servers.zion,
+    args: [...servers.zion.args.slice(0, -1), join(active, "direct-native-memory-mcp.mjs")],
   };
   const replies = await runBridge(bridge, [
     { id: 1, method: "initialize", params: { protocolVersion: "2025-11-25" } },
@@ -546,7 +546,7 @@ test("native launch attaches Cowboy, direct Matrix recall/observe and stdio MCP,
     replies.map(({ id }) => id),
     [1, 2, 3, 4],
   );
-  assert.equal(replies[0].result.serverInfo.name, "matrix");
+  assert.equal(replies[0].result.serverInfo.name, "zion");
   assert.deepEqual(
     replies[1].result.tools.map(({ name }) => name),
     ["memory_search"],
@@ -554,9 +554,7 @@ test("native launch attaches Cowboy, direct Matrix recall/observe and stdio MCP,
   assert.equal(replies[2].result.content[0].text, "Fixture MCP result");
   assert.equal(replies[3].error.code, -32601);
   assert.deepEqual(
-    memory.requests
-      .filter(({ path }) => path === "/mcp/direct")
-      .map(({ message }) => message.method),
+    memory.requests.filter(({ path }) => path === "/mcp").map(({ message }) => message.method),
     ["initialize", "notifications/initialized", "tools/list", "tools/call"],
   );
   assert.ok(memory.requests.every(({ auth }) => auth === `Bearer ${memory.token}`));
@@ -618,7 +616,7 @@ test("native executor skips ambient MCP and recall but retains bindings, Zion to
             observe: true,
             enable_tools: true,
             tools: ["memory_search"],
-            mcp_path: "/mcp/direct",
+            mcp_path: "/mcp",
             relay: { endpoint: memory.endpoint, token: memory.token },
           },
         }),
@@ -990,8 +988,8 @@ test("direct-native memory MCP bridge speaks Streamable HTTP SSE and preserves s
     JSON.stringify({
       schema: 1,
       memory: {
-        plugin: { id: "matrix" },
-        protocol: "matrix_http_v1",
+        plugin: { id: "zion" },
+        protocol: "zion_http_v1",
         enable_tools: true,
         tools: ["memory_search"],
         relay: { endpoint: `http://127.0.0.1:${port}`, token: "test-relay-token" },
@@ -1088,16 +1086,15 @@ test("direct-native mounts Cowboy-managed MCP server bindings via prepareMcpBind
   );
 });
 
-test("native memory relay accepts both backend protocols", () => {
-  for (const server of ["zion", "matrix"]) {
-    assert.equal(
-      memoryRelay({
-        plugin: { id: server },
-        protocol: server + "_http_v1",
-        relay: { endpoint: "http://127.0.0.1:1234/", token: "fixture" },
-        tools: ["memory_search"],
-      }).server,
-      server,
-    );
-  }
+test("native memory relay accepts only Zion's protocol, ID and tools", () => {
+  const memory = {
+    plugin: { id: "zion" },
+    protocol: "zion_http_v1",
+    relay: { endpoint: "http://127.0.0.1:1234/", token: "fixture" },
+    tools: ["memory_search"],
+  };
+  assert.equal(memoryRelay(memory).server, "zion");
+  assert.equal(memoryRelay({ ...memory, protocol: "matrix_http_v1" }), undefined);
+  assert.equal(memoryRelay({ ...memory, plugin: { id: "matrix" } }), undefined);
+  assert.equal(memoryRelay({ ...memory, tools: ["memory_read"] }), undefined);
 });

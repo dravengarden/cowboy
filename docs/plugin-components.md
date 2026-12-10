@@ -83,6 +83,27 @@ moving references are invalid.
 
 ## Independent Plugin releases
 
+Component release 3.217.0 retires the first-party `matrix` memory-backend
+Plugin with an explicit `plugin_removals` entry. The source registry and worker
+registry projection advertise only `zion` 1.0.2 for memory. Immutable historical
+release records are retained.
+
+The changed component packages are `cowboy.plugin-contract` 1.15.0,
+`cowboy.plugin-sdk` 1.25.0, `cowboy.memory-client` 0.3.0 and
+`cowboy.provider-runtime` 1.3.84 (owned Antigravity ACP 1.0.73). The closed
+memory contract, Provider adapters, Machine relay, experiment enrollment and
+Tools documents now use only Zion. The other eleven surviving first-party
+Plugins advance their exact component pins and source patch versions:
+Antigravity 0.2.93, Claude Code 3.20.136, Claude DeepSeek 3.1.151,
+Codex 3.6.99, Codex DeepSeek 3.1.150, DeepSeek Harness 1.0.107,
+GitHub 0.2.21, Grok 3.2.92, Machine Browser 1.0.18, Review 1.0.27 and
+Zed 1.39.18. Zed and Machine Browser carry their corresponding private
+launcher/adapter version pins; upstream native releases are unchanged.
+
+This is source integration metadata, not publication or activation. Follow
+the [Zion-only upgrade instructions](matrix-memory.md#upgrading-to-zion-only-memory)
+before upgrading a Machine that has an old memory Plugin or binding.
+
 Independent Plugin release `codex` 3.6.95 (on component release 3.213.0) allows
 local `codex app-server` loopback OTLP request observation under split execution
 in `plugins/codex/runtime/otel-observation.mjs` while keeping all fail-closed

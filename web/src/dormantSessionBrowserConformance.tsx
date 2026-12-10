@@ -20,7 +20,7 @@ import { getDraft, setDraft } from "./draftStore";
 import { ComposerRecovery } from "./PutBackButton";
 import { imageTokensInText } from "./attachments";
 import { openSessionSettings } from "./sessionSettingsOpen";
-import { type SessionToolsOverride, withMemoryKey } from "./agentTools";
+import type { SessionToolsOverride } from "./agentTools";
 import type { ConfigOption, Envelope, SessionMeta } from "./protocol";
 
 /** A 1×1 PNG: the refused message's image, as the artifact store serves it. */
@@ -198,7 +198,7 @@ export async function runDormantSessionBrowserConformance(
         });
       }
       if (init?.method === "PUT") {
-        toolsOverride = withMemoryKey(JSON.parse(String(init.body)));
+        toolsOverride = JSON.parse(String(init.body));
       }
       const defaults = {
         schema: 1,

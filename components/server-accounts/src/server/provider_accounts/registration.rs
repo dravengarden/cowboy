@@ -132,13 +132,10 @@ fn retainable(current: Option<u64>, service_account: bool, retained: u64, first:
             .is_some_and(|current| current == retained || (service_account && retained < current))
 }
 
-/// Match the Machine's session-extension selection: Zion and Matrix are one
-/// backend during the transition, but distinct active backends are ambiguous.
-fn memory_backend_ready(mut backends: Vec<String>) -> bool {
-    if backends.iter().any(|id| id == "zion") {
-        backends.retain(|id| id != "matrix");
-    }
-    backends.len() == 1
+/// Only an unambiguous, active Zion backend can serve memory experiments.
+fn memory_backend_ready(backends: Vec<String>) -> bool {
+    let mut backends = backends.into_iter();
+    backends.next().as_deref() == Some("zion") && backends.next().is_none()
 }
 
 /// Build live multi-endpoint readiness & experiment enrollment context for a
@@ -484,15 +481,15 @@ async fn register_in_scope(
 #[cfg(test)]
 mod tests {
     #[test]
-    fn enrollment_memory_backend_readiness_collapses_only_transition_aliases() {
+    fn enrollment_memory_backend_readiness_requires_only_zion() {
         for (ids, ready) in [
-            (&["zion", "matrix"][..], true),
-            (&["matrix", "zion"][..], true),
+            (&["zion", "matrix"][..], false),
+            (&["matrix", "zion"][..], false),
             (&["zion", "other"][..], false),
             (&["matrix", "other"][..], false),
             (&["zion", "matrix", "other"][..], false),
             (&["zion"][..], true),
-            (&["matrix"][..], true),
+            (&["matrix"][..], false),
             (&[][..], false),
         ] {
             assert_eq!(

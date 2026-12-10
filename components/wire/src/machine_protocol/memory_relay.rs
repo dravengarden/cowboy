@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 pub const MAX_BODY_BYTES: usize = 1024 * 1024;
 
 /// The only request headers relayed: the MCP protocol binds them to the body.
-/// Neither X-Zion-Binding nor the legacy X-Matrix-Binding travels over the
-/// wire; the home Machine sets both from the Controller-derived identity.
+/// X-Zion-Binding never travels over the wire; the home Machine sets it
+/// from the Controller-derived identity.
 pub const MCP_HEADERS: [&str; 3] = ["mcp-protocol-version", "mcp-method", "mcp-name"];
 const MAX_HEADER_BYTES: usize = 1024;
 

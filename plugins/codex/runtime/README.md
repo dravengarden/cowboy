@@ -129,7 +129,7 @@ ACP cannot express them without changing their meaning:
   `environment_id` and `cwd` to run `cowboy mcp` on the session's execution
   target (the keeper then supplies its own call context), on
   `env_vars=["COWBOY_CALL_CONTEXT"]` locally, and on `tool_timeout_sec=75`.
-  Matrix memory depends on `env_http_headers`, which keeps its bearer token in
+  Zion memory depends on `env_http_headers`, which keeps its bearer token in
   the process environment rather than in configuration, and on
   `enabled_tools`, which exposes only the tools the backend declares.
 - These servers are assembled inside the native bridge (`memory.mjs`), on the

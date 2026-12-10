@@ -180,9 +180,8 @@ fn refusal_response(reason: &str) -> Response {
     }
 }
 
-// The Matrix experiment layer, server kind, and event-id domain are durable
-// schema identifiers. Zion and legacy Matrix requests use the same facts;
-// rebranding the backend does not start another telemetry series.
+// The experiment layer, server kind, and event-id domain are durable
+// Matrix telemetry identifiers, independent of the Zion backend name.
 async fn record_memory_relay_telemetry(
     state: &Arc<AppState>,
     session_id: &str,

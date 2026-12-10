@@ -23,13 +23,20 @@ Catalog, installation, upgrade, rollback and uninstall.
 The manifest pins component dependencies by exact version. Shared code lives
 in components rather than another Plugin's source. Component release schema 3
 checks the actual transitive dependency closure; unchanged Plugins may retain
-their prior release label only while exact inputs still match.
+their prior release label only while exact inputs still match. Retiring a
+first-party Plugin uses the explicit release removal record, never a rewrite
+of historical releases. For memory, the only current signed contract is
+`zion` with protocol `zion_http_v1` and the four Zion tools. The session must
+name the active backend in its private descriptor; there is no implicit host
+enrollment.
 
 Source: `components/plugin-sdk/src/lib.rs`,
 `tools/check-plugin-components.ts`, `tools/plugin-component-closure.ts`.
 
 - Verified-by: `test:components/plugin-sdk/src/lib.rs::manifest_rejects_ranges_and_duplicate_components`
 - Verified-by: `check:plugin-check`
+- Verified-by: `test:components/plugin-sdk/src/session_extension.rs::memory_contract_round_trips_only_the_zion_protocol_and_identity`
+- Verified-by: `test:components/machine/src/machine_plugins/session_extensions.rs::descriptor_carries_active_extensions_and_session_switches`
 - Verified-by: `test:components/machine/src/machine_plugins.rs::zed_uses_the_same_signed_plugin_generation_lifecycle`
 
 ### req-5r8c2b: Immutable complete release (CR-3)
@@ -63,7 +70,7 @@ Current decoder contracts, not legacy document snapshots:
 
 | Layer | Supported contract |
 | --- | --- |
-| Plugin SDK | 1.24.0 |
+| Plugin SDK | 1.25.0 |
 | Manifest / package | 1 / 1 |
 | Release | 1–7 (2: host, 3: workspace, 4: execution Agent, 5: session extension, 6: MCP server, 7: Machine browser) |
 | Generic host bundle / host spec | 1 / 1 |

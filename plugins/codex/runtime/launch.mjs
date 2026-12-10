@@ -120,39 +120,23 @@ export function applyAwaitedMcpServers(names, environment = process.env) {
   else environment[AWAIT_MCP_SERVERS_ENV] = JSON.stringify(names);
 }
 
-export function awaitedMcpServerNames(nativeServers, configuration, injected, cowboyMcp, memory) {
+export function awaitedMcpServerNames(nativeServers, configuration, injected, cowboyMcp) {
   const valid = (name) => /^[A-Za-z0-9_-]+$/.test(name);
-  // The native memory bridge disables the other transition alias whenever
-  // it injects memory tools. Do not wait for that disabled native server.
-  const alternateMemoryServer =
-    memory?.enableTools === true
-      ? memory.server === "zion"
-        ? "matrix"
-        : memory.server === "matrix"
-          ? "zion"
-          : undefined
-      : undefined;
   const disabled = (name) =>
     configuration.includes(`mcp_servers.${name}.enabled=false`) ||
-    name === alternateMemoryServer ||
     (cowboyMcp && ["cowboy", "matrix"].includes(name) && !injected.includes(name));
   return [
     ...new Set([
       ...nativeServers
         .filter(({ name, enabled }) => enabled && valid(name) && !disabled(name))
         .map(({ name }) => name),
-      // The *native* alternate memory server was disabled. An injected
-      // Matrix control-plane server with that name must still be awaited.
-      ...injected.filter(
-        (name) =>
-          valid(name) && (name !== alternateMemoryServer || (cowboyMcp && name === "matrix")),
-      ),
+      ...injected.filter(valid),
     ]),
   ];
 }
 
 // A signed managed launch profile selects this mode explicitly. It never
-// inherits ordinary full-access arguments and never starts Matrix memory.
+// inherits ordinary full-access arguments and never starts Zion memory.
 export const MANAGED_PROFILE_FLAG = "--cowboy-managed-profile=read-only-v1";
 export const IMAGE_PROFILE_FLAG = "--cowboy-managed-profile=image-v1";
 
@@ -409,9 +393,7 @@ export async function main(args, { loadUpstream = (path) => import(path) } = {})
         ...bindings.map((entry) => entry.name),
       ]
     : [];
-  applyAwaitedMcpServers(
-    awaitedMcpServerNames(nativeServers, configuration, injected, cowboyMcp, memory),
-  );
+  applyAwaitedMcpServers(awaitedMcpServerNames(nativeServers, configuration, injected, cowboyMcp));
   // Attach OTLP observation ONLY after all local MCP preflight enumerations
   // finish so preflight children never see the credential or -c otel.* overrides.
   if (!inspection && rawObservationEnv) {

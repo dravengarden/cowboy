@@ -5267,10 +5267,6 @@ mod workspace_identity_tests {
                 .unwrap();
         assert_eq!(explicit.state_dir, PathBuf::from("/explicit-state"));
         assert_eq!(std::env::var("ZION_CONFIG").as_deref(), Ok("memory"));
-        assert_eq!(
-            std::env::var("MATRIX_CONFIG").as_deref(),
-            Ok("legacy-memory")
-        );
     }
 
     #[test]
@@ -5284,8 +5280,7 @@ mod workspace_identity_tests {
                 ])
                 .env_clear()
                 .env("COWBOY_TEST_MACHINE_NAMESPACE", mode)
-                .env("ZION_CONFIG", "memory")
-                .env("MATRIX_CONFIG", "legacy-memory");
+                .env("ZION_CONFIG", "memory");
             if mode != "matrix" {
                 command
                     .env("COWBOY_MACHINE_STATE_DIR", "/legacy-state")

@@ -1,20 +1,16 @@
 # Session extension Plugins: memory backends and call profiles
 
-Status: design, 2026-10-15. Implementation is staged below; each stage states
-what it ships and what it leaves unchanged.
+The memory and call-profile session extensions are data-only Plugins.
 
 ## Problem
 
 Two session capabilities are integrations compiled into core and duplicated in
 Provider Plugins, contrary to CR-0 and CR-1:
 
-- **Zion memory.** Core stores `matrix.tools` and `matrix.recall` switches
-  (`src/server/agent_tools.rs`, `web/src/agentTools.ts`); `components/memory-client`
-  is a Matrix client; `plugins/codex` and `plugins/claude-code` each bridge
-  Matrix, and Claude hard-codes the seven Matrix MCP tool names. Enrollment is
-  a host file, `~/.config/matrix/<provider>.json`, outside the Plugin
-  lifecycle. The Controller switches are stored but no worker reads them, so
-  turning memory tools or recall off has no effect.
+- **Zion memory.** Core stores `memory.tools` and `memory.recall` switches
+  but does not own historical memory. The memory client and Machine relay
+  reach the independent Zion service using a private binding. Providers expose
+  only the four Zion MCP tools declared by the backend contract.
 - **Review calls.** The managed-call purposes (`review`, `design_review`,
   `analysis`) are a closed core enum, and the agent-facing guidance that tells
   an agent when and how to ask for a review is a string copied into each
@@ -47,7 +43,7 @@ these envelopes instead of failing to decode an unknown kind.
 {
   "schema_version": 1,
   "id": "zion",
-  "version": "1.0.0",
+  "version": "1.0.2",
   "display_name": "Zion",
   "description": "Shared, evidence-backed memory across Codex and Claude sessions.",
   "supported_platforms": [{"os": "linux", "architecture": "x86_64"}],
@@ -58,16 +54,14 @@ these envelopes instead of failing to decode an unknown kind.
 }
 ```
 
-`protocol` is a closed enum implemented by `cowboy.memory-client`; adding a
-protocol is a component release, adding a backend that speaks an existing
-protocol is only a Plugin. Tool names are bounded (at most 16, identifier
-syntax) and become the exact MCP allow-list a Provider may expose.
+`protocol` is a closed enum implemented by `cowboy.memory-client`. The
+current contract supports only `zion_http_v1`, Plugin ID `zion`, and the
+four bounded, distinct tool names shown above. They are the MCP allow-list
+a Provider may expose.
 
 The binding stays private to the Machine user that runs the Provider:
-`$XDG_CONFIG_HOME/cowboy/memory/<plugin-id>/<provider>.json` (mode 0600, owner
-only), with the existing Matrix fields (`endpoint`, `token`, `state_dir`,
-`projects`). For compatibility the `matrix` Plugin also accepts
-`~/.config/matrix/<provider>.json`; this fallback remains supported during the transition.
+`$XDG_CONFIG_HOME/cowboy/memory/zion/<client>.json` (mode 0600, owner
+only), containing `endpoint`, `token`, `state_dir` and `projects`.
 
 ## `call_profile` Plugin kind
 
@@ -128,9 +122,8 @@ without a local binding uses it; see
 [Zion Provider integration](matrix-memory.md#every-machine-and-every-agent).
 
 Provider launchers read only this descriptor and the private binding it names.
-No descriptor (a Machine that predates session extensions) keeps the legacy
-host enrollment with both switches on and the release's built-in call
-guidance. A Machine that cannot resolve or write the descriptor sets
+No descriptor means no Zion memory; the release's built-in call guidance
+remains available. A Machine that cannot resolve or write the descriptor sets
 `COWBOY_SESSION_EXTENSIONS=disabled`, so the session runs without memory
 instead of falling back to an enrollment that ignores its switches. A
 descriptor that later disappears or is unsafe or malformed is treated the
@@ -139,39 +132,13 @@ refuses to publish a descriptor larger than the Providers' 64 KiB read limit. Bo
 switches off means no memory at all, including observation. A backend that
 recalls without observing still answers context. Codex exposes only the
 backend's declared tools through `enabled_tools`; Claude allows exactly
-their `mcp__<plugin>__<tool>` names.
+their `mcp__zion__<tool>` names.
 
-The Tools documents keep schema 1 and the `matrix` wire and storage key, so
-deployed Web clients and stored settings keep working; the Controller also
-accepts `memory`, and the Web client renames the key at its boundary.
+The Tools documents keep schema 1 and use only the `memory` wire and
+storage key. At Controller startup, stored Tools documents from before the
+rename are migrated together with their digest-bound call budgets, before
+Hub settings load. The HTTP API and Web do not accept or translate the old
+key. Deploy the Controller and Web together.
 
-## Stages
-
-1. SDK: `memory_backend` and `call_profile` kinds, contracts, validation,
-   build/sign/verify; first-party `plugins/matrix` and `plugins/review`
-   packages; `just plugin-check`.
-2. Controller: generic `memory` switches replacing `matrix` (stored settings
-   with the old key keep loading), resolution of installed extensions,
-   session-extension payload on worker launch; Web panel labels from the
-   installed Plugin.
-3. Machine and worker: accept the new kinds, write the descriptor, set
-   `COWBOY_SESSION_EXTENSIONS`. Requires a Machine maintenance window.
-4. Provider Plugins: `memory-client` drivers keyed by protocol, Codex and
-   Claude bridges and the Claude MCP allow-list from the descriptor, call
-   guidance from the descriptor; the switches take effect.
-5. Publication and rollout: sign and publish `matrix` and `review`, install on
-   OVH/Hawk, move the OVH binding to the new path, remove the legacy fallback.
-
-## Deletion triggers
-
-- The `~/.config/matrix` fallback: after OVH and Hawk have bindings at the new
-  path and one release has run without reading it.
-- Built-in purposes and guidance: after every active Provider generation reads
-  the descriptor and the `review` Plugin is installed wherever calls run.
-
-### Zion transition
-
-Zion is the preferred memory backend; existing Matrix descriptors and bindings remain supported.
-When both are installed, select one Zion descriptor and deliver observations once.
-Prefer the private `cowboy/memory/zion/<provider>.json` binding, then the legacy
-Matrix binding. Existing schema-1 settings and recorded Matrix transcripts remain valid.
+See the [Zion-only upgrade instructions](matrix-memory.md#upgrading-to-zion-only-memory)
+for the binding move, Plugin retirement and generation changes.

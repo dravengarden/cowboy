@@ -8,7 +8,7 @@ Zion owns long-term memory: extraction, consolidation, retrieval, revision,
 forgetting and checkpointing. It is a separate product, not a Matrix table or
 Controller endpoint. Matrix owns only bounded delivery:
 
-- `@cowboy/memory-client` for the signed Codex and Claude adapters;
+- `@cowboy/memory-client` for the signed Codex, Claude and Antigravity adapters;
 - the worker's `src/acp_memory.rs` for Providers without an adapter;
 - the Machine and Controller relays.
 
@@ -74,8 +74,8 @@ used.
 
 - The home relay replaces any client-claimed binding with the identity the
   Controller derives from its own session record.
-- `X-Zion-Binding` and `X-Matrix-Binding` carry the same value. A request is
-  never retried just to switch header names.
+- Only `X-Zion-Binding` carries the authoritative binding. Neither the
+  binding header nor backend credentials travel over the Controller relay.
 - The client refuses a project, Machine or session ID outside the allowed
   character set. The home relay passes an unmapped or ambiguous workspace
   through by its own ID. Either way the Zion server fixes user, Provider and
@@ -85,15 +85,15 @@ used.
 - Verified-by: `test:components/memory-client/index.test.mjs::logical project identity spans Machines and ignores task directory names`
 - Verified-by: `test:components/machine/src/memory_relay.rs::a_workspace_is_one_project_on_every_machine`
 - Verified-by: `test:components/machine/src/memory_relay.rs::a_client_cannot_claim_another_binding`
-- Verified-by: `test:components/machine/src/memory_relay.rs::memory_backend_requests_set_both_binding_headers_from_the_authoritative_identity`
+- Verified-by: `test:components/machine/src/memory_relay.rs::memory_backend_requests_set_only_zion_binding_from_the_authoritative_identity`
 - Verified-by: `test:components/server-runtime/src/server/memory_relay.rs::colocated_binding_resolves_memory_identity_and_rejects_pending_or_mismatched`
 
 ### req-6d3m8d: Executor and child sessions are restricted
 
 - Under executor-v1 delegation, recall is skipped unless explicitly opted
   in. Turn segmentation and user observation are preserved.
-- The child read-only gate blocks memory mutations under both control-plane
-  spellings.
+- The child read-only gate blocks Zion memory mutations, and independently
+  admits only read operations under either Matrix control-plane spelling.
 - A Matrix assignment target that is fenced or incomplete is refused before
   the relay.
 
@@ -105,24 +105,36 @@ used.
 
 ### req-6d3m8e: Enrollment and descriptors fail closed
 
-Host enrollment is refused unless every condition holds:
+A standard adapter has Zion memory only when its private session descriptor
+names Plugin ID `zion` and protocol `zion_http_v1`. Its local binding is refused
+unless every condition holds:
 
 - the Provider is `codex` or `claude`;
-- the file is absolute, private (0600), owned by the user and not a
-  symlink;
+- the binding is at `$XDG_CONFIG_HOME/cowboy/memory/zion/<client>.json`,
+  private (0600), owned by the user and not a symlink;
 - the schema is 1 and the token is well-formed;
 - the endpoint is HTTPS or loopback HTTP, with no userinfo, query, hash or
   path.
 
-A malformed, missing or non-private session descriptor disables extensions
-and does not fall back to host enrollment. An invalid preferred binding never
-falls back to another one; fallback happens only when it is absent.
-Credentials never leave the session.
+A malformed, missing or non-private session descriptor disables extensions.
+A missing local binding may use the descriptor's session relay; an invalid
+binding never selects another credential. There is no standalone enrollment
+or legacy binding path. Credentials never leave the session. The only memory
+MCP server is `zion` and its exact tools are `memory_search`, `memory_get`,
+`memory_put` and `memory_forget`. Memory IDs and resources are Zion-owned
+opaque identifiers (`mem-xxxxxxxx`, `zion://`).
+
+Tools documents use the canonical `memory` switch key. A startup migration
+rewrites old persisted documents and their matching digest-bound call budgets
+together; the runtime API does not accept the old key.
 
 - Verified-by: `test:components/memory-client/index.test.mjs::host configuration refuses wrong Provider, insecure transport and symlinks`
 - Verified-by: `test:components/memory-client/index.test.mjs::descriptor file must be private`
-- Verified-by: `test:components/machine/src/memory_relay.rs::memory_home_binding_prefers_zion_and_falls_back_only_when_absent`
+- Verified-by: `test:components/machine/src/memory_relay.rs::memory_home_binding_reads_only_zion`
 - Verified-by: `test:src/acp_memory.rs::credentials_never_leave_the_session`
+- Verified-by: `test:components/memory-client/index.test.mjs::session extensions require Zion and apply the session's switches`
+- Verified-by: `test:components/memory-client/index.test.mjs::Zion publishes only its four tools and sends only its binding header`
+- Verified-by: `test:components/store/src/store/memory_settings_migration.rs::sqlite_memory_tools_migrate_without_widening_or_losing_settings`
 
 ### req-6d3m8f: Enrolled sessions disable native long-term memory
 
@@ -162,7 +174,9 @@ The Controller gates relay surfaces by the home Machine protocol version:
 | 62–70 | The direct v1 split path is preserved; direct v2 is blocked |
 | 71 and later | Direct v1 and v2 are unified on `/mcp` |
 
-Retired paths are refused even when discovery is cached.
+These are internal Matrix relay wire assignments; the current home Machine
+always calls Zion at `/mcp`. Retired paths are refused even when discovery is
+cached. Historical experiment labels are not additional Zion backends.
 
 - Verified-by: `test:components/server-runtime/src/server/memory_relay.rs::pre_62_home_machine_strips_baseline_surface_and_rejects_non_baseline_surfaces`
 - Verified-by: `test:components/server-runtime/src/server/memory_relay.rs::protocol_62_to_70_home_preserves_direct_v1_split_path_and_blocks_direct_v2`

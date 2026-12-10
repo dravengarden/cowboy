@@ -80,7 +80,6 @@ const PLUGIN_ORDER = [
   "zed",
   "review",
   "zion",
-  "matrix",
   "github",
   "machine-browser",
   "better-auth",

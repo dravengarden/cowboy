@@ -127,12 +127,12 @@ Each child channel binding (`runtime.bindChannel(channel, { sessionId, readOnly,
 - **`allowMcp: true` (`def.enableMcpTools`) — STRICT ALLOWLIST (not a denylist!)**:
   - For ANY child channel (`isChild === true`), `facade.mjs` exposes and admits ONLY:
     - Read-only Matrix inspection tools: `matrix_status`, `matrix_read`, `matrix_receipt`
-    - Read-only Matrix memory tools: `memory_search`, `memory_get`, `memory_read`
+    - Read-only Zion memory tools: `memory_search`, `memory_get`
     - Non-Cowboy folder/user MCP tools (servers other than `"cowboy"` and `"matrix"`)
-  - `matrix_execute` and `memory_put` / `memory_forget` / `memory_execute` are **omitted and refused outright** for Tier A children — eliminating any bypass for `subagents.*`, `commands.*`, `calls.start`, `review.start`, `sessions.create/duplicate/delete`, `queue.submit`, or `documents.mutate`!
+  - `matrix_execute` and `memory_put` / `memory_forget` are **omitted and refused outright** for Tier A children — eliminating any bypass for `subagents.*`, `commands.*`, `calls.start`, `review.start`, `sessions.create/duplicate/delete`, `queue.submit`, or `documents.mutate`!
 - **Worker-side second barrier (`extension_broker.rs`)**:
   - `Extensions.call` passes `channelKind: "subagent"` in `cowboy/extensionCall` params whenever invoked from a child channel (`isChild === true`).
-  - `extension_broker.rs` independently rejects any `matrix_execute` / `memory_put` / `memory_forget` / `memory_execute` tool call when `channelKind == "subagent"` before forwarding to Controller or Matrix!
+  - `extension_broker.rs` independently rejects any `matrix_execute` / `memory_put` / `memory_forget` tool call when `channelKind == "subagent"` before forwarding to Controller or Matrix!
 
 ### 4.2 Mode Semantics (Tier A & Tier B)
 

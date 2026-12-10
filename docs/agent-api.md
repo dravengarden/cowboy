@@ -14,7 +14,7 @@ The `cowboy review` CLI remains a single-command shortcut to the same review
 contract. Neither surface creates a second review engine or memory store.
 
 The goal is the smallest resident surface that still lets one tool call do a
-multi-step job, as Matrix CodeAct does for memory:
+multi-step job:
 
 - resident cost (tool descriptions and instructions) under 1.5 KiB, enforced by
   a unit test; the full declaration is a resource read only when needed;

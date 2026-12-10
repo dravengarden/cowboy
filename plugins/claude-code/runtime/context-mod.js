@@ -1780,11 +1780,9 @@ export function register(on) {
     )
       return next(event);
     if (
-      context?.memory &&
+      context?.memory === "zion" &&
       ["memory_search", "memory_get", "memory_put", "memory_forget"].some(
-        (name) =>
-          event.tool ===
-          "mcp__" + (context.memory === true ? "matrix" : context.memory) + "__" + name,
+        (name) => event.tool === "mcp__zion__" + name,
       )
     )
       return next(event);

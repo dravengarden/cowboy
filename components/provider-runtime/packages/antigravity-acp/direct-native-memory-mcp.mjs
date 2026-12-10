@@ -4,11 +4,10 @@
 import { realpathSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { sessionExtensions, supportsMemoryProtocol } from "@cowboy/memory-client";
+import { MEMORY_TOOLS, sessionExtensions, supportsMemoryProtocol } from "@cowboy/memory-client";
 
 const MAX_BODY = 1024 * 1024;
 const METHODS = new Set(["initialize", "notifications/initialized", "tools/list", "tools/call"]);
-const PATHS = new Set(["/mcp", "/mcp/direct"]);
 
 export function memoryRelay(memory) {
   if (!supportsMemoryProtocol(memory?.protocol)) return undefined;
@@ -29,14 +28,9 @@ export function memoryRelay(memory) {
       typeof token !== "string" ||
       !token ||
       /[\s\x00-\x1f\x7f]/u.test(token) ||
-      typeof server !== "string" ||
-      !/^[a-z0-9]+(?:-[a-z0-9]+)*(?![\s\S])/u.test(server) ||
-      server.length > 64 ||
-      server === "cowboy" ||
-      !PATHS.has(mcpPath) ||
-      !tools.every(
-        (tool) => typeof tool === "string" && /^[a-z][a-z0-9_]{0,63}(?![\s\S])/u.test(tool),
-      )
+      server !== "zion" ||
+      mcpPath !== "/mcp" ||
+      !tools.every((tool) => MEMORY_TOOLS.includes(tool))
     )
       return undefined;
     return { server, endpoint: url.origin, token, mcpPath, tools };

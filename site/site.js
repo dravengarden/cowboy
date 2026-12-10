@@ -203,7 +203,6 @@ const zhMessages = {
   "plugins.summary.zed": "为每个已连接 worktree 提供进程隔离的符号、悬停、定义与引用。",
   "plugins.summary.machine-browser":
     "运行在 Machine 上、由所有者操作的 Chromium，用于账户登录，每个账户相互隔离。",
-  "plugins.summary.matrix": "在 Codex 与 Claude 会话之间共享、有证据支撑的长期记忆。",
   "plugins.summary.zion": "在所有 Agent 会话之间共享、有证据支撑的长期记忆。",
   "plugins.summary.review":
     "通过 Matrix 托管调用，由另一类 Agent 进行只读的代码审查、设计审查和分析。",

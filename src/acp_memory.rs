@@ -82,9 +82,7 @@ impl Segment {
         if text.trim().is_empty()
             || [
                 "[Zion memory",
-                "[Matrix memory",
                 "Zion memory is fallible historical evidence",
-                "Matrix memory is fallible historical evidence",
             ]
             .into_iter()
             .any(|header| text.contains(header))
@@ -214,10 +212,7 @@ impl AcpMemory {
         let descriptor: Value = serde_json::from_slice(&std::fs::read(path)?)?;
         ensure!(descriptor["schema"] == 1, "unsupported descriptor schema");
         let memory = &descriptor["memory"];
-        if !matches!(
-            memory["protocol"].as_str(),
-            Some("zion_http_v1" | "matrix_http_v1")
-        ) {
+        if memory["protocol"] != "zion_http_v1" || memory["plugin"]["id"] != "zion" {
             return Ok(None);
         }
         let relay = &memory["relay"];
@@ -242,16 +237,14 @@ impl AcpMemory {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let mcp_path = match memory.get("mcp_path") {
             None | Some(Value::Null) => "/mcp".to_owned(),
-            Some(Value::String(path)) if matches!(path.as_str(), "/mcp" | "/mcp/direct") => {
-                "/mcp".to_owned()
-            }
+            Some(Value::String(path)) if path == "/mcp" => path.clone(),
             Some(other) => anyhow::bail!("unsupported memory mcp_path: {other}"),
         };
         let memory = Arc::new(Self {
             endpoint,
             mcp_path,
             token: text(&relay["token"], "relay token")?,
-            server: text(&memory["plugin"]["id"], "memory plugin")?,
+            server: "zion".to_owned(),
             tools: memory["enable_tools"] == true,
             recall: memory["enable_recall"] == true,
             observe: memory["observe"] == true,
@@ -631,7 +624,7 @@ mod tests {
                             .push(serde_json::from_str(&body).unwrap());
                     }
                     let reply = if path.ends_with("context") {
-                        json!({"text": "[Matrix memory]\nremembered"})
+                        json!({"text": "[Zion memory]\nremembered"})
                     } else {
                         json!({"events": ["observation:e0"]})
                     }
@@ -652,8 +645,8 @@ mod tests {
         std::fs::write(
             &path,
             json!({"schema": 1, "memory": {
-                "plugin": {"id": "matrix"},
-                "protocol": "matrix_http_v1",
+                "plugin": {"id": "zion"},
+                "protocol": "zion_http_v1",
                 "enable_tools": tools,
                 "enable_recall": recall,
                 "observe": true,
@@ -740,13 +733,21 @@ mod tests {
                 memory
             );
         }
-        let foreign = json!({"schema": 1, "memory": {
-            "protocol": "matrix_http_v1",
-            "plugin": {"id": "matrix"},
+        let mut foreign = json!({"schema": 1, "memory": {
+            "protocol": "zion_http_v1",
+            "plugin": {"id": "zion"},
             "relay": {"endpoint": "http://example.com", "token": "t", "state_dir": "/tmp/x"},
         }});
         std::fs::write(&path, foreign.to_string()).unwrap();
         assert!(AcpMemory::from_descriptor(&path, false).is_err());
+        foreign["memory"]["relay"]["endpoint"] = json!("http://127.0.0.1:1234");
+        foreign["memory"]["plugin"]["id"] = json!("matrix");
+        std::fs::write(&path, foreign.to_string()).unwrap();
+        assert!(AcpMemory::from_descriptor(&path, false).unwrap().is_none());
+        foreign["memory"]["plugin"]["id"] = json!("zion");
+        foreign["memory"]["protocol"] = json!("matrix_http_v1");
+        std::fs::write(&path, foreign.to_string()).unwrap();
+        assert!(AcpMemory::from_descriptor(&path, false).unwrap().is_none());
     }
 
     #[tokio::test]
@@ -796,22 +797,16 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let service = service().await;
         let path = descriptor(root.path(), &service.endpoint, true, true);
-        let mut value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        for (server, protocol) in [("matrix", "matrix_http_v1"), ("zion", "zion_http_v1")] {
-            value["memory"]["plugin"]["id"] = json!(server);
-            value["memory"]["protocol"] = json!(protocol);
-            std::fs::write(&path, value.to_string()).unwrap();
-            let memory = AcpMemory::from_descriptor(&path, true).unwrap().unwrap();
-            let servers = memory.mcp_servers(true);
-            assert_eq!(servers.len(), 1);
-            let McpServer::Http(mcp) = &servers[0] else {
-                panic!("expected HTTP memory MCP server");
-            };
-            assert_eq!(mcp.name, server);
-            let prepared = memory.prepare(vec![ContentBlock::from("hello")]).await;
-            assert!(text(&prepared[0]).contains("search_tool"));
-            assert!(text(&prepared[0]).contains(&format!("the {server} MCP server")));
-        }
+        let memory = AcpMemory::from_descriptor(&path, true).unwrap().unwrap();
+        let servers = memory.mcp_servers(true);
+        assert_eq!(servers.len(), 1);
+        let McpServer::Http(mcp) = &servers[0] else {
+            panic!("expected HTTP memory MCP server");
+        };
+        assert_eq!(mcp.name, "zion");
+        let prepared = memory.prepare(vec![ContentBlock::from("hello")]).await;
+        assert!(text(&prepared[0]).contains("search_tool"));
+        assert!(text(&prepared[0]).contains("the zion MCP server"));
     }
 
     #[tokio::test]
@@ -942,9 +937,7 @@ mod tests {
         assert!(!public_text("Bearer abcdefghijklmnop").contains("abcdefghijklmnop"));
         let mut segment = Segment::default();
         for header in [
-            "[Matrix memory]",
             "[Zion memory]",
-            "Matrix memory is fallible historical evidence",
             "Zion memory is fallible historical evidence",
         ] {
             segment.add("assistant", &format!("{header}\nrecalled"));

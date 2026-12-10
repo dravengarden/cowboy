@@ -425,7 +425,7 @@ async fn delegate_copies_effective_agent_tools_capabilities_and_mcp_before_prepa
         hub,
         &parent.id,
         Some(json!({
-            "schema":1, "matrix":{"recall":false}, "calls":{
+            "schema":1, "memory":{"recall":false}, "calls":{
                 "self_images":true,"max_per_turn":9,"targets":[{"agent":"codex"},{"agent":"antigravity"}],
                 "default":"codex","review":{"gpt":["sol"],"claude_effort":"standard"}
             }
@@ -1195,7 +1195,7 @@ mod machine_scope_and_tools {
     fn calls_off(hub: &Hub, id: &str) {
         hub.set_setting(
             format!("{}{id}", crate::core::settings_keys::SESSION_TOOLS_PREFIX),
-            json!({"schema":1,"matrix":{"tools":false},"calls":{"enabled":false}}),
+            json!({"schema":1,"memory":{"tools":false},"calls":{"enabled":false}}),
         );
     }
 
@@ -1322,7 +1322,7 @@ mod machine_scope_and_tools {
                 &hub,
                 &parent,
                 "parent",
-                json!({"schema":1,"calls":{"enabled":false},"matrix":{"tools":true}})
+                json!({"schema":1,"calls":{"enabled":false},"memory":{"tools":true}})
             ),
             DENIED
         );
@@ -1337,7 +1337,7 @@ mod machine_scope_and_tools {
                 &hub,
                 &parent,
                 "parent",
-                json!({"schema":1,"calls":{"enabled":false},"matrix":{"tools":false,"recall":false}})
+                json!({"schema":1,"calls":{"enabled":false},"memory":{"tools":false,"recall":false}})
             ),
             Ok(())
         );
