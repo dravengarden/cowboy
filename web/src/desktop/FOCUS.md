@@ -60,6 +60,7 @@ learning Matrix; a new feature only picks which ones it uses.
    `Ctrl-D/U/F/B` pages, in every list, tree, reader, tablist and form.
 3. **Item verbs.** On the focused item: `L`/`Enter` open, `I` edit or
    rename, `M` move (Move pick), `S` settings, `O` order mode, `Shift-J/K` reorder.
+   In Sessions, `gh` toggles details Peek and `za` toggles a linked parent's fold.
 4. **Leader.** `␣` then one key for everything else (below). Its slots are
    drawn on the controls they run.
 5. **Labels.** When a choice is among many visible targets, the targets get
@@ -200,8 +201,12 @@ rejects any other overlap. The current page's actions are listed first in which-
 here appears dimmed only when it belongs to the focused surface (an empty Composer's Send), so Session-only keys (Conversation, Plan, Queue, the Prompt and
 Conversation folds) are absent from a Draft page. Inside a focused surface
 the same principle drops the leader entirely: in the Sessions list Vim's
-fold keys run the tree, `za` the fold button (`␣SZ` elsewhere), `zM` close
-and `zR` open every folder.
+fold keys run the tree: a row with linked children takes `za` (toggle),
+`zo` (expand) and `zc` (collapse) for its own fold. On other rows `za`
+runs the sidebar fold button (`␣SZ` elsewhere). `zM` closes and `zR`
+opens every folder regardless of the cursor row. `gh` is the local
+Normal-mode details Peek command; it also appears in which-key's “Here”
+as a bare chord (not a leader continuation).
 
 The shortcut audit (`tools/cdp-shortcut-audit.ts`) lists every visible
 control without a slot. A control is either given one, covered by its
@@ -1052,14 +1057,27 @@ it); macOS Chrome binds none of them.
   `j/k` for the next `l`/Enter action. Switching to a Conversation tab
   (History/Explore) must un-highlight the session row so the tab is
   the only selected chrome.
-- `Enter`: default item action. In Sessions, `l` and `Enter` open the selected
-  session and move focus to its Prompt editor; entering the Sessions region
-  always starts on the currently open session.
+- `Enter`: default item action. In Sessions, `Enter` opens the cursor
+  session and moves focus to its Prompt editor; `l` does the same for a
+  leaf session. Entering Sessions starts on the currently open session.
+- A session row with linked children owns `l`/`zo` to expand,
+  `h`/`zc` to collapse, and `za` to toggle its child fold. These never
+  activate the session or change the cursor. `h` on an attached child
+  focuses its parent. The scoped `S` actions menu still uses its own
+  `Z` fold verb. The general `za` fold button is the fallback on other
+  rows; the folder-wide `zM`/`zR` still work on a linked parent.
+- `gh` toggles a sticky, device-local details Peek mode for the sidebar.
+  Default off: focus shows only the slim action dock. On: rich session
+  or useful folder details follow `j/k` immediately. The dock's Info
+  keycap/button toggles the same preference; the first `Esc` in the
+  list closes Peek, and the next retains its usual behavior. Exclusive
+  layers and Order mode unwind first. `p` remains a legacy list Order-mode
+  shortcut, so Peek takes Vim's `gh` instead (without taking `gg` or `gs`).
 - Sessions is a folder tree (`docs/sessions-folders.md`); folder rows are
   items like session rows. On a folder row `l` expands and `Enter` toggles.
   `h` is the tree's left motion: it collapses an expanded folder, moves to the
   parent from a collapsed one, collapses every folder from a top-level one,
-  and moves from a session row to its folder. `s` opens the row's actions
+  and moves from a leaf session row to its folder. `s` opens the row's actions
   (the session Settings modal, or the folder actions modal), `m` opens Move
   to…, `n` creates a folder (inside a folder, beside a session), `a` creates
   a session in the row's directory (nvim-tree's add), `r` (or `i`)
@@ -1478,17 +1496,21 @@ on the focused row's Edit action, while unbound pointer actions stay unlabelled.
 
 Never invent a hint for an action that is not wired. Layer T-Action
 (`ContextDock`) anchors item actions outside the row's bounding rectangle:
-Sidebar `right-start` (`boundaryAxis="vertical"` + `fuseOnHover` +
-`fuseOnFocus`, clearing the sidebar splitter and showing the unified
-action-header + full identity tooltip card on both hover and keyboard/click
-focus with a pointer-transparent read-only info zone), Transcript `top-end`;
+Sidebar `right-start` (`boundaryAxis="vertical"`, clearing the sidebar
+splitter), Transcript `top-end`;
 see the four-edge flip and parallel-only clamp contract in
 [design-system spec §3.8](../../../docs/design-system-spec.md).
 The row retains keyboard focus and the actual verbs. A keyboard cursor
 gets the pure dock immediately, no dwell/fade between j/k siblings.
 Pointer-only entry gets the slim dock at ~80ms and, after the 550ms list
 dwell and pointer rest, the same dock's rich info zone below a hairline.
-Hovering a dock button swaps the single bottom caption, not another
+Only the sidebar's sticky `gh` Peek mode enables `fuseOnFocus` and
+`fuseOnHover`: once on, eligible session/folder details follow focus
+immediately or fuse with the first hover reveal. They disappear at a
+focus/layer handoff; the preference survives until toggled or closed by
+`Esc`. No information gain means no rich zone even in Peek mode.
+The info zone passes pointer events through except the explicit full-path
+copy controls; no extra focus plane or Tab stops. Hovering a dock button swaps the single bottom caption, not another
 tooltip. No title truncation, message/code occlusion, or reflow is allowed. Prefer a convenient bare key only inside a
 clearly owned, non-editor context; then a standard semantic or Vim chord; then
 the stable workspace prefix. Global bare product letters are forbidden. Keep
@@ -1695,9 +1717,16 @@ compact metadata. The exterior ContextDock owns hover/cursor actions.
 Keep attention-first individual facts (up to five, then `+n`; fewer
 when a child fold needs room). Working-first aggregate counts keep live
 activity ahead of dormant history. The Account / Machine route / Model
-metadata contributes to the row's fused read-only entity info with full
-binding, Provider, route, workspace path and raw model ID (standalone
-fallback when actions are unavailable). A quiet unbound folder
+metadata contributes to the row's compact Peek entity info with full
+binding, source and execution paths and raw model ID (read-only fallback
+when actions are unavailable). The heading owns status, Account combines
+Provider and account name, and Run combines model, reported effort and
+route. The label/value grid uses tabular numerals; paths stay on one
+monospace line with a middle ellipsis and full accessible names, and click
+copies the full path in the dock. One Links line shows non-zero linked,
+running, worker and fork counts; attention is present only when positive
+with warning tone. The chevron's `za` slot replaces its glyph only while
+the linked parent has the cursor. A quiet unbound folder
 name gets no hint unless its title actually truncates or it has additional
 identity/activity facts. A healthy individual session's Ready/Idle state is
 already in its leading glyph.

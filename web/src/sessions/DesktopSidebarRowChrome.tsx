@@ -3,11 +3,13 @@ import {
   DriveFileMoveOutlined,
   EditNoteOutlined,
   ForkRightOutlined,
+  InfoOutlined,
   MoreVert,
   TuneOutlined,
 } from "@mui/icons-material";
 import { Box, Typography } from "@mui/material";
 import { createContext, type ReactNode, useContext, useMemo } from "react";
+import { useStore } from "@cowboy/state-store";
 import { HintTooltip, type HintTooltipProps } from "../HintTooltip";
 import { isManagedChild } from "../managedCalls";
 import type { SessionMeta } from "../protocol";
@@ -17,6 +19,8 @@ import { ContextDock, type ContextDockAction } from "../ui/primitives/ContextDoc
 import { UI_ICON, UI_TYPE, UI_WEIGHT, uiSize } from "../ui/tokens/designTokens";
 import { tokenVar } from "../ui/themes/variables";
 import type { SessionRowCommand } from "./useSessionListCommands";
+import { SIDEBAR_PEEK_KEY, sidebarPeekMode } from "./sidebarPeek";
+import { toggleSidebarPeek } from "./useSidebarPeekCommands";
 
 /** Status and grip occupy exactly the same slot, even when Order mode
  * replaces the status glyph. The provider logo never moves. */
@@ -312,6 +316,21 @@ export function desktopSessionDockActions(
  * status glyphs and facts remain memoized. */
 export const SidebarActionsSuppressed = createContext(false);
 
+export function useSidebarPeekAction(): ContextDockAction {
+  const peek = useStore(sidebarPeekMode);
+  return useMemo(
+    () => ({
+      key: SIDEBAR_PEEK_KEY,
+      label: "Toggle session details peek",
+      caption: peek ? "Close peek" : "Peek details",
+      icon: <InfoOutlined />,
+      active: peek,
+      onInvoke: toggleSidebarPeek,
+    }),
+    [peek],
+  );
+}
+
 export function DesktopSessionRowActions({
   session,
   handedOff = false,
@@ -325,9 +344,10 @@ export function DesktopSessionRowActions({
 }) {
   const suppressed = useContext(SidebarActionsSuppressed);
   const canFork = !session.system && !isManagedChild(session) && !handedOff;
+  const peekAction = useSidebarPeekAction();
   const actions = useMemo(
-    () => desktopSessionDockActions(runCommand, { canFork }),
-    [runCommand, canFork],
+    () => [...desktopSessionDockActions(runCommand, { canFork }), peekAction],
+    [runCommand, canFork, peekAction],
   );
   return (
     <ContextDock
@@ -336,8 +356,8 @@ export function DesktopSessionRowActions({
       placement="right-start"
       boundarySelector="ul.MuiList-root, [data-desktop-region='sessions.list']"
       boundaryAxis="vertical"
-      fuseOnHover
-      fuseOnFocus
+      fuseOnHover={peekAction.active}
+      fuseOnFocus={peekAction.active}
       actions={actions}
       tooltipContent={tooltipContent}
     />

@@ -399,6 +399,7 @@ export function DesktopNavigator(props: DesktopNavigatorProps): React.JSX.Elemen
               setPinned: state.setPinned,
               listRef,
               runRowCommand,
+              runFoldersAction,
             })
           }
           data-move-picking={state.movePicking ? "true" : undefined}

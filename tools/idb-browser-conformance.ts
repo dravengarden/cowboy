@@ -16,6 +16,7 @@ if (themeMode !== "light" && themeMode !== "dark") {
 }
 if (
   suite !== "desktop-palette" &&
+  suite !== "sidebar-peek" &&
   suite !== "delegation" &&
   suite !== "idb" &&
   suite !== "idb-outbox" &&
@@ -134,7 +135,9 @@ const legacyEntry =
                                                                         ? "runReviewRecoveryBrowserConformance"
                                                                         : "runProviderManagementBrowserConformance";
 const entry =
-  suite === "desktop-palette"
+  suite === "sidebar-peek"
+    ? "runDesktopSidebarPeekBrowserConformance"
+    : suite === "desktop-palette"
     ? "runDesktopPaletteBrowserConformance"
     : suite === "delegation"
       ? "runDelegationBrowserConformance"
@@ -151,7 +154,7 @@ let deadline: ReturnType<typeof setTimeout> | undefined;
 try {
   const bundle = `${temporary}/fixture.js`;
   const built = await new Command("node", {
-    args: ["tools/idb-browser-bundle.mjs", temporary, suite],
+    args: ["tools/idb-browser-bundle.mjs", temporary, suite === "sidebar-peek" ? "session-fold" : suite],
     stdout: "null",
     stderr: "inherit",
   }).output();
@@ -317,7 +320,7 @@ await fetch("/report/${token}", { method: "POST", body: JSON.stringify(result) }
               ? 146
               : suite === "sign-in"
                 ? 5
-                : suite === "session-move" || suite === "editor-plugin-sandbox"
+                : suite === "session-move" || suite === "editor-plugin-sandbox" || suite === "sidebar-peek"
                   ? 4
                   : suite === "outgoing-delivery"
                     ? 9

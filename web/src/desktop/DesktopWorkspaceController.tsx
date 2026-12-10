@@ -333,8 +333,13 @@ function useDesktopWorkspaceFocusSync(state: ReturnType<typeof useDesktopWorkspa
         return;
       // Layer T-Action is a Portal, not a pane. Its pointer targets preserve
       // the persistent item's focus until their actual row action runs.
-      // Blurring here would remove the keyboard dock before its click.
-      if (event.target instanceof Element && event.target.closest("[data-ui-context-dock]"))
+      // Likewise which-key's clickable Normal commands target the cursor,
+      // not their portaled button. Blurring here would invalidate that
+      // command's row scope before its click.
+      if (
+        event.target instanceof Element &&
+        event.target.closest("[data-ui-context-dock], [data-desktop-leader-menu] [data-leader-normal-command]")
+      )
         return;
       if (event.type === "pointerdown" && event.target instanceof Element) {
         const splitter =

@@ -27,6 +27,8 @@ import { folderIdFromRowKey, type SessionTree } from "../sessionTree";
 import { notify, organizeSessionsByProject } from "../store";
 import { TRASH_ROOT_KEY, type TrashRow } from "../trashModel";
 import { useSessionDeleteFocusRestore } from "./useSessionDeleteFocusRestore";
+import { useSidebarPeekCommands } from "./useSidebarPeekCommands";
+import { handleLocalSessionFoldKey } from "./sessionChildFoldKeys";
 import type { FolderNamePrompt } from "./SessionListOverlays";
 
 export type SessionRowCommand =
@@ -130,7 +132,15 @@ function executeSessionOpenOrLeft(
     return;
   }
   if (parentSessionId) {
-    ctx.focusRow(parentSessionId);
+    // A rapid hh from an attached child must reach the parent before the
+    // second h collapses it. The visible tree already owns this row.
+    const parent = ctx.listRef.current?.querySelector<HTMLElement>(
+      `[data-desktop-item="${CSS.escape(parentSessionId)}"]`,
+    );
+    if (parent) {
+      parent.focus({ preventScroll: true });
+      parent.scrollIntoView({ block: "nearest" });
+    } else ctx.focusRow(parentSessionId);
   } else if (hasFoldedChildren && ctx.expandedParentIds.has(session.id)) {
     ctx.toggleChildExpanded(session.id);
   } else {
@@ -360,6 +370,7 @@ export function handleDesktopSessionListKeyDown({
   setPinned,
   listRef,
   runRowCommand,
+  runFoldersAction,
 }: {
   event: React.KeyboardEvent<HTMLUListElement>;
   desktop: boolean;
@@ -372,13 +383,14 @@ export function handleDesktopSessionListKeyDown({
     el: HTMLElement,
     detail?: { toggle?: boolean },
   ) => void;
+  runFoldersAction: (action: string, rowKey: string | null) => void;
 }): void {
   if (!desktop) return;
   if (desktopImeOwnsKey(event.nativeEvent)) {
     event.stopPropagation();
     return;
   }
-  if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.repeat) {
+  if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.repeat) {
     return;
   }
   const key = workspaceCommandKey(event.nativeEvent);
@@ -392,6 +404,12 @@ export function handleDesktopSessionListKeyDown({
   const current = Math.max(0, focused ? rows.indexOf(focused) : -1);
   const row = rows[current];
   if (!row) return;
+  if (!pinned && listRef.current && handleLocalSessionFoldKey(listRef.current, row, key, runFoldersAction)) {
+    event.preventDefault();
+    event.stopPropagation();
+    return;
+  }
+  if (event.shiftKey) return;
   if (key === "j" || key === "k") {
     event.preventDefault();
     event.stopPropagation();
@@ -430,14 +448,7 @@ export function handleDesktopSessionListKeyDown({
     return;
   }
   const rowKey = row.dataset.desktopItem;
-  const command =
-    key === "Enter"
-      ? "open"
-      : key === "z" &&
-          !pinned &&
-          (row.dataset.sessionHasChildren === "true" || row.dataset.sessionParentId)
-        ? "toggleChildren"
-        : SESSION_ROW_KEY_COMMANDS[key];
+  const command = key === "Enter" ? "open" : SESSION_ROW_KEY_COMMANDS[key];
   if (!rowKey || !command) return;
   if (key === "Enter" && event.target !== row) return;
   event.preventDefault();
@@ -682,6 +693,7 @@ export function useSessionListDesktopEffects({
   selectSessionLabelRef: React.MutableRefObject<(label: string) => boolean>;
   onMovePickKeyRef: React.MutableRefObject<(detail: { key: string; pending: boolean }) => void>;
 }): void {
+  useSidebarPeekCommands(desktop);
   useSessionListScrollEffects({
     desktop,
     mobileDrawer,

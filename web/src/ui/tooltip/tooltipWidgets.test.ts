@@ -490,7 +490,7 @@ test("folder and child-fold metrics report live counts and structural totals wit
     "Forks",
     "66",
     "Expand 74 linked sessions",
-    'aria-label="Z"',
+    'aria-label="za"',
   ])
     assert.ok(fold.includes(label), label);
 });

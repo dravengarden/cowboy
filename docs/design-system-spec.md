@@ -454,13 +454,12 @@ its text or add layout height for a hover/cursor affordance.
   5 CSS-px invisible safe bridge connects the host and dock.
 - **Four edges:** `bottom-end`, `top-end`, `right-start`, `left-start`,
   `bottom-start`, `top-start`. Sidebar session/folder rows use
-  `right-start` (`boundaryAxis="vertical"` + `fuseOnHover` + `fuseOnFocus`),
+  `right-start` (`boundaryAxis="vertical"`),
   clipped vertically to their scrollport while opening into the right margin so
-  vertical pointer/keyboard scanning never covers adjacent rows. Both hover
-  (`~80ms` + pointer rest) and keyboard/click focus (`0ms`, zero entrance
-  flicker) present the unified inspector card (action strip header + hairline +
-  full identity tooltip); only the compact 24px action strip, caption, and side
-  bridge accept pointer events while the fused read-only info zone stays
+  vertical pointer/keyboard scanning never covers adjacent rows. Default focus
+  is the slim action strip; rich information is opt-in on keyboard focus.
+  The compact 24px action strip, caption, side bridge, and explicit full-path
+  copy controls accept pointer events. The rest of the info zone stays
   pointer-transparent (`pointer-events: none`). Transcript messages and tool
   rows use `top-end`, inside the reader viewport clear of
   permanent controls.
@@ -505,8 +504,19 @@ its text or add layout height for a hover/cursor affordance.
 The Sidebar's Line 2 starts flush at the row's own left inset (no
 status-column padding). Account, route and compact model remain legible;
 `gemini-pro-orchestrator[-variant]` becomes `orch[-variant]` in that
-badge only. The fused entity card retains the full raw ID, account
-binding, Provider, route, project/workspace and fact labels.
+badge only. The session details card has a single status heading, a
+Provider + account value and one dense Run value (raw model ID, actual
+effort if reported, route), retaining unavailable binding diagnostics.
+Source and execution paths are single-line monospace values with a
+middle ellipsis and a full accessible name; click-to-copy is the one
+interactive exception inside the info zone. Use the shared two-column
+grid, tabular numerals and semantic tokens, intrinsic width capped by
+the dock's maximum. One Links value combines non-zero total/running/
+worker/fork counts, with non-zero attention in warning tone. The linked
+parent's chevron displays its `za` slot in place when it has the cursor:
+`l`/`zo` open, `h`/`zc` close, `za` toggles that row's fold.
+`za` on rows without linked children still runs the general fold button;
+`zM`/`zR` retain the all-folder actions. `Enter` opens the session.
 
 ### 3.9 Hover interaction principles — four tiers (U22)
 
