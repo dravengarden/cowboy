@@ -22,6 +22,7 @@ export interface ApprovalCardControls {
   canCompact: boolean;
   formFields: boolean;
   focusForm: () => void;
+  courseIndex?: number | undefined;
   onSendCourse?: ((text: string) => void) | undefined;
 }
 
@@ -51,19 +52,16 @@ export function useApprovalCardController(options: ApprovalCardControls) {
   const rowCanExpand = risk === "read" && canCompact && !full;
   const toggle = () => setDisclosure((previous) => ({ ...previous, expanded: !previous.expanded }));
   const closeCourse = () => setDisclosure((previous) => ({ ...previous, courseOpen: false }));
-  const choiceRows = onSendCourse
-    ? [
-        ...choices,
-        {
-          id: "change-course",
-          label: "Change course",
-          kind: "change_course",
-          reject: true,
-          primary: false,
-          run: () => setDisclosure({ expanded: true, courseOpen: true }),
-        },
-      ]
-    : choices;
+  const choiceRows = [...choices];
+  if (onSendCourse)
+    choiceRows.splice(options.courseIndex ?? choiceRows.length, 0, {
+      id: "change-course",
+      label: "Change course",
+      kind: "change_course",
+      reject: true,
+      primary: false,
+      run: () => setDisclosure({ expanded: true, courseOpen: true }),
+    });
   const paths = approvalChoicePaths(choiceRows);
   const enabled = !busy && !disclosure.courseOpen && !hidden;
   const bindings: ApprovalBinding[] = choiceRows.flatMap((choice, index) => {

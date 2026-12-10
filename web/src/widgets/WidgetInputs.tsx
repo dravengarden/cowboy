@@ -341,7 +341,11 @@ function ChoiceInput({ node }: { node: Of<"choice"> }): React.JSX.Element {
                   !(event.target instanceof Node && event.currentTarget.contains(event.target))
                 )
                   return;
-                if (isWidgetSubmitKey(event.nativeEvent) && submit()) {
+                if (
+                  isWidgetSubmitKey(event.nativeEvent) &&
+                  ((!event.repeat && submit()) ||
+                    (event.target instanceof HTMLElement && event.target.matches("button")))
+                ) {
                   event.preventDefault();
                   event.stopPropagation();
                 }

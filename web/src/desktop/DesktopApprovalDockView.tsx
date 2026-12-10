@@ -78,6 +78,7 @@ export interface DesktopApprovalDockViewProps {
   /** Undefined for non-forms; false for a form that has no editable fields. */
   formFields?: boolean | undefined;
   onLeave?: (() => void) | undefined;
+  courseIndex?: number | undefined;
   onSendCourse?: ((text: string) => void) | undefined;
 }
 
@@ -163,6 +164,7 @@ export function DesktopApprovalDockView(
     localLetters: props.localLetters === true,
     canCompact,
     onSendCourse: props.onSendCourse,
+    courseIndex: props.courseIndex,
     formFields,
     focusForm,
   });

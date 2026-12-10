@@ -122,6 +122,7 @@ export function WidgetHeader({
 
 export interface WidgetEvidenceProps extends Omit<BoxProps, "component"> {
   mono?: boolean | undefined;
+  prefix?: string | undefined;
   /** A narrower height bound for previews. */
   maxHeight?: string | undefined;
   sx?: SxProps<Theme> | undefined;
@@ -129,6 +130,7 @@ export interface WidgetEvidenceProps extends Omit<BoxProps, "component"> {
 
 export function WidgetEvidence({
   mono = false,
+  prefix,
   maxHeight = `min(30vh, ${uiSize(260)})`,
   children,
   sx,
@@ -137,7 +139,7 @@ export function WidgetEvidence({
   const tokens = useUiTokens();
   return (
     <Box
-      component={mono ? "pre" : "div"}
+      component={mono && !prefix ? "pre" : "div"}
       {...props}
       data-ui-widget-evidence=""
       sx={[
@@ -158,11 +160,25 @@ export function WidgetEvidence({
           overflowWrap: mono ? "normal" : "anywhere",
           color: tokens.text.primary,
           userSelect: "text",
+          ...(prefix
+            ? { display: "flex", alignItems: "flex-start", gap: uiSize(UI_SPACE.sm) }
+            : {}),
         },
         ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
       ]}
     >
-      {children}
+      {prefix ? (
+        <>
+          <Box component="span" aria-hidden sx={{ flexShrink: 0, color: tokens.text.muted }}>
+            {prefix}
+          </Box>
+          <Box component="pre" sx={{ m: 0, minWidth: 0, font: "inherit", whiteSpace: "pre" }}>
+            {children}
+          </Box>
+        </>
+      ) : (
+        children
+      )}
       <ScrollEdges />
     </Box>
   );

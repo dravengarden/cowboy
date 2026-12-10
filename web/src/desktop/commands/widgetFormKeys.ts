@@ -15,7 +15,7 @@ import {
 export const WIDGET_FORM_CLAIMS = "Mod+Enter";
 const OPTION_INPUT = "input[data-widget-option-input]";
 const FIELD_CURSOR = "[data-desktop-field-cursor]";
-const goPending = new WeakMap<HTMLElement, number>();
+const goPending = new WeakMap<HTMLElement, { at: number; target: HTMLElement }>();
 
 type Submit = () => boolean;
 export interface WidgetFormKeyOptions {
@@ -37,7 +37,6 @@ function consume(event: KeyboardEvent): true {
 function modEnter(event: KeyboardEvent, key: string): boolean {
   return (
     key === "Enter" &&
-    !event.repeat &&
     !event.altKey &&
     !event.shiftKey &&
     (isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey)
@@ -76,7 +75,12 @@ export function handleOptionListKey(
     return false;
   const key = shortcutKey(event);
   if (key === null) return false;
-  if (modEnter(event, key)) return onSubmit?.() === true ? consume(event) : false;
+  const picked = () => {
+    const form = list.closest<HTMLElement>("[data-desktop-keys='own']");
+    if (form) goPending.delete(form);
+    return consume(event);
+  };
+  if (modEnter(event, key)) return !event.repeat && onSubmit?.() === true ? picked() : false;
   if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.repeat)
     return false;
   const options = [...list.querySelectorAll<HTMLInputElement>(OPTION_INPUT)];
@@ -86,7 +90,7 @@ export function handleOptionListKey(
   if (index < 0) return false;
   focusModalStop(option);
   onPick(index);
-  return consume(event);
+  return picked();
 }
 
 function cursorFor(stops: readonly HTMLElement[], target: HTMLElement): HTMLElement | undefined {
@@ -99,13 +103,14 @@ function cursorFor(stops: readonly HTMLElement[], target: HTMLElement): HTMLElem
 }
 
 function rect(stop: HTMLElement) {
-  // Native option inputs occupy only their mark. Use the row box so a
-  // wrapped description stays one row of the form, not several key stops.
-  return (
-    isModalTextField(stop)
-      ? fieldCursorHost(stop)
-      : (stop.closest<HTMLElement>("[data-widget-option]") ?? stop)
-  ).getBoundingClientRect();
+  if (isModalTextField(stop)) return fieldCursorHost(stop).getBoundingClientRect();
+  // Use the option row's vertical band, but keep the mark's x-position so
+  // moving down from a radio follows the actual cursor toward the footer.
+  const cursor = stop.getBoundingClientRect();
+  const row = stop.closest<HTMLElement>("[data-widget-option]")?.getBoundingClientRect();
+  return row
+    ? { top: row.top, bottom: row.bottom, left: cursor.left, right: cursor.right }
+    : cursor;
 }
 
 function moveRow(
@@ -158,7 +163,7 @@ export function handleWidgetFormKey(
   const pending = goPending.get(root);
   goPending.delete(root);
   if (modEnter(event, key)) {
-    if (onSubmit?.() === true) return consume(event);
+    if (!event.repeat && onSubmit?.() === true) return consume(event);
     // A modified Enter must never turn into a native click on an Allow
     // or Decline chip (including the browser's button activation default).
     return target.matches("button, a[href], [role='button'], summary") ? consume(event) : false;
@@ -192,9 +197,12 @@ export function handleWidgetFormKey(
   }
   if (key === "g" || key === "G") {
     if (event.repeat) return false;
-    if (key === "G" || (pending !== undefined && Date.now() - pending <= 1000)) {
+    if (
+      key === "G" ||
+      (pending !== undefined && pending.target === target && Date.now() - pending.at <= 1000)
+    ) {
       focusModalStop(key === "G" ? stops.at(-1)! : stops[0]!);
-    } else goPending.set(root, Date.now());
+    } else goPending.set(root, { at: Date.now(), target });
     return consume(event);
   }
   const next = moveRow(stops, current, key);

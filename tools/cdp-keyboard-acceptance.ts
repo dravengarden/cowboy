@@ -33,7 +33,7 @@ if (
   throw new Error("unknown flow");
 }
 
-const page = await openFixturePage(
+let page = await openFixturePage(
   endpoint,
   // The surfaces flow mounts the whole App, whose store and Provider Catalog
   // must not share a page with the other flows' fixtures.
@@ -50,7 +50,7 @@ ${
     : ""
 }
 ${
-  flow === "surfaces"
+  flow === "surfaces" || flow === "approval"
     ? "/* mounted by the runner */"
     : `const fixture = await import("/fixture.js");
 await fixture.${
@@ -267,6 +267,7 @@ const draftFlow = async (): Promise<void> => {
 };
 
 const approvalFlow = async (): Promise<void> => {
+  await page.evaluate('import("/fixture.js").then(f => f.mountApprovalKeyboardAcceptance())');
   const choice = (n: number) => `document.querySelector('[data-desktop-approval-choice="${n}"]')`;
   const chosen = (n: number) =>
     page.evaluate<boolean>(
@@ -413,76 +414,65 @@ const approvalFlow = async (): Promise<void> => {
   results.push("Nothing waiting: the dock and its leader keys are gone");
 };
 
+async function approvalFormFlow(): Promise<void> {
+  await page.close();
+  page = await openFixturePage(endpoint, "attention", () => "<!doctype html><body></body>");
+  await page.evaluate('import("/fixture.js").then(f => f.mountAttentionFormAcceptance())');
+  await until(
+    "document.querySelector('[data-desktop-approval-choice]')",
+    "form fixture's permission mounts",
+  );
+  await page.evaluate("document.querySelector('[data-desktop-approval-choice]').focus()");
+  await key("Enter", MOD);
+  check(
+    await page.evaluate(
+      '!globalThis.__widgetAcceptance.answers.some(a => a.type === "permission")',
+    ),
+    "Mod+Enter never approves a permission chip",
+  );
+  await page.evaluate("globalThis.__widgetAcceptance.form()");
+  await until("document.querySelector('[data-elicitation=form]')", "question form mounts");
+  await click("[data-fixture-reader]");
+  for (const value of [" ", "a", "f"]) await key(value);
+  const target = "document.activeElement?.hasAttribute('data-desktop-focus-default')";
+  check(await page.evaluate(target), "AF enters the unanswered form");
+  await key("j");
+  await key("2");
+  check(
+    await page.evaluate("document.querySelectorAll('[role=radiogroup] input')[1].checked"),
+    "motion and digit select the second option",
+  );
+  await shot("approval-form");
+  await key("Escape");
+  check(
+    await page.evaluate("document.activeElement?.hasAttribute('data-fixture-reader')"),
+    "Escape returns to the reader",
+  );
+  await key("j", 2);
+  check(await page.evaluate(target), "Ctrl+J enters the next field");
+  await key("2");
+  await key("Enter", MOD);
+  check(
+    await page.evaluate(
+      `globalThis.__widgetAcceptance.answers.some(a => a.option_id === 'accept:{"database":"remote","checks":["tests"]}')`,
+    ),
+    "Mod+Enter submits the actual form",
+  );
+  results.push("Question form: trusted AF, row motion, digits, Escape, Ctrl+J and explicit submit");
+}
+
 try {
   if (flow === "surfaces") {
     await surfacesFlow({ page, key, until, sleep, check, shot, results, mac }, click);
-    console.log(
-      JSON.stringify(
-        { ok: true, browser: page.browser, flow, screenshots: output, tests: results },
-        null,
-        2,
-      ),
-    );
   } else if (flow === "run-config") {
     await runConfigFlow({ page, key, until, sleep, check, shot, results, mac });
-    console.log(
-      JSON.stringify(
-        {
-          ok: true,
-          browser: page.browser,
-          flow,
-          screenshots: output,
-          tests: results,
-        },
-        null,
-        2,
-      ),
-    );
   } else if (flow === "tabs") {
     await tabsFlow({ page, key, until, sleep, check, shot, results, mac }, click);
-    console.log(
-      JSON.stringify(
-        {
-          ok: true,
-          browser: page.browser,
-          flow,
-          screenshots: output,
-          tests: results,
-        },
-        null,
-        2,
-      ),
-    );
   } else if (flow === "draft") {
     await draftFlow();
-    console.log(
-      JSON.stringify(
-        {
-          ok: true,
-          browser: page.browser,
-          flow,
-          screenshots: output,
-          tests: results,
-        },
-        null,
-        2,
-      ),
-    );
   } else if (flow === "approval") {
     await approvalFlow();
-    console.log(
-      JSON.stringify(
-        {
-          ok: true,
-          browser: page.browser,
-          flow,
-          screenshots: output,
-          tests: results,
-        },
-        null,
-        2,
-      ),
-    );
+    await approvalFormFlow();
   } else {
     await until(
       "globalThis.__workspace && document.querySelector('.cm-content')",
@@ -742,6 +732,15 @@ try {
           screenshots: output,
           tests: results,
         },
+        null,
+        2,
+      ),
+    );
+  }
+  if (flow !== "composer") {
+    console.log(
+      JSON.stringify(
+        { ok: true, browser: page.browser, flow, screenshots: output, tests: results },
         null,
         2,
       ),

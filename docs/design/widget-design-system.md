@@ -574,3 +574,38 @@ attention README) is a follow-up (§12).
   Configuration Context cover every child input kind.
 - Keyboard slots for the document card's Open Review and Bilingual actions
   (today reachable through the transcript's `Tab` stops).
+
+## 13. Implementation notes
+
+- Native option inputs carry a structural marker, not the Provider's option
+  value. The scoped key handler picks by stable visual ordinal; the host still
+  resolves and encodes the original value. The note slot is the next sibling
+  of the option group inside the question block (so a textarea is not exposed
+  as a member of an ARIA radio group).
+- On Desktop, compact text-answer fields opt out of the separate native-input
+  Vim editor and use the dialog's field cursor instead. This keeps form J/K
+  navigation and the two-stage Escape consistent regardless of the composer
+  Vim preference. Change course keeps its existing immediate Back/submit
+  grammar.
+- Modified Enter with no valid form submission suppresses a focused button's
+  native activation default, so it cannot accidentally press Allow or Decline.
+  No permission or call is submitted by that chord. Space on the form's
+  native controls remains native; the workspace's command leader still owns
+  Space outside those controls and the modifier prefix remains available.
+- The explicit Provider-supplied Change course option keeps its original
+  ordinal. A synthesized course action (for a Provider with only a decline
+  option) remains after the Provider's choices, as before.
+- Preview wells keep their 220 CSS px touch bound as well as the 220 design px
+  Desktop bound. Mobile uses physical 44 px targets and 16 px editable text;
+  the remaining shared geometry follows the UI unit.
+- The unchanged `ChromeAction` API has no arbitrary data-attribute slot.
+  The published widget's Open adapter marks the actual ChromeAction button
+  after mount, keeping the existing focusable `data-widget-open` contract
+  without adding a wrapper focus stop or modifying the primitive.
+- The gallery pins the same production default UI root for both before and
+  after, supplies an installed-Provider fixture, and waits for lazy Markdown
+  to settle. The before capture was repeated at the unchanged base to correct
+  the initial unscaled capture, use a compact read-only example and match the
+  Context pane's measure. Trusted question-form acceptance uses an isolated
+  second page with the actual attention hub/dock and a captured wire, leaving
+  the original permission-acceptance scenario and its assertions intact.

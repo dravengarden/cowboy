@@ -225,6 +225,7 @@ test("field Escape goes to Normal before leaving; Mod+Enter is opt-in and IME ow
   assertEquals(left, 1);
   const modifiers = isMac ? { metaKey: true } : { ctrlKey: true };
   assertEquals(act(field, "Enter", modifiers), true);
+  assertEquals(act(submit, "Enter", { ...modifiers, repeat: true }), true);
   assertEquals(sent, 1);
   assertEquals(act(submit, "Enter", { ...modifiers, isComposing: true }), false);
   assertEquals(act(field, "Escape", { isComposing: true }), false);

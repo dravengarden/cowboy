@@ -78,40 +78,51 @@ export function OptionList({
     target.matches("input[data-widget-option-input]") &&
     root.contains(target);
   return (
-    <KeyScope focused={cursorInList && !disabled}>
-      <Box
-        role={multiple ? "group" : "radiogroup"}
-        aria-label={ariaLabel}
-        {...data}
-        data-widget-options=""
-        onFocus={(event) => setCursorInList(ownsOption(event.target, event.currentTarget))}
-        onBlur={(event) => setCursorInList(ownsOption(event.relatedTarget, event.currentTarget))}
-        onKeyDown={density === "compact" ? onKeyDown : undefined}
-        sx={{
-          display: "flex",
-          flexDirection: "column",
-          minWidth: 0,
-          gap: density === "touch" ? `${UI_SPACE.xxs}px` : uiSize(UI_SPACE.xxs),
-          width: "100%",
-          maxWidth: uiSize(760),
-        }}
-      >
-        {options.map((option, index) => (
-          <OptionRow
-            key={option.value}
-            option={option}
-            selected={selected.includes(option.value)}
-            multiple={multiple}
-            disabled={disabled || option.disabled === true}
-            density={density}
-            digit={showKeys && density === "compact" && index < 9 ? String(index + 1) : undefined}
-            focusDefault={option.value === focusDefault}
-            onToggle={() => onToggle(option.value)}
-          />
-        ))}
-        {after}
-      </Box>
-    </KeyScope>
+    <Box
+      sx={{
+        display: "flex",
+        flexDirection: "column",
+        gap: density === "touch" ? `${UI_SPACE.xxs}px` : uiSize(UI_SPACE.xxs),
+        minWidth: 0,
+        width: "100%",
+        maxWidth: uiSize(760),
+      }}
+    >
+      <KeyScope focused={cursorInList && !disabled}>
+        <Box
+          role={multiple ? "group" : "radiogroup"}
+          aria-label={ariaLabel}
+          {...data}
+          data-widget-options=""
+          onFocus={(event) => setCursorInList(ownsOption(event.target, event.currentTarget))}
+          onBlur={(event) => setCursorInList(ownsOption(event.relatedTarget, event.currentTarget))}
+          onKeyDown={density === "compact" ? onKeyDown : undefined}
+          sx={{
+            display: "flex",
+            flexDirection: "column",
+            minWidth: 0,
+            gap: density === "touch" ? `${UI_SPACE.xxs}px` : uiSize(UI_SPACE.xxs),
+            width: "100%",
+            maxWidth: uiSize(760),
+          }}
+        >
+          {options.map((option, index) => (
+            <OptionRow
+              key={option.value}
+              option={option}
+              selected={selected.includes(option.value)}
+              multiple={multiple}
+              disabled={disabled || option.disabled === true}
+              density={density}
+              digit={showKeys && density === "compact" && index < 9 ? String(index + 1) : undefined}
+              focusDefault={option.value === focusDefault}
+              onToggle={() => onToggle(option.value)}
+            />
+          ))}
+        </Box>
+      </KeyScope>
+      {after}
+    </Box>
   );
 }
 

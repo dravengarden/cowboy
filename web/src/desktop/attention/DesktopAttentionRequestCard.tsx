@@ -75,6 +75,7 @@ function PermissionCard(
       summary={item.elicitation || item.title === request.subject ? undefined : item.title}
       choices={controller.choices}
       {...controller.status}
+      courseIndex={controller.courseIndex}
       onSendCourse={controller.onSendCourse}
       formFields={
         item.elicitation?.mode === "form" ? item.elicitation.fields.length > 0 : undefined

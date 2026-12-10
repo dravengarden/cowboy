@@ -12,7 +12,6 @@ import {
   UI_ICON,
   UI_SPACE,
   uiSize,
-  useUiTokens,
 } from "../../ui";
 import type { DesktopApprovalDockChoice } from "../DesktopApprovalDockView";
 import { courseFieldAction } from "./useApprovalCardController";
@@ -83,7 +82,6 @@ export function ApprovalUnfold({
 }
 
 export function ApprovalEvidence({ subject, shell = true }: { subject: string; shell?: boolean }) {
-  const tokens = useUiTokens();
   if (!shell)
     return (
       <Box data-desktop-approval-subject="">
@@ -97,14 +95,9 @@ export function ApprovalEvidence({ subject, shell = true }: { subject: string; s
       </Box>
     );
   return (
-    <Box data-desktop-approval-subject="">
-      <WidgetEvidence mono>
-        <Box component="span" aria-hidden sx={{ color: tokens.text.muted }}>
-          ${" "}
-        </Box>
-        {subject}
-      </WidgetEvidence>
-    </Box>
+    <WidgetEvidence mono prefix="$" data-desktop-approval-subject="">
+      {subject}
+    </WidgetEvidence>
   );
 }
 
@@ -221,6 +214,7 @@ export function ApprovalMetadata({
           sx={{
             display: "inline-flex",
             flexShrink: 0,
+            "&:empty": { display: "none" },
             "& svg": { fontSize: UI_ICON.xs, width: UI_ICON.xs, height: UI_ICON.xs },
           }}
         >

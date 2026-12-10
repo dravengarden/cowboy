@@ -29,8 +29,11 @@ import { PinnedDocCard } from "./pinnedDocs/PinnedDocCard";
 import { PinnedDocHostContext } from "./pinnedDocs/hostContext";
 import WidgetView from "./widgets/WidgetView";
 import WidgetConfirm from "./widgets/WidgetConfirm";
+import { managementEntryFixture } from "./providerManagement.fixture";
+import { loadProviderCatalog, peekProviderCatalog } from "./providerCatalogRegistry";
 import { parseWidgetValue } from "./widgets/widgetDocument";
 import type { Node } from "../../contracts/widget-v1";
+import codexProvider from "../../plugins/codex/provider.json";
 
 export const states = {
   desktop: [
@@ -194,7 +197,21 @@ function permission(state: string): PendingPermission {
       : state === "production"
         ? "deploy prod"
         : "cd /workspace/matrix\nmkdir -p reports\ncp summary.txt reports/check.txt";
-  return { seq: 1, requestId: state, requestKind: "permission", title, options, elicitation: null };
+  return {
+    seq: 1,
+    requestId: state,
+    requestKind: "permission",
+    title,
+    elicitation: null,
+    options:
+      state === "read-only"
+        ? [
+            { optionId: "allow", name: "Yes", kind: "allow_once" },
+            { optionId: "always", name: "Always", kind: "allow_always" },
+            { optionId: "reject", name: "No", kind: "reject_once" },
+          ]
+        : options,
+  };
 }
 
 const call: CallApproval = {
@@ -465,6 +482,12 @@ function DesktopState({ state }: { state: string }) {
           onClose={() => {}}
         />
       );
+    case "context":
+      return (
+        <Box sx={{ width: 620, maxWidth: "100%" }}>
+          <DesktopRequest state={state} />
+        </Box>
+      );
     default:
       return <DesktopRequest state={state} />;
   }
@@ -516,6 +539,18 @@ async function prepareState(surface: Surface, state: string) {
     document.querySelectorAll<HTMLInputElement>('[role="radiogroup"] input')[1]?.focus();
   }
   await settle();
+  if (state === "read-only" && !document.querySelector('[data-desktop-approval-layout="row"]')) {
+    throw new Error("read-only gallery state did not compact");
+  }
+  if (
+    state === "two-questions" &&
+    !document.querySelector('[data-elicitation-preview="open"] pre')
+  ) {
+    throw new Error("two-question gallery state did not open its preview");
+  }
+  if (state === "peek" && !document.querySelector("[data-desktop-attention-peek]")) {
+    throw new Error("Peek gallery state did not open");
+  }
 }
 
 export async function mount(surface: Surface, state: string): Promise<void> {
@@ -525,6 +560,30 @@ export async function mount(surface: Surface, state: string): Promise<void> {
   root?.unmount();
   backing?.dispose();
   backing = attentionBrowserFixtureState();
+  if (!peekProviderCatalog()) {
+    const entry = managementEntryFixture("codex");
+    entry.publisher = entry.manifest.publisher;
+    const mark = entry.manifest.ui.assets.find(
+      (asset) => asset.id === entry.manifest.display.icon_asset,
+    );
+    if (mark?.content.kind === "vector_path") {
+      mark.content.path = codexProvider.display.mark_path;
+      mark.content.view_box = codexProvider.display.mark_view_box;
+      mark.accessible_label = "Codex";
+    }
+    const fixtureFetch = globalThis.fetch;
+    globalThis.fetch = ((input, init) =>
+      String(input) === "/api/plugins"
+        ? Promise.resolve(
+            Response.json({
+              providers: [entry],
+              authentications: [],
+              authentication_executors: [],
+            }),
+          )
+        : fixtureFetch(input, init)) as typeof fetch;
+    await loadProviderCatalog();
+  }
   if (state === "peek") backing.addForeign();
   const element =
     document.getElementById("gallery") ??
@@ -557,4 +616,8 @@ export async function mount(surface: Surface, state: string): Promise<void> {
   );
   await settle();
   await prepareState(surface, state);
+  if (state === "report") {
+    for (let i = 0; i < 40 && document.querySelector("[data-markdown-fallback]"); i++)
+      await settle();
+  }
 }
