@@ -12,6 +12,7 @@ import {
   rm,
   writeFile,
 } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -39,6 +40,13 @@ if (
 await mkdir(join(repository, "dist"), { recursive: true });
 const stage = await mkdtemp(join(repository, "dist", "claude-runtime-"));
 const { cacheRoot, env: environment, npmCi } = await resolveBuildContext(repository, stage);
+// The upstream tests make standalone projects under os.tmpdir(). A temp
+// directory inside Matrix's Git worktree gives those projects unintended
+// worktree membership: the native SDK's default listSessions includes other
+// worktrees' sessions. Use private host scratch, as in the Codex builder, so
+// only the repositories explicitly created by the tests affect discovery.
+const temporary = await mkdtemp(join(tmpdir(), "claude-build-"));
+for (const key of ["TMPDIR", "TMP", "TEMP"]) environment[key] = temporary;
 let complete = false;
 try {
   const sourceRoot = `${stage}/source`;
@@ -308,12 +316,16 @@ try {
   await writeFile(matrixPath, JSON.stringify(matrix, null, 2) + "\n");
   complete = true;
 } finally {
-  if (!complete) {
-    await rm(matrixPath).catch((error) => {
-      if (!((error as { code?: string }).code === "ENOENT")) throw error;
-    });
+  try {
+    if (!complete) {
+      await rm(matrixPath).catch((error) => {
+        if (!((error as { code?: string }).code === "ENOENT")) throw error;
+      });
+    }
+    await rm(stage, { recursive: true });
+  } finally {
+    await rm(temporary, { recursive: true, force: true });
   }
-  await rm(stage, { recursive: true });
 }
 
 async function run(command: string, args: string[], cwd = repository) {

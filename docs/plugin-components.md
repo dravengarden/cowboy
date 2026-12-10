@@ -104,6 +104,12 @@ This is source integration metadata, not publication or activation. Follow
 the [Zion-only upgrade instructions](matrix-memory.md#upgrading-to-zion-only-memory)
 before upgrading a Machine that has an old memory Plugin or binding.
 
+Independent Claude Code Plugin release 3.20.137 retains the 3.217.0 component
+pin. Its source build gives the pinned ACP suite a private temporary directory
+outside the Matrix Git worktree, so the SDK's default session listing cannot
+inherit Matrix's worktree membership from the tests' standalone projects.
+The native pin, adapter deltas and upstream test assertions are unchanged.
+
 Independent Plugin release `codex` 3.6.95 (on component release 3.213.0) allows
 local `codex app-server` loopback OTLP request observation under split execution
 in `plugins/codex/runtime/otel-observation.mjs` while keeping all fail-closed
