@@ -1041,3 +1041,232 @@ mod skills_routing_tests {
         );
     }
 }
+
+/// Shared, read-only context collection for preview and post-admission shadow.
+pub async fn resolve_models(
+    state: &AppState,
+    meta: &crate::core::SessionMeta,
+    ledger: &Ledger,
+    args: Value,
+) -> Result<Value, String> {
+    use selection::resolve::{self, Context, Intent, Provider};
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Batch {
+        intents: Vec<Intent>,
+        root: Option<String>,
+        base: Option<String>,
+    }
+    let batch: Batch = serde_json::from_value(args).map_err(|_| "invalid_argument")?;
+    if batch.intents.is_empty() || batch.intents.len() > 16 {
+        return Err("invalid_argument".into());
+    }
+    let mut root = batch.root.or_else(|| batch.intents[0].root.clone());
+    let workspace = batch.intents[0].workspace.as_ref();
+    let base = batch.base.or_else(|| batch.intents[0].base.clone());
+    for intent in &batch.intents {
+        intent.validate()?;
+        if intent
+            .workspace
+            .as_ref()
+            .is_some_and(|w| Some(w) != workspace)
+            || intent
+                .root
+                .as_ref()
+                .is_some_and(|r| Some(r) != root.as_ref())
+            || intent
+                .base
+                .as_ref()
+                .is_some_and(|b| Some(b) != base.as_ref())
+        {
+            return Err("invalid_argument".into());
+        }
+    }
+    if root
+        .as_deref()
+        .is_some_and(|r| !crate::managed_calls::absolute_root(r))
+        || base
+            .as_deref()
+            .is_some_and(|b| !crate::managed_calls::review::valid_base(b))
+    {
+        return Err("invalid_argument".into());
+    }
+    let placement = ledger.placement();
+    if let Some(workspace) = workspace.filter(|w| *w != &placement.workspace_id) {
+        let store = state.store.as_ref().ok_or("unavailable")?;
+        let machine = store
+            .list_machines()
+            .await
+            .map_err(|_| "unavailable")?
+            .into_iter()
+            .find(|m| m.id == placement.machine_id && !m.revoked)
+            .ok_or("unknown_machine")?;
+        let workspaces: Vec<crate::machine_protocol::MachineWorkspace> =
+            serde_json::from_value(machine.inventory["workspaces"].clone())
+                .map_err(|_| "unknown_workspace")?;
+        let selected = workspaces
+            .into_iter()
+            .find(|w| &w.id == workspace)
+            .ok_or("unknown_workspace")?;
+        if root.is_none() {
+            root = Some(selected.canonical_path);
+        }
+    }
+    let profile = super::risk_profile::inspect(&state.machine_control, placement, root, base).await;
+    let policy = agent_tools::effective(state, meta).calls;
+    let skills = super::super::super::cowboy_skills::read_session(state, meta).await?;
+    let caller_configuration = state.supervisor.observed_configuration(&meta.id);
+    let mut providers = Vec::new();
+    for id in super::context_only::discoverable() {
+        let (_, ready) = super::child_runtime(
+            state,
+            meta.owner_user_id.as_deref(),
+            &placement.machine_id,
+            Some(&meta.machine_id),
+            id,
+            cowboy_provider_sdk::ManagedRuntimeProfile::ReadOnlyV1,
+        )
+        .await;
+        if ready.available {
+            providers.push(Provider {
+                id: id.to_owned(),
+                presets: ready.presets(state, id),
+                quota: account_quota(state, meta, &ready.account).await,
+                generation: json!(ready.generation.as_ref().map(|g| &g.digest)),
+            });
+        }
+    }
+    let turn = if let Some(store) = &state.store {
+        super::turn_budget::current_turn(&state.hub, store, &meta.id)
+            .await
+            .unwrap_or_default()
+    } else {
+        0
+    };
+    let owner_astra = super::astra_gate::owner_requested_or_approved_astra_max(
+        &state.hub,
+        state.store.as_ref(),
+        &meta.id,
+        turn,
+    )
+    .await;
+    let owner_fable = super::fable_gate::owner_explicitly_requested_fable(
+        &state.hub,
+        state.store.as_ref(),
+        &meta.id,
+        turn,
+    )
+    .await;
+    let mut resolutions = Vec::new();
+    for intent in &batch.intents {
+        let previous = if let Some(child) = &intent.child_session_id {
+            ledger.child(child).await.ok().flatten()
+        } else {
+            None
+        };
+        let prior_route = match (state.store.as_ref(), intent.escalated_from.as_deref()) {
+            (Some(store), Some(id)) => store.route_receipt(id, &meta.id).await.ok().flatten(),
+            _ => None,
+        };
+        let context = Context {
+            policy: &policy,
+            skills: &skills,
+            caller_provider: &meta.provider,
+            caller_configuration: caller_configuration.as_ref(),
+            profile: &profile,
+            providers: &providers,
+            continuation: previous
+                .as_ref()
+                .and_then(|r| Some((r.provider.as_str(), r.preset.as_deref()?))),
+            owner_astra: owner_astra
+                || (!intent.delegation()
+                    && super::astra_gate::owner_preferences_astra_only(&policy.review)),
+            owner_fable,
+            previous: prior_route
+                .as_ref()
+                .map(|v| &v["shadow"]["binding"])
+                .filter(|v| v.is_object()),
+        };
+        resolutions.push(resolve::resolve(intent, &context));
+    }
+    super::super::super::cowboy_skills::resolve_skills_owner(state, meta).await?;
+    Ok(json!({"revision":resolve::revision(),"resolutions":resolutions}))
+}
+
+/// Receipt failures must not affect the admitted call or delegated session.
+pub async fn shadow_route(
+    state: &AppState,
+    meta: &crate::core::SessionMeta,
+    id: &str,
+    kind: &str,
+    intent: Value,
+    mut live: Value,
+) {
+    if kind == "delegation"
+        && let Some(child) = state.hub.session_info(id)
+    {
+        live = selection::resolve::live_binding(
+            state,
+            live,
+            Some((
+                child.meta.provider_version.as_str(),
+                child.meta.provider_generation_digest.as_str(),
+            )),
+        );
+    }
+    let result = async {
+        let store = state.store.as_ref().ok_or("store_unavailable")?;
+        let ledger = Ledger::for_parent(store.clone(), &state.service_id, meta)
+            .map_err(|_| "placement_unavailable")?;
+        let resolution = match resolve_models(state, meta, &ledger, json!({"intents":[intent]})).await {
+            Ok(value) => value["resolutions"][0].clone(),
+            Err(code) => json!({"binding":null,"profile":"unavailable","refusal":{"step":"context","code":code},"input_revisions":{"routing":selection::resolve::revision()}}),
+        };
+
+        selection::resolve::persist(
+            store,
+            id,
+            &meta.id,
+            kind,
+            &intent,
+            resolution,
+            live,
+        )
+        .await;
+        Ok::<_, String>(())
+    }
+    .await;
+    if let Err(error) = result {
+        tracing::warn!(%error, execution_id=id, "route_receipt_failed");
+    }
+}
+
+pub(super) async fn note_admitted_route(
+    state: &std::sync::Arc<AppState>,
+    meta: &crate::core::SessionMeta,
+    record: &crate::managed_calls::lifecycle::Record,
+    request: &Request,
+    requested: &str,
+    preset: Option<&str>,
+    origin: &CallOrigin,
+) {
+    super::super::wait_observation::note_admission(
+        state,
+        &meta.id,
+        record,
+        &request.request_id,
+        origin,
+    );
+    super::super::runner::ensure_runner(state, record);
+    let intent = selection::resolve::call_intent(request, requested, preset);
+    let generation = record
+        .provider_version
+        .as_deref()
+        .zip(record.provider_generation_digest.as_deref());
+    let live = selection::resolve::live_binding(
+        state,
+        json!({"provider":record.provider,"preset":record.preset,"configuration":record.configuration,"selection":record.selection}),
+        generation,
+    );
+    shadow_route(state, meta, &record.call_id, "call", intent, live).await;
+}

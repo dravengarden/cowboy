@@ -48,6 +48,7 @@ pub const READ_OPERATIONS: &[&str] = &[
     "session.search",
     "calls.list",
     "calls.capabilities",
+    "models.resolve",
     "calls.inspect",
     "calls.wait",
     "calls.result",
@@ -371,6 +372,7 @@ pub const HELP_TOPICS: &[&str] = &[
     "sessions",
     "usage",
     "calls",
+    "models",
     "review",
     "machines",
     "configuration",
@@ -641,6 +643,7 @@ fn single_help(topic: &str, exposure: &HelpExposure) -> Option<serde_json::Value
         "configuration" => Some(
             json!({"api":API_VERSION,"types":([SDK_HEADER,OBSERVATION_TYPES,CONFIGURATION_SDK].concat())}),
         ),
+        "models" => Some(json!({"api":API_VERSION,"types":MODELS_SDK})),
         "calls" => {
             Some(json!({"api":API_VERSION,"types":([SDK_HEADER,TEXT_TYPES,CALLS_SDK].concat())}))
         }
@@ -813,6 +816,10 @@ export interface Cowboy {
   };
 }
 "#,
+MODELS_SDK: r#"
+export type RoutingIntent = {role:string;risk?:"routine"|"elevated"|"critical"|"high";category?:"security_compromise"|"irreversible_destruction"|"blast_radius";reason?:string;root?:string;workspace?:string;base?:string;paths?:string[];traits?:string[];provider?:string;preset?:string;complexity?:"simple"|"standard"|"complex";child_session_id?:string;escalated_from?:string;escalation_trigger?:string};
+export interface Cowboy { models: { resolve(q:{intents:RoutingIntent[];root?:string;base?:string}):Promise<{revision:string;resolutions:unknown[]}>; }; }
+"#,
 CALLS_SDK: r#"
 export type CallTiming = {created_at_ms:number;started_at_ms:number|null;finished_at_ms:number|null;updated_at_ms:number};
 export type CallConfiguration = {model?:string;reasoning_effort?:string;effort?:string};
@@ -824,7 +831,7 @@ export type CallView = CallTiming & {
   labels?:Record<string,string>;cancel_requested:boolean;usage:CallUsage|null;reused_from:string|null;error:{code:string}|null;result?:{text:string;range:TextRange;structured_omitted?:string[]};//result() only
 };
 export type CallCapabilities = {
-  enabled:boolean;default:string;review_input_reuse:boolean;routing_resolver?:1;
+  enabled:boolean;default:string;review_input_reuse:boolean;routing_resolver?:1|2;
   capabilities:{id:string;enabled:boolean;providers:string[]}[];
   providers:{id:string;available:boolean;reason:string|null;presets:unknown[];review_candidates:string[];preset:string|null;options:Record<string,string>|null;quota_account:string|null}[];
   review_selection:string;review_preferences:{claude:string[];gpt:string[]};

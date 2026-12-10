@@ -9,14 +9,14 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Status {
+pub(in crate::server::managed_calls) enum Status {
     Present,
     Absent,
     Invalid,
     Unavailable,
 }
 
-pub(super) struct ProfileInspection {
+pub(in crate::server::managed_calls) struct ProfileInspection {
     pub status: Status,
     pub rules: Vec<Rule>,
     pub changed_paths: Vec<String>,
@@ -33,7 +33,7 @@ impl ProfileInspection {
         }
     }
 
-    fn from_response(response: execution::Response) -> Self {
+    pub(in crate::server::managed_calls) fn from_response(response: execution::Response) -> Self {
         let execution::Response::InspectRiskProfile {
             status,
             base,
@@ -57,7 +57,7 @@ impl ProfileInspection {
         }
     }
 
-    pub(super) fn classify(
+    pub(in crate::server::managed_calls) fn classify(
         &self,
         paths: &[String],
     ) -> (Option<Class>, Option<Category>, Vec<String>) {
@@ -90,7 +90,7 @@ fn supported(protocol: u16) -> bool {
     protocol >= RISK_PROFILE_PROTOCOL_VERSION
 }
 
-pub(super) async fn inspect(
+pub(in crate::server::managed_calls) async fn inspect(
     control: &MachineControl,
     placement: &Placement,
     root: Option<String>,

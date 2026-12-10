@@ -110,6 +110,9 @@ pub(in crate::server::agent_api) async fn apply(
             None
         };
         let grant = spawn::turn_grant(&state, &parent.id, &input.name, &input.input).await;
+        let shadow = delegation
+            .as_ref()
+            .map(|setting| delegate::shadow_intent(setting, &input.input));
         let mut result = if let Some(refusal) = refusal {
             refusal
         } else {
@@ -127,6 +130,7 @@ pub(in crate::server::agent_api) async fn apply(
                 Err(code) => errors::dispatch_refusal(&input.name, code),
             }
         };
+        delegate::record_shadow(&state, &parent, &result, shadow).await;
         // Successful creation transfers the reservation to its watch inside
         // dispatch; every other result frees the untransferred slot here.
         wait.set_delegation_reservation(None);

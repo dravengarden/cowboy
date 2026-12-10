@@ -380,10 +380,11 @@ pub(super) fn help(
 
 fn single_help(topic: &str, exposure: &HelpExposure) -> Result<Value, String> {
     // Model evidence ships with the Controller, not the shared SDK crate.
-    if topic == "models" || topic.starts_with("models.") {
+    if topic == "models" || (topic.starts_with("models.") && topic != "models.resolve") {
         let mut value = crate::server::model_catalog::topic_help(topic).ok_or("unknown_topic")?;
         if topic == "models" {
             value["catalog_revision"] = value["revision"].clone();
+            value["types"] = crate::agent_api::help("models", exposure).unwrap()["types"].clone();
             value["revision"] = json!(crate::agent_api::revision_for(exposure));
         }
         return Ok(value);
@@ -395,7 +396,7 @@ fn single_help(topic: &str, exposure: &HelpExposure) -> Result<Value, String> {
     if topic == "index"
         && let Some(topics) = value["help"].as_array_mut()
     {
-        topics.extend([Value::from("models"), Value::from("blitz")]);
+        topics.push(Value::from("blitz"));
     }
     Ok(value)
 }

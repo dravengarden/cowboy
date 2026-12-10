@@ -88,6 +88,7 @@ pub(super) async fn enforce_read_scope(
         .map_err(|_| "automation_scope_denied".to_owned())?;
 
     let allowed = match op {
+        "models.resolve" => spec.agent.cowboy_read_scopes.iter().any(|s| s == "models"),
         "api.help" => {
             let topic = args.get("topic").and_then(Value::as_str).unwrap_or("");
             (topic == "models" || topic.starts_with("models."))

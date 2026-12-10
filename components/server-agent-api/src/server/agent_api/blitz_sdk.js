@@ -180,6 +180,7 @@ export default function createSdk(rawCall) {
         }),
       }),
       api: namespace("api", { help: keyed("topic", []) }),
+      models: namespace("models", { resolve: query }),
       superagent: namespace("superagent", {
         catalog: none,
         document: (docId, options) => ({ ...options, id: docId }),

@@ -402,6 +402,55 @@ pub(super) async fn admit(
     Ok(Some(reservation))
 }
 
+/// Capture request metadata before dispatch consumes the delegation setting.
+pub(super) fn shadow_intent(setting: &Value, create: &Value) -> (Value, Value) {
+    let mut intent = setting["routing"].as_object().cloned().unwrap_or_default();
+    intent.entry("role").or_insert(json!("implementer"));
+    if create["body"]["cwd"].is_string() {
+        intent.insert("workspace".into(), create["body"]["cwd"].clone());
+    }
+    let mut paths = intent
+        .get("paths")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    paths.extend(setting["owns"].as_array().into_iter().flatten().cloned());
+    paths.sort_by_key(Value::to_string);
+    paths.dedup();
+    intent.insert("paths".into(), json!(paths));
+    if let Some(base) = setting["base"]["commit"].as_str() {
+        intent.insert("base".into(), json!(base));
+    }
+    let (provider, preset) = setting["preset"]
+        .as_str()
+        .and_then(|v| v.split_once('/'))
+        .unwrap_or_default();
+    if setting["selection"] != "skill_config_default" {
+        intent.insert("provider".into(), json!(provider));
+        intent.insert("preset".into(), json!(preset));
+    }
+    (
+        Value::Object(intent),
+        json!({"provider":provider,"preset":preset}),
+    )
+}
+
+pub(super) async fn record_shadow(
+    state: &AppState,
+    parent: &SessionMeta,
+    result: &Value,
+    shadow: Option<(Value, Value)>,
+) {
+    if let Some((intent, live)) = shadow
+        && result["http_status"]
+            .as_u64()
+            .is_some_and(|v| (200..300).contains(&v))
+        && let Some(id) = result["result"]["session_id"].as_str()
+    {
+        web::managed_calls::shadow_route(state, parent, id, "delegation", intent, live).await;
+    }
+}
+
 /// Resolve the runtime after admission so a replay does not depend on today's
 /// inventory. Dispatch rechecks authority with the resolved placement.
 async fn resolve_runtime(
