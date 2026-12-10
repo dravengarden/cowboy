@@ -3696,3 +3696,83 @@ async fn drive_v2_delegation_goal(cancelled: bool) {
     result.unwrap();
     assert!(!downgrade.load(Ordering::Acquire));
 }
+
+// Diagnostic for the proposed bounded producer boundary, not a new production
+// callback. A full reliable reservation inside the SDK's ordered notification
+// callback stalls a later permission request on the same inbound connection.
+#[tokio::test(flavor = "current_thread")]
+async fn custody_acp_ordered_callback_blocks_permission_under_reliable_pressure() {
+    use crate::runtime_custody::producer::{Class, Limit, ProducerCapacity};
+
+    let (state, _) = fixture_state(false);
+    let capacity =
+        ProducerCapacity::new(Limit { bytes: 1, items: 1 }, Limit { bytes: 1, items: 1 }).unwrap();
+    let occupied = capacity.reserve(Class::Reliable, 1).await.unwrap();
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let permission = Arc::new(tokio::sync::Notify::new());
+    let (io, mut peer) = tokio::io::duplex(64 * 1024);
+    let (read, write) = tokio::io::split(io);
+    let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+    let callback_entered = entered.clone();
+    let callback_permission = permission.clone();
+
+    let client = Client
+        .v1()
+        .on_receive_notification(
+            async move |notif: SessionNotification, _: ConnectionTo<Agent>| {
+                callback_entered.notify_one();
+                let _permit = capacity.reserve(Class::Reliable, 1).await.unwrap();
+                handle_session_notification(&state, &notif);
+                Ok(())
+            },
+            agent_client_protocol::on_receive_notification!(),
+        )
+        .on_receive_request(
+            async move |_: RequestPermissionRequest, responder, _: ConnectionTo<Agent>| {
+                callback_permission.notify_one();
+                responder.respond(RequestPermissionResponse::new(
+                    RequestPermissionOutcome::Cancelled,
+                ))
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .connect_with(
+            ByteStreams::new(write.compat_write(), read.compat()),
+            async move |_: ConnectionTo<Agent>| {
+                done_rx.await.unwrap();
+                Ok(())
+            },
+        );
+    let exercise = async {
+        send_json(
+            &mut peer,
+            notification(NATIVE, "agent_message_chunk", "output"),
+        )
+        .await;
+        entered.notified().await;
+        // The earlier callback is definitely awaiting a full reliable pool.
+        // A permission request is later on the exact same ACP byte stream.
+        send_json(
+            &mut peer,
+            json!({"jsonrpc": "2.0", "id": 1, "method": "session/request_permission",
+                   "params": {"sessionId": NATIVE, "toolCall": {"toolCallId": "tool"},
+                              "options": []}}),
+        )
+        .await;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), permission.notified())
+                .await
+                .is_err(),
+            "the current SDK dispatch loop unexpectedly gained independent control progress"
+        );
+        drop(occupied);
+        permission.notified().await;
+        done_tx.send(()).unwrap();
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(client, exercise)
+    })
+    .await
+    .expect("ACP permission callback must resume when reliable capacity is released");
+    result.unwrap();
+}

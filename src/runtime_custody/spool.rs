@@ -127,8 +127,26 @@ impl Spool {
         budget: Budget,
         create: bool,
     ) -> Result<Self> {
-        let pages = budget.pages()?;
         ensure!(scope.valid(), "invalid custody scope");
+        Self::open_scoped(
+            directory,
+            &serde_json::to_string(scope)?,
+            role,
+            budget,
+            create,
+        )
+    }
+
+    // Shared storage mechanics for the Session F journal. Its serialized
+    // scope is a distinct type, never a synthetic worker epoch.
+    pub(super) fn open_scoped(
+        directory: &Path,
+        scope_json: &str,
+        role: Role,
+        budget: Budget,
+        create: bool,
+    ) -> Result<Self> {
+        let pages = budget.pages()?;
         let root = std::path::absolute(directory)?;
         ensure!(
             root.canonicalize()? == root,
@@ -152,14 +170,13 @@ impl Spool {
         let path = root.join("spool.sqlite");
         let temporary = root.join("spool.creating");
         let staging_journal = root.join("spool.creating-journal");
-        let scope_json = serde_json::to_string(scope)?;
         if create {
             ensure!(!Self::exists(&path)?, "custody spool already exists");
             // Only uncommitted creation artifacts can be removed, under the
             // exclusive owner lock, before the final path ever existed.
             Self::clear_creation(&root, &dir, &lock)?;
             let result = (|| {
-                Self::create_database(&temporary, &scope_json, role, budget, pages)?;
+                Self::create_database(&temporary, scope_json, role, budget, pages)?;
                 Owner::same(&root, &dir, true)?;
                 Owner::same(&root.join("owner.lock"), &lock, false)?;
                 ensure!(
@@ -211,7 +228,7 @@ impl Spool {
         ensure!(
             saved
                 == (
-                    scope_json,
+                    scope_json.to_owned(),
                     role.name().to_owned(),
                     budget.physical_bytes,
                     budget.payload_bytes,

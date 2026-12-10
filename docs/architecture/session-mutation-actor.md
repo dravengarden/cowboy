@@ -1348,7 +1348,7 @@ for an accepted mutation-writer floor.
 | --- | --- | --- | --- | --- | --- |
 | 1 | `bdf783b3f046921e510b102df3f28b26cfdaeefc` | check-compact passed (5,804 + 1,521 Rust tests; PG/SQLite; process-local fixture and fail-closed startup) | `1796913938193619342-bdf783b3f046` | `60cab4463af2315bb7b4af89d463d77df1f787ca` (inert schema only; actual predecessor/upgrade/downgrade/re-upgrade binary cycle passed on isolated PG and SQLite) | 2026-12-10 14:56 UTC: 1,114 cold / 87 resident; hydration machine_inventory=1, errors=0; RSS 410 MiB, peak 453 MiB; restore 4,750 ms, listening 6,458 ms; all four Machines online, no admission anomaly |
 | 2a | `352409c3f7ec2b1c875f9703959fbd37ca178659` | check-compact passed (5,807 + 1,521 Rust tests; both DBs, sustained failure A / real WS withdrawal B ACK) | `1796915395717138132-352409c3f7ec` | `e108a446812d7df39bc4cf2cc5c8a427d73a562b` (actual predecessor; isolated binary downgrade/re-upgrade PG and SQLite passed against both phase 1 and actual predecessor; no new authoritative format) | 2026-12-10 15:19 UTC: 1,113 cold / 90 resident; machine_inventory=1, no other hydration/error; RSS 422 MiB, peak 456 MiB; restore 2,862 ms, listening 3,952 ms; persistence healthy, no dropped/failed/retained writes, all four Machines online, no admission anomaly |
-| 5a (inactive compatibility) | design checkpoint; no production source changes | owner approved expanded worker scope; round-two design review approved (zero findings) | none | unchanged; no active writer floor | diagnostic passed; see custody contract and implementation disposition |
+| 5a (inactive compatibility) | `3242c2ff0` reviewed substrate fixes integrated with `80e30835a`; further journal/ACP diagnostic on task branch | exact integrated check-compact passed (5,943 + 1,560 Rust tests, plus 177 feature tests); producer capability blocker below | none | unchanged; no active writer floor; retained pin not advanced | not activated; no new format, custody ACK, or runtime authority in production |
 | 2b | not integrated or activated | inactive conversion pending; active coupled gate required | none | unchanged; no active writer floor | no production changes |
 | 2 | pending | inactive compatibility gate pending | pending | first active writer floor at coupled cutover | pending |
 | 3 | pending | pending | pending | accepted format capability before writes | pending |
@@ -1726,6 +1726,66 @@ all authorized agent/epoch scopes share Session F, never parallel writers.
 No upstream legacy behavior was changed. The substrate review is not a
 release acceptance; no confirmation round is requested. The pre-Machine
 review is reserved for the complete integration.
+
+**Pre-pin producer capability audit (blocked active route, proposed amendment).**
+The review fixes were integrated and verified at `3242c2ff09a3e307f9325964d9b1dfa979bc1e91`
+and pushed to the task branch. The remaining integration added an inactive,
+private Session F journal using the reviewed bounded storage mechanics; its
+cursor is separate from per-worker P/C/D and shares order across agent/epoch
+scopes, including command receipts. It does not yet make the required
+atomic original-source-to-F and custody receipt binding, and emits no ACK.
+
+The provider-side source boundary is a concrete missing capability, not a
+Controller demultiplexer implementation detail:
+
+- `src/acp.rs:3182-3187,3229-3253` connects both normal v1 and v2 Provider
+  paths directly to one pair of subprocess byte streams. The current-thread
+  executor is at `src/acp.rs:2981-2993`.
+- `src/acp_v1_connection.rs:31-39,65-81` registers reliable updates and
+  permission requests with the same SDK dispatcher. The v2 equivalents are
+  `src/acp_v2.rs:103-140`. Both synchronously project the notification before
+  returning. The pinned SDK is `agent-client-protocol 5.6.1`
+  (`Cargo.lock:46-50`); its `src/concepts/ordering.rs:9-21,43-46,135-136`
+  and `src/jsonrpc.rs:1417-1431` explicitly guarantee that the connection
+  dispatch loop waits for each callback before dispatching the next message.
+- Awaiting a full reliable budget inside that callback therefore blocks
+  subsequent permission requests, irrespective of the separate worker
+  ACK pump or settlement RAM reservation. The byte-stream diagnostic
+  `custody_acp_ordered_callback_blocks_permission_under_reliable_pressure`
+  enters the notification callback, holds its reliable permit, sends a
+  later permission request on the same real ACP connection and observes
+  that the request dispatches only once the permit is released.
+- Returning from the callback after spawning an unbounded waiter transfers
+  the unboundedness rather than solving it. A bounded intermediary eventually
+  fills and reproduces the dispatch barrier. A finite durable spool likewise
+  eventually fills under sustained missing C/D. Pausing the entire Provider
+  byte stream cannot make a control message behind arbitrary reliable
+  output independently available. Dropping reliable output, aborting the
+  turn for capacity, or sending premature custody/consumption ACKs would
+  violate the approved invariants or existing retirement safeguards.
+
+The approved H4 clause already keeps unsupported Providers legacy; the
+actual shared ACP ingress has no negotiated source-side reliable credit or
+separate independently progressing settlement path. There is no verified
+eligible ACP producer for the active cutover. Inactive scaffolding alone
+cannot unblock the original active 2b transport blocker, and advancing
+the only accepted worker pin now would not install the missing capability.
+
+**Proposed amendment for owner decision:** insert an explicit Provider/ACP
+source-capability prerequisite before the single retained-worker maintenance
+boundary. Negotiate credit *at the Provider producer*, with credit reserved
+before reliable output, bounded in-flight publication and independently
+progressing control/settlement (including permission, cancel and terminal
+effect evidence); require signed adapter/SDK compatibility and prove this
+through the real subprocess transport under sustained full capacity for
+each eligible Provider. Retain the legacy path and block Service-wide
+activation for every unsupported or not-yet-verified peer. Alternatively
+accept only inactive compatibility as a deferred checkpoint, without
+claiming 2b unblocked or advancing the worker pin. Either requires a
+sequencing/scope decision: the former changes the Provider transport
+contract, and the latter leaves the original active blocker outstanding.
+No new Provider pin, worker pin, Controller activation, Machine maintenance,
+or custody writes have been attempted on this checkpoint.
 
 Open design decisions for the next review (not omissions of findings):
 choose the exact representation of the durable revision/receipt and
