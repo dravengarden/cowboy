@@ -134,6 +134,10 @@ mod tests {
             meta.status = status;
             meta.agent_session_id = Some(format!("native-{id}"));
             store.insert_session(&meta).await.unwrap();
+            store
+                .update_agent_session_id(id, meta.agent_session_id.as_deref())
+                .await
+                .unwrap();
             events.push(Envelope {
                 session_id: id.to_owned(),
                 seq: 0,

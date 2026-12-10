@@ -117,26 +117,37 @@ impl Store {
         &self,
         needs_tail: impl Fn(&RestoreIndexRow) -> bool,
     ) -> Result<Vec<StartupSession>> {
-        use futures::{StreamExt as _, TryStreamExt as _};
         let index = self.load_restore_index().await?;
-        futures::stream::iter(index.into_iter().map(|index| {
-            let load = needs_tail(&index);
-            async move {
-                let tail = if load {
-                    Some(
-                        self.load_restore_tail(&index.meta.id, index.event_count)
-                            .await?,
-                    )
-                } else {
-                    None
-                };
-                Ok(StartupSession { index, tail })
-            }
-        }))
-        .buffered(4)
-        .try_collect()
+        attach_selected_tails(index, needs_tail, |id, count| async move {
+            self.load_restore_tail(&id, count).await
+        })
         .await
     }
+}
+
+async fn attach_selected_tails<F, Fut>(
+    index: Vec<RestoreIndexRow>,
+    needs_tail: impl Fn(&RestoreIndexRow) -> bool,
+    mut read: F,
+) -> Result<Vec<StartupSession>>
+where
+    F: FnMut(String, u64) -> Fut,
+    Fut: std::future::Future<Output = Result<RestoreTail>>,
+{
+    use futures::{StreamExt as _, TryStreamExt as _};
+    futures::stream::iter(index.into_iter().map(|index| {
+        let tail = needs_tail(&index).then(|| read(index.meta.id.clone(), index.event_count));
+        async move {
+            let tail = match tail {
+                Some(read) => Some(read.await?),
+                None => None,
+            };
+            Ok(StartupSession { index, tail })
+        }
+    }))
+    .buffered(4)
+    .try_collect()
+    .await
 }
 
 impl PostgresStorage {
@@ -301,6 +312,10 @@ mod tests {
             meta.status = status;
             meta.agent_session_id = Some(format!("native-{id}"));
             store.insert_session(&meta).await.unwrap();
+            store
+                .update_agent_session_id(id, meta.agent_session_id.as_deref())
+                .await
+                .unwrap();
             all_events.push(Envelope {
                 session_id: id.to_owned(),
                 seq: 0,
@@ -333,7 +348,44 @@ mod tests {
         store.upsert_wakeup("watch", 12345, "wake").await.unwrap();
         let pins = store.load_restore_recovery_pins().await.unwrap();
         assert_eq!(pins, HashSet::from(["watch".to_owned()]));
-        let selected = store.load_startup_sessions(&pins).await.unwrap();
+        let index = store.load_restore_index().await.unwrap();
+        let mut read_ids = HashSet::new();
+        let selected = attach_selected_tails(
+            index,
+            |row| row.requires_tail(&pins),
+            |id, count| {
+                read_ids.insert(id.clone());
+                let store = &store;
+                async move { store.load_restore_tail(&id, count).await }
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            read_ids,
+            HashSet::from(
+                [
+                    "busy",
+                    "running",
+                    "starting",
+                    "queued",
+                    "scheduled",
+                    "watch"
+                ]
+                .map(str::to_owned)
+            )
+        );
+        let production = store.load_startup_sessions(&pins).await.unwrap();
+        assert_eq!(
+            production
+                .iter()
+                .map(|row| (&row.index.meta.id, row.tail.is_some()))
+                .collect::<Vec<_>>(),
+            selected
+                .iter()
+                .map(|row| (&row.index.meta.id, row.tail.is_some()))
+                .collect::<Vec<_>>(),
+        );
         assert_eq!(selected.len(), 7);
         for session in selected {
             let id = &session.index.meta.id;
