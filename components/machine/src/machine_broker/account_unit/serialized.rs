@@ -28,17 +28,15 @@ impl Broker {
         self.check_worker_launch_allowed(&session.session_id)?;
         let mut direct_workers = if self.args.spawn_mode == SpawnMode::Direct {
             let workers = self.direct_worker_pids.lock();
+            if workers.contains_key(&session.session_id) {
+                return Err(worker_launch::DirectLaunchContended.into());
+            }
             ensure!(
                 !self
                     .direct_worker_trees
                     .lock()
                     .contains(&session.session_id),
                 "previous direct worker subtree exit is unconfirmed"
-            );
-            ensure!(
-                !workers.contains_key(&session.session_id),
-                "direct worker {} acquired a process owner during launch",
-                session.session_id
             );
             Some(workers)
         } else {

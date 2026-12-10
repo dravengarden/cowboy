@@ -12,6 +12,13 @@ use std::{collections::HashSet, fs, path::PathBuf};
 static FAIL_ADVANCE_SYNC: std::sync::LazyLock<parking_lot::Mutex<HashSet<PathBuf>>> =
     std::sync::LazyLock::new(Default::default);
 
+#[cfg(test)]
+static FAIL_OWNER_READ: std::sync::LazyLock<parking_lot::Mutex<HashSet<PathBuf>>> =
+    std::sync::LazyLock::new(Default::default);
+#[cfg(test)]
+static FAIL_OWNER_WRITE: std::sync::LazyLock<parking_lot::Mutex<HashSet<PathBuf>>> =
+    std::sync::LazyLock::new(Default::default);
+
 const MAX_OPERATIONS: usize = 4096;
 
 /// A persisted full journal is an irreversible refusal fence for every new
@@ -284,9 +291,32 @@ pub(crate) struct LaunchOwner {
 }
 
 impl MachinePluginStore {
+    #[cfg(test)]
+    pub(crate) fn fail_next_agent_owner_read(&self, session: &str) {
+        FAIL_OWNER_READ.lock().insert(
+            self.session_agents_root()
+                .join("launches")
+                .join(name(session)),
+        );
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fail_next_agent_owner_write(&self, session: &str) {
+        FAIL_OWNER_WRITE.lock().insert(
+            self.session_agents_root()
+                .join("launches")
+                .join(name(session)),
+        );
+    }
+
     pub(crate) fn agent_launch_owner(&self, session: &str) -> Result<Option<LaunchOwner>> {
         let root = self.session_agents_root().join("launches");
         let filename = name(session);
+        #[cfg(test)]
+        ensure!(
+            !FAIL_OWNER_READ.lock().remove(&root.join(&filename)),
+            "injected owner read failure"
+        );
         match fs::symlink_metadata(root.join(&filename)) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             result => ensure!(result?.is_file(), "invalid agent launch owner"),
@@ -305,6 +335,13 @@ impl MachinePluginStore {
     pub(crate) fn persist_agent_launch_owner(&self, owner: &LaunchOwner) -> Result<()> {
         let namespace = self.session_agents_root();
         let root = namespace.join("launches");
+        #[cfg(test)]
+        ensure!(
+            !FAIL_OWNER_WRITE
+                .lock()
+                .remove(&root.join(name(&owner.session_id))),
+            "injected owner write failure"
+        );
         prepare_private_directory(&namespace)?;
         prepare_private_directory(&root)?;
         atomic_write(

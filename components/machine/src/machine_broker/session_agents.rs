@@ -49,7 +49,15 @@ async fn observe_adopted_direct_exit(
                             return;
                         }
                     }
-                    _ => return, // never retire a different durable owner
+                    Ok(_) => {
+                        // This exact in-memory group is gone; a missing or
+                        // different durable record is not ours to overwrite.
+                        workers.remove(&owner.session_id);
+                        return;
+                    }
+                    Err(error) => {
+                        tracing::warn!(session = %owner.session_id, %error, "retrying adopted Direct owner exit observation")
+                    }
                 }
             }
         }
@@ -375,6 +383,7 @@ impl Broker {
             rustix::process::getpgid(Some(actual))? == actual,
             "Direct worker is not its process group owner"
         );
+        let changed = matching.is_none_or(|owner| owner.pid != Some(pid));
         let owner = if let Some(owner) = matching {
             verify_registration_owner(owner, peer_pid)?;
             let mut owner = owner.clone();
@@ -409,8 +418,10 @@ impl Broker {
                 exited: false,
             }
         };
-        before_persist();
-        store.persist_agent_launch_owner(&owner)?;
+        if changed {
+            before_persist();
+            store.persist_agent_launch_owner(&owner)?;
+        }
         self.direct_agent_observations.lock().insert(session.into());
         if workers.insert(session.into(), pid).is_none() {
             // An adopted worker has no Child reaper in this broker. Install a
@@ -1074,6 +1085,147 @@ mod tests {
                 .unwrap(),
             Outcome::Advanced { .. }
         ));
+    }
+
+    async fn attach_live_direct(
+        broker: &Arc<Broker>,
+        child: &tokio::process::Child,
+    ) -> mpsc::UnboundedReceiver<crate::runtime_wire::Frame> {
+        broker
+            .adopt_agent_registration("fixture", "reconnected", child.id())
+            .await
+            .unwrap();
+        let (tx, rx) = mpsc::unbounded_channel();
+        broker
+            .register_worker(WorkerRegistration {
+                session_id: "fixture".into(),
+                epoch: "reconnected".into(),
+                generation: "fixture".into(),
+                executable: None,
+                fallback_for: None,
+                connection_id: 1,
+                tx,
+            })
+            .unwrap();
+        broker
+            .workers
+            .lock()
+            .get_mut("fixture")
+            .unwrap()
+            .snapshot
+            .state = crate::runtime_wire::WorkerState::Running;
+        rx
+    }
+
+    #[tokio::test]
+    async fn racing_direct_ensure_accepts_reconnect_before_wait_and_at_spawn_boundary() {
+        for late in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let broker = broker(root.path());
+            let session = declaration(&agent(1, Default::default()));
+            let mut child = test_direct_child();
+            let pid = child.id().unwrap();
+            if late {
+                // The Ensure has already observed no predecessor; the
+                // reconnect registers before its final launch/spawn lock.
+                broker.await_previous_direct_worker(&session).await.unwrap();
+            }
+            let _rx = attach_live_direct(&broker, &child).await;
+            broker.launching.lock().insert("fixture".into());
+            if late {
+                let error = broker
+                    .launch_worker_process(
+                        &session,
+                        tokio::process::Command::new("/bin/false"),
+                        None,
+                        None,
+                        None,
+                    )
+                    .await
+                    .unwrap_err();
+                assert!(!super::super::worker_generation_failure_allows_fallback(
+                    &error
+                ));
+                broker
+                    .settle_direct_launch_result("fixture", Err(error))
+                    .await
+                    .unwrap();
+            } else {
+                // Exercise the actual Ensure launch pipeline with fallback
+                // available, not just the predicate.
+                *broker.previous_generation.lock() = Some("old".into());
+                broker.spawn_with_fallback(session, None).await.unwrap();
+            }
+            broker.finish_launch("fixture", true);
+            assert!(!broker.launching.lock().contains("fixture"));
+            assert!(broker.unhealthy_generations.lock().is_empty());
+            assert!(broker.startup_failures.lock().is_empty());
+            assert_eq!(
+                broker.workers.lock()["fixture"].snapshot.state,
+                crate::runtime_wire::WorkerState::Running
+            );
+            assert!(super::super::direct_worker_group_exists(pid));
+            child.kill().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn unchanged_direct_owner_reconnect_does_not_require_a_journal_write() {
+        let root = tempfile::tempdir().unwrap();
+        let broker = broker(root.path());
+        let mut child = test_direct_child();
+        broker
+            .adopt_agent_registration("fixture", "owner", child.id())
+            .await
+            .unwrap();
+        let store = &broker.args.provider_store;
+        store.fail_next_agent_owner_write("fixture");
+        broker
+            .adopt_agent_registration("fixture", "owner", child.id())
+            .await
+            .unwrap();
+        // The failure is still armed: reconnect did not attempt a write.
+        let owner = store.agent_launch_owner("fixture").unwrap().unwrap();
+        assert!(store.persist_agent_launch_owner(&owner).is_err());
+        child.kill().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn adopted_direct_exit_retries_transient_read_and_releases_gone_group() {
+        for changed in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let broker = broker(root.path());
+            let mut child = test_direct_child();
+            let pid = child.id().unwrap();
+            broker
+                .adopt_agent_registration("fixture", "owner", Some(pid))
+                .await
+                .unwrap();
+            let store = &broker.args.provider_store;
+            if changed {
+                let mut newer = store.agent_launch_owner("fixture").unwrap().unwrap();
+                newer.epoch = "other-owner".into();
+                store.persist_agent_launch_owner(&newer).unwrap();
+            }
+            store.fail_next_agent_owner_read("fixture");
+            child.kill().await.unwrap();
+            assert!(
+                super::super::wait_for_direct_worker_exit(
+                    &broker.direct_worker_pids,
+                    "fixture",
+                    pid,
+                    Duration::from_secs(2)
+                )
+                .await
+            );
+            let owner = store.agent_launch_owner("fixture").unwrap().unwrap();
+            if changed {
+                assert_eq!(owner.epoch, "other-owner");
+                assert!(!owner.exited);
+            } else {
+                assert!(owner.exited);
+            }
+        }
     }
 
     #[tokio::test]

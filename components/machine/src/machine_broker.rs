@@ -121,7 +121,8 @@ fn worker_generation_failure_allows_fallback(error: &anyhow::Error) -> bool {
     // Auth, missing native threads, and restore timeouts are session-local.
     // Retrying a previous worker generation hydrates the same thread and hides the real
     // failure behind "fallback after generation launch failed".
-    !crate::machine_plugins::MachinePluginStore::portable_launch_credentials_changed(error)
+    !error.is::<worker_launch::DirectLaunchContended>()
+        && !crate::machine_plugins::MachinePluginStore::portable_launch_credentials_changed(error)
         && !error
             .downcast_ref::<systemd_exit::GateRefusal>()
             .is_some_and(|refusal| !refusal.settled())
