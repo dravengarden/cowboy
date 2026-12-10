@@ -79,7 +79,12 @@ async function uiResponse(page: FixturePage): Promise<void> {
     row.focus();
     return true;
   })()`);
-  await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: " ", code: "Space", text: " " });
+  await page.send("Input.dispatchKeyEvent", {
+    type: "keyDown",
+    key: " ",
+    code: "Space",
+    text: " ",
+  });
   await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: " ", code: "Space" });
   await Bun.sleep(650);
   await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape" });
@@ -135,7 +140,9 @@ async function trial(page: FixturePage, enabled: boolean): Promise<Trial> {
   );
   const switchUploads = (await page.evaluate<number>("cowboyPerf.uploads()")) - before;
   await page.evaluate("cowboyPerf.switchSessions(1)");
-  await page.evaluate(`globalThis.trialStream = cowboyPerf.measure(() => cowboyPerf.stream(4400)); true`);
+  await page.evaluate(
+    `globalThis.trialStream = cowboyPerf.measure(() => cowboyPerf.stream(4400)); true`,
+  );
   await uiResponse(page);
   const input = await keyboard(page);
   const streamRun = await page.evaluate<{ p95FrameMs: number; longTasks: number }>("trialStream");
@@ -263,7 +270,9 @@ try {
       results,
     };
     await writeFile(output, `${JSON.stringify(receipt, null, 2)}\n`);
-    console.log(JSON.stringify({ passed, browser: page.browser, overlap: receipt.overlap, results }));
+    console.log(
+      JSON.stringify({ passed, browser: page.browser, overlap: receipt.overlap, results }),
+    );
     if (!passed) process.exitCode = 1;
   }
 } finally {

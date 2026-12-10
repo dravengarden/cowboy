@@ -1,4 +1,11 @@
-import { isUiResponsePending, countBucket, installStallActivity, mountedBucket, type StallContext, type StallInteraction } from "./stallContext";
+import {
+  isUiResponsePending,
+  countBucket,
+  installStallActivity,
+  mountedBucket,
+  type StallContext,
+  type StallInteraction,
+} from "./stallContext";
 
 export const HEARTBEAT_MS = 100;
 const ACTIVITY_MS = 750;
@@ -17,7 +24,10 @@ interface ProbeClock {
  * Timer and frame observations overlap; keep the first observation of an
  * overlapping blocked interval, not two counts. Counts describe callbacks
  * since the preceding detector checkpoint, not causal attribution. */
-export function createWebKitStallProbe(clock: ProbeClock, record: (start: number, duration: number, context: StallContext) => void) {
+export function createWebKitStallProbe(
+  clock: ProbeClock,
+  record: (start: number, duration: number, context: StallContext) => void,
+) {
   let timer: number | undefined;
   let frame: number | undefined;
   let lastFrame = 0;
@@ -34,9 +44,17 @@ export function createWebKitStallProbe(clock: ProbeClock, record: (start: number
     if (clock.visible() && at - start >= MIN_STALL_MS && start >= lastReportedEnd) {
       lastReportedEnd = at;
       record(start, at - start, {
-        interaction: isUiResponsePending() ? "ui_response" : start <= activityUntil && interaction !== "ui_response" ? interaction : "idle",
-        mounted, ws_messages: countBucket(messages), react_commits: countBucket(commits),
-        stream: start <= streamUntil ? "active" : "inactive", visibility: "visible", detector,
+        interaction: isUiResponsePending()
+          ? "ui_response"
+          : start <= activityUntil && interaction !== "ui_response"
+            ? interaction
+            : "idle",
+        mounted,
+        ws_messages: countBucket(messages),
+        react_commits: countBucket(commits),
+        stream: start <= streamUntil ? "active" : "inactive",
+        visibility: "visible",
+        detector,
       });
     }
     messages = 0;
@@ -56,7 +74,8 @@ export function createWebKitStallProbe(clock: ProbeClock, record: (start: number
     const at = clock.now();
     observe(lastFrame, at, "frame_gap");
     lastFrame = at;
-    if (isUiResponsePending() || at < Math.max(activityUntil, streamUntil)) frame = clock.frame(animate);
+    if (isUiResponsePending() || at < Math.max(activityUntil, streamUntil))
+      frame = clock.frame(animate);
   };
   const armFrame = (at: number): void => {
     if (stopped || !clock.visible() || frame !== undefined) return;
@@ -79,7 +98,9 @@ export function createWebKitStallProbe(clock: ProbeClock, record: (start: number
   };
   resume();
   return {
-    busy() { return isUiResponsePending() || clock.now() < Math.max(activityUntil, streamUntil); },
+    busy() {
+      return isUiResponsePending() || clock.now() < Math.max(activityUntil, streamUntil);
+    },
     activity(kind: StallInteraction) {
       if (stopped || !clock.visible()) return;
       const at = clock.now();
@@ -93,26 +114,48 @@ export function createWebKitStallProbe(clock: ProbeClock, record: (start: number
       streamUntil = at + ACTIVITY_MS;
       armFrame(at);
     },
-    message() { messages = Math.min(20, messages + 1); },
-    commit(count: number) { commits = Math.min(20, commits + 1); mounted = mountedBucket(count); },
+    message() {
+      messages = Math.min(20, messages + 1);
+    },
+    commit(count: number) {
+      commits = Math.min(20, commits + 1);
+      mounted = mountedBucket(count);
+    },
     suspend,
     resume,
-    stop() { stopped = true; suspend(); },
+    stop() {
+      stopped = true;
+      suspend();
+    },
   };
 }
 
-export function startWebKitStallProbe(record: Parameters<typeof createWebKitStallProbe>[1]): () => void {
-  const probe = createWebKitStallProbe({
-    now: () => performance.now(), visible: () => document.visibilityState === "visible",
-    timer: (callback, delay) => window.setTimeout(callback, delay), cancelTimer: (id) => window.clearTimeout(id),
-    frame: (callback) => requestAnimationFrame(callback), cancelFrame: (id) => cancelAnimationFrame(id),
-  }, record);
+export function startWebKitStallProbe(
+  record: Parameters<typeof createWebKitStallProbe>[1],
+): () => void {
+  const probe = createWebKitStallProbe(
+    {
+      now: () => performance.now(),
+      visible: () => document.visibilityState === "visible",
+      timer: (callback, delay) => window.setTimeout(callback, delay),
+      cancelTimer: (id) => window.clearTimeout(id),
+      frame: (callback) => requestAnimationFrame(callback),
+      cancelFrame: (id) => cancelAnimationFrame(id),
+    },
+    record,
+  );
   const uninstall = installStallActivity(probe);
   const scroll = () => probe.activity("scroll");
   const input = (event: Event) => {
-    if (!event.isTrusted || !(event.target instanceof Element) ||
-        !event.target.closest("[data-desktop-region='prompt.composer'], [data-mobile-editor-area]")) return;
-    probe.activity((event as InputEvent).isComposing || event.type === "compositionstart" ? "ime" : "typing");
+    if (
+      !event.isTrusted ||
+      !(event.target instanceof Element) ||
+      !event.target.closest("[data-desktop-region='prompt.composer'], [data-mobile-editor-area]")
+    )
+      return;
+    probe.activity(
+      (event as InputEvent).isComposing || event.type === "compositionstart" ? "ime" : "typing",
+    );
   };
   const visibility = () => probe.resume();
   document.addEventListener("scroll", scroll, { capture: true, passive: true });

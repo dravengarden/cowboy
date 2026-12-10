@@ -9,7 +9,9 @@ export const stallContextLabels = {
   visibility: ["visible"],
   detector: ["heartbeat", "frame_gap"],
 } as const;
-export type StallContext = { [K in keyof typeof stallContextLabels]: (typeof stallContextLabels)[K][number] };
+export type StallContext = {
+  [K in keyof typeof stallContextLabels]: (typeof stallContextLabels)[K][number];
+};
 export type StallInteraction = Exclude<StallContext["interaction"], "idle">;
 
 export interface StallActivity {
@@ -21,17 +23,33 @@ export interface StallActivity {
 }
 let active: StallActivity | undefined;
 let pendingResponse = false;
-export function isUiResponsePending(): boolean { return pendingResponse; }
-export function setUiResponsePending(pending: boolean): void { pendingResponse = pending; }
+export function isUiResponsePending(): boolean {
+  return pendingResponse;
+}
+export function setUiResponsePending(pending: boolean): void {
+  pendingResponse = pending;
+}
 export function installStallActivity(owner: StallActivity): () => void {
   active = owner;
-  return () => { if (active === owner) active = undefined; };
+  return () => {
+    if (active === owner) active = undefined;
+  };
 }
-export function isStallActivityBusy(): boolean { return active?.busy() ?? false; }
-export function noteStallInteraction(kind: StallInteraction): void { active?.activity(kind); }
-export function noteStallStream(): void { active?.stream(); }
-export function noteStallMessage(): void { active?.message(); }
-export function noteStallCommit(mounted: number): void { active?.commit(mounted); }
+export function isStallActivityBusy(): boolean {
+  return active?.busy() ?? false;
+}
+export function noteStallInteraction(kind: StallInteraction): void {
+  active?.activity(kind);
+}
+export function noteStallStream(): void {
+  active?.stream();
+}
+export function noteStallMessage(): void {
+  active?.message();
+}
+export function noteStallCommit(mounted: number): void {
+  active?.commit(mounted);
+}
 
 export function countBucket(count: number): StallContext["ws_messages"] {
   return count === 0 ? "0" : count < 5 ? "1-4" : count < 20 ? "5-19" : "20+";

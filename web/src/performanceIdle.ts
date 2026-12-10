@@ -12,8 +12,13 @@ export function schedulePerformanceIdle(callback: (budget: number) => void): () 
     return () => cancelIdleCallback(id);
   }
   const due = performance.now() + 1000;
-  const id = setTimeout(() => callback(performance.now() - due <= 10 && !isStallActivityBusy() ? 8 : 0), 1000);
+  const id = setTimeout(
+    () => callback(performance.now() - due <= 10 && !isStallActivityBusy() ? 8 : 0),
+    1000,
+  );
   return () => clearTimeout(id);
 }
 
-export function performanceIdleSampleLimit(): number { return hasNativePerformanceIdle() ? 16 : 1; }
+export function performanceIdleSampleLimit(): number {
+  return hasNativePerformanceIdle() ? 16 : 1;
+}

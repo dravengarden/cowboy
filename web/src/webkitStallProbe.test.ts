@@ -12,13 +12,24 @@ function fixture() {
   const timers = new Map<number, () => void>();
   const frames = new Map<number, () => void>();
   const samples: { duration: number; context: StallContext }[] = [];
-  const probe = createWebKitStallProbe({
-    now: () => now, visible: () => visible,
-    timer(callback, delay) { expect(delay).toBe(100); timers.set(++id, callback); return id; },
-    cancelTimer: (key) => timers.delete(key),
-    frame(callback) { frames.set(++id, callback); return id; },
-    cancelFrame: (key) => frames.delete(key),
-  }, (_start, duration, context) => samples.push({ duration, context }));
+  const probe = createWebKitStallProbe(
+    {
+      now: () => now,
+      visible: () => visible,
+      timer(callback, delay) {
+        expect(delay).toBe(100);
+        timers.set(++id, callback);
+        return id;
+      },
+      cancelTimer: (key) => timers.delete(key),
+      frame(callback) {
+        frames.set(++id, callback);
+        return id;
+      },
+      cancelFrame: (key) => frames.delete(key),
+    },
+    (_start, duration, context) => samples.push({ duration, context }),
+  );
   function run(queue: Map<number, () => void>, elapsed: number) {
     now += elapsed;
     const pending = [...queue.values()];
@@ -26,11 +37,20 @@ function fixture() {
     for (const callback of pending) callback();
   }
   return {
-    probe, timers, frames, samples,
+    probe,
+    timers,
+    frames,
+    samples,
     tick: (elapsed: number) => run(timers, elapsed),
     frame: (elapsed: number) => run(frames, elapsed),
-    hide() { visible = false; probe.suspend(); },
-    show() { visible = true; probe.resume(); },
+    hide() {
+      visible = false;
+      probe.suspend();
+    },
+    show() {
+      visible = true;
+      probe.resume();
+    },
   };
 }
 
@@ -63,10 +83,20 @@ test("PERF-CI-14: overlapping frame and heartbeat count once with bounded contex
   for (let i = 0; i < 100; i++) f.probe.message();
   f.frame(650);
   f.tick(0);
-  expect(f.samples).toEqual([{ duration: 650, context: {
-    interaction: "typing", mounted: "50-199", ws_messages: "20+", react_commits: "1-4",
-    stream: "active", visibility: "visible", detector: "frame_gap",
-  } }]);
+  expect(f.samples).toEqual([
+    {
+      duration: 650,
+      context: {
+        interaction: "typing",
+        mounted: "50-199",
+        ws_messages: "20+",
+        react_commits: "1-4",
+        stream: "active",
+        visibility: "visible",
+        detector: "frame_gap",
+      },
+    },
+  ]);
   f.probe.stop();
 });
 
@@ -77,7 +107,8 @@ test("PERF-CI-14: stall buffer and worst-case attributed batch fit transport cap
   const context = f.samples[0]!.context;
   for (let i = 0; i < 40; i++) {
     recordMainThreadStall(monitor, 11000, 550, "mobile", {
-      ...context, interaction: i % 2 ? "typing" : "scroll",
+      ...context,
+      interaction: i % 2 ? "typing" : "scroll",
       mounted: i % 3 === 0 ? "0" : i % 3 === 1 ? "1-49" : "200+",
       ws_messages: i % 5 === 0 ? "20+" : i % 5 === 1 ? "1-4" : "0",
     });
@@ -85,11 +116,24 @@ test("PERF-CI-14: stall buffer and worst-case attributed batch fit transport cap
   expect(monitor.pending).toBe(32);
   expect(monitor.coverage("main_thread_stall").droppedBuffer).toBe(8);
   const { samples } = monitor.drain(16);
-  const batch = encodePerformanceBatch("main_thread_stall", samples, {
-    surface: "mobile", engine: "webkit", platform: "ios", build: "cowboy-v1234",
-  }, { page: "12345678-1234-4234-8234-123456789012", sequence: 1,
-    previous: { begun: 0, ended: 0, droppedActive: 0, droppedBuffer: 0, pending: 0 },
-    current: monitor.coverage("main_thread_stall"), fromMs: 1, toMs: 2 });
+  const batch = encodePerformanceBatch(
+    "main_thread_stall",
+    samples,
+    {
+      surface: "mobile",
+      engine: "webkit",
+      platform: "ios",
+      build: "cowboy-v1234",
+    },
+    {
+      page: "12345678-1234-4234-8234-123456789012",
+      sequence: 1,
+      previous: { begun: 0, ended: 0, droppedActive: 0, droppedBuffer: 0, pending: 0 },
+      current: monitor.coverage("main_thread_stall"),
+      fromMs: 1,
+      toMs: 2,
+    },
+  );
   expect(batch.bytes!.byteLength).toBeLessThanOrEqual(OTLP_MAX_BODY);
   f.probe.stop();
 });

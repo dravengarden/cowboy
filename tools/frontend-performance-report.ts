@@ -108,13 +108,28 @@ function addRecord(state: Rollup, raw: unknown, instrument: string, milestones: 
   const engine = dimension(attrs, "engine", ["blink", "webkit", "gecko", "other"]) ?? "unknown";
   const source =
     dimension(attrs, "source", ["memory", "replica", "network", "unknown"]) ?? "unknown";
-  const labels: Record<string, string> = { platform, surface, engine, build, source, milestone, outcome };
-  const context = instrument === performanceOperations["ui.response"].metric && milestone !== "coverage"
-    ? uiResponseLabels : milestone === "context" || milestone === "observed" ? stallContextLabels : undefined;
+  const labels: Record<string, string> = {
+    platform,
+    surface,
+    engine,
+    build,
+    source,
+    milestone,
+    outcome,
+  };
+  const context =
+    instrument === performanceOperations["ui.response"].metric && milestone !== "coverage"
+      ? uiResponseLabels
+      : milestone === "context" || milestone === "observed"
+        ? stallContextLabels
+        : undefined;
   if (context) {
     for (const [key, allowed] of Object.entries(context)) {
       const label = dimension(attrs, key, allowed);
-      if (label === null) { state.issues.add("incompatible_dimensions"); return; }
+      if (label === null) {
+        state.issues.add("incompatible_dimensions");
+        return;
+      }
       labels[key] = label;
     }
   }

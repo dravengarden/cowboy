@@ -9,7 +9,9 @@ export interface UiResponsePort {
 let port: UiResponsePort | undefined;
 export function installUiResponsePort(next: UiResponsePort): () => void {
   port = next;
-  return () => { if (port === next) port = undefined; };
+  return () => {
+    if (port === next) port = undefined;
+  };
 }
 export function presentUiResponse(kind: UiResponseKind, event?: Event): void {
   port?.present(kind, event);
