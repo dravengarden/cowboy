@@ -47,6 +47,10 @@ impl SessionPinnedDoc {
             workspace_path: input.workspace_path.clone(),
             message_id: input.message_id.clone(),
             draft_id: input.draft_id.clone(),
+            resource_plugin_id: input.resource_plugin_id.clone(),
+            resource_kind: input.resource_kind.clone(),
+            resource_uri: input.resource_uri.clone(),
+            resource_key: input.resource_key.clone(),
             machine_id: input.revision.machine_id.clone(),
             branch: input.revision.branch.clone(),
             worktree_head_sha: input.revision.worktree_head_sha.clone(),
@@ -76,6 +80,11 @@ impl SessionPinnedDoc {
         self.workspace_path.clone_from(&input.workspace_path);
         self.message_id.clone_from(&input.message_id);
         self.draft_id.clone_from(&input.draft_id);
+        self.resource_plugin_id
+            .clone_from(&input.resource_plugin_id);
+        self.resource_kind.clone_from(&input.resource_kind);
+        self.resource_uri.clone_from(&input.resource_uri);
+        self.resource_key.clone_from(&input.resource_key);
         self.request_feedback = input.request_feedback;
         self.refresh(&input.revision, sha256, now_ms);
     }
@@ -151,15 +160,17 @@ const INSERT_DOC: &str = "INSERT INTO session_pinned_docs (
     id, owner_user_id, presented_by, source_kind, title, title_source, summary,
     change_id, workspace_path, message_id, draft_id, machine_id, branch,
     worktree_head_sha, closed_commit_sha, revision_label, spec_digest, snapshot_sha,
-    previous_snapshot_sha, request_feedback, updated_at_ms, session_id, created_at_ms
+    previous_snapshot_sha, request_feedback, updated_at_ms,
+    resource_plugin_id, resource_kind, resource_uri, resource_key, session_id, created_at_ms
 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
-          $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)";
+          $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27)";
 const UPDATE_DOC: &str = "UPDATE session_pinned_docs SET
     presented_by = $3, source_kind = $4, title = $5, title_source = $6,
     summary = $7, change_id = $8, workspace_path = $9, message_id = $10,
     draft_id = $11, machine_id = $12, branch = $13, worktree_head_sha = $14,
     closed_commit_sha = $15, revision_label = $16, spec_digest = $17,
-    snapshot_sha = $18, previous_snapshot_sha = $19, request_feedback = $20, updated_at_ms = $21
+    snapshot_sha = $18, previous_snapshot_sha = $19, request_feedback = $20, updated_at_ms = $21,
+    resource_plugin_id = $22, resource_kind = $23, resource_uri = $24, resource_key = $25
     WHERE id = $1 AND owner_user_id = $2";
 
 const REFERENCED_SNAPSHOTS: &str = "EXISTS (
@@ -543,7 +554,11 @@ macro_rules! implementation {
                     .bind(&doc.snapshot_sha)
                     .bind(&doc.previous_snapshot_sha)
                     .bind(doc.request_feedback)
-                    .bind(doc.updated_at_ms);
+                    .bind(doc.updated_at_ms)
+                    .bind(&doc.resource_plugin_id)
+                    .bind(&doc.resource_kind)
+                    .bind(&doc.resource_uri)
+                    .bind(&doc.resource_key);
                 let query = if is_new {
                     query.bind(&doc.session_id).bind(doc.created_at_ms)
                 } else {

@@ -147,6 +147,7 @@ impl Source {
                     && self.change_id.is_none()
                     && self.draft_id.is_none()
             }
+            PluginResource => false,
             DraftRef => {
                 !agent
                     && self.draft_id.is_some()
@@ -368,6 +369,10 @@ pub(super) fn input(
         workspace_path: source.path,
         message_id: source.message_id,
         draft_id: source.draft_id,
+        resource_plugin_id: None,
+        resource_kind: None,
+        resource_uri: None,
+        resource_key: None,
         request_feedback,
         revision: live.revision.clone(),
     }

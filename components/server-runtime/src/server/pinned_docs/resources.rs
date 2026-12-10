@@ -717,6 +717,7 @@ pub fn build_projection(
         PinnedDocSourceKind::WorkspaceFile => ("workspace_file".to_owned(), None),
         PinnedDocSourceKind::SessionMessage => ("session_message".to_owned(), None),
         PinnedDocSourceKind::DraftRef => ("draft_ref".to_owned(), None),
+        PinnedDocSourceKind::PluginResource => ("plugin_resource".to_owned(), None),
     };
 
     let truncated =

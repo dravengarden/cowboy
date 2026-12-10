@@ -11,6 +11,10 @@ use sha2::Digest as _;
 
 const PUBLISHED_POSTGRES_MIGRATIONS: &[(&str, &str)] = &[
     (
+        "0125_pinned_doc_plugin_resource.sql",
+        "c2c5e174fafa0f5c9fd76c915ee2a107be7c215d6edcaf1deb592664271bff43",
+    ),
+    (
         "0124_session_mutation_receipts.sql",
         "3ad222dd945e63ec55e96b4c9469dcdf14f8e72879add8bc537412b73fa0000a",
     ),
@@ -376,6 +380,10 @@ const PUBLISHED_POSTGRES_MIGRATIONS: &[(&str, &str)] = &[
     ),
 ];
 const PUBLISHED_SQLITE_MIGRATIONS: &[(&str, &str)] = &[
+    (
+        "0100_pinned_doc_plugin_resource.sql",
+        "4c5f71f3213144817abe0ff2e30dcdcf62c0be2c268fdc92e671a7e02d750ea1",
+    ),
     (
         "0099_session_mutation_receipts.sql",
         "3ad222dd945e63ec55e96b4c9469dcdf14f8e72879add8bc537412b73fa0000a",
@@ -1025,4 +1033,111 @@ fn baselines_preserve_predecessor_rollback_ledgers() {
     assert!(sqlite.contains("Preserve predecessor rollback compatibility"));
     assert_eq!(postgres.matches("'legacy compatibility'").count(), 33);
     assert_eq!(sqlite.matches("'legacy compatibility'").count(), 7);
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // Keep the populated fixture and its preservation checks together.
+fn sqlite_pinned_doc_plugin_resource_migration_preserves_rows_and_enforces_constraint() {
+    use rusqlite::types::Value;
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    db.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+    db.execute_batch(include_str!(
+        "../migrations/sqlite/0093_session_pinned_docs.sql"
+    ))
+    .unwrap();
+    db.execute_batch(include_str!(
+        "../migrations/sqlite/0098_pinned_doc_request_feedback.sql"
+    ))
+    .unwrap();
+    db.execute_batch(
+        "INSERT INTO session_doc_snapshots VALUES
+            ('owner', 'current', X'61', 1, 0, 1),
+            ('owner', 'previous', X'62', 1, 0, 2);
+         INSERT INTO session_pinned_docs VALUES
+            ('doc', 'owner', 'session', 'agent', 'unpinned', 'vasco_spec',
+             'title', 'agent', 'summary', 'change', 'path', 'message', 'draft',
+             'machine', 'branch', 'head', 'closed', 'revision', 'digest',
+             'current', 'previous', 1, 'folder', 3, 'card', 4, 5, 6, 1);
+         INSERT INTO session_pinned_docs
+            (id, owner_user_id, presented_by, source_kind, title, title_source,
+             revision_label, snapshot_sha, created_at_ms, updated_at_ms)
+            VALUES ('detached', 'owner', 'human', 'draft_ref', 'draft', 'human',
+                    'revision', 'previous', 7, 8);",
+    )
+    .unwrap();
+    let rows = |columns: usize| {
+        let mut stmt = db
+            .prepare("SELECT * FROM session_pinned_docs ORDER BY id")
+            .unwrap();
+        stmt.query_map([], |row| {
+            (0..columns)
+                .map(|index| row.get::<_, Value>(index))
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap()
+    };
+    let indexes = || {
+        let mut stmt = db.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'session_pinned_docs' AND sql IS NOT NULL ORDER BY name").unwrap();
+        stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap()
+    };
+    let before = rows(29);
+    let before_indexes = indexes();
+    db.execute_batch(include_str!(
+        "../migrations/sqlite/0100_pinned_doc_plugin_resource.sql"
+    ))
+    .unwrap();
+    assert_eq!(rows(29), before);
+    assert_eq!(indexes(), before_indexes);
+    assert!(
+        rows(33)
+            .iter()
+            .all(|row| row[29..].iter().all(|v| *v == Value::Null))
+    );
+    assert!(
+        db.execute(
+            "UPDATE session_pinned_docs SET source_kind = 'plugin_resource' WHERE id = 'doc'",
+            []
+        )
+        .is_err()
+    );
+    db.execute("UPDATE session_pinned_docs SET source_kind = 'plugin_resource', resource_plugin_id = 'plugin', resource_kind = 'issue', resource_uri = 'uri', resource_key = 'key' WHERE id = 'doc'", []).unwrap();
+    for column in [
+        "resource_plugin_id",
+        "resource_kind",
+        "resource_uri",
+        "resource_key",
+        "title",
+        "snapshot_sha",
+    ] {
+        assert!(
+            db.execute(
+                &format!("UPDATE session_pinned_docs SET {column} = NULL WHERE id = 'doc'"),
+                []
+            )
+            .is_err()
+        );
+    }
+    for update in [
+        "source_kind = 'unknown'",
+        "status = 'unknown'",
+        "presented_by = 'unknown'",
+        "title_source = 'unknown'",
+        "snapshot_sha = 'missing'",
+        "previous_snapshot_sha = 'missing'",
+    ] {
+        assert!(
+            db.execute(
+                &format!("UPDATE session_pinned_docs SET {update} WHERE id = 'doc'"),
+                []
+            )
+            .is_err()
+        );
+    }
 }

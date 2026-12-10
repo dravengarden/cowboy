@@ -42,6 +42,7 @@ pub enum PinnedDocSourceKind {
     WorkspaceFile,
     SessionMessage,
     DraftRef,
+    PluginResource,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
@@ -69,6 +70,10 @@ pub struct SessionPinnedDoc {
     pub workspace_path: Option<String>,
     pub message_id: Option<String>,
     pub draft_id: Option<String>,
+    pub resource_plugin_id: Option<String>,
+    pub resource_kind: Option<String>,
+    pub resource_uri: Option<String>,
+    pub resource_key: Option<String>,
     pub machine_id: Option<String>,
     pub branch: Option<String>,
     pub worktree_head_sha: Option<String>,
@@ -124,6 +129,10 @@ pub struct PinnedDocInput {
     pub workspace_path: Option<String>,
     pub message_id: Option<String>,
     pub draft_id: Option<String>,
+    pub resource_plugin_id: Option<String>,
+    pub resource_kind: Option<String>,
+    pub resource_uri: Option<String>,
+    pub resource_key: Option<String>,
     pub request_feedback: bool,
     pub revision: PinnedDocRevision,
 }
