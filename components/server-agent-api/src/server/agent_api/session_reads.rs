@@ -250,7 +250,7 @@ pub(super) async fn read(
                 .filter(|info| visible(&info.meta, owner))
                 .ok_or("not_found")?;
             if !hub
-                .ensure_resident(&id)
+                .ensure_resident(&id, "mcp_history")
                 .await
                 .map_err(|_| "session_unavailable")?
             {

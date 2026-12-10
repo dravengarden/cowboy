@@ -6,6 +6,8 @@ use super::*;
 use std::ops::ControlFlow;
 
 mod fanout;
+pub(in crate::server) mod legacy_bootstrap;
+use legacy_bootstrap::send_legacy_snapshots;
 mod sync_receipts;
 use fanout::*;
 #[cfg(test)]
@@ -365,8 +367,12 @@ async fn send_bootstrap_messages(
     principal: &ProductPrincipal,
     sink: &mut futures::stream::SplitSink<WebSocket, Message>,
     bootstrap_messages: Vec<Outbound>,
+    lazy_bootstrap: bool,
 ) -> Result<(), ()> {
     for message in bootstrap_messages {
+        if !lazy_bootstrap && matches!(message, Outbound::BootstrapComplete) {
+            send_legacy_snapshots(state, principal, sink).await?;
+        }
         if send_json(sink, &message).await.is_err() {
             return Err(());
         }
@@ -402,7 +408,6 @@ async fn send_bootstrap_messages(
 async fn prepare_connect_bootstrap(
     state: &AppState,
     principal: &ProductPrincipal,
-    lazy_bootstrap: bool,
 ) -> Result<(Vec<Outbound>, u64), ()> {
     let machine_snapshot = match state.machine_snapshots.connect_message().await {
         Ok(snapshot) => Some(snapshot),
@@ -413,20 +418,9 @@ async fn prepare_connect_bootstrap(
             None
         }
     };
-    if !lazy_bootstrap {
-        for session in state
-            .hub
-            .session_list_filtered(|owner| principal.can_see(owner))
-        {
-            if let Err(error) = state.hub.ensure_resident(&session.id).await {
-                tracing::warn!(%error, "legacy bootstrap hydration failed");
-                return Err(());
-            }
-        }
-    }
     Ok(connect_bootstrap_with_seq(
         &state.hub,
-        lazy_bootstrap,
+        true,
         principal,
         machine_snapshot,
     ))
@@ -529,15 +523,21 @@ pub async fn handle_ws(
     let shutdown = state.shutdown.clone();
 
     let Ok((bootstrap_messages, bootstrap_sessions_seq)) =
-        prepare_connect_bootstrap(&state, &principal, lazy_bootstrap).await
+        prepare_connect_bootstrap(&state, &principal).await
     else {
         return;
     };
     let legacy_sessions =
         LegacySessionTracker::from_bootstrap(&bootstrap_messages, supports_session_deltas);
-    if send_bootstrap_messages(&state, &principal, &mut sink, bootstrap_messages)
-        .await
-        .is_err()
+    if send_bootstrap_messages(
+        &state,
+        &principal,
+        &mut sink,
+        bootstrap_messages,
+        lazy_bootstrap,
+    )
+    .await
+    .is_err()
     {
         return;
     }

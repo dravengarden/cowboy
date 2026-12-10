@@ -58,10 +58,13 @@ pub(super) async fn ensure_command_tail(
     primary: Option<&str>,
 ) -> anyhow::Result<()> {
     if let Some(id) = primary {
-        state.hub.ensure_resident(id).await?;
+        state.hub.ensure_resident(id, "websocket_command").await?;
     }
     if let Inbound::MoveDraft { to_session, .. } = cmd {
-        state.hub.ensure_resident(to_session).await?;
+        state
+            .hub
+            .ensure_resident(to_session, "websocket_command")
+            .await?;
     }
     if let Inbound::Sync { state: scope, .. } = cmd
         && let Some(id) = session_id_from_sync_state(scope)
@@ -70,7 +73,7 @@ pub(super) async fn ensure_command_tail(
             .session_info(id)
             .is_some_and(|info| principal.can_mutate(info.meta.owner_user_id.as_deref()))
     {
-        state.hub.ensure_resident(id).await?;
+        state.hub.ensure_resident(id, "websocket_command").await?;
     }
     Ok(())
 }

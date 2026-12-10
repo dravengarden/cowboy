@@ -79,7 +79,10 @@ state as live until reconciled.
   preserves the existing fan-out sequence fence: subscribe before capturing
   snapshot, emit a coherent watermark, replay newer frames without gaps or
   duplicates. A compatibility full-list/bootstrap client may explicitly request
-  all its accessible transcripts; that is demand, not default startup.
+  all its accessible transcripts; serve these as disposable bounded Store tails,
+  never make the entire index resident. Workerless Provider re-pins likewise
+  use the indexed native-context proof and binding, without admission. Hydration
+  counters attribute successful materialization to a bounded ingress reason.
 - An idle TTL and count/byte-bounded LRU evict least-recently-used unpinned
   residents. Lease acquisition and eviction selection are serialized per
   identity. Eviction must wait for durable writer acknowledgement through the

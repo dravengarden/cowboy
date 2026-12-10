@@ -139,7 +139,7 @@ pub async fn repair_call_anchors(hub: &Hub, store: &Store) {
             continue;
         };
         loop {
-            match hub.ensure_resident(&parent).await {
+            match hub.ensure_resident(&parent, "call_anchor_repair").await {
                 Ok(true) => break,
                 Ok(false) => continue 'parents,
                 Err(error) => {

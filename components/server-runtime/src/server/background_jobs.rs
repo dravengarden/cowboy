@@ -1292,7 +1292,12 @@ async fn admit_provider_auth_recovery(hub: &Hub, id: &str) -> Option<((Status, u
     if hub.session_is_trashed(id) {
         return None;
     }
-    if hub.cold_awaits_provider_recovery(id) && !matches!(hub.ensure_resident(id).await, Ok(true)) {
+    if hub.cold_awaits_provider_recovery(id)
+        && !matches!(
+            hub.ensure_resident(id, "provider_auth_recovery").await,
+            Ok(true)
+        )
+    {
         tracing::warn!(session = %id, "Provider recovery tail unavailable; retry on next reconciliation");
         return None;
     }

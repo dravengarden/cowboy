@@ -2712,36 +2712,7 @@ impl Hub {
         sessions
             .get(session_id)
             .filter(|s| s.cold_tail.is_none())
-            .map(|s| {
-                let len = s.log.len();
-                let count_start = len.saturating_sub(SNAPSHOT_TAIL);
-                let mut start = len;
-                let mut serialized_bytes = 0usize;
-                for index in (count_start..len).rev() {
-                    let event_bytes =
-                        serde_json::to_vec(&s.log[index]).map_or(0, |event| event.len());
-                    if serialized_bytes > 0
-                        && serialized_bytes.saturating_add(event_bytes) > SNAPSHOT_MAX_BYTES
-                    {
-                        break;
-                    }
-                    start = index;
-                    serialized_bytes = serialized_bytes.saturating_add(event_bytes);
-                }
-                // A rich user prompt is echoed as one consecutive event per ACP
-                // content block (typically image, then text). The byte budget may
-                // otherwise cut between those blocks, making the fresh client show
-                // only the text while the image remains stranded in the previous
-                // history page. Keep the prompt atomic at the snapshot boundary;
-                // one user attachment is allowed to exceed the soft bootstrap
-                // budget so the transcript never misrepresents what was sent.
-                if s.log.get(start).is_some_and(is_user_message_chunk) {
-                    while start > count_start && is_user_message_chunk(&s.log[start - 1]) {
-                        start -= 1;
-                    }
-                }
-                (s.log[start..].to_vec(), s.reached_start && start == 0)
-            })
+            .map(|s| session_residency::bounded_snapshot(&s.log, s.reached_start))
     }
 
     /// Up to [`HISTORY_PAGE`] events older than `before_seq`. Cursor pagination
