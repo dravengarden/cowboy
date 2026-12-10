@@ -341,40 +341,6 @@ impl From<SqliteProductDeviceRefreshTokenRow> for ProductDeviceRefreshToken {
     }
 }
 
-#[derive(sqlx::FromRow)]
-struct SqliteSessionRow {
-    id: String,
-    created_at_ms: i64,
-    provider: String,
-    provider_version: String,
-    provider_generation_digest: String,
-    provider_auth_generation: Option<i64>,
-    provider_account_id: String,
-    provider_behavior: Option<serde_json::Value>,
-    machine_id: String,
-    workspace_id: Option<String>,
-    workspace_name: Option<String>,
-    workspace_source_path: Option<String>,
-    execution_binding: Option<serde_json::Value>,
-    cwd: String,
-    title: String,
-    origin: String,
-    status: String,
-    agent_session_id: Option<String>,
-    system: bool,
-    next_seq: i64,
-    queue: serde_json::Value,
-    drafts: serde_json::Value,
-    config_options: Option<serde_json::Value>,
-    config_preferences: serde_json::Value,
-    mobile_review_state: serde_json::Value,
-    folder_id: Option<String>,
-    trashed_at_ms: Option<i64>,
-    last_usage: Option<serde_json::Value>,
-    owner_user_id: Option<String>,
-    owner_username: Option<String>,
-}
-
 const PROVIDER_USAGE_COLUMNS: &str = "machine_id, producer_id, sequence, occurred_at_ms, \
     received_at_ms, account_fingerprint, provider, agent, model, model_family, resolved_model, \
     model_revision, request_role, status, input_tokens, output_tokens, reasoning_tokens, \
