@@ -63,6 +63,8 @@ export const NAVIGATION: ShortcutRow[] = [
       "From the Conversation or its bound Prompt, including the editor; both confirm first",
   },
   { keys: [DESKTOP_FOCUS_PLAN_SHORTCUT], title: "Focus Plan" },
+  { keys: ["a", "A"], title: "Acknowledge selected / all eligible Background blockers", description: "Only while the Background dock owns focus; pending input is never acknowledged" },
+  {keys: ["j", "k", "l", "Enter", "h", "o", "L", "x", "za"], title: "Background dock: move, open, collapse, conversation, locate, stop, fold"},
   { keys: [DESKTOP_FOCUS_CALLS_SHORTCUT], title: "Reveal Background dock; open inspector when no dock exists" },
   { keys: [DESKTOP_SHORTCUTS.focusConversation], title: "Focus Conversation Log" },
   { keys: [DESKTOP_SHORTCUTS.focusTopbar], title: "Focus Top Bar" },

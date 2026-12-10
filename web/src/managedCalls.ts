@@ -51,6 +51,7 @@ export interface ManagedCallSummary {
   selection?: string | null;
   input_revision: string | null;
   has_result: boolean;
+  notice_delivery?: { state: string; reason?: string };
   usage?: CallUsage | null;
   reused_from?: string | null;
   reused_child_session_id?: string | null;

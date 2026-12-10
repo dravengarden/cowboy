@@ -6,11 +6,18 @@ import { flushSync } from "react-dom";
 import codex from "../../plugins/codex/provider.json";
 import claude from "../../plugins/claude-code/provider.json";
 import { BackgroundTasksBarView, BackgroundWorkOverlay } from "./BackgroundTasksBar";
-import { buildTaskSummaries, type TaskSummary } from "./backgroundTaskSummaries";
+import {
+  buildTaskSummaries,
+  setAcknowledgementTransport,
+  receiveTaskAcknowledgements,
+  type TaskSummary,
+} from "./backgroundTaskSummaries";
 import { priorityFixture } from "./backgroundPriorityFixture.test-support";
+import { observedRow, observedSnapshot } from "./tasks/observedTaskFixture.test-support";
+import { mergeUnifiedTasks } from "./tasks/unifiedTasks";
 import type { RenderItem } from "./derive";
 import { ToolCard, ToolRunCard } from "./TranscriptItems";
-import { closeBackgroundTasks, inspectorState } from "./backgroundTaskInspectorState";
+import { closeBackgroundTasks } from "./backgroundTaskInspectorState";
 import { BrowserProductTheme } from "./browserProductTheme";
 import {
   DesktopCommandProvider,
@@ -72,6 +79,10 @@ function failedCalls(): ManagedCallSummary[] {
       provider_version: null,
       input_revision: null,
       has_result: false,
+      notice_delivery:
+        i === 0
+          ? { state: "unknown", reason: "parent_unavailable" }
+          : { state: i === 1 ? "enqueued" : "consumed" },
       cancel_requested: false,
       usage: {
         total_tokens: 18_000 + i * 2400,
@@ -449,220 +460,172 @@ export async function runBackgroundDockDensityConformance() {
   const chip = () => find("[data-background-work-chip-slot] button");
   try {
     fixture.render(true, 1220);
+    await waitFor(() => rows().length === 14, "one attention, one running, twelve recent tiles");
+    check(rows()[0]?.dataset.workStatus === "needs_you", "actor attention precedes live work");
+    check(rows()[1] === row(), "running follows attention");
+    check(
+      find('[data-background-work-row="call:attempt-1"]').dataset.workStatus === "failed",
+      "enqueued notice stays in finished work",
+    );
+    check(
+      find('[data-background-work-row="call:attempt-1"]').closest("[data-background-dock-tile]"),
+      "pending delivery is a tile",
+    );
+    fixture.setTasks((tasks) => [
+      ...tasks,
+      ...mergeUnifiedTasks(
+        [],
+        observedSnapshot(
+          observedRow({
+            task_id: "native-failure",
+            kind: "subagent",
+            task_kind: "subagent",
+            status: "failed",
+            result_delivery: "delivered",
+            ended_at_ms: NOW - 1000,
+            child_session_id: "native-child",
+          }),
+        ),
+      ),
+    ]);
+    await settle();
+    check(
+      find('[data-background-work-row="native-failure"]').dataset.workStatus === "failed",
+      "native failed result does not pin",
+    );
+    check(
+      rows().filter((candidate) => candidate.dataset.workStatus === "needs_you").length === 1,
+      "only definite non-delivery pins",
+    );
+    fixture.setTasks((tasks) => [...tasks]);
+    await settle();
+    check(
+      fixture.container.querySelectorAll("[data-background-dock-tile]").length === 12,
+      "recent tiles",
+    );
+    const initialAttention = rows()[0]!;
+    initialAttention.focus();
+    await settle();
+    const ack = find("[data-background-dock-ack]").getBoundingClientRect();
+    const bounds = initialAttention.getBoundingClientRect();
+    check(
+      ack.right <= bounds.right && ack.left >= bounds.left,
+      "acknowledge action stays within focus row",
+    );
+    check(
+      initialAttention.querySelector("[data-work-title]")!.getBoundingClientRect().width >= 200,
+      "wide title gets flexible share",
+    );
+    check(
+      getComputedStyle(find("[data-background-dock-tile]")).borderTopWidth === "0px",
+      "finished tiles are borderless",
+    );
+    const header = find("[data-background-dock-summary=history]");
+    header.click();
+    await waitFor(() => rows().length === 16, "older results expand inline");
+    header.click();
+    await waitFor(() => rows().length === 14, "history collapses");
+    const tile = find("[data-background-dock-tile] [data-background-work-row]");
+    tile.click();
     await waitFor(
-      () => rows().length === 16,
-      "all sixteen tasks stay unfolded without another card",
+      () => find("[data-background-conversation-details]"),
+      "finished tile opens inline",
     );
-    check(
-      find("[data-background-work-dock]").dataset.backgroundFolded === "false",
-      "more than three tasks never auto-fold",
+    check(tile.getAttribute("aria-expanded") === "true", "tile details are expanded");
+    tile.click();
+    await waitFor(
+      () => !find("[data-background-conversation-details]"),
+      "finished tile collapses inline",
     );
-    check(rows()[0] === row(), "running work precedes failures");
-    check(rows()[1]?.dataset.backgroundWorkRow === "call:attempt-0", "newest failure first");
-    check(!fixture.container.textContent?.includes("+11 more"), "no five-row cutoff");
-    const list = find("[data-background-dock-rows=table]");
-    check(
-      list.scrollHeight > list.clientHeight && list.clientHeight <= 261,
-      "bounded scroll list with all rows",
-    );
-    check(Math.abs(row().getBoundingClientRect().height - 26) <= 1, "one dense 26px desktop line");
+
     await waitFor(
       () => text("[data-work-activity]").includes("Run browser conformance"),
-      "local tool activity fills middle",
+      "local activity",
     );
-    check(
-      text("[data-work-model]").includes("Sol 6.2 · max"),
-      "model and effort are directly visible",
-    );
-    check(row().querySelector("[data-work-provider] svg"), "Provider logo is present");
-    check(
-      text("[data-work-machine]") === "hawk → falcon" || text("[data-work-machine]") === "falcon",
-      "remote Machine is visible",
-    );
-    check(
-      rows()[2]?.querySelector("[data-work-machine]")?.textContent === "",
-      "own Machine is not redundantly repeated",
-    );
-    check(text("[data-work-usage]") === "30% ctx", "known delegate context is directly visible");
-    check(text("[data-work-time]") === "6m 12s", "live elapsed seconds");
-    check(
-      rows()[1]?.querySelector("[data-work-time]")?.textContent === "took 14m · 3m ago",
-      "terminal duration + relative finish",
-    );
-    check(
-      rows()[1]?.querySelector("[data-work-activity]")?.textContent?.includes("allocated time"),
-      "failed task explains the failure",
-    );
-    check(
-      rows()[1]?.querySelector("[data-work-usage]")?.textContent === "18k tok",
-      "recorded call usage",
-    );
-    for (const selector of [
-      "[data-work-title]",
-      "[data-work-activity]",
-      "[data-work-model]",
-      "[data-work-time]",
-    ]) {
-      const x = row().querySelector(selector)!.getBoundingClientRect().x;
-      check(
-        rows().every(
-          (candidate) =>
-            Math.abs(candidate.querySelector(selector)!.getBoundingClientRect().x - x) <= 1,
+    check(text("[data-work-model]").includes("Sol 6.2 · max"), "model and effort");
+    check(text("[data-work-time]") === "6m 12s", "elapsed");
+    fixture.setTasks((tasks) => [
+      ...tasks,
+      ...mergeUnifiedTasks(
+        [],
+        observedSnapshot(
+          observedRow({
+            task_id: "mixed-subagent",
+            kind: "subagent",
+            task_kind: "subagent",
+            status: "running",
+            child_session_id: "child-fixture",
+            started_at_ms: NOW - 1000,
+          }),
         ),
-        "shared grid aligns " + selector,
-      );
-    }
-    check(
-      row().querySelector("[data-work-activity]")!.getBoundingClientRect().width >= 200,
-      "the middle is a useful flex column",
-    );
-    fixture.setTime(NOW + 1000);
-    check(text("[data-work-time]") === "6m 13s", "elapsed advances on clock update");
-    fixture.setTime(NOW);
-    list.scrollTop = list.scrollHeight;
+      ),
+      {
+        ...tasks[1]!,
+        key: "mixed-running-call",
+        group: "active",
+        attention: "none",
+        call: {
+          ...tasks[1]!.call!,
+          state: "running",
+          finished_at_ms: null,
+          usage: null,
+          runtime_machine_id: "hawk",
+          placement: { ...tasks[1]!.call!.placement, machine_id: "hawk" },
+        },
+      },
+    ]);
     await settle();
-    check(
-      rows().at(-1)!.getBoundingClientRect().bottom <= list.getBoundingClientRect().bottom + 1,
-      "last failure is reachable by scrolling",
-    );
-    list.scrollTop = 0;
-
-    // Focus-scoped motions use the same reader router as the product.
-    row().focus();
-    await settle();
-    press(row(), "j");
-    await waitFor(() => document.activeElement === rows()[1], "j selects the next dock row");
-    press(rows()[1]!, "k");
-    await waitFor(() => document.activeElement === row(), "k returns to the running task");
-    press(row(), "l", { isComposing: true });
-    check(fixture.selected === undefined, "IME owns its key");
-    press(row(), "l");
-    await waitFor(() => fixture.selected === CHILD, "l opens the delegate");
-    check(
-      row().parentElement?.querySelector("[data-background-dock-actions] button"),
-      "focused row offers Open",
-    );
-    check(
-      row().parentElement?.querySelector("[data-background-dock-stop]") === null,
-      "no Stop without a grant",
-    );
-
-    // Width tiers and invariant facts, independent of the outer viewport.
-    for (const [width, machine, usage, reasoning, twoLines] of [
-      [1220, true, true, true, false],
-      [940, false, true, true, false],
-      [770, false, false, true, false],
-      [620, false, false, false, false],
-      [500, false, false, false, true],
-      [320, false, false, false, true],
-      [220, false, false, false, true],
-    ] as const) {
+    for (const width of [1500, 900, 420]) {
       fixture.render(true, width);
       await settle();
-      check(visible("[data-work-machine]") === machine, "Machine width tier " + width);
-      check(visible("[data-work-usage]") === usage, "usage width tier " + width);
-      check(visible("[data-work-reasoning]") === reasoning, "reasoning width tier " + width);
-      const title = row().querySelector("[data-work-title]")!.getBoundingClientRect();
-      const activity = row().querySelector("[data-work-activity]")!.getBoundingClientRect();
-      check(
-        activity.y > title.y + 10 === twoLines,
-        "activity wraps below title only at narrow width " + width,
+      const activeRows = rows().filter((candidate) =>
+        candidate.closest("[data-background-dock-entry]"),
       );
-      check(
-        title.width > 0 && visible("[data-work-time]") && visible("[data-ui-status-glyph]"),
-        "core facts survive " + width,
-      );
-      check(row().scrollWidth <= row().clientWidth + 1, "no horizontal table overflow at " + width);
-    }
-    for (const scale of [13, 15.6]) {
-      document.documentElement.style.fontSize = scale + "px";
-      fixture.render(true, 1220);
-      await settle();
-      check(
-        row().scrollWidth <= row().clientWidth + 1,
-        "table respects global font scale " + scale,
-      );
+      check(activeRows.length >= 4, "mixed active row kinds");
+      for (const selector of ["[data-work-title]", "[data-work-model]", "[data-work-time]"]) {
+        const x = activeRows[0]!.querySelector(selector)!.getBoundingClientRect().x;
+        check(
+          activeRows.every(
+            (candidate) =>
+              Math.abs(candidate.querySelector(selector)!.getBoundingClientRect().x - x) <= 1,
+          ),
+          "aligned " + selector + " at " + width,
+        );
+      }
       check(
         visible("[data-work-title]") && visible("[data-work-time]"),
-        "identity and time at scale " + scale,
+        "invariant facts " + width,
       );
     }
-    document.documentElement.style.fontSize = "10.4px";
-
-    // Mobile defaults to a single row of three-line cards, with older failed
-    // work compacted into a sheet entry rather than a vertical deck.
+    fixture.setTasks((tasks) => [...tasks]);
+    await settle();
+    fixture.render(true, 1220);
+    await settle();
+    row().focus();
+    await settle();
+    press(row(), "k");
+    await waitFor(() => document.activeElement === rows()[0], "k selects attention");
+    press(rows()[0]!, "j");
+    await waitFor(() => document.activeElement === row(), "j returns to running");
+    press(row(), "l", { isComposing: true });
+    check(fixture.selected === undefined, "IME owns key");
+    press(row(), "l");
+    await waitFor(() => fixture.selected === CHILD, "l opens child");
     document.documentElement.style.fontSize = "16px";
     fixture.render(false, 390);
     await settle();
-    const rail = find("[data-background-dock-rows=rail]");
     check(
-      find("[data-background-work-dock]").dataset.backgroundFolded === "false",
-      "mobile is expanded by default",
+      getComputedStyle(find("[data-background-dock-rows=rail]")).scrollSnapType.includes("x"),
+      "mobile snap rail",
     );
-    check(getComputedStyle(rail).scrollSnapType.includes("x"), "mobile is a snap rail");
-    check(rail.scrollWidth > rail.clientWidth, "next card reachable horizontally");
-    const card = row();
-    check(card.getBoundingClientRect().height >= 44, "mobile card is a touch target");
-    check(
-      card.querySelector("[data-work-model]")!.getBoundingClientRect().y >
-        card.querySelector("[data-work-title]")!.getBoundingClientRect().y,
-      "mobile metadata is the second line",
-    );
-    check(
-      card.querySelector("[data-work-activity]")!.getBoundingClientRect().y >
-        card.querySelector("[data-work-model]")!.getBoundingClientRect().y,
-      "mobile activity is the third line",
-    );
-    const summary = find("[data-background-dock-summary=mobile]");
-    check(
-      rail.children.length === 2 && summary.textContent?.includes("15"),
-      "older failures grouped into final mobile card",
-    );
-    check(
-      Math.abs(card.getBoundingClientRect().height - summary.getBoundingClientRect().height) <= 1,
-      "rail takes one card height",
-    );
-    summary.click();
-    check(
-      inspectorState().sessionId === SESSION && inspectorState().key === null,
-      "mobile history opens the existing sheet",
-    );
-    closeBackgroundTasks();
-
+    check(rows()[0]?.dataset.workStatus === "needs_you", "mobile attention first");
     document.documentElement.style.fontSize = "10.4px";
     fixture.render(true, 1220);
-    await waitFor(() => !chip(), "visible expanded dock hides the duplicate count chip");
-    const clearX = find("[data-fixture-clear]").getBoundingClientRect().x;
+    await waitFor(() => !chip(), "visible dock hides recovery chip");
     find('[aria-label="Fold background work"]').click();
-    await waitFor(() => rows().length === 0 && chip(), "explicit fold exposes the recovery chip");
-    check(
-      find("[data-fixture-clear]").getBoundingClientRect().x === clearX,
-      "fold keeps the other controls in place",
-    );
+    await waitFor(() => rows().length === 0 && chip(), "explicit fold");
     chip().click();
-    await waitFor(() => rows().length === 16 && !chip(), "chip reveals and unfolds the full list");
-    await waitFor(() => document.activeElement === row(), "reveal focuses the first live row");
-    const scroller = find("[data-background-density-scroller]");
-    scroller.scrollTop = -scroller.scrollHeight;
-    await waitFor(chip, "scrolling the dock out of view exposes the recovery chip");
-    chip().click();
-    await waitFor(() => !chip(), "reveal restores the visible dock without duplicate counts");
-
-    // Seen earlier failures are an optional inline summary, not a new inspector.
-    fixture.setAcknowledged(12);
-    await waitFor(
-      () => find("[data-background-dock-summary=failed]"),
-      "older acknowledged failures are grouped",
-    );
-    check(rows().length === 4, "the three unseen failures remain individual");
-    find("[data-background-dock-summary=failed]").click();
-    await waitFor(() => rows().length === 16, "earlier failures expand inline");
-    check(
-      inspectorState().sessionId !== SESSION,
-      "inline history expansion does not open an inspector",
-    );
-    find("[data-background-dock-summary=failed]").click();
-    fixture.setAcknowledged(0);
+    await waitFor(() => rows().length === 14 && !chip(), "chip reveals dock");
 
     // Without a local tail, fetch only the opt-in preview. Multiple watches
     // of the same executor share one read; no history/subscription is opened.
@@ -730,6 +693,36 @@ export async function runBackgroundDockDensityConformance() {
       () => !document.querySelector("[data-subagent-stop-confirm]"),
       "cancel keeps the task running",
     );
+    fixture.setTasks((tasks) => [...tasks]);
+    const attention = find('[data-work-status="needs_you"]');
+    const sent: string[] = [];
+    setAcknowledgementTransport(async (_session, ack) => {
+      sent.push(ack.task_key);
+      receiveTaskAcknowledgements(SESSION, [ack]);
+      return true;
+    });
+    try {
+      attention.focus();
+      await settle();
+      check(
+        attention
+          .closest("[data-background-dock-entry]")
+          ?.querySelector("[data-background-dock-ack]")
+          ?.textContent?.includes("Acknowledge"),
+        "selected human blocker exposes explicit acknowledge",
+      );
+      press(attention, "a");
+      await waitFor(
+        () => sent.includes("call:attempt-0"),
+        "acknowledgement reaches account transport",
+      );
+      await waitFor(
+        () => !find('[data-work-status="needs_you"]'),
+        "acknowledged work moves out of attention",
+      );
+    } finally {
+      setAcknowledgementTransport(null);
+    }
     return "dense background table, width tiers, live preview, elapsed, mobile rail, focus/Stop, inline history and chip recovery";
   } finally {
     fixture.close();

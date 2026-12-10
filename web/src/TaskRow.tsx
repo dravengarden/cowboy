@@ -35,6 +35,7 @@ import {
   TOOL_SPINNER_MOBILE_SX,
   TOOL_STATUS_ICON_SX,
   TOOL_STATUS_SLOT_SX,
+  TOOL_TRAILING_SX,
   ToolStatusSlot,
 } from "./ToolStatusSlot";
 import { STOP_MESSAGE, type StopState } from "./useBackgroundTasks";
@@ -193,10 +194,7 @@ function stopLine(stop: StopState | undefined): string | null {
 const TASK_TRAILING_SX = {
   position: "relative",
   zIndex: 1,
-  display: "inline-flex",
-  alignItems: "center",
-  gap: 0.625,
-  flexShrink: 0,
+  ...TOOL_TRAILING_SX,
   pointerEvents: "none",
 } as const;
 

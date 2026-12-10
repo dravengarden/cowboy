@@ -1,11 +1,12 @@
 import { StopCircleOutlined } from "@mui/icons-material";
-import { Box } from "@mui/material";
+import { Box, ButtonBase } from "@mui/material";
 import { useMemo, useLayoutEffect, useRef, type MouseEvent } from "react";
 import { BackgroundDockRow } from "./BackgroundDockRow";
 import { BackgroundToolDetails, useBackgroundToolOutput } from "./BackgroundToolDetails";
-import type { TaskSummary } from "./backgroundTaskSummaries";
+import { type TaskSummary, canAcknowledge, acknowledgeTask } from "./backgroundTaskSummaries";
 import {
   type BackgroundWorkItem,
+  isTerminalWork,
   outputTail,
   type toolOrigin,
   toolCommand,
@@ -18,6 +19,10 @@ import {
   type useBackgroundDockParentFacts,
 } from "./useBackgroundDockActivity";
 import { ChromeAction } from "./ui/workbench/ChromeAction";
+import { Text } from "./ui/primitives/layout";
+import { uiSize, UI_BORDER } from "./ui/tokens/designTokens";
+import { useManagedCall } from "./managedCalls";
+import { ResultSection } from "./managedCalls/CallDetailViews";
 import { toolResult } from "./tools/result";
 
 interface DockTaskProps {
@@ -63,11 +68,58 @@ type ActionRowProps = Pick<
 };
 
 function DockConversationTask(props: TaskRowProps) {
+  if (props.desktop && isTerminalWork(props.item)) return <FinishedConversationTile {...props} />;
   // Do not subscribe ended calls or native subagents to the session store.
   return props.task.watch ? (
     <DockWatchTask {...props} />
   ) : (
     <ActionRow {...props} expanded={undefined} />
+  );
+}
+
+function FinishedConversationTile(props: TaskRowProps) {
+  return (
+    <>
+      <ActionRow {...props} onOpen={props.onTogglePeek} />
+      {props.expanded && <FinishedConversationDetails {...props} />}
+    </>
+  );
+}
+
+function FinishedConversationDetails({ sessionId, task, item, onOpen }: TaskRowProps) {
+  const { detail, error } = useManagedCall(
+    task.call ? sessionId : null,
+    task.call?.call_id ?? null,
+    task.call?.updated_at_ms ?? 0,
+  );
+  return (
+    <Box
+      data-background-conversation-details
+      sx={{ minWidth: 0, borderTop: UI_BORDER.subtle, p: uiSize(6) }}
+    >
+      <Text
+        role="caption"
+        tone="secondary"
+        sx={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}
+      >
+        {item.activity}
+      </Text>
+      {detail ? (
+        <ResultSection detail={detail} touch={false} />
+      ) : (
+        <Text role="body" sx={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+          {task.call
+            ? (error ?? "Loading result…")
+            : (task.subagent?.result ?? task.subagent?.error ?? "No result captured.")}
+        </Text>
+      )}
+      <ButtonBase
+        onClick={onOpen}
+        sx={{ mt: uiSize(4), px: uiSize(6), minHeight: uiSize(24), border: UI_BORDER.subtle }}
+      >
+        Open details
+      </ButtonBase>
+    </Box>
   );
 }
 
@@ -155,16 +207,21 @@ function DockToolTask({
 }
 
 function ActionRow({ sessionId, task, ...props }: ActionRowProps) {
+  const ack = canAcknowledge(task) ? () => acknowledgeTask(sessionId, task) : undefined;
   return props.desktop && task.canStop ? (
-    <StoppableRow sessionId={sessionId} task={task} {...props} />
+    <StoppableRow sessionId={sessionId} task={task} {...props} onAcknowledge={ack} />
   ) : (
-    <BackgroundDockRow {...props} />
+    <BackgroundDockRow {...props} onAcknowledge={ack} />
   );
 }
 
 /** The dock uses the same current-grant confirmation as the transcript and
  * inspector. It never manufactures a Stop grant or optimistically ends work. */
-function StoppableRow({ sessionId, task, ...props }: ActionRowProps) {
+function StoppableRow({
+  sessionId,
+  task,
+  ...props
+}: ActionRowProps & { onAcknowledge?: (() => void) | undefined }) {
   const stop = useBoundStopConfirm(sessionId, task);
   return (
     <>

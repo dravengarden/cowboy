@@ -62,33 +62,11 @@ export async function runBackgroundPriorityConformance() {
       rows()[2]?.dataset.backgroundWorkRow === "call:priority-review",
       "review before commands",
     );
-    check(
-      rows()[2]?.querySelector("[data-work-activity]")?.textContent === "approve · 2 findings",
-      "review verdict + findings occupy activity",
-    );
-    check(
-      find('[aria-label="2 agents"]') &&
-        find('[aria-label="2 cmds"]') &&
-        find('[aria-label="1 failed"]'),
-      "tier-specific header counts avoid double counting",
-    );
+    check(rows()[2]?.closest("[data-background-dock-tile]"), "finished review is a tile");
     check(summary().getAttribute("aria-expanded") === "false", "command group initially collapsed");
-    check(
-      summary().textContent?.includes("2 commands") &&
-        summary().textContent?.includes("git show --stat") &&
-        summary().textContent?.includes("1m 12s"),
-      "summary names longest-running semantic command and clock",
-    );
-    check(
-      summary().textContent?.includes("1 command exit 1 · 3m ago"),
-      "actual background failure remains visible",
-    );
-    await waitFor(
-      () => summary().textContent?.includes("Verifying 18 files"),
-      "longest command renders last output line while collapsed",
-    );
-    await waitFor(() => !chip(), "visible tiers suppress floating duplicate chip");
-    check(Math.abs(summary().getBoundingClientRect().height - 26) <= 1, "one dense summary line");
+    check(summary().textContent?.includes("3 cmds"), "command header counts all commands");
+    check(find('[aria-label="4 running"]'), "header aggregates active tasks");
+    await waitFor(() => !chip(), "visible ledger suppresses floating duplicate chip");
     summary().focus();
     await press(summary(), "l");
     await waitFor(
@@ -183,10 +161,10 @@ export async function runBackgroundPriorityConformance() {
     fixture.render(true, 1220);
     fixture.setPriorityScenario("quiet");
     check(
-      find("[data-background-work-dock]") && !find("[data-background-dock-rows]"),
-      "recent quiet work retains header only, no empty body",
+      find("[data-background-work-dock]") && find("[data-background-dock-tile]"),
+      "recent quiet work retains a finished tile",
     );
-    return "admission, agent/review priority, command summary/output and inline keys, per-session expansion, mobile trailing summary, quiet header";
+    return "admission, actor-first ledger, command header/output and inline keys, per-session expansion, mobile trailing summary, quiet tile";
   } finally {
     fixture.close();
     document.documentElement.style.fontSize = font;

@@ -2,8 +2,13 @@ import type { TaskRow } from "./api/sessionTasks";
 // View-model summaries and device-local presentation state for background tasks.
 // Must not import store.ts: the store feeds it.
 
-import { persisted, useStore } from "@cowboy/state-store";
-import { useMemo, useSyncExternalStore } from "react";
+import {
+  ackKey,
+  ackMarker,
+  callHumanBlocker,
+  failureRequiresHuman,
+  failureNeedsAttention,
+} from "./backgroundTaskAcknowledgements";
 import type { PeerWatch } from "./api/peerWatchesApi";
 import type { ConfigOption, SessionMeta } from "./protocol";
 import type { CallApproval } from "./callApproval";
@@ -72,6 +77,7 @@ export interface TaskSummary {
   call?: ManagedCallSummary;
   approval?: CallApproval;
   unified?: TaskRow;
+  acknowledgedBlocker?: boolean;
   watch?: {
     target: string;
     provider: string;
@@ -79,6 +85,7 @@ export interface TaskSummary {
     providerDigest: string | undefined;
     startedAt: number;
     attention?: PeerWatch["attention"];
+    attentionSince?: number | undefined;
     taskId?: string | null | undefined;
     model?: string | null | undefined;
     reasoning?: string | null | undefined;
@@ -107,12 +114,6 @@ export interface SubagentSummaryContext {
   acknowledged?: (key: string, marker: string) => boolean;
 }
 
-/** The terminal marker an acknowledgement is bound to. A later failure of the
- *  same entity (a resumed child) is unseen again. */
-function subagentMarker(subagent: Subagent): string {
-  return String(subagent.terminalSeq ?? subagent.observedSeq ?? subagent.revision);
-}
-
 export function subagentSummary(
   subagent: Subagent,
   context: SubagentSummaryContext = {},
@@ -125,8 +126,6 @@ export function subagentSummary(
         pendingRequests,
         ...(context.stopping === undefined ? {} : { stopping: context.stopping }),
       });
-  const failedUnseen =
-    status.group === "failed" && !(context.acknowledged?.(key, subagentMarker(subagent)) ?? false);
   return {
     key,
     source: "subagent",
@@ -134,7 +133,7 @@ export function subagentSummary(
     subtitle: [subagent.description, subagentCounts(subagent)].filter(Boolean).join(" · "),
     group: status.group,
     chip: status.label,
-    attention: status.group === "needs_you" ? "needs_you" : failedUnseen ? "failed_unseen" : "none",
+    attention: status.group === "needs_you" ? "needs_you" : "none",
     parentKey: subagent.parentId ? subagentKey(subagent.parentId) : null,
     childAttention: 0,
     childCount: 0,
@@ -178,7 +177,7 @@ function callGroupOf(call: ManagedCallSummary): DisplayGroup {
     case "running":
       return "active";
     case "waiting_input":
-      return "waiting";
+      return "needs_you";
     case "stopping":
       return "stopping";
     case "completed":
@@ -226,9 +225,18 @@ export function callSummary(
       : active
         ? elapsedLabel(call.started_at_ms ?? call.created_at_ms, now)
         : "";
+  const blocker = callHumanBlocker(call);
   const failedUnseen =
     group === "failed" &&
-    !(context.acknowledged?.(key, String(call.finished_at_ms ?? call.updated_at_ms)) ?? false);
+    failureRequiresHuman({ call }) &&
+    !(
+      context.acknowledged?.(
+        key,
+        blocker
+          ? "blocker:" + (call.finished_at_ms ?? call.updated_at_ms) + ":" + call.error?.code
+          : String(call.finished_at_ms ?? call.updated_at_ms),
+      ) ?? false
+    );
   return {
     key,
     source: "call",
@@ -236,7 +244,7 @@ export function callSummary(
     subtitle: [providerLabel(call.provider), model, elapsed].filter(Boolean).join(" · "),
     group,
     chip: callChip(call),
-    attention: failedUnseen ? "failed_unseen" : "none",
+    attention: group === "needs_you" ? "needs_you" : failedUnseen ? "failed_unseen" : "none",
     parentKey: null,
     childAttention: 0,
     childCount: 0,
@@ -321,7 +329,8 @@ export function rollUpChildren(tasks: TaskSummary[]): TaskSummary[] {
 export type TaskSection = "needs_you" | "active" | "ended";
 
 export function taskSection(task: TaskSummary): TaskSection {
-  if (task.group === "needs_you" || task.attention === "failed_unseen") return "needs_you";
+  if (task.group === "needs_you" || task.attention === "needs_you" || failureNeedsAttention(task))
+    return "needs_you";
   if (terminalGroup(task.group) || task.group === "unavailable") return "ended";
   return "active";
 }
@@ -355,17 +364,28 @@ export function reconcileWatchAttention(
   calls: ReadonlySet<string>,
 ): PeerWatch {
   if (!live || !target || watch.attention === "offline") return watch;
-  const canWait = !target.closing && target.trashed_at_ms === undefined && !["exited", "crashed", "interrupted"].includes(target.status);
-  const attention = (canWait && calls.has(target.id)) || (target.attention?.approvals ?? 0) > 0
-    ? "approval"
-    : (target.attention?.questions ?? 0) > 0 ? "question" : null;
+  const canWait =
+    !target.closing &&
+    target.trashed_at_ms === undefined &&
+    !["exited", "crashed", "interrupted"].includes(target.status);
+  const attention =
+    (canWait && calls.has(target.id)) || (target.attention?.approvals ?? 0) > 0
+      ? "approval"
+      : (target.attention?.questions ?? 0) > 0
+        ? "question"
+        : null;
   return attention === watch.attention ? watch : { ...watch, attention };
 }
 
 function watchExecutionMachine(target: SessionMeta): string | undefined {
   const binding = target.execution_binding;
   if (binding === undefined) return target.machine_id;
-  if (binding && typeof binding === "object" && "execution_machine_id" in binding && typeof binding.execution_machine_id === "string") {
+  if (
+    binding &&
+    typeof binding === "object" &&
+    "execution_machine_id" in binding &&
+    typeof binding.execution_machine_id === "string"
+  ) {
     return binding.execution_machine_id;
   }
   return undefined;
@@ -436,17 +456,28 @@ function watchSummary(
       providerDigest: target.provider_generation_digest,
       startedAt: watch.started_at_ms,
       attention,
+      attentionSince: watch.attention_since_ms,
       taskId: watch.task_id,
-      model: options?.find((option) => option.id === "model")?.currentValue?.toString() ?? watch.model,
-      reasoning: options?.find((option) => ["reasoning_effort", "effort", "thought_level"].includes(option.id))?.currentValue?.toString() ?? watch.reasoning,
+      model:
+        options?.find((option) => option.id === "model")?.currentValue?.toString() ?? watch.model,
+      reasoning:
+        options
+          ?.find((option) => ["reasoning_effort", "effort", "thought_level"].includes(option.id))
+          ?.currentValue?.toString() ?? watch.reasoning,
       preset,
       state: watch.state,
       machine: target.machine_id,
       executionMachine: watchExecutionMachine(target),
-      contextPercent: target.context_size && target.context_size > 0 &&
-        target.context_used !== undefined && !contextStaleAfterCompaction(target)
-        ? Math.min(100, Math.max(0, Math.round(target.context_used / target.context_size * 100)))
-        : undefined,
+      contextPercent:
+        target.context_size &&
+        target.context_size > 0 &&
+        target.context_used !== undefined &&
+        !contextStaleAfterCompaction(target)
+          ? Math.min(
+              100,
+              Math.max(0, Math.round((target.context_used / target.context_size) * 100)),
+            )
+          : undefined,
     },
   };
 }
@@ -513,14 +544,21 @@ export function buildTaskSummaries(inputs: TaskInputs): TaskSummary[] {
       // Session metadata's Machine runs the agent even when tools run elsewhere.
       const unreachable =
         target.machine_id !== undefined && inputs.unreachableMachines?.has(target.machine_id);
-      tasks.push(
-        watchSummary(
-          watch,
-          target,
-          inputs.watchTargetConfigs?.get(target.id),
-          Boolean(unreachable),
-        ),
+      const summary = watchSummary(
+        watch,
+        target,
+        inputs.watchTargetConfigs?.get(target.id),
+        Boolean(unreachable),
       );
+      if (
+        summary.watch?.attention === "offline" &&
+        inputs.acknowledged?.(ackKey(summary), ackMarker(summary))
+      ) {
+        summary.group = "not_reporting";
+        summary.attention = "none";
+        summary.acknowledgedBlocker = true;
+      }
+      tasks.push(summary);
     }
   }
   return rollUpChildren(tasks);
@@ -547,15 +585,16 @@ export function barSummary(tasks: readonly TaskSummary[], backgroundTasks = 0): 
   const notReporting = active.filter((task) => task.group === "not_reporting").length;
   const working = active.length - notReporting;
   const needsYou = tasks.filter((task) => task.group === "needs_you").length;
-  const failed = tasks.filter((task) => task.attention === "failed_unseen").length;
+  const failed = tasks.filter((task) => failureNeedsAttention(task)).length;
   const lead =
     tasks.find((task) => task.group === "needs_you") ??
     [...tasks]
       .filter((task) => taskSection(task) === "active")
       .sort((a, b) => b.sortAt - a.sortAt)[0] ??
-    tasks.find((task) => task.attention === "failed_unseen") ??
+    tasks.find(failureNeedsAttention) ??
     null;
-  const extraActivity = backgroundTasks > active.filter((task) => task.source !== "approval").length;
+  const extraActivity =
+    backgroundTasks > active.filter((task) => task.source !== "approval").length;
   return {
     working,
     notReporting,
@@ -607,140 +646,16 @@ export function originToolKey(items: readonly RenderItem[], requestId: string): 
 }
 
 // ---------------------------------------------------------------------------
-// Device-local presentation state
-
-// Phase 1 keeps failure acknowledgement on this device; per-account
-// acknowledgement is Phase 2.
-const acknowledgements = persisted<string[]>("cowboy:background-tasks:ack", [], {
-  serialize: (value) => JSON.stringify(value.slice(-500)),
-  deserialize: (raw) => {
-    try {
-      const value: unknown = JSON.parse(raw);
-      return Array.isArray(value)
-        ? value.filter((entry): entry is string => typeof entry === "string")
-        : [];
-    } catch {
-      return [];
-    }
-  },
-});
-
-export interface TaskAcknowledgement {
-  task_key: string;
-  marker: string;
-}
-
-// The account's acknowledgements per session, from the focused bootstrap.
-const accountAcknowledgements = new Map<string, ReadonlySet<string>>();
-let accountAcknowledgementsVersion = 0;
-const accountListeners = new Set<() => void>();
-// Accepted locally, not yet by the Controller; the next bootstrap retries.
-const unsentAcknowledgements = new Map<string, TaskAcknowledgement[]>();
-
-function entryOf(key: string, marker: string): string {
-  return `${key}@${marker}`;
-}
-
-/** Child ids and markers are per session, so a local entry names its session. */
-function sessionEntryOf(sessionId: string, entry: string): string {
-  return `${sessionId}\n${entry}`;
-}
-
-type AcknowledgementTransport = (sessionId: string, ack: TaskAcknowledgement) => Promise<boolean>;
-
-async function postAcknowledgement(sessionId: string, ack: TaskAcknowledgement): Promise<boolean> {
-  const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/tasks/acknowledge`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(ack),
-  });
-  // A Controller older than the contract keeps this a device-local fact.
-  return response.ok || response.status === 404 || response.status === 405;
-}
-
-let acknowledgementTransport: AcknowledgementTransport = postAcknowledgement;
-
-/** Fixtures substitute the Controller. */
-export function setAcknowledgementTransport(transport: AcknowledgementTransport | null): void {
-  acknowledgementTransport = transport ?? postAcknowledgement;
-}
-
-function sendAcknowledgement(sessionId: string, ack: TaskAcknowledgement): void {
-  const requeue = (): void => {
-    unsentAcknowledgements.set(sessionId, [...(unsentAcknowledgements.get(sessionId) ?? []), ack]);
-  };
-  acknowledgementTransport(sessionId, ack)
-    .then((accepted) => {
-      if (!accepted) requeue();
-    })
-    .catch(requeue);
-}
-
-/** Apply a bootstrap's acknowledgements and retry what never landed. */
-export function receiveTaskAcknowledgements(
-  sessionId: string,
-  rows: readonly TaskAcknowledgement[],
-): void {
-  accountAcknowledgements.set(
-    sessionId,
-    new Set(rows.map((row) => entryOf(row.task_key, row.marker))),
-  );
-  accountAcknowledgementsVersion += 1;
-  for (const listener of accountListeners) listener();
-  const unsent = unsentAcknowledgements.get(sessionId) ?? [];
-  unsentAcknowledgements.delete(sessionId);
-  for (const ack of unsent) sendAcknowledgement(sessionId, ack);
-}
-
-export function useAcknowledgements(sessionId: string): (key: string, marker: string) => boolean {
-  const list = useStore(acknowledgements);
-  const accountVersion = useSyncExternalStore(
-    (listener) => {
-      accountListeners.add(listener);
-      return (): void => {
-        accountListeners.delete(listener);
-      };
-    },
-    () => accountAcknowledgementsVersion,
-    () => 0,
-  );
-  return useMemo(() => {
-    const local = new Set(list);
-    const account = accountAcknowledgements.get(sessionId);
-    return (key: string, marker: string): boolean => {
-      const entry = entryOf(key, marker);
-      return (
-        local.has(sessionEntryOf(sessionId, entry)) ||
-        local.has(entry) ||
-        (account?.has(entry) ?? false)
-      );
-    };
-  }, [list, accountVersion, sessionId]);
-}
-
-/** Whether this device acknowledged a task in this session. */
-export function acknowledgedInSession(sessionId: string, key: string, marker: string): boolean {
-  return acknowledgements.get().includes(sessionEntryOf(sessionId, entryOf(key, marker)));
-}
-
-/** Mark an unseen failure seen, here at once and for the account. */
-export function acknowledgeTask(sessionId: string, task: TaskSummary): void {
-  if (task.attention !== "failed_unseen") return;
-  const marker = task.subagent
-    ? subagentMarker(task.subagent)
-    : task.call
-      ? String(task.call.finished_at_ms ?? task.call.updated_at_ms)
-      : task.source === "observed" && task.unified
-        ? String(task.unified.ended_at_ms ?? task.unified.updated_at_ms)
-        : "";
-  if (!marker) return;
-  const entry = sessionEntryOf(sessionId, entryOf(task.key, marker));
-  const current = acknowledgements.get();
-  if (!current.includes(entry)) acknowledgements.set([...current, entry]);
-  // Observed provider rows have device-local acknowledgements. The account
-  // endpoint only accepts subagent and Call keys.
-  if (task.source !== "observed") sendAcknowledgement(sessionId, { task_key: task.key, marker });
-}
+export {
+  callHumanBlocker,
+  acknowledgeTask,
+  acknowledgedInSession,
+  canAcknowledge,
+  receiveTaskAcknowledgements,
+  setAcknowledgementTransport,
+  useAcknowledgements,
+  type TaskAcknowledgement,
+} from "./backgroundTaskAcknowledgements";
 
 // ---------------------------------------------------------------------------
 // Deep links

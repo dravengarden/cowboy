@@ -147,6 +147,34 @@ async fn deliverable(state: &AppState, store: &Store, intent: &Intent) -> anyhow
     {
         return Ok(false);
     }
+    // The completion notice is directed to the owning agent. A settled
+    // delivery is not an extra human incident unless the refusal itself
+    // requires human intervention.
+    if intent.category == Category::Failure
+        && let Some(call_id) = intent.destination.strip_prefix("call:")
+        && let Some(notice) = store
+            .call_notice_delivery(&intent.session_id, call_id)
+            .await?
+        && matches!(
+            notice.state,
+            crate::store::NoticeDeliveryState::Accepted
+                | crate::store::NoticeDeliveryState::Consumed
+        )
+        && let Some(call) = store.managed_call(&intent.session_id, call_id).await?
+        && !call.error.as_ref().is_some_and(|error| {
+            matches!(
+                error.code.as_str(),
+                "authentication_required"
+                    | "native_login_required"
+                    | "all_accounts_out_of_quota"
+                    | "astra_max_approval_required"
+                    | "preset_approval_required"
+                    | "machine_offline"
+            )
+        })
+    {
+        return Ok(false);
+    }
     Ok(input_still_waits(state, intent))
 }
 
@@ -790,7 +818,21 @@ pub struct Acknowledge {
 /// it only ever affects its own account's view of a session it can see.
 fn valid_task_key(key: &str) -> bool {
     key.split_once(':').is_some_and(|(kind, id)| {
-        matches!(kind, "subagent" | "call") && crate::transcript_anchors::valid_id(id)
+        (matches!(kind, "subagent" | "call" | "watch") && crate::transcript_anchors::valid_id(id))
+            || (matches!(
+                kind,
+                "target_bg_command"
+                    | "tier_b_durable"
+                    | "managed_call"
+                    | "native_acp"
+                    | "tier_a_subagent"
+                    | "direct_native_observed"
+                    | "remote_claude_keeper"
+            ) && id.len() <= 300
+                && !id.is_empty()
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b':' || b == b'-' || b == b'_'))
     })
 }
 

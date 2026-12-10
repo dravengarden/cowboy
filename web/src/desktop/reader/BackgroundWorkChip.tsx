@@ -20,10 +20,10 @@ export function BackgroundWorkChip() {
   const slot = useRef<HTMLDivElement>(null);
   const metrics = [
     { label: "attention", glyph: "!", tone: "warning", count: counts?.attention ?? 0 },
-    { label: "running", glyph: "◌", tone: "accent", count: counts?.running ?? 0 },
-    { label: "failed", glyph: "✕", tone: "error", count: counts?.failed ?? 0 },
+    { label: "running", glyph: "◌", tone: "neutral", count: counts?.running ?? 0 },
+    { label: "failed", glyph: "✕", tone: "neutral", count: counts?.failed ?? 0 },
     { label: "queued", glyph: "◷", tone: "neutral", count: counts?.queued ?? 0 },
-    { label: "interrupted", glyph: "Ⅱ", tone: "warning", count: counts?.interrupted ?? 0 },
+    { label: "interrupted", glyph: "Ⅱ", tone: "neutral", count: counts?.interrupted ?? 0 },
     { label: "done", glyph: "✓", tone: "neutral", count: counts?.done ?? 0 },
   ] as const;
   const total = metrics.reduce((sum, metric) => sum + metric.count, 0);

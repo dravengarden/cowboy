@@ -34,7 +34,12 @@ test("Antigravity retained sync success/failures are transcript only; confirmed 
     backgroundCounts(backgroundWorkItems(mergeUnifiedTasks([], sync, transcriptItems), now)).failed,
     0,
   );
-  const asyncRow = { ...rows[1]!, background_confirmed: true, outcome_detail: "exit 1" };
+  const asyncRow = {
+    ...rows[1]!,
+    background_confirmed: true,
+    outcome_detail: "exit 1",
+    result_delivery: "delivered" as const,
+  };
   const tasks = mergeUnifiedTasks([], { ...sync, items: [syncDone, asyncRow] }, transcriptItems);
   assert.deepEqual(
     tasks.map((task) => task.key),
@@ -192,7 +197,7 @@ const delegates = buildTaskSummaries({
   ],
 });
 
-test("tier order keeps delegates and native/linked child rows before calls and all commands", () => {
+test("active work precedes finished history, with agent tier first among active work", () => {
   const { tasks } = priorityFixture("mixed", delegates, now);
   const child = mergeUnifiedTasks(
     [],
@@ -211,24 +216,20 @@ test("tier order keeps delegates and native/linked child rows before calls and a
   assert.deepEqual(items.map(workTier), [
     "agent",
     "agent",
-    "agent",
+    "command",
+    "command",
     "call",
-    "command",
-    "command",
+    "agent",
     "command",
   ]);
   for (const desktop of [true, false]) {
     const layout = backgroundDockEntries(items, now, desktop);
-    assert.deepEqual(
-      layout.entries.map((entry) => (entry.kind === "row" ? workTier(entry.item) : entry.kind)),
-      ["agent", "agent", "agent", "call"],
-    );
-    assert(
-      layout.entries.some((entry) => entry.kind === "row" && entry.item.key === child.key),
-      "even older child results never fold into history",
-    );
     assert.equal(layout.commands.length, 3);
     assert.equal(layout.commands.filter((item) => item.status === "failed").length, 1);
+    assert.equal(
+      layout.entries.some((entry) => entry.kind === "row" && entry.item.key === child.key),
+      desktop,
+    );
   }
 });
 
@@ -265,13 +266,18 @@ test("command summary shows the longest-running command, actual exit, finish age
     "1 command failed · 3m ago",
   );
   assert.equal(backgroundDockHasBody([failure]), true);
-  assert.equal(backgroundDockHasBody([{ ...failure, seen: true }]), false);
-  assert.equal(backgroundDockHasBody([{ ...failure, status: "done" }]), false);
+  assert.equal(backgroundDockHasBody([{ ...failure, seen: true }]), true);
+  assert.equal(backgroundDockHasBody([{ ...failure, status: "done" }]), true);
 });
 
-test("observed background failures acknowledge locally, without posting unsupported account keys", () => {
+test("undeliverable observed failures acknowledge locally and post the account key", () => {
   const { tasks, transcriptItems } = priorityFixture("mixed", delegates, now);
-  const failed = tasks.find((task) => task.unified?.status === "failed")!;
+  const found = tasks.find((task) => task.unified?.status === "failed")!;
+  const failed = {
+    ...found,
+    attention: "failed_unseen" as const,
+    unified: { ...found.unified!, result_delivery: "undeliverable" as const },
+  };
   assert.equal(failed.attention, "failed_unseen");
   let posted = false;
   setAcknowledgementTransport(() => {
@@ -293,8 +299,9 @@ test("observed background failures acknowledge locally, without posting unsuppor
     const work = backgroundWorkItems(project, now, (key, marker) =>
       acknowledgedInSession("priority-ack", key, marker),
     );
-    assert.equal(backgroundDockHasBody(work), false);
-    assert.equal(posted, false);
+    assert.equal(backgroundDockHasBody(work), true);
+    assert.equal(work[0]?.seen, true);
+    assert.equal(posted, true);
   } finally {
     setAcknowledgementTransport(null);
   }

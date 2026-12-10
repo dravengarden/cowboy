@@ -8,6 +8,13 @@ import {
   unwrapShellLauncher,
 } from "./tools/shellPreview";
 import type { TaskSummary } from "./backgroundTaskSummaries";
+import {
+  ackKey,
+  ackMarker,
+  callHumanBlocker,
+  failureNeedsAttention,
+  canAcknowledge,
+} from "./backgroundTaskAcknowledgements";
 import { compactModelDisplayLabel } from "./modelPresentation";
 import { compactTokens } from "./modelUsage";
 
@@ -128,6 +135,7 @@ export interface BackgroundWorkItem {
   /** One-line evidence from the task itself, before optional live enrichment. */
   activity: string;
   seen?: boolean;
+  explicitlyStopped?: boolean;
   sortAt: number;
   verdict?: string | undefined;
   findings?: number | undefined;
@@ -157,7 +165,8 @@ function kindOf(task: TaskSummary): WorkKind {
 }
 
 function statusOf(task: TaskSummary): WorkStatus {
-  if (task.attention === "needs_you" || task.group === "needs_you") return "needs_you";
+  if (task.attention === "needs_you" || task.group === "needs_you" || failureNeedsAttention(task))
+    return "needs_you";
   if (task.group === "not_reporting" || task.group === "unavailable") return "interrupted";
   if (task.unified?.status === "interrupted" || task.group === "stopped" || task.group === "ended")
     return "interrupted";
@@ -186,6 +195,7 @@ export function backgroundWorkItem(task: TaskSummary): BackgroundWorkItem {
     command: toolCommand(task),
     exit: taskExit(task),
     status,
+    explicitlyStopped: task.group === "stopped" || task.group === "ended",
     attentionReason:
       status === "needs_you"
         ? (watch?.attention ??
@@ -212,10 +222,7 @@ export function backgroundWorkItem(task: TaskSummary): BackgroundWorkItem {
         ? call.updated_at_ms
         : undefined),
     dueAtMs: unified?.due_at_ms ?? undefined,
-    route:
-      runtime && execution && runtime !== execution
-        ? runtime + " → " + execution
-        : (runtime ?? execution),
+    route: runtime && execution && runtime !== execution ? execution : (runtime ?? execution),
     usage: call?.usage?.total_tokens ?? (task.subagent?.tokens || undefined),
     contextPercent: watch?.contextPercent,
     activity: taskActivity(task, status),
@@ -234,6 +241,8 @@ export function backgroundWorkItem(task: TaskSummary): BackgroundWorkItem {
 /** A status/outcome is authoritative; recent output never overrides it. */
 function taskActivity(task: TaskSummary, status: WorkStatus): string {
   if (status === "needs_you") {
+    if (failureNeedsAttention(task) && callHumanBlocker(task.call)) return task.chip;
+    if (failureNeedsAttention(task)) return "Result not delivered";
     if (task.watch?.attention === "offline") return "Machine offline";
     if (task.watch?.attention === "approval") return "Waiting for approval";
     if (task.watch?.attention === "question") return "Waiting for answer to question";
@@ -319,7 +328,8 @@ export function workModelParts(item: BackgroundWorkItem): {
   const match = /^(?:[^/]+\/)?(.+)-(low|medium|high|xhigh|max|minimal)$/i.exec(preset);
   return {
     model: item.model ? workModelName(item.model) : match ? workModelName(match[1]) : preset,
-    reasoning: item.reasoning ?? match?.[2],
+    reasoning:
+      (item.reasoning ?? match?.[2]) === "default" ? undefined : (item.reasoning ?? match?.[2]),
   };
 }
 
@@ -352,6 +362,7 @@ export function workDockTime(item: BackgroundWorkItem, now: number): string {
     return [duration, age].filter(Boolean).join(" · ");
   }
   if (start === undefined || isTerminalWork(item)) return "";
+  if (finish !== undefined) return elapsedLabel(start, finish);
   const hours = Math.floor(Math.max(0, now - start) / 3_600_000);
   return hours >= 24 ? `${Math.floor(hours / 24)}d ${hours % 24}h` : elapsedLabel(start, now);
 }
@@ -360,7 +371,7 @@ function compactDuration(start: number, end: number): string {
   const seconds = Math.max(0, Math.floor((end - start) / 1000));
   if (seconds < 60) return `${seconds}s`;
   const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m`;
+  if (minutes < 60) return `${minutes}m${seconds % 60 ? (seconds % 60) + "s" : ""}`;
   if (minutes < 1440) return `${Math.floor(minutes / 60)}h`;
   return `${Math.floor(minutes / 1440)}d`;
 }
@@ -376,10 +387,10 @@ const TIER_ORDER = { agent: 0, call: 1, command: 2 } as const;
 const ORDER: Record<WorkStatus, number> = {
   needs_you: 0,
   running: 1,
-  failed: 2,
-  queued: 3,
-  interrupted: 4,
-  done: 5,
+  failed: 3,
+  queued: 2,
+  interrupted: 3,
+  done: 3,
 };
 
 export const RECENT_WORK_MS = 120_000;
@@ -388,7 +399,8 @@ export function isTerminalWork(item: BackgroundWorkItem): boolean {
   return (
     item.status === "done" ||
     item.status === "failed" ||
-    (item.status === "interrupted" && item.finishedAtMs !== undefined)
+    (item.status === "interrupted" &&
+      (item.finishedAtMs !== undefined || item.explicitlyStopped === true))
   );
 }
 
@@ -408,39 +420,29 @@ export function workNeedsClock(item: BackgroundWorkItem): boolean {
 
 export function backgroundWorkItems(
   tasks: readonly TaskSummary[],
-  now: number,
+  _now: number,
   acknowledged: (key: string, marker: string) => boolean = () => false,
-  keepHistory = false,
 ): BackgroundWorkItem[] {
-  let actionable = keepHistory;
   const items: BackgroundWorkItem[] = [];
   for (const task of tasks) {
+    if (task.group === "unavailable") continue;
     const item = backgroundWorkItem(task);
-    if (task.group === "unavailable" || task.group === "stopped" || task.group === "ended")
-      continue;
-    if (item.status === "failed") {
-      const unseen =
-        !acknowledged(item.key, String(item.finishedAtMs)) &&
-        (task.attention === "failed_unseen" || task.source === "observed");
-      item.seen = !unseen;
-      actionable ||= unseen || (item.finishedAtMs !== undefined && !isEarlierWork(item, now));
-    } else if (item.status === "done") {
-      item.seen = acknowledged(item.key, String(item.finishedAtMs));
-      actionable ||= !item.seen && item.finishedAtMs !== undefined && !isEarlierWork(item, now);
-    } else if (!isTerminalWork(item)) {
-      actionable = true;
+    if (canAcknowledge(task) && acknowledged(ackKey(task), ackMarker(task))) {
+      item.status = task.group === "failed" ? "failed" : "interrupted";
+      item.seen = true;
+      item.attentionReason = undefined;
+    } else if (task.group === "failed" && acknowledged(ackKey(task), ackMarker(task))) {
+      item.seen = true;
     }
+    if (task.acknowledgedBlocker) item.seen = true;
     items.push(item);
   }
-  // A quiet transcript does not grow a permanent history ledger. While the
-  // dock has work to show, however, keep the entire known history reachable
-  // in place, including acknowledged failures and older successful attempts.
-  if (!actionable) return [];
+  // A quiet transcript retains the last twelve finished tiles; older work
+  // stays available in the history chip, rather than aging out by the clock.
   return items.sort(
     (a, b) =>
-      TIER_ORDER[workTier(a)] - TIER_ORDER[workTier(b)] ||
       ORDER[a.status] - ORDER[b.status] ||
-      (a.status === "failed" ? Number(a.seen) - Number(b.seen) : 0) ||
+      (ORDER[a.status] < 3 ? TIER_ORDER[workTier(a)] - TIER_ORDER[workTier(b)] : 0) ||
       (b.finishedAtMs ?? b.startedAtMs ?? b.sortAt) -
         (a.finishedAtMs ?? a.startedAtMs ?? a.sortAt) ||
       a.key.localeCompare(b.key),
@@ -472,16 +474,16 @@ export function backgroundDockEntries(
   const earlier = new Map<WorkStatus, EarlierWorkGroup>();
   const rows: DockEntry[] = [];
   const commands: BackgroundWorkItem[] = [];
+  let finished = 0;
   for (const item of items) {
-    if (workTier(item) === "command") {
+    if (workTier(item) === "command" && item.status !== "needs_you") {
       commands.push(item);
       continue;
     }
     const old = isEarlierWork(item, now);
-    const groupable =
-      workTier(item) !== "agent" &&
-      old &&
-      (item.status === "done" || (item.status === "failed" && (!desktop || item.seen)));
+    const groupable = desktop
+      ? isTerminalWork(item) && ++finished > 12
+      : old && isTerminalWork(item);
     if (!groupable) {
       rows.push({ kind: "row", item });
       continue;
@@ -508,9 +510,9 @@ export function backgroundDockEntries(
 }
 
 export function backgroundDockHasBody(items: readonly BackgroundWorkItem[]): boolean {
-  return items.some((item) => !isTerminalWork(item) || (item.status === "failed" && !item.seen));
+  return items.length > 0;
 }
 
 export function workFinishedAge(at: number, now: number): string {
-  return now - at < 1000 ? "just now" : `${compactDuration(at, now)} ago`;
+  return now - at < 60_000 ? "just now" : `${compactDuration(at, now - ((now - at) % 60_000))} ago`;
 }

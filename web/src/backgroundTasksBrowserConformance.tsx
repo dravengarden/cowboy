@@ -46,7 +46,9 @@ import type { ManagedCallSummary } from "./managedCalls";
 import type { AcpUpdate, Envelope } from "./protocol";
 import { classifySurface } from "./surface/profile";
 import { SurfaceContext } from "./surface/SurfaceProfile";
-import { TaskRow } from "./TaskRow";
+import { PendingCallRow, TaskRow } from "./TaskRow";
+import { CallNoticeLine } from "./CallNoticeLine";
+import { verifyRowCenter } from "./tools/rowCenterBrowserAssertions";
 import {
   type BackgroundTasks,
   requestTaskStop,
@@ -251,6 +253,36 @@ export async function runBackgroundTasksBrowserConformance(observe?: (state: str
   try {
     const background = backgroundOf(TIMELINE, [call()]);
 
+    // The flex-based task and notice cards share the status slot with tool
+    // rows. Assert their actual glyphs at both surface sizes and text scales.
+    for (const desktop of [true, false]) {
+      surface = desktop ? DESKTOP : MOBILE;
+      for (const scale of ["100%", "200%"]) {
+        document.documentElement.style.fontSize = scale;
+        render(
+          <Stack sx={{ width: desktop ? 760 : 390 }}>
+            {background.tasks.map((task) => <Row key={task.key} task={task} desktop={desktop} send={send} />)}
+            {(["waiting", "stopped"] as const).map((group) => (
+              <Row key={group} task={{ ...background.tasks[0]!, key: group, group }} desktop={desktop} send={send} />
+            ))}
+            <PendingCallRow desktop={desktop} />
+            {["completed", "failed", "cancelled"].map((state) => (
+              <CallNoticeLine key={state} notice={{ callId: state, title: "Fixture call", state, error: null }} />
+            ))}
+          </Stack>,
+        );
+        for (const row of container.querySelectorAll("[data-task-row]")) {
+          verifyRowCenter(row, "[data-task-status-slot] > :first-child");
+          verifyRowCenter(row, '[data-testid="ChevronRightIcon"]');
+        }
+        for (const row of container.querySelectorAll("[data-call-notice]")) {
+          verifyRowCenter(row, "span > span > svg");
+          verifyRowCenter(row, '[data-testid="ChevronRightIcon"]');
+        }
+        verifyRowCenter(container.querySelector("[data-call-row-pending]")!, "[data-tool-status-glyph]");
+      }
+    }
+
     // 1. Rows: one per anchor, chip last, nested count, no inline expansion;
     // T14: opening and closing details changes neither the row rect nor the
     // transcript's scroll height, at 100% and at 200% text scale.
@@ -265,7 +297,7 @@ export async function runBackgroundTasksBrowserConformance(observe?: (state: str
       );
       check(row.lastElementChild?.querySelector("[data-task-status-slot]"), "the status slot is in the trailing group");
       check(row.textContent?.includes("(+1)"), "a nested child is counted");
-      check(row.querySelector("[data-task-child-attention]"), "a failed nested child marks its parent");
+      check(!row.querySelector("[data-task-child-attention]"), "a native failed child does not demand human attention");
       check(document.querySelector("[data-call-row='call-1']"), "the call anchor row renders");
       row.scrollIntoView({ block: "center" });
       const rect = row.getBoundingClientRect();
@@ -370,12 +402,12 @@ export async function runBackgroundTasksBrowserConformance(observe?: (state: str
     const bar = document.querySelector<HTMLElement>("[data-background-tasks-bar='s']");
     check(bar, "the bar renders while a task works");
     check(bar.querySelector("[aria-label='Background tasks active']"), "the bar counts working tasks (subagent + call)");
-    check(bar.querySelector("[aria-label='1 failed']"), "an unseen failure is counted");
+    check(bar.querySelector("[data-work-status=needs_you], [data-work-status=failed]"), "failure remains reachable after inspector acknowledgement");
     const rootPx = parseFloat(getComputedStyle(document.documentElement).fontSize);
     const header = bar.querySelector("[data-background-tasks-open]")!.parentElement!;
     check(Math.abs(header.getBoundingClientRect().height - 24 * rootPx / 10.4) <= 1,
       "desktop background header is one scaled 24-design-pixel row");
-    for (const row of bar.querySelectorAll("[data-background-work-row]")) {
+    for (const row of bar.querySelectorAll("[data-background-dock-entry] [data-background-work-row]")) {
       check(Math.abs(row.getBoundingClientRect().height - 26 * rootPx / 10.4) <= 1, "desktop dock rows have fixed scaled 26px height");
     }
     bar.style.width = "220px";
@@ -386,7 +418,7 @@ export async function runBackgroundTasksBrowserConformance(observe?: (state: str
       opener.querySelector("svg")!.getBoundingClientRect().right <= opener.getBoundingClientRect().right,
       "the inspector entry stays inside a narrow pane",
     );
-    for (const row of bar.querySelectorAll<HTMLElement>("[data-background-work-row]")) {
+    for (const row of bar.querySelectorAll<HTMLElement>("[data-background-dock-entry] [data-background-work-row]")) {
       check(Math.abs(row.getBoundingClientRect().height - 44 * rootPx / 10.4) <= 1, "narrow dock uses two scaled lines");
       check(row.querySelector("[data-work-title]") && row.querySelector("[data-work-time]") && row.querySelector("[data-ui-status-glyph]"), "even the narrowest dock retains identity, status and time");
     }
@@ -396,14 +428,14 @@ export async function runBackgroundTasksBrowserConformance(observe?: (state: str
     await waitFor(inspector, "the bar opens the inspector");
     check(
       [...document.querySelectorAll("[data-task-section]")].map((node) => node.getAttribute("data-task-section")).join() ===
-        "needs_you,active,ended",
+        "active,ended",
       "the list groups Needs you / Active / Ended",
     );
     closeBackgroundTasks();
     await waitFor(() => inspector() === null, "closing from the bar");
     scene(backgroundOf([snapshot(2, "b", { state: "idle", stopReason: "end_turn" })]), true);
     await settle();
-    check(!document.querySelector("[data-background-tasks-bar='s']"), "the bar hides when nothing needs attention");
+    check(document.querySelector("[data-background-tasks-bar='s'] [data-background-dock-tile]"), "a quiet finished result stays reachable in the ledger");
     check(
       document.querySelector("[data-background-tasks-available='true']"),
       "the history stays reachable (␣G) while the bar hides",
@@ -732,7 +764,11 @@ export async function runBackgroundTasksBrowserConformance(observe?: (state: str
       return Promise.resolve(true);
     });
     openBackgroundTask("s", subagentKey("c"), "link");
-    render(<BackgroundTasksInspector sessionId="s" desktop background={backgroundOf(TIMELINE)} />);
+    const undelivered = backgroundOf(TIMELINE);
+    const undeliveredTasks = undelivered.tasks.map((task) => task.key === subagentKey("c") ? {
+      ...task, attention:"failed_unseen" as const, unified: observedRow({kind:"subagent", status:"failed", result_delivery:"undeliverable", output_capability:"transcript", child_session_id:"c"})
+    } : task);
+    render(<BackgroundTasksInspector sessionId="s" desktop background={{...undelivered, tasks:undeliveredTasks, byKey:new Map(undeliveredTasks.map((task)=>[task.key,task]))}} />);
     const markSeen = await waitFor(
       () => document.querySelector<HTMLButtonElement>("[data-task-mark-seen]"),
       "a link to an unseen failure offers Mark as seen",
@@ -773,6 +809,7 @@ export async function runBackgroundTasksBrowserConformance(observe?: (state: str
       [snapshot(2, "b", { state: "idle", stopReason: "end_turn", result: "Found stale cache." })],
       [call({
         call_id: "call-failed-schema",
+        notice_delivery: { state: "consumed" },
         labels: { title: "Carrack V2 Phase 4 review" },
         state: "failed",
         error: { code: "structured_output_invalid" },

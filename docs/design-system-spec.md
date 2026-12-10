@@ -71,23 +71,21 @@ two different choices into an ambiguous label. Always retain the full raw
 model ID in the tooltip, and keep the exact ID in the configuration and
 selection model.
 
-The transcript Background dock follows the same density rule: expansion is
-the default, and only an explicit fold hides its rows. In Desktop use a
-shared table grid, not widely separated title/model labels: status and
-Provider identity, title, live activity or outcome, model/reasoning, remote
-Machine, known usage and time. Keep all relevant work in a bounded list.
-Use pane-width tiers for secondary facts; never hide title, status or time.
-Distinguish true background membership from ordinary synchronous shell tool
-results (including failures). Prioritize delegate and subagent rows as the
-first tier, reviews and managed calls as the second, and collapse shell
-commands into one trailing summary with inline expansion per session. The
-short command label strips setup only in presentation; retain its recorded
-source. On Mobile retain a single horizontal snap rail of compact three-line
-cards for the first two tiers, plus one trailing command-count/failure card
-that opens Tasks. Older call history may use an inline group (Desktop) or
-Tasks sheet entry (Mobile). Recent quiet work uses just the header. A visible
-expanded dock owns its tier/status counts; the floating aggregate is only a
-way back to folded or offscreen work.
+The desktop Background dock is a compact ledger within the reading width.
+Needs-you and live items use named-track rows; recent finished items use
+equal-width two-line tiles (twelve recent results, older history in an
+expandable header chip). Commands use a separate expandable header chip.
+Attention follows the actor: pending inputs, human-only blockers and failures
+with affirmative non-delivery evidence need the user; delivered, pending
+and unknown delivery failures belong to history. Native provider results
+are delivered while the owner is available. Acknowledge blockers and
+undelivered failures in the account ledger, never unanswered approvals or
+questions. A changed failure or new offline incident
+requires fresh attention; an unresolved blocker expires after thirty minutes.
+Open details acknowledges eligible work. Finished conversation tiles expand
+inline. Use pane-width tiers for secondary facts; never hide
+title, status or time. Mobile retains the horizontal snap rail with attention
+first. The floating aggregate is a recovery entry only.
 
 ## 2. Functional icons and status glyphs
 
