@@ -177,7 +177,7 @@ async fn recover_pending_decisions(
             settled = false;
             continue;
         }
-        if let Err(error) = hub.ensure_resident(&session_id).await {
+        if let Err(error) = hub.ensure_resident(&session_id, "widget_recovery").await {
             tracing::warn!(%error, "widget decision recovery hydration failed");
             settled = false;
             continue;
@@ -336,7 +336,10 @@ async fn send(
 ) -> Response {
     let session_id = write.session_id();
     let _pending = state.hub.pending_commit_lock(session_id).await;
-    if !matches!(state.hub.ensure_resident(session_id).await, Ok(true)) {
+    if !matches!(
+        state.hub.ensure_resident(session_id, "widget_submit").await,
+        Ok(true)
+    ) {
         return unavailable();
     }
     if let Err((status, code)) = admissible(state, session_id) {
@@ -594,6 +597,76 @@ mod tests {
         shutdown_tx.send(true).unwrap();
         reconciler.await.unwrap();
         writer.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn idle_cold_index_survives_reconciler_and_provider_passes() {
+        use crate::core::{Envelope, Event, Hub, Status};
+        let (tick_tx, mut ticks) = tokio::sync::mpsc::unbounded_channel();
+        let (shutdown_tx, shutdown) = tokio::sync::watch::channel(false);
+        let hub = Hub::new();
+        let fixture = crate::server::capability_exposure::test_support::Fixture::with_hub_url(
+            Arc::new(RecoveryTickBridge(tick_tx)),
+            hub.clone(),
+            "cold-recovery-ticks",
+            None,
+            Some(shutdown),
+        )
+        .await;
+        let state = &fixture.state;
+        let store = state.store.as_ref().unwrap();
+        let mut events = Vec::new();
+        let mut highwaters = std::collections::HashMap::new();
+        for index in 0..64 {
+            let id = format!("cold-{index}");
+            let mut meta = crate::store::fixtures::session(&id);
+            meta.status = if index % 3 == 0 {
+                Status::Crashed
+            } else {
+                Status::Exited
+            };
+            store.insert_session(&meta).await.unwrap();
+            events.push(Envelope {
+                session_id: id.clone(), seq: 0, cmid: None,
+                event: Event::Update { update: json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"historical"}}) },
+            });
+            highwaters.insert(id, 1);
+        }
+        store
+            .upsert_event_batch(&events, &highwaters)
+            .await
+            .unwrap();
+        crate::server::restore_hub_from_store(store, &hub)
+            .await
+            .unwrap();
+        assert!(
+            hub.residency_prometheus()
+                .contains("cowboy_hub_residency{tier=\"cold\"} 64")
+        );
+        let reconciler = tokio::spawn(crate::server::execution::reconciler::run(state.clone()));
+        let updates = tokio::spawn(crate::server::session_provider_updates::run(state.clone()));
+        tokio::time::pause();
+        for _ in 0..3 {
+            tokio::time::advance(std::time::Duration::from_secs(31)).await;
+            ticks.recv().await.expect("real recovery tick");
+            crate::server::dormant_pins::repin(state).await;
+            crate::server::background_jobs::recover_failed_provider_sessions(
+                state,
+                &[],
+                &Default::default(),
+            )
+            .await;
+            assert_eq!(hub.hydration_count(), 0);
+            assert!(
+                hub.residency_prometheus()
+                    .contains("cowboy_hub_residency{tier=\"cold\"} 64")
+            );
+        }
+        tokio::time::resume();
+        shutdown_tx.send(true).unwrap();
+        reconciler.await.unwrap();
+        updates.await.unwrap();
+        assert_eq!(hub.hydration_count(), 0);
     }
 
     #[tokio::test]

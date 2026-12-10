@@ -5,16 +5,17 @@ use super::{
     restored_owner_turn, session_attention,
 };
 use anyhow::Context as _;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Default)]
 pub(super) struct Metrics {
-    hydrations: AtomicU64,
+    hydrations: parking_lot::Mutex<BTreeMap<&'static str, u64>>,
     joined: AtomicU64,
     errors: AtomicU64,
     elapsed_ms: AtomicU64,
+    compatibility_reads: AtomicU64,
 }
 
 /// Small durable list inputs needed before a cold transcript is opened.
@@ -142,8 +143,8 @@ impl Hub {
     /// Materialize a cold transcript once. A cancelled waiter or failed read
     /// leaves the marker intact, so another caller can retry. Never hold the
     /// sessions lock across a Store await.
-    pub async fn ensure_resident(&self, id: &str) -> anyhow::Result<bool> {
-        self.ensure_resident_with(id, |count| async move {
+    pub async fn ensure_resident(&self, id: &str, reason: &'static str) -> anyhow::Result<bool> {
+        self.ensure_resident_with(id, reason, |count| async move {
             let store = self
                 .inner
                 .residency_store
@@ -155,12 +156,73 @@ impl Hub {
         .await
     }
 
+    /// Compatibility bulk reads use a disposable bounded tail, never a
+    /// resident lease. Recheck the cold watermark after the Store await so a
+    /// concurrent Clear/admission cannot publish the old transcript.
+    pub async fn read_client_snapshot(
+        &self,
+        id: &str,
+    ) -> anyhow::Result<Option<(Vec<super::Envelope>, bool)>> {
+        let (flight, count, seq, status) = {
+            let sessions = self.inner.sessions.lock();
+            let Some(session) = sessions.get(id) else {
+                return Ok(None);
+            };
+            let Some(cold) = &session.cold_tail else {
+                return Ok(Some(bounded_snapshot(&session.log, session.reached_start)));
+            };
+            (
+                Arc::clone(&cold.flight),
+                session.event_count,
+                session.next_seq,
+                session.meta.status,
+            )
+        };
+        let store = self
+            .inner
+            .residency_store
+            .lock()
+            .clone()
+            .context("cold session has no durable Store")?;
+        let mut tail = store.load_restore_tail(id, count).await?;
+        self.inner
+            .residency_metrics
+            .compatibility_reads
+            .fetch_add(1, Ordering::Relaxed);
+        let sessions = self.inner.sessions.lock();
+        let Some(session) = sessions.get(id) else {
+            return Ok(None);
+        };
+        let Some(cold) = &session.cold_tail else {
+            return Ok(Some(bounded_snapshot(&session.log, session.reached_start)));
+        };
+        anyhow::ensure!(
+            Arc::ptr_eq(&flight, &cold.flight)
+                && session.event_count == count
+                && session.next_seq == seq
+                && session.meta.status == status,
+            "session changed during snapshot read"
+        );
+        session_attention::prepare_restored_log(
+            &mut tail.events,
+            status,
+            self.inner.store_tx.is_some(),
+            &mut tail.reached_start,
+        );
+        Ok(Some(bounded_snapshot(&tail.events, tail.reached_start)))
+    }
+
     /// Install the read authority before publishing any cold metadata shell.
     pub fn set_residency_store(&self, store: crate::store::Store) {
         *self.inner.residency_store.lock() = Some(store);
     }
 
-    async fn ensure_resident_with<F, Fut>(&self, id: &str, read: F) -> anyhow::Result<bool>
+    async fn ensure_resident_with<F, Fut>(
+        &self,
+        id: &str,
+        reason: &'static str,
+        read: F,
+    ) -> anyhow::Result<bool>
     where
         F: FnOnce(u64) -> Fut,
         Fut: std::future::Future<Output = anyhow::Result<crate::store::RestoreTail>>,
@@ -221,16 +283,28 @@ impl Hub {
             "session changed during tail admission"
         );
         self.install_restored_tail(id, session, tail);
-        metrics.hydrations.fetch_add(1, Ordering::Relaxed);
+        *metrics.hydrations.lock().entry(reason).or_default() += 1;
         metrics.elapsed_ms.fetch_add(
             u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
             Ordering::Relaxed,
         );
         tracing::debug!(
+            reason,
             elapsed_ms = started.elapsed().as_millis(),
             "hydrated cold session tail"
         );
         Ok(true)
+    }
+
+    /// Successful installations, excluding transient compatibility reads.
+    #[must_use]
+    pub fn hydration_count(&self) -> u64 {
+        self.inner
+            .residency_metrics
+            .hydrations
+            .lock()
+            .values()
+            .sum()
     }
 
     /// Counts use no session identity labels; hydration time is a cumulative sum.
@@ -244,13 +318,30 @@ impl Hub {
             (cold, sessions.len() - cold)
         };
         let metrics = &self.inner.residency_metrics;
-        format!(
-            "# TYPE cowboy_hub_residency gauge\ncowboy_hub_residency{{tier=\"cold\"}} {cold}\ncowboy_hub_residency{{tier=\"resident\"}} {resident}\n# TYPE cowboy_hub_hydrations_total counter\ncowboy_hub_hydrations_total {}\n# TYPE cowboy_hub_hydrate_joins_total counter\ncowboy_hub_hydrate_joins_total {}\n# TYPE cowboy_hub_hydration_errors_total counter\ncowboy_hub_hydration_errors_total {}\n# TYPE cowboy_hub_hydration_milliseconds_total counter\ncowboy_hub_hydration_milliseconds_total {}\n",
-            metrics.hydrations.load(Ordering::Relaxed),
+        let mut output = format!(
+            "# TYPE cowboy_hub_residency gauge\ncowboy_hub_residency{{tier=\"cold\"}} {cold}\ncowboy_hub_residency{{tier=\"resident\"}} {resident}\n# TYPE cowboy_hub_hydrate_joins_total counter\ncowboy_hub_hydrate_joins_total {}\n# TYPE cowboy_hub_hydration_errors_total counter\ncowboy_hub_hydration_errors_total {}\n# TYPE cowboy_hub_hydration_milliseconds_total counter\ncowboy_hub_hydration_milliseconds_total {}\n",
             metrics.joined.load(Ordering::Relaxed),
             metrics.errors.load(Ordering::Relaxed),
             metrics.elapsed_ms.load(Ordering::Relaxed),
-        )
+        );
+        use std::fmt::Write as _;
+        let _ = writeln!(
+            output,
+            "# TYPE cowboy_hub_compatibility_snapshot_reads_total counter\ncowboy_hub_compatibility_snapshot_reads_total {}",
+            metrics.compatibility_reads.load(Ordering::Relaxed)
+        );
+        output.push_str("# TYPE cowboy_hub_hydrations_total counter\n");
+        let hydrations = metrics.hydrations.lock();
+        if hydrations.is_empty() {
+            output.push_str("cowboy_hub_hydrations_total{reason=\"none\"} 0\n");
+        }
+        for (reason, count) in hydrations.iter() {
+            let _ = writeln!(
+                output,
+                "cowboy_hub_hydrations_total{{reason=\"{reason}\"}} {count}"
+            );
+        }
+        output
     }
 
     fn install_restored_tail(
@@ -287,6 +378,39 @@ impl Hub {
         let cold = session.cold_tail.take().expect("cold tail admission");
         hub_dispatch_origin::arm_restored_dispatches(session, cold.deferred_dispatches);
     }
+}
+
+pub(super) fn bounded_snapshot(
+    log: &[super::Envelope],
+    reached_start: bool,
+) -> (Vec<super::Envelope>, bool) {
+    let len = log.len();
+    let count_start = len.saturating_sub(super::SNAPSHOT_TAIL);
+    let mut start = len;
+    let mut serialized_bytes = 0usize;
+    for index in (count_start..len).rev() {
+        let event_bytes = serde_json::to_vec(&log[index]).map_or(0, |event| event.len());
+        if serialized_bytes > 0
+            && serialized_bytes.saturating_add(event_bytes) > super::SNAPSHOT_MAX_BYTES
+        {
+            break;
+        }
+        start = index;
+        serialized_bytes = serialized_bytes.saturating_add(event_bytes);
+    }
+    // A rich user prompt is echoed as one consecutive event per ACP
+    // content block (typically image, then text). The byte budget may
+    // otherwise cut between those blocks, making the fresh client show
+    // only the text while the image remains stranded in the previous
+    // history page. Keep the prompt atomic at the snapshot boundary;
+    // one user attachment is allowed to exceed the soft bootstrap
+    // budget so the transcript never misrepresents what was sent.
+    if log.get(start).is_some_and(super::is_user_message_chunk) {
+        while start > count_start && super::is_user_message_chunk(&log[start - 1]) {
+            start -= 1;
+        }
+    }
+    (log[start..].to_vec(), reached_start && start == 0)
 }
 
 #[cfg(test)]
@@ -346,8 +470,8 @@ mod tests {
             })
         };
         let (one, two) = tokio::join!(
-            hub.ensure_resident_with(id, read),
-            hub.ensure_resident_with(id, read),
+            hub.ensure_resident_with(id, "test", read),
+            hub.ensure_resident_with(id, "test", read),
         );
         assert!(one.unwrap() && two.unwrap());
         assert_eq!(reads.load(Ordering::Relaxed), 1);
@@ -356,7 +480,9 @@ mod tests {
             hub.inner
                 .residency_metrics
                 .hydrations
-                .load(Ordering::Relaxed),
+                .lock()
+                .values()
+                .sum::<u64>(),
             1
         );
         assert_eq!(
@@ -399,13 +525,13 @@ mod tests {
         let id = "cold";
         let hub = cold_hub(id);
         assert!(
-            hub.ensure_resident_with(id, |_| async { anyhow::bail!("read failed") })
+            hub.ensure_resident_with(id, "test", |_| async { anyhow::bail!("read failed") })
                 .await
                 .is_err()
         );
         assert!(hub.snapshot(id).is_none());
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
-        let mut load = Box::pin(hub.ensure_resident_with(id, |_| async {
+        let mut load = Box::pin(hub.ensure_resident_with(id, "test", |_| async {
             started_tx.send(()).unwrap();
             std::future::pending::<anyhow::Result<crate::store::RestoreTail>>().await
         }));
@@ -415,7 +541,7 @@ mod tests {
         }
         drop(load);
         assert!(
-            hub.ensure_resident_with(id, |_| async { Ok(empty_tail()) })
+            hub.ensure_resident_with(id, "test", |_| async { Ok(empty_tail()) })
                 .await
                 .unwrap()
         );
@@ -425,7 +551,7 @@ mod tests {
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
         let (release_tx, release_rx) = tokio::sync::oneshot::channel();
         let (loaded, ()) = tokio::join!(
-            hub.ensure_resident_with(id, |_| async {
+            hub.ensure_resident_with(id, "test", |_| async {
                 started_tx.send(()).unwrap();
                 release_rx.await.unwrap();
                 Ok(empty_tail())
@@ -456,7 +582,7 @@ mod tests {
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
         let (release_tx, release_rx) = tokio::sync::oneshot::channel();
         let (loaded, pending) = tokio::join!(
-            hub.ensure_resident_with(id, |_| async {
+            hub.ensure_resident_with(id, "test", |_| async {
                 started_tx.send(()).unwrap();
                 release_rx.await.unwrap();
                 Ok(empty_tail())

@@ -59,7 +59,15 @@ pub(super) fn defer_or_skip_snapshot(
         .pending_inventory
         .lock()
         .insert(id.clone(), (worker.clone(), protocol, welcome));
-    start_tail_read(shared, &id);
+    start_tail_read(
+        shared,
+        &id,
+        if welcome {
+            "machine_inventory"
+        } else {
+            "machine_snapshot"
+        },
+    );
 
     true
 }
@@ -73,13 +81,13 @@ pub(super) fn command_admitted(shared: &Arc<Shared>, id: &str) -> bool {
         return false;
     }
     if shared.hub.session_is_cold(id) {
-        start_tail_read(shared, id);
+        start_tail_read(shared, id, "runtime_command");
         return false;
     }
     true
 }
 
-fn start_tail_read(shared: &Arc<Shared>, id: &str) {
+fn start_tail_read(shared: &Arc<Shared>, id: &str, reason: &'static str) {
     if !shared.pending_tail_reads.lock().insert(id.to_owned()) {
         return;
     }
@@ -98,7 +106,7 @@ fn start_tail_read(shared: &Arc<Shared>, id: &str) {
             {
                 break;
             }
-            match shared.hub.ensure_resident(&id).await {
+            match shared.hub.ensure_resident(&id, reason).await {
                 Ok(_) => break,
                 Err(error) => {
                     tracing::warn!(%error, session = %id, "worker inventory hydration unavailable; retrying independently");
@@ -118,10 +126,25 @@ pub(super) fn defer_worker_event(
     shared: &Arc<Shared>,
     frame: Frame,
 ) -> anyhow::Result<Option<Frame>> {
-    let Frame::WorkerEvent { session_id, .. } = &frame else {
+    let Frame::WorkerEvent {
+        session_id,
+        worker_epoch,
+        runtime_seq,
+        ..
+    } = &frame
+    else {
         return Ok(Some(frame));
     };
     if foreign_session(shared, session_id) {
+        return Ok(Some(frame));
+    }
+    // A replay of an already consumed event needs only its ACK, not history.
+    if shared
+        .highwaters
+        .lock()
+        .get(&(session_id.clone(), worker_epoch.clone()))
+        .is_some_and(|seen| *runtime_seq <= seen)
+    {
         return Ok(Some(frame));
     }
     let id = session_id.clone();
@@ -151,7 +174,7 @@ pub(super) fn defer_worker_event(
         .or_default()
         .push_back((frame, bytes));
     drop(events);
-    start_tail_read(shared, &id);
+    start_tail_read(shared, &id, "worker_event");
     Ok(None)
 }
 
@@ -259,7 +282,7 @@ pub(super) async fn drain_ready_ingress<W: tokio::io::AsyncWrite + Unpin + Send>
         .collect();
     for id in ids {
         if shared.hub.session_is_cold(&id) || shared.pending_inventory.lock().contains_key(&id) {
-            start_tail_read(shared, &id);
+            start_tail_read(shared, &id, "worker_event");
             continue;
         }
         let frames = shared
@@ -297,7 +320,7 @@ pub(super) async fn drain_ready_ingress<W: tokio::io::AsyncWrite + Unpin + Send>
     let pending: Vec<_> = shared.pending_inventory.lock().keys().cloned().collect();
     for id in pending {
         if shared.hub.session_is_cold(&id) {
-            start_tail_read(shared, &id);
+            start_tail_read(shared, &id, "machine_inventory");
         }
     }
     Ok(())

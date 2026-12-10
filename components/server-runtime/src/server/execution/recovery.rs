@@ -900,7 +900,7 @@ async fn preflight(
 ) -> Result<Option<RecoveryV1>, String> {
     state
         .hub
-        .ensure_resident(session)
+        .ensure_resident(session, "execution_recovery")
         .await
         .map_err(|error| error.to_string())?;
     use crate::execution_protocol::{Command, Response as KeeperResponse, Scope};

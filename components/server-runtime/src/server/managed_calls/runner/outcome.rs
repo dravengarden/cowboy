@@ -268,7 +268,7 @@ pub(in crate::server::managed_calls) async fn notify_parent_in(
         return;
     }
     let parent = &record.placement.parent_session_id;
-    if let Err(error) = hub.ensure_resident(parent).await {
+    if let Err(error) = hub.ensure_resident(parent, "managed_call_outcome").await {
         tracing::warn!(%error, "completion notice recipient hydration failed");
         return;
     }

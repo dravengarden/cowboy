@@ -340,7 +340,10 @@ pub fn restore_as(
         let state = &state;
         futures::future::join_all(restored.sessions.into_iter().map(|session_id| async move {
             if state.hub.cold_awaits_provider_recovery(&session_id)
-                && let Err(error) = state.hub.ensure_resident(&session_id).await
+                && let Err(error) = state
+                    .hub
+                    .ensure_resident(&session_id, "trash_restore")
+                    .await
             {
                 tracing::warn!(%session_id, %error, "cannot hydrate restored Provider recovery");
             }

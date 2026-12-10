@@ -619,7 +619,7 @@ async fn update_running(
     meta: &crate::core::SessionMeta,
     still_wanted: &(dyn Fn() -> bool + Sync),
 ) -> bool {
-    if let Err(error) = state.hub.ensure_resident(&meta.id).await {
+    if let Err(error) = state.hub.ensure_resident(&meta.id, "provider_update").await {
         tracing::warn!(%error, "provider update hydration failed");
         return false;
     }
@@ -670,11 +670,6 @@ async fn repin_dormant(
     meta: &crate::core::SessionMeta,
     target: &ResolvedProviderGeneration,
 ) -> bool {
-    if let Err(error) = state.hub.ensure_resident(&meta.id).await {
-        tracing::warn!(%error, "provider update hydration failed");
-        return false;
-    }
-
     let Ok(_decision) = super::session_reclaim::decisions(&meta.machine_id).try_lock_owned() else {
         return false;
     };
@@ -704,6 +699,41 @@ async fn repin_dormant(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn dormant_provider_update_changes_binding_without_hydration() {
+        let fixture = crate::server::peer_notices::tests::document_fixture().await;
+        let state = &fixture.state;
+        let store = state.store.as_ref().unwrap();
+        let mut meta = crate::store::fixtures::session("dormant-repin");
+        meta.status = Status::Exited;
+        meta.provider = "codex".into();
+        meta.provider_version = "old".into();
+        meta.provider_generation_digest = "old-digest".into();
+        meta.agent_session_id = Some("native-thread".into());
+        store.insert_session(&meta).await.unwrap();
+        super::super::restore_hub_from_store(store, &state.hub)
+            .await
+            .unwrap();
+        let before = state.hub.session_info(&meta.id).unwrap().meta;
+        let target = ResolvedProviderGeneration {
+            version: "new".into(),
+            digest: "new-digest".into(),
+            auth_generation: None,
+            behavior: crate::provider_behavior::legacy_behavior("codex"),
+            named_carry: None,
+            service_lineage: false,
+            retention_minimum: 0,
+        };
+        assert!(state.hub.session_is_cold(&meta.id));
+        assert!(repin_dormant(state, &before, &target).await);
+        let after = state.hub.session_info(&meta.id).unwrap().meta;
+        assert_eq!(after.provider_generation_digest, "new-digest");
+        assert_eq!(after.status, Status::Exited);
+        assert_eq!(after.agent_session_id, before.agent_session_id);
+        assert!(state.hub.session_is_cold(&meta.id));
+        assert_eq!(state.hub.hydration_count(), 0);
+    }
 
     #[test]
     fn a_session_that_just_exited_is_not_yet_dormant() {

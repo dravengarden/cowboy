@@ -189,6 +189,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn legacy_bootstrap_reads_cold_history_without_resident_sweep() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::connect("sqlite::memory:", dir.path().join("artifacts"))
+            .await
+            .unwrap();
+        store.migrate().await.unwrap();
+        let mut events = Vec::new();
+        let mut highwaters = HashMap::new();
+        for index in 0..64 {
+            let id = format!("cold-{index}");
+            let mut meta = crate::store::fixtures::session(&id);
+            meta.status = Status::Exited;
+            store.insert_session(&meta).await.unwrap();
+            events.push(Envelope { session_id: id.clone(), seq: 0, cmid: None,
+                event: Event::Update { update: serde_json::json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":id}}) } });
+            highwaters.insert(id, 1);
+        }
+        store
+            .upsert_event_batch(&events, &highwaters)
+            .await
+            .unwrap();
+        let hub = Hub::new();
+        super::super::restore_hub_from_store(&store, &hub)
+            .await
+            .unwrap();
+        for event in &events {
+            let messages = crate::server::client_ws::legacy_bootstrap::legacy_session_bootstrap(
+                &hub,
+                &event.session_id,
+            )
+            .await
+            .unwrap();
+            assert!(
+                matches!(&messages[0], crate::core::Outbound::Snapshot { events, reached_start: true, .. } if events.len() == 1 && events[0].seq == event.seq && events[0].session_id == event.session_id)
+            );
+            assert!(hub.session_is_cold(&event.session_id));
+        }
+        assert_eq!(hub.hydration_count(), 0);
+        assert!(
+            hub.residency_prometheus()
+                .contains("cowboy_hub_compatibility_snapshot_reads_total 64")
+        );
+        let id = &events[0].session_id;
+        let expected =
+            crate::server::client_ws::legacy_bootstrap::legacy_session_bootstrap(&hub, id)
+                .await
+                .unwrap();
+        assert!(hub.ensure_resident(id, "test").await.unwrap());
+        assert_eq!(
+            serde_json::to_value(expected).unwrap(),
+            serde_json::to_value(crate::server::focused_session_bootstrap(&hub, id).unwrap())
+                .unwrap()
+        );
+        assert!(
+            hub.residency_prometheus()
+                .contains("cowboy_hub_hydrations_total{reason=\"test\"} 1")
+        );
+    }
+
+    #[tokio::test]
     async fn startup_cold_shell_hydrates_same_snapshot_as_eager_restore() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::connect("sqlite::memory:", dir.path().join("artifacts"))
@@ -234,7 +294,7 @@ mod tests {
         assert!(hub.snapshot("cold").is_none());
         assert!(hub.snapshot("live").is_some());
         assert!(hub.snapshot("wake").is_some());
-        assert!(hub.ensure_resident("cold").await.unwrap());
+        assert!(hub.ensure_resident("cold", "test").await.unwrap());
         let (snapshot, reached_start) = hub.snapshot("cold").unwrap();
         assert!(reached_start);
         assert_eq!(

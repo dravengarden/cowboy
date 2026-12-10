@@ -10,7 +10,11 @@ pub async fn api_session_bootstrap(
     Path(session_id): Path<String>,
     Query(query): Query<SessionBootstrapQuery>,
 ) -> Response {
-    match state.hub.ensure_resident(&session_id).await {
+    match state
+        .hub
+        .ensure_resident(&session_id, "session_bootstrap")
+        .await
+    {
         Ok(true) => {}
         Ok(false) => return (StatusCode::NOT_FOUND, "unknown session").into_response(),
         Err(error) => {

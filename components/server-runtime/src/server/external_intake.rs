@@ -288,7 +288,12 @@ async fn dispatch(
         .and_then(|key| service.state.hub.find_active_trigger_session(key));
     let (session_id, reused) = match existing_session {
         Some(existing_id) => {
-            if let Err(error) = service.state.hub.ensure_resident(&existing_id).await {
+            if let Err(error) = service
+                .state
+                .hub
+                .ensure_resident(&existing_id, "external_intake")
+                .await
+            {
                 tracing::warn!(%error, "intake session hydration failed");
                 return (
                     StatusCode::SERVICE_UNAVAILABLE,

@@ -37,7 +37,9 @@ async fn reconcile_in(hub: &Hub, store: Option<&Store>, id: &str) -> Result<(), 
     let expected = hub.setting(&key);
     let mut state = read(expected.as_ref())?;
     if state.claimed.is_some() {
-        hub.ensure_resident(id).await.map_err(|_| "unavailable")?;
+        hub.ensure_resident(id, "delegation_delivery")
+            .await
+            .map_err(|_| "unavailable")?;
     }
     if state.claimed.is_some()
         && let Some((_, _, history, _)) = hub.hot_events_before(id, u64::MAX)
