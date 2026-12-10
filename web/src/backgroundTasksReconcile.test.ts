@@ -1,3 +1,4 @@
+import { observedRow } from "./tasks/observedTaskFixture.test-support";
 import { afterEach, test } from "bun:test";
 import { assertEquals } from "../../tools/test-assert.ts";
 import {
@@ -252,7 +253,7 @@ test("T12 a call keeps Working with a Reconnecting badge while its Machine is aw
   const away = callSummary(call(), { machineUnreachable: true, now: 101_000 });
   assertEquals([away.chip, away.health, away.group], ["Working", "Reconnecting", "active"]);
   const failed = callSummary(call({ state: "failed", error: { code: "provider_unavailable" }, finished_at_ms: 3_000 }));
-  assertEquals([failed.chip, failed.group, failed.attention], ["Failed: provider unavailable", "failed", "failed_unseen"]);
+  assertEquals([failed.chip, failed.group, failed.attention], ["Failed: provider unavailable", "failed", "none"]);
   assertEquals(
     callSummary(call({ state: "failed", finished_at_ms: 3_000 }), { acknowledged: () => true }).attention,
     "none",
@@ -490,10 +491,11 @@ test("a failed acknowledgement is retried by the next bootstrap", async () => {
     sent.push(`${ack.task_key}@${ack.marker}`);
     return Promise.resolve(true);
   });
-  const failed = subagentSummary(subagentOf(
+  const native = subagentSummary(subagentOf(
     subagentUpdate("ack", "idle", 4, { stopReason: "error", observedSeq: 90, terminalSeq: 77 }) as never,
   )!);
-  assertEquals(failed.attention, "failed_unseen");
+  assertEquals(native.attention, "none");
+  const failed = {...native, attention:"failed_unseen" as const, unified: observedRow({kind:"subagent", status:"failed", result_delivery:"undeliverable", ended_at_ms:77})};
   acknowledgeTask("ack-session", failed);
   await Promise.resolve();
   await Promise.resolve();
@@ -506,9 +508,10 @@ test("a failed acknowledgement is retried by the next bootstrap", async () => {
 
 test("a local acknowledgement stays in its session", async () => {
   setAcknowledgementTransport(() => Promise.resolve(true));
-  const failed = subagentSummary(subagentOf(
+  const native = subagentSummary(subagentOf(
     subagentUpdate("shared-child", "idle", 4, { stopReason: "error", observedSeq: 90, terminalSeq: 78 }) as never,
   )!);
+  const failed = {...native, attention:"failed_unseen" as const, unified: observedRow({kind:"subagent", status:"failed", result_delivery:"undeliverable", ended_at_ms:78})};
   acknowledgeTask("session-a", failed);
   // The store binds its storage at import, so another test file replacing
   // `localStorage` must not decide this: ask the store, not the global.

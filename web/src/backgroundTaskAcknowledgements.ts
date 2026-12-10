@@ -15,6 +15,23 @@ export function callHumanBlocker(call: ManagedCallSummary | undefined): boolean 
   ].includes(call?.error?.code ?? "");
 }
 
+/** A failed result needs a person only with affirmative non-delivery evidence
+ * or a typed human-only blocker. Pending and unknown notices are not proof. */
+export function failureRequiresHuman(task: Pick<TaskSummary, "call" | "unified">): boolean {
+  if (callHumanBlocker(task.call)) return true;
+  if (task.unified) return task.unified.result_delivery === "undeliverable";
+  const notice = task.call?.notice_delivery;
+  return (
+    !!notice &&
+    !["accepted", "consumed"].includes(notice.state) &&
+    ["parent_unavailable", "turn_not_completed"].includes(notice.reason ?? "")
+  );
+}
+
+export function failureNeedsAttention(task: TaskSummary): boolean {
+  return task.attention === "failed_unseen" && failureRequiresHuman(task);
+}
+
 export function subagentMarker(subagent: Subagent): string {
   return String(subagent.terminalSeq ?? subagent.observedSeq ?? subagent.revision);
 }
@@ -169,7 +186,7 @@ export function acknowledgedInSession(sessionId: string, key: string, marker: st
 
 export function canAcknowledge(task: TaskSummary): boolean {
   return (
-    task.attention === "failed_unseen" ||
+    failureNeedsAttention(task) ||
     (task.attention === "needs_you" && task.watch?.attention === "offline")
   );
 }

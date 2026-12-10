@@ -76,9 +76,11 @@ Needs-you and live items use named-track rows; recent finished items use
 equal-width two-line tiles (twelve recent results, older history in an
 expandable header chip). Commands use a separate expandable header chip.
 Attention follows the actor: pending inputs, human-only blockers and failures
-without confirmed result delivery need the user; delivered failures belong
-to history. Acknowledge blockers and undelivered failures in the account ledger, never
-unanswered approvals or questions. A changed failure or new offline incident
+with affirmative non-delivery evidence need the user; delivered, pending
+and unknown delivery failures belong to history. Native provider results
+are delivered while the owner is available. Acknowledge blockers and
+undelivered failures in the account ledger, never unanswered approvals or
+questions. A changed failure or new offline incident
 requires fresh attention; an unresolved blocker expires after thirty minutes.
 Open details acknowledges eligible work. Finished conversation tiles expand
 inline. Use pane-width tiers for secondary facts; never hide

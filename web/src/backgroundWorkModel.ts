@@ -12,6 +12,7 @@ import {
   ackKey,
   ackMarker,
   callHumanBlocker,
+  failureNeedsAttention,
   canAcknowledge,
 } from "./backgroundTaskAcknowledgements";
 import { compactModelDisplayLabel } from "./modelPresentation";
@@ -164,11 +165,7 @@ function kindOf(task: TaskSummary): WorkKind {
 }
 
 function statusOf(task: TaskSummary): WorkStatus {
-  if (
-    task.attention === "needs_you" ||
-    task.group === "needs_you" ||
-    task.attention === "failed_unseen"
-  )
+  if (task.attention === "needs_you" || task.group === "needs_you" || failureNeedsAttention(task))
     return "needs_you";
   if (task.group === "not_reporting" || task.group === "unavailable") return "interrupted";
   if (task.unified?.status === "interrupted" || task.group === "stopped" || task.group === "ended")
@@ -244,11 +241,8 @@ export function backgroundWorkItem(task: TaskSummary): BackgroundWorkItem {
 /** A status/outcome is authoritative; recent output never overrides it. */
 function taskActivity(task: TaskSummary, status: WorkStatus): string {
   if (status === "needs_you") {
-    if (task.attention === "failed_unseen" && callHumanBlocker(task.call)) return task.chip;
-    if (task.attention === "failed_unseen")
-      return task.unified?.result_delivery === "undeliverable"
-        ? "Result not delivered"
-        : "Result delivery unknown";
+    if (failureNeedsAttention(task) && callHumanBlocker(task.call)) return task.chip;
+    if (failureNeedsAttention(task)) return "Result not delivered";
     if (task.watch?.attention === "offline") return "Machine offline";
     if (task.watch?.attention === "approval") return "Waiting for approval";
     if (task.watch?.attention === "question") return "Waiting for answer to question";

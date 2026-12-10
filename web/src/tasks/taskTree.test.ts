@@ -1,3 +1,4 @@
+import { observedRow } from "./observedTaskFixture.test-support";
 import { test } from "bun:test";
 import type { TaskRow } from "../api/sessionTasks";
 import { taskDockContext } from "../taskDockContext";
@@ -170,7 +171,7 @@ test("taskTabSummary separates entry lifetime from live/attention decoration", (
   assertEquals(live.quietHistory, false);
   assertEquals(live.needsYouCount, 1);
   assertEquals(live.activeCount, 1);
-  assertEquals(live.failedUnseenCount, 1);
+  assertEquals(live.failedUnseenCount, 0);
   assertEquals(live.lead?.key, subagentKey("w1"));
 });
 
@@ -189,6 +190,10 @@ test("buildTaskForest nests real parentKey trees, guards cycles, and rolls up at
     pending: [],
   });
 
+  const failedChild = tasks.find((task) => task.key === subagentKey("grandchild"))!;
+  assertEquals(failedChild.attention, "none");
+  failedChild.attention = "failed_unseen";
+  failedChild.unified = observedRow({kind:"subagent", status:"failed", result_delivery:"undeliverable"});
   const sections = buildTaskForest(tasks);
   assertEquals(sections.map((s) => s.section), ["needs_you", "ended"]);
   const parentNode = sections[0]!.roots[0]!;
@@ -368,7 +373,7 @@ test("isTaskEnded uses execution status rather than Needs you attention grouping
       { subagent: subagent({ id: "s-live", state: "running" }), anchorSeq: 2, reconciledBy: "live", reconciledAt: 100 },
     ],
     calls: [
-      call({ call_id: "c-fail-unseen", state: "failed", finished_at_ms: 1_700_000_090_000, error: { code: "provider_error", detail: "oops" } }),
+      call({ call_id: "c-fail-unseen", notice_delivery: {state:"unknown",reason:"parent_unavailable"}, state: "failed", finished_at_ms: 1_700_000_090_000, error: { code: "provider_error", detail: "oops" } }),
       call({ call_id: "c-live", state: "running" }),
     ],
     approval: {
@@ -530,7 +535,7 @@ test("resolveMobileActivityState unifies branches and background tasks without n
     }),
     0,
   );
-  assertEquals(resolveMobileActivityState(failedTasks, 1, true).dotTone, "error");
+  assertEquals(resolveMobileActivityState(failedTasks, 1, true).dotTone, "active");
 
   const needsYouTasks = taskTabSummary(
     buildTaskSummaries({

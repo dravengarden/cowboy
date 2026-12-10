@@ -213,15 +213,34 @@ test("ledger keeps actor-required failures first, delivered failures in recent t
   const undeliverable = callSummary({
     ...results[0]!.call!,
     call_id: "undeliverable",
-    notice_delivery: { state: "unknown" },
+    notice_delivery: { state: "unknown", reason: "parent_unavailable" },
   });
-  const items = backgroundWorkItems([running, ...results, undeliverable], now);
+  const ordinary = [
+    callSummary({
+      ...results[0]!.call!,
+      call_id: "enqueued",
+      notice_delivery: { state: "enqueued" },
+    }),
+    callSummary({
+      ...results[0]!.call!,
+      call_id: "pending",
+      notice_delivery: { state: "pending_sync" },
+    }),
+    callSummary({
+      ...results[0]!.call!,
+      call_id: "unknown",
+      notice_delivery: { state: "unknown" },
+    }),
+  ];
+  assert(ordinary.every((task) => task.attention === "none"));
+  const items = backgroundWorkItems([running, ...results, undeliverable, ...ordinary], now);
   assert.equal(items[0]?.key, undeliverable.key);
   assert.equal(items[0]?.status, "needs_you");
   assert.equal(items[1]?.key, running.key);
+  assert.equal(items.filter((item) => item.status === "needs_you").length, 1);
   const layout = backgroundDockEntries(items, now, true);
   assert.equal(layout.entries.filter((entry) => entry.kind === "row").length, 14);
-  assert.equal(layout.entries.find((entry) => entry.kind === "earlier")?.group.count, 2);
+  assert.equal(layout.entries.find((entry) => entry.kind === "earlier")?.group.count, 5);
 });
 
 test("delegate context usage stays unknown on stale compaction evidence", () => {

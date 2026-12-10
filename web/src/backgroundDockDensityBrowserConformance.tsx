@@ -79,7 +79,10 @@ function failedCalls(): ManagedCallSummary[] {
       provider_version: null,
       input_revision: null,
       has_result: false,
-      notice_delivery: { state: i === 0 ? "unknown" : "consumed" },
+      notice_delivery:
+        i === 0
+          ? { state: "unknown", reason: "parent_unavailable" }
+          : { state: i === 1 ? "enqueued" : "consumed" },
       cancel_requested: false,
       usage: {
         total_tokens: 18_000 + i * 2400,
@@ -461,8 +464,61 @@ export async function runBackgroundDockDensityConformance() {
     check(rows()[0]?.dataset.workStatus === "needs_you", "actor attention precedes live work");
     check(rows()[1] === row(), "running follows attention");
     check(
+      find('[data-background-work-row="call:attempt-1"]').dataset.workStatus === "failed",
+      "enqueued notice stays in finished work",
+    );
+    check(
+      find('[data-background-work-row="call:attempt-1"]').closest("[data-background-dock-tile]"),
+      "pending delivery is a tile",
+    );
+    fixture.setTasks((tasks) => [
+      ...tasks,
+      ...mergeUnifiedTasks(
+        [],
+        observedSnapshot(
+          observedRow({
+            task_id: "native-failure",
+            kind: "subagent",
+            task_kind: "subagent",
+            status: "failed",
+            result_delivery: "delivered",
+            ended_at_ms: NOW - 1000,
+            child_session_id: "native-child",
+          }),
+        ),
+      ),
+    ]);
+    await settle();
+    check(
+      find('[data-background-work-row="native-failure"]').dataset.workStatus === "failed",
+      "native failed result does not pin",
+    );
+    check(
+      rows().filter((candidate) => candidate.dataset.workStatus === "needs_you").length === 1,
+      "only definite non-delivery pins",
+    );
+    fixture.setTasks((tasks) => [...tasks]);
+    await settle();
+    check(
       fixture.container.querySelectorAll("[data-background-dock-tile]").length === 12,
       "recent tiles",
+    );
+    const initialAttention = rows()[0]!;
+    initialAttention.focus();
+    await settle();
+    const ack = find("[data-background-dock-ack]").getBoundingClientRect();
+    const bounds = initialAttention.getBoundingClientRect();
+    check(
+      ack.right <= bounds.right && ack.left >= bounds.left,
+      "acknowledge action stays within focus row",
+    );
+    check(
+      initialAttention.querySelector("[data-work-title]")!.getBoundingClientRect().width >= 200,
+      "wide title gets flexible share",
+    );
+    check(
+      getComputedStyle(find("[data-background-dock-tile]")).borderTopWidth === "0px",
+      "finished tiles are borderless",
     );
     const header = find("[data-background-dock-summary=history]");
     header.click();

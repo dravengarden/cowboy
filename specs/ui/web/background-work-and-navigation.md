@@ -20,7 +20,7 @@ Source: `web/src/network/bandwidth.ts`.
 
 Delegate projection uses task identity, compact preset, reason and working-first order. Command preview may omit setup but retains raw command and known exit. Origin links require a precise tool identity, never command-text inference.
 
-Background membership requires an independent asynchronous lifetime; a foreground tool completion (including failure) remains a transcript result. Needs-you comes first, then active work (agents before calls), then finished work by finish time. Delivered failures are finished work, not human blockers. Desktop shows twelve recent results as tiles; older results and commands expand from header chips. Presentation omission must not discard source command or exit evidence.
+Background membership requires an independent asynchronous lifetime; a foreground tool completion (including failure) remains a transcript result. Needs-you comes first, then active work (agents before calls), then finished work by finish time. Delivered, pending and unknown delivery failures are finished work, not human blockers. Only proven non-delivery or a human-only blocker pins a failure; native results are delivered while the owner is available. Desktop shows twelve recent results as tiles; older results and commands expand from header chips. Presentation omission must not discard source command or exit evidence.
 
 Source: `web/src/backgroundWorkModel.ts`, `web/src/tasks/backgroundAdmission.ts`, `web/src/backgroundCommandSummary.ts`.
 

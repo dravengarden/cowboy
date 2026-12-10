@@ -386,6 +386,8 @@ export function BackgroundDockRow({
           justifyContent: "flex-end",
           alignItems: "center",
           minWidth: 0,
+          maxWidth: "100%",
+          pr: uiSize(3),
           zIndex: 1,
         }}
       >
@@ -407,7 +409,13 @@ export function BackgroundDockRow({
             <ButtonBase
               data-background-dock-ack
               onClick={onAcknowledge}
-              sx={{ fontSize: UI_TYPE.xs, whiteSpace: "nowrap" }}
+              sx={{
+                fontSize: UI_TYPE.xs,
+                whiteSpace: "nowrap",
+                minWidth: 0,
+                flexShrink: 0,
+                px: uiSize(2),
+              }}
             >
               <Box
                 component="kbd"
@@ -464,6 +472,7 @@ function CompactDockCard({
           py: uiSize(3),
           textAlign: "left",
           opacity: item.seen ? 0.65 : 1,
+          borderRadius: `${UI_RADIUS.control}px`,
           ...uiHoverRow(tokens, false),
           "&:focus-visible, &.Mui-focusVisible": uiFocusItemSx(true),
         }}

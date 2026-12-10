@@ -111,7 +111,7 @@ test("clear markers suppress observed completed and failed results, never a resu
   assert.deepEqual(visibleAgents(revised, cleared), revised);
 });
 
-test("unknown delivery needs attention, working tasks precede delivered errors and terminal history keeps recency order", () => {
+test("undeliverable results need attention, working tasks precede delivered errors and terminal history keeps recency order", () => {
   const rows = projectAgents(
     "root",
     [
@@ -121,7 +121,7 @@ test("unknown delivery needs attention, working tasks precede delivered errors a
     ],
     [
       task("recent-done"),
-      task("unseen", { attention: "failed_unseen", group: "failed" }),
+      task("unseen", { attention: "failed_unseen", group: "failed", unified: observedRow({kind:"subagent", child_session_id:"unseen", output_capability:"transcript", status:"failed", result_delivery:"undeliverable"}) }),
       task("failed", { group: "failed" }),
       task("active", { group: "active" }),
       task("approval", { group: "needs_you" }),

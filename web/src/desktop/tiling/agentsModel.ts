@@ -1,3 +1,4 @@
+import { failureNeedsAttention } from "../../backgroundTaskAcknowledgements";
 import { taskHasConversation } from "../../backgroundWorkModel";
 import { childRelation } from "../../sessions/sessionChildGroups";
 import { waitingBackgroundTasks } from "../../backgroundActivity";
@@ -45,7 +46,7 @@ export function isTerminalAgentSection(section: AgentSection): boolean {
 }
 
 function taskSection(task: TaskSummary): AgentSection {
-  if (task.attention === "needs_you" || task.group === "needs_you" || task.attention === "failed_unseen") return "needs";
+  if (task.attention === "needs_you" || task.group === "needs_you" || failureNeedsAttention(task)) return "needs";
   if (task.group === "failed") return "failed";
   return ["done", "stopped", "ended"].includes(task.group) ? "done" : "running";
 }

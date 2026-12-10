@@ -290,6 +290,15 @@ fn owner_unavailable(state: &AppState, meta: &SessionMeta) -> bool {
         )
 }
 
+/// Native results are part of the owning provider turn, not a queued Matrix notice.
+fn native_result_delivery(unavailable: bool) -> &'static str {
+    if unavailable {
+        "undeliverable"
+    } else {
+        "delivered"
+    }
+}
+
 fn result_delivery(
     state: Option<crate::store::NoticeDeliveryState>,
     unavailable: bool,
@@ -373,7 +382,7 @@ pub(super) async fn load(state: &AppState, meta: &SessionMeta) -> anyhow::Result
                         && live.turn_id == turn.delivery_turn_id
                 });
             let mut row = TaskRow::subagent(&rec, turn, cancellable);
-            row.result_delivery = result_delivery(None, owner_unavailable(state, meta), None);
+            row.result_delivery = native_result_delivery(owner_unavailable(state, meta));
             tasks.push(row);
         }
     }
@@ -432,7 +441,7 @@ pub(super) async fn load(state: &AppState, meta: &SessionMeta) -> anyhow::Result
             && worker.is_some_and(|worker| worker.worker_epoch == observation.worker_incarnation);
         for task in &observation.report.tasks {
             let mut row = TaskRow::observed(&observation, task.clone(), live);
-            row.result_delivery = result_delivery(None, owner_unavailable(state, meta), None);
+            row.result_delivery = native_result_delivery(owner_unavailable(state, meta));
             if row.terminal_target.as_ref().is_some_and(|target| {
                 runtime.as_ref().is_some_and(|runtime| {
                     runtime.can_cancel_acp_terminal(&meta.id, &target.worker_epoch)
@@ -471,6 +480,10 @@ mod tests {
             "undeliverable"
         );
         assert_eq!(result_delivery(None, true, None), "undeliverable");
+        assert_eq!(result_delivery(None, false, None), "unknown");
+        assert_eq!(result_delivery(Some(PendingSync), false, None), "unknown");
+        assert_eq!(native_result_delivery(false), "delivered");
+        assert_eq!(native_result_delivery(true), "undeliverable");
     }
 
     #[test]

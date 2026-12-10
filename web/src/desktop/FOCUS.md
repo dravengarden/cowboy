@@ -1953,7 +1953,7 @@ Command Palette.
 
 ### Background dock
 
-The Background ledger is actor-ordered: pending input and unresolved delivery
+The Background ledger is actor-ordered: pending input, human-only blockers and proven non-delivery
 first, then running, then finished results by finish time. Desktop shows
 active rows and twelve recent finished tiles; older work and commands expand
 from header chips. Mobile uses the horizontal snap rail.

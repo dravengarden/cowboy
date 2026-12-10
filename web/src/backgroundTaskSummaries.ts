@@ -6,7 +6,8 @@ import {
   ackKey,
   ackMarker,
   callHumanBlocker,
-  subagentMarker,
+  failureRequiresHuman,
+  failureNeedsAttention,
 } from "./backgroundTaskAcknowledgements";
 import type { PeerWatch } from "./api/peerWatchesApi";
 import type { ConfigOption, SessionMeta } from "./protocol";
@@ -125,8 +126,6 @@ export function subagentSummary(
         pendingRequests,
         ...(context.stopping === undefined ? {} : { stopping: context.stopping }),
       });
-  const failedUnseen =
-    status.group === "failed" && !(context.acknowledged?.(key, subagentMarker(subagent)) ?? false);
   return {
     key,
     source: "subagent",
@@ -134,7 +133,7 @@ export function subagentSummary(
     subtitle: [subagent.description, subagentCounts(subagent)].filter(Boolean).join(" · "),
     group: status.group,
     chip: status.label,
-    attention: status.group === "needs_you" ? "needs_you" : failedUnseen ? "failed_unseen" : "none",
+    attention: status.group === "needs_you" ? "needs_you" : "none",
     parentKey: subagent.parentId ? subagentKey(subagent.parentId) : null,
     childAttention: 0,
     childCount: 0,
@@ -229,7 +228,7 @@ export function callSummary(
   const blocker = callHumanBlocker(call);
   const failedUnseen =
     group === "failed" &&
-    (blocker || !["accepted", "consumed"].includes(call.notice_delivery?.state ?? "")) &&
+    failureRequiresHuman({ call }) &&
     !(
       context.acknowledged?.(
         key,
@@ -330,11 +329,7 @@ export function rollUpChildren(tasks: TaskSummary[]): TaskSummary[] {
 export type TaskSection = "needs_you" | "active" | "ended";
 
 export function taskSection(task: TaskSummary): TaskSection {
-  if (
-    task.group === "needs_you" ||
-    task.attention === "needs_you" ||
-    task.attention === "failed_unseen"
-  )
+  if (task.group === "needs_you" || task.attention === "needs_you" || failureNeedsAttention(task))
     return "needs_you";
   if (terminalGroup(task.group) || task.group === "unavailable") return "ended";
   return "active";
@@ -590,13 +585,13 @@ export function barSummary(tasks: readonly TaskSummary[], backgroundTasks = 0): 
   const notReporting = active.filter((task) => task.group === "not_reporting").length;
   const working = active.length - notReporting;
   const needsYou = tasks.filter((task) => task.group === "needs_you").length;
-  const failed = tasks.filter((task) => task.attention === "failed_unseen").length;
+  const failed = tasks.filter((task) => failureNeedsAttention(task)).length;
   const lead =
     tasks.find((task) => task.group === "needs_you") ??
     [...tasks]
       .filter((task) => taskSection(task) === "active")
       .sort((a, b) => b.sortAt - a.sortAt)[0] ??
-    tasks.find((task) => task.attention === "failed_unseen") ??
+    tasks.find(failureNeedsAttention) ??
     null;
   const extraActivity =
     backgroundTasks > active.filter((task) => task.source !== "approval").length;

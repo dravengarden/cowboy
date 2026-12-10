@@ -5,13 +5,13 @@ import { UI_DEFAULT_ROOT_PX, UI_TYPE, uiSize } from "./ui/tokens/designTokens";
 const tracks = {
   status: uiSize(16),
   identity: uiSize(16),
-  title: `minmax(${uiSize(76)}, 1.1fr)`,
+  title: "minmax(24ch, 2fr)",
   activity: "minmax(0, 1fr)",
-  model: uiSize(112),
-  machine: uiSize(74),
+  model: uiSize(105),
+  machine: uiSize(48),
   usage: uiSize(94),
-  time: uiSize(118),
-  actions: uiSize(94),
+  time: uiSize(52),
+  actions: uiSize(106),
 };
 type Track = keyof typeof tracks;
 const WIDE: Track[] = [
@@ -37,6 +37,7 @@ const model = "& [data-work-model]";
 const activity = "& [data-work-activity]";
 const actions = "& [data-background-dock-actions]";
 const title = "& [data-work-title]";
+const timeSelector = "& [data-work-time]";
 
 /** One shared template, inherited by each row's button via subgrid. Widths
  * are actual pane widths at the current root scale, never screen breakpoints. */
@@ -70,35 +71,37 @@ export const desktopDockListSx: SxProps<Theme> = {
       gridTemplateColumns: columns(["machine", "usage"], {
         model: uiSize(78),
         title: "minmax(0, 1fr)",
-        activity: "minmax(0, 1.5fr)",
+        activity: "minmax(0, 1fr)",
       }),
     },
     "& [data-work-reasoning]": { display: "none" },
   },
   [query(520)]: {
     [entry]: {
-      gridTemplateColumns: columns(["activity", "machine", "usage", "actions"], {
+      gridTemplateColumns: columns(["activity", "machine", "usage"], {
         title: "minmax(0, 1fr)",
         model: uiSize(74),
-        time: uiSize(118),
+        time: uiSize(52),
+        actions: uiSize(106),
       }),
       gridTemplateRows: `${uiSize(20)} ${uiSize(24)}`,
       height: uiSize(44),
     },
-    [activity]: { gridColumn: "title / time", gridRow: "2" },
-    [actions]: { gridColumn: "time", gridRow: "2" },
+    [timeSelector]: { gridColumn: "time / end" },
+    [activity]: { gridColumn: "title / actions", gridRow: "2" },
+    [actions]: { gridColumn: "actions", gridRow: "2" },
   },
   [query(360)]: {
     [entry]: {
-      gridTemplateColumns: columns(["activity", "machine", "usage", "actions"], {
+      gridTemplateColumns: columns(["activity", "machine", "usage"], {
         title: "minmax(0, 1fr)",
         model: uiSize(60),
-        time: uiSize(118),
+        time: uiSize(52),
       }),
     },
     [title]: { gridColumn: "title / time" },
-    [model]: { gridRow: "2" },
-    [activity]: { gridColumn: "title" },
+    [model]: { display: "none" },
+    [activity]: { gridColumn: "title / actions" },
   },
   "& [data-background-dock-tiles]": {
     display: "grid",
@@ -108,19 +111,17 @@ export const desktopDockListSx: SxProps<Theme> = {
   },
   "& [data-background-dock-tile]": {
     minWidth: 0,
-    border: "1px solid",
-    borderColor: "divider",
-    borderRadius: uiSize(4),
   },
   "& [data-background-dock-tile][data-expanded=true]": { gridColumn: "1 / -1" },
   // Extreme split widths still retain the three invariant facts.
   [query(300)]: {
     [entry]: {
-      gridTemplateColumns: columns(["activity", "model", "machine", "usage", "actions"], {
+      gridTemplateColumns: columns(["activity", "model", "machine", "usage"], {
         status: uiSize(14),
         identity: uiSize(14),
         title: "minmax(0, 1fr)",
-        time: uiSize(94),
+        time: uiSize(45),
+        actions: uiSize(95),
       }),
       columnGap: uiSize(3),
       px: uiSize(2),

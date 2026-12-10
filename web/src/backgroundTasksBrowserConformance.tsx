@@ -265,7 +265,7 @@ export async function runBackgroundTasksBrowserConformance(observe?: (state: str
       );
       check(row.lastElementChild?.querySelector("[data-task-status-slot]"), "the status slot is in the trailing group");
       check(row.textContent?.includes("(+1)"), "a nested child is counted");
-      check(row.querySelector("[data-task-child-attention]"), "a failed nested child marks its parent");
+      check(!row.querySelector("[data-task-child-attention]"), "a native failed child does not demand human attention");
       check(document.querySelector("[data-call-row='call-1']"), "the call anchor row renders");
       row.scrollIntoView({ block: "center" });
       const rect = row.getBoundingClientRect();
@@ -396,7 +396,7 @@ export async function runBackgroundTasksBrowserConformance(observe?: (state: str
     await waitFor(inspector, "the bar opens the inspector");
     check(
       [...document.querySelectorAll("[data-task-section]")].map((node) => node.getAttribute("data-task-section")).join() ===
-        "needs_you,active,ended",
+        "active,ended",
       "the list groups Needs you / Active / Ended",
     );
     closeBackgroundTasks();
@@ -732,7 +732,11 @@ export async function runBackgroundTasksBrowserConformance(observe?: (state: str
       return Promise.resolve(true);
     });
     openBackgroundTask("s", subagentKey("c"), "link");
-    render(<BackgroundTasksInspector sessionId="s" desktop background={backgroundOf(TIMELINE)} />);
+    const undelivered = backgroundOf(TIMELINE);
+    const undeliveredTasks = undelivered.tasks.map((task) => task.key === subagentKey("c") ? {
+      ...task, attention:"failed_unseen" as const, unified: observedRow({kind:"subagent", status:"failed", result_delivery:"undeliverable", output_capability:"transcript", child_session_id:"c"})
+    } : task);
+    render(<BackgroundTasksInspector sessionId="s" desktop background={{...undelivered, tasks:undeliveredTasks, byKey:new Map(undeliveredTasks.map((task)=>[task.key,task]))}} />);
     const markSeen = await waitFor(
       () => document.querySelector<HTMLButtonElement>("[data-task-mark-seen]"),
       "a link to an unseen failure offers Mark as seen",
