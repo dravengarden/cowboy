@@ -12,6 +12,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { type CdpParams, openFixturePage } from "./cdp-fixture.ts";
 import { runConfigFlow } from "./cdp-run-config-flow.ts";
+import { checkComposerCursor } from "./cdp-composer-cursor.ts";
 import { tabsFlow } from "./cdp-tabs-flow.ts";
 import { checkDefaultVimJj, surfacesFlow } from "./cdp-surfaces-flow.ts";
 
@@ -478,6 +479,8 @@ try {
       20_000,
     );
     await sleep(600);
+
+    await checkComposerCursor({ page, key, prefix, results });
 
     // 1. Insert mode owns Space: trusted keys type into the shared editor.
     await click(".cm-content");
