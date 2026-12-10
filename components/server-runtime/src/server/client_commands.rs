@@ -1518,6 +1518,52 @@ mod send_now_expiry_tests {
 mod residency_trash_tests {
     use super::*;
     #[tokio::test]
+    async fn process_local_handler_preserves_queue_and_duplicate_without_store() {
+        let mut fixture = crate::server::peer_notices::tests::document_fixture().await;
+        let id = "process-local-queue";
+        let meta = crate::server::capability_exposure::test_support::register(
+            &fixture.state.hub,
+            id,
+            "codex",
+            false,
+        );
+        // Handler-level fixture only: no authenticated listener or change
+        // to the production authentication/storage contract.
+        let state = Arc::get_mut(&mut fixture.state).unwrap();
+        state.store = None;
+        state.machine_snapshots.store = None;
+        state.hub.set_status(id, Status::Exited, None);
+        state.hub.set_paused(id, true);
+        let principal = ProductPrincipal {
+            user_id: meta.owner_user_id.unwrap(),
+            username: "owner".into(),
+            role: crate::admin::AdminRole::Owner,
+        };
+        let caller = crate::prompt_origin::RequestCaller::Person;
+        let command = serde_json::json!({
+            "type":"submit", "session_id":id, "text":"local", "cmid":"local-op"
+        })
+        .to_string();
+        for _ in 0..2 {
+            assert!(
+                crate::server::client_ws::handle_command(
+                    &fixture.state,
+                    &principal,
+                    &caller,
+                    &command,
+                    &mut Default::default(),
+                    None
+                )
+                .await
+            );
+        }
+        let (queue, _) = fixture.state.hub.queue_and_drafts(id, |_| true).unwrap();
+        assert_eq!(queue.len(), 1);
+        assert_eq!(queue[0].cmid.as_deref(), Some("local-op"));
+        assert!(!fixture.state.hub.session_is_cold(id));
+    }
+
+    #[tokio::test]
     async fn websocket_bulk_activate_never_revives_or_reattributes_existing_head() {
         let fixture = crate::server::peer_notices::tests::document_fixture().await;
         let state = &fixture.state;

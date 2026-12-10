@@ -249,3 +249,39 @@ async fn sigterm_drains_accepted_state_and_restart_reopens_it() {
     );
     assert!(controller.terminate().await.success());
 }
+
+#[test]
+fn no_database_controller_refuses_serving_without_authentication_storage() {
+    // Evidence for the design blocker: the no-DB Hub construction branch
+    // exists, but the real executable has stronger startup admission.
+    for (auth_enabled, expected) in [
+        (true, "Device authentication requires durable storage"),
+        (false, "Device authentication is mandatory"),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_cowboy-controller"))
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .args(["serve", "--bind", "127.0.0.1:0"])
+            .arg(format!("--product-auth-enabled={auth_enabled}"))
+            .arg("--data-dir")
+            .arg(root.path())
+            .arg("--workspace-root")
+            .arg(root.path())
+            .arg("--telemetry-dir")
+            .arg(root.path().join("telemetry"))
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        let output = format!(
+            "{}{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert!(
+            output.contains(expected),
+            "unexpected startup outcome: {output}"
+        );
+        assert!(!root.path().join("controller.sqlite3").exists());
+    }
+}
