@@ -5,6 +5,7 @@ use super::*;
 use std::ops::ControlFlow;
 
 mod clear;
+mod residency;
 use clear::clear_conversation;
 #[cfg(test)]
 pub(in crate::server) use clear::{
@@ -172,56 +173,7 @@ pub fn command_authored_cmid(cmd: &Inbound) -> Option<String> {
     }
 }
 
-/// The session a command addresses, for refusal and error attribution.
-pub fn command_session_id(cmd: &Inbound) -> Option<String> {
-    match cmd {
-        Inbound::Prompt { session_id, .. }
-        | Inbound::Cancel { session_id }
-        | Inbound::CancelSubagent { session_id, .. }
-        | Inbound::WatchSessionTaskOutput { session_id, .. }
-        | Inbound::CancelSubmitted { session_id, .. }
-        | Inbound::Permission { session_id, .. }
-        | Inbound::DeleteSession { session_id }
-        | Inbound::RenameSession { session_id, .. }
-        | Inbound::SetSessionAutoResume { session_id, .. }
-        | Inbound::SetPaused { session_id, .. }
-        | Inbound::ResumeTurn { session_id }
-        | Inbound::RetryTurn { session_id }
-        | Inbound::SetConfigOption { session_id, .. }
-        | Inbound::OpenSession { session_id }
-        | Inbound::ResetSession { session_id }
-        | Inbound::Submit { session_id, .. }
-        | Inbound::RemoveQueued { session_id, .. }
-        | Inbound::EditQueued { session_id, .. }
-        | Inbound::ClearQueue { session_id }
-        | Inbound::RequestSendQueued { session_id, .. }
-        | Inbound::ForcePushQueued { session_id, .. }
-        | Inbound::QueuedToDraft { session_id, .. }
-        | Inbound::SetQueueEditing { session_id, .. }
-        | Inbound::AddDraft { session_id, .. }
-        | Inbound::EditDraft { session_id, .. }
-        | Inbound::RemoveDraft { session_id, .. }
-        | Inbound::ClearDrafts { session_id }
-        | Inbound::ActivateDraft { session_id, .. }
-        | Inbound::ActivateAllDrafts { session_id }
-        | Inbound::MoveDraft { session_id, .. }
-        | Inbound::ScheduleDraft { session_id, .. }
-        | Inbound::UnscheduleDraft { session_id, .. }
-        | Inbound::ReorderQueue { session_id, .. }
-        | Inbound::ReorderDrafts { session_id, .. } => Some(session_id.clone()),
-        // Sync mutations are state-scoped (title/order), not session-scoped — a
-        // failure surfaces as a daemon-level error (None).
-        Inbound::AuthActivity
-        | Inbound::ConnectionProbe { .. }
-        | Inbound::NewSession { .. }
-        | Inbound::ReorderSessions { .. }
-        | Inbound::Sync { .. }
-        | Inbound::TrashItems { .. }
-        | Inbound::RestoreItems { .. }
-        | Inbound::PurgeItems { .. }
-        | Inbound::SetSetting { .. } => None,
-    }
-}
+pub use residency::command_session_id;
 
 /// Take or release this connection's queue edit hold.
 #[allow(clippy::too_many_arguments)]
@@ -1023,6 +975,16 @@ pub async fn prehandle_command(
     // user only ever sees an unaddressed toast.
     let authored_cmid: Option<String> = command_authored_cmid(cmd);
     if refuse_command(state, principal, cmd, session_id_for_err, &authored_cmid) {
+        return Some(false);
+    }
+    if let Some(id) = session_id_for_err.as_deref()
+        && let Err(error) = state.hub.ensure_resident(id).await
+    {
+        tracing::warn!(%error, "session command hydration failed");
+        state.hub.broadcast_error(
+            Some(id.to_owned()),
+            "session temporarily unavailable".to_owned(),
+        );
         return Some(false);
     }
     if let Inbound::Submit {

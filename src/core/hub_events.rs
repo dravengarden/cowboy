@@ -140,6 +140,7 @@ impl Session {
     /// Clear the canonical hot tail and its in-progress echo/replay together.
     /// No echo from the discarded context can match the next context.
     pub(super) fn clear_transcript_tail(&mut self) {
+        self.cold_tail = None;
         self.log.clear();
         self.history_boundary = context_rollover::HistoryBoundary::Known(None);
         self.log_bytes = 0;

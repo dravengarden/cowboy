@@ -1,0 +1,208 @@
+//! Phase-one bounded-tail admission. Metadata shells retain all existing
+//! identity and queue-repair semantics; only their transcript is deferred.
+use super::*;
+use anyhow::Context as _;
+use std::sync::Arc;
+
+pub(super) struct ColdTail {
+    flight: Arc<tokio::sync::Mutex<()>>,
+    pub(super) deferred_dispatches: Vec<crate::prompt_origin::PromptDispatchRecord>,
+}
+
+impl ColdTail {
+    pub(super) fn new() -> Self {
+        Self {
+            flight: Arc::new(tokio::sync::Mutex::new(())),
+            deferred_dispatches: Vec::new(),
+        }
+    }
+}
+
+impl Hub {
+    /// Restore shells alongside already-loaded live sessions. The coordinator
+    /// must establish all live pins and admit every full-state ingress through
+    /// ensure_resident before calling this startup path.
+    pub fn restore_reconciling_runtime_with_cold_tails(
+        &self,
+        sessions: Vec<RestoredSession>,
+        cold_ids: &HashSet<String>,
+    ) {
+        self.restore_impl(sessions, &[], true, cold_ids);
+    }
+
+    /// Materialize a cold transcript once. A cancelled waiter or failed read
+    /// leaves the marker intact, so another caller can retry. Never hold the
+    /// sessions lock across a Store await.
+    pub async fn ensure_resident(&self, id: &str) -> anyhow::Result<bool> {
+        self.ensure_resident_with(id, |count| async move {
+            let store = self
+                .inner
+                .residency_store
+                .lock()
+                .clone()
+                .context("cold session has no durable Store")?;
+            store.load_restore_tail(id, count).await
+        })
+        .await
+    }
+
+    /// Install the read authority before publishing any cold metadata shell.
+    pub fn set_residency_store(&self, store: crate::store::Store) {
+        *self.inner.residency_store.lock() = Some(store);
+    }
+
+    async fn ensure_resident_with<F, Fut>(&self, id: &str, read: F) -> anyhow::Result<bool>
+    where
+        F: FnOnce(u64) -> Fut,
+        Fut: std::future::Future<Output = anyhow::Result<crate::store::RestoreTail>>,
+    {
+        let flight = {
+            let sessions = self.inner.sessions.lock();
+            let Some(session) = sessions.get(id) else {
+                return Ok(false);
+            };
+            let Some(cold) = &session.cold_tail else {
+                return Ok(true);
+            };
+            Arc::clone(&cold.flight)
+        };
+        let _guard = flight.lock().await;
+        let (count, next_seq, status) = {
+            let sessions = self.inner.sessions.lock();
+            let Some(session) = sessions.get(id) else {
+                return Ok(false);
+            };
+            let Some(cold) = &session.cold_tail else {
+                return Ok(true);
+            };
+            anyhow::ensure!(
+                Arc::ptr_eq(&cold.flight, &flight),
+                "session residency generation changed"
+            );
+            (session.event_count, session.next_seq, session.meta.status)
+        };
+        let started = std::time::Instant::now();
+        let tail = read(count).await?;
+        let mut sessions = self.inner.sessions.lock();
+        let Some(session) = sessions.get_mut(id) else {
+            return Ok(false);
+        };
+        let Some(cold) = &session.cold_tail else {
+            // Clear can supersede the load; the cleared resident is current.
+            return Ok(true);
+        };
+        anyhow::ensure!(
+            Arc::ptr_eq(&cold.flight, &flight)
+                && session.event_count == count
+                && session.next_seq == next_seq
+                && session.meta.status == status,
+            "session changed during tail admission"
+        );
+        self.install_restored_tail(id, session, tail);
+        tracing::debug!(
+            elapsed_ms = started.elapsed().as_millis(),
+            "hydrated cold session tail"
+        );
+        Ok(true)
+    }
+
+    fn install_restored_tail(
+        &self,
+        id: &str,
+        session: &mut Session,
+        tail: crate::store::RestoreTail,
+    ) {
+        let crate::store::RestoreTail {
+            mut events,
+            mut reached_start,
+        } = tail;
+        session.startup_history_only = self.restored_startup_history(
+            &session.meta,
+            &events,
+            session.event_count,
+            reached_start,
+            session.next_seq,
+        ) && !startup_failure::turn_status(session.meta.status);
+        session.history_boundary =
+            context_rollover::HistoryBoundary::from_log(&events, reached_start);
+        session.log_bytes = session_attention::prepare_restored_log(
+            &mut events,
+            session.meta.status,
+            self.inner.store_tx.is_some(),
+            &mut reached_start,
+        );
+        session.owner_turn_seq = restored_owner_turn(&events, reached_start);
+        session.exit_flags = self.restored_exit_flags(id, session.meta.status, &events);
+        {
+            let mut reducer = self.inner.history_reducer.lock();
+            for envelope in &events {
+                let _ = reducer.reduce(envelope.clone());
+            }
+        }
+        session.log = events;
+        session.reached_start = reached_start;
+        let cold = session.cold_tail.take().expect("cold tail admission");
+        hub_dispatch_origin::arm_restored_dispatches(session, cold.deferred_dispatches);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test]
+    async fn cold_first_touch_matches_eager_and_shares_one_read() {
+        let id = "cold";
+        let mut eager = super::super::runtime_reconciliation_tests::restored_busy(id);
+        eager.meta.status = Status::Exited;
+        let event = Envelope {
+            session_id: id.to_owned(),
+            seq: 0,
+            cmid: Some("cmid".into()),
+            event: Event::Update {
+                update: serde_json::json!({"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"hello"}}),
+            },
+        };
+        eager.log = vec![event.clone()];
+        eager.event_count = 1;
+        eager.next_seq = 1;
+        eager.reached_start = true;
+        let expected = Hub::new();
+        expected.restore_reconciling_runtime(vec![eager]);
+
+        let hub = Hub::new();
+        let mut cold = super::super::runtime_reconciliation_tests::restored_busy(id);
+        cold.meta.status = Status::Exited;
+        cold.log.clear();
+        cold.event_count = 1;
+        cold.next_seq = 1;
+        cold.reached_start = false;
+        hub.restore_reconciling_runtime_with_cold_tails(vec![cold], &HashSet::from([id.into()]));
+        assert_eq!(hub.session_info(id).unwrap().event_count, 1);
+        assert!(hub.snapshot(id).is_none());
+
+        let reads = AtomicUsize::new(0);
+        let read = |_| async {
+            reads.fetch_add(1, Ordering::Relaxed);
+            tokio::task::yield_now().await;
+            Ok(crate::store::RestoreTail {
+                events: vec![event.clone()],
+                reached_start: true,
+            })
+        };
+        let (one, two) = tokio::join!(
+            hub.ensure_resident_with(id, read),
+            hub.ensure_resident_with(id, read),
+        );
+        assert!(one.unwrap() && two.unwrap());
+        assert_eq!(reads.load(Ordering::Relaxed), 1);
+        let actual = hub.snapshot(id).unwrap();
+        let expected = expected.snapshot(id).unwrap();
+        assert_eq!(actual.1, expected.1);
+        assert_eq!(
+            serde_json::to_value(actual.0).unwrap(),
+            serde_json::to_value(expected.0).unwrap()
+        );
+    }
+}

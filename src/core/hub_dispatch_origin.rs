@@ -170,6 +170,67 @@ fn note_dispatch_origin(
     );
 }
 
+pub(super) fn arm_restored_dispatches(s: &mut Session, rows: Vec<PromptDispatchRecord>) {
+    let Some(max_order) = rows
+        .iter()
+        .map(|r| (r.dispatch_seq, r.dispatched_at_ms))
+        .max()
+    else {
+        return;
+    };
+    let trimmed_floor = (!s.reached_start)
+        .then_some(s.restored_last_event_at_ms)
+        .flatten();
+    // Select the latest dispatch using durable per-session order
+    // (`dispatch_seq`, falling back to `dispatched_at_ms` for legacy
+    // rows with `dispatch_seq == 0`) and apply retirement to that exact
+    // record so a backward clock step can never suppress a fresh
+    // dispatch and retiring the latest dispatch never resurrects an
+    // older row.
+    let candidate = if max_order.0 > 0 {
+        rows.into_iter()
+            .rev()
+            .find(|r| (r.dispatch_seq, r.dispatched_at_ms) == max_order)
+            .filter(|r| {
+                !r.undelivered_retired
+                    && !s
+                        .log
+                        .iter()
+                        .any(|env| env.cmid.as_deref() == Some(r.cmid.as_str()))
+                    && !s
+                        .drafts
+                        .iter()
+                        .any(|m| m.cmid.as_deref() == Some(r.cmid.as_str()))
+            })
+    } else {
+        rows.into_iter()
+            .rev()
+            .filter(|r| r.dispatched_at_ms == max_order.1)
+            .find(|r| {
+                !r.undelivered_retired
+                    && !s
+                        .log
+                        .iter()
+                        .any(|env| env.cmid.as_deref() == Some(r.cmid.as_str()))
+                    && !s
+                        .drafts
+                        .iter()
+                        .any(|m| m.cmid.as_deref() == Some(r.cmid.as_str()))
+            })
+    };
+    if let Some(record) = candidate
+        && (record.dispatch_seq > 0
+            || trimmed_floor.is_none_or(|floor| record.dispatched_at_ms >= floor))
+    {
+        note_pending_echo(
+            s,
+            &record.cmid,
+            record.origin,
+            HYDRATED_PENDING_ECHO_MAX_BLOCKS,
+        );
+    }
+}
+
 impl Hub {
     /// Record an authoritative dispatch origin in the Hub's per-session cache
     /// and arm its single-use pending worker echo. Called only AFTER durable
@@ -390,63 +451,10 @@ impl Hub {
             let Some(s) = sessions.get_mut(&session_id) else {
                 continue;
             };
-            let Some(max_order) = rows
-                .iter()
-                .map(|r| (r.dispatch_seq, r.dispatched_at_ms))
-                .max()
-            else {
-                continue;
-            };
-            let trimmed_floor = (!s.reached_start)
-                .then_some(s.restored_last_event_at_ms)
-                .flatten();
-            // Select the latest dispatch using durable per-session order
-            // (`dispatch_seq`, falling back to `dispatched_at_ms` for legacy
-            // rows with `dispatch_seq == 0`) and apply retirement to that exact
-            // record so a backward clock step can never suppress a fresh
-            // dispatch and retiring the latest dispatch never resurrects an
-            // older row.
-            let candidate = if max_order.0 > 0 {
-                rows.into_iter()
-                    .rev()
-                    .find(|r| (r.dispatch_seq, r.dispatched_at_ms) == max_order)
-                    .filter(|r| {
-                        !r.undelivered_retired
-                            && !s
-                                .log
-                                .iter()
-                                .any(|env| env.cmid.as_deref() == Some(r.cmid.as_str()))
-                            && !s
-                                .drafts
-                                .iter()
-                                .any(|m| m.cmid.as_deref() == Some(r.cmid.as_str()))
-                    })
+            if let Some(cold) = &mut s.cold_tail {
+                cold.deferred_dispatches.extend(rows);
             } else {
-                rows.into_iter()
-                    .rev()
-                    .filter(|r| r.dispatched_at_ms == max_order.1)
-                    .find(|r| {
-                        !r.undelivered_retired
-                            && !s
-                                .log
-                                .iter()
-                                .any(|env| env.cmid.as_deref() == Some(r.cmid.as_str()))
-                            && !s
-                                .drafts
-                                .iter()
-                                .any(|m| m.cmid.as_deref() == Some(r.cmid.as_str()))
-                    })
-            };
-            if let Some(record) = candidate
-                && (record.dispatch_seq > 0
-                    || trimmed_floor.is_none_or(|floor| record.dispatched_at_ms >= floor))
-            {
-                note_pending_echo(
-                    s,
-                    &record.cmid,
-                    record.origin,
-                    HYDRATED_PENDING_ECHO_MAX_BLOCKS,
-                );
+                arm_restored_dispatches(s, rows);
             }
         }
     }

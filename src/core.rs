@@ -86,6 +86,7 @@ mod hub_sync;
 mod mobile_review;
 use mobile_review::*;
 mod session_attention;
+mod session_residency;
 pub use session_attention::SessionAttention;
 mod clear_conversation;
 mod lost_execution;
@@ -594,6 +595,8 @@ struct Session {
     /// Hot event tail when persistence is enabled; the full log in memory-only
     /// development mode.
     log: Vec<Envelope>,
+    /// Present until a restored cold tail has been installed under the Hub lock.
+    cold_tail: Option<session_residency::ColdTail>,
     /// Soft heap estimate for `log`, maintained alongside canonical upserts so
     /// large tool payloads are bounded without serializing every text chunk.
     log_bytes: usize,
@@ -1656,6 +1659,7 @@ type InFlightConfig = HashMap<String, (serde_json::Value, std::time::Instant)>;
 struct HubInner {
     mcp_launch: Mutex<Option<std::sync::Arc<mcp_launch::Resolver>>>,
     sessions: Mutex<HashMap<String, Session>>,
+    residency_store: Mutex<Option<crate::store::Store>>,
     reserved_session_ids: Mutex<HashSet<String>>,
     context_edits: Mutex<HashSet<String>>,
     /// User Clears begun per session ([`Hub::clear_epoch`]).
@@ -1847,6 +1851,7 @@ impl Hub {
             inner: std::sync::Arc::new(HubInner {
                 mcp_launch: Mutex::new(None),
                 sessions: Mutex::new(HashMap::new()),
+                residency_store: Mutex::new(None),
                 reserved_session_ids: Mutex::new(HashSet::new()),
                 settings: Mutex::new(HashMap::new()),
                 rollover_policy_epoch: std::sync::atomic::AtomicU64::new(0),
@@ -2153,7 +2158,7 @@ impl Hub {
     /// session that still has no owner. This ordering is what makes normal
     /// control-plane deployment transparent to detached workers.
     pub fn restore_reconciling_runtime(&self, sessions: Vec<RestoredSession>) {
-        self.restore_impl(sessions, &[], true);
+        self.restore_impl(sessions, &[], true, &HashSet::new());
     }
 
     /// Restore the persisted sidebar folder tree. Session placements ride on
@@ -2225,7 +2230,7 @@ impl Hub {
     /// its detached worker.
     #[cfg(test)]
     fn restore_with_workers(&self, sessions: Vec<RestoredSession>, workers: &[WorkerSnapshot]) {
-        self.restore_impl(sessions, workers, false);
+        self.restore_impl(sessions, workers, false, &HashSet::new());
     }
 
     fn restore_impl(
@@ -2233,6 +2238,7 @@ impl Hub {
         sessions: Vec<RestoredSession>,
         workers: &[WorkerSnapshot],
         defer_missing_busy: bool,
+        cold_ids: &HashSet<String>,
     ) {
         let live: HashMap<&str, &WorkerSnapshot> = workers
             .iter()
@@ -2381,6 +2387,9 @@ impl Hub {
                         cancel_handoff_pending: false,
                         native_fork_staging: self.native_fork_staging(&id),
                         log,
+                        cold_tail: cold_ids
+                            .contains(&id)
+                            .then(session_residency::ColdTail::new),
                         log_bytes,
                         event_count,
                         reached_start,
@@ -2722,35 +2731,39 @@ impl Hub {
     #[must_use]
     pub fn snapshot(&self, session_id: &str) -> Option<(Vec<Envelope>, bool)> {
         let sessions = self.inner.sessions.lock();
-        sessions.get(session_id).map(|s| {
-            let len = s.log.len();
-            let count_start = len.saturating_sub(SNAPSHOT_TAIL);
-            let mut start = len;
-            let mut serialized_bytes = 0usize;
-            for index in (count_start..len).rev() {
-                let event_bytes = serde_json::to_vec(&s.log[index]).map_or(0, |event| event.len());
-                if serialized_bytes > 0
-                    && serialized_bytes.saturating_add(event_bytes) > SNAPSHOT_MAX_BYTES
-                {
-                    break;
+        sessions
+            .get(session_id)
+            .filter(|s| s.cold_tail.is_none())
+            .map(|s| {
+                let len = s.log.len();
+                let count_start = len.saturating_sub(SNAPSHOT_TAIL);
+                let mut start = len;
+                let mut serialized_bytes = 0usize;
+                for index in (count_start..len).rev() {
+                    let event_bytes =
+                        serde_json::to_vec(&s.log[index]).map_or(0, |event| event.len());
+                    if serialized_bytes > 0
+                        && serialized_bytes.saturating_add(event_bytes) > SNAPSHOT_MAX_BYTES
+                    {
+                        break;
+                    }
+                    start = index;
+                    serialized_bytes = serialized_bytes.saturating_add(event_bytes);
                 }
-                start = index;
-                serialized_bytes = serialized_bytes.saturating_add(event_bytes);
-            }
-            // A rich user prompt is echoed as one consecutive event per ACP
-            // content block (typically image, then text). The byte budget may
-            // otherwise cut between those blocks, making the fresh client show
-            // only the text while the image remains stranded in the previous
-            // history page. Keep the prompt atomic at the snapshot boundary;
-            // one user attachment is allowed to exceed the soft bootstrap
-            // budget so the transcript never misrepresents what was sent.
-            if s.log.get(start).is_some_and(is_user_message_chunk) {
-                while start > count_start && is_user_message_chunk(&s.log[start - 1]) {
-                    start -= 1;
+                // A rich user prompt is echoed as one consecutive event per ACP
+                // content block (typically image, then text). The byte budget may
+                // otherwise cut between those blocks, making the fresh client show
+                // only the text while the image remains stranded in the previous
+                // history page. Keep the prompt atomic at the snapshot boundary;
+                // one user attachment is allowed to exceed the soft bootstrap
+                // budget so the transcript never misrepresents what was sent.
+                if s.log.get(start).is_some_and(is_user_message_chunk) {
+                    while start > count_start && is_user_message_chunk(&s.log[start - 1]) {
+                        start -= 1;
+                    }
                 }
-            }
-            (s.log[start..].to_vec(), s.reached_start && start == 0)
-        })
+                (s.log[start..].to_vec(), s.reached_start && start == 0)
+            })
     }
 
     /// Up to [`HISTORY_PAGE`] events older than `before_seq`. Cursor pagination
@@ -3055,6 +3068,7 @@ impl Hub {
                     cancel_handoff_pending: false,
                     native_fork_staging: self.native_fork_staging(&id),
                     log: Vec::new(),
+                    cold_tail: None,
                     log_bytes: 0,
                     event_count: 0,
                     reached_start: true,

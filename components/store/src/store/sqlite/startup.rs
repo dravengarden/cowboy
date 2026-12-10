@@ -3,7 +3,6 @@
 //! the multi-gigabyte payload pages.
 
 use super::*;
-use futures::{StreamExt as _, TryStreamExt as _};
 
 #[derive(sqlx::FromRow)]
 struct SqliteSessionRow {
@@ -135,7 +134,7 @@ const RESTORE_EVENT_COUNTS: &str =
     "SELECT session_id, count(*) FROM events INDEXED BY events_seq_idx GROUP BY session_id";
 
 impl SqliteStorage {
-    pub(in crate::store) async fn load_all(&self) -> Result<Vec<LoadedSession>> {
+    pub(in crate::store) async fn load_restore_index(&self) -> Result<Vec<RestoreIndexRow>> {
         let session_rows: Vec<SqliteSessionRow> = sql::query_as(&format!(
             "SELECT id, created_at_ms, provider, provider_version, provider_generation_digest, \
              provider_account_id, provider_auth_generation, provider_behavior, machine_id, workspace_id, workspace_name, workspace_source_path, \
@@ -164,27 +163,21 @@ impl SqliteStorage {
             .context("SELECT SQLite restore event counts")?
             .into_iter()
             .collect();
-        futures::stream::iter(session_rows.into_iter().map(|row| {
-            let count = counts.get(&row.id).copied().unwrap_or(0);
-            self.load_restored_session(row, u64::try_from(count).unwrap_or(0))
-        }))
-        .buffered(4)
-        .try_filter_map(|session| async { Ok(session) })
-        .try_collect()
-        .await
+        Ok(session_rows
+            .into_iter()
+            .filter_map(|row| {
+                let count = counts.get(&row.id).copied().unwrap_or(0);
+                Self::restore_index_row(row, u64::try_from(count).unwrap_or(0))
+            })
+            .collect())
     }
 
-    async fn load_restored_session(
-        &self,
-        row: SqliteSessionRow,
-        event_count: u64,
-    ) -> Result<Option<LoadedSession>> {
+    fn restore_index_row(row: SqliteSessionRow, event_count: u64) -> Option<RestoreIndexRow> {
         let id = row.id.clone();
         let Ok(account_id) = row.provider_account_id.clone().try_into() else {
             tracing::warn!(session_id = %id, "Skipping session with invalid Provider account identity");
-            return Ok(None);
+            return None;
         };
-        let (events, reached_start) = self.load_hot_tail(&id, event_count).await?;
         let last_event_at_ms = row.last_event_at_ms;
         let next_seq = u64::try_from(row.next_seq).unwrap_or(0);
         let queue = serde_json::from_value(row.queue.clone()).unwrap_or_default();
@@ -197,11 +190,9 @@ impl SqliteStorage {
         };
         let mobile_review_state = row.mobile_review_state.clone();
         let folder_id = row.folder_id.clone();
-        Ok(Some(LoadedSession {
+        Some(RestoreIndexRow {
             meta: row.into_meta(account_id),
-            events,
             event_count,
-            reached_start,
             next_seq,
             queue,
             drafts,
@@ -210,12 +201,16 @@ impl SqliteStorage {
             mobile_review_state,
             folder_id,
             last_event_at_ms,
-        }))
+        })
     }
 
     /// The bounded transcript read is independent of the metadata row. The
     /// caller must supply a count from the same quiescent restore window.
-    async fn load_hot_tail(&self, id: &str, event_count: u64) -> Result<(Vec<Envelope>, bool)> {
+    pub(in crate::store) async fn load_restore_tail(
+        &self,
+        id: &str,
+        event_count: u64,
+    ) -> Result<RestoreTail> {
         // octet_length(column) reads the record's byte length without loading
         // overflow payload pages. Only fetch payloads selected by the budget.
         let event_rows: Vec<EventRow> = sql::query_as(
@@ -250,7 +245,10 @@ impl SqliteStorage {
         if crate::persistence::bound_restored_hot_log(&mut events) {
             reached_start = false;
         }
-        Ok((events, reached_start))
+        Ok(RestoreTail {
+            events,
+            reached_start,
+        })
     }
 }
 
@@ -336,7 +334,7 @@ mod tests {
             .await
             .unwrap();
         }
-        let loaded = storage.load_all().await.unwrap();
+        let loaded = storage.load_restore_index().await.unwrap();
         // Latest by sequence, not largest wall-clock timestamp.
         assert_eq!(loaded[0].last_event_at_ms, Some(100));
         sql::query("UPDATE events SET payload = ?2 WHERE session_id = ?1 AND seq = 2")
@@ -345,14 +343,14 @@ mod tests {
             .execute(&storage.pool)
             .await
             .unwrap();
-        let loaded = storage.load_all().await.unwrap();
+        let loaded = storage.load_restore_index().await.unwrap();
         assert_eq!(loaded[0].last_event_at_ms, Some(300));
         sql::query("DELETE FROM events WHERE session_id = ?1")
             .bind(id)
             .execute(&storage.pool)
             .await
             .unwrap();
-        let loaded = storage.load_all().await.unwrap();
+        let loaded = storage.load_restore_index().await.unwrap();
         assert_eq!(loaded[0].last_event_at_ms, None);
     }
 }
