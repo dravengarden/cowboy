@@ -102,9 +102,13 @@ export async function webkitStallTrial(enabled: boolean) {
       }
     }
     await sleep(850);
-    check();
-    uiCheck();
-    await sleep(1500);
+    // A late quiet timer deliberately refuses serialization; give each arm
+    // the same three check opportunities, never force a deadline.
+    for (let i = 0; i < 3; i++) {
+      check();
+      uiCheck();
+      await sleep(1200);
+    }
     return {
       enabled,
       observed,

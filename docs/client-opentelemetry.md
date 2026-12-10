@@ -271,6 +271,23 @@ enabled arms uploading within the switch measurement. The upper bounds of
 the paired 95% intervals were 3.25 ms for switch median, 3.14 ms for
 frame gap p95, 0 additional long tasks, and 0.075 ms for input delay.
 
+### Isolated Linux WebKit measurement
+
+With a disposable Xvfb display and a loopback WebKitWebDriver/MiniBrowser
+(webkitgtk), run:
+
+```sh
+nix develop -c bun tools/webkit-stall-ab.ts http://127.0.0.1:4444 /var/tmp/webkit-stall-ab.json
+```
+
+The same fixture toggles the real probe and idle transport, sends a trusted
+WebDriver key to a presented overlay, and introduces one known 80 ms task
+per arm. Five alternating pairs report frame-gap and timer p95, gaps of
+at least 50 ms, and both successful local transport observations. The
+receipt marks loadavg >= 4 or CPU some avg10 > 5 invalid. These frame gaps
+are not Long Tasks API entries, and this microbenchmark is not the product
+or physical Apple-device acceptance suite.
+
 ### Physical iPhone acceptance
 
 Mobile field collection and physical smoothness acceptance are distinct. The latter remains gated pending real device evidence. Use an isolated
