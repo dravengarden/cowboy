@@ -174,7 +174,7 @@ consumers of the [Code Review Engine](19-code-review-engine.md) capabilities.
   the helper's `process/start` result and Codex's patch method are observed.
 
   Follow-up: that check was invalidated by a Controller bug. Native callers
-  send `file://` URLs and the first filter accepted only plain absolute paths;
+  send local file-scheme URLs and the first filter accepted only plain absolute paths;
   URLs are now parsed. After the fix a Claude Write still showed no `write`,
   because file buffering routes Write/Edit through the apply helper. The
   Controller now also follows an inline helper request (`process/start` argv
@@ -188,7 +188,7 @@ consumers of the [Code Review Engine](19-code-review-engine.md) capabilities.
 
   Production evidence with temporary path/route logs (since removed),
   Controller `713486b22`: a Codex 3.5.21 create-and-edit wrote through
-  `fs/writeFile` with `file://` URLs. Both writes were observed at the exact
+  `fs/writeFile` with local file-scheme URLs. Both writes were observed at the exact
   paths the post-edit lookup used, and the steered row carried
   `write: {observed: true, matches_analyzed: true}`. Claude coverage is not
   achieved: for a Claude 3.20.27 Write the Controller saw the helper start and

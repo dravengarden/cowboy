@@ -67,7 +67,7 @@ code relied on the retained tree.
 ## Verification
 
 Receipts and logs are under
-`/srv/storage/fast0/agent/tmp/native-bump-20261028/`.
+`$FAST0_ROOT/agent/tmp/native-bump-20261028/`.
 
 | Gate | Result |
 | --- | --- |

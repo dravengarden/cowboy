@@ -64,6 +64,11 @@ templates and approval/delta requirements belong in `specs/vasco-spec.ts`.
   parent preserves the archived package. Use merge or commit-preserving
   rebase instead.
 
+Put `Vasco-Closed:`, `Vasco-Sync:`, and `Vasco-Editorial:` in the same final
+contiguous trailer paragraph as any other commit trailers, such as
+`Co-Authored-By:`. Do not separate them with a blank line:
+`git interpret-trailers --parse` only reads the final trailer paragraph.
+
 ## Spec GC (Minor and Major)
 
 One workflow owns both Minor and Major GC; decide from `vasco spec audit`

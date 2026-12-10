@@ -73,7 +73,7 @@ unforwarded negative control. The extra binary extensions receive a separate
 packaged PDF/file-type phase after the complete worker run.
 
 Receipts and native measurements are under
-`/srv/storage/fast0/agent/tmp/send-upgrade-20261018/`. All six signed releases
+`$FAST0_ROOT/agent/tmp/send-upgrade-20261018/`. All six signed releases
 passed Linux old/new generation coexistence and real macOS CLI/ACP probes.
 `release/publication.json` records ready Catalog entries and the verified bytes
 of all 26 public package/runtime URLs. These receipts establish publication,

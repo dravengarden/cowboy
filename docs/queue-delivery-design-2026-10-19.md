@@ -32,7 +32,7 @@ health and service-worker responses were verified. Type checking, lint,
 Chrome keyboard gate passed. Disposable Composer touch checks confirmed
 one Steer submission and Pause-before-enqueue ordering; a withheld Pause
 acknowledgement produced zero sends and retained the draft. Evidence lives
-under `/srv/storage/fast0/agent/tmp/send-pause-*`. These browser checks do
+under `$FAST0_ROOT/agent/tmp/send-pause-*`. These browser checks do
 not establish physical iPhone IME acceptance.
 
 ## 1. User constraints and decisions
@@ -502,8 +502,8 @@ The UI retires the local outbox after admission; it does not claim execution
 completion.
 
 Native-only evidence lives in the append-only receipts
-`/srv/storage/fast0/agent/tmp/queue-claude-delivery-20261019-03.json` and
-`/srv/storage/fast0/agent/tmp/queue-codex-delivery-20261019-01.json`. The Claude
+`$FAST0_ROOT/agent/tmp/queue-claude-delivery-20261019-03.json` and
+`$FAST0_ROOT/agent/tmp/queue-codex-delivery-20261019-01.json`. The Claude
 `now` generation case observed a connection reset from preemption; it is not an
 all-cases-clean acceptance result. The tool batch could serialize Bash calls, so
 these measurements do not claim parallel-tool scheduling.
@@ -527,7 +527,7 @@ Reload/reconnect/Check receipt are observation-only. A missing receipt remains
 unknown rather than proving that the message was never consumed.
 
 Firefox and Chromium light/dark suites and Chrome trusted-keyboard acceptance
-passed under `/srv/storage/fast0/agent/tmp/queue-send-desktop-acceptance4`. IME
+passed under `$FAST0_ROOT/agent/tmp/queue-send-desktop-acceptance4`. IME
 and held-Return browser tests found and fixed MUI's implicit Enter click: the
 picker must intercept at capture before MenuItem handles the event. These are
 browser results, not physical iPhone third-party keyboard acceptance; the
@@ -542,7 +542,7 @@ configuration, and persistence across Controller restart. Its second receipt
 uses a short temporary root because the Nix shell's nested temporary directory
 exceeded the Unix socket pathname limit; that environment failure did not
 exercise product admission. All receipt paths here are below
-`/srv/storage/fast0/agent/tmp/`.
+`$FAST0_ROOT/agent/tmp/`.
 
 The full immutable Machine bundle at commit
 `3d05d10e1c5eab4af199f28f826da7f18dc0735d` is accepted as
@@ -583,7 +583,7 @@ This compact menu activated Web source
 Controller or Machine restart. Its receipts are
 `delivery-popup-postflight.json`, `delivery-popup-browser-gate.log`, and
 `delivery-popup-live-fixture/receipt.json` under
-`/srv/storage/fast0/agent/tmp/`; the last records a single native POST and no
+`$FAST0_ROOT/agent/tmp/`; the last records a single native POST and no
 browser errors. The 2,303 frontend tests and full desktop browser/keyboard gate
 passed.
 
@@ -596,7 +596,7 @@ Acceptance includes 2,303 frontend tests, the three send-intent Rust tests,
 Firefox/Chromium in both themes and trusted Chrome keyboard/shortcut checks.
 The picker regression covers Queue first on an idle paused queue and refusal
 after that queue drains. Evidence is retained under
-`/srv/storage/fast0/agent/tmp/`: `queue-first-postflight.json`,
+`$FAST0_ROOT/agent/tmp/`: `queue-first-postflight.json`,
 `queue-first-browser-gate2.log`, `queue-first-desktop-acceptance2/`,
 `queue-first-release-gate.log`, and `queue-first-steer-gate.log` (the Rust result
 passed; its earlier frontend failure is superseded by the final release gate).
@@ -630,7 +630,7 @@ Firefox/Chromium light/dark plus trusted Chrome keyboard gates passed earlier;
 these still do not establish physical iPhone keyboard acceptance.
 
 Receipts and bounded postflight evidence are retained under
-`/srv/storage/fast0/agent/tmp/queue-send-release/`:
+`$FAST0_ROOT/agent/tmp/queue-send-release/`:
 `activation-postflight.json`, `falcon-current.json`, `ovh-activate.log`,
 `macos-activate.log`, `macos-live.json`, `catalog-before.json`,
 `catalog-after.json`, `served-artifacts.json`, and `ovh-plugin-install.json`.

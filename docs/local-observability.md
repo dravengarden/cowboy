@@ -262,7 +262,7 @@ workers and handed one idle session to the exact new generation; OVH retained
 all seven. Every accepted live writer reported zero drops and storage failures.
 This is a point-in-time acceptance, not a promise of complete historical evidence.
 
-On Hawk, the private `/home/draven/.config/cowboy/log-sources.json` selects the
+On Hawk, the private `$HAWK_HOME/.config/cowboy/log-sources.json` selects the
 Controller and all three Machine stores. It reuses existing SSH authorization;
 OVH selects the explicitly accepted immutable CLI. Update that command when
 the owning OVH release is advanced. For example:

@@ -85,7 +85,7 @@ No core component activation, daemon restart or existing-session recycle ran.
 
 All releases declare Linux x86_64 and macOS arm64. Evidence and bounded
 receipts are retained on Hawk under
-`/home/draven/tmp/cowboy-agent-refresh-20261001/`; macOS temporary fixtures
+`$HAWK_HOME/tmp/cowboy-agent-refresh-20261001/`; macOS temporary fixtures
 were removed after their receipts were retrieved.
 
 Upstream references: [Codex models](https://learn.chatgpt.com/docs/models),

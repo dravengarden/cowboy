@@ -187,13 +187,15 @@ converged. A dropped approval channel therefore proves neither success nor
 failure.
 
 After committing the Matrix change, build its immutable release and dispatch it
-into an independent root systemd unit through the current machine interface:
+into an independent root systemd unit through the current machine interface.
+Set `TASK_WORKTREE` to the clean task checkout and `COLUMBUS_ROOT` to the
+Columbus checkout on the build host:
 
 ```bash
-cd /home/draven/worktrees/cowboy/<task>
+cd "$TASK_WORKTREE"
 nix build .#cowboy-web-release --out-link result-web
-nix develop /home/draven/columbus/machines -c \
-  just --justfile /home/draven/columbus/machines/justfile \
+nix develop "$COLUMBUS_ROOT/machines" -c \
+  just --justfile "$COLUMBUS_ROOT/machines/justfile" \
   cowboy-web-activate "$(readlink -f result-web)"
 ```
 
