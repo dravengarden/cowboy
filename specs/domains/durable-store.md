@@ -86,6 +86,7 @@ run by a `sqlite_*` test and an ignored `postgres_*` twin.
 
 - Verified-by: `test:components/store/src/store/storage_contract_tests.rs::sqlite_implements_storage_contract`
 - Verified-by: `test:components/store/src/store/storage_contract_tests.rs::sqlite_execution_environment_binding_survives_restore`
+- Verified-by: `test:components/store/src/store/session_pinned_docs/tests.rs::sqlite_pinned_docs_pending_feedback`
 - Verified-by: `check:test-postgres`
 
 ### req-6d2w4f: Stored text drops NUL instead of the write
