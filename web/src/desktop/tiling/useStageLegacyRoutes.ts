@@ -1,3 +1,4 @@
+import { OPEN_BACKGROUND_LINE_AGENTS } from "../../backgroundWorkNavigation";
 import { useEffect, useLayoutEffect, useRef } from "react";
 import {
   OPEN_BACKGROUND_TASKS_EVENT,
@@ -97,6 +98,14 @@ export function useStageLegacyRoutes() {
       const parent = detail?.sessionId ?? stage.prompt.bound?.sessionId ?? stage.root?.id;
       if (parent) openBackgroundTask(parent, null, "command");
     }
+    function openLineAgents(event: Event) {
+      const { stage, attention } = stageRef.current;
+      const id = (event as CustomEvent<{sessionId: string}>).detail?.sessionId;
+      if (id !== stage.root?.id) return;
+      event.preventDefault();
+      attention?.cancelAutoReturn();
+      stage.setAgentsPane(stage.state.focusedPaneId);
+    }
     function revealHistory(event: Event) {
       const id = (event as CustomEvent<{ sessionId?: string }>).detail?.sessionId;
       if (id) toggleTranscriptProjection(id, "history");
@@ -106,12 +115,14 @@ export function useStageLegacyRoutes() {
       stageRef.current.stage.revealPrompt();
       requestAnimationFrame(() => stageRef.current.workspace.focusRegion("prompt.composer"));
     }
+    globalThis.addEventListener(OPEN_BACKGROUND_LINE_AGENTS, openLineAgents);
     globalThis.addEventListener(DESKTOP_WORK_VIEW_EVENT, viewRequest);
     globalThis.addEventListener(OPEN_BACKGROUND_TASKS_EVENT, taskRequest);
     globalThis.addEventListener(MOBILE_OPEN_PRODUCT_EVENT, focusPrompt);
     globalThis.addEventListener(LOCATE_TASK_EVENT, revealHistory);
     globalThis.addEventListener(OPEN_TASK_ORIGIN_TOOL_EVENT, revealHistory);
     return () => {
+      globalThis.removeEventListener(OPEN_BACKGROUND_LINE_AGENTS, openLineAgents);
       globalThis.removeEventListener(DESKTOP_WORK_VIEW_EVENT, viewRequest);
       globalThis.removeEventListener(OPEN_BACKGROUND_TASKS_EVENT, taskRequest);
       globalThis.removeEventListener(MOBILE_OPEN_PRODUCT_EVENT, focusPrompt);

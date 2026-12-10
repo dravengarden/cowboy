@@ -60,6 +60,7 @@ impl SessionPinnedDoc {
             trashed_at_ms: None,
             card_id: None,
             card_event_seq: None,
+            request_feedback: input.request_feedback,
             created_at_ms: now_ms,
             updated_at_ms: now_ms,
         }
@@ -75,6 +76,7 @@ impl SessionPinnedDoc {
         self.workspace_path.clone_from(&input.workspace_path);
         self.message_id.clone_from(&input.message_id);
         self.draft_id.clone_from(&input.draft_id);
+        self.request_feedback = input.request_feedback;
         self.refresh(&input.revision, sha256, now_ms);
     }
 
@@ -149,15 +151,15 @@ const INSERT_DOC: &str = "INSERT INTO session_pinned_docs (
     id, owner_user_id, presented_by, source_kind, title, title_source, summary,
     change_id, workspace_path, message_id, draft_id, machine_id, branch,
     worktree_head_sha, closed_commit_sha, revision_label, spec_digest, snapshot_sha,
-    previous_snapshot_sha, updated_at_ms, session_id, created_at_ms
+    previous_snapshot_sha, request_feedback, updated_at_ms, session_id, created_at_ms
 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
-          $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)";
+          $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)";
 const UPDATE_DOC: &str = "UPDATE session_pinned_docs SET
     presented_by = $3, source_kind = $4, title = $5, title_source = $6,
     summary = $7, change_id = $8, workspace_path = $9, message_id = $10,
     draft_id = $11, machine_id = $12, branch = $13, worktree_head_sha = $14,
     closed_commit_sha = $15, revision_label = $16, spec_digest = $17,
-    snapshot_sha = $18, previous_snapshot_sha = $19, updated_at_ms = $20
+    snapshot_sha = $18, previous_snapshot_sha = $19, request_feedback = $20, updated_at_ms = $21
     WHERE id = $1 AND owner_user_id = $2";
 
 const REFERENCED_SNAPSHOTS: &str = "EXISTS (
@@ -319,6 +321,23 @@ macro_rules! implementation {
                 .fetch_all(&self.pool)
                 .await
                 .context("list active session pinned docs")
+            }
+
+            pub(super) async fn list_session_pending_feedback_docs(
+                &self,
+                owner: &str,
+                session: &str,
+            ) -> Result<Vec<SessionPinnedDoc>> {
+                sql::query_as(
+                    "SELECT * FROM session_pinned_docs WHERE owner_user_id = $1 AND session_id = $2 \
+                      AND status = 'active' AND presented_by = 'agent' AND request_feedback \
+                      ORDER BY updated_at_ms DESC, id",
+                )
+                .bind(owner)
+                .bind(session)
+                .fetch_all(&self.pool)
+                .await
+                .context("list pending feedback session pinned docs")
             }
 
             pub(super) async fn list_sidebar_pinned_docs(
@@ -523,6 +542,7 @@ macro_rules! implementation {
                     .bind(&doc.spec_digest)
                     .bind(&doc.snapshot_sha)
                     .bind(&doc.previous_snapshot_sha)
+                    .bind(doc.request_feedback)
                     .bind(doc.updated_at_ms);
                 let query = if is_new {
                     query.bind(&doc.session_id).bind(doc.created_at_ms)

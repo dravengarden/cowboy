@@ -5,10 +5,12 @@ description: Proposed single-writer Session command actor, durable admission rec
 # Session mutation ownership (proposed)
 
 Status: **design only, not approved or implemented**. Revision after design
-review round 1. This supersedes the long-term ingress portion of
+review round 2. This supersedes the long-term ingress portion of
 [lazy session residency](session-residency.md), not the shipped phase-one
-implementation. The Store remains the durable authority; the Controller
-owns ordered admission. Code references below refer to the inspected base
+implementation. In persistent deployments the Store remains the durable
+authority; the Controller owns ordered admission. The explicitly supported
+memory-only deployment has the process-local contract below, not simulated
+Store durability. Code references below refer to the inspected base
 `548249dea`; they describe existing behavior, not completed migration.
 
 ## Problem and decision
@@ -27,8 +29,9 @@ resident state. A dedicated task or full actor is not necessary for an idle
 cold session. The registry provides a small metadata record, revision and
 reservation routing; metadata-only commands execute through the same logical
 authority without loading the transcript. A full actor exists only while
-resident. No caller obtains a mutable Session or independently checks and
-changes an admission predicate.
+resident (all Sessions stay resident in memory-only mode). No caller
+obtains a mutable Session or independently checks and changes an admission
+predicate.
 
 ## Command and ownership contract
 
@@ -100,6 +103,64 @@ Adapters and RAII cleanup enqueue commands or mark control slots, never
 take another actor's lock. Document the lock order at each compatibility
 boundary and test the cycles with barriers.
 
+**Convert transaction callbacks before executor activation (phase 2).**
+Today `Store::with_portable_account`
+(`components/store/src/store/provider_accounts/portable.rs:250-296`)
+locks the owner's account registry, conditionally locks the exact Session
+binding row for `Use::Existing`, runs the supplied action, then commits.
+`src/remote_runtime/native_admission.rs:78-106` awaits that callback under
+those locks; `native_admission.rs:206-237` invokes runtime projection from
+the admission callback. A naive adaptation of that projection into an
+actor await would invert the order with an actor waiting for the same
+account/Session transaction. This is a phase-2 prerequisite, not deferred
+to the domain-policy work of phase 4.
+
+Convert *every* such existing callback boundary (portable and native
+account admission, snapshot/event projection, Provider reload/binding,
+registration, domain-ledger transactions) as a compatibility slice:
+
+1. Prepare off-actor; acquire the Session authority's exact scoped
+   reservation **before** acquiring account-registry, credential, Session
+   row or domain transaction locks. Release the authority turn. Capture
+   binding, owner, credential/registry generation, runtime/context epoch,
+   expected revision and fingerprint. No mutable projection yet.
+2. Open the Store transaction in its documented account/row lock order.
+   Recheck the account's availability, authorized Provider/native binding
+   and current credential proof under its existing protection, then
+   validate and consume the reservation by revision CAS. Write the domain
+   effect, allowed Session fields and committed/settled receipt atomically.
+   For a pure admission observation, record the exact proof and its
+   ordered projection obligation, not an unscoped grant. The transaction
+   may use synchronous/pure computation and bounded local Store operations,
+   but must neither call a mutable Hub projection nor await an authority
+   (including an ACK that needs the held locks). Require typed reservation
+   and receipt APIs instead of arbitrary projection callbacks.
+3. Commit or definitively abort; release **all** transaction/account locks.
+   Only then send the completion/abort to the authority. It projects the
+   matching receipt under the reservation fence, settles the operation and
+   releases conflicting commands. Unknown commit outcome retains the
+   reservation until receipt reconciliation. A rollback cannot publish
+   accepted state. Never reuse an observation as authorization for a fresh
+   credential-sensitive effect after account revocation: subsequent sends/
+   dispatches need current admission. Coordinate revocation/binding changes
+   with the same reservation order and revision proof (account-wide
+   changes use an explicit dependency scope; advance credential fences
+   atomically and notify authorities after unlock, never wait for them
+   from inside the account transaction); do not weaken the
+   existing account isolation or use a pre-lock check in place of the
+   protected credential recheck.
+
+If an existing protected send needs a bounded non-transactional external
+effect, stage a correlated durable intent, release the Session turn, retain
+the existing protected send/revocation ordering without any actor callback
+under its lock, then settle by receipt after releasing the guard. Never
+await external effect completion from the authority's exclusive turn.
+Enumerate callbacks and their lock edges in the manifest; phase 2 cannot
+activate until every writer of shared predicates uses this conversion
+or a proven equivalent reservation transaction. Phase 4 can refine
+domain-specific policy on these already-installed primitives, not
+introduce reservation plumbing for the first time.
+
 The initial migration is a **complete writer inventory and shared boundary**:
 a generated/checked manifest of (field or setting prefix, owning authority,
 Hub method, Store writer/SQL transaction, handler/recovery/Drop/timer
@@ -110,7 +171,7 @@ entry, temporary adapter, retirement step). At minimum include:
 | Session lifecycle, native ID, placement, pending JSON, config, seq/event log | Store API `components/store/src/store.rs:1661-1795`; persistence dispatch `components/server-runtime/src/server/background_jobs.rs:744,859,879`; startup pending repair `startup_restore.rs:164` |
 | Draft archive/import, restore, notice withdrawal and pending ownership | `components/store/src/store/draft_documents/atomic_transfers.rs:617-664`; `components/store/src/store/managed_calls/notice_delivery.rs:595-640`; direct pending write `components/server-runtime/src/server/draft_documents/trash_routes.rs:359` |
 | Session-scoped settings (context/fork, dispatch and delivery holds, native release/credentials, steer, continuation, lineage/sidebar, deletion, schedule, recovery markers) | `components/store/src/model/settings_keys.rs`; `components/server-runtime/src/server/session_context/fork.rs:238`, `session_api/sidebar_detach.rs:66-75`, `sol_delegation.rs:70`; `components/server-agent-api/src/server/agent_api/control/apply.rs:342`; generic Hub/Store setting writers |
-| Domain transactions touching session rows or admission predicates | `components/store/src/store/provider_accounts/logins/native_admission.rs:224-313,401-553`; widget generation/order `components/store/src/store/session_widgets/order.rs:88-125` and `clears.rs:9-44`; Call/Automation/execution admission, dispatch evidence, deletion, create and placement transactions |
+| Domain transactions touching session rows or admission predicates | `components/store/src/store/provider_accounts/portable.rs:250-296` and `src/remote_runtime/native_admission.rs:78-106,206-237` (account-lock callbacks); `components/store/src/store/provider_accounts/logins/native_admission.rs:224-313,401-553`; widget generation/order `components/store/src/store/session_widgets/order.rs:88-125` and `clears.rs:9-44`; Call/Automation/execution admission, dispatch evidence, deletion, create and placement transactions |
 
 The manifest is a required implementation deliverable, not a claim that
 the table is exhaustive. Audit both backends, raw SQL, direct Store calls,
@@ -185,17 +246,19 @@ snapshots in the opposite direction. Arrival order alone is insufficient.
 
 Maintain two different per-worker-epoch watermarks:
 
-- **O, lifecycle observation:** highest authoritative runtime sequence for
-  each causal state projection (status/current turn, native ID, permissions,
-  config and other fields). A snapshot's `last_runtime_seq` covers its
-  authoritative fields, not necessarily every field or side effect.
-  Accept a newer value only for the current epoch and coverage; same-seq
-  snapshots may merge explicitly defined broker metadata. An event older
-  than or equal to O must not regress a newer covered field or release/start
-  its live turn, drain the queue, complete the wrong dispatch, restore a
-  superseded permission, or overwrite config. Keep correlated current-turn
-  and command identities; an unrelated historical completion may update its
-  own ledger, not the current turn. Do not project unknown fields as empty.
+- **O, lifecycle observation:** highest authoritative observation for
+  each causal field (status/current turn, native ID, permissions, config).
+  It has a broker lifecycle-generation component B and a worker-event
+  sequence component S, plus source/field coverage, not just a scalar
+  runtime sequence. A snapshot's `last_runtime_seq` covers its
+  authoritative worker fields, not every field or side effect. Only the
+  current proved owner and newer covered observation may change live
+  state; at equal coordinates merge only defined equivalent/broker
+  metadata. An older worker observation must not release/start the live
+  turn, drain, complete the wrong dispatch, resurrect permission or
+  overwrite config. Keep correlated current-turn and command identities;
+  an unrelated historical completion may update its own ledger, not the
+  current turn. Do not project unknown fields as empty.
 - **D, durable contiguous event acknowledgement:** highest contiguous
   runtime event sequence whose canonical history and corresponding
   idempotent domain effects (or definitive discard proof) committed.
@@ -211,24 +274,68 @@ Maintain two different per-worker-epoch watermarks:
   compatibility handshake or reconcile the missing prefix before claiming
   a contiguous durable ACK.
 
-For D < seq <= O, append/reconcile the historical event exactly once,
-including needed transcript and correlated ledger evidence, but mask stale
-lifecycle/dispatch side effects field by field. For seq > O, process its
-current-state effects and advance the applicable observation watermarks in
-the same commit. Persist enough observation state/provenance to retain
-these fences on restart; reconstruct only from authoritative evidence. A
-gap blocks cumulative ACK for that epoch, not other sessions. A snapshot
-can compact adjacent equivalent observations only when no event/ACK,
-reset or generation intervenes and coverage is preserved; never overtake
-an earlier admitted but blocked event position. Connection token, worker
-replacement, Clear and reset invalidate the relevant stale authority.
-Ownerless broker placeholders cannot prove live ownership. For old wire
-versions lacking trustworthy coverage/sequence semantics, require a
-negotiated replay barrier or keep the compatibility path fenced until
-a complete authoritative observation; do not infer O from receipt time or
-advance D from a snapshot. Wire conformance must prove the promised
-snapshot coverage, including permission/config/turn state, before enabling
-the new projection.
+**Broker lifecycle authority at the same worker sequence.** Worker
+sequence alone cannot order a disconnect. In
+`components/machine/src/machine_broker/recycle.rs:1402-1443`,
+`finalize_unreplaced_disconnect` clears turn, permissions, prompt count
+and native cycle, changes state to Exited/Crashed, and sends the snapshot
+without changing `last_runtime_seq`. Controller
+`src/remote_runtime/snapshot.rs:1331-1364` intentionally treats only
+smaller sequences as stale. Rejecting all equal-sequence snapshots as
+duplicates would lose authoritative disconnection; blindly accepting
+them lets historical state resurrect the worker.
+
+The negotiated broker protocol must assign a monotonic lifecycle
+generation B per logical worker authority/epoch, minted by the
+Machine broker (not a worker or Controller receipt time). Increment
+on authoritative owner loss, replacement or explicitly admitted
+re-adoption, including a disconnect with no new WorkerEvent. Retain the
+owner/terminal fence, B and its provenance in the broker's retained
+identity/inventory and replay metadata across reconnects. A broker
+restart proves continuity or establishes a new fenced broker
+incarnation/authority, rather than resetting an ordered B to zero under
+the same identity. A connection token alone is not a new lifecycle
+generation. Worker events/snapshots carry the generation under which
+they were observed; replay retains the original stamp, never relabels
+old frames with the currently connected generation.
+
+For broker-owned lifecycle fields, compare the authenticated
+`(authority incarnation, worker epoch, B, S)` within a proven authority
+lineage: a current broker transition with greater B dominates the
+same (or older) S for its **explicitly covered fields**. Its terminal
+fence revokes live owner admission for the earlier generation; do not
+invent a worker sequence or advance D. Within one B, larger S wins
+for covered worker fields; equal S must be equivalent except for
+separately versioned broker metadata. Lower B or a retired epoch cannot
+project live state even if its worker sequence is unexpectedly higher
+than the disconnect snapshot. Fields not covered by the broker edge
+retain their own O. A stale Busy snapshot/event from the old owner,
+including at the exact S of disconnect, cannot clear the terminal fence,
+restore permission/current turn or re-arm dispatch. Only a proved new
+owner (new epoch or explicitly admitted later B) may reopen live
+projection; ownerless placeholders cannot do so. Persist B/terminal
+authority and covered O with the corresponding committed observation
+so a Controller restart cannot forget the disconnect. In memory-only
+mode the same fences hold only within the process.
+
+For an unconsumed event (seq > D), reconcile historical transcript
+and correlated ledger evidence exactly once if admitted by the current
+context; if Clear, epoch authority or deletion definitively discards it,
+record that discard proof rather than append old history. If its generation is
+retired or its S is no newer than the covered O, mask stale live-state
+and dispatch side effects field by field. Otherwise apply current-state
+effects and advance the applicable O in that commit. A gap blocks
+cumulative D/ACK for that epoch, not other sessions. An earlier
+unadmitted event position cannot be overtaken by a later snapshot; the
+O/D distinction governs historical replay arriving after a newer
+observation. Adjacent snapshots may compact only if equivalent in
+coverage/authority and no event/ACK, reset or generation boundary
+intervenes. Clear, reset, connection fencing and worker replacement
+invalidate stale authority. For older peers without trustworthy
+generation/coverage, retain the compatibility path with proven
+broker-terminal/refusal semantics and a negotiated replay/ownership
+barrier; do not cut over the new projection until its ordering contract
+can be proved. Never infer generation from arrival order.
 
 Absence settlement uses an authoritative inventory receipt for the exact
 session/connection and proof that its reconciliation is settled (or an
@@ -350,8 +457,8 @@ waiting for members' remote effects, DB callbacks or hydration.
 
 ## Durable receipts, failures and read projections
 
-Scope operation identity to the authorized principal/authority, command
-domain and logical target(s). Authenticate/authorize receipt visibility
+In a **persistent deployment**, scope operation identity to the authorized
+principal/authority, command domain and logical target(s). Authenticate/authorize receipt visibility
 first; look up durable receipt and fingerprint **before current eligibility**
 (including Trash, closing or deletion where the authorized receipt remains
 available). Same fingerprint returns the existing outcome; different
@@ -377,6 +484,51 @@ An asynchronous worker-effect result is a later correlated transition,
 not proof implied by Accepted. A duplicate of a committed admission
 after Trash returns the committed receipt, without re-execution.
 
+### Memory-only acceptance is a separate supported mode
+
+The supported no-database-url branch constructs `Hub::new()`,
+`store: None`, `health: None`, `writer_task: None`
+(`components/server-runtime/src/server/startup_restore.rs:471-486`);
+[lazy residency](session-residency.md) also explicitly retains its full
+state. Do not retire this mode, pretend it commits a Store transaction,
+or fall back to it when a configured database becomes unavailable.
+
+Select acceptance mode once from startup persistence configuration and
+expose it in result/receipt and readiness diagnostics. In memory-only
+mode the same ordered authority atomically installs process-local
+ownership **and an in-memory receipt** under one turn before returning
+`Accepted { durability: process_local, process_incarnation }`.
+For an existing same-ID fingerprint, return the original receipt within
+that process incarnation before current eligibility; refused admission
+does not burn the ID. Pending/uncertain reservations, lifecycle/epoch
+fences, timer generations, causal projection and cross-session atomicity
+remain ordered. Cross-session operations commit both local states and
+receipt under one publication fence; no fake Store transaction or wait
+for a nonexistent writer. Local ACK D means contiguous consumed in this
+incarnation, not durable across restart. Legacy wire/API acceptance in
+this configured mode maps to the documented process-local outcome,
+not a durable claim. Durable-only domain operations with no Store retain
+their existing unavailable/refusal behavior.
+
+There is **no eviction or cold-tail loading** in memory-only mode; keep
+all full state in memory, including receipts/fences for their required
+process-local lifetime, bound new work with explicit admission capacity,
+and do not silently discard accepted state. On process death this state
+and its receipts are lost by design. Never promise reboot survival or
+dedupe across process incarnations, and do not replay an uncertain
+external effect as if a lost local receipt proved non-admission. Machine
+reconnect continues to use its real ownership/epoch evidence; stale
+process receipts are not authority. Store-backed reboot convergence and
+durable ACK guarantees apply only to configured persistent mode.
+
+For every phase gate, exercise the actual no-database-url initialization
+and production WS/HTTP submit/queue, Clear/Trash/restore, timer,
+cross-session move and runtime event/ACK handlers where supported.
+Assert process-local acceptance, same-process duplicate, concurrent
+reservation ordering, no Store calls/acks expected, no eviction and
+new process incarnation after restart; preserve durable-only refusal
+contracts. Run these tests alongside the SQLite/PG persistent cases.
+
 Widget delivery settlement stays separate from UI retirement and transcript
 echo. Explicit withdrawal of accepted work settles the durable decision
 and cannot be regenerated by recovery. Credential recovery tracks exact
@@ -389,13 +541,82 @@ transaction where they share a durable invariant. In-flight dispatch,
 remote ACKs and external effects keep correlation and uncertainty until
 reconciled.
 
-Store batching may group independent sessions but must preserve order and
-atomic ack per transition. Only committed receipts publish committed
+In persistent mode, Store batching may group independent sessions but
+must preserve order and atomic ack per transition. Only committed receipts publish committed
 ownership; definite failure preserves prior state, uncertain write keeps
 its recoverable fence. Live event streaming may expose an explicitly
 uncommitted suffix under the existing write-behind contract, but the
 durable event ACK D and command admission receipt cannot falsely attest
 that suffix. No eviction with unpersisted effects or outstanding fences.
+
+### Persistence isolation before mandatory durable admission
+
+The existing writer is deliberately strict **global FIFO** to avoid
+reordering Barrier and FreezeLineagePrefix
+(`components/server-runtime/src/server/background_jobs/store_writer.rs:1133-1140`).
+Its `drain` tries the front unit, returns on retryable event, metadata
+or Other failure, and only then pops completed work (945-1011,1062-1068).
+This head-of-line failure cannot be carried into mandatory synchronous
+durable admission: blocking session A would stall all unrelated B
+commands even if B's Store transaction is healthy.
+
+Before any mandatory durable admission (and before phase-2 authority
+activation), ship an independently verified dependency-aware writer:
+
+- Give each Session an ordered persistence lane with monotonic
+  revision/sequence frontier and per-operation committed/failure/uncertain
+  receipt/ack; order event, metadata, pending and setting writes within
+  that lane, including reducer canonicalization and Clear/freeze edges.
+  Independently retry a blocked lane using bounded backoff, attempt
+  deadlines and fair scheduling. Limit queued items/bytes both per lane
+  and globally, reserve completion capacity, and never silently drop an
+  accepted mutation or advance its acknowledged frontier past a gap.
+- Classify writes by actual dependency set from the writer manifest,
+  not just a guessed session ID. A move, folder/cascade transaction,
+  account binding or lineage freeze may require multiple session,
+  topology, account or other domain lanes. Reserve their dependencies
+  in stable order; run the atomic transaction only when each predecessor
+  frontier is settled, publish one receipt to the participating lanes.
+  No unrelated lane may invent or split that transaction. Explicit
+  global writer operations retain their genuine global dependencies.
+- A barrier captures its dependency frontiers when admitted: a
+  Session-local barrier/freeze waits the exact relevant prefix, while a
+  true all-writes barrier (`StoreWrite::Barrier`, 1431-1444) must not
+  report success while any captured prefix is unresolved. Failure or
+  uncertainty is explicit; do not redefine global barriers as one-lane
+  flushes. Later independent writes may commit when they have no causal
+  dependency on the blocked prefix, but cannot satisfy the earlier
+  barrier or bypass an actual cross-lane fence. Preserve freeze floors,
+  creation before events, purge/quarantine and shutdown drain semantics.
+- Batch compatible ready writes across lanes for throughput only.
+  A failed mixed batch must roll back/resolve its receipt, then isolate
+  independently retryable units (including retryable local failures,
+  not just terminal/FK failures). Do not repeatedly retry the same
+  mixed head as one global unit. Do not split atomic multi-lane
+  transactions or retry uncertain effects without resolving commit
+  identity. A DB-wide outage or physical DB lock can still prevent all
+  commits: bound attempts/lock waits, report unavailable/pending honestly,
+  and retry without implying per-session isolation creates database
+  availability. Both SQLite's serialized physical writer and PostgreSQL
+  transactions must implement the logical ordering.
+- Provide scoped ack/failure and lane health metrics; persistent mode
+  must not accept B merely because A's write was queued or dropped.
+  No eviction of undurable state. Keep the old compatibility receipt
+  surface during this prerequisite slice, but produce the correct
+  scoped durable acknowledgements before enabling step 3's
+  mandatory durable ownership/receipt contract.
+
+Gate this prerequisite with a real persistent session-local failure
+in A (event or pending write, not a mock admission refusal) followed
+by production submission to healthy B. Keep A failing across retries;
+B commits admission ownership + receipt and receives its durable ACK
+without waiting for A. Prove no A success/ACK past its failed head,
+a dependent cross-session move and true global barrier remain
+unsettled/explicitly failed, and unrelated commits do not unblock
+either. Recover A and settle dependent operations exactly once.
+Run both backends, including failure of a mixed batch, lost ack,
+lineage freeze, shutdown/reboot and scoped versus global barriers.
+Mandatory durable admission cannot be enabled before this gate passes.
 
 The Index serves existence, ownership, list/metrics/MCP metadata and
 eligibility without loading an actor. Subscribe before capturing ordered
@@ -422,8 +643,8 @@ fence and actor removal are atomic.
 
 ### Candidate-only background work
 
-Every periodic producer must select **unresolved durable work from indexed
-metadata/ledger before admission**, not loop over all retained sessions
+In persistent mode every periodic producer must select **unresolved durable
+work from indexed metadata/ledger before admission**, not loop over all retained sessions
 and open history to discover work. Selection carries stable work ID,
 expected session revision/context/epoch and eligibility evidence.
 Page candidates with a cursor and bounded concurrent independent work
@@ -432,13 +653,47 @@ fairness and ageing. Do not loop-retry a single candidate inline across
 the scan: a later healthy worker/Call/timer must progress. Receipt/
 dedupe checks before hydration skip already-settled work. If evidence is
 unavailable, retain work and retry; never conclude absence or extend an
-absolute deadline silently.
+absolute deadline silently. Memory-only mode uses the corresponding
+process-local unresolved-work projections and receipt identities, not
+history inspection or a fictitious persistence query.
+
+Zero hydration is necessary but not sufficient: candidate discovery must
+use indexed scalar metadata/ledger evidence, **not scans of transcript
+JSON or event payloads**. Today
+`components/store/src/store/session_widgets/interactions.rs:197-219`
+selects undelivered widget decisions with a correlated NOT EXISTS over
+`events.payload->>'cmid'` in PG and `instr/json_extract` in SQLite.
+Even though that path can avoid Hub admission, it still scans history
+to discover missing echoes. Replace it with a durable indexed admission/
+echo/withdrawal settlement projection updated transactionally with the
+canonical event/ownership commit and widget generation, keyed by
+session/decision CMID (legacy receipts backfilled in bounded checkpointed
+migration before enabling the new selector). Incomplete legacy proof
+remains unknown/reconcilable, not "echo absent"; do not reintroduce a
+periodic history scan as fallback. The same rule applies to terminal
+detail, credentials, Automation, Call anchors, and every other periodic
+candidate selector. A selected unresolved candidate may use a targeted
+indexed evidence lookup or bounded history read for its specific
+settlement; discovery itself must not inspect payloads.
+
+Phase 4 must audit production SQL/query plans and measure actual read
+origins on both PG and SQLite. For large histories under an otherwise
+idle 1,000+ Session index and several real periodic passes, assert
+candidate discovery uses the indexed receipt/marker queries and reads
+**zero history payload rows** (no correlated event JSON scan; assert
+query shape/plan plus read instrumentation). Exercise settled and
+unsettled legacy markers, successful/new echoes, withdrawal, Clear,
+failed candidate before healthy one and varying event volume while
+keeping candidate count fixed. Bound discovery work by indexed candidates
+and pages, not transcript size. Gate both hydration count and
+history-payload reads; test metadata-only work in memory-only mode
+using its process-local projection, not a Store fallback.
 
 | Producer | Candidate and settlement proof |
 | --- | --- |
 | Machine inventory, standalone snapshots/replay | Real live owner, unresolved command/turn, or changed authoritative terminal projection. Index durable terminal status, detail/identity/epoch/coverage needed for comparison; matching ownerless terminal snapshots including unchanged exit detail are metadata-only. Targeted indexed lookup if detail is unknown, not unconditional hot-tail load. A genuinely new crash/detail may require admission and event commit. Already consumed event uses D and ACK. |
 | Call anchor repair | Bounded missing-anchor ledger rows excluding dismissed/settled; reserve Clear generation/anchor key, check at commit. Per-parent/task retry, no scan-wide head-of-line block. |
-| Widget decisions | Unsettled delivery receipt in current widget generation, not withdrawn/retired/echoed; retry refused availability per row. |
+| Widget decisions | Indexed unsettled delivery/echo receipt in current widget generation, not withdrawn/retired/echoed; no events JSON scan; retry refused availability per row. |
 | Credential recovery | Indexed unresolved auth incident plus eligible status, generation and actual credential change; settled tuple excludes before admission. Dormant repin is index-only. |
 | Automation, notices, execution recoveries, timers/deletion | Unsettled run/claim, pending wakeup/schedule, live ownership or exact expiry/stop intent. Deadline processing independent of unavailable transcript and other candidates. |
 
@@ -448,7 +703,8 @@ still loops indefinitely on one failed parent hydration.
 match only when exit detail is absent, so replayed unchanged detail
 can cause a needless load. Do not ignore changed crash evidence.
 `components/server-agent-api/src/server/agent_api/widget_interactions.rs:163-201`
-uses a durable decision selector; `components/server-runtime/src/server/background_jobs.rs:1290-1360`
+uses a durable decision selector (currently with the event-payload scan
+above); `components/server-runtime/src/server/background_jobs.rs:1290-1360`
 selects Provider failures via status and marker, not an all-session tail
 read. Verify Store predicates and generation/receipt completeness at
 each migration step, including direct settings and old rows.
@@ -509,8 +765,9 @@ and ACK stream, bounded spool capacity, reconnect/replay and recovery.
 
 ## Restart, compatibility and rollback
 
-Durable rows/receipts reconstruct Index, live pins, pending commands,
-reservations, timers, row ownership, topology and both runtime watermarks.
+In persistent mode, durable rows/receipts reconstruct Index, live pins,
+pending commands, reservations, timers, row ownership, topology,
+scoped persistence frontiers and both runtime watermarks including B.
 A Controller/Machine reboot converges without humans
 ([reboot convergence](../requirements.md#reboot-convergence)).
 Do not replay uncertain effects as new commands. Recovery inspects the
@@ -524,8 +781,8 @@ failure isolates work; no generation advance erases uncertainty.
 is not simply restoring the old binary with the new schema. Before any
 new-format durable admission, ship and accept a compatibility
 reader/writer release that understands and honors both receipt formats,
-reservations/fences, revisions, timer tombstones, row identity ownership
-and D/O state. It must faithfully preserve/settle new state, refuse
+reservations/fences, revisions, timer tombstones, row identity ownership,
+scoped persistence dependencies and D/O/B state. It must faithfully preserve/settle new state, refuse
 conflicting legacy mutations and understand new settings/prefixes even
 when its feature flag is off. Use additive migrations only, validate
 PG and SQLite parity; retain legacy projections transactionally while
@@ -543,7 +800,7 @@ rollback; protocol changes require compatible negotiated peers.
 Before each feature phase's rollout, downgrade to the approved
 compatibility writer with outstanding Trash/Clear/move/timer
 reservations and lost admission/event ACKs, exercise retry/abort/commit,
-re-upgrade and compare receipts, identities, deadlines, D/O and queue/
+re-upgrade and compare receipts, identities, deadlines, D/O/B and queue/
 draft conservation. Repeat with crashes before/after DB commit,
 registration ACK, actor publish and connection fencing in both backends.
 Rollback must not replay accepted work, reopen cancelled timer, lose
@@ -559,49 +816,81 @@ activation receipt for each phase.
    Add receipt/result vocabulary and compatibility readers/writers for
    the proposed additive state, downgrade/re-upgrade tests; activate and
    accept this release before writing new authoritative formats.
-2. **Common ordering boundary before domain slices.** Route *all* writers
-   of shared eligibility, dispatch and lifecycle through one compatibility
-   command executor over existing Session state. Convert synchronous
-   status/drain/drop paths, Trash/closing/topology claims, Clear and
-   widget order together, pending commits and Store reservation checks.
-   Legacy entry adapters call the same boundary, never a second writer.
-   No actor residency or eviction change. Gate on both ordering directions,
-   production WS/HTTP handlers, lock-order tests, direct Store and setting
-   writer ratchet. Do not ship an intermediate phase with a queue actor
-   competing with unfenced lifecycle or widget writers.
-3. **Durable pending and timers.** Use atomic receipt ownership,
-   versioned wheel/outbox/occurrences; migrate queue/draft + withdrawal,
+2. **Common ordering boundary before domain slices, with prerequisite
+   slices.** No common executor activation until both prerequisites
+   have independently passed and can be deployed on the compatibility
+   reader/writer floor:
+   - **2a — persistence isolation:** replace global FIFO head blocking
+     with session/dependency-scoped persistence lanes and durable acks,
+     preserve real cross-session/system dependencies and barriers.
+     Gate on A's sustained local failure while B commits and receives
+     its own admission ACK. This must precede any mandatory durable
+     admission or reservation path that waits for Store commit.
+   - **2b — transaction-order conversion:** install the shared
+     reservation primitive on the existing Hub authority (no second
+     writer), then replace portable/native account admission and other
+     Store projection callbacks with
+     reservation-before-lock, consume-in-transaction,
+     projection-after-unlock. Verify revocation/binding/credential
+     generation fences, competing callback/actor/Store commit and lost
+     ACK orders in both backends. Install all reservation plumbing
+     here, not phase 4. No await of an actor under account/Session DB
+     or other needed locks.
+   Then route *all* writers of shared eligibility, dispatch and lifecycle
+   through one compatibility command executor over existing Session
+   state. Convert synchronous status/drain/drop, Trash/closing/topology
+   claims, Clear/widget order together, pending commits and Store
+   reservation checks. Legacy adapters use the same authority, not a
+   second writer. No actor residency/eviction change and no mandatory
+   durable authored acceptance until 2a and 2b are green. Gate both
+   reservation orderings, production WS/HTTP handlers, lock-order
+   tests, direct Store and setting writer ratchet and the memory-only
+   contract. Do not ship an intermediate queue actor competing with
+   unfenced lifecycle, account or widget writers.
+3. **Durable pending and timers.** After phase 2 isolation/conversion
+   gates, enable mandatory atomic durable admission/receipt ownership
+   in persistent mode (process-local acceptance in memory-only mode).
+   Introduce versioned wheel/outbox/occurrences; migrate queue/draft + withdrawal,
    bulk activation and cross-session coordinator. Backfill and dual-write
    identity registry, retain global allocator until verified authoritative.
    Roll back only to compatible writer; gate on both backend atomicity,
    lost ACK and stale timer effects. Move folder Trash scope reservations
    to metadata authority without requiring actors for members.
-4. **Domain proposals and background selection.** Migrate Widget/Call,
-   Provider, Automation, notices, execution and cleanup domain
-   transactions with exact authority reservations and durable candidate
-   selection. Prove each producer retries independently and never hydrates
-   idle historical rows. Clear/widget common boundary was already migrated
-   in step 2, so this step cannot introduce competing order. Ratchet
-   bypasses and test periodic passes with unavailable evidence.
+4. **Domain proposals and background selection.** Refine Widget/Call,
+   Provider, Automation, notices, execution and cleanup policies through
+   the existing reservation plumbing from step 2; do not introduce a
+   transaction callback or competing projection order. Add indexed
+   durable candidate/evidence projections and checkpointed legacy
+   backfill. Prove independent retry and no idle hydrations **or
+   history-payload scans in candidate discovery**, including actual
+   PG/SQLite query plans and read-origin counts on realistic histories
+   with failed and healthy candidates. Clear/widget common order,
+   account/Session transaction conversion and writer isolation are
+   already active, not assignments to this later phase.
 5. **Runtime causal ordering and flow control.** Compatibility wire support
    first. Route demultiplexed ingress through the same authority; implement
-   O/D coverage and per-stream credit/deferral; shadow compare read
+   O/D coverage including broker B and same-sequence terminal fence,
+   and per-stream credit/deferral; shadow compare read
    projections only, never double-apply effects. Cut over by negotiated
    generation fence, not per-frame mixing. Gate on realistic inventory,
-   replay, Busy worker behind blocked cold session, old-wire rollback
+   replay including Busy at N / broker disconnect at N / replay, Busy
+   worker behind blocked cold session, old-wire rollback
    and bounded spool pressure. No unsupported Machine generation upgrade.
 6. **Actual actor residency and bounded eviction.** After mutation writer/
    Store ratchet proves no bypasses, separate full state from index,
    introduce resident-only mailboxes and single-flight admission, then
-   enable idle TTL/LRU eviction subject to durable ack and pins.
+   enable idle TTL/LRU eviction only in persistent mode subject to
+   durable ack and pins; retain full state in memory-only mode.
    Gate on first-open equivalence, 1,000+ idle index, background/transport
    replay and memory targets. Remove old accessors and compatibility
    projections only after accepted rollback window closes.
 
 Every cutover ships on an exact integrated tested revision, compatible
 rollback target and activation receipt. Stop/proceed gates are phase
-specific; shadow comparison does not write. No required recycling of
-active Machine workers merely to introduce the Controller boundary.
+specific; shadow comparison does not write. Every phase also exercises
+the supported process-local mode on production entry points. No required
+recycling of active Machine workers merely to introduce the Controller
+boundary.
 
 ## Acceptance and adversarial tests
 
@@ -621,6 +910,24 @@ durable effects, not merely final counts.
 - Receipt commit vs lost ACK, duplicate after Trash/close, changed
   fingerprint, retryable refusal then same-ID success; widget confirmation
   while paused followed by withdrawal, reboot and recovery ticks.
+- Account callback lock inversion: instrument a real portable/native
+  runtime admission and an account mutation/Session command racing it.
+  Reservation precedes account/row locks; commit consumes exact
+  reservation; ordered projection happens after unlock. Barrier both
+  orders with revocation/binding change and lost commit ACK; no deadlock,
+  stale authorization or uncommitted projection. Gate before executor
+  activation, not in phase 4.
+- Persistent Store lane isolation: keep A's local write retryably failing
+  at the head while B's production submission receives a durable
+  ownership/receipt ACK; A's dependent move and true global barrier
+  remain unresolved. Release failure and reconcile in order exactly
+  once. Verify mixed batch isolation, scoped barriers/freeze and both
+  databases before mandatory durable admission.
+- No database URL: use actual in-memory startup and production
+  entry points each phase; accepted ownership is process-local with
+  matching receipt, no fake Store ACK, no eviction; duplicate and
+  reservation tests within process, restart creates a new scope and
+  makes no durability claim.
 - Clear vs widget publication/decision/Call anchor and lifetime
   reconciliation under opposite barrier orders; no deadlock or
   resurrection. Direct Store write with stale revision/reservation fails
@@ -637,9 +944,22 @@ durable effects, not merely final counts.
   between observation and replay, old epoch, missing event/gap, stale
   snapshot, changed and unchanged terminal detail, duplicate replay.
   Acknowledgements never cross gaps; no duplicate dispatch/drain.
+- Same-sequence broker lifecycle: project Busy at worker seq N with
+  B=1, turn/permission and pending ownership; real broker
+  unreplaced-disconnect sends Crashed (or clean Exited) at the same N
+  with B=2 and explicit cleared fields. Then replay historical
+  Ready/Busy/permission/TurnStarted at <=N and an old equal-seq Busy
+  snapshot; preserve terminal fence and no live turn/permission
+  resurrection or new dispatch. Commit unconsumed history/ledger
+  and D in order without fabricating worker seq. Repeat with a
+  Controller restart between disconnect and replay, stale broker
+  incarnation and a genuinely admitted successor generation; only the
+  latter may reopen live state. Verify legacy wire cutover guard.
 - 1,000+ retained rows with realistic workerless Machine inventory,
   incomplete legacy state, replay and real periodic loops several ticks.
-  Zero idle hydration absent unresolved evidence; one failing candidate
+  Zero idle hydration absent unresolved evidence and zero history payload
+  rows read by candidate discovery (query-plan/read-origin gates on PG
+  and SQLite including widget echo/withdrawal receipts); one failing candidate
   followed by healthy controls must not block them or false-interrupt a
   surviving Busy turn. Exercise per-session spooling/flow control at
   capacity; no connection-wide reconnect due solely to one blocked stream.
@@ -649,7 +969,9 @@ durable effects, not merely final counts.
   phases. Include compatibility rollback tests at every new writer floor.
 
 Metrics: command count/wait/bytes, admission outcomes and receipt latency,
-O/D gap and oldest blocked position, pinned reasons, hydration reason/join/
+O/D gap, broker lifecycle-generation conflicts and oldest blocked position,
+per-lane persistence wait/retry/ack and dependency backlog, persistence
+mode, candidate-discovery payload reads, pinned reasons, hydration reason/join/
 error counts, candidate backlog/age/retries, registration/due retries and
 stale-effect drops, spool bytes/credit starvation by bounded class,
 inventory settlement, topology/reservation conflicts, startup/RSS/list
@@ -659,14 +981,15 @@ correlated diagnostics.
 ## Review disposition and open questions
 
 All eleven supplied round-one findings are accepted; no finding is
-dismissed. Code evidence and resolution map:
+dismissed. Round two confirmed nine and identified two residual gaps
+plus two new findings. Code evidence and resolution map:
 
 | # | Verified problem / relevant source at base | Resolution in this proposal |
 | --- | --- | --- |
-| 1 | Welcome before replay, `machine_broker.rs:684-704`; cached event projection, `highwaters.rs:128-174` | Separate O/D, field coverage and historical effect rules |
+| 1 | Welcome before replay, `machine_broker.rs:684-704`; cached event projection, `highwaters.rs:128-174` | Separate O/D with broker lifecycle B and field coverage; historical effect rules |
 | 2 | Unversioned wheel effects and due removal, `src/core.rs:2080-2100`, `src/scheduler.rs:128-169` | Version registration/cancellation/due, durable desired state/tombstones and retry |
 | 3 | `PromptAdmission`, `hub_queue/submit.rs:17-26`; durable pending writes distinct from admission | Atomic receipt + ownership; exact duplicate lookup, non-consuming retryable refusal |
-| 4 | Status then drain, `src/core.rs:3751-3759`; Drop mutation at 485-493; Clear/widget locks cited above | Shared boundary before domain split, co-migrate locks/fences |
+| 4 | Status then drain, `src/core.rs:3751-3759`; Drop mutation at 485-493; Clear/widget locks and account transaction callbacks cited above | Shared boundary before domain split; convert callback reservations before activation; co-migrate locks/fences |
 | 5 | Direct Store writes, settings and domain transactions in writer inventory above | Complete manifest, typed reservations/revision CAS, ratchets |
 | 6 | Two emits and timer effects, `hub_queue/drafts.rs:648-714`; global allocator | Two-session atomic transaction and receipt; registry migration |
 | 7 | Scope candidate/reservation, `session_trash.rs:339-449` | Index-only topology scope, phantom fence and exact commit |
@@ -675,17 +998,31 @@ dismissed. Code evidence and resolution map:
 | 10 | `http_policy.rs:967-978`, `session_trash.rs:684-718`, Trash 614-663 | Command eligibility table preserving exceptions and exact epochs |
 | 11 | Existing legacy batch epoch safeguard in `docs/sessions-folders.md:628-631`; new formats would exceed it | Compatibility writer first, rollback floor and downgrade tests |
 
+Round-two disposition (all four accepted; code inspected at the same
+production-code base, plus the indexed discovery acceptance note):
+
+| Finding | Verified code evidence | Resolution |
+| --- | --- | --- |
+| H1 (round-one #1 residual) | `components/machine/src/machine_broker/recycle.rs:1402-1443` sends a terminal snapshot without incrementing worker seq; `src/remote_runtime/snapshot.rs:1331-1364` treats only smaller worker seq as stale | Add broker-owned lifecycle B/authority coverage/fence to O, independent of D; Busy N, disconnect N, replay and restart tests |
+| H2 (round-one #4 residual) | `components/store/src/store/provider_accounts/portable.rs:250-296` locks registry and Session binding then invokes action before commit; `src/remote_runtime/native_admission.rs:78-106,206-237` runs projection through callbacks | Phase 2b requires reservations before locks, validation/consumption inside transaction, projection after unlock; no callbacks awaiting actor under locks; preserves credential access decision |
+| H3 | `components/server-runtime/src/server/startup_restore.rs:471-486` constructs Hub with no Store/writer; `session-residency.md:92` keeps full state | Explicit process-local receipt and acceptance mode, no reboot claim or eviction; real no-DB handlers gated every phase |
+| H4 | `components/server-runtime/src/server/background_jobs/store_writer.rs:945-1011,1062-1068` retries FIFO head and stops on incomplete; 1133-1140 and 1431-1444 explain genuine barriers | Independently deployable phase 2a dependency-scoped persistence, ACKs and truthful barriers before mandatory durable admission; persistent local failure A + healthy B ACK test |
+| Phase 4 note | `components/store/src/store/session_widgets/interactions.rs:197-219` queries event JSON for missing CMID echoes in both backends | Indexed transactionally maintained settlement evidence, bounded migration backfill, query-plan/read-origin no-payload-scan gate plus hydration counts |
+
 Open design decisions for the next review (not omissions of findings):
 choose the exact representation of the durable revision/receipt and
 identity registry after inventory of SQLite and PostgreSQL transactions;
-specify retention for receipt, D/O and timer tombstones against the
+specify retention for receipt, D/O/B and timer tombstones against the
 oldest supported replay peer; negotiate precise snapshot field coverage,
 spool credits and compatibility wire floor with the Machine/worker
-contract owners. These must be resolved before enabling the respective
-phase. The full managed review result was inaccessible from this delegated
-session (parent-scoped calls); this revision follows the planner-supplied
-eleven findings and independently inspected code. No design/implementation
-review was started here.
+contract owners. Resolve the dependency manifest and concrete scoped
+writer/transaction types before phase 2; the phase ordering and acceptance
+contracts are not optional. These must be resolved before enabling the
+respective phase. The full managed review results (rounds 1 and 2) were
+inaccessible from this delegated session (parent-scoped calls); this
+revision follows the planner-supplied findings and independently inspected
+code. No finding is disputed; no design/implementation review was started
+here.
 
 The remaining round-three ordering findings and earlier H1–H4 race classes
 are structurally prevented only once shared admission predicates, Store

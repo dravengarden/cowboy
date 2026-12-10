@@ -82,6 +82,8 @@ pub struct SessionPinnedDoc {
     pub trashed_at_ms: Option<i64>,
     pub card_id: Option<String>,
     pub card_event_seq: Option<i64>,
+    #[serde(default)]
+    pub request_feedback: bool,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
 }
@@ -122,6 +124,7 @@ pub struct PinnedDocInput {
     pub workspace_path: Option<String>,
     pub message_id: Option<String>,
     pub draft_id: Option<String>,
+    pub request_feedback: bool,
     pub revision: PinnedDocRevision,
 }
 
@@ -319,6 +322,19 @@ impl Store {
         session_id: &str,
     ) -> Result<Vec<SessionPinnedDoc>> {
         dispatch!(self, list_session_pinned_docs(owner_user_id, session_id))
+    }
+
+    /// Active agent-presented pins requesting human review/feedback for one
+    /// session, ordered newest first. Pure DB query; no worktree I/O.
+    pub async fn list_session_pending_feedback_docs(
+        &self,
+        owner_user_id: &str,
+        session_id: &str,
+    ) -> Result<Vec<SessionPinnedDoc>> {
+        dispatch!(
+            self,
+            list_session_pending_feedback_docs(owner_user_id, session_id)
+        )
     }
 
     /// All promoted rows, including detached and trashed docs. Sidebar and

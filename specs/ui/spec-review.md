@@ -57,21 +57,28 @@ pinned, modified, active, Living Specs and artifact paths without duplication.
 - Verified-by: `test:web/src/desktop/artifacts/specArtifactModel.test.ts::switcher sorts pinned, modified, active, living and artifact paths without duplicates`
 - Verified-by: `test:web/src/desktop/artifacts/specArtifactModel.test.ts::a closed pinned change retains the known path and an immutable C^1 snapshot`
 
-### req-7h3m2p: Approval binds the reviewed package
+### req-7h3m2p: Approval binds the reviewed resource
 
-Approval of a Vasco change must use the Controller's canonical package digest
-for the exact reviewed path and change ID, never an annotation or file hash.
+Approval of a verified reviewable resource (including a Vasco change package)
+must use the Controller's canonical digest and server-generated
+`ApprovalAction` for the exact reviewed URI/path and resource identity, never
+an annotation hash, client-synthesized CLI command, or agent-supplied digest in
+the human review UI.
 
-- Markdown or governance metadata changes invalidate the reviewed digest;
-  amended changes retain the approved blob as the comparison baseline.
-- Truncated previews have no approvable digest. Stale, unavailable, closed,
-  removed, deleted-draft and detached views block approval, even if the old
-  bytes remain readable. Reconnection alone does not make a non-live view
-  approvable.
+- Content or governance metadata changes invalidate the reviewed digest;
+  amended resources retain their approved baseline as the comparison diff.
+- Truncated previews have no approvable digest. Stale, unavailable, archived
+  (`closed_in_git`), removed, deleted-draft, and detached views block approval,
+  even if the old bytes remain readable. Reconnection alone does not make a
+  non-live view approvable.
 - Chinese-only approval requires every translatable unit verified; English
   and bilingual review do not require translation completion.
-- The staged prompt names the digest, approval command and checkpoint;
-  Chinese-only prompts identify the verified translated view.
+- The staged or queued prompt uses the Controller-provided directive (wrapped
+  in a relay directive for delegated sources); Chinese-only prompts identify
+  the verified translated view. In M1, Planner-to-Executor relay integrity
+  relies on target drivers whose CLI recomputes and verifies the digest on disk
+  (such as `vasco spec approve --digest`), while non-verifying resources remain
+  advisory until M3's Controller-issued `approval_grant` lands.
 
 - Verified-by: `test:components/server-runtime/src/server/spec_review/tests.rs::canonical_file_digest_binds_reviewed_bytes_and_metadata_and_approved_blob`
 - Verified-by: `test:components/server-runtime/src/server/spec_review/tests.rs::truncated_file_and_blob_are_never_approvable`
@@ -82,18 +89,29 @@ for the exact reviewed path and change ID, never an annotation or file hash.
 ### req-7h3m2q: Feedback and approval have distinct targets
 
 Review notes may be staged in another writable session; approval is bound to
-the writable originating session, independent of the visible Prompt pin.
+the authoritative writable `approval_target_session_id` — the originating
+session for standalone sessions, or the resolved Planner (persisted planner,
+owner-verified `continued_from` Replace successor, or `peer_watches.input_parent`)
+for delegated and managed child sessions — independent of the visible Prompt
+pin, leaving general `writableSession` unchanged, and never falling back to
+writing directly into a delegated child across Desktop, pinned-doc quick
+approval, or Mobile sheets.
 
 - Ordinary approval stages the prompt; quick approval requires confirmation of
-  the same session, path, snapshot and canonical prompt before queue submission.
+  the exact target session, source session/provenance, URI/path, snapshot, and
+  canonical prompt before queue submission.
 - Quick approval consumes its intent once, rechecks live eligibility and
-  never writes the composer draft.
-- Pinned message approval identifies document, message, title and revision;
+  delegation validity, reloads and verifies the source document on
+  `doc.session_id`, queues on `approval_target_session_id`, and never writes
+  the composer draft.
+- Pinned message approval identifies document, message, title, and revision;
   an incomplete identity is not approvable.
 
 - Verified-by: `test:web/src/desktop/docReview/reviewTarget.test.ts::standalone approvals need the exact writable originating session`
+- Verified-by: `test:web/src/desktop/docReview/reviewTarget.test.ts::delegated child routes approval to Planner, resolves Replace successor, fails closed, and keeps writableSession intact`
 - Verified-by: `test:web/src/desktop/docReview/reviewSnapshot.test.ts::quick approval confirms only the original session, reviewed bytes and canonical prompt`
 - Verified-by: `test:web/src/desktop/docReview/reviewSnapshot.test.ts::non-Vasco pinned messages bind the approval to doc, message, title and revision label`
+- Verified-by: `test:web/src/desktop/docReview/reviewSnapshot.test.ts::relay approval intent binds both target Planner and source session/HEAD`
 
 ### req-7h3m2r: Annotations survive revision and pin changes
 
@@ -128,3 +146,37 @@ the palette when disabled. Navigation, notes and approval are distinct actions.
 
 - Verified-by: `test:web/src/desktop/docReview/docReviewCommands.test.ts::the actual doc commands register without conflicts against workspace paths and review regions`
 - Verified-by: `test:web/src/desktop/docReview/docReviewCommands.test.ts::every registered command yields to IME, and disabled actions cannot be invoked by the palette`
+
+### req-rr1c03: Single-owner pins with delegated read-only projection
+
+Pinned reviewable documents remain owned solely by the physical source session
+that owns the workspace or context. Direct delegated children are projected
+read-only into the Planner's review switcher (`Delegated` group) and Attention
+surface without duplicating `doc_id`, splitting annotations, polling remote
+worktrees on notice paths, or polluting the Planner's own `active_spec_id`.
+Cross-session projection is authorized exclusively by persisted direct
+delegation membership (plus owner-verified successor resolution) for the same
+owner and never enables lateral reads across unrelated sessions.
+
+- Verified-by: `test:components/server-runtime/src/server/pinned_docs/tests.rs::delegated_reviews_authorize_direct_planner_only_and_preserve_active_spec`
+- Verified-by: `test:web/src/pinnedDocs/pinnedDocs.test.ts::delegated reviews project into palette Delegated group and transcript scanner recognizes advertised patterns`
+
+### req-rr1c04: Delegation approval routing and relay binding
+
+Controller computes authoritative `approval_target_session_id` from persisted
+delegation metadata (with owner-verified `continued_from` Replace successor and
+`peer_watches.input_parent` fallback, never from display-only
+`sidebar_parent_id`), while leaving general session `writableSession`
+unchanged. Every approval entrypoint (`DesktopDocReview`, pinned-doc
+`usePinnedReviewActions` / `queuePinnedApproval`, and Mobile review sheets)
+routes delegated and managed child approvals strictly through one shared
+`resolveApprovalTarget` helper to the writable Planner; if no writable Planner
+exists, approval fails closed (`Planner unavailable`) and never writes directly
+into the child session. Cross-session approval wraps the server-provided
+`ApprovalAction` in an explicit relay directive binding source session, task
+ID, provenance, canonical URI, `doc_id`, and `canonical_digest`, confirmed in
+`ConfirmApproveSheet` with both endpoints shown and revalidated at confirm time.
+
+- Verified-by: `test:components/server-runtime/src/server/pinned_docs/tests.rs::delegation_approval_target_routes_to_planner_replace_successor_and_fails_closed`
+- Verified-by: `test:web/src/desktop/docReview/reviewTarget.test.ts::delegated child routes approval to Planner, resolves Replace successor, fails closed, and keeps writableSession intact`
+- Verified-by: `test:web/src/desktop/docReview/reviewSnapshot.test.ts::relay approval intent binds both target Planner and source session/HEAD`

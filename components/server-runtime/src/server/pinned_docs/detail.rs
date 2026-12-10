@@ -1,6 +1,7 @@
 //! Project current text when its source can be read and the last durable
 //! snapshot otherwise. Never overwrite a snapshot just because it was viewed.
 
+use super::resources::ReviewProjection;
 use super::source::{Live, Observation, Source};
 use super::workspace::Provenance;
 use super::*;
@@ -31,6 +32,8 @@ pub struct Detail {
     pub living_spec_targets: Vec<String>,
     pub originating_session_status: Option<String>,
     pub diagnostic: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review_projection: Option<ReviewProjection>,
     #[serde(skip)]
     observed_revision: Option<PinnedDocRevision>,
     #[serde(skip)]
@@ -77,9 +80,35 @@ impl Detail {
             living_spec_targets: Vec::new(),
             originating_session_status: status,
             diagnostic: None,
+            review_projection: None,
             observed_revision: None,
             observed_truncated: false,
         })
+    }
+
+    fn populate_projection(&mut self, state: &AppState) {
+        let Some(session_id) = self.doc.session_id.as_deref() else {
+            let target = super::delegation::ApprovalTargetResolution {
+                target_session_id: None,
+                blocked_reason: Some("Originating session deleted (read-only)".into()),
+                delegated: false,
+                task_id: None,
+            };
+            self.review_projection = Some(super::resources::build_projection(self, &target, None));
+            return;
+        };
+        let target =
+            super::delegation::resolve_approval_target(state, &self.doc.owner_user_id, session_id);
+        let source_repo = state
+            .hub
+            .session_info(session_id)
+            .filter(|info| info.meta.owner_user_id.as_deref() == Some(&self.doc.owner_user_id))
+            .and_then(|info| info.meta.workspace_name.or(info.meta.workspace_id));
+        self.review_projection = Some(super::resources::build_projection(
+            self,
+            &target,
+            source_repo,
+        ));
     }
 
     fn set_live(&mut self, live: Live) {
@@ -113,6 +142,7 @@ impl Detail {
                 detail.set_live(live);
             }
         }
+        detail.populate_projection(state);
         Ok(detail)
     }
 
@@ -162,10 +192,12 @@ fn origin_status(meta: &SessionMeta) -> String {
 pub(super) async fn read(state: &AppState, doc: SessionPinnedDoc) -> Result<Detail> {
     let mut detail = Detail::stored(state, doc).await?;
     let Some(session_id) = detail.doc.session_id.clone() else {
+        detail.populate_projection(state);
         return Ok(detail);
     };
     if detail.originating_session_status.as_deref() == Some("deleted") {
         detail.set_deleted_origin();
+        detail.populate_projection(state);
         return Ok(detail);
     }
     let observed = match detail.doc.source_kind {
@@ -190,15 +222,20 @@ pub(super) async fn read(state: &AppState, doc: SessionPinnedDoc) -> Result<Deta
     // live bytes or be reattached by a refresh that raced that transaction.
     let current = find_doc(state, &detail.doc.owner_user_id, &detail.doc.id).await?;
     if current.session_id.is_none() {
-        return Detail::stored(state, current).await;
+        let mut stored = Detail::stored(state, current).await?;
+        stored.populate_projection(state);
+        return Ok(stored);
     }
     detail.doc = current;
     let Some(meta) = origin(state, &detail.doc.owner_user_id, &session_id).await? else {
         detail.set_deleted_origin();
+        detail.populate_projection(state);
         return Ok(detail);
     };
     detail.originating_session_status = Some(origin_status(&meta));
-    apply(state, detail, observed).await
+    let mut detail = apply(state, detail, observed).await?;
+    detail.populate_projection(state);
+    Ok(detail)
 }
 
 async fn apply(state: &AppState, mut detail: Detail, observed: Observation) -> Result<Detail> {
@@ -292,5 +329,6 @@ pub(super) async fn reload_observed(state: &AppState, detail: &mut Detail) -> Re
     detail.snapshot_truncated = stored.snapshot_truncated || detail.observed_truncated;
     detail.disk_changed = false;
     detail.originating_session_status = stored.originating_session_status;
+    detail.populate_projection(state);
     Ok(())
 }

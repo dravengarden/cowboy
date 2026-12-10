@@ -13,6 +13,7 @@ import { derive } from "../derive";
 import type { Envelope, SessionMeta } from "../protocol";
 import { docCardOfNotice } from "./docCard";
 import { pinnedDoc, pinnedDetail, PIN_FOLDER, PIN_ID, PIN_SESSION } from "./pinnedDocs.fixture";
+import { scanTranscriptReviewReferences } from "../desktop/docReview/reviewRecognizers";
 import { approvalRefreshMatches } from "./approval";
 import { pinnedDocKey, preferredPin, reviewSnapshotOf, liveSidebarDocs } from "./model";
 import { buildSessionTree, desktopSessionParents, sessionTreeRowKey } from "../sessionTree";
@@ -371,14 +372,75 @@ test("approval revalidation rejects changed bytes, changed origin, Trash and eve
   );
 });
 
-test("invalid or mismatched detail cannot become a review snapshot", async () => {
+test("invalid or mismatched detail cannot become a review snapshot and unknown states degrade read-only", async () => {
   const original = globalThis.fetch;
   try {
     globalThis.fetch = async () => Response.json({ ...pinnedDetail(), state: "future_state" });
+    const degraded = await fetchPinnedDoc(PIN_ID);
+    assert.equal(degraded.state, "unavailable");
+    globalThis.fetch = async () => Response.json({ ...pinnedDetail(), state: "" });
     await assert.rejects(fetchPinnedDoc(PIN_ID), /invalid pinned document snapshot/);
     globalThis.fetch = async () => Response.json(pinnedDetail(pinnedDoc({ id: "doc-other123" })));
     await assert.rejects(fetchPinnedDoc(PIN_ID), /different pinned document/);
   } finally {
     globalThis.fetch = original;
   }
+});
+
+test("delegated reviews project into palette Delegated group and transcript scanner recognizes advertised patterns", () => {
+  const childDoc = pinnedDoc({
+    id: "doc-ch9d1234",
+    session_id: "sess-child",
+    title: "Construct rename spec",
+    request_feedback: true,
+  });
+  const items = desktopPaletteItems({
+    commands: [],
+    sessions: [origin],
+    drafts: [],
+    visits: [],
+    delegatedChildren: [
+      {
+        session_id: "sess-child",
+        title: "Construct executor",
+        workspace_name: "storybook-canvas",
+        delegation_task_id: "t-rename",
+        status: "running",
+        approval_target_session_id: origin.id,
+        approval_target_reason: null,
+        pending_feedback_count: 1,
+        docs: [childDoc],
+      },
+    ],
+  });
+  const delegatedItem = items.find((item) => item.id === `delegated-review:sess-child:${childDoc.id}`);
+  assert.ok(delegatedItem);
+  assert.equal(delegatedItem.category, "Delegated");
+  assert.match(delegatedItem.subtitle ?? "", /storybook-canvas/);
+  assert.match(delegatedItem.subtitle ?? "", /Needs review/);
+
+  const digest = "sha256:" + "c".repeat(64);
+  const refs = scanTranscriptReviewReferences(
+    `Drafted specs/changes/chg-zft5nw-rename-to-construct/spec.md (${childDoc.id}) digest ${digest}`,
+    [
+      {
+        id: "vasco.change_spec",
+        plugin_id: "vasco",
+        label: "Vasco change spec",
+        kind: "workspace_path",
+        segments: [
+          { type: "literal", value: "specs" },
+          { type: "literal", value: "changes" },
+          { type: "var", name: "change_dir", class: "slug", prefix: "chg-" },
+          { type: "literal", value: "spec.md" },
+        ],
+        companion_token: "sha256_hex64",
+      },
+    ],
+  );
+  assert.equal(refs.length, 2);
+  assert.equal(refs[0]?.kind, "pinned_doc");
+  assert.equal(refs[0]?.value, childDoc.id);
+  assert.equal(refs[1]?.kind, "plugin_resource");
+  assert.equal(refs[1]?.quotedDigest, digest);
 });

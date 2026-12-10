@@ -110,6 +110,17 @@ fn unchanged(root: &Path, fixture: &Fixture) -> Result<()> {
             "absent Machine journal created"
         ),
     }
+    // The populated telemetry fixtures never contain committed Session
+    // journals. Writer-capable release provenance must not permit creating them.
+    for journal in [
+        "machine/session-deletions/deletions.json",
+        "machine/session-incarnations/incarnations.json",
+    ] {
+        ensure!(
+            matches!(root.join(journal).symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound),
+            "absent Machine Session journal created"
+        );
+    }
     Ok(())
 }
 
@@ -771,6 +782,28 @@ async fn evidence_checker_detects_service_tampering_and_machine_namespace_creati
             Lane::Machine => private_write(&root.path().join("machine").join(JOURNAL), b"{}")?,
         }
         assert!(unchanged(root.path(), &fixture).is_err());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn populated_fixtures_reject_session_journal_creation() -> Result<()> {
+    let keygen = manifest::ssh_keygen()?;
+    for fixture in Fixture::all().await? {
+        let root = tempfile::tempdir()?;
+        seed(root.path(), &fixture, &keygen.path).await?;
+        unchanged(root.path(), &fixture)?;
+        for path in [
+            "machine/session-deletions/deletions.json",
+            "machine/session-incarnations/incarnations.json",
+        ] {
+            let journal = root.path().join(path);
+            std::fs::create_dir_all(journal.parent().unwrap())?;
+            private_write(&journal, b"{}")?;
+            assert!(unchanged(root.path(), &fixture).is_err());
+            std::fs::remove_file(journal)?;
+            unchanged(root.path(), &fixture)?;
+        }
     }
     Ok(())
 }

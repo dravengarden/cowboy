@@ -1,5 +1,6 @@
 import { usePinnedDocLibrary } from "../../pinnedDocs/library";
 import { liveSidebarDocs } from "../../pinnedDocs/model";
+import { useDelegatedReviews } from "../../pinnedDocs/useDelegatedReviews";
 import { usePinnedDocSwitcher } from "../../pinnedDocs/usePinnedDocSwitcher";
 import { sidebarSessionParents } from "../../sessionTree";
 import { useMemo, useSyncExternalStore } from "react";
@@ -16,6 +17,7 @@ import { desktopPaletteItems } from "./desktopPaletteItems";
 export function useDesktopPaletteItems(includeWorkspace: boolean) {
   const registry = useDesktopCommands();
   const pinned = usePinnedDocSwitcher();
+  const delegated = useDelegatedReviews(includeWorkspace ? pinned.sessionId : undefined);
   const allDocs = usePinnedDocLibrary();
   const sessions = useStoreSelector((snapshot) => snapshot.sessions);
   const sessionFolders = useStoreSelector((snapshot) => snapshot.sessionFolders);
@@ -47,6 +49,7 @@ export function useDesktopPaletteItems(includeWorkspace: boolean) {
         visits,
         sidebarDocs: includeWorkspace ? liveSidebarDocs(allDocs, folders) : [],
         activeDocs: includeWorkspace ? pinned.docs : [],
+        delegatedChildren: includeWorkspace ? delegated.children : [],
         preferredDocId: pinned.preferred?.id,
         activeSpec:
           includeWorkspace && pinned.sessionId && pinned.changeId
@@ -72,6 +75,7 @@ export function useDesktopPaletteItems(includeWorkspace: boolean) {
       visits,
       allDocs,
       pinned.pins,
+      delegated.children,
       pinned.preferred?.id,
       pinned.sessionId,
       pinned.spec,

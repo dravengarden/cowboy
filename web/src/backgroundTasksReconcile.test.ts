@@ -502,7 +502,7 @@ test("a failed acknowledgement is retried by the next bootstrap", async () => {
   online = true;
   receiveTaskAcknowledgements("ack-session", []);
   await Promise.resolve();
-  assertEquals(sent, ["subagent:ack@77"], "the marker is the terminal occurrence, not the latest observation");
+  assertEquals(sent.map(marker => marker.slice(0, marker.lastIndexOf(":"))), ["subagent:ack@blocker:77:undeliverable"], "the marker is the terminal occurrence, not the latest observation");
   setAcknowledgementTransport(null);
 });
 
@@ -515,8 +515,8 @@ test("a local acknowledgement stays in its session", async () => {
   acknowledgeTask("session-a", failed);
   // The store binds its storage at import, so another test file replacing
   // `localStorage` must not decide this: ask the store, not the global.
-  assertEquals(acknowledgedInSession("session-a", "subagent:shared-child", "78"), true);
-  assertEquals(acknowledgedInSession("session-b", "subagent:shared-child", "78"), false);
+  assertEquals(acknowledgedInSession("session-a", "subagent:shared-child", "blocker:78:undeliverable"), true);
+  assertEquals(acknowledgedInSession("session-b", "subagent:shared-child", "blocker:78:undeliverable"), false);
   setAcknowledgementTransport(null);
 });
 

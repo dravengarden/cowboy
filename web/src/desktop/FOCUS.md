@@ -1202,22 +1202,7 @@ session state, not a global top-bar action. While Conversation is focused:
   stopped opens that row's Stop confirmation (`Mod+Enter` stops it, `Esc`
   keeps it running). The row draws the key on its Stop button only while it
   holds focus; with no task row selected the key does nothing.
-- The expanded Background dock is a bounded list inside the transcript tail.
-  Focus a dock row (or reveal with `␣G`): `j/k` or arrows move within its
-  visible list, `l`/native `Enter` open the selected task and `h` closes its
-  inline peek or history group. Hover/focus shows Open (`L`) and granted Stop
-  (`X`) without moving the columns; the common Stop confirmation still owns
-  confirmation. Conversational tasks open their conversation or inspector;
-  the trailing command summary expands/collapses inline with `l`/native
-  `Enter`/click and `h`. Individual tool-only rows toggle one inline
-  details/output peek. `h` from a command child closes its peek first, then
-  collapses the group and restores focus to the summary. Open in inspector
-  selects the task in the shared roster. Inside
-  it `j/k` and `[`/`]` move the selection (stable by task while groups
-  reorder), `o` opens a Call's conversation, `Shift+L` locates the row, `x`
-  opens Stop, `Esc`/`h` close it and return focus to the originating row (or
-  to the Prompt when it was opened from the bar or `␣G`). Its single keys are
-  ignored during IME composition and inside text fields.
+- The Background line above Prompt owns its own item motions (see Background line below).
 
 Transcript tool rows use the compact argument lane in
 [`docs/design-system-spec.md`](../../../docs/design-system-spec.md):
@@ -1951,18 +1936,16 @@ these keys beside itself for its current mode (Normal: `J` body, `I` edit,
 `Esc` back; Insert: `Esc` normal, `↵` body). Every action is also in the
 Command Palette.
 
-### Background dock
+### Background line
 
-The Background ledger is actor-ordered: pending input, human-only blockers and proven non-delivery
-first, then running, then finished results by finish time. Desktop shows
-active rows and twelve recent finished tiles; older work and commands expand
-from header chips. Mobile uses the horizontal snap rail.
-`j/k` moves linearly through header chips, rows and tiles; `l` or Enter opens
-the selected item, `h` collapses, `x` requests a granted Stop, and
-`a` / `A` acknowledge the selected / all acknowledgeable blockers.
-Pending approval and questions cannot be acknowledged.
+The compact line above Prompt wraps to three Desktop / two Mobile rows.
+Needs-you (oldest first), running (agents before calls, longest first), recent
+finish (ten minutes) and tally are separate chips. A trailing +N names hidden
+kinds, including running. When idle the line consumes no space.
 
-The legacy `ManagedCallsDock` and `calls_dock_legacy` preference are retired;
-`␣G` reveals and focuses the transcript Background dock (including from its
-aggregate recovery chip); Open all enters the inspector. If the dock is
-absent, `␣G` opens Tasks directly.
+`␣G` focuses the first chip; again or while hidden opens Agents. `h/l` walks
+priority order with a count; `j/k` navigates visually, leaving the line into
+Prompt/transcript at its edges. `Enter` or click opens/answers; `a/A` acknowledges
+one/all eligible blockers, never questions or approvals. `x` confirms Stop,
+`L` locates the anchor, `Esc` returns to Prompt. Focused chips show only
+applicable Enter/a labels; residual verbs live in the Status Bar.

@@ -6,7 +6,6 @@ import {
 import type React from "react";
 import { isMac } from "../../platform";
 import { captureLegacyJumpPosition } from "../stage/legacyJumplistCommands";
-import { handleBackgroundDockMotion } from "../reader/backgroundDockKeys";
 import type { useDesktopWorkspace } from "../DesktopWorkspaceController";
 import { tryHandleTranscriptYank } from "../transcriptYank";
 import {
@@ -156,11 +155,6 @@ function handleCountPrefix(event: KeyboardEvent, key: string): boolean {
 export function handleConversationReaderKeyDown(ctx: SurfaceKeydownContext): boolean {
   const { event, workspace, region, scrollNavigation, textEditorOwnsKey, itemChord } = ctx;
   if (!scrollNavigation || !region) return false;
-  if (workspace.mode === "normal" && !textEditorOwnsKey && handleBackgroundDockMotion(event, region)) {
-    clearItemChord(itemChord);
-    clearDesktopCount();
-    return true;
-  }
   const widgets = conversationWidgets(region);
   const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   const activeWidget = activeEl?.closest<HTMLElement>("[data-desktop-widget-toggle]") ?? null;

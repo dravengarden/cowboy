@@ -181,7 +181,11 @@ export function useAcknowledgements(sessionId: string): (key: string, marker: st
 
 /** Whether this device acknowledged a task in this session. */
 export function acknowledgedInSession(sessionId: string, key: string, marker: string): boolean {
-  return acknowledgements.get().includes(sessionEntryOf(sessionId, entryOf(key, marker)));
+  const entry = sessionEntryOf(sessionId, entryOf(key, marker));
+  if (marker.startsWith("blocker:") || marker.startsWith("offline:")) {
+    return acknowledgements.get().some(candidate => candidate.startsWith(entry + ":") && Date.now() - Number(candidate.slice(entry.length + 1)) < 30 * 60_000);
+  }
+  return acknowledgements.get().includes(entry);
 }
 
 export function canAcknowledge(task: TaskSummary): boolean {
@@ -195,14 +199,18 @@ export function ackKey(task: TaskSummary): string {
   return task.watch ? "watch:" + task.watch.target : task.key;
 }
 
+export function failureAckMarker(task: Pick<TaskSummary, "call" | "unified">): string {
+  if (callHumanBlocker(task.call))
+    return "blocker:" + (task.call?.finished_at_ms ?? task.call?.updated_at_ms) + ":" + task.call?.error?.code;
+  const revision = task.unified?.ended_at_ms ?? task.unified?.updated_at_ms ?? task.call?.finished_at_ms ?? task.call?.updated_at_ms;
+  return revision === undefined ? "" : "blocker:" + revision + ":undeliverable";
+}
+
 export function ackMarker(task: TaskSummary): string {
   return task.watch
     ? "offline:" + (task.watch.attentionSince ?? task.watch.startedAt)
-    : callHumanBlocker(task.call)
-      ? "blocker:" +
-        (task.call?.finished_at_ms ?? task.call?.updated_at_ms) +
-        ":" +
-        task.call?.error?.code
+    : failureRequiresHuman(task)
+      ? failureAckMarker(task)
       : task.unified
         ? String(task.unified.ended_at_ms ?? task.unified.updated_at_ms)
         : task.subagent
@@ -217,7 +225,7 @@ export function acknowledgeTask(sessionId: string, task: TaskSummary): void {
   if (!canAcknowledge(task)) return;
   const base = ackMarker(task);
   if (!base) return;
-  const marker = task.watch || callHumanBlocker(task.call) ? base + ":" + Date.now() : base;
+  const marker = base.startsWith("offline:") || base.startsWith("blocker:") ? base + ":" + Date.now() : base;
   const key = ackKey(task);
   const entry = sessionEntryOf(sessionId, entryOf(key, marker));
   const current = acknowledgements.get();

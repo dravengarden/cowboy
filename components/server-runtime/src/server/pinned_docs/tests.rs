@@ -758,4 +758,218 @@ async fn pinned_docs_rest_owner_folder_cleanup_and_viewer_isolation() {
     );
 }
 
+#[tokio::test]
+async fn gated_vasco_driver_emits_zero_recognizers_when_unavailable() {
+    let disabled = super::resources::active_recognizers_with_vasco_flag(false).await;
+    assert!(disabled.is_empty());
+    let enabled = super::resources::active_recognizers_with_vasco_flag(true).await;
+    assert_eq!(enabled.len(), 1);
+    assert_eq!(enabled[0].plugin_id, "vasco");
+    // Without active recognizers, a spec path falls back cleanly to workspace_file.
+    let fallback = super::resources::resolve_resource_uri_with(
+        &disabled,
+        "specs/changes/chg-a1b2c3-demo/spec.md",
+    )
+    .unwrap();
+    assert_eq!(fallback.kind, PinnedDocSourceKind::WorkspaceFile);
+    assert!(fallback.change_id.is_none());
+}
+
+#[test]
+fn declarative_recognizers_enforce_bounds_precedence_and_plugin_conflict() {
+    use super::resources::{
+        DeclarativeRecognizer, MatcherSegment, RecognizerKind, RecognizerMatch, VarClass,
+        resolve_recognizers, validate_plugin_recognizers, vasco_change_recognizer,
+    };
+    let vasco = vasco_change_recognizer();
+    // Active Plugin matcher takes precedence over Core workspace_file fallback.
+    assert!(matches!(
+        resolve_recognizers(std::slice::from_ref(&vasco), "specs/changes/chg-a1b2c3-demo/spec.md"),
+        RecognizerMatch::Plugin(r) if r.plugin_id == "vasco"
+    ));
+    assert_eq!(
+        resolve_recognizers(std::slice::from_ref(&vasco), "docs/design.md"),
+        RecognizerMatch::CoreWorkspaceFallback
+    );
+    // Overlapping matchers from distinct Plugins fail closed to Conflict.
+    let rival = DeclarativeRecognizer {
+        id: "rival.spec".into(),
+        plugin_id: "rival".into(),
+        ..vasco.clone()
+    };
+    assert_eq!(
+        resolve_recognizers(
+            &[vasco.clone(), rival],
+            "specs/changes/chg-a1b2c3-demo/spec.md"
+        ),
+        RecognizerMatch::Conflict(vec!["rival".into(), "vasco".into()])
+    );
+    // Segment count cap (>12) is rejected.
+    let too_many_segments = DeclarativeRecognizer {
+        id: "bad.deep".into(),
+        plugin_id: "bad".into(),
+        label: "Too deep".into(),
+        kind: RecognizerKind::WorkspacePath,
+        scheme: None,
+        segments: (0..13)
+            .map(|i| MatcherSegment::Literal {
+                value: format!("seg{i}"),
+            })
+            .collect(),
+        companion_token: None,
+    };
+    assert!(too_many_segments.validate().is_err());
+    // Per-plugin recognizer count cap (>16) is rejected.
+    let too_many: Vec<_> = (0..17)
+        .map(|i| DeclarativeRecognizer {
+            id: format!("p.{i}"),
+            plugin_id: "p".into(),
+            label: format!("P {i}"),
+            kind: RecognizerKind::Uri,
+            scheme: Some("https".into()),
+            segments: vec![
+                MatcherSegment::Literal {
+                    value: "example.com".into(),
+                },
+                MatcherSegment::Var {
+                    name: "id".into(),
+                    class: VarClass::Uint,
+                    prefix: None,
+                    suffix: None,
+                },
+            ],
+            companion_token: None,
+        })
+        .collect();
+    assert!(validate_plugin_recognizers(&too_many).is_err());
+}
+
+#[tokio::test]
+async fn delegated_reviews_authorize_direct_planner_only_and_preserve_active_spec() {
+    use crate::core::settings_keys::DELEGATION_TASK_PREFIX;
+    let test = Test::new().await;
+    test.write("plan.md", "# Child Plan\n");
+    let planner = "sess-planner";
+    let unrelated = "sess-unrelated";
+    for id in [planner, unrelated] {
+        test.register(id, OWNER_ID, "hawk").await;
+    }
+    test.state().hub.set_setting(
+        format!("{DELEGATION_TASK_PREFIX}{SESSION}"),
+        json!({"planner": planner, "task_id": "t-rename"}),
+    );
+    let child_meta = test.state().hub.session_info(SESSION).unwrap().meta;
+    let presented = present(
+        test.state(),
+        &child_meta,
+        json!({
+            "source": { "kind": "resource", "uri": "plan.md" },
+            "title": "Rename Plan",
+            "request_feedback": true
+        }),
+        "child-resource-present",
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(presented["value"]["status"], "committed", "{presented}");
+    assert_eq!(presented["value"]["doc"]["request_feedback"], true);
+    let doc_id = presented["value"]["doc_id"].as_str().unwrap();
+
+    // Direct Planner sees the delegated child pin; unrelated same-owner session sees none.
+    let (status, planner_view) = test
+        .owner(
+            Method::GET,
+            &format!("/api/sessions/{planner}/delegated-reviews"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(planner_view["children"].as_array().unwrap().len(), 1);
+    assert_eq!(planner_view["children"][0]["session_id"], SESSION);
+    assert_eq!(planner_view["children"][0]["pending_feedback_count"], 1);
+    assert_eq!(
+        planner_view["children"][0]["approval_target_session_id"],
+        planner
+    );
+    assert_eq!(planner_view["children"][0]["docs"][0]["id"], doc_id);
+
+    let (_, unrelated_view) = test
+        .owner(
+            Method::GET,
+            &format!("/api/sessions/{unrelated}/delegated-reviews"),
+            None,
+        )
+        .await;
+    assert!(unrelated_view["children"].as_array().unwrap().is_empty());
+
+    // Planner's own active_spec_id is never polluted by child pins.
+    let (_, planner_docs) = test
+        .owner(
+            Method::GET,
+            &format!("/api/sessions/{planner}/pinned-docs"),
+            None,
+        )
+        .await;
+    assert!(planner_docs["active_spec_id"].is_null());
+
+    // Detail projection carries relay directive and authoritative Planner target.
+    let detail = test.detail(doc_id, false).await;
+    assert_eq!(detail["review_projection"]["delegated"], true);
+    assert_eq!(
+        detail["review_projection"]["approval_target_session_id"],
+        planner
+    );
+    assert_eq!(
+        detail["review_projection"]["approval_action"]["kind"],
+        "relay_directive"
+    );
+    assert!(
+        detail["review_projection"]["approval_action"]["directive"]
+            .as_str()
+            .unwrap()
+            .contains("Relay only to session")
+    );
+
+    // DB-only pending_reviews line reports the active agent feedback pin.
+    let reviews_line = crate::server::peer_notices::pending::reviews_line(test.state(), SESSION)
+        .await
+        .expect("expected pending_reviews line");
+    assert!(reviews_line.contains(doc_id));
+    assert!(reviews_line.contains("Rename Plan"));
+}
+
+#[tokio::test]
+async fn delegation_approval_target_routes_to_planner_replace_successor_and_fails_closed() {
+    use crate::core::settings_keys::DELEGATION_TASK_PREFIX;
+    let test = Test::new().await;
+    let planner = "sess-planner-old";
+    let successor = "sess-planner-new";
+    let _old_meta = test.register(planner, OWNER_ID, "hawk").await;
+    test.state().hub.set_setting(
+        format!("{DELEGATION_TASK_PREFIX}{SESSION}"),
+        json!({"planner": planner, "task_id": "t-replace"}),
+    );
+
+    // 1. Live Planner resolves directly.
+    let res1 = super::delegation::resolve_approval_target(test.state(), OWNER_ID, SESSION);
+    assert_eq!(res1.target_session_id.as_deref(), Some(planner));
+    assert!(res1.delegated);
+
+    // 2. Old Planner closing/unavailable, Replace successor live -> routes to successor.
+    test.state().hub.set_closing(planner, true);
+    let _next_meta = test.register(successor, OWNER_ID, "hawk").await;
+    test.state()
+        .hub
+        .set_continued_from(successor, Some(planner.into()));
+    let res2 = super::delegation::resolve_approval_target(test.state(), OWNER_ID, SESSION);
+    assert_eq!(res2.target_session_id.as_deref(), Some(successor));
+
+    // 3. Successor also closing -> fails closed (never falls back to SESSION child!).
+    test.state().hub.set_closing(successor, true);
+    let res3 = super::delegation::resolve_approval_target(test.state(), OWNER_ID, SESSION);
+    assert!(res3.target_session_id.is_none());
+    assert_eq!(res3.blocked_reason.as_deref(), Some("Planner unavailable"));
+}
+
 mod remote;

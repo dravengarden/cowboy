@@ -20,6 +20,7 @@ import Code from "@mui/icons-material/Code";
 import ContentCopy from "@mui/icons-material/ContentCopy";
 import PushPinOutlined from "@mui/icons-material/PushPinOutlined";
 import { usePinnedDocHost } from "./pinnedDocs/hostContext";
+import { TranscriptReviewChips } from "./pinnedDocs/TranscriptReviewChips";
 import { usePinMessageAction } from "./pinnedDocs/usePinMessageAction";
 import ReplyOutlined from "@mui/icons-material/ReplyOutlined";
 import TextFields from "@mui/icons-material/TextFields";
@@ -650,6 +651,9 @@ export function MessageWithActions({
       })}
     >
       {children}
+      {desktop && !isUser && copyable && (
+        <TranscriptReviewChips host={host} text={copyable.markdown} />
+      )}
       {desktop && (
         <DesktopMessageDock
           item={item}
