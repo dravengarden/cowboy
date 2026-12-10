@@ -2194,6 +2194,47 @@ mod tests {
         }
     }
 
+    /// Diagnostic only: the current retained worker cannot be a bounded
+    /// custody spool merely by withholding Controller ACKs at the broker.
+    #[tokio::test]
+    async fn phase5a_legacy_reliable_outbox_exceeds_deferral_budget_without_ack() {
+        let (shared, _notify) = shared();
+        let sink = RemoteSink {
+            shared: Arc::clone(&shared),
+        };
+        // Actual reliable AgentSink publication; not the lossy child
+        // observation path. The blocked Controller never ACKs this stream.
+        for index in 0..257 {
+            sink.push(
+                "sess-1",
+                Event::Update {
+                    update: serde_json::json!({
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": {"type":"text", "text": "x".repeat(65536)},
+                        "fixture_index": index,
+                    }),
+                },
+            );
+        }
+        let mut wire = Vec::new();
+        let mut last_sent = 0;
+        send_outbox(&shared, &mut wire, &mut last_sent)
+            .await
+            .unwrap();
+        assert_eq!(last_sent, 257);
+        assert!(wire.len() > 8 * 1024 * 1024);
+        assert_eq!(
+            shared.outbox.lock().len(),
+            257,
+            "sending to the Machine does not release reliable custody"
+        );
+        // The old API has no separate durable-custody acknowledgement:
+        // this is the same deletion the Controller completion ACK causes.
+        shared.ack(256);
+        assert_eq!(shared.outbox.lock().len(), 1);
+        assert!(shared.outbox.lock().contains_key(&257));
+    }
+
     #[test]
     fn observed_child_updates_follow_the_prompt_flag_and_never_grow_a_full_outbox() {
         let (shared, _rx) = shared();
