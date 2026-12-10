@@ -45,6 +45,13 @@ schema = 1
 # low_watermark = "15GiB"
 
 [retention]
+# Reclaim only Cargo incremental state at confirmed Session hibernation or terminal stop.
+# An incomplete host-wide process observation refuses reclamation; false disables it.
+# boolean (true or false); applies live.
+# cargo_incremental_reclaim = true
+# Minimum continuously observed worker-idle time before hibernation may reclaim Cargo incremental state.
+# duration string such as "6h", from 1s to 365d; applies live.
+# cargo_incremental_idle_after = "2h"
 # Remove a cached runtime artifact once no retained Plugin generation
 # references it and it has not been written for this long.
 # duration string such as "6h", from 1h to 365d; applies live.
