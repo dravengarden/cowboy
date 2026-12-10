@@ -192,6 +192,9 @@
         # Served by the Controller as the on-demand `models` help topic.
         ./models/summary.md
         ./models/routing.json
+        # Embedded by the Controller model catalogue and agent cards.
+        ./models/models.json
+        ./models/agents
       ] ++ codeact-runtime-files ++ server-subcrate-files;
       # Cargo loads every workspace member manifest and checks its targets, so
       # slices that never build the Controller server carry only its entry files.
