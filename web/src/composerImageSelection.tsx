@@ -1,3 +1,4 @@
+import { presentUiResponse } from "@cowboy/app-shell";
 import { cssTint, tokenVar } from "./ui/themes/variables";
 import { useCallback, useEffect, useState } from "react";
 import { Button, ClickAwayListener, Divider, Paper, Popper, Stack } from "@mui/material";
@@ -105,6 +106,12 @@ const INLINE_IMAGE_ACTION_BUTTON_SX = {
   "& .MuiButton-startIcon > *": { fontSize: "1.125rem" },
 } as const;
 
+// The non-modal toolbar must keep the editor's focus. Observe its actual
+// portal commit without reading layout or changing Popper's lifecycle.
+function reportImageActionsMount(node: HTMLDivElement | null): void {
+  if (node) presentUiResponse("overlay");
+}
+
 /** The Preview / Delete toolbar for the selected inline image. Popper keeps
  *  the active editor and native selection alive while positioning it by the
  *  image. */
@@ -134,6 +141,7 @@ export function InlineImageActions({
   >
     <ClickAwayListener onClickAway={closeImgSel}>
       <Paper
+        ref={reportImageActionsMount}
         role="toolbar"
         aria-label="Image actions"
         sx={{

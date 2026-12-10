@@ -765,6 +765,10 @@ here says otherwise.
     delayed editor `focus()`: once the original UIKit gesture has ended, that is
     too late to preserve the keyboard session and can regress long-press menus.
 
+    2026-12-10: UI-response telemetry observes the toolbar Paper ref on
+    portal mount only; it does not change Popper, pointer handling, focus,
+    selection, or layout. No physical iOS acceptance is implied.
+
 31. **The iOS paste-permission alert temporarily hides the focused textarea.**
     Accepting “Cowboy would like to paste” resumes the native `paste` event, but
     `document.activeElement` can be `BODY` while the system alert returns. The

@@ -93,6 +93,12 @@ side effect. Custom overlays that do not register a layer or use these
 transitions are not automatically measured. `ready` is reserved for explicit
 target-focus confirmation, not inferred from arbitrary focus events.
 
+The Tool Details and Prompt confirmation desktop modals already register
+through the shared ModalLayer. The composer image toolbar retains its non-modal
+Popper and reports its Paper commit via the same port. The scheduled Passkey
+reauthentication lock is intentionally not a UI response: it is not triggered
+by trusted input, so attributing it to a recent unrelated event would be wrong.
+
 ### Capture, retention and authorized aggregates
 
 The collector uses a memory-only buffer, capped separately for each
