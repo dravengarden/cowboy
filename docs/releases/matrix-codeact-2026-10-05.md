@@ -25,8 +25,8 @@ CLI/ACP candidates; this release does not upgrade them.
 | Claude Code | 3.4.7 | `sha256:b726429401c865dded1996a965a0e3b9ad65ae699602d39cf87a08047fccfbe1` |
 | Codex | 3.3.2, retained | `sha256:a833d5b617922fc67938bd5ddf9a43bf9dd928caee2a3242a869014357c3e08f` |
 
-The canonical [release skill](../../.agents/skills/release-cowboy-plugin/SKILL.md)
-was used for signed publication and normal Operator installation. Linux x86_64
+The release skill (now superseded by the
+[Plugin publication runbook](../upgrades/plugin-publication.md)) was used for signed publication and normal Operator installation. Linux x86_64
 and actual macOS arm64 dependency probes passed. A real Linux worker initialized
 the new generation, coexisted with 3.4.5 and drained its descendants on stop.
 Active, next-transaction recovery and cold Controller readers accepted the

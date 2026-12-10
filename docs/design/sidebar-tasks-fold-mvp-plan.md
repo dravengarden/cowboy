@@ -214,7 +214,7 @@ owns:
 depends_on: [t1, t2]
 context:
   - Plan: docs/design/sidebar-tasks-fold-mvp-plan.md (D2, D3, D4)
-  - Visual reference: /srv/storage/fast0/agent/worktrees/cowboy/cowboy-ui-system/storybook/src/stories/Drafts/DesktopWorkspaceSidebar.tsx
+  - Visual reference: $FAST0_ROOT/agent/worktrees/cowboy/cowboy-ui-system/storybook/src/stories/Drafts/DesktopWorkspaceSidebar.tsx
   - Read first: web/AGENTS.md, web/src/sessions/SessionListRows.tsx, web/src/delegation/DelegatedInputsStrip.tsx,
     web/src/transcript/DelegatedInputRows.tsx, web/src/SessionAttention.tsx
 decided:
