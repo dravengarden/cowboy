@@ -348,7 +348,7 @@ macro_rules! workflow_queries_impl {
                 &self,
                 req: AdmitWorkflow,
             ) -> Result<AdmitWorkflowOutcome> {
-                let mut tx = sql::begin_with(&self.pool, $begin_tx).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin_tx, "workflows::admit_workflow").await?;
                 $lock_target_fn(&mut tx, &req.target_machine_id).await?;
                 if !$check_account_fn(&mut tx, &req.owner_user_id, &req.provider_account_id).await?
                 {
@@ -497,7 +497,7 @@ macro_rules! workflow_queries_impl {
                 &self,
                 req: RecordWorkflowEvent,
             ) -> Result<RecordWorkflowEventOutcome> {
-                let mut tx = sql::begin_with(&self.pool, $begin_tx).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin_tx, "workflows::record_workflow_event").await?;
                 let wf_sql = format!(
                     "SELECT state FROM workflows WHERE workflow_id = $1{}",
                     $for_update
@@ -666,7 +666,7 @@ macro_rules! workflow_queries_impl {
                     req.terminal_state.is_terminal(),
                     "settle_workflow_terminal requires a terminal state"
                 );
-                let mut tx = sql::begin_with(&self.pool, $begin_tx).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin_tx, "workflows::settle_workflow_terminal").await?;
                 let Some((parent_missing_or_trashed, existing)) =
                     Self::lock_parent_and_workflow_tx(&mut tx, &req.workflow_id).await?
                 else {
@@ -871,7 +871,7 @@ macro_rules! workflow_queries_impl {
                 handoff_payload_json: &str,
                 now_ms: i64,
             ) -> Result<Option<WorkflowRecord>> {
-                let mut tx = sql::begin_with(&self.pool, $begin_tx).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin_tx, "workflows::try_consume_sync_wait_notice").await?;
                 let wf_sql = format!(
                     "SELECT {WORKFLOW_COLS} FROM workflows WHERE workflow_id = $1{}",
                     $for_update
@@ -934,7 +934,7 @@ macro_rules! workflow_queries_impl {
                 owner_boot_id: &str,
                 now_ms: i64,
             ) -> Result<bool> {
-                let mut tx = sql::begin_with(&self.pool, $begin_tx).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin_tx, "workflows::release_sync_wait_and_enqueue").await?;
                 let promote_sql = format!(
                     "UPDATE workflow_notices \
                      SET state = 'enqueued', updated_at_ms = {}(updated_at_ms + 1, $2) \
@@ -973,7 +973,7 @@ macro_rules! workflow_queries_impl {
                 current_boot_id: &str,
                 now_ms: i64,
             ) -> Result<Vec<WorkflowNoticeRecord>> {
-                let mut tx = sql::begin_with(&self.pool, $begin_tx).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin_tx, "workflows::promote_orphaned_pending_sync_notices").await?;
                 let wf_ids: Vec<String> = sql::query_scalar(
                     "SELECT n.workflow_id \
                      FROM workflow_notices AS n \
@@ -1034,7 +1034,7 @@ macro_rules! workflow_queries_impl {
                 set_plan_fence: bool,
                 now_ms: i64,
             ) -> Result<Option<WorkflowRecord>> {
-                let mut tx = sql::begin_with(&self.pool, $begin_tx).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin_tx, "workflows::mark_workflow_cancelling").await?;
                 let wf_sql = format!(
                     "UPDATE workflows \
                      SET state = CASE WHEN state IN ('starting', 'running') THEN 'cancelling' ELSE state END, \
@@ -1075,7 +1075,7 @@ macro_rules! workflow_queries_impl {
                 set_plan_fence: bool,
                 now_ms: i64,
             ) -> Result<Vec<WorkflowRecord>> {
-                let mut tx = sql::begin_with(&self.pool, $begin_tx).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin_tx, "workflows::mark_workflows_cancelling_for_parent").await?;
                 let wf_sql = format!(
                     "UPDATE workflows \
                      SET state = CASE WHEN state IN ('starting', 'running') THEN 'cancelling' ELSE state END, \
@@ -1113,7 +1113,7 @@ macro_rules! workflow_queries_impl {
                 account_id: &str,
                 now_ms: i64,
             ) -> Result<Vec<WorkflowRecord>> {
-                let mut tx = sql::begin_with(&self.pool, $begin_tx).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin_tx, "workflows::mark_workflows_cancelling_for_account").await?;
                 let wf_sql = format!(
                     "UPDATE workflows \
                      SET state = CASE WHEN state IN ('starting', 'running') THEN 'cancelling' ELSE state END, \
@@ -1149,7 +1149,7 @@ macro_rules! workflow_queries_impl {
                 workflow_id: &str,
                 now_ms: i64,
             ) -> Result<Option<WorkflowRecord>> {
-                let mut tx = sql::begin_with(&self.pool, $begin_tx).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin_tx, "workflows::mark_workflow_target_cleanup_confirmed").await?;
                 let wf_sql = format!(
                     "SELECT {WORKFLOW_COLS} FROM workflows WHERE workflow_id = $1{}",
                     $for_update

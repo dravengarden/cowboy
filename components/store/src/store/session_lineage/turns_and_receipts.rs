@@ -849,7 +849,8 @@ impl SqliteStorage {
             serde_json::to_string(expected_queue).context("serialize SQLite expected queue")?;
         let value_json =
             serde_json::to_string(setting_value).context("serialize cancelled setting")?;
-        let mut tx = sql::begin_with(&self.pool, "BEGIN IMMEDIATE").await?;
+        let mut tx =
+            sql::immediate(&self.pool, "session_lineage::commit_handoff_cancellation").await?;
         let updated = sql::query(
             "UPDATE sessions SET queue = '[]', updated_at_ms = ?2 WHERE id = ?1 AND queue = ?3",
         )

@@ -142,7 +142,7 @@ macro_rules! workflow_agent_queries_impl {
                 args_hash: &str,
                 now_ms: i64,
             ) -> Result<RpcReserveOutcome> {
-                let mut tx = sql::begin_with(&self.pool, $begin_tx).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin_tx, "workflow_rpc_receipts::check_or_reserve_workflow_rpc").await?;
                 let wf_sql = format!(
                     "SELECT state FROM workflows WHERE workflow_id = $1{}",
                     $for_update
@@ -250,7 +250,7 @@ macro_rules! workflow_agent_queries_impl {
                 &self,
                 req: AdmitWorkflowAgentRun,
             ) -> Result<AdmitWorkflowAgentOutcome> {
-                let mut tx = sql::begin_with(&self.pool, $begin_tx).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin_tx, "workflows::admit_workflow_agent_run").await?;
                 $lock_runtime_fn(&mut tx, &req.runtime_machine_id).await?;
                 if !$check_account_fn(&mut tx, &req.owner_user_id, &req.provider_account_id).await?
                 {
@@ -399,7 +399,7 @@ macro_rules! workflow_agent_queries_impl {
                 &self,
                 req: AdmitWorkflowAgentTurn,
             ) -> Result<AdmitWorkflowAgentOutcome> {
-                let mut tx = sql::begin_with(&self.pool, $begin_tx).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin_tx, "workflows::admit_workflow_agent_turn").await?;
                 $lock_runtime_fn(&mut tx, &req.runtime_machine_id).await?;
                 if !$check_account_fn(&mut tx, &req.owner_user_id, &req.provider_account_id).await?
                 {
@@ -627,7 +627,7 @@ macro_rules! workflow_agent_queries_impl {
                     req.finish_json.len() <= WORKFLOW_FINISH_JSON_MAX_BYTES,
                     "finish_json exceeds 240 KiB cap"
                 );
-                let mut tx = sql::begin_with(&self.pool, $begin_tx).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin_tx, "workflows::record_workflow_agent_finish").await?;
                 let sel = format!(
                     "SELECT {AGENT_COLS} FROM workflow_agents WHERE agent_id = $1{}",
                     $for_update
@@ -705,7 +705,7 @@ macro_rules! workflow_agent_queries_impl {
                 &self,
                 req: SettleWorkflowAgentTurnEnd,
             ) -> Result<Option<SettleWorkflowAgentTurnEndOutcome>> {
-                let mut tx = sql::begin_with(&self.pool, $begin_tx).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin_tx, "workflows::settle_workflow_agent_turn_end").await?;
                 let meta: Option<(String, Option<String>)> = sql::query_as(
                     "SELECT workflow_id, active_rpc_id FROM workflow_agents WHERE agent_id = $1",
                 )
@@ -839,7 +839,7 @@ macro_rules! workflow_agent_queries_impl {
                 rpc_id: &str,
                 now_ms: i64,
             ) -> Result<CancelWorkflowRpcOutcome> {
-                let mut tx = sql::begin_with(&self.pool, $begin_tx).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin_tx, "workflow_rpc_receipts::cancel_workflow_rpc").await?;
                 let wf_sql = format!(
                     "SELECT 1 FROM workflows WHERE workflow_id = $1{}",
                     $for_update
@@ -982,7 +982,7 @@ macro_rules! workflow_agent_queries_impl {
                 args_hash: &str,
                 now_ms: i64,
             ) -> Result<WorkflowAgentCloseOutcome> {
-                let mut tx = sql::begin_with(&self.pool, $begin_tx).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin_tx, "workflows::request_workflow_agent_close").await?;
                 let wf_sql = format!(
                     "SELECT 1 FROM workflows WHERE workflow_id = $1{}",
                     $for_update
@@ -1078,7 +1078,7 @@ macro_rules! workflow_agent_queries_impl {
                 failed_error: Option<&str>,
                 now_ms: i64,
             ) -> Result<Option<WorkflowAgentCleanupOutcome>> {
-                let mut tx = sql::begin_with(&self.pool, $begin_tx).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin_tx, "workflows::update_workflow_agent_cleanup_flags").await?;
                 let wf_id: Option<String> = sql::query_scalar(
                     "SELECT workflow_id FROM workflow_agents WHERE agent_id = $1",
                 )

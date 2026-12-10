@@ -148,7 +148,7 @@ macro_rules! impl_experiment_proposals_backend {
                 input: &CreateProposalInput,
             ) -> Result<ExperimentProposalRecord> {
                 let ts = now_ms();
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "experiments::create_experiment_proposal").await?;
                 let exp_row: Option<$row_ty> = sql::query(
                     "SELECT id, owner_user_id, name, description, layer, state, revision, \
                      spec_sha256, spec_json, safety_fenced, fenced_capability_json, winner_arm, \
@@ -251,7 +251,7 @@ macro_rules! impl_experiment_proposals_backend {
                 input: &CommitProposalInput,
             ) -> Result<(ExperimentRecord, ExperimentProposalRecord)> {
                 let ts = now_ms();
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "experiments::commit_experiment_proposal").await?;
 
                 let replay_row: Option<$row_ty> = sql::query(
                     "SELECT proposal_id, experiment_id, owner_user_id, expected_revision, spec_sha256, \
@@ -405,7 +405,7 @@ macro_rules! impl_experiment_proposals_backend {
                 reason: &str,
             ) -> Result<ExperimentProposalRecord> {
                 let ts = now_ms();
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "experiments::reject_experiment_proposal").await?;
                 let prop_row: Option<$row_ty> = sql::query(
                     "SELECT proposal_id, experiment_id, owner_user_id, expected_revision, spec_sha256, \
                      transition_action, payload_json, proposer_kind, proposer_session_id, \

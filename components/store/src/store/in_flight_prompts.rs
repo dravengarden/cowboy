@@ -265,7 +265,12 @@ macro_rules! in_flight_impl {
                 now_ms: i64,
             ) -> Result<bool> {
                 let key = persisted_in_flight_key(session_id);
-                let mut tx = sql::begin_with(&self.pool, $begin_sql).await?;
+                let mut tx = sql::labeled_begin(
+                    &self.pool,
+                    $begin_sql,
+                    "in_flight_prompts::update_pending_with_in_flight_op",
+                )
+                .await?;
                 let existing: Option<(serde_json::Value,)> = sql::query_as($select_sql)
                     .bind(&key)
                     .fetch_optional(&mut *tx)
@@ -326,7 +331,12 @@ macro_rules! in_flight_impl {
                 now_ms: i64,
             ) -> Result<()> {
                 let key = persisted_in_flight_key(session_id);
-                let mut tx = sql::begin_with(&self.pool, $begin_sql).await?;
+                let mut tx = sql::labeled_begin(
+                    &self.pool,
+                    $begin_sql,
+                    "in_flight_prompts::mutate_in_flight_prompts",
+                )
+                .await?;
                 let existing: Option<(serde_json::Value,)> = sql::query_as($select_sql)
                     .bind(&key)
                     .fetch_optional(&mut *tx)

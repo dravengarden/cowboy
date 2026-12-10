@@ -114,7 +114,7 @@ macro_rules! automation_settlement_impl {
                 else {
                     return Ok(false);
                 };
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "automations::request_stop_automation_run").await?;
                 // Uniform lock order: automations -> automation_runs.
                 let auto_lock = format!("SELECT id FROM automations WHERE id = $1{}", $for_update);
                 let _ = sql::query(&auto_lock)
@@ -184,7 +184,7 @@ macro_rules! automation_settlement_impl {
                 else {
                     return Ok(false);
                 };
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "automations::bind_automation_run_launch").await?;
                 let auto_sql = format!(
                     "SELECT {AUTOMATION_COLS} FROM automations WHERE id = $1{}",
                     $for_update
@@ -303,7 +303,7 @@ macro_rules! automation_settlement_impl {
                 run_id: &str,
                 now_ms: i64,
             ) -> Result<MarkSeenOutcome> {
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "automations::mark_automation_run_seen").await?;
                 let res = sql::query(&format!(
                     "UPDATE automation_runs \
                      SET seen_at_ms = $1, updated_at_ms = {}(updated_at_ms + 1, $1) \
@@ -377,7 +377,7 @@ macro_rules! automation_settlement_impl {
                 .fetch_one(&self.pool)
                 .await?;
 
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "automations::settle_automation_run_terminal").await?;
                 let auto_sql = format!(
                     "SELECT {AUTOMATION_COLS} FROM automations WHERE id = $1{}",
                     $for_update
