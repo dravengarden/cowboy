@@ -95,8 +95,11 @@ if (suite === "draft-documents") {
 
 const page = await openFixturePage(
   endpoint,
-  suite === "draft-queue-lifecycle" ? "desktop-composer" :
-    suite === "continuity-followups" ? "desktop-viewport" : suite,
+  suite === "draft-queue-lifecycle"
+    ? "desktop-composer"
+    : suite === "continuity-followups"
+      ? "desktop-viewport"
+      : suite,
   (token) =>
     `<!doctype html><script>
 localStorage.setItem("cowboy:theme-system-default-v1", "1");
