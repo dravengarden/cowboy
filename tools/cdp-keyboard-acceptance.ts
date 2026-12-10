@@ -56,13 +56,11 @@ ${
 await fixture.${
         flow === "draft"
           ? "mountDraftKeyboardAcceptance"
-          : flow === "approval"
-            ? "mountApprovalKeyboardAcceptance"
-            : flow === "tabs"
-              ? "mountTabsKeyboardAcceptance"
-              : flow === "run-config"
-                ? "mountRunConfigKeyboardAcceptance"
-                : "mountDesktopKeyboardAcceptance"
+          : flow === "tabs"
+            ? "mountTabsKeyboardAcceptance"
+            : flow === "run-config"
+              ? "mountRunConfigKeyboardAcceptance"
+              : "mountDesktopKeyboardAcceptance"
       }();`
 }
 </script>`,
