@@ -7,11 +7,9 @@ const RECOVERY_SETTING_PREFIXES: &[&str] = &[
     keys::SESSION_RESOURCE_WAIT_PREFIX,
     keys::SESSION_DELIVERY_HOLD_PREFIX,
     keys::SESSION_STEER_RESERVATIONS_PREFIX,
-    keys::SESSION_IN_FLIGHT_PROMPTS_PREFIX,
     keys::SESSION_PENDING_UNDELIVERED_NOTICES_PREFIX,
     keys::SESSION_PROVIDER_RELOAD_ROLLBACK_PREFIX,
     keys::SESSION_STARTUP_CLEANUP_PREFIX,
-    keys::SESSION_SOL_DELEGATION_DELIVERY_PREFIX,
 ];
 
 fn nonempty(value: &serde_json::Value) -> bool {
@@ -31,6 +29,19 @@ fn add_setting_pins(hub: &Hub, pins: &mut HashSet<String>) {
         if let Some(id) = RECOVERY_SETTING_PREFIXES
             .iter()
             .find_map(|prefix| key.strip_prefix(prefix))
+        {
+            pins.insert(id.to_owned());
+        }
+        // A bounded replay receipt is historical evidence, not active work.
+        if let Some(id) = key.strip_prefix(keys::SESSION_IN_FLIGHT_PROMPTS_PREFIX)
+            && !crate::store::in_flight_prompts::parse_persisted_in_flight_state(Some(&value))
+                .prompts
+                .is_empty()
+        {
+            pins.insert(id.to_owned());
+        }
+        if let Some(id) = key.strip_prefix(keys::SESSION_SOL_DELEGATION_DELIVERY_PREFIX)
+            && value.get("claimed").is_some_and(nonempty)
         {
             pins.insert(id.to_owned());
         }
@@ -117,6 +128,51 @@ pub(super) async fn load_restored_sessions(
 mod tests {
     use super::*;
     use crate::core::{Envelope, Event, Status};
+
+    #[test]
+    fn settled_receipts_do_not_pin_historical_sessions() {
+        use serde_json::json;
+        let hub = Hub::new();
+        let entries = [
+            (
+                keys::SESSION_IN_FLIGHT_PROMPTS_PREFIX,
+                "historical",
+                json!({"prompts":[],"seen_receipts":["receipt"]}),
+            ),
+            (
+                keys::SESSION_IN_FLIGHT_PROMPTS_PREFIX,
+                "live",
+                json!({"prompts":[{"command_id":"c","prompt":{}}],"seen_receipts":[]}),
+            ),
+            (
+                keys::SESSION_IN_FLIGHT_PROMPTS_PREFIX,
+                "legacy-live",
+                json!([{"command_id":"c","prompt":{}}]),
+            ),
+            (
+                keys::SESSION_SOL_DELEGATION_DELIVERY_PREFIX,
+                "settled",
+                json!({"delivered":true,"epoch":1,"claimed":null}),
+            ),
+            (
+                keys::SESSION_SOL_DELEGATION_DELIVERY_PREFIX,
+                "in-flight",
+                json!({"delivered":false,"epoch":1,"claimed":{"cmid":"c","target":true,"text":"x"}}),
+            ),
+        ];
+        hub.load_settings(
+            entries
+                .into_iter()
+                .map(|(prefix, id, value)| (format!("{prefix}{id}"), value))
+                .collect(),
+        );
+        let mut pinned = HashSet::new();
+        add_setting_pins(&hub, &mut pinned);
+        assert_eq!(
+            pinned,
+            HashSet::from(["live", "legacy-live", "in-flight"].map(str::to_owned))
+        );
+    }
 
     #[tokio::test]
     async fn startup_cold_shell_hydrates_same_snapshot_as_eager_restore() {
