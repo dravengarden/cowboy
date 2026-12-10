@@ -28,7 +28,7 @@ export default defineSpecConfig({
         "specs/architecture/platform-releases.md",
         "specs/domains/platform-configuration.md",
       ],
-      requireSpec: false,
+      requireSpec: true,
     },
     "execution": {
       paths: [
@@ -83,7 +83,7 @@ export default defineSpecConfig({
         "specs/domains/execution/turns-steering-and-recovery.md",
         "specs/domains/execution/worker-and-machine-lifecycle.md",
       ],
-      requireSpec: false,
+      requireSpec: true,
     },
     "providers": {
       paths: [
@@ -111,7 +111,7 @@ export default defineSpecConfig({
         "specs/domains/plugin-releases.md",
         "specs/domains/provider-contracts.md",
       ],
-      requireSpec: false,
+      requireSpec: true,
     },
     "accounts": {
       paths: [
@@ -138,7 +138,7 @@ export default defineSpecConfig({
         "specs/domains/accounts/product-auth-and-security.md",
         "specs/domains/accounts/preferences-and-controls.md",
       ],
-      requireSpec: false,
+      requireSpec: true,
     },
     "state": {
       paths: [
@@ -168,7 +168,7 @@ export default defineSpecConfig({
         "specs/domains/client-state-sync.md",
         "specs/domains/memory-integration.md",
       ],
-      requireSpec: false,
+      requireSpec: true,
     },
     "agent-api": {
       paths: [
@@ -191,7 +191,7 @@ export default defineSpecConfig({
         "specs/domains/agent-api/mcp-contract.md",
         "specs/domains/agent-api/skills-and-bindings.md",
       ],
-      requireSpec: false,
+      requireSpec: true,
     },
     "code-workspace": {
       paths: [
@@ -219,7 +219,7 @@ export default defineSpecConfig({
         "specs/domains/code-workspace/code-and-buffers.md",
         "specs/domains/code-workspace/workspaces-and-artifacts.md",
       ],
-      requireSpec: false,
+      requireSpec: true,
     },
     "web": {
       paths: [
@@ -234,7 +234,7 @@ export default defineSpecConfig({
         "specs/ui/web/desktop-cockpit-and-shortcuts.md",
         "specs/ui/web/shell-continuity-and-perf.md",
       ],
-      requireSpec: false,
+      requireSpec: true,
     },
     "native-client": {
       paths: [
@@ -244,7 +244,7 @@ export default defineSpecConfig({
       specs: [
         "specs/domains/native-client.md",
       ],
-      requireSpec: false,
+      requireSpec: true,
     },
     "observability": {
       paths: [
@@ -277,7 +277,7 @@ export default defineSpecConfig({
         "specs/domains/observability/telemetry-and-logs.md",
         "specs/domains/observability/usage.md",
       ],
-      requireSpec: false,
+      requireSpec: true,
     },
     "spec-review": {
       paths: [

@@ -1,5 +1,8 @@
 # Matrix core requirements
 
+> **Canonical contract:** See [Living Specs](../specs/README.md) for current normative requirements.
+> This legacy contract is retained for historical context and existing references.
+
 Status: normative plugin and Provider platform contract. Plugin manifest schema
 1, component registry schema 3 (with immutable schema-2 history), Plugin package schema 1, Plugin release schemas
 1-2, Provider
