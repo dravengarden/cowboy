@@ -501,7 +501,7 @@ macro_rules! automation_admission_impl {
                 .await?
                 .flatten();
 
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "automations::claim_scheduled_automation_slot").await?;
                 Self::lock_capacity_rows_tx(
                     &mut tx,
                     account_hint.as_deref().unwrap_or(""),
@@ -631,7 +631,7 @@ macro_rules! automation_admission_impl {
                 .await?
                 .flatten();
 
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "automations::admit_manual_automation_run").await?;
                 Self::lock_capacity_rows_tx(
                     &mut tx,
                     account_hint.as_deref().unwrap_or(""),
@@ -759,7 +759,7 @@ macro_rules! automation_admission_impl {
                     return Ok(None);
                 };
 
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "automations::re_admit_deferred_automation_run").await?;
                 Self::lock_capacity_rows_tx(&mut tx, &account_id, &automation_id, now_ms).await?;
 
                 let auto_sql = format!(
@@ -893,7 +893,7 @@ macro_rules! automation_admission_impl {
                     return Ok(None);
                 };
 
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "automations::claim_admitted_run_for_dispatch").await?;
                 Self::lock_capacity_rows_tx(&mut tx, &account_id, &automation_id, now_ms).await?;
 
                 let auto_sql = format!(

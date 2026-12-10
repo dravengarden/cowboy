@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -235,6 +236,22 @@ class CheckMapTest(unittest.TestCase):
                 named += [probe, probe_spec["baseline"]]
         for entry in named:
             self.assertTrue((ROOT / entry).exists() or list(ROOT.glob(entry + "*")), entry)
+
+    def test_zion_native_recipe_source_and_override(self):
+        with tempfile.TemporaryDirectory() as directory:
+            # Capture the namespace launch without needing native artifacts.
+            stub = Path(directory) / "unshare"
+            stub.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+            stub.chmod(0o755)
+            env = dict(os.environ, PATH=f"{directory}:{os.environ['PATH']}",
+                       ZION_SOURCE_DEFAULT="/pinned source")
+            for args, source in [(["/native root", "/receipt"], "/pinned source"),
+                                 (["/explicit source", "/native root", "/receipt"], "/explicit source")]:
+                result = subprocess.run(["just", "zion-native-conformance", *args],
+                                        cwd=ROOT, env=env, check=True, capture_output=True, text=True)
+                self.assertEqual(result.stdout.splitlines()[-6:],
+                                 ["--zion-source", source, "--native-root", "/native root",
+                                  "--receipt", "/receipt"])
 
     def test_every_command_names_an_existing_recipe(self):
         recipes = set(re.findall(r"^([a-z][a-z0-9-]*)[^:\n]*:", (ROOT / "justfile").read_text(), re.M))

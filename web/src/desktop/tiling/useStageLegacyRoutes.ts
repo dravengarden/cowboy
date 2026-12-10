@@ -44,12 +44,12 @@ export function useStageLegacyRoutes() {
     if (!stage.root) return;
     attention?.cancelAutoReturn();
     const sessionId = id ?? stage.focusedTab?.surface.sessionId ?? stage.root.id;
-    const session = stage.sessions.get(sessionId);
+    const session = stage.fleet.get().get(sessionId);
     if (session) stage.showTab(stage.state.focusedPaneId, stageSessionTab(stage.state, session, stage.root.id, stage.parents));
   };
   const showTasks = (parent: string, key: string | null) => {
     const { stage, attention, agents } = stageRef.current;
-    if (!stage.root || !stage.sessions.has(parent)) return;
+    if (!stage.root || !stage.fleet.get().has(parent)) return;
     attention?.cancelAutoReturn();
     // The inspector is the single home for tool-only work. A task selection
     // is retained in inspectorState, not represented by a second stage tab.

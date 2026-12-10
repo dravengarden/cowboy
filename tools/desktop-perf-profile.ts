@@ -2,6 +2,10 @@
  * running Chrome (disposable context, fictitious origin, no credentials; see
  * cdp-fixture.ts). Writes unprofiled trial data and budget verdicts to receipt.json.
  * Optional --profile adds a separate hotspot-only pass.
+ * PERF_JANK=1 enables long history, 32 busy sessions, split stream controls,
+ * trace capture and a separate React count pass. PERF_SESSIONS=1000 enlarges
+ * that workload; PERF_SCENARIOS selects a diagnostic subset (not a budget verdict).
+ * Use a dedicated disposable Chrome for tracing, which is browser-wide.
  *
  * Usage: bun tools/desktop-perf-profile.ts <endpoint> <out-dir> [perf-data.json] [--trials N] [--profile]
  */
@@ -9,12 +13,15 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Command } from "./lib/command.ts";
 import { openFixturePage } from "./cdp-fixture.ts";
+import { reactHookScript } from "./desktop-perf-react-hook.ts";
 
 const args = process.argv.slice(2);
 const trialsIndex = args.indexOf("--trials");
 const trials = trialsIndex < 0 ? 5 : Number(args.splice(trialsIndex, 2)[1]);
 if (!Number.isInteger(trials) || trials < 1) throw new Error("Invalid --trials");
 const profilePass = args.includes("--profile");
+const jank = process.env.PERF_JANK === "1";
+const sessionCount = jank && process.env.PERF_SESSIONS === "1000" ? 1000 : 500;
 const [endpoint = "http://127.0.0.1:9222", out = "/tmp/cowboy-desktop-perf", data] = args.filter(
   (arg) => !arg.startsWith("--"),
 );
@@ -33,9 +40,10 @@ const page = await openFixturePage(
   "desktop-perf",
   (token) =>
     `<!doctype html><script>
-history.replaceState(null, "", location.pathname + "?sessions=500");
+history.replaceState(null, "", location.pathname + "?sessions=${sessionCount}&jank=${jank ? 1 : 0}");
 localStorage.setItem("cowboy:theme-system-default-v1", "1");
 localStorage.setItem("cowboy-theme-mode", ${JSON.stringify(process.env.PERF_THEME ?? "light")});
+${jank ? reactHookScript : ""};
 globalThis.CowboyDeviceProof = { proof: async () => "fixture", resetChallenge() {}, install() {} };
 </script><script type="module">
 let result;
@@ -81,7 +89,7 @@ function hottest(
     );
 }
 
-const scenarios = {
+const scenarios: Record<string, string> = {
   idle: "cowboyPerf.measure(() => new Promise(r => setTimeout(r, 3000)))",
   churn: "cowboyPerf.measure(() => cowboyPerf.churn(5000, 250))",
   stream: "cowboyPerf.measure(() => cowboyPerf.stream(8000))",
@@ -92,11 +100,30 @@ const scenarios = {
   "sidebar-nav": "",
   "sidebar-menu": "",
   "sidebar-drag": "",
+  ...(jank
+    ? {
+        "active-only":
+          'cowboyPerf.measure(() => cowboyPerf.stream(5000,{scope:"active",chunkMs:60}))',
+        "background-only":
+          'cowboyPerf.measure(() => cowboyPerf.stream(5000,{scope:"background",chunkMs:60}))',
+        mixed:
+          'cowboyPerf.measure(() => cowboyPerf.stream(5000,{scope:"mixed",chunkMs:60,churnMs:250}))',
+        "type-idle": "",
+      }
+    : {}),
 };
 async function noise() {
   const loadavg = Number((await readFile("/proc/loadavg", "utf8")).split(" ")[0]);
   const psi = Number(/some avg10=([\d.]+)/.exec(await readFile("/proc/pressure/cpu", "utf8"))?.[1]);
   return { loadavg1m: loadavg, cpu_psi_some_avg10: psi };
+}
+function noisy(n: Awaited<ReturnType<typeof noise>>) {
+  return (
+    !Number.isFinite(n.loadavg1m) ||
+    !Number.isFinite(n.cpu_psi_some_avg10) ||
+    n.loadavg1m >= 4 ||
+    n.cpu_psi_some_avg10 > 5
+  );
 }
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 async function key(key: string, code: string, modifiers = 0, text?: string) {
@@ -111,32 +138,43 @@ async function key(key: string, code: string, modifiers = 0, text?: string) {
 }
 async function interactive(name: string) {
   const row = "[data-desktop-session-row]";
-  if (name === "type") {
+  if (name === "type" || name === "type-idle") {
     await page.evaluate(
       `(() => {const editor=document.querySelector("[data-desktop-region='prompt.composer'] [contenteditable='true'], [data-desktop-region='prompt.composer'] textarea") ?? document.querySelector("[contenteditable='true'], textarea"); if(!editor)throw Error("missing Prompt editor"); editor.focus(); if(document.activeElement!==editor)throw Error("Prompt editor not focused"); return true})()`,
     );
+    await key("a", "KeyA", 2);
+    await key("Backspace", "Backspace");
     await page.send("Input.insertText", {
       text: "## Long prompt\n" + "- check the module\n".repeat(120),
     });
     await sleep(300);
+    if (jank) await page.evaluate("__reactCounts.reset(); true");
     await page.evaluate(
-      `globalThis.__perfEvents=[]; globalThis.__dispatchDelays=[]; globalThis.__keyCapture=e=>__dispatchDelays.push(Math.max(0,performance.now()-e.timeStamp)); window.addEventListener("keydown",__keyCapture,true); globalThis.__perfObserver=new PerformanceObserver(list => { for(const e of list.getEntries()) if(e.name==="keydown") __perfEvents.push({duration:e.duration, delay:e.processingStart-e.startTime}); }); __perfObserver.observe({type:"event",durationThreshold:16}); true`,
+      `globalThis.__perfEvents=[]; globalThis.__dispatchDelays=[]; globalThis.__paintDelays=[]; globalThis.__keyCapture=e=>{__dispatchDelays.push(Math.max(0,performance.now()-e.timeStamp)); requestAnimationFrame(()=>requestAnimationFrame(()=>__paintDelays.push(performance.now()-e.timeStamp)));}; window.addEventListener("keydown",__keyCapture,true); globalThis.__perfObserver=new PerformanceObserver(list => { for(const e of list.getEntries()) if(e.name==="keydown") __perfEvents.push({duration:e.duration, delay:e.processingStart-e.startTime}); }); __perfObserver.observe({type:"event",durationThreshold:16}); true`,
     );
     await page.evaluate(
-      "(globalThis.__trial=cowboyPerf.measure(()=>cowboyPerf.stream(4000,{chunkMs:60})),true)",
+      name === "type-idle"
+        ? "(globalThis.__trial=cowboyPerf.measure(()=>new Promise(r=>globalThis.__finish=r)),true)"
+        : `(globalThis.__trial=cowboyPerf.measure(async()=>{let resolve;globalThis.__finish=()=>resolve();await Promise.all([cowboyPerf.stream(${jank ? 6000 : 4000},{chunkMs:60,churnMs:${jank ? 250 : 1000}}),new Promise(r=>resolve=r)])}),true)`,
     );
+    const inputBefore = await page.evaluate<string>("document.activeElement?.textContent ?? ''");
     const typed = "Please explain the failing test and the scope of the variable.";
     for (const character of typed) {
       await key(character, "", 0, character);
       await sleep(35);
     }
+    await sleep(100);
+    await page.evaluate("__finish(); true");
     const measured = await page.evaluate<any>("__trial");
     const events = await page.evaluate<any[]>("__perfObserver.disconnect(); __perfEvents");
     const dispatchDelays = await page.evaluate<number[]>(
       "window.removeEventListener('keydown',__keyCapture,true); __dispatchDelays",
     );
     if (dispatchDelays.length !== typed.length) throw new Error("typing keydown count mismatch");
-    return { ...measured, result: { keys: typed.length, events, dispatchDelays } };
+    const paintDelays = await page.evaluate<number[]>("__paintDelays");
+    const inputAfter = await page.evaluate<string>("document.activeElement?.textContent ?? ''");
+    if (jank && inputAfter === inputBefore) throw new Error("composer text did not change");
+    return { ...measured, result: { keys: typed.length, events, dispatchDelays, paintDelays } };
   }
   await page.evaluate(
     `(() => {const list=document.querySelector("[data-desktop-region='sessions.list']"); if(!list?.getClientRects().length) (Array.from(document.querySelectorAll('button[aria-label^="Expand Sessions"], [data-ui-sidebar-toggle]')).find(e=>e.getClientRects().length))?.click(); return true})()`,
@@ -231,7 +269,7 @@ async function interactive(name: string) {
   await page.evaluate(`__finish(${JSON.stringify(timings)}); true`);
   return page.evaluate<any>("__trial");
 }
-async function run(name: keyof typeof scenarios, trial = 0) {
+async function scenarioRun(name: string, trial = 0) {
   if (name === "switch") {
     await page.evaluate("cowboyPerf.warmSwitches()");
     return page.evaluate<any>(`cowboyPerf.measure(() => cowboyPerf.switchCohorts(${trial}))`);
@@ -240,6 +278,27 @@ async function run(name: keyof typeof scenarios, trial = 0) {
     return page.evaluate<any>(`cowboyPerf.measure(() => cowboyPerf.restoreDeadlock(${trial}))`);
   const expression = scenarios[name];
   return expression ? page.evaluate<any>(expression) : interactive(name);
+}
+async function run(name: string, trial = 0) {
+  const metrics = async () =>
+    Object.fromEntries(
+      (await page.send("Performance.getMetrics")).metrics.map(
+        (m: { name: string; value: number }) => [m.name, m.value],
+      ),
+    ) as Record<string, number>;
+  const before = await metrics();
+  const measured = await scenarioRun(name, trial);
+  const after = await metrics();
+  return {
+    ...measured,
+    cdp: {
+      before,
+      after,
+      delta: Object.fromEntries(
+        Object.keys(after).map((name) => [name, after[name]! - (before[name] ?? 0)]),
+      ),
+    },
+  };
 }
 function percentile(values: number[], p: number) {
   return values.length
@@ -276,9 +335,10 @@ function summarize(name: string, raw: any[]) {
         0.5,
       );
     }
-    if (name === "type") {
+    if (name === "type" || name === "type-idle") {
       r.slowFraction = r.result.events.filter((e: any) => e.duration >= 50).length / r.result.keys;
       r.dispatchDelay = percentile(r.result.dispatchDelays, 0.5);
+      r.paintP95 = percentile(r.result.paintDelays, 0.95);
     }
     if (name === "sidebar-nav" || name === "sidebar-menu") {
       r.actionMedian = percentile(r.result, 0.5);
@@ -302,6 +362,7 @@ function summarize(name: string, raw: any[]) {
     "menuMs",
     "slowFraction",
     "dispatchDelay",
+    "paintP95",
     "actionMedian",
     "actionP95",
     "restoreMs",
@@ -316,21 +377,64 @@ function summarize(name: string, raw: any[]) {
 }
 async function runProfilePass() {
   await page.send("Profiler.enable");
+  const attribution = [];
   await page.send("Profiler.setSamplingInterval", { interval: 250 });
   for (const name of Object.keys(scenarios) as (keyof typeof scenarios)[]) {
     if (only && !only.includes(name)) continue;
+    const pre = await noise();
+    const trace: unknown[] = [];
+    let complete!: () => void;
+    const ended = new Promise<void>((resolve) => {
+      complete = resolve;
+    });
+    const unsubscribe = page.onEvent((method, params) => {
+      if (method === "Tracing.dataCollected") trace.push(...params.value);
+      if (method === "Tracing.tracingComplete") complete();
+    });
+    if (jank)
+      await page.send("Tracing.start", {
+        categories:
+          "devtools.timeline,v8,disabled-by-default-devtools.timeline.stack,disabled-by-default-devtools.timeline",
+        transferMode: "ReportEvents",
+      });
     await page.send("Profiler.start");
     try {
-      await run(name);
+      const result = await run(name);
+      const post = await noise();
+      attribution.push({ name, pre, post, validHost: !noisy(pre) && !noisy(post), result });
     } finally {
       const { profile } = await page.send("Profiler.stop");
       await writeFile(join(out, `${name}.cpuprofile`), JSON.stringify(profile));
       console.log(name, hottest(profile));
+      if (jank) {
+        await page.send("Tracing.end");
+        await ended;
+        await writeFile(join(out, `${name}.trace.json`), JSON.stringify(trace));
+      }
+      unsubscribe();
     }
+  }
+  await writeFile(join(out, "attribution.json"), JSON.stringify(attribution, null, 2));
+  if (jank) {
+    const renders = [];
+    for (const name of Object.keys(scenarios)) {
+      if (only && !only.includes(name)) continue;
+      const pre = await noise();
+      // Warm the hook's previous-tree snapshot with a short independent run.
+      await page.evaluate("__reactCounts.start(); true");
+      await page.evaluate("cowboyPerf.churn(250,100)");
+      await page.evaluate("__reactCounts.start(); true");
+      const result = await run(name);
+      const counts = await page.evaluate("__reactCounts.stop()");
+      const post = await noise();
+      renders.push({ name, pre, post, validHost: !noisy(pre) && !noisy(post), result, counts });
+    }
+    await writeFile(join(out, "renders.json"), JSON.stringify(renders, null, 2));
   }
 }
 
 async function main() {
+  await page.send("Performance.enable");
   await page.send("Emulation.setDeviceMetricsOverride", {
     width: 1920,
     height: 1080,
@@ -341,13 +445,14 @@ async function main() {
   await sleep(500);
   if (mounted?.ok !== true) throw new Error(JSON.stringify(mounted));
   const distribution = await page.evaluate(
-    "({sessions:cowboyPerf.sessions.length,rows:document.querySelectorAll('[data-desktop-session-row]').length,folders:document.querySelectorAll('[data-desktop-folder-row]').length})",
+    "({sessions:cowboyPerf.sessions.length,rows:document.querySelectorAll('[data-desktop-session-row]').length,folders:document.querySelectorAll('[data-desktop-folder-row]').length,opened:document.querySelector('[data-desktop-transcript-scroller][data-transcript-session]')?.dataset.transcriptSession, busy:cowboyPerf.sessions.filter(s=>s.status==='busy').length})",
   );
   console.log("fixture", JSON.stringify(distribution));
   const results = [];
   const host_noise = [];
   let invalid =
     trials < 5 ||
+    jank ||
     Boolean(only) ||
     distribution.sessions !== 500 ||
     distribution.rows !== 500 ||
@@ -366,17 +471,9 @@ async function main() {
         await page.evaluate("globalThis.__finish?.([]); true").catch(() => {});
       }
       const post = await noise();
-      host_noise.push({ scenario: name, trial: i + 1, pre, post });
-      if (
-        [pre, post].some(
-          (n) =>
-            !Number.isFinite(n.loadavg1m) ||
-            !Number.isFinite(n.cpu_psi_some_avg10) ||
-            n.loadavg1m >= 4 ||
-            n.cpu_psi_some_avg10 > 5,
-        )
-      )
-        invalid = true;
+      const validHost = !noisy(pre) && !noisy(post);
+      host_noise.push({ scenario: name, trial: i + 1, pre, post, validHost });
+      if (!validHost) invalid = true;
     }
     const summary = summarize(name, raw);
     if (
@@ -450,7 +547,8 @@ async function main() {
     revision_sha: new TextDecoder()
       .decode((await new Command("git", { args: ["rev-parse", "HEAD"] }).output()).stdout)
       .trim(),
-    sessions: 500,
+    sessions: sessionCount,
+    workload: jank ? "jank-diagnostic" : "reference",
     fixture_distribution: distribution,
     viewport: { width: 1920, height: 1080, deviceScaleFactor: 1 },
     bundle_sha256: page.digest,
@@ -466,7 +564,7 @@ async function main() {
     unmeasured_contracts: ["PERF-LAB-09", "PERF-LAB-10"],
   };
   await writeFile(join(out, "receipt.json"), JSON.stringify(receipt, null, 2));
-  console.log(JSON.stringify(receipt));
+  console.log("receipt", receipt.verdict, join(out, "receipt.json"));
   if (profilePass) await runProfilePass();
 }
 try {

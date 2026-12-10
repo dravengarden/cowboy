@@ -256,7 +256,7 @@ source → signed .cowboy-plugin → Catalog → stage + probe → atomic activa
 | Agent Provider      | Codex, Claude Code, Antigravity, Grok Build, Codex · DeepSeek, Claude Code · DeepSeek, DeepSeek Harness |
 | Code intelligence   | Zed — process-isolated symbols, hover, definitions, and references                                    |
 | Agent calls         | Review — read-only code and design reviews by another agent family                                    |
-| Memory              | Zion — shared, evidence-backed long-term memory across sessions                                     |
+| Memory              | [Zion](https://github.com/dravengarden/zion) — shared, evidence-backed long-term memory across sessions                                     |
 | Workspace extension | GitHub — pull requests, issues, and Actions through the Machine's GitHub CLI session                  |
 | Machine browser     | Machine browser — owner-operated Chromium for account sign-in, isolated per account                   |
 | Authentication      | [Better Auth](examples/authentication/better-auth/README.md), Passkeys, Password, Google, Apple — signed data-only local and OIDC sign-in ([overview](examples/authentication/README.md)) |

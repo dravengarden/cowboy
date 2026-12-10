@@ -434,7 +434,7 @@ pub(super) async fn claim_sqlite(
     now_ms: i64,
     lease_ms: i64,
 ) -> Result<NativeConversationPurgeClaim> {
-    let mut tx = sql::begin_with(&db.pool, "BEGIN IMMEDIATE").await?;
+    let mut tx = sql::immediate(&db.pool, "native_conversation_purges::claim_sqlite").await?;
     let row: Option<PurgeTuple> = sql::query_as(
         "SELECT operation_id, machine_id, provider_id, account_id, source_session_id, \
                 native_conversation_id, state, attempts, last_detail, \

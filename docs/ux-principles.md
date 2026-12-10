@@ -155,6 +155,13 @@ Agent context merely because another worktree is being inspected. Show pending,
 failed and confirmed results accurately; never turn an uncertain write into
 an apparent success to save a tap.
 
+## Uninterrupted use
+
+The interface never interrupts the work: it always answers input, never shows
+a blank screen, never moves content the user is reading and never flickers.
+Network and storage waits are shown progressively, in place, with the shared
+loading primitives. See the [uninterrupted UI contract](ui-continuity.md).
+
 ## Acceptance
 
 Exercise complete tasks on the rendered product, with its real theme, in

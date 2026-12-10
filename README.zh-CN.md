@@ -233,7 +233,7 @@ Matrix 负责目标绑定、传输、重连、取消与目标 worktree；各 Pro
 | Agent Provider | Codex、Claude Code、Antigravity、Grok Build、Codex · DeepSeek、Claude Code · DeepSeek、DeepSeek Harness |
 | 代码智能       | Zed —— 进程隔离的符号、悬停、定义与引用                                                       |
 | Agent 调用     | Review —— 由另一个 Agent 家族执行的只读代码与设计评审                                          |
-| 记忆           | Zion —— 跨 Session 共享、有证据支撑的长期记忆                                                 |
+| 记忆           | [Zion](https://github.com/dravengarden/zion) —— 跨 Session 共享、有证据支撑的长期记忆                                                 |
 | 工作区扩展     | GitHub —— 通过 Machine 现有的 GitHub CLI 会话处理 PR、Issue 与 Actions                          |
 | Machine 浏览器 | Machine browser —— 由所有者操作的 Chromium，用于账号登录，按账号隔离                             |
 | 身份认证       | [Better Auth](examples/authentication/better-auth/README.md)、Passkeys、Password、Google、Apple —— 已签名纯数据本地与 OIDC 登录（[总览](examples/authentication/README.md)） |

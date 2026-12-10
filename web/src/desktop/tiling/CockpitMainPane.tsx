@@ -5,6 +5,7 @@ import { Box, Stack } from "@mui/material";
 import { DraftEditor } from "../../documents/DraftEditor";
 import { DesktopCockpitWorkspace } from "../DesktopWorkspace";
 import { DesktopEmptyWorkspaceStage } from "../DesktopShellResilienceHost";
+import { useStageFleetSnapshot } from "./stageFleet";
 import { useDesktopStage } from "./stageContext";
 import { useDesktopCommandActions } from "../commands/commandRegistryStore";
 import { EmptyWorkspaceState } from "../../app/AppWorkspacePrimitives";
@@ -26,6 +27,7 @@ export function AppCockpitMainPaneBody({
   | "openSettings"
 >) {
   const stage = useDesktopStage();
+  const fleet = useStageFleetSnapshot(stage.fleet, !stage.root && !stage.rootKey);
   const commands = useDesktopCommandActions();
   const docId = pinnedDocId(stage.rootKey);
   if (docId) return <StandalonePinnedDoc key={docId} id={docId} />;
@@ -52,7 +54,7 @@ export function AppCockpitMainPaneBody({
     );
   }
   if (stage.root) return <DesktopCockpitWorkspace />;
-  if (sessionsLoaded && stage.sessions.size === 0)
+  if (sessionsLoaded && fleet.size === 0)
     return (
       <DesktopEmptyWorkspaceStage
         newSession={openNewSession}

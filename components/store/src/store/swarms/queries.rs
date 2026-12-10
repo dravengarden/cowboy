@@ -599,7 +599,7 @@ macro_rules! swarms_impl {
                 &self,
                 req: EnsureSwarmRequest,
             ) -> Result<SwarmRecord> {
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "swarms::ensure_active_swarm").await?;
                 let existing_sql = format!(
                     "SELECT {SWARM_COLS} FROM swarms \
                      WHERE coordinator_session_id = $1 AND state <> 'closed'{}",
@@ -790,7 +790,7 @@ macro_rules! swarms_impl {
                 if req.shards.is_empty() {
                     anyhow::bail!("admit_swarm_add requires at least one shard");
                 }
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "swarms::admit_swarm_add").await?;
                 // Global lock order step 1: runtime_machine_id advisory lock.
                 $lock_cap(&mut tx, &req.runtime_machine_id).await?;
                 // Global lock order step 2: provider_account_registries lock.
@@ -1070,7 +1070,7 @@ macro_rules! swarms_impl {
                 let Some((swarm_id, coordinator_session_id)) = pre else {
                     return Ok(StartSwarmMemberOutcome::NotStarting);
                 };
-                let mut tx = sql::begin_with(&self.pool, $begin).await?;
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "swarms::mark_swarm_member_started").await?;
                 let coord_sql = concat!(
                     "SELECT id FROM sessions WHERE id = $1 AND ",
                     $deleted_col,
