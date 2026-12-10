@@ -643,7 +643,7 @@ fn single_help(topic: &str, exposure: &HelpExposure) -> Option<serde_json::Value
         "configuration" => Some(
             json!({"api":API_VERSION,"types":([SDK_HEADER,OBSERVATION_TYPES,CONFIGURATION_SDK].concat())}),
         ),
-        "models" => Some(json!({"api":API_VERSION,"types":MODELS_SDK})),
+        "models" => Some(json!({"api":API_VERSION,"types":MODELS_TOPIC_SDK})),
         "calls" => {
             Some(json!({"api":API_VERSION,"types":([SDK_HEADER,TEXT_TYPES,CALLS_SDK].concat())}))
         }
@@ -710,6 +710,7 @@ pub fn revision() -> &'static str {
             CODE_READS_TYPES,
             CODE_EXTRAS_TYPES,
             REVIEW_COMPACT_SDK,
+            MODELS_TOPIC_SDK,
             SKILLS_SDK,
         ] {
             hash.update(source.as_bytes());
@@ -742,6 +743,11 @@ pub fn revision() -> &'static str {
     &REVISION
 }
 
+const MODELS_TOPIC_SDK: &str = r#"
+export type RoutingIntent = {role:string;risk?:"routine"|"elevated"|"critical"|"high";category?:"security_compromise"|"irreversible_destruction"|"blast_radius";reason?:string;root?:string;workspace?:string;base?:string;paths?:string[];traits?:string[];provider?:string;preset?:string;complexity?:"simple"|"standard"|"complex";child_session_id?:string;escalated_from?:string;escalation_trigger?:string};
+export interface Cowboy { models: { resolve(q:{intents:RoutingIntent[];root?:string;base?:string}):Promise<{revision:string;resolutions:unknown[]}>; }; }
+"#;
+
 // One declaration source for complete discovery and self-contained topic help.
 // Repeated Cowboy interfaces merge in TypeScript; topics never duplicate types.
 macro_rules! sdk {
@@ -762,39 +768,39 @@ export interface Cowboy {
 }
 "#,
 TEXT_TYPES: r#"
-export type TextWindow = { offset?: number; chars?: number }; // Unicode scalars; default1000, max4000
-export type TextRange = { offset: number; next: number | null; total: number };
+export type TextWindow={offset?:number;chars?:number};// Unicode scalars; default1000, max4000
+export type TextRange={offset:number;next:number|null;total:number};
 // Large text: {offset:0}.
 "#,
 SESSION_VIEW: r#"
-export type SessionView = {id:string;title:string;provider:string;provider_version:string;
+export type SessionView={id:string;title:string;provider:string;provider_version:string;
   provider_account_id:string;status:"starting"|"running"|"busy"|"exited"|"crashed"|"interrupted"|string;
   machine:string;workspace:string|null;cwd:string;paused:boolean;
   execution:{machine:string;workspace:string;cwd:string}|null;
   queued:number;drafts:number;events:number;background_tasks:number;context:{used:number;size:number;stale_after_compaction?:true}|null};
-export type SessionUsageView = {session_id:string;provider:string;account:string|null;context:SessionView["context"];usage:{used:number;size:number;observed_at_ms:number;raw:unknown}|null};
+export type SessionUsageView={session_id:string;provider:string;account:string|null;context:SessionView["context"];usage:{used:number;size:number;observed_at_ms:number;raw:unknown}|null};
 // Session usage is generation context/cost, not account quota.
 "#,
 SESSION_TYPES: r#"
-export type Seq = number;
-export type Message = { id: string; text: string; attachments: number; scheduled_at_ms?: number; range: TextRange };
-export type MessageQuery = {after?:string;limit?:number;chars?:number}; // queue order; last id resumes; default20/max100, chars default400/max4000
+export type Seq=number;
+export type Message={id:string;text:string;attachments:number;scheduled_at_ms?:number;range:TextRange};
+export type MessageQuery={after?:string;limit?:number;chars?:number};// queue order; last id resumes; default20/max100, chars default400/max4000
 // page_required: {limit:20}; text_window_required: {chars:400}.
-export type EventKind = "user" | "agent" | "tool" | "plan" | "permission" | "turn_end" | "lifecycle";
-export type EventQuery = {
-  after?: Seq; before?: Seq; // after: oldest first; else newest before `before`
-  limit?: number; // items default20/max100
-  chars?: number; // text/item default400/max4000
-  kinds?: EventKind[]; // default excludes "lifecycle"
+export type EventKind="user"|"agent"|"tool"|"plan"|"permission"|"turn_end"|"lifecycle";
+export type EventQuery={
+  after?:Seq;before?:Seq;// after: oldest first; else newest before `before`
+  limit?:number;// items default20/max100
+  chars?:number;// text/item default400/max4000
+  kinds?:EventKind[];// default excludes "lifecycle"
 };
-export type EventItem = {seq:Seq;to:Seq;kind:EventKind;text?:string;truncated?:true;
+export type EventItem={seq:Seq;to:Seq;kind:EventKind;text?:string;truncated?:true;
   tool?:{id:string;title?:string;status?:string;kind?:string}};
-export type EventPage = {items:EventItem[];reached_start:boolean;more:boolean;next:{after:Seq}|{before:Seq}|null};
-export type HistoryPage = EventPage & {source:"durable"|"memory"};
-export type EventDetailQuery = {path?:string;offset?:number;chars?:number;limit?:number;describe?:boolean;expected?:string};
-export type EventDetail = {seq:Seq;source:"durable"|"memory";revision:string;page:{path:string;kind:string;data:unknown;range:TextRange}};
-export type SearchQuery = {query:string;before?:Seq;limit?:number;chars?:number};
-export type SearchPage = {matches:{seq:Seq;path:string;text:string;offset:number;revision:string}[];scanned:number;next_before:Seq|null;reached_start:boolean;source:string};
+export type EventPage={items:EventItem[];reached_start:boolean;more:boolean;next:{after:Seq}|{before:Seq}|null};
+export type HistoryPage=EventPage & {source:"durable"|"memory"};
+export type EventDetailQuery={path?:string;offset?:number;chars?:number;limit?:number;describe?:boolean;expected?:string};
+export type EventDetail={seq:Seq;source:"durable"|"memory";revision:string;page:{path:string;kind:string;data:unknown;range:TextRange}};
+export type SearchQuery={query:string;before?:Seq;limit?:number;chars?:number};
+export type SearchPage={matches:{seq:Seq;path:string;text:string;offset:number;revision:string}[];scanned:number;next_before:Seq|null;reached_start:boolean;source:string};
 // search: smart-case literal JSON incl tools, first hit/event; no cross-event match.
 // Scan<=4096/1.5s; hits 20/max64, chars 200/max1000 (>=query length); follow next_before even if empty.
 // event(seq): raw JSON, omit path=root shape; then path:"/update/content/text" + offset/chars (1000/max4000).
@@ -817,8 +823,7 @@ export interface Cowboy {
 }
 "#,
 MODELS_SDK: r#"
-export type RoutingIntent = {role:string;risk?:"routine"|"elevated"|"critical"|"high";category?:"security_compromise"|"irreversible_destruction"|"blast_radius";reason?:string;root?:string;workspace?:string;base?:string;paths?:string[];traits?:string[];provider?:string;preset?:string;complexity?:"simple"|"standard"|"complex";child_session_id?:string;escalated_from?:string;escalation_trigger?:string};
-export interface Cowboy { models: { resolve(q:{intents:RoutingIntent[];root?:string;base?:string}):Promise<{revision:string;resolutions:unknown[]}>; }; }
+export interface Cowboy{models: {resolve(q:any):Promise<unknown>}}//help("models")
 "#,
 CALLS_SDK: r#"
 export type CallTiming = {created_at_ms:number;started_at_ms:number|null;finished_at_ms:number|null;updated_at_ms:number};

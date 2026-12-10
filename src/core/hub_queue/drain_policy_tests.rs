@@ -485,7 +485,7 @@ fn steer_reservations_persist_across_restore_and_block_draft_and_queue_transitio
     restored_session.meta.status = Status::Running;
     restored_session.queue = q_snap;
     restored_session.drafts = d_snap;
-    restored.restore_impl(vec![restored_session], &[], false);
+    restored.restore_impl(vec![restored_session], &[], false, &HashMap::new());
     restored.set_paused("s", true);
     restored.create_local_session(
         "other".to_owned(),

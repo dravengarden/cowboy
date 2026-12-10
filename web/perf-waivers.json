@@ -22,13 +22,6 @@
   },
   {
     "rule_id": "PERF-ST-02",
-    "scope": "web/src/PlanDock.tsx#transition",
-    "reason": "Existing layout animation; migrate to non-layout motion",
-    "owner": "frontend",
-    "expires": "2027-03-01"
-  },
-  {
-    "rule_id": "PERF-ST-02",
     "scope": "web/src/PlanDock.tsx#Collapse",
     "reason": "Existing layout animation; migrate to non-layout motion",
     "owner": "frontend",
@@ -142,13 +135,6 @@
   {
     "rule_id": "PERF-ST-02",
     "scope": "web/src/explore/LineageExploreQuestions.tsx#Collapse",
-    "reason": "Existing layout animation; migrate to non-layout motion",
-    "owner": "frontend",
-    "expires": "2027-03-01"
-  },
-  {
-    "rule_id": "PERF-ST-02",
-    "scope": "web/src/pending/PendingPanelListContent.tsx#transition",
     "reason": "Existing layout animation; migrate to non-layout motion",
     "owner": "frontend",
     "expires": "2027-03-01"

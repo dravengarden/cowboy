@@ -424,7 +424,6 @@ function DesktopPlanRail({
             overflowY: expanded ? "auto" : "hidden",
             overscrollBehavior: "contain",
             pb: 0.5,
-            transition: "max-height 150ms ease, padding 150ms ease",
           }}
         >
           {entries.map((entry, index) => (

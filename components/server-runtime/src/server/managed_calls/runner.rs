@@ -211,6 +211,16 @@ fn observed_account(
 
 use configuration::fail;
 
+async fn ensure_call_tails(state: &AppState, parent: &str, child: &str) -> bool {
+    for id in [parent, child] {
+        if let Err(error) = state.hub.ensure_resident(id).await {
+            tracing::warn!(%error, "managed call hydration failed");
+            return false;
+        }
+    }
+    true
+}
+
 async fn drive(state: &Arc<AppState>, parent: &str, call: &str) {
     let Some(store) = state.store.clone() else {
         return;
@@ -236,6 +246,10 @@ async fn drive(state: &Arc<AppState>, parent: &str, call: &str) {
             settle(state, &record);
             outcome::notify_parent(state, &record).await;
             return;
+        }
+        if !ensure_call_tails(state, parent, &record.child_session_id).await {
+            tokio::time::sleep(POLL).await;
+            continue;
         }
         // A deleted or closing parent stops its owned active calls.
         if record.cancel_requested_at_ms.is_none()

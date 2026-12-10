@@ -1,0 +1,245 @@
+use super::{Hub, RestoredSession, Store};
+use crate::core::{ColdRestoreProjection, settings_keys as keys};
+use anyhow::Context as _;
+use std::collections::{HashMap, HashSet};
+
+const RECOVERY_SETTING_PREFIXES: &[&str] = &[
+    keys::SESSION_RESOURCE_WAIT_PREFIX,
+    keys::SESSION_DELIVERY_HOLD_PREFIX,
+    keys::SESSION_STEER_RESERVATIONS_PREFIX,
+    keys::SESSION_PENDING_UNDELIVERED_NOTICES_PREFIX,
+    keys::SESSION_PROVIDER_RELOAD_ROLLBACK_PREFIX,
+    keys::SESSION_STARTUP_CLEANUP_PREFIX,
+];
+
+fn nonempty(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Null | serde_json::Value::Bool(false) => false,
+        serde_json::Value::Array(rows) => !rows.is_empty(),
+        serde_json::Value::Object(rows) => !rows.is_empty(),
+        _ => true,
+    }
+}
+
+fn add_setting_pins(hub: &Hub, pins: &mut HashSet<String>) {
+    for (key, value) in hub.settings_snapshot() {
+        if !nonempty(&value) {
+            continue;
+        }
+        if let Some(id) = RECOVERY_SETTING_PREFIXES
+            .iter()
+            .find_map(|prefix| key.strip_prefix(prefix))
+        {
+            pins.insert(id.to_owned());
+        }
+        // A bounded replay receipt is historical evidence, not active work.
+        if let Some(id) = key.strip_prefix(keys::SESSION_IN_FLIGHT_PROMPTS_PREFIX)
+            && !crate::store::in_flight_prompts::parse_persisted_in_flight_state(Some(&value))
+                .prompts
+                .is_empty()
+        {
+            pins.insert(id.to_owned());
+        }
+        if let Some(id) = key.strip_prefix(keys::SESSION_SOL_DELEGATION_DELIVERY_PREFIX)
+            && value.get("claimed").is_some_and(nonempty)
+        {
+            pins.insert(id.to_owned());
+        }
+        if let Some(id) = key.strip_prefix(keys::SESSION_CONTEXT_PREFIX)
+            && matches!(
+                value
+                    .pointer("/delivery/state")
+                    .and_then(serde_json::Value::as_str),
+                Some("preparing" | "unknown")
+            )
+        {
+            pins.insert(id.to_owned());
+            if let Some(target) = value
+                .pointer("/delivery/session_id")
+                .and_then(serde_json::Value::as_str)
+            {
+                pins.insert(target.to_owned());
+            }
+        }
+        if let Some(id) = key.strip_prefix(keys::SESSION_FORK_PREFIX)
+            && matches!(
+                value.get("state").and_then(serde_json::Value::as_str),
+                Some("pending" | "staging")
+            )
+        {
+            pins.insert(id.to_owned());
+            if let Some(source) = value
+                .get("source_session_id")
+                .and_then(serde_json::Value::as_str)
+            {
+                pins.insert(source.to_owned());
+            }
+        }
+    }
+}
+
+pub(super) async fn load_restored_sessions(
+    store: &Store,
+    hub: &Hub,
+) -> anyhow::Result<(Vec<RestoredSession>, HashMap<String, ColdRestoreProjection>)> {
+    let mut pins = store
+        .load_restore_recovery_pins()
+        .await
+        .context("loading durable session recovery pins")?;
+    add_setting_pins(hub, &mut pins);
+    let loaded = store
+        .load_startup_sessions(&pins)
+        .await
+        .context("loading persisted session index and live tails")?;
+    let mut cold = HashMap::new();
+    let restored = loaded
+        .into_iter()
+        .map(|row| {
+            let ls = row.index;
+            if row.tail.is_none() {
+                let checkpoint = hub
+                    .setting(&format!(
+                        "{}{}",
+                        keys::SESSION_STARTUP_HISTORY_PREFIX,
+                        ls.meta.id
+                    ))
+                    .and_then(|value| value.as_u64());
+                cold.insert(
+                    ls.meta.id.clone(),
+                    ColdRestoreProjection {
+                        context_has_user_message: ls.context_has_user_message(),
+                        startup_history_only: ls.startup_history_only(checkpoint),
+                        awaiting_provider_recovery: ls.awaiting_provider_recovery,
+                    },
+                );
+            }
+            let mut meta = ls.meta;
+            hub.hydrate_session_sidebar_meta(&mut meta);
+            let (log, reached_start) = match row.tail {
+                Some(tail) => (tail.events, tail.reached_start),
+                None => (Vec::new(), ls.event_count == 0),
+            };
+            RestoredSession {
+                meta,
+                log,
+                event_count: ls.event_count,
+                reached_start,
+                next_seq: ls.next_seq,
+                queue: ls.queue,
+                drafts: ls.drafts,
+                config_options: ls.config_options,
+                config_preferences: ls.config_preferences,
+                mobile_review_state: ls.mobile_review_state,
+                folder_id: ls.folder_id,
+                last_event_at_ms: ls.last_event_at_ms,
+            }
+        })
+        .collect();
+    Ok((restored, cold))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::{Envelope, Event, Status};
+
+    #[test]
+    fn settled_receipts_do_not_pin_historical_sessions() {
+        use serde_json::json;
+        let hub = Hub::new();
+        let entries = [
+            (
+                keys::SESSION_IN_FLIGHT_PROMPTS_PREFIX,
+                "historical",
+                json!({"prompts":[],"seen_receipts":["receipt"]}),
+            ),
+            (
+                keys::SESSION_IN_FLIGHT_PROMPTS_PREFIX,
+                "live",
+                json!({"prompts":[{"command_id":"c","prompt":{}}],"seen_receipts":[]}),
+            ),
+            (
+                keys::SESSION_IN_FLIGHT_PROMPTS_PREFIX,
+                "legacy-live",
+                json!([{"command_id":"c","prompt":{}}]),
+            ),
+            (
+                keys::SESSION_SOL_DELEGATION_DELIVERY_PREFIX,
+                "settled",
+                json!({"delivered":true,"epoch":1,"claimed":null}),
+            ),
+            (
+                keys::SESSION_SOL_DELEGATION_DELIVERY_PREFIX,
+                "in-flight",
+                json!({"delivered":false,"epoch":1,"claimed":{"cmid":"c","target":true,"text":"x"}}),
+            ),
+        ];
+        hub.load_settings(
+            entries
+                .into_iter()
+                .map(|(prefix, id, value)| (format!("{prefix}{id}"), value))
+                .collect(),
+        );
+        let mut pinned = HashSet::new();
+        add_setting_pins(&hub, &mut pinned);
+        assert_eq!(
+            pinned,
+            HashSet::from(["live", "legacy-live", "in-flight"].map(str::to_owned))
+        );
+    }
+
+    #[tokio::test]
+    async fn startup_cold_shell_hydrates_same_snapshot_as_eager_restore() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::connect("sqlite::memory:", dir.path().join("artifacts"))
+            .await
+            .unwrap();
+        store.migrate().await.unwrap();
+        let mut events = Vec::new();
+        let mut highwaters = std::collections::HashMap::new();
+        for (id, status) in [
+            ("cold", Status::Exited),
+            ("live", Status::Busy),
+            ("wake", Status::Exited),
+        ] {
+            let mut meta = crate::store::fixtures::session(id);
+            meta.status = status;
+            meta.agent_session_id = Some(format!("native-{id}"));
+            store.insert_session(&meta).await.unwrap();
+            store
+                .update_agent_session_id(id, meta.agent_session_id.as_deref())
+                .await
+                .unwrap();
+            events.push(Envelope {
+                session_id: id.to_owned(),
+                seq: 0,
+                cmid: None,
+                event: Event::Update {
+                    update: serde_json::json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":id}}),
+                }
+            });
+            highwaters.insert(id.to_owned(), 1);
+        }
+        store
+            .upsert_event_batch(&events, &highwaters)
+            .await
+            .unwrap();
+        store.upsert_wakeup("wake", i64::MAX, "wake").await.unwrap();
+        let hub = Hub::new();
+        super::super::restore_hub_from_store(&store, &hub)
+            .await
+            .unwrap();
+        assert_eq!(hub.session_list().len(), 3);
+        assert_eq!(hub.session_info("cold").unwrap().event_count, 1);
+        assert!(hub.snapshot("cold").is_none());
+        assert!(hub.snapshot("live").is_some());
+        assert!(hub.snapshot("wake").is_some());
+        assert!(hub.ensure_resident("cold").await.unwrap());
+        let (snapshot, reached_start) = hub.snapshot("cold").unwrap();
+        assert!(reached_start);
+        assert_eq!(
+            serde_json::to_value(snapshot).unwrap(),
+            serde_json::to_value(vec![events[0].clone()]).unwrap()
+        );
+    }
+}

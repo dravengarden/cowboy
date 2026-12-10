@@ -140,6 +140,10 @@ impl Session {
     /// Clear the canonical hot tail and its in-progress echo/replay together.
     /// No echo from the discarded context can match the next context.
     pub(super) fn clear_transcript_tail(&mut self) {
+        self.cold_tail = None;
+        if self.restored_context_has_user_message.is_some() {
+            self.restored_context_has_user_message = Some(false);
+        }
         self.log.clear();
         self.history_boundary = context_rollover::HistoryBoundary::Known(None);
         self.log_bytes = 0;
@@ -363,6 +367,10 @@ impl Hub {
         let (envelope, attention_changed, inputs_changed, native_wait_started, cleared_handoff) = {
             let mut sessions = self.inner.sessions.lock();
             let s = sessions.get_mut(session_id)?;
+            assert!(
+                s.cold_tail.is_none(),
+                "event ingress must hydrate the session first"
+            );
             if let Some(tid) = expected_turn_id
                 && s.active_turn_id
                     .as_deref()
@@ -375,6 +383,18 @@ impl Hub {
             // preamble and the next content block is not a new turn boundary.
             if repeated_live_lifecycle(&s.log, &event) {
                 return None;
+            }
+            if let Some(proven) = &mut s.restored_context_has_user_message
+                && let Event::Update { update } = &event
+            {
+                match update
+                    .get("sessionUpdate")
+                    .and_then(serde_json::Value::as_str)
+                {
+                    Some("user_message_chunk" | session_fork::FORK_ORIGIN_UPDATE) => *proven = true,
+                    Some("context_cleared" | crate::context_rollover::MARKER) => *proven = false,
+                    _ => {}
+                }
             }
             let seq = s.next_seq;
             let mut subagent_ending = None;

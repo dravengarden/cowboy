@@ -682,7 +682,8 @@ pub async fn prometheus_metrics(
     let body = body
         + &state.observability.health().prometheus()
         + &crate::transcript_anchors::METRICS.prometheus()
-        + &notifications::COUNTERS.prometheus();
+        + &notifications::COUNTERS.prometheus()
+        + &state.hub.residency_prometheus();
     (
         [(
             header::CONTENT_TYPE,

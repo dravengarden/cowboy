@@ -48,9 +48,7 @@ pub(in crate::server::agent_api) async fn apply(
         &input.input,
         delegation.is_some(),
     )?;
-    if input.name == "sessions.create" {
-        spawn::Spawn::check(&input.input)?;
-    }
+    ensure_target_tails(state, parent, &input.name, &input.input).await?;
     let store = state.store.as_ref().ok_or("unavailable")?.clone();
     let slot = Arc::clone(&EFFECTS)
         .try_acquire_owned()
@@ -222,6 +220,44 @@ async fn replay_default_delegation(
         Some(Admission::Conflict) => Err("operation_conflict".into()),
         _ => Ok(None),
     }
+}
+
+async fn ensure_target_tails(
+    state: &AppState,
+    parent: &SessionMeta,
+    name: &str,
+    input: &Value,
+) -> Result<(), ActionError> {
+    state
+        .hub
+        .ensure_resident(&parent.id)
+        .await
+        .map_err(|_| "unavailable")?;
+    for id in ["session_id", "to_session"]
+        .into_iter()
+        .filter_map(|key| input[key].as_str())
+    {
+        state
+            .hub
+            .ensure_resident(id)
+            .await
+            .map_err(|_| "unavailable")?;
+    }
+    if name == "sync.apply"
+        && let Some(id) = input["state"]
+            .as_str()
+            .and_then(web::session_id_from_sync_state)
+    {
+        state
+            .hub
+            .ensure_resident(id)
+            .await
+            .map_err(|_| "unavailable")?;
+    }
+    if name == "sessions.create" {
+        spawn::Spawn::check(input)?;
+    }
+    Ok(())
 }
 
 pub(super) fn operation_digest(mut args: Value) -> String {

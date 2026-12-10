@@ -342,6 +342,12 @@ fn targets(
             })
             .collect());
     }
+    if ctx
+        .continuation
+        .is_some_and(|(provider, _)| requested != "auto" && requested != provider)
+    {
+        return Err("conversation_unavailable");
+    }
     let requested = ctx.continuation.map_or(requested, |(provider, _)| provider);
     if agent_tools::context_only(requested) && ctx.policy.enabled {
         return Ok(vec![
@@ -441,7 +447,7 @@ fn candidates(
     } else {
         1
     };
-    if remaining.is_some_and(|r| r < f64::from(floor)) {
+    if ctx.continuation.is_none() && remaining.is_some_and(|r| r < f64::from(floor)) {
         return (vec![], None, false);
     }
     let pool = pool(intent, ctx, provider, traits);
@@ -535,6 +541,19 @@ fn effort_rank(effort: &str) -> u8 {
     }
 }
 
+fn escalation_rank(previous: &Value, candidate: &Value) -> Option<(bool, u8)> {
+    let family = |binding: &Value| binding["model"].as_str().and_then(routing::analysis_family);
+    let prior = effort_rank(previous["effort"].as_str().unwrap_or_default());
+    let next = effort_rank(candidate["effort"].as_str().unwrap_or_default());
+    if family(previous) != family(candidate) {
+        Some((true, 0))
+    } else if next > prior {
+        Some((false, next))
+    } else {
+        None
+    }
+}
+
 type Resolution = Value;
 
 /// The same pure function is used by previews and post-admission shadow receipts.
@@ -589,31 +608,12 @@ pub(in crate::server::managed_calls) fn resolve(intent: &Intent, ctx: &Context<'
     let mut seen = std::collections::HashSet::new();
     choices.retain(|(_, _, p, v)| seen.insert((p.id.clone(), v["id"].to_string())));
     if let Some(previous) = ctx.previous {
-        let prior_family = previous["model"]
-            .as_str()
-            .and_then(routing::analysis_family);
-        let prior_effort = previous["effort"].as_str().unwrap_or_default();
-        choices.retain(|(_, _, p, v)| {
-            let same = binding(p, v)["model"]
-                .as_str()
-                .and_then(routing::analysis_family)
-                == prior_family;
-            !same || effort_rank(routing::effort(v)) > effort_rank(prior_effort)
-        });
-        choices.sort_by_key(|(_, _, p, v)| {
-            let same = binding(p, v)["model"]
-                .as_str()
-                .and_then(routing::analysis_family)
-                == prior_family;
-            (
-                !same,
-                if same {
-                    effort_rank(routing::effort(v))
-                } else {
-                    0
-                },
-            )
-        });
+        choices.retain(|(_, _, p, v)| escalation_rank(previous, &binding(p, v)).is_some());
+        choices.sort_by_key(|(_, _, p, v)| escalation_rank(previous, &binding(p, v)));
+    } else if intent.escalated_from.is_some() {
+        result["refusal"] = json!({"step":"escalation","code":"route_receipt_unavailable"});
+        result["why"] = json!(trace);
+        return result;
     }
     trace.push(json!({"step":"provider_order","providers":choices.iter().map(|c| &c.2.id).collect::<Vec<_>>() }));
     result["why"] = json!(trace);
@@ -627,8 +627,14 @@ pub(in crate::server::managed_calls) fn resolve(intent: &Intent, ctx: &Context<'
             result["estimate"] = cost;
         }
         result["escalate_to"] = choices
-            .get(1)
-            .map_or(Value::Null, |(_, _, p, v)| binding(p, v));
+            .iter()
+            .skip(1)
+            .filter_map(|(_, _, p, v)| {
+                let candidate = binding(p, v);
+                escalation_rank(&result["binding"], &candidate).map(|rank| (rank, candidate))
+            })
+            .min_by_key(|(rank, _)| *rank)
+            .map_or(Value::Null, |(_, candidate)| candidate);
     } else {
         result["refusal"] = json!({"step":"class_candidates","code":if outside {"preset_outside_class"} else {"preset_unavailable"}});
     }
@@ -734,6 +740,12 @@ mod tests {
                 serde_json::from_value(call_intent(&call, "codex", None)).unwrap();
             assert_eq!(preview, resolve(&admitted_intent, &ctx));
             assert_eq!(preview["binding"]["preset"], "sol-xhigh");
+            let mut ctx = ctx;
+            ctx.continuation = Some(("codex", "sol-xhigh"));
+            i.child_session_id = Some("child-review".into());
+            assert_eq!(resolve(&i, &ctx)["binding"]["preset"], "sol-xhigh");
+            ctx.continuation = Some(("codex", "sol-max"));
+            assert_eq!(resolve(&i, &ctx)["refusal"]["code"], "preset_outside_class");
         });
     }
 

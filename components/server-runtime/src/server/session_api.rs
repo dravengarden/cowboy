@@ -492,6 +492,14 @@ pub async fn api_session_prompt(
     if let Some(rejection) = reject_prompt_target(&state, &session_id) {
         return rejection;
     }
+    if let Err(error) = state.hub.ensure_resident(&session_id).await {
+        tracing::warn!(%error, "prompt hydration failed");
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "session history temporarily unavailable",
+        )
+            .into_response();
+    }
     use crate::send_delivery::SendDelivery;
     let delivery = match SendDelivery::resolve(req.delivery, req.force, req.front) {
         Ok(delivery) => delivery,
@@ -506,32 +514,8 @@ pub async fn api_session_prompt(
     if delivery == SendDelivery::Interrupt && req.target.is_some() {
         return send_delivery::submit(state, session_id, caller, req).await;
     }
-    if let Some(done) = super::client_commands::check_durably_retired_submit(
-        &state,
-        &session_id,
-        req.operation.as_deref(),
-    )
-    .await
-    {
-        if !done {
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                "could not verify prompt delivery state; retry shortly",
-            )
-                .into_response();
-        }
-        if delivery == SendDelivery::WrapUp {
-            return (
-                StatusCode::ACCEPTED,
-                Json(serde_json::json!({
-                    "delivery": "wrap_up",
-                    "status": "duplicate",
-                    "hint_emitted": false,
-                })),
-            )
-                .into_response();
-        }
-        return (StatusCode::ACCEPTED, "already accepted").into_response();
+    if let Some(response) = retired_submit_response(&state, &session_id, &req, delivery).await {
+        return response;
     }
     // Keep the read guard through dispatch. Provider uninstall acquires the
     // write guard before it snapshots active turns, so a prompt can never slip
@@ -630,6 +614,47 @@ pub async fn api_session_prompt(
             .submit(&session_id, req.text, req.content, cmid, &caller);
     }
     (StatusCode::ACCEPTED, "queued").into_response()
+}
+
+async fn retired_submit_response(
+    state: &AppState,
+    session_id: &str,
+    req: &SessionPromptRequest,
+    delivery: crate::send_delivery::SendDelivery,
+) -> Option<Response> {
+    use crate::send_delivery::SendDelivery;
+    if let Some(done) = super::client_commands::check_durably_retired_submit(
+        state,
+        session_id,
+        req.operation.as_deref(),
+    )
+    .await
+    {
+        if !done {
+            return Some(
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "could not verify prompt delivery state; retry shortly",
+                )
+                    .into_response(),
+            );
+        }
+        if delivery == SendDelivery::WrapUp {
+            return Some(
+                (
+                    StatusCode::ACCEPTED,
+                    Json(serde_json::json!({
+                        "delivery": "wrap_up",
+                        "status": "duplicate",
+                        "hint_emitted": false,
+                    })),
+                )
+                    .into_response(),
+            );
+        }
+        return Some((StatusCode::ACCEPTED, "already accepted").into_response());
+    }
+    None
 }
 
 fn submit_wrap_up_prompt(
@@ -1367,40 +1392,8 @@ async fn create_local_session(
     }
 }
 
-/// Hydrate only the session the reader actually opened. The WebSocket connect
-/// path deliberately carries global metadata only; replaying every transcript,
-/// config option and queue state made mobile reconnects multi-megabyte
-/// affairs. Live events can overlap this response and are deduplicated by seq.
-pub async fn api_session_bootstrap(
-    State(state): State<Arc<AppState>>,
-    Extension(authenticated): Extension<AuthenticatedProductRequest>,
-    Path(session_id): Path<String>,
-    Query(query): Query<SessionBootstrapQuery>,
-) -> Response {
-    session_configuration::prepare_for_view(&state, &session_id);
-    let since_seq = query.since_seq;
-    let subagent_state =
-        background_tasks::subagent_state(&state.hub, state.store.as_ref(), &session_id, since_seq)
-            .await;
-    let Some(messages) = focused_session_bootstrap(&state.hub, &session_id) else {
-        return (StatusCode::NOT_FOUND, "unknown session").into_response();
-    };
-    let task_acknowledgements = notifications::acknowledgements(
-        state.store.as_ref(),
-        &authenticated.principal.user_id,
-        &session_id,
-    )
-    .await;
-    (
-        [(header::CACHE_CONTROL, "no-store")],
-        Json(SessionBootstrapResponse {
-            messages,
-            subagent_state,
-            task_acknowledgements,
-        }),
-    )
-        .into_response()
-}
+mod bootstrap;
+pub use bootstrap::api_session_bootstrap;
 
 pub async fn api_question_pages(
     State(state): State<Arc<AppState>>,

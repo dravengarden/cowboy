@@ -262,6 +262,17 @@ pub(super) async fn route_call(
     Ok(())
 }
 
+async fn continuation_record(
+    ledger: &Ledger,
+    child: &str,
+) -> Result<crate::managed_calls::lifecycle::Record, Value> {
+    match ledger.child(child).await {
+        Ok(Some(previous)) => Ok(previous),
+        Ok(None) => Err(error("conversation_unavailable", "not_submitted")),
+        Err(_) => Err(error("capacity", "not_submitted")),
+    }
+}
+
 #[allow(clippy::too_many_arguments)] // The admission inputs of one continued review.
 async fn route_review_continuation(
     state: &AppState,
@@ -277,11 +288,7 @@ async fn route_review_continuation(
     ctx: &CallAdmissionCtx<'_>,
     config: Option<&ReviewSkillConfig>,
 ) -> Result<(), Value> {
-    let previous = match ledger.child(child_session_id).await {
-        Ok(Some(previous)) => previous,
-        Ok(None) => return Err(error("conversation_unavailable", "not_submitted")),
-        Err(_) => return Err(error("capacity", "not_submitted")),
-    };
+    let previous = continuation_record(ledger, child_session_id).await?;
     let origin_task = match ledger.child_origin(child_session_id).await {
         Ok(origin) => origin.and_then(|first| {
             first
@@ -1062,13 +1069,13 @@ pub async fn resolve_models(
         return Err("invalid_argument".into());
     }
     let mut root = batch.root.or_else(|| batch.intents[0].root.clone());
-    let workspace = batch.intents[0].workspace.as_ref();
+    let workspace = batch.intents[0].workspace.as_deref();
     let base = batch.base.or_else(|| batch.intents[0].base.clone());
     for intent in &batch.intents {
         intent.validate()?;
         if intent
             .workspace
-            .as_ref()
+            .as_deref()
             .is_some_and(|w| Some(w) != workspace)
             || intent
                 .root
@@ -1084,7 +1091,7 @@ pub async fn resolve_models(
     }
     if root
         .as_deref()
-        .is_some_and(|r| !crate::managed_calls::absolute_root(r))
+        .is_some_and(|r| r == "/" || !crate::managed_calls::absolute_root(r))
         || base
             .as_deref()
             .is_some_and(|b| !crate::managed_calls::review::valid_base(b))
@@ -1092,26 +1099,7 @@ pub async fn resolve_models(
         return Err("invalid_argument".into());
     }
     let placement = ledger.placement();
-    if let Some(workspace) = workspace.filter(|w| *w != &placement.workspace_id) {
-        let store = state.store.as_ref().ok_or("unavailable")?;
-        let machine = store
-            .list_machines()
-            .await
-            .map_err(|_| "unavailable")?
-            .into_iter()
-            .find(|m| m.id == placement.machine_id && !m.revoked)
-            .ok_or("unknown_machine")?;
-        let workspaces: Vec<crate::machine_protocol::MachineWorkspace> =
-            serde_json::from_value(machine.inventory["workspaces"].clone())
-                .map_err(|_| "unknown_workspace")?;
-        let selected = workspaces
-            .into_iter()
-            .find(|w| &w.id == workspace)
-            .ok_or("unknown_workspace")?;
-        if root.is_none() {
-            root = Some(selected.canonical_path);
-        }
-    }
+    root = routing_root(state, placement, workspace, root).await?;
     let profile = super::risk_profile::inspect(&state.machine_control, placement, root, base).await;
     let policy = agent_tools::effective(state, meta).calls;
     let skills = super::super::super::cowboy_skills::read_session(state, meta).await?;
@@ -1160,10 +1148,14 @@ pub async fn resolve_models(
     let mut resolutions = Vec::new();
     for intent in &batch.intents {
         let previous = if let Some(child) = &intent.child_session_id {
-            ledger.child(child).await.ok().flatten()
+            continuation_record(ledger, child).await.ok()
         } else {
             None
         };
+        let locked_provider = previous.as_ref().and_then(|r| locked_provider(state, r));
+        let candidates = locked_provider
+            .as_ref()
+            .map_or(providers.as_slice(), std::slice::from_ref);
         let prior_route = match (state.store.as_ref(), intent.escalated_from.as_deref()) {
             (Some(store), Some(id)) => store.route_receipt(id, &meta.id).await.ok().flatten(),
             _ => None,
@@ -1174,10 +1166,12 @@ pub async fn resolve_models(
             caller_provider: &meta.provider,
             caller_configuration: caller_configuration.as_ref(),
             profile: &profile,
-            providers: &providers,
-            continuation: previous
-                .as_ref()
-                .and_then(|r| Some((r.provider.as_str(), r.preset.as_deref()?))),
+            providers: candidates,
+            continuation: previous.as_ref().and_then(|r| {
+                locked_provider
+                    .as_ref()
+                    .and_then(|_| Some((r.provider.as_str(), r.preset.as_deref()?)))
+            }),
             owner_astra: owner_astra
                 || (!intent.delegation()
                     && super::astra_gate::owner_preferences_astra_only(&policy.review)),
@@ -1191,6 +1185,56 @@ pub async fn resolve_models(
     }
     super::super::super::cowboy_skills::resolve_skills_owner(state, meta).await?;
     Ok(json!({"revision":resolve::revision(),"resolutions":resolutions}))
+}
+
+async fn routing_root(
+    state: &AppState,
+    placement: &crate::managed_calls::lifecycle::Placement,
+    workspace: Option<&str>,
+    mut root: Option<String>,
+) -> Result<Option<String>, String> {
+    if let Some(workspace) = workspace.filter(|w| *w != placement.workspace_id.as_str()) {
+        let store = state.store.as_ref().ok_or("unavailable")?;
+        let machine = store
+            .list_machines()
+            .await
+            .map_err(|_| "unavailable")?
+            .into_iter()
+            .find(|m| m.id == placement.machine_id && !m.revoked)
+            .ok_or("unknown_machine")?;
+        let workspaces: Vec<crate::machine_protocol::MachineWorkspace> =
+            serde_json::from_value(machine.inventory["workspaces"].clone())
+                .map_err(|_| "unknown_workspace")?;
+        let selected = workspaces
+            .into_iter()
+            .find(|w| w.id == workspace)
+            .ok_or("unknown_workspace")?;
+        if root.is_none() {
+            root = Some(selected.canonical_path);
+        }
+    }
+    Ok(root)
+}
+
+fn locked_provider(
+    state: &AppState,
+    record: &crate::managed_calls::lifecycle::Record,
+) -> Option<selection::resolve::Provider> {
+    let child = state.hub.session_info(&record.child_session_id)?.meta;
+    if child.closing || child.provider != record.provider {
+        return None;
+    }
+    let presets = agent_tools::presets_on(
+        state,
+        &child.provider,
+        Some((&child.provider_version, &child.provider_generation_digest)),
+    );
+    Some(selection::resolve::Provider {
+        id: child.provider,
+        presets,
+        quota: None,
+        generation: json!(child.provider_generation_digest),
+    })
 }
 
 /// Receipt failures must not affect the admitted call or delegated session.

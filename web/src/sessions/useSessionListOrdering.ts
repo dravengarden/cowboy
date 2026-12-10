@@ -16,7 +16,6 @@ import {
   type SessionDropProjection,
   type SessionTree,
   type SessionTreeRow,
-  sessionTreeRowKey,
   workspaceOrderKey,
 } from "../sessionTree";
 import {
@@ -26,10 +25,11 @@ import {
   reorderWorkspaceItems,
 } from "../store";
 import { type SortableDrag, useSortable } from "../useSortable";
+import { useDeferredSidebarOrder } from "./useDeferredSidebarOrder";
 
 export function useSessionListOrdering({
   tree,
-  rowKeys,
+  rowKeys: incomingRowKeys,
   rowByKey,
   sessionFolders,
   mobileDrawer,
@@ -44,6 +44,7 @@ export function useSessionListOrdering({
   listRef: React.RefObject<HTMLUListElement | null>;
   revealMovedRow: (key: string, folder: string | null) => void;
 }) {
+  const { order: rowKeys, allowExplicitOrder } = useDeferredSidebarOrder(incomingRowKeys, rowByKey, listRef);
   const applyRowOrder = (
     order: string[],
     movedKey: string | null,
@@ -52,6 +53,7 @@ export function useSessionListOrdering({
     const moved = movedKey ? rowByKey.get(movedKey) : undefined;
     if (!moved || moved.kind === "empty" || moved.kind === "session-child" ||
       moved.kind === "session-child-overflow") return;
+    allowExplicitOrder(order);
     if (moved.kind === "folder") {
       const siblings = order
         .map((key) => rowByKey.get(key))
@@ -119,7 +121,10 @@ export function useSessionListOrdering({
   const projectDrag = (drag: SortableDrag): SessionDropProjection | null => {
     const dragged = rowByKey.get(drag.id);
     if (dragged?.kind !== "session" && dragged?.kind !== "draft" && dragged?.kind !== "pinned_doc") return null;
-    const others = tree.rows.filter((row) => sessionTreeRowKey(row) !== drag.id);
+    const others = rowKeys.flatMap((key) => {
+      const row = rowByKey.get(key);
+      return row && key !== drag.id ? [row] : [];
+    });
     return projectSessionDrop(others, drag.targetIndex, dragged.depth, drag.depthSteps);
   };
 
