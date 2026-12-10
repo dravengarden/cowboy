@@ -635,6 +635,26 @@ Run both backends, including failure of a mixed batch, lost ack,
 lineage freeze, shutdown/reboot and scoped versus global barriers.
 Mandatory durable admission cannot be enabled before this gate passes.
 
+Phase-2a implementation scope: the legacy StoreWrite formats remain
+unchanged. A dependency classifier in `src/core/persistence_queue.rs`
+identifies proven Session-local intents; relationship settings,
+ancestor-dependent creation, deletion and topology/service-wide writes
+remain conservative global fences until explicit topology reservations
+are available. The actual queue drains independent ready units, splits
+failed mixed event/metadata batches into Session slices, and maintains
+per-scope retry state. Scoped Clear/freeze/pending ACKs check only their
+dependencies; explicit all-writes barriers still force the prior global
+prefix and fail if any dependency is unresolved. The sender retains
+accepted intents for capped failed lanes and preserves capacity for other
+lanes without overtaking a global fence. New sink refusals retain the
+existing explicit persistence-health signal; this step does not claim
+legacy fire-and-forget commands already have the new durable admission
+contract. Mandatory command receipts and reservation-based backpressure
+are enabled only by the later authority phases. The static inventory
+update is confined to the dependency scheduler, moved StoreWrite
+classification, and associated persistence-queue/metrics edges.
+
+
 The Index serves existence, ownership, list/metrics/MCP metadata and
 eligibility without loading an actor. Subscribe before capturing ordered
 snapshot watermark; replay strictly newer events, deduplicate at overlap.
