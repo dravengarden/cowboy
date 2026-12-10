@@ -40,9 +40,13 @@ impl ExitProof {
 }
 
 macro_rules! journal {
-    ($plan:ident, $phase:ident, $commit:ident, $db:ty, $event_stamp:literal, $event_time:literal) => {
+    ($plan:ident, $phase:ident, $commit:ident, $db:ty, $event_stamp:literal, $event_time:literal, $capture:path) => {
         async fn $plan(tx: &mut sqlx::Transaction<'_, $db>, key: &SessionAgentKey, op: &str, from: &AgentRef, to: &AgentRef, target: Option<&Target>) -> Result<()> {
             ensure!(key.agent_no()==from.agent_no && from.agent_no!=to.agent_no && to.agent_no>0, "advance identity mismatch");
+            let active_uninstalls = sql::query_scalar::<_, String>("SELECT p.plugin_id FROM plugin_uninstall_operations p JOIN sessions s ON s.machine_id=p.machine_id WHERE s.id=$1 AND p.phase NOT IN ('completed','compensated','aborted')").bind(key.session_id()).fetch_all(&mut **tx).await?;
+            ensure!(!active_uninstalls.iter().any(|p| p==&from.provider || p==&to.provider), "Plugin uninstall pending");
+            let pending: i64 = sql::query_scalar("SELECT COUNT(*) FROM session_agent_advances WHERE session_id=$1 AND operation_id<>$2 AND phase NOT IN ('committed','aborted')").bind(key.session_id()).bind(op).fetch_one(&mut **tx).await?;
+            ensure!(pending==0,"another advance pending");
             let current: (i32,String,String) = sql::query_as("SELECT agent_no,provider,provider_account_id FROM session_agents WHERE session_id=$1 AND state='active'").bind(key.session_id()).fetch_one(&mut **tx).await?;
             ensure!(current==(i32::try_from(from.agent_no)?,from.provider.clone(),from.provider_account_id.clone()), "advance source changed");
             let mut to_json = serde_json::to_value(to)?;
@@ -117,6 +121,17 @@ macro_rules! journal {
             let retired=sql::query("UPDATE session_agents SET state='retired',retired_at_ms=$3,exit_evidence=$4 WHERE session_id=$1 AND agent_no=$2 AND state='active' AND provider=$5 AND provider_account_id=$6")
                 .bind(key.session_id()).bind(i32::try_from(key.agent_no())?).bind(stamp).bind(&receipt).bind(&from.provider).bind(&from.provider_account_id).execute(&mut **tx).await?;
             ensure!(retired.rows_affected()==1, "advance source changed");
+            let owner: Option<String> = sql::query_scalar("SELECT owner_user_id FROM sessions WHERE id=$1").bind(key.session_id()).fetch_one(&mut **tx).await?;
+            if let Some(owner)=owner {
+                let operations: Vec<(String,String)>=sql::query_as("SELECT operation_id,result FROM provider_account_operations WHERE owner_user_id=$1").bind(&owner).fetch_all(&mut **tx).await?;
+                for (operation,receipt) in operations {
+                    let receipt: crate::store::provider_accounts::Receipt=serde_json::from_str(&receipt)?;
+                    if !receipt.revocation_completed && receipt.account_id.as_str()==from.provider_account_id && receipt.revocation.as_ref().is_some_and(|plan| plan.sessions.iter().any(|target| target.session_id==key.session_id() && target.agent_nos.contains(&from.agent_no))) {
+                        ($capture)(tx,&owner,&operation,&receipt).await?;
+                    }
+                }
+            }
+
             let inserted=sql::query("INSERT INTO session_agents(session_id,agent_no,state,provider,provider_account_id,provider_version,provider_generation_digest,provider_auth_generation,provider_behavior,config_preferences,execution_binding,agent_session_id,created_at_ms) VALUES ($1,$2,'active',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT(session_id,agent_no) DO UPDATE SET state='active',retired_at_ms=NULL,exit_evidence=NULL,provider_version=excluded.provider_version,provider_generation_digest=excluded.provider_generation_digest,provider_auth_generation=excluded.provider_auth_generation,provider_behavior=excluded.provider_behavior,config_preferences=excluded.config_preferences,execution_binding=excluded.execution_binding,agent_session_id=excluded.agent_session_id WHERE session_agents.state='retired' AND session_agents.uninstalled_at_ms IS NULL AND session_agents.provider=excluded.provider AND session_agents.provider_account_id=excluded.provider_account_id")
                 .bind(key.session_id()).bind(i32::try_from(to.agent_no)?).bind(&to.provider).bind(&to.provider_account_id).bind(&target.version).bind(&target.digest).bind(target.auth_generation).bind(&target.behavior).bind(&target.preferences).bind(&target.binding).bind(&native).bind(stamp).execute(&mut **tx).await?;
             ensure!(inserted.rows_affected()==1,"advance target changed");
@@ -136,7 +151,8 @@ journal!(
     commit_pg,
     sqlx::Postgres,
     "ts",
-    "to_timestamp($3::double precision/1000)"
+    "to_timestamp($3::double precision/1000)",
+    crate::store::provider_accounts::revocation::agent_stops::capture_retired_pg
 );
 journal!(
     plan_sqlite,
@@ -144,7 +160,8 @@ journal!(
     commit_sqlite,
     sqlx::Sqlite,
     "ts_ms",
-    "$3"
+    "$3",
+    crate::store::provider_accounts::revocation::agent_stops::capture_retired_sqlite
 );
 
 macro_rules! write {
@@ -154,6 +171,8 @@ macro_rules! write {
                 match &self.backend {
                     StorageBackend::Postgres(db) => {
                         let mut tx=sql::begin(&db.pool).await?;
+                        sql::query("LOCK TABLE plugin_uninstall_operations, plugin_install_operations, plugin_install_staging_resolutions IN SHARE ROW EXCLUSIVE MODE").execute(&mut *tx).await?;
+                        sql::query("LOCK TABLE provider_account_registries IN SHARE ROW EXCLUSIVE MODE").execute(&mut *tx).await?;
                         $pg(&mut tx,$($arg),*).await?;
                         sql::commit(tx).await?;
                     }
@@ -251,6 +270,37 @@ impl Store {
             Some(&serde_json::to_value(receipt)?),
         )
         .await
+    }
+
+    pub async fn retained_agent_binding(&self, key: &SessionAgentKey) -> Result<Option<Value>> {
+        let query = "SELECT execution_binding FROM session_agents WHERE session_id=$1 AND agent_no=$2 AND state='retired' AND uninstalled_at_ms IS NULL";
+        let number = i32::try_from(key.agent_no())?;
+        let row: Option<Option<Value>> = match &self.backend {
+            StorageBackend::Postgres(db) => {
+                sql::query_scalar(query)
+                    .bind(key.session_id())
+                    .bind(number)
+                    .fetch_optional(&db.pool)
+                    .await?
+            }
+            StorageBackend::Sqlite(db) => {
+                sql::query_scalar(query)
+                    .bind(key.session_id())
+                    .bind(number)
+                    .fetch_optional(&db.pool)
+                    .await?
+            }
+        };
+        Ok(row.flatten())
+    }
+
+    /// Restore the durable reservation before any runtime or session mutation ingress.
+    pub async fn pending_agent_advances(&self) -> Result<Vec<(String, String)>> {
+        let query = "SELECT session_id,operation_id FROM session_agent_advances WHERE phase NOT IN ('committed','aborted')";
+        Ok(match &self.backend {
+            StorageBackend::Postgres(db) => sql::query_as(query).fetch_all(&db.pool).await?,
+            StorageBackend::Sqlite(db) => sql::query_as(query).fetch_all(&db.pool).await?,
+        })
     }
 
     pub async fn load_agent_advance(

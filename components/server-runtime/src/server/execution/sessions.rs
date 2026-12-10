@@ -1034,11 +1034,13 @@ pub fn delete(state: &AppState, session_id: &str) -> Result<(), String> {
             },
         )
     };
-    {
+    let lifecycle = {
         let mut maintenance = state.execution_closures.lock();
         match maintenance.entry(session_id.to_owned()) {
             std::collections::hash_map::Entry::Vacant(entry) => {
+                let lifecycle = state.hub.reserve_execution_maintenance(session_id)?;
                 entry.insert(super::Maintenance::Close);
+                lifecycle
             }
             std::collections::hash_map::Entry::Occupied(entry)
                 if *entry.get() == super::Maintenance::Close =>
@@ -1052,7 +1054,7 @@ pub fn delete(state: &AppState, session_id: &str) -> Result<(), String> {
                 );
             }
         }
-    }
+    };
     state.supervisor.delete_session(session_id);
     // The Machine stop can outlive any client acknowledgement deadline, for
     // example while its broker connection is reconnecting.
@@ -1071,6 +1073,7 @@ pub fn delete(state: &AppState, session_id: &str) -> Result<(), String> {
     let wf_service_id = state.service_id.clone();
     let session_id = session_id.to_owned();
     tokio::spawn(async move {
+        let _lifecycle = lifecycle;
         // Stop and confirm active Target workflows and workflow child agents
         // BEFORE closing the parent's execution environment so live workflow
         // and `inherit` child worktree access is fenced first.
@@ -1130,9 +1133,9 @@ pub fn delete(state: &AppState, session_id: &str) -> Result<(), String> {
 /// proven absence of any remote preparation/binding) AND durable `deleted_at`
 /// commit have succeeded.
 pub(crate) async fn close_and_delete_confirmed(state: &Arc<AppState>, session_id: &str) -> bool {
-    if state.hub.agent_advance_reserved(session_id) {
+    let Ok(_lifecycle) = state.hub.reserve_execution_maintenance(session_id) else {
         return false;
-    }
+    };
     let maybe_info = state.hub.session_info(session_id);
     if let Some(info) = maybe_info {
         let maybe_action = match info.meta.execution_binding.as_ref() {

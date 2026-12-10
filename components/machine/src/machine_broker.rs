@@ -1304,6 +1304,9 @@ impl Broker {
         reports_worker_pins: bool,
     ) -> Result<()> {
         self.check_deletion_journal()?;
+        let current_number = self
+            .registration_agent_key(&registration.session_id, &registration.epoch)?
+            .agent_no();
         self.admit_worker_registration(&registration.session_id)?;
         let mut named_account = None;
         if let Some(exit) = self
@@ -1377,11 +1380,6 @@ impl Broker {
                 commands.insert(generation.clone(), PathBuf::from(executable));
             }
         }
-        let current_number = self
-            .args
-            .provider_store
-            .current_agent_key(&session_id)?
-            .agent_no();
         let agent_no = (current_number != 1).then_some(current_number);
         let mut workers = self.workers.lock();
         if let Some(account) = &named_account {
@@ -3885,7 +3883,9 @@ async fn handle_peer(broker: Arc<Broker>, stream: UnixStream) -> Result<()> {
             } else {
                 None
             };
-            if let Err(error) = broker.register_worker_inner(
+            let lifecycle = broker.session_lifecycle_gate(&session_id);
+            let lifecycle_guard = lifecycle.lock().await;
+            let registered = broker.register_worker_inner(
                 WorkerRegistration {
                     session_id: session_id.clone(),
                     epoch: epoch.clone(),
@@ -3898,7 +3898,9 @@ async fn handle_peer(broker: Arc<Broker>, stream: UnixStream) -> Result<()> {
                 false,
                 resumed_drain,
                 hello.reports_worker_pins,
-            ) {
+            );
+            drop(lifecycle_guard);
+            if let Err(error) = registered {
                 let _ = tx.send(Frame::Reject {
                     reason: error.to_string(),
                 });
@@ -4081,10 +4083,16 @@ async fn handle_core_command(broker: &Arc<Broker>, command: CoreCommand) {
     }
     match command {
         CoreCommand::RecoverExecutionSession {
-            session,
+            mut session,
             intent,
             command_id,
         } => {
+            let gate = broker.session_lifecycle_gate(&session.session_id);
+            let guard = gate.lock().await;
+            if let Err(error) = broker.verify_agent_declaration(&mut session) {
+                broker.command_rejected(&session.session_id, command_id, error.to_string());
+                return;
+            }
             let valid = session
                 .execution_binding
                 .as_ref()
@@ -4175,6 +4183,7 @@ async fn handle_core_command(broker: &Arc<Broker>, command: CoreCommand) {
                     });
                 }
             } else {
+                drop(guard);
                 broker.reset_session(*session, command_id).await;
             }
         }

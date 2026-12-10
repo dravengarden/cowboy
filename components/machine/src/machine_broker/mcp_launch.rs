@@ -533,7 +533,7 @@ impl Broker {
                     .filter(|_| !session.system)
                     .map(|relay| {
                         relay.register_session_mcp_path(&session.session_id, bound_mcp_path);
-                        relay.session_access(&session.session_id)
+                        relay.agent_access(&session.agent_key())
                     });
                 let mcp_plan = session.mcp_plan.clone();
                 tokio::task::spawn_blocking(move || {

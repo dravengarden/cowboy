@@ -1043,6 +1043,12 @@ impl Broker {
     ) {
         let session_id = session.session_id.clone();
         session.adopt_only = false;
+        if !self
+            .verify_reset_agent_preflight(&mut session, &command_id)
+            .await
+        {
+            return;
+        }
         let Some(admission) = self
             .claim_reset_admission(&session, peeked_staged_seq, &command_id, use_staged)
             .await
@@ -1079,7 +1085,7 @@ impl Broker {
                 return;
             }
         };
-        if !lease_active(self) {
+        if !lease_active(self) || !self.verify_reset_agent(&mut session, &command_id) {
             return;
         }
         if let Some(lease) = &admission
@@ -1092,7 +1098,7 @@ impl Broker {
             self.reject_admission_command(&session_id, command_id, &error);
             return;
         }
-        let Some((resolved, incumbent_epoch)) = self.resolve_reset_target_locked(
+        let Some((mut resolved, incumbent_epoch)) = self.resolve_reset_target_locked(
             &session_id,
             &command_id,
             peeked_staged_seq,
@@ -1101,6 +1107,9 @@ impl Broker {
         ) else {
             return;
         };
+        if !self.verify_reset_agent(&mut resolved, &command_id) {
+            return;
+        }
         if admission_scope
             != (
                 resolved.provider.clone(),

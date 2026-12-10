@@ -930,6 +930,11 @@ pub enum MachineEvent {
     MemoryRelayRequest {
         request_id: String,
         session_id: String,
+        #[serde(
+            default,
+            skip_serializing_if = "crate::session_agent_key::is_legacy_agent"
+        )]
+        agent_no: Option<u32>,
         request: memory_relay::Request,
     },
     /// A home Machine's answer to one `MachineCommand::MemoryRelay`.

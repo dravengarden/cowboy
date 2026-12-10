@@ -58,10 +58,12 @@ impl Broker {
         } else {
             None
         };
+        let mut launch_owner = None;
         // Every named launch invalidates earlier proof, including switching
         // from Direct to systemd. A failed spawn leaves no process to reap.
         let mut spawn = || {
-            account_worker::spawn_bound(
+            let owner = self.begin_agent_launch_owner(session, &mut command)?;
+            let result = account_worker::spawn_bound(
                 &mut command,
                 &self.args.provider_store,
                 session,
@@ -79,7 +81,9 @@ impl Broker {
             .context(match self.args.spawn_mode {
                 SpawnMode::Direct => "spawning worker process",
                 SpawnMode::SystemdUser => "starting transient worker unit",
-            })
+            });
+            launch_owner = Some(self.settle_nonstart_agent_launch(owner, result.is_err())?);
+            result
         };
         let (child, contained_launch) = if let Some(lease) = &lease {
             let identity = containment
@@ -104,19 +108,10 @@ impl Broker {
             // the reaper on an uncertain secondary journal update.
             tracing::warn!(%error, "serialized worker launch id update unconfirmed");
         }
+        let mut launch_owner = launch_owner.context("missing durable launch intent")?;
         let session_id = session.session_id.clone();
-        let direct_pid = if self.args.spawn_mode == SpawnMode::Direct {
-            let pid = child
-                .id()
-                .context("direct worker did not expose its process id")?;
-            direct_workers
-                .as_mut()
-                .expect("direct worker registry lock")
-                .insert(session_id.clone(), pid);
-            Some(pid)
-        } else {
-            None
-        };
+        let direct_pid = register_direct_pid(&mut direct_workers, &child, &session_id)?;
+        self.note_agent_launch_pid(&mut launch_owner, direct_pid);
         drop(direct_workers);
         let direct_worker_pids = Arc::clone(&self.direct_worker_pids);
         let direct_worker_trees = Arc::clone(&self.direct_worker_trees);
@@ -137,6 +132,7 @@ impl Broker {
         tokio::spawn(reap_admitted_worker(WorkerReaper {
             child,
             provider_store,
+            launch_owner,
             session_id,
             systemd_unit,
             contained_launch,
@@ -553,9 +549,25 @@ impl Broker {
     }
 }
 
+fn register_direct_pid(
+    direct_workers: &mut Option<parking_lot::MutexGuard<'_, HashMap<String, u32>>>,
+    child: &tokio::process::Child,
+    session: &str,
+) -> Result<Option<u32>> {
+    let Some(workers) = direct_workers.as_mut() else {
+        return Ok(None);
+    };
+    let pid = child
+        .id()
+        .context("direct worker did not expose its process id")?;
+    workers.insert(session.to_owned(), pid);
+    Ok(Some(pid))
+}
+
 struct WorkerReaper {
     child: tokio::process::Child,
     provider_store: Arc<crate::machine_plugins::MachinePluginStore>,
+    launch_owner: crate::machine_plugins::session_agents::LaunchOwner,
     session_id: String,
     systemd_unit: Option<String>,
     contained_launch: Option<uuid::Uuid>,
@@ -572,6 +584,7 @@ async fn reap_admitted_worker(reaper: WorkerReaper) {
     let WorkerReaper {
         mut child,
         provider_store,
+        mut launch_owner,
         session_id,
         systemd_unit,
         contained_launch,
@@ -621,6 +634,12 @@ async fn reap_admitted_worker(reaper: WorkerReaper) {
         if reap_direct_worker_group(&direct_worker_pids, &session_id, pid).await {
             let mut workers = direct_worker_pids.lock();
             if workers.get(&session_id).copied() == Some(pid) {
+                if !direct_worker_trees.lock().contains(&session_id) {
+                    launch_owner.exited = true;
+                    if let Err(error) = provider_store.persist_agent_launch_owner(&launch_owner) {
+                        tracing::error!(%error, "Direct worker exit receipt unconfirmed");
+                    }
+                }
                 workers.remove(&session_id);
             }
         } else {

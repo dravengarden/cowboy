@@ -45,6 +45,7 @@ pub(super) fn defer_or_skip_snapshot(
     protocol: u16,
     welcome: bool,
 ) -> bool {
+    let _projection = shared.hub.runtime_projection_guard();
     if !shared
         .hub
         .matches_runtime_agent(&worker.session_id, worker.agent_no)
@@ -220,6 +221,11 @@ pub(super) async fn merge_worker_snapshots_with_protocol(
 }
 
 async fn project_welcome_snapshot(shared: &Arc<Shared>, worker: &WorkerSnapshot, protocol: u16) {
+    if shared.hub.agent_advance_reserved(&worker.session_id) {
+        return;
+    }
+    let gate = shared.hub.agent_advance_gate(&worker.session_id);
+    let _agent = gate.lock().await;
     if !shared
         .hub
         .matches_runtime_agent(&worker.session_id, worker.agent_no)
@@ -249,6 +255,11 @@ pub(super) async fn project_standalone_snapshot(
     shared: &Arc<Shared>,
     worker: &WorkerSnapshot,
 ) -> anyhow::Result<()> {
+    if shared.hub.agent_advance_reserved(&worker.session_id) {
+        return Ok(());
+    }
+    let gate = shared.hub.agent_advance_gate(&worker.session_id);
+    let _agent = gate.lock().await;
     if !shared
         .hub
         .matches_runtime_agent(&worker.session_id, worker.agent_no)

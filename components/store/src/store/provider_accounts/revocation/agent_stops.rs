@@ -37,15 +37,16 @@ pub fn current_evidence<'a>(current: &'a Evidence, legacy: Option<&'a Evidence>)
 
 macro_rules! capture {
     ($name:ident, $db:ty) => {
-        pub(in crate::store::provider_accounts) async fn $name(tx:&mut sqlx::Transaction<'_, $db>, owner:&str, operation:&str, receipt:&Receipt) -> Result<()> {
+        pub(in crate::store) async fn $name(tx:&mut sqlx::Transaction<'_, $db>, owner:&str, operation:&str, receipt:&Receipt) -> Result<()> {
             let Some(plan)=&receipt.revocation else {return Ok(())};
             let rows: Vec<(String,i32,Option<serde_json::Value>)>=sql::query_as("SELECT a.session_id,a.agent_no,a.exit_evidence FROM session_agents a JOIN sessions s ON s.id=a.session_id WHERE s.owner_user_id=$1 AND a.provider_account_id=$2 AND a.state='retired'")
                 .bind(owner).bind(receipt.account_id.as_str()).fetch_all(&mut **tx).await?;
             for (session,number,exit) in rows {
+                if !plan.sessions.iter().any(|target| target.session_id==session && u32::try_from(number).is_ok_and(|n| target.agent_nos.contains(&n))) { continue; }
                 if let Some(exit)=exit {
                     let value=AgentStop::Retired {exit};
                     if value.retired() {
-                        sql::query("INSERT INTO provider_account_agent_stops(owner_user_id,operation_id,session_id,agent_no,value) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING")
+                        sql::query("INSERT INTO provider_account_agent_stops(owner_user_id,operation_id,session_id,agent_no,value) VALUES ($1,$2,$3,$4,$5) ON CONFLICT(owner_user_id,operation_id,session_id,agent_no) DO UPDATE SET value=excluded.value")
                             .bind(owner).bind(operation).bind(session).bind(number).bind(serde_json::to_string(&value)?).execute(&mut **tx).await?;
                     }
                 }

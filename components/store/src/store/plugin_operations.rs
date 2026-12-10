@@ -379,6 +379,9 @@ macro_rules! implement_journal {
                 let mut tx = sql::begin(&self.pool).await?;
                 sql::query($durability).execute(&mut *tx).await?;
                 sql::query($lock).execute(&mut *tx).await?;
+                let advances: Vec<(serde_json::Value,serde_json::Value)> = sql::query_as("SELECT a.from_agent,a.to_agent FROM session_agent_advances a JOIN sessions s ON s.id=a.session_id WHERE s.machine_id=$1 AND a.phase NOT IN ('committed','aborted')").bind(&intent.machine_id).fetch_all(&mut *tx).await?;
+                ensure!(!advances.iter().any(|(from,to)| from["provider"]==intent.plugin_id || to["provider"]==intent.plugin_id), "Session agent advance pending");
+
                 let now = chrono::Utc::now().timestamp_millis();
                 let inserted = sql::query(
                     "INSERT INTO plugin_uninstall_operations \

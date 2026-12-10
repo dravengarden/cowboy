@@ -1421,7 +1421,7 @@ async fn controller_connection(config: &ControllerConfig, retry: &mut Backoff) -
     let _memory_uplink = (protocol >= crate::machine_protocol::MEMORY_RELAY_PROTOCOL_VERSION)
         .then_some(config.memory_relay.as_ref())
         .flatten()
-        .map(|relay| relay.attach(event_tx.clone()));
+        .map(|relay| relay.attach_with_protocol(event_tx.clone(), protocol));
     let _provider_auth_watcher = if protocol >= 6 {
         Some(auth_watch::start(Arc::clone(&config.providers), event_tx.clone(), protocol).await?)
     } else {

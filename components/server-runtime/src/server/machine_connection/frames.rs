@@ -230,10 +230,11 @@ impl MachineLink<'_> {
                     MachineEvent::MemoryRelayRequest {
                         request_id,
                         session_id,
+                        agent_no,
                         request,
                     },
             } => {
-                self.spawn_memory_relay(request_id, session_id, request);
+                self.spawn_memory_relay(request_id, session_id, agent_no, request);
                 return ControlFlow::Continue(());
             }
             MachineFrame::Event {
@@ -582,6 +583,7 @@ impl MachineLink<'_> {
         &self,
         request_id: String,
         session_id: String,
+        agent_no: Option<u32>,
         request: crate::machine_protocol::memory_relay::Request,
     ) {
         let relay_state = Arc::clone(self.state);
@@ -591,7 +593,8 @@ impl MachineLink<'_> {
         let permit = self.state.extensions.memory.try_admit();
         tokio::spawn(async move {
             let response = if let Some(_permit) = permit {
-                memory_relay::handle(&relay_state, &relay_machine, &session_id, request).await
+                memory_relay::handle(&relay_state, &relay_machine, &session_id, agent_no, request)
+                    .await
             } else {
                 crate::machine_protocol::memory_relay::Response::unavailable()
             };

@@ -2,7 +2,44 @@
 //! committed marker. No user entry point initiates this reservation in S1.
 use super::*;
 
+#[derive(Default)]
+pub(super) struct LifecycleReservations {
+    advances: HashMap<String, String>,
+    maintenance: std::collections::HashSet<String>,
+}
+
+pub struct ExecutionMaintenanceGuard {
+    hub: Hub,
+    session: String,
+}
+
+impl Drop for ExecutionMaintenanceGuard {
+    fn drop(&mut self) {
+        self.hub
+            .inner
+            .agent_advance_reservations
+            .lock()
+            .maintenance
+            .remove(&self.session);
+    }
+}
+
 impl Hub {
+    /// A deletion or recovery owns the same reservation boundary as advance.
+    pub fn reserve_execution_maintenance(
+        &self,
+        session: &str,
+    ) -> Result<ExecutionMaintenanceGuard, String> {
+        let mut state = self.inner.agent_advance_reservations.lock();
+        if state.advances.contains_key(session) || !state.maintenance.insert(session.into()) {
+            return Err("session lifecycle maintenance is in progress".into());
+        }
+        Ok(ExecutionMaintenanceGuard {
+            hub: self.clone(),
+            session: session.into(),
+        })
+    }
+
     pub fn agent_advance_gate(&self, session: &str) -> Arc<tokio::sync::Mutex<()>> {
         self.inner
             .agent_advance_gates
@@ -16,12 +53,14 @@ impl Hub {
         self.inner
             .agent_advance_reservations
             .lock()
+            .advances
             .contains_key(session)
     }
 
     /// Called under Supervisor's synchronous lifecycle lock; the reservation,
     /// not that lock, survives the subsequent store and Machine awaits.
     pub fn reserve_agent_advance(&self, session: &str, op: &str) -> Result<(), String> {
+        let _projection = self.runtime_projection_exclusive();
         let sessions = self.inner.sessions.lock();
         let state = sessions.get(session).ok_or("session unavailable")?;
         if state.meta.status != Status::Exited
@@ -30,6 +69,7 @@ impl Hub {
             || state.dispatch_pending.is_some()
             || state.delivery_hold.is_some()
             || state.active_turn_id.is_some()
+            || state.meta.closing
             || state.clear_pending
             || state.trash_pending
             || state.meta.trashed_at_ms.is_some()
@@ -39,17 +79,59 @@ impl Hub {
             return Err("session is not dormant for agent advance".into());
         }
         let mut reservations = self.inner.agent_advance_reservations.lock();
-        if reservations.get(session).is_some_and(|old| old != op) {
+        if reservations.maintenance.contains(session)
+            || reservations
+                .advances
+                .get(session)
+                .is_some_and(|old| old != op)
+        {
             return Err("another session agent advance is pending".into());
         }
-        reservations.insert(session.into(), op.into());
+        reservations.advances.insert(session.into(), op.into());
         Ok(())
+    }
+
+    /// Startup loads the complete nonterminal set before admitting ingress.
+    /// Recovery must retain this fence even if the old runtime looks active.
+    pub fn restore_agent_advance_reservations(
+        &self,
+        pending: Vec<(String, String)>,
+    ) -> anyhow::Result<()> {
+        let mut reservations = self.inner.agent_advance_reservations.lock();
+        for (session, operation) in pending {
+            anyhow::ensure!(
+                !reservations.maintenance.contains(&session)
+                    && reservations
+                        .advances
+                        .get(&session)
+                        .is_none_or(|old| old == &operation),
+                "multiple nonterminal advances"
+            );
+            reservations.advances.insert(session, operation);
+        }
+        Ok(())
+    }
+
+    /// The installed startup fence also retains locally committed but not yet
+    /// projected operations, so a failed projection read is retried.
+    pub fn reserved_agent_advances(&self) -> Vec<(String, String)> {
+        self.inner
+            .agent_advance_reservations
+            .lock()
+            .advances
+            .iter()
+            .map(|(session, operation)| (session.clone(), operation.clone()))
+            .collect()
     }
 
     pub fn release_agent_advance(&self, session: &str, op: &str) {
         let mut reservations = self.inner.agent_advance_reservations.lock();
-        if reservations.get(session).is_some_and(|old| old == op) {
-            reservations.remove(session);
+        if reservations
+            .advances
+            .get(session)
+            .is_some_and(|old| old == op)
+        {
+            reservations.advances.remove(session);
         }
     }
 

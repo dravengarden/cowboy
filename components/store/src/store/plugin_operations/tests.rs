@@ -413,3 +413,56 @@ async fn concurrent_slot_claims_accept_one_intent() {
         1
     );
 }
+
+#[tokio::test]
+async fn nonterminal_agent_advance_and_plugin_uninstall_exclude_each_other() {
+    use crate::session_agent_key::SessionAgentKey;
+    use crate::store::session_agents::advance::AgentRef;
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::connect("sqlite::memory:", root.path().join("artifacts"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    let meta = crate::store::fixtures::session("sess-advance-uninstall");
+    store.insert_session(&meta).await.unwrap();
+    let key = SessionAgentKey::new(&meta.id, 1);
+    let from = AgentRef {
+        agent_no: 1,
+        provider: meta.provider.clone(),
+        provider_account_id: meta.provider_account_id.as_str().into(),
+    };
+    let to = AgentRef {
+        agent_no: 2,
+        provider: "claude-code".into(),
+        provider_account_id: "default".into(),
+    };
+    let mut intent = fixture("during-advance");
+    intent.machine_id = meta.machine_id.clone();
+    intent.plugin_id = to.provider.clone();
+    intent.session_ids.clear();
+    store
+        .plan_agent_advance(&key, "op", &from, &to)
+        .await
+        .unwrap();
+    assert!(
+        store
+            .begin_plugin_uninstall(&intent)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("advance pending")
+    );
+    store
+        .phase_agent_advance(&key, "op", "planned", "aborted", None)
+        .await
+        .unwrap();
+    store.begin_plugin_uninstall(&intent).await.unwrap();
+    assert!(
+        store
+            .plan_agent_advance(&key, "op2", &from, &to)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("uninstall pending")
+    );
+}

@@ -253,6 +253,20 @@ them; they do not confer serving write authority.
 | `src/remote_runtime/session_agent_advance.rs` | `call:release_agent_advance` (0 → 3) | L | F11: release reservation on no-plan, failed pre-effect plan or terminal phase | advance reservation settlement |
 | `src/supervisor/session_agent_advance.rs` | `call:reserve_agent_advance` (0 → 1) | L | F11: reserve while Supervisor lifecycle lock establishes dormancy | advance reservation |
 
+#### R2 review corrections
+
+The following six additional edges retain the same owning table row and
+phase-2 retirement rule; no existing edge is reduced or reclassified.
+
+| Source | Counted edge | Scope | S1 requirement | Retirement at shared executor |
+| --- | --- | --- | --- | --- |
+| `components/server-runtime/src/server/execution/recovery.rs` | `call:reserve_execution_maintenance` (0 → 2) | L | F11/F13, R2 review 2: manual and automatic split recovery reserve the lifecycle before target effects | typed recovery reservation |
+| `components/server-runtime/src/server/execution/sessions.rs` | `call:reserve_execution_maintenance` (0 → 2) | L | F11/F13, R2 review 2: both split Close and confirmed child deletion exclude agent advance | typed deletion reservation |
+| `components/server-runtime/src/server/startup_restore.rs` | `call:restore_agent_advance_reservations` (0 → 1) | L | F11, R2 review 1: restore persisted nonterminal lifecycle fences before ingress | startup reservation restoration |
+| `src/remote_runtime.rs` | `ordering:runtime_projection_guard` (0 → 1) | L | F2/F11, R2 review 3: crashed-drain frame admission and projection share the advance exclusion | typed agent-scoped observation |
+| `src/remote_runtime/inventory.rs` | `ordering:runtime_projection_guard` (0 → 1) | L | F2/F11, R2 review 3: cold terminal snapshot admission and synchronous observation share the advance exclusion | typed agent-scoped observation |
+| `src/remote_runtime/session_agent_advance.rs` | `call:restore_agent_advance_reservations` (0 → 1) | L | F11, R2 review 1: resume the persisted operation without rechecking fresh dormancy | typed advance recovery |
+
 ## Ordering and admission
 
 Each logical Session has an ordered command position for diagnostics,

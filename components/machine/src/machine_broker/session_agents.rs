@@ -65,7 +65,7 @@ impl Broker {
         );
         if let Some(recorded) = journal.current {
             ensure!(
-                session.agent_no.is_none_or(|number| number == current)
+                session.agent_no.unwrap_or(1) == current
                     && session.provider == recorded.provider
                     && session.provider_account_id == recorded.provider_account_id,
                 "agent_identity_changed"
@@ -89,6 +89,126 @@ impl Broker {
         Ok(journal.current.is_none_or(|agent| {
             agent.provider == provider && &agent.provider_account_id == account
         }))
+    }
+
+    pub(super) fn begin_agent_launch_owner(
+        &self,
+        session: &StartSession,
+        command: &mut tokio::process::Command,
+    ) -> Result<crate::machine_plugins::session_agents::LaunchOwner> {
+        self.confirm_direct_launch_absence(&session.session_id)?;
+        let owner = crate::machine_plugins::session_agents::LaunchOwner {
+            session_id: session.session_id.clone(),
+            agent_no: session.agent_key().agent_no(),
+            epoch: uuid::Uuid::new_v4().to_string(),
+            direct: self.args.spawn_mode == SpawnMode::Direct,
+            boot: crate::boot_identity::current()?,
+            pid: None,
+            exited: false,
+        };
+        command.arg("--worker-epoch").arg(&owner.epoch);
+        self.args
+            .provider_store
+            .persist_agent_launch_owner(&owner)?;
+        Ok(owner)
+    }
+
+    pub(super) fn settle_nonstart_agent_launch(
+        &self,
+        mut owner: crate::machine_plugins::session_agents::LaunchOwner,
+        failed: bool,
+    ) -> Result<crate::machine_plugins::session_agents::LaunchOwner> {
+        if failed {
+            // spawn_bound returns Err only before spawning or when spawn itself
+            // fails. Preserve unresolved proof if this write cannot persist.
+            owner.exited = true;
+            self.args
+                .provider_store
+                .persist_agent_launch_owner(&owner)?;
+        }
+        Ok(owner)
+    }
+
+    pub(super) fn note_agent_launch_pid(
+        &self,
+        owner: &mut crate::machine_plugins::session_agents::LaunchOwner,
+        pid: Option<u32>,
+    ) {
+        if let Some(pid) = pid {
+            owner.pid = Some(pid);
+            if let Err(error) = self.args.provider_store.persist_agent_launch_owner(owner) {
+                tracing::error!(%error, "Direct launch PID receipt unconfirmed");
+            }
+        }
+    }
+
+    pub(super) fn verify_reset_agent(&self, session: &mut StartSession, command_id: &str) -> bool {
+        match self.verify_agent_declaration(session) {
+            Ok(()) => true,
+            Err(error) => {
+                self.command_rejected(
+                    &session.session_id,
+                    command_id.to_owned(),
+                    error.to_string(),
+                );
+                false
+            }
+        }
+    }
+
+    pub(super) async fn verify_reset_agent_preflight(
+        &self,
+        session: &mut StartSession,
+        command_id: &str,
+    ) -> bool {
+        let gate = self.session_lifecycle_gate(&session.session_id);
+        let _guard = gate.lock().await;
+        self.verify_reset_agent(session, command_id)
+    }
+
+    pub(super) fn registration_agent_key(
+        &self,
+        session: &str,
+        epoch: &str,
+    ) -> Result<SessionAgentKey> {
+        let store = &self.args.provider_store;
+        let key = store.current_agent_key(session)?;
+        if let Some(owner) = store.agent_launch_owner(session)? {
+            ensure!(
+                !owner.exited && owner.agent_no == key.agent_no() && owner.epoch == epoch,
+                "worker registration does not match durable launch"
+            );
+        } else {
+            // Only a never-advanced predecessor may adopt pre-protocol-73 workers.
+            ensure!(
+                store.session_agent_journal(&key)?.current.is_none(),
+                "worker has no verified agent launch"
+            );
+        }
+        Ok(key)
+    }
+
+    pub(super) fn confirm_direct_launch_absence(&self, session: &str) -> Result<()> {
+        let store = &self.args.provider_store;
+        if let Some(mut owner) = store.agent_launch_owner(session)?
+            && owner.direct
+            && !owner.exited
+        {
+            let rebooted = owner
+                .boot
+                .zip(crate::boot_identity::current()?)
+                .is_some_and(|(old, now)| old != now);
+            let group_absent = owner
+                .pid
+                .is_some_and(|pid| !super::direct_worker_group_exists(pid));
+            ensure!(
+                rebooted || group_absent,
+                "durable Direct worker exit unconfirmed"
+            );
+            owner.exited = true;
+            store.persist_agent_launch_owner(&owner)?;
+        }
+        Ok(())
     }
 
     async fn verify_advance_exit(
@@ -116,6 +236,7 @@ impl Broker {
         // Accounted workers must have their durable exact launch exit; a
         // never-launched/default-account session instead has no live owner.
         let store = &self.args.provider_store;
+        self.confirm_direct_launch_absence(session)?;
         if let Some(exit) = store.account_worker_exit(key)? {
             ensure!(
                 exit.account == from.provider_account_id && exit.tree_exited,
@@ -205,6 +326,9 @@ impl Broker {
         if journal.superseded.contains(&operation) || !journal.matches_source(&from) {
             return Ok(conflict(journal));
         }
+        if crate::machine_plugins::session_agents::agent_journal_exhausted(&journal) {
+            return Ok(refused("session agent journal exhausted"));
+        }
         let proof = match self.verify_advance_exit(&from, &key).await {
             Ok(proof) => proof,
             Err(error) => return Ok(refused(error.to_string())),
@@ -277,6 +401,9 @@ impl Broker {
         }
         if journal.superseded.contains(&operation) {
             return Ok(conflict(journal));
+        }
+        if crate::machine_plugins::session_agents::agent_journal_exhausted(&journal) {
+            return Ok(Outcome::Aborted);
         }
         if !journal.aborted.contains(&operation) {
             journal.aborted.push(operation);
@@ -385,6 +512,130 @@ mod tests {
 
     fn named() -> ProviderAccountId {
         uuid::Uuid::new_v4().to_string().try_into().unwrap()
+    }
+
+    #[tokio::test]
+    async fn durable_direct_launch_blocks_advance_and_stale_registration_after_restart() {
+        let root = tempfile::tempdir().unwrap();
+        let first = broker(root.path());
+        let mut owner = crate::machine_plugins::session_agents::LaunchOwner {
+            session_id: "fixture".into(),
+            agent_no: 1,
+            epoch: "old-worker".into(),
+            direct: true,
+            boot: crate::boot_identity::current().unwrap(),
+            pid: None,
+            exited: false,
+        };
+        first
+            .args
+            .provider_store
+            .persist_agent_launch_owner(&owner)
+            .unwrap();
+        drop(first);
+        let next = broker(root.path());
+        let from = agent(1, Default::default());
+        let to = agent(2, Default::default());
+        assert!(matches!(
+            advance(&next, "op", from.clone(), to.clone()).await,
+            Outcome::Refused { .. }
+        ));
+        owner.exited = true;
+        next.args
+            .provider_store
+            .persist_agent_launch_owner(&owner)
+            .unwrap();
+        assert!(matches!(
+            advance(&next, "op", from, to).await,
+            Outcome::Advanced { .. }
+        ));
+        assert!(
+            next.registration_agent_key("fixture", "old-worker")
+                .is_err()
+        );
+        owner.agent_no = 2;
+        owner.epoch = "new-worker".into();
+        owner.exited = false;
+        next.args
+            .provider_store
+            .persist_agent_launch_owner(&owner)
+            .unwrap();
+        assert!(
+            next.registration_agent_key("fixture", "old-worker")
+                .is_err()
+        );
+        assert_eq!(
+            next.registration_agent_key("fixture", "new-worker")
+                .unwrap()
+                .agent_no(),
+            2
+        );
+    }
+
+    #[tokio::test]
+    async fn exhausted_agent_journal_is_a_durable_terminal_refusal_fence() {
+        let root = tempfile::tempdir().unwrap();
+        let first = broker(root.path());
+        let key = SessionAgentKey::new("fixture", 1);
+        let mut journal = Journal::empty("fixture".into());
+        journal.aborted = (0..4096).map(|i| format!("op-{i}")).collect();
+        first
+            .args
+            .provider_store
+            .persist_session_agent_journal(&key, &journal)
+            .unwrap();
+        let from = agent(1, Default::default());
+        let to = agent(2, Default::default());
+        assert!(matches!(
+            advance(&first, "late", from.clone(), to.clone()).await,
+            Outcome::Refused {
+                pre_effect: true,
+                ..
+            }
+        ));
+        assert_eq!(
+            first
+                .abort_session_agent_advance("fixture".into(), "late".into())
+                .await
+                .unwrap(),
+            Outcome::Aborted
+        );
+        drop(first);
+        let next = broker(root.path());
+        assert!(matches!(
+            advance(&next, "late", from, to).await,
+            Outcome::Refused {
+                pre_effect: true,
+                ..
+            }
+        ));
+        assert_eq!(
+            next.args
+                .provider_store
+                .session_agent_journal(&key)
+                .unwrap(),
+            journal
+        );
+    }
+
+    #[tokio::test]
+    async fn recovery_rejects_retired_declaration_before_reset_or_ack() {
+        let root = tempfile::tempdir().unwrap();
+        let broker = broker(root.path());
+        let first = agent(1, Default::default());
+        let second = agent(2, Default::default());
+        assert!(matches!(
+            advance(&broker, "op", first.clone(), second).await,
+            Outcome::Advanced { .. }
+        ));
+        // Exercise the reset entry point used by recovery, before it can claim
+        // any admission, rotate incarnation or cancel the successor.
+        broker
+            .reset_session_inner(declaration(&first), None, "late-reset".into(), false)
+            .await;
+        assert!(!broker.cancelled_sessions.lock().contains("fixture"));
+        assert!(!broker.resetting_sessions.lock().contains_key("fixture"));
+        assert!(!broker.launching.lock().contains("fixture"));
     }
 
     #[tokio::test]
@@ -633,8 +884,7 @@ mod tests {
         );
         let mut legacy = declaration(&second);
         legacy.agent_no = None;
-        broker.verify_agent_declaration(&mut legacy).unwrap();
-        assert_eq!(legacy.agent_no, Some(2));
+        assert!(broker.verify_agent_declaration(&mut legacy).is_err());
     }
 
     #[tokio::test]

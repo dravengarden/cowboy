@@ -227,6 +227,7 @@ mod tests {
 #[cfg(test)]
 async fn retired_revocation_fixture(
     url: &str,
+    retire_first: bool,
 ) -> (tempfile::TempDir, crate::store::Store, ProviderAccountId) {
     use super::{Change, Mutation, MutationResult};
     let dir = tempfile::tempdir().unwrap();
@@ -270,7 +271,9 @@ async fn retired_revocation_fixture(
         .await
         .unwrap();
     store.insert_session(&meta).await.unwrap();
-    crate::store::fixtures::advance_agent(&store, "retired", 2, "codex", "default", None).await;
+    if retire_first {
+        crate::store::fixtures::advance_agent(&store, "retired", 2, "codex", "default", None).await;
+    }
     let MutationResult::Applied(_) = store
         .mutate_provider_accounts(
             "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -290,8 +293,31 @@ async fn retired_revocation_fixture(
     (dir, store, account)
 }
 #[cfg(test)]
+#[tokio::test]
+async fn advance_settles_revocation_that_captured_the_active_agent() {
+    let (_dir, store, _account) = retired_revocation_fixture("sqlite::memory:", false).await;
+    let key = crate::session_agent_key::SessionAgentKey::new("retired", 1);
+    assert!(
+        store
+            .provider_account_agent_stop("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "revoke", &key)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    crate::store::fixtures::advance_agent(&store, "retired", 2, "codex", "default", None).await;
+    assert!(
+        store
+            .provider_account_agent_stop("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "revoke", &key)
+            .await
+            .unwrap()
+            .unwrap()
+            .retired()
+    );
+}
+
+#[cfg(test)]
 async fn begin_revocation_captures_retired_agents_on_the_account_contract(url: &str) {
-    let (_dir, store, _account) = retired_revocation_fixture(url).await;
+    let (_dir, store, _account) = retired_revocation_fixture(url, true).await;
     let plan = store
         .provider_account_receipt("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "revoke")
         .await
@@ -311,7 +337,7 @@ async fn begin_revocation_captures_retired_agents_on_the_account_contract(url: &
 }
 #[cfg(test)]
 async fn retired_agent_target_is_stopped_from_exit_evidence_contract(url: &str) {
-    let (_dir, store, _account) = retired_revocation_fixture(url).await;
+    let (_dir, store, _account) = retired_revocation_fixture(url, true).await;
     let proof = store
         .provider_account_agent_stop(
             "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",

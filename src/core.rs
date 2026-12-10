@@ -1655,7 +1655,7 @@ struct HubInner {
     residency_metrics: session_residency::Metrics,
     reserved_session_ids: Mutex<HashSet<String>>,
     context_edits: Mutex<HashSet<String>>,
-    agent_advance_reservations: Mutex<HashMap<String, String>>,
+    agent_advance_reservations: Mutex<session_agent_advance::LifecycleReservations>,
     agent_advance_gates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// User Clears begun per session ([`Hub::clear_epoch`]).
     clear_epochs: Mutex<HashMap<String, u64>>,
@@ -1852,7 +1852,7 @@ impl Hub {
                 settings: Mutex::new(HashMap::new()),
                 rollover_policy_epoch: std::sync::atomic::AtomicU64::new(0),
                 context_edits: Mutex::new(HashSet::new()),
-                agent_advance_reservations: Mutex::new(HashMap::new()),
+                agent_advance_reservations: Mutex::new(Default::default()),
                 agent_advance_gates: Mutex::new(HashMap::new()),
                 clear_epochs: Mutex::new(HashMap::new()),
                 auth_parents: Mutex::new(HashMap::new()),

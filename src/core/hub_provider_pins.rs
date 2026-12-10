@@ -686,7 +686,7 @@ impl Hub {
         let active = sessions
             .get(session_id)
             .map_or(1, |session| session.meta.active_agent_no);
-        agent_no.unwrap_or(1) == active
+        agent_no.unwrap_or(1) == active && !self.agent_advance_reserved(session_id)
     }
 
     /// True when `worker` is a broker-only placeholder for a session still

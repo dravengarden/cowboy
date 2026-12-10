@@ -9,6 +9,12 @@ use sha2::{Digest as _, Sha256};
 use std::{collections::HashSet, fs, path::PathBuf};
 
 const MAX_OPERATIONS: usize = 4096;
+
+/// A persisted full journal is an irreversible refusal fence for every new
+/// operation. An abort at this boundary needs no additional tombstone.
+pub(crate) fn agent_journal_exhausted(journal: &Journal) -> bool {
+    journal.aborted.len() + journal.superseded.len() >= MAX_OPERATIONS
+}
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 
 fn valid_identity(agent: &AgentRef) -> bool {
@@ -243,6 +249,56 @@ impl MachinePluginStore {
             )?
             .sync_all()?;
         }
+        Ok(())
+    }
+}
+
+/// A broker-issued worker epoch is the durable link between registration and
+/// the exact agent declaration. A Direct launch intent precedes process spawn.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LaunchOwner {
+    pub session_id: String,
+    pub agent_no: u32,
+    pub epoch: String,
+    pub direct: bool,
+    pub boot: Option<uuid::Uuid>,
+    pub pid: Option<u32>,
+    pub exited: bool,
+}
+
+impl MachinePluginStore {
+    pub(crate) fn agent_launch_owner(&self, session: &str) -> Result<Option<LaunchOwner>> {
+        let root = self.session_agents_root().join("launches");
+        let filename = name(session);
+        match fs::symlink_metadata(root.join(&filename)) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            result => ensure!(result?.is_file(), "invalid agent launch owner"),
+        }
+        let owner: LaunchOwner =
+            serde_json::from_slice(&native_identity::read_login_file(&root, &filename, 8192)?)?;
+        ensure!(
+            owner.session_id == session
+                && owner.agent_no > 0
+                && crate::managed_calls::valid_id(&owner.epoch),
+            "invalid agent launch scope"
+        );
+        Ok(Some(owner))
+    }
+
+    pub(crate) fn persist_agent_launch_owner(&self, owner: &LaunchOwner) -> Result<()> {
+        let namespace = self.session_agents_root();
+        let root = namespace.join("launches");
+        prepare_private_directory(&namespace)?;
+        prepare_private_directory(&root)?;
+        atomic_write(
+            &root.join(name(&owner.session_id)),
+            &serde_json::to_vec(owner)?,
+            0o600,
+        )?;
+        fs::File::open(&root)?.sync_all()?;
+        fs::File::open(&namespace)?.sync_all()?;
+        fs::File::open(namespace.parent().context("missing Machine root")?)?.sync_all()?;
         Ok(())
     }
 }

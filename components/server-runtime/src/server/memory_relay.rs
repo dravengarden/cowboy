@@ -125,8 +125,17 @@ pub async fn handle(
     state: &Arc<AppState>,
     machine_id: &str,
     session_id: &str,
+    agent_no: Option<u32>,
     request: Request,
 ) -> Response {
+    let gate = state.hub.agent_advance_gate(session_id);
+    let _agent = gate.lock().await;
+    if !state.hub.matches_runtime_agent(session_id, agent_no) {
+        return Response {
+            status: 403,
+            body: "session agent changed".into(),
+        };
+    }
     let started = std::time::Instant::now();
     let req_is_mcp = request.is_mcp_path();
     let req_body = request.body.clone();

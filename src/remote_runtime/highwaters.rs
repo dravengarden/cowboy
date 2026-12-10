@@ -238,8 +238,13 @@ fn project_admitted_worker_event(
     runtime_seq: u64,
     event: &RuntimeEvent,
     diagnostics: &[SpanRecord],
+    agent_no: Option<u32>,
 ) -> Option<notice_recovery::PendingUndelivered> {
     let (session_id, worker_epoch) = (&key.0, &key.1);
+    let _projection = shared.hub.runtime_projection_guard();
+    if !shared.hub.matches_runtime_agent(session_id, agent_no) {
+        return None;
+    }
     let mut undelivered_ack =
         notice_recovery::suppressed_undelivered(key, runtime_seq, event, true)
             .map(notice_recovery::PendingUndelivered::Notice);
@@ -250,7 +255,6 @@ fn project_admitted_worker_event(
     turn_end::signal(shared, session_id, event);
     turn_end::ended(shared, session_id, event);
     snapshot::record_uncertain_effect(shared, session_id, worker_epoch, event);
-    let _projection = shared.hub.runtime_projection_guard();
     let resetting = shared.resetting.lock().contains(session_id);
     let stale_idle = matches!(
         event,
@@ -408,6 +412,7 @@ async fn try_handle_new_worker_event(
     runtime_seq: u64,
     event: &RuntimeEvent,
     diagnostics: &[SpanRecord],
+    agent_no: Option<u32>,
 ) -> Result<EventAttempt> {
     let observes_task = super::worker_tasks::records_observation(event);
     let records_delivery = super::subagent_delivery::records_delivery(shared, &key.0, event);
@@ -436,7 +441,7 @@ async fn try_handle_new_worker_event(
             return;
         }
         undelivered_ack =
-            project_admitted_worker_event(shared, key, runtime_seq, event, diagnostics);
+            project_admitted_worker_event(shared, key, runtime_seq, event, diagnostics, agent_no);
         if undelivered_ack.is_none() {
             // Record atomically while still holding `projection_fence` so
             // `disconnect()` cannot unblock a replacement runtime before the
@@ -499,6 +504,35 @@ pub(super) async fn handle_worker_event<W: AsyncWrite + Unpin + Send>(
     if !admits_worker_agent(shared, &session_id, agent_no) {
         return Ok(());
     }
+    let gate = shared.hub.agent_advance_gate(&session_id);
+    let _agent = gate.lock().await;
+    if !admits_worker_agent(shared, &session_id, agent_no) {
+        return Ok(());
+    }
+    handle_worker_event_in_gate(
+        shared,
+        session_id,
+        agent_no,
+        worker_epoch,
+        runtime_seq,
+        event,
+        diagnostics,
+        writer,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn handle_worker_event_in_gate<W: AsyncWrite + Unpin + Send>(
+    shared: &Shared,
+    session_id: String,
+    agent_no: Option<u32>,
+    worker_epoch: String,
+    runtime_seq: u64,
+    event: RuntimeEvent,
+    diagnostics: Vec<SpanRecord>,
+    writer: &mut W,
+) -> Result<()> {
     let highwaters = std::sync::Arc::clone(&shared.highwaters.lock());
     let key = (session_id.clone(), worker_epoch.clone());
     // Never project out of order or emit a cumulative ACK past an earlier
@@ -536,6 +570,7 @@ pub(super) async fn handle_worker_event<W: AsyncWrite + Unpin + Send>(
                 runtime_seq,
                 &event,
                 &diagnostics,
+                agent_no,
             )
             .await?
             {
@@ -601,8 +636,7 @@ pub(super) async fn handle_worker_event<W: AsyncWrite + Unpin + Send>(
             runtime_seq,
         },
     )
-    .await?;
-    Ok(())
+    .await
 }
 
 #[cfg(test)]

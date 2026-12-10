@@ -107,6 +107,22 @@ pub fn retain_split_binding(
     Ok(true)
 }
 
+fn validate_colocated_scope(
+    meta: &SessionMeta,
+    account: &crate::provider_account::ProviderAccountId,
+    pending: &crate::execution_environment::ColocatedPendingV1,
+) -> Result<()> {
+    ensure!(
+        pending.session_id == meta.id
+            && pending.machine_id == meta.machine_id
+            && meta.workspace_id.as_deref() == Some(&pending.workspace_id)
+            && meta.workspace_source_path.as_deref() == Some(&pending.source_path)
+            && &pending.account_id == account,
+        "colocated advance intent scope mismatch"
+    );
+    Ok(())
+}
+
 impl AgentAdvanceDriver<'_> {
     async fn prepare_target(
         &self,
@@ -122,63 +138,77 @@ impl AgentAdvanceDriver<'_> {
         if retain_split_binding(meta, target, execution_jsonrpc)? {
             return Ok(());
         }
+        if target.identity.provider != "antigravity" {
+            target.binding = None;
+            return Ok(());
+        }
         if let Some(record) = &meta.execution_binding {
             let binding = record
                 .colocated()
                 .context("unrecognized advance placement")?;
-            target.binding = if target.identity.provider == "antigravity" {
-                Some(serde_json::to_value(
-                    binding
-                        .rebind_account(&target_account)
-                        .map_err(anyhow::Error::msg)?,
-                )?)
-            } else {
-                None
-            };
+            let rebound = binding
+                .rebind_account(&target_account)
+                .map_err(anyhow::Error::msg)?;
+            validate_colocated_scope(meta, &target_account, &rebound.pending)?;
+            ensure!(
+                rebound.accepts_launch(
+                    &target.identity.provider,
+                    &meta.id,
+                    &target_account,
+                    &meta.cwd
+                ),
+                "colocated rebind mismatch"
+            );
+            target.binding = Some(serde_json::to_value(rebound)?);
             return Ok(());
         }
-        if let Some(value) = target.binding.clone() {
-            let record = crate::execution_environment::ExecutionBinding::from_record(value);
-            if let Some(pending) = record.colocated_pending() {
-                ensure!(
-                    target.identity.provider == "antigravity"
-                        && pending.session_id == meta.id
-                        && pending.machine_id == meta.machine_id
-                        && meta.workspace_id.as_deref() == Some(&pending.workspace_id)
-                        && meta.workspace_source_path.as_deref() == Some(&pending.source_path)
-                        && pending.account_id == target_account,
-                    "colocated advance intent scope mismatch"
-                );
-                let binding = self
-                    .machine
-                    .attest_existing_colocated(&meta.machine_id, pending, meta.cwd.clone(), true)
-                    .await
-                    .map_err(anyhow::Error::msg)?;
-                ensure!(
-                    binding.accepts_launch(
-                        &target.identity.provider,
-                        &meta.id,
-                        &target_account,
-                        &meta.cwd
-                    ),
-                    "colocated advance receipt mismatch"
-                );
-                target.binding = Some(serde_json::to_value(binding)?);
-            } else {
-                let binding = record
-                    .colocated()
-                    .context("unrecognized advance target placement")?;
-                ensure!(
-                    binding.accepts_launch(
-                        &target.identity.provider,
-                        &meta.id,
-                        &target_account,
-                        &meta.cwd
-                    ),
-                    "retained colocated binding mismatch"
-                );
-            }
+        let key = SessionAgentKey::new(&meta.id, target.identity.agent_no);
+        if let Some(value) = self.store.retained_agent_binding(&key).await? {
+            let record = crate::execution_environment::ExecutionBinding::from_record(value.clone());
+            let binding = record
+                .colocated()
+                .context("retained target lacks colocated placement")?;
+            validate_colocated_scope(meta, &target_account, &binding.pending)?;
+            ensure!(
+                binding.accepts_launch(
+                    &target.identity.provider,
+                    &meta.id,
+                    &target_account,
+                    &meta.cwd
+                ),
+                "retained colocated binding mismatch"
+            );
+            target.binding = Some(value);
+            return Ok(());
         }
+        // A caller's finalized record is not proof of Machine attestation.
+        let record = crate::execution_environment::ExecutionBinding::from_record(
+            target
+                .binding
+                .clone()
+                .context("direct-native advance requires workspace intent")?,
+        );
+        let pending = record
+            .colocated_pending()
+            .or_else(|| record.colocated().map(|binding| binding.pending))
+            .context("invalid direct-native workspace intent")?;
+        validate_colocated_scope(meta, &target_account, &pending)?;
+        let binding = self
+            .machine
+            .attest_existing_colocated(&meta.machine_id, pending, meta.cwd.clone(), true)
+            .await
+            .map_err(anyhow::Error::msg)?;
+        validate_colocated_scope(meta, &target_account, &binding.pending)?;
+        ensure!(
+            binding.accepts_launch(
+                &target.identity.provider,
+                &meta.id,
+                &target_account,
+                &meta.cwd
+            ),
+            "colocated advance receipt mismatch"
+        );
+        target.binding = Some(serde_json::to_value(binding)?);
         Ok(())
     }
 
@@ -196,11 +226,21 @@ impl AgentAdvanceDriver<'_> {
         self.hub
             .ensure_resident(session, "session_agent_advance")
             .await?;
-        let meta = self
-            .supervisor
-            .reserve_session_agent_advance(session, operation)
-            .map_err(anyhow::Error::msg)?;
         let mut record = self.store.load_agent_advance(session, operation).await?;
+        let meta = if let Some(record) = &record {
+            if !matches!(record.phase.as_str(), "committed" | "aborted") {
+                self.hub
+                    .restore_agent_advance_reservations(vec![(session.into(), operation.into())])?;
+            }
+            self.hub
+                .session_info(session)
+                .context("session unavailable")?
+                .meta
+        } else {
+            self.supervisor
+                .reserve_session_agent_advance(session, operation)
+                .map_err(anyhow::Error::msg)?
+        };
         if let (Some(record), AgentAdvanceAction::Begin { target, .. }) = (&record, &action) {
             ensure!(
                 record.target.identity == target.identity,
@@ -429,6 +469,8 @@ mod tests {
             .await
             .unwrap();
         let hub = Hub::new();
+        hub.restore_agent_advance_reservations(store.pending_agent_advances().await.unwrap())
+            .unwrap();
         hub.restore_reconciling_runtime(vec![RestoredSession {
             meta: row.meta,
             log: tail.events,
@@ -587,6 +629,136 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn advance_and_execution_maintenance_reservations_exclude_each_other() {
+        let root = tempfile::tempdir().unwrap();
+        let store = store_at(root.path()).await;
+        seed(&store).await;
+        let (hub, supervisor) = restored(&store, root.path()).await;
+        let maintenance = hub.reserve_execution_maintenance("fixture").unwrap();
+        assert!(
+            supervisor
+                .reserve_session_agent_advance("fixture", "op")
+                .is_err()
+        );
+        drop(maintenance);
+        supervisor
+            .reserve_session_agent_advance("fixture", "op")
+            .unwrap();
+        assert!(hub.reserve_execution_maintenance("fixture").is_err());
+        hub.release_agent_advance("fixture", "op");
+        assert!(hub.reserve_execution_maintenance("fixture").is_ok());
+    }
+
+    #[tokio::test]
+    async fn reserved_retiring_agent_cannot_project_even_before_commit() {
+        let root = tempfile::tempdir().unwrap();
+        let store = store_at(root.path()).await;
+        seed(&store).await;
+        let (hub, supervisor) = restored(&store, root.path()).await;
+        assert!(hub.matches_runtime_agent("fixture", None));
+        supervisor
+            .reserve_session_agent_advance("fixture", "op")
+            .unwrap();
+        assert!(!hub.matches_runtime_agent("fixture", None));
+        assert!(!hub.matches_runtime_agent("fixture", Some(2)));
+        hub.release_agent_advance("fixture", "op");
+        assert!(hub.matches_runtime_agent("fixture", None));
+    }
+
+    #[tokio::test]
+    async fn first_direct_native_target_requires_machine_attestation() {
+        let root = tempfile::tempdir().unwrap();
+        let store = store_at(root.path()).await;
+        seed(&store).await;
+        let (hub, supervisor) = restored(&store, root.path()).await;
+        let machine = MachineControl::default();
+        let driver = AgentAdvanceDriver {
+            hub: &hub,
+            supervisor: &supervisor,
+            store: &store,
+            machine: &machine,
+        };
+        let mut target = target();
+        target.identity.provider = "antigravity".into();
+        target.identity.provider_account_id = uuid::Uuid::new_v4().to_string();
+        assert!(
+            driver
+                .prepare_target(
+                    &hub.session_info("fixture").unwrap().meta,
+                    &mut target,
+                    false
+                )
+                .await
+                .is_err()
+        );
+        let mut meta = hub.session_info("fixture").unwrap().meta;
+        meta.cwd = "/worktrees/fixture".into();
+        meta.workspace_id = Some("workspace".into());
+        meta.workspace_source_path = Some("/source".into());
+        let pending = crate::execution_environment::ColocatedPendingV1 {
+            schema: crate::execution_environment::EXECUTION_BINDING_SCHEMA,
+            phase: crate::execution_environment::COLOCATED_PENDING_PHASE.into(),
+            preparation_id: "prep".into(),
+            session_id: meta.id.clone(),
+            machine_id: meta.machine_id.clone(),
+            workspace_id: "workspace".into(),
+            source_path: "/source".into(),
+            account_id: target.identity.provider_account_id.parse().unwrap(),
+            base_session_id: None,
+            include_uncommitted: None,
+        };
+        let binding = pending
+            .finalize(
+                crate::execution_environment::WorkspaceLocation {
+                    id: "workspace".into(),
+                    worktree_id: meta.id.clone(),
+                    source_path: "/source".into(),
+                    cwd: meta.cwd.clone(),
+                },
+                "incarnation".into(),
+            )
+            .unwrap();
+        target.binding = Some(serde_json::to_value(binding).unwrap());
+        // Structural success used to bypass Machine attestation.
+        assert!(
+            driver
+                .prepare_target(&meta, &mut target, false)
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn nonterminal_advance_reservation_restores_before_dormancy_admission() {
+        let root = tempfile::tempdir().unwrap();
+        let store = store_at(root.path()).await;
+        seed(&store).await;
+        let (hub, _) = restored(&store, root.path()).await;
+        let from = reference(&hub.session_info("fixture").unwrap().meta);
+        let key = SessionAgentKey::new("fixture", from.agent_no);
+        store
+            .plan_agent_advance_target(&key, "op", &from, &target())
+            .await
+            .unwrap();
+        store
+            .phase_agent_advance(&key, "op", "planned", "stop_requested", None)
+            .await
+            .unwrap();
+        let (restored, supervisor) = restored(&store, root.path()).await;
+        assert!(restored.agent_advance_reserved("fixture"));
+        assert!(
+            supervisor
+                .reserve_session_agent_advance("fixture", "other")
+                .is_err()
+        );
+        assert!(
+            restored
+                .restore_agent_advance_reservations(vec![("fixture".into(), "other".into())])
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
     async fn advance_recovers_after_disconnect_and_either_restart() {
         let root = tempfile::tempdir().unwrap();
         let store = store_at(root.path()).await;
@@ -626,6 +798,8 @@ mod tests {
         // first response was lost after Machine commit.
         let store = store_at(root.path()).await;
         let (hub, supervisor) = restored(&store, root.path()).await;
+        assert!(hub.agent_advance_reserved("fixture"));
+        hub.set_status("fixture", Status::Running, None);
         let machine = MachineControl::default();
         let (connection, mut commands) = install(&machine);
         let driver = AgentAdvanceDriver {

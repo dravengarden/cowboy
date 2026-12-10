@@ -436,6 +436,9 @@ pub async fn recover(
     if !grant.current() {
         return StatusCode::FORBIDDEN.into_response();
     }
+    let Ok(_lifecycle) = state.hub.reserve_execution_maintenance(&session) else {
+        return StatusCode::CONFLICT.into_response();
+    };
     {
         let mut maintenance = state.execution_closures.lock();
         if maintenance.contains_key(&session) {
@@ -1157,6 +1160,7 @@ async fn prepare_auto_recovery(
     intent: RecoveryV1,
     target_lost: bool,
 ) -> Result<Option<RecoveryV1>, String> {
+    let _lifecycle = state.hub.reserve_execution_maintenance(session)?;
     {
         let mut maintenance = state.execution_closures.lock();
         // The reconciler and a prompt may race here: the loser waits and

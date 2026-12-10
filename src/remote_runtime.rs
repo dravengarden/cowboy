@@ -2513,6 +2513,7 @@ async fn handle_frame<W: tokio::io::AsyncWrite + Unpin + Send>(
             session_id,
             worker_epoch,
         } => {
+            let _projection = shared.hub.runtime_projection_guard();
             if shared.hub.matches_runtime_agent(&session_id, agent_no) {
                 snapshot::handle_crashed_worker_drained_frame(shared, &session_id, &worker_epoch);
             }
@@ -2531,6 +2532,20 @@ async fn handle_frame<W: tokio::io::AsyncWrite + Unpin + Send>(
 }
 
 async fn adopt_snapshot(shared: &Arc<Shared>, worker: &WorkerSnapshot) {
+    if !shared
+        .hub
+        .matches_runtime_agent(&worker.session_id, worker.agent_no)
+    {
+        return;
+    }
+    let gate = shared.hub.agent_advance_gate(&worker.session_id);
+    let _agent = gate.lock().await;
+    if !shared
+        .hub
+        .matches_runtime_agent(&worker.session_id, worker.agent_no)
+    {
+        return;
+    }
     if let Err(error) = shared
         .hub
         .ensure_resident(&worker.session_id, "worker_snapshot")
@@ -5359,6 +5374,49 @@ pub(crate) mod tests {
             last_event_at_ms: None,
         }]);
         hub
+    }
+
+    #[tokio::test]
+    async fn frame_and_snapshot_admission_refuse_retiring_agent_before_commit() {
+        let hub = active_two_fixture();
+        let mut current = snapshot("agent-fixture");
+        current.agent_no = Some(2);
+        current.launch.as_mut().unwrap().agent_no = Some(2);
+        let runtime = RemoteRuntime::for_test(hub.clone(), vec![current.clone()]);
+        hub.restore_agent_advance_reservations(vec![("agent-fixture".into(), "op".into())])
+            .unwrap();
+        let mut bytes = Vec::new();
+        handle_frame(
+            &runtime.shared,
+            Frame::WorkerEvent {
+                agent_no: Some(2),
+                session_id: "agent-fixture".into(),
+                worker_epoch: current.worker_epoch.clone(),
+                runtime_seq: 1,
+                event: RuntimeEvent::Status {
+                    state: WorkerState::Exited,
+                    detail: None,
+                },
+                diagnostics: vec![],
+            },
+            &mut bytes,
+        )
+        .await
+        .unwrap();
+        let mut late = current.clone();
+        late.state = WorkerState::Exited;
+        handle_frame(
+            &runtime.shared,
+            Frame::Snapshot {
+                worker: Box::new(late),
+            },
+            &mut bytes,
+        )
+        .await
+        .unwrap();
+        assert!(bytes.is_empty());
+        assert_eq!(runtime.worker_snapshot("agent-fixture"), Some(current));
+        assert_eq!(hub.status("agent-fixture"), Some(Status::Busy));
     }
 
     #[tokio::test]
