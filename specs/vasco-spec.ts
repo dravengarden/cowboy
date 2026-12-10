@@ -158,7 +158,12 @@ export default defineSpecConfig({
         "components/server-runtime/src/server/client_ws/**",
         "components/server-runtime/src/server/client_ws.rs",
       ],
-      specs: [],
+      specs: [
+        "specs/domains/durable-store.md",
+        "specs/domains/session-deletion-lifecycle.md",
+        "specs/domains/client-state-sync.md",
+        "specs/domains/memory-integration.md",
+      ],
       requireSpec: false,
     },
     "agent-api": {
