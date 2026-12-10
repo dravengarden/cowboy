@@ -203,7 +203,7 @@ escalation, and never name a model or preset.
 
 - Verified-by: check:provider-runtime-scripts
 
-### ADDED req-rk3cls: Three risk classes gate reasoning effort
+### ADDED req-rk3cqs: Three risk classes gate reasoning effort
 
 Resolution assigns `routine`, `elevated` or `critical`; `max` effort and
 already-gated presets are reachable only for `critical` with one of
