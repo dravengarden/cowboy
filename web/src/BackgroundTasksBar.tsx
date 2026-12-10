@@ -1,5 +1,12 @@
 import { Box, ButtonBase, CircularProgress, Tooltip } from "@mui/material";
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type RefObject,
+  type FocusEvent,
+} from "react";
 import {
   backgroundLineItems,
   compactLineTime,
@@ -213,6 +220,7 @@ function LineChip({
         <ButtonBase
           ref={chipRef}
           data-background-line-chip
+          data-line-key={lineItemKey(item)}
           data-background-work-row={work?.key}
           data-work-status={work?.status}
           data-line-kind={item.kind}
@@ -299,6 +307,22 @@ function ChipActions({
   );
 }
 
+function lineItemKey(item: LineItem): string {
+  return "work" in item ? item.work.key : "tally";
+}
+
+function useLineFocus() {
+  const [focused, setFocused] = useState<string | null>(null);
+  const onFocus = (event: FocusEvent<HTMLElement>) => {
+    const chip = event.target.closest<HTMLElement>("[data-background-line-chip]");
+    setFocused(chip?.dataset.lineKey ?? null);
+  };
+  const onBlur = (event: FocusEvent<HTMLElement>) => {
+    if (!event.currentTarget.contains(event.relatedTarget)) setFocused(null);
+  };
+  return { focused, onFocus, onBlur };
+}
+
 interface BarProps {
   sessionId: string;
   desktop: boolean;
@@ -346,6 +370,17 @@ export function BackgroundTasksBarView({
   const items = backgroundLineItems(tasks, time, ack);
   const ref = useRef<HTMLDivElement>(null);
   const shown = useLineFit(ref, items.length, desktop);
+  const focus = useLineFocus();
+  // If showing the focused chip's verbs folds the last item, keep keyboard
+  // ownership on the overflow entry rather than dropping focus to the page.
+  useLayoutEffect(() => {
+    if (!focus.focused || focus.focused === "overflow") return;
+    if (items.slice(0, shown).some((item) => lineItemKey(item) === focus.focused)) return;
+    ref.current
+      ?.querySelector<HTMLElement>('[data-line-key="overflow"]')
+      ?.focus({ preventScroll: true });
+  }, [focus.focused, items, shown]);
+
   useEffect(() => {
     if (!items.length || now !== undefined) return;
     const timer = setInterval(() => {
@@ -392,6 +427,8 @@ export function BackgroundTasksBarView({
         <Box
           ref={ref}
           data-background-line
+          onFocusCapture={focus.onFocus}
+          onBlurCapture={focus.onBlur}
           data-line-ack-all={
             items.some((item) => item.kind === "attention" && canAcknowledge(item.task))
               ? ""
@@ -430,6 +467,7 @@ export function BackgroundTasksBarView({
               <ButtonBase
                 data-background-line-chip
                 data-line-kind="overflow"
+                data-line-key="overflow"
                 sx={{ ...chipSx(desktop, false), color: "text.secondary" }}
                 onClick={openAll}
               >
@@ -458,7 +496,7 @@ export function BackgroundTasksBarView({
               <Keycap keys="␣G" size="xs" scope="global" />
             </ButtonBase>
           )}
-          <LineMeasurement items={items} desktop={desktop} time={time} />
+          <LineMeasurement items={items} desktop={desktop} time={time} focused={focus.focused} />
         </Box>
       )}
     </>
@@ -481,10 +519,12 @@ function LineMeasurement({
   items,
   desktop,
   time,
+  focused,
 }: {
   items: readonly LineItem[];
   desktop: boolean;
   time: number;
+  focused: string | null;
 }) {
   return (
     <Box
@@ -507,9 +547,14 @@ function LineMeasurement({
           data-measure-item
           sx={chipSx(desktop, item.kind === "attention")}
         >
-          <LineContent item={item} now={time} first={index === 0} desktop={desktop} />
-          {desktop && (
-            <>
+          <LineContent
+            item={item}
+            now={time}
+            first={index === 0 && focused !== lineItemKey(item)}
+            desktop={desktop}
+          />
+          {desktop && focused === lineItemKey(item) && (
+            <Box component="span" sx={{ display: "inline-flex", gap: "4px" }}>
               <Box component="span" sx={keySx}>
                 ⏎
               </Box>
@@ -518,14 +563,14 @@ function LineMeasurement({
                   a
                 </Box>
               )}
-            </>
+            </Box>
           )}
         </Box>
       ))}
       {items.map((_, index) => (
         <Box key={index} data-measure-overflow sx={chipSx(desktop, false)}>
           {overflowLabel(items.slice(index))}
-          {desktop && (
+          {desktop && focused === "overflow" && (
             <Box component="span" sx={keySx}>
               ⏎
             </Box>
