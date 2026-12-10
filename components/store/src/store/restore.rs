@@ -2,6 +2,8 @@
 //! never masquerades as a loaded session with an empty log.
 use super::*;
 
+#[cfg(test)]
+mod benchmark;
 mod pins;
 
 /// Persisted metadata needed for the phase-one Hub shell, with no events.
