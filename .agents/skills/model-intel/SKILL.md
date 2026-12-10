@@ -16,6 +16,8 @@ are changed only through `/matrix:upgrade` (see `docs/upgrades/agent-provider-up
 | `models/methodology.toml` | reviewed by hand | task taxonomy, weights, floors, tier rules |
 | `models/targets.toml` | reviewed by hand | (model, effort) configurations; executable ones bind a signed preset |
 | `models/observations/*.jsonl` | this workflow | redistributable measurements, one per line |
+| `models/models.json` | this workflow | model facts, aliases and provider offerings |
+| `models/agents/*.json` | reviewed by hand | model-independent role contracts |
 | `models/catalog.json` | `scripts/score.ts` | per-target task cells, workload scores, tiers, recommendations |
 | `models/summary.md` | `scripts/score.ts` | short routing summary for agents; never hand-edited |
 | `models/report.md` | this workflow | detailed report: sources, disagreements, gaps, decisions |
@@ -40,7 +42,7 @@ both input sets so a later audit can tell whether its inputs are complete. Read
    adds/retires/retargets a model, or a material new run. Otherwise answer
    from `models/summary.md`.
 2. **Inventory executable targets.** Read `cowboy call capabilities` and the
-   signed `configuration_presets`. Every executable target in
+   signed `configuration_presets`. Refresh model facts from the signed preset details, preserving explicit unknowns and aliases. Run `just model-intel-audit` to validate references; pruning warnings are advisory. Every evaluated executable target in
    `models/targets.toml` must carry the exact preset `values`; the audit
    rejects mismatches. Add a market-research-only target (no `provider`) for a
    model Cowboy cannot call; it is reported but never recommended.
@@ -83,8 +85,7 @@ both input sets so a later audit can tell whether its inputs are complete. Read
 
 ## Using the catalog to pick a model
 
-For a single call, prefer the Provider's tier for the matching workload in
-`models/summary.md` when one is determined: `workhorse` for ordinary work, `flagship` only for high
+For a single call, consult the role/class binding in `models/summary.md`. An unset binding is not a recommendation. Historical evidence in the catalog distinguishes `workhorse` for ordinary work, `flagship` only for high
 risk (security, permissions, concurrency, persistence, deletion, money, large
 refactors) or after a workhorse result is inconclusive. An explicit user
 choice, session preference or Settings target always wins. An undetermined
