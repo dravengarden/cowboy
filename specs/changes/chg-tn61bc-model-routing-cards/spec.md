@@ -1,4 +1,4 @@
-# Model routing: provider cards, agent cards, risk classes and a single resolver
+# Model routing: model facts, agent cards, risk classes and a single resolver
 
 ## Context
 
@@ -69,180 +69,260 @@ pricing), and route receipts recording how much compute a route received.
 
 | Layer | Location | Owner | Contains |
 | --- | --- | --- | --- |
-| Provider manifest | `models/providers/<provider>.json` | `model-intel` refresh (upgrade flow) | facts only |
-| Agent card | `models/agents/<role>.json` | reviewed by hand | role contract |
-| Evidence + routing table | `models/catalog.json`, `models/routing.json` (existing) | `model-intel` | judgements |
-| Project risk profile | `.matrix/risk.toml` in the target repository | the project | risk classes and traits by path |
+| Executable presets | `plugins/<provider>/provider.json` (existing, signed) | `/matrix:upgrade` | sole authority for what can run |
+| Model facts | `models/models.json` (model-keyed, one file) | `model-intel` refresh in the upgrade flow | verified facts only |
+| Agent cards | `models/agents/<role>.json` | reviewed by hand | role contracts |
+| Evidence + routing table | `models/catalog.json`, `models/routing.json` (existing) | `model-intel` | judgements, per-class rows |
+| Project risk profile | `.matrix/risk.toml` in the target repository | the project | classes and traits by path |
 
-"Provider manifest" avoids colliding with the existing UI `ProviderManagementCards`.
-
-**Provider manifest** fields per model: `id`, `family`, `released`,
-`context_window`, `efforts[]`, `default_effort` and the observed semantics of
-omitting effort, `adaptive_thinking`, `effort_change_keeps_prefix_cache`
-(with evidence reference), `billing` (`subscription_quota` | `api`),
-`behaviours[]` (named, evidence-referenced facts such as
-`security_topic_interruptions`), `verified_at`, `source` (native catalogue,
-ACP config options, vendor docs). Generated from native catalogues and
-validated against `plugins/<provider>/provider.json` `configuration_presets`;
-it never contains tiers or recommendations.
+**Model facts** are keyed by model, not by provider, so one model sold
+through two Providers is described once: `id`, `vendor`, `family`, `released`,
+`context_window`, native `efforts[]`, `default_effort` and observed omission
+semantics, `adaptive_thinking`, `effort_change_keeps_prefix_cache` (evidence
+reference), `behaviours[]` (named, evidence-referenced, e.g.
+`security_topic_interruptions`), `verified_at`, `source`. Per-Provider facts
+(`billing`: `subscription_quota` | `api`, relative quota) sit under
+`offered_by.<provider>`. The file holds no tiers or recommendations and
+replaces the descriptive fields of `models/targets.toml`. Validation is
+inverted: every signed preset and every routing candidate must resolve to a
+model-facts entry (floating aliases such as `opus` resolve through the
+Provider's current mapping; presets without a model or effort, such as
+`orchestrator-neon` or `grok-high`, resolve through an explicit alias entry),
+while native efforts without a signed preset are allowed. The check runs in
+`score.ts --audit`, wired into the `provider-runtime-scripts` recipe.
 
 **Agent card** (A2A 1.0 `AgentSkill`-shaped so it can later be published):
 `id`, `description`, `version`, `purposes` (call purposes or `delegate`),
 `skills[]` (`id`, `name`, `description`, `tags`, `examples`), `requires`
-(capabilities/traits), `avoid` (manifest behaviours or traits that disqualify
-a binding, e.g. `ui_design` avoids vendor `openai`; `security` avoids models
-with `security_topic_interruptions`), `default_class`, `escalation`, and the
-output contract reference. Initial roles: `reviewer`, `design-reviewer`,
-`analyst`, `context-asker`, `implementer`, `explorer`, `ui-designer`.
+(capabilities/traits), `avoid` (model-fact behaviours, vendors or traits that
+disqualify a binding, e.g. trait `ui_design` avoids vendor `openai`; trait
+`security` avoids models with `security_topic_interruptions`),
+`default_class`, `outcome` (what counts as success for receipts, below) and
+the output-contract reference. Cards never name a model or preset. Initial
+roles: `reviewer`, `design-reviewer`, `analyst`, `context-asker`,
+`implementer`, `explorer`, `ui-designer`.
 
 ### Risk classes
 
-| Class | Meaning | Effort policy |
+| Class | Meaning | Ceiling |
 | --- | --- | --- |
-| `routine` | default for everything not below | evidence sweet spot per role (never `max`) |
-| `elevated` | hard or sensitive work that is recoverable | same model family one step up (e.g. `high`/`xhigh`), never `max` |
-| `critical` | exactly three categories, each needing a concrete `reason` | `max` permitted |
+| `routine` | default | the routing table's `routine` row per role and Provider |
+| `elevated` | hard or sensitive but recoverable | the `elevated` row |
+| `critical` | one of three categories, with a concrete `reason` | the `critical` row |
 
-Critical categories: `security_compromise` (a defect could let the system be
-taken over: credentials, authn/authz, isolation, firewall/TUN/proxy, crypto,
-sandbox enforcement); `irreversible_destruction` (data loss or corruption that
-backups cannot undo, destructive migrations, deletion); `blast_radius` (one
-change that can take down many hosts, services or users at once with severe
-harm: fleet-wide deployment transactions, rollback/health gates, shared
-schemas or registries consumed by every machine). An explicit user choice of
-model or effort always wins and is recorded as such.
+Ceilings are explicit per-class rows in `models/routing.json`, matched by
+resolved model and effort as today, never by the literal effort string: a
+Provider whose only preset is `deepseek-flash-max`, or `luna-6-max` as a cheap
+`context_ask` fallback, stays valid in `routine` because its row lists it.
+The table must not list a Provider's strongest compute step (for example
+`gpt-6.2-sol:max`, `opus:max`, `gemini-4-neon:xhigh`) below `critical` once
+the pilots in Migration step 4 have set the replacement rows.
+
+Critical categories:
+
+- `security_compromise`: a defect could let an attacker take over a system or
+  account, or expose credentials or another tenant's or account's data
+  (authn/authz, isolation, firewall/TUN/proxy, crypto, sandbox enforcement,
+  secret handling).
+- `irreversible_destruction`: data loss or corruption that cannot be undone,
+  including silent durable-state corruption likely to outlive backup
+  retention, destructive migrations and deletions, and unbounded paid spend.
+- `blast_radius`: a breaking or incompatible change that can take down many
+  hosts, services or users at once with severe harm: fleet-wide deployment
+  transactions, rollback and health gates, incompatible wire/schema/registry
+  contract changes. Additive optional fields and metadata edits in shared
+  schemas are `elevated`, not `critical`.
+
+### Authorization
+
+Stronger-than-ceiling bindings are authorized only through server-verified
+channels that exist today: the authoritative owner prompt and owner
+preferences inspected by the Astra/Fable gates, and `ask:true` UI approval
+where the call path supports it. There is no caller-attested
+`user_explicit` field. Fable stays explicit-prompt-only (no `ask:true`).
+`sessions.delegate` has no approval queue: it accepts a stronger-than-ceiling
+preset only when the owner prompt or owner preferences name it; otherwise it
+is refused with `preset_outside_class` and the planner asks the user.
 
 ### Resolver
 
-One Controller function `selection::resolve(intent) -> Resolution` serves
-three entry points: `calls.start` when no preset is named, `sessions.delegate`
-when no preset is named (it takes `role`), and a read-only SDK preview
-`matrix.models.resolve(intent)` for planners.
+One Controller module `selection::resolve` serves `calls.start` without a
+named preset, `sessions.delegate` without a named preset, and the read-only
+`models.resolve` preview. Ordered pipeline:
 
-`intent`: `role`, optional `risk` + `category` + `reason`, optional `paths`
-(repository-relative), optional `traits`, optional `provider` preference,
-optional explicit `preset` with `user_explicit`.
+1. Session Tools gates: `CallsPolicy.enabled`, fixed `CallsPolicy.default`,
+   opt-in `CallsPolicy.targets`, `ReviewPreferences` family filters.
+2. Continuations keep the child's preset (existing lock), checked only against
+   the class ceiling of the new round.
+3. Caller same-model exclusion for second-opinion purposes and
+   `avoid_same_family` for analysis (caller identity comes from the session,
+   not the intent).
+4. Class = max(declared risk, profile match); a declared class never lowers.
+5. Candidate filter: agent-card `requires`/`avoid` against model facts, plus
+   availability and fresh quota.
+6. Provider order comes from Skill Config (cross-provider priorities,
+   `quota_conserve_tiers` below the threshold, delegation `executors`). For
+   each Provider in that order the routing table supplies the row for
+   (role, class); delegation complexity (`simple`/`standard`/`complex`)
+   selects within the row, and the class ceiling caps the result.
+7. First runnable candidate wins; none → a typed refusal naming the blocking
+   step, never a silent stronger fallback.
 
-`Resolution`: `binding` (`provider/preset` plus resolved model and effort),
-`class`, `why[]` (matched rules, short), `escalate_to`, `escalate_when[]`,
-`estimate` (median tokens/minutes when measured), `receipt` id, and the
-revisions of every input table.
+`intent`: `role`, optional `risk` + `category` + `reason`, `root` +
+`base` (or workspace), optional `paths`, `traits`, Provider preference.
+`Resolution`: binding (`provider/preset`, resolved model and effort), `class`,
+`why[]`, `escalate_to`, `escalate_when[]`, `estimate` when measured,
+`profile` status, input revisions. `models.resolve` accepts a list of intents
+sharing one root/base so a multi-task plan costs one Machine round trip.
 
-Resolution order: explicit user choice → class = max(declared risk, profile
-match) → filter candidates by agent-card `requires`/`avoid` against manifest
-facts and availability/fresh quota → pick the routing-table row for
-(role, class) → Skill Config defaults/priorities may reorder within the row,
-never above the class ceiling.
+`sessions.delegate` keeps its synchronous preparation boundary: flags,
+prompt contract, write gate and spawn checks run before admission with the
+resolved Provider family fixed by the policy and profile; quota-dependent
+selection within that family runs after `admit_agent_operation`, and receipt
+replay returns the originally resolved binding.
+
+Review round budgets: `routine` and `elevated` keep the routine budget
+(1 per task); `critical` keeps today's high budget (3 per task/child).
+
+### Project risk profile
+
+`.matrix/risk.toml` maps path globs to a class and traits; it never names
+models and can only raise a class. The Controller cannot read target
+worktrees, so a new versioned Machine execution action
+(`InspectRiskProfile`) returns, for a root and base: the parsed profile at
+base and at head (the stricter applies when the change edits it) and, when a
+base is given, the changed paths from `git diff` on the Machine. Caller
+`paths` are unioned with derived paths, never substituted, so omitting
+`paths` cannot bypass elevation. Delegations without a base apply the profile
+to `owns` paths and again to the delivered diff at post-delivery review. The
+Machine rejects symlinks and oversize files and matches globs without
+backtracking. Fallbacks: profile absent → no change; parse error → class at
+least `elevated` with `profile: invalid`; Machine too old or unreachable →
+caller class only with `profile: unavailable` in the Resolution and receipt.
+
+### Receipts and escalation
+
+- `models.resolve` is side-effect free (no ledger row, no receipt id) and is
+  listed in `READ_OPERATIONS` and the `models` automation scope.
+- Admitted `calls.start` and `sessions.delegate` executions write one receipt
+  keyed by `call_id` or delegated session id: intent, pipeline step results,
+  binding, class, input revisions, profile status. Receipt tables are
+  registered in `store/copy.rs`.
+- Escalation is an explicit new request carrying optional
+  `escalated_from` (call or session id) and `escalation_trigger`
+  (`verify_failed_repeat` | `blocked` | `review_conflict` |
+  `low_confidence`), so `model-intel` can link attempts.
+- Escalation raises effort within the family first; when the next step
+  exceeds the class ceiling, it moves to another family at the same class;
+  when none remains, it returns to the planner, which may ask the user.
+- Outcome per role is defined by its agent card (delegation: STATUS done with
+  passing gates; review: completed with a result, never judged by verdict or
+  findings count). `model-intel` reports sweet-spot success and escalation
+  rates from receipts as field data, separate from benchmark scores.
+
+### MCP surface
+
+Cards are on-demand reading under the existing scope:
+`help:"models.facts.<model>"`, `help:"models.agents.<role>"`.
+`calls.capabilities()` routing projections (`auto_routing`, `auto_eligible`,
+`review_candidates`) are derived from the same resolver and trimmed to
+pointers once skills migrate, so the two never disagree and the capabilities
+payload shrinks.
 
 ### Refresh through the upgrade flow
 
-`/matrix:upgrade` owns manifest refresh; `model-intel` owns evidence and the
+`/matrix:upgrade` owns model-fact refresh; `model-intel` owns evidence and the
 summary. A Provider upgrade (or the daily audit reporting drift) runs:
 
-1. **Inventory:** read the native model catalogue and ACP config options of the
-   new runtime; regenerate `models/providers/<id>.json` and diff it.
+1. **Inventory:** read the new runtime's native model catalogue and ACP config
+   options; regenerate the affected `models/models.json` entries and diff them.
 2. **Evidence:** collect only for current models (the curated set below plus
    newly offered candidates). Benchmarks need at least two independent
    lineages (existing `methodology.toml`). Community and user reports
    (forums, issue trackers, practitioner write-ups) are a separate qualitative
-   axis: a claim becomes a manifest `behaviour` only when at least three
-   independent sources agree, or one source agrees with Matrix's own ledger or
-   receipts; it is never scored. Disagreements stay in `models/report.md`.
+   axis: a claim becomes a model-fact `behaviour` only when at least three
+   independent sources agree, or one source agrees with Matrix's own receipts
+   or ledger; it is never scored. Disagreements stay in `models/report.md`.
 3. **Guide for agents:** `models/summary.md` becomes a decision guide, not a
-   score dump: per role and class the sweet-spot binding, the escalation
-   target and triggers, `avoid` facts, confidence and evidence age, within a
-   fixed byte budget (target ≤2 KiB) so it is cheap to load. Scores and
-   sources stay in `catalog.json`/`report.md`.
-4. **Prune:** propose the curated set (below) and remove everything else.
+   score dump: per role and class the sweet-spot binding, escalation target and
+   triggers, `avoid` facts, confidence and evidence age, within a fixed byte
+   budget (target ≤2 KiB). Scores and sources stay in `catalog.json` and
+   `report.md`.
+4. **Prune:** propose the curated set below and remove everything else.
 
 ### Curated preset set
 
 A Provider exposes only presets that earn their place, to cut picker and
-routing noise. A preset stays when at least one holds:
-
-- it is the Provider default;
-- a routing-table row (any role or class) or an agent-card escalation targets it;
-- it was used by Matrix sessions or calls in the last 30 days above a small
-  threshold (from receipts and the ledger);
-- the user pinned it (`keep` list in the delegation Skill Config).
+routing noise. A preset stays when at least one holds: it is the Provider
+default; a routing-table row or escalation path targets it; receipts or the
+ledger show use above a small threshold in the last 30 days; the user pinned
+it (`keep` list in the delegation Skill Config).
 
 Prune candidates also include, regardless of the rules above: models absent
-from the native catalogue or announced as retired; a generation superseded by a
-successor that has left its provisional window; effort levels no routing row
-uses (keep default, routine, elevated and critical steps only); and
-cross-vendor models resold inside another vendor's subscription with lower
-quota than the vendor's own Provider (for example Claude or GPT models inside
+from the native catalogue or announced as retired; a generation superseded by
+a successor that has left its provisional window; effort steps no routing row
+uses; and cross-vendor models resold inside another vendor's subscription with
+lower quota than the vendor's own Provider (for example Claude or GPT models in
 the Antigravity/Gemini Ultra subscription while `claude-code`/`codex` exist).
 
-The upgrade presents the prune list with its evidence (usage counts, quota,
-routing references) and removes presets only in a signed plugin release after
-the user approves. Pruning never deletes Catalog history, never breaks a
-running session (session drift handling keeps its pinned preset until it
-ends), drops pruned targets from scoring and the summary, and a check fails
-when routing rows, agent cards, Skill Config or skill bodies still name a
+The upgrade presents the prune list with its evidence (usage, quota, routing
+references) and removes presets only in a signed plugin release after the
+user approves. Pruning never deletes Catalog history, never breaks a running
+session (session drift keeps its pinned preset until it ends), drops pruned
+targets from scoring and the summary, and `score.ts --audit` fails when
+routing rows, agent cards, Skill Config defaults or skill bodies still name a
 removed preset or model.
 
 ### Invariants
 
-1. Agents never need to read cards to choose a model; cards are on-demand
-   reading (`help:"providers.<id>"`, `help:"agents.<role>"`) keyed by revision.
-2. `max` effort (and any preset already gated: Astra Max, Fable) is reachable
-   only through `critical` with a category and reason, or an explicit user
-   choice confirmed through the existing `ask:true` path; otherwise the call is
-   refused with `preset_outside_class`. Existing Astra/Fable gates remain and
-   are stricter.
-3. Missing or undecided evidence resolves to the role's sweet-spot row, not
-   the strong tier.
-4. The project risk profile is read from the workspace's committed base
-   revision; when the change under review or delegation edits the profile, the
-   stricter of base and head applies. A profile can raise a class or add
-   traits; it can never lower a caller-declared class.
-5. Profiles and agent cards never name models or presets; only the routing
-   table and manifests do, so a model generation change touches one place.
-6. Escalation is cascade-shaped: raise effort within the family first, then
-   change model; triggers are recorded signals (`verify_failed` twice,
-   `blocked`, reviewer disagreement, executor-reported low confidence), never
-   the planner's anticipation.
-7. Every resolution writes a route receipt (intent, matched rules, binding,
-   class, input revisions, later escalations and outcome) to the ledger;
-   `model-intel` aggregates receipts into field data (sweet-spot success and
-   escalation rates) as cost/outcome evidence, separate from benchmark scores.
+1. Agents never need to read cards to choose a model.
+2. Stronger-than-ceiling bindings come only from `critical` with a category
+   and reason, or from server-verified owner authorization.
+3. Undecided evidence resolves to the role's sweet-spot row, not the strong
+   tier.
+4. Profiles and agent cards never name models or presets; a model generation
+   change touches `models/models.json`, `routing.json` and plugin presets only.
+5. The resolver never silently falls back to a stronger binding.
 
 ## Migration / Compatibility
 
-1. **Phase 1, no behaviour change:** manifests, agent cards, profile parser,
-   resolver in preview only (`models.resolve`), receipts written in shadow
-   mode next to the existing selection; skills begin to call the preview.
-2. **Phase 2:** `calls.start` and `sessions.delegate` use the resolver when no
-   preset is named; `prepare-delegation`/`dispatch-plan`/review guidance
-   shrink to "declare role/risk/paths, use the resolution, state why".
-3. **Phase 3:** enforce class ceilings. Wire value `risk:"high"` stays
-   accepted: with a critical `category` it maps to `critical`, without one to
-   `elevated` (and a deprecation note in the response).
-4. **Table values** (e.g. moving Codex routine review from `sol:max` to a lower
-   effort, Claude routine/critical rows) change only after paired pilots: P1
-   Claude reviewer Opus High vs Opus Max; P2 Sol Medium vs Sol High on
-   delegated implementation; P3 Sol High vs Sol Max on routine review, using
-   `matrix-experiments` and the existing blind adjudication.
-5. Controller rollback: new wire fields are optional and ignored by earlier
-   Controllers; receipts live in a new table; no existing stored field changes
-   meaning.
-6. The first curated-set pass runs with Phase 1 and prunes only after user
-   approval; the expected first candidates are the Antigravity
-   `claude-opus-high`/`claude-sonnet-high` presets and unused effort steps.
-7. Follow-up outside Matrix: Columbus `CLAUDE.md` review policy and the Hawk
-   global guidance adopt the three classes and a Columbus `.matrix/risk.toml`.
+1. **Release N (wire tolerance, no behaviour change):** `CallInput` and
+   `Delegate` accept and ignore-or-map the new optional fields (`role`,
+   `category`, `paths`, `traits`, `escalated_from`, `escalation_trigger`),
+   `risk: "elevated" | "critical"`, and an omitted delegate preset;
+   `calls.capabilities()` advertises `routing_resolver: 1`. Skills emit the
+   new fields only when that flag is present, so rolling the Controller back
+   to N is safe; rollback below N is safe because skills stop emitting.
+2. **Release N+1 (shadow):** model facts, agent cards, `models.resolve`,
+   `InspectRiskProfile` behind a Machine contract version gate, and receipts
+   recorded beside the existing selection without changing it. Seven days of
+   shadow receipts are compared with live selections on Hawk.
+3. **Release N+2 (resolve):** `calls.start` and `sessions.delegate` use the
+   resolver when no preset is named; delegation/review skills shrink to
+   "declare role, risk and root/base; use the resolution; state why".
+   `risk:"high"` stays accepted: with a critical `category` it maps to
+   `critical`, otherwise to `elevated` with a deprecation note.
+4. **Ceilings, per Provider and role:** enforced only after the matching pilot
+   has set new rows and Skill Config defaults (`ReviewSkillConfig` routine
+   tier, `DelegationSkillConfig` `complex` executor): P1 Claude reviewer Opus
+   High vs Opus Max; P2 Sol Medium vs Sol High on delegated implementation;
+   P3 Sol High vs Sol Max on routine review — via `matrix-experiments` with
+   the existing blind adjudication. Until then the current rows stay.
+5. **Curated set:** the first pass runs with N+1 and prunes only after user
+   approval; expected first candidates are Antigravity `claude-opus-high` and
+   `claude-sonnet-high`, and unused effort steps.
+6. **Outside Matrix:** Columbus `CLAUDE.md` review policy and Hawk global
+   guidance adopt the three classes, and Columbus gains a `.matrix/risk.toml`.
 
 ## Delta
 
-### ADDED req-mr7pqd: Provider manifests hold verified model facts only
+### ADDED req-mr7pqd: Model facts are model-keyed and verified
 
-Each provider with executable presets has a generated manifest under
-`models/providers/` whose models list efforts, default-effort and omission
-semantics, adaptive thinking, billing kind, evidence-referenced behaviours,
-`verified_at` and source; every manifest model/effort matches a signed
-`configuration_presets` entry, and manifests contain no tiers or
-recommendations.
+`models/models.json` holds one verified fact entry per model (vendor, efforts,
+default-effort and omission semantics, adaptive thinking, evidence-referenced
+behaviours, per-Provider billing, `verified_at`, source) and no tiers or
+recommendations; every signed preset and routing candidate resolves to an
+entry, and signed presets stay the only authority for what can run.
 
 - Verified-by: check:provider-runtime-scripts
 
@@ -254,46 +334,52 @@ escalation, and never name a model or preset.
 
 - Verified-by: check:provider-runtime-scripts
 
-### ADDED req-rk3cqs: Three risk classes gate reasoning effort
+### ADDED req-rk3cqs: Three risk classes cap bindings
 
-Resolution assigns `routine`, `elevated` or `critical`; `max` effort and
-already-gated presets are reachable only for `critical` with one of
-`security_compromise`, `irreversible_destruction` or `blast_radius` and a
-reason, or an explicit user choice confirmed by the user; otherwise the
-request is refused with `preset_outside_class`.
+Resolution assigns `routine`, `elevated` or `critical`, each capped by an
+explicit per-class routing-table row; a binding above the ceiling is allowed
+only for `critical` with one of `security_compromise`,
+`irreversible_destruction` or `blast_radius` and a reason, or through
+server-verified owner authorization; otherwise it is refused with
+`preset_outside_class`.
 
 - Verified-by: test:components/server-runtime/src/server/managed_calls/selection/resolve.rs::max_effort_requires_critical_or_user
 
 ### ADDED req-rs7dtm: One resolver chooses bindings for calls and delegation
 
-Calls and delegated sessions without a named preset, and the read-only
-`models.resolve` preview, use the same resolver, which returns the binding,
-class, short reasons, escalation target and triggers, a cost estimate when
-measured, a receipt id and input revisions; undecided evidence resolves to the
-role's sweet-spot row.
+Calls and delegated sessions without a named preset, and the side-effect-free
+`models.resolve` preview, use the same ordered pipeline (Tools gates,
+continuation lock, same-model exclusion, class, fact filters, Skill Config
+provider order, per-class rows), returning binding, class, reasons, escalation
+target and triggers, an estimate when measured and input revisions; undecided
+evidence resolves to the role's sweet-spot row and no step silently falls back
+to a stronger binding.
 
 - Verified-by: test:components/server-runtime/src/server/managed_calls/selection/resolve.rs::preview_matches_call_resolution
 
 ### ADDED req-pf2rsk: Project risk profiles can only raise risk
 
 A repository's `.matrix/risk.toml` maps path globs to classes and traits, is
-read from the committed base revision (the stricter of base and head when the
-change edits it), never names models, and never lowers a caller-declared class.
+read on the Machine at base and head (the stricter applies), is matched
+against caller paths unioned with Machine-derived changed paths, never names
+models, never lowers a class, and reports `invalid` (at least `elevated`) or
+`unavailable` instead of silently passing.
 
 - Verified-by: test:components/server-runtime/src/server/managed_calls/selection/resolve.rs::profile_edit_in_change_uses_stricter
 
-### ADDED req-rc9rcp: Every resolution leaves a route receipt
+### ADDED req-rc9rcp: Every admitted execution leaves a route receipt
 
-Each resolution records intent, matched rules, binding, class, input revisions,
-subsequent escalations and outcome in the ledger, and `model-intel` reports
-sweet-spot success and escalation rates from receipts separately from
-benchmark evidence.
+Each admitted call or delegation records one receipt (intent, pipeline
+results, binding, class, input revisions, profile status, optional
+`escalated_from` and `escalation_trigger`), previews record nothing, and
+`model-intel` reports sweet-spot success and escalation rates from receipts
+separately from benchmark evidence.
 
 - Verified-by: test:components/server-runtime/src/server/managed_calls/selection/resolve.rs::resolution_writes_receipt
 
-### ADDED req-wg5rfs: The upgrade flow refreshes manifests and the agent guide
+### ADDED req-wg5rfs: The upgrade flow refreshes model facts and the agent guide
 
-A Provider upgrade regenerates its manifest from the native catalogue, collects
+A Provider upgrade regenerates its model facts from the native catalogue, collects
 evidence only for current models, admits a community behaviour claim only with
 three independent agreeing sources or one source plus Matrix's own ledger,
 and regenerates a budgeted decision-guide summary (sweet spot, escalation,
@@ -315,4 +401,4 @@ reference to a removed preset or model.
 ## Verification
 
 - Verified-by: check:check-compact
-- Verified-by: manual:Phase 1 shadow receipts compared with live selections on Hawk for 7 days before Phase 2
+- Verified-by: manual:Release N+1 shadow receipts compared with live selections on Hawk for 7 days before Release N+2
