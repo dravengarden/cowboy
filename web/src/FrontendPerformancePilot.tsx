@@ -30,7 +30,7 @@ export function FrontendPerformancePilot({
   const identity = useMemo(() => frontendPerformanceIdentity(navigator.userAgent, navigator.maxTouchPoints), []);
   const enabled = pilotUser !== null && pilotUser === me.user_id &&
     frontendPerformanceAllowed(surface, identity, scope);
-  const monitor = useMemo(() => enabled ? createPerformanceMonitor() : null, [enabled, surface, pilotUser]);
+  const monitor = useMemo(() => enabled ? createPerformanceMonitor() : null, [enabled, surface, pilotUser, uiResponse]);
   useEffect(() => {
     if (!monitor) return undefined;
     const capture = startPerformanceCapture({

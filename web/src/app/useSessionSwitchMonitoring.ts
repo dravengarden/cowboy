@@ -1,3 +1,4 @@
+import { presentUiResponse } from "@cowboy/app-shell";
 import { noteStallInteraction } from "../stallContext";
 import { useContext, useEffect, useLayoutEffect } from "react";
 import { useServices } from "../services/context";
@@ -97,6 +98,7 @@ export function recordSessionSwitchCommit(
   const request = pending.get(monitor);
   if (request?.target !== target || !request.accepted) return;
   monitor.mark(request.handle, "transcript_shell_committed");
+  presentUiResponse("view");
   if (!ready) return;
   if (source) monitor.attributeSource(request.handle, source === "replica" ? "replica" : "network");
   monitor.mark(request.handle, "history_committed");

@@ -573,8 +573,9 @@ export function DetentSheet(
       animatedRef.current = true;
       if (haptic) sheetHaptic();
       paint(animateOnOpen ? sign * closedPx : openY, false, animateOnOpen);
+      if (!animateOnOpen) presentUiResponse("overlay");
       rafRef.current = animateOnOpen
-        ? globalThis.requestAnimationFrame(() => { rafRef.current = 0; paint(openY, true); })
+        ? globalThis.requestAnimationFrame(() => { rafRef.current = 0; paint(openY, true); presentUiResponse("overlay"); })
         : 0;
     });
     return () => {
@@ -674,7 +675,6 @@ export function DetentSheet(
       return;
     }
     const { level: l, close } = markDetentSheetOpen();
-    presentUiResponse("overlay");
     // `level` is only knowable AFTER markDetentSheetOpen() imperatively
     // registers this sheet (mount/unmount side effects), so storing the
     // returned depth via setState here is the correct pattern — not the

@@ -74,13 +74,9 @@ const MODAL_OVERLAY_SELECTOR = [
   "[data-mobile-pager-modal='true']",
 ].join(",");
 
-function claimPagerSwipe(gesture: PagerGesture, agentPage: HTMLElement, reviewPage: HTMLElement): boolean {
-  noteStallInteraction("swipe");
-  if (gesture.locked) return false;
-  gesture.locked = true;
-  agentPage.style.transition = "none";
-  reviewPage.style.transition = "none";
-  return true;
+function setPagerTransition(agentPage: HTMLElement, reviewPage: HTMLElement, transition: string): void {
+  agentPage.style.transition = transition;
+  reviewPage.style.transition = transition;
 }
 
 function restoredProduct(): MobileProduct {
@@ -277,8 +273,7 @@ export function MobileProductShell(
       if (targetOffset !== releaseOffset) {
         shell.setAttribute("data-mobile-product-settling", "true");
       }
-      agentPage.style.transition = transition;
-      reviewPage.style.transition = transition;
+      setPagerTransition(agentPage, reviewPage, transition);
       render(targetOffset, width);
       const changed = next !== productRef.current;
       if (changed) presentUiResponse("view");
@@ -425,7 +420,11 @@ export function MobileProductShell(
           gesture.dominance,
         );
       if (!swipe || !pagerDirectionAllowed(gesture.product, deltaX)) return;
-      const claimed = claimPagerSwipe(gesture, agentPage, reviewPage);
+      const claimed = !gesture.locked;
+      if (!gesture.locked) {
+        gesture.locked = true;
+        setPagerTransition(agentPage, reviewPage, "none");
+      }
       event.preventDefault();
       event.stopPropagation();
       const now = performance.now();
@@ -438,6 +437,7 @@ export function MobileProductShell(
         pagerOffset(gesture.product, deltaX, gesture.width),
         gesture.width,
       );
+      noteStallInteraction("swipe");
       // The keyboard is a viewport overlay. Dismiss it on the Agent → Code
       // claim, after the first tracking transform, so Code is not covered
       // for the rest of the swipe.

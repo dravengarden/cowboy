@@ -543,7 +543,6 @@ export function bindMobileSpatialDrawer({
       (!opening && swipe.direction !== "left")
     ) return;
     const claimed = !gesture.locked;
-    noteStallInteraction("swipe");
     if (!gesture.locked) {
       gesture.locked = true;
       gestureTarget.setAttribute("data-mobile-drawer-claimed", "true");
@@ -572,6 +571,7 @@ export function bindMobileSpatialDrawer({
     }
     commit = nextCommit;
     render(offset, true);
+    noteStallInteraction("swipe");
     if (claimed) dismissMobileSoftwareKeyboardForSwipe();
     if (pendingThresholdHaptic) {
       pendingThresholdHaptic = false;
