@@ -109,6 +109,33 @@ export async function runWidgetsBrowserConformance(): Promise<string[]> {
   check(container.textContent?.includes('"columns"'), "an invalid document keeps its source");
   passed.push("invalid fence falls back to source");
 
+  render(320, fence(edgeWidget));
+  const edge = await waitFor(
+    () => container.querySelector<HTMLElement>("[data-cowboy-widget]"),
+    "edge widget",
+  );
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  check(
+    edge.scrollWidth <= edge.clientWidth + 1,
+    `a long card status does not overflow (${edge.scrollWidth} > ${edge.clientWidth})`,
+  );
+  const badge = edge.querySelector<HTMLElement>("[data-ui-status-badge]")!;
+  check(
+    badge.getBoundingClientRect().right <= edge.getBoundingClientRect().right + 1,
+    "the long status pill ellipsizes inside the card",
+  );
+  const inner = [...edge.querySelectorAll<HTMLDetailsElement>("details")].find(
+    (details) => !details.open,
+  )!;
+  const glyphs = [...inner.querySelectorAll<SVGElement>(":scope > summary > svg")].filter(
+    (glyph) => getComputedStyle(glyph).display !== "none",
+  );
+  check(
+    glyphs.length === 1 && glyphs[0]!.classList.contains("widget-section-closed"),
+    "a collapsed section inside an open one keeps its own disclosure glyph",
+  );
+  passed.push("long card status and nested section disclosure");
+
   passed.push(...(await inspectorChecks(render, container)));
   root.unmount();
   passed.push(await desktopKeyChecks(container));
@@ -121,6 +148,37 @@ export async function runWidgetsBrowserConformance(): Promise<string[]> {
   container.remove();
   return passed;
 }
+
+const edgeWidget = {
+  schema: "cowboy.widget/1",
+  title: "Edges",
+  root: {
+    type: "stack",
+    children: [
+      {
+        type: "card",
+        title: "Rollout",
+        status: {
+          label: "Waiting for the platform team to approve the production rollout window",
+          tone: "warning",
+        },
+        children: [{ type: "text", text: "Two regions remain." }],
+      },
+      {
+        type: "section",
+        title: "Outer",
+        children: [
+          {
+            type: "section",
+            title: "Inner",
+            collapsed: true,
+            children: [{ type: "text", text: "Hidden detail" }],
+          },
+        ],
+      },
+    ],
+  },
+};
 
 const mobileChoiceWidget = {
   schema: "cowboy.widget/1",

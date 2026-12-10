@@ -29,7 +29,8 @@ export function WidgetFrame({ variant, children, sx, ...props }: WidgetFrameProp
         {
           display: "flex",
           flexDirection: "column",
-          alignSelf: "flex-start",
+          // A nested card follows its stack's `align`; top-level frames start.
+          ...(variant === "nested" ? {} : { alignSelf: "flex-start" }),
           boxSizing: "border-box",
           width: "100%",
           maxWidth: request ? uiSize(760) : report ? uiSize(960) : "100%",

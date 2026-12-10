@@ -40,11 +40,11 @@ type ColumnView = ReturnType<typeof columnOf>;
 /** Below this width a table with more than three columns becomes cards. */
 const CARD_BREAK = 560;
 
-function CellText({ parts }: { parts: CellParts }): React.JSX.Element {
+function CellText({ parts, weight }: { parts: CellParts; weight?: number }): React.JSX.Element {
   return (
     <Text
       role="body"
-      weight={parts.tone ? UI_WEIGHT.medium : undefined}
+      weight={weight ?? (parts.tone ? UI_WEIGHT.medium : undefined)}
       sx={{ color: widgetToneColor(parts.tone), overflowWrap: "anywhere" }}
     >
       {parts.url ? <WidgetLinkText url={parts.url}>{parts.text}</WidgetLinkText> : parts.text}
@@ -74,9 +74,7 @@ function CardRows({
     <Box sx={{ display: "grid", gap: uiSize(UI_SPACE.sm) }}>
       {rows.map((row, r) => (
         <WidgetFrame key={r} variant="nested">
-          <Text role="body" weight={UI_WEIGHT.strong}>
-            <CellText parts={cellParts(row[0] ?? null, columns[0]?.format)} />
-          </Text>
+          <CellText parts={cellParts(row[0] ?? null, columns[0]?.format)} weight={UI_WEIGHT.strong} />
           <Box
             component="dl"
             sx={{

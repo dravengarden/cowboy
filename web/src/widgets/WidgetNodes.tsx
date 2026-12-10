@@ -7,6 +7,7 @@ import { WIDGET_LIMITS } from "../../../contracts/widget-v1.ts";
 import { Markdown } from "../Markdown";
 import {
   FirstLineGlyph,
+  glyphStatusFromWord,
   LoadingMark,
   LoadingSweepBar,
   Notice,
@@ -37,7 +38,8 @@ const proseSx = {
   maxWidth: uiSize(760),
   fontFamily: UI_FONT_FAMILY.ui,
   overflowWrap: "anywhere",
-  whiteSpace: "pre-wrap",
+  // No pre-wrap: the Markdown renderer keeps "\n" text between blocks, which
+  // pre-wrap would draw as blank lines.
   "& p, & [data-md-p='true']": { m: 0, fontFamily: "inherit" },
   "& [data-markdown-fallback]": { fontFamily: "inherit", fontSize: "inherit" },
 } as const;
@@ -68,11 +70,7 @@ function StepIcon({ state }: { state: Step["state"] }) {
   const tokens = useUiTokens();
   if (state === "skipped")
     return (
-      <RemoveRounded
-        aria-label="Skipped"
-        role="img"
-        sx={{ fontSize: UI_ICON.sm, color: tokens.text.muted }}
-      />
+      <RemoveRounded titleAccess="Skipped" sx={{ fontSize: UI_ICON.sm, color: tokens.text.muted }} />
     );
   return (
     <StatusGlyph
@@ -120,7 +118,28 @@ function Card({ node, children }: { node: Of<"card">; children?: React.ReactNode
 }
 
 export function WidgetStatus({ label, tone }: { label: string; tone?: Tone | undefined }) {
-  return <StatusBadge label={label} tone={widgetUiTone(tone)} />;
+  // A lifecycle word draws as its glyph; a data pill shrinks and ellipsizes.
+  const pill = !glyphStatusFromWord(label);
+  return (
+    <StatusBadge
+      label={label}
+      tone={widgetUiTone(tone)}
+      sx={
+        pill
+          ? {
+              maxWidth: "100%",
+              minWidth: 0,
+              flexShrink: 1,
+              "& > span:last-of-type": {
+                minWidth: 0,
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+              },
+            }
+          : undefined
+      }
+    />
+  );
 }
 
 function StackNode({ node, children }: { node: Of<"stack">; children?: React.ReactNode }) {
@@ -172,7 +191,8 @@ function SectionNode({ node, children }: { node: Of<"section">; children?: React
           "&::-webkit-details-marker": { display: "none" },
           color: tokens.text.secondary,
         },
-        "&[open] .widget-section-closed, &:not([open]) .widget-section-open": { display: "none" },
+        "&[open] > summary > .widget-section-closed, &:not([open]) > summary > .widget-section-open":
+          { display: "none" },
       }}
     >
       <Box component="summary" role="button" tabIndex={0} data-desktop-claims="Space">
@@ -284,7 +304,12 @@ function ProgressNode({ node }: { node: Of<"progress"> }) {
         ) : null}
       </Box>
       {node.value !== undefined ? (
-        <Progress value={node.value * 100} variant={circular ? "ring" : "bar"} tone={tone} />
+        <Progress
+          value={node.value * 100}
+          variant={circular ? "ring" : "bar"}
+          tone={tone}
+          sx={{ "& *": { transition: "none" } }}
+        />
       ) : circular ? (
         <LoadingMark tone={tone} size="lg" label={node.label ?? "Running"} />
       ) : (
