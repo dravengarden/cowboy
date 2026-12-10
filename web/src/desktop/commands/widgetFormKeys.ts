@@ -1,0 +1,223 @@
+// Widget form grammar (FOCUS.md): the dialog's geometry over the widget's
+// own controls, with list-scoped digits rather than a second global router.
+import { type KeyboardEvent as ReactKeyboardEvent, useCallback } from "react";
+import { isMac } from "../../platform";
+import { desktopImeOwnsKey, shortcutKey } from "./imeShortcut";
+import {
+  enterModalNormal,
+  fieldCursorHost,
+  focusModalStop,
+  isModalTextField,
+  modalRows,
+  modalStops,
+} from "./modalNavigation";
+
+export const WIDGET_FORM_CLAIMS = "Mod+Enter";
+const OPTION_INPUT = "input[data-widget-option-input]";
+const FIELD_CURSOR = "[data-desktop-field-cursor]";
+const goPending = new WeakMap<HTMLElement, number>();
+
+type Submit = () => boolean;
+export interface WidgetFormKeyOptions {
+  onLeave?: (() => void) | undefined;
+  /** Return true only if the scoped submit actually ran. */
+  onSubmit?: Submit | undefined;
+}
+export interface OptionListKeyOptions {
+  onPick: (value: string) => void;
+  onSubmit?: Submit | undefined;
+}
+
+function consume(event: KeyboardEvent): true {
+  event.preventDefault();
+  event.stopPropagation();
+  return true;
+}
+
+function modEnter(event: KeyboardEvent, key: string): boolean {
+  return (
+    key === "Enter" &&
+    !event.repeat &&
+    !event.altKey &&
+    !event.shiftKey &&
+    (isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey)
+  );
+}
+
+function escapeKey(event: KeyboardEvent, key: string): boolean {
+  return (
+    !event.repeat &&
+    !event.metaKey &&
+    !event.altKey &&
+    !event.shiftKey &&
+    (event.ctrlKey ? key === "[" : key === "Escape")
+  );
+}
+
+function inside(event: KeyboardEvent, root: HTMLElement): HTMLElement | null {
+  return event.target instanceof HTMLElement && root.contains(event.target) ? event.target : null;
+}
+
+/** Only the list that contains its actual native option cursor owns digits.
+ * The note field, preview disclosure, action bar and other lists do not. */
+export function handleOptionListKey(
+  event: KeyboardEvent,
+  list: HTMLElement,
+  { onPick, onSubmit }: OptionListKeyOptions,
+): boolean {
+  if (event.defaultPrevented || desktopImeOwnsKey(event)) return false;
+  const target = inside(event, list);
+  if (!target?.matches(OPTION_INPUT) || target.closest("[data-widget-options]") !== list)
+    return false;
+  const key = shortcutKey(event);
+  if (key === null) return false;
+  if (modEnter(event, key)) return onSubmit?.() === true ? consume(event) : false;
+  if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.repeat)
+    return false;
+  const options = [...list.querySelectorAll<HTMLInputElement>(OPTION_INPUT)];
+  const option = /^[1-9]$/.test(key) ? options[Number(key) - 1] : key === "Enter" ? target : null;
+  if (!option || option.matches(":disabled, [aria-disabled='true']")) return false;
+  const value = option.getAttribute("data-widget-option-input");
+  if (value === null) return false;
+  focusModalStop(option);
+  onPick(value);
+  return consume(event);
+}
+
+function cursorFor(stops: readonly HTMLElement[], target: HTMLElement): HTMLElement | undefined {
+  return stops.find(
+    (stop) =>
+      stop === target ||
+      stop.contains(target) ||
+      (isModalTextField(stop) && fieldCursorHost(stop) === target),
+  );
+}
+
+function rect(stop: HTMLElement) {
+  // Native option inputs occupy only their mark. Use the row box so a
+  // wrapped description stays one row of the form, not several key stops.
+  return (
+    isModalTextField(stop)
+      ? fieldCursorHost(stop)
+      : (stop.closest<HTMLElement>("[data-widget-option]") ?? stop)
+  ).getBoundingClientRect();
+}
+
+function moveRow(
+  stops: HTMLElement[],
+  current: HTMLElement | undefined,
+  key: string,
+): HTMLElement | undefined {
+  const rows = modalRows(stops, rect);
+  const rowIndex = current ? rows.findIndex((row) => row.includes(current)) : -1;
+  if (key === "j" || key === "k") {
+    const next =
+      rowIndex < 0 ? (key === "j" ? 0 : rows.length - 1) : rowIndex + (key === "j" ? 1 : -1);
+    const row = rows[Math.max(0, Math.min(rows.length - 1, next))];
+    if (!row) return undefined;
+    const centre = (stop: HTMLElement) => (rect(stop).left + rect(stop).right) / 2;
+    const x = current ? centre(current) : 0;
+    return row.reduce((best, candidate) =>
+      Math.abs(centre(candidate) - x) < Math.abs(centre(best) - x) ? candidate : best,
+    );
+  }
+  if (key !== "h" && key !== "l") return undefined;
+  const row = rows[rowIndex];
+  if (!row || !current || row.length < 2) return undefined;
+  return row[Math.max(0, Math.min(row.length - 1, row.indexOf(current) + (key === "l" ? 1 : -1)))];
+}
+
+function editField(field: HTMLElement, append: boolean): void {
+  field.focus({ preventScroll: true });
+  // Number inputs do not support setSelectionRange.
+  if (
+    append &&
+    (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) &&
+    field.selectionStart !== null
+  ) {
+    field.setSelectionRange(field.value.length, field.value.length);
+  }
+}
+
+/** Returns true only for a handled local key. Native Space, window motions,
+ * the leader, and keys belonging to another layer remain with their owner. */
+export function handleWidgetFormKey(
+  event: KeyboardEvent,
+  root: HTMLElement,
+  { onLeave, onSubmit }: WidgetFormKeyOptions,
+): boolean {
+  if (event.defaultPrevented || desktopImeOwnsKey(event)) return false;
+  const target = inside(event, root);
+  const key = shortcutKey(event);
+  if (!target || key === null) return false;
+  const pending = goPending.get(root);
+  goPending.delete(root);
+  if (modEnter(event, key)) return onSubmit?.() === true ? consume(event) : false;
+  if (escapeKey(event, key)) {
+    if (isModalTextField(target)) enterModalNormal(target);
+    else if (onLeave) onLeave();
+    else return false;
+    return consume(event);
+  }
+  if (event.metaKey || event.ctrlKey || event.altKey) return false;
+  const stops = modalStops(root);
+  if (stops.length === 0) return false;
+  const current = cursorFor(stops, target);
+  if (key === "Tab") {
+    const delta = event.shiftKey ? -1 : 1;
+    const index = current ? stops.indexOf(current) : event.shiftKey ? 0 : -1;
+    focusModalStop(stops[(index + delta + stops.length) % stops.length]!);
+    return consume(event);
+  }
+  if (isModalTextField(target)) return false; // Insert keeps native typing.
+  if (
+    !event.repeat &&
+    target.matches(FIELD_CURSOR) &&
+    current &&
+    isModalTextField(current) &&
+    (key === "i" || key === "a" || key === "Enter")
+  ) {
+    editField(current, key === "a");
+    return consume(event);
+  }
+  if (key === "g" || key === "G") {
+    if (event.repeat) return false;
+    if (key === "G" || (pending !== undefined && Date.now() - pending <= 1000)) {
+      focusModalStop(key === "G" ? stops.at(-1)! : stops[0]!);
+    } else goPending.set(root, Date.now());
+    return consume(event);
+  }
+  const next = moveRow(stops, current, key);
+  if (next) {
+    focusModalStop(next);
+    return consume(event);
+  }
+  // Usually native Enter activates a chip. Use its physical identity on
+  // idle CJK chrome too, without replaying an Enter that already acted.
+  if (
+    !event.repeat &&
+    key === "Enter" &&
+    !event.shiftKey &&
+    current === target &&
+    target.matches(
+      "button, a[href], [role='button'], summary, input[type='checkbox'], input[type='radio']",
+    )
+  ) {
+    target.click();
+    return consume(event);
+  }
+  return false;
+}
+
+export function useWidgetFormKeys(options: WidgetFormKeyOptions) {
+  const { onLeave, onSubmit } = options;
+  return useCallback(
+    (event: ReactKeyboardEvent<HTMLElement>) => {
+      if (handleWidgetFormKey(event.nativeEvent, event.currentTarget, { onLeave, onSubmit })) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    },
+    [onLeave, onSubmit],
+  );
+}

@@ -89,6 +89,7 @@ export function WidgetChip({
       {...props}
       {...(href ? { href: blocked ? undefined : href, target, rel, component: "a" as const } : {})}
       data-ui-widget-chip={variant}
+      data-desktop-claims="Space"
       disabled={blocked}
       disableRipple
       aria-busy={busy || undefined}
