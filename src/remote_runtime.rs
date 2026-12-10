@@ -8757,13 +8757,12 @@ mod tests {
         }
     }
 
-    /// Inactive 5a scaffold: use the real production frame handlers and
-    /// withheld atomic salvage ACKs. This proves the transport prerequisite,
-    /// not the future atomic consumption contract for every event kind.
-    #[tokio::test]
-    async fn custody_ingress_isolates_blocked_session_and_orders_control_frames() {
-        use crate::remote_runtime::custody_ingress::OrderedIngress;
-        use crate::runtime_wire::custody::{OrderedFrame, StreamScope};
+    async fn custody_ingress_fixture() -> (
+        Arc<RemoteRuntime>,
+        Hub,
+        crate::core::StoreReceiver,
+        crate::core::StoreAckSink,
+    ) {
         let health = Arc::new(crate::core::PersistenceHealth::default());
         let (sink, mut store_rx) = crate::core::StoreSink::channel(64, health);
         let hub = Hub::with_store(Some(sink));
@@ -8799,6 +8798,12 @@ mod tests {
             let (ack, _, _) = r5_next_in_flight_write(&mut store_rx).await;
             acks.complete(ack, Ok(true));
         }
+        (runtime, hub, store_rx, acks)
+    }
+
+    fn custody_ingress_frames() -> crate::remote_runtime::custody_ingress::OrderedIngress<Vec<u8>> {
+        use crate::remote_runtime::custody_ingress::OrderedIngress;
+        use crate::runtime_wire::custody::{OrderedFrame, StreamScope};
         let scope = |id: &str| StreamScope {
             service: "fixture".into(),
             machine: "hawk".into(),
@@ -8851,6 +8856,17 @@ mod tests {
             ))
             .unwrap();
         ingress.enqueue(wrap("b", 1, event("b"))).unwrap();
+        ingress
+    }
+
+    /// Inactive 5a scaffold: use the real production frame handlers and
+    /// withheld atomic salvage ACKs. This proves the transport prerequisite,
+    /// not the future atomic consumption contract for every event kind.
+    #[tokio::test]
+    async fn custody_ingress_isolates_blocked_session_and_orders_control_frames() {
+        use crate::runtime_wire::custody::OrderedFrame;
+        let (runtime, hub, mut store_rx, acks) = custody_ingress_fixture().await;
+        let mut ingress = custody_ingress_frames();
         let consume = |frame: OrderedFrame| {
             let shared = Arc::clone(&runtime.shared);
             async move {

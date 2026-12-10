@@ -1,6 +1,7 @@
 //! Inactive runtime-custody compatibility vocabulary. Parsing these values is
 //! not capability advertisement or authorization. The coupled authority gate
 //! must enable a new epoch before any of these frames can be emitted.
+use super::Frame;
 use serde::{Deserialize, Serialize};
 
 pub const CUSTODY_RUNTIME_PROTOCOL_VERSION: u16 = 13;
@@ -105,7 +106,6 @@ impl OrderedFrame {
         }) {
             return false;
         }
-        use super::Frame;
         match self.frame.as_ref() {
             Frame::WorkerEvent {
                 session_id,
@@ -262,6 +262,8 @@ mod tests {
     }
     #[test]
     fn compatibility_binary_does_not_advertise_inactive_custody() {
-        assert!(super::super::PROTOCOL_VERSION < CUSTODY_RUNTIME_PROTOCOL_VERSION);
+        const {
+            assert!(super::super::PROTOCOL_VERSION < CUSTODY_RUNTIME_PROTOCOL_VERSION);
+        }
     }
 }
