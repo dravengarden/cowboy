@@ -230,7 +230,7 @@ async fn ensure_target_tails(
 ) -> Result<(), ActionError> {
     state
         .hub
-        .ensure_resident(&parent.id)
+        .ensure_resident(&parent.id, "agent_control")
         .await
         .map_err(|_| "unavailable")?;
     for id in ["session_id", "to_session"]
@@ -239,7 +239,7 @@ async fn ensure_target_tails(
     {
         state
             .hub
-            .ensure_resident(id)
+            .ensure_resident(id, "agent_control")
             .await
             .map_err(|_| "unavailable")?;
     }
@@ -250,7 +250,7 @@ async fn ensure_target_tails(
     {
         state
             .hub
-            .ensure_resident(id)
+            .ensure_resident(id, "agent_control")
             .await
             .map_err(|_| "unavailable")?;
     }

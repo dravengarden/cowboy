@@ -7,6 +7,7 @@ mod creation_defaults;
 mod creation_workspace;
 mod delegation_creation;
 mod info;
+mod prompt_admission;
 mod sidebar_detach;
 use creation_workspace::creation_workspace;
 pub use delegation_creation::SessionDelegationTask;
@@ -446,28 +447,6 @@ pub async fn api_session_cache_protection_disable(
     api_session_cache_protection(State(state), Path(session_id)).await
 }
 
-fn reject_prompt_target(state: &AppState, session_id: &str) -> Option<Response> {
-    if state.hub.is_orchestrated_child(session_id) {
-        return Some(
-            (
-                StatusCode::CONFLICT,
-                "orchestrated child sessions reject external prompts",
-            )
-                .into_response(),
-        );
-    }
-    if crate::session_context::pending(&state.hub, session_id) {
-        return Some(
-            (
-                StatusCode::CONFLICT,
-                "Context changes are pending; use sessions.context_send with its revision",
-            )
-                .into_response(),
-        );
-    }
-    None
-}
-
 /// Inject a prompt into a session FROM THE BACKEND (machine-driven). The
 /// This bypasses the WS user-input gate precisely because it is the backend,
 /// not an interactive client. Works on any session, including `system` ones.
@@ -478,16 +457,8 @@ pub async fn api_session_prompt(
     Json(req): Json<SessionPromptRequest>,
 ) -> Response {
     let caller = authenticated.caller;
-    if let Some(rejection) = reject_prompt_target(&state, &session_id) {
+    if let Some(rejection) = prompt_admission::reject_prompt_target(&state, &session_id).await {
         return rejection;
-    }
-    if let Err(error) = state.hub.ensure_resident(&session_id).await {
-        tracing::warn!(%error, "prompt hydration failed");
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "session history temporarily unavailable",
-        )
-            .into_response();
     }
     use crate::send_delivery::SendDelivery;
     let delivery = match SendDelivery::resolve(req.delivery, req.force, req.front) {

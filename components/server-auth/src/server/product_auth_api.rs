@@ -722,7 +722,7 @@ pub async fn enforce_product_api_with_state(
                 RouteAuth::ProductSessionMutate
             ) && let Some(raw) = session_id_from_path(&path)
                 && let Ok(id) = percent_encoding::percent_decode_str(raw).decode_utf8()
-                && let Err(error) = state.hub.ensure_resident(&id).await
+                && let Err(error) = state.hub.ensure_resident(&id, "http_mutation").await
             {
                 tracing::warn!(%error, "session mutation hydration failed");
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();

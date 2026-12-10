@@ -380,7 +380,7 @@ pub async fn apply_session_provider_reload(
 ) -> Result<(), String> {
     if !state
         .hub
-        .ensure_resident(&meta.id)
+        .ensure_resident(&meta.id, "provider_reload")
         .await
         .map_err(|error| error.to_string())?
     {
@@ -457,20 +457,13 @@ pub async fn with_release_admission<T: Send>(
     outcome.unwrap_or_else(|| Err("release admission did not run".to_owned()))
 }
 
-/// Re-pin a dormant session through [`with_release_admission`].
+/// Re-pin a dormant session through [`with_release_admission`]. The indexed
+/// native-context proof and launch metadata suffice; no transcript mutation.
 pub async fn repin_dormant_session(
     state: &AppState,
     meta: &crate::core::SessionMeta,
     target: &ResolvedProviderGeneration,
 ) -> Result<(), String> {
-    if !state
-        .hub
-        .ensure_resident(&meta.id)
-        .await
-        .map_err(|error| error.to_string())?
-    {
-        return Err("session no longer exists".into());
-    }
     with_release_admission(state, meta, target, |carry| {
         state.hub.repin_dormant_provider(
             meta,

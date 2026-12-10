@@ -858,7 +858,12 @@ pub fn delete_local_session_async(state: &Arc<AppState>, session_id: &str) -> Re
             state.supervisor.delete_session(&session_id);
             state.hub.delete_session(&session_id);
             super::managed_calls::parent_deleted(&state, &session_id);
-        } else if state.hub.ensure_resident(&session_id).await.is_ok() {
+        } else if state
+            .hub
+            .ensure_resident(&session_id, "background_command_cleanup")
+            .await
+            .is_ok()
+        {
             state.hub.set_status(
                 &session_id,
                 crate::core::Status::Crashed,

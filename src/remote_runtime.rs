@@ -2518,7 +2518,11 @@ async fn handle_frame<W: tokio::io::AsyncWrite + Unpin + Send>(
 }
 
 async fn adopt_snapshot(shared: &Arc<Shared>, worker: &WorkerSnapshot) {
-    if let Err(error) = shared.hub.ensure_resident(&worker.session_id).await {
+    if let Err(error) = shared
+        .hub
+        .ensure_resident(&worker.session_id, "worker_snapshot")
+        .await
+    {
         tracing::warn!(%error, "worker adoption hydration failed");
         return;
     }
@@ -5998,7 +6002,7 @@ mod tests {
         assert!(hub.snapshot("dormant").is_some());
         assert!(
             hub.residency_prometheus()
-                .contains("cowboy_hub_hydrations_total 1")
+                .contains("cowboy_hub_hydrations_total{reason=\"machine_inventory\"} 1")
         );
     }
 

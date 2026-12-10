@@ -213,7 +213,7 @@ use configuration::fail;
 
 async fn ensure_call_tails(state: &AppState, parent: &str, child: &str) -> bool {
     for id in [parent, child] {
-        if let Err(error) = state.hub.ensure_resident(id).await {
+        if let Err(error) = state.hub.ensure_resident(id, "managed_call").await {
             tracing::warn!(%error, "managed call hydration failed");
             return false;
         }

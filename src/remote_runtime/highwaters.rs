@@ -490,7 +490,6 @@ pub(super) async fn handle_worker_event<W: AsyncWrite + Unpin + Send>(
         reject_foreign_frame(shared, &session_id, "worker event");
         return Ok(());
     }
-    shared.hub.ensure_resident(&session_id).await?;
     let highwaters = std::sync::Arc::clone(&shared.highwaters.lock());
     let key = (session_id.clone(), worker_epoch.clone());
     // Never project out of order or emit a cumulative ACK past an earlier
@@ -511,6 +510,10 @@ pub(super) async fn handle_worker_event<W: AsyncWrite + Unpin + Send>(
         );
     }
     if previous.is_none_or(|previous| runtime_seq > previous) {
+        shared
+            .hub
+            .ensure_resident(&session_id, "worker_event")
+            .await?;
         for attempt in 0..=RETRYABLE_EVENT_BACKOFF_MS.len() {
             if shared.shutdown.load(Ordering::Acquire) {
                 return Ok(());
