@@ -8,6 +8,8 @@ use super::super::*;
 use super::in_flight_writes::{fail_write_ack, store_write_ack_id, store_write_session_id};
 use super::{NonEventWriteOutcome, apply_non_event_write};
 
+mod dependencies;
+
 /// Cap retained failed fire-and-forget items and payload bytes so a sustained
 /// DB outage cannot grow Controller memory unboundedly even when consecutive
 /// streaming events accumulate in one tail unit.
@@ -57,10 +59,6 @@ impl PendingSessionMetadata {
 
     fn is_empty(&self) -> bool {
         self.entries.is_empty()
-    }
-
-    fn has_for_session(&self, session_id: &str) -> bool {
-        self.entries.contains_key(session_id)
     }
 
     fn item_count(&self) -> usize {
@@ -418,12 +416,6 @@ impl PendingEventBatch {
         self.events.insert(key, reduced);
     }
 
-    fn has_uncommitted_for(&self, session_id: &str) -> bool {
-        self.events.keys().any(|(sid, _)| sid == session_id)
-            || self.highwaters.contains_key(session_id)
-            || self.anchors.iter().any(|a| a.session_id == session_id)
-    }
-
     fn remove_session(&mut self, session_id: &str) {
         let keys: Vec<(String, u64)> = self
             .events
@@ -717,11 +709,11 @@ impl PendingEventBatch {
     }
 }
 
-/// Strictly-FIFO durable units queued in arrival order. Adjacent event batches
+/// Durable units queued in arrival order. Adjacent event batches
 /// coalesce into one `Events` unit and adjacent session metadata writes coalesce
 /// into one `Metadata` unit, while any barrier (`Other`, or an alternating
 /// `Events`/`Metadata` boundary) seals the preceding unit so later writes can
-/// never overtake an earlier session insert, pre-turn metadata, or failed batch.
+/// never overtake an earlier dependency; independent failed units are isolated.
 enum PendingUnit {
     Events(PendingEventBatch),
     Metadata(PendingSessionMetadata),
@@ -741,7 +733,7 @@ struct PendingQueue {
     /// acknowledges a prefix `[0, before_seq)` as durable if any earlier event
     /// below `before_seq` was dropped in this or a prior drain.
     dropped_session_min_seq: HashMap<String, u64>,
-    head_fk_failures: u32,
+    retry_state: dependencies::RetryState,
 }
 
 impl PendingQueue {
@@ -750,7 +742,7 @@ impl PendingQueue {
             units: VecDeque::new(),
             quarantined_sessions: HashSet::new(),
             dropped_session_min_seq: HashMap::new(),
-            head_fk_failures: 0,
+            retry_state: dependencies::RetryState::default(),
         }
     }
 
@@ -895,11 +887,9 @@ impl PendingQueue {
     }
 
     fn has_uncommitted_for(&self, session_id: &str) -> bool {
-        self.units.iter().any(|unit| match unit {
-            PendingUnit::Events(batch) => batch.has_uncommitted_for(session_id),
-            PendingUnit::Metadata(meta) => meta.has_for_session(session_id),
-            PendingUnit::Other { write, .. } => store_write_session_id(write) == Some(session_id),
-        })
+        self.units
+            .iter()
+            .any(|unit| unit.dependencies().affects(session_id))
     }
 
     fn pending_anchor(&self, session_id: &str, key: &str) -> Option<u64> {
@@ -940,141 +930,6 @@ impl PendingQueue {
     fn push_other(&mut self, write: StoreWrite) {
         let bytes = crate::core::estimated_store_write_bytes(&write);
         self.units.push_back(PendingUnit::Other { write, bytes });
-    }
-
-    async fn drain(
-        &mut self,
-        store: &Store,
-        reducer: &mut EventReducer,
-        acks: Option<&crate::core::StoreAckSink>,
-    ) -> DrainResult {
-        let mut all_ok = true;
-        let mut dropped_sessions = HashSet::new();
-        while let Some(front) = self.units.front_mut() {
-            let mut quarantined_sid: Option<String> = None;
-            let mut unit_dropped: Vec<(String, u64)> = Vec::new();
-            let unit_done = match front {
-                PendingUnit::Events(batch) => {
-                    let outcome = batch.flush(store, reducer).await;
-                    match outcome {
-                        BatchFlushOutcome::Committed if batch.is_empty() => true,
-                        BatchFlushOutcome::Committed | BatchFlushOutcome::RetryableFailure => false,
-                        BatchFlushOutcome::ForeignKeyFailure
-                            if {
-                                self.head_fk_failures = self.head_fk_failures.saturating_add(1);
-                                self.head_fk_failures < MAX_FK_HEAD_FAILURES
-                            } =>
-                        {
-                            false
-                        }
-                        BatchFlushOutcome::ForeignKeyFailure
-                        | BatchFlushOutcome::TerminalFailure
-                        | BatchFlushOutcome::PurgeConflict(_) => {
-                            let (isolated, dropped) = batch
-                                .isolate_and_drop_poisoned_sessions(store, reducer)
-                                .await;
-                            unit_dropped.extend(dropped);
-                            all_ok = false;
-                            self.head_fk_failures = 0;
-                            isolated && batch.is_empty()
-                        }
-                    }
-                }
-                PendingUnit::Metadata(meta) => {
-                    let outcome = meta.flush(store).await;
-                    match outcome {
-                        BatchFlushOutcome::Committed if meta.is_empty() => true,
-                        BatchFlushOutcome::Committed | BatchFlushOutcome::RetryableFailure => false,
-                        BatchFlushOutcome::ForeignKeyFailure
-                            if {
-                                self.head_fk_failures = self.head_fk_failures.saturating_add(1);
-                                self.head_fk_failures < MAX_FK_HEAD_FAILURES
-                            } =>
-                        {
-                            false
-                        }
-                        BatchFlushOutcome::ForeignKeyFailure
-                        | BatchFlushOutcome::TerminalFailure
-                        | BatchFlushOutcome::PurgeConflict(_) => {
-                            let (isolated, dropped) =
-                                meta.isolate_and_drop_poisoned_sessions(store).await;
-                            unit_dropped.extend(dropped);
-                            all_ok = false;
-                            self.head_fk_failures = 0;
-                            isolated && meta.is_empty()
-                        }
-                    }
-                }
-                PendingUnit::Other { write, .. } => {
-                    match apply_non_event_write(store, write, acks).await {
-                        NonEventWriteOutcome::Committed => true,
-                        NonEventWriteOutcome::RetryableFailure => false,
-                        NonEventWriteOutcome::ForeignKeyFailure => {
-                            // Never drop InsertSession on FK (e.g. machine row race).
-                            if matches!(write, StoreWrite::InsertSession(_)) {
-                                false
-                            } else {
-                                self.head_fk_failures = self.head_fk_failures.saturating_add(1);
-                                if self.head_fk_failures < MAX_FK_HEAD_FAILURES {
-                                    false
-                                } else {
-                                    tracing::error!(
-                                        ?write,
-                                        failures = self.head_fk_failures,
-                                        "store writer dropping FK-poisoned FIFO head"
-                                    );
-                                    fail_write_ack(
-                                        write,
-                                        acks,
-                                        "durable write dropped after repeated foreign-key failures",
-                                    );
-                                    if let Some(sid) = store_write_session_id(write) {
-                                        unit_dropped.push((sid.to_owned(), 0));
-                                    }
-                                    all_ok = false;
-                                    true
-                                }
-                            }
-                        }
-                        NonEventWriteOutcome::TerminalFailure => {
-                            if let StoreWrite::InsertSession(meta) = write {
-                                quarantined_sid = Some(meta.id.clone());
-                            } else if let Some(sid) = store_write_session_id(write) {
-                                unit_dropped.push((sid.to_owned(), 0));
-                            }
-                            all_ok = false;
-                            true
-                        }
-                        NonEventWriteOutcome::SessionInsertConflict => {
-                            if let StoreWrite::InsertSession(meta) = write {
-                                quarantined_sid = Some(meta.id.clone());
-                            }
-                            all_ok = false;
-                            true
-                        }
-                    }
-                }
-            };
-            for (sid, min_seq) in unit_dropped {
-                dropped_sessions.insert(sid.clone());
-                self.record_dropped_session(sid, min_seq);
-            }
-            if !unit_done {
-                return DrainResult {
-                    all_ok: false,
-                    dropped_sessions,
-                };
-            }
-            self.units.pop_front();
-            self.head_fk_failures = 0;
-            if let Some(sid) = quarantined_sid {
-                self.quarantine_session(&sid, reducer, acks);
-            }
-        }
-        DrainResult {
-            all_ok,
-            dropped_sessions,
-        }
     }
 }
 
@@ -1134,9 +989,9 @@ pub async fn run_store_writer_with_floors(
     for (session_id, before_seq) in initial_freeze_floors {
         reducer.set_freeze_floor(&session_id, before_seq);
     }
-    // Retained across loop iterations in strict FIFO order so failed event,
-    // metadata, and session/setting writes retry cleanly without reordering or
-    // acknowledging a later Barrier / FreezeLineagePrefix early.
+    // Retain dependency order across loop iterations; a failed Session
+    // cannot block independent Session writes, but barriers still cover
+    // their exact preceding scope.
     let mut queue = PendingQueue::new();
     let mut retry_backoff_ms = IDLE_RETRY_INITIAL_MS;
     let mut draining = *shutdown.borrow();
@@ -1144,26 +999,45 @@ pub async fn run_store_writer_with_floors(
         rx.close();
     }
     loop {
-        if queue.at_capacity()
-            && !draining
-            && !queue
+        if queue.at_capacity() && !draining {
+            let healthy = queue
                 .drain(&store, &mut reducer, acks.as_ref())
                 .await
-                .all_ok
-        {
-            health.mark_failed_batch();
-            tokio::select! {
-                biased;
-                changed = shutdown.changed() => {
-                    if changed.is_err() || *shutdown.borrow() {
-                        rx.close();
-                        draining = true;
+                .all_ok;
+            if !healthy {
+                health.mark_failed_batch();
+                if !queue.can_isolate_pressure() {
+                    health.set_writer_backlog(
+                        queue.retained_items(),
+                        queue.retained_bytes(),
+                        queue.saturated_lanes().len(),
+                    );
+
+                    tokio::select! {
+                        biased;
+                        changed = shutdown.changed() => {
+                            if changed.is_err() || *shutdown.borrow() {
+                                rx.close();
+                                draining = true;
+                            }
+                        }
+                        () = tokio::time::sleep(Duration::from_millis(IDLE_RETRY_INITIAL_MS)) => {}
                     }
+                    continue;
                 }
-                () = tokio::time::sleep(Duration::from_millis(IDLE_RETRY_INITIAL_MS)) => {}
             }
-            continue;
         }
+        let limited = if draining {
+            HashSet::new()
+        } else {
+            queue.saturated_lanes()
+        };
+        health.set_writer_backlog(
+            queue.retained_items(),
+            queue.retained_bytes(),
+            limited.len(),
+        );
+        rx.set_limited_lanes(limited);
         let has_retained = !queue.is_empty();
         let first = tokio::select! {
             biased;
@@ -1183,7 +1057,7 @@ pub async fn run_store_writer_with_floors(
                 }
                 continue;
             }
-            write = rx.recv() => write,
+            write = rx.recv_ready() => write,
         };
         let Some(first) = first else { break };
         let byte_budget = MAX_PENDING_BYTES.saturating_sub(queue.retained_bytes());
@@ -1193,7 +1067,7 @@ pub async fn run_store_writer_with_floors(
         let mut bytes = crate::core::estimated_store_write_bytes(&first);
         let mut batch = vec![first];
         while batch.len() < item_budget && bytes < byte_budget {
-            match tokio::time::timeout(Duration::from_millis(10), rx.recv()).await {
+            match tokio::time::timeout(Duration::from_millis(10), rx.recv_ready()).await {
                 Ok(Some(write)) => {
                     bytes = bytes.saturating_add(crate::core::estimated_store_write_bytes(&write));
                     batch.push(write);
@@ -1217,6 +1091,11 @@ pub async fn run_store_writer_with_floors(
     {
         health.mark_failed_batch();
     }
+    health.set_writer_backlog(
+        queue.retained_items(),
+        queue.retained_bytes(),
+        queue.saturated_lanes().len(),
+    );
     if let Some(acks) = acks {
         acks.fail_all("store writer shut down");
     }
@@ -1332,12 +1211,14 @@ async fn apply_clear_events(
     else {
         return true;
     };
-    let drain = queue.drain(store, reducer, acks).await;
+    let drain = queue
+        .drain_barrier(store, reducer, acks, Some(session_id))
+        .await;
     if queue.is_quarantined(session_id) {
         fail_write_ack(write, acks, QUARANTINED_WRITE_ERROR);
         return false;
     }
-    if !queue.is_empty() {
+    if queue.has_uncommitted_for(session_id) {
         if let (Some(id), Some(acks)) = (ack_id, acks) {
             acks.complete(
                 *id,
@@ -1400,7 +1281,9 @@ async fn apply_store_batch_with_acks(
             } => {
                 reducer.set_freeze_floor(&session_id, before_seq);
                 if let Some(id) = ack_id {
-                    let drain = queue.drain(store, reducer, acks).await;
+                    let drain = queue
+                        .drain_barrier(store, reducer, acks, Some(&session_id))
+                        .await;
                     if queue.is_quarantined(&session_id) {
                         if let Some(acks) = acks {
                             acks.complete(id, Err(QUARANTINED_WRITE_ERROR.to_owned()));
@@ -1410,8 +1293,7 @@ async fn apply_store_batch_with_acks(
                     }
                     let lost_prefix = queue.lost_writes_before(&session_id, before_seq)
                         || drain.dropped_sessions.contains(&session_id);
-                    let flushed =
-                        queue.is_empty() && !queue.has_uncommitted_for(&session_id) && !lost_prefix;
+                    let flushed = !queue.has_uncommitted_for(&session_id) && !lost_prefix;
                     ok &= drain.all_ok && flushed;
                     if let Some(acks) = acks {
                         acks.complete(
@@ -1429,8 +1311,8 @@ async fn apply_store_batch_with_acks(
                 }
             }
             StoreWrite::Barrier { ack_id } => {
-                let all_durable =
-                    queue.drain(store, reducer, acks).await.all_ok && queue.is_empty();
+                let all_durable = queue.drain_barrier(store, reducer, acks, None).await.all_ok
+                    && queue.is_empty();
                 ok &= all_durable;
                 if let (Some(id), Some(acks)) = (ack_id, acks) {
                     acks.complete(
@@ -1490,11 +1372,14 @@ async fn drain_and_apply_acked_write(
     write: &StoreWrite,
     acks: Option<&crate::core::StoreAckSink>,
 ) -> bool {
-    let mut ok = queue.drain(store, reducer, acks).await.all_ok;
+    let mut ok = queue
+        .drain_barrier(store, reducer, acks, Some(session_id))
+        .await
+        .all_ok;
     let blocked = if queue.is_quarantined(session_id) {
         Some(QUARANTINED_WRITE_ERROR)
-    } else if !queue.is_empty() {
-        Some("Blocked by an earlier failed durable write; retry shortly")
+    } else if queue.has_uncommitted_for(session_id) {
+        Some("Blocked by an earlier failed durable write in this dependency scope; retry shortly")
     } else {
         None
     };
