@@ -80,15 +80,16 @@ function nativeGeometry(view: EditorView): { nativeCaret: boolean; nativeSelecti
   const style = getComputedStyle(element);
   if (
     style.caretColor === "transparent" ||
-    style.caretColor === "rgba(0, 0, 0, 0)" ||
+    /^rgba\(.*,[\s]*0(?:\.0+)?\)$/.test(style.caretColor) ||
     style.visibility !== "visible"
   )
     return none;
   const rect = selection.getRangeAt(0).getBoundingClientRect();
-  // Chrome reports an empty collapsed Range on a BR-only CM6 line even
-  // when the native caret is painted. Use the exact logical caret's CM6
-  // geometry in that case, not an arbitrary content box or a Selection write.
-  if (!hasHeight(rect) && element.closest(".cm-line")?.querySelector("br")) {
+  // Chrome reports no collapsed Range rect on a BR-only line, and WebKitGTK
+  // can keep the Selection at a line element boundary even after typing, with
+  // no Range rect despite a visibly painted caret. For these element anchors
+  // use the exact logical caret geometry, not a box or a Selection write.
+  if (!hasHeight(rect) && anchor instanceof Element && element.closest(".cm-line")) {
     try {
       if (
         anchor &&
@@ -146,6 +147,7 @@ class CursorMonitor {
       attributeFilter: ["data-desktop-overlay-active"],
     });
     this.doc.addEventListener("focusin", this.onFocus);
+    this.doc.addEventListener("visibilitychange", this.onVisibility);
     view.contentDOM.addEventListener("compositionend", this.onCompositionEnd);
     this.doc.defaultView?.addEventListener("focus", this.onWindowFocus);
     this.schedule("other");
@@ -193,6 +195,10 @@ class CursorMonitor {
   private readonly onCompositionEnd = (): void => this.schedule("mode_change");
 
   private readonly onWindowFocus = (): void => this.schedule("window_focus");
+
+  private readonly onVisibility = (): void => {
+    if (!this.doc.hidden) this.schedule("window_focus");
+  };
 
   schedule(kind: CursorTransition): void {
     if (!this.owner(this.doc.activeElement)) return;
@@ -268,6 +274,7 @@ class CursorMonitor {
     trackers.delete(this.view);
     this.overlay.disconnect();
     this.doc.removeEventListener("focusin", this.onFocus);
+    this.doc.removeEventListener("visibilitychange", this.onVisibility);
     this.view.contentDOM.removeEventListener("compositionend", this.onCompositionEnd);
     this.doc.defaultView?.removeEventListener("focus", this.onWindowFocus);
   }

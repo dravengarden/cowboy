@@ -3436,8 +3436,14 @@ No speculative cursor repair: retain one owner, no `drawSelection()`, no
 native caret/Selection writes, no focus retries. The Desktop CM6 monitor
 checks only after a transition + next frame + 300ms, ignoring background
 windows, exclusive layers, native marked text and intentional selections.
-For a BR-only native caret it checks the exact CM position/geometry rather
-than assuming a zero Range rect is missing. It emits at most one
+WebKitGTK 2.54.2 in an isolated MiniBrowser/Xvfb session with real X keys
+also preserved Normal/Insert ownership. Its first typed character left a
+collapsed Selection at the line DIV offset 1 with a zero Range rect, yet
+the screenshot visibly showed the native caret after the character. A
+subsequent append had a text-node anchor and a 22px-high Range. For an
+element-boundary native caret (including BR-only lines) the monitor checks
+the exact CM position/geometry rather than treating a zero Range rect as
+missing. It emits at most one
 `richtext.anomaly.cursor_missing` incident per page per minute, using only
 closed mode/owner/class/empty/transition/time fields, no text or identifiers.
 Live Vim mode is read independently of the published sink mode. A Normal
