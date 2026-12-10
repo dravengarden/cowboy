@@ -1,290 +1,505 @@
-import { Box } from "@mui/material";
-import { persisted, useStore } from "@cowboy/state-store";
+import { Box, ButtonBase, CircularProgress, Tooltip, alpha } from "@mui/material";
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import {
-  useContext,
-  useEffect,
-  useMemo,
-  useState,
-  useLayoutEffect,
-  useRef,
-  type ReactNode,
-  type RefObject,
-} from "react";
+  backgroundLineItems,
+  compactLineTime,
+  fitBackgroundLine,
+  overflowLabel,
+  type LineItem,
+} from "./backgroundLineModel";
 import {
-  backgroundWorkItems,
-  backgroundCounts,
-  backgroundDockHasBody,
-  backgroundDockEntries,
-  workNeedsClock,
-  isTerminalWork,
-  type BackgroundWorkItem,
-} from "./backgroundWorkModel";
-import type { RenderItem } from "./derive";
-import type { TaskSummary } from "./backgroundTaskSummaries";
-import { acknowledgeTask, canAcknowledge, useAcknowledgements } from "./backgroundTaskSummaries";
-import {
-  BackgroundWorkCountsContext,
-  BackgroundWorkVisibleContext,
-  BackgroundWorkVisibilityReporter,
-} from "./backgroundWorkNavigation";
-import { BackgroundDockList } from "./BackgroundDockList";
-import { DockHeader } from "./BackgroundDockHeader";
-import { focusTaskApprovalSurface } from "./tasks/taskEvents";
+  type TaskSummary,
+  acknowledgeTask,
+  canAcknowledge,
+  useAcknowledgements,
+} from "./backgroundTaskSummaries";
+import { workModelLabel } from "./backgroundWorkModel";
 import { openBackgroundTask } from "./backgroundTaskInspectorState";
+import { dispatchLocateTask, focusTaskApprovalSurface } from "./tasks/taskEvents";
 import { openDelegatedTask } from "./delegation/useDelegatedInputs";
-import { usePresentationClock } from "./tasks/presentationClock";
+import { useBackgroundTasks } from "./useBackgroundTasks";
+import { useBoundStopConfirm } from "./tasks/useBoundStopConfirm";
+import { SubagentStopConfirm } from "./SubagentCard";
+import { openBackgroundLineAgents } from "./backgroundWorkNavigation";
+import { UI_TOUCH_TARGET } from "./ui/tokens/designTokens";
 
-const foldPreference = persisted<boolean | null>("cowboy:background-work:folded", null, {
-  serialize: JSON.stringify,
-  deserialize: (raw) => (raw === "true" ? true : raw === "false" ? false : null),
-});
-const expandedCommands = persisted<string[]>("cowboy:background-work:expanded-commands", [], {
-  serialize: JSON.stringify,
-  deserialize: (raw) => {
-    try {
-      const value: unknown = JSON.parse(raw);
-      return Array.isArray(value)
-        ? value.filter((id): id is string => typeof id === "string").slice(-500)
-        : [];
-    } catch {
-      return [];
-    }
-  },
-});
-function useBackgroundWorkProjection(
-  sessionId: string,
-  tasks: readonly TaskSummary[],
-  now?: number,
-) {
-  const time = now ?? Date.now();
-  const acknowledged = useAcknowledgements(sessionId);
-  const items = backgroundWorkItems(tasks, time, acknowledged);
-  return { items, time };
+const GAP = 4;
+const keySx = {
+  fontFamily: "monospace",
+  fontSize: "0.85em",
+  border: 1,
+  borderColor: "divider",
+  borderRadius: "3px",
+  px: "3px",
+  flexShrink: 0,
+} as const;
+
+function attentionLabel(task: TaskSummary, fallback: string): string {
+  switch (task.call?.error?.code) {
+    case "native_login_required":
+    case "authentication_required":
+      return "login expired";
+    case "all_accounts_out_of_quota":
+      return "quota exhausted";
+    case "machine_offline":
+      return "Machine offline";
+    case "astra_max_approval_required":
+    case "preset_approval_required":
+      return "waiting for approval";
+  }
+  return fallback.charAt(0).toLowerCase() + fallback.slice(1);
 }
 
-/** Scope the visibility handshake to this Transcript/reader, not the session
- * globally: another tiled pane may show the same session at a different scroll position. */
-export function BackgroundWorkOverlay({
-  sessionId,
-  tasks,
-  activity,
-  children,
+function LineContent({
+  item,
   now,
+  first,
+  desktop,
 }: {
-  sessionId: string;
-  tasks: readonly TaskSummary[];
-  activity: number;
-  children: ReactNode;
-  now?: number | undefined;
+  item: LineItem;
+  now: number;
+  first: boolean;
+  desktop: boolean;
 }) {
-  const { items } = useBackgroundWorkProjection(sessionId, tasks, now);
-  const { attention, running, failed, queued, interrupted, done } = backgroundCounts(
-    items,
-    activity,
-  );
-  const counts = useMemo(
-    () => ({ attention, running, failed, queued, interrupted, done }),
-    [attention, running, failed, queued, interrupted, done],
-  );
-  const [visible, setVisible] = useState(false);
+  if (item.kind === "tally")
+    return (
+      <Box component="span" sx={{ color: "text.secondary" }}>
+        {[
+          item.done && "✓" + item.done,
+          item.failed && "✕" + item.failed,
+          item.acknowledged && "⚠" + item.acknowledged,
+        ]
+          .filter(Boolean)
+          .join("  ")}
+      </Box>
+    );
+  const { work } = item;
+  const failed = work.status === "failed";
+  const finished = work.finishedAtMs ?? now;
+  const elapsed =
+    work.startedAtMs === undefined
+      ? ""
+      : compactLineTime((item.kind === "recent" ? finished : now) - work.startedAtMs);
+  const detail =
+    item.kind === "attention"
+      ? attentionLabel(item.task, work.activity)
+      : item.kind === "recent"
+        ? [failed ? "failed" : elapsed, compactLineTime(now - finished) + " ago"]
+            .filter(Boolean)
+            .join(" · ")
+        : elapsed;
   return (
-    <BackgroundWorkCountsContext.Provider value={counts}>
-      <BackgroundWorkVisibilityReporter.Provider value={setVisible}>
-        <BackgroundWorkVisibleContext.Provider value={visible}>
-          {children}
-        </BackgroundWorkVisibleContext.Provider>
-      </BackgroundWorkVisibilityReporter.Provider>
-    </BackgroundWorkCountsContext.Provider>
+    <>
+      {item.kind === "running" ? (
+        <CircularProgress size={12} thickness={5} sx={{ flexShrink: 0, color: "text.secondary" }} />
+      ) : (
+        <Box
+          component="span"
+          sx={{
+            flexShrink: 0,
+            color: failed
+              ? "error.main"
+              : item.kind === "attention"
+                ? "warning.main"
+                : work.status === "done"
+                  ? "success.main"
+                  : "text.secondary",
+          }}
+        >
+          {item.kind === "attention" ? "⚠" : failed ? "✕" : work.status === "done" ? "✓" : "Ⅱ"}
+        </Box>
+      )}
+      <Box
+        component="span"
+        sx={{
+          flex: "0 1 auto",
+          minWidth: 0,
+          maxWidth: "30ch",
+          overflow: "hidden",
+          textOverflow: "ellipsis",
+          fontWeight: item.kind === "attention" ? 700 : 400,
+        }}
+      >
+        {work.title}
+      </Box>
+      <Box
+        component="span"
+        sx={{
+          flexShrink: item.kind === "attention" ? 1 : 0,
+          minWidth: 0,
+          overflow: "hidden",
+          textOverflow: "ellipsis",
+          color: "text.secondary",
+        }}
+      >
+        {detail}
+      </Box>
+      {first && desktop && item.kind === "attention" && (
+        <Box component="span" sx={{ ...keySx, ".MuiButtonBase-root:focus &": { display: "none" } }}>
+          ␣A
+        </Box>
+      )}
+    </>
   );
 }
 
-function useDockVisible(ref: RefObject<HTMLDivElement | null>, expanded: boolean): boolean {
-  const report = useContext(BackgroundWorkVisibilityReporter);
-  const [visible, setVisible] = useState(false);
-  useLayoutEffect(() => {
-    const node = ref.current;
-    const update = (value: boolean) => {
-      setVisible(value);
-      report?.(value);
+function chipSx(desktop: boolean, attention: boolean) {
+  return {
+    display: "inline-flex",
+    justifyContent: "flex-start",
+    alignItems: "center",
+    gap: "4px",
+    px: "5px",
+    height: desktop ? 24 : UI_TOUCH_TARGET.frequent,
+    maxWidth: "100%",
+    minWidth: 0,
+    whiteSpace: "nowrap",
+    borderRadius: "4px",
+    font: "inherit",
+    textAlign: "left",
+    bgcolor: attention
+      ? (theme: import("@mui/material").Theme) => alpha(theme.palette.warning.main, 0.15)
+      : "transparent",
+    "&:focus": {
+      bgcolor: "action.focus",
+      boxShadow: (theme: import("@mui/material").Theme) =>
+        `inset 0 0 0 1px ${theme.palette.primary.main}`,
+    },
+  } as const;
+}
+
+function LineChip({
+  item,
+  now,
+  first,
+  desktop,
+  sessionId,
+  open,
+}: {
+  item: LineItem;
+  now: number;
+  first: boolean;
+  desktop: boolean;
+  sessionId: string;
+  open: () => void;
+}) {
+  const work = "work" in item ? item.work : undefined;
+  const task = "task" in item ? item.task : undefined;
+  const tooltip = work
+    ? [
+        item.kind === "attention" ? "Needs you" : work.status,
+        work.title,
+        workModelLabel(work),
+        work.route,
+        work.activity,
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : "Completed · Failed · Acknowledged blockers";
+  return (
+    <Tooltip title={tooltip}>
+      <ButtonBase
+        data-background-line-chip
+        data-background-work-row={work?.key}
+        data-work-status={work?.status}
+        data-line-kind={item.kind}
+        data-line-ack={task && canAcknowledge(task) ? "true" : undefined}
+        data-line-locate={task?.anchorSeq != null ? "true" : undefined}
+        data-line-stop={task?.canStop ? "true" : undefined}
+        onClick={open}
+        sx={chipSx(desktop, item.kind === "attention")}
+      >
+        <LineContent item={item} now={now} first={first} desktop={desktop} />
+        {desktop && (
+          <Box
+            component="span"
+            sx={{
+              display: "none",
+              ".MuiButtonBase-root:focus &": { display: "inline-flex" },
+              gap: "4px",
+            }}
+          >
+            <Box component="span" sx={keySx}>
+              ⏎
+            </Box>
+            {task && canAcknowledge(task) && (
+              <Box component="span" sx={keySx}>
+                a
+              </Box>
+            )}
+          </Box>
+        )}
+        {task && <ChipActions sessionId={sessionId} task={task} />}
+      </ButtonBase>
+    </Tooltip>
+  );
+}
+
+function ChipActions({ sessionId, task }: { sessionId: string; task: TaskSummary }) {
+  const stop = useBoundStopConfirm(sessionId, task);
+  const ref = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    const parent = ref.current?.parentElement;
+    if (!parent) return;
+    const action = (event: Event) => {
+      switch ((event as CustomEvent<string>).detail) {
+        case "a": {
+          const line = parent.closest<HTMLElement>("[data-background-line]");
+          acknowledgeTask(sessionId, task);
+          requestAnimationFrame(() => {
+            if (!parent.isConnected)
+              line?.querySelector<HTMLElement>("[data-background-line-chip]")?.focus();
+          });
+          break;
+        }
+        case "x":
+          stop.trigger();
+          break;
+        case "L":
+          dispatchLocateTask(sessionId, task.key);
+          break;
+      }
     };
-    if (!node || !expanded) {
-      update(false);
-      return;
-    }
-    if (typeof IntersectionObserver === "undefined") {
-      update(true);
-      return () => report?.(false);
-    }
-    const observer = new IntersectionObserver(([entry]) =>
-      update(Boolean(entry?.isIntersecting && entry.intersectionRatio > 0)),
-    );
-    observer.observe(node);
-    return () => {
-      observer.disconnect();
-      report?.(false);
-    };
-  }, [ref, expanded, report]);
-  return expanded && visible;
+    parent.addEventListener("background-line-action", action);
+    return () => parent.removeEventListener("background-line-action", action);
+  }, [sessionId, task, stop]);
+  return (
+    <>
+      <span ref={ref} hidden />
+      {stop.open && (
+        <SubagentStopConfirm
+          open={stop.open}
+          title={task.title}
+          noun={task.call ? "call" : task.subagent ? "subagent" : "task"}
+          onClose={stop.close}
+          onConfirm={stop.confirm}
+        />
+      )}
+    </>
+  );
 }
 
 interface BarProps {
   sessionId: string;
   desktop: boolean;
   tasks: readonly TaskSummary[];
-  transcriptItems?: readonly RenderItem[];
-  backgroundActivity?: number;
   now?: number;
   onSelectSession?: (id: string) => void;
-  renderInputs?: (item: BackgroundWorkItem) => ReactNode;
-  renderRemainingInputs?: (shown: readonly BackgroundWorkItem[]) => ReactNode;
-  hasInputs?: boolean;
-  containerRef?: RefObject<HTMLDivElement | null>;
+}
+
+function useLineFit(ref: RefObject<HTMLDivElement | null>, length: number, desktop: boolean) {
+  const [shown, setShown] = useState(0);
+  useLayoutEffect(() => {
+    const node = ref.current;
+    if (!node || !length) return;
+    const measure = () => {
+      const row = node.querySelector<HTMLElement>("[data-line-measure]");
+      if (!row) return;
+      const widths = [...row.querySelectorAll<HTMLElement>("[data-measure-item]")].map(
+        (el) => el.getBoundingClientRect().width,
+      );
+      const overflow = [...row.querySelectorAll<HTMLElement>("[data-measure-overflow]")].map(
+        (el) => el.getBoundingClientRect().width,
+      );
+      setShown(fitBackgroundLine(widths, overflow, row.clientWidth, desktop ? 3 : 2, GAP));
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    for (const element of node.querySelectorAll("[data-line-measure] > *"))
+      observer.observe(element);
+    return () => observer.disconnect();
+  });
+  return Math.min(shown, length);
 }
 
 export function BackgroundTasksBarView({
   sessionId,
   desktop,
   tasks,
-  transcriptItems = [],
-  backgroundActivity = 0,
   now,
   onSelectSession = openDelegatedTask,
-  renderInputs,
-  renderRemainingInputs,
-  hasInputs = false,
-  containerRef,
-}: BarProps): React.JSX.Element | null {
-  const [historyExpanded, setHistoryExpanded] = useState(false);
-  const commandsExpanded = useStore(expandedCommands).includes(sessionId);
-  const [peekKey, setPeekKey] = useState<string | null>(null);
-  const { items, time } = useBackgroundWorkProjection(sessionId, tasks, now);
-  const groups = backgroundDockEntries(items, time, desktop);
-  const older = groups.entries.flatMap((entry) =>
-    entry.kind === "earlier" ? entry.group.items : [],
-  );
-  const hasBody = backgroundDockHasBody(items);
-  const folded = useStore(foldPreference) === true;
-  const visible = items.length > 0 || backgroundActivity > 0 || hasInputs;
-  const localRef = useRef<HTMLDivElement>(null);
-  const ref = containerRef ?? localRef;
-  const expandedVisible = useDockVisible(ref, visible && (!folded || !hasBody));
-  usePresentationClock(
-    now === undefined &&
-      expandedVisible &&
-      items.some(
-        (item) => workNeedsClock(item) && !isTerminalWork(item) && item.finishedAtMs === undefined,
-      ),
-  );
-  const [, refresh] = useState(0);
+}: BarProps) {
+  const ack = useAcknowledgements(sessionId);
+  const [clock, setClock] = useState(Date.now);
+  const time = now ?? Math.max(clock, Date.now());
+  const items = backgroundLineItems(tasks, time, ack);
+  const ref = useRef<HTMLDivElement>(null);
+  const shown = useLineFit(ref, items.length, desktop);
   useEffect(() => {
-    if (!expandedVisible || now !== undefined) return;
-    const timer = setInterval(() => refresh((value) => value + 1), 60_000);
+    if (!items.length || now !== undefined) return;
+    const timer = setInterval(() => {
+      if (!document.hidden) setClock(Date.now());
+    }, 60_000);
     return () => clearInterval(timer);
-  }, [expandedVisible, now]);
-  const tasksByKey = useMemo(() => new Map(tasks.map((task) => [task.key, task])), [tasks]);
-  const marker = (
-    <Box
-      component="span"
-      hidden
-      data-background-tasks-available={tasks.length > 0 ? "true" : "false"}
-      data-background-tasks-session={sessionId}
-    />
-  );
-  if (!visible) return tasks.length ? marker : null;
-  const openAll = (event?: React.MouseEvent<HTMLElement>): void => {
-    openBackgroundTask(sessionId, null, "bar", event?.currentTarget);
-  };
-  const openItem = (item: BackgroundWorkItem, event: React.MouseEvent<HTMLElement>) => {
-    const task = tasksByKey.get(item.key);
-    if (task?.source === "approval" && focusTaskApprovalSurface(sessionId, task)) return;
-    if (task) acknowledgeTask(sessionId, task);
-    if (item.open.kind === "session") onSelectSession(item.open.id);
-    else openBackgroundTask(sessionId, item.key, "bar", event.currentTarget);
-  };
-  const closePeek = () => {
-    if (peekKey) {
-      const task = tasksByKey.get(peekKey);
-      if (task) acknowledgeTask(sessionId, task);
-    }
-    setPeekKey(null);
+  }, [items.length > 0, now]);
+  useEffect(() => {
+    const node = ref.current;
+    if (!node) return;
+    const acknowledgeAll = () => {
+      items.forEach((item) => {
+        if (item.kind === "attention" && canAcknowledge(item.task))
+          acknowledgeTask(sessionId, item.task);
+      });
+      requestAnimationFrame(() => {
+        if (!node.contains(document.activeElement))
+          node.querySelector<HTMLElement>("[data-background-line-chip]")?.focus();
+      });
+    };
+    node.addEventListener("background-line-ack-all", acknowledgeAll);
+    return () => node.removeEventListener("background-line-ack-all", acknowledgeAll);
+  }, [ref, items, sessionId]);
+  const openAll = () =>
+    desktop ? openBackgroundLineAgents(sessionId) : openBackgroundTask(sessionId, null, "bar");
+  const open = (item: LineItem) => {
+    if (!("task" in item)) return openAll();
+    const { task, work } = item;
+    if (
+      item.kind === "attention" &&
+      (task.source === "approval" || (!task.watch && task.pendingRequests > 0)) &&
+      focusTaskApprovalSurface(sessionId, task)
+    )
+      return;
+    if (item.kind === "attention") acknowledgeTask(sessionId, task);
+    if (desktop && work.open.kind === "session") onSelectSession(work.open.id);
+    else if (!desktop && item.kind !== "attention") openAll();
+    else if (work.open.kind === "session") onSelectSession(work.open.id);
+    else openBackgroundTask(sessionId, work.key, "bar");
   };
   return (
+    <>
+      {items.length > 0 && (
+        <Box
+          ref={ref}
+          data-background-line
+          data-desktop-region={desktop ? "prompt.background" : undefined}
+          data-background-tasks-bar={sessionId}
+          sx={{
+            position: "relative",
+            minWidth: 0,
+            width: "100%",
+            boxSizing: "border-box",
+            pr: desktop ? "36px" : 0,
+            flexShrink: 0,
+            fontSize: "0.8rem",
+            borderRadius: "4px",
+            "&:focus-within": {
+              outline: desktop ? "1px solid" : undefined,
+              outlineColor: "primary.main",
+            },
+          }}
+        >
+          <Box sx={{ display: "flex", flexWrap: "wrap", gap: `${GAP}px`, alignItems: "center" }}>
+            {items.slice(0, shown).map((item, index) => (
+              <LineChip
+                key={"work" in item ? item.work.key : "tally"}
+                item={item}
+                now={time}
+                first={index === 0}
+                desktop={desktop}
+                sessionId={sessionId}
+                open={() => open(item)}
+              />
+            ))}
+            {shown < items.length && (
+              <ButtonBase
+                data-background-line-chip
+                data-line-kind="overflow"
+                sx={{ ...chipSx(desktop, false), color: "text.secondary" }}
+                onClick={openAll}
+              >
+                {overflowLabel(items.slice(shown))}
+                <Box
+                  component="span"
+                  sx={{
+                    ...keySx,
+                    display: "none",
+                    ".MuiButtonBase-root:focus &": { display: "inline" },
+                  }}
+                >
+                  ⏎
+                </Box>
+              </ButtonBase>
+            )}
+          </Box>
+          {desktop && (
+            <ButtonBase
+              aria-label="Background tasks (Space G)"
+              onClick={openAll}
+              sx={{ ...keySx, position: "absolute", top: "3px", right: "3px" }}
+            >
+              ␣G
+            </ButtonBase>
+          )}
+          <LineMeasurement items={items} desktop={desktop} time={time} />
+        </Box>
+      )}
+    </>
+  );
+}
+
+export function BackgroundLine({ sessionId, desktop }: { sessionId: string; desktop: boolean }) {
+  const background = useBackgroundTasks(sessionId);
+  return (
+    <BackgroundTasksBarView sessionId={sessionId} desktop={desktop} tasks={background.tasks} />
+  );
+}
+
+function LineMeasurement({
+  items,
+  desktop,
+  time,
+}: {
+  items: readonly LineItem[];
+  desktop: boolean;
+  time: number;
+}) {
+  return (
     <Box
-      ref={ref}
-      data-background-work-dock
-      data-background-tasks-bar={sessionId}
-      data-background-folded={folded || !hasBody ? "true" : "false"}
+      aria-hidden="true"
+      data-line-measure
       sx={{
-        borderTop: 1,
-        borderColor: "divider",
-        minWidth: 0,
-        width: "100%",
-        maxWidth: desktop ? "100ch" : undefined,
-        mx: "auto",
+        position: "absolute",
+        visibility: "hidden",
+        pointerEvents: "none",
+        left: 0,
+        right: desktop ? "36px" : 0,
+        top: 0,
+        height: 0,
+        overflow: "hidden",
       }}
     >
-      {marker}
-      <DockHeader
-        items={items}
-        desktop={desktop}
-        folded={folded || !hasBody}
-        hasBody={hasBody}
-        backgroundActivity={backgroundActivity}
-        openAll={openAll}
-        toggleFold={() => foldPreference.set(!folded)}
-        now={time}
-        older={older}
-        commands={groups.commands.length}
-        historyExpanded={historyExpanded}
-        commandsExpanded={commandsExpanded}
-        acknowledgeAll={
-          tasks.some(canAcknowledge)
-            ? () => tasks.filter(canAcknowledge).forEach((task) => acknowledgeTask(sessionId, task))
-            : undefined
-        }
-        toggleHistory={() => {
-          foldPreference.set(false);
-          setHistoryExpanded(!historyExpanded);
-        }}
-        toggleCommands={() => {
-          foldPreference.set(false);
-          if (commandsExpanded) closePeek();
-          const old = expandedCommands.get().filter((id) => id !== sessionId);
-          expandedCommands.set(commandsExpanded ? old : [...old, sessionId].slice(-500));
-        }}
-      />
-      {!folded && hasBody && (
-        <BackgroundDockList
-          sessionId={sessionId}
-          items={items}
-          tasks={tasksByKey}
-          transcriptItems={transcriptItems}
-          desktop={desktop}
-          visible={expandedVisible}
-          now={time}
-          peekKey={peekKey}
-          historyExpanded={historyExpanded}
-          commandsExpanded={commandsExpanded}
-          onOpen={openItem}
-          onOpenAll={openAll}
-          onCollapseCommands={() => {
-            const peek = items.find(
-              (candidate) => candidate.key === peekKey && candidate.kind === "command",
-            );
-            if (peek) closePeek();
-          }}
-          onTogglePeek={(item) => {
-            closePeek();
-            const task = tasksByKey.get(item.key);
-            if (task) acknowledgeTask(sessionId, task);
-            if (peekKey !== item.key) setPeekKey(item.key);
-          }}
-          renderInputs={renderInputs}
-        />
-      )}
-      {/* Pending delegated-input controls are never inside the horizontal
-          rail, nor hidden by folding or the recent-history grouping. */}
-      {renderRemainingInputs?.(folded || !desktop || !hasBody ? [] : items)}
+      {items.map((item, index) => (
+        <Box
+          key={"work" in item ? item.work.key : "tally"}
+          data-measure-item
+          sx={chipSx(desktop, item.kind === "attention")}
+        >
+          <LineContent item={item} now={time} first={index === 0} desktop={desktop} />
+          {desktop && (
+            <>
+              <Box component="span" sx={keySx}>
+                ⏎
+              </Box>
+              {"task" in item && canAcknowledge(item.task) && (
+                <Box component="span" sx={keySx}>
+                  a
+                </Box>
+              )}
+            </>
+          )}
+        </Box>
+      ))}
+      {items.map((_, index) => (
+        <Box key={index} data-measure-overflow sx={chipSx(desktop, false)}>
+          {overflowLabel(items.slice(index))}
+          {desktop && (
+            <Box component="span" sx={keySx}>
+              ⏎
+            </Box>
+          )}
+        </Box>
+      ))}
     </Box>
   );
 }

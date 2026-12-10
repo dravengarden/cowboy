@@ -1,11 +1,4 @@
-import { commitSessions } from "./store/workspace";
-import { rt, flushNotify } from "./store/state";
-import { observedRow, observedSnapshot } from "./tasks/observedTaskFixture.test-support";
-import { EMPTY_TRANSCRIPT } from "./observedTranscript";
-import { BackgroundWorkOverlay } from "./BackgroundTasksBar";
-import { BackgroundWorkChip } from "./desktop/reader/BackgroundWorkChip";
-import { PaneControlDock } from "./ui/workbench/PaneControlDock";
-import { TaskResultReader } from "./tasks/TaskResultReader";
+import { observedRow } from "./tasks/observedTaskFixture.test-support";
 /** Background tasks (docs/background-tasks.md §7) in a real browser: compact
  *  rows, the inspector (Desktop Dialog / Mobile cover Sheet), the one-line
  *  bar, keyboard and focus, Mobile Back navigation and deep links, Stop
@@ -41,7 +34,6 @@ import { DesktopTasksView } from "./tasks/DesktopTasksView";
 import { mergeUnifiedTasks } from "./tasks/unifiedTasks";
 import { type CallApproval, currentCallApproval, receiveCallApproval } from "./callApproval";
 import { derive } from "./derive";
-import { ProviderQuotaStatusRow } from "./ProviderQuotaStatus";
 import type { ManagedCallSummary } from "./managedCalls";
 import type { AcpUpdate, Envelope } from "./protocol";
 import { classifySurface } from "./surface/profile";
@@ -396,52 +388,6 @@ export async function runBackgroundTasksBrowserConformance(observe?: (state: str
     await waitFor(() => document.activeElement === open, "T15 focus returns to the originating row");
     passed.push("T15 desktop keyboard selection, stop confirmation, IME suppression and focus return");
 
-    // 3. The dock: compact table, scaled geometry, and the inspector entry.
-    document.documentElement.style.fontSize = "10.4px";
-    await settle(2);
-    const bar = document.querySelector<HTMLElement>("[data-background-tasks-bar='s']");
-    check(bar, "the bar renders while a task works");
-    check(bar.querySelector("[aria-label='Background tasks active']"), "the bar counts working tasks (subagent + call)");
-    check(bar.querySelector("[data-work-status=needs_you], [data-work-status=failed]"), "failure remains reachable after inspector acknowledgement");
-    const rootPx = parseFloat(getComputedStyle(document.documentElement).fontSize);
-    const header = bar.querySelector("[data-background-tasks-open]")!.parentElement!;
-    check(Math.abs(header.getBoundingClientRect().height - 24 * rootPx / 10.4) <= 1,
-      "desktop background header is one scaled 24-design-pixel row");
-    for (const row of bar.querySelectorAll("[data-background-dock-entry] [data-background-work-row]")) {
-      check(Math.abs(row.getBoundingClientRect().height - 26 * rootPx / 10.4) <= 1, "desktop dock rows have fixed scaled 26px height");
-    }
-    bar.style.width = "220px";
-    await settle();
-    const opener = bar.querySelector<HTMLElement>("[data-background-tasks-open] button")!;
-    check(header.scrollWidth <= header.clientWidth + 1, `status counts do not overflow a narrow pane: ${header.scrollWidth}/${header.clientWidth}; ${[...header.children].map(e=>e.getBoundingClientRect().width).join(",")}`);
-    check(
-      opener.querySelector("svg")!.getBoundingClientRect().right <= opener.getBoundingClientRect().right,
-      "the inspector entry stays inside a narrow pane",
-    );
-    for (const row of bar.querySelectorAll<HTMLElement>("[data-background-dock-entry] [data-background-work-row]")) {
-      check(Math.abs(row.getBoundingClientRect().height - 44 * rootPx / 10.4) <= 1, "narrow dock uses two scaled lines");
-      check(row.querySelector("[data-work-title]") && row.querySelector("[data-work-time]") && row.querySelector("[data-ui-status-glyph]"), "even the narrowest dock retains identity, status and time");
-    }
-    bar.style.width = "";
-    document.documentElement.style.fontSize = "";
-    bar.querySelector<HTMLElement>("[data-background-tasks-open] button")!.click();
-    await waitFor(inspector, "the bar opens the inspector");
-    check(
-      [...document.querySelectorAll("[data-task-section]")].map((node) => node.getAttribute("data-task-section")).join() ===
-        "active,ended",
-      "the list groups Needs you / Active / Ended",
-    );
-    closeBackgroundTasks();
-    await waitFor(() => inspector() === null, "closing from the bar");
-    scene(backgroundOf([snapshot(2, "b", { state: "idle", stopReason: "end_turn" })]), true);
-    await settle();
-    check(document.querySelector("[data-background-tasks-bar='s'] [data-background-dock-tile]"), "a quiet finished result stays reachable in the ledger");
-    check(
-      document.querySelector("[data-background-tasks-available='true']"),
-      "the history stays reachable (␣G) while the bar hides",
-    );
-    passed.push("the background dock is dense, responsive, and hides only when idle");
-
     // 4. T9/T8 Stop outcomes: Disconnected and Timed out keep the state and
     // never claim Stopped; the source's final state resolves Stopping.
     const working = backgroundOf([snapshot(1, "a", { state: "running", cancellable: true })]);
@@ -533,7 +479,7 @@ export async function runBackgroundTasksBrowserConformance(observe?: (state: str
     scroller.scrollTop = 120;
     const scrollBefore = scroller.scrollTop;
     const historyBefore = history.length;
-    document.querySelector<HTMLElement>("[data-background-tasks-open]")!.click();
+    openBackgroundTask("s", null, "bar");
     await waitFor(() => document.querySelector("[data-mobile-task-level='peek']"), "T16 1 tap opens Triage Peek directly");
     {
       const sheetPaper = document.querySelector<HTMLElement>("[data-detent-sheet='true']")!;
@@ -620,42 +566,6 @@ export async function runBackgroundTasksBrowserConformance(observe?: (state: str
     history.replaceState(history.state, "", location.pathname);
     await settle();
     passed.push("T16 deep links open details with diagnostics");
-
-    // The quota notice remains its own one-line Composer context; the dock
-    // now belongs to the transcript tail, with independent sizing.
-    for (const desktop of [true, false]) {
-      surface = desktop ? DESKTOP : MOBILE;
-      render(
-        <Box sx={{ width: desktop ? 760 : 320 }}>
-          <ProviderQuotaStatusRow
-            displayName="Claude · Mink"
-            details="5h resets 23:29 · 7d resets Nov 3 23:29"
-            activeTurn
-            desktop={desktop}
-            refresh={(): Promise<void> => Promise.resolve()}
-          />
-          <BackgroundTasksBarView sessionId="s" desktop={desktop} tasks={[]} backgroundActivity={1} />
-        </Box>,
-      );
-      await settle(2);
-      const row = await waitFor(
-        () => document.querySelector<HTMLElement>("[data-provider-quota-status]"),
-        "quota row",
-      );
-      const bar = await waitFor(
-        () => document.querySelector<HTMLElement>("[data-background-tasks-open]"),
-        "activity bar",
-      );
-      const icon = row.querySelector("svg");
-      const activity = document.querySelector<HTMLElement>("[data-ui-micro-badge-id=activity]");
-      const text = row.querySelector<HTMLElement>("span");
-      const label = desktop ? "Desktop" : "Mobile";
-      check(icon && activity && text, `${label} quota row parts`);
-      check(bar.getBoundingClientRect().height >= 20, `${label} dock header retains a visible entry`);
-      check(text.scrollWidth >= text.clientWidth && text.getClientRects().length === 1, `${label} quota row is one line`);
-      check(getComputedStyle(row).backgroundColor === "rgba(0, 0, 0, 0)", `${label} quota row has no fill`);
-    }
-    passed.push("the quota notice stays a quiet one-line context and background activity keeps its entry");
 
     // 10. T11 an MCP-started call links to the tool card that started it.
     const opened: string[] = [];
@@ -976,10 +886,6 @@ export async function runBackgroundTasksBrowserConformance(observe?: (state: str
   }
   const [retirement] = await runRetiredOrchestrationBrowserConformance(observe);
   passed[passed.length - 1] += `; ${retirement}`;
-  const { runBackgroundDockDensityConformance } = await import("./backgroundDockDensityBrowserConformance");
-  passed.push(await runBackgroundDockDensityConformance());
-  const { runBackgroundPriorityConformance } = await import("./backgroundPriorityBrowserConformance");
-  passed.push(await runBackgroundPriorityConformance());
   return passed;
 }
 
@@ -1289,74 +1195,4 @@ export function renderBackgroundTasksPreview(desktop: boolean, open: string | nu
   );
 }
 
-/** Isolated T10 visual/interaction fixture: the real dock, overlay chip and
- * task reader share the same observed/stream-offset projection. */
-export function mountBackgroundToolPreview() {
-  const native = observedRow({
-    task_id: "native-command",
-    title: "Background Bash",
-    task_kind: "command",
-    command_preview: "export PATH=/bin:$PATH\nset -euo pipefail\ncd /work\nmake test\necho done",
-    started_at_ms: Date.now() - 75_000,
-  });
-  const command = observedRow({
-    task_id: "remote-command", kind: "command", source: "target_bg_command",
-    title: "Remote Bash", task_kind: "command", command_preview: "nix build",
-    started_at_ms: Date.now() - 25_000, output_capability: "stream_offset",
-    stop_capability: "supported",
-  });
-  let text = Array.from({length: 28}, (_, i) => "Building dependency " + (i + 1)).join("\n") + "\n";
-  let zero = false;
-  let detail = false;
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = ((input: RequestInfo | URL) => {
-    const url = String(input);
-    if (url.includes("/tasks/remote-command/output?")) {
-      const offset = Number(new URL(url, location.href).searchParams.get("offset") ?? 0);
-      return Promise.resolve(Response.json({output: text.slice(offset), next_offset: text.length, total_bytes: text.length, output_evicted: false}));
-    }
-    return originalFetch(input);
-  }) as typeof fetch;
-  rt.rawSessions = [{id: "s", provider: "claude", title: "Build workspace", status: "busy", cwd: "/work", machine_id: "hawk"}];
-  commitSessions();
-  flushNotify();
-  const background = backgroundOf([], []);
-  const tasks = mergeUnifiedTasks([], {...observedSnapshot(native), items: [native, command]});
-  const container = document.createElement("div");
-  document.body.append(container);
-  const root = createRoot(container);
-  const render = () => flushSync(() => root.render(
-    <SurfaceContext.Provider value={DESKTOP}>
-      <BrowserProductTheme>
-        <CssBaseline />
-        <Box sx={{ height: "100vh", p: 2, display: "flex", gap: 2 }}>
-          <Box data-ui-conversation-reader sx={{ flex: 1, minWidth: 0, position: "relative", border: 1, borderColor: "divider" }}>
-            <BackgroundWorkOverlay sessionId="s" tasks={zero ? [] : tasks} activity={0}>
-            <Box data-background-tool-fixture-scroller sx={{ height: "100%", overflow: "auto", pb: 6, scrollPaddingBottom: "60px", display: "flex", flexDirection: "column-reverse", "& > *": {flexShrink: 0} }}>
-              <BackgroundTasksBarView sessionId="s" desktop tasks={zero ? [] : tasks} />
-              <Box sx={{ height: 900, p: 2, display: "flex", flexDirection: "column", justifyContent: "flex-end", gap: 2 }}><Box>Run the workspace tests and report the status.</Box><Box sx={{ color: "text.secondary" }}>I started the native build and the remote verification job. Both are running in the background.</Box></Box>
-            </Box>
-              <PaneControlDock><span data-fixture-control>−/31 M · V · T · F</span><BackgroundWorkChip /><span data-fixture-clear>clear</span></PaneControlDock>
-            </BackgroundWorkOverlay>
-          </Box>
-          {detail && <Box sx={{ flex: 1, display: "flex", minWidth: 0, border: 1, borderColor: "divider" }}>
-            <TaskResultReader sessionId="s" desktop task={tasks[0]!} background={background}
-              subagentTranscript={{transcript: EMPTY_TRANSCRIPT, loaded: true, observed: false, loadEarlier: () => {}}}
-              onAnswerApproval={() => {}} />
-          </Box>}
-        </Box>
-      </BrowserProductTheme>
-    </SurfaceContext.Provider>,
-  ));
-  render();
-  return {
-    append(line: string) {
-      text += line + "\n";
-      window.dispatchEvent(new CustomEvent("cowboy:session-task-output-available", {detail: {sessionId: "s", taskId: "remote-command", totalBytes: text.length, outputEvicted: false}}));
-    },
-    showDetail(value = true) { detail = value; render(); },
-    setZero(value: boolean) { zero = value; render(); },
-  };
-}
-
-export { mountBackgroundDockDensityFixture } from "./backgroundDockDensityBrowserConformance";
+export { runBackgroundLineBrowserConformance, mountBackgroundLineFixture } from "./backgroundLineBrowserConformance";

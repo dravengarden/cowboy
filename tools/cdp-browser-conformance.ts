@@ -50,7 +50,8 @@ const ENTRIES: Readonly<Record<string, [string, number]>> = {
   elicitation: ["runElicitationBrowserConformance", 6],
   widgets: ["runWidgetsBrowserConformance", 17],
   subagents: ["runSubagentsBrowserConformance", 7],
-  "background-tasks": ["runBackgroundTasksBrowserConformance", 16],
+  "background-line": ["runBackgroundLineBrowserConformance", 5],
+  "background-tasks": ["runBackgroundTasksBrowserConformance", 12],
 };
 const selected = ENTRIES[suite];
 if (!selected) throw new Error("unknown suite");
@@ -100,7 +101,7 @@ if (suite === "draft-documents") {
 
 const page = await openFixturePage(
   endpoint,
-  suite === "draft-queue-lifecycle"
+  suite === "background-line" ? "background-tasks" : suite === "draft-queue-lifecycle"
     ? "desktop-composer"
     : suite === "sidebar-peek"
       ? "session-fold"

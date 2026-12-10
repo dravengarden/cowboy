@@ -416,6 +416,17 @@ export function desktopStatusLineHints(options: {
       { keys: "Esc", label: "Cancel", availability: "available" },
     ];
   }
+  if (options.focusedRegion === "prompt.background") {
+    const chip = document.activeElement?.closest<HTMLElement>("[data-background-line-chip]");
+    return [
+      { keys: "H/L", label: "Move" },
+      { keys: "J/K", label: "Line" },
+      ...(chip?.dataset.lineStop ? [{ keys: "X", label: "Stop" }] : []),
+      ...(chip?.dataset.lineLocate ? [{ keys: "Shift+L", label: "Locate" }] : []),
+      { keys: "Shift+A", label: "Ack all" },
+      { keys: "Esc", label: "Prompt" },
+    ];
+  }
   if (options.focusedRegion === "conversation.transcript" && options.transcriptVim)
     return transcriptVimHints(options.transcriptVim);
   return [

@@ -20,25 +20,24 @@ Source: `web/src/network/bandwidth.ts`.
 
 Delegate projection uses task identity, compact preset, reason and working-first order. Command preview may omit setup but retains raw command and known exit. Origin links require a precise tool identity, never command-text inference.
 
-Background membership requires an independent asynchronous lifetime; a foreground tool completion (including failure) remains a transcript result. Needs-you comes first, then active work (agents before calls), then finished work by finish time. Delivered, pending and unknown delivery failures are finished work, not human blockers. Only proven non-delivery or a human-only blocker pins a failure; native results are delivered while the owner is available. Desktop shows twelve recent results as tiles; older results and commands expand from header chips. Presentation omission must not discard source command or exit evidence.
+Background membership requires an independent asynchronous lifetime; a foreground tool completion (including failure) remains a transcript result. Needs-you comes first, then active work (agents before calls), then finished work by finish time. Delivered, pending and unknown delivery failures are finished work, not human blockers. Only proven non-delivery or a human-only blocker pins a failure; native results are delivered while the owner is available. The background line above Prompt shows individually ordered attention and running chips, only the latest finish within ten minutes, and a muted tally. It wraps to at most three Desktop or two Mobile lines; overflow names hidden running work. The line is hidden while idle. Presentation omission must not discard source command or exit evidence.
 
-Source: `web/src/backgroundWorkModel.ts`, `web/src/tasks/backgroundAdmission.ts`, `web/src/backgroundCommandSummary.ts`.
+Source: `web/src/backgroundWorkModel.ts`, `web/src/tasks/backgroundAdmission.ts`, `web/src/backgroundLineModel.ts`.
 
 - Verified-by: `test:web/src/backgroundWorkModel.test.ts::delegate projection uses task identity, compact preset, reason and working-first ordering`
-- Verified-by: `test:web/src/backgroundWorkModel.test.ts::ledger keeps actor-required failures first, delivered failures in recent tiles, and only twelve recent results`
+- Verified-by: `test:web/src/backgroundWorkModel.test.ts::line keeps actor-required failures first and shows only the latest result`
 - Verified-by: `test:web/src/backgroundWorkModel.test.ts::command preview skips setup but retains the raw command and known exit`
 - Verified-by: `test:web/src/backgroundWorkModel.test.ts::origin links must identify one precise tool, never infer from command text`
 - Verified-by: `test:web/src/backgroundPriority.test.ts::Antigravity retained sync success/failures are transcript only; confirmed async survives and preserves exit`
 - Verified-by: `test:web/src/backgroundPriority.test.ts::active work precedes finished history, with agent tier first among active work`
-- Verified-by: `test:web/src/backgroundPriority.test.ts::command summary shows the longest-running command, actual exit, finish age, and unknown outcome honestly`
 
 ### req-wb8d03: Elapsed and scheduled state rely on evidence
 
-Completed calls remain reachable in the ledger; their duration no longer ticks. Scheduled waits retain observed deadline; elapsed deadline is not evidence of completion. Aggregate counts are disjoint and quiet at zero.
+Completed calls remain reachable in Agents; their duration no longer ticks. Scheduled waits retain observed deadline; elapsed deadline is not evidence of completion. Aggregate counts are disjoint and quiet at zero.
 
 Source: `web/src/backgroundWorkModel.ts`.
 
-- Verified-by: `test:web/src/backgroundWorkModel.test.ts::completed calls remain in the ledger and duration never ticks`
+- Verified-by: `test:web/src/backgroundWorkModel.test.ts::completed calls remain reachable and duration never ticks`
 - Verified-by: `test:web/src/backgroundWorkModel.test.ts::scheduled waits retain the observed deadline and never infer completion`
 - Verified-by: `test:web/src/backgroundWorkModel.test.ts::aggregate counts are disjoint and quiet when zero`
 

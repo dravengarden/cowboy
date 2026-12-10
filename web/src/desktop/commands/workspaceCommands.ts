@@ -1,8 +1,7 @@
 import { revealBackgroundWork } from "../../backgroundWorkNavigation";
 import type { MutableRefObject } from "react";
 import { OPEN_BACKGROUND_TASKS_EVENT } from "../../backgroundTaskInspectorState";
-import { activeTasksSessionId, sessionTasksAvailability } from "../../tasks/taskEvents";
-import { desktopTasksShown } from "../review/desktopWorkView";
+import { activeTasksSessionId } from "../../tasks/taskEvents";
 import type { useDesktopWorkspace } from "../DesktopWorkspaceController";
 import {
   focusConversationCommand,
@@ -558,10 +557,10 @@ function promptCommands(live: MutableRefObject<CommandHostState>): DesktopComman
     {
       id: "prompt.focusCalls",
       title: "Reveal Background Tasks",
-      description: "Reveal the transcript Background dock, or open the inspector when the dock is absent",
+      description: "Focus the Background line, or open Agents when focused or hidden",
       group: "Prompt",
       sequence: desktopLeaderSequence(DESKTOP_WORKSPACE_KEYS.focusCalls),
-      when: () => Boolean(document.querySelector("[data-background-work-dock]")) || sessionTasksAvailability().hasTasks || desktopTasksShown(),
+      when: () => Boolean(activeTasksSessionId()),
       disabledReason: "This session has no background tasks",
       consumeWhenDisabled: true,
       run: () => {
