@@ -1,6 +1,6 @@
 {
   "name": "cowboy-runtime-antigravity-acp",
-  "version": "1.0.73",
+  "version": "1.0.74",
   "private": true,
   "type": "module",
   "dependencies": {
