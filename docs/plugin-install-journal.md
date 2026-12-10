@@ -115,8 +115,19 @@ attempt is durably completed as `Unknown/Staging/Interrupted`. The Machine holds
 its journal process lock and lifecycle lock and verifies there is no live
 continuation. Activation requires a durable `Activating` receipt first, so this
 transition proves only that preparation stopped before activation. Reader-only
-startup preserves the original bytes; live attempts and every other pending
-phase remain untouched. A failed receipt write poisons admission.
+startup preserves the original bytes; live attempts remain untouched. A failed
+receipt write poisons admission.
+
+An abandoned Pending/Activating attempt is also settled on writer startup
+when the stable installation journal and verified active link agree. If the
+original target is unchanged, the installation transition never began; the
+Machine records the same retryable interrupted-preparation receipt. If a stable
+Install transition names the requested generation and exact predecessor
+revision, the Machine records Applied using that transition's revision.
+Incomplete transitions (including uncertain authentication projection) and
+contradictory evidence stay fenced. After restart, use the exact existing
+operation ID with the reconcile-install command above, not a new install.
+No activation is repeated.
 
 Reboot convergence requires that this exact case recover without a human step.
 On every authenticated Machine connection (retried briefly while the original

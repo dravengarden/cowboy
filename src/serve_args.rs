@@ -231,7 +231,10 @@ pub struct ServeArgs {
     pub provider_runtime_machines: Vec<String>,
 
     /// Prefer runtime Machines for a Provider's automatic placement, in the
-    /// declared order. Preferences never widen host or project admission.
+    /// declared order. `@execution` (the project Machine) and `@parent` (the
+    /// parent session's runtime) make the list alone define the order;
+    /// Provider `*` applies to every Provider without entries of its own.
+    /// Preferences never widen host or project admission.
     #[arg(
         long = "provider-preferred-runtime-machine",
         env = crate::config::compat::env_name("MATRIX_PROVIDER_PREFERRED_RUNTIME_MACHINES", "COWBOY_PROVIDER_PREFERRED_RUNTIME_MACHINES"),

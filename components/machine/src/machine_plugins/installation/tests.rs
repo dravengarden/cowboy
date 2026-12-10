@@ -72,6 +72,87 @@ async fn abandoned_staging_requires_writer_admission_after_reopen() {
 }
 
 #[tokio::test]
+async fn abandoned_activation_before_transition_preserves_installed_target() {
+    let root = tempfile::tempdir().unwrap();
+    let store = MachinePluginStore::new(root.path(), Platform::Linux, "x86_64".into()).unwrap();
+    store.enable_installation_tracking().await.unwrap();
+    let desired = desired(&root.path().join("publisher"));
+    let mut step = bound(&desired);
+    let scope = PluginExecutionScope::new(Some(&step.service_id), &step.machine_id);
+    assert!(matches!(
+        found(
+            store
+                .install_step(&step, &desired, &scope.installation(&step).unwrap(), true)
+                .await
+        )
+        .outcome,
+        InstallOutcome::Applied { .. }
+    ));
+    step.operation_id = "interrupted-activation-fixture".into();
+    step.expected = store.install_target(&step.plugin_id).unwrap();
+    let mut pending = store.operations.install_attempts.begin(&step).unwrap();
+    for phase in [InstallPhase::Staging, InstallPhase::Activating] {
+        store
+            .operations
+            .install_attempts
+            .advance(&mut pending, InstallOutcome::Pending { phase })
+            .unwrap();
+    }
+    store.enable_installation_tracking().await.unwrap();
+    assert!(store.operations.ensure_unfenced(&step.plugin_id).is_err());
+    drop(pending);
+    drop(store);
+    let reader = MachinePluginStore::new(root.path(), Platform::Linux, "x86_64".into()).unwrap();
+    assert!(reader.operations.ensure_unfenced(&step.plugin_id).is_err());
+    reader.enable_installation_tracking().await.unwrap();
+    assert_eq!(
+        reader.install_target(&step.plugin_id).unwrap(),
+        step.expected
+    );
+    assert!(reader.operations.ensure_unfenced(&step.plugin_id).is_ok());
+    assert!(matches!(reader.operations.install_attempts.query(&step),
+        InstallLookup::Found { receipt } if receipt.outcome.retryable_staging_failure()));
+    drop(reader);
+    let reopened = MachinePluginStore::new(root.path(), Platform::Linux, "x86_64".into()).unwrap();
+    assert!(reopened.operations.ensure_unfenced(&step.plugin_id).is_ok());
+}
+
+#[tokio::test]
+async fn abandoned_activation_with_unfinished_transition_remains_fenced() {
+    let root = tempfile::tempdir().unwrap();
+    let store = MachinePluginStore::new(root.path(), Platform::Linux, "x86_64".into()).unwrap();
+    store.enable_installation_tracking().await.unwrap();
+    let step = fixture();
+    let mut pending = store.operations.install_attempts.begin(&step).unwrap();
+    for phase in [InstallPhase::Staging, InstallPhase::Activating] {
+        store
+            .operations
+            .install_attempts
+            .advance(&mut pending, InstallOutcome::Pending { phase })
+            .unwrap();
+    }
+    let transition = store
+        .operations
+        .installations
+        .begin(
+            &step.plugin_id,
+            None,
+            Some(&step.generation_digest),
+            operations::installations::Effect::Install,
+            None,
+        )
+        .unwrap();
+    drop(transition);
+    drop(pending);
+    drop(store);
+    let reader = MachinePluginStore::new(root.path(), Platform::Linux, "x86_64".into()).unwrap();
+    reader.enable_installation_tracking().await.unwrap();
+    assert!(reader.operations.ensure_unfenced(&step.plugin_id).is_err());
+    assert!(matches!(reader.operations.install_attempts.query(&step),
+        InstallLookup::Found { receipt } if receipt.outcome == (InstallOutcome::Pending { phase: InstallPhase::Activating })));
+}
+
+#[tokio::test]
 async fn sealed_continuations_recheck_exact_lease_and_envelope_before_any_effect() {
     let root = tempfile::tempdir().unwrap();
     let store = MachinePluginStore::new(root.path(), Platform::Linux, "x86_64".into()).unwrap();
@@ -335,6 +416,12 @@ async fn write_failure_at_each_phase_blocks_the_next_real_effect_and_keeps_evide
             assert!(
                 matches!(reader.operations.install_attempts.query(&step), InstallLookup::Found { receipt } if matches!(receipt.outcome, InstallOutcome::Pending { .. }))
             );
+        }
+        if boundary == "applied" {
+            reader.enable_installation_tracking().await.unwrap();
+            assert!(matches!(reader.operations.install_attempts.query(&step),
+                InstallLookup::Found { receipt } if matches!(receipt.outcome, InstallOutcome::Applied { .. })));
+            assert!(reader.operations.ensure_unfenced(&step.plugin_id).is_ok());
         }
     }
 }

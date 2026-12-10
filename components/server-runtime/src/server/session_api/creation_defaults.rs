@@ -54,8 +54,26 @@ pub(super) async fn runtime(
         supervisor,
         &state.project_placement.snapshot(),
         &machines,
-        |id| state.runtime_router.connected(id),
+        &CandidateLiveness {
+            connected: &|id| state.runtime_router.connected(id),
+            fenced: &|id| {
+                state
+                    .plugin_lifecycle_fences
+                    .read()
+                    .contains_key(&(id.to_owned(), req.provider.clone()))
+            },
+            full: &|machine| super::super::session_reclaim::at_capacity(state, machine),
+        },
     )
+}
+
+/// Live state of an automatic runtime candidate, separate from the durable
+/// Machine record.
+pub(super) struct CandidateLiveness<'a> {
+    pub connected: &'a dyn Fn(&str) -> bool,
+    /// The Provider is being installed, upgraded or removed there.
+    pub fenced: &'a dyn Fn(&str) -> bool,
+    pub full: &'a dyn Fn(&MachineRecord) -> bool,
 }
 
 fn provider_default_applies(req: &NewSessionRequest, defaults: &ResolvedDefaults) -> bool {
@@ -76,7 +94,7 @@ pub(super) fn select_runtime(
     supervisor: &Supervisor,
     policy: &Configuration,
     machines: &[MachineRecord],
-    connected: impl Fn(&str) -> bool,
+    live: &CandidateLiveness<'_>,
 ) -> Option<String> {
     if let Some(runtime) = req
         .runtime_machine_id
@@ -86,23 +104,55 @@ pub(super) fn select_runtime(
         return Some(runtime);
     }
     if provider_default_applies(req, defaults) {
-        if let Some(runtime) = parent_runtime
-            .into_iter()
-            .chain(
-                supervisor
-                    .preferred_runtime_machines(&req.provider)
-                    .iter()
-                    .map(String::as_str),
-            )
-            .find(|candidate| {
-                supervisor.runtime_allowed(&req.provider, candidate)
-                    && policy.allows(candidate, &req.machine_id)
-                    && connected(candidate)
-                    && machines.iter().any(|machine| {
-                        machine.id == *candidate && available(machine, &req.provider)
-                    })
-            })
-        {
+        // Automatic candidates skip a Machine at capacity while another
+        // eligible one has room; when all are full, the first eligible one
+        // keeps the established choice and creation admission decides.
+        let mut full_fallback = None;
+        let runtime = crate::project_placement::automatic_runtime_order(
+            supervisor.preferred_runtime_machines(&req.provider),
+            &req.machine_id,
+            parent_runtime,
+        )
+        .into_iter()
+        .find(|candidate| {
+            let skip = if !supervisor.runtime_allowed(&req.provider, candidate) {
+                Some("restricted")
+            } else if !policy.allows(candidate, &req.machine_id) {
+                Some("placement_policy")
+            } else if let Some(reason) = machines
+                .iter()
+                .find(|machine| machine.id == *candidate)
+                .map_or(Some("not_enrolled"), |machine| {
+                    unavailable(machine, &req.provider)
+                })
+            {
+                Some(reason)
+            } else if (live.fenced)(candidate) {
+                Some("provider_changing")
+            } else if !(live.connected)(candidate) {
+                Some("not_connected")
+            } else if machines
+                .iter()
+                .any(|machine| machine.id == *candidate && (live.full)(machine))
+            {
+                full_fallback.get_or_insert(*candidate);
+                Some("full")
+            } else {
+                None
+            };
+            if let Some(reason) = skip {
+                tracing::info!(
+                    provider = %req.provider,
+                    execution_machine = %req.machine_id,
+                    candidate = %candidate,
+                    reason,
+                    "automatic session runtime candidate skipped"
+                );
+            }
+            skip.is_none()
+        })
+        .or(full_fallback);
+        if let Some(runtime) = runtime {
             // A selected runtime matching the execution Machine is an
             // explicit local choice here, not absence of a default.
             return Some(runtime.to_owned());
@@ -121,16 +171,20 @@ pub(super) fn select_runtime(
         .and_then(|_| policy.default_runtime_machine_id.clone())
 }
 
-fn available(machine: &MachineRecord, provider: &str) -> bool {
+/// Why an enrolled Machine cannot take a new session of `provider`.
+fn unavailable(machine: &MachineRecord, provider: &str) -> Option<&'static str> {
     if machine.revoked {
-        return false;
+        return Some("not_enrolled");
     }
     let capacity: MachineCapacity =
         serde_json::from_value(machine.inventory["capacity"].clone()).unwrap_or_default();
-    !capacity.draining
-        && execution::sessions::providers(machine)
-            .iter()
-            .any(|plugin| {
-                plugin.plugin_id == provider && plugin.state == PluginInstallationState::Active
-            })
+    if capacity.draining {
+        return Some("draining");
+    }
+    let active = execution::sessions::providers(machine)
+        .iter()
+        .any(|plugin| {
+            plugin.plugin_id == provider && plugin.state == PluginInstallationState::Active
+        });
+    (!active).then_some("not_installed")
 }

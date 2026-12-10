@@ -182,6 +182,42 @@ impl Attempts {
         Ok(())
     }
 
+    /// Settle only abandoned activation attempts with independently proven
+    /// durable installation evidence. Never resume an effect.
+    pub(in crate::machine_plugins) fn finish_abandoned_activation(
+        &self,
+        observe: impl Fn(&InstallStep) -> Option<InstallOutcome>,
+    ) -> Result<()> {
+        let mut state = self.state.lock();
+        ensure!(!state.poisoned, "install attempt storage unavailable");
+        let abandoned: Vec<_> = state
+            .receipts
+            .iter()
+            .filter(|(_, receipt)| {
+                receipt.outcome
+                    == (InstallOutcome::Pending {
+                        phase: InstallPhase::Activating,
+                    })
+                    && state
+                        .live
+                        .get(&receipt.step.plugin_id)
+                        .is_none_or(|live| live.strong_count() == 0)
+            })
+            .map(|(key, receipt)| (key.clone(), receipt.clone()))
+            .collect();
+        for (key, mut receipt) in abandoned {
+            if let Some(outcome) = observe(&receipt.step) {
+                receipt.outcome = outcome;
+                ensure!(
+                    receipt.matches(&receipt.step),
+                    "invalid recovered installation receipt"
+                );
+                self.persist(&mut state, &key, &receipt)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(in crate::machine_plugins) fn has_capacity(&self) -> bool {
         let state = self.state.lock();
         !state.poisoned && state.receipts.len() < MAX_ATTEMPTS

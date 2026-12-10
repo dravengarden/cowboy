@@ -336,6 +336,45 @@ impl MachinePluginStore {
         Ok(target)
     }
 
+    pub(super) fn settle_abandoned_installations(&self) -> Result<()> {
+        self.operations.installations.ensure_writable()?;
+        self.operations
+            .install_attempts
+            .finish_abandoned_staging()?;
+        self.operations
+            .install_attempts
+            .finish_abandoned_activation(|step| {
+                let target = self.install_target(&step.plugin_id).ok()?;
+                if target == step.expected {
+                    // The transition journal is written before any activation
+                    // effect. An unchanged stable incarnation proves that the
+                    // attempt stopped at the content-only preparation boundary.
+                    return Some(InstallOutcome::Unknown {
+                        phase: InstallPhase::Staging,
+                        reason: InstallUncertainty::Interrupted,
+                    });
+                }
+                let InstallTarget::Installed {
+                    generation_digest, ..
+                } = target
+                else {
+                    return None;
+                };
+                let revision = self
+                    .operations
+                    .installations
+                    .completed_install(step, &generation_digest)?;
+                let active = self.inventory_one_untracked(&step.plugin_id).ok()??;
+                if active.plugin_kind != step.plugin_kind
+                    || active.plugin_version != step.plugin_version
+                    || active.contract_fingerprint != step.contract_fingerprint
+                {
+                    return None;
+                }
+                Some(InstallOutcome::Applied { revision })
+            })
+    }
+
     fn install_admission(&self, admitted: bool) -> bool {
         admitted && self.operations.installations.writer_enabled()
     }
