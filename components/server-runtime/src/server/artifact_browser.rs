@@ -242,7 +242,7 @@ fn mime_hint(path: &str) -> String {
         .and_then(|ext| ext.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
-    // In particular, the .ts work-item metadata is TypeScript, not video.
+    // In particular, the spec.ts change metadata is TypeScript, not video.
     let mime = match extension.as_str() {
         "md" | "markdown" => "text/markdown",
         "ts" | "tsx" => "text/typescript",

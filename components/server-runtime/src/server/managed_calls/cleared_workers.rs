@@ -1,4 +1,4 @@
-//! Workers a user Clear discarded (docs/widget-html.md §12.2). Clear replaces
+//! Workers a user Clear discarded (docs/widgets.md). Clear replaces
 //! its session's worker, but the replacement can be refused, or the
 //! Controller can stop before it, and leave the old worker running; its grant
 //! must still never act for the cleared transcript.

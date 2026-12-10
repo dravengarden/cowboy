@@ -53,7 +53,9 @@ Please preserve these boundaries when making changes:
 - Public documentation and artwork must not contain private machine names, local
   paths, credentials, tokens, internal endpoints, or deployment details.
 
-The normative Provider contract is [docs/requirements.md](docs/requirements.md).
+The normative Provider and platform contracts are in the
+[Living Specs](specs/README.md). Use the `spec` skill for scoped changes under
+`specs/changes/`; keep `docs/` for guides, runbooks, explanations and evidence.
 The implementation map starts at
 [docs/architecture/00-overview.md](docs/architecture/00-overview.md).
 

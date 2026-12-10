@@ -22,8 +22,8 @@ normative interaction documents:
 - [`docs/provider-ui-ownership.md`](provider-ui-ownership.md) &
   [`docs/core-web-plugin-host.md`](core-web-plugin-host.md) — Provider IR
   authoring vs. Matrix host rendering boundary
-- [`docs/branding-and-app-icons.md`](branding-and-app-icons.md) — Curlseal 50
-  colorways and invariant semantic palettes
+- [`docs/branding-and-app-icons.md`](branding-and-app-icons.md) — unified Matrix
+  branding and app icons, independent of the semantic theme system
 - [`docs/composer-state-model.md`](composer-state-model.md) &
   [`docs/widgets.md`](widgets.md) — composer surface state machine and widget
   contracts
@@ -52,11 +52,11 @@ down for passive beginners.
 
 ### 2.1 Brand, Theme & Density Primitives
 
-- **50 Curlseal colorways, accent-only variation** (`appearanceThemes.ts`,
-  `assets/brand/cowboy-curlseal-palettes.json`): Default is **26 · Lilac Flow**
-  (`#D8C0FF → #9776DB` on `#211B34`). Switching styles changes `primary` and
-  `secondary` accents only; neutral surfaces and semantic `error` / `warning` /
-  `success` / `info` palettes stay invariant in both light and dark modes.
+- **One brand mark, independent semantic themes**: All platforms use the
+  Matrix Mini-Console logo described in [brand and app icons](branding-and-app-icons.md).
+  UI color schemes use the [semantic theme contract](design/color-system.md),
+  with Matrix Dark and Light as the default theme family. Theme switching
+  does not change the app's brand identity.
 - **Global Reading Settings & Product Defaults** (`web/src/readingSettings.ts`,
   `web/src/fonts.ts`):
   - **Root Font Scale**: default **`65%`** (`FONT_SCALE_DEFAULT = 0.65`,

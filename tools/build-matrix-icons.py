@@ -274,10 +274,6 @@ def main() -> None:
         # 2. Canonical brand PNGs
         render_png(master_svg, ROOT / "assets/brand/cowboy-logo.png", 1024)
         render_png(master_svg, SITE_ASSETS / "matrix-brand-icon-512.png", 512)
-        shutil.copyfile(
-            SITE_ASSETS / "matrix-brand-icon-512.png",
-            SITE_ASSETS / "cowboy-brand-icon-v10.png",
-        )
 
         # 3. Web public canonical Matrix icons + versioned favicons
         for size in (180, 192, 512):

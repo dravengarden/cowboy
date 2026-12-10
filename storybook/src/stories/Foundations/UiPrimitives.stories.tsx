@@ -75,7 +75,7 @@ const DEMO_NOW = Date.UTC(2026, 11, 3, 7, 55, 0);
 
 const DEMO_PICKER_ITEMS: readonly FuzzyPickerItem[] = [
   { id: "ws-main", scope: "sessions", category: "Sessions", title: "cowboy-ui-redesign", subtitle: "columbus · OVH → Hawk · Husky", lastUsedAt: DEMO_NOW - 60_000, running: true, badge: "2 side", badgeTone: "accent", previewBody: "Frameless Prompt + Plan/Queue/Draft + QuotaStrip." },
-  { id: "plan", scope: "docs", category: "Docs", title: "decision.md · Plan v2", subtitle: "work-items/active/cowboy-v4", lastUsedAt: DEMO_NOW - 4 * 60_000, icon: <DescriptionOutlined sx={{ fontSize: "0.95rem" }} />, badge: "v2", badgeTone: "info", previewBody: "Unified Side Session model and L0-L2 primitive hierarchy." },
+  { id: "plan", scope: "docs", category: "Docs", title: "spec.md · Draft v2", subtitle: "specs/changes/chg-a1b2c3-cockpit-v4", lastUsedAt: DEMO_NOW - 4 * 60_000, icon: <DescriptionOutlined sx={{ fontSize: "0.95rem" }} />, badge: "v2", badgeTone: "info", previewBody: "Unified Side Session model and L0-L2 primitive hierarchy." },
   { id: "db-prod", scope: "surfaces", category: "Surfaces", title: "D1 · prod (ARMED)", subtitle: "Cloudflare D1 · ovh-prod", lastUsedAt: DEMO_NOW - 9 * 60_000, icon: <StorageOutlined sx={{ fontSize: "0.95rem" }} />, statusTone: "error", badge: "ARMED", badgeTone: "error", previewBody: "SELECT id, provider, state FROM sessions LIMIT 4;" },
   { id: "ws-auth", scope: "sessions", category: "Sessions", title: "cowboy-better-auth", subtitle: "columbus · OVH → Hawk · Lark", lastUsedAt: DEMO_NOW - 28 * 60_000, statusTone: "success", badge: "Ready", badgeTone: "success", previewBody: "Passkey replay-fence verification passing." },
 ];
@@ -527,7 +527,7 @@ function PrimitivesSystemShowcase() {
             ) : overlayPreview === "desktop-palette" ? (
               <CommandMenu
                 items={[
-                  { id: "plan", group: "Surfaces", title: "Open Plan Review (Lasso artifact)", subtitle: "work-items/active/cowboy-v4/decision.md", icon: <DescriptionOutlined sx={{ fontSize: "1rem" }} />, shortcut: "␣WP" },
+                  { id: "plan", group: "Surfaces", title: "Open Spec Review (Vasco change)", subtitle: "specs/changes/chg-a1b2c3-cockpit-v4/spec.md", icon: <DescriptionOutlined sx={{ fontSize: "1rem" }} />, shortcut: "␣WP" },
                   { id: "split", group: "Window", title: "Split Pane Side-by-Side", subtitle: "Open active or picked surface beside current pane", icon: <CodeOutlined sx={{ fontSize: "1rem" }} />, shortcut: "␣WV" },
                   { id: "zen", group: "Window", title: "Toggle Stage Zen Fullscreen", subtitle: "Hide Sidebar, T1 bar, and Status bar", icon: <TerminalOutlined sx={{ fontSize: "1rem" }} />, shortcut: "␣UZ" },
                   { id: "fork", group: "Side Sessions", title: "Open Fork #1 in T2 Tab", subtitle: "Independent draft · Follow writable target", icon: <FolderOutlined sx={{ fontSize: "1rem" }} />, shortcut: "␣WB" },

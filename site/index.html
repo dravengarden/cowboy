@@ -91,10 +91,10 @@
           <a href="#ecosystem" data-i18n="nav.plugins">Plugins</a>
           <a href="#architecture" data-i18n="nav.architecture">Architecture</a>
           <a href="#start" data-i18n="nav.start">Get started</a>
-          <a href="https://github.com/dravengarden/cowboy/blob/main/docs/INDEX.md" data-i18n="nav.docs">Docs</a>
+          <a href="https://github.com/dravengarden/matrix/blob/main/docs/INDEX.md" data-i18n="nav.docs">Docs</a>
           <a
             class="site-navigation-github"
-            href="https://github.com/dravengarden/cowboy"
+            href="https://github.com/dravengarden/matrix"
           >GitHub <span aria-hidden="true">↗</span></a>
         </nav>
 
@@ -178,7 +178,7 @@
           </div>
           <a
             class="github-link"
-            href="https://github.com/dravengarden/cowboy"
+            href="https://github.com/dravengarden/matrix"
             aria-label="Matrix on GitHub"
             data-i18n-aria-label="brand.github"
           >
@@ -529,7 +529,7 @@
             <div class="filter-group" role="group" aria-label="Filter plugins" data-i18n-aria-label="plugins.filterAria">
               {{PLUGIN_FILTERS}}
             </div>
-            <a href="https://github.com/dravengarden/cowboy/tree/main/plugins">
+            <a href="https://github.com/dravengarden/matrix/tree/main/plugins">
               <span data-i18n="plugins.browse">Browse source</span>
               <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m7 4 6 6-6 6"></path></svg>
             </a>
@@ -550,8 +550,8 @@
             </dl>
             <p data-i18n="auth.config">Client credentials, upstream subject mappings, and login order stay in the Controller's protected private COWBOY_AUTH_CONFIG. Exact version and artifact digest pinning ensures publishing a new package never silently replaces an active sign-in method.</p>
             <div class="guide-links">
-              <a class="text-link" href="https://github.com/dravengarden/cowboy/blob/main/examples/authentication/README.md" data-i18n="auth.guide">Authentication providers overview →</a>
-              <a class="text-link" href="https://github.com/dravengarden/cowboy/blob/main/examples/authentication/better-auth/README.md" data-i18n="auth.betterAuthGuide">Better Auth OIDC guide →</a>
+              <a class="text-link" href="https://github.com/dravengarden/matrix/blob/main/examples/authentication/README.md" data-i18n="auth.guide">Authentication providers overview →</a>
+              <a class="text-link" href="https://github.com/dravengarden/matrix/blob/main/examples/authentication/better-auth/README.md" data-i18n="auth.betterAuthGuide">Better Auth OIDC guide →</a>
             </div>
           </aside>
 
@@ -565,7 +565,7 @@
             </dl>
             <p data-i18n="telemetry.enable">To enable optional export, install a signed telemetry backend Plugin on a compatible Machine, select that exact version and digest in the Controller, and configure each destination in the Machine's private telemetry.json. Installation alone sends nothing. The connector uses standard OTLP/HTTP protobuf; it does not install external services or require an OpenTelemetry Collector.</p>
             <p data-i18n="telemetry.safety">Export keeps local recording enabled. Each signal can be disabled independently; remote failures do not block sessions. Raw prompts and agent output are not automatically exported, and older local files are not replayed.</p>
-            <a class="text-link" href="https://github.com/dravengarden/cowboy/blob/main/docs/telemetry-plugins.md" data-i18n="telemetry.guide">Installation, exact configuration, and delivery checks →</a>
+            <a class="text-link" href="https://github.com/dravengarden/matrix/blob/main/docs/telemetry-plugins.md" data-i18n="telemetry.guide">Installation, exact configuration, and delivery checks →</a>
           </aside>
         </div>
       </section>
@@ -678,7 +678,7 @@
               hosts without switching IDEs or SSH tabs and reconnect to the same
               worker without moving or stopping it.
             </p>
-            <a class="text-link" href="https://github.com/dravengarden/cowboy/blob/main/docs/architecture/00-overview.md">
+            <a class="text-link" href="https://github.com/dravengarden/matrix/blob/main/docs/architecture/00-overview.md">
               <span data-i18n="topology.read">Read the architecture</span>
               <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m7 4 6 6-6 6"></path></svg>
             </a>
@@ -772,15 +772,15 @@
             </p>
             <ol class="start-steps">
               <li><span>01</span><div><strong data-i18n="start.step.build">Build and start the Hub</strong><small data-i18n="start.step.buildBody">Pinned Nix toolchain, SQLite by default.</small></div></li>
-              <li><span>02</span><div><strong data-i18n="start.step.proxy">Serve it over HTTPS</strong><small><a href="https://github.com/dravengarden/cowboy/blob/main/docs/device-transport-security.md" data-i18n="start.step.proxyBody">Same-host TLS proxy and device enrollment →</a></small></div></li>
-              <li><span>03</span><div><strong data-i18n="start.step.enroll">Enroll your Machines</strong><small><a href="https://github.com/dravengarden/cowboy/blob/main/docs/machine-operations.md" data-i18n="start.step.enrollBody">One-time code, outbound connection →</a></small></div></li>
+              <li><span>02</span><div><strong data-i18n="start.step.proxy">Serve it over HTTPS</strong><small><a href="https://github.com/dravengarden/matrix/blob/main/docs/device-transport-security.md" data-i18n="start.step.proxyBody">Same-host TLS proxy and device enrollment →</a></small></div></li>
+              <li><span>03</span><div><strong data-i18n="start.step.enroll">Enroll your Machines</strong><small><a href="https://github.com/dravengarden/matrix/blob/main/docs/machine-operations.md" data-i18n="start.step.enrollBody">One-time code, outbound connection →</a></small></div></li>
             </ol>
             <div class="start-actions">
-              <a class="button button-primary" href="https://github.com/dravengarden/cowboy">
+              <a class="button button-primary" href="https://github.com/dravengarden/matrix">
                 <span data-i18n="start.github">View on GitHub</span>
                 <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m7 4 6 6-6 6"></path></svg>
               </a>
-              <a class="button button-secondary" href="https://github.com/dravengarden/cowboy/blob/main/docs/plugin-packages.md">
+              <a class="button button-secondary" href="https://github.com/dravengarden/matrix/blob/main/docs/plugin-packages.md">
                 <span data-i18n="start.plugin">Build a plugin</span>
               </a>
             </div>
@@ -793,8 +793,8 @@
               <button type="button" class="copy-command" data-copy-target="quick-start-code" data-i18n="start.copy">Copy</button>
             </div>
             <pre id="quick-start-code"><code><span class="comment" data-copy-exclude># 1 · Build the Hub</span>
-<span class="prompt" data-copy-exclude>$ </span>git clone https://github.com/dravengarden/cowboy.git
-<span class="prompt" data-copy-exclude>$ </span>cd cowboy &amp;&amp; nix develop
+<span class="prompt" data-copy-exclude>$ </span>git clone https://github.com/dravengarden/matrix.git
+<span class="prompt" data-copy-exclude>$ </span>cd matrix &amp;&amp; nix develop
 <span class="prompt" data-copy-exclude>$ </span>just install &amp;&amp; just build
 
 <span class="comment" data-copy-exclude># 2 · Start it behind your HTTPS origin</span>
@@ -835,11 +835,11 @@
           </div>
           <div>
             <strong data-i18n="footer.developers">Developers</strong>
-            <a href="https://github.com/dravengarden/cowboy" data-i18n="footer.source">Source</a>
-            <a href="https://github.com/dravengarden/cowboy/tree/main/docs" data-i18n="footer.docs">Documentation</a>
-            <a href="https://github.com/dravengarden/cowboy/blob/main/docs/requirements.md" data-i18n="footer.contract">Platform contract</a>
-            <a href="https://github.com/dravengarden/cowboy/blob/main/CONTRIBUTING.md" data-i18n="footer.contributing">Contributing</a>
-            <a href="https://github.com/dravengarden/cowboy/issues" data-i18n="footer.issues">Issues</a>
+            <a href="https://github.com/dravengarden/matrix" data-i18n="footer.source">Source</a>
+            <a href="https://github.com/dravengarden/matrix/tree/main/docs" data-i18n="footer.docs">Documentation</a>
+            <a href="https://github.com/dravengarden/matrix/blob/main/specs/README.md" data-i18n="footer.contract">Platform contract</a>
+            <a href="https://github.com/dravengarden/matrix/blob/main/CONTRIBUTING.md" data-i18n="footer.contributing">Contributing</a>
+            <a href="https://github.com/dravengarden/matrix/issues" data-i18n="footer.issues">Issues</a>
           </div>
         </div>
       </div>
