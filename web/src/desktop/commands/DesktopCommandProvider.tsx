@@ -188,6 +188,35 @@ function bindCommandKeyEvents(
   };
 }
 
+function handleRegionMotionKey(
+  event: KeyboardEvent,
+  motion: ReturnType<typeof regionMotionKey>,
+  workspace: ReturnType<typeof useDesktopWorkspace>,
+  overlayOwnsKeys: boolean,
+  leaderArmed: boolean,
+  clearPendingJumpChord: () => void,
+): boolean {
+  if (
+    !motion ||
+    leaderArmed ||
+    event.repeat ||
+    overlayOwnsKeys ||
+    workspace.selectedSplitter !== null ||
+    !regionMotionAllowed(event.target) ||
+    regionClaimsKey(event.target, motion)
+  ) return false;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  clearPendingJumpChord();
+  if (workspace.focusedRegion === "topbar.controls" && motion === "j") {
+    workspace.focusAdjacentRegion(1);
+  } else {
+    const next = desktopRegionTargetInDirection(workspace.focusedRegion, motion);
+    if (next) workspace.focusRegion(next.region, next.paneId);
+  }
+  return true;
+}
+
 function useDesktopCommandKeydownBridge(args: DesktopCommandKeydownBridgeArgs): void {
   const {
     workspaceRef,
@@ -221,6 +250,7 @@ function useDesktopCommandKeydownBridge(args: DesktopCommandKeydownBridgeArgs): 
       // underlying layer, browser chords or workspace navigation.
       if (desktopMenuNavigationKey(event)) {
         vim.clear();
+        clearSpatialSurfaceG();
         if (leaderArmed.current) clearWorkspaceCommand();
         clearPendingJumpChord();
         return;
@@ -260,7 +290,10 @@ function useDesktopCommandKeydownBridge(args: DesktopCommandKeydownBridgeArgs): 
       const layers = exclusiveLayers();
       const top = layers.at(-1);
       const overlayOwnsKeys = top !== undefined;
-      if (overlayOwnsKeys || textEditorOwnsKey || workspace.mode !== "normal" || workspace.selectedSplitter !== null) vim.clear();
+      if (overlayOwnsKeys || textEditorOwnsKey || workspace.mode !== "normal" || workspace.selectedSplitter !== null) {
+        vim.clear();
+        clearSpatialSurfaceG();
+      }
       // Browser/OS chords are never translated into modal motions or label
       // continuations. Only registered matching workspace semantics (Save,
       // Reload etc.) may take one, and never behind a layer.
@@ -293,27 +326,7 @@ function useDesktopCommandKeydownBridge(args: DesktopCommandKeydownBridgeArgs): 
         clearPendingJumpChord();
         return;
       }
-      const motion = regionMotionKey(event);
-      if (
-        motion &&
-        !leaderArmed.current &&
-        !event.repeat &&
-        !overlayOwnsKeys &&
-        workspace.selectedSplitter === null &&
-        regionMotionAllowed(event.target) &&
-        !regionClaimsKey(event.target, motion)
-      ) {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        clearPendingJumpChord();
-        if (workspace.focusedRegion === "topbar.controls" && motion === "j") {
-          workspace.focusAdjacentRegion(1);
-          return;
-        }
-        const next = desktopRegionTargetInDirection(workspace.focusedRegion, motion);
-        if (next) workspace.focusRegion(next.region, next.paneId);
-        return;
-      }
+      if (handleRegionMotionKey(event, regionMotionKey(event), workspace, overlayOwnsKeys, leaderArmed.current, clearPendingJumpChord)) return;
       if (handleDeliveryPickerKey(event)) {
         clearPendingJumpChord();
         return;

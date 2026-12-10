@@ -39,6 +39,7 @@ const ENTRIES: Readonly<Record<string, [string, number]>> = {
   "composer-surfaces": ["runComposerSurfacesBrowserConformance", 15],
   "sheet-keyboard": ["runCoverKeyboardBrowserConformance", 4],
   "tool-inspector": ["runToolInspectorBrowserConformance", 14],
+  "tool-rows": ["runToolRowBrowserConformance", 3],
   "workspace-picker": ["runWorkspacePickerBrowserConformance", 11],
   "project-placement": ["runProjectPlacementBrowserConformance", 15],
   "session-maintenance": ["runSessionMaintenanceBrowserConformance", 8],
@@ -102,7 +103,9 @@ const page = await openFixturePage(
     ? "desktop-composer"
     : suite === "sidebar-peek"
       ? "session-fold"
-      : suite,
+      : suite === "tool-rows"
+        ? "tool-inspector"
+        : suite,
   (token) =>
     `<!doctype html><script>
 localStorage.setItem("cowboy:theme-system-default-v1", "1");
