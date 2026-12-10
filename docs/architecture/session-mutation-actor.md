@@ -8,9 +8,8 @@ Status: **approved design; implementation proceeds by the phase ledger below**.
 The planner approved progressive compatibility floors after design review. This supersedes the long-term ingress portion of
 [lazy session residency](session-residency.md), not the shipped phase-one
 implementation. In persistent deployments the Store remains the durable
-authority; the Controller owns ordered admission. The explicitly supported
-memory-only deployment has the process-local contract below, not simulated
-Store durability. Code references below refer to the inspected base
+authority; the Controller owns ordered admission. Internal no-Store Hub and handler fixtures retain the process-local
+contract below, not simulated Store durability or a serving mode. Code references below refer to the inspected base
 `548249dea`; they describe existing behavior, not completed migration.
 
 ## Problem and decision
@@ -497,18 +496,22 @@ An asynchronous worker-effect result is a later correlated transition,
 not proof implied by Accepted. A duplicate of a committed admission
 after Trash returns the committed receipt, without re-execution.
 
-### Memory-only acceptance is a separate supported mode
+### Process-local acceptance for internal no-Store fixtures
 
-The supported no-database-url branch constructs `Hub::new()`,
+The no-database-url construction branch creates `Hub::new()`,
 `store: None`, `health: None`, `writer_task: None`
-(`components/server-runtime/src/server/startup_restore.rs:471-486`);
-[lazy residency](session-residency.md) also explicitly retains its full
-state. Do not retire this mode, pretend it commits a Store transaction,
-or fall back to it when a configured database becomes unavailable.
+(`components/server-runtime/src/server/startup_restore.rs:471-486`).
+However, the Controller does **not** serve without a Store: it rejects
+disabled authentication (`components/server/src/server.rs:70-73`) and
+requires durable storage for secure transport
+(`components/server/src/server.rs:385-389`). Preserve that fail-closed
+production contract unchanged. Process-local semantics apply to
+internal and handler-level fixtures only, not an authenticated
+volatile deployment. Never fall back to them on a database failure.
 
-Select acceptance mode once from startup persistence configuration and
-expose it in result/receipt and readiness diagnostics. In memory-only
-mode the same ordered authority atomically installs process-local
+Select acceptance mode once from the authority construction (Store-backed
+production or internal no-Store fixture). Expose it in the receipt type.
+In process-local fixtures the same ordered authority atomically installs process-local
 ownership **and an in-memory receipt** under one turn before returning
 `Accepted { durability: process_local, process_incarnation }`.
 For an existing same-ID fingerprint, return the original receipt within
@@ -518,9 +521,8 @@ fences, timer generations, causal projection and cross-session atomicity
 remain ordered. Cross-session operations commit both local states and
 receipt under one publication fence; no fake Store transaction or wait
 for a nonexistent writer. Local ACK D means contiguous consumed in this
-incarnation, not durable across restart. Legacy wire/API acceptance in
-this configured mode maps to the documented process-local outcome,
-not a durable claim. Durable-only domain operations with no Store retain
+incarnation, not durable across restart. Handler fixtures assert the process-local outcome, never a durable
+claim or a public no-Store wire contract. Durable-only domain operations with no Store retain
 their existing unavailable/refusal behavior.
 
 There is **no eviction or cold-tail loading** in memory-only mode; keep
@@ -534,13 +536,15 @@ reconnect continues to use its real ownership/epoch evidence; stale
 process receipts are not authority. Store-backed reboot convergence and
 durable ACK guarantees apply only to configured persistent mode.
 
-For every phase gate, exercise the actual no-database-url initialization
-and production WS/HTTP submit/queue, Clear/Trash/restore, timer,
-cross-session move and runtime event/ACK handlers where supported.
-Assert process-local acceptance, same-process duplicate, concurrent
+Every phase gate uses the actual Controller startup test to prove
+no-Store serving still fails closed. Exercise process-local acceptance
+through the real submit/queue, Clear/Trash/restore, timer, cross-session
+and runtime handlers **in internal fixtures with an explicitly supplied
+test principal**; these fixtures never stand up an unauthenticated
+production listener. Assert same-process duplicate, concurrent
 reservation ordering, no Store calls/acks expected, no eviction and
-new process incarnation after restart; preserve durable-only refusal
-contracts. Run these tests alongside the SQLite/PG persistent cases.
+new fixture incarnation; preserve durable-only refusals. Persistent
+WS/HTTP/MCP serving tests run on SQLite/PG with mandatory authentication.
 
 Widget delivery settlement stays separate from UI retirement and transcript
 echo. Explicit withdrawal of accepted work settles the durable decision
@@ -916,7 +920,7 @@ wire capabilities and activation receipt in the phase ledger.
 Every cutover ships on an exact integrated tested revision, progressively
 recorded format-compatible rollback target and activation receipt. Stop/proceed gates are phase
 specific; shadow comparison does not write. Every phase also exercises
-the supported process-local mode on production entry points. No required
+the process-local internal/handler fixtures and fail-closed executable startup. No required
 recycling of active Machine workers merely to introduce the Controller
 boundary.
 
@@ -968,11 +972,11 @@ durable effects, not merely final counts.
   remain unresolved. Release failure and reconcile in order exactly
   once. Verify mixed batch isolation, scoped barriers/freeze and both
   databases before mandatory durable admission.
-- No database URL: use actual in-memory startup and production
-  entry points each phase; accepted ownership is process-local with
-  matching receipt, no fake Store ACK, no eviction; duplicate and
-  reservation tests within process, restart creates a new scope and
-  makes no durability claim.
+- No database URL: assert the real Controller executable fails closed
+  with or without the authentication flag. Test process-local ownership
+  through internal/handler fixtures with supplied test principal,
+  matching receipt, no fake Store ACK or eviction, duplicate and
+  reservation ordering within the fixture incarnation.
 - Clear vs widget publication/decision/Call anchor and lifetime
   reconciliation under opposite barrier orders; no deadlock or
   resurrection. Direct Store write with stale revision/reservation fails
@@ -1050,27 +1054,20 @@ production-code base, plus the indexed discovery acceptance note):
 | --- | --- | --- |
 | H1 (round-one #1 residual) | `components/machine/src/machine_broker/recycle.rs:1402-1443` sends a terminal snapshot without incrementing worker seq; `src/remote_runtime/snapshot.rs:1331-1364` treats only smaller worker seq as stale | Add broker-owned lifecycle B/authority coverage/fence to O, independent of D; Busy N, disconnect N, replay and restart tests |
 | H2 (round-one #4 residual) | `components/store/src/store/provider_accounts/portable.rs:250-296` locks registry and Session binding then invokes action before commit; `src/remote_runtime/native_admission.rs:78-106,206-237` runs projection through callbacks | Phase 2b requires reservations before locks, validation/consumption inside transaction, projection after unlock; no callbacks awaiting actor under locks; preserves credential access decision |
-| H3 | `components/server-runtime/src/server/startup_restore.rs:471-486` constructs Hub with no Store/writer; `session-residency.md:92` keeps full state | Explicit process-local receipt and acceptance mode, no reboot claim or eviction; real no-DB handlers gated every phase |
+| H3 | `components/server-runtime/src/server/startup_restore.rs:471-486` constructs Hub with no Store/writer; `session-residency.md:92` keeps full state | Explicit process-local receipt and acceptance mode, no reboot claim or eviction; internal no-Store handler fixtures plus fail-closed serving gate every phase |
 | H4 | `components/server-runtime/src/server/background_jobs/store_writer.rs:945-1011,1062-1068` retries FIFO head and stops on incomplete; 1133-1140 and 1431-1444 explain genuine barriers | Independently deployable phase 2a dependency-scoped persistence, ACKs and truthful barriers before mandatory durable admission; persistent local failure A + healthy B ACK test |
 | Phase 4 note | `components/store/src/store/session_widgets/interactions.rs:197-219` queries event JSON for missing CMID echoes in both backends | Indexed transactionally maintained settlement evidence, bounded migration backfill, query-plan/read-origin no-payload-scan gate plus hydration counts |
 
-**Blocking implementation preflight (phase 1, 2026-12-10):** the
-no-database-URL Hub construction branch at
-`components/server-runtime/src/server/startup_restore.rs:471-486` is
-not a supported serving deployment as assumed above. The actual
-Controller rejects disabled authentication
-(`components/server/src/server.rs:70-73`), and with authentication
-enabled, startup rejects a missing Store
-(`components/server/src/server.rs:385-389`). The executable fixture
+**Accepted narrowing (phase 1, 2026-12-10):** production executable
+verification contradicted the earlier memory-only serving assumption.
+The Hub construction branch (`startup_restore.rs:471-486`) is reachable,
+but `components/server/src/server.rs:70-73,385-389` rejects disabled
+authentication and missing durable authentication storage respectively.
+The executable fixture
 `no_database_controller_refuses_serving_without_authentication_storage`
-reproduces both paths. Authenticated production WS/HTTP/MCP tests
-cannot enter the process-local Session command path on this executable.
-Proposed amendment, not yet approved: preserve memory-only Hub semantics
-for internal/test use and distinguish a served volatile authenticated
-deployment (if required, design its authentication storage separately);
-test the existing fail-closed no-DB startup plus process-local handler
-fixtures without relaxing authentication. Phase 1 cannot be accepted
-under the existing production-memory-only gate until this is resolved.
+reproduces both refusals. The planner accepted retaining process-local
+semantics only in internal/handler fixtures, with production authentication
+unchanged. No volatile serving mode will be implemented.
 
 Open design decisions for the next review (not omissions of findings):
 choose the exact representation of the durable revision/receipt and
