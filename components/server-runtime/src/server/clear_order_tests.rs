@@ -1,5 +1,5 @@
 //! Clear and widget writes share their session's widget write order
-//! (docs/widget-html.md §12.2): a widget write commits and enqueues its
+//! (docs/widgets.md): a widget write commits and enqueues its
 //! transcript notice under it, and Clear holds it from before its durable
 //! commit until the Hub has reset. A notice therefore lands either before the
 //! Clear's delete (and goes with the old transcript) or after the reset. The

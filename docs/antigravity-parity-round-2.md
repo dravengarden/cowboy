@@ -430,8 +430,9 @@ Medium findings to resolve:
   and pending-read state by epoch and operation.
 - If the Controller build also bumps the shared Provider manifests, deploying it
   before the Plugin is published violates the exact-release coverage gate
-  (`.agents/skills/release-cowboy-plugin/SKILL.md`). Plan separate Controller and
-  Web revisions with published Provider pins, or publish first and hold installation.
+  (see `/matrix:upgrade` and [Plugin publication](upgrades/plugin-publication.md)).
+  Plan separate Controller and Web revisions with published Provider pins, or
+  publish first and hold installation.
 - Live acceptance needs evidence the model used the appended block: a unique value
   only the appended block carries, on a dedicated free-tier account, with the receipt
   verified separately (the fake agy reads only the first content block).
@@ -539,8 +540,9 @@ no keeper change. The implementation records that with a diff check.
   (`components/provider-runtime/packages/antigravity-acp`, 1.0.22 in the Antigravity
   Plugin 0.2.27): `proxy.mjs`, `subagents.mjs`, `projection.mjs`, `hook.mjs` and
   their tests. The other private packages and the pinned agy are unchanged.
-- **Release:** through `.agents/skills/release-cowboy-plugin/`. The release commit
-  on this branch (`release(components): … (components 3.143.0)`) records it in the
+- **Release:** follow `/matrix:upgrade` and the [upgrade runbooks](upgrades/README.md).
+  The release commit on this branch (`release(components): … (components 3.143.0)`)
+  records it in the
   repository, because the gate refuses changed provider-runtime sources without it:
   `cowboy-antigravity-acp` 1.0.22 to 1.0.23 (with its integrity pin in the
   Antigravity manifest), provider-runtime 1.3.26 to 1.3.27, the Antigravity Plugin

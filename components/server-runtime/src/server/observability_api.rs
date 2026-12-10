@@ -683,7 +683,8 @@ pub async fn prometheus_metrics(
         + &state.observability.health().prometheus()
         + &crate::transcript_anchors::METRICS.prometheus()
         + &notifications::COUNTERS.prometheus()
-        + &state.hub.residency_prometheus();
+        + &state.hub.residency_prometheus()
+        + &health.map_or_else(String::new, |health| health.writer_backlog_prometheus());
     (
         [(
             header::CONTENT_TYPE,

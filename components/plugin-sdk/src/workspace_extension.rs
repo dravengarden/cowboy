@@ -6,6 +6,8 @@ use anyhow::{Result, ensure};
 use cowboy_provider_sdk::PlatformTarget;
 use serde::{Deserialize, Serialize};
 
+use crate::{ReviewRecognizerKind, ReviewRecognizerSpec, review_extension};
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkspaceExtensionContract {
@@ -18,6 +20,8 @@ pub struct WorkspaceExtensionContract {
     pub supported_platforms: Vec<PlatformTarget>,
     pub connection: WorkspaceConnection,
     pub views: Vec<WorkspaceResourceView>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub review_recognizers: Vec<ReviewRecognizerSpec>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,7 +141,7 @@ impl WorkspaceExtensionContract {
     /// Refuses unknown schema, invalid identities, unsafe endpoints and unbounded views.
     pub fn validate(&self) -> Result<()> {
         ensure!(
-            matches!(self.schema_version, 1 | 2),
+            (1..=3).contains(&self.schema_version),
             "unsupported workspace extension schema"
         );
         crate::validate_id(&self.id, "extension id")?;
@@ -180,8 +184,8 @@ impl WorkspaceExtensionContract {
         for view in &self.views {
             if view.review.is_some() {
                 ensure!(
-                    self.schema_version == 2,
-                    "review requires extension schema 2"
+                    self.schema_version >= 2,
+                    "review requires extension schema 2 or newer"
                 );
                 ensure!(
                     view.detail_endpoint == "repos/{owner}/{repo}/pulls/{id}",
@@ -235,6 +239,26 @@ impl WorkspaceExtensionContract {
                 );
             }
         }
+        self.validate_review_recognizers(&ids)
+    }
+
+    fn validate_review_recognizers(&self, view_ids: &BTreeSet<&String>) -> Result<()> {
+        ensure!(
+            self.schema_version >= 3 || self.review_recognizers.is_empty(),
+            "review recognizers require workspace extension schema 3"
+        );
+        review_extension::validate_recognizers(&self.review_recognizers)?;
+        for recognizer in &self.review_recognizers {
+            ensure!(
+                recognizer.kind == ReviewRecognizerKind::Uri
+                    && recognizer.scheme.as_deref() == Some("https")
+                    && recognizer
+                        .view_id
+                        .as_ref()
+                        .is_some_and(|id| view_ids.contains(id)),
+                "workspace review recognizer must be an HTTPS URI bound to a declared view"
+            );
+        }
         Ok(())
     }
 }
@@ -243,9 +267,15 @@ pub(crate) fn validate_release(
     contract: &WorkspaceExtensionContract,
     release: &crate::PluginRelease,
 ) -> Result<()> {
+    let expected = if contract.schema_version == 3 {
+        crate::REVIEW_EXTENSION_RELEASE_SCHEMA_VERSION
+    } else {
+        crate::WORKSPACE_RELEASE_SCHEMA_VERSION
+    };
     ensure!(
-        release.release_schema == crate::WORKSPACE_RELEASE_SCHEMA_VERSION,
-        "workspace extensions require release schema 3"
+        release.release_schema == expected,
+        "workspace extension schema {} requires release schema {expected}",
+        contract.schema_version
     );
     ensure!(
         release.runtime_artifacts.len() == contract.supported_platforms.len(),
@@ -283,16 +313,20 @@ pub(crate) fn validate_manifest(
         "extension payload identity mismatch"
     );
     ensure!(
-        manifest
-            .components
-            .iter()
-            .any(|c| c.id == "cowboy.plugin-sdk"
-                && semver::Version::parse(&c.version).is_ok_and(|v| v
-                    >= semver::Version::new(
-                        1,
-                        if contract.schema_version >= 2 { 10 } else { 9 },
-                        0
-                    ))),
+        manifest.components.iter().any(|c| {
+            c.id == "cowboy.plugin-sdk"
+                && if contract.schema_version == 3 {
+                    review_extension::supports_review_extensions(&c.version)
+                } else {
+                    semver::Version::parse(&c.version).is_ok_and(|v| {
+                        v >= semver::Version::new(
+                            1,
+                            if contract.schema_version == 2 { 10 } else { 9 },
+                            0,
+                        )
+                    })
+                }
+        }),
         "workspace extension schema requires a compatible Plugin SDK"
     );
     contract.validate()?;

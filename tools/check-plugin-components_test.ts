@@ -1,5 +1,16 @@
 import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
+import {
+  compareProviderVersions,
+  genericPluginCompatibilityProblem,
+  validatePluginCompatibilityRequirements,
+  type PluginContractInventory,
+} from "../components/provider-ui/src/index.ts";
+import {
+  machinePluginKinds,
+  pluginPayloadInterval,
+  reviewPackageBinding,
+} from "../components/provider-ui/src/pluginKinds.ts";
 import { assert, assertThrows } from "./test-assert.ts";
 import {
   validateCodeAdapterRuntime,
@@ -80,17 +91,13 @@ test("a plugin can release independently above its component baseline", () => {
 });
 
 test("published capability schemas are independently resolvable", async () => {
-  for (
-    const name of [
-      "authentication-provider",
-      "authentication-provider-v2",
-      "telemetry-backend",
-    ]
-  ) {
+  for (const name of [
+    "authentication-provider",
+    "authentication-provider-v2",
+    "telemetry-backend",
+  ]) {
     const schema = JSON.parse(
-      await readFile(
-        `components/plugin-contract/${name}.schema.json`, "utf8",
-      ),
+      await readFile(`components/plugin-contract/${name}.schema.json`, "utf8"),
     );
     const inspect = (value: unknown): void => {
       if (!value || typeof value !== "object") return;
@@ -106,13 +113,131 @@ test("published capability schemas are independently resolvable", async () => {
             token.replaceAll("~1", "/").replaceAll("~0", "~")
           ];
         }
-        assert(
-          target !== undefined,
-          `${name}: dangling reference ${value.$ref}`,
-        );
+        assert(target !== undefined, `${name}: dangling reference ${value.$ref}`);
       }
       for (const child of Object.values(value)) inspect(child);
     };
     inspect(schema);
+  }
+});
+
+const reviewInventory: PluginContractInventory = {
+  plugin_sdk_version: "1.26.0",
+  min_manifest_schema: 1,
+  max_manifest_schema: 1,
+  min_package_schema: 1,
+  max_package_schema: 1,
+  min_release_schema: 1,
+  max_release_schema: 8,
+  min_agent_provider_schema: 2,
+  max_agent_provider_schema: 2,
+  min_authentication_provider_schema: 1,
+  max_authentication_provider_schema: 2,
+  min_code_intelligence_schema: 1,
+  max_code_intelligence_schema: 2,
+  min_host_bundle_schema: 1,
+  max_host_bundle_schema: 1,
+  min_host_schema: 1,
+  max_host_schema: 2,
+};
+
+test("schema-eight review packages have exact release envelopes and SDK negotiation", async () => {
+  assert(machinePluginKinds.has("review_extension"));
+  for (const [id, kind, schema] of [
+    ["github", "workspace_extension", 3],
+    ["vasco", "review_extension", 1],
+  ] as const) {
+    const manifest = JSON.parse(await readFile(`plugins/${id}/plugin.json`, "utf8"));
+    const contract = JSON.parse(await readFile(`plugins/${id}/contract.json`, "utf8"));
+    const binding = reviewPackageBinding(
+      {
+        package_schema: 1,
+        manifest,
+        payload: { kind, contract },
+      },
+      compareProviderVersions,
+    );
+    assert(binding.plugin_id === id && binding.plugin_kind === kind);
+    assert(binding.payload_schema === schema && binding.release_schema === 8);
+    const requirements = validatePluginCompatibilityRequirements({
+      plugin_sdk_version: binding.plugin_sdk_version,
+      plugin_kind: kind,
+      payload_schema: schema,
+      manifest_schema: 1,
+      package_schema: 1,
+      release_schema: 8,
+    });
+    const problem = (inventory: PluginContractInventory) =>
+      genericPluginCompatibilityProblem(
+        {
+          plugin_id: id,
+          plugin_version: binding.plugin_version,
+          release_state: "ready",
+          supported_platforms: [{ os: "linux", architecture: "x86_64" }],
+          compatibility_requirements: requirements,
+        },
+        { platform: "linux", architecture: "x86_64", plugin_contracts: inventory },
+      );
+    assert(problem(reviewInventory) === undefined);
+    assert(
+      problem({ ...reviewInventory, max_release_schema: 7 })?.code ===
+        "plugin_release_schema_unsupported",
+    );
+    const old = { ...reviewInventory, plugin_sdk_version: "1.25.1" };
+    assert(problem(old)?.code === "plugin_sdk_unsupported");
+    assert(
+      pluginPayloadInterval(requirements, old, compareProviderVersions)[1] ===
+        (kind === "workspace_extension" ? 2 : 0),
+    );
+    assert(
+      pluginPayloadInterval(requirements, reviewInventory, compareProviderVersions)[1] === schema,
+    );
+    for (const invalid of [
+      { ...requirements, release_schema: 3 },
+      { ...requirements, plugin_sdk_version: "1.25.1" },
+      { ...requirements, plugin_sdk_version: "1.26.0+local" },
+      { ...requirements, plugin_sdk_version: undefined },
+      { ...requirements, host_bundle_schema: 1, host_schema: 1 },
+      { ...requirements, payload_schema: 2 },
+    ]) {
+      assertThrows(
+        () => validatePluginCompatibilityRequirements(invalid),
+        Error,
+        "Invalid Plugin release compatibility",
+      );
+    }
+  }
+});
+
+test("historical workspace schemas keep their schema-three envelope and SDK intervals", () => {
+  for (const [schema, sdk] of [
+    [1, "1.9.0"],
+    [2, "1.10.0"],
+  ] as const) {
+    const requirements = validatePluginCompatibilityRequirements({
+      plugin_sdk_version: sdk,
+      plugin_kind: "workspace_extension",
+      manifest_schema: 1,
+      package_schema: 1,
+      release_schema: 3,
+      payload_schema: schema,
+    });
+    assert(
+      pluginPayloadInterval(
+        requirements,
+        { ...reviewInventory, plugin_sdk_version: sdk },
+        compareProviderVersions,
+      )[1] === schema,
+    );
+    assertThrows(
+      () =>
+        validatePluginCompatibilityRequirements({
+          ...requirements,
+          release_schema: 8,
+          plugin_sdk_version: "1.26.0",
+        }),
+      Error,
+      "Invalid Plugin release compatibility",
+    );
   }
 });

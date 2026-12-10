@@ -167,8 +167,11 @@ or activate/restart Machine merely to run this read-only check. See
 `docs/machine-telemetry-writer-preflight.md`; production maintenance and cutover
 remain separate boundaries.
 
-Before changing a Provider, read
-[`docs/requirements.md`](../requirements.md) and
+Before changing a Provider, read the Living Specs for
+[Agent Provider contracts](../../specs/domains/provider-contracts.md),
+[Plugin releases](../../specs/domains/plugin-releases.md),
+and [Provider account isolation](../../specs/domains/accounts/provider-accounts-and-isolation.md),
+then the implementation reference
 [`docs/plugin-packages.md`](../plugin-packages.md) completely.
 Then read the selected source manifest and the repository-owned build and
 release entrypoints. An external Provider may own a separate checkout; in that
@@ -199,9 +202,10 @@ Never invent a command that its repository does not own.
   postflight. This uses the normal installer and requires no browser cookie.
 - Keep Provider authentication owned by Cowboy Service. Plugin release work
   must not perform login or mutate active credentials. Named subscriptions use
-  the account lifecycle described in `docs/requirements.md`: a selected Machine
-  may execute native login for a Service-owned, recipient-bound grant. This does
-  not make the Machine the account owner or pin the subscription to that Machine.
+  the [Provider account lifecycle](../../specs/domains/accounts/provider-accounts-and-isolation.md):
+  a selected Machine may execute native login for a Service-owned,
+  recipient-bound grant. This does not make the Machine the account owner or pin
+  the subscription to that Machine.
 - Keep lifecycle effects on their typed surfaces: Service login/logout on
   `setup`, Machine install on `empty`, and Machine upgrade/uninstall on
   `settings`. The exact installed package owns a Machine card's layout; a newer

@@ -1,7 +1,7 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "id": "github",
-  "version": "0.2.22",
+  "version": "0.3.0",
   "display_name": "GitHub",
   "description": "Pull requests, issues and Actions for this repository, using its Machine’s existing GitHub CLI session.",
   "dependencies": [],
@@ -141,6 +141,74 @@
           }
         ]
       }
+    }
+  ],
+  "review_recognizers": [
+    {
+      "id": "github-pr",
+      "label": "GitHub Pull Request",
+      "kind": "uri",
+      "scheme": "https",
+      "segments": [
+        {
+          "type": "literal",
+          "value": "github.com"
+        },
+        {
+          "type": "var",
+          "name": "owner",
+          "class": "repo_segment"
+        },
+        {
+          "type": "var",
+          "name": "repo",
+          "class": "repo_segment"
+        },
+        {
+          "type": "literal",
+          "value": "pull"
+        },
+        {
+          "type": "var",
+          "name": "id",
+          "class": "uint"
+        }
+      ],
+      "resource_kind": "pull_request",
+      "view_id": "pull-requests"
+    },
+    {
+      "id": "github-issue",
+      "label": "GitHub Issue",
+      "kind": "uri",
+      "scheme": "https",
+      "segments": [
+        {
+          "type": "literal",
+          "value": "github.com"
+        },
+        {
+          "type": "var",
+          "name": "owner",
+          "class": "repo_segment"
+        },
+        {
+          "type": "var",
+          "name": "repo",
+          "class": "repo_segment"
+        },
+        {
+          "type": "literal",
+          "value": "issues"
+        },
+        {
+          "type": "var",
+          "name": "id",
+          "class": "uint"
+        }
+      ],
+      "resource_kind": "issue",
+      "view_id": "issues"
     }
   ]
 }

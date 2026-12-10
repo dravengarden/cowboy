@@ -1,6 +1,6 @@
 {
   "schema_version": 3,
-  "active_release": "3.219.0",
+  "active_release": "3.220.0",
   "releases": [
     {
       "version": "2.0.4",
@@ -71978,6 +71978,547 @@
           }
         }
       }
+    },
+    {
+      "version": "3.220.0",
+      "components": [
+        {
+          "id": "cowboy.plugin-contract",
+          "version": "1.16.0",
+          "publisher": "cowboy",
+          "sources": [
+            "components/plugin-contract"
+          ],
+          "digest": "sha256:bbec201172530c80d051c8099e23e22f3d3085bf7e6eb30719ed83da67d862d3",
+          "package": {
+            "kind": "npm",
+            "name": "@cowboy/plugin-contract",
+            "manifest": "components/plugin-contract/package.json"
+          }
+        },
+        {
+          "id": "cowboy.plugin-sdk",
+          "version": "1.26.0",
+          "publisher": "cowboy",
+          "sources": [
+            "components/plugin-sdk"
+          ],
+          "digest": "sha256:946948dc848c8c1cbe13541156b8807eb0bb00acd9b7d4fba34130e0506e9997",
+          "package": {
+            "kind": "cargo",
+            "name": "cowboy-plugin-sdk",
+            "manifest": "components/plugin-sdk/Cargo.toml"
+          }
+        },
+        {
+          "id": "cowboy.plugin-api",
+          "version": "1.1.3",
+          "publisher": "cowboy",
+          "sources": [
+            "components/plugin-api"
+          ],
+          "digest": "sha256:f6513cffb77896a02cfbab70e5b31509728dba43f1c629943dc9300f4b6622a5",
+          "package": {
+            "kind": "npm",
+            "name": "@cowboy/plugin-api",
+            "manifest": "components/plugin-api/package.json"
+          }
+        },
+        {
+          "id": "cowboy.app-shell",
+          "version": "1.1.48",
+          "publisher": "cowboy",
+          "sources": [
+            "components/app-shell"
+          ],
+          "digest": "sha256:d641c2d67c2c41770949d263956096f08f45cddce21e6e35735ff7ec0222a50b",
+          "package": {
+            "kind": "npm",
+            "name": "@cowboy/app-shell",
+            "manifest": "components/app-shell/package.json"
+          }
+        },
+        {
+          "id": "cowboy.state-store",
+          "version": "2.1.3",
+          "publisher": "cowboy",
+          "sources": [
+            "components/state-store"
+          ],
+          "digest": "sha256:76807b7443a652c2313eb41f77a5095161a8570fd89362b34393cd1018050174",
+          "package": {
+            "kind": "npm",
+            "name": "@cowboy/state-store",
+            "manifest": "components/state-store/package.json"
+          }
+        },
+        {
+          "id": "cowboy.state-sync",
+          "version": "1.5.4",
+          "publisher": "cowboy",
+          "sources": [
+            "components/state-sync"
+          ],
+          "digest": "sha256:d1b4eba64459d7ed44232afbc6d035136195784e84122cb99460e9df4a7ca08b",
+          "package": {
+            "kind": "npm",
+            "name": "@cowboy/state-sync",
+            "manifest": "components/state-sync/package.json"
+          }
+        },
+        {
+          "id": "cowboy.state-sync-idb",
+          "version": "1.8.8",
+          "publisher": "cowboy",
+          "sources": [
+            "components/state-sync-idb"
+          ],
+          "digest": "sha256:b2d8d523adad4610e4466eda353d0070f272b04b8b85d4d16ededb3ad188ba02",
+          "package": {
+            "kind": "npm",
+            "name": "@cowboy/state-sync-idb",
+            "manifest": "components/state-sync-idb/package.json"
+          }
+        },
+        {
+          "id": "cowboy.provider-sdk",
+          "version": "3.9.0",
+          "publisher": "cowboy",
+          "sources": [
+            "components/provider-sdk"
+          ],
+          "digest": "sha256:c469ae395cf7d30e24a6556ac4344460ce323a04ea0032f437ababa54cfac325",
+          "package": {
+            "kind": "cargo",
+            "name": "cowboy-provider-sdk",
+            "manifest": "components/provider-sdk/Cargo.toml"
+          }
+        },
+        {
+          "id": "cowboy.provider-ui",
+          "version": "3.11.0",
+          "publisher": "cowboy",
+          "sources": [
+            "components/provider-ui"
+          ],
+          "digest": "sha256:1205ccc8abb0843b09efa1d6c170e2c87f4f161af781f0b9960088ce78156707",
+          "package": {
+            "kind": "npm",
+            "name": "@cowboy/provider-ui",
+            "manifest": "components/provider-ui/package.json"
+          }
+        },
+        {
+          "id": "cowboy.provider-runtime",
+          "version": "1.3.86",
+          "publisher": "cowboy",
+          "sources": [
+            "components/provider-runtime"
+          ],
+          "digest": "sha256:ecf69ea3d24c2ec70a9b7533183a7dd6ddcfc14188ac7f25ae3ae3b2b452e651",
+          "package": {
+            "kind": "npm",
+            "name": "@cowboy/provider-runtime",
+            "manifest": "components/provider-runtime/package.json"
+          }
+        },
+        {
+          "id": "cowboy.code-intelligence",
+          "version": "1.2.0",
+          "publisher": "cowboy",
+          "sources": [
+            "components/code-intelligence"
+          ],
+          "digest": "sha256:4f29d62ff1de51b8035f870995ab5a77eb20e8b46c18d6b0454f5bfdd9c37e45",
+          "package": {
+            "kind": "npm",
+            "name": "@cowboy/code-intelligence-contract",
+            "manifest": "components/code-intelligence/package.json"
+          }
+        },
+        {
+          "id": "cowboy.provider-authoring",
+          "version": "1.0.24",
+          "publisher": "cowboy",
+          "sources": [
+            "components/provider-authoring"
+          ],
+          "digest": "sha256:9252008bd1963376f779426b3c1fdb0b1ca3d8ebbe1b19d5e3d7621150101456",
+          "package": {
+            "kind": "npm",
+            "name": "@cowboy/provider-authoring",
+            "manifest": "components/provider-authoring/package.json"
+          }
+        },
+        {
+          "id": "cowboy.memory-client",
+          "version": "0.3.1",
+          "publisher": "cowboy",
+          "sources": [
+            "components/memory-client"
+          ],
+          "digest": "sha256:76d2a7ead9aff5be1b8479c7d84278310a6e063ceaa03a12d57f934e66282702",
+          "package": {
+            "kind": "npm",
+            "name": "@cowboy/memory-client",
+            "manifest": "components/memory-client/package.json"
+          }
+        }
+      ],
+      "plugins": {
+        "antigravity": "0.2.96",
+        "claude-code": "3.20.140",
+        "claude-deepseek": "3.1.154",
+        "codex": "3.6.102",
+        "codex-deepseek": "3.1.153",
+        "deepseek-harness": "1.0.110",
+        "github": "0.3.0",
+        "grok": "3.2.95",
+        "machine-browser": "1.0.20",
+        "review": "1.0.29",
+        "vasco": "0.1.0",
+        "zed": "1.39.20",
+        "zion": "1.0.4"
+      },
+      "closure": {
+        "component_dependencies": {
+          "cowboy.plugin-contract": [],
+          "cowboy.plugin-sdk": [
+            "cowboy.provider-sdk"
+          ],
+          "cowboy.plugin-api": [],
+          "cowboy.app-shell": [],
+          "cowboy.state-store": [],
+          "cowboy.state-sync": [
+            "cowboy.state-store"
+          ],
+          "cowboy.state-sync-idb": [
+            "cowboy.state-store",
+            "cowboy.state-sync"
+          ],
+          "cowboy.provider-sdk": [],
+          "cowboy.provider-ui": [],
+          "cowboy.provider-runtime": [
+            "cowboy.memory-client"
+          ],
+          "cowboy.code-intelligence": [],
+          "cowboy.provider-authoring": [
+            "cowboy.provider-ui"
+          ],
+          "cowboy.memory-client": []
+        },
+        "plugins": {
+          "antigravity": {
+            "component_release": "3.220.0",
+            "components": [
+              {
+                "id": "cowboy.plugin-contract",
+                "version": "1.16.0"
+              },
+              {
+                "id": "cowboy.plugin-sdk",
+                "version": "1.26.0"
+              },
+              {
+                "id": "cowboy.plugin-api",
+                "version": "1.1.3"
+              },
+              {
+                "id": "cowboy.provider-sdk",
+                "version": "3.9.0"
+              },
+              {
+                "id": "cowboy.provider-ui",
+                "version": "3.11.0"
+              },
+              {
+                "id": "cowboy.provider-runtime",
+                "version": "1.3.86"
+              }
+            ],
+            "source_digest": "sha256:1d2856de9af9617d1a949406504ff70106550516be1f37f1df92bce6276f5074"
+          },
+          "claude-code": {
+            "component_release": "3.220.0",
+            "components": [
+              {
+                "id": "cowboy.plugin-contract",
+                "version": "1.16.0"
+              },
+              {
+                "id": "cowboy.plugin-sdk",
+                "version": "1.26.0"
+              },
+              {
+                "id": "cowboy.plugin-api",
+                "version": "1.1.3"
+              },
+              {
+                "id": "cowboy.provider-sdk",
+                "version": "3.9.0"
+              },
+              {
+                "id": "cowboy.provider-ui",
+                "version": "3.11.0"
+              },
+              {
+                "id": "cowboy.provider-runtime",
+                "version": "1.3.86"
+              },
+              {
+                "id": "cowboy.memory-client",
+                "version": "0.3.1"
+              }
+            ],
+            "source_digest": "sha256:03fb080163554f7c5d43d3dc603e33a282a633854fa21b3d2ce77521bd622a27"
+          },
+          "claude-deepseek": {
+            "component_release": "3.220.0",
+            "components": [
+              {
+                "id": "cowboy.plugin-contract",
+                "version": "1.16.0"
+              },
+              {
+                "id": "cowboy.plugin-sdk",
+                "version": "1.26.0"
+              },
+              {
+                "id": "cowboy.plugin-api",
+                "version": "1.1.3"
+              },
+              {
+                "id": "cowboy.provider-sdk",
+                "version": "3.9.0"
+              },
+              {
+                "id": "cowboy.provider-ui",
+                "version": "3.11.0"
+              },
+              {
+                "id": "cowboy.provider-runtime",
+                "version": "1.3.86"
+              }
+            ],
+            "source_digest": "sha256:3731d890301eb79050313b6330b7064e9907ab04ff23098ef9c490a0b80678f5"
+          },
+          "codex": {
+            "component_release": "3.220.0",
+            "components": [
+              {
+                "id": "cowboy.plugin-contract",
+                "version": "1.16.0"
+              },
+              {
+                "id": "cowboy.plugin-sdk",
+                "version": "1.26.0"
+              },
+              {
+                "id": "cowboy.plugin-api",
+                "version": "1.1.3"
+              },
+              {
+                "id": "cowboy.provider-sdk",
+                "version": "3.9.0"
+              },
+              {
+                "id": "cowboy.provider-ui",
+                "version": "3.11.0"
+              },
+              {
+                "id": "cowboy.provider-runtime",
+                "version": "1.3.86"
+              },
+              {
+                "id": "cowboy.memory-client",
+                "version": "0.3.1"
+              }
+            ],
+            "source_digest": "sha256:c3ce751e3360cf3e85cc557178725a01280524c54e1f0debb81335b050109d8f"
+          },
+          "codex-deepseek": {
+            "component_release": "3.220.0",
+            "components": [
+              {
+                "id": "cowboy.plugin-contract",
+                "version": "1.16.0"
+              },
+              {
+                "id": "cowboy.plugin-sdk",
+                "version": "1.26.0"
+              },
+              {
+                "id": "cowboy.plugin-api",
+                "version": "1.1.3"
+              },
+              {
+                "id": "cowboy.provider-sdk",
+                "version": "3.9.0"
+              },
+              {
+                "id": "cowboy.provider-ui",
+                "version": "3.11.0"
+              },
+              {
+                "id": "cowboy.provider-runtime",
+                "version": "1.3.86"
+              }
+            ],
+            "source_digest": "sha256:a5fc1898248d4b780557adb5481a707f4b93398ac3f6032303c76ae2ec068fb6"
+          },
+          "deepseek-harness": {
+            "component_release": "3.220.0",
+            "components": [
+              {
+                "id": "cowboy.plugin-contract",
+                "version": "1.16.0"
+              },
+              {
+                "id": "cowboy.plugin-sdk",
+                "version": "1.26.0"
+              },
+              {
+                "id": "cowboy.plugin-api",
+                "version": "1.1.3"
+              },
+              {
+                "id": "cowboy.provider-sdk",
+                "version": "3.9.0"
+              },
+              {
+                "id": "cowboy.provider-ui",
+                "version": "3.11.0"
+              },
+              {
+                "id": "cowboy.provider-runtime",
+                "version": "1.3.86"
+              }
+            ],
+            "source_digest": "sha256:a1e2c74c053ae14ce03afac891bed076464a9353c94006e2921a126469ba3a3f"
+          },
+          "github": {
+            "component_release": "3.220.0",
+            "components": [
+              {
+                "id": "cowboy.plugin-contract",
+                "version": "1.16.0"
+              },
+              {
+                "id": "cowboy.plugin-sdk",
+                "version": "1.26.0"
+              }
+            ],
+            "source_digest": "sha256:e8e5e73c8e0750717397f6e43d7be729212099fc3deb70ab875cfdcf132dffd7"
+          },
+          "grok": {
+            "component_release": "3.220.0",
+            "components": [
+              {
+                "id": "cowboy.plugin-contract",
+                "version": "1.16.0"
+              },
+              {
+                "id": "cowboy.plugin-sdk",
+                "version": "1.26.0"
+              },
+              {
+                "id": "cowboy.plugin-api",
+                "version": "1.1.3"
+              },
+              {
+                "id": "cowboy.provider-sdk",
+                "version": "3.9.0"
+              },
+              {
+                "id": "cowboy.provider-ui",
+                "version": "3.11.0"
+              },
+              {
+                "id": "cowboy.provider-runtime",
+                "version": "1.3.86"
+              }
+            ],
+            "source_digest": "sha256:810d1180aebf80a7995752b8de162fb1c7441dc12dce4196fd8e237d0b8c3d13"
+          },
+          "machine-browser": {
+            "component_release": "3.220.0",
+            "components": [
+              {
+                "id": "cowboy.plugin-contract",
+                "version": "1.16.0"
+              },
+              {
+                "id": "cowboy.plugin-sdk",
+                "version": "1.26.0"
+              }
+            ],
+            "source_digest": "sha256:b908f8516fe655aa2ecccab3dbf8d2e2d47515a002a97b6a4a6627b8a746afdc"
+          },
+          "review": {
+            "component_release": "3.220.0",
+            "components": [
+              {
+                "id": "cowboy.plugin-contract",
+                "version": "1.16.0"
+              },
+              {
+                "id": "cowboy.plugin-sdk",
+                "version": "1.26.0"
+              }
+            ],
+            "source_digest": "sha256:583f1f537703a30f04afa7faa4591e77e28fa6e42fd19b81ab5a96158edca782"
+          },
+          "vasco": {
+            "component_release": "3.220.0",
+            "components": [
+              {
+                "id": "cowboy.plugin-contract",
+                "version": "1.16.0"
+              },
+              {
+                "id": "cowboy.plugin-sdk",
+                "version": "1.26.0"
+              }
+            ],
+            "source_digest": "sha256:2a53581836fc911e093f87c6e41e9b13a9a265c02daf72e7d4294b36d7f022ca"
+          },
+          "zed": {
+            "component_release": "3.220.0",
+            "components": [
+              {
+                "id": "cowboy.plugin-contract",
+                "version": "1.16.0"
+              },
+              {
+                "id": "cowboy.plugin-sdk",
+                "version": "1.26.0"
+              },
+              {
+                "id": "cowboy.code-intelligence",
+                "version": "1.2.0"
+              }
+            ],
+            "source_digest": "sha256:6ef0ad6c2543373f98341b2ec1b9578628b90659a9c6e7cda07d3356369019a1"
+          },
+          "zion": {
+            "component_release": "3.220.0",
+            "components": [
+              {
+                "id": "cowboy.plugin-contract",
+                "version": "1.16.0"
+              },
+              {
+                "id": "cowboy.plugin-sdk",
+                "version": "1.26.0"
+              }
+            ],
+            "source_digest": "sha256:f7f955ca46ac5f3333b62a9ff43753dbc1da004d4f7e88230dc9fed9471bd68f"
+          }
+        }
+      },
+      "plugin_additions": [
+        "vasco"
+      ]
     }
   ]
 }

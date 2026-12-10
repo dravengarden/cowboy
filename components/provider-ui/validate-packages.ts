@@ -1,13 +1,15 @@
 import { readFile } from "node:fs/promises";
 import {
   PROVIDER_PACKAGE_SCHEMA_VERSION,
+  compareProviderVersions,
   validateProviderManifest,
   validateTelemetryBackendContract,
 } from "./src/index.ts";
+import { reviewPackageBinding } from "./src/pluginKinds.ts";
 
 function record(value: unknown): Record<string, unknown> | null {
   return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? value as Record<string, unknown>
+    ? (value as Record<string, unknown>)
     : null;
 }
 
@@ -25,22 +27,26 @@ for (const path of process.argv.slice(2)) {
     const contract = validateTelemetryBackendContract(payload.contract);
     const manifest = record(plugin.manifest);
     if (
-      manifest?.kind !== "telemetry_backend" || manifest.id !== contract.id ||
+      manifest?.kind !== "telemetry_backend" ||
+      manifest.id !== contract.id ||
       manifest.version !== contract.version ||
       Object.keys(payload).some((key) => !["kind", "contract"].includes(key))
     ) {
       throw new Error(`${path}: telemetry payload binding mismatch`);
     }
+    console.log(`${contract.id}\t${contract.version}\tTypeScript telemetry contract verified`);
+    continue;
+  }
+  if (payload?.kind === "workspace_extension" || payload?.kind === "review_extension") {
+    const binding = reviewPackageBinding(plugin, compareProviderVersions);
     console.log(
-      `${contract.id}\t${contract.version}\tTypeScript telemetry contract verified`,
+      `${binding.plugin_id}	${binding.plugin_version}	TypeScript data-only review package binding verified`,
     );
     continue;
   }
   if (payload?.kind !== "agent_provider") continue;
   const envelope = record(payload.contract);
-  if (
-    !envelope || envelope.package_schema !== PROVIDER_PACKAGE_SCHEMA_VERSION
-  ) {
+  if (!envelope || envelope.package_schema !== PROVIDER_PACKAGE_SCHEMA_VERSION) {
     throw new Error(`${path}: unsupported Agent Provider payload`);
   }
   if (
@@ -51,7 +57,5 @@ for (const path of process.argv.slice(2)) {
   }
   validateProviderManifest(envelope.manifest);
   const manifest = envelope.manifest as { id: string; version: string };
-  console.log(
-    `${manifest.id}\t${manifest.version}\tTypeScript contract verified`,
-  );
+  console.log(`${manifest.id}\t${manifest.version}\tTypeScript contract verified`);
 }

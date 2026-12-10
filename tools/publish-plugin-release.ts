@@ -1,13 +1,10 @@
 import { readdir, readFile } from "node:fs/promises";
 import memoryBackendSchema from "../components/plugin-contract/memory-backend.schema.json";
+import { reviewPackageBinding } from "../components/provider-ui/src/pluginKinds.ts";
+import { compareVersion } from "./plugin-component-closure.ts";
 import { resolveImmutableReceipt } from "./plugin-publication-receipt.ts";
 import { vendorHosted } from "./vendor-runtime-artifacts.ts";
-import {
-  copyImmutable,
-  copyImmutableText,
-  exists,
-  sha256,
-} from "./immutable-publication.ts";
+import { copyImmutable, copyImmutableText, exists, sha256 } from "./immutable-publication.ts";
 
 interface PluginRelease {
   release_schema: number;
@@ -52,19 +49,18 @@ if (outputRoot !== undefined && !outputRoot.startsWith("/")) {
 const sourceRoot = outputRoot ?? `dist/plugins/${pluginId}`;
 const packagePath = `${sourceRoot}/${pluginId}.cowboy-plugin`;
 const releasePath = `${sourceRoot}/${pluginId}.release.json`;
-const release = JSON.parse(
-  await readFile(releasePath, "utf8"),
-) as PluginRelease;
+const release = JSON.parse(await readFile(releasePath, "utf8")) as PluginRelease;
 if (
   release.plugin_id !== pluginId ||
-  ![1, 2, 3, 4, 5, 6, 7].includes(release.release_schema) ||
-  (release.release_schema === 3 &&
-    release.plugin_kind !== "workspace_extension") ||
+  ![1, 2, 3, 4, 5, 6, 7, 8].includes(release.release_schema) ||
+  (release.release_schema === 3 && release.plugin_kind !== "workspace_extension") ||
   (release.release_schema === 4 && release.plugin_kind !== "agent_provider") ||
   (release.release_schema === 5 &&
     !["memory_backend", "call_profile"].includes(release.plugin_kind)) ||
   (release.release_schema === 6 && release.plugin_kind !== "mcp_server") ||
-  (release.release_schema === 7 && release.plugin_kind !== "machine_browser")
+  (release.release_schema === 7 && release.plugin_kind !== "machine_browser") ||
+  (release.release_schema === 8 &&
+    !["workspace_extension", "review_extension"].includes(release.plugin_kind))
 ) {
   throw new Error("release identity or schema mismatch");
 }
@@ -72,6 +68,28 @@ if (!release.signature.trim()) throw new Error("Plugin release is unsigned");
 const packageDigest = await sha256(packagePath);
 if (release.package_digest !== `sha256:${packageDigest}`) {
   throw new Error("Plugin package digest mismatch");
+}
+// Schema 8 is an exact rollback boundary, not an optional newer spelling
+// for old workspace contracts. Check the package binding before copying any
+// artifact or publishing its release marker.
+if (release.plugin_kind === "workspace_extension" || release.plugin_kind === "review_extension") {
+  const binding = reviewPackageBinding(
+    JSON.parse(await readFile(packagePath, "utf8")),
+    compareVersion,
+  );
+  if (
+    binding.plugin_id !== release.plugin_id ||
+    binding.plugin_version !== release.plugin_version ||
+    binding.plugin_kind !== release.plugin_kind ||
+    binding.release_schema !== release.release_schema ||
+    release.host_bundle_digest !== undefined ||
+    !Array.isArray(release.runtime_artifacts) ||
+    release.runtime_artifacts.some(
+      (target) => !Array.isArray(target.components) || target.components.length !== 0,
+    )
+  ) {
+    throw new Error("Invalid data-only review Plugin release binding");
+  }
 }
 // Verification deliberately accepts previously signed packages. Publication
 // must not reintroduce a retired backend, even with a pre-existing signature.
@@ -98,20 +116,18 @@ if (release.plugin_kind === "memory_backend") {
   }
 }
 if (
-  release.release_schema !== 4 && (release.release_schema === 2) !==
-    (release.host_bundle_digest !== undefined)
+  release.release_schema !== 4 &&
+  (release.release_schema === 2) !== (release.host_bundle_digest !== undefined)
 ) {
   throw new Error("Plugin release/host bundle schema mismatch");
 }
 const hostBundleSource = `${sourceRoot}/${pluginId}.hostbundle.json`;
 if (release.host_bundle_digest !== undefined) {
   digestValue(release.host_bundle_digest);
-  if (!await exists(hostBundleSource)) {
+  if (!(await exists(hostBundleSource))) {
     throw new Error("bound Plugin host bundle is missing");
   }
-  if (
-    release.host_bundle_digest !== `sha256:${await sha256(hostBundleSource)}`
-  ) {
+  if (release.host_bundle_digest !== `sha256:${await sha256(hostBundleSource)}`) {
     throw new Error("Plugin host bundle digest mismatch");
   }
 } else if (await exists(hostBundleSource)) {
@@ -119,29 +135,25 @@ if (release.host_bundle_digest !== undefined) {
 }
 
 const publicKey = (await readFile(publicKeyPath, "utf8")).trim();
-if (
-  !publicKey.startsWith("ssh-ed25519 ") || publicKey.includes("PRIVATE KEY")
-) {
+if (!publicKey.startsWith("ssh-ed25519 ") || publicKey.includes("PRIVATE KEY")) {
   throw new Error("Plugin publisher public key is not Ed25519");
 }
 // A version names one release forever. Two releases of one Plugin version,
 // built from different sources (concurrent tasks bumping to the same number),
 // would otherwise sit side by side and a reader could install either.
 const otherRelease = new RegExp(
-  `^${escapeRegExp(pluginId)}-${
-    escapeRegExp(release.plugin_version)
-  }-([0-9a-f]{64})\\.release\\.json$`,
+  `^${escapeRegExp(pluginId)}-${escapeRegExp(
+    release.plugin_version,
+  )}-([0-9a-f]{64})\\.release\\.json$`,
 );
 const sameVersion = (await readdir(catalogRoot).catch(() => []))
   .map((name) => otherRelease.exec(name)?.[1])
-  .filter((digest) =>
-    digest !== undefined && digest !== digestValue(release.artifact_digest)
-  );
+  .filter((digest) => digest !== undefined && digest !== digestValue(release.artifact_digest));
 if (sameVersion.length > 0) {
   throw new Error(
-    `${pluginId} ${release.plugin_version} is already published as a different release (sha256:${
-      sameVersion.join(", sha256:")
-    }); bump the version instead of publishing beside it`,
+    `${pluginId} ${release.plugin_version} is already published as a different release (sha256:${sameVersion.join(
+      ", sha256:",
+    )}); bump the version instead of publishing beside it`,
   );
 }
 await copyImmutableText(
@@ -151,10 +163,7 @@ await copyImmutableText(
 );
 
 const published: string[] = [];
-const packageTarget = publicationTarget(
-  release.artifact_url,
-  release.package_digest,
-);
+const packageTarget = publicationTarget(release.artifact_url, release.package_digest);
 await copyImmutable(
   packagePath,
   `${catalogRoot}/artifacts/${packageTarget.digest}/${packageTarget.name}`,
@@ -166,18 +175,12 @@ for (const target of release.runtime_artifacts) {
   for (const component of target.components) {
     if (vendorHosted(target, component)) continue;
     const extension = component.artifact_format === "tar_gz" ? ".tar.gz" : "";
-    const localPath =
-      `${sourceRoot}/runtime/${target.os}-${target.architecture}/${component.command}${extension}`;
+    const localPath = `${sourceRoot}/runtime/${target.os}-${target.architecture}/${component.command}${extension}`;
     const digest = await sha256(localPath);
     if (component.artifact_digest !== `sha256:${digest}`) {
-      throw new Error(
-        `runtime artifact digest mismatch for ${component.command}`,
-      );
+      throw new Error(`runtime artifact digest mismatch for ${component.command}`);
     }
-    const remote = publicationTarget(
-      component.artifact_url,
-      component.artifact_digest,
-    );
+    const remote = publicationTarget(component.artifact_url, component.artifact_digest);
     await copyImmutable(
       localPath,
       `${catalogRoot}/artifacts/${remote.digest}/${remote.name}`,
@@ -213,18 +216,11 @@ const receiptIdentity = {
   published_urls: [...new Set(published)].sort(),
 };
 const receiptPath = `${catalogRoot}/receipts/${catalogStem}.json`;
-const existingReceipt = await exists(receiptPath)
+const existingReceipt = (await exists(receiptPath))
   ? await readFile(receiptPath, "utf8")
   : undefined;
-const { receipt, text: receiptText } = resolveImmutableReceipt(
-  receiptIdentity,
-  existingReceipt,
-);
-await copyImmutableText(
-  receiptText,
-  receiptPath,
-  0o644,
-);
+const { receipt, text: receiptText } = resolveImmutableReceipt(receiptIdentity, existingReceipt);
+await copyImmutableText(receiptText, receiptPath, 0o644);
 console.log(JSON.stringify({ ...receipt, receipt: receiptPath }));
 
 function publicationTarget(
@@ -237,9 +233,7 @@ function publicationTarget(
   }
   const parts = url.pathname.split("/").filter(Boolean);
   if (parts.length < 3 || parts.at(-3) !== "plugin-artifacts") {
-    throw new Error(
-      `artifact URL is outside the Plugin publication route: ${artifactUrl}`,
-    );
+    throw new Error(`artifact URL is outside the Plugin publication route: ${artifactUrl}`);
   }
   const digest = digestValue(artifactDigest);
   const urlDigest = parts.at(-2) ?? "";

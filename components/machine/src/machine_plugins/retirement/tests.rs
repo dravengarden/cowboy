@@ -41,6 +41,10 @@ fn write_signed_active_generation(
             include_str!("../../../../../plugins/review/plugin.json"),
             include_str!("../../../../../plugins/review/contract.json"),
         ),
+        cowboy_plugin_sdk::PluginKind::ReviewExtension => (
+            include_str!("../../../../../plugins/vasco/plugin.json"),
+            include_str!("../../../../../plugins/vasco/contract.json"),
+        ),
         other => panic!("unexpected fixture kind: {other:?}"),
     };
     let mut manifest: cowboy_plugin_sdk::PluginManifest =
@@ -59,6 +63,9 @@ fn write_signed_active_generation(
         cowboy_plugin_sdk::PluginKind::CallProfile => {
             PluginPayload::CallProfile(serde_json::from_str(contract_str).unwrap())
         }
+        cowboy_plugin_sdk::PluginKind::ReviewExtension => {
+            PluginPayload::ReviewExtension(serde_json::from_str(contract_str).unwrap())
+        }
         other => panic!("unexpected fixture kind: {other:?}"),
     };
     let package = PluginPackage::new(
@@ -75,6 +82,7 @@ fn write_signed_active_generation(
         PluginPayload::CodeIntelligence(contract) => contract.supported_platforms.clone(),
         PluginPayload::MemoryBackend(contract) => contract.supported_platforms.clone(),
         PluginPayload::CallProfile(contract) => contract.supported_platforms.clone(),
+        PluginPayload::ReviewExtension(contract) => contract.supported_platforms.clone(),
         _ => Vec::new(),
     };
     let mut release = cowboy_plugin_sdk::PluginRelease {
@@ -507,6 +515,7 @@ async fn code_and_session_extension_generations_keep_active_rollback_and_retire_
         ("zed", cowboy_plugin_sdk::PluginKind::CodeIntelligence),
         ("zion", cowboy_plugin_sdk::PluginKind::MemoryBackend),
         ("review", cowboy_plugin_sdk::PluginKind::CallProfile),
+        ("vasco", cowboy_plugin_sdk::PluginKind::ReviewExtension),
     ] {
         let active_gen = write_signed_active_generation(&store, plugin_id, kind);
         let active_digest = format!("sha256:{active_gen}");

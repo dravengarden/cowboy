@@ -1,4 +1,4 @@
-//! User Clear, ordered with widget writes (docs/widget-html.md §12.2).
+//! User Clear, ordered with widget writes (docs/widgets.md).
 use super::*;
 use crate::server::managed_calls::ClearedWorkers;
 

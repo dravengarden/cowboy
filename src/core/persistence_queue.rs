@@ -1,6 +1,6 @@
 //! Process-local write-behind admission. Every accepted intent has one FIFO
 //! owner; closing admission drains that owner instead of cancelling send tasks.
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
@@ -22,6 +22,9 @@ pub struct PersistenceHealth {
     pending_bytes: AtomicUsize,
     dropped: AtomicU64,
     failed_batches: AtomicU64,
+    retained_items: AtomicUsize,
+    retained_bytes: AtomicUsize,
+    limited_lanes: AtomicUsize,
     degraded: AtomicBool,
     last_error: Mutex<Option<String>>,
 }
@@ -57,6 +60,22 @@ impl PersistenceHealth {
         self.last_error.lock().clone()
     }
 
+    pub fn set_writer_backlog(&self, items: usize, bytes: usize, limited_lanes: usize) {
+        self.retained_items.store(items, Ordering::Relaxed);
+        self.retained_bytes.store(bytes, Ordering::Relaxed);
+        self.limited_lanes.store(limited_lanes, Ordering::Relaxed);
+    }
+
+    #[must_use]
+    pub fn writer_backlog_prometheus(&self) -> String {
+        format!(
+            "# TYPE cowboy_persistence_retained_items gauge\ncowboy_persistence_retained_items {}\n# TYPE cowboy_persistence_retained_bytes gauge\ncowboy_persistence_retained_bytes {}\n# TYPE cowboy_persistence_limited_lanes gauge\ncowboy_persistence_limited_lanes {}\n",
+            self.retained_items.load(Ordering::Relaxed),
+            self.retained_bytes.load(Ordering::Relaxed),
+            self.limited_lanes.load(Ordering::Relaxed)
+        )
+    }
+
     pub fn mark_failed_batch(&self) {
         self.failed_batches.fetch_add(1, Ordering::Relaxed);
         self.degraded.store(true, Ordering::Relaxed);
@@ -81,6 +100,87 @@ impl PersistenceHealth {
     }
 }
 
+impl StoreWrite {
+    /// Identity for acknowledgement/quarantine routing; not necessarily the
+    /// complete ordering dependency (lineage and topology can be global).
+    #[must_use]
+    pub fn persistence_session_id(&self) -> Option<&str> {
+        match self {
+            StoreWrite::InsertSession(meta)
+            | StoreWrite::ReloadProvider(meta)
+            | StoreWrite::ReloadProviderWithRollback { meta, .. }
+            | StoreWrite::RollbackProvider { meta, .. } => Some(&meta.id),
+            StoreWrite::AppendEvent(env) => Some(&env.session_id),
+            StoreWrite::RecordOccurrence(occ) => Some(&occ.session_id),
+            StoreWrite::UpdateStatus { session_id, .. }
+            | StoreWrite::RecordSessionError { session_id, .. }
+            | StoreWrite::UpdateTitle { session_id, .. }
+            | StoreWrite::UpdateCwd { session_id, .. }
+            | StoreWrite::SetAgentSessionId { session_id, .. }
+            | StoreWrite::ClearAgentSession { session_id, .. }
+            | StoreWrite::UpdateConfigOptions { session_id, .. }
+            | StoreWrite::UpdateConfigPreferences { session_id, .. }
+            | StoreWrite::UpdateSessionUsage { session_id, .. }
+            | StoreWrite::ClearEvents { session_id, .. }
+            | StoreWrite::DeleteSession(session_id)
+            | StoreWrite::FreezeLineagePrefix { session_id, .. }
+            | StoreWrite::UpdatePending { session_id, .. }
+            | StoreWrite::MarkReloadStopAttempted { session_id, .. }
+            | StoreWrite::UpdatePendingInFlight { session_id, .. }
+            | StoreWrite::MutateInFlightPrompts { session_id, .. }
+            | StoreWrite::UpdateMobileReviewState { session_id, .. }
+            | StoreWrite::UpsertWakeup { session_id, .. }
+            | StoreWrite::DeleteWakeup { session_id } => Some(session_id),
+            StoreWrite::RecordTurnCompletion(row) => Some(&row.session_id),
+            StoreWrite::PutSetting { key, .. } => super::settings_keys::session_setting_id(key),
+            StoreWrite::Barrier { .. }
+            | StoreWrite::UpdateWorkspaceOrder { .. }
+            | StoreWrite::UpdateSessionOrder { .. }
+            | StoreWrite::ReplaceSessionFolders { .. }
+            | StoreWrite::UpdateSessionPlacement { .. }
+            | StoreWrite::SetSessionsTrashed { .. } => None,
+        }
+    }
+
+    /// A proven individual Session lane. All other writes retain their
+    /// global ordering fence, including ancestor-dependent inserts.
+    #[must_use]
+    pub fn persistence_ordering_lane(&self) -> Option<&str> {
+        use super::settings_keys as keys;
+        match self {
+            Self::InsertSession(meta)
+                if meta.parent_session_id.is_some()
+                    || meta.forked_from.is_some()
+                    || meta.continued_from.is_some()
+                    || meta.sidebar_parent_id.is_some() =>
+            {
+                None
+            }
+            // Deletion and relationship settings affect topology, not just
+            // the identity embedded in the setting key.
+            Self::DeleteSession(_) => None,
+            Self::PutSetting { key, .. }
+                if [
+                    keys::SESSION_CONTINUED_FROM_PREFIX,
+                    keys::SESSION_SPAWNED_FROM_PREFIX,
+                    keys::SESSION_CREATED_BY_PREFIX,
+                    keys::SESSION_CONTEXT_CARRIER_PREFIX,
+                    keys::SESSION_CONTEXT_PREFIX,
+                    keys::SESSION_SUBAGENT_PARENT_PREFIX,
+                    keys::SESSION_FORK_PREFIX,
+                    keys::SESSION_TRASHED_WITH_PREFIX,
+                    keys::SESSION_SIDEBAR_DETACHED_PREFIX,
+                ]
+                .iter()
+                .any(|prefix| key.starts_with(prefix)) =>
+            {
+                None
+            }
+            _ => self.persistence_session_id(),
+        }
+    }
+}
+
 enum Charge {
     Normal,
     Reserved,
@@ -100,6 +200,7 @@ struct State {
     reserved_bytes: usize,
     oversized: bool,
     closed: bool,
+    limited_lanes: HashSet<String>,
 }
 
 impl State {
@@ -135,6 +236,40 @@ impl State {
         Err("persistence queue byte budget exhausted")
     }
 
+    fn limited_lane_full(&self, write: &StoreWrite, bytes: usize, capacity: usize) -> bool {
+        let Some(id) = write
+            .persistence_ordering_lane()
+            .filter(|id| self.limited_lanes.contains(*id))
+        else {
+            return false;
+        };
+        let (count, queued_bytes) = self
+            .entries
+            .iter()
+            .filter(|entry| entry.write.persistence_ordering_lane() == Some(id))
+            .fold((0usize, 0usize), |(count, sum), entry| {
+                (count + 1, sum.saturating_add(entry.bytes))
+            });
+        count >= (capacity / 2).max(1) || queued_bytes.saturating_add(bytes) > NORMAL_BYTES / 2
+    }
+
+    /// Leave accepted intents for a saturated lane charged in the channel.
+    /// An independent lane may pass them, but an unconsumed global write
+    /// never passes an earlier deferred intent.
+    fn ready_index(&self) -> Option<usize> {
+        if self.closed || self.limited_lanes.is_empty() {
+            return (!self.entries.is_empty()).then_some(0);
+        }
+        for (index, entry) in self.entries.iter().enumerate() {
+            match entry.write.persistence_ordering_lane() {
+                Some(id) if self.limited_lanes.contains(id) => {}
+                Some(_) => return Some(index),
+                None => return (index == 0).then_some(0),
+            }
+        }
+        None
+    }
+
     fn push(&mut self, entry: Entry) {
         match entry.charge {
             Charge::Normal => self.normal_bytes += entry.bytes,
@@ -145,7 +280,11 @@ impl State {
     }
 
     fn pop(&mut self, health: &PersistenceHealth) -> Option<StoreWrite> {
-        let entry = self.entries.pop_front()?;
+        self.pop_at(0, health)
+    }
+
+    fn pop_at(&mut self, index: usize, health: &PersistenceHealth) -> Option<StoreWrite> {
+        let entry = self.entries.remove(index)?;
         match entry.charge {
             Charge::Normal => self.normal_bytes -= entry.bytes,
             Charge::Reserved => self.reserved_bytes -= entry.bytes,
@@ -194,7 +333,12 @@ impl StoreSink {
     pub fn send(&self, write: StoreWrite) -> bool {
         let bytes = estimated_store_write_bytes(&write);
         let mut state = self.shared.state.lock();
-        let charge = match state.charge(bytes, is_critical(&write), self.shared.capacity) {
+        let admission = if state.limited_lane_full(&write, bytes, self.shared.capacity) {
+            Err("persistence dependency lane budget exhausted")
+        } else {
+            state.charge(bytes, is_critical(&write), self.shared.capacity)
+        };
+        let charge = match admission {
             Ok(charge) => charge,
             Err(reason) => {
                 // Coordinates aid incident investigation without logging any
@@ -250,6 +394,29 @@ impl StoreReceiver {
         } else {
             TryRecvError::Empty
         })
+    }
+
+    /// The persistence writer parks saturated lanes without discarding
+    /// their accepted intents or starving other lanes' channel capacity.
+    pub fn set_limited_lanes(&mut self, lanes: HashSet<String>) {
+        self.shared.state.lock().limited_lanes = lanes;
+    }
+
+    pub async fn recv_ready(&mut self) -> Option<StoreWrite> {
+        let shared = Arc::clone(&self.shared);
+        loop {
+            let ready = shared.ready.notified();
+            {
+                let mut state = shared.state.lock();
+                if let Some(index) = state.ready_index() {
+                    return state.pop_at(index, &shared.health);
+                }
+                if state.closed && state.entries.is_empty() {
+                    return None;
+                }
+            }
+            ready.await;
+        }
     }
 
     pub async fn recv(&mut self) -> Option<StoreWrite> {

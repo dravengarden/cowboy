@@ -69,6 +69,9 @@ fn read_payload(root: &std::path::Path, manifest: &PluginManifest) -> Result<Plu
         PluginKind::CodeIntelligence => {
             PluginPayload::CodeIntelligence(read_json(&root.join(&manifest.entrypoint))?)
         }
+        PluginKind::ReviewExtension => {
+            PluginPayload::ReviewExtension(read_json(&root.join(&manifest.entrypoint))?)
+        }
         PluginKind::WorkspaceExtension => {
             PluginPayload::WorkspaceExtension(read_json(&root.join(&manifest.entrypoint))?)
         }
@@ -106,6 +109,7 @@ fn supported_platforms(package: &PluginPackage) -> Vec<PlatformTarget> {
         PluginPayload::CodeIntelligence(contract) => contract.supported_platforms.clone(),
         PluginPayload::TelemetryBackend(contract) => contract.supported_platforms.clone(),
         PluginPayload::WorkspaceExtension(contract) => contract.supported_platforms.clone(),
+        PluginPayload::ReviewExtension(contract) => contract.supported_platforms.clone(),
         PluginPayload::MemoryBackend(contract) => contract.supported_platforms.clone(),
         PluginPayload::CallProfile(contract) => contract.supported_platforms.clone(),
         PluginPayload::McpServer(contract) => contract.supported_platforms.clone(),
@@ -168,6 +172,7 @@ fn build(arguments: &[std::ffi::OsString]) -> Result<()> {
         package.payload,
         PluginPayload::TelemetryBackend(_)
             | PluginPayload::WorkspaceExtension(_)
+            | PluginPayload::ReviewExtension(_)
             | PluginPayload::MemoryBackend(_)
             | PluginPayload::CallProfile(_)
     ) {
@@ -187,6 +192,7 @@ fn build(arguments: &[std::ffi::OsString]) -> Result<()> {
             package.payload,
             PluginPayload::TelemetryBackend(_)
                 | PluginPayload::WorkspaceExtension(_)
+                | PluginPayload::ReviewExtension(_)
                 | PluginPayload::MemoryBackend(_)
                 | PluginPayload::CallProfile(_)
         )
@@ -658,6 +664,42 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_extensions_pack_their_exact_data_only_release_schema() {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let output = tempfile::tempdir().unwrap();
+        for (id, kind) in [
+            ("github", PluginKind::WorkspaceExtension),
+            ("vasco", PluginKind::ReviewExtension),
+        ] {
+            let source = repo.join("plugins").join(id);
+            let artifact = output.path().join(format!("{id}.cowboy-plugin"));
+            build(&[
+                source.into_os_string(),
+                artifact.clone().into_os_string(),
+                format!("https://plugins.example.test/{id}.cowboy-plugin").into(),
+            ])
+            .unwrap();
+            let mut release: PluginRelease =
+                read_json(&artifact.with_extension("release.json")).unwrap();
+            assert_eq!(release.plugin_kind, kind);
+            assert_eq!(release.release_schema, 8);
+            assert!(release.signature.is_empty());
+            assert!(release.host_bundle_digest.is_none());
+            assert!(
+                release
+                    .runtime_artifacts
+                    .iter()
+                    .all(|entry| entry.components.is_empty())
+            );
+            assert!(!artifact.with_extension("hostbundle.json").exists());
+            release.signature = "fixture".into();
+            release
+                .validate_bytes(&std::fs::read(artifact).unwrap())
+                .unwrap();
+        }
+    }
 
     #[test]
     fn retired_matrix_package_verifies_but_cannot_be_built_or_signed() {
