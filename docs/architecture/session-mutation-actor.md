@@ -1270,7 +1270,7 @@ for an accepted mutation-writer floor.
 | --- | --- | --- | --- | --- | --- |
 | 1 | `bdf783b3f046921e510b102df3f28b26cfdaeefc` | check-compact passed (5,804 + 1,521 Rust tests; PG/SQLite; process-local fixture and fail-closed startup) | `1796913938193619342-bdf783b3f046` | `60cab4463af2315bb7b4af89d463d77df1f787ca` (inert schema only; actual predecessor/upgrade/downgrade/re-upgrade binary cycle passed on isolated PG and SQLite) | 2026-12-10 14:56 UTC: 1,114 cold / 87 resident; hydration machine_inventory=1, errors=0; RSS 410 MiB, peak 453 MiB; restore 4,750 ms, listening 6,458 ms; all four Machines online, no admission anomaly |
 | 2a | `352409c3f7ec2b1c875f9703959fbd37ca178659` | check-compact passed (5,807 + 1,521 Rust tests; both DBs, sustained failure A / real WS withdrawal B ACK) | `1796915395717138132-352409c3f7ec` | `e108a446812d7df39bc4cf2cc5c8a427d73a562b` (actual predecessor; isolated binary downgrade/re-upgrade PG and SQLite passed against both phase 1 and actual predecessor; no new authoritative format) | 2026-12-10 15:19 UTC: 1,113 cold / 90 resident; machine_inventory=1, no other hydration/error; RSS 422 MiB, peak 456 MiB; restore 2,862 ms, listening 3,952 ms; persistence healthy, no dropped/failed/retained writes, all four Machines online, no admission anomaly |
-| 5a (inactive compatibility) | design checkpoint; no production source changes | owner approved expanded worker scope; round-two design review pending | none | unchanged; no active writer floor | diagnostic passed; see custody contract and implementation disposition |
+| 5a (inactive compatibility) | design checkpoint; no production source changes | owner approved expanded worker scope; round-two design review approved (zero findings) | none | unchanged; no active writer floor | diagnostic passed; see custody contract and implementation disposition |
 | 2b | not integrated or activated | inactive conversion pending; active coupled gate required | none | unchanged; no active writer floor | no production changes |
 | 2 | pending | inactive compatibility gate pending | pending | first active writer floor at coupled cutover | pending |
 | 3 | pending | pending | pending | accepted format capability before writes | pending |
@@ -1584,6 +1584,26 @@ inactive authority/receipt preparation, and coupled active 5b cutover.
 The worker bundle approved for the maintenance boundary must contain all
 required later wire capabilities before the pin advance; do not promise a
 second unplanned worker-pin advance. Implementation remains unstarted.
+
+**Phase-5a review round 2 and approval checkpoint.** Gemini 4 Neon High,
+`call-n93eyn13` (follow-up to `call-eh6twznd`), reviewed `e4692d212` and
+approved with zero findings. The planner approved Vasco `chg-c0t73x`, digest
+`sha256:6490ad3cca48e3d037b524a372c5b7c251281171696076a433944983c631278d`.
+The approved spec checkpoint records that exact digest.
+
+Early 5a activates only compatibility binaries, readers/writers capable of
+preserving the future format, and the retained worker bundle / writer-host
+release. Production stays Disabled: no new spool rows, no custody ACK,
+no changed reliable sequence, no active per-session authority admission.
+The original A/B transport blocker is not fixed in legacy production by
+that activation alone. It is unblocked for **implementation** of inactive
+2b/2/3 and resolved at the coupled active 5b cutover only if the real
+per-session transport proof shows B's frames, durable ACKs and heartbeats
+continue while A is indefinitely blocked. Until that test passes, active
+2b remains prohibited; an independently active 2b on legacy transport
+would reproduce the diagnosed failure and is not approved. Record inactive
+and active receipts separately. The planner will run the requested high-risk
+implementation review before any Machine activation, with the exact commit/base.
 
 Open design decisions for the next review (not omissions of findings):
 choose the exact representation of the durable revision/receipt and
