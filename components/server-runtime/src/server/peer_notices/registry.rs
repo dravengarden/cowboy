@@ -154,6 +154,33 @@ impl Registry {
             .map(|row| row.sender.clone())
     }
 
+    /// Resolve the oldest open same-owner writable watch sender for a child
+    /// session, preferring the persisted planner when still open and writable.
+    pub(in crate::server) fn open_watch_planner_for_owner(
+        &self,
+        hub: &Hub,
+        owner: &str,
+        child: &str,
+        preferred: Option<&str>,
+    ) -> Option<String> {
+        self.entries
+            .lock()
+            .values()
+            .filter(|row| row.target == child && row.owner.as_deref() == Some(owner))
+            .filter(|row| {
+                hub.session_info(&row.sender).is_some_and(|info| {
+                    let meta = &info.meta;
+                    meta.owner_user_id.as_deref() == Some(owner)
+                        && !meta.system
+                        && !meta.closing
+                        && meta.trashed_at_ms.is_none()
+                        && !hub.is_managed_child(&meta.id)
+                })
+            })
+            .min_by_key(|row| (preferred != Some(row.sender.as_str()), row.token))
+            .map(|row| row.sender.clone())
+    }
+
     /// Hold the registry fence through the synchronous hibernation admission.
     /// A concurrent watch registration cannot slip between the final check
     /// and command enqueue.

@@ -24,7 +24,7 @@ use crate::store::agent_api_operations::prompt_evidence::DurablePromptBoundary;
 mod advisories;
 pub(super) mod goal_creation;
 mod inline;
-mod pending;
+pub(in crate::server) mod pending;
 mod recovery;
 mod registry;
 #[cfg(test)]
@@ -1254,12 +1254,12 @@ async fn completion(
             reply.as_deref(),
         )
     };
-    let pending_work = if matches!(outcome, Outcome::Finished { .. }) {
-        pending::line(state, &record.target).await
+    let (pending_work, pending_reviews) = if matches!(outcome, Outcome::Finished { .. }) {
+        pending::lines(state, &record.target).await
     } else {
-        None
+        (None, None)
     };
-    if let Some(line) = &pending_work {
+    for line in [&pending_work, &pending_reviews].into_iter().flatten() {
         text.push('\n');
         text.push_str(line);
     }
@@ -1276,6 +1276,9 @@ async fn completion(
     let mut result = json!({
         "outcome": code, "stop_reason": reason, "reply_tail": reply, "read": read, "pending_work": pending_work,
     });
+    if let Some(reviews) = &pending_reviews {
+        result["pending_reviews"] = json!(reviews);
+    }
     if let Some(detail) = detail {
         result["detail"] = json!(detail);
         result["next"] = json!(guidance);

@@ -18,6 +18,11 @@ pub fn routes() -> Router<Arc<AppState>> {
             "/api/sessions/{id}/pinned-docs",
             get(list_session).post(create),
         )
+        .route(
+            "/api/sessions/{id}/delegated-reviews",
+            get(list_delegated_reviews),
+        )
+        .route("/api/review-recognizers", get(list_recognizers))
         .route("/api/pinned-docs", get(list_sidebar))
         .route(
             "/api/pinned-docs/{doc_id}",
@@ -96,6 +101,27 @@ async fn list_session(
     Ok(no_store_json(StatusCode::OK, value))
 }
 
+async fn list_delegated_reviews(
+    State(state): State<Arc<AppState>>,
+    authority: Authority,
+    Path(id): Path<String>,
+) -> Result<Response> {
+    let owner = authority.owner(&state, false).await?;
+    let value = delegation::list_delegated_reviews(&state, &owner, &id).await?;
+    authority.recheck(&state, &owner, Some(&id), false).await?;
+    Ok(no_store_json(StatusCode::OK, value))
+}
+
+async fn list_recognizers(
+    State(state): State<Arc<AppState>>,
+    authority: Authority,
+) -> Result<Response> {
+    let owner = authority.owner(&state, false).await?;
+    let value = resources::advertised_recognizers_response().await;
+    authority.recheck(&state, &owner, None, false).await?;
+    Ok(no_store_json(StatusCode::OK, value))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SidebarQuery {
@@ -171,6 +197,7 @@ async fn create(
         PinnedDocPresentedBy::Human,
         request.title,
         None,
+        false,
     );
     let doc = store(&state)?
         .create_or_update_pinned_doc_preview(

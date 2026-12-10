@@ -323,6 +323,28 @@ async fn describe_file(
         file.derived_state = Some(change.state.clone());
         file.approved_blob = change.meta["approved"]["blob"].as_str().map(str::to_owned);
         file.spec_meta = Some(change.meta.clone());
+        if let Some(id) = change_dir(&file.path).and_then(change_id)
+            && change.meta["id"].as_str() == Some(id)
+            && change.digest.strip_prefix("sha256:").is_some_and(|hex| {
+                crate::server::pinned_docs::resources::VarClass::Hex64.matches(hex)
+            })
+        {
+            file.approval_action = Some(
+                crate::server::pinned_docs::resources::ReviewApprovalAction {
+                    kind:
+                        crate::server::pinned_docs::resources::ApprovalActionKind::PromptDirective,
+                    summary_label: format!("Approve {id}"),
+                    directive: format!(
+                        "Approved {} (digest: {}).\nRun `vasco spec approve {id} --digest={}`, commit the approval checkpoint, and proceed with implementation.",
+                        file.path, change.digest, change.digest
+                    ),
+                    zh_suffix: Some(format!(
+                        "Reviewed via verified Chinese machine translation of canonical EN digest {}.",
+                        change.digest
+                    )),
+                },
+            );
+        }
     }
     Ok(file)
 }

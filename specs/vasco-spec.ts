@@ -299,6 +299,8 @@ export default defineSpecConfig({
       paths: [
         "web/src/desktop/artifacts/**",
         "web/src/desktop/docReview/**",
+        "web/src/api/pinnedDocsApi.ts",
+        "web/src/api/pinnedDocsApi.test.ts",
         "web/src/api/specReviewApi.ts",
         "web/src/api/docTranslationApi.ts",
         "components/server-runtime/src/server/spec_review.rs",
@@ -314,7 +316,11 @@ export default defineSpecConfig({
         "components/store/src/store/session_pinned_docs/**",
         "components/store/src/store/doc_translation_cache.rs",
       ],
-      specs: ["specs/ui/spec-review.md", "specs/domains/doc-translation.md"],
+      specs: [
+        "specs/architecture/reviewable-resources.md",
+        "specs/ui/spec-review.md",
+        "specs/domains/doc-translation.md",
+      ],
       requireSpec: true,
     },
   },

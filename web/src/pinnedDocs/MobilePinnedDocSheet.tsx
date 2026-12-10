@@ -108,9 +108,18 @@ function PinnedSheet({ request }: { request: Extract<MobileDocRequest, { kind: "
         bilingual={request.mode === "bilingual" || request.mode === "zh"}
       >
         <Stack gap={1}>
-          <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+          <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
             <StatusChip label={status} />
             <Text tone="muted">Read-only snapshot</Text>
+            {detail?.review_projection?.delegated && (
+              <StatusChip
+                label={
+                  detail.review_projection.approval_target_session_id
+                    ? `Approves via Planner (${detail.review_projection.approval_target_session_id})`
+                    : (detail.review_projection.approval_target_reason ?? "Planner unavailable")
+                }
+              />
+            )}
           </Box>
           {detail?.snapshot_truncated && <Notice tone="warning">Snapshot truncated</Notice>}
           {(view.error || detail?.diagnostic) && (

@@ -19,10 +19,12 @@ use std::sync::{Arc, LazyLock, Weak};
 use tokio::sync::{Mutex, MutexGuard, OwnedMutexGuard};
 
 mod card;
+pub(super) mod delegation;
 mod detail;
 pub(super) mod folders;
 mod http;
 mod message;
+pub(super) mod resources;
 mod source;
 #[cfg(test)]
 mod tests;
@@ -230,6 +232,13 @@ async fn lock_doc(id: &str) -> OwnedMutexGuard<()> {
 pub struct SessionDocs {
     pub docs: Vec<SessionPinnedDoc>,
     pub active_spec_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approval_target_session_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approval_target_reason: Option<String>,
+    pub delegated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delegation_task_id: Option<String>,
 }
 
 async fn inspection(
@@ -267,9 +276,14 @@ async fn session_docs(state: &AppState, owner: &str, id: &str) -> Result<Session
     session(state, owner, id)?;
     let docs = store(state)?.list_session_pinned_docs(owner, id).await?;
     let inspection = inspection(state, owner, id, false).await?;
+    let target = delegation::resolve_approval_target(state, owner, id);
     Ok(SessionDocs {
         docs,
         active_spec_id: inspection.active_spec_id,
+        approval_target_session_id: target.target_session_id,
+        approval_target_reason: target.blocked_reason,
+        delegated: target.delegated,
+        delegation_task_id: target.task_id,
     })
 }
 

@@ -3,7 +3,11 @@ import { activeSessionDocs, pinnedDocKey } from "../../pinnedDocs/model";
 import type { ArtifactFileResponse, ArtifactTreeEntry } from "../../api/artifactBrowserApi";
 import { artifactTextSnapshot } from "../../api/artifactBrowserApi";
 import type { SpecFileSnapshot, SpecReviewIndex, SpecState } from "../../api/specReviewApi";
-import { specChangeId } from "../docReview/reviewSnapshot";
+function specChangeId(path: string): string | undefined {
+  return /^specs\/changes\/(chg-[0-9a-hjkmnp-tv-z]{6})-[a-z0-9]+(?:-[a-z0-9]+)*\/spec\.md$/.exec(
+    path,
+  )?.[1];
+}
 
 export interface BrowserEntry extends ArtifactTreeEntry {
   pinnedDocId?: string;

@@ -16,6 +16,15 @@ import { draftRepository } from "../documents/store";
 import { appendDraftText } from "../draftStore";
 import { desktopCompositionActive } from "../desktop/commands/keyIntent";
 
+function approvalOptionsFor(detail: PinnedDocDetail) {
+  if (detail.review_projection === undefined) return {};
+  return {
+    serverTargetId: detail.review_projection?.approval_target_session_id ?? null,
+    serverReason: detail.review_projection?.approval_target_reason ?? null,
+    delegated: detail.review_projection?.delegated ?? false,
+  };
+}
+
 export function usePinnedReviewActions(id: string, close?: () => void) {
   const read = usePinnedDocDetail(id);
   const stage = useDesktopStage();
@@ -79,8 +88,13 @@ export function usePinnedReviewActions(id: string, close?: () => void) {
       throw new Error(
         "Document changed during approval refresh. Review the refreshed snapshot before approving.",
       );
-    await queuePinnedApproval(sessionId, prompt, operationId);
-    notify("Approval queued in the originating session.", "info");
+    const result = await queuePinnedApproval(sessionId, prompt, operationId, approvalOptionsFor(next));
+    notify(
+      result.delegated
+        ? "Approval relay queued in the Planner session."
+        : "Approval queued in the originating session.",
+      "info",
+    );
   };
   function stageNotes(sessionId: string) {
     if (!notes || desktopCompositionActive()) return;

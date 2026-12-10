@@ -89,6 +89,8 @@ pub(in crate::server) struct FileResponse {
     pub spec_meta: Option<Value>,
     pub derived_state: Option<String>,
     pub approved_blob: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approval_action: Option<crate::server::pinned_docs::resources::ReviewApprovalAction>,
 }
 
 #[derive(Serialize)]

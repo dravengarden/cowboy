@@ -1,5 +1,7 @@
+import type { ReviewApprovalAction, ReviewLifecycle } from "../../api/pinnedDocsApi";
 import type { SpecFileSnapshot } from "../../api/specReviewApi";
 import type { ReadingMode } from "./annotations";
+import { quotedDigestMatchesCanonical } from "./reviewRecognizers";
 
 export type DocReviewStatus =
   | "live"
@@ -16,7 +18,8 @@ export type DocReviewKind =
   | "draft_ref"
   | "session_plan"
   | "message_ref"
-  | "cowboy_draft";
+  | "cowboy_draft"
+  | (string & {});
 
 export interface ReviewSnapshot {
   text: string;
@@ -34,8 +37,18 @@ export interface ReviewSnapshot {
   spec?: SpecFileSnapshot;
   closedIn?: string;
   livingSpecTargets?: readonly string[];
-  provenance?: { machine: string; branch: string; sha: string };
+  provenance?: { machine: string; branch: string; sha: string; repo?: string; label?: string };
   error?: string;
+  /** Additive Controller-derived review projection fields (M1). */
+  lifecycle?: ReviewLifecycle | (string & {});
+  canonicalDigest?: string;
+  approvalAction?: ReviewApprovalAction;
+  approvalTargetSessionId?: string | null;
+  approvalTargetReason?: string | null;
+  delegated?: boolean;
+  delegationTaskId?: string | null;
+  quotedDigest?: string;
+  unknownSourceKind?: boolean;
 }
 
 /** Legacy readers express these two states with separate fields. A poll's
@@ -58,14 +71,30 @@ export function reviewDocumentKey(
   return JSON.stringify(docId ? ["pin", docId] : ["path", sessionId ?? null, path]);
 }
 
+function effectiveApprovalAction(snapshot: ReviewSnapshot): ReviewApprovalAction | undefined {
+  return snapshot.approvalAction ?? snapshot.spec?.approval_action ?? undefined;
+}
+
+function effectiveCanonicalDigest(snapshot: ReviewSnapshot): string | undefined {
+  return snapshot.canonicalDigest ?? snapshot.spec?.digest ?? undefined;
+}
+
 export function sameReviewSnapshot(a: ReviewSnapshot, b: ReviewSnapshot): boolean {
+  const actA = effectiveApprovalAction(a);
+  const actB = effectiveApprovalAction(b);
   return (
     a.revision === b.revision &&
     a.text === b.text &&
     reviewTruncated(a) === reviewTruncated(b) &&
-    a.spec?.digest === b.spec?.digest &&
+    effectiveCanonicalDigest(a) === effectiveCanonicalDigest(b) &&
     a.spec?.path === b.spec?.path &&
     a.spec?.spec_meta?.id === b.spec?.spec_meta?.id &&
+    actA?.kind === actB?.kind &&
+    actA?.directive === actB?.directive &&
+    actA?.zh_suffix === actB?.zh_suffix &&
+    a.approvalTargetSessionId === b.approvalTargetSessionId &&
+    a.delegated === b.delegated &&
+    a.provenance?.sha === b.provenance?.sha &&
     a.closedIn === b.closedIn &&
     reviewStatus(a) === reviewStatus(b) &&
     a.kind === b.kind &&
@@ -73,18 +102,13 @@ export function sameReviewSnapshot(a: ReviewSnapshot, b: ReviewSnapshot): boolea
     a.messageId === b.messageId &&
     a.title === b.title &&
     a.revisionLabel === b.revisionLabel &&
-    a.snapshotSha === b.snapshotSha
+    a.snapshotSha === b.snapshotSha &&
+    a.unknownSourceKind === b.unknownSourceKind
   );
 }
 
-export function specChangeId(path: string): string | undefined {
-  return /^specs\/changes\/(chg-[0-9a-hjkmnp-tv-z]{6})-[a-z0-9]+(?:-[a-z0-9]+)*\/spec\.md$/.exec(
-    path,
-  )?.[1];
-}
-
-/** Only the Controller's complete, currently reviewed package digest can
- * authorize a Vasco approval. Annotation hashes are never used for this. */
+/** Only the Controller's complete, verified projection and server-generated
+ * ApprovalAction authorize resource approval. Web never synthesizes CLI commands. */
 export function approvalDisabledReason(args: {
   path: string;
   snapshot: ReviewSnapshot;
@@ -96,6 +120,7 @@ export function approvalDisabledReason(args: {
   translationsVerified: boolean;
 }): string | undefined {
   const { snapshot, path } = args;
+  if (snapshot.unknownSourceKind) return "Unsupported review resource kind (read-only)";
   const status = args.currentStatus ?? reviewStatus(snapshot);
   switch (status) {
     case "unavailable":
@@ -116,15 +141,18 @@ export function approvalDisabledReason(args: {
   if (args.error) return "Current disk snapshot unavailable";
   if (args.mode === "zh" && !args.translationsVerified)
     return "ZH review requires every translatable block to be verified";
-  if (specChangeId(path) || snapshot.spec || snapshot.kind === "vasco_spec") {
-    const id = specChangeId(path);
+  const canonical = effectiveCanonicalDigest(snapshot);
+  if (!quotedDigestMatchesCanonical(snapshot.quotedDigest, canonical))
+    return "Quoted digest does not match Controller-verified digest";
+  const action = effectiveApprovalAction(snapshot);
+  if (snapshot.spec || snapshot.kind === "vasco_spec") {
     if (
-      !id ||
-      snapshot.spec?.path !== path ||
-      snapshot.spec.spec_meta?.id !== id ||
-      !/^sha256:[0-9a-f]{64}$/.test(snapshot.spec.digest ?? "")
+      !action?.directive ||
+      !canonical ||
+      !/^sha256:[0-9a-f]{64}$/.test(canonical) ||
+      (snapshot.spec && snapshot.spec.path !== path)
     ) {
-      return "No complete Vasco approval digest for this change";
+      return "No complete verified approval digest for this resource";
     }
   }
   if (isPinnedMessage(snapshot) && !(snapshot.docId && snapshot.messageId && snapshot.title))
@@ -139,24 +167,19 @@ function isPinnedMessage(snapshot: ReviewSnapshot): boolean {
   );
 }
 
+/** Build the approval prompt strictly from the Controller-provided
+ * `ApprovalAction`, falling back only to generic Core prompts for built-in
+ * workspace files and pinned messages. */
 export function approvalPrompt(path: string, snapshot: ReviewSnapshot, mode: ReadingMode): string {
-  const id = specChangeId(path);
-  if (id) {
-    const digest = snapshot.spec?.digest;
-    if (
-      !digest ||
-      !/^sha256:[0-9a-f]{64}$/.test(digest) ||
-      snapshot.spec?.path !== path ||
-      snapshot.spec.spec_meta?.id !== id
-    )
-      return "";
-    return [
-      `Approved ${path} (digest: ${digest}).`,
-      `Run \`vasco spec approve ${id} --digest=${digest}\`, commit the approval checkpoint, and proceed with implementation.`,
-      ...(mode === "zh"
-        ? [`Reviewed via verified Chinese machine translation of canonical EN digest ${digest}.`]
-        : []),
-    ].join("\n");
+  if (snapshot.unknownSourceKind) return "";
+  const canonical = effectiveCanonicalDigest(snapshot);
+  if (!quotedDigestMatchesCanonical(snapshot.quotedDigest, canonical)) return "";
+  const action = effectiveApprovalAction(snapshot);
+  if (action?.directive) {
+    if (snapshot.spec && snapshot.spec.path !== path) return "";
+    return mode === "zh" && action.zh_suffix
+      ? `${action.directive}\n${action.zh_suffix}`
+      : action.directive;
   }
   if (snapshot.kind === "vasco_spec" || snapshot.spec) return "";
   if (isPinnedMessage(snapshot)) {
@@ -167,24 +190,37 @@ export function approvalPrompt(path: string, snapshot: ReviewSnapshot, mode: Rea
 }
 
 export interface QuickApprovalIntent {
+  /** Authoritative writable target session that will receive the approval prompt. */
   sessionId: string;
+  /** Physical source session that owns the reviewed document. */
+  sourceSessionId?: string;
+  sourceHead?: string;
+  docId?: string;
+  delegated?: boolean;
   path: string;
   snapshot: ReviewSnapshot;
   prompt: string;
   operationId: string;
 }
 
-/** The user confirms the exact revision and originating session that were
- * shown when A opened the sheet, not a later/reloaded document. */
+/** The user confirms the exact revision, source session/HEAD, and target
+ * approval session shown when A opened the sheet, not a later/reloaded view. */
 export function quickApprovalMatches(
   intent: QuickApprovalIntent,
   sessionId: string | undefined,
   path: string,
   snapshot: ReviewSnapshot,
   mode: ReadingMode,
+  sourceSessionId?: string,
 ): boolean {
   return (
     intent.sessionId === sessionId &&
+    (intent.sourceSessionId === undefined ||
+      sourceSessionId === undefined ||
+      intent.sourceSessionId === sourceSessionId) &&
+    intent.sourceHead === snapshot.provenance?.sha &&
+    intent.docId === snapshot.docId &&
+    Boolean(intent.delegated) === Boolean(snapshot.delegated) &&
     intent.path === path &&
     sameReviewSnapshot(intent.snapshot, snapshot) &&
     intent.prompt === approvalPrompt(path, snapshot, mode)

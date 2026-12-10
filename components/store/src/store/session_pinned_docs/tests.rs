@@ -53,6 +53,7 @@ fn input() -> PinnedDocInput {
         workspace_path: Some("specs/changes/chg-abcdefgh/plan.md".into()),
         message_id: None,
         draft_id: None,
+        request_feedback: false,
         revision: PinnedDocRevision {
             revision_label: "Revision 1".into(),
             spec_digest: Some("digest-1".into()),
