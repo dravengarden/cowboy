@@ -351,6 +351,8 @@
           ./components/store/src/provider_behavior.rs
           ./src/provider_catalog.rs
           ./src/runtime_trace.rs
+          ./src/runtime_custody.rs
+          ./src/runtime_custody
           ./components/store/src/session_workspace.rs
           ./components/store/src/session_workspace
           ./src/workspace_extensions.rs
@@ -448,6 +450,7 @@
         ./components/wire/src/provider_account
         ./components/wire/src/runtime_wire.rs
         ./components/wire/src/runtime_wire/account_admission.rs
+        ./components/wire/src/runtime_wire/custody.rs
         ./components/wire/src/worker_task.rs
         ./components/wire/src/wrap_up.rs
         ./components/wire/src/execution_environment.rs
@@ -455,6 +458,8 @@
         ./components/wire/src/execution_protocol.rs
         ./components/wire/src/runtime_trace.rs
         ./src/runtime_trace.rs
+        ./src/runtime_custody.rs
+        ./src/runtime_custody
         ./src/logs.rs
         ./src/logs
         ./components/store/src/managed_calls/round.rs
