@@ -76,15 +76,20 @@ async function editing(target: () => HTMLElement | null, original: string) {
 }
 
 async function start(keyName: string, original: string, surface = "sidebar") {
-  const owner =
+  const currentOwner = () =>
     surface === "sidebar"
       ? row(keyName)
       : document.querySelector<HTMLElement>(`[data-desktop-tab="${keyName}"]`);
+  const owner = currentOwner();
   const target = slot(keyName, surface);
   check(owner && target && visible(target), `visible title: ${keyName}`);
-  const before = target.getBoundingClientRect();
   owner.focus({ preventScroll: true });
+  await waitFor(() => document.activeElement === currentOwner(), `focus ${keyName}/${surface}`);
   await tick();
+  // The live sidebar can settle a deferred reorder at a focus handoff.
+  // Measure the focused title immediately before the edit, so the check
+  // isolates the rename transaction rather than the preceding navigation.
+  const before = slot(keyName, surface)!.getBoundingClientRect();
   key("i", "KeyI");
   const input = await editing(() => slot(keyName, surface), original);
   const after = slot(keyName, surface)!.getBoundingClientRect();
@@ -93,7 +98,7 @@ async function start(keyName: string, original: string, surface = "sidebar") {
       (value, index) =>
         Math.abs(value - [after.left, after.top, after.width, after.height][index]!) < 0.5,
     ),
-    "inline title geometry must not move",
+    `inline title geometry must not move: ${keyName}/${surface}; before=${JSON.stringify(before.toJSON())}; after=${JSON.stringify(after.toJSON())}`,
   );
   return input;
 }
