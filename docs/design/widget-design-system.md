@@ -532,7 +532,9 @@ attention README) is a follow-up (§12).
   framing; Context framing; busy answer with a notice; widget report (card,
   status, kv, table, steps, progress, alert, list, section, divider); widget
   inputs (choice, prompt / copy / open buttons, one decided, one closed);
-  widget confirm; document card.
+  widget confirm; document card; delegated child inputs (the expanded
+  composer strip with a permission, a call approval and a question row, above
+  one transcript card).
 - Mobile states: question overlay with options and note; permission overlay;
   call approval overlay; delegated question sheet; widget choice; widget
   report.

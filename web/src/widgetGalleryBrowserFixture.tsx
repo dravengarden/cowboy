@@ -1,5 +1,5 @@
 // Isolated screenshot gallery of the actual request and report components.
-import { Box, CssBaseline } from "@mui/material";
+import { Box, CssBaseline, Stack } from "@mui/material";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { applyDocumentFontScale, FONT_SCALE_DEFAULT, LINE_HEIGHT_DEFAULT } from "./readingSettings";
@@ -25,6 +25,13 @@ import {
 import { attentionBrowserFixtureState } from "./desktop/attention/attentionBrowserFixtureState";
 import { createAttentionAnswers } from "./desktop/attention/attentionAnswers";
 import { DelegatedQuestionSheet } from "./delegation/DelegatedQuestionSheet";
+import { DelegatedInputsStripView } from "./delegation/DelegatedInputsStrip";
+import {
+  type DelegatedInput,
+  delegatedCallChoices,
+  delegatedPermissionChoices,
+} from "./delegation/delegatedInputsModel";
+import { DelegatedInputRowView, type DelegatedRowChoice } from "./transcript/DelegatedInputRows";
 import { PinnedDocCard } from "./pinnedDocs/PinnedDocCard";
 import { PinnedDocHostContext } from "./pinnedDocs/hostContext";
 import WidgetView from "./widgets/WidgetView";
@@ -53,6 +60,7 @@ export const states = {
     "inputs",
     "confirm",
     "document",
+    "delegated",
   ],
   mobile: ["question", "permission", "call", "delegated-question", "choice", "report"],
 } as const;
@@ -453,8 +461,116 @@ function DocumentCard() {
   );
 }
 
+const delegatedInputs: DelegatedInput[] = [
+  {
+    key: "store-tests:perm-2",
+    task: "T7 store tests",
+    relation: "delegation",
+    input: {
+      kind: "permission",
+      child: "store-tests",
+      request_id: "perm-2",
+      title: "Shell",
+      summary: "Shell\ncommand: cargo test -p cowboy-store",
+      options: [
+        { id: "once", label: "Yes", kind: "allow_once" },
+        { id: "always", label: "Yes, and don't ask again", kind: "allow_always" },
+        { id: "no", label: "No", kind: "reject_once" },
+      ],
+    },
+  },
+  {
+    key: "review:apr-1",
+    task: "T8 review",
+    relation: "spawned",
+    input: {
+      kind: "call_approval",
+      child: "review",
+      request_id: "apr-1",
+      title: "Agent call approval",
+      summary: "Review the pending agent calls.",
+      request_ids: ["apr-1", "apr-2", "apr-3"],
+      prompt_revision: 2,
+      reason: "policy_denied",
+      items: [
+        {
+          approval_request_id: "apr-1",
+          agent: "codex",
+          purpose: "review",
+          summary: "Review the diff",
+        },
+        {
+          approval_request_id: "apr-2",
+          agent: "codex",
+          purpose: "analysis",
+          summary: "Summarize the tests",
+        },
+      ],
+    },
+  },
+  {
+    key: "database:q-1",
+    task: "T9 database",
+    relation: "forked",
+    input: {
+      kind: "question",
+      child: "database",
+      request_id: "q-1",
+      title: "Which database should the migration target?",
+      summary: "Which database should the migration target?",
+      options: [],
+    },
+  },
+];
+
+function delegatedChoices(entry: DelegatedInput): DelegatedRowChoice[] {
+  const { input } = entry;
+  const run = () => {};
+  if (input.kind === "question") return [{ id: "answer", label: "Answer", reject: false, run }];
+  const choices =
+    input.kind === "call_approval"
+      ? delegatedCallChoices(input)
+      : delegatedPermissionChoices(input.options);
+  return choices.map((choice) => ({ ...choice, run }));
+}
+
+/** W4 on Desktop: the composer strip (flat rows) above one transcript card. */
+function DelegatedInputsGallery() {
+  const row = (entry: DelegatedInput, variant: "card" | "flat") => (
+    <DelegatedInputRowView
+      key={entry.key}
+      entry={entry}
+      choices={delegatedChoices(entry)}
+      busy={false}
+      busyChoice={null}
+      notice={null}
+      variant={variant}
+      desktop
+      onOpenTask={() => {}}
+    />
+  );
+  return (
+    <Box sx={{ display: "grid", gap: 1, width: 760, maxWidth: "100%" }}>
+      <DelegatedInputsStripView
+        inputs={delegatedInputs}
+        desktop
+        expanded
+        onToggle={() => {}}
+        rows={
+          <Stack sx={{ "& > * + *": { borderTop: 1, borderColor: "divider" } }}>
+            {delegatedInputs.map((entry) => row(entry, "flat"))}
+          </Stack>
+        }
+      />
+      {row(delegatedInputs[0]!, "card")}
+    </Box>
+  );
+}
+
 function DesktopState({ state }: { state: string }) {
   switch (state) {
+    case "delegated":
+      return <DelegatedInputsGallery />;
     case "report":
       return <GalleryWidget state={state} />;
     case "inputs":
