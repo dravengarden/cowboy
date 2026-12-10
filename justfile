@@ -999,6 +999,9 @@ structure-check:
     bun x --no-install biome format tools/check-module-layers.ts tools/check-module-layers_test.ts
     bun test ./tools/check-module-layers_test.ts
     bun tools/check-module-layers.ts
+    bun x --no-install biome format tools/check-session-mutation-inventory.ts tools/check-session-mutation-inventory_test.ts
+    bun test tools/check-session-mutation-inventory_test.ts
+    bun tools/check-session-mutation-inventory.ts
     bun x --no-install biome format tools/check-ui-boundaries.ts tools/check-ui-boundaries_test.ts
     bun test ./tools/check-ui-boundaries_test.ts
     bun tools/check-ui-boundaries.ts
