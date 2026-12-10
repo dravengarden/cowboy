@@ -32,6 +32,7 @@ mod account_unit;
 mod account_worker;
 mod automation_worker;
 pub(crate) use mcp_launch::{ManagedResumeProbe, probe_worker_managed_resume};
+mod cargo_reclaim;
 mod cleanups;
 mod core_overflow;
 mod deleted_session_cleanup;
@@ -343,6 +344,7 @@ struct WorkerPeer {
     welcomed: bool,
     replay_deferred: bool,
     last_seen: Instant,
+    cargo_idle_since: Option<Instant>,
     /// Duplicate of the broker end of this connection, used only to measure
     /// frames the worker already delivered but the broker has not read.
     receive_probe: Option<Arc<OwnedFd>>,
@@ -469,6 +471,7 @@ struct Broker {
     /// their incumbent worker epoch (`recycle`; R3-H7).
     completed_reset_outcomes: Mutex<recycle::CompletedResetOutcomes>,
     ensure_ingress_seq: AtomicU64,
+    cargo_hibernation_seq: AtomicU64,
     permanently_deleted_sessions: Mutex<HashSet<String>>,
     dispatched_prompts: Mutex<wrap_up::DispatchedPrompts>,
     pending_core_commands: Mutex<HashMap<String, usize>>,
@@ -563,6 +566,7 @@ impl Broker {
             staged_reset_declarations: Mutex::new(HashMap::new()),
             completed_reset_outcomes: Mutex::new(recycle::CompletedResetOutcomes::default()),
             ensure_ingress_seq: AtomicU64::new(1),
+            cargo_hibernation_seq: AtomicU64::new(0),
             permanently_deleted_sessions: Mutex::new(HashSet::new()),
             dispatched_prompts: Mutex::new(wrap_up::DispatchedPrompts::default()),
             pending_core_commands: Mutex::new(HashMap::new()),
@@ -1193,6 +1197,11 @@ impl Broker {
                 self.record_session_uncertain_effect(&session_id, effect);
             }
             worker.raw_wrap_up_steering = snapshot.wrap_up_steering;
+            worker.cargo_idle_since = cargo_reclaim::observe_idle(
+                worker.cargo_idle_since,
+                &snapshot,
+                snapshot.last_runtime_seq != worker.snapshot.last_runtime_seq,
+            );
             worker.snapshot = snapshot;
             worker.last_seen = Instant::now();
             accepted = true;
@@ -2160,79 +2169,6 @@ impl Broker {
             .await;
     }
 
-    /// Release an idle session's worker without deleting the session. Unlike
-    /// [`Self::reset_session`] nothing relaunches: the declaration is dropped
-    /// and the Controller's next `EnsureSession` resumes the retained native
-    /// thread, exactly as after a Machine restart. A turn, a permission prompt
-    /// or native background work refuses, because stopping would lose it.
-    async fn hibernate_session(
-        self: &Arc<Self>,
-        session_id: String,
-        command_id: String,
-        expected_worker_epoch: Option<String>,
-    ) {
-        let cleanup_gate = self.session_lifecycle_gate(&session_id);
-        let _cleanup_guard = cleanup_gate.lock().await;
-        if self.account_session_stopped(&session_id) || self.permanently_deleted(&session_id) {
-            self.command_rejected(
-                &session_id,
-                command_id,
-                "account session is quiesced or deleted; nothing to hibernate".into(),
-            );
-            return;
-        }
-        let mut snapshot =
-            match self.reserve_hibernation(&session_id, expected_worker_epoch.as_deref()) {
-                Ok(snapshot) => snapshot,
-                Err(reason) => {
-                    self.command_rejected(&session_id, command_id, reason.to_owned());
-                    return;
-                }
-            };
-        // Retain narrowly scoped target cleanup while the hibernating worker stops.
-        let mut departing_cleanup = wrap_up::capture_departing_cleanup(self, &session_id);
-        let released = self.sessions.lock().remove(&session_id);
-        self.awaiting_reconnect.lock().remove(&session_id);
-        self.clear_terminal_exit_state(&session_id);
-        self.unpin_fallback(&session_id);
-        if !self.force_recycle_failed_start(&session_id).await {
-            if let Some(session) = released {
-                self.sessions.lock().insert(session_id.clone(), session);
-            }
-            self.release_departing_cleanup_and_republish(&mut departing_cleanup);
-            // Retain the launch fence and worker ownership for reconciliation.
-            self.command_rejected(
-                &session_id,
-                command_id,
-                "worker stop is unconfirmed; retry hibernation after reconciliation".into(),
-            );
-            return;
-        }
-        // Only revoke the gateway replay snapshot after the worker stop is confirmed,
-        // so a failed hibernation never drops protection for a still-running worker.
-        if let Some(session) = &released {
-            self.revoke_cache_protection(session, &session_id, "session_hibernated");
-        }
-        self.clear_pending_commands_and_retire_unhanded(&session_id);
-        self.release_tombstone(&session_id);
-        self.session_states.lock().remove(&session_id);
-        snapshot.state = WorkerState::Exited;
-        snapshot.exit_detail = Some("hibernated".to_owned());
-        snapshot.background_tasks = Some(0);
-        snapshot.worker_pinned_background_tasks = Some(0);
-        tracing::info!(session = %session_id, "session hibernated");
-        self.send_controller(Frame::Snapshot {
-            worker: Box::new(snapshot),
-        });
-        self.send_controller(Frame::CommandAck {
-            busy: None,
-            session_id,
-            command_id,
-            accepted: true,
-            reason: None,
-        });
-    }
-
     async fn quiesce_account_session(
         self: &Arc<Self>,
         session_id: String,
@@ -2874,6 +2810,7 @@ impl Broker {
             | RuntimeEvent::CommandRejected { .. }
             | RuntimeEvent::Error { .. } => {}
         }
+        worker.cargo_idle_since = cargo_reclaim::observe_idle(None, &worker.snapshot, true);
         let state = worker.snapshot.state;
         let generation = worker.snapshot.generation.clone();
         drop(workers);
@@ -10198,12 +10135,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn confirmed_process_exit_reclaims_targets_and_preserves_the_worktree() {
+    async fn confirmed_process_exit_preserves_nonincremental_targets_and_worktree() {
         confirmed_process_exit_cleanup_case(false).await;
     }
 
     #[tokio::test]
-    async fn confirmed_process_exit_cleans_routed_storage_without_touching_default_root() {
+    async fn confirmed_process_exit_preserves_routed_storage_without_touching_default_root() {
         confirmed_process_exit_cleanup_case(true).await;
     }
 
@@ -10304,8 +10241,7 @@ mod tests {
         )
         .await;
         for _ in 0..100 {
-            // Clearing target contents precedes the asynchronous bookkeeping update.
-            // Wait for the cleanup task's completion, not that intermediate step.
+            // Wait for the asynchronous cleanup bookkeeping update.
             if broker.deleted_session_workspaces.lock().is_empty() {
                 break;
             }
@@ -10314,9 +10250,9 @@ mod tests {
 
         assert!(broker.deleted_session_workspaces.lock().is_empty());
         assert!(target.is_dir());
-        assert!(!target.join(".rustc_info.json").exists());
-        assert!(!target.join("CACHEDIR.TAG").exists());
-        assert!(!target.join("debug/deps/libtest.rlib").exists());
+        assert!(target.join(".rustc_info.json").is_file());
+        assert!(target.join("CACHEDIR.TAG").is_file());
+        assert!(target.join("debug/deps/libtest.rlib").is_file());
         assert!(workspace.join("source.rs").is_file());
         assert!(workspace.is_dir());
         if routed {
@@ -10550,6 +10486,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn terminal_stop_nominates_an_already_dormant_managed_worktree() {
+        let temp = tempfile::tempdir().unwrap();
+        let id = "sess-dormant-delete";
+        let workspace = temp.path().join("worktrees").join(id);
+        write_continuation_target(&workspace);
+        let broker = continuation_broker(temp.path(), false);
+        assert!(!broker.sessions.lock().contains_key(id));
+        handle_core_command(
+            &broker,
+            CoreCommand::StopSession {
+                session_id: id.into(),
+                command_id: "delete-dormant".into(),
+            },
+        )
+        .await;
+        assert_eq!(pending_continuations(&broker), [id]);
+        assert!(workspace.join("target/debug/artifact").is_file());
+    }
+
+    #[tokio::test]
     async fn accepted_deletion_resumes_cleanup_after_a_resident_restart() {
         let temp = tempfile::tempdir().unwrap();
         let workspace = temp.path().join("worktrees/sess-restart");
@@ -10587,8 +10543,8 @@ mod tests {
         second.resume_cleanup_continuations();
         wait_for_no_continuations(&second).await;
         assert!(workspace.join("target").is_dir());
-        assert!(!workspace.join("target/debug/artifact").exists());
-        assert!(!workspace.join("target/CACHEDIR.TAG").exists());
+        assert!(workspace.join("target/debug/artifact").is_file());
+        assert!(workspace.join("target/CACHEDIR.TAG").is_file());
         assert!(workspace.join("source.rs").is_file());
         assert!(second.deleted_session_workspaces.lock().is_empty());
         end_resident(&second);
@@ -10646,48 +10602,7 @@ mod tests {
         let third = continuation_broker(temp.path(), true);
         third.resume_cleanup_continuations();
         wait_for_no_continuations(&third).await;
-        assert!(!workspace.join("target/debug/artifact").exists());
-    }
-
-    #[tokio::test]
-    async fn an_expired_cleanup_budget_is_retried_not_retired_as_a_change() {
-        let temp = tempfile::tempdir().unwrap();
-        let managed = temp.path().join("worktrees");
-        let workspace = managed.join("sess-slow");
-        write_continuation_target(&workspace);
-        let broker = continuation_broker(temp.path(), true);
-        broker
-            .cancelled_sessions
-            .lock()
-            .insert("sess-slow".to_owned());
-        broker.deleted_session_workspaces.lock().insert(
-            "sess-slow".to_owned(),
-            DeletedWorkspace {
-                workspace: crate::session_workspace::capture_cleanup_workspace(
-                    &managed,
-                    "sess-slow",
-                    &workspace,
-                )
-                .unwrap()
-                .with_removal_budget(Duration::ZERO),
-                command_id: "delete".into(),
-            },
-        );
-        let task = broker.cleanup_deleted_session("sess-slow", "delete");
-        // Long enough for the first failing pass, short of its one-second backoff.
-        tokio::time::sleep(Duration::from_millis(400)).await;
-        // The workspace stays registered and the task keeps retrying: a spent
-        // budget is neither a root nor a target change, so cleanup is not retired.
-        assert!(!task.is_finished());
-        assert!(
-            broker
-                .deleted_session_workspaces
-                .lock()
-                .contains_key("sess-slow")
-        );
         assert!(workspace.join("target/debug/artifact").is_file());
-        assert!(workspace.join("target/CACHEDIR.TAG").is_file());
-        task.abort();
     }
 
     #[tokio::test]

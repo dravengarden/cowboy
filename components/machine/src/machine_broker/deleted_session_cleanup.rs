@@ -182,8 +182,7 @@ impl Broker {
                     .confirm_deleted_session_owner_exit(session_id)
                     .await?;
                 broker.workers.lock().remove(session_id);
-                let removed = crate::session_workspace::cleanup_build_artifacts(&workspace.workspace)
-                .await?;
+                let removed = broker.reclaim_deleted_cargo(session_id, &workspace.workspace).await?;
                 if broker
                     .deleted_session_workspaces
                     .lock()
@@ -199,7 +198,7 @@ impl Broker {
             match outcome {
                 Ok(None) => return,
                 Ok(Some(removed)) if removed.is_empty() => {
-                    tracing::debug!(session = %session_id, "deleted session had no marked Cargo targets");
+                    tracing::debug!(session = %session_id, "deleted session had no eligible Cargo incremental state");
                     broker.retire_cleanup_continuation(session_id).await;
                     return;
                 }
@@ -207,7 +206,7 @@ impl Broker {
                     tracing::info!(
                         session = %session_id,
                         targets = removed.len(),
-                        "reclaimed deleted session Cargo targets"
+                        "reclaimed deleted session Cargo incremental directories"
                     );
                     broker.retire_cleanup_continuation(session_id).await;
                     return;

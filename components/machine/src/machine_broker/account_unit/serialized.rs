@@ -440,6 +440,7 @@ impl Broker {
         session_id: String,
         command_id: String,
     ) {
+        self.cargo_hibernation_seq.fetch_add(1, Ordering::AcqRel);
         // Serialize permanent deletion with reset and asynchronous target
         // cleanup. Whichever controller command acquires this fence last
         // owns the session lifecycle decision.
@@ -474,7 +475,9 @@ impl Broker {
         }
         let cleanup_command_id = command_id.clone();
         let cleanup_session = self.sessions.lock().get(&session_id).cloned();
-        let cleanup_cwd = cleanup_session.as_ref().map(|session| session.cwd.clone());
+        let cleanup_cwd = cleanup_session
+            .as_ref()
+            .map(|session| PathBuf::from(&session.cwd));
         if let Some(session) = &cleanup_session {
             self.revoke_cache_protection(session, &session_id, "session_deleted");
         }
@@ -493,11 +496,18 @@ impl Broker {
         }
         // Preserve Antigravity shared-home conversation files until
         // confirmed writer exit and Controller-authoritative refcount GC.
+        let cleanup_root = self.args.worktree_root.for_session(&session_id);
+        let cleanup_cwd = cleanup_cwd.or_else(|| {
+            let root = cleanup_root.join(&session_id);
+            std::fs::symlink_metadata(&root)
+                .is_ok_and(|metadata| metadata.is_dir())
+                .then_some(root)
+        });
         if let Some(cwd) = cleanup_cwd {
             match crate::session_workspace::capture_cleanup_workspace(
-                self.args.worktree_root.for_session(&session_id),
+                cleanup_root,
                 &session_id,
-                Path::new(&cwd),
+                &cwd,
             ) {
                 Ok(workspace) => {
                     match workspace.root_identity() {

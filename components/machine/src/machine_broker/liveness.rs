@@ -60,7 +60,7 @@ const LAG_TICK: Duration = Duration::from_millis(250);
 /// Lag observations kept: 180 s at [`LAG_TICK`].
 const LAG_HISTORY: usize = 720;
 
-static DEVICE_CONFIG: OnceLock<crate::config::Handle> = OnceLock::new();
+pub(super) static DEVICE_CONFIG: OnceLock<crate::config::Handle> = OnceLock::new();
 
 /// Starts the Machine's live Device-file watch and gives the sampler the same
 /// handle, so the `diagnostics.heartbeat_gap_sampler` kill switch applies

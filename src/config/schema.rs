@@ -721,6 +721,10 @@ pub const DEVICE_CODE_AGENT_RSS: Key<u64> = Key::new(Scope::Device, "code.agent_
 pub const DEVICE_CODE_AGENT_PROCESSES: Key<i64> =
     Key::new(Scope::Device, "code.agent_process_budget");
 pub const DEVICE_CODE_AGENT_CPU: Key<i64> = Key::new(Scope::Device, "code.agent_cpu_millicores");
+pub const DEVICE_CARGO_INCREMENTAL_RECLAIM: Key<bool> =
+    Key::new(Scope::Device, "retention.cargo_incremental_reclaim");
+pub const DEVICE_CARGO_INCREMENTAL_IDLE_AFTER: Key<Duration> =
+    Key::new(Scope::Device, "retention.cargo_incremental_idle_after");
 pub const DEVICE_ARTIFACT_CACHE_UNREFERENCED_AFTER: Key<Duration> =
     Key::new(Scope::Device, "retention.artifact_cache_unreferenced_after");
 
@@ -876,6 +880,23 @@ pub static DEVICE_FIELDS: &[Field] = &[
         default: Value::Bytes(15 << 30),
         reload: Reload::Live,
         doc: "When free space on the filesystem holding the Device state falls below\nthis, the Controller runs an extra retention pass for this Device.\n\"0B\" disables the trigger.",
+    },
+    Field {
+        key: "retention.cargo_incremental_reclaim",
+        kind: Kind::Bool,
+        default: Value::Bool(true),
+        reload: Reload::Live,
+        doc: "Reclaim only Cargo incremental state at confirmed Session hibernation or terminal stop.\nAn incomplete host-wide process observation refuses reclamation; false disables it.",
+    },
+    Field {
+        key: "retention.cargo_incremental_idle_after",
+        kind: Kind::Duration {
+            min: Duration::from_secs(1),
+            max: Duration::from_hours(365 * 24),
+        },
+        default: Value::Duration(Duration::from_hours(2)),
+        reload: Reload::Live,
+        doc: "Minimum continuously observed worker-idle time before hibernation may reclaim Cargo incremental state.",
     },
     Field {
         key: "retention.artifact_cache_unreferenced_after",

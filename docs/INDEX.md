@@ -306,6 +306,7 @@ primary phone/desktop product path.
 - [`plugin-session-incarnation-design.md`](plugin-session-incarnation-design.md) — Design (unimplemented) for a Machine-minted durable Session incarnation, its reader-first floor, carriage and acceptance evidence
 - [`history/plugin-refactor-status-2026-10-05.md`](history/plugin-refactor-status-2026-10-05.md) — Dated per-exit status against production receipts, corrected historical Web recovery and the dependency order for durable Session incarnation
 - [`plugin-session-worktree-containment.md`](plugin-session-worktree-containment.md) — Preparation refuses linked checkouts and escaping selections before mutating reused branches
+- [`session-cargo-incremental-reclaim.md`](session-cargo-incremental-reclaim.md) — Session lifecycle opportunities, incremental-only Cargo reclamation, host process and lock admission
 - [`plugin-session-cleanup-root.md`](plugin-session-cleanup-root.md) — Terminal cleanup retains the original directory handle and retires after observed root replacement
 - [`plugin-session-cleanup-markers.md`](plugin-session-cleanup-markers.md) — Directory-relative regular-file marker probes, FIFO refusal and 8 KiB tag bounds
 - [`plugin-session-cleanup-continuation.md`](plugin-session-cleanup-continuation.md) — Advisory durable nomination of a deleted Session's original root so a restarted writer-admitted Machine finishes cleanup with a fresh scan

@@ -1037,6 +1037,7 @@ impl Broker {
         command_id: String,
         use_staged: bool,
     ) {
+        self.cargo_hibernation_seq.fetch_add(1, Ordering::AcqRel);
         let session_id = session.session_id.clone();
         session.adopt_only = false;
         let Some(admission) = self

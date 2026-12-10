@@ -160,9 +160,9 @@ New execution environments and local ACP workers receive these cache paths:
 | `BUN_INSTALL_CACHE_DIR` | `<storage>/cache/bun` |
 | `TMPDIR` | `<storage>/tmp` |
 
-Cargo keeps each worktree's intermediates inside its marked `target` directory,
-so bounded session-deletion cleanup reclaims them with the final outputs. Its
-workspace template also keeps independent build locks and incremental state.
+Cargo keeps each worktree's intermediates inside its marked `target` directory.
+Independent build locks and incremental state allow the lifecycle reclamation
+policy to detach only incremental state; final outputs remain in place.
 Existing caller-owned checkouts must already be on the intended disk; this
 option does not relocate them.
 Go and Bun share their project cache. Provider homes, credentials and shared
@@ -237,6 +237,8 @@ ignored: it admits nothing. Remove it and list the admitted accounts instead.
 | Device | `capacity.max_sessions` | `8` | restart |
 | Device | `capacity.draining` | `false` | restart |
 | Device | `disk.low_watermark` | `"15GiB"` | live |
+| Device | `retention.cargo_incremental_reclaim` | `true` | live |
+| Device | `retention.cargo_incremental_idle_after` | `"2h"` | live |
 | Device | `retention.artifact_cache_unreferenced_after` | `"7d"` | live |
 | Device | `file_buffers.enabled` | `true` | live |
 | Device | `file_buffers.max_file_size` | `"2MiB"` | live |

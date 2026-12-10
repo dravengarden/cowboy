@@ -490,8 +490,9 @@ async fn reuse_existing(
     })
 }
 
-/// Original directory object observed when terminal deletion was accepted.
-/// Keeping the handle prevents inode reuse while asynchronous cleanup waits.
+mod incremental_root;
+
+/// Original directory object retained across asynchronous cleanup.
 #[derive(Clone)]
 pub struct CleanupWorkspace {
     worktree_root: PathBuf,
@@ -704,26 +705,6 @@ pub struct RootIdentity {
     pub birth_nanos: u32,
 }
 
-impl CleanupWorkspace {
-    /// Identity of the retained directory object. Inode numbers are reused as
-    /// soon as a directory is recreated, so a root that cannot report its
-    /// creation time has no durable identity.
-    pub fn root_identity(&self) -> Result<RootIdentity> {
-        let metadata = self.directory.metadata()?;
-        let born = metadata
-            .created()
-            .context("worktree root creation time is unavailable")?
-            .duration_since(std::time::UNIX_EPOCH)
-            .context("worktree root creation time precedes the Unix epoch")?;
-        Ok(RootIdentity {
-            dev: metadata.dev(),
-            ino: metadata.ino(),
-            birth_secs: i64::try_from(born.as_secs())?,
-            birth_nanos: born.subsec_nanos(),
-        })
-    }
-}
-
 /// Re-observe the root of a previously accepted terminal deletion after a
 /// Machine restart. Only the object recorded at deletion time is admitted: a
 /// missing, linked, nondirectory or recreated root is `CleanupRootChanged` and
@@ -757,7 +738,8 @@ pub fn resume_cleanup_workspace(
     Ok(workspace)
 }
 
-/// Clear Cargo build directory contents from a permanently stopped session worktree.
+/// Legacy whole-target cleanup helper. Machine lifecycle reclamation must use
+/// its incremental-only admission path instead of this API.
 ///
 /// The Git worktree and every source file remain intact. A directory is eligible
 /// only when it is named `target`, carries both Cargo cache markers, and stays

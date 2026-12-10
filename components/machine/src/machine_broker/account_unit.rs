@@ -835,15 +835,15 @@ impl Broker {
         &self,
         session_id: &str,
         expected_worker_epoch: Option<&str>,
-    ) -> Result<WorkerSnapshot, &'static str> {
+    ) -> Result<(WorkerSnapshot, Option<Instant>), &'static str> {
         // Use the prompt dispatch lock order. Fence further dispatch while the
         // same snapshot that supplied the worker pins is still locked.
         let mut cancelled = self.cancelled_sessions.lock();
         let workers = self.workers.lock();
-        let worker = &workers
+        let peer = workers
             .get(session_id)
-            .ok_or("session has no live worker")?
-            .snapshot;
+            .ok_or("session has no live worker")?;
+        let worker = &peer.snapshot;
         if expected_worker_epoch.is_some_and(|epoch| worker.worker_epoch != epoch) {
             return Err("worker epoch changed before hibernation");
         }
@@ -858,7 +858,7 @@ impl Broker {
             return Err("session is starting");
         }
         cancelled.insert(session_id.to_owned());
-        Ok(worker.clone())
+        Ok((worker.clone(), peer.cargo_idle_since))
     }
 }
 
@@ -938,6 +938,7 @@ pub(super) fn new_registered_peer(
         welcomed,
         replay_deferred: false,
         last_seen: Instant::now(),
+        cargo_idle_since: None,
         receive_probe: None,
         liveness: None,
         negotiated_protocol: 0,

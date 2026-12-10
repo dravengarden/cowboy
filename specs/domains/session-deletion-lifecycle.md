@@ -176,11 +176,19 @@ The deletion, incarnation and cleanup namespaces share one mechanism.
   first nomination is kept. They open only on an admitted deletion writer,
   and an open failure is non-fatal.
 - Runtime cleanup replays only durably deleted IDs.
+- Lifecycle Cargo reclamation is restricted to incremental state, including
+  on terminal stop. It requires original managed-worktree identity, Cargo
+  metadata/lock evidence and complete process/lease observation. No
+  whole-target removal, dependency removal or final-output removal is
+  authorized. See [Session Cargo incremental reclaim](../../docs/session-cargo-incremental-reclaim.md).
 
 - Verified-by: `test:components/machine/src/machine_broker/incarnations.rs::writer_mints_once_rotates_with_a_higher_epoch_and_ends`
 - Verified-by: `test:components/machine/src/machine_broker/incarnations.rs::a_reader_returns_existing_lineages_but_never_mutates`
 - Verified-by: `test:components/machine/src/machine_broker/cleanups.rs::nominations_survive_reopen_and_retire_individually`
 - Verified-by: `test:components/machine/src/machine_broker/deleted_session_cleanup.rs::execution_runtime_cleanup_replays_only_durably_deleted_ids`
+- Verified-by: `test:components/machine/src/machine_broker/cargo_reclaim/linux.rs::quarantine_detaches_only_incremental_gate_profiles_first`
+- Verified-by: `test:components/machine/src/machine_broker/cargo_reclaim/linux.rs::redirected_artifact_lock_and_replaced_lock_are_refused`
+- Verified-by: `test:components/machine/src/machine_broker/cargo_reclaim/mod.rs::idle_threshold_and_switch_are_conservative`
 
 ### req-6d2x7m: Writer admission is compile-time and closed
 
