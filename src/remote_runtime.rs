@@ -5825,6 +5825,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one conformance flow observes the same broker inventory before and after cold admission"
+    )]
     async fn welcome_dormant_placeholder_does_not_hydrate_cold_history() {
         let seed = Hub::new();
         seed.create_local_session(
