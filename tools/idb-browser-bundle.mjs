@@ -65,7 +65,16 @@ if (!outDir?.startsWith("/")) {
   throw new Error("expected an absolute fixture output directory");
 }
 const fixtureEntryUrl = (path, base) =>
-  new URL(suite === "delegation" ? "../web/src/delegationBrowserConformance.tsx" : path, base);
+  new URL(
+    suite === "delegation"
+      ? "../web/src/delegationBrowserConformance.tsx"
+      : suite === "attention"
+        ? "../web/src/desktop/attention/attentionBrowserConformance.tsx"
+        : suite === "widget-gallery"
+          ? "../web/src/widgetGalleryBrowserFixture.tsx"
+          : path,
+    base,
+  );
 
 await build({
   root: new URL("../web", import.meta.url).pathname,
@@ -198,11 +207,7 @@ await build({
       : {}),
     lib: {
       entry: fixtureEntryUrl(
-        suite === "attention"
-          ? "../web/src/desktop/attention/attentionBrowserConformance.tsx"
-          : suite === "widget-gallery"
-          ? "../web/src/widgetGalleryBrowserFixture.tsx"
-          : suite === "session-context"
+        suite === "session-context"
           ? "../web/src/sessionContextBrowserConformance.tsx"
           : suite === "elicitation"
             ? "../web/src/elicitationBrowserConformance.tsx"
