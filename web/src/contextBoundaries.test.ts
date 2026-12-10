@@ -1,6 +1,6 @@
 import { test } from "bun:test";
 import { assert, assertEquals } from "../../tools/test-assert";
-import { contextBoundaryItem } from "./contextBoundaries";
+import { contextBoundaryItem, isContextBoundary, isContextClear } from "./contextBoundaries";
 import { contextRolloverCaption, type ContextRolloverView } from "./ContextRolloverSettings";
 import { derive } from "./derive";
 import type { Envelope } from "./protocol";
@@ -70,4 +70,35 @@ test("the renewal caption explains the threshold, the off state and a due renewa
   assert(
     contextRolloverCaption({ ...view, due: true }).includes("next message starts a fresh context"),
   );
+});
+
+test("agent_switched_marker_renders_a_boundary", () => {
+  const chunk = (seq: number, text: string): Envelope => ({
+    session_id: "s", seq, kind: "update",
+    update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } },
+  });
+  const marker: Envelope = {
+    session_id: "s", seq: 2, kind: "update",
+    update: {
+      sessionUpdate: "agent_switched",
+      fromAgent: { provider: "codex" },
+      toAgent: { provider: "claude" },
+      provider: "claude",
+    },
+  };
+  const items = derive([chunk(1, "before"), marker, chunk(3, "after")]);
+  assertEquals(items.map((item) => item.kind), ["message", "notice", "message"]);
+  assertEquals(items[1], {
+    kind: "notice", key: "2", severity: "info", title: "Fresh context",
+    description: "Agent switched from codex to claude.",
+  });
+  assertEquals(contextBoundaryItem({ sessionUpdate: "agent_switched", provider: "claude" }, "k"),
+    { kind: "notice", key: "k", severity: "info", title: "Fresh context", description: "Agent switched to claude." });
+  assertEquals(isContextClear("agent_switched"), false);
+  assertEquals(isContextBoundary("agent_switched"), true);
+  assertEquals(isContextClear("context_cleared"), true);
+  assertEquals(isContextBoundary("context_cleared"), true);
+  assertEquals(isContextClear("context_rolled_over"), false);
+  assertEquals(isContextBoundary("context_rolled_over"), true);
+  assertEquals(isContextBoundary("user_message_chunk"), false);
 });

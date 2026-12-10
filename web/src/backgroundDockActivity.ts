@@ -1,3 +1,4 @@
+import { isContextClear } from "./contextBoundaries";
 import type { Envelope } from "./protocol";
 import { oneLine } from "./backgroundWorkModel";
 
@@ -10,9 +11,9 @@ export function latestSessionActivity(events: readonly Envelope[]): string {
     if (event.kind === "turn_end" || event.kind === "lifecycle") break;
     if (event.kind !== "update") continue;
     const update = event.update;
+    if (isContextClear(update.sessionUpdate)) return lastLine(text);
     switch (update.sessionUpdate) {
       case "user_message_chunk":
-      case "context_cleared":
         return lastLine(text);
       case "tool_call":
       case "tool_call_update": {

@@ -1,3 +1,4 @@
+import { isContextClear } from "./contextBoundaries";
 // Stateless timeline selectors: latest plan, pending permissions, compaction notices, and forkable answers.
 
 import { type Elicitation, elicitationOf, hasElicitationPayload } from "./elicitation";
@@ -32,7 +33,7 @@ export function latestPlan(timeline: Envelope[]): CurrentPlan | null {
   let seq = 0;
   let supersededTurnEnded = false;
   for (const env of timeline) {
-    if (env.kind === "update" && env.update.sessionUpdate === "context_cleared") {
+    if (env.kind === "update" && isContextClear(env.update.sessionUpdate)) {
       entries = null;
       seq = 0;
       supersededTurnEnded = false;

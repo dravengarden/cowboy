@@ -1,7 +1,8 @@
+import { isContextClear } from "./contextBoundaries";
 import type { Envelope } from "./protocol.ts";
 
 /**
- * Sequence of the newest `context_cleared` boundary in a run, or `null`. Clear
+ * Sequence of the newest Clear boundary in a run, or `null`. Clear
  * deletes every earlier row durably while `seq` keeps counting, so anything a
  * device still holds from before this boundary is history that no longer
  * exists and must not be joined to the fresh run.
@@ -11,7 +12,7 @@ export function lastContextClearSeq(events: readonly Envelope[]): number | null 
     const event = events[index];
     if (
       event !== undefined && event.kind === "update" &&
-      event.update.sessionUpdate === "context_cleared"
+      isContextClear(event.update.sessionUpdate)
     ) return event.seq;
   }
   return null;

@@ -630,7 +630,7 @@ export type Inbound =
   // daemon restart, without sending a turn. Idempotent. See src/core.rs.
   | { type: "open_session"; session_id: string }
   // "Clear conversation": the daemon respawns the agent with a fresh session/new
-  // (dropping its context) and drops a `context_cleared` timeline marker. Over
+  // (dropping its context) and drops a Clear timeline marker. Over
   // ACP, clearing is the client's job — no agent exposes a `clear` command — so
   // this is a session reset, not a slash command. See src/core.rs Inbound.
   | { type: "reset_session"; session_id: string }

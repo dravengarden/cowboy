@@ -99,3 +99,20 @@ test("dropping rows before a boundary keeps identity when nothing is older", () 
   assertEquals(dropEventsBefore(run, 6), []);
   assertEquals(dropEventsBefore([], 3), []);
 });
+
+test("agent_switch_does_not_drop_earlier_history", () => {
+  const clear: Envelope = {
+    session_id: "session", seq: 2, kind: "update",
+    update: { sessionUpdate: "context_cleared" },
+  };
+  const switched: Envelope = {
+    session_id: "session", seq: 4, kind: "update",
+    update: { sessionUpdate: "agent_switched", provider: "claude" },
+  };
+  const history = [message(3, "before switch"), switched, message(5, "after switch")];
+  assertEquals(lastContextClearSeq(history), null);
+  const run = [message(1, "deleted"), clear, ...history];
+  assertEquals(lastContextClearSeq(run), 2);
+  assertEquals(dropEventsBefore(run, lastContextClearSeq(run)!), [clear, ...history]);
+  assertEquals(mergeCanonicalTimeline([history[0]!], history.slice(1)), history);
+});

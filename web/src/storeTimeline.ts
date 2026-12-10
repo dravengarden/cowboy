@@ -1,3 +1,4 @@
+import { isContextClear } from "./contextBoundaries";
 import { linkTimeline } from "./derive";
 import { type Envelope, isPureTerminalOutputDelta } from "./protocol";
 import { mergeCanonicalTimeline } from "./canonicalTimeline";
@@ -46,7 +47,7 @@ export function applyEnvelope(timelines: Map<string, Envelope[]>, env: Envelope)
   // durably so a reload cannot restore them.
   if (
     env.kind === "update" &&
-    env.update.sessionUpdate === "context_cleared"
+    isContextClear(env.update.sessionUpdate)
   ) {
     const next = new Map(timelines);
     next.set(env.session_id, [env]);
