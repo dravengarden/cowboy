@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 mod admission;
+mod authority;
 mod connected;
 mod fixtures;
 // Reuse the isolated immutable-process harness for the core install journal;
@@ -41,6 +42,17 @@ enum Failure {
     Cleanup,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum NotExercised {
+    RequiresAdministratorOwnedWriterAuthority,
+}
+
+fn not_exercised(artifact: &Artifact, administrator_authority: bool) -> Option<NotExercised> {
+    (artifact.writer_host() && !administrator_authority)
+        .then_some(NotExercised::RequiresAdministratorOwnedWriterAuthority)
+}
+
 #[derive(Serialize)]
 struct Check {
     lane: Lane,
@@ -54,6 +66,8 @@ struct Check {
     machine_fixture_sha256: Option<String>,
     accepted: bool,
     failure: Option<Failure>,
+    not_exercised: Option<NotExercised>,
+    stderr: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -65,6 +79,7 @@ struct Receipt {
     ssh_keygen: manifest::Executable,
     checks: Vec<Check>,
     accepted: bool,
+    full_coverage: bool,
     not_checked: [&'static str; 6],
 }
 
@@ -90,7 +105,7 @@ fn write_receipt(path: &Path, receipt: &impl Serialize) -> Result<()> {
 #[tokio::test]
 #[ignore = "just telemetry-reader-conformance; immutable inputs and isolated loopback required"]
 async fn immutable_telemetry_readers() -> Result<()> {
-    manifest::require_isolation()?;
+    let authority = authority::Authority::isolated()?;
     let matrix = PathBuf::from(std::env::var("COWBOY_TEST_TELEMETRY_READER_MATRIX")?);
     let path = PathBuf::from(std::env::var("COWBOY_TEST_TELEMETRY_READER_RECEIPT")?);
     ensure!(
@@ -104,13 +119,14 @@ async fn immutable_telemetry_readers() -> Result<()> {
     // receive no write/installation admission or mutation commands.
     let fixtures = Fixture::all().await?;
     let mut receipt = Receipt {
-        schema: 2,
+        schema: 3,
         purpose: "supplied_immutable_telemetry_reader_matrix",
         source_revision: revision,
         artifacts,
         ssh_keygen: manifest::ssh_keygen()?,
         checks: Vec::new(),
         accepted: false,
+        full_coverage: false,
         not_checked: [
             "actual_host_active_rollback_and_cold_configuration",
             "production_data_and_postgres_startup",
@@ -120,19 +136,41 @@ async fn immutable_telemetry_readers() -> Result<()> {
             "host_activation_and_full_plugin_refactor",
         ],
     };
+    let cold_reader = receipt
+        .artifacts
+        .iter()
+        .find(|artifact| artifact.lane == Lane::Machine && artifact.role == Role::Cold)
+        .expect("validated matrix requires cold Machine reader");
     for artifact in &receipt.artifacts {
+        let skipped = not_exercised(artifact, authority.is_some());
         for fixture in &fixtures {
             // Reopen the SAME disposable state twice, including corrupt cases.
             let root = tempfile::tempdir()?;
-            let setup = probe::seed(root.path(), fixture, &receipt.ssh_keygen.path).await;
+            let setup = if skipped.is_some() {
+                Ok(())
+            } else {
+                let result = probe::seed(root.path(), fixture, &receipt.ssh_keygen.path).await;
+                result.and_then(|()| {
+                    if artifact.writer_host() {
+                        authority
+                            .as_ref()
+                            .expect("writer authority required")
+                            .select(artifact, cold_reader, root.path())?;
+                    }
+                    Ok(())
+                })
+            };
             for cold_read in 1..=2 {
-                let result = if setup.is_ok() {
-                    probe::run(artifact, fixture, root.path()).await
+                let mut stderr = None;
+                let result = if skipped.is_some() {
+                    None
+                } else if setup.is_ok() {
+                    Some(probe::run(artifact, fixture, root.path(), &mut stderr).await)
                 } else {
-                    Err(Failure::Setup)
+                    Some(Err(Failure::Setup))
                 };
                 eprintln!(
-                    "{:?}/{:?}/{:?}/{cold_read}: {result:?}",
+                    "{:?}/{:?}/{:?}/{cold_read}: {result:?} {skipped:?}",
                     artifact.lane, artifact.role, fixture.case
                 );
                 receipt.checks.push(Check {
@@ -140,17 +178,30 @@ async fn immutable_telemetry_readers() -> Result<()> {
                     role: artifact.role,
                     case: fixture.case,
                     cold_read,
-                    machine_protocol: result.as_ref().ok().copied().flatten(),
+                    machine_protocol: result
+                        .as_ref()
+                        .and_then(|r| r.as_ref().ok())
+                        .copied()
+                        .flatten(),
                     service_fixture_sha256: fixture.document.as_ref().map(|s| sha256(s.as_bytes())),
                     machine_fixture_sha256: fixture.machine.as_deref().map(sha256),
-                    accepted: result.is_ok(),
-                    failure: result.err(),
+                    accepted: result.as_ref().is_some_and(Result::is_ok),
+                    failure: result.and_then(Result::err),
+                    not_exercised: skipped,
+                    stderr,
                 });
             }
         }
     }
     receipt.accepted = receipt.checks.len() == 6 * Case::ALL.len() * 2
-        && receipt.checks.iter().all(|check| check.accepted);
+        && receipt
+            .checks
+            .iter()
+            .all(|check| check.accepted || check.not_exercised.is_some());
+    receipt.full_coverage = receipt
+        .checks
+        .iter()
+        .all(|check| check.not_exercised.is_none());
     write_receipt(&path, &receipt)?;
     ensure!(
         receipt.accepted,
@@ -160,7 +211,7 @@ async fn immutable_telemetry_readers() -> Result<()> {
 }
 
 #[test]
-fn receipt_is_private_create_only_and_has_no_diagnostic_payloads() {
+fn receipt_is_private_and_create_only() {
     use std::os::unix::fs::{PermissionsExt as _, symlink};
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("receipt.json");
@@ -176,4 +227,26 @@ fn receipt_is_private_create_only_and_has_no_diagnostic_payloads() {
     symlink(&path, &link).unwrap();
     assert!(write_receipt(&link, &Failure::Cleanup).is_err());
     assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn unprivileged_writer_hosts_are_not_exercised() {
+    for role in [Role::Active, Role::Rollback] {
+        let artifact = Artifact::test_artifact(Lane::Machine, role, true);
+        assert_eq!(
+            not_exercised(&artifact, false),
+            Some(NotExercised::RequiresAdministratorOwnedWriterAuthority)
+        );
+        assert_eq!(not_exercised(&artifact, true), None);
+        assert_eq!(
+            serde_json::to_value(not_exercised(&artifact, false)).unwrap(),
+            "requires_administrator_owned_writer_authority"
+        );
+    }
+    for lane in [Lane::Controller, Lane::Machine] {
+        assert_eq!(
+            not_exercised(&Artifact::test_artifact(lane, Role::Cold, false), false),
+            None
+        );
+    }
 }

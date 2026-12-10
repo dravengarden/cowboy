@@ -11,8 +11,12 @@ use sha2::Digest as _;
 
 const PUBLISHED_POSTGRES_MIGRATIONS: &[(&str, &str)] = &[
     (
-        "0124_session_agents.sql",
+        "0125_session_agents.sql",
         "c56d0fa71002c5818236fae832676fbcdce35adbdd492724527746095b17d570",
+    ),
+    (
+        "0124_session_mutation_receipts.sql",
+        "3ad222dd945e63ec55e96b4c9469dcdf14f8e72879add8bc537412b73fa0000a",
     ),
     (
         "0123_pinned_doc_request_feedback.sql",
@@ -377,8 +381,12 @@ const PUBLISHED_POSTGRES_MIGRATIONS: &[(&str, &str)] = &[
 ];
 const PUBLISHED_SQLITE_MIGRATIONS: &[(&str, &str)] = &[
     (
-        "0099_session_agents.sql",
+        "0100_session_agents.sql",
         "b0d505ca74e9bb84443a43917eaf6e9749b5d8659548331d7bb66637eae8e272",
+    ),
+    (
+        "0099_session_mutation_receipts.sql",
+        "3ad222dd945e63ec55e96b4c9469dcdf14f8e72879add8bc537412b73fa0000a",
     ),
     (
         "0098_pinned_doc_request_feedback.sql",
@@ -1047,7 +1055,7 @@ fn sqlite_session_agents_preserves_predecessor_rows_and_conflict_targets() {
        INSERT INTO sessions VALUES ('legacy','codex','default','1','digest',7,NULL,'{}',NULL,'native',5);
        INSERT INTO session_native_conversations VALUES ('legacy','native');
        INSERT INTO session_experiment_assignments VALUES ('legacy',5,'e','prompt','a');").unwrap();
-    c.execute_batch(include_str!("../migrations/sqlite/0099_session_agents.sql"))
+    c.execute_batch(include_str!("../migrations/sqlite/0100_session_agents.sql"))
         .unwrap();
     let agent: (i64,String,i64,String)=c.query_row("SELECT agent_no,provider,provider_auth_generation,agent_session_id FROM session_agents WHERE session_id='legacy'",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
     assert_eq!(agent, (1, "codex".into(), 7, "native".into()));

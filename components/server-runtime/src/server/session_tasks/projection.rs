@@ -290,24 +290,41 @@ fn owner_unavailable(state: &AppState, meta: &SessionMeta) -> bool {
         )
 }
 
-/// Native results are part of the owning provider turn, not a queued Matrix notice.
-fn native_result_delivery(unavailable: bool) -> &'static str {
-    if unavailable {
-        "undeliverable"
-    } else {
-        "delivered"
+/// Native results belong to the provider, not to the Matrix notice queue.
+fn project_native_owner(row: &mut TaskRow, unavailable: bool, worker_ended: bool) {
+    row.result_delivery = if unavailable { "unknown" } else { "delivered" };
+    if unavailable && row.status.is_active() {
+        // A sleeping owner cannot service a native input request. Keep stale
+        // observations neutral without releasing an unproven worker pin.
+        row.needs_user_action = false;
+        row.stop_capability = "none";
+        row.terminal_target = None;
+        row.reporting_freshness = "stale";
+    }
+    if worker_ended && row.status.is_active() {
+        row.status = Status::Interrupted;
+        row.needs_user_action = false;
+        row.stop_capability = "none";
+        row.terminal_target = None;
+        row.reporting_freshness = "unreported";
+        if row.outcome_detail.is_none() {
+            row.outcome_detail = Some("ended (exit status unknown)".into());
+        }
     }
 }
 
 fn result_delivery(
     state: Option<crate::store::NoticeDeliveryState>,
-    unavailable: bool,
     reason: Option<&str>,
 ) -> &'static str {
     use crate::store::NoticeDeliveryState::*;
     match state {
         Some(Accepted | Consumed) => "delivered",
-        _ if unavailable || matches!(reason, Some("parent_unavailable" | "turn_not_completed")) => {
+        // Wake/recovery retries Enqueued notices, not Unknown notices marked
+        // parent_unavailable or turn_not_completed. See managed_calls/
+        // notice_delivery.rs (wake_notices_for_machine, reconcile_absent_notice)
+        // and background_commands/reconcile.rs. Owner exit alone is not evidence.
+        Some(Unknown) if matches!(reason, Some("parent_unavailable" | "turn_not_completed")) => {
             "undeliverable"
         }
         _ => "unknown",
@@ -355,7 +372,6 @@ pub(super) async fn load(state: &AppState, meta: &SessionMeta) -> anyhow::Result
         let mut row = TaskRow::command(command, live);
         row.result_delivery = result_delivery(
             delivery.as_ref().map(|notice| notice.state),
-            owner_unavailable(state, meta),
             delivery
                 .as_ref()
                 .and_then(|notice| notice.reason.as_deref()),
@@ -382,7 +398,8 @@ pub(super) async fn load(state: &AppState, meta: &SessionMeta) -> anyhow::Result
                         && live.turn_id == turn.delivery_turn_id
                 });
             let mut row = TaskRow::subagent(&rec, turn, cancellable);
-            row.result_delivery = native_result_delivery(owner_unavailable(state, meta));
+            let unavailable = owner_unavailable(state, meta);
+            project_native_owner(&mut row, unavailable, unavailable);
             tasks.push(row);
         }
     }
@@ -395,7 +412,6 @@ pub(super) async fn load(state: &AppState, meta: &SessionMeta) -> anyhow::Result
         let mut row = TaskRow::call(call);
         row.result_delivery = result_delivery(
             delivery.map(|notice| notice.state),
-            owner_unavailable(state, meta),
             delivery.and_then(|notice| notice.reason.as_deref()),
         );
         tasks.push(row);
@@ -441,7 +457,10 @@ pub(super) async fn load(state: &AppState, meta: &SessionMeta) -> anyhow::Result
             && worker.is_some_and(|worker| worker.worker_epoch == observation.worker_incarnation);
         for task in &observation.report.tasks {
             let mut row = TaskRow::observed(&observation, task.clone(), live);
-            row.result_delivery = native_result_delivery(owner_unavailable(state, meta));
+            // Preserve the worker-retirement proof and active-worker accounting.
+            // A disconnected/starting incarnation remains stale until proven gone.
+            let unavailable = owner_unavailable(state, meta);
+            project_native_owner(&mut row, unavailable, observation.worker_exited);
             if row.terminal_target.as_ref().is_some_and(|target| {
                 runtime.as_ref().is_some_and(|runtime| {
                     runtime.can_cancel_acp_terminal(&meta.id, &target.worker_epoch)
@@ -471,19 +490,92 @@ mod tests {
     #[test]
     fn delivery_projection_requires_affirmative_evidence() {
         use crate::store::NoticeDeliveryState::*;
-        assert_eq!(result_delivery(Some(Consumed), true, None), "delivered");
-        assert_eq!(result_delivery(Some(Accepted), false, None), "delivered");
-        assert_eq!(result_delivery(Some(Enqueued), false, None), "unknown");
-        assert_eq!(result_delivery(Some(Unknown), false, None), "unknown");
+        for reason in [None, Some("parent_unavailable"), Some("turn_not_completed")] {
+            assert_eq!(result_delivery(Some(Consumed), reason), "delivered");
+            assert_eq!(result_delivery(Some(Accepted), reason), "delivered");
+            assert_eq!(result_delivery(Some(Enqueued), reason), "unknown");
+            assert_eq!(result_delivery(Some(PendingSync), reason), "unknown");
+            assert_eq!(result_delivery(None, reason), "unknown");
+        }
+        assert_eq!(result_delivery(Some(Unknown), None), "unknown");
         assert_eq!(
-            result_delivery(Some(Unknown), false, Some("parent_unavailable")),
-            "undeliverable"
+            result_delivery(Some(Unknown), Some("dispatch_unconfirmed")),
+            "unknown"
         );
-        assert_eq!(result_delivery(None, true, None), "undeliverable");
-        assert_eq!(result_delivery(None, false, None), "unknown");
-        assert_eq!(result_delivery(Some(PendingSync), false, None), "unknown");
-        assert_eq!(native_result_delivery(false), "delivered");
-        assert_eq!(native_result_delivery(true), "undeliverable");
+        for reason in ["parent_unavailable", "turn_not_completed"] {
+            assert_eq!(
+                result_delivery(Some(Unknown), Some(reason)),
+                "undeliverable"
+            );
+        }
+    }
+
+    #[test]
+    fn hibernated_owner_only_pins_explicitly_lost_matrix_notice() {
+        let mut rows = Vec::new();
+        for kind in [
+            Some("timer"),
+            Some("timer"),
+            Some("timer"),
+            Some("cron"),
+            Some("workflow"),
+            None,
+        ] {
+            let mut row = TaskRow::new(
+                "id".into(),
+                "direct_native_observed",
+                "tool",
+                "tool",
+                Status::WaitingInput,
+                "Native".into(),
+                100,
+            );
+            row.task_kind = kind;
+            project_native_owner(&mut row, false, false);
+            assert_eq!(row.result_delivery, "delivered");
+            project_native_owner(&mut row, true, false);
+            assert_eq!(row.status, Status::WaitingInput);
+            assert_eq!(row.reporting_freshness, "stale");
+            assert!(!row.needs_user_action);
+            project_native_owner(&mut row, true, true);
+            assert_eq!(row.status, Status::Interrupted);
+            assert!(!row.needs_user_action);
+            assert_eq!(row.result_delivery, "unknown");
+            rows.push(row);
+        }
+        let mut subagent = TaskRow::new(
+            "agent".into(),
+            "tier_b_durable",
+            "subagent",
+            "subagent",
+            Status::Running,
+            "Native agent".into(),
+            100,
+        );
+        project_native_owner(&mut subagent, true, true);
+        assert_eq!(subagent.status, Status::Interrupted);
+        rows.push(subagent);
+        let mut call = TaskRow::new(
+            "call".into(),
+            "managed_call",
+            "call",
+            "call",
+            Status::Failed,
+            "Call".into(),
+            100,
+        );
+        call.result_delivery = result_delivery(
+            Some(crate::store::NoticeDeliveryState::Unknown),
+            Some("parent_unavailable"),
+        );
+        rows.push(call);
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.result_delivery == "undeliverable")
+                .map(|row| row.kind)
+                .collect::<Vec<_>>(),
+            ["call"]
+        );
     }
 
     #[test]

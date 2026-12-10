@@ -661,7 +661,7 @@ async fn store_writer_insert_retry_and_terminal_conflict_do_not_stall_peers() {
 }
 
 #[tokio::test]
-async fn store_writer_clear_aborts_behind_unrelated_failed_fifo_head() {
+async fn store_writer_clear_commits_while_unrelated_lane_is_unavailable() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = dir.path().join("store-clear-fifo.sqlite3");
     let url = format!("sqlite://{}?mode=rwc", db.display());
@@ -702,7 +702,7 @@ async fn store_writer_clear_aborts_behind_unrelated_failed_fifo_head() {
         Some(acks.clone()),
     ));
 
-    // Head write for missing sess-a fails FK and stays at the FIFO head.
+    // Missing sess-a cannot block the independent sess-b Clear.
     assert!(tx.send(StoreWrite::AppendEvent(Envelope {
         session_id: "sess-a".to_owned(),
         seq: 1,
@@ -725,16 +725,13 @@ async fn store_writer_clear_aborts_behind_unrelated_failed_fifo_head() {
         .await
         .expect("clear ack did not time out")
         .expect("clear ack channel open");
-    assert!(
-        clear_result.is_err(),
-        "ClearEvents for sess-b must abort while an unrelated FIFO head failed"
-    );
+    assert_eq!(clear_result, Ok(true), "independent sess-b Clear committed");
 
     let _ = shutdown_tx.send(true);
     drop(tx);
     writer.await.expect("writer exited");
     let (_, event_count, _) = store.storage_metrics().await.expect("storage_metrics");
-    assert_eq!(event_count, 1, "sess-b transcript must remain intact");
+    assert_eq!(event_count, 0, "sess-b transcript must be durably cleared");
 }
 
 #[tokio::test]
@@ -1825,4 +1822,194 @@ async fn store_writer_mark_reload_stop_attempted_enforces_cas_on_operation_id_an
     let _ = shutdown_tx.send(true);
     drop(tx);
     writer.await.unwrap();
+}
+
+async fn scoped_writer_handler_contract(url: Option<&str>) {
+    use crate::core::{Hub, QueuedMessage, StoreAckSink, StoreSink};
+    use std::time::Duration;
+    let health = Arc::new(PersistenceHealth::default());
+    let (sink, rx) = StoreSink::channel(128, health.clone());
+    let hub = Hub::with_store(Some(sink.clone()));
+    let fixture =
+        crate::server::peer_notices::tests::document_fixture_with_hub_url(hub.clone(), url).await;
+    let state = &fixture.state;
+    let store = state.store.as_ref().unwrap();
+    let owner = crate::server::capability_exposure::test_support::OWNER_ID;
+    for id in ["blocked-a", "healthy-b"] {
+        let mut meta = crate::store::fixtures::session(id);
+        meta.status = Status::Exited;
+        meta.owner_user_id = Some(owner.to_owned());
+        store.insert_session(&meta).await.unwrap();
+    }
+    let row = QueuedMessage {
+        id: "q-fixture-b".into(),
+        text: "withdraw".into(),
+        content: vec![],
+        cmid: Some("widget-fixture-b".into()),
+        schedule: None,
+        origin: None,
+        initiator: None,
+        explicit: None,
+    };
+    store
+        .update_pending("healthy-b", &[row], &[])
+        .await
+        .unwrap();
+    crate::server::restore_hub_from_store(store, &hub)
+        .await
+        .unwrap();
+    if url.is_some() {
+        store.execute_for_test("CREATE FUNCTION fixture_fail_a_event() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.session_id = 'blocked-a' THEN RAISE EXCEPTION 'fixture local failure' USING ERRCODE = '40001'; END IF; RETURN NEW; END; $$").await.unwrap();
+        store.execute_for_test("CREATE TRIGGER fixture_fail_a_event BEFORE INSERT ON events FOR EACH ROW EXECUTE FUNCTION fixture_fail_a_event()").await.unwrap();
+    } else {
+        store.execute_for_test("CREATE TRIGGER fixture_fail_a_event BEFORE INSERT ON events WHEN NEW.session_id = 'blocked-a' BEGIN SELECT RAISE(ABORT, 'fixture local failure'); END").await.unwrap();
+    }
+    let acks: StoreAckSink = hub.store_ack_sink();
+    let (shutdown_tx, shutdown) = tokio::sync::watch::channel(false);
+    let writer = tokio::spawn(background_jobs::run_store_writer_with_acks(
+        store.clone(),
+        rx,
+        health,
+        shutdown,
+        Some(acks.clone()),
+    ));
+    for id in ["blocked-a", "healthy-b"] {
+        assert!(sink.send(StoreWrite::AppendEvent(Envelope {
+            session_id: id.into(),
+            seq: 1,
+            cmid: None,
+            event: Event::Lifecycle {
+                status: Status::Exited,
+                detail: None
+            },
+        })));
+    }
+    let principal = ProductPrincipal {
+        user_id: owner.into(),
+        username: "owner".into(),
+        role: crate::admin::AdminRole::Owner,
+    };
+    let caller = crate::prompt_origin::RequestCaller::Person;
+    let command =
+        serde_json::json!({"type":"remove_queued","session_id":"healthy-b","id":"q-fixture-b"})
+            .to_string();
+    // Widget-CMID withdrawal uses the existing acknowledged pending commit
+    // in the real WS production handler, not a synthetic success result.
+    assert!(
+        tokio::time::timeout(
+            Duration::from_secs(15),
+            crate::server::client_ws::handle_command(
+                state,
+                &principal,
+                &caller,
+                &command,
+                &mut Default::default(),
+                None
+            )
+        )
+        .await
+        .unwrap()
+    );
+    assert!(
+        hub.queue_and_drafts("healthy-b", |_| true)
+            .unwrap()
+            .0
+            .is_empty()
+    );
+    let loaded = store.load_all().await.unwrap();
+    let b = loaded.iter().find(|s| s.meta.id == "healthy-b").unwrap();
+    assert!(b.queue.is_empty());
+    assert_eq!(b.events.len(), 1);
+    let a = loaded.iter().find(|s| s.meta.id == "blocked-a").unwrap();
+    assert!(a.events.is_empty(), "A still failing when B accepted");
+
+    // A real cross-session order write is a global dependency: a later
+    // scoped ACK cannot pass it while A's prior write is unresolved.
+    assert!(sink.send(StoreWrite::UpdateSessionOrder {
+        order: vec!["healthy-b".into(), "blocked-a".into()],
+    }));
+    let (dependent_id, dependent_rx) = acks.allocate();
+    assert!(sink.send(StoreWrite::UpdatePending {
+        session_id: "healthy-b".into(),
+        queue: vec![],
+        drafts: vec![],
+        settled_notices: vec![],
+        released_claims: vec![],
+        retired_dispatches: vec![],
+        require_claim_release: false,
+        ack_id: Some(dependent_id),
+    }));
+    assert!(
+        tokio::time::timeout(Duration::from_secs(10), dependent_rx)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_err()
+    );
+    let (barrier_id, barrier_rx) = acks.allocate();
+    assert!(sink.send(StoreWrite::Barrier {
+        ack_id: Some(barrier_id)
+    }));
+    assert!(
+        tokio::time::timeout(Duration::from_secs(10), barrier_rx)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_err()
+    );
+    if url.is_some() {
+        store
+            .execute_for_test("DROP TRIGGER fixture_fail_a_event ON events")
+            .await
+            .unwrap();
+    } else {
+        store
+            .execute_for_test("DROP TRIGGER fixture_fail_a_event")
+            .await
+            .unwrap();
+    }
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let (id, result) = acks.allocate();
+            assert!(sink.send(StoreWrite::Barrier { ack_id: Some(id) }));
+            if result.await.unwrap().is_ok() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let restored = store.load_all().await.unwrap();
+    assert_eq!(
+        restored
+            .iter()
+            .find(|s| s.meta.id == "blocked-a")
+            .unwrap()
+            .events
+            .len(),
+        1
+    );
+    assert_eq!(
+        restored
+            .iter()
+            .find(|s| s.meta.id == "healthy-b")
+            .unwrap()
+            .events
+            .len(),
+        1
+    );
+    shutdown_tx.send(true).unwrap();
+    writer.await.unwrap();
+}
+
+#[tokio::test]
+async fn sqlite_scoped_writer_durable_handler_progress_during_local_failure() {
+    scoped_writer_handler_contract(None).await;
+}
+
+#[tokio::test]
+#[ignore = "run nix develop -c just test-postgres (owns isolated database)"]
+async fn postgres_scoped_writer_durable_handler_progress_during_local_failure() {
+    scoped_writer_handler_contract(Some(&std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap())).await;
 }

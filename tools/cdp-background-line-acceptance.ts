@@ -2,7 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { openFixturePage } from "./cdp-fixture";
 const [
   endpoint = "http://127.0.0.1:9222",
-  out = "/srv/storage/fast0/agent/tmp/t25-background-line",
+  out = "/srv/storage/fast0/agent/tmp/t26-background-line",
 ] = process.argv.slice(2);
 await mkdir(out, { recursive: true });
 for (const theme of ["light", "dark"]) {
@@ -37,9 +37,11 @@ for (const theme of ["light", "dark"]) {
         "overflow",
         "acknowledged",
         "focused",
+        "hibernated",
+        "hibernated-timers",
       ]) {
         await page.evaluate(`line.render(${desktop},${width}, "${variant}"); true`);
-        await Bun.sleep(130);
+        await Bun.sleep(240);
         if (variant === "focused")
           await page.evaluate(
             "document.querySelector('[data-background-line-chip]')?.focus(); true",

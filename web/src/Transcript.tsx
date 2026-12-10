@@ -1,3 +1,4 @@
+import { TranscriptBackgroundLine } from "./BackgroundTasksBar";
 // Paged transcript. One row per canonical `RenderItem`; every row remains in
 // normal layout so native scroll anchoring can track streamed markdown / code
 // blocks / images as they grow.
@@ -402,6 +403,7 @@ export function Transcript({
           tabIndex={0}
           sx={transcriptReaderSx({ clearPhase, desktopNavigation, padding, topInset, bottomInset, lineHeight })}
         >
+          <TranscriptBackgroundLine sessionId={sessionId} desktop={desktopNavigation} tasks={pres.background.tasks} />
           <DelegationWaitLine sessionId={sessionId} />
           <TranscriptScaleContext.Provider value={scaleContext}>
             <TranscriptContent

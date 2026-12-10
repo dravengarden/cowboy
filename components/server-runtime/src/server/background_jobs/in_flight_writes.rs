@@ -6,41 +6,7 @@ use crate::store::Store;
 use super::NonEventWriteOutcome;
 
 pub(super) fn store_write_session_id(write: &StoreWrite) -> Option<&str> {
-    match write {
-        StoreWrite::InsertSession(meta)
-        | StoreWrite::ReloadProvider(meta)
-        | StoreWrite::ReloadProviderWithRollback { meta, .. }
-        | StoreWrite::RollbackProvider { meta, .. } => Some(&meta.id),
-        StoreWrite::AppendEvent(env) => Some(&env.session_id),
-        StoreWrite::RecordOccurrence(occ) => Some(&occ.session_id),
-        StoreWrite::UpdateStatus { session_id, .. }
-        | StoreWrite::RecordSessionError { session_id, .. }
-        | StoreWrite::UpdateTitle { session_id, .. }
-        | StoreWrite::UpdateCwd { session_id, .. }
-        | StoreWrite::SetAgentSessionId { session_id, .. }
-        | StoreWrite::ClearAgentSession { session_id, .. }
-        | StoreWrite::UpdateConfigOptions { session_id, .. }
-        | StoreWrite::UpdateConfigPreferences { session_id, .. }
-        | StoreWrite::UpdateSessionUsage { session_id, .. }
-        | StoreWrite::ClearEvents { session_id, .. }
-        | StoreWrite::DeleteSession(session_id)
-        | StoreWrite::FreezeLineagePrefix { session_id, .. }
-        | StoreWrite::UpdatePending { session_id, .. }
-        | StoreWrite::MarkReloadStopAttempted { session_id, .. }
-        | StoreWrite::UpdatePendingInFlight { session_id, .. }
-        | StoreWrite::MutateInFlightPrompts { session_id, .. }
-        | StoreWrite::UpdateMobileReviewState { session_id, .. }
-        | StoreWrite::UpsertWakeup { session_id, .. }
-        | StoreWrite::DeleteWakeup { session_id } => Some(session_id),
-        StoreWrite::RecordTurnCompletion(row) => Some(&row.session_id),
-        StoreWrite::PutSetting { key, .. } => crate::core::settings_keys::session_setting_id(key),
-        StoreWrite::Barrier { .. }
-        | StoreWrite::UpdateWorkspaceOrder { .. }
-        | StoreWrite::UpdateSessionOrder { .. }
-        | StoreWrite::ReplaceSessionFolders { .. }
-        | StoreWrite::UpdateSessionPlacement { .. }
-        | StoreWrite::SetSessionsTrashed { .. } => None,
-    }
+    write.persistence_session_id()
 }
 
 pub(super) fn store_write_ack_id(write: &StoreWrite) -> Option<u64> {

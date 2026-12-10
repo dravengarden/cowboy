@@ -301,9 +301,14 @@ function matching(code: string, open: number): number {
 const RUST_TEST_ATTRIBUTE = /#\[(?:cfg\((?:all\()?test\b[^\]]*|(?:tokio::)?test\b[^\]]*)\]/g;
 
 /** Blank Rust items marked as test-only; returns the code and lines removed. */
-export function stripRustTests(code: string): { code: string; removed: number } {
+export function stripRustTests(code: string): {
+  code: string;
+  removed: number;
+  spans: [number, number][];
+} {
   let result = code;
   let removed = 0;
+  const spans: [number, number][] = [];
   RUST_TEST_ATTRIBUTE.lastIndex = 0;
   for (;;) {
     const match = RUST_TEST_ATTRIBUTE.exec(result);
@@ -331,12 +336,13 @@ export function stripRustTests(code: string): { code: string; removed: number } 
       k++;
     }
     if (end === -1) break;
+    spans.push([match.index, end + 1]);
     const span = result.slice(match.index, end + 1);
     removed += (span.match(/\n/g) ?? []).length;
     result = result.slice(0, match.index) + blank(span) + result.slice(end + 1);
     RUST_TEST_ATTRIBUTE.lastIndex = match.index + 1;
   }
-  return { code: result, removed };
+  return { code: result, removed, spans };
 }
 
 interface Found {

@@ -88,6 +88,7 @@ const TABLES: &[&str] = &[
     "prompt_dispatches",
     "managed_agent_calls",
     "route_receipts",
+    "session_mutation_receipts",
     "managed_call_notices",
     "peer_watches",
     "background_commands",

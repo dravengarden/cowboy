@@ -1044,6 +1044,7 @@
           ./tools/lib/command.ts
           ./tools/structure-baseline.json
           ./tools/module-edges-baseline.json
+          ./tools/session-mutation-inventory.json
           (pkgs.lib.fileset.fileFilter (file:
             file.hasExt "rs" || file.hasExt "ts" || file.hasExt "tsx"
           ) ./src)
@@ -1070,6 +1071,7 @@
           cd "$src"
           bun tools/check-structure.ts
           bun tools/check-module-layers.ts
+          bun tools/check-session-mutation-inventory.ts
           touch "$out"
         '';
 

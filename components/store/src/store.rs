@@ -88,6 +88,7 @@ pub mod session_active_spec;
 pub mod session_agents;
 pub mod session_lineage;
 mod session_metadata;
+pub mod session_mutation;
 pub mod session_pinned_docs;
 pub use native_conversation_purges::{
     NativeConversationPurgeConflictError, is_native_conversation_purge_conflict,
@@ -122,9 +123,8 @@ pub mod turn_cache_facts;
 mod usage_execution;
 mod usage_ingest;
 
-use sqlite::SqliteStorage;
-
 pub use copy::postgres_to_sqlite;
+use sqlite::SqliteStorage;
 
 use crate::agent_model::{Event, Status};
 use crate::model::{

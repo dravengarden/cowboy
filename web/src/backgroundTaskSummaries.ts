@@ -226,7 +226,7 @@ export function callSummary(
         ? elapsedLabel(call.started_at_ms ?? call.created_at_ms, now)
         : "";
   const failedUnseen =
-    group === "failed" &&
+    !active &&
     failureRequiresHuman({ call }) &&
     !(
       context.acknowledged?.(

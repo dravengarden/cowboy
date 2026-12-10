@@ -17,12 +17,14 @@ pub(super) async fn apply_clear_events(
     else {
         return true;
     };
-    let drain = queue.drain(store, reducer, acks).await;
+    let drain = queue
+        .drain_barrier(store, reducer, acks, Some(session_id))
+        .await;
     if queue.is_quarantined(session_id) {
         fail_write_ack(write, acks, QUARANTINED_WRITE_ERROR);
         return false;
     }
-    if !queue.is_empty() {
+    if queue.has_uncommitted_for(session_id) {
         if let (Some(id), Some(acks)) = (ack_id, acks) {
             acks.complete(
                 *id,

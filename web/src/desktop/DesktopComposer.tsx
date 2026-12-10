@@ -1,4 +1,3 @@
-import { BackgroundLine } from "../BackgroundTasksBar";
 import { Box } from "@mui/material";
 import type { ComposerWorkspaceProps } from "../composer/contracts";
 import { ManagedChildNotice } from "../managedCalls/ManagedChildNotice";
@@ -126,7 +125,7 @@ function BoundDesktopComposer({
         planSlot={
           plan ? <PromptPlan entries={plan.entries} dismiss={selection.dismissPlan} /> : undefined
         }
-        beforeCanvas={<><PromptLeadingSlots sessionId={sessionId} status={status} ctrl={ctrl} /><BackgroundLine sessionId={sessionId} desktop /></>}
+        beforeCanvas={<PromptLeadingSlots sessionId={sessionId} status={status} ctrl={ctrl} />}
         newPromptCanvas={
           <NewPromptCanvas sessionId={sessionId} ctrl={ctrl} autoFocus={autoFocus} />
         }
