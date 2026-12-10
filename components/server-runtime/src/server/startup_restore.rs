@@ -8,6 +8,16 @@ use super::*;
 /// forks and artifacts. Persisted Busy turns stay guarded until their Machine
 /// runtime has had one bounded reconnect window.
 pub async fn restore_hub_from_store(store: &Store, hub: &Hub) -> anyhow::Result<()> {
+    let started = std::time::Instant::now();
+    let mut phase = started;
+    let mut timings = Vec::new();
+    macro_rules! lap {
+        ($name:literal) => {{
+            let now = std::time::Instant::now();
+            timings.push(($name, now.duration_since(phase).as_millis()));
+            phase = now;
+        }};
+    }
     let settings = store
         .load_settings()
         .await
@@ -32,7 +42,9 @@ pub async fn restore_hub_from_store(store: &Store, hub: &Hub) -> anyhow::Result<
             .await
             .context("loading retained session identities")?,
     );
+    lap!("settings");
     let loaded = store.load_all().await.context("loading persisted state")?;
+    lap!("load_all");
     let mut restored: Vec<_> = loaded
         .into_iter()
         .map(|ls| {
@@ -56,11 +68,13 @@ pub async fn restore_hub_from_store(store: &Store, hub: &Hub) -> anyhow::Result<
         .collect();
     managed_calls::prune_settled_restored_notices(store, &mut restored).await;
     withdraw_restored_peer_reminders(store, &mut restored).await;
+    lap!("queue_repair");
     let restored_count = restored.len();
     // Load required lineage edges with retry before admitting requests or event
     // writes (fail-closed on persistent failure).
     let lineage_edges = load_required_lineage_edges(store).await?;
     hub.warm_lineage_edges(&lineage_edges);
+    lap!("lineage");
     match store
         .recent_transcript_anchors(crate::transcript_anchors::HUB_WARM_ANCHORS)
         .await
@@ -68,6 +82,7 @@ pub async fn restore_hub_from_store(store: &Store, hub: &Hub) -> anyhow::Result<
         Ok(anchors) => hub.warm_transcript_anchors(anchors),
         Err(error) => tracing::warn!(%error, "warming transcript anchors failed"),
     }
+    lap!("anchors");
     match store
         .recent_subagent_snapshots(crate::transcript_anchors::WARM_SNAPSHOT_MARKS)
         .await
@@ -75,22 +90,54 @@ pub async fn restore_hub_from_store(store: &Store, hub: &Hub) -> anyhow::Result<
         Ok(snapshots) => hub.warm_subagent_marks(snapshots),
         Err(error) => tracing::warn!(%error, "warming subagent marks failed"),
     }
+    lap!("subagent_marks");
     // Detached workers outlive this control-plane process. Keep
     // persisted Busy turns guarded until their Machine runtime has had
     // one bounded reconnect window to prove ownership; only then may a
     // missing worker become Interrupted.
     hub.restore_reconciling_runtime(restored);
+    lap!("hub_restore");
     let dispatches = store
         .recent_prompt_dispatches(crate::store::prompt_dispatches::STARTUP_HYDRATE_PER_SESSION)
         .await
         .context("loading recent prompt dispatches")?;
     hub.hydrate_prompt_dispatches(dispatches);
+    lap!("prompt_dispatches");
     crate::session_context::restore_announcements(hub);
     hub.restore_continuations();
     hub.restore_forks();
     hub.restore_triggers();
     hub.restore_subagent_identities();
     hub.restore_swarm_identities();
+    lap!("relationships");
+    restore_launch_policies(store, hub).await?;
+    lap!("policies");
+    hub.warm_lineage_edges(&lineage_edges);
+    hub.restore_sidebar_parents(&lineage_edges);
+    for meta in hub.session_list() {
+        if let Ok(ctx) = crate::session_context::read(hub, &meta.id) {
+            for link in ctx.waiting {
+                if link.before > 0 {
+                    hub.freeze_lineage_prefix(&link.session_id, link.before);
+                }
+            }
+        }
+    }
+    for (source_id, before_seq) in hub.staging_fork_freeze_floors() {
+        hub.freeze_lineage_prefix(&source_id, before_seq);
+    }
+    if let Ok(reserved_floors) = store.load_reserved_duplicate_freeze_floors().await {
+        for (source_id, before_seq) in reserved_floors {
+            hub.freeze_lineage_prefix(&source_id, before_seq);
+        }
+    }
+    hub.set_artifacts(store.artifacts());
+    timings.push(("sidebar_and_freeze", phase.elapsed().as_millis()));
+    tracing::info!(restored = restored_count, elapsed_ms = started.elapsed().as_millis(), phases_ms = ?timings, "persistence wired");
+    Ok(())
+}
+
+async fn restore_launch_policies(store: &Store, hub: &Hub) -> anyhow::Result<()> {
     let swarm_policies = store
         .all_swarm_member_policies()
         .await
@@ -122,27 +169,6 @@ pub async fn restore_hub_from_store(store: &Store, hub: &Hub) -> anyhow::Result<
             .collect();
     hub.reconcile_workflow_agent_identities(&workflow_policies);
     hydrate_session_experiment_overrides(store, hub).await?;
-    hub.warm_lineage_edges(&lineage_edges);
-    hub.restore_sidebar_parents(&lineage_edges);
-    for meta in hub.session_list() {
-        if let Ok(ctx) = crate::session_context::read(hub, &meta.id) {
-            for link in ctx.waiting {
-                if link.before > 0 {
-                    hub.freeze_lineage_prefix(&link.session_id, link.before);
-                }
-            }
-        }
-    }
-    for (source_id, before_seq) in hub.staging_fork_freeze_floors() {
-        hub.freeze_lineage_prefix(&source_id, before_seq);
-    }
-    if let Ok(reserved_floors) = store.load_reserved_duplicate_freeze_floors().await {
-        for (source_id, before_seq) in reserved_floors {
-            hub.freeze_lineage_prefix(&source_id, before_seq);
-        }
-    }
-    hub.set_artifacts(store.artifacts());
-    tracing::info!(restored = restored_count, "persistence wired",);
     Ok(())
 }
 
