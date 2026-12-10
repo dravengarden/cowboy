@@ -190,6 +190,14 @@ export async function runBackgroundLineBrowserConformance(): Promise<string[]> {
           "line cap " + width,
         );
         check(line.scrollWidth <= line.clientWidth + 1, "horizontal overflow " + width);
+        if (!desktop)
+          check(
+            items.every(
+              (el) =>
+                el.getBoundingClientRect().width >= 44 && el.getBoundingClientRect().height >= 44,
+            ),
+            "mobile physical targets",
+          );
         check(
           items.every(
             (el) => el.getBoundingClientRect().right <= line.getBoundingClientRect().right + 1,

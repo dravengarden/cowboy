@@ -172,7 +172,7 @@ function chipSx(desktop: boolean, attention: boolean) {
     px: "5px",
     height: desktop ? uiSize(24) : UI_TOUCH_TARGET.frequent,
     maxWidth: "100%",
-    minWidth: 0,
+    minWidth: desktop ? 0 : UI_TOUCH_TARGET.frequent,
     whiteSpace: "nowrap",
     borderRadius: "4px",
     font: "inherit",
