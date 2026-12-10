@@ -1,0 +1,402 @@
+/** Trusted-key acceptance of the one rename transaction on the real App.
+ * No product connections: the fixture owns all sessions, folders and drafts.
+ * Usage: bun tools/cdp-rename-acceptance.ts <loopback CDP> <out> light|dark desktop|touch
+ */
+import { mkdir, writeFile } from "node:fs/promises";
+import { openFixturePage } from "./cdp-fixture";
+
+const [
+  endpoint = "http://127.0.0.1:9222",
+  out = "/tmp/cowboy-rename",
+  theme = "light",
+  surface = "desktop",
+] = process.argv.slice(2);
+if (!["light", "dark"].includes(theme) || !["desktop", "touch"].includes(surface))
+  throw new Error("invalid theme or surface");
+await mkdir(out, { recursive: true });
+
+const page = await openFixturePage(
+  endpoint,
+  "rename",
+  () => `<!doctype html>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script>
+localStorage.setItem("cowboy:theme-system-default-v1", "1");
+localStorage.setItem("cowboy-theme-mode", "${theme}");
+globalThis.CowboyDeviceProof = { proof: async () => "fixture", resetChallenge() {}, install() {} };
+globalThis.__errors = [];
+addEventListener("error", e => __errors.push(String(e.message)));
+addEventListener("unhandledrejection", e => __errors.push(String(e.reason?.stack ?? e.reason)));
+</script>`,
+);
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const results: string[] = [];
+const row = (key: string) => `[data-desktop-item="${key}"]`;
+const slot = (key: string, surface = "sidebar") =>
+  `[data-rename-key="${key}"][data-rename-surface="${surface}"]`;
+const session = "rename-session";
+const folder = "folder:rename-folder";
+const draft = "draft:rename-draft";
+const input = "[data-rename-input]";
+const q = (selector: string) => `document.querySelector(${JSON.stringify(selector)})`;
+const visible = (selector: string) =>
+  `(!!${q(selector)}?.getClientRects().length && !${q(selector)}?.closest("[hidden],[aria-hidden=true]"))`;
+
+function check(condition: unknown, message: string): asserts condition {
+  if (!condition) throw new Error(message);
+}
+async function until(expression: string, label: string, timeout = 10_000) {
+  const end = Date.now() + timeout;
+  while (Date.now() < end) {
+    if (await page.evaluate<boolean>(`Boolean(${expression})`)) return;
+    await sleep(40);
+  }
+  throw new Error(
+    `Timed out: ${label}; focus=${await page.evaluate("document.activeElement?.outerHTML.slice(0,400)")}; errors=${await page.evaluate("JSON.stringify(__errors)")}`,
+  );
+}
+async function key(value: string) {
+  const special: Record<string, [string, number]> = {
+    " ": ["Space", 32],
+    Enter: ["Enter", 13],
+    Escape: ["Escape", 27],
+  };
+  const [code, keyCode] = special[value] ?? [
+    `Key${value.toUpperCase()}`,
+    value.toUpperCase().charCodeAt(0),
+  ];
+  const base = { key: value, code, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode };
+  await page.send("Input.dispatchKeyEvent", {
+    type: value.length === 1 ? "keyDown" : "rawKeyDown",
+    ...base,
+    ...(value.length === 1 ? { text: value } : {}),
+  });
+  await page.send("Input.dispatchKeyEvent", { type: "keyUp", ...base });
+  await sleep(60);
+}
+async function click(selector: string, button = "left") {
+  await until(visible(selector), selector);
+  await until(
+    `(() => {const e=${q(selector)}, r=e.getBoundingClientRect();return e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))})()`,
+    `hit target ${selector}`,
+  );
+  const { x, y } = await page.evaluate<{ x: number; y: number }>(`(() => {
+    const r = ${q(selector)}.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  })()`);
+  if (surface === "touch") {
+    await page.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+    await page.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  } else {
+    for (const type of ["mousePressed", "mouseReleased"])
+      await page.send("Input.dispatchMouseEvent", { type, x, y, button, clickCount: 1 });
+  }
+  await sleep(120);
+}
+async function focus(selector: string) {
+  await until(visible(selector), selector);
+  await page.evaluate(`${q(selector)}.focus({preventScroll:true})`);
+  await until(`document.activeElement === ${q(selector)}`, `focus ${selector}`);
+}
+async function shot(name: string) {
+  const { data } = await page.send("Page.captureScreenshot", { format: "png" });
+  await writeFile(`${out}/${surface}-${theme}-${name}.png`, Buffer.from(data, "base64"));
+}
+const height = (selector: string) =>
+  page.evaluate<number>(`${q(selector)}.getBoundingClientRect().height`);
+const text = (selector: string) => page.evaluate<string>(`${q(selector)}?.textContent ?? ""`);
+const count = () => page.evaluate<number>("renameFixture.writes.length");
+const type = (text: string) => page.send("Input.insertText", { text });
+
+async function editing(titleSelector: string, original: string) {
+  const field = `${titleSelector} > ${input}`;
+  await until(`document.activeElement === ${q(field)}`, `inline input in ${titleSelector}`);
+  check(
+    await page.evaluate("!document.querySelector('[role=dialog]')"),
+    "inline rename must not mount a modal",
+  );
+  const actual = await page.evaluate<{
+    value: string;
+    start: number;
+    end: number;
+    mode: string;
+  }>(`(() => {
+    const e = ${q(field)};
+    return {value:e.value,start:e.selectionStart,end:e.selectionEnd,mode:e.dataset.vimInputMode};
+  })()`);
+  check(
+    actual.value === original && actual.start === 0 && actual.end === original.length,
+    `full selection of ${original}: ${JSON.stringify(actual)}`,
+  );
+  check(actual.mode === "insert", "rename starts in Vim Insert");
+  await until(`${q("[data-desktop-mode-badge]")}?.textContent === 'INSERT'`, "visible Insert mode");
+  check(
+    await page.evaluate(`(() => {
+    const title = ${q(titleSelector)}, field = ${q(field)};
+    const a = getComputedStyle(title), b = getComputedStyle(field);
+    return ["fontSize","fontFamily","fontWeight","fontStyle","lineHeight"].every(k=>a[k]===b[k]) && b.boxShadow.includes("inset");
+  })()`),
+    "inline title retains typography and a clip-safe focus perimeter",
+  );
+  await until(
+    "!![...document.querySelectorAll('[data-ui-context-dock]')].find(e=>e.textContent.includes('Save')&&e.textContent.includes('Cancel'))",
+    "rename ContextDock hints",
+  );
+}
+async function startItem(keyName: string, original: string, surfaceName = "sidebar") {
+  const owner = surfaceName === "tab" ? `[data-desktop-tab="${keyName}"]` : row(keyName);
+  const title = slot(keyName, surfaceName);
+  const before = await height(owner);
+  const titleBefore = await page.evaluate<number[]>(
+    `(() => {const r=${q(title)}.getBoundingClientRect();return [r.left,r.top,r.height,r.width]})()`,
+  );
+  await focus(owner);
+  await key("i");
+  await editing(title, original);
+  check((await height(owner)) === before, `row/tab height changed for ${keyName}`);
+  const titleAfter = await page.evaluate<number[]>(
+    `(() => {const r=${q(title)}.getBoundingClientRect();return [r.left,r.top,r.height,r.width]})()`,
+  );
+  check(
+    titleBefore.every((value, index) => Math.abs(value - titleAfter[index]!) < 0.25),
+    `title geometry changed for ${keyName}`,
+  );
+  return { owner, title };
+}
+
+async function desktopFlow() {
+  const tab = `[data-desktop-tab="${session}"]`;
+  await until(visible(tab), "App work tab", 30_000);
+  // Lead the exact same Rename Session command through the real palette.
+  // A 1366px Desktop initially folds its Navigator.
+  if (await page.evaluate(visible(row(session)))) await click("[data-ui-sidebar-toggle] button");
+  await focus(tab);
+  await key(" ");
+  await key("k");
+  await until(visible("[data-desktop-palette] input"), "command palette");
+  await type(">Rename Session");
+  await until(
+    "document.querySelector('[data-desktop-palette]')?.textContent.includes('Rename Session')",
+    "Rename Session palette command",
+  );
+  await key("Enter");
+  await editing(slot(session), "Rename me");
+  check(await page.evaluate(visible(row(session))), "palette must reveal the sidebar row");
+  await key("Escape");
+  await until(`!${q(input)}`, "cancel palette rename");
+  results.push("palette rename reveals sidebar; Esc restores");
+
+  await startItem(session, "Rename me");
+  await shot("session-inline");
+  await page.evaluate("renameFixture.held=true");
+  await type("Saved session");
+  await key("Enter");
+  await until(
+    `!${q(input)} && ${q(slot(session))}?.textContent.includes('Saved session') && ${q(slot(session))}?.querySelector('[data-rename-pending]')`,
+    "optimistic name and pending state",
+  );
+  await until("renameFixture.writes.length > 0", "durable rename sent");
+  await page.evaluate("renameFixture.ack()");
+  await until(`!${q("[data-rename-pending]")}`, "exact acknowledgement clears pending");
+  results.push("session I/Enter in place, identical geometry, optimistic then acknowledged");
+
+  const beforeCancel = await count();
+  await startItem(session, "Saved session");
+  for (const char of ["j", "k", "i", "r"]) await key(char);
+  check(await page.evaluate(`${q(input)}.value === 'jkir'`), "list keys must type in Insert");
+  await key("Escape");
+  await until(`!${q(input)}`, "Esc cancels");
+  check(
+    (await count()) === beforeCancel && (await text(slot(session))) === "Saved session",
+    "cancel cannot write",
+  );
+  results.push("Escape cancels without a write; item verbs type in Insert");
+
+  await startItem(folder, "Fixture folder");
+  await shot("folder-inline");
+  await type("Saved folder");
+  await key("Enter");
+  await until(
+    `${q(slot(folder))}?.textContent === 'Saved folder' && !${q("[data-rename-pending]")}`,
+    "folder ack",
+  );
+
+  await startItem(draft, "Fixture draft");
+  await shot("draft-inline");
+  await type("Saved draft");
+  await key("Enter");
+  await until(
+    `${q(slot(draft))}?.textContent === 'Saved draft' && !${q("[data-rename-pending]")}`,
+    "draft ack",
+  );
+  results.push("folder and draft I/Enter inline; identical geometry");
+
+  await startItem(session, "Saved session", "tab");
+  await shot("tab-inline");
+  await type("Tab name");
+  await key("Escape");
+  await until(`!${q(input)}`, "tab cancel");
+  check((await text(slot(session, "tab"))) === "Saved session", "tab cancel restores");
+  await startItem(session, "Saved session", "tab");
+  await type("Tab renamed");
+  await key("Enter");
+  await until(
+    `${q(slot(session, "tab"))}?.textContent==='Tab renamed' && !${q("[data-rename-pending]")}`,
+    "tab ack",
+  );
+  await click(tab, "right");
+  await until(visible("[role=menu]"), "tab context menu");
+  await page.evaluate(
+    "[...document.querySelectorAll('[role=menuitem]')].find(e=>e.textContent.includes('Rename')).click()",
+  );
+  await editing(slot(session, "tab"), "Tab renamed");
+  await key("Escape");
+  results.push("tab I and menu rename in place; Enter saves, Esc restores");
+
+  await startItem(session, "Tab renamed");
+  await type("Blur renamed");
+  await focus(row(folder));
+  await until(
+    `${q(slot(session))}?.textContent === 'Blur renamed' && !${q("[data-rename-pending]")}`,
+    "blur saves",
+  );
+  await startItem(session, "Blur renamed");
+  const beforeEmpty = await count();
+  await type("   ");
+  await key("Enter");
+  await until(`!${q(input)}`, "empty closes");
+  check(
+    (await count()) === beforeEmpty && (await text(slot(session))) === "Blur renamed",
+    "empty reverts without write",
+  );
+  results.push("blur saves; whitespace reverts");
+
+  await startItem(session, "Blur renamed");
+  const beforeIme = await count();
+  await page.send("Input.imeSetComposition", { text: "新", selectionStart: 1, selectionEnd: 1 });
+  await key("Enter");
+  check(
+    (await page.evaluate(`!!${q(input)}`)) && (await count()) === beforeIme,
+    "composition Enter must not save",
+  );
+  await page.send("Input.insertText", { text: "新标题" });
+  await sleep(300);
+  await key("Enter");
+  await until(
+    `${q(slot(session))}?.textContent === '新标题' && !${q("[data-rename-pending]")}`,
+    "committed IME title",
+  );
+  results.push("IME candidate Enter cannot commit rename");
+
+  await startItem(session, "新标题");
+  await page.evaluate("renameFixture.rejectNext=true");
+  await type("Retained typed name");
+  await key("Enter");
+  await until(
+    `${q(slot(session))}?.textContent === '新标题' && ${q("[data-rename-failure]")}?.textContent.includes('Retained typed name')`,
+    "refusal reverts and keeps authored text",
+  );
+  await shot("refusal");
+  await page.evaluate(
+    "[...document.querySelectorAll('[data-rename-failure] button')].find(e=>e.textContent==='Retry').click()",
+  );
+  await editing(slot(session), "Retained typed name");
+  await key("Enter");
+  await until(
+    `${q(slot(session))}?.textContent === 'Retained typed name' && !${q("[data-rename-failure]")}`,
+    "retry acknowledges",
+  );
+  results.push("addressed refusal reverts; Retry restores exact authored text");
+  await draftTabFlow();
+}
+
+async function draftTabFlow() {
+  await click(row(draft));
+  const draftTab = `[data-desktop-tab="${draft}"]`;
+  await until(visible(draftTab), "open Draft tab");
+  // A Draft has the same metadata transaction from its workspace tab as
+  // from the Navigator; the document authoring surface stays mounted.
+  await startItem(draft, "Saved draft", "tab");
+  await shot("draft-tab-inline");
+  await type("Draft tab name");
+  await key("Enter");
+  await until(
+    `${q(slot(draft, "tab"))}?.textContent === 'Draft tab name' && !${q("[data-rename-pending]")}`,
+    "draft tab ack",
+  );
+  results.push("Draft workspace tab renames in place without a dialog");
+}
+
+async function mobileFlow() {
+  await until(
+    "!!document.querySelector('[data-desktop-item=rename-session]')",
+    "mobile App",
+    30_000,
+  );
+  if (!(await page.evaluate(visible(row(session))))) {
+    await click('button[aria-label="Open sessions"]');
+    await sleep(600);
+  }
+  await until(visible(`${row(session)} .cowboy-session-actions`), "mobile session action");
+  await click(`${row(session)} .cowboy-session-actions`);
+  await until(
+    "[...document.querySelectorAll('button,[role=menuitem],[role=button]')].some(e=>e.textContent?.trim()==='Rename')",
+    "mobile Rename action",
+  );
+  await page.evaluate(
+    "[...document.querySelectorAll('[role=menuitem]')].find(e=>e.textContent?.trim()==='Rename').setAttribute('data-rename-test-menu','')",
+  );
+  await click("[data-rename-test-menu]");
+  await until(`document.activeElement === ${q(input)}`, "mobile rename input focused");
+  check(
+    await page.evaluate(
+      `!!${q(input)}.closest('[role=dialog]') && !!${q(input)}.closest('[data-cockpit-field]') && ${q(input)}.enterKeyHint==='done'`,
+    ),
+    "touch rename uses cockpit sheet and Done key",
+  );
+  const actions = await page.evaluate<number[]>(
+    "[...document.querySelectorAll('[role=dialog] [data-ui-action]')].map(e=>e.getBoundingClientRect().height)",
+  );
+  check(actions.length === 2 && actions.every((h) => h >= 44), `touch actions >=44px: ${actions}`);
+  await shot("sheet");
+  await type("Mobile saved");
+  await key("Enter");
+  await until(`!${q(input)} && renameFixture.writes.length>0`, "mobile Done saves");
+  results.push(
+    "390px touch sheet: cockpit field, two 44px sentence-case actions, focus, Done saves",
+  );
+}
+
+try {
+  if (surface === "touch") {
+    await page.send("Emulation.setDeviceMetricsOverride", {
+      width: 390,
+      height: 844,
+      deviceScaleFactor: 1,
+      mobile: true,
+    });
+    await page.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+  }
+  await until("typeof __errors !== 'undefined'", "fixture document loaded");
+  await page.evaluate(
+    `import("/fixture.js").then(module => module.mountRenameBrowserFixture("${surface}"))`,
+  );
+  if (surface === "desktop") await desktopFlow();
+  else await mobileFlow();
+  console.log(
+    JSON.stringify(
+      { ok: true, theme, surface, browser: page.browser, digest: page.digest, tests: results },
+      null,
+      2,
+    ),
+  );
+} catch (error) {
+  await shot("failed");
+  console.error(
+    JSON.stringify({ ok: false, theme, surface, tests: results, error: String(error) }, null, 2),
+  );
+  process.exitCode = 1;
+} finally {
+  await page.close();
+}

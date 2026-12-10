@@ -60,6 +60,8 @@ learning Matrix; a new feature only picks which ones it uses.
    `Ctrl-D/U/F/B` pages, in every list, tree, reader, tablist and form.
 3. **Item verbs.** On the focused item: `L`/`Enter` open, `I` edit or
    rename, `M` move (Move pick), `S` settings, `O` order mode, `Shift-J/K` reorder.
+   Rename is an inline title transaction on the focused Session, folder, Draft
+   row or work tab, not an exclusive modal (see “Inline rename” below).
 4. **Leader.** `␣` then one key for everything else (below). Its slots are
    drawn on the controls they run.
 5. **Labels.** When a choice is among many visible targets, the targets get
@@ -119,7 +121,7 @@ and in a queued-message editor), and the focused one runs.
 | `␣[` `␣]` | Previous, next tab (see "Tabs") |
 | `␣1`…`␣9`, `␣0` | Open the nth tab, `␣0` the tenth (always tabs; approvals answer under `␣A`) |
 | `␣B` + `D/O/R/L/A` `P/K/U` `<` `>` | Tabs group: close this, others, right, left, all; pin, keep, reopen; move |
-| `␣R` | Rename the current Session (on a Draft: cursor to the inline title) |
+| `␣R` | Rename the current Session in its Navigator row (on a Draft: cursor to the document title) |
 | `␣N` | Create (Session / Draft / Folder) |
 | `␣K` | Command Palette & global fuzzy search (sessions, docs, commands, `:theme`) |
 | `␣P` | Focus the Prompt canvas as it was (active buffer, Vim mode, and caret kept) |
@@ -332,12 +334,15 @@ The pointer has the same commands: click selects, middle click closes,
 double click keeps, drag reorders inside the pinned or the unpinned group,
 the wheel scrolls an overflowing strip, and the context menu offers Close,
 Close Others, Close to the Right, Close to the Left, Close All, Pin/Unpin,
-Keep Open, Reopen Closed Tab and (a Session) Rename. The menu acts on the
-tab it was opened on and shows the `␣B` slots when that is the current one.
+Keep Open, Reopen Closed Tab and Rename (Session or Draft). The menu acts on
+the tab it was opened on and shows the `␣B` slots when that is the current one.
+`I` on a focused named tab starts the same inline rename. Double-click still
+keeps a preview tab; it does not unexpectedly rename it.
 
 No direct chord is bound: `Ctrl+Tab`, `Ctrl/Cmd+W`, `Cmd+Shift+[`/`]` and
 `Ctrl/Cmd+1…9` all belong to Chrome (see the collision policy). The tab
-bar is not a focus region; its `␣B` slot covers every tab.
+bar has no additional focus region; focused tabs are items of Top bar, and
+its `␣B` slot covers every tab.
 
 #### Move pick
 
@@ -1054,7 +1059,7 @@ it); macOS Chrome binds none of them.
   (the session Settings modal, or the folder actions modal), `m` opens Move
   to…, `n` creates a folder (inside a folder, beside a session), `a` creates
   a session in the row's directory (nvim-tree's add), `r` (or `i`)
-  renames, `x` moves to Trash (always after a confirm modal, idle or not — v4 L65;
+  starts inline rename in Insert, `x` moves to Trash (always after a confirm modal, idle or not — v4 L65;
   Undo stays available afterwards), `f` opens Replace or fork for a
   session that can still choose its next agent (the Run configuration
   cursor starts on that form's first field once it has loaded), and `,` opens the row's
@@ -1081,6 +1086,35 @@ navigation must never intercept unmodified keys while a text-editing target
 owns focus.
 Workspace Vim letters are resolved from physical `Key*` codes so a non-Latin
 macOS input source cannot turn `j/k`, `gg/G`, `l`, or `i` into marked text.
+
+### Inline rename
+
+`I` (also the Sessions item's `R` alias or Rename context action) on a
+Session, folder, Draft or work tab edits the exact title cell in place. It
+retains its typography, reserved row height and position; it enters Insert
+with the whole stored name selected. The exterior ContextDock replaces the
+item verbs with `↵ Save` and `Esc Cancel`, never a second action column. Plain
+`Enter` commits, `Esc` cancels the whole one-field transaction (not
+Insert → Normal → modal close), and moving focus elsewhere commits changed,
+nonempty text. An unchanged/whitespace name restores the label without a
+write. Candidate-selection Enter/Esc belongs to the IME, including the
+post-composition hold. List motions never run for text focused in this field.
+The item cursor is restored on explicit Save/Cancel; blur never steals the
+destination's focus.
+
+A palette or leader Rename Session command targets the Navigator row. Reveal
+the Workspace view, unfold the row's ancestors and scroll it into view without
+navigating away from current work. Only if no title row can render, use a
+small anchored cockpit field (same keys), not a centered dialog. The existing
+Draft document title is part of the document editing surface; its body/title
+navigation and authored-content recovery remain intact. Rename requested from
+a Draft's list or tab is the metadata transaction above.
+
+The model still updates optimistically and delivers through its existing
+durable mutation channel. The pending cue settles only on the addressed
+receipt. An explicit refusal removes just that optimistic mutation and retains
+the typed title in a Retry notice; an offline/uncertain delivery retains the
+original queued operation rather than blindly authoring a second write.
 
 ## Conversation reader
 

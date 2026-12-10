@@ -1,3 +1,4 @@
+import { RenameLabel, renameSlot, renameSlotSx } from "./rename/renameSlots";
 import { createContext, type ReactNode, useContext } from "react";
 import {
   CloudOffOutlined,
@@ -132,8 +133,8 @@ export function SessionRowTitle({
         providerDigest={s.provider_generation_digest}
         sx={{ fontSize: "1.125rem", flexShrink: 0 }}
       />
-      <Typography variant="body2" noWrap sx={{ minWidth: 0 }}>
-        {s.title}
+      <Typography variant="body2" noWrap {...renameSlot(s.id, "sidebar")} sx={{ ...renameSlotSx, minWidth: 0 }}>
+        <RenameLabel>{s.title}</RenameLabel>
       </Typography>
       <DelegatedCount awaiting={awaiting} />
       <SessionCallsBadge sessionId={s.id} />
@@ -358,6 +359,7 @@ export function DesktopSessionRowTitle({
         <DesktopRowProviderIcon session={s} />
         <DesktopSidebarRowText
           title={title}
+          renameKey={s.id}
           titleHint={s.title}
           titleDetail={sessionListProjectLabel(s)}
           titleWidget={info}
@@ -477,8 +479,10 @@ export function DesktopFolderIdentity({
       >
         <Typography
           data-desktop-folder-title=""
+          {...renameSlot(`folder:${f.id}`, "sidebar")}
           noWrap
           sx={{
+            ...renameSlotSx,
             flex: "0 1 auto",
             minWidth: 0,
             fontSize: UI_TYPE.sm,
@@ -486,7 +490,7 @@ export function DesktopFolderIdentity({
             color: tokenVar("text.primary"),
           }}
         >
-          {f.name}
+          <RenameLabel>{f.name}</RenameLabel>
         </Typography>
       </HintTooltip>
       <Typography
@@ -566,12 +570,14 @@ export function SessionFolderTitle({
     <Typography
       variant="body2"
       noWrap
+      {...renameSlot(`folder:${f.id}`, "sidebar")}
       sx={{
+        ...renameSlotSx,
         minWidth: 0,
         fontWeight: 600,
       }}
     >
-      {f.name}
+      <RenameLabel>{f.name}</RenameLabel>
     </Typography>
   );
   return (

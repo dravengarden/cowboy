@@ -1,3 +1,6 @@
+import { RenameLabel, renameSlot, renameSlotSx } from "../rename/renameSlots";
+import { Action, uiSize } from "../ui";
+import { useSurfaceProfile } from "../surface/SurfaceProfile";
 import { CleaningServices, Compress, ExpandMore, Refresh } from "@mui/icons-material";
 import {
   Box,
@@ -8,11 +11,10 @@ import {
   LinearProgress,
   List,
   Stack,
-  TextField,
   Tooltip,
   Typography,
 } from "@mui/material";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { type SessionAction } from "../agentCommands";
 import { CacheProtectionDisableButton, useCacheProtectionStatus } from "../ContextRolloverSettings";
 import { COMPACTED_CONTEXT_HINT, contextStaleAfterCompaction } from "../contextUsageRecord";
@@ -22,7 +24,6 @@ import {
   type SessionExperimentAssignment,
 } from "../experimentsApi";
 import { haptic } from "../haptic";
-import { isImeKeyEvent } from "../imeKey";
 import { originLabel, type SessionMeta } from "../protocol";
 import { currentProviderEntry } from "../providerCatalog";
 import { providerName } from "../providerPresentation";
@@ -232,25 +233,17 @@ export function compactCacheDuration(milliseconds: number | undefined): string {
 
 function SessionIdentityFields({
   session,
-  title,
-  titleInputRef,
-  onTitleChange,
-  onTitleFocusChange,
-  onTitleSave,
-  saveOnBlur,
+  onRenameTitle,
   onProviderUpdate,
   rows,
 }: {
   session: SessionMeta;
-  title: string;
-  titleInputRef: React.RefObject<HTMLInputElement | null>;
-  onTitleChange: (title: string) => void;
-  onTitleFocusChange: (focused: boolean) => void;
-  onTitleSave: () => void;
-  saveOnBlur: boolean;
+  onRenameTitle: (anchor: HTMLElement) => void;
   onProviderUpdate: () => void;
   rows: { label: string; value: string; mono?: boolean }[];
 }): React.JSX.Element {
+  const desktop = useSurfaceProfile().kind === "desktop";
+  const titleRef = useRef<HTMLElement>(null);
   return (
     <>
       <Box sx={{ pt: 0.5, pb: 0.25 }}>
@@ -263,39 +256,22 @@ function SessionIdentityFields({
         </Typography>
       </Box>
       <ProviderUpdateCard session={session} onUpdate={onProviderUpdate} />
-      <TextField
-        inputRef={titleInputRef}
-        name="session-title"
-        size="small"
-        label="Title"
-        value={title}
-        onChange={(e): void => onTitleChange(e.target.value)}
-        onFocus={(e): void => {
-          onTitleFocusChange(true);
-          // Select the whole title on focus, so tapping it to rename lets you
-          // replace it in one go (instead of fiddling a caret into a long string).
-          // Deferred a frame — iOS collapses a synchronous select() back to a caret
-          // as it finishes installing focus/the keyboard.
-          const input = e.target as HTMLInputElement;
-          requestAnimationFrame(() => input.select());
-        }}
-        onBlur={(): void => {
-          onTitleFocusChange(false);
-          if (saveOnBlur) onTitleSave();
-        }}
-        onKeyDown={(event): void => {
-          // Desktop retains its compact field convention. Mobile Enter belongs
-          // to the system keyboard and never submits the rename.
-          if (
-            saveOnBlur && event.key === "Enter" &&
-            !isImeKeyEvent(event.nativeEvent)
-          ) {
-            (event.target as HTMLInputElement).blur();
-          }
-        }}
-        fullWidth
-        sx={{ mt: 1, mb: 0.5 }}
-      />
+      <Stack direction="row" alignItems="center" gap={uiSize(6)} sx={{ my: 1, minWidth: 0 }}>
+        <Typography
+          {...renameSlot(session.id, "title")}
+          ref={titleRef}
+          noWrap
+          variant="body2"
+          sx={{ ...renameSlotSx, flex: 1, minWidth: 0 }}
+        >
+          <RenameLabel>{session.title}</RenameLabel>
+        </Typography>
+        <Box data-rename-trigger="">
+          <Action density={desktop ? "compact" : "touch"} variant="secondary" onClick={() => {
+            if (titleRef.current) onRenameTitle(titleRef.current);
+          }}>Rename</Action>
+        </Box>
+      </Stack>
       <List dense disablePadding>
         {rows.map((r) => (
           <SheetDetailRow
@@ -420,12 +396,7 @@ function buildSessionInfoRows(
 
 export function SessionInfoSection({
   session,
-  title,
-  titleInputRef,
-  onTitleChange,
-  onTitleFocusChange,
-  onTitleSave,
-  saveOnBlur,
+  onRenameTitle,
   compactAction,
   clearAction,
   compacting,
@@ -437,12 +408,7 @@ export function SessionInfoSection({
   onNavigateToDefaults,
 }: {
   session: SessionMeta;
-  title: string;
-  titleInputRef: React.RefObject<HTMLInputElement | null>;
-  onTitleChange: (title: string) => void;
-  onTitleFocusChange: (focused: boolean) => void;
-  onTitleSave: () => void;
-  saveOnBlur: boolean;
+  onRenameTitle: (anchor: HTMLElement) => void;
   compactAction: SessionAction | null;
   clearAction: SessionAction | null;
   compacting: boolean;
@@ -453,12 +419,6 @@ export function SessionInfoSection({
   onProviderUpdate: () => void;
   onNavigateToDefaults?: () => void;
 }): React.JSX.Element {
-  // Title is editable right here — this sheet already shows the session's identity,
-  // so the rename (edit-title) belongs with it rather than off in app Settings.
-  // Strip the auto "provider · " prefix like the navbar does, so you edit the
-  // DISPLAY title, not the machine string. The parent owns the draft because
-  // mobile replaces the footer Close action with an explicit Save action while
-  // this field is being edited. Plain Enter is intentionally not a commit path.
   const project = sessionProjectLabel(session) ?? "Not recorded";
   const machines = useComposerSheetMachines();
   const execution = sessionExecution(session);
@@ -509,12 +469,7 @@ export function SessionInfoSection({
     <>
       <SessionIdentityFields
         session={session}
-        title={title}
-        titleInputRef={titleInputRef}
-        onTitleChange={onTitleChange}
-        onTitleFocusChange={onTitleFocusChange}
-        onTitleSave={onTitleSave}
-        saveOnBlur={saveOnBlur}
+        onRenameTitle={onRenameTitle}
         onProviderUpdate={onProviderUpdate}
         rows={rows}
       />

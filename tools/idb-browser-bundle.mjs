@@ -5,6 +5,7 @@ import { build } from "../web/node_modules/vite/dist/node/index.js";
 const outDir = process.argv[2];
 const suite = process.argv[3] ?? "idb";
 if (
+  suite !== "rename" &&
   suite !== "desktop-viewport" &&
   suite !== "mobile-session-switch" &&
   suite !== "desktop-perf" &&
@@ -63,7 +64,14 @@ if (!outDir?.startsWith("/")) {
   throw new Error("expected an absolute fixture output directory");
 }
 const fixtureEntryUrl = (path, base) =>
-  new URL(suite === "delegation" ? "../web/src/delegationBrowserConformance.tsx" : path, base);
+  new URL(
+    suite === "rename"
+      ? "../web/src/rename/renameBrowserFixture.tsx"
+      : suite === "delegation"
+        ? "../web/src/delegationBrowserConformance.tsx"
+        : path,
+    base,
+  );
 
 await build({
   root: new URL("../web", import.meta.url).pathname,
@@ -75,7 +83,8 @@ await build({
   publicDir: false,
   define: {
     "process.env.NODE_ENV": JSON.stringify(
-      suite === "desktop-viewport" ||
+      suite === "rename" ||
+        suite === "desktop-viewport" ||
         suite === "mobile-session-switch" ||
         suite === "provider-ui" ||
         suite === "provider-management" ||
@@ -155,7 +164,8 @@ await build({
     minify: false,
     // CodeMirror's language loaders otherwise extract shared static chunks.
     // Keep the isolated runner's one served/hashed artifact, not an open file server.
-    ...(suite === "desktop-viewport" ||
+    ...(suite === "rename" ||
+    suite === "desktop-viewport" ||
     suite === "mobile-session-switch" ||
     suite === "desktop-perf" ||
     suite === "review-diff" ||

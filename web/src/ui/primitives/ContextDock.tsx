@@ -721,3 +721,26 @@ export function ContextDock(props: ContextDockProps) {
     </>
   );
 }
+
+/** A short-lived editor already owns focus and its local key claims. Keep the
+ * same exterior dock beside that persistent item for the edit's lifetime;
+ * the ordinary hover/Normal-mode host must not steal the text field's keys. */
+export function FocusedContextDock({
+  anchor,
+  ...props
+}: Omit<ContextDockProps, "anchorRef" | "anchorSelector" | "enabled"> & { anchor: HTMLElement }) {
+  const id = useId();
+  const surface = useRef<HTMLDivElement>(null);
+  return (
+    <DockSurface
+      {...props}
+      dockId={id}
+      phase="focus"
+      anchor={anchor}
+      surface={surface}
+      placement={props.placement ?? "bottom-end"}
+      fuseOnFocus
+      invoke={(key) => props.actions.find((action) => action.key === key && !action.disabled)?.onInvoke(anchor)}
+    />
+  );
+}

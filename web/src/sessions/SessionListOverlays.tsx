@@ -12,7 +12,6 @@ import {
   sessionFolderLocation,
 } from "../sessionFolders";
 import {
-  FolderNameShell,
   FolderPickerShell,
   InAppRoot,
   ProjectPickerShell,
@@ -25,7 +24,7 @@ import {
   type useTrashTree,
 } from "../SessionTrash";
 import type { SessionTreeRow } from "../sessionTree";
-import { bindSessionFolderProject, renameSessionFolder } from "./useCreateSessionStore";
+import { bindSessionFolderProject } from "./useCreateSessionStore";
 import type { FolderDeletePlan, TrashRow } from "../trashModel";
 import { CreateDialog } from "./CreateSessionDialog";
 import { DesktopFolderMenu, MobileFolderMenu } from "./SessionListFolderMenus";
@@ -128,18 +127,6 @@ function SessionFolderSheets(props: SessionListOverlaysProps): React.JSX.Element
             }}
           />
         </InAppRoot>
-      )}
-      {namePrompt?.mode === "rename" && (
-        <FolderNameShell
-          title="Rename folder"
-          initial={namePrompt.folder.name}
-          confirmLabel="Save"
-          onClose={(): void => setNamePrompt(null)}
-          onConfirm={(name): void => {
-            renameSessionFolder(namePrompt.folder.id, name);
-            setNamePrompt(null);
-          }}
-        />
       )}
       {movePicker && (
         <FolderPickerShell

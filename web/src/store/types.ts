@@ -253,6 +253,7 @@ export const orderMutators = {
 
 export interface SyncEntry {
   applyPatch: (version: number, value: unknown, confirmed: string[], resync: boolean) => void;
+  rejectRename: (id: string, message: string) => boolean;
   resend: () => void;
   hydrate: () => Promise<void>;
   flush: () => Promise<void>;

@@ -954,7 +954,7 @@ fn handle_synchronous_command(
             id,
             name,
             args,
-        } => apply_inbound_sync(state, principal, &sync_state, id, &name, &args),
+        } => apply_inbound_sync_with_refusal(state, principal, &sync_state, id, &name, &args),
         Inbound::SetSessionAutoResume { .. }
         | Inbound::ResumeTurn { .. }
         | Inbound::SetSetting { .. } => Ok(()),
@@ -1306,6 +1306,29 @@ fn draft_command(
     Ok(())
 }
 
+/// Renames use the existing state-sync mutation/patch API. An addressed
+/// refusal retires only that mutation (not a peer's optimistic edit).
+fn apply_inbound_sync_with_refusal(
+    state: &AppState,
+    principal: &ProductPrincipal,
+    sync_state: &str,
+    id: String,
+    name: &str,
+    args: &serde_json::Value,
+) -> Result<(), String> {
+    let receipt =
+        (name == "rename" && matches!(sync_state, "title" | "folders")).then(|| id.clone());
+    let result = apply_inbound_sync(state, principal, sync_state, id, name, args);
+    if let (Some(id), Err(refusal)) = (receipt, &result) {
+        // Service-scoped, so no session id applies. Old clients still receive
+        // Error through report_ws_result.
+        state
+            .hub
+            .command_result("", &id, CommandOutcome::Rejected, refusal);
+    }
+    result
+}
+
 pub fn apply_inbound_sync(
     state: &AppState,
     principal: &ProductPrincipal,
@@ -1395,7 +1418,9 @@ pub fn apply_inbound_sync(
         let owner = state
             .hub
             .session_info(session_id)
-            .and_then(|info| info.meta.owner_user_id);
+            .ok_or("This session no longer exists")?
+            .meta
+            .owner_user_id;
         if !principal.can_mutate(owner.as_deref()) {
             return Err("not allowed to rename this session".to_owned());
         }

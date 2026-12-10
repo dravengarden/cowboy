@@ -249,6 +249,22 @@ test("authenticated bootstrap binds one socket; a failed queue scan cannot hide 
     });
     await settle(50);
     expect(FakeSocket.all.length).toBe(1);
+    const optimistic = store.renameSessionAcknowledged("new-session", "Retain typed name");
+    const outcome = optimistic.then(() => "ok", (error: Error) => error.message);
+    await until(() => sent().some((frame) => frame.type === "sync" && frame.args?.title === "Retain typed name"));
+    const refused = sent().find((frame) => frame.type === "sync" && frame.args?.title === "Retain typed name");
+    // A different operation's refusal cannot retire this pending mutation.
+    socket!.receive({ type: "command_result", session_id: "", cmid: "someone-elses-id", outcome: "rejected", message: "Other refusal" });
+    await settle(50);
+    expect((factory.data.get(titleKey) as ClientSnapshot<Record<string,string>>).pending).toContainEqual(expect.objectContaining({ id: refused.id }));
+    socket!.receive({ type: "command_result", session_id: "", cmid: refused.id, outcome: "rejected", message: "Rename refused" });
+    await until(() => !(factory.data.get(titleKey) as ClientSnapshot<Record<string,string>>).pending.some((mutation) => mutation.id === refused.id));
+    expect(await outcome).toBe("Rename refused");
+    const confirmedRename = store.renameSessionAcknowledged("new-session", "Retry");
+    await until(() => sent().some((frame) => frame.type === "sync" && frame.args?.title === "Retry"));
+    const retry = sent().find((frame) => frame.type === "sync" && frame.args?.title === "Retry");
+    socket!.receive({ type: "sync_patch", state: "title", version: 3, value: { "cached-session": "Cached title", "new-session": "Retry" }, confirmed: [retry.id] });
+    await confirmedRename;
     await order.hydrate();
   } finally {
     releaseTitle.resolve();

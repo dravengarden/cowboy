@@ -1,3 +1,4 @@
+import { RenameLabel, renameSlot, renameSlotSx } from "../rename/renameSlots";
 import {
   DeleteOutlineOutlined,
   DriveFileMoveOutlined,
@@ -119,6 +120,7 @@ export function desktopSessionMenuAnchor(el: HTMLElement): HTMLElement {
 
 export function DesktopSidebarRowText({
   title,
+  renameKey,
   titleHint,
   titleDetail,
   titleWidget,
@@ -129,6 +131,7 @@ export function DesktopSidebarRowText({
   actions,
 }: {
   title: string;
+  renameKey?: string;
   titleHint?: string | undefined;
   titleDetail?: string | undefined;
   titleWidget?: HintTooltipProps["widget"];
@@ -166,8 +169,10 @@ export function DesktopSidebarRowText({
         >
           <Typography
             data-desktop-row-title
+            {...(renameKey ? renameSlot(renameKey, "sidebar") : {})}
             noWrap
             sx={{
+              ...renameSlotSx,
               flex: "0 1 auto",
               minWidth: subtitle ? "40%" : 0,
               ...(subtitle
@@ -179,7 +184,7 @@ export function DesktopSidebarRowText({
               color: tokenVar("text.primary"),
             }}
           >
-            {title}
+            <RenameLabel>{title}</RenameLabel>
           </Typography>
         </HintTooltip>
         {subtitle ? (

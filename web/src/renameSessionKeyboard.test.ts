@@ -4,42 +4,32 @@ import { assert, assertEquals } from "../../tools/test-assert.ts";
 import { readAppSource } from "./appSource.test.ts";
 
 const appSource = await readAppSource();
+const renameHost = await readFile(new URL("./rename/RenameHost.tsx", import.meta.url), "utf8");
+const renameFields = await readFile(new URL("./rename/RenameFields.tsx", import.meta.url), "utf8");
 const focusHookSource = await readFile(
-  new URL("./useDialogInputFocus.ts", import.meta.url), "utf8",
+  new URL("./useDialogInputFocus.ts", import.meta.url),
+  "utf8",
 );
 
 test("session rename focuses its real input inside the initiating tap", () => {
-  const menuClose = appSource.indexOf(
-    "flushSync(() => setMenuAnchor(null));",
-  );
-  const requestRename = appSource.indexOf(
-    "onRequestRename(session);",
-    menuClose,
-  );
+  const menuClose = appSource.indexOf("flushSync(() => setMenuAnchor(null));");
+  const requestRename = appSource.indexOf("onRequestRename(session);", menuClose);
   assert(menuClose >= 0);
   assert(requestRename > menuClose);
 
-  assert(
-    appSource.includes("flushSync(() => setPendingRename(s));"),
-  );
-  assert(/\{pendingRename && \(\s*<RenameSessionShell/u.test(appSource));
+  assert(appSource.includes("flushSync(() => requestSessionRename(s));"));
+  assert(appSource.includes("<RenameHost desktop={!mobile} />"));
+  assert(renameHost.includes("<MobileRenameSheet"));
 
-  // The shell delegates to the shared dialog-focus hook, whose first claim is
-  // synchronous inside a layout effect (the in-tap iOS contract); only the
-  // Desktop retry is deferred.
-  const renameShell = appSource.indexOf("function RenameSessionShell(");
-  const hookUse = appSource.indexOf(
-    "useDialogInputFocus(inputRef, desktop);",
-    renameShell,
-  );
+  // The hosted touch sheet claims its actual native input synchronously in
+  // the tap. An inline Desktop field never retries focus after a later blur.
+  const renameShell = renameFields.indexOf("function MobileRenameSheet(");
+  const hookUse = renameFields.indexOf("useDialogInputFocus(field.input, false);", renameShell);
   assert(renameShell >= 0);
   assert(hookUse > renameShell);
   const layoutFocus = focusHookSource.indexOf("useLayoutEffect(() => {");
   const claim = focusHookSource.indexOf("claim();", layoutFocus);
-  const retryGate = focusHookSource.indexOf(
-    "if (!retry) return undefined;",
-    claim,
-  );
+  const retryGate = focusHookSource.indexOf("if (!retry) return undefined;", claim);
   const deferred = focusHookSource.indexOf("requestAnimationFrame(", retryGate);
   assert(layoutFocus >= 0);
   assert(claim > layoutFocus);
@@ -48,9 +38,7 @@ test("session rename focuses its real input inside the initiating tap", () => {
   assert(focusHookSource.includes("target.focus({ preventScroll: true });"));
   assert(focusHookSource.includes("target.select();"));
 
-  const renameOpenerStart = appSource.indexOf(
-    "onRequestRename={(s): void => {",
-  );
+  const renameOpenerStart = appSource.indexOf("onRequestRename={(s): void => {");
   const renameOpener = appSource.slice(
     renameOpenerStart,
     appSource.indexOf("loaded={sessionsLoaded}", renameOpenerStart),

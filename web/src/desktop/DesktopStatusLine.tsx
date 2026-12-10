@@ -1,3 +1,4 @@
+import { useInlineRenameMode } from "../rename/renameMode";
 import {
   TRANSCRIPT_VIM_MODE_LABEL,
   type TranscriptVimStatus,
@@ -586,6 +587,8 @@ export const DesktopStatusLine = memo(function DesktopStatusLine({
   const syncReading = useStatusLineSync(sessionId);
   const { promptEditorContext, resizingLayout, workspaceCommandMode, effectiveMode } =
     statusLineMode(workspace, vimEnabled, vimMode);
+  const renameMode = useInlineRenameMode();
+  const inlineRename = renameMode !== null && !layerReading && !resizingLayout && !workspaceCommandMode;
   const transcriptVim =
     focusedRegion === "conversation.transcript" &&
     !resizingLayout &&
@@ -597,7 +600,7 @@ export const DesktopStatusLine = memo(function DesktopStatusLine({
   const regionElement = needsRegionElement
     ? document.querySelector<HTMLElement>(`[data-desktop-region="${CSS.escape(focusedRegion)}"]`)
     : null;
-  const hints = desktopStatusLineHints({
+  const hints = inlineRename ? [] : desktopStatusLineHints({
     focusedRegion,
     projection,
     vimEnabled,
@@ -634,13 +637,17 @@ export const DesktopStatusLine = memo(function DesktopStatusLine({
       focusLayer={layerReading?.layer}
       modeLabel={
         layerReading?.modeLabel ??
-        (transcriptVim
+        (inlineRename
+          ? renameMode.toUpperCase()
+          : transcriptVim
           ? TRANSCRIPT_VIM_MODE_LABEL[transcriptVim.mode]
           : effectiveMode.toUpperCase())
       }
       modeTooltip={
         layerReading?.modeTooltip ??
-        (transcriptVim
+        (inlineRename
+          ? "Rename title · Enter saves, Escape cancels"
+          : transcriptVim
           ? "Read-only transcript Vim selection"
           : promptEditorContext && vimEnabled && !resizingLayout && !workspaceCommandMode
             ? `Editor Vim mode: ${vimMode}`
@@ -648,7 +655,7 @@ export const DesktopStatusLine = memo(function DesktopStatusLine({
       }
       paneLabel={layerReading?.paneLabel ?? paneLabel.toUpperCase()}
       stageReading={stageReading}
-      regionSegment={layerReading ? layerReading.regionSegment : regionSegment}
+      regionSegment={layerReading ? layerReading.regionSegment : inlineRename ? "RENAME" : regionSegment}
       regionTooltip={
         layerReading?.regionTooltip ?? (resizingLayout ? "Selected resize bar" : "Focused region")
       }

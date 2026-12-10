@@ -1,11 +1,13 @@
+import { RenameLabel, renameSlot, renameSlotSx } from "../rename/renameSlots";
+import { requestDraftRename } from "../rename/renameTargets";
 import { Box, IconButton, List, ListItemButton, ListItemText, Stack } from "@mui/material";
 import { DescriptionOutlined, DragIndicator, MoreVert } from "@mui/icons-material";
-import { lazy, type MutableRefObject, Suspense, useState } from "react";
+import { lazy, type MutableRefObject, Suspense, useLayoutEffect, useState } from "react";
 import { flushSync } from "react-dom";
 import type { SxProps, Theme } from "@mui/material";
 import type { Sortable } from "../useSortable";
 import { ReliableListItemButton } from "../ReliableListItemButton";
-import { FolderNameShell, FolderPickerShell } from "../SessionFolderUi";
+import { FolderPickerShell } from "../SessionFolderUi";
 import { useSurfaceProfile } from "../surface/SurfaceProfile";
 import { Sheet } from "../Sheet";
 import { DraftTrashConfirmation } from "./DraftTrashConfirmation";
@@ -95,6 +97,7 @@ function DesktopWorkspaceDraftRow({
       />
       <DesktopSidebarRowText
         title={draft.title}
+        renameKey={key}
         active={selected}
         subtitle="Draft"
         actions={
@@ -178,10 +181,10 @@ function MobileWorkspaceDraftRow({
         }}
       />
       <ListItemText
-        primary={draft.title}
+        primary={<RenameLabel>{draft.title}</RenameLabel>}
         secondary="Draft"
         slotProps={{
-          primary: { noWrap: true },
+          primary: { noWrap: true, ...renameSlot(key, "sidebar"), sx: renameSlotSx },
           secondary: { fontSize: "0.75rem" },
         }}
       />
@@ -245,10 +248,17 @@ export function WorkspaceDraftActions(
     activeId: string | null;
     onRemoved: () => void;
   },
-): React.JSX.Element {
+): React.JSX.Element | null {
   const folders = useWorkspaceDraftFolders();
   const [action, setAction] = useState(request.action);
   const [busy, setBusy] = useState(false);
+  useLayoutEffect(() => {
+    if (action !== "rename") return;
+    requestDraftRename(request.draft, "sidebar", async () => {
+      if (activeId === request.draft.id) await beforeLeave.current();
+    });
+    onClose();
+  }, [action]);
   const run = (operation: () => Promise<void>): void => {
     if (busy) return;
     setBusy(true);
@@ -272,6 +282,7 @@ export function WorkspaceDraftActions(
         ]);
       }
     });
+  if (action === "rename") return null;
   if (action === "menu") {
     return (
       <Sheet open onClose={onClose} title={request.draft.title}>
@@ -281,7 +292,14 @@ export function WorkspaceDraftActions(
           ) => (
             <ListItemButton
               key={item}
-              onClick={() => flushSync(() => setAction(item))}
+              onClick={() => flushSync(() => {
+                if (item === "rename") {
+                  onClose();
+                  requestDraftRename(request.draft, "sidebar", async () => {
+                    if (activeId === request.draft.id) await beforeLeave.current();
+                  });
+                } else setAction(item);
+              })}
             >
               <ListItemText
                 primary={{
@@ -306,23 +324,6 @@ export function WorkspaceDraftActions(
         exclude={null}
         onClose={onClose}
         onPick={(parent_id) => change({ type: "move", parent_id })}
-      />
-    );
-  }
-  if (action === "rename") {
-    return (
-      <FolderNameShell
-        title="Rename draft"
-        initial={request.draft.title}
-        confirmLabel="Rename"
-        normalize={(name) => {
-          const value = name.trim();
-          return value && [...value].length <= 160 && !/\p{Cc}/u.test(value)
-            ? value
-            : null;
-        }}
-        onClose={onClose}
-        onConfirm={(title) => change({ type: "rename", title })}
       />
     );
   }
