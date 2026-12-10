@@ -2342,7 +2342,8 @@ async fn apply_command_ack(
         command.as_ref(),
         accepted,
         reason.as_deref(),
-    );
+    )
+    .await;
     if let Some(CoreCommand::Prompt {
         trace: Some(trace), ..
     }) = &command

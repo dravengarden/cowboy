@@ -3,7 +3,9 @@
 use super::*;
 use crate::store::NoticeClaimRelease;
 
+mod authority_reservations;
 mod types;
+pub use authority_reservations::{SessionAdmissionProof, SessionAdmissionReservation};
 mod withdrawals;
 pub(super) use types::DeferredPendingFlush;
 pub(in crate::core) use types::NoticeClaims;

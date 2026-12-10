@@ -4,7 +4,7 @@
 //! session so ordering is global and unambiguous, keeps the per-session event
 //! log, and fans every event out to all connected WebSocket clients equally.
 //!
-//! **Normalization shortcut.** ACP *is* the provider-agnostic model, and the
+//! ACP is the provider-agnostic model; the
 //! `agent-client-protocol` types are already `Serialize`. So rather than
 //! re-modelling every variant, a passed-through agent update is carried as the
 //! serialized `SessionUpdate` JSON ([`Event::Update`]); only the cowboy-specific
@@ -67,7 +67,8 @@ mod hub_managed_calls;
 pub use hub_managed_calls::{
     NoticeClaimGuard, NoticeRequeueRequest, OwnerNoticeWithdrawalOp, OwnerQueueMutation,
     PendingNoticeWithdrawal, PendingRecoveryPark, PendingUndeliveredRequeue, RetainedLogScan,
-    StoreAckRx, StoreAckSink, UndeliveredRequeue,
+    SessionAdmissionProof, SessionAdmissionReservation, StoreAckRx, StoreAckSink,
+    UndeliveredRequeue,
 };
 mod hub_peer_notice;
 pub use hub_peer_notice::PromptProgress;

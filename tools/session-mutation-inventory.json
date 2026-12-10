@@ -61,6 +61,7 @@
   "components/server-accounts/src/server/provider_accounts/portable/release.rs": {
     "call:apply_session_experiment_assignments": 1,
     "call:project_persisted_session": 1,
+    "call:reserve_session_creation": 1,
     "ordering:with_portable_account": 3
   },
   "components/server-accounts/src/server/provider_accounts/portable/revocation.rs": {
@@ -70,8 +71,10 @@
   "components/server-accounts/src/server/provider_accounts/registration.rs": {
     "call:apply_session_experiment_assignments": 2,
     "call:create_session": 2,
+    "call:insert_native_session_with_enrollment": 1,
     "call:insert_session_with_enrollment": 1,
     "call:project_persisted_session": 3,
+    "call:reserve_session_creation": 1,
     "call:take_experiment_debug_pin": 1
   },
   "components/server-accounts/src/server/provider_accounts/retirement.rs": {
@@ -110,6 +113,7 @@
     "call:finish_native_session_transition": 1,
     "call:project_native_binding": 1,
     "call:record_native_session_transition_stop": 1,
+    "call:reserve_session_admission": 4,
     "ordering:with_native_session_binding": 2
   },
   "components/server-accounts/src/server/provider_accounts/usage.rs": {
@@ -760,6 +764,7 @@
   },
   "components/server-runtime/src/server/provider_auth_flow.rs": {
     "call:repin_dormant_provider": 1,
+    "call:reserve_session_admission": 1,
     "ordering:with_native_session_release_binding": 1
   },
   "components/server-runtime/src/server/provider_reset_timer.rs": {
@@ -1822,6 +1827,10 @@
     "store_write:Barrier": 1,
     "store_write:UpdatePending": 3
   },
+  "src/core/hub_managed_calls/authority_reservations.rs": {
+    "call:clear_epoch": 2,
+    "ordering:pending_commit_lock": 2
+  },
   "src/core/hub_managed_calls/withdrawals.rs": {
     "call:clear_durable_handoff_head_if_matching": 1,
     "call:emit_pending": 1,
@@ -2226,6 +2235,7 @@
   },
   "src/remote_runtime/account_stop.rs": {
     "call:set_status": 1,
+    "ordering:pending_commit_lock": 1,
     "ordering:runtime_projection_guard": 1
   },
   "src/remote_runtime/deferred_notice_receipts.rs": {
@@ -2240,6 +2250,7 @@
     "call:clear_provider_reload_rollback": 1,
     "call:commit_restarted_provider_reload_rollback": 1,
     "call:persist_reload_stop_attempted_with_wake": 1,
+    "call:reserve_session_admission": 2,
     "call:rollback_provider_reload": 1,
     "call:rollback_setting_key": 1,
     "call:rollback_uncommitted_provider_reload": 2,

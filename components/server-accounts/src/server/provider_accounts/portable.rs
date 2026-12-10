@@ -14,7 +14,7 @@ mod refresh;
 mod release;
 pub mod revocation;
 pub use refresh::{forward_or_restore, machine_ready, route_refresh};
-pub use release::{register, upgrade_target, with_release_admission};
+pub use release::{admit_release_reservation, register, upgrade_target};
 
 const MAX_SECRET_BYTES: usize = 16 * 1024;
 

@@ -59,6 +59,11 @@ pub async fn register(
     let current = scheduling.or(retained);
     let meta = crate::core::Hub::prepare_session(registration);
     let enrollment = super::super::registration::build_session_enrollment_input(state, &meta);
+    let reservation = state
+        .hub
+        .reserve_session_creation(&meta.id)
+        .await
+        .ok_or("session_projection_conflict")?;
     let mut assignments = Vec::new();
     store
         .with_portable_account(
@@ -70,53 +75,52 @@ pub async fn register(
         )
         .await
         .map_err(|error| error.to_string())?;
-    state
-        .hub
-        .apply_session_experiment_assignments(&meta.id, &assignments);
-    store
+    let proof = store
         .with_portable_account(
             &owner,
             &account,
             Use::Existing(&meta),
             serves(state, &provider),
             || {
-                std::future::ready(
-                    hold(&scope, &provider, current, retained, || {
-                        anyhow::ensure!(
-                            !state.plugin_lifecycle_fences.read().contains_key(&key),
-                            "Provider is changing on the selected Machine"
-                        );
-                        anyhow::ensure!(
-                            state.machine_control.is_current(&connection),
-                            "machine_connection_changed"
-                        );
-                        anyhow::ensure!(
-                            state
-                                .supervisor
-                                .runtime_allowed(&meta.provider, &meta.machine_id),
-                            "runtime_not_allowed"
-                        );
-                        anyhow::ensure!(
-                            state.hub.project_persisted_session(meta.clone()),
-                            "session_projection_conflict"
-                        );
-                        Ok(())
-                    })
-                    .and_then(|result| result),
-                )
+                std::future::ready(hold(&scope, &provider, current, retained, || {
+                    reservation.consume()
+                }))
             },
         )
         .await
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    let fence = state.plugin_lifecycle_fences.read();
+    if fence.contains_key(&key) {
+        return Err("Provider is changing on the selected Machine".into());
+    }
+    if !state.machine_control.is_current(&connection) {
+        return Err("machine_connection_changed".into());
+    }
+    if !state
+        .supervisor
+        .runtime_allowed(&meta.provider, &meta.machine_id)
+    {
+        return Err("runtime_not_allowed".into());
+    }
+    if !proof.current(&state.hub) {
+        return Err("session_projection_conflict".into());
+    }
+    state
+        .hub
+        .apply_session_experiment_assignments(&meta.id, &assignments);
+    if !state.hub.project_persisted_session(meta) {
+        return Err("session_projection_conflict".into());
+    }
+    Ok(())
 }
 
-/// Run one portable session's release change under the owner's account lock
-/// on its exact persisted binding, with the vault key held Ready.
-pub async fn with_release_admission<T: Send>(
+/// Consume a pre-acquired Session reservation under exact persisted portable
+/// account admission. Only the proof, never a mutable callback, returns.
+pub async fn admit_release_reservation(
     state: &AppState,
     meta: &crate::core::SessionMeta,
-    action: impl FnOnce() -> Result<T, String> + Send,
-) -> Result<T, String> {
+    reservation: crate::core::SessionAdmissionReservation,
+) -> Result<crate::core::SessionAdmissionProof, String> {
     let owner = meta
         .owner_user_id
         .as_deref()
@@ -125,7 +129,6 @@ pub async fn with_release_admission<T: Send>(
     let account = &meta.provider_account_id;
     let scope = scope(state, account, &meta.provider).ok_or("account_credentials_unavailable")?;
     let current = ready(scope.status(&meta.provider))?.auth_generation;
-    let mut outcome = None;
     store
         .with_portable_account(
             owner,
@@ -138,17 +141,13 @@ pub async fn with_release_admission<T: Send>(
                     &meta.provider,
                     Some(current),
                     meta.provider_auth_generation,
-                    || {
-                        outcome = Some(action());
-                    },
+                    || reservation.consume(),
                 ))
             },
         )
         .await
-        .map_err(|error| error.to_string())?;
-    outcome.unwrap_or_else(|| Err("release admission did not run".to_owned()))
+        .map_err(|error| error.to_string())
 }
-
 /// The installed release a portable session can move to: the account key
 /// stays usable when the target's portable credential contract is the one
 /// the vault key was committed under, and the session contract is unchanged.

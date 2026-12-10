@@ -209,7 +209,7 @@ fn command_supported_for_readmission(
             || crate::account_controls::keeps_conversation_across_sign_ins(&session.provider))
 }
 
-pub(super) fn acknowledge(
+pub(super) async fn acknowledge(
     shared: &Shared,
     command_id: &str,
     command: Option<&CoreCommand>,
@@ -234,6 +234,9 @@ pub(super) fn acknowledge(
         // recheck Machine and account scope BEFORE touching bookkeeping, then
         // retire any stale cached worker for that quiesced account and project
         // `Exited` while preserving any verified newer owner (R22-M4, R23-M3).
+        // A registration or admitted observation already in the account
+        // transaction order must publish before this terminal stop ACK.
+        let _order = shared.hub.pending_commit_lock(session_id).await;
         let fence = shared.projection_fence.lock();
         if !*fence {
             let _proj = shared.hub.runtime_projection_guard();
@@ -378,6 +381,105 @@ mod tests {
         assert_eq!(pending.wait(Duration::ZERO).await, Outcome::Stopped);
         assert!(!runtime.shared.pending.lock().contains_key(&id));
         assert!(runtime.shared.account_stops.lock().is_empty());
+    }
+
+    /// Diagnostic for the phase-2b cutover: a reservation held by A blocks
+    /// the actual connection pump, including B's otherwise healthy event.
+    /// This is deliberately NOT an acceptance test for shipping the change.
+    #[tokio::test]
+    async fn phase2b_reservation_stalls_unrelated_frame_in_real_connection_pump() {
+        let hub = Hub::new();
+        hub.create_local_session(
+            "healthy-b".into(),
+            "codex".into(),
+            "/tmp".into(),
+            "healthy".into(),
+            crate::core::SessionOrigin::Api,
+            false,
+        );
+        let runtime = RemoteRuntime::for_test(hub.clone(), Vec::new());
+        let account = account();
+        let reservation = hub.reserve_session_creation("s").await.unwrap();
+        let pending = runtime
+            .quiesce_account_session("op", "s", &account)
+            .unwrap();
+        let id = pending.command_id.clone();
+        let buffered = vec![
+            Frame::CommandAck {
+                busy: None,
+                session_id: "s".into(),
+                command_id: id.clone(),
+                accepted: true,
+                reason: None,
+            },
+            Frame::WorkerEvent {
+                session_id: "healthy-b".into(),
+                worker_epoch: "b-epoch".into(),
+                runtime_seq: 1,
+                event: crate::runtime_wire::RuntimeEvent::TurnEnded {
+                    turn_id: "b-turn".into(),
+                    stop_reason: "end_turn".into(),
+                    usage: None,
+                },
+                diagnostics: Vec::new(),
+            },
+        ];
+        let (controller, broker) = tokio::net::UnixStream::pair().unwrap();
+        let (reader, writer) = controller.into_split();
+        let (reader_broker, _writer_broker) = broker.into_split();
+        let (_notify_tx, mut notify_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut pump = Box::pin(super::super::connected(
+            &runtime.shared,
+            super::super::FrameReader::new(reader),
+            writer,
+            buffered,
+            &mut notify_rx,
+        ));
+        // The real handler consumes the command before entering account_stop.
+        // This barrier proves the pump reached the first of the two frames.
+        tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::select! {
+                result = &mut pump => panic!("connection ended: {result:?}"),
+                () = async { while runtime.shared.pending.lock().contains_key(&id) {
+                    tokio::task::yield_now().await;
+                }} => {}
+            }
+        })
+        .await
+        .unwrap();
+        let b_turns = || {
+            hub.history_page("healthy-b", u64::MAX)
+                .unwrap()
+                .0
+                .iter()
+                .filter(|env| matches!(env.event, crate::core::Event::TurnEnd { .. }))
+                .count()
+        };
+        assert_eq!(b_turns(), 0, "B is blocked behind A's reservation");
+        let proof = reservation.consume();
+        assert!(proof.current(&hub));
+        let mut meta: crate::core::SessionMeta = serde_json::from_value(serde_json::json!({
+            "id":"s", "provider":"claude-code", "provider_account_id":account,
+            "machine_id":"hawk", "workspace_id":"project", "cwd":"/fixture", "title":"new", "status":"starting",
+            "owner_user_id":"0123456789abcdef0123456789abcdef",
+            "provider_auth_generation":1, "provider_version":"1.0.0", "provider_generation_digest":"sha256:fixture"
+        })).unwrap();
+        meta.provider_behavior = Some(crate::provider::legacy_behavior("claude-code"));
+        assert!(hub.project_persisted_session(meta));
+        drop(proof);
+        let mut broker_reader = super::super::FrameReader::new(reader_broker);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::select! {
+                result = &mut pump => panic!("connection ended: {result:?}"),
+                () = async { loop {
+                    if matches!(broker_reader.next().await.unwrap().unwrap(),
+                        Frame::Ack { session_id, runtime_seq: 1, .. } if session_id == "healthy-b") { break; }
+                }} => {}
+            }
+        }).await.unwrap();
+        assert_eq!(b_turns(), 1);
+        assert_eq!(hub.status("s"), Some(crate::core::Status::Exited));
+        assert_eq!(pending.wait(Duration::ZERO).await, Outcome::Stopped);
     }
 
     #[tokio::test]

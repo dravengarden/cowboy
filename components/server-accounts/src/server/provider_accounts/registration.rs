@@ -347,41 +347,52 @@ pub async fn register(
         .ok_or("native_login_required")?;
     let meta = crate::core::Hub::prepare_session(registration);
     let enrollment = build_session_enrollment_input(state, &meta);
-    store
-        .register_native_session_with_projection_and_enrollment(
+    let reservation = state
+        .hub
+        .reserve_session_creation(&meta.id)
+        .await
+        .ok_or("session_projection_conflict")?;
+    let assignments = store
+        .insert_native_session_with_enrollment(
             &owner,
             &operation,
             &completion,
-            meta,
+            &meta,
             Some(&enrollment),
-            |meta, assignments| {
-                let fence = state.plugin_lifecycle_fences.read();
-                anyhow::ensure!(
-                    !fence.contains_key(&key),
-                    "Provider is changing on the selected Machine"
-                );
-                anyhow::ensure!(
-                    state.machine_control.is_current(&connection),
-                    "machine_connection_changed"
-                );
-                anyhow::ensure!(
-                    state
-                        .supervisor
-                        .runtime_allowed(&meta.provider, &meta.machine_id),
-                    "runtime_not_allowed"
-                );
-                state
-                    .hub
-                    .apply_session_experiment_assignments(&meta.id, &assignments);
-                anyhow::ensure!(
-                    state.hub.project_persisted_session(meta),
-                    "session_projection_conflict"
-                );
-                Ok(())
-            },
         )
         .await
         .map_err(|error| error.to_string())?;
+    let proof = store
+        .with_native_login_binding(
+            &owner,
+            &operation,
+            &completion,
+            || Ok(reservation.consume()),
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+    let fence = state.plugin_lifecycle_fences.read();
+    if fence.contains_key(&key) {
+        return Err("Provider is changing on the selected Machine".into());
+    }
+    if !state.machine_control.is_current(&connection) {
+        return Err("machine_connection_changed".into());
+    }
+    if !state
+        .supervisor
+        .runtime_allowed(&meta.provider, &meta.machine_id)
+    {
+        return Err("runtime_not_allowed".into());
+    }
+    if !proof.current(&state.hub) {
+        return Err("session_projection_conflict".into());
+    }
+    state
+        .hub
+        .apply_session_experiment_assignments(&meta.id, &assignments);
+    if !state.hub.project_persisted_session(meta) {
+        return Err("session_projection_conflict".into());
+    }
     Ok(())
 }
 

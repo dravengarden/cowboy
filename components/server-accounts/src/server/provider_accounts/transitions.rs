@@ -219,6 +219,12 @@ pub async fn complete(
         );
         Ok(())
     };
+    let reservation = state
+        .hub
+        .reserve_session_admission(&intent.request.session_id)
+        .await
+        .context("session_unavailable")?
+        .consume();
     let pending = store
         .with_native_session_binding(
             owner,
@@ -227,12 +233,14 @@ pub async fn complete(
             &intent.request.session_id,
             || {
                 std::future::ready((|| {
+                    ensure!(reservation.current(&state.hub), "session_revision_changed");
                     current()?;
                     runtime.readmit_account_session(session.clone(), admission.clone())
                 })())
             },
         )
         .await?;
+    drop(reservation);
     match pending.wait(std::time::Duration::from_secs(30)).await {
         ReadmissionOutcome::Admitted => {}
         ReadmissionOutcome::Refused(reason) => {
@@ -240,8 +248,17 @@ pub async fn complete(
         }
         ReadmissionOutcome::Unconfirmed => return Ok(false),
     }
+    let reservation = state
+        .hub
+        .reserve_session_admission(&intent.request.session_id)
+        .await
+        .context("session_unavailable")?
+        .consume();
     store
-        .finish_native_session_transition(owner, operation, &admission, current)
+        .finish_native_session_transition(owner, operation, &admission, || {
+            ensure!(reservation.current(&state.hub), "session_revision_changed");
+            current()
+        })
         .await?;
     Ok(true)
 }
@@ -278,26 +295,25 @@ pub async fn project(
     expected.provider_version = intent.request.from_version.clone();
     expected.provider_generation_digest = intent.request.from_digest.clone();
     expected.provider_auth_generation = Some(intent.request.from_generation);
-    store
+    let reservation = state
+        .hub
+        .reserve_session_admission(&intent.request.session_id)
+        .await
+        .context("session_unavailable")?;
+    let proof = store
         .with_native_session_binding(
             owner,
             &intent.request.target_login_operation,
             &intent.target,
             &intent.request.session_id,
-            || {
-                std::future::ready(
-                    state
-                        .hub
-                        .project_native_binding(
-                            &expected,
-                            &intent.target.profile,
-                            &binding.behavior,
-                        )
-                        .map_err(anyhow::Error::msg),
-                )
-            },
+            || std::future::ready(Ok(reservation.consume())),
         )
         .await?;
+    ensure!(proof.current(&state.hub), "session_revision_changed");
+    state
+        .hub
+        .project_native_binding(&expected, &intent.target.profile, &binding.behavior)
+        .map_err(anyhow::Error::msg)?;
     Ok(true)
 }
 
@@ -378,8 +394,15 @@ pub async fn commit(
         )
         .await
         .map_err(anyhow::Error::msg)?;
+    let reservation = state
+        .hub
+        .reserve_session_admission(&intent.request.session_id)
+        .await
+        .context("session_unavailable")?
+        .consume();
     store
         .commit_native_session_transition_checked(owner, operation, &binding, || {
+            ensure!(reservation.current(&state.hub), "session_revision_changed");
             ensure!(
                 state.machine_control.is_current(&connection),
                 "machine_connection_changed"

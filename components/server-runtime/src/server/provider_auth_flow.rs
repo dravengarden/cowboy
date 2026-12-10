@@ -421,11 +421,11 @@ pub async fn apply_session_provider_reload(
         .map_err(|error| error.to_string())?
 }
 
-/// Run one session's release change. A named session's change runs inside its
-/// login's runtime admission: the session row must still hold this exact
-/// release and login generation, and the login must still be admitted (not
-/// cancelled, revoked, disabled or re-enrolled). Without a verified move, a
-/// named session never changes release here.
+/// Prepare the exact Session reservation before named-account admission. The
+/// guarded transaction consumes it only after the account, row and credential
+/// fences pass. No Hub mutation or supervisor reset happens in that callback.
+/// This compatibility slice retains the existing acknowledged reload intent
+/// and reauthorizes the subsequent Machine send independently.
 pub async fn with_release_admission<T: Send>(
     state: &AppState,
     meta: &crate::core::SessionMeta,
@@ -435,26 +435,31 @@ pub async fn with_release_admission<T: Send>(
     let Some(named) = target.named_carry.as_ref() else {
         return action(None);
     };
-    let Some((operation, completion)) = &named.native else {
-        return provider_accounts::portable::with_release_admission(&state.accounts, meta, || {
-            action(Some(&named.carry))
-        })
-        .await;
-    };
-    let store = state.store.as_ref().ok_or("account_store_unavailable")?;
-    let owner = meta
-        .owner_user_id
-        .as_deref()
-        .ok_or("named session has no owner")?;
-    let mut outcome = None;
-    store
-        .with_native_session_release_binding(owner, operation, completion, meta, || {
-            outcome = Some(action(Some(&named.carry)));
-            std::future::ready(Ok(()))
-        })
+    let reservation = state
+        .hub
+        .reserve_session_admission(&meta.id)
         .await
-        .map_err(|error| error.to_string())?;
-    outcome.unwrap_or_else(|| Err("release admission did not run".to_owned()))
+        .ok_or("session_unavailable")?;
+    let proof = if let Some((operation, completion)) = &named.native {
+        let store = state.store.as_ref().ok_or("account_store_unavailable")?;
+        let owner = meta
+            .owner_user_id
+            .as_deref()
+            .ok_or("named session has no owner")?;
+        store
+            .with_native_session_release_binding(owner, operation, completion, meta, || {
+                std::future::ready(Ok(reservation.consume()))
+            })
+            .await
+            .map_err(|error| error.to_string())?
+    } else {
+        provider_accounts::portable::admit_release_reservation(&state.accounts, meta, reservation)
+            .await?
+    };
+    if !proof.current(&state.hub) {
+        return Err("session_revision_changed".into());
+    }
+    action(Some(&named.carry))
 }
 
 /// Re-pin a dormant session through [`with_release_admission`]. The indexed

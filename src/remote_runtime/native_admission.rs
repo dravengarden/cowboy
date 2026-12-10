@@ -339,34 +339,18 @@ async fn admit_portable_snapshot(
     launch: &StartSession,
     project: impl FnOnce() + Send,
 ) -> EventAdmission {
-    let disconnected = AtomicBool::new(false);
-    match with_portable(shared, store, owner, meta, || async {
-        let fenced = shared.projection_fence.lock();
-        if *fenced || shared.shutdown.load(Ordering::Acquire) {
-            disconnected.store(true, Ordering::Release);
-            anyhow::bail!("runtime_disconnected");
-        }
-        anyhow::ensure!(
-            shared.hub.session_info(&meta.id).is_some_and(|info| {
-                !info.meta.closing
-                    && info.meta.owner_user_id == meta.owner_user_id
-                    && info.meta.machine_id == machine
-                    && matches(&info.meta, launch)
-            }),
-            "portable_session_binding_changed"
-        );
-        project();
-        Ok(())
+    let Some(reservation) = shared.hub.reserve_session_admission(&meta.id).await else {
+        return EventAdmission::Retryable {
+            transient_store: false,
+        };
+    };
+    // Account transaction returns only its consumed reservation; it cannot
+    // mutate the Hub or wait for the Session while holding account/row locks.
+    let proof = with_portable(shared, store, owner, meta, || async move {
+        Ok(reservation.consume())
     })
-    .await
-    {
-        Ok(()) => EventAdmission::Admitted,
-        Err(_) if disconnected.load(Ordering::Acquire) => EventAdmission::Disconnected,
-        Err(error) if is_retryable_native_store_error(&error) => EventAdmission::Retryable {
-            transient_store: true,
-        },
-        Err(_) => EventAdmission::DefinitiveDiscard,
-    }
+    .await;
+    project_admitted_snapshot(shared, meta, machine, launch, proof, project)
 }
 
 async fn reconcile_uncertain_reload_rollback(
@@ -621,44 +605,61 @@ async fn admit_native_snapshot(
     {
         return EventAdmission::DefinitiveDiscard;
     }
-    let disconnected = AtomicBool::new(false);
-    match Box::pin(store.with_native_session_snapshot_binding(
+    let Some(reservation) = shared.hub.reserve_session_admission(&meta.id).await else {
+        return EventAdmission::Retryable {
+            transient_store: false,
+        };
+    };
+    let proof = Box::pin(store.with_native_session_snapshot_binding(
         owner,
         operation,
         completion,
         meta,
         launch.provider_credential_auth_generation,
-        || async {
-            let fenced = shared.projection_fence.lock();
-            if *fenced || shared.shutdown.load(Ordering::Acquire) {
-                disconnected.store(true, Ordering::Release);
-                anyhow::bail!("runtime_disconnected");
-            }
-            let current = shared
-                .hub
-                .session_info(&meta.id)
-                .context("session_unavailable")?
-                .meta;
-            anyhow::ensure!(
-                !current.closing
-                    && current.owner_user_id == meta.owner_user_id
-                    && current.machine_id == machine
-                    && matches(&current, launch),
-                "native_session_binding_changed"
-            );
-            project();
-            Ok(())
-        },
+        || async move { Ok(reservation.consume()) },
     ))
-    .await
-    {
-        Ok(()) => EventAdmission::Admitted,
-        Err(_) if disconnected.load(Ordering::Acquire) => EventAdmission::Disconnected,
-        Err(error) if is_retryable_native_store_error(&error) => EventAdmission::Retryable {
-            transient_store: true,
-        },
-        Err(_) => EventAdmission::DefinitiveDiscard,
+    .await;
+    project_admitted_snapshot(shared, meta, machine, launch, proof, project)
+}
+
+/// Publish only after the guarded Store transaction returned a committed
+/// observation proof, and while the pre-acquired Session order remains held.
+fn project_admitted_snapshot(
+    shared: &Shared,
+    meta: &crate::model::SessionMeta,
+    machine: &str,
+    launch: &StartSession,
+    proof: Result<crate::core::SessionAdmissionProof>,
+    project: impl FnOnce() + Send,
+) -> EventAdmission {
+    let proof = match proof {
+        Ok(proof) => proof,
+        Err(error) if is_retryable_native_store_error(&error) => {
+            return EventAdmission::Retryable {
+                transient_store: true,
+            };
+        }
+        Err(_) => return EventAdmission::DefinitiveDiscard,
+    };
+    let fenced = shared.projection_fence.lock();
+    if *fenced || shared.shutdown.load(Ordering::Acquire) {
+        return EventAdmission::Disconnected;
     }
+    if !shared.hub.session_info(&meta.id).is_some_and(|info| {
+        !info.meta.closing
+            && info.meta.owner_user_id == meta.owner_user_id
+            && info.meta.machine_id == machine
+            && matches(&info.meta, launch)
+    }) {
+        return EventAdmission::DefinitiveDiscard;
+    }
+    if !proof.current(&shared.hub) {
+        return EventAdmission::Retryable {
+            transient_store: false,
+        };
+    }
+    project();
+    EventAdmission::Admitted
 }
 
 /// The last worker epoch whose mismatched launch was reported, per session.
@@ -1503,7 +1504,11 @@ mod tests {
     /// A migrated store with the owner user and an enrolled `hawk` Machine.
     async fn fixture_store(root: &std::path::Path) -> crate::store::Store {
         let url = format!("sqlite://{}", root.join("db.sqlite3").display());
-        let store = crate::store::Store::connect(&url, root.join("artifacts"))
+        fixture_store_url(root, &url).await
+    }
+
+    async fn fixture_store_url(root: &std::path::Path, url: &str) -> crate::store::Store {
+        let store = crate::store::Store::connect(url, root.join("artifacts"))
             .await
             .unwrap();
         store.migrate().await.unwrap();
@@ -1785,9 +1790,25 @@ mod tests {
 
     #[tokio::test]
     async fn admitted_named_worker_event_projects_without_deadlocking_workers_mutex() {
-        use crate::store::provider_accounts::{Change, Mutation, MutationResult};
         let root = tempfile::tempdir().unwrap();
         let store = fixture_store(root.path()).await;
+        named_worker_event_reservation_contract(root.path(), store).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
+    async fn postgres_named_worker_event_reservation_contract() {
+        let root = tempfile::tempdir().unwrap();
+        let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("isolated database URL");
+        let store = fixture_store_url(root.path(), &url).await;
+        named_worker_event_reservation_contract(root.path(), store).await;
+    }
+
+    async fn named_worker_event_reservation_contract(
+        root: &std::path::Path,
+        store: crate::store::Store,
+    ) {
+        use crate::store::provider_accounts::{Change, Mutation, MutationResult};
         let MutationResult::Applied(created) = store
             .mutate_provider_accounts(
                 OWNER,
@@ -1807,7 +1828,7 @@ mod tests {
         };
         let account = created.account_id;
         let auth = Arc::new(
-            crate::provider_service::ProviderAuthService::open(&root.path().join("auth")).unwrap(),
+            crate::provider_service::ProviderAuthService::open(&root.join("auth")).unwrap(),
         );
         let packages = deepseek_packages();
         let bundle = crate::machine_protocol::PortableCredentialBundle {
@@ -1838,7 +1859,7 @@ mod tests {
         Arc::get_mut(&mut Arc::get_mut(&mut runtime).unwrap().shared)
             .unwrap()
             .provider_auth = Some(auth);
-        *runtime.shared.native_store.lock() = Some(("hawk".into(), store));
+        *runtime.shared.native_store.lock() = Some(("hawk".into(), store.clone()));
 
         let frame = super::super::Frame::WorkerEvent {
             session_id: session.id.clone(),
@@ -1868,6 +1889,60 @@ mod tests {
             .filter(|env| matches!(env.event, crate::core::Event::TurnEnd { .. }))
             .count();
         assert_eq!(turn_ends, 1);
+
+        // The real next WorkerEvent must wait outside the account row lock.
+        // Disable the account while its Session reservation is blocked: the
+        // transaction can complete, then the event sees the protected refusal.
+        let guard = hub.pending_commit_lock(&session.id).await;
+        let mut wire = Vec::new();
+        let work = super::super::handle_frame(
+            &runtime.shared,
+            super::super::Frame::WorkerEvent {
+                session_id: session.id.clone(),
+                worker_epoch: "epoch-1".into(),
+                runtime_seq: 2,
+                event: super::super::RuntimeEvent::TurnEnded {
+                    turn_id: "turn-2".into(),
+                    stop_reason: "end_turn".into(),
+                    usage: None,
+                },
+                diagnostics: Vec::new(),
+            },
+            &mut wire,
+        );
+        tokio::pin!(work);
+        assert!(futures::poll!(&mut work).is_pending());
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            store.mutate_provider_accounts(
+                OWNER,
+                "disable-during-reservation",
+                &Mutation {
+                    expected_revision: 1,
+                    change: Change::SetEnabled {
+                        id: account,
+                        enabled: false,
+                    },
+                },
+            ),
+        )
+        .await
+        .expect("pending Session reservation must not take the account lock")
+        .unwrap();
+        drop(guard);
+        tokio::time::timeout(std::time::Duration::from_secs(2), work)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            hub.history_page(&session.id, u64::MAX)
+                .unwrap()
+                .0
+                .into_iter()
+                .filter(|env| matches!(env.event, crate::core::Event::TurnEnd { .. }))
+                .count(),
+            1
+        );
     }
 
     #[tokio::test]
