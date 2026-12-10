@@ -13,11 +13,13 @@ managed by Vasco SDD (`vasco spec`).
 - `specs/changes/` — active in-flight change packages (deleted on `vasco spec close`;
   immutable history lives in Git via `vasco spec history <chg-id>`)
 
-## Pilot Note (Phase 2)
+## Canonical contracts
 
-New Matrix changes flow through `specs/changes/` and Living Specs under `specs/`.
-Historical guides, runbooks, and pre-pilot documents remain under `docs/` until
-Phase 3 staged migration; do not add new dated plan/design files under `docs/`.
+All 11 production areas require specs. New Matrix changes flow through
+`specs/changes/` and Living Specs under `specs/`.
+The [documentation index](../docs/INDEX.md) preserves guides, runbooks, release
+records, and historical design documents; Living Specs take precedence for
+normative requirements. Do not add new dated plan/design files under `docs/`.
 
 ## Living Spec index
 

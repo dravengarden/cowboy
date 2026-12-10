@@ -1,5 +1,8 @@
 # Product login and self-host identity
 
+> **Canonical contract:** See [product authentication and security](../../specs/domains/accounts/product-auth-and-security.md) in the [Living Specs](../../specs/README.md).
+> This chapter is retained for architectural context.
+
 Matrix is a **self-hosted, single-instance** control plane. One household or
 company runs one Service. There is no multi-tenant SaaS and no Service-side
 E2EE. The instance may accept its local password or one explicitly pinned

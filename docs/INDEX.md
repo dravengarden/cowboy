@@ -7,11 +7,13 @@ description: Matrix architecture, transport, frontend, deployment, and operation
 
 ## Scope
 
-Start with the product topology, then read the normative Provider contract.
-Architecture chapters describe current code; product design documents capture
-surface-specific contracts; operations documents are runbooks. Compatibility
-integrations are intentionally listed last because they are not part of the
-primary phone/desktop product path.
+Start with **[Living Specs](../specs/README.md)**, the canonical normative
+contract across all 11 areas: platform, execution, providers, accounts, state,
+agent-api, code-workspace, web, native-client, observability, and spec-review.
+The `docs/` tree preserves guides, runbooks, release records, and historical
+design notes for reference; Living Specs take precedence for requirements.
+Compatibility integrations are intentionally listed last because they are not
+part of the primary phone/desktop product path.
 
 ## Reading order
 
@@ -138,7 +140,7 @@ primary phone/desktop product path.
 - [`releases/antigravity-facade-rtt-3-135-rollout-2026-11-22.md`](releases/antigravity-facade-rtt-3-135-rollout-2026-11-22.md) — Component release 3.135.0 rollout (Antigravity facade round trips) — 2026-11-22
 - [`releases/antigravity-subagents-3-134-rollout-2026-11-22.md`](releases/antigravity-subagents-3-134-rollout-2026-11-22.md) — Component release 3.134.0 rollout (Antigravity subagents) — 2026-11-22
 - [`releases/native-calls-images-2026-10-18.md`](releases/native-calls-images-2026-10-18.md) — Native image Calls source, signed Plugin closure, exact-artifact validation, worker maintenance and recovery boundaries
-- [`requirements.md`](requirements.md) — Normative Provider package, authentication, installation, ownership, short entity ID (CR-13) and OVH Remote deployment invariants
+- [`requirements.md`](requirements.md) — Historical Provider platform contract, including authentication, installation, ownership, short entity IDs (CR-13) and OVH Remote deployment invariants
 - [`secure-connectivity-design.md`](secure-connectivity-design.md) — Option 1 security/reliability priorities and deferred Option 2 roadmap with unresolved PWA bootstrap questions
 - [`plugin-spatiotemporal-design.md`](plugin-spatiotemporal-design.md) — Target architecture: fixed core, typed components and Plugin composition across Service/Machine; first read-only structural slice implemented
 - [`plugin-composition-checker.md`](plugin-composition-checker.md) — Implemented core diagnostic, generated Rust/TS contracts, graph rules and remaining authority/recovery work
@@ -222,7 +224,7 @@ primary phone/desktop product path.
 ### Core documents
 
 - [`queue-delivery-design-2026-10-19.md`](queue-delivery-design-2026-10-19.md) — Queue delivery design and implementation evidence: busy-send picker, desktop keyboard, mobile focus, native checkpoints and durable interrupt holds
-- [`requirements.md`](requirements.md) — Matrix core requirements, state ownership, and context-preserving Provider reload
+- [`requirements.md`](requirements.md) — Historical Matrix core requirements, state ownership, and context-preserving Provider reload
 - [`device-transport-security.md`](device-transport-security.md) — Implemented mandatory HTTPS/device binding, proxy boundary and enrollment
 - [`secure-connectivity-design.md`](secure-connectivity-design.md) — Current security baseline, acceptance priorities and WireGuard roadmap
 - [`wireguard-transport.md`](wireguard-transport.md) — Deferred research: Rust implementations and native interoperability evidence
