@@ -40,12 +40,14 @@ export function TranscriptSkeleton({
   providerVersion,
   providerDigest,
   onRetry,
+  alreadyRevealed = false,
 }: {
   desktop: boolean;
   provider: string;
   providerVersion?: string | undefined;
   providerDigest?: string | undefined;
   onRetry?: (() => void) | undefined;
+  alreadyRevealed?: boolean;
 }): React.JSX.Element {
   const [stalled, setStalled] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -66,7 +68,7 @@ export function TranscriptSkeleton({
         overflow: "hidden",
         py: desktop ? 2 : { xs: 2, sm: 3 },
         justifyContent: desktop ? undefined : { xs: "flex-end", sm: "flex-start" },
-        ...delayedLoadingReveal(UI_MOTION.asyncSpinnerDelayMs),
+        ...(!alreadyRevealed && delayedLoadingReveal(UI_MOTION.asyncSpinnerDelayMs)),
       }}
       aria-busy="true"
       aria-label="Loading chat history"
@@ -75,7 +77,7 @@ export function TranscriptSkeleton({
         label={transcriptRestoreCaption("hydrate", agent)}
         tone="neutral"
         size="xs"
-        sx={{ flexShrink: 0, ...delayedLoadingReveal(1000) }}
+        sx={{ flexShrink: 0, ...delayedLoadingReveal(1000 - (alreadyRevealed ? UI_MOTION.asyncSpinnerDelayMs : 0)) }}
       />
       {/* The shared shapes use Desktop design px. Compact density keeps the
           outline comfortable on touch; clip surplus turns rather than
@@ -90,7 +92,7 @@ export function TranscriptSkeleton({
             setAttempt((current) => current + 1);
             onRetry();
           }}
-          sx={{ alignSelf: "flex-start", flexShrink: 0, minHeight: 36, textTransform: "none" }}
+          sx={{ alignSelf: "flex-start", flexShrink: 0, minHeight: 36, textTransform: "none", pointerEvents: "auto" }}
         >
           Taking a while — retry
         </Button>

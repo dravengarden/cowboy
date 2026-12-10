@@ -27,6 +27,7 @@ import {
   type ConversationEmptyContext,
   fallbackConversationContext,
   TranscriptViewportRestoreMask,
+  TranscriptSkeleton,
 } from "./TranscriptPlaceholders";
 import { shouldShowBlockingTranscriptRestore } from "./transcriptRestorePolicy";
 import {
@@ -34,6 +35,8 @@ import {
   shouldShowClearedConversationEmptyState,
   shouldShowFreshSessionEmptyState,
 } from "./transcriptViewport";
+import { useInitialTranscriptSkeleton } from "./transcript/useInitialTranscriptSkeleton";
+import { retrySessionHydration } from "./transcript/useTranscriptStoreActions";
 import { TranscriptContent } from "./transcript/TranscriptContent";
 import { TranscriptScaleContext, useTranscriptScaleContext } from "./transcript/TranscriptMarkdown";
 import { BackgroundWorkDock } from "./transcript/DelegationWaitLine";
@@ -104,6 +107,59 @@ export interface TranscriptProps {
   desktopMessageJump?: DesktopMessageJumpRequest | undefined;
   magneticHaptics?: boolean;
   suppressTasksInspector?: boolean;
+}
+
+function transcriptReaderSx({
+  clearPhase, desktopNavigation, padding, topInset, bottomInset, lineHeight,
+}: {
+  clearPhase: "idle" | "exit" | "enter";
+  desktopNavigation: boolean;
+  padding: number;
+  topInset: string | undefined;
+  bottomInset: string | undefined;
+  lineHeight: number;
+}) {
+  return {
+    flex: 1,
+    minHeight: 0,
+    overflowY: "auto",
+    overflowX: "hidden",
+    opacity: clearPhase === "exit" ? 0 : 1,
+    transform: clearPhase === "exit" ? "translate3d(0, -10px, 0) scale(0.992)" : "none",
+    transformOrigin: "center top",
+    transition:
+      clearPhase === "idle"
+        ? "none"
+        : `opacity ${clearPhase === "exit" ? conversationClearExitMs : conversationClearEnterMs}ms cubic-bezier(0.22, 1, 0.36, 1), transform ${clearPhase === "exit" ? conversationClearExitMs : conversationClearEnterMs}ms cubic-bezier(0.22, 1, 0.36, 1)`,
+    "@media (prefers-reduced-motion: reduce)": {
+      opacity: 1,
+      transform: "none",
+      transition: "none",
+    },
+    touchAction: "pan-y pinch-zoom",
+    "& pre, & [data-markdown-table-scroll], & .katex-display": {
+      touchAction: "pan-x pan-y pinch-zoom",
+    },
+    WebkitOverflowScrolling: "touch",
+    display: "flex",
+    flexDirection: "column-reverse",
+    px: `${padding}px`,
+    pt: `calc(${readerTopInset(topInset)} + 20px)`,
+    scrollPaddingTop: `calc(${readerTopInset(topInset)} + 20px)`,
+    pb: bottomInset ?? "12px",
+    scrollPaddingBottom: bottomInset ?? "12px",
+    lineHeight,
+    fontFamily: "var(--cowboy-reading-font, inherit)",
+    outline: "none",
+    overscrollBehavior: "contain",
+    overflowAnchor: "none",
+    ...(desktopNavigation ? DESKTOP_READER_SX : MOBILE_READER_SX),
+    "& > *": transcriptScrollerChildSx(desktopNavigation),
+    "& > [data-transcript-loading-fill]": {
+      flex: "1 1 0",
+      minHeight: 0,
+    },
+  } as const;
 }
 
 /** Keep the Mobile frame exactly as before. Only a Desktop dock needs a
@@ -311,6 +367,10 @@ export function Transcript({
       (hist.paging?.reachedStart ?? true) &&
       pres.allItems.every((item) => item.kind === "lifecycle" || item.kind === "forked"),
   });
+  const initialSkeleton = useInitialTranscriptSkeleton(
+    sessionId,
+    blockingTranscriptRestore && emptyPresentation?.kind !== "preparing" && emptyPresentation?.kind !== "blocked",
+  );
   return (
     <TranscriptFrame
       desktopNavigation={desktopNavigation}
@@ -330,114 +390,93 @@ export function Transcript({
         )
       }
     >
-      <Box
-        ref={refs.parentRef}
-        data-transcript-session={sessionId}
-        data-conversation-clear-phase={clearPhase === "idle" ? undefined : clearPhase}
-        data-mobile-overflow-layer="true"
-        data-render-paused={refs.renderPausedForScroll ? "true" : undefined}
-        data-desktop-transcript-scroller={desktopNavigation ? "true" : undefined}
-        data-ui-context-dock-boundary={desktopNavigation ? "" : undefined}
-        tabIndex={0}
-        sx={{
-          flex: 1,
-          minHeight: 0,
-          overflowY: "auto",
-          overflowX: "hidden",
-          opacity: clearPhase === "exit" ? 0 : 1,
-          transform: clearPhase === "exit" ? "translate3d(0, -10px, 0) scale(0.992)" : "none",
-          transformOrigin: "center top",
-          transition:
-            clearPhase === "idle"
-              ? "none"
-              : `opacity ${clearPhase === "exit" ? conversationClearExitMs : conversationClearEnterMs}ms cubic-bezier(0.22, 1, 0.36, 1), transform ${clearPhase === "exit" ? conversationClearExitMs : conversationClearEnterMs}ms cubic-bezier(0.22, 1, 0.36, 1)`,
-          "@media (prefers-reduced-motion: reduce)": {
-            opacity: 1,
-            transform: "none",
-            transition: "none",
-          },
-          touchAction: "pan-y pinch-zoom",
-          "& pre, & [data-markdown-table-scroll], & .katex-display": {
-            touchAction: "pan-x pan-y pinch-zoom",
-          },
-          WebkitOverflowScrolling: "touch",
-          display: "flex",
-          flexDirection: "column-reverse",
-          px: `${padding}px`,
-          pt: `calc(${readerTopInset(topInset)} + 20px)`,
-          scrollPaddingTop: `calc(${readerTopInset(topInset)} + 20px)`,
-          pb: bottomInset ?? "12px",
-          scrollPaddingBottom: bottomInset ?? "12px",
-          lineHeight,
-          fontFamily: "var(--cowboy-reading-font, inherit)",
-          outline: "none",
-          overscrollBehavior: "contain",
-          overflowAnchor: "none",
-          ...(desktopNavigation ? DESKTOP_READER_SX : MOBILE_READER_SX),
-          "& > *": transcriptScrollerChildSx(desktopNavigation),
-          "& > [data-transcript-loading-fill]": {
-            flex: "1 1 0",
-            minHeight: 0,
-          },
-        }}
-      >
-        <BackgroundWorkDock sessionId={sessionId} background={pres.background} desktop={desktopNavigation} />
-        <TranscriptScaleContext.Provider value={scaleContext}>
-          <TranscriptContent
-            forkEligible={sessionForkEligible}
-            sessionId={sessionId}
-            status={status}
-            provider={provider}
-            providerVersion={providerVersion}
-            providerDigest={providerDigest}
-            desktopNavigation={desktopNavigation}
-            managesScrollHistory={managesScrollHistory}
-            working={pres.working}
-            quietMin={pres.quietMin}
-            waitingOnHuman={pres.waitingOnHuman}
-            showTrailingDots={pres.showTrailingDots}
-            showLiveCompactionRequest={pres.showLiveCompactionRequest}
-            compacting={pres.compacting}
-            lastSig={pres.lastSig}
-            crashDetail={pres.crashDetail}
-            conversationContext={conversationContext}
-            loading={loading}
-            items={pres.items}
-            blockingTranscriptRestore={blockingTranscriptRestore}
-            emptyPresentation={emptyPresentation}
-            pageFooter={pageFooter}
-            shortContentAtTop={shortContentAtTop}
-            optimisticMsgs={optimisticMsgs}
-            mountedItems={pres.mountedItems}
-            streamingRowKey={pres.streamingRowKey}
-            previewLinksRowKey={pres.previewLinksRowKey}
-            locatedToolKey={pres.locatedToolKey}
-            selectedToolKey={pres.selectedToolKey}
-            openTool={pres.openTool}
-            background={pres.background}
-            taskStops={pres.taskStops}
-            desktopForkPoints={pres.desktopForkPoints}
-            recycledHeight={pres.recycledHeight}
-            paging={hist.paging}
-            backfillingViewport={hist.backfillingViewport}
-            scrollbackFailed={hist.scrollbackFailed}
-            scrollbackLoading={hist.scrollbackLoading}
-            scrollbackFillHeight={hist.scrollbackFillHeight}
-            showHistoryLoadingFill={hist.showHistoryLoadingFill}
-            viewportBackfillPaused={hist.viewportBackfillPaused}
-            onRetryScrollback={(): void => {
-              refs.scrollbackRetryCountRef.current = 0;
-              hist.setScrollbackFailed(false);
-              refs.requestOlderPageRef.current();
-            }}
-            onContinueViewportBackfill={(): void => {
-              refs.viewportBackfillAllowanceRef.current = VIEWPORT_BACKFILL_PAGE_LIMIT;
-              hist.viewportBackfillSettlingRef.current = false;
-              refs.setViewportBackfillPaused(false);
-              refs.requestViewportBackfillRef.current(false);
-            }}
-          />
-        </TranscriptScaleContext.Provider>
+      <Box sx={{ position: "relative", display: "flex", flexDirection: "column", flex: 1, minHeight: 0, minWidth: 0 }}>
+        <Box
+          ref={refs.parentRef}
+          data-transcript-session={sessionId}
+          data-conversation-clear-phase={clearPhase === "idle" ? undefined : clearPhase}
+          data-mobile-overflow-layer="true"
+          data-render-paused={refs.renderPausedForScroll ? "true" : undefined}
+          data-desktop-transcript-scroller={desktopNavigation ? "true" : undefined}
+          data-ui-context-dock-boundary={desktopNavigation ? "" : undefined}
+          tabIndex={0}
+          sx={transcriptReaderSx({ clearPhase, desktopNavigation, padding, topInset, bottomInset, lineHeight })}
+        >
+          <BackgroundWorkDock sessionId={sessionId} background={pres.background} desktop={desktopNavigation} />
+          <TranscriptScaleContext.Provider value={scaleContext}>
+            <TranscriptContent
+              forkEligible={sessionForkEligible}
+              sessionId={sessionId}
+              status={status}
+              provider={provider}
+              providerVersion={providerVersion}
+              providerDigest={providerDigest}
+              desktopNavigation={desktopNavigation}
+              managesScrollHistory={managesScrollHistory}
+              working={pres.working}
+              quietMin={pres.quietMin}
+              waitingOnHuman={pres.waitingOnHuman}
+              showTrailingDots={pres.showTrailingDots}
+              showLiveCompactionRequest={pres.showLiveCompactionRequest}
+              compacting={pres.compacting}
+              lastSig={pres.lastSig}
+              crashDetail={pres.crashDetail}
+              conversationContext={conversationContext}
+              loading={loading}
+              items={pres.items}
+              blockingTranscriptRestore={blockingTranscriptRestore}
+              emptyPresentation={emptyPresentation}
+              pageFooter={pageFooter}
+              shortContentAtTop={shortContentAtTop}
+              optimisticMsgs={optimisticMsgs}
+              mountedItems={pres.mountedItems}
+              streamingRowKey={pres.streamingRowKey}
+              previewLinksRowKey={pres.previewLinksRowKey}
+              locatedToolKey={pres.locatedToolKey}
+              selectedToolKey={pres.selectedToolKey}
+              openTool={pres.openTool}
+              background={pres.background}
+              taskStops={pres.taskStops}
+              desktopForkPoints={pres.desktopForkPoints}
+              recycledHeight={pres.recycledHeight}
+              paging={hist.paging}
+              backfillingViewport={hist.backfillingViewport}
+              scrollbackFailed={hist.scrollbackFailed}
+              scrollbackLoading={hist.scrollbackLoading}
+              scrollbackFillHeight={hist.scrollbackFillHeight}
+              showHistoryLoadingFill={hist.showHistoryLoadingFill}
+              viewportBackfillPaused={hist.viewportBackfillPaused}
+              onRetryScrollback={(): void => {
+                refs.scrollbackRetryCountRef.current = 0;
+                hist.setScrollbackFailed(false);
+                refs.requestOlderPageRef.current();
+              }}
+              onContinueViewportBackfill={(): void => {
+                refs.viewportBackfillAllowanceRef.current = VIEWPORT_BACKFILL_PAGE_LIMIT;
+                hist.viewportBackfillSettlingRef.current = false;
+                refs.setViewportBackfillPaused(false);
+                refs.requestViewportBackfillRef.current(false);
+              }}
+            />
+          </TranscriptScaleContext.Provider>
+        </Box>
+        {initialSkeleton && (
+          <Box sx={{
+            position: "absolute", inset: 0, zIndex: 2, overflow: "hidden",
+            display: "flex", flexDirection: "column-reverse",
+            px: `${padding}px`, pt: `calc(${readerTopInset(topInset)} + 20px)`,
+            pb: bottomInset ?? "12px", bgcolor: "background.default", pointerEvents: "none",
+          }}>
+            <TranscriptSkeleton
+              desktop={desktopNavigation}
+              provider={provider}
+              providerVersion={providerVersion}
+              providerDigest={providerDigest}
+              alreadyRevealed
+              onRetry={blockingTranscriptRestore ? () => void retrySessionHydration(sessionId) : undefined}
+            />
+          </Box>
+        )}
       </Box>
       {refs.maskingViewportRestore && (
         <TranscriptViewportRestoreMask

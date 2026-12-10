@@ -28,7 +28,6 @@ import {
   ConversationEmptyState,
   ScrollbackLoadingSkeleton,
   TranscriptLoadingFill,
-  TranscriptSkeleton,
 } from "../TranscriptPlaceholders";
 import { shouldShowScrollbackLoadingSkeleton } from "../transcriptViewport";
 import type { TurnForkPoint } from "../turnForkPoints";
@@ -487,9 +486,6 @@ export function TranscriptContent(props: TranscriptContentProps): React.JSX.Elem
   const {
     sessionId,
     status,
-    provider,
-    providerVersion,
-    providerDigest,
     desktopNavigation,
     crashDetail,
     conversationContext,
@@ -507,15 +503,7 @@ export function TranscriptContent(props: TranscriptContentProps): React.JSX.Elem
           context={conversationContext}
           desktop={desktopNavigation}
         />
-      ) : blockingTranscriptRestore ? (
-        <TranscriptSkeleton
-          desktop={desktopNavigation}
-          provider={provider}
-          providerVersion={providerVersion}
-          providerDigest={providerDigest}
-          onRetry={() => void retrySessionHydration(sessionId)}
-        />
-      ) : emptyPresentation !== null ? (
+      ) : blockingTranscriptRestore ? null : emptyPresentation !== null ? (
         <ConversationEmptyState
           sessionId={sessionId}
           kind={emptyPresentation.kind}
