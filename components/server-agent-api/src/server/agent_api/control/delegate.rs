@@ -462,6 +462,13 @@ async fn resolve_runtime(
                 .iter()
                 .find(|entry| entry.id == runtime && !entry.revoked)
                 .ok_or("runtime_not_enrolled")?;
+            if state
+                .plugin_lifecycle_fences
+                .read()
+                .contains_key(&(runtime.to_owned(), provider.to_owned()))
+            {
+                return Err("provider_changing");
+            }
             if !state.runtime_router.connected(target) || !state.runtime_router.connected(runtime) {
                 return Err("machine_disconnected");
             }
@@ -506,8 +513,18 @@ async fn resolve_runtime(
                 .map(|preset| format!("{provider}/{}", preset.id))
                 .collect())
         },
+        |runtime| runtime_full(state, machines, runtime),
     )
     .await
+}
+
+/// Whether an enrolled runtime Machine already holds its session capacity.
+fn runtime_full(state: &AppState, machines: &[crate::store::MachineRecord], runtime: &str) -> bool {
+    machines.iter().any(|machine| {
+        machine.id == runtime
+            && !machine.revoked
+            && web::session_reclaim::at_capacity(state, machine)
+    })
 }
 
 fn refuse(code: &str) -> Value {
@@ -535,8 +552,8 @@ fn runtime_candidates<'a>(
     enrolled: &'a [&'a str],
 ) -> impl Iterator<Item = &'a str> {
     let mut seen = std::collections::HashSet::new();
-    std::iter::once(parent)
-        .chain(preferred.iter().map(String::as_str))
+    crate::project_placement::automatic_runtime_order(preferred, target, Some(parent))
+        .into_iter()
         .chain([Some(target), default].into_iter().flatten())
         .chain(enrolled.iter().copied())
         // A remote caller can only place a session on its own execution Machine
@@ -546,29 +563,51 @@ fn runtime_candidates<'a>(
         })
 }
 
+/// The first candidate offering the preset, skipping one at its session
+/// capacity while another eligible runtime has room.
 async fn select_runtime<'a, Probe>(
     candidates: impl Iterator<Item = &'a str> + Send,
     requested: Option<&str>,
     mut presets_for: impl FnMut(&'a str) -> Probe + Send,
+    full: impl Fn(&str) -> bool + Send,
 ) -> Result<String, Value>
 where
     Probe: std::future::Future<Output = Result<Vec<String>, &'static str>> + Send,
 {
     let mut valid_ids = std::collections::BTreeSet::new();
     let mut reasons = std::collections::BTreeSet::new();
+    let mut full_fallback = None;
+    let skipped = |candidate: &str, reason: &str| {
+        tracing::info!(
+            preset = requested.unwrap_or_default(),
+            candidate,
+            reason,
+            "delegation runtime candidate skipped"
+        );
+    };
     for runtime in candidates {
         match presets_for(runtime).await {
             Ok(ids) => {
                 if ids.iter().any(|id| Some(id.as_str()) == requested) {
+                    if full(runtime) {
+                        skipped(runtime, "full");
+                        full_fallback.get_or_insert(runtime);
+                        continue;
+                    }
                     return Ok(runtime.to_owned());
                 }
+                skipped(runtime, "preset_not_installed");
                 valid_ids.extend(ids);
                 reasons.insert("preset_not_installed");
             }
             Err(reason) => {
+                skipped(runtime, reason);
                 reasons.insert(reason);
             }
         }
+    }
+    if let Some(runtime) = full_fallback {
+        return Ok(runtime.to_owned());
     }
     Err(json!({"status":"rejected","error":"preset_unavailable",
         "message":"No eligible runtime offers this preset for the execution Machine.",
@@ -605,12 +644,19 @@ mod tests {
                     true,
                     &["elsewhere", "hawk", "ovh"],
                 );
-                let runtime = select_runtime(candidates, Some(preset), |machine| async move {
-                    match (provider, machine) {
-                        ("codex", "hawk") | ("claude-code", "ovh") => Ok(vec![preset.to_owned()]),
-                        _ => Err("provider_not_installed"),
-                    }
-                })
+                let runtime = select_runtime(
+                    candidates,
+                    Some(preset),
+                    |machine| async move {
+                        match (provider, machine) {
+                            ("codex", "hawk") | ("claude-code", "ovh") => {
+                                Ok(vec![preset.to_owned()])
+                            }
+                            _ => Err("provider_not_installed"),
+                        }
+                    },
+                    |_| false,
+                )
                 .await
                 .unwrap();
                 assert_eq!(runtime, expected);
@@ -639,18 +685,23 @@ mod tests {
             }
         };
         assert_eq!(
-            select_runtime(candidates(), Some("codex/sol-max"), available)
+            select_runtime(candidates(), Some("codex/sol-max"), available, |_| false)
                 .await
                 .unwrap(),
             "spare"
         );
-        let refusal = select_runtime(candidates(), Some("codex/sol-max"), |machine| async move {
-            if machine == "spare" {
-                Err("executor_incompatible")
-            } else {
-                available(machine).await
-            }
-        })
+        let refusal = select_runtime(
+            candidates(),
+            Some("codex/sol-max"),
+            |machine| async move {
+                if machine == "spare" {
+                    Err("executor_incompatible")
+                } else {
+                    available(machine).await
+                }
+            },
+            |_| false,
+        )
         .await
         .unwrap_err();
         assert_eq!(refusal["status"], "rejected");
@@ -721,15 +772,123 @@ mod tests {
                 true,
                 &enrolled,
             );
-            let runtime = select_runtime(candidates, Some("preset"), |machine| async move {
-                match failure {
-                    Some(reason) if machine == parent => Err(reason),
-                    _ => Ok(vec!["preset".into()]),
-                }
-            })
+            let runtime = select_runtime(
+                candidates,
+                Some("preset"),
+                |machine| async move {
+                    match failure {
+                        Some(reason) if machine == parent => Err(reason),
+                        _ => Ok(vec!["preset".into()]),
+                    }
+                },
+                |_| false,
+            )
             .await
             .unwrap();
             assert_eq!(runtime, expected, "{provider}:{target}:{parent}");
+        }
+    }
+
+    #[tokio::test]
+    async fn delegate_placement_tokens_and_capacity_order_candidates() {
+        let preferences = crate::project_placement::RuntimePreferences::parse(&[
+            "codex=@execution".into(),
+            "codex=ovh".into(),
+            "antigravity=@parent".into(),
+            "antigravity=@execution".into(),
+        ])
+        .unwrap();
+        let enrolled = ["falcon", "hawk", "ovh"];
+        // A Claude planner on OVH: the Codex child goes native on the project
+        // Machine, not onto its parent's runtime.
+        assert_eq!(
+            runtime_candidates(
+                preferences.preferred("codex"),
+                "falcon",
+                "ovh",
+                Some("hawk"),
+                true,
+                &enrolled
+            )
+            .collect::<Vec<_>>(),
+            ["falcon", "ovh", "hawk"]
+        );
+        assert_eq!(
+            runtime_candidates(
+                preferences.preferred("antigravity"),
+                "falcon",
+                "ovh",
+                None,
+                true,
+                &enrolled
+            )
+            .collect::<Vec<_>>(),
+            ["ovh", "falcon", "hawk"]
+        );
+        for (full, expected) in [
+            (&[][..], "falcon"),
+            (&["falcon"][..], "ovh"),
+            (&["falcon", "ovh", "hawk"][..], "falcon"),
+        ] {
+            let candidates = runtime_candidates(
+                preferences.preferred("codex"),
+                "falcon",
+                "ovh",
+                None,
+                true,
+                &enrolled,
+            );
+            let runtime = select_runtime(
+                candidates,
+                Some("preset"),
+                |_| async { Ok(vec!["preset".into()]) },
+                |machine| full.contains(&machine),
+            )
+            .await
+            .unwrap();
+            assert_eq!(runtime, expected, "{full:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn delegate_wildcard_preference_prefers_the_project_machine() {
+        let preferences = crate::project_placement::RuntimePreferences::parse(&[
+            "*=@execution".into(),
+            "*=ovh".into(),
+            "codex-deepseek=falcon".into(),
+        ])
+        .unwrap();
+        let enrolled = ["falcon", "hawk", "ovh"];
+        for (provider, failure, expected) in [
+            ("codex", None, "hawk"),
+            ("codex", Some("provider_changing"), "ovh"),
+            ("claude-code", Some("placement_not_allowed"), "ovh"),
+            // Its own token-free list replaces `*`, so the parent leads.
+            ("codex-deepseek", None, "ovh"),
+            ("codex-deepseek", Some("unused"), "ovh"),
+        ] {
+            let candidates = runtime_candidates(
+                preferences.preferred(provider),
+                "hawk",
+                "ovh",
+                None,
+                true,
+                &enrolled,
+            );
+            let runtime = select_runtime(
+                candidates,
+                Some("preset"),
+                |machine| async move {
+                    match failure {
+                        Some(reason) if machine == "hawk" => Err(reason),
+                        _ => Ok(vec!["preset".into()]),
+                    }
+                },
+                |_| false,
+            )
+            .await
+            .unwrap();
+            assert_eq!(runtime, expected, "{provider}");
         }
     }
 

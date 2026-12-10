@@ -1490,7 +1490,7 @@ pub async fn api_question_page(
 
 #[cfg(test)]
 mod tests {
-    use super::creation_defaults::select_runtime;
+    use super::creation_defaults::{CandidateLiveness, select_runtime};
     use super::ensure_positive_u64;
     use crate::project_placement::{
         Configuration, Mode, Policy, RuntimePreferences, RuntimeRestrictions,
@@ -1593,7 +1593,11 @@ mod tests {
                         &supervisor,
                         &policy,
                         &machines,
-                        |_| true
+                        &CandidateLiveness {
+                            connected: &|_: &str| true,
+                            fenced: &|_: &str| false,
+                            full: &|_: &MachineRecord| false
+                        },
                     )
                     .as_deref(),
                     Some(expected),
@@ -1616,6 +1620,114 @@ mod tests {
     }
 
     #[test]
+    fn new_session_placement_tokens_skip_full_runtimes_within_restrictions() {
+        use super::creation_defaults::parent_runtime;
+        use crate::prompt_origin::RequestCaller;
+        let supervisor = supervisor_with_runtime_policy(
+            &[
+                "codex=@execution",
+                "codex=ovh",
+                "claude-code=@execution",
+                "claude-code=ovh",
+            ],
+            &["claude-code=ovh"],
+        );
+        let hub = crate::core::Hub::new();
+        super::capability_exposure::test_support::register(&hub, "split", "claude-code", true);
+        let parent = parent_runtime(&hub, &RequestCaller::agent("split"), None);
+        assert_eq!(parent.as_deref(), Some("ovh"));
+        let defaults = ResolvedDefaults::default();
+        let policy = project_policy(None);
+        let select = |provider: &str, full: &[&str], explicit: Option<&str>| {
+            let mut req: crate::server::NewSessionRequest =
+                serde_json::from_value(json!({"provider":provider,"machine_id":"hawk"})).unwrap();
+            req.runtime_machine_id = explicit.map(str::to_owned);
+            let machines = ["falcon", "hawk", "ovh"].map(|id| runtime_machine(id, provider));
+            select_runtime(
+                &req,
+                &defaults,
+                parent.as_deref(),
+                &supervisor,
+                &policy,
+                &machines,
+                &CandidateLiveness {
+                    connected: &|_: &str| true,
+                    fenced: &|_: &str| false,
+                    full: &|machine: &MachineRecord| full.contains(&machine.id.as_str()),
+                },
+            )
+        };
+        // The Claude parent on OVH no longer pulls a Codex child onto OVH.
+        assert_eq!(select("codex", &[], None).as_deref(), Some("hawk"));
+        assert_eq!(select("codex", &["hawk"], None).as_deref(), Some("ovh"));
+        // All eligible candidates full: the first keeps the choice.
+        assert_eq!(
+            select("codex", &["hawk", "ovh"], None).as_deref(),
+            Some("hawk")
+        );
+        // An explicit runtime never falls back, even when full.
+        assert_eq!(
+            select("codex", &["falcon"], Some("falcon")).as_deref(),
+            Some("falcon")
+        );
+        // @execution cannot widen the claude-code=ovh restriction.
+        assert_eq!(select("claude-code", &[], None).as_deref(), Some("ovh"));
+        assert_eq!(
+            select("claude-code", &["ovh"], None).as_deref(),
+            Some("ovh")
+        );
+    }
+
+    #[test]
+    fn new_session_wildcard_preference_runs_natively_or_falls_back_to_ovh() {
+        use super::creation_defaults::parent_runtime;
+        use crate::prompt_origin::RequestCaller;
+        let supervisor = supervisor_with_runtime_policy(
+            &[
+                "*=@execution",
+                "*=ovh",
+                "antigravity=falcon",
+                "antigravity=@execution",
+            ],
+            &["claude-code=ovh"],
+        );
+        let hub = crate::core::Hub::new();
+        super::capability_exposure::test_support::register(&hub, "split", "claude-code", true);
+        let parent = parent_runtime(&hub, &RequestCaller::agent("split"), None);
+        let defaults = ResolvedDefaults::default();
+        let policy = project_policy(None);
+        let select = |provider: &str, fenced: &[&str]| {
+            let req =
+                serde_json::from_value(json!({"provider":provider,"machine_id":"hawk"})).unwrap();
+            let machines = ["falcon", "hawk", "ovh"].map(|id| runtime_machine(id, provider));
+            select_runtime(
+                &req,
+                &defaults,
+                parent.as_deref(),
+                &supervisor,
+                &policy,
+                &machines,
+                &CandidateLiveness {
+                    connected: &|_: &str| true,
+                    fenced: &|id: &str| fenced.contains(&id),
+                    full: &|_: &MachineRecord| false,
+                },
+            )
+        };
+        // Native on the project Machine despite the Claude parent on OVH.
+        assert_eq!(select("codex", &[]).as_deref(), Some("hawk"));
+        // A Provider changing on the project Machine falls back to OVH.
+        assert_eq!(select("codex", &["hawk"]).as_deref(), Some("ovh"));
+        // claude-code=ovh still wins over the wildcard's @execution.
+        assert_eq!(select("claude-code", &[]).as_deref(), Some("ovh"));
+        // A Provider's own entries replace the wildcard list.
+        assert_eq!(select("antigravity", &[]).as_deref(), Some("falcon"));
+        assert_eq!(select("antigravity", &["falcon"]).as_deref(), Some("hawk"));
+        // Both fenced: OVH from `*` is not consulted for antigravity.
+        assert_eq!(select("antigravity", &["falcon", "hawk"]), None);
+    }
+
+    #[test]
     fn new_session_unavailable_parent_falls_back_to_provider_then_service_default() {
         let supervisor = supervisor_with_runtime_policy(&["codex=ovh"], &[]);
         let req = serde_json::from_value(
@@ -1633,7 +1745,11 @@ mod tests {
                 &supervisor,
                 &policy,
                 machines,
-                |id| id != "ovh" || ovh_connected,
+                &CandidateLiveness {
+                    connected: &|id: &str| id != "ovh" || ovh_connected,
+                    fenced: &|_: &str| false,
+                    full: &|_: &MachineRecord| false,
+                },
             )
         };
         assert_eq!(select(&machines, true).as_deref(), Some("falcon"));
@@ -1660,7 +1776,11 @@ mod tests {
                 &supervisor,
                 &policy,
                 machines,
-                |id| id != "ovh" || ovh_connected,
+                &CandidateLiveness {
+                    connected: &|id: &str| id != "ovh" || ovh_connected,
+                    fenced: &|_: &str| false,
+                    full: &|_: &MachineRecord| false,
+                },
             )
         };
         assert_eq!(select(&machines, true).as_deref(), Some("ovh"));
@@ -1705,7 +1825,11 @@ mod tests {
                 &supervisor,
                 &policy,
                 &machines,
-                |_| true
+                &CandidateLiveness {
+                    connected: &|_: &str| true,
+                    fenced: &|_: &str| false,
+                    full: &|_: &MachineRecord| false
+                },
             )
             .as_deref(),
             Some("hawk")
@@ -1729,7 +1853,11 @@ mod tests {
                 &supervisor,
                 &policy,
                 &machines,
-                |_| true
+                &CandidateLiveness {
+                    connected: &|_: &str| true,
+                    fenced: &|_: &str| false,
+                    full: &|_: &MachineRecord| false
+                },
             ),
             None
         );
@@ -1753,7 +1881,11 @@ mod tests {
                 &supervisor,
                 &policy,
                 &machines,
-                |_| true,
+                &CandidateLiveness {
+                    connected: &|_: &str| true,
+                    fenced: &|_: &str| false,
+                    full: &|_: &MachineRecord| false,
+                },
             )
         };
         assert_eq!(select(&req, &defaults).as_deref(), Some("hawk"));
@@ -1797,7 +1929,11 @@ mod tests {
                     &supervisor,
                     &policy,
                     &machines,
-                    |_| true
+                    &CandidateLiveness {
+                        connected: &|_: &str| true,
+                        fenced: &|_: &str| false,
+                        full: &|_: &MachineRecord| false
+                    },
                 )
                 .as_deref(),
                 Some("ovh")
@@ -1811,7 +1947,11 @@ mod tests {
                     &supervisor,
                     &policy,
                     &machines,
-                    |_| true
+                    &CandidateLiveness {
+                        connected: &|_: &str| true,
+                        fenced: &|_: &str| false,
+                        full: &|_: &MachineRecord| false
+                    },
                 )
                 .as_deref(),
                 Some("hawk")
@@ -1833,7 +1973,11 @@ mod tests {
                     &supervisor,
                     &policy,
                     &machines,
-                    |_| true
+                    &CandidateLiveness {
+                        connected: &|_: &str| true,
+                        fenced: &|_: &str| false,
+                        full: &|_: &MachineRecord| false
+                    },
                 ),
                 None
             );

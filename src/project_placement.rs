@@ -99,11 +99,79 @@ impl RuntimeRestrictions {
     }
 }
 
+/// Preference token for the request's execution (project) Machine: native
+/// placement on whichever Machine owns the project.
+pub const EXECUTION_RUNTIME_TOKEN: &str = "@execution";
+/// Preference token for the authenticated parent session's runtime Machine.
+pub const PARENT_RUNTIME_TOKEN: &str = "@parent";
+const RUNTIME_TOKENS: [&str; 2] = [EXECUTION_RUNTIME_TOKEN, PARENT_RUNTIME_TOKEN];
+
+/// The leading automatic runtime candidates for one request, before each
+/// caller's own fallbacks (execution Machine, defaults, enrolled Machines).
+///
+/// Without a placement token this is the established order: the parent's
+/// runtime, then the literal preference list. A list naming `@execution` or
+/// `@parent` alone defines the order, with each token resolved in place and
+/// an unresolvable `@parent` skipped. Callers still apply every admission
+/// filter to each candidate.
+pub fn automatic_runtime_order<'a>(
+    preferred: &'a [String],
+    execution: &'a str,
+    parent: Option<&'a str>,
+) -> Vec<&'a str> {
+    if !preferred
+        .iter()
+        .any(|machine| RUNTIME_TOKENS.contains(&machine.as_str()))
+    {
+        return parent
+            .into_iter()
+            .chain(preferred.iter().map(String::as_str))
+            .collect();
+    }
+    let mut order: Vec<&str> = Vec::with_capacity(preferred.len());
+    for machine in preferred.iter().map(String::as_str) {
+        let resolved = match machine {
+            EXECUTION_RUNTIME_TOKEN => Some(execution),
+            PARENT_RUNTIME_TOKEN => parent,
+            literal => Some(literal),
+        };
+        if let Some(resolved) = resolved
+            && !order.contains(&resolved)
+        {
+            order.push(resolved);
+        }
+    }
+    order
+}
+
+/// Preference Provider that applies to every Provider without entries of its
+/// own. Hard restrictions name exact Providers only.
+pub const ANY_PROVIDER: &str = "*";
+
 impl RuntimePreferences {
     pub fn parse(bindings: &[String]) -> anyhow::Result<Self> {
         let mut providers: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for binding in bindings {
-            let (provider, machine) = runtime_binding(binding, "preference")?;
+            // Validate the identifiers the generic rules do not admit by
+            // substituting placeholders, then keep the original values.
+            let (provider, machine) = binding.split_once('=').unwrap_or((binding, ""));
+            if machine.starts_with('@') {
+                ensure!(
+                    RUNTIME_TOKENS.contains(&machine),
+                    "unknown Provider runtime preference token {machine:?}; expected @execution or @parent"
+                );
+            }
+            let provider_check = if provider == ANY_PROVIDER {
+                "any"
+            } else {
+                provider
+            };
+            let machine_check = if machine.starts_with('@') {
+                "token"
+            } else {
+                machine
+            };
+            runtime_binding(&format!("{provider_check}={machine_check}"), "preference")?;
             let machines = providers.entry(provider.into()).or_default();
             if !machines.iter().any(|id| id == machine) {
                 machines.push(machine.into());
@@ -112,8 +180,12 @@ impl RuntimePreferences {
         Ok(Self(providers))
     }
 
+    /// The Provider's own list, else the `*` list, else none.
     pub fn preferred(&self, provider: &str) -> &[String] {
-        self.0.get(provider).map_or(&[], Vec::as_slice)
+        self.0
+            .get(provider)
+            .or_else(|| self.0.get(ANY_PROVIDER))
+            .map_or(&[], Vec::as_slice)
     }
 }
 
@@ -281,6 +353,100 @@ mod tests {
             assert!(RuntimePreferences::parse(std::slice::from_ref(&malformed)).is_err());
             assert!(RuntimeRestrictions::parse(&[malformed]).is_err());
         }
+    }
+
+    #[test]
+    fn runtime_preference_tokens_parse_and_unknown_tokens_are_rejected() {
+        let preferences = RuntimePreferences::parse(&[
+            "codex=@execution".into(),
+            "codex=ovh".into(),
+            "codex=@execution".into(),
+            "antigravity=@parent".into(),
+        ])
+        .unwrap();
+        assert_eq!(preferences.preferred("codex"), ["@execution", "ovh"]);
+        assert_eq!(preferences.preferred("antigravity"), ["@parent"]);
+        for malformed in [
+            "codex=@local",
+            "codex=@",
+            "codex=@Execution",
+            "=@parent",
+            "co/dex=@parent",
+        ] {
+            let error = RuntimePreferences::parse(&[malformed.into()]).unwrap_err();
+            if malformed.ends_with("@parent") {
+                assert!(
+                    error
+                        .to_string()
+                        .contains("invalid Provider runtime preference")
+                );
+            } else {
+                assert!(
+                    error.to_string().contains("expected @execution or @parent"),
+                    "{error}"
+                );
+            }
+        }
+        // Hard restrictions name Machines and exact Providers only.
+        assert!(RuntimeRestrictions::parse(&["codex=@execution".into()]).is_err());
+        assert!(RuntimeRestrictions::parse(&["*=ovh".into()]).is_err());
+    }
+
+    #[test]
+    fn wildcard_runtime_preferences_apply_only_without_provider_entries() {
+        let preferences = RuntimePreferences::parse(&[
+            "*=@execution".into(),
+            "*=ovh".into(),
+            "*=@execution".into(),
+            "antigravity=hawk".into(),
+        ])
+        .unwrap();
+        assert_eq!(preferences.preferred("codex"), ["@execution", "ovh"]);
+        assert_eq!(preferences.preferred("claude-code"), ["@execution", "ovh"]);
+        assert_eq!(preferences.preferred("antigravity"), ["hawk"]);
+        assert!(RuntimePreferences::parse(&["*=@local".into()]).is_err());
+        assert!(RuntimePreferences::parse(&["**=ovh".into()]).is_err());
+        assert!(RuntimePreferences::parse(&["*=".into()]).is_err());
+        assert!(RuntimePreferences::parse(&["*=ovh=hawk".into()]).is_err());
+        assert!(RuntimePreferences::parse(&["*=@parent=x".into()]).is_err());
+    }
+
+    #[test]
+    fn automatic_runtime_order_keeps_parent_first_without_tokens() {
+        let literal: Vec<String> = vec!["ovh".into(), "hawk".into()];
+        assert_eq!(
+            automatic_runtime_order(&literal, "falcon", Some("ovh")),
+            ["ovh", "ovh", "hawk"]
+        );
+        assert_eq!(
+            automatic_runtime_order(&literal, "falcon", None),
+            ["ovh", "hawk"]
+        );
+        assert_eq!(automatic_runtime_order(&[], "falcon", Some("ovh")), ["ovh"]);
+    }
+
+    #[test]
+    fn automatic_runtime_order_tokens_replace_the_implicit_parent() {
+        let tokens: Vec<String> = vec!["@execution".into(), "ovh".into()];
+        // The parent (OVH) is no longer first: the project Machine is.
+        assert_eq!(
+            automatic_runtime_order(&tokens, "falcon", Some("ovh")),
+            ["falcon", "ovh"]
+        );
+        assert_eq!(
+            automatic_runtime_order(&tokens, "ovh", Some("hawk")),
+            ["ovh"]
+        );
+        let parent_later: Vec<String> = vec!["hawk".into(), "@parent".into(), "@execution".into()];
+        assert_eq!(
+            automatic_runtime_order(&parent_later, "falcon", Some("ovh")),
+            ["hawk", "ovh", "falcon"]
+        );
+        // Without an authenticated parent the token is skipped.
+        assert_eq!(
+            automatic_runtime_order(&parent_later, "falcon", None),
+            ["hawk", "falcon"]
+        );
     }
 
     #[test]
