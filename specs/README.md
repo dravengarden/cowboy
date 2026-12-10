@@ -39,6 +39,12 @@ Phase 3 staged migration; do not add new dated plan/design files under `docs/`.
 - [Plugin releases](domains/plugin-releases.md) — Read before changing Plugin kinds, component pins, signed releases, Catalog selection or Machine installation.
 - [Agent Provider contracts](domains/provider-contracts.md) — Read before changing Provider authoring, native runtime bindings, typed UI, Provider variants or model selection.
 
+## specs/domains/accounts
+
+- [Account preferences, controls and Operator delegation](domains/accounts/preferences-and-controls.md) — Read before changing account preference scopes or writes, Provider account controls, rate limits, logout or host Operator delegation.
+- [Product authentication and security](domains/accounts/product-auth-and-security.md) — Read before changing product sign-in, sessions, passkeys, OIDC, device credentials, transport security, the Provider credential vault or Machine enrollment.
+- [Provider accounts and isolation](domains/accounts/provider-accounts-and-isolation.md) — Read before changing Provider sign-in, named-account credential storage, generation delivery, retention or per-account Machine admission.
+
 ## specs/ui
 
 - [Spec review](ui/spec-review.md) — Review session-scoped spec inspection, immutable snapshots, annotation identity and approval when changing the document reader.
