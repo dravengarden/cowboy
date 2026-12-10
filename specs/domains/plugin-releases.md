@@ -1,0 +1,161 @@
+---
+description: Read before changing Plugin kinds, component pins, signed releases, Catalog selection or Machine installation.
+---
+
+# Plugin releases
+
+### req-5r8c2a: Generic Plugin lifecycle (CR-0, CR-2)
+
+One generic Plugin manifest defines the independently installed product;
+Agent Provider is a typed payload, not a second lifecycle. Core owns signing,
+Catalog, installation, upgrade, rollback and uninstall.
+
+| Plugin kind | Contract boundary |
+| --- | --- |
+| Agent Provider | Native runtime, typed Provider contract |
+| Authentication Provider | Controller-owned closed driver |
+| Code intelligence | Separate Code runtime (Zed) |
+| Workspace extension | Bounded workspace resource contract |
+| Telemetry backend | Data-only ingestion contract; installation alone grants no egress |
+| Memory backend / call profile | Data-only session extensions; placement and grants remain core |
+| MCP server / Machine browser | Distinct typed runtime contracts |
+
+The manifest pins component dependencies by exact version. Shared code lives
+in components rather than another Plugin's source. Component release schema 3
+checks the actual transitive dependency closure; unchanged Plugins may retain
+their prior release label only while exact inputs still match.
+
+Source: `components/plugin-sdk/src/lib.rs`,
+`tools/check-plugin-components.ts`, `tools/plugin-component-closure.ts`.
+
+- Verified-by: `test:components/plugin-sdk/src/lib.rs::manifest_rejects_ranges_and_duplicate_components`
+- Verified-by: `check:plugin-check`
+- Verified-by: `test:components/machine/src/machine_plugins.rs::zed_uses_the_same_signed_plugin_generation_lifecycle`
+
+### req-5r8c2b: Immutable complete release (CR-3)
+
+A Plugin builds independently against its exact component and SDK contracts.
+The signed envelope binds ID, kind, version, publisher, component release,
+package digest, composite artifact digest, contract fingerprint and complete
+platform runtime-artifact set.
+
+- Universal package data and private platform runtime files are distinct;
+  exact component commands and digests are resolved from the generation.
+- No moving runtime dependency ranges or shared mutable installation. A
+  changed dependency or Plugin source requires a new release.
+- Catalog validation verifies envelope and publisher trust; Machine staging
+  independently validates actual bytes and readiness before activation.
+
+Source: `components/plugin-sdk/src/lib.rs`, `src/plugin_catalog.rs`,
+`components/machine/src/machine_plugins.rs`.
+
+- Verified-by: `test:components/provider-sdk/src/lib.rs::release_requires_a_complete_exact_runtime_binding`
+- Verified-by: `test:components/machine/src/machine_plugins.rs::failed_runtime_staging_removes_partial_generation`
+
+### req-5r8c2c: Decoder compatibility before transfer (CR-6)
+
+The signed Machine hello exposes separate generic Plugin and Agent Provider
+contract inventories. Require both applicable predicates for install/upgrade;
+a missing or incompatible inventory fails closed before package transfer.
+Web selects the newest ready release accepted by both predicates.
+
+Current decoder contracts, not legacy document snapshots:
+
+| Layer | Supported contract |
+| --- | --- |
+| Plugin SDK | 1.24.0 |
+| Manifest / package | 1 / 1 |
+| Release | 1–7 (2: host, 3: workspace, 4: execution Agent, 5: session extension, 6: MCP server, 7: Machine browser) |
+| Generic host bundle / host spec | 1 / 1 |
+| Authentication / Code payload | 1–2 / 1–2 |
+| Telemetry payload | 1–2; protocol floors 8 / 9 respectively |
+| Agent Provider | [Provider contracts](provider-contracts.md) |
+
+Unsupported future releases may be skipped without decoding their payload;
+supported malformed releases are rejected. SDK version checks are prefilters,
+not substitutes for structural, interface, platform and digest validation.
+
+Source: `components/plugin-sdk/src/lib.rs`, `src/plugin_catalog.rs`,
+`components/wire/src/machine_protocol.rs`.
+
+- Verified-by: `test:components/plugin-sdk/src/lib.rs::generic_machine_inventory_rejects_outer_release_and_host_schemas`
+- Verified-by: `test:components/server/src/plugin_catalog_tests.rs::reader_ignores_uncommitted_and_future_packages_without_decoding_them`
+- Verified-by: `test:web/src/providerSdk.test.ts::generic Plugin capabilities reject a newer outer release before install`
+
+### req-5r8c2d: Catalog publication is not activation (CR-7)
+
+Source-bundled entries are typed unbound descriptions; installable releases
+require a trusted signed envelope. Exact generation lookup never substitutes
+a different release.
+
+- Catalog refresh stages candidates and publishes the runtime snapshot
+  atomically; rejected candidates keep the previous accepted snapshot.
+- Released Controller hosts with storage require exact selection before
+  activation, regardless of Plugin kind. Publication alone cannot start a
+  storage migration. Preflight is not activation or a storage readiness test.
+- Source fallback cannot regain authority after successful signed Catalog
+  cutover. Retained exact releases remain available to captured leases.
+
+Source: `src/plugin_catalog.rs`, `src/plugin_activation.rs`.
+
+- Verified-by: `test:components/server/src/plugin_catalog_tests.rs::failed_refresh_keeps_the_previous_catalog_and_runtime_snapshot`
+- Verified-by: `test:components/server/src/plugin_catalog_tests.rs::every_released_storage_kind_requires_an_exact_pin_in_both_source_modes`
+- Verified-by: `test:components/server/src/plugin_catalog_tests/leases.rs::release_lease_requires_an_exact_signed_entry_and_owns_immutable_bytes`
+
+### req-5r8c2e: Machine-scoped stage, probe and retain (CR-7)
+
+Install/upgrade is scoped to one Machine and Plugin. Stage side by side,
+verify and probe before changing active generation; failures preserve the
+previous installation. Retain active, rollback and leased generations.
+Existing sessions do not silently adopt different runtime bytes.
+
+Service-declared membership is an installation decision distinct from
+publication; clients cannot independently mutate that Machine's membership.
+Uncertain operations remain fenced until correlated evidence resolves them;
+absence alone is not success.
+
+Source: `components/machine/src/machine_plugins.rs`,
+`src/machine_convergence.rs`,
+`components/server-plugins/src/server/lifecycle.rs`.
+
+- Verified-by: `test:components/machine/src/machine_plugins.rs::signed_provider_installs_exact_runtime_and_uninstalls_as_one_unit`
+- Verified-by: `test:components/machine/src/machine_plugins.rs::retention_keeps_active_rollback_and_pinned_generations_only`
+- Verified-by: `test:components/machine/src/machine_plugins.rs::later_probe_cannot_tamper_earlier_component_or_shared_cache_blob`
+
+### req-5r8c2g: Release-bound host invocation (CR-6)
+
+The generic Plugin SDK owns the closed host specification. A released
+collector runs from its verified exact generation, not a Controller-supplied
+command or filesystem path.
+
+- Resolve a closed host operation against the active release and applicable
+  authentication scope. Recheck the signed bundle and runtime before
+  invocation; bound the payload, output and process lifetime.
+- Host storage, renderer and process declarations are validated at the
+  SDK boundary. Declared collector sidecars are typed dependencies, not
+  arbitrary command injection.
+- Data-only telemetry uses its own export contract, not executable Agent
+  hosts.
+
+Source: `components/plugin-sdk/src/host.rs`,
+`components/machine/src/machine_plugins.rs`, `src/plugin_process.rs`.
+
+- Verified-by: `test:components/plugin-sdk/src/host.rs::host_spec_requires_both_sql_dialects`
+- Verified-by: `test:components/plugin-sdk/src/host.rs::usage_sidecar_targets_are_explicit_bounded_loopback_paths`
+- Verified-by: `test:src/plugin_process.rs::command_output_is_bounded_before_the_child_exits`
+
+### req-5r8c2f: Repository-owned release automation (CR-11)
+
+Use the versioned `/matrix:upgrade` procedure and
+[release runbooks](../../docs/upgrades/README.md). Audit exact pins, run
+component closure and build/conformance checks, build/sign an immutable
+release and verify Catalog publication. Publishing is not authority to
+install on a Machine or perform Service login. The built-in skill also
+classifies installation, session reload and core maintenance as separate
+scenarios with separate authorization and receipts.
+
+Source: `src/cowboy_skills_catalog.rs`,
+`src/cowboy_skills_catalog/upgrade/SKILL.md`.
+
+- Verified-by: `check:plugin-check`
+- Verified-by: `test:src/cowboy_skills_catalog.rs::static_digests_and_resource_identity_are_exact`
