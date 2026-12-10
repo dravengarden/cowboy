@@ -2011,6 +2011,11 @@ async fn send_pending<W: tokio::io::AsyncWrite + Unpin + Send>(
         {
             continue;
         }
+        // A queued runtime operation (including dormant account quiesce)
+        // may emit a lifecycle edge. Admit its tail before the wire effect.
+        if let Some(id) = command.session_id() {
+            shared.hub.ensure_resident(id).await?;
+        }
         let Some(mut command) =
             reset_admission::current(shared, &key, version, command, &mut deferred)
         else {

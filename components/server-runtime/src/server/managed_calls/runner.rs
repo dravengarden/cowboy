@@ -242,14 +242,14 @@ async fn drive(state: &Arc<AppState>, parent: &str, call: &str) {
                 continue;
             }
         };
-        if !ensure_call_tails(state, parent, &record.child_session_id).await {
-            tokio::time::sleep(POLL).await;
-            continue;
-        }
         if record.state.terminal() {
             settle(state, &record);
             outcome::notify_parent(state, &record).await;
             return;
+        }
+        if !ensure_call_tails(state, parent, &record.child_session_id).await {
+            tokio::time::sleep(POLL).await;
+            continue;
         }
         // A deleted or closing parent stops its owned active calls.
         if record.cancel_requested_at_ms.is_none()
