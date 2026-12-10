@@ -1,0 +1,147 @@
+---
+description: Read before adding a migration, changing SQLite/PostgreSQL storage, load-time tolerance or a revision-guarded write in the Controller store.
+---
+
+# Durable store and migration policy
+
+The Controller persists through one `Store` with two backends: PostgreSQL
+(`migrations/`) and SQLite (`migrations/sqlite/`). Both are embedded with
+`sqlx::migrate!`. Deletion state that lives on a Machine is covered in
+[Session deletion lifecycle](session-deletion-lifecycle.md).
+
+### req-6d2w4a: Published migrations are byte-immutable
+
+Every `.sql` file under `migrations/` and `migrations/sqlite/` is registered
+with its SHA-256 in `src/migration_policy.rs`. This is a test gate, not a
+runtime check.
+
+| Case | Gate result |
+|---|---|
+| New file without a registered digest | fails: register it before deploy |
+| Registered file whose bytes changed (comments and whitespace included) | fails: published migration was modified |
+| Registered file that is missing | fails |
+
+- A schema change is always a new migration. Never edit an applied file or
+  alter stored `_sqlx_migrations` checksums. If startup reports a modified
+  migration, restore its exact historical bytes first.
+- Paired PostgreSQL/SQLite migrations that must stay textually equivalent
+  are asserted equal after mapping `BIGINT` to `INTEGER`.
+
+- Verified-by: `test:src/migration_policy.rs::published_postgres_migrations_are_immutable`
+- Verified-by: `test:src/migration_policy.rs::published_sqlite_migrations_are_immutable`
+- Verified-by: `test:src/migration_policy.rs::doc_translation_cache_and_session_active_spec_migrations_have_backend_parity`
+
+### req-6d2w4b: Startup migration tolerates rollback, not tampering
+
+Both backends call `set_ignore_missing(true)`. A predecessor binary restored
+by a component rollback must start against a database that already holds an
+additive migration from the failed candidate. SQLx still verifies the
+checksum of every migration the running binary knows.
+
+- Migrations must therefore be additive and safe for the previous release
+  to run against. Destructive changes need their own compatibility window.
+- No repository test exercises the refusal of a modified known migration or
+  the tolerance of an unknown newer one. Both rely on SQLx semantics.
+
+### req-6d2w4c: Consolidated baseline and legacy ledger
+
+The baseline is PostgreSQL version 34 (`0034_baseline.sql`) and SQLite
+version 8 (`sqlite/0008_baseline.sql`). Older history was squashed into it
+(`components/store/src/migration_compat.rs`).
+
+| Ledger state before migrate | Action |
+|---|---|
+| Empty (fresh database) | Run the baseline. Its SQL inserts the legacy ledger rows (PostgreSQL 33, SQLite 7) so an immediate binary rollback still validates |
+| Baseline already recorded | Nothing extra |
+| Complete legacy ledger: every pre-baseline version present, successful, checksum-exact | Insert the baseline marker without re-applying its schema |
+| Partial, unknown, failed or modified legacy history | Startup fails closed |
+
+- Verified-by: `test:components/store/src/migration_compat.rs::only_a_complete_verified_legacy_ledger_needs_a_marker`
+- Verified-by: `test:components/store/src/migration_compat.rs::partial_or_modified_history_fails_closed`
+- Verified-by: `test:components/store/src/store/sqlite.rs::complete_legacy_ledger_is_marked_without_reapplying_schema`
+- Verified-by: `check:test-postgres`
+- Verified-by: `test:src/migration_policy.rs::baselines_preserve_predecessor_rollback_ledgers`
+
+### req-6d2w4d: Data-preserving migrations carry a fixture
+
+A SQLite migration that rebuilds a table, narrows a constraint or rewrites
+retired values must be proven against a populated pre-migration database.
+Existing rows survive, and the new constraints are enforced afterwards.
+
+- Verified-by: `test:src/migration_policy.rs::sqlite_generic_provider_actions_migration_preserves_rows_and_accepts_plugin_ids`
+- Verified-by: `test:src/migration_policy.rs::sqlite_passkey_frequency_migration_tightens_retired_values`
+- Verified-by: `test:src/migration_policy.rs::sqlite_session_auth_method_migration_preserves_legacy_sessions`
+
+### req-6d2w4e: Backend parity through shared contracts
+
+Storage behaviour is specified once, as a shared `*_contract(store)` function
+run by a `sqlite_*` test and an ignored `postgres_*` twin.
+
+- `just test-postgres` (part of the complete gate) collects every ignored
+  `*::postgres_*` test. It refuses an empty selection, never consumes a
+  caller-provided database URL and runs a private Unix-socket cluster with a
+  database per test.
+- A new storage behaviour lands with both twins. A SQLite-only test does not
+  establish PostgreSQL behaviour.
+
+- Verified-by: `test:components/store/src/store/storage_contract_tests.rs::sqlite_implements_storage_contract`
+- Verified-by: `test:components/store/src/store/storage_contract_tests.rs::sqlite_execution_environment_binding_survives_restore`
+- Verified-by: `check:test-postgres`
+
+### req-6d2w4f: Stored text drops NUL instead of the write
+
+PostgreSQL `jsonb` and `text` reject U+0000, and a failed write-behind intent
+loses the whole event or queue mutation. NUL code points (including inside
+JSON object keys) are stripped before binding, on both backends.
+
+- A metadata batch row whose `agent_session_id` contains NUL is skipped with
+  a warning and does not affect the other rows.
+
+- Verified-by: `test:components/store/src/store/sqlite/session_metadata.rs::sqlite_session_metadata_batch_skips_nul_agent_session_id_without_affecting_peers`
+- Verified-by: `test:src/store_hub_tests/subagent_events.rs::sqlite_observed_transcripts_follow_their_storage_contract`
+- Verified-by: `test:components/store/src/store/background_commands/tests.rs::sqlite_background_commands_conformance`
+
+### req-6d2w4g: One bad row never blocks startup
+
+`load_all` skips a single undecodable event, session or queue/draft entry
+with a warning instead of failing. A failed startup is a blank UI for every
+session. A skipped event leaves a sequence gap, which clients tolerate.
+Sessions with an invalid Provider account identity are skipped the same way.
+
+- No repository test injects a corrupt row; this is enforced by review of
+  `Store::load_all` and the SQLite startup path.
+
+### req-6d2w4h: Concurrent writers use revision CAS
+
+Mutable documents shared between devices and agents use optimistic
+concurrency. The write carries the expected revision in its `WHERE` clause.
+A mismatch returns a conflict with the current state and never silently
+overwrites it.
+
+| Dataset | Guard |
+|---|---|
+| Draft documents and their Trash metadata | `revision`. Of two racing writers exactly one applies; a stale purge is refused |
+| Colocated execution binding | `generation`. Concurrent CAS keeps the first result; unprepared rows are refused |
+| Session widgets | `revision` on open, uncleared widgets |
+| Machines and Plugin operations | `connection_epoch` fence |
+
+- Verified-by: `test:components/store/src/store/draft_documents/tests.rs::sqlite_documents_preserve_conflicts_replay_and_ownership`
+- Verified-by: `check:test-postgres`
+- Verified-by: `test:components/store/src/store/draft_documents/tests.rs::draft_trash_purge_optimistic_checks_reject_stale_or_live_drafts`
+- Verified-by: `test:components/store/src/store/colocated_binding/tests.rs::sqlite_colocated_binding_cas`
+
+### req-6d2w4j: Machine durable-state report is content-free
+
+`src/durable_state.rs` is the Controller's closed decoder for a Machine's
+diagnostic report on its deletion journal, Session incarnations and cleanup
+continuations. It grants nothing and is not a cross-dataset snapshot.
+
+- The report holds counts and writer flags only, never a Session ID, lineage
+  value, path or record. An absent dataset means the Machine does not hold it.
+- Unknown fields, `schema != 1`, negative counts and counts above 1,000,000
+  are refused.
+- It stays outside the Machine protocol and runtime wire files, which
+  host-only Machine releases compare byte for byte with the retained workers.
+
+- Verified-by: `test:src/durable_state.rs::a_complete_and_a_partial_report_round_trip`
+- Verified-by: `test:src/durable_state.rs::unknown_fields_other_schemas_and_hostile_counts_are_refused`

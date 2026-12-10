@@ -1,4 +1,4 @@
-import { UI_RADIUS } from "./ui/tokens/designTokens";
+import { UI_MOTION, UI_RADIUS } from "./ui/tokens/designTokens";
 import { cssTint, tokenVar } from "./ui/themes/variables";
 import { StatusChip } from "./StatusChip";
 // One compact transcript row per background task anchor (a subagent child or
@@ -304,7 +304,8 @@ export const TaskRow = memo(function TaskRow({
             fontSize: glyphSize(17),
             color: taskLeadingIconColor(tone, theme),
             flexShrink: 0,
-            transition: "color 280ms ease-out",
+            transition: `color ${UI_MOTION.instant}`,
+            "@media (prefers-reduced-motion: reduce)": { transition: "none" },
           })}
         />
         <Box sx={{ flex: 1, minWidth: 0 }}>

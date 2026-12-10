@@ -1,6 +1,6 @@
 import { cssTint, tokenVar } from "../ui/themes/variables";
 import { ChatBubbleOutline, CleaningServices, Terminal, Tune } from "@mui/icons-material";
-import { Box, Button, ButtonBase, Stack, Typography } from "@mui/material";
+import { Box, Button, ButtonBase, Stack, Typography, keyframes } from "@mui/material";
 
 import { useEffect, useState } from "react";
 import { SessionContinuedFrom } from "../SessionContextCue";
@@ -13,8 +13,17 @@ import {
   CONVERSATION_SKELETON_TURNS,
   transcriptRestoreCaption,
 } from "../transcriptLoadingPresentation";
-import { LoadingLine, LoadingSweepBar, SkeletonConversation, UI_RADIUS } from "../ui";
+import { LoadingLine, LoadingSweepBar, SkeletonConversation, UI_MOTION, UI_RADIUS } from "../ui";
 import { useReliableTouchTap } from "../useReliableTouchTap";
+
+// A discrete reveal, not a motion transition. Keeping the geometry reserved
+// makes short hydrations quiet without delaying authoritative content or
+// changing the reader's scroll-anchor lifecycle.
+const revealLoading = keyframes`to { visibility: visible; }`;
+const delayedLoadingReveal = (delayMs: number) => ({
+  visibility: "hidden",
+  animation: `${revealLoading} 0ms ${delayMs}ms forwards`,
+} as const);
 
 // --- Loading primitives -----------------------------------------------------
 
@@ -31,12 +40,14 @@ export function TranscriptSkeleton({
   providerVersion,
   providerDigest,
   onRetry,
+  alreadyRevealed = false,
 }: {
   desktop: boolean;
   provider: string;
   providerVersion?: string | undefined;
   providerDigest?: string | undefined;
   onRetry?: (() => void) | undefined;
+  alreadyRevealed?: boolean;
 }): React.JSX.Element {
   const [stalled, setStalled] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -57,6 +68,7 @@ export function TranscriptSkeleton({
         overflow: "hidden",
         py: desktop ? 2 : { xs: 2, sm: 3 },
         justifyContent: desktop ? undefined : { xs: "flex-end", sm: "flex-start" },
+        ...(!alreadyRevealed && delayedLoadingReveal(UI_MOTION.asyncSpinnerDelayMs)),
       }}
       aria-busy="true"
       aria-label="Loading chat history"
@@ -65,7 +77,7 @@ export function TranscriptSkeleton({
         label={transcriptRestoreCaption("hydrate", agent)}
         tone="neutral"
         size="xs"
-        sx={{ flexShrink: 0 }}
+        sx={{ flexShrink: 0, ...delayedLoadingReveal(1000 - (alreadyRevealed ? UI_MOTION.asyncSpinnerDelayMs : 0)) }}
       />
       {/* The shared shapes use Desktop design px. Compact density keeps the
           outline comfortable on touch; clip surplus turns rather than
@@ -80,7 +92,7 @@ export function TranscriptSkeleton({
             setAttempt((current) => current + 1);
             onRetry();
           }}
-          sx={{ alignSelf: "flex-start", flexShrink: 0, minHeight: 36, textTransform: "none" }}
+          sx={{ alignSelf: "flex-start", flexShrink: 0, minHeight: 36, textTransform: "none", pointerEvents: "auto" }}
         >
           Taking a while — retry
         </Button>
@@ -201,7 +213,8 @@ export function ScrollbackLoadingSkeleton({
         pointerEvents: failed ? "auto" : "none",
         userSelect: "none",
         WebkitUserSelect: "none",
-        transition: "opacity 140ms ease",
+        transition: `opacity ${UI_MOTION.fast}`,
+        "@media (prefers-reduced-motion: reduce)": { transition: "none" },
         opacity: failed ? 1 : loading ? 0.72 : 0.42,
       }}
     >

@@ -204,6 +204,13 @@ pub async fn create(
             Ok(account) => account,
             Err(error) => return (StatusCode::CONFLICT, error).into_response(),
         };
+    if creation_provider_fenced(&state.plugin_lifecycle_fences, &request) {
+        return (
+            StatusCode::CONFLICT,
+            "Provider is changing on the selected Machine",
+        )
+            .into_response();
+    }
     if super::super::colocated_preparation::direct_native(
         &request.provider,
         &request.runtime_machine_id,
@@ -231,6 +238,18 @@ pub async fn create(
     }
 }
 
+/// The Provider runs on the runtime Machine. Split execution uses the target's
+/// generic executor, not its Provider installation. Colocated Antigravity
+/// still checks its execution-side Provider because both Machine IDs coincide.
+fn creation_provider_fenced(
+    fences: &super::super::PluginLifecycleFences,
+    request: &CreateRequest,
+) -> bool {
+    fences
+        .read()
+        .contains_key(&(request.runtime_machine_id.clone(), request.provider.clone()))
+}
+
 /// The explicit execution creation endpoint also supports a colocated
 /// Antigravity choice. It uses the same account-aware registration and t1
 /// driver as POST /api/sessions, never allocating a remote runtime entry.
@@ -255,17 +274,6 @@ async fn create_colocated(
     let session_id = request
         .reserved_id
         .unwrap_or_else(|| state.supervisor.reserve_session_id());
-    if state
-        .plugin_lifecycle_fences
-        .read()
-        .contains_key(&(request.machine_id.clone(), request.provider.clone()))
-    {
-        return (
-            StatusCode::CONFLICT,
-            "Provider is changing on the selected Machine",
-        )
-            .into_response();
-    }
     let initial_prompt_id = request
         .initial_prompt
         .as_ref()
@@ -1174,6 +1182,31 @@ pub(crate) async fn close_and_delete_confirmed(state: &Arc<AppState>, session_id
 #[cfg(test)]
 mod preparation_tests {
     use super::*;
+
+    #[test]
+    fn creation_fences_the_runtime_provider_not_the_split_executor() {
+        use super::super::super::{PluginFenceState, PluginLifecycleFences};
+        let fences = PluginLifecycleFences::default();
+        for provider in ["codex", "antigravity"] {
+            let mut request: CreateRequest = serde_json::from_value(json!({
+                "provider": provider, "machine_id": "hawk", "runtime_machine_id": "ovh",
+            }))
+            .unwrap();
+            fences.write().insert(
+                ("hawk".into(), provider.into()),
+                PluginFenceState::NeedsReconcile,
+            );
+            assert!(!creation_provider_fenced(&fences, &request));
+            request.runtime_machine_id = "hawk".into();
+            assert!(creation_provider_fenced(&fences, &request));
+            request.runtime_machine_id = "ovh".into();
+            fences.write().insert(
+                ("ovh".into(), provider.into()),
+                PluginFenceState::Installing,
+            );
+            assert!(creation_provider_fenced(&fences, &request));
+        }
+    }
 
     #[test]
     fn sol_delegation_create_request_accepts_the_retired_flag() {

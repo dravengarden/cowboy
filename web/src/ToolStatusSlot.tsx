@@ -1,4 +1,5 @@
 import { cssTint, tokenVar } from "./ui/themes/variables";
+import { UI_MOTION } from "./ui/tokens/designTokens";
 import { Box, CircularProgress } from "@mui/material";
 import { type Theme } from "@mui/material/styles";
 import { CheckCircleOutline, ErrorRounded, WarningRounded } from "@mui/icons-material";
@@ -10,7 +11,8 @@ export const TOOL_STATUS_SLOT_SX = {
   alignItems: "center",
   justifyContent: "center",
   flexShrink: 0,
-  transition: "color 280ms ease-out",
+  transition: `color ${UI_MOTION.instant}`,
+  "@media (prefers-reduced-motion: reduce)": { transition: "none" },
 } as const;
 
 export const TOOL_STATUS_ICON_SX = {

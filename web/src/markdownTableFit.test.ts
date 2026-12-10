@@ -106,9 +106,7 @@ test("transcript prose scrolls wide code and tables instead of fitting them", as
   assert(scaleFrame.includes("<Markdown {...markdown} />"));
   assert(!scaleFrame.includes("touchWrap="));
   assert(
-    transcript.includes(
-      '"& pre, & [data-markdown-table-scroll], & .katex-display": {\n            touchAction: "pan-x pan-y pinch-zoom",',
-    ),
+    /"& pre, & \[data-markdown-table-scroll\], & \.katex-display": \{\s*touchAction: "pan-x pan-y pinch-zoom",/u.test(transcript),
   );
   const markdownImpl = await readFile(
     new URL("./MarkdownImpl.tsx", import.meta.url), "utf8",

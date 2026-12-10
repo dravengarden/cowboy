@@ -1,0 +1,119 @@
+---
+description: Read before changing managed call routing, completion notices, background task projection or child session orchestration.
+---
+
+# Managed calls and delegation
+
+### req-e1000c: Managed calls preserve their admitted release
+
+Managed children are separate sessions; a crashed managed child cannot be
+reloaded onto a different Provider release. Read-only managed sessions
+must not send startup or replayed permission overrides.
+
+Source: `src/core/hub_provider_pins.rs`,
+`src/acp_session_setup.rs`, `components/server-runtime/src/server/managed_calls/runner.rs`.
+
+- Verified-by: `test:src/core/managed_call_tests.rs::a_crashed_managed_child_is_never_reloaded_onto_another_provider_release`
+- Verified-by: `test:src/acp_session_conformance_tests.rs::managed_read_only_never_sends_startup_or_replayed_permission_overrides`
+
+### req-e1000d: Bounded review selection
+
+Managed review selection enforces risk and effort tiers, not just requested
+preset names. Continued reviews remain within the declared tier; review
+policy and allowed call targets are separate from model evidence.
+
+Source: `components/server-runtime/src/server/managed_calls/selection.rs`.
+
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/selection.rs::routing_tiers_choose_and_bound_reviewers_within_the_family_lists`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/selection.rs::a_continued_review_round_stays_inside_its_declared_tier`
+
+### req-e1000e: Durable completion notice delivery
+
+A terminal call and its notice have separate lifecycle evidence. On restart,
+recover notices before send; fence uncertain post-send delivery instead of
+resending. Owner withdrawal is durable. Reading the terminal result
+consumes and withdraws a queued notice; result relay reservation and
+notice claim are mutually exclusive.
+
+Source: `components/server-runtime/src/server/managed_calls/notice_delivery.rs`.
+
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/tests.rs::restart_recovery_replays_pre_send_fences_post_send_and_respects_owner_withdrawal`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/tests.rs::reading_terminal_result_marks_consumed_and_withdraws_queued_notice`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/tests.rs::result_relay_reservation_and_notice_claim_are_mutually_exclusive`
+
+### req-e1000f: Background activity is reconcilable beyond transcript tails
+
+Maintain one durable transcript anchor per task identity. Reconnect
+reconciles anchored observations against current worker incarnation and
+watermark; terminal updates outside the recent tail must still repair
+the original row. Passive command output reads do not consume completion
+notices.
+
+Source: `components/server-runtime/src/server/background_tasks.rs`,
+`components/server-runtime/src/server/background_commands.rs`.
+
+- Verified-by: `test:components/server-runtime/src/server/background_tasks_tests.rs::sqlite_background_tasks_reconciliation_contract`
+- Verified-by: `test:components/server-runtime/src/server/background_commands/passive_read_tests.rs::sqlite_task_output_keeps_command_completion_notices`
+
+### req-e1000g: Child lifecycle is independent of parent presentation
+
+Native child sessions project one live row; stopping one child must not
+stop its parent. Durable subagent IDs accept legacy and short forms.
+Explicit model selection must match advertised options, including grouped
+options; the selected model persists for child worker launch.
+
+Source: `src/acp_subagent_routing.rs`,
+`components/server-runtime/src/server/subagents.rs`.
+
+- Verified-by: `test:src/acp_session_conformance_tests.rs::a_child_session_is_one_live_row_and_stops_alone`
+- Verified-by: `test:components/server-runtime/src/server/subagents.rs::durable_subagent_id_accepts_legacy_hex_and_short_crockford`
+- Verified-by: `test:components/server-runtime/src/server/subagents.rs::validate_requested_model_checks_advertised_flat_and_grouped_options`
+- Verified-by: `test:components/server-runtime/src/server/subagents.rs::child_model_preference_persists_on_hub_for_worker_launch`
+
+### req-e1000h: Swarm status respects participant visibility
+
+Controller owns swarm membership and board state; worker status must
+redact peer initial prompts and private fields, including plan channels
+not visible to that actor. Stopping or closing is a state transition,
+not permission to expose other members' private data.
+
+Source: `components/server-runtime/src/server/swarms.rs`,
+`components/server-runtime/src/server/swarms/board.rs`.
+
+- Verified-by: `test:components/server-runtime/src/server/swarms.rs::worker_status_redacts_peer_initial_prompt_and_private_fields`
+
+### req-e1000j: Workflow results obey the declared closed schema
+
+Workflow coordination is Controller-owned; execution is target-hosted.
+Validate supported schema keywords before admission and validate finish
+values against the admitted schema. Bound the canonical finish JSON to
+240 KiB rather than accepting an unbounded tool result.
+
+Source: `components/server-runtime/src/server/workflows.rs`,
+`components/server-runtime/src/server/workflows/schema.rs`.
+
+- Verified-by: `test:components/server-runtime/src/server/workflows/schema.rs::closed_schema_rejects_unsupported_keywords_and_validates_instances`
+- Verified-by: `test:components/server-runtime/src/server/workflows/schema.rs::finish_value_enforces_canonical_240kib_budget`
+
+### req-e1000q: Workflow admission and completion are separately durable
+
+Admission is idempotent for the same operation and argument digest;
+conflicting arguments fail. The initial state is starting, with a
+separately reserved synchronous wait if requested. Workflow completion
+uses a reserved, typed notice identity rather than a new user prompt.
+
+Source: `components/store/src/store/workflows/`,
+`components/server-runtime/src/server/workflows.rs`.
+
+- Verified-by: `test:components/store/src/store/workflows/tests.rs::sqlite_workflows_lifecycle_and_agents`
+
+### req-e1000r: Swarm turn settlement requires a durable turn boundary
+
+Member start records its initial turn notice; accepted delivery and
+persisted turn-end evidence allow the turn to settle. A silent completed
+turn still emits a system note to the board.
+
+Source: `components/server-runtime/src/server/swarms/reconcile.rs`,
+`components/store/src/store/swarms/`.
+
+- Verified-by: `test:components/store/src/store/swarms/tests.rs::sqlite_swarms_conformance`

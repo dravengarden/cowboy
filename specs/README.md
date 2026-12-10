@@ -34,13 +34,54 @@ Phase 3 staged migration; do not add new dated plan/design files under `docs/`.
 
 ## specs/domains
 
+- [Client state synchronization](domains/client-state-sync.md) — Read before changing the product sync dataset, WebSocket sync, replicated client state, the IndexedDB outbox, draft-document CAS or client command idempotency.
 - [Document translation](domains/doc-translation.md) — Read before changing block translation, viewport scheduling, deterministic verification or the Controller translation cache.
+- [Durable store and migration policy](domains/durable-store.md) — Read before adding a migration, changing SQLite/PostgreSQL storage, load-time tolerance or a revision-guarded write in the Controller store.
+- [Zion memory integration](domains/memory-integration.md) — Read before changing Zion memory delivery, relay routing, project/executor binding, fail-open budgets or how Provider adapters disable native memory.
+- [Native clients](domains/native-client.md) — Read before changing the thin native product shell, platform bridges, native release evidence or macOS Machine Manager.
 - [Platform configuration](domains/platform-configuration.md) — Read before adding a Service or Device setting, changing config discovery, reload behavior or typed configuration writes.
 - [Plugin releases](domains/plugin-releases.md) — Read before changing Plugin kinds, component pins, signed releases, Catalog selection or Machine installation.
 - [Agent Provider contracts](domains/provider-contracts.md) — Read before changing Provider authoring, native runtime bindings, typed UI, Provider variants or model selection.
+- [Session deletion lifecycle](domains/session-deletion-lifecycle.md) — Read before changing Session Trash, restore, retention, permanent deletion, or the Machine deletion journal, incarnation and writer admission.
+
+## specs/domains/accounts
+
+- [Account preferences, controls and Operator delegation](domains/accounts/preferences-and-controls.md) — Read before changing account preference scopes or writes, Provider account controls, rate limits, logout or host Operator delegation.
+- [Product authentication and security](domains/accounts/product-auth-and-security.md) — Read before changing product sign-in, sessions, passkeys, OIDC, device credentials, transport security, the Provider credential vault or Machine enrollment.
+- [Provider accounts and isolation](domains/accounts/provider-accounts-and-isolation.md) — Read before changing Provider sign-in, named-account credential storage, generation delivery, retention or per-account Machine admission.
+
+## specs/domains/agent-api
+
+- [Matrix MCP contract](domains/agent-api/mcp-contract.md) — Read before changing Matrix MCP discovery, bounded reads, effect admission, receipts or agent-facing identity.
+- [Skills, capabilities and bindings](domains/agent-api/skills-and-bindings.md) — Read before changing native-first capability discovery, built-in skills, agent tool policy, MCP bindings or local Operator access.
+
+## specs/domains/code-workspace
+
+- [Code Review and owned buffers](domains/code-workspace/code-and-buffers.md) — Read before changing code reads, Review diffs, language intelligence or native buffer ownership.
+- [Workspace placement, preparation and artifacts](domains/code-workspace/workspaces-and-artifacts.md) — Read before changing Machine workspace discovery, project placement, session worktree preparation or artifact browsing.
+
+## specs/domains/execution
+
+- [Scheduled automations](domains/execution/automations.md) — Read before changing scheduled run admission, dispatch, stopping or automation recovery.
+- [Managed calls and delegation](domains/execution/managed-calls-and-delegation.md) — Read before changing managed call routing, completion notices, background task projection or child session orchestration.
+- [Turns, steering and recovery](domains/execution/turns-steering-and-recovery.md) — Read before changing ACP negotiation, native turn delivery, resume, or split effect settlement.
+- [Worker and Machine lifecycle](domains/execution/worker-and-machine-lifecycle.md) — Read before changing Machine worker admission, Provider release binding, execution placement or process containment.
+
+## specs/domains/observability
+
+- [SQLite and prompt-cache evidence](domains/observability/sqlite-and-cache-metrics.md) — Read before changing SQLite lock observation, Clio histogram interpretation, request-cache rollups or turn-cache attribution.
+- [Telemetry and diagnostic logs](domains/observability/telemetry-and-logs.md) — Read before changing local diagnostic evidence, OTLP ingress and egress, telemetry binding lifecycle or analytical dashboard projections.
+- [Provider usage observations](domains/observability/usage.md) — Read before changing Provider usage observation, collector refresh admission, cached snapshots or usage recovery UI.
 
 ## specs/ui
 
 - [Spec review](ui/spec-review.md) — Review session-scoped spec inspection, immutable snapshots, annotation identity and approval when changing the document reader.
+
+## specs/ui/web
+
+- [Background work and navigation](ui/web/background-work-and-navigation.md) — Read before changing task summaries, reconnect reconciliation, background traffic or new-session navigation.
+- [Composer, transcript and mobile spatial presentation](ui/web/composer-transcript-and-mobile.md) — Read before changing editor presentation, transcript scroll ownership, mobile drawers, keyboard geometry or shared sheet primitives.
+- [Desktop cockpit and keyboard ownership](ui/web/desktop-cockpit-and-shortcuts.md) — Read before changing Desktop tabs, focus layers, region shortcuts, Vim prompt keys or splitters.
+- [Shell continuity and deterministic performance](ui/web/shell-continuity-and-perf.md) — Read before changing boot, update coordination, layout continuity, shared design tokens or frontend performance gates.
 
 <!-- vasco:auto-index:end -->

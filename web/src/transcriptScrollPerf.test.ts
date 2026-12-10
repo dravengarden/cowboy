@@ -66,8 +66,9 @@ test("message eligibility shares indexed lookup", () => {
 
 test("scrollback skeleton fades without animating layout height", () => {
   const skeleton = source("./transcript/TranscriptEmptyViews.tsx").split("export function ScrollbackLoadingSkeleton")[1]!;
-  assert.match(skeleton, /transition: "opacity 140ms ease"/);
-  assert.doesNotMatch(skeleton, /transition: "[^"]*height/);
+  assert.match(skeleton, /transition: `opacity \$\{UI_MOTION\.fast\}`/);
+  assert.doesNotMatch(skeleton, /transition: ["`][^"`]*height/);
+  assert.match(skeleton, /"@media \(prefers-reduced-motion: reduce\)": \{ transition: "none" \}/);
 });
 
 test("recycled spacer intersection defers expansion under native scroll ownership", () => {

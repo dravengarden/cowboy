@@ -1,0 +1,193 @@
+---
+description: Read before changing account preference scopes or writes, Provider account controls, rate limits, logout or host Operator delegation.
+---
+
+# Account preferences, controls and Operator delegation
+
+UI-edited per-user state lives in the database; Service-wide authority lives
+in the Service config file (see `specs/domains/platform-configuration.md`).
+
+### req-a8k4ma: Closed typed preference scopes
+
+- Preferences are stored per user and scope. Writable scopes: `about`,
+  `trash`, `doc_translation`, `superagent`, `context_rollover`, `skills`;
+  `delegation` is read-only.
+- A scope without defaults is `unknown_scope` on read and
+  `invalid_preferences` on write. Unknown fields, including `owner`, are
+  rejected.
+- `about` accepts only `usage_order`, `machine_order` and
+  `usage_top_bar_hidden`; order lists hold at most 256 unique IDs of 1–128
+  `[A-Za-z0-9_.:-]` characters, and an empty list restores the default.
+- `trash.retention_days` is 1–365 (default 30). Discovery is the static
+  `schema()`.
+
+Source: `components/store/src/store/preferences.rs`,
+`components/server-runtime/src/server/preferences.rs`.
+
+- Verified-by: `test:components/store/src/store/preferences.rs::closed_schema_rejects_unknown_fields_duplicate_ids_and_unbounded_input`
+- Verified-by: `test:components/server-runtime/src/server/preferences.rs::preferences_http_input_rejects_authority_and_unknown_fields`
+
+### req-a8k4mb: Revision CAS with exact-replay receipts
+
+- An update takes the owner's writer row, then looks up the receipt keyed by
+  `(owner, operation)`: same request hash replays the stored result; a
+  different hash is `operation_reused`.
+- A stale `expected_revision` returns a conflict carrying `current` and writes
+  nothing; otherwise the revision increments and value plus receipt commit in
+  one transaction. Of concurrent writers on one revision, exactly one wins.
+- HTTP maps outcomes to 200 `committed`, 409 `revision_conflict` and 503
+  `outcome_unknown`.
+
+Source: `components/store/src/store/preferences.rs`.
+
+- Verified-by: `test:components/store/src/store/preferences.rs::sqlite_preferences_survive_reopen_and_serialize_concurrent_writes`
+- Verified-by: `test:components/store/src/store/preferences.rs::replaying_a_committed_legacy_operation_succeeds_under_stricter_validation`
+
+### req-a8k4mc: Person-only scopes and session-keyed agent writes
+
+- `delegation` and `skills` are person-only: the Agent API refuses them with
+  `owner_only_preference`; HTTP refuses non-person callers with 403.
+- Agent operation IDs become `agent-sha256(parent_session, operation)`, and
+  the owner is re-checked from the live parent session.
+- HTTP writes must carry a `dataset` (body or `x-cowboy-dataset`) matching the
+  authenticated account, else 409 `dataset_changed`.
+- Commits announce scope and revision only to the affected user.
+
+Source: `components/server-agent-api/src/server/agent_api/actions.rs`,
+`components/server-runtime/src/server/preferences.rs`.
+
+- Verified-by: `test:components/server-agent-api/src/server/agent_api/actions.rs::skills_scope_refuses_agents_at_both_write_layers`
+- Verified-by: `test:components/server-agent-api/src/server/agent_api/actions.rs::document_operation_identity_is_parent_scoped_and_stable`
+- Verified-by: `test:components/server-runtime/src/server/preferences.rs::skills_http_is_dataset_bound_person_only_and_migrates_by_group`
+
+### req-a8k4md: Retired preference scopes
+
+- `delegation` reads as `{prefer_sol_for_new_sessions:false, retired:true}`
+  at its stored revision without rewriting stored bytes. An exact replay of a
+  committed operation returns its original result; a new operation is
+  `operation_retired` (HTTP 410).
+- `subscriptions` is no longer a scope (no defaults, absent from the schema,
+  writes invalid); only a legacy read helper serves old Web clients.
+
+Source: `components/store/src/store/preferences.rs`.
+
+- Verified-by: `test:components/server-runtime/src/server/preferences.rs::retired_delegation_http_preserves_envelope_and_replays_only_committed_writes`
+- Verified-by: `test:components/store/src/store/preferences.rs::the_retired_subscriptions_scope_stays_readable_read_only`
+- Verified-by: `test:components/store/src/store/preferences.rs::the_retired_legacy_label_preference_is_no_scope`
+
+### req-a8k4me: Service admission is Service config
+
+- Antigravity account admission is the Service config key
+  `accounts.antigravity_admitted`, changed only through a revision-checked
+  config patch and reloaded under the controls writer lock, so no later
+  dispatch runs under the old admission.
+- Admit/unadmit require the Service owner (`permission_denied`) and apply only
+  to Providers that need admission (`action_unsupported`). Named Claude
+  accounts support controls without admission.
+
+Source: `components/server-accounts/src/server/provider_accounts/controls/http.rs`.
+
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/controls/tests.rs::admission_and_account_state_gate_dispatch_and_revival`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/controls/tests.rs::phase3b_named_claude_account_supports_kill_switch_without_service_admission`
+
+### req-a8k4mf: Account states and the kill switch
+
+- Any `AccountState` other than `ok` parks queued prompts and worker
+  revivals; `suspended`, `blocked` and `needs_attention` also stop units.
+- Backend signals never lower a more severe state or replace an owner block.
+- `block` requires `confirm:true`; the `blocked` state and one stop fence per
+  account Machine are written durably before any Machine is contacted.
+- `clear`/`unblock` require the reviewed `expected_revision`; `clear` on a
+  blocked account is `account_blocked_use_unblock`.
+- Fence operation IDs derive from `(account, machine, action, revision)`.
+
+Source: `components/store/src/account_controls.rs`,
+`components/server-accounts/src/server/provider_accounts/controls.rs`.
+
+- Verified-by: `test:components/store/src/account_controls_tests.rs::owner_actions_follow_the_kill_switch_rules`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/controls/tests.rs::the_kill_switch_fences_durably_before_any_machine`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/controls/tests.rs::a_signal_never_replaces_a_block_written_before_it`
+
+### req-a8k4mg: Rate and usage limits
+
+- `rate_limited` holds until the usage-reported reset; without one it holds
+  `DEFAULT_RATE_LIMIT_MS` (1 h). Resets beyond `MAX_QUOTA_RESET_MS` (8 days)
+  are ignored.
+- A quota-group limit parks only that group's sessions plus unknown-model
+  sessions; a second group's refusal widens it to the account, latest end
+  wins.
+- The first dispatch after expiry clears the limit unless usage shows the
+  quota still exhausted, which extends it.
+
+Source: `components/store/src/account_controls.rs`.
+
+- Verified-by: `test:components/store/src/account_controls_tests.rs::a_rate_limit_parks_until_it_ends_then_the_next_dispatch_resumes`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/controls/tests/rate_limit_tests.rs::a_second_groups_refusal_widens_the_limit_to_the_account`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/controls/tests/rate_limit_tests.rs::an_ended_limit_whose_quota_is_still_used_up_is_extended_not_cleared`
+
+### req-a8k4mh: History-preserving logout
+
+- Logout requires `confirm:true`, a `blocked` account and a confirmed stop on
+  every Machine (`confirmation_required`, `account_not_blocked`,
+  `account_stop_unconfirmed`); HTTP refuses portable scopes.
+- One idempotent operation per control revision stays pending while a Machine
+  is offline and is delivered once on reconnect. The credential generation is
+  cleared; account and history remain.
+- Unblocking before delivery cancels unreached Machine targets.
+
+Source: `components/server-accounts/src/server/provider_accounts/controls/logout.rs`,
+`components/store/src/account_controls.rs`.
+
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/controls/tests/logout_tests.rs::logout_after_a_confirmed_kill_switch_keeps_history_and_waits_for_the_machine`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/controls/tests/logout_tests.rs::unblocking_before_the_machine_is_reached_cancels_the_logout`
+- Verified-by: `test:components/store/src/account_controls_tests.rs::logout_needs_the_kill_switch_and_is_idempotent_per_revision`
+
+### req-a8k4mj: Host Operator delegation grant (CR-12)
+
+- `cowboy operator enable` writes a `{schema:1, generation}` grant, mode
+  0600, in a Service-owned 0700 directory. Missing, linked, hard-linked,
+  wrong-schema, permissive or shared-directory grants are refused.
+- The socket accepts only the Service UID or root via kernel peer
+  credentials (403 otherwise).
+- Approvals bind the grant generation and listener lifetime; re-enabling,
+  removal or loosened permissions invalidate in-flight approvals forever.
+- The actor is `Admin{account:"unix-uid:<uid>"}`; host delegation never
+  satisfies a Product login.
+
+Source: `src/local_operator.rs`,
+`components/server-auth/src/server/operator_approval.rs`.
+
+- Verified-by: `test:src/local_operator/tests.rs::host_grant_is_explicit_private_revocable_and_epoch_bound`
+- Verified-by: `test:src/local_operator/tests.rs::host_policy_refuses_symlinks_hardlinks_wrong_schema_and_shared_directories`
+- Verified-by: `test:components/server-auth/src/server/operator_approval/tests/installation.rs::host_installation_uses_the_same_budget_and_cannot_revive_after_revocation`
+
+### req-a8k4mk: Operator Plugin install by exact release
+
+- `cowboy operator install` requires `--version`, `--digest` and
+  `--operation-id`; there is no shell command.
+- Installation uses the same `OperatorApproval` path as the browser, bound to
+  the exact release and target with a 5-minute installation budget (capped
+  by a Cardea grant's own expiry).
+- Convergence uses a deterministic `<machine>-<plugin>-<version>-converge`
+  operation ID, never downgrades, and reports rather than recycles a Plugin
+  held by an active session lease.
+
+Source: `src/local_operator.rs`, `src/local_operator/converge.rs`,
+`docs/agent-driven-plugin-release.md`.
+
+- Verified-by: `test:src/local_operator/tests.rs::install_cli_requires_a_version_digest_and_durable_operation_identity`
+- Verified-by: `test:src/local_operator/converge/tests.rs::an_operation_identity_is_stable_and_accepted`
+- Verified-by: `test:components/server-auth/src/server/operator_approval/tests/installation.rs::installation_binds_complete_release_target_original_credential_and_budget`
+
+### req-a8k3sq: Operator approvals re-checked on use (CR-12)
+
+- An `OperatorApproval` is neither cloneable nor serializable. Binding it to
+  an uninstall or telemetry intent is one-way and kind-specific.
+- Each use re-checks budget, Service, request digest and current operator
+  (revocation, disable, role, agent parent drift); a failure is sticky. It
+  never falls back to auth-off.
+
+Source: `components/server-auth/src/server/operator_approval.rs`.
+
+- Verified-by: `test:components/server-auth/src/server/operator_approval/tests.rs::cookie_revocation_role_changes_and_user_disable_are_rechecked_and_sticky`
+- Verified-by: `test:components/server-auth/src/server/operator_approval/tests.rs::authority_binds_the_complete_intent_and_never_falls_back_to_auth_off`

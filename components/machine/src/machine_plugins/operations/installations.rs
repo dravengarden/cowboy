@@ -330,6 +330,25 @@ impl Installations {
         }
     }
 
+    /// A stable Install transition is published only after all activation
+    /// effects complete. Bind it to the abandoned attempt's predecessor.
+    pub(in crate::machine_plugins) fn completed_install(
+        &self,
+        step: &crate::machine_protocol::plugin_install::InstallStep,
+        active: &str,
+    ) -> Option<InstallationRevision> {
+        let state = self.state.lock();
+        let transition = state.slots.get(&step.plugin_id)?;
+        (!state.poisoned
+            && transition.outcome == (Outcome::Stable {})
+            && transition.effect == Effect::Install
+            && transition.previous_revision.as_ref() == step.expected.revision()
+            && transition.generation_digest.as_deref() == Some(active)
+            && active == step.generation_digest
+            && step.expected.revision() != Some(&transition.revision))
+        .then(|| transition.revision.clone())
+    }
+
     pub(in crate::machine_plugins) fn ensure_writable(&self) -> Result<()> {
         let state = self.state.lock();
         ensure!(
