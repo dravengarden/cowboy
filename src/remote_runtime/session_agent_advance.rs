@@ -704,6 +704,17 @@ mod tests {
                 .reserve_session_agent_advance("fixture", "switch")
                 .is_err()
         );
+        let from = reference(&hub.session_info("fixture").unwrap().meta);
+        let key = SessionAgentKey::new("fixture", from.agent_no);
+        assert!(
+            store
+                .plan_agent_advance(&key, "switch", &from, &target().identity)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("unresolved execution placement")
+        );
+
         let machine = MachineControl::default();
         let driver = AgentAdvanceDriver {
             hub: &hub,

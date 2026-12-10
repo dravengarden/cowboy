@@ -247,6 +247,17 @@ impl Broker {
                     .is_none_or(|(expected, actual)| expected == actual),
                 "worker process owner changed"
             );
+            // A broker crash between spawn and recording the child PID is
+            // recoverable from the authenticated peer's process group.
+            if owner.direct
+                && owner.pid.is_none()
+                && let Some(pid) = peer_pid
+            {
+                self.verify_direct_registration_pid(session, pid)?;
+                let mut recovered = owner.clone();
+                recovered.pid = Some(pid);
+                store.persist_agent_launch_owner(&recovered)?;
+            }
             return Ok(());
         }
         ensure!(
@@ -265,19 +276,7 @@ impl Broker {
             );
         }
         if direct {
-            let actual = rustix::process::Pid::from_raw(i32::try_from(pid)?)
-                .context("invalid worker pid")?;
-            ensure!(
-                rustix::process::getpgid(Some(actual))? == actual,
-                "legacy Direct worker is not its process group owner"
-            );
-            ensure!(
-                self.direct_worker_pids
-                    .lock()
-                    .get(session)
-                    .is_none_or(|known| *known == pid),
-                "legacy Direct process owner changed"
-            );
+            self.verify_direct_registration_pid(session, pid)?;
         } else {
             let unit = format!("{}.service", worker_unit_name(&self.args.socket, session));
             ensure!(
@@ -294,6 +293,23 @@ impl Broker {
             pid: Some(pid),
             exited: false,
         })
+    }
+
+    fn verify_direct_registration_pid(&self, session: &str, pid: u32) -> Result<()> {
+        let actual =
+            rustix::process::Pid::from_raw(i32::try_from(pid)?).context("invalid worker pid")?;
+        ensure!(
+            rustix::process::getpgid(Some(actual))? == actual,
+            "Direct worker is not its process group owner"
+        );
+        ensure!(
+            self.direct_worker_pids
+                .lock()
+                .get(session)
+                .is_none_or(|known| *known == pid),
+            "Direct process owner changed"
+        );
+        Ok(())
     }
 
     pub(super) fn registration_agent_key(
@@ -774,6 +790,32 @@ mod tests {
             1
         );
         assert!(second.registration_agent_key("fixture", "legacy").is_err());
+        let mut owner = second
+            .args
+            .provider_store
+            .agent_launch_owner("fixture")
+            .unwrap()
+            .unwrap();
+        owner.pid = None;
+        second
+            .args
+            .provider_store
+            .persist_agent_launch_owner(&owner)
+            .unwrap();
+        second
+            .adopt_agent_registration("fixture", "rollback", replacement.id())
+            .await
+            .unwrap();
+        assert_eq!(
+            second
+                .args
+                .provider_store
+                .agent_launch_owner("fixture")
+                .unwrap()
+                .unwrap()
+                .pid,
+            replacement.id()
+        );
         replacement.kill().await.unwrap();
         assert!(matches!(
             second

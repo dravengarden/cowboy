@@ -4421,6 +4421,13 @@ async fn handle_worker(
                 if cancelled.contains(session_id) {
                     continue;
                 }
+                let Some(mut worker) = broker.admitted_snapshot_for_peer(
+                    session_id,
+                    connection_id,
+                    &worker.worker_epoch,
+                ) else {
+                    continue;
+                };
                 let provider = broker
                     .sessions
                     .lock()
@@ -4435,13 +4442,6 @@ async fn handle_worker(
                     broker.rehabilitate_generation(&worker.generation, &provider)
                 } else {
                     Vec::new()
-                };
-                let Some(mut worker) = broker.admitted_snapshot_for_peer(
-                    session_id,
-                    connection_id,
-                    &worker.worker_epoch,
-                ) else {
-                    continue;
                 };
                 worker.crashed_drain_active =
                     broker.has_crashed_drain_for_epoch(session_id, &worker.worker_epoch);
