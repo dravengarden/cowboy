@@ -70,3 +70,4 @@ with an older peer does not imply support for all commands.
 - Verified-by: `test:src/protocol_contract.rs::inbound_tags_match_typescript`
 - Verified-by: `test:src/protocol_contract.rs::outbound_tags_match_typescript`
 - Verified-by: `test:src/protocol_contract.rs::session_meta_owner_fields_are_optional_on_the_wire`
+- Verified-by: `test:components/plugin-sdk/src/review_extension/tests.rs::schema_eight_requires_sdk_1_26_and_refuses_host_or_runtime_code`
