@@ -877,8 +877,9 @@ wire capabilities and activation receipt in the phase ledger.
      Gate on A's sustained local failure while B commits and receives
      its own admission ACK. This must precede any mandatory durable
      admission or reservation path that waits for Store commit.
-   - **5a — early negotiated flow-control prerequisite:** Ship compatible Controller support first, then the separately
-     authorized Machine maintenance release. Keep the legacy runtime path
+   - **5a — early negotiated flow-control prerequisite:** Ship compatible
+     Controller support first, then the separately authorized Machine
+     maintenance release. Keep the legacy runtime path
      unchanged until both ends advertise the new capability and the exact
      worker epoch supports its retention contract. Negotiate per-session
      credit and bounded durable replay/deferral; do not interpret absent
@@ -966,7 +967,7 @@ for an accepted mutation-writer floor.
 | --- | --- | --- | --- | --- | --- |
 | 1 | `bdf783b3f046921e510b102df3f28b26cfdaeefc` | check-compact passed (5,804 + 1,521 Rust tests; PG/SQLite; process-local fixture and fail-closed startup) | `1796913938193619342-bdf783b3f046` | `60cab4463af2315bb7b4af89d463d77df1f787ca` (inert schema only; actual predecessor/upgrade/downgrade/re-upgrade binary cycle passed on isolated PG and SQLite) | 2026-12-10 14:56 UTC: 1,114 cold / 87 resident; hydration machine_inventory=1, errors=0; RSS 410 MiB, peak 453 MiB; restore 4,750 ms, listening 6,458 ms; all four Machines online, no admission anomaly |
 | 2a | `352409c3f7ec2b1c875f9703959fbd37ca178659` | check-compact passed (5,807 + 1,521 Rust tests; both DBs, sustained failure A / real WS withdrawal B ACK) | `1796915395717138132-352409c3f7ec` | `e108a446812d7df39bc4cf2cc5c8a427d73a562b` (actual predecessor; isolated binary downgrade/re-upgrade PG and SQLite passed against both phase 1 and actual predecessor; no new authoritative format) | 2026-12-10 15:19 UTC: 1,113 cold / 90 resident; machine_inventory=1, no other hydration/error; RSS 422 MiB, peak 456 MiB; restore 2,862 ms, listening 3,952 ms; persistence healthy, no dropped/failed/retained writes, all four Machines online, no admission anomaly |
-| 5a | pending | pending | pending | negotiated wire capability before cutover | pending |
+| 5a | no production source changes | blocked at retained-worker custody and writer-host preflight | none | unchanged; no active writer floor | diagnostic passed, see implementation disposition |
 | 2b | not integrated or activated | blocked by transport prerequisite (see implementation disposition below) | none | unchanged; no active writer floor | no production changes |
 | 2 | pending | pending | pending | first active writer floor after acceptance | pending |
 | 3 | pending | pending | pending | accepted format capability before writes | pending |
@@ -1178,6 +1179,75 @@ Failing retained writes simply to release the lock is not acceptable either.
 The owner authorized the early Machine compatibility maintenance boundary
 and Controller-first release order. Phase 2b stays inactive until phase 5a
 is accepted; the earlier experiment is not a production release.
+
+**Phase 5a preflight: worker custody and writer-host boundary.**
+The approved early Controller/Machine compatibility work does not by itself
+provide a bounded durable producer. The retained worker source is
+`082f4dd0810aa0ba3480ab097285640c0bda3c1d`, and the following paths have the
+same relevant behavior at that revision and the integrated starting revision
+`bfef69152`:
+
+- `src/worker.rs:88,181-205,416-421,1087-1123` retains every reliable runtime
+  event in a process-local `BTreeMap` until the completion ACK; sending or
+  replaying events does not release custody. A broker forwarding window alone
+  moves the unbounded retention upstream. The child observation budget is
+  intentionally lossy (`src/worker/remote_sink.rs:535-566`); applying that
+  policy to reliable events is not permitted.
+- `src/worker.rs:1005-1025` treats an ACK as removal from that outbox and
+  immediately attempts retirement. `src/worker/crashed_drain.rs:489-541,
+  609-613` uses its emptiness and publisher fence as proof of Controller
+  acknowledgement. An early broker-spool ACK repurposed as completion would
+  weaken the existing retirement/uncertainty contract, including
+  `specs/domains/execution/worker-and-machine-lifecycle.md#req-e1000s`.
+- `src/agent_sink.rs:100-109` publishes reliable events synchronously and
+  infallibly; `src/worker.rs:181-205` assigns their sequence before returning.
+  Blocking the generic emitter under its outbox lock prevents ACK progress;
+  refusing or dropping an already-admitted reliable event after a finite
+  spool fills breaks the existing output contract. The independent producer
+  and transport paths (`worker.rs:710-744`, `remote_sink.rs:228-253`) need a
+  deliberate worker-side capacity contract with reserved settlement/control
+  space, not simply a Controller/Machine frame credit.
+
+The further worker scope is therefore a distinct acceptance boundary: a
+versioned durable custody receipt (separate from Controller consumption),
+explicit producer admission/backpressure outside the ACK pump, durable spool
+ownership through worker/broker restart and retirement, and an independently
+preserved completion frontier for the retirement/uncertainty safeguard. Test
+full storage, sustained reliable output during A's blocked commit, B's
+independent progress, lost custody and completion receipts, epoch replacement,
+crashed drain and downgrade/re-upgrade. Old workers must not advertise this
+capability or enable active 2b. This preserves the existing completion ACK
+meaning rather than weakening it to free memory. Resolve and accept this
+worker-side contract before selecting the new retained worker generation.
+
+Release preflight also found a separate active-writer constraint. Hawk's
+actual Machine receipt `1796901630716762702-33ac0f07d560` selects
+`33ac0f07d560fa8cb4fa01c46235bb8b86734263`, writer schema 1 for both deletion
+and incarnation, retained worker `worker-47219ad1e6b9cace9e1a` at `082f4dd0`.
+`flake.nix:1177-1192,1278-1289` and the living requirement
+[`req-4p2k7g`](../../specs/architecture/platform-releases.md#req-4p2k7g-retain-worker-and-writer-boundaries)
+require byte-compatible retained interfaces and forbid a writer variant that
+is not retaining an accepted worker bundle. `nix eval --raw
+.#cowboy-machine-writer-host-release.drvPath` already refuses current main
+with `retained-worker-interface-compatible` false: the Cargo dependencies,
+SDK and wire have changed independently of this task. The ordinary full
+Machine release is reader-only, so substituting it would retire Hawk's
+existing writer. Do not bypass the assertion, change the root writer floor,
+or substitute a reader-only artifact. After the additional worker contract
+is accepted, build and verify that exact new worker bundle, advance the
+retained input to it with explicit acceptance, then use the writer-host
+output with unchanged existing reader floors and exact selected-native
+admission (`src/session_deletion_admission/owner_writer.rs:234-280`). Preserve
+saved executor digests and prove their recovery before activation. No pin or
+writer capability has been changed here.
+
+The isolated diagnostic commit `4e353f54d1bc56fe8d8758f238ce74ea3bcd9755`
+(`cowboy/sess-y7n7jykk-phase5a-worker-diagnostic`) drives the real reliable
+`RemoteSink::push` path and `send_outbox`, retaining 257 events and more than
+8 MiB until the completion ACK. It passed the targeted Rust gate. This is a
+negative reproduction, not an acceptance test for the future implementation;
+it is not merged to main. The existing production Controller and writer-host
+remain unchanged by this task. Phase 5a has not shipped, and 2b remains gated.
 
 Open design decisions for the next review (not omissions of findings):
 choose the exact representation of the durable revision/receipt and
