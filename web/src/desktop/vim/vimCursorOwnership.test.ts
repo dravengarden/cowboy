@@ -7,6 +7,7 @@ import { VimCommandSink } from "./imeAutoInsertVim";
 import { clearImeStatus } from "./imeStatusStore";
 import { clearNativeCompositionHold, desktopCompositionActive } from "../commands/keyIntent";
 import { getVimConfigSource, setVimConfigSource } from "../../vimSetting";
+import { IME_COMPOSITION_END_HOLD_MS } from "../../imeKey";
 import { assertEquals } from "../../../../tools/test-assert.ts";
 
 import { syncVimCursorOwnership, VIM_NATIVE_CARET_CLASS } from "./vimCursorOwnership.ts";
@@ -103,7 +104,7 @@ class TestElement extends EventTarget {
   }
 }
 
-class TestDocument {
+class TestDocument extends EventTarget {
   readonly body = new TestElement(this, "body");
   activeElement: TestElement = this.body;
   readonly selection = {
@@ -462,5 +463,135 @@ test("clear to empty and focus restoration preserve the sole cursor owner in bot
     assertEquals(f.root.classList.values.has(VIM_NATIVE_CARET_CLASS), false);
   } finally {
     f.close();
+  }
+});
+
+test("a candidate BODY blur does not normalize Vim or rewrite the native caret before a late commit", async () => {
+  for (const endBeforeBlur of [false, true]) {
+    const f = createSinkFixture();
+    let now = 1000;
+    const clock = spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      f.setHead(2);
+      f.sink.sink.focus();
+      f.sink.sink.dispatchEvent(stroke("KeyI", "i"));
+      f.view.compositionStarted = f.view.composing = true;
+      f.sink.compositionStart();
+      f.view.dispatch({ changes: { from: 2, insert: "i" }, selection: { anchor: 3 } });
+      const end = () => {
+        f.view.compositionStarted = f.view.composing = false;
+        f.sink.compositionEnd("试");
+      };
+      if (endBeforeBlur) end();
+      f.document.activeElement = f.document.body;
+      f.root.dispatchEvent(new Event("focusout"));
+      await Promise.resolve();
+      if (!endBeforeBlur) end();
+      await Promise.resolve();
+      f.sink.requestInsert();
+      assertEquals(
+        f.document.activeElement,
+        f.document.body,
+        "imperative Insert must not interrupt the pending native commit",
+      );
+      // The global commit hold is time-bounded, but BODY alone still does
+      // not prove a new keyboard owner. No timer may implicitly send Esc.
+      now += IME_COMPOSITION_END_HOLD_MS + 1;
+      f.document.dispatchEvent(new Event("focusin"));
+      await Promise.resolve();
+      const writes = f.document.selection.writes;
+      const focuses = f.view.contentFocuses;
+      f.content.focus();
+      f.document.dispatchEvent(new Event("focusin"));
+      await Promise.resolve();
+      const lateCommit = Object.assign(new Event("beforeinput", { cancelable: true }), {
+        inputType: "insertText",
+        isComposing: false,
+        data: "试",
+      });
+      f.content.dispatchEvent(lateCommit);
+      assertEquals(f.vim.insertMode, true);
+      assertEquals(f.commands, ["i"]);
+      assertEquals(f.document.activeElement, f.content);
+      assertEquals(
+        f.document.selection.writes,
+        writes,
+        "no native selection write on candidate return",
+      );
+      assertEquals(f.view.contentFocuses, focuses, "no imperative CM6 refocus");
+      assertEquals(lateCommit.defaultPrevented, false);
+    } finally {
+      f.close();
+      clock.mockRestore();
+    }
+  }
+});
+
+test("a confirmed focus destination settles only after the per-editor IME commit hold", async () => {
+  for (const inWorkspace of [false, true]) {
+    const f = createSinkFixture();
+    let now = 1000;
+    const clock = spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      f.sink.sink.focus();
+      f.sink.sink.dispatchEvent(stroke("KeyI", "i"));
+      f.view.compositionStarted = f.view.composing = true;
+      f.sink.compositionStart();
+      const outside = new TestElement(f.document, inWorkspace ? "[data-desktop-region]" : "button");
+      f.document.body.append(outside);
+      f.document.activeElement = outside;
+      f.root.dispatchEvent(new Event("focusout"));
+      await Promise.resolve();
+      f.view.compositionStarted = f.view.composing = false;
+      f.sink.compositionEnd("字");
+      await Promise.resolve();
+      assertEquals(f.vim.insertMode, true, "compositionend is not the last native edit");
+      now += IME_COMPOSITION_END_HOLD_MS + 1;
+      f.document.dispatchEvent(new Event("focusin"));
+      await Promise.resolve();
+      assertEquals(f.vim.insertMode, inWorkspace);
+      assertEquals(f.commands, inWorkspace ? ["i"] : ["i", "<Esc>"]);
+      assertEquals(f.document.activeElement, outside, "exit must not steal focus");
+    } finally {
+      f.close();
+      clock.mockRestore();
+    }
+  }
+});
+
+test("a later concrete focus destination resolves the candidate BODY exit without another editor blur", async () => {
+  for (const inWorkspace of [false, true]) {
+    const f = createSinkFixture();
+    let now = 1000;
+    const clock = spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      f.sink.sink.focus();
+      f.sink.sink.dispatchEvent(stroke("KeyI", "i"));
+      f.view.compositionStarted = f.view.composing = true;
+      f.sink.compositionStart();
+      f.document.activeElement = f.document.body;
+      f.root.dispatchEvent(new Event("focusout"));
+      await Promise.resolve();
+      f.view.compositionStarted = f.view.composing = false;
+      f.sink.compositionEnd("字");
+      await Promise.resolve();
+      now += IME_COMPOSITION_END_HOLD_MS + 1;
+      const outside = new TestElement(f.document, inWorkspace ? "[data-desktop-region]" : "button");
+      f.document.body.append(outside);
+      f.document.activeElement = outside;
+      f.document.dispatchEvent(new Event("focusin"));
+      await Promise.resolve();
+      assertEquals(f.vim.insertMode, inWorkspace);
+      assertEquals(f.document.activeElement, outside);
+      // The pending observer is scoped to this exit, not a permanent global
+      // listener that can normalize the editor again on later focus changes.
+      f.vim.insertMode = true;
+      f.document.dispatchEvent(new Event("focusin"));
+      await Promise.resolve();
+      assertEquals(f.vim.insertMode, true);
+    } finally {
+      f.close();
+      clock.mockRestore();
+    }
   }
 });

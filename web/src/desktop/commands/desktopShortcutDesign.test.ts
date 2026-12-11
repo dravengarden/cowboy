@@ -33,6 +33,7 @@ const workspaceController = await readFile(
   "utf8",
 );
 const vimRuntime = await readFile(new URL("../vim/imeAutoInsertVim.ts", import.meta.url), "utf8");
+const vimFocusExit = await readFile(new URL("../vim/vimFocusExit.ts", import.meta.url), "utf8");
 const cockpit = await readFile(new URL("../tiling/useCockpitCommands.ts", import.meta.url), "utf8");
 
 test("the hub checks IME and exclusive ownership before any workspace dispatch", () => {
@@ -217,6 +218,7 @@ test("Stop is global Mod-period and Escape no longer arms navigation", () => {
 
 test("returning to Prompt preserves Vim mode and caret", () => {
   assert(/composer\s*\?\?\s*composerCommandSink/.test(workspaceController));
-  assert(vimRuntime.includes('closest("[data-desktop-region]") !== null'));
-  assert(vimRuntime.includes("Workspace-prefix navigation is focus movement"));
+  assert(vimRuntime.includes("this.normalizeVimState(preserveMode)"));
+  assert(vimFocusExit.includes('closest("[data-desktop-region]") !== null'));
+  assert(vimFocusExit.includes("Workspace-prefix navigation preserves the editor's mode"));
 });

@@ -9,6 +9,7 @@ import {
 import { getCM, Vim, vim } from "@replit/codemirror-vim";
 import { noteCursorTransition } from "../../composer/cursorMissingTelemetry";
 import { registerVimSink } from "./vimSinkInput";
+import { VimFocusExit } from "./vimFocusExit";
 import { clearImeStatus, setImeCommitted, setImeComposing } from "./imeStatusStore";
 import { clearVimMacroRecording, setVimMacroRecording } from "./macroStatusStore";
 import { vimCommandKey } from "./vimCommandKey";
@@ -111,7 +112,7 @@ export class VimCommandSink {
   private destroyed = false;
   private focusFrame: number | null = null;
   private modeHandler: (() => void) | null = null;
-  private pendingFocusExit = false;
+  private readonly focusExit: VimFocusExit;
   private originalOpenDialog: NonNullable<ReturnType<typeof getCM>>["openDialog"] | null = null;
   private readonly imeEscape = new ImeInsertEscapeTracker();
   private imeAnchor: { from: number; tailLen: number; replaced: string } | null = null;
@@ -124,6 +125,14 @@ export class VimCommandSink {
   } | null = null;
 
   constructor(readonly view: EditorView) {
+    this.focusExit = new VimFocusExit(
+      view,
+      () => this.compositionActive,
+      (preserveMode) => {
+        this.clearOwnedImeStatus();
+        this.normalizeVimState(preserveMode);
+      },
+    );
     this.sink = view.dom.ownerDocument.createElement("div");
     this.sink.tabIndex = 0;
     this.sink.setAttribute("role", "application");
@@ -165,6 +174,7 @@ export class VimCommandSink {
 
   destroy(): void {
     this.destroyed = true;
+    this.focusExit.destroy();
     this.clearOwnedImeStatus();
     if (!this.compositionActive) this.normalizeVimState();
     const pending = this.pendingImeEscape;
@@ -226,10 +236,7 @@ export class VimCommandSink {
   }
 
   private normalizeVimState(preserveMode = false): void {
-    if (this.compositionActive) {
-      this.pendingFocusExit = true;
-      return;
-    }
+    if (this.compositionActive) return;
     this.imeEscape.reset();
     this.imeAnchor = null;
     const macro = Vim.getVimGlobalState_().macroModeState;
@@ -265,11 +272,7 @@ export class VimCommandSink {
   }
 
   private publishCursorOwner(): void {
-    const mode = this.insertMode
-      ? "insert"
-      : this.cm?.state.vim?.visualMode
-        ? "visual"
-        : "normal";
+    const mode = this.insertMode ? "insert" : this.cm?.state.vim?.visualMode ? "visual" : "normal";
     if (mode !== this.sink.dataset.vimMode) noteCursorTransition(this.view, "mode_change");
     this.sink.dataset.vimMode = mode;
     syncVimCursorOwnership(this.view.dom, this.insertMode || this.compositionActive);
@@ -310,7 +313,7 @@ export class VimCommandSink {
 
   requestInsert(): void {
     if (!this.cm) this.connect();
-    if (!this.cm || this.compositionActive || this.pendingImeEscape) return;
+    if (!this.cm || this.focusExit.nativeInputHeld || this.pendingImeEscape) return;
     if (this.insertMode) {
       if (this.active !== this.view.contentDOM) this.view.focus();
       return;
@@ -344,7 +347,7 @@ export class VimCommandSink {
       epoch === this.nativeInputEpoch &&
       this.insertMode &&
       this.active === this.view.contentDOM &&
-      !this.compositionActive &&
+      !this.focusExit.nativeInputHeld &&
       !this.pendingImeEscape
     );
   }
@@ -423,7 +426,8 @@ export class VimCommandSink {
     if (this.compositionActive) {
       this.compositionStart();
     } else if (this.insertMode) {
-      syncNativeInsertCaret(this.view);
+      if (!this.focusExit.nativeInputHeld && !this.focusExit.awaitingNativeFocus)
+        syncNativeInsertCaret(this.view);
     } else {
       this.focusSinkIfNormal();
     }
@@ -529,6 +533,7 @@ export class VimCommandSink {
     this.imeEscape.reset();
     this.imeAnchor = null;
     this.composing = false;
+    this.focusExit.abort();
     if (deleteTo >= pending.anchor.from && deleteTo <= this.view.state.doc.length) {
       this.view.dispatch({
         changes: { from: pending.anchor.from, to: deleteTo, insert: pending.anchor.replaced },
@@ -597,6 +602,7 @@ export class VimCommandSink {
     this.onNativeInput();
     if (this.composing) return;
     this.composing = true;
+    this.focusExit.compositionStart();
     if (!this.cm) this.connect();
     const autoInsert = !!this.cm && !this.insertMode;
     imeStatusOwner = this;
@@ -637,6 +643,7 @@ export class VimCommandSink {
       return;
     }
     this.imeAnchor = null;
+    this.focusExit.compositionEnd();
     if (imeStatusOwner === this) setImeCommitted();
     if (this.insertMode && this.active === this.sink) {
       const epoch = this.nativeInputEpoch;
@@ -644,7 +651,6 @@ export class VimCommandSink {
         if (epoch === this.nativeInputEpoch && !this.destroyed) this.syncFocusToMode();
       });
     }
-    this.onCompositionSettled();
   }
 
   private readonly onNativeInput = (): void => {
@@ -655,34 +661,10 @@ export class VimCommandSink {
     }
   };
 
-  private settleFocusExit(): void {
-    if (this.destroyed || !this.view.dom.isConnected) return;
-    if (this.view.dom.contains(this.active)) {
-      this.pendingFocusExit = false;
-      return;
-    }
-    if (this.compositionActive) {
-      this.pendingFocusExit = true;
-      return;
-    }
-    this.pendingFocusExit = false;
-    this.clearOwnedImeStatus();
-    // Workspace-prefix navigation is focus movement, not an implicit Vim
-    // Escape. Preserve mode/caret across regions but clear partial commands.
-    this.normalizeVimState(
-      this.active instanceof Element && this.active.closest("[data-desktop-region]") !== null,
-    );
-  }
-
   private readonly onFocusOut = (): void => {
-    // Defer only true editor-exit normalization, not the sink handoff.
     this.onNativeInput();
-    queueMicrotask(() => this.settleFocusExit());
+    this.focusExit.focusOut();
   };
-
-  private onCompositionSettled(): void {
-    if (this.pendingFocusExit) queueMicrotask(() => this.settleFocusExit());
-  }
 
   private readonly onSinkFocus = (): void => {
     if (!this.cm) this.connect();

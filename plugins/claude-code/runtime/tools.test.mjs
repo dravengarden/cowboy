@@ -553,7 +553,7 @@ test("a cancellation the executor has long not known ends instead of polling for
   assert.deepEqual(calls, []);
 });
 
-async function fixture(t) {
+async function fixture(t, { keeper = false } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "cowboy-claude-tools-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const files = new Map();
@@ -588,13 +588,359 @@ async function fixture(t) {
   };
   const binding = {
     workspace: { cwd: "/target with space" },
-    environment: { id: "fixture" },
+    environment: { id: "fixture", ...(keeper ? { incarnation: "keeper-incarnation" } : {}) },
   };
+  if (keeper) connection.sessionId = "target-keeper";
   const state = join(directory, "state.json");
   const tools = new WorkspaceTools(connection, binding, state);
   await tools.load();
   return { tools, files, calls, connection, binding, state };
 }
+
+async function keeperFixture(t) {
+  const setup = await fixture(t, { keeper: true });
+  // Exercise the actual reconciler deterministically, without a wall-clock
+  // timer racing the fixture's process results.
+  setup.tools.scheduleCancellations = () => {};
+  const nativeStops = [];
+  setup.tools.onTaskExitConfirmed = (target) => nativeStops.push(target);
+  return { ...setup, nativeStops };
+}
+
+async function bindMirror(tools, id, fields = {}) {
+  tools.state.jobs[id] = { afterSeq: null, exited: false, ...fields };
+  const nativeTaskId = "native-" + id;
+  const owner = "native-session";
+  await tools.bindTaskMirror({
+    id,
+    nativeTaskId,
+    toolUseId: "tool-" + id,
+    ownerSessionId: owner,
+  });
+  return { id, nativeTaskId, owner, generation: tools.state.jobs[id].mirror.generation };
+}
+
+async function keeperStatuses(tools, fresh = true) {
+  const report = await tools.keeperTaskList("native-session");
+  assert.equal(report.fresh, fresh);
+  return Object.fromEntries(
+    report.tasks.map((task) => [task.task_id, [task.status, task.can_cancel_terminal]]),
+  );
+}
+
+const processResult = (closed, exitCode = 143) => ({
+  chunks: [],
+  closed,
+  exited: closed,
+  exitCode: closed ? exitCode : null,
+});
+
+test("deadline during a held output read preserves the native receipt and cancellation proof", async (t) => {
+  const { tools, connection, nativeStops, state } = await keeperFixture(t);
+  const { id, nativeTaskId } = await bindMirror(tools, "deadline-read", { command: "wait" });
+  const reading = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  connection.call = async (method, params, options) => {
+    if (method === "process/terminate") return {};
+    assert.equal(method, "process/read");
+    if (options?.cleanup) return processResult(true);
+    reading.resolve();
+    await release.promise;
+    return {
+      ...processResult(true),
+      chunks:
+        params.afterSeq === null
+          ? [{ seq: 1, stream: "stdout", chunk: Buffer.from("last").toString("base64") }]
+          : [],
+    };
+  };
+  const collecting = tools.collect(id, 1);
+  await reading.promise;
+  assert.equal(await tools.stopAtNativeDeadline(id), true);
+  release.resolve();
+  assert.equal((await collecting).output, "last");
+  const job = JSON.parse(await readFile(state, "utf8")).jobs[id];
+  assert.equal(job.afterSeq, 1);
+  assert.equal(job.command, undefined);
+  assert.equal(job.stopped, true);
+  assert.equal(job.terminationCause, "owner_cancelled");
+  assert.equal(job.nativeEnded, "deadline");
+  assert.equal(job.targetExitConfirmed, true);
+  assert.equal(job.nativeStopAcknowledged, true);
+  assert.equal(job.cancelRequested, false);
+  assert.equal(tools.taskMirrorState(id, nativeTaskId), "acknowledged");
+  assert.deepEqual(await keeperStatuses(tools), { [id]: ["stopped", false] });
+  assert.deepEqual(nativeStops, []);
+});
+
+test("confirmation and acknowledgement during a model TaskStop collect survive the cursor save", async (t) => {
+  const { tools, connection, state, nativeStops } = await keeperFixture(t);
+  const { id, nativeTaskId } = await bindMirror(tools, "model-read", { command: "wait" });
+  const reading = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let closed = false;
+  connection.call = async (method, _params, options) => {
+    if (method === "process/terminate") return {};
+    assert.equal(method, "process/read");
+    if (options?.cleanup) return processResult(closed);
+    reading.resolve();
+    await release.promise;
+    return processResult(true);
+  };
+  const stopping = tools.nativeCall("TaskStop", { task_id: id });
+  await reading.promise;
+  assert.equal(tools.taskMirrorState(id, nativeTaskId), "cancel_requested");
+  closed = true;
+  await tools.reconcileCancellations();
+  assert.deepEqual(nativeStops, [{ id, nativeTaskId }]);
+  assert.equal(tools.taskMirrorState(id, nativeTaskId), "confirmed_cancelled");
+  await tools.acknowledgeTaskMirrorStop(id, nativeTaskId);
+  release.resolve();
+  assert.match((await stopping).result.message, /Successfully stopped/);
+  const job = JSON.parse(await readFile(state, "utf8")).jobs[id];
+  assert.equal(job.targetExitConfirmed, true);
+  assert.equal(job.nativeStopAcknowledged, true);
+  assert.equal(job.terminationCause, "owner_cancelled");
+  assert.equal(job.cancelRequested, false);
+  assert.deepEqual(await keeperStatuses(tools), { [id]: ["stopped", false] });
+});
+
+test("a held collect cannot restore a removed job or erase a new mirror binding", async (t) => {
+  const { tools, connection } = await keeperFixture(t);
+  for (const remove of [true, false]) {
+    const id = remove ? "removed" : "new-mirror";
+    tools.state.jobs[id] = { afterSeq: null, exited: false };
+    const reading = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    connection.call = async () => {
+      reading.resolve();
+      await release.promise;
+      return processResult(true, 0);
+    };
+    const collecting = tools.collect(id, 1);
+    await reading.promise;
+    if (remove) {
+      await tools.save(() => {
+        const previous = tools.state.jobs[id];
+        delete tools.state.jobs[id];
+        return () => (tools.state.jobs[id] = previous);
+      });
+    } else {
+      await tools.bindTaskMirror({
+        id,
+        nativeTaskId: "new-native",
+        toolUseId: "tool-new",
+        ownerSessionId: "native-session",
+      });
+    }
+    release.resolve();
+    await collecting;
+    if (remove) assert.equal(tools.state.jobs[id], undefined);
+    else assert.equal(tools.state.jobs[id].mirror.nativeTaskId, "new-native");
+  }
+});
+
+test("native deadline stays stopping until later target confirmation, with no native stop", async (t) => {
+  const { tools, connection, nativeStops } = await keeperFixture(t);
+  const target = await bindMirror(tools, "deadline-late");
+  const { id, nativeTaskId } = target;
+  let closed = false;
+  connection.call = async (method) => {
+    if (method === "process/terminate") return {};
+    assert.equal(method, "process/read");
+    return processResult(closed);
+  };
+  assert.equal(await tools.stopAtNativeDeadline(id), false);
+  assert.equal(tools.state.jobs[id].nativeEnded, "deadline");
+  assert.equal(tools.taskMirrorState(id, nativeTaskId), "cancel_requested");
+  t.mock.timers.enable({ apis: ["Date"] });
+  // Even more than the forgotten-process window is not proof if the target
+  // is still known and has not confirmed exit.
+  t.mock.timers.tick(UNKNOWN_PROCESS_SETTLED_MS * 2);
+  await tools.reconcileCancellations();
+  assert.deepEqual(await keeperStatuses(tools), { [id]: ["stopping", false] });
+  assert.equal(tools.state.jobs[id].targetExitConfirmed, undefined);
+  await assert.rejects(tools.stopKeeperTask(target), /already ended/);
+  closed = true;
+  await tools.reconcileCancellations();
+  assert.equal(tools.taskMirrorState(id, nativeTaskId), "acknowledged");
+  assert.deepEqual(await keeperStatuses(tools), { [id]: ["stopped", false] });
+  assert.equal(tools.nativeKeeperStopTarget(nativeTaskId), undefined);
+  await assert.rejects(tools.stopKeeperTask(target), /already ended/);
+  assert.deepEqual(nativeStops, []);
+});
+
+test("a deadline immediately acknowledges a previously confirmed cancellation", async (t) => {
+  const { tools, connection, nativeStops } = await keeperFixture(t);
+  const { id, nativeTaskId } = await bindMirror(tools, "deadline-confirmed");
+  connection.call = async (method) => (method === "process/terminate" ? {} : processResult(true));
+  await tools.cancelTasks([id]);
+  assert.equal(tools.taskMirrorState(id, nativeTaskId), "confirmed_cancelled");
+  assert.deepEqual(nativeStops, [{ id, nativeTaskId }]);
+  connection.call = async () => assert.fail("confirmed exit needs no more target calls");
+  assert.equal(await tools.stopAtNativeDeadline(id), true);
+  assert.equal(tools.taskMirrorState(id, nativeTaskId), "acknowledged");
+  assert.deepEqual(await keeperStatuses(tools), { [id]: ["stopped", false] });
+  assert.equal(nativeStops.length, 1);
+});
+
+for (const timing of ["before", "after"]) {
+  test(`keeper lifetime lost ${timing} a native deadline settles without a native stop`, async (t) => {
+    const { tools, connection, nativeStops } = await keeperFixture(t);
+    const { id, nativeTaskId } = await bindMirror(tools, "deadline-lifetime");
+    if (timing === "after") {
+      connection.call = async (method) =>
+        method === "process/terminate" ? {} : processResult(false);
+      assert.equal(await tools.stopAtNativeDeadline(id), false);
+      assert.deepEqual(await keeperStatuses(tools), { [id]: ["stopping", false] });
+    }
+    tools.lostKeeperSession = connection.sessionId;
+    connection.closed = true;
+    connection.call = async () => assert.fail("lost target lifetime must not be queried");
+    if (timing === "before") assert.equal(await tools.stopAtNativeDeadline(id), true);
+    else await tools.reconcileCancellations();
+    assert.equal(tools.state.jobs[id].targetExitConfirmed, true);
+    assert.equal(tools.state.jobs[id].nativeStopAcknowledged, true);
+    assert.deepEqual(await keeperStatuses(tools), {
+      [id]: [timing === "before" ? "interrupted" : "stopped", false],
+    });
+    assert.equal(tools.nativeKeeperStopTarget(nativeTaskId), undefined);
+    assert.deepEqual(nativeStops, []);
+  });
+}
+
+test("deadline after an ended target and ordinary natural completion both report done", async (t) => {
+  const { tools, connection, nativeStops } = await keeperFixture(t);
+  await bindMirror(tools, "closed", { closed: true, exitCode: 0 });
+  await bindMirror(tools, "ended", { ended: true });
+  await bindMirror(tools, "natural", { closed: true, endRead: true, exitCode: 0 });
+  connection.call = async () => assert.fail("ended output must not be queried");
+  assert.equal(await tools.stopAtNativeDeadline("closed"), true);
+  assert.equal(await tools.stopAtNativeDeadline("ended"), true);
+  assert.deepEqual(await tools.waitTask("natural", null, 1, true), {
+    closed: true,
+    exitCode: 0,
+    terminationCause: "natural_exit",
+  });
+  assert.deepEqual(await keeperStatuses(tools), {
+    closed: ["done", false],
+    ended: ["done", false],
+    natural: ["done", false],
+  });
+  assert.deepEqual(nativeStops, []);
+});
+
+for (const deadline of [false, true]) {
+  test(`unknown mirrored target settles only after the retention window (deadline=${deadline})`, async (t) => {
+    const { tools, connection, nativeStops, state } = await keeperFixture(t);
+    const { id, nativeTaskId } = await bindMirror(tools, "unknown");
+    const mirror = tools.state.jobs[id].mirror;
+    let known = false;
+    connection.call = async (method) => {
+      if (method === "process/terminate") return {};
+      assert.equal(method, "process/read");
+      if (known) return processResult(false);
+      throw Object.assign(new Error("refused"), { remote: { message: "unknown process" } });
+    };
+    t.mock.timers.enable({ apis: ["Date"] });
+    if (deadline) assert.equal(await tools.stopAtNativeDeadline(id), false);
+    else assert.deepEqual(await tools.cancelTasks([id]), [id]);
+    t.mock.timers.tick(UNKNOWN_PROCESS_SETTLED_MS - 1);
+    await tools.reconcileCancellations();
+    assert.deepEqual(await keeperStatuses(tools), { [id]: ["stopping", false] });
+    // An intervening known process resets the entire proof window.
+    known = true;
+    await tools.reconcileCancellations();
+    assert.equal(tools.state.jobs[id].unknownSince, undefined);
+    known = false;
+    await tools.reconcileCancellations();
+    t.mock.timers.tick(UNKNOWN_PROCESS_SETTLED_MS - 1);
+    await tools.reconcileCancellations();
+    assert.equal(tools.taskMirrorState(id, nativeTaskId), "cancel_requested");
+    t.mock.timers.tick(1);
+    await tools.reconcileCancellations();
+    const job = JSON.parse(await readFile(state, "utf8")).jobs[id];
+    assert.deepEqual(job.mirror, mirror);
+    assert.equal(job.cancelRequested, false);
+    assert.equal(job.targetExitConfirmed, true);
+    assert.equal(job.nativeStopAcknowledged === true, deadline);
+    assert.equal(
+      tools.taskMirrorState(id, nativeTaskId),
+      deadline ? "acknowledged" : "confirmed_cancelled",
+    );
+    assert.deepEqual(nativeStops, deadline ? [] : [{ id, nativeTaskId }]);
+    assert.deepEqual(await keeperStatuses(tools), {
+      [id]: deadline ? ["stopped", false] : ["stopping", true],
+    });
+  });
+}
+
+test("cold resume settles old stopped mirrors only on target exit proof", async (t) => {
+  const { tools, connection, binding, state } = await keeperFixture(t);
+  // A previous cursor save could leave a stopped job with neither the
+  // cancellation intent nor cause. Even when its output is drained, keep it.
+  await bindMirror(tools, "old-pending", {
+    stopped: true,
+    closed: true,
+    endRead: true,
+    cancelRequested: false,
+  });
+  for (let i = 0; i < 70; i++) {
+    tools.state.jobs["finished-" + i] = { closed: true, endRead: true };
+  }
+  const confirmed = {
+    stopped: true,
+    terminationCause: "owner_cancelled",
+    targetExitConfirmed: true,
+    cancelRequested: false,
+  };
+  await bindMirror(tools, "old-confirmed", confirmed);
+  await bindMirror(tools, "old-ack", { ...confirmed, nativeStopAcknowledged: true });
+  let closed = false;
+  const reads = [];
+  connection.call = async (method, params) => {
+    if (method === "process/terminate") return {};
+    assert.equal(method, "process/read");
+    reads.push(params.processId);
+    return processResult(closed);
+  };
+  const resumed = new WorkspaceTools(connection, binding, state);
+  resumed.scheduleCancellations = () => {};
+  await resumed.load();
+  assert.notEqual(resumed.incarnation, tools.incarnation);
+  assert.equal(resumed.state.jobs["old-pending"].cancelRequested, true);
+  assert.equal(resumed.state.jobs["old-pending"].targetExitConfirmed, undefined);
+  assert.deepEqual(await keeperStatuses(resumed, false), {
+    "old-pending": ["stopping", false],
+    "old-confirmed": ["interrupted", false],
+    "old-ack": ["stopped", false],
+  });
+  assert.deepEqual(reads, ["old-pending"]);
+  closed = true;
+  await resumed.reconcileCancellations();
+  assert.equal(resumed.state.jobs["old-pending"].targetExitConfirmed, true);
+  assert.equal(resumed.state.jobs["old-pending"].terminationCause, "lifetime_lost");
+  assert.deepEqual(await keeperStatuses(resumed), {
+    "old-pending": ["interrupted", false],
+    "old-confirmed": ["interrupted", false],
+    "old-ack": ["stopped", false],
+  });
+  const saved = JSON.parse(await readFile(state, "utf8"));
+  assert.equal(saved.jobs["old-pending"].terminationCause, "lifetime_lost");
+  assert.deepEqual(reads, ["old-pending", "old-pending"]);
+});
+
+test("unmirrored deadline retains ordinary cancellation and waiter behavior", async (t) => {
+  const { tools, connection, nativeStops } = await keeperFixture(t);
+  tools.state.jobs.unmirrored = { afterSeq: null, exited: false };
+  connection.call = async (method) => (method === "process/terminate" ? {} : processResult(true));
+  assert.equal(await tools.stopAtNativeDeadline("unmirrored"), true);
+  assert.equal(tools.state.jobs.unmirrored.nativeEnded, undefined);
+  assert.equal(tools.state.jobs.unmirrored.nativeStopAcknowledged, undefined);
+  assert.deepEqual(await tools.waitTask("unmirrored", null, 1), { stopped: true });
+  assert.deepEqual(await keeperStatuses(tools), {});
+  assert.deepEqual(nativeStops, []);
+});
 
 test("interrupt includes foreground starts whose acknowledgement is still pending", async (t) => {
   const { tools, connection } = await fixture(t);

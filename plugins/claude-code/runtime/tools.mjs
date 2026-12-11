@@ -481,9 +481,21 @@ export function cksumDigest(bytes) {
 const FINISHED_JOBS_KEPT = 64;
 export function pruneFinishedJobs(jobs) {
   // Output retained for a handle not yet read keeps its record.
-  const finished = Object.keys(jobs).filter(
-    (id) => jobs[id].closed && jobs[id].endRead && !jobs[id].retained,
-  );
+  const finished = Object.entries(jobs)
+    .filter(
+      ([, job]) =>
+        job.closed &&
+        job.endRead &&
+        !job.retained &&
+        // Draining the output must not discard a mirror still settling its stop.
+        !(
+          job.mirror &&
+          job.stopped &&
+          !job.nativeStopAcknowledged &&
+          job.terminationCause !== "lifetime_lost"
+        ),
+    )
+    .map(([id]) => id);
   const dropped = new Set(finished.slice(0, -FINISHED_JOBS_KEPT));
   return dropped.size
     ? Object.fromEntries(Object.entries(jobs).filter(([id]) => !dropped.has(id)))
@@ -1163,6 +1175,7 @@ export class WorkspaceTools {
         };
       }).catch(() => {});
     }
+    await this.resumeStoppedMirrors();
     await this.reconcileCancellations();
   }
 
@@ -2581,25 +2594,31 @@ export class WorkspaceTools {
     } while (Date.now() < deadline || job.closed);
     await this.save(() => {
       const beforeSave = this.state.jobs[processId];
+      if (!beforeSave) return;
       // A foreground command read through its end line has nothing more to
       // read and no handle: its record would only grow every later save of
       // this file (sessions kept over a thousand of them).
-      if (job.ephemeral && job.closed && job.endRead && size < limit) {
+      if (beforeSave.ephemeral && job.closed && job.endRead && size < limit) {
         delete this.state.jobs[processId];
         return () => {
           this.state.jobs[processId] = beforeSave;
         };
       }
-      // Concurrent changes to the record survive this cursor update: a stop
-      // (never a completion), an observed end and a directory file still to
-      // remove.
+      // The read may have been in flight across a cancellation, lifetime
+      // loss, mirror binding or native acknowledgement. Save only its cursor.
       this.state.jobs[processId] = {
-        ...job,
-        cancelRequested: job.closed && !beforeSave?.mirror ? false : beforeSave?.cancelRequested,
-        ...(beforeSave?.stopped ? { stopped: true } : {}),
-        ...(beforeSave?.ended ? { ended: true } : {}),
-        ...(beforeSave?.cwdFile ? { cwdFile: beforeSave.cwdFile } : {}),
+        ...beforeSave,
+        afterSeq: job.afterSeq,
+        utf8Pending: job.utf8Pending,
+        endHeld: job.endHeld,
+        endLines: job.endLines,
+        exited: job.exited,
+        closed: job.closed,
+        exitCode: job.exitCode,
+        endRead: job.endRead,
+        ...(job.closed && !beforeSave.mirror ? { cancelRequested: false } : {}),
       };
+      if (job.endHeld === undefined) delete this.state.jobs[processId].endHeld;
       // Only a running task can be stopped and named.
       if (job.closed) delete this.state.jobs[processId].command;
       return () => {
@@ -4576,6 +4595,7 @@ Command is still running (ID: ${id}). Read ${TASK_OUTPUT_PREFIX}${id} for its fu
         this.state.mirrorGeneration = previousGeneration;
       };
     });
+    await this.notifyTaskCancellation(id);
   }
 
   verifyKeeperTask({ id, owner, generation }) {
@@ -4612,11 +4632,13 @@ Command is still running (ID: ${id}). Read ${TASK_OUTPUT_PREFIX}${id} for its fu
         status = "done";
       } else if (job.terminationCause === "lifetime_lost") {
         status = "interrupted";
+      } else if (job.nativeStopAcknowledged) {
+        status = "stopped";
       } else if (job.stopped) {
-        status = job.nativeStopAcknowledged ? "stopped" : "stopping";
+        status = "stopping";
         try {
           this.verifyKeeperTask({ id, owner, generation });
-          canStop = job.targetExitConfirmed === true && !job.nativeStopAcknowledged;
+          canStop = job.targetExitConfirmed === true && !job.nativeEnded;
         } catch {
           fresh = false;
         }
@@ -4652,7 +4674,7 @@ Command is still running (ID: ${id}). Read ${TASK_OUTPUT_PREFIX}${id} for its fu
         task_id: id,
         entity_type: "terminal",
         assignment_generation: generation,
-        can_cancel_terminal: canStop,
+        can_cancel_terminal: canStop && !job.nativeEnded,
         status,
         title: "Remote Bash",
         outcome: null,
@@ -4662,9 +4684,10 @@ Command is still running (ID: ${id}). Read ${TASK_OUTPUT_PREFIX}${id} for its fu
   }
 
   async stopKeeperTask(target) {
+    await this.saves;
     const job = this.verifyKeeperTask(target);
     if (
-      job.nativeStopAcknowledged ||
+      job.nativeEnded ||
       job.terminationCause === "natural_exit" ||
       job.terminationCause === "lifetime_lost" ||
       (!job.stopped && this.lostKeeperSession === job.mirror.keeperSession)
@@ -4672,25 +4695,34 @@ Command is still running (ID: ${id}). Read ${TASK_OUTPUT_PREFIX}${id} for its fu
       throw new Error("This task already ended");
     }
     const { id } = target;
-    await this.cancelTasks([id]);
-    if (!this.state.jobs[id]?.targetExitConfirmed) {
-      await this.collect(id, 6000).catch(() => {});
-      await this.reconcileCancellation(id);
+    if (!job.nativeStopAcknowledged) {
+      await this.cancelTasks([id]);
+      if (!this.state.jobs[id]?.targetExitConfirmed) {
+        await this.collect(id, 6000).catch(() => {});
+        await this.reconcileCancellation(id);
+      }
     }
-    const { nativeTaskId } = this.verifyKeeperTask(target).mirror;
-    if (this.taskMirrorState(id, nativeTaskId) !== "confirmed_cancelled") {
+    await this.saves;
+    const current = this.verifyKeeperTask(target);
+    const { nativeTaskId } = current.mirror;
+    // The launcher may have completed the same stop during reconciliation.
+    // An acknowledged stop of this exact assignment is an idempotent receipt.
+    if (current.nativeEnded) throw new Error("This task already ended");
+    if (!["confirmed_cancelled", "acknowledged"].includes(this.taskMirrorState(id, nativeTaskId))) {
       throw new Error("Target exit is unconfirmed");
     }
     return nativeTaskId;
   }
 
-  canStopNativeKeeperTask(nativeTaskId) {
-    return (
-      typeof nativeTaskId === "string" &&
-      Object.keys(this.state.jobs).some(
-        (id) => this.taskMirrorState(id, nativeTaskId) === "confirmed_cancelled",
+  nativeKeeperStopTarget(nativeTaskId) {
+    if (this.readOnly || typeof nativeTaskId !== "string") return;
+    for (const [id, job] of Object.entries(this.state.jobs)) {
+      if (
+        !job.nativeEnded &&
+        ["confirmed_cancelled", "acknowledged"].includes(this.taskMirrorState(id, nativeTaskId))
       )
-    );
+        return { id, nativeTaskId };
+    }
   }
 
   taskMirrorState(id, nativeTaskId) {
@@ -4708,6 +4740,23 @@ Command is still running (ID: ${id}). Read ${TASK_OUTPUT_PREFIX}${id} for its fu
     return job.nativeStopAcknowledged ? "acknowledged" : "confirmed_cancelled";
   }
 
+  async notifyTaskCancellation(id) {
+    if (!this.onTaskExitConfirmed) return;
+    // A queued save may already be applying its update. Check the committed
+    // state, including a concurrent deadline whose write could roll back.
+    await this.saves;
+    const job = this.state.jobs[id];
+    const nativeTaskId = job?.mirror?.nativeTaskId;
+    if (
+      !this.readOnly &&
+      nativeTaskId &&
+      !job.nativeEnded &&
+      this.taskMirrorState(id, nativeTaskId) === "confirmed_cancelled"
+    ) {
+      this.onTaskExitConfirmed?.({ id, nativeTaskId });
+    }
+  }
+
   async acknowledgeTaskMirrorStop(id, nativeTaskId) {
     await this.save(() => {
       const previous = this.state.jobs[id];
@@ -4716,6 +4765,96 @@ Command is still running (ID: ${id}). Read ${TASK_OUTPUT_PREFIX}${id} for its fu
       if (state !== "confirmed_cancelled") throw new Error("Target termination is unconfirmed");
       this.state.jobs[id] = { ...previous, nativeStopAcknowledged: true };
       return () => (this.state.jobs[id] = previous);
+    });
+  }
+
+  // A native deadline is already a native stop receipt, but not a target
+  // exit receipt. Record it atomically with the target cancellation intent.
+  async stopAtNativeDeadline(id) {
+    if (!this.state.jobs[id]) return false;
+    if (!this.state.jobs[id].mirror) {
+      // Keep the ordinary cancellation contract for unmirrored commands.
+      return !(await this.cancelTasks([id])).length;
+    }
+    await this.save(() => {
+      const previous = this.state.jobs[id];
+      if (!previous?.mirror) return;
+      let job = { ...previous, nativeEnded: "deadline" };
+      if (
+        !job.stopped &&
+        (this.lostKeeperSession === job.mirror.keeperSession ||
+          job.terminationCause === "lifetime_lost")
+      ) {
+        job = this.keeperLifetimeEnd(job);
+      } else if (!job.stopped && (job.closed || job.ended) && !job.terminationCause) {
+        job.terminationCause = "natural_exit";
+      } else if (
+        job.terminationCause !== "natural_exit" &&
+        job.terminationCause !== "lifetime_lost"
+      ) {
+        job = {
+          ...job,
+          stopped: true,
+          terminationCause: "owner_cancelled",
+          cancelRequested: !job.targetExitConfirmed,
+        };
+      }
+      this.state.jobs[id] = job.targetExitConfirmed ? this.confirmCancellation(job) : job;
+      return () => (this.state.jobs[id] = previous);
+    });
+    await this.reconcileCancellation(id);
+    this.scheduleCancellations();
+    const job = this.state.jobs[id];
+    return (
+      job?.targetExitConfirmed === true ||
+      job?.terminationCause === "natural_exit" ||
+      job?.terminationCause === "lifetime_lost"
+    );
+  }
+
+  orphanedStoppedMirror(job) {
+    return (
+      job.stopped &&
+      job.mirror &&
+      !job.nativeStopAcknowledged &&
+      job.mirror.ownerEpoch !== this.incarnation &&
+      job.terminationCause !== "natural_exit" &&
+      job.terminationCause !== "lifetime_lost"
+    );
+  }
+
+  confirmCancellation(job) {
+    return {
+      ...job,
+      cancelRequested: false,
+      targetExitConfirmed: true,
+      // This native process cannot acknowledge a predecessor's task. The
+      // exact target exit proof still has to precede the terminal report.
+      ...(this.orphanedStoppedMirror(job) ? { terminationCause: "lifetime_lost" } : {}),
+      ...(job.nativeEnded ? { nativeStopAcknowledged: true } : {}),
+    };
+  }
+
+  async resumeStoppedMirrors() {
+    const ids = Object.keys(this.state.jobs).filter((id) =>
+      this.orphanedStoppedMirror(this.state.jobs[id]),
+    );
+    if (!ids.length) return;
+    await this.save(() => {
+      const previous = new Map();
+      for (const id of ids) {
+        const job = this.state.jobs[id];
+        if (!job || !this.orphanedStoppedMirror(job)) continue;
+        previous.set(id, job);
+        // Older cursor saves could have lost both the cause and the pending
+        // intent. Restore them, but do not infer proof from a stopped bit.
+        this.state.jobs[id] = job.targetExitConfirmed
+          ? this.confirmCancellation(job)
+          : { ...job, cancelRequested: true, terminationCause: "owner_cancelled" };
+      }
+      return () => {
+        for (const [id, job] of previous) this.state.jobs[id] = job;
+      };
     });
   }
 
@@ -4805,28 +4944,45 @@ Command is still running (ID: ${id}). Read ${TASK_OUTPUT_PREFIX}${id} for its fu
     return requireMirror ? { ...result, terminationCause: "natural_exit" } : result;
   }
 
+  keeperLifetimeEnd(job) {
+    if (job.terminationCause === "natural_exit") return job;
+    if (job.terminationCause === "owner_cancelled") {
+      if (
+        job.targetExitConfirmed &&
+        !job.cancelRequested &&
+        (!job.nativeEnded || job.nativeStopAcknowledged) &&
+        !this.orphanedStoppedMirror(job)
+      )
+        return job;
+      return this.confirmCancellation(job);
+    }
+    if (
+      job.terminationCause === "lifetime_lost" &&
+      (!job.nativeEnded || (job.targetExitConfirmed && job.nativeStopAcknowledged))
+    )
+      return job;
+    const ended = { ...job, closed: true, exitCode: 125, terminationCause: "lifetime_lost" };
+    return job.nativeEnded ? this.confirmCancellation(ended) : ended;
+  }
+
   async finishKeeperLifetime(id, mirror) {
     let result = { unavailable: true };
     await this.save(() => {
       const previous = this.state.jobs[id];
       if (previous?.mirror !== mirror || previous.terminationCause === "natural_exit") return;
       if (previous.terminationCause === "owner_cancelled") {
-        // The exact Target lifetime is gone. A cancelled waiter still waits
-        // for Claude to acknowledge its native TaskStop.
+        // The exact Target lifetime is gone. A current cancelled waiter still
+        // needs its native stop, unless native already ended it.
         result = { stopped: true };
-        if (previous.targetExitConfirmed) return;
-        this.state.jobs[id] = {
-          ...previous,
-          cancelRequested: false,
-          targetExitConfirmed: true,
-        };
       } else {
         result = { closed: true, exitCode: 125, terminationCause: "lifetime_lost" };
-        if (previous.terminationCause === "lifetime_lost") return;
-        this.state.jobs[id] = { ...previous, ...result };
       }
+      const ended = this.keeperLifetimeEnd(previous);
+      if (ended === previous) return;
+      this.state.jobs[id] = ended;
       return () => (this.state.jobs[id] = previous);
     });
+    await this.notifyTaskCancellation(id);
     return result;
   }
 
@@ -5203,11 +5359,7 @@ Command is still running (ID: ${id}). Read ${TASK_OUTPUT_PREFIX}${id} for its fu
         if (previous.privateHook) {
           delete this.state.jobs[id];
         } else {
-          this.state.jobs[id] = {
-            ...previous,
-            cancelRequested: false,
-            targetExitConfirmed: true,
-          };
+          this.state.jobs[id] = this.confirmCancellation(previous);
         }
         return () => {
           this.state.jobs[id] = previous;
@@ -5215,6 +5367,7 @@ Command is still running (ID: ${id}). Read ${TASK_OUTPUT_PREFIX}${id} for its fu
           else this.state.pendingHookRemovals = previousRemovals;
         };
       });
+      await this.notifyTaskCancellation(id);
       this.foreground.delete(id);
       if (hookFiles.length) {
         await this.queueRemovals(hookFiles, 0, { persist: false });
@@ -5243,29 +5396,40 @@ Command is still running (ID: ${id}). Read ${TASK_OUTPUT_PREFIX}${id} for its fu
     if (job.unknownSince === undefined) {
       await this.save(() => {
         const previous = this.state.jobs[id];
-        if (!previous) return;
+        if (!previous?.cancelRequested || previous.unknownSince !== undefined) return;
         this.state.jobs[id] = { ...previous, unknownSince: now };
         return () => (this.state.jobs[id] = previous);
       });
       return;
     }
-    if (job.mirror || now - job.unknownSince < UNKNOWN_PROCESS_SETTLED_MS) return;
+    if (now - job.unknownSince < UNKNOWN_PROCESS_SETTLED_MS) return;
     await this.releaseCwdFile(id);
     let hookFiles = [];
+    let settled = false;
     await this.save(() => {
       const previous = this.state.jobs[id];
+      if (
+        !previous?.cancelRequested ||
+        previous.unknownSince === undefined ||
+        now - previous.unknownSince < UNKNOWN_PROCESS_SETTLED_MS
+      )
+        return;
       const previousRemovals = this.state.pendingHookRemovals;
       hookFiles = Array.isArray(previous?.hookFiles) ? previous.hookFiles : [];
       if (hookFiles.length) {
         this.state.pendingHookRemovals = [...new Set([...(previousRemovals ?? []), ...hookFiles])];
       }
-      delete this.state.jobs[id];
+      if (previous.mirror) this.state.jobs[id] = this.confirmCancellation(previous);
+      else delete this.state.jobs[id];
+      settled = true;
       return () => {
         if (previous !== undefined) this.state.jobs[id] = previous;
         if (previousRemovals === undefined) delete this.state.pendingHookRemovals;
         else this.state.pendingHookRemovals = previousRemovals;
       };
     });
+    if (!settled) return;
+    await this.notifyTaskCancellation(id);
     this.foreground.delete(id);
     this.treesKilled.delete(id);
     if (hookFiles.length) {
