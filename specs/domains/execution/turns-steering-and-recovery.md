@@ -251,3 +251,15 @@ status once its target exit is proven, without a human Stop. It stays
 active (`stopping`) only while target exit is unproven. A task the
 provider already ended must never be sent another native stop.
 - Verified-by: manual:claude-code runtime regression tests for deadline, unknown-target and late-confirmation stops (`node --test plugins/claude-code/runtime/tools.test.mjs`)
+
+### req-q7ex3d: Delegated executors route questions to their planner
+A session created by delegation with an executor profile must not be able
+to put a native question in front of the human. Its question reaches the
+planner through the executor contract's `needs_context` report. Removing
+a question tool must never turn into a silent empty answer.
+- Verified-by: manual:Provider executor-profile tests for claude-code, codex and antigravity question tools
+
+### req-q7ex3e: Tool-permission asks carry their reason
+Every tool permission a Provider runtime raises for the human records
+which rule decided it and why, in the stored request.
+- Verified-by: manual:claude-code runtime decide() reason propagation test
