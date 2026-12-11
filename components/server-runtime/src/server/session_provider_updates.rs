@@ -35,10 +35,8 @@ fn key(session: &str) -> String {
 }
 
 pub fn enabled(hub: &Hub, session: &str) -> bool {
-    hub.settings_snapshot()
-        .get(&key(session))
-        .and_then(serde_json::Value::as_bool)
-        == Some(true)
+    hub.setting(&key(session))
+        .is_some_and(|value| value.as_bool() == Some(true))
 }
 
 /// `enabled` keeps a session on every future release once idle; `when_idle`
@@ -292,15 +290,7 @@ fn stalled_starts<'a>(
 /// Machine just refused its pinned generation, should not wait for the next
 /// full pass.
 fn requested_update_ready(state: &AppState) -> bool {
-    !state.hub.provider_generation_missing_sessions().is_empty()
-        || state.hub.session_list().iter().any(|meta| {
-            meta.provider_update_available
-                .as_ref()
-                .is_some_and(|offer| offer.when_idle)
-                && matches!(meta.status, Status::Running | Status::Exited)
-                && (meta.status == Status::Exited || state.hub.worker_pins(&meta.id) == Some(0))
-                && !state.hub.session_has_in_flight_prompt(&meta.id)
-        })
+    state.hub.provider_update_poll_ready()
 }
 
 /// Sessions a Machine refused to launch because their pinned generation is
@@ -792,6 +782,31 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn provider_update_poll_avoids_full_snapshot_materialization() {
+        let fixture = crate::server::peer_notices::tests::document_fixture().await;
+        let hub = &fixture.state.hub;
+        // A growing fleet makes cloning unrelated settings once per Session
+        // quadratic. The readiness poll must not clone the Session list,
+        // including internal Provider contracts, every five seconds either.
+        hub.load_settings(
+            (0..1_024)
+                .map(|index| {
+                    (
+                        key(&format!("session-{index}")),
+                        serde_json::json!(index % 2 == 0),
+                    )
+                })
+                .collect(),
+        );
+        let before = hub.full_snapshot_read_counts();
+        for index in 0..1_024 {
+            assert_eq!(enabled(hub, &format!("session-{index}")), index % 2 == 0);
+        }
+        assert!(!requested_update_ready(&fixture.state));
+        assert_eq!(hub.full_snapshot_read_counts(), before);
     }
 
     #[test]

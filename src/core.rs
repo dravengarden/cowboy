@@ -1752,6 +1752,10 @@ struct HubInner {
     tx: broadcast::Sender<Arc<FanoutFrame>>,
     session_fanout_seq: AtomicU64,
     broadcast_last_bytes: AtomicUsize,
+    #[cfg(any(test, feature = "test-support"))]
+    full_settings_snapshots: AtomicU64,
+    #[cfg(any(test, feature = "test-support"))]
+    full_session_list_snapshots: AtomicU64,
     /// Optional write-behind channel to the DB writer. `None` ⇒ in-memory
     /// only (no `--database-url` configured).
     store_tx: Option<StoreSink>,
@@ -1894,6 +1898,10 @@ impl Hub {
                 tx,
                 session_fanout_seq: AtomicU64::new(0),
                 broadcast_last_bytes: AtomicUsize::new(0),
+                #[cfg(any(test, feature = "test-support"))]
+                full_settings_snapshots: AtomicU64::new(0),
+                #[cfg(any(test, feature = "test-support"))]
+                full_session_list_snapshots: AtomicU64::new(0),
                 store_tx,
                 dispatch_tx: Mutex::new(None),
                 scheduler_tx: Mutex::new(None),
@@ -3192,7 +3200,23 @@ impl Hub {
     /// Snapshot internal settings for authenticated admin reads.
     #[must_use]
     pub fn settings_snapshot(&self) -> HashMap<String, serde_json::Value> {
+        #[cfg(any(test, feature = "test-support"))]
+        self.inner
+            .full_settings_snapshots
+            .fetch_add(1, Ordering::Relaxed);
         self.inner.settings.lock().clone()
+    }
+
+    /// Count explicit materializations of broad Controller read projections
+    /// in deterministic workload tests. Not present in production builds.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn full_snapshot_read_counts(&self) -> (u64, u64) {
+        (
+            self.inner.full_settings_snapshots.load(Ordering::Relaxed),
+            self.inner
+                .full_session_list_snapshots
+                .load(Ordering::Relaxed),
+        )
     }
 
     /// One internal setting; JSON null means absent.
