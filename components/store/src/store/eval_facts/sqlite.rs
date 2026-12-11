@@ -69,6 +69,16 @@ impl SqliteLedger {
         };
 
         let path = evals_path(durable_path)?;
+        // The configured directory can be an alias for the operational Store.
+        // Resolve the directory before checking the ledger and its sidecars.
+        let directory = path
+            .parent()
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let path = directory
+            .canonicalize()
+            .context("resolving evals.sqlite directory")?
+            .join(EVALS_FILE);
         prepare_file(&path)?;
         ensure!(
             !same_file(durable_path, &path)?,
