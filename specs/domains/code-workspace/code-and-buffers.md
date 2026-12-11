@@ -77,11 +77,20 @@ Source: `web/src/review/diffCache.ts`.
 
 Transport failures and transient API statuses retry independently of a worktree revision change; durable answers and explicit AbortError do not retry. Backoff is 800 ms, 2 s, 5 s, 15 s, then 30 s.
 
-Source: `web/src/review/reviewRecovery.ts`.
+A missing live read route for a current, visible Session is temporary
+unavailability (503), not a missing resource (404). Recheck the original
+Product credential and exact Session scope before distinguishing these
+answers; unknown/foreign Sessions remain 404 and invalidated credentials
+remain 401. A changed route requires a new request; no fallback or
+filesystem read is permitted on the failed request.
+
+Source: `web/src/review/reviewRecovery.ts`,
+`components/server-code/src/server/code_reads.rs`.
 
 - Verified-by: `test:web/src/review/reviewRecovery.test.ts::retry backs off and then holds one steady cadence`
 - Verified-by: `test:web/src/review/reviewRecovery.test.ts::a reconnecting Machine and an offline phone both recover`
 - Verified-by: `test:web/src/review/reviewRecovery.test.ts::a durable answer and an aborted load stay put`
+- Verified-by: `test:components/server-code/src/server/code_reads/tests/authority.rs::disconnected_review_is_retryable_only_for_a_current_visible_session`
 
 ### req-cw7a09: Buffer ownership binds one target and lifetime
 
