@@ -40,7 +40,7 @@ flush degrade coverage, rather than claiming missing records were persisted.
 
 The Controller's local Machine runtime-tunnel writer failure reports the
 receiver pump's current processing phase and elapsed time, and at most one
-recently completed slow phase (two-second threshold, thirty-second lifetime).
+recently ended slow phase (two-second threshold, thirty-second lifetime).
 The phase names carry no Session, command or frame content. A reader waiting
 for a frame or not polled by its executor is not itself proof of a slow SQL
 statement or a lost remote socket.
@@ -55,7 +55,7 @@ Source: `src/logs/capture.rs`, `src/logs/reason.rs`, `src/logs/storage.rs`,
 - Verified-by: `test:src/logs/tests.rs::storage_failure_is_visible_after_recovery_without_claiming_durability`
 - Verified-by: `test:src/logs/tests.rs::incomplete_shutdown_flush_is_explicit_in_coverage`
 - Verified-by: `test:src/observability.rs::frontend_performance_write_failure_records_cause_and_last_error_code`
-- Verified-by: `test:src/remote_runtime/pump_observation.rs::runtime_pump_progress_attributes_pending_and_recent_completed_stall`
+- Verified-by: `test:src/remote_runtime/pump_observation.rs::runtime_pump_progress_attributes_pending_and_recent_ended_stall`
 
 ### req-v10004: Bounded query and aggregate semantics
 
