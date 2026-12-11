@@ -338,6 +338,9 @@ async fn try_cap_unadmitted_event(
     runtime_seq: u64,
     event: &RuntimeEvent,
 ) -> Result<CapOutcome> {
+    let _stage = shared
+        .pump_observation
+        .enter_worker(WorkerStage::Projection);
     let reconnect_failures = highwaters.record_retry_exhaustion(&key.0, &key.1, runtime_seq);
     if reconnect_failures <= MAX_CROSS_RECONNECT_RETRIES {
         return Ok(CapOutcome::NotCapped);
@@ -631,9 +634,6 @@ async fn handle_worker_event_in_gate<W: AsyncWrite + Unpin + Send>(
                         continue;
                     }
                     if !transient_store {
-                        let _stage = shared
-                            .pump_observation
-                            .enter_worker(WorkerStage::Projection);
                         match try_cap_unadmitted_event(
                             shared,
                             &highwaters,
