@@ -167,13 +167,13 @@ test("Provider thought shimmer crosses each glyph run once per cycle", () => {
 
 test("thought indicators align to the inherited first-line box", () => {
   assertEquals(providerTranscriptSource.includes("data-thought-step-indicator-lane"), true);
-  assertEquals(providerTranscriptSource.includes('minHeight: "1lh"'), true);
+  assertEquals(providerTranscriptSource.includes("minHeight: THOUGHT_FIRST_LINE"), true);
   assertEquals(
-    providerTranscriptSource.includes("top: `calc(0.5lh - ${desktopSize(geometry.size / 2)})`,"),
+    providerTranscriptSource.includes("top: `calc((${THOUGHT_FIRST_LINE} - ${TRANSCRIPT_LEADING.size}) / 2)`,"),
     true,
   );
   assertEquals(
-    providerTranscriptSource.includes("`${desktopSize(geometry.size)} minmax(0, 1fr)`,"),
+    providerTranscriptSource.includes("`${TRANSCRIPT_LEADING.size} minmax(0, 1fr)`,"),
     true,
   );
   assertEquals(providerTranscriptSource.includes('top: current ? "0.43em"'), false);

@@ -1225,6 +1225,14 @@ session state, not a global top-bar action. While Conversation is focused:
 - `Tab/Shift-Tab` selects the next/previous expandable transcript widget;
 - `h/l` closes/opens the selected widget, and `Enter` toggles it. With no
   selection these keys target the widget nearest the viewport centre;
+- For a focused message, **Open as document** (`L`, i.e. `Shift+L`) opens
+  that message as a standalone reading/annotation tab. The message dock uses
+  the document glyph and the short caption "Open as doc", not a Reply action.
+  Message-document tabs and their overflow list show the first Markdown
+  heading, otherwise the first non-empty readable line, without Markdown
+  syntax or excess whitespace. The strip owns ellipsis; the full title stays
+  in the hover hint. If history is unavailable, use the originating session
+  title followed by " · message", or "Message" without a session.
 - `x` on a selected background-task row (a subagent or Call) that can be
   stopped opens that row's Stop confirmation (`Mod+Enter` stops it, `Esc`
   keeps it running). The row draws the key on its Stop button only while it
@@ -1725,6 +1733,14 @@ In a multi-line row (title + meta, option + description, notice title + body)
 the leading glyph centres on the **first** text line (`FirstLineGlyph`), never
 on the whole block. Trailing actions and keycaps stay vertically centred.
 Avatar-sized tiles that span both lines (provider logos) may centre.
+
+Transcript row glyphs are not avatar tiles. On both products they share
+`TRANSCRIPT_LEADING` (inset, square and gap); dots and Provider marks centre
+inside the same square as tool icons. First-line alignment holds for wrapped
+thoughts and errors, and card borders count toward the inset. The live
+activity's waiting caption uses the accompanying text lane. Keep this
+geometry font-relative and independent of card tint/focus; ordinary prose
+bubbles and centred context boundaries retain their own presentation.
 
 ### Tight headers fold, never shed keycaps
 

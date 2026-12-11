@@ -15,7 +15,7 @@ import { bindProductSyncPrincipal } from "./productSyncIdentity";
 import { managementEntryFixture } from "./providerManagement.fixture";
 import { loadProviderCatalog, resetProviderCatalog } from "./providerCatalogRegistry";
 import { isMac } from "./platform";
-import type { ContentBlock, SessionMeta, WireQueued } from "./protocol";
+import type { ContentBlock, Envelope, SessionMeta, WireQueued } from "./protocol";
 import { confirmedPending } from "./store";
 import type { SessionCacheMetricsResponse } from "./cacheMetricsApi";
 import { baseResponse, makeTurn } from "./sessionCacheMetrics.fixture";
@@ -27,6 +27,7 @@ import { setDraft } from "./draftStore";
 import { MessageWithActions } from "./MessageActions";
 import { MessageBubble } from "./TranscriptItems";
 import { closeMobileMessageActions } from "./messageCopyRegistry";
+import { messageDocFixtureTranscript, runMessageDocBrowserChecks } from "./desktop/tiling/messageDocBrowserChecks";
 
 const SESSION = "surface-session";
 /** The newest in-page socket, so a test can deliver a live transcript event. */
@@ -75,6 +76,7 @@ interface FixtureCommand {
 function installFakes(
   sent: FixtureCommand[],
   cachePreview?: () => SessionCacheMetricsResponse,
+  initialTranscript?: readonly Envelope[],
 ): void {
   const now = Date.now();
   const session = {
@@ -189,7 +191,7 @@ function installFakes(
       return Response.json({ providers: [entry], authentications: [], authentication_executors: [] });
     }
     if (/^\/api\/sessions\/[^/]+\/bootstrap$/.test(url.pathname)) {
-      const events = cachePreview ? promptChromeTranscript() : [];
+      const events = initialTranscript ?? (cachePreview ? promptChromeTranscript() : []);
       return Response.json({
         messages: [{ type: "snapshot", session_id: SESSION, events, reached_start: true }],
       });
@@ -636,6 +638,28 @@ export async function mountComposerSurfacesKeyboardAcceptance(): Promise<void> {
     "session row",
   )).click();
   await until(() => editorIn(desktop.container), "composer editor");
+}
+
+/** Separate fixture suite: the real cockpit with three settled messages.
+ * Keeping it mounted is only used by the disposable CDP screenshot runner. */
+export async function runMessageDocumentBrowserConformance(keepMounted = false): Promise<string[]> {
+  applyDocumentFontScale(document.documentElement, FONT_SCALE_DEFAULT, LINE_HEIGHT_DEFAULT);
+  installFakes([], undefined, messageDocFixtureTranscript(SESSION));
+  resetProviderCatalog();
+  await loadProviderCatalog();
+  const desktop = mount("desktop", "100vw");
+  try {
+    (await until(
+      () => [...desktop.container.querySelectorAll<HTMLElement>("[data-desktop-session-row]")].find(row => row.textContent?.includes("Surface session")),
+      "message document session",
+    )).click();
+    return await runMessageDocBrowserChecks(desktop.container, SESSION);
+  } finally {
+    if (!keepMounted) {
+      desktop.root.unmount();
+      desktop.container.remove();
+    }
+  }
 }
 
 const reading = (used: number, compactedAtMs?: number): Partial<SessionMeta> => ({

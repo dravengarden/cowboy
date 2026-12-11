@@ -41,6 +41,8 @@ import { SurfaceContext } from "./surface/SurfaceProfile";
 import { PendingCallRow, TaskRow } from "./TaskRow";
 import { CallNoticeLine } from "./CallNoticeLine";
 import { verifyRowCenter } from "./tools/rowCenterBrowserAssertions";
+import { assertLeadingGlyphGeometry, measureLeadingGlyph } from "./transcript/transcriptGlyphBrowserAssertions";
+import { UI_DEFAULT_ROOT_PX, uiIconDesignPx } from "./ui/tokens/designTokens";
 import {
   type BackgroundTasks,
   requestTaskStop,
@@ -272,6 +274,14 @@ export async function runBackgroundTasksBrowserConformance(observe?: (state: str
           verifyRowCenter(row, '[data-testid="ChevronRightIcon"]');
         }
         verifyRowCenter(container.querySelector("[data-call-row-pending]")!, "[data-tool-status-glyph]");
+        const glyphs = [...container.querySelectorAll("[data-transcript-leading-glyph]")].map(slot => {
+          const row = slot.closest("[data-task-row], [data-call-notice], [data-call-row-pending]")!;
+          return measureLeadingGlyph(slot, row.getBoundingClientRect().left);
+        });
+        check(glyphs.length === container.querySelectorAll("[data-task-row], [data-call-notice], [data-call-row-pending]").length,
+          "every compact task and Call notice row reserves the leading square");
+        const rootPx = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
+        assertLeadingGlyphGeometry(glyphs, uiIconDesignPx("md") * rootPx / UI_DEFAULT_ROOT_PX, `compact task/call ${desktop}/${scale}`);
       }
     }
 

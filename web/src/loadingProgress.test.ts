@@ -38,11 +38,12 @@ test("ProviderActivity text shimmer uses a seamless non-repeating loop without r
 });
 
 test("Provider activity uses the same scaled size for mark slots and rings", () => {
-  assert(providerSurfaceSource.includes("return desktopSize(size);"));
+  assert(providerSurfaceSource.includes("...TRANSCRIPT_FIRST_LINE_GLYPH_SX"));
   assertEquals(
-    providerSurfaceSource.match(/size=\{desktopSize\(ACTIVITY_MARK_SIZE\)\}/g)?.length,
-    2,
+    providerSurfaceSource.match(/size=\{TRANSCRIPT_LEADING\.size\}/g)?.length,
+    3,
   );
+  assert(providerSurfaceSource.includes('scaleWithFont="ui"'));
 });
 
 test("animated asset layers center their graphics and keep levitation geometry proportional", async () => {

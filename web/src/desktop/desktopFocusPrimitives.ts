@@ -20,6 +20,7 @@ import { cssTint, tokenVar, shadeVar } from "../ui/themes/variables";
 import { type Theme } from "@mui/material";
 import { desktopFocusBoundary, desktopFocusFill } from "../theme";
 import { UI_RADIUS } from "../ui/tokens/designTokens";
+import { TRANSCRIPT_LEADING } from "../transcript/transcriptRowChrome";
 import {
   uiFocusControlBoxShadow,
   uiFocusControlSx,
@@ -103,8 +104,8 @@ const OUTSIDE_LAYER =
 /** Unboxed transcript records need a little clearance inside the focus edge.
  * Keep their resting geometry stable, and keep Mobile's caption rows dense. */
 export const TRANSCRIPT_INLINE_FOCUS_SURFACE_SX = {
+  px: TRANSCRIPT_LEADING.inset,
   "[data-desktop-item] &": {
-    px: 0.75,
     py: 0.5,
     borderRadius: `${UI_RADIUS.control}px`,
   },

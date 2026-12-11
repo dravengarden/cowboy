@@ -4,13 +4,13 @@ import { toolRowPresentation } from "./rowSummary";
 import {
   UI_BORDER,
   UI_FONT_FAMILY,
-  UI_ICON,
   UI_TYPE,
   UI_WEIGHT,
   uiSize,
 } from "../ui/tokens/designTokens";
 import { tokenVar } from "../ui/themes/variables";
 import type { ToolRunRow } from "../transcript/transcriptToolRun";
+import { TRANSCRIPT_FIRST_LINE_GLYPH_SX, TRANSCRIPT_LEADING } from "../transcript/transcriptRowChrome";
 
 const ellipsis = {
   minWidth: 0,
@@ -42,24 +42,20 @@ export function ToolGroupHeading({
       sx={{
         display: "flex",
         alignItems: "baseline",
-        gap: uiSize(5),
+        gap: mobile ? TRANSCRIPT_LEADING.gap : uiSize(5),
         minWidth: 0,
         fontFamily: UI_FONT_FAMILY.ui,
         fontSize: UI_TYPE.sm,
         whiteSpace: "nowrap",
         ...(mobile
-          ? { px: uiSize(8), py: uiSize(1), alignItems: "center" }
+          ? { px: TRANSCRIPT_LEADING.inset, py: uiSize(1) }
           : { maxWidth: "45%", flexShrink: 0, borderInlineEnd: UI_BORDER.subtle, pr: uiSize(6) }),
       }}
     >
       {mobile && (
         <Box
-          sx={{
-            display: "inline-flex",
-            fontSize: UI_ICON.sm,
-            color: "primary.main",
-            flexShrink: 0,
-          }}
+          data-transcript-leading-glyph
+          sx={{ ...TRANSCRIPT_FIRST_LINE_GLYPH_SX, color: "primary.main" }}
           aria-hidden
         >
           {toolIcon(iconKind, true)}

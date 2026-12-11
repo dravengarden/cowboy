@@ -3,6 +3,7 @@ import { keyframes } from "@mui/material";
 import { type Theme } from "@mui/material/styles";
 import { UI_MOTION } from "./ui/tokens/designTokens";
 import { bottomEdgeLoadingSx } from "./thoughtSurface";
+import { TRANSCRIPT_LEADING } from "./transcript/transcriptRowChrome";
 
 // A tool card breathes while its call is in flight. Every animation here MUST
 // stay off the compositor: iOS WebKit gives an element with a running opacity,
@@ -83,7 +84,7 @@ export function toolCardStatusSx(status: string, theme: Theme): Record<string, u
   );
   const baseMotion = {
     // Reserve the perimeter in every state; the header padding accounts for it.
-    border: "1px solid transparent",
+    border: `${TRANSCRIPT_LEADING.perimeter} solid transparent`,
     animation: "none",
     transition: SURFACE_TRANSITION,
     "@media (prefers-reduced-motion: reduce)": {

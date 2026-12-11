@@ -19,6 +19,7 @@ export interface ShortcutRow {
 }
 
 import { JUMPLIST_SHORTCUTS } from "../stage/jumplistStore";
+import { OPEN_MESSAGE_DOCUMENT } from "../reader/messageDocumentAction";
 
 export const NAVIGATION: ShortcutRow[] = [
   { keys: [DESKTOP_SHORTCUTS.focusSessions], title: "Focus Sessions / Sidebar" },
@@ -376,7 +377,11 @@ export const CONVERSATION: ShortcutRow[] = [
     description: "Yank to clipboard and Vim register (paste with p in Prompt). Visual Enter/y leaves selection mode; Esc returns to Caret then exits",
   },
   { keys: ["Tab / Shift+Tab"], title: "Select the next / previous expandable widget" },
-  { keys: ["H/L"], title: "Close / open the selected widget" },
+  {
+    keys: ["h/l"],
+    title: "Close / open the selected widget",
+    description: `Shift+L on a focused message: ${OPEN_MESSAGE_DOCUMENT.title}`,
+  },
   { keys: ["Enter"], title: "Toggle the selected widget" },
   {
     keys: ["P"],

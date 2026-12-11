@@ -62,9 +62,9 @@ export function ProviderAssetGraphic({
   scaleWithFont?: ProviderMarkScale;
 }): React.JSX.Element {
   const gradientId = `provider-gradient-${useId().replaceAll(":", "")}`;
-  // Cards and chrome follow the global font scale. Transcript status marks
-  // retain their authored optical size on touch; Desktop scales them with its
-  // root font so small status marks stay legible alongside enlarged text.
+  // Transcript marks use the shared UI unit, with a brand-specific optical
+  // size inside the leading glyph square. Legacy callers may retain the
+  // Desktop-only sizing unit.
   const scaledSize = scaleWithFont === "ui"
     ? markLength(size, scaleWithFont)
     : scaleWithFont
