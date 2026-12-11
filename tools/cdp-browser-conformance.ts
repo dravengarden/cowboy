@@ -41,6 +41,7 @@ const ENTRIES: Readonly<Record<string, [string, number]>> = {
   "startup-failed": ["runStartupFailedChildRowsBrowserConformance", 2],
   "session-move": ["runSessionMoveBrowserConformance", 4],
   "composer-surfaces": ["runComposerSurfacesBrowserConformance", 15],
+  "message-documents": ["runMessageDocumentBrowserConformance", 3],
   "sheet-keyboard": ["runCoverKeyboardBrowserConformance", 4],
   "tool-inspector": ["runToolInspectorBrowserConformance", 14],
   "tool-rows": ["runToolRowBrowserConformance", 3],
@@ -117,7 +118,9 @@ const page = await openFixturePage(
               suite === "transcript-long-touch" ||
               suite === "transcript-expansion-handoff"
             ? "desktop-viewport"
-            : suite,
+            : suite === "message-documents"
+              ? "composer-surfaces"
+              : suite,
   (token) =>
     `<!doctype html><script>
 localStorage.setItem("cowboy:theme-system-default-v1", "1");

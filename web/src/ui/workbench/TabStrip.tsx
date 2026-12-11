@@ -301,6 +301,7 @@ function TabOverflowMenu({
             >
               <ButtonBase
                 role="menuitem"
+                title={item.label}
                 onClick={() => {
                   onSelect(item.id);
                   onDismiss();

@@ -69,6 +69,7 @@ const ENTRIES: Readonly<Record<string, [string, number, string?]>> = {
   "tool-rows": ["runToolRowBrowserConformance", 3, "tool-inspector"],
   "tool-inspector": ["runToolInspectorBrowserConformance", 14],
   "composer-surfaces": ["runComposerSurfacesBrowserConformance", 15],
+  "message-documents": ["runMessageDocumentBrowserConformance", 3, "composer-surfaces"],
   elicitation: ["runElicitationBrowserConformance", 6],
   widgets: ["runWidgetsBrowserConformance", 17],
   attention: ["runAttentionBrowserConformance", 13],
