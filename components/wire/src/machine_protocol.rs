@@ -97,7 +97,10 @@ pub const COLOCATED_IN_PLACE_WORKSPACE_PROTOCOL_VERSION: u16 = 70;
 pub const UNIFIED_MATRIX_SURFACE_PROTOCOL_VERSION: u16 = 71;
 pub const RISK_PROFILE_PROTOCOL_VERSION: u16 = 72;
 pub const SESSION_AGENTS_PROTOCOL_VERSION: u16 = 73;
-pub const MACHINE_PROTOCOL_VERSION: u16 = SESSION_AGENTS_PROTOCOL_VERSION;
+/// Protocol 74 Machines prove Direct worker absence across predecessor eras
+/// before an agent advance (req-dx7e2a). Only they may receive an advance.
+pub const DIRECT_ERA_FENCE_PROTOCOL_VERSION: u16 = 74;
+pub const MACHINE_PROTOCOL_VERSION: u16 = DIRECT_ERA_FENCE_PROTOCOL_VERSION;
 pub mod account_admission;
 pub mod colocated;
 mod command;

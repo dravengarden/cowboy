@@ -4,7 +4,7 @@ use crate::{
     core::Hub,
     machine_control::{AgentRequest, MachineControl},
     machine_protocol::{
-        SESSION_AGENTS_PROTOCOL_VERSION,
+        DIRECT_ERA_FENCE_PROTOCOL_VERSION,
         session_agents::{self, Outcome},
     },
     model::SessionMeta,
@@ -266,7 +266,7 @@ impl AgentAdvanceDriver<'_> {
             let plan = async {
                 ensure!(
                     self.machine
-                        .machine_supports(&meta.machine_id, SESSION_AGENTS_PROTOCOL_VERSION),
+                        .machine_supports(&meta.machine_id, DIRECT_ERA_FENCE_PROTOCOL_VERSION),
                     "machine_runtime_upgrade_required"
                 );
                 self.prepare_target(&meta, &mut target, execution_jsonrpc)
@@ -314,6 +314,15 @@ impl AgentAdvanceDriver<'_> {
         loop {
             match record.phase.as_str() {
                 "planned" => {
+                    // A Machine rolled back below the era fence never receives
+                    // an advance; the plan stays abortable (req-sg1a07).
+                    ensure!(
+                        abort
+                            || self
+                                .machine
+                                .machine_supports(machine, DIRECT_ERA_FENCE_PROTOCOL_VERSION),
+                        "machine_runtime_upgrade_required"
+                    );
                     let phase = if abort { "aborted" } else { "stop_requested" };
                     self.store
                         .phase_agent_advance(&key, operation, "planned", phase, None)
@@ -528,15 +537,19 @@ mod tests {
         crate::machine_control::ConnectionToken,
         mpsc::UnboundedReceiver<MachineCommand>,
     ) {
+        install_at(control, DIRECT_ERA_FENCE_PROTOCOL_VERSION)
+    }
+
+    fn install_at(
+        control: &MachineControl,
+        protocol: u16,
+    ) -> (
+        crate::machine_control::ConnectionToken,
+        mpsc::UnboundedReceiver<MachineCommand>,
+    ) {
         let (tx, rx) = mpsc::unbounded_channel();
         (
-            control.install(
-                "hawk".into(),
-                "machine-fixture".into(),
-                false,
-                SESSION_AGENTS_PROTOCOL_VERSION,
-                tx,
-            ),
+            control.install("hawk".into(), "machine-fixture".into(), false, protocol, tx),
             rx,
         )
     }
@@ -911,5 +924,156 @@ mod tests {
             .unwrap();
         assert_eq!(row.phase, "committed");
         assert!(row.receipt.unwrap().get("machine_receipt").is_some());
+    }
+
+    async fn phase(store: &Store, operation: &str) -> String {
+        store
+            .load_agent_advance("fixture", operation)
+            .await
+            .unwrap()
+            .unwrap()
+            .phase
+    }
+
+    #[tokio::test]
+    async fn advance_is_neither_planned_nor_resumed_below_the_direct_era_fence_protocol() {
+        use crate::machine_protocol::SESSION_AGENTS_PROTOCOL_VERSION;
+        let root = tempfile::tempdir().unwrap();
+        let store = store_at(root.path()).await;
+        seed(&store).await;
+        let (hub, supervisor) = restored(&store, root.path()).await;
+        let machine = MachineControl::default();
+        let (connection, mut commands) = install_at(&machine, SESSION_AGENTS_PROTOCOL_VERSION);
+        let driver = AgentAdvanceDriver {
+            hub: &hub,
+            supervisor: &supervisor,
+            store: &store,
+            machine: &machine,
+        };
+        // A new plan is refused before anything is persisted or sent.
+        let error = driver.drive("fixture", "new", begin()).await.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("machine_runtime_upgrade_required")
+        );
+        assert!(
+            store
+                .load_agent_advance("fixture", "new")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(!hub.agent_advance_reserved("fixture"));
+        assert!(commands.try_recv().is_err());
+
+        // A durable plan is not moved to stop_requested and stays abortable.
+        let from = reference(&hub.session_info("fixture").unwrap().meta);
+        let key = SessionAgentKey::new("fixture", from.agent_no);
+        store
+            .plan_agent_advance_target(&key, "planned", &from, &target())
+            .await
+            .unwrap();
+        let error = driver
+            .drive("fixture", "planned", AgentAdvanceAction::Resume)
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("machine_runtime_upgrade_required")
+        );
+        assert_eq!(phase(&store, "planned").await, "planned");
+        assert!(commands.try_recv().is_err());
+        assert_eq!(
+            driver
+                .drive("fixture", "planned", AgentAdvanceAction::Abort)
+                .await
+                .unwrap(),
+            AgentAdvanceResult::Aborted
+        );
+        assert_eq!(phase(&store, "planned").await, "aborted");
+
+        // An already requested stop is never resent as an advance; it
+        // recovers through abort, and read-only queries still reach protocol 73.
+        for (operation, answer) in [("requested", "aborted"), ("raced", "advanced")] {
+            store
+                .plan_agent_advance_target(&key, operation, &from, &target())
+                .await
+                .unwrap();
+            store
+                .phase_agent_advance(&key, operation, "planned", "stop_requested", None)
+                .await
+                .unwrap();
+            assert!(
+                driver
+                    .drive("fixture", operation, AgentAdvanceAction::Resume)
+                    .await
+                    .is_err()
+            );
+            assert_eq!(phase(&store, operation).await, "stop_requested");
+            assert!(commands.try_recv().is_err());
+            let (result, ()) = tokio::join!(
+                driver.drive("fixture", operation, AgentAdvanceAction::Abort),
+                async {
+                    let MachineCommand::AbortSessionAgentAdvance {
+                        request_id,
+                        operation_id,
+                        ..
+                    } = commands.recv().await.unwrap()
+                    else {
+                        panic!("expected durable abort");
+                    };
+                    assert_eq!(operation_id, operation);
+                    let outcome = if answer == "aborted" {
+                        Outcome::Aborted
+                    } else {
+                        Outcome::AlreadyAdvanced {
+                            receipt: session_agents::AdvanceReceipt {
+                                operation_id,
+                                from: wire(&from).unwrap(),
+                                to: wire(&target().identity).unwrap(),
+                                from_exit: session_agents::ExitProof {
+                                    tree_exited: true,
+                                    stops_settled: true,
+                                    admission_released: true,
+                                },
+                            },
+                        }
+                    };
+                    reply(&machine, &connection, request_id, outcome);
+                }
+            );
+            let expected = if answer == "aborted" {
+                AgentAdvanceResult::Aborted
+            } else {
+                AgentAdvanceResult::Committed
+            };
+            assert_eq!(result.unwrap(), expected);
+        }
+        let (query, ()) = tokio::join!(
+            machine.session_agent_request(
+                "hawk",
+                crate::machine_control::AgentRequest::Query {
+                    session_id: "fixture".into(),
+                },
+            ),
+            async {
+                let MachineCommand::QuerySessionAgent { request_id, .. } =
+                    commands.recv().await.unwrap()
+                else {
+                    panic!("expected read-only query");
+                };
+                reply(
+                    &machine,
+                    &connection,
+                    request_id,
+                    Outcome::Observed {
+                        journal: session_agents::Journal::empty("fixture".into()),
+                    },
+                );
+            }
+        );
+        assert!(matches!(query.unwrap(), Outcome::Observed { .. }));
     }
 }

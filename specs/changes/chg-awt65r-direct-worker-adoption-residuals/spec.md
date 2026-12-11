@@ -364,14 +364,14 @@ Returning from it raises a new fence.
 Source: `components/machine/src/machine_broker/session_agents.rs`,
 `components/machine/src/machine_broker.rs`.
 
-- Verified-by: manual:planned for chg-awt65r implementation — test:components/machine/src/machine_broker/session_agents.rs::rollback_gap_refuses_advance_until_current_direct_owner_exits
-- Verified-by: manual:planned for chg-awt65r implementation — test:components/machine/src/machine_broker/session_agents.rs::direct_custody_break_raises_a_durable_era_fence
-- Verified-by: manual:planned for chg-awt65r implementation — test:components/machine/src/machine_broker/session_agents.rs::boot_change_clears_the_fence_only_for_an_absent_or_recorded_socket
-- Verified-by: manual:planned for chg-awt65r implementation — test:components/machine/src/machine_broker/session_agents.rs::inherited_listener_breaks_custody_and_fence_starts_raised
-- Verified-by: manual:planned for chg-awt65r implementation — test:components/machine/src/machine_broker/session_agents.rs::era_proof_filters_by_command_name_and_fails_closed_only_on_live_unreadable_candidates
-- Verified-by: manual:planned for chg-awt65r implementation — test:components/machine/src/machine_broker/session_agents.rs::settled_exit_receipt_stays_authoritative_and_unreceipted_sources_need_the_era_proof
-- Verified-by: manual:planned for chg-awt65r implementation — test:components/machine/src/machine_broker/session_agents.rs::machine_wide_era_proof_clears_the_fence_across_restart
-- Verified-by: manual:planned for chg-awt65r implementation — test:components/machine/src/machine_broker/session_agents.rs::custody_write_failure_starts_the_broker_with_a_raised_fence
+- Verified-by: test:components/machine/src/machine_broker/session_agents.rs::rollback_gap_refuses_advance_until_current_direct_owner_exits
+- Verified-by: test:components/machine/src/machine_broker/session_agents.rs::direct_custody_break_raises_a_durable_era_fence
+- Verified-by: test:components/machine/src/machine_broker/session_agents.rs::boot_change_clears_the_fence_only_for_an_absent_or_recorded_socket
+- Verified-by: test:components/machine/src/machine_broker/session_agents.rs::inherited_listener_breaks_custody_and_fence_starts_raised
+- Verified-by: test:components/machine/src/machine_broker/session_agents.rs::era_proof_filters_by_command_name_and_fails_closed_only_on_live_unreadable_candidates
+- Verified-by: test:components/machine/src/machine_broker/session_agents.rs::settled_exit_receipt_stays_authoritative_and_unreceipted_sources_need_the_era_proof
+- Verified-by: test:components/machine/src/machine_broker/session_agents.rs::machine_wide_era_proof_clears_the_fence_across_restart
+- Verified-by: test:components/machine/src/machine_broker/session_agents.rs::custody_write_failure_starts_the_broker_with_a_raised_fence
 
 ### ADDED req-dx7e2b: An adopted contained Direct worker's exit settles its exact launch receipt
 
@@ -405,11 +405,11 @@ proof.
 Source: `components/machine/src/machine_broker/session_agents.rs`,
 `components/machine/src/machine_plugins/account_stop/worker_exit.rs`.
 
-- Verified-by: manual:planned for chg-awt65r implementation — test:components/machine/src/machine_broker/session_agents.rs::adopted_named_direct_exit_settles_exact_containment_receipt
-- Verified-by: manual:planned for chg-awt65r implementation — test:components/machine/src/machine_broker/session_agents.rs::adopted_named_direct_exit_with_live_descendant_stays_fenced_until_containment_stop
-- Verified-by: manual:planned for chg-awt65r implementation — test:components/machine/src/machine_broker/session_agents.rs::adopted_named_direct_without_matching_membership_binds_no_settlement
-- Verified-by: manual:planned for chg-awt65r implementation — test:components/machine/src/machine_broker/session_agents.rs::adopted_binding_checks_recorded_and_unrecorded_agent_accounts
-- Verified-by: manual:planned for chg-awt65r implementation — test:components/machine/src/machine_broker/session_agents.rs::reconnect_after_skipped_binding_fills_the_settlement_slot
+- Verified-by: test:components/machine/src/machine_broker/session_agents.rs::adopted_named_direct_exit_settles_exact_containment_receipt
+- Verified-by: test:components/machine/src/machine_broker/session_agents.rs::adopted_named_direct_exit_with_live_descendant_stays_fenced_until_containment_stop
+- Verified-by: test:components/machine/src/machine_broker/session_agents.rs::adopted_named_direct_without_matching_membership_binds_no_settlement
+- Verified-by: test:components/machine/src/machine_broker/session_agents.rs::adopted_binding_checks_recorded_and_unrecorded_agent_accounts
+- Verified-by: test:components/machine/src/machine_broker/session_agents.rs::reconnect_after_skipped_binding_fills_the_settlement_slot
 
 ### MODIFIED req-sg1a07 @ sha256:b6201576d161: Agent identity changes only through a recoverable advance of a fully stopped agent
 
@@ -464,8 +464,8 @@ session whose active agent is not 1.
 - Verified-by: test:components/machine/src/machine_broker/session_agents.rs::advance_after_an_in_place_auth_transition_matches_the_current_agent
 - Verified-by: test:src/remote_runtime/session_agent_advance.rs::advance_recovers_after_disconnect_and_either_restart
 - Verified-by: test:components/store/src/store/session_agents.rs::advance_commit_is_atomic_on_both_backends
-- Verified-by: manual:planned for chg-awt65r implementation — test:components/wire/src/machine_command_protocol.rs::advance_requires_the_direct_era_fence_protocol_while_query_and_abort_stay_at_73
-- Verified-by: manual:planned for chg-awt65r implementation — test:src/remote_runtime/session_agent_advance.rs::advance_is_neither_planned_nor_resumed_below_the_direct_era_fence_protocol
+- Verified-by: test:components/wire/src/machine_command_protocol.rs::advance_requires_the_direct_era_fence_protocol_while_query_and_abort_stay_at_73
+- Verified-by: test:src/remote_runtime/session_agent_advance.rs::advance_is_neither_planned_nor_resumed_below_the_direct_era_fence_protocol
 
 ## Verification
 

@@ -23,49 +23,6 @@ fn verify_registration_owner(
     Ok(())
 }
 
-async fn observe_adopted_direct_exit(
-    broker: std::sync::Weak<Broker>,
-    mut owner: crate::machine_plugins::session_agents::LaunchOwner,
-    pid: u32,
-) {
-    loop {
-        let Some(broker) = broker.upgrade() else {
-            return;
-        };
-        {
-            let mut workers = broker.direct_worker_pids.lock();
-            if workers.get(&owner.session_id) != Some(&pid) {
-                return;
-            }
-            if !super::direct_worker_group_exists(pid) {
-                let store = &broker.args.provider_store;
-                match store.agent_launch_owner(&owner.session_id) {
-                    Ok(Some(current))
-                        if current.epoch == owner.epoch && current.pid == Some(pid) =>
-                    {
-                        owner.exited = true;
-                        if store.persist_agent_launch_owner(&owner).is_ok() {
-                            workers.remove(&owner.session_id);
-                            return;
-                        }
-                    }
-                    Ok(_) => {
-                        // This exact in-memory group is gone; a missing or
-                        // different durable record is not ours to overwrite.
-                        workers.remove(&owner.session_id);
-                        return;
-                    }
-                    Err(error) => {
-                        tracing::warn!(session = %owner.session_id, %error, "retrying adopted Direct owner exit observation")
-                    }
-                }
-            }
-        }
-        drop(broker);
-        tokio::time::sleep(super::DIRECT_WORKER_EXIT_POLL_INTERVAL).await;
-    }
-}
-
 impl Broker {
     pub(super) fn admitted_snapshot_for_peer(
         &self,
@@ -212,9 +169,6 @@ impl Broker {
         pid: Option<u32>,
     ) {
         if let Some(pid) = pid {
-            self.direct_agent_observations
-                .lock()
-                .insert(owner.session_id.clone());
             owner.pid = Some(pid);
             if let Err(error) = self.args.provider_store.persist_agent_launch_owner(owner) {
                 tracing::error!(%error, "Direct launch PID receipt unconfirmed");
@@ -360,6 +314,7 @@ impl Broker {
     ) -> Result<()> {
         let session = key.session_id();
         let store = &self.args.provider_store;
+        let declared = super::direct_era::settlement::declared_accounts(self, session);
         // Launch persistence + spawn and child reaping use this same lock.
         // Read the owner only after taking it; do not publish from a stale read.
         let mut workers = self.direct_worker_pids.lock();
@@ -422,14 +377,16 @@ impl Broker {
             before_persist();
             store.persist_agent_launch_owner(&owner)?;
         }
-        self.direct_agent_observations.lock().insert(session.into());
-        if workers.insert(session.into(), pid).is_none() {
+        // Adoption binds this one peer; it is never predecessor-era proof.
+        let first = workers.insert(session.into(), pid).is_none();
+        if let Some(slot) = self.bind_adopted_settlement(key, &owner.epoch, pid, &declared, first) {
             // An adopted worker has no Child reaper in this broker. Install a
             // group-exit observer before returning its live PID to stop/replace.
-            tokio::spawn(observe_adopted_direct_exit(
+            tokio::spawn(super::direct_era::settlement::observe_adopted_direct_exit(
                 Arc::downgrade(self),
                 owner,
                 pid,
+                slot,
             ));
         }
         Ok(())
@@ -507,14 +464,14 @@ impl Broker {
         let store = &self.args.provider_store;
         self.confirm_direct_launch_absence(session)?;
         let exit = store.account_worker_exit(key)?;
-        if self.args.spawn_mode == SpawnMode::Direct {
-            ensure!(
-                (self.direct_agent_observations.lock().contains(session)
-                    && store.agent_launch_owner(session)?.is_some())
-                    || (!from.provider_account_id.is_default()
-                        && exit.as_ref().is_some_and(|exit| exit.tree_exited)),
-                "legacy Direct worker absence unconfirmed"
-            );
+        // The exact launch-tree receipt stays authoritative. Without it, the
+        // proof must also cover workers an earlier broker started unrecorded.
+        if self.args.spawn_mode == SpawnMode::Direct
+            && !exit
+                .as_ref()
+                .is_some_and(|exit| exit.tree_exited && exit.account == from.provider_account_id)
+        {
+            self.prove_direct_era(session)?;
         }
         if let Some(exit) = exit {
             ensure!(
@@ -802,10 +759,7 @@ mod tests {
                 })
                 .unwrap();
         }
-        broker
-            .direct_agent_observations
-            .lock()
-            .insert("fixture".into());
+        broker.clear_era_fence_for_test();
         broker
             .advance_session_agent("fixture".into(), op.into(), from, to)
             .await
@@ -880,6 +834,8 @@ mod tests {
         let first = broker(root.path());
         let from = agent(1, Default::default());
         let to = agent(2, Default::default());
+        let mut command = identity_worker(&first, "fixture");
+        let mut legacy = spawn(&mut command);
         assert!(matches!(
             first
                 .advance_session_agent("fixture".into(), "unknown".into(), from.clone(), to.clone())
@@ -887,10 +843,6 @@ mod tests {
                 .unwrap(),
             Outcome::Refused { .. }
         ));
-        let mut command = tokio::process::Command::new("sleep");
-        command.arg("60").kill_on_drop(true);
-        command.process_group(0);
-        let mut legacy = command.spawn().unwrap();
         let pid = legacy.id().unwrap();
         first
             .adopt_agent_registration("fixture", "legacy", Some(pid))
@@ -906,7 +858,7 @@ mod tests {
             Outcome::Refused { .. }
         ));
         legacy.kill().await.unwrap();
-        let mut replacement = command.spawn().unwrap();
+        let mut replacement = spawn(&mut command);
         second
             .adopt_agent_registration("fixture", "rollback", replacement.id())
             .await
@@ -1025,6 +977,53 @@ mod tests {
         legacy.kill().await.unwrap();
     }
 
+    /// A process whose command name and arguments carry this broker's worker
+    /// identity, as a worker an earlier broker started without a record.
+    fn identity_worker(broker: &Broker, session: &str) -> tokio::process::Command {
+        use std::os::unix::fs::PermissionsExt as _;
+        let bin = broker.args.socket.with_file_name("predecessor-bin");
+        let script = bin.join("cowboy-acp-worker");
+        if !script.exists() {
+            std::fs::create_dir_all(&bin).unwrap();
+            std::fs::write(&script, "#!/bin/sh\nread line\n").unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let mut command = tokio::process::Command::new(script);
+        command
+            .arg("--socket")
+            .arg(&broker.args.socket)
+            .arg("--session-id")
+            .arg(session)
+            .stdin(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .process_group(0);
+        command
+    }
+
+    fn spawn(command: &mut tokio::process::Command) -> tokio::process::Child {
+        // A concurrently forked test process may briefly hold the new script
+        // open for writing.
+        for _ in 0..100 {
+            match command.spawn() {
+                Err(error) if error.raw_os_error() == Some(libc::ETXTBSY) => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                result => return result.unwrap(),
+            }
+        }
+        panic!("fixture script stayed busy");
+    }
+
+    async fn wait_until(mut condition: impl FnMut() -> bool) {
+        for _ in 0..200 {
+            if condition() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("condition not reached");
+    }
+
     #[tokio::test]
     async fn rollback_gap_refuses_advance_until_current_direct_owner_exits() {
         let root = tempfile::tempdir().unwrap();
@@ -1045,26 +1044,45 @@ mod tests {
             )
             .await
         );
+        // A predecessor starts fresh processes without updating launch ownership.
+        let mut predecessor = identity_worker(&first, "fixture");
         drop(first);
-        // A predecessor starts a fresh process without updating launch ownership.
-        let mut legacy = test_direct_child();
+        let mut legacy = spawn(&mut predecessor);
+        let mut stray = spawn(&mut predecessor);
         let next = broker(root.path());
         let from = agent(1, Default::default());
         let to = agent(2, Default::default());
-        assert!(
-            next.args
-                .provider_store
-                .agent_launch_owner("fixture")
-                .unwrap()
-                .unwrap()
-                .exited
-        );
+        let store = &next.args.provider_store;
+        assert!(store.agent_launch_owner("fixture").unwrap().unwrap().exited);
         assert!(matches!(
             next.advance_session_agent("fixture".into(), "gap".into(), from.clone(), to.clone())
                 .await
                 .unwrap(),
             Outcome::Refused { .. }
         ));
+        // A fresh launch of this broker, reaped with its owner exited, is no
+        // proof for the predecessor era.
+        let exit = next
+            .launch_worker_process(
+                &declaration(&from),
+                tokio::process::Command::new("true"),
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        let _ = exit.await;
+        wait_until(|| !next.direct_worker_pids.lock().contains_key("fixture")).await;
+        let owner = store.agent_launch_owner("fixture").unwrap().unwrap();
+        assert!(owner.exited && owner.pid.is_some() && owner.epoch != "before-rollback");
+        assert!(matches!(
+            next.advance_session_agent("fixture".into(), "fresh".into(), from.clone(), to.clone())
+                .await
+                .unwrap(),
+            Outcome::Refused { .. }
+        ));
+        // The predecessor-era worker reconnects and is adopted before it exits.
         let pid = legacy.id().unwrap();
         next.adopt_agent_registration("fixture", "after-rollback", Some(pid))
             .await
@@ -1079,6 +1097,14 @@ mod tests {
             )
             .await
         );
+        // Adoption bound that one peer; another unrecorded worker still blocks.
+        assert!(matches!(
+            next.advance_session_agent("fixture".into(), "stray".into(), from.clone(), to.clone())
+                .await
+                .unwrap(),
+            Outcome::Refused { .. }
+        ));
+        stray.kill().await.unwrap();
         assert!(matches!(
             next.advance_session_agent("fixture".into(), "safe".into(), from, to)
                 .await
@@ -1689,5 +1715,860 @@ mod tests {
             advance(&broker, "back", second, first).await,
             Outcome::Advanced { .. }
         ));
+    }
+
+    use super::super::direct_era::{
+        self, Decision, ProcessEntry, ProcessTable, classify, socket_identity,
+        unowned_worker_sessions,
+    };
+    use crate::machine_plugins::session_agents::{DirectCustody, EraFence, SocketIdentity};
+    use std::ffi::OsString;
+
+    /// An injected process table. Arguments of a PID absent from `arguments`
+    /// are unreadable; `alive` defaults to live.
+    #[derive(Default)]
+    struct FakeTable {
+        unavailable: bool,
+        limit: usize,
+        entries: parking_lot::Mutex<Vec<(u32, Option<Vec<u8>>)>>,
+        arguments: parking_lot::Mutex<HashMap<u32, Vec<OsString>>>,
+        gone: parking_lot::Mutex<std::collections::HashSet<u32>>,
+        read: parking_lot::Mutex<Vec<u32>>,
+        scans: std::sync::atomic::AtomicUsize,
+    }
+
+    use std::collections::HashMap;
+
+    impl FakeTable {
+        fn new(limit: usize) -> Arc<Self> {
+            Arc::new(Self {
+                limit,
+                ..Self::default()
+            })
+        }
+
+        /// `command`: `None` is an unreadable command name.
+        fn process(&self, pid: u32, command: Option<&str>, arguments: Option<&[&str]>) {
+            self.entries
+                .lock()
+                .push((pid, command.map(|name| name.as_bytes().to_vec())));
+            if let Some(arguments) = arguments {
+                self.arguments
+                    .lock()
+                    .insert(pid, arguments.iter().map(OsString::from).collect());
+            }
+        }
+
+        fn worker(&self, pid: u32, socket: &Path, session: &str) {
+            let socket = socket.to_str().unwrap();
+            self.process(
+                pid,
+                Some(&"cowboy-acp-worker"[..self.limit]),
+                Some(&[
+                    "/bin/sh",
+                    "worker",
+                    "--socket",
+                    socket,
+                    "--session-id",
+                    session,
+                ]),
+            );
+        }
+
+        fn clear(&self) {
+            self.entries.lock().clear();
+        }
+    }
+
+    impl ProcessTable for FakeTable {
+        fn processes(&self) -> std::io::Result<Vec<ProcessEntry>> {
+            self.scans.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if self.unavailable {
+                return Err(std::io::Error::other("no process table"));
+            }
+            Ok(self
+                .entries
+                .lock()
+                .iter()
+                .map(|(pid, command)| ProcessEntry {
+                    pid: *pid,
+                    command: command
+                        .clone()
+                        .map(Some)
+                        .ok_or_else(|| std::io::Error::other("command name unreadable")),
+                })
+                .collect())
+        }
+
+        fn arguments(&self, pid: u32) -> std::io::Result<Option<Vec<OsString>>> {
+            self.read.lock().push(pid);
+            self.arguments
+                .lock()
+                .get(&pid)
+                .cloned()
+                .map(Some)
+                .ok_or_else(|| std::io::Error::from_raw_os_error(libc::EINVAL))
+        }
+
+        fn alive(&self, pid: u32) -> std::io::Result<bool> {
+            Ok(!self.gone.lock().contains(&pid))
+        }
+
+        fn command_name_limit(&self) -> usize {
+            self.limit
+        }
+    }
+
+    fn bind(path: &Path) -> std::os::unix::net::UnixListener {
+        let _ = std::fs::remove_file(path);
+        std::os::unix::net::UnixListener::bind(path).unwrap()
+    }
+
+    fn custody(broker: &Broker) -> DirectCustody {
+        broker
+            .args
+            .provider_store
+            .direct_custody()
+            .unwrap()
+            .unwrap()
+    }
+
+    fn restart(root: &Path) -> Arc<Broker> {
+        let broker = broker(root);
+        let record = broker.establish_direct_custody(false);
+        // A socket file keeps its inode after its listener closes.
+        drop(bind(&broker.args.socket));
+        broker.complete_direct_custody(record);
+        broker
+    }
+
+    #[tokio::test]
+    async fn direct_custody_break_raises_a_durable_era_fence() {
+        let root = tempfile::tempdir().unwrap();
+        let first = broker(root.path());
+        let socket = first.args.socket.clone();
+        // A missing record raises the fence before the old socket is replaced.
+        let _stale = bind(&socket);
+        let stale = socket_identity(&socket).unwrap();
+        let record = first.establish_direct_custody(false).unwrap();
+        assert_eq!(socket_identity(&socket).unwrap(), stale);
+        let persisted = custody(&first);
+        assert_eq!(persisted.socket, None);
+        assert_eq!(
+            persisted.fence,
+            Some(EraFence {
+                era: 1,
+                boot: crate::boot_identity::current().unwrap()
+            })
+        );
+        assert!(first.era_fence_raised());
+        let _bound = bind(&socket);
+        first.complete_direct_custody(Some(record));
+        assert_eq!(custody(&first).socket, socket_identity(&socket).unwrap());
+        assert_eq!(custody(&first).era, 1);
+        drop(first);
+        // Continuous custody carries the raised fence forward.
+        let second = broker(root.path());
+        let record = second.establish_direct_custody(false).unwrap();
+        assert!(second.era_fence_raised());
+        assert_eq!(custody(&second).era, 1);
+        let _rebound = bind(&socket);
+        second.complete_direct_custody(Some(record));
+        assert!(custody(&second).fence.is_some());
+        drop(second);
+        // Another binder replaced the socket on this boot: a new era.
+        let _other = bind(&socket);
+        let replaced = socket_identity(&socket).unwrap();
+        let third = broker(root.path());
+        third.establish_direct_custody(false).unwrap();
+        assert_eq!(socket_identity(&socket).unwrap(), replaced);
+        assert!(third.era_fence_raised());
+        let persisted = custody(&third);
+        assert_eq!((persisted.era, persisted.socket), (2, None));
+        assert_eq!(persisted.fence.unwrap().era, 2);
+    }
+
+    #[tokio::test]
+    async fn boot_change_clears_the_fence_only_for_an_absent_or_recorded_socket() {
+        let now = uuid::Uuid::new_v4();
+        let before = uuid::Uuid::new_v4();
+        let recorded = SocketIdentity {
+            dev: 1,
+            ino: 2,
+            ctime_ns: 3,
+        };
+        let other = SocketIdentity { ino: 4, ..recorded };
+        let record = |boot| DirectCustody {
+            schema: 1,
+            boot,
+            socket: Some(recorded),
+            era: 5,
+            fence: Some(EraFence {
+                era: 5,
+                boot: Some(before),
+            }),
+        };
+        let changed = record(Some(before));
+        for (socket, expected) in [
+            (Ok(None), Decision::BootChanged),
+            (Ok(Some(recorded)), Decision::BootChanged),
+            (Ok(Some(other)), Decision::Broken),
+            (Err(std::io::Error::other("stat failed")), Decision::Broken),
+        ] {
+            assert_eq!(
+                classify(Some(&changed), Some(now), &socket, false),
+                expected
+            );
+        }
+        let socket = Ok(Some(recorded));
+        assert_eq!(
+            classify(Some(&changed), None, &socket, false),
+            Decision::Broken
+        );
+        assert_eq!(
+            classify(Some(&record(None)), Some(now), &socket, false),
+            Decision::Broken
+        );
+        assert_eq!(
+            classify(Some(&record(Some(now))), Some(now), &socket, false),
+            Decision::Continuous
+        );
+        let cleared = direct_era::next_record(Some(&changed), Decision::BootChanged, Some(now));
+        assert_eq!(
+            (cleared.fence, cleared.era, cleared.boot),
+            (None, 5, Some(now))
+        );
+
+        // End to end: an absent path and the recorded socket clear the fence
+        // after a boot change; any other socket raises a new era.
+        for case in ["absent", "recorded", "other"] {
+            let root = tempfile::tempdir().unwrap();
+            let broker = broker(root.path());
+            let socket = broker.args.socket.clone();
+            let _listener = bind(&socket);
+            let identity = socket_identity(&socket).unwrap().unwrap();
+            let mut stored = record(Some(before));
+            stored.socket = Some(if case == "other" { other } else { identity });
+            broker
+                .args
+                .provider_store
+                .persist_direct_custody(&stored)
+                .unwrap();
+            if case == "absent" {
+                std::fs::remove_file(&socket).unwrap();
+            }
+            broker.establish_direct_custody(false).unwrap();
+            assert_eq!(broker.era_fence_raised(), case == "other", "{case}");
+            assert_eq!(custody(&broker).fence.is_some(), case == "other", "{case}");
+        }
+    }
+
+    #[tokio::test]
+    async fn inherited_listener_breaks_custody_and_fence_starts_raised() {
+        let root = tempfile::tempdir().unwrap();
+        let fresh = broker(root.path());
+        // Raised from construction: nothing is cleared before the check.
+        assert!(fresh.era_fence_raised());
+        let table = Arc::new(FakeTable {
+            unavailable: true,
+            ..FakeTable::default()
+        });
+        fresh.set_process_table_for_test(table.clone());
+        assert!(matches!(
+            fresh
+                .advance_session_agent(
+                    "fixture".into(),
+                    "early".into(),
+                    agent(1, Default::default()),
+                    agent(2, Default::default())
+                )
+                .await
+                .unwrap(),
+            Outcome::Refused { .. }
+        ));
+        assert_eq!(table.scans.load(std::sync::atomic::Ordering::SeqCst), 1);
+        drop(fresh);
+        let continuous = restart(root.path());
+        continuous.set_process_table_for_test(FakeTable::new(15));
+        continuous.prove_direct_era("fixture").unwrap();
+        assert!(!continuous.era_fence_raised());
+        drop(continuous);
+        // systemd owns an inherited inode; it witnesses no other broker.
+        let inherited = broker(root.path());
+        assert!(inherited.establish_direct_custody(true).is_none());
+        assert!(inherited.era_fence_raised());
+        let persisted = custody(&inherited);
+        assert_eq!(persisted.socket, None);
+        assert!(persisted.fence.is_some());
+        drop(inherited);
+        let after = broker(root.path());
+        after.establish_direct_custody(false).unwrap();
+        assert!(after.era_fence_raised());
+    }
+
+    #[test]
+    fn era_proof_filters_by_command_name_and_fails_closed_only_on_live_unreadable_candidates() {
+        let socket = Path::new("/run/cowboy/broker.sock");
+        let names: Vec<Vec<u8>> = ["cowboy-acp-worker", "matrix-acp-worker", "false"]
+            .iter()
+            .map(|name| name.as_bytes().to_vec())
+            .collect();
+        let owned = HashMap::from([("owned".to_owned(), 30)]);
+        let scan = |table: &FakeTable| unowned_worker_sessions(table, &names, socket, &owned);
+        let table = FakeTable::new(15);
+        // A non-worker with unreadable arguments is never read.
+        table.process(10, Some("protected"), None);
+        // Another socket, another Machine's session: not this identity.
+        table.process(
+            11,
+            Some("cowboy-acp-work"),
+            Some(&["w", "--socket", "/other.sock", "--session-id", "fixture"]),
+        );
+        table.worker(12, socket, "elsewhere");
+        table.worker(30, socket, "owned");
+        let unowned = scan(&table).unwrap();
+        assert_eq!(
+            unowned.into_iter().collect::<Vec<_>>(),
+            vec!["elsewhere".to_owned()]
+        );
+        assert!(!table.read.lock().contains(&10));
+        // The owned PID does not block, but the same session under another
+        // PID does.
+        table.worker(31, socket, "owned");
+        assert!(scan(&table).unwrap().contains("owned"));
+        table.clear();
+        // A live process with an unreadable command name blocks; a vanished
+        // one is skipped.
+        table.process(40, None, None);
+        assert!(scan(&table).is_err());
+        table.gone.lock().insert(40);
+        assert!(scan(&table).unwrap().is_empty());
+        // A candidate with unreadable arguments blocks while alive, and is
+        // skipped once the liveness probe reports ESRCH (macOS EINVAL race).
+        table.process(41, Some("matrix-acp-work"), None);
+        assert!(scan(&table).is_err());
+        table.gone.lock().insert(41);
+        assert!(scan(&table).unwrap().is_empty());
+        // Command names truncated to the platform length match.
+        for (limit, command, matches) in [
+            (15, "cowboy-acp-work", true),
+            (16, "cowboy-acp-worke", true),
+            (15, "cowboy-acp-wor", false),
+            (16, "cowboy-acp-work", false),
+        ] {
+            let table = FakeTable::new(limit);
+            table.process(
+                50,
+                Some(command),
+                Some(&[
+                    "w",
+                    "--socket",
+                    "/run/cowboy/broker.sock",
+                    "--session-id",
+                    "s",
+                ]),
+            );
+            assert_eq!(scan(&table).unwrap().contains("s"), matches, "{command}");
+        }
+        assert_eq!(direct_era::command_name(b"false", 15), b"false");
+        let table = Arc::new(FakeTable {
+            unavailable: true,
+            ..FakeTable::default()
+        });
+        assert!(scan(&table).is_err());
+    }
+
+    #[tokio::test]
+    async fn settled_exit_receipt_stays_authoritative_and_unreceipted_sources_need_the_era_proof() {
+        let root = tempfile::tempdir().unwrap();
+        let broker = broker(root.path());
+        let table = FakeTable::new(15);
+        broker.set_process_table_for_test(table.clone());
+        let store = &broker.args.provider_store;
+        let socket = broker.args.socket.clone();
+        let advance = |session: &'static str, from: AgentRef| {
+            let broker = Arc::clone(&broker);
+            async move {
+                let mut to = from.clone();
+                to.agent_no = 2;
+                broker
+                    .advance_session_agent(session.into(), "op".into(), from, to)
+                    .await
+                    .unwrap()
+            }
+        };
+        for (pid, session) in [(61, "settled"), (62, "never-launched"), (63, "default")] {
+            table.worker(pid, &socket, session);
+        }
+        // A settled receipt for the source's account is the exact proof.
+        let account = named();
+        store
+            .fence_unlaunched_account_session("settled", &account)
+            .unwrap();
+        assert!(matches!(
+            advance("settled", agent(1, account)).await,
+            Outcome::Advanced { .. }
+        ));
+        assert!(broker.era_fence_raised());
+        let never = agent(1, named());
+        let default = agent(1, Default::default());
+        assert!(matches!(
+            advance("never-launched", never.clone()).await,
+            Outcome::Refused { .. }
+        ));
+        assert!(matches!(
+            advance("default", default.clone()).await,
+            Outcome::Refused { .. }
+        ));
+        table.clear();
+        assert!(matches!(
+            advance("never-launched", never).await,
+            Outcome::Advanced { .. }
+        ));
+        assert!(matches!(
+            advance("default", default).await,
+            Outcome::Advanced { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn machine_wide_era_proof_clears_the_fence_across_restart() {
+        let root = tempfile::tempdir().unwrap();
+        let first = restart(root.path());
+        assert!(first.era_fence_raised());
+        let table = FakeTable::new(15);
+        first.set_process_table_for_test(table.clone());
+        // An unowned worker of another session keeps the Machine-wide fence.
+        table.worker(70, &first.args.socket, "other");
+        assert!(matches!(
+            first
+                .advance_session_agent(
+                    "fixture".into(),
+                    "op".into(),
+                    agent(1, Default::default()),
+                    agent(2, Default::default())
+                )
+                .await
+                .unwrap(),
+            Outcome::Advanced { .. }
+        ));
+        assert!(first.era_fence_raised());
+        assert!(custody(&first).fence.is_some());
+        table.clear();
+        first.prove_direct_era("other").unwrap();
+        assert!(!first.era_fence_raised());
+        assert_eq!(custody(&first).fence, None);
+        drop(first);
+        let second = broker(root.path());
+        second.establish_direct_custody(false).unwrap();
+        assert!(!second.era_fence_raised());
+        let unused = FakeTable::new(15);
+        second.set_process_table_for_test(unused.clone());
+        assert!(matches!(
+            second
+                .advance_session_agent(
+                    "other".into(),
+                    "op".into(),
+                    agent(1, Default::default()),
+                    agent(2, Default::default())
+                )
+                .await
+                .unwrap(),
+            Outcome::Advanced { .. }
+        ));
+        assert_eq!(unused.scans.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn custody_write_failure_starts_the_broker_with_a_raised_fence() {
+        let root = tempfile::tempdir().unwrap();
+        let first = restart(root.path());
+        let socket = first.args.socket.clone();
+        first.set_process_table_for_test(FakeTable::new(15));
+        first.prove_direct_era("fixture").unwrap();
+        let before = custody(&first);
+        assert_eq!(before.fence, None);
+        drop(first);
+        // Another binder breaks custody; the fence write then fails.
+        let _other = bind(&socket);
+        let next = broker(root.path());
+        next.args.provider_store.fail_next_direct_custody_write();
+        assert!(next.establish_direct_custody(false).is_none());
+        assert!(next.era_fence_raised());
+        let _bound = bind(&socket);
+        next.complete_direct_custody(None);
+        assert_eq!(custody(&next), before);
+        // Without durable custody a proof never lowers the in-memory fence.
+        next.set_process_table_for_test(FakeTable::new(15));
+        next.prove_direct_era("fixture").unwrap();
+        assert!(next.era_fence_raised());
+        drop(next);
+        // The unadvanced identity is a mismatch at the next start.
+        let after = broker(root.path());
+        after.establish_direct_custody(false).unwrap();
+        assert!(after.era_fence_raised());
+    }
+
+    /// A named-account Direct launch journaled with containment and a
+    /// launch owner, as a broker that later restarted left it.
+    #[cfg(target_os = "linux")]
+    struct Contained {
+        guard: crate::cgroup::Containment,
+        child: tokio::process::Child,
+        launch: StartSession,
+        launch_id: Option<uuid::Uuid>,
+    }
+
+    #[cfg(target_os = "linux")]
+    fn named_launch(account: &ProviderAccountId, agent_no: u32) -> StartSession {
+        let mut launch = declaration(&agent(agent_no, account.clone()));
+        launch.provider = "claude-code".into();
+        launch.provider_version = "fixture".into();
+        launch.provider_generation_digest = "digest".into();
+        launch.provider_auth_generation = Some(1);
+        launch
+    }
+
+    #[cfg(target_os = "linux")]
+    fn contained(
+        broker: &Broker,
+        launch: StartSession,
+        script: &str,
+        inside: bool,
+        receipt: bool,
+    ) -> Contained {
+        let mut command = tokio::process::Command::new("sh");
+        command
+            .args(["-c", script])
+            .kill_on_drop(true)
+            .process_group(0);
+        let mut unused = tokio::process::Command::new("true");
+        let guard =
+            crate::cgroup::Containment::prepare(if inside { &mut command } else { &mut unused })
+                .unwrap();
+        let store = &broker.args.provider_store;
+        let launch_id = receipt.then(|| {
+            store
+                .begin_contained_account_worker(&launch, Some(guard.identity()))
+                .unwrap()
+        });
+        let child = command.spawn().unwrap();
+        store
+            .persist_agent_launch_owner(&crate::machine_plugins::session_agents::LaunchOwner {
+                session_id: "fixture".into(),
+                agent_no: launch.agent_key().agent_no(),
+                epoch: "contained".into(),
+                direct: true,
+                boot: crate::boot_identity::current().unwrap(),
+                pid: child.id(),
+                exited: false,
+            })
+            .unwrap();
+        Contained {
+            guard,
+            child,
+            launch,
+            launch_id,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn settlement_bound(broker: &Broker) -> bool {
+        broker
+            .direct_eras
+            .settlements
+            .lock()
+            .get("fixture")
+            .is_some_and(|(_, slot)| slot.lock().is_some())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn receipt_settled(broker: &Broker, key: &SessionAgentKey) -> bool {
+        broker
+            .args
+            .provider_store
+            .account_worker_exit(key)
+            .unwrap()
+            .unwrap()
+            .tree_exited
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "requires delegated writable cgroup v2"]
+    async fn adopted_named_direct_exit_settles_exact_containment_receipt() {
+        let root = tempfile::tempdir().unwrap();
+        let first = broker(root.path());
+        let launch = named_launch(&named(), 1);
+        let Contained {
+            guard,
+            mut child,
+            launch,
+            launch_id,
+        } = contained(&first, launch, "exec sleep 60", true, true);
+        drop(first);
+        let next = broker(root.path());
+        next.adopt_agent_registration("fixture", "contained", child.id())
+            .await
+            .unwrap();
+        assert!(settlement_bound(&next));
+        child.kill().await.unwrap();
+        let key = launch.agent_key();
+        wait_until(|| receipt_settled(&next, &key)).await;
+        wait_until(|| !next.direct_worker_pids.lock().contains_key("fixture")).await;
+        let store = &next.args.provider_store;
+        assert_eq!(
+            Some(store.account_worker_exit(&key).unwrap().unwrap().launch),
+            launch_id
+        );
+        assert!(store.agent_launch_owner("fixture").unwrap().unwrap().exited);
+        // The replacement passes the previous-exit check without a recycle.
+        let mut command = tokio::process::Command::new("true");
+        let replacement = crate::cgroup::Containment::prepare(&mut command).unwrap();
+        store
+            .begin_contained_account_worker(&launch, Some(replacement.identity()))
+            .unwrap();
+        drop((guard, replacement));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "requires delegated writable cgroup v2"]
+    async fn adopted_named_direct_exit_with_live_descendant_stays_fenced_until_containment_stop() {
+        for injected in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let first = broker(root.path());
+            let script = if injected {
+                "exec sleep 60"
+            } else {
+                "setsid sleep 60 & exec sleep 60"
+            };
+            let Contained {
+                guard,
+                mut child,
+                launch,
+                ..
+            } = contained(&first, named_launch(&named(), 1), script, true, true);
+            drop(first);
+            let next = broker(root.path());
+            next.adopt_agent_registration("fixture", "contained", child.id())
+                .await
+                .unwrap();
+            assert!(settlement_bound(&next));
+            if injected {
+                next.direct_eras
+                    .fail_confirm
+                    .lock()
+                    .insert("fixture".into());
+            }
+            child.kill().await.unwrap();
+            wait_until(|| !next.direct_worker_pids.lock().contains_key("fixture")).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let key = launch.agent_key();
+            let store = &next.args.provider_store;
+            assert!(!receipt_settled(&next, &key));
+            assert!(!store.agent_launch_owner("fixture").unwrap().unwrap().exited);
+            if !injected {
+                // The descendant was never signalled.
+                let procs =
+                    std::fs::read_to_string(guard.identity().directory.join("cgroup.procs"))
+                        .unwrap();
+                assert!(!procs.trim().is_empty());
+            }
+            let mut command = tokio::process::Command::new("true");
+            let replacement = crate::cgroup::Containment::prepare(&mut command).unwrap();
+            assert!(
+                store
+                    .begin_contained_account_worker(&launch, Some(replacement.identity()))
+                    .is_err()
+            );
+            next.clear_era_fence_for_test();
+            assert!(matches!(
+                next.advance_session_agent(
+                    "fixture".into(),
+                    "op".into(),
+                    agent(1, launch.provider_account_id.clone()),
+                    agent(2, Default::default())
+                )
+                .await
+                .unwrap(),
+                Outcome::Refused { .. }
+            ));
+            // The refused advance's own absence check may mark the owner
+            // exited; restore it so only the observer can settle it. A changed
+            // owner is not the observer's to settle.
+            let mut owner = store.agent_launch_owner("fixture").unwrap().unwrap();
+            owner.exited = false;
+            if injected {
+                owner.epoch = "changed".into();
+            }
+            store.persist_agent_launch_owner(&owner).unwrap();
+            store
+                .terminate_account_worker_tree("fixture")
+                .await
+                .unwrap();
+            assert!(receipt_settled(&next, &key));
+            wait_until(|| !next.direct_eras.settlements.lock().contains_key("fixture")).await;
+            let owner = store.agent_launch_owner("fixture").unwrap().unwrap();
+            assert_eq!(owner.exited, !injected);
+            assert_eq!(owner.epoch == "changed", injected);
+            drop((guard, replacement));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "requires delegated writable cgroup v2"]
+    async fn adopted_named_direct_without_matching_membership_binds_no_settlement() {
+        let root = tempfile::tempdir().unwrap();
+        let first = broker(root.path());
+        let Contained {
+            guard,
+            mut child,
+            launch,
+            ..
+        } = contained(
+            &first,
+            named_launch(&named(), 1),
+            "exec sleep 60",
+            false,
+            true,
+        );
+        drop(first);
+        let next = broker(root.path());
+        next.adopt_agent_registration("fixture", "contained", child.id())
+            .await
+            .unwrap();
+        assert!(!settlement_bound(&next));
+        let key = launch.agent_key();
+        let before = next.args.provider_store.account_worker_exit(&key).unwrap();
+        child.kill().await.unwrap();
+        wait_until(|| !next.direct_worker_pids.lock().contains_key("fixture")).await;
+        assert_eq!(
+            next.args.provider_store.account_worker_exit(&key).unwrap(),
+            before
+        );
+        assert!(!receipt_settled(&next, &key));
+        drop(guard);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "requires delegated writable cgroup v2"]
+    async fn adopted_binding_checks_recorded_and_unrecorded_agent_accounts() {
+        for case in ["recorded-other", "default", "declared-other", "consistent"] {
+            let root = tempfile::tempdir().unwrap();
+            let first = broker(root.path());
+            let account = named();
+            let agent_no = if case == "recorded-other" {
+                assert!(matches!(
+                    advance(
+                        &first,
+                        "op",
+                        agent(1, Default::default()),
+                        agent(2, account.clone())
+                    )
+                    .await,
+                    Outcome::Advanced { .. }
+                ));
+                2
+            } else {
+                1
+            };
+            let Contained {
+                guard,
+                mut child,
+                launch,
+                ..
+            } = contained(
+                &first,
+                named_launch(&account, agent_no),
+                "exec sleep 60",
+                true,
+                true,
+            );
+            let store = &first.args.provider_store;
+            match case {
+                "recorded-other" => {
+                    store.set_worker_exit_account_for_test(&launch.agent_key(), named());
+                }
+                "default" => {
+                    store.set_worker_exit_account_for_test(&launch.agent_key(), Default::default())
+                }
+                _ => {}
+            }
+            drop(first);
+            let next = broker(root.path());
+            if case == "declared-other" {
+                next.sessions
+                    .lock()
+                    .insert("fixture".into(), named_launch(&named(), 1));
+            }
+            next.adopt_agent_registration("fixture", "contained", child.id())
+                .await
+                .unwrap();
+            assert_eq!(settlement_bound(&next), case == "consistent", "{case}");
+            child.kill().await.unwrap();
+            drop(guard);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "requires delegated writable cgroup v2"]
+    async fn reconnect_after_skipped_binding_fills_the_settlement_slot() {
+        let root = tempfile::tempdir().unwrap();
+        let broker = broker(root.path());
+        let account = named();
+        let Contained {
+            guard,
+            mut child,
+            launch,
+            ..
+        } = contained(
+            &broker,
+            named_launch(&account, 1),
+            "exec sleep 60",
+            true,
+            false,
+        );
+        broker
+            .adopt_agent_registration("fixture", "contained", child.id())
+            .await
+            .unwrap();
+        assert!(!settlement_bound(&broker));
+        let store = &broker.args.provider_store;
+        let launch_id = store
+            .begin_contained_account_worker(&launch, Some(guard.identity()))
+            .unwrap();
+        broker
+            .adopt_agent_registration("fixture", "contained", child.id())
+            .await
+            .unwrap();
+        assert!(settlement_bound(&broker));
+        let slot = Arc::clone(&broker.direct_eras.settlements.lock()["fixture"].1);
+        // A third registration never replaces the filled binding, even when
+        // the checks would now refuse it.
+        broker
+            .sessions
+            .lock()
+            .insert("fixture".into(), named_launch(&named(), 1));
+        broker
+            .adopt_agent_registration("fixture", "contained", child.id())
+            .await
+            .unwrap();
+        assert!(Arc::ptr_eq(
+            &slot,
+            &broker.direct_eras.settlements.lock()["fixture"].1
+        ));
+        assert!(settlement_bound(&broker));
+        child.kill().await.unwrap();
+        let key = launch.agent_key();
+        wait_until(|| receipt_settled(&broker, &key)).await;
+        assert_eq!(
+            store.account_worker_exit(&key).unwrap().unwrap().launch,
+            launch_id
+        );
+        drop(guard);
     }
 }

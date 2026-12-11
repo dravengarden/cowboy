@@ -355,3 +355,83 @@ impl MachinePluginStore {
         Ok(())
     }
 }
+
+#[cfg(test)]
+static FAIL_CUSTODY_WRITE: std::sync::LazyLock<parking_lot::Mutex<HashSet<PathBuf>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// The inode of the Machine broker socket a broker bound, as `lstat` saw it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SocketIdentity {
+    pub dev: u64,
+    pub ino: u64,
+    pub ctime_ns: i64,
+}
+
+/// A raised predecessor-era fence (req-dx7e2a).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EraFence {
+    pub era: u64,
+    pub boot: Option<uuid::Uuid>,
+}
+
+/// Durable Direct worker socket custody. A new file beside the launch and
+/// exit records, which earlier Machine releases never read (req-dx7e2a).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DirectCustody {
+    pub schema: u32,
+    pub boot: Option<uuid::Uuid>,
+    pub socket: Option<SocketIdentity>,
+    pub era: u64,
+    pub fence: Option<EraFence>,
+}
+
+const CUSTODY: &str = "direct-custody.json";
+
+impl MachinePluginStore {
+    #[cfg(test)]
+    pub(crate) fn fail_next_direct_custody_write(&self) {
+        FAIL_CUSTODY_WRITE
+            .lock()
+            .insert(self.session_agents_root().join(CUSTODY));
+    }
+
+    /// `None` when no broker of this release has recorded custody.
+    pub(crate) fn direct_custody(&self) -> Result<Option<DirectCustody>> {
+        let root = self.session_agents_root();
+        match fs::symlink_metadata(root.join(CUSTODY)) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            result => ensure!(result?.is_file(), "invalid Direct custody record"),
+        }
+        let record: DirectCustody =
+            serde_json::from_slice(&native_identity::read_login_file(&root, CUSTODY, 4096)?)?;
+        ensure!(
+            record.schema == 1
+                && record.boot.is_none_or(|boot| !boot.is_nil())
+                && record.fence.is_none_or(|fence| fence.era == record.era),
+            "invalid Direct custody record"
+        );
+        Ok(Some(record))
+    }
+
+    pub(crate) fn persist_direct_custody(&self, record: &DirectCustody) -> Result<()> {
+        let namespace = self.session_agents_root();
+        #[cfg(test)]
+        ensure!(
+            !FAIL_CUSTODY_WRITE.lock().remove(&namespace.join(CUSTODY)),
+            "injected custody write failure"
+        );
+        prepare_private_directory(&namespace)?;
+        atomic_write(
+            &namespace.join(CUSTODY),
+            &serde_json::to_vec(record)?,
+            0o600,
+        )?;
+        fs::File::open(&namespace)?.sync_all()?;
+        fs::File::open(namespace.parent().context("missing Machine root")?)?.sync_all()?;
+        Ok(())
+    }
+}
