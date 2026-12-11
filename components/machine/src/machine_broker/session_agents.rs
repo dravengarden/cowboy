@@ -1835,10 +1835,10 @@ mod tests {
 
     fn restart(root: &Path) -> Arc<Broker> {
         let broker = broker(root);
-        let record = broker.establish_direct_custody(false);
+        let established = broker.establish_direct_custody(false);
         // A socket file keeps its inode after its listener closes.
         drop(bind(&broker.args.socket));
-        broker.complete_direct_custody(record);
+        broker.complete_direct_custody(established);
         broker
     }
 
@@ -1850,7 +1850,7 @@ mod tests {
         // A missing record raises the fence before the old socket is replaced.
         let _stale = bind(&socket);
         let stale = socket_identity(&socket).unwrap();
-        let record = first.establish_direct_custody(false).unwrap();
+        assert!(first.establish_direct_custody(false));
         assert_eq!(socket_identity(&socket).unwrap(), stale);
         let persisted = custody(&first);
         assert_eq!(persisted.socket, None);
@@ -1863,24 +1863,24 @@ mod tests {
         );
         assert!(first.era_fence_raised());
         let _bound = bind(&socket);
-        first.complete_direct_custody(Some(record));
+        first.complete_direct_custody(true);
         assert_eq!(custody(&first).socket, socket_identity(&socket).unwrap());
         assert_eq!(custody(&first).era, 1);
         drop(first);
         // Continuous custody carries the raised fence forward.
         let second = broker(root.path());
-        let record = second.establish_direct_custody(false).unwrap();
+        assert!(second.establish_direct_custody(false));
         assert!(second.era_fence_raised());
         assert_eq!(custody(&second).era, 1);
         let _rebound = bind(&socket);
-        second.complete_direct_custody(Some(record));
+        second.complete_direct_custody(true);
         assert!(custody(&second).fence.is_some());
         drop(second);
         // Another binder replaced the socket on this boot: a new era.
         let _other = bind(&socket);
         let replaced = socket_identity(&socket).unwrap();
         let third = broker(root.path());
-        third.establish_direct_custody(false).unwrap();
+        assert!(third.establish_direct_custody(false));
         assert_eq!(socket_identity(&socket).unwrap(), replaced);
         assert!(third.era_fence_raised());
         let persisted = custody(&third);
@@ -1957,7 +1957,7 @@ mod tests {
             if case == "absent" {
                 std::fs::remove_file(&socket).unwrap();
             }
-            broker.establish_direct_custody(false).unwrap();
+            assert!(broker.establish_direct_custody(false));
             assert_eq!(broker.era_fence_raised(), case == "other", "{case}");
             assert_eq!(custody(&broker).fence.is_some(), case == "other", "{case}");
         }
@@ -1995,14 +1995,14 @@ mod tests {
         drop(continuous);
         // systemd owns an inherited inode; it witnesses no other broker.
         let inherited = broker(root.path());
-        assert!(inherited.establish_direct_custody(true).is_none());
+        assert!(!inherited.establish_direct_custody(true));
         assert!(inherited.era_fence_raised());
         let persisted = custody(&inherited);
         assert_eq!(persisted.socket, None);
         assert!(persisted.fence.is_some());
         drop(inherited);
         let after = broker(root.path());
-        after.establish_direct_custody(false).unwrap();
+        assert!(after.establish_direct_custody(false));
         assert!(after.era_fence_raised());
     }
 
@@ -2134,7 +2134,11 @@ mod tests {
     #[tokio::test]
     async fn machine_wide_era_proof_clears_the_fence_across_restart() {
         let root = tempfile::tempdir().unwrap();
-        let first = restart(root.path());
+        let first = broker(root.path());
+        assert!(first.establish_direct_custody(false));
+        // Advances may run once durable state attaches, before the new
+        // socket identity is recorded.
+        drop(bind(&first.args.socket));
         assert!(first.era_fence_raised());
         let table = FakeTable::new(15);
         first.set_process_table_for_test(table.clone());
@@ -2158,9 +2162,16 @@ mod tests {
         first.prove_direct_era("other").unwrap();
         assert!(!first.era_fence_raised());
         assert_eq!(custody(&first).fence, None);
+        first.complete_direct_custody(true);
+        let recorded = custody(&first);
+        assert_eq!(recorded.fence, None);
+        assert_eq!(
+            recorded.socket,
+            socket_identity(&first.args.socket).unwrap()
+        );
         drop(first);
         let second = broker(root.path());
-        second.establish_direct_custody(false).unwrap();
+        assert!(second.establish_direct_custody(false));
         assert!(!second.era_fence_raised());
         let unused = FakeTable::new(15);
         second.set_process_table_for_test(unused.clone());
@@ -2193,10 +2204,10 @@ mod tests {
         let _other = bind(&socket);
         let next = broker(root.path());
         next.args.provider_store.fail_next_direct_custody_write();
-        assert!(next.establish_direct_custody(false).is_none());
+        assert!(!next.establish_direct_custody(false));
         assert!(next.era_fence_raised());
         let _bound = bind(&socket);
-        next.complete_direct_custody(None);
+        next.complete_direct_custody(false);
         assert_eq!(custody(&next), before);
         // Without durable custody a proof never lowers the in-memory fence.
         next.set_process_table_for_test(FakeTable::new(15));
@@ -2205,7 +2216,7 @@ mod tests {
         drop(next);
         // The unadvanced identity is a mismatch at the next start.
         let after = broker(root.path());
-        after.establish_direct_custody(false).unwrap();
+        assert!(after.establish_direct_custody(false));
         assert!(after.era_fence_raised());
     }
 

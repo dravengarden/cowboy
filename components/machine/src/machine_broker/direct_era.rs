@@ -235,9 +235,9 @@ pub(super) fn unowned_worker_sessions(
 
 impl Broker {
     /// Startup custody check: before durable state attaches and before the
-    /// socket path is replaced. Returns the record to complete after `bind`,
-    /// or `None` when the fence write failed or systemd owns the listener.
-    pub(super) fn establish_direct_custody(&self, inherited: bool) -> Option<DirectCustody> {
+    /// socket path is replaced. Returns whether to record the new socket after
+    /// `bind`: not when the fence write failed or systemd owns the listener.
+    pub(super) fn establish_direct_custody(&self, inherited: bool) -> bool {
         if inherited {
             tracing::info!(socket = %self.args.socket.display(), "cowboy Machine broker using systemd socket");
         }
@@ -271,26 +271,22 @@ impl Broker {
                 "Direct predecessor-era fence raised"
             );
         }
-        (durable && !inherited).then_some(record)
+        durable && !inherited
     }
 
     /// After `bind`: record the new socket inode, only on top of a persisted
-    /// fence decision. A failure leaves a mismatch the next start treats as
-    /// broken custody.
-    pub(super) fn complete_direct_custody(&self, record: Option<DirectCustody>) {
-        let Some(mut record) = record else {
+    /// fence decision (or a later durable clearance). A failure leaves a
+    /// mismatch the next start treats as broken custody.
+    pub(super) fn complete_direct_custody(&self, established: bool) {
+        let mut custody = self.direct_eras.custody.lock();
+        let Some(mut record) = custody.held.clone().filter(|_| established) else {
             return;
         };
-        let store = &self.args.provider_store;
-        let mut custody = self.direct_eras.custody.lock();
-        if custody.held.as_ref() != Some(&record) {
-            return;
-        }
         let result = socket_identity(&self.args.socket)
             .map_err(anyhow::Error::from)
             .and_then(|identity| {
                 record.socket = Some(identity.context("bound Machine socket disappeared")?);
-                store.persist_direct_custody(&record)
+                self.args.provider_store.persist_direct_custody(&record)
             });
         match result {
             Ok(()) => custody.held = Some(record),
