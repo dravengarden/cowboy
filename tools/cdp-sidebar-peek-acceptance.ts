@@ -1,4 +1,4 @@
-/** Trusted input and fused-card screenshots against the isolated real Sessions Navigator. */
+/** Trusted input and joined-card screenshots against the isolated real Sessions Navigator. */
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -8,15 +8,19 @@ const [endpoint = "http://127.0.0.1:9222", out = "/tmp/cowboy-sidebar-peek"] =
   process.argv.slice(2);
 await mkdir(out, { recursive: true });
 const parent = '[data-desktop-item="sidebar-parent"]';
+const folder = '[data-desktop-item="folder:sidebar-cardea"]';
 const info = "[data-ui-context-dock-info]";
 const peek = "[data-sidebar-peek-toggle]";
 const card = "[data-sidebar-peek-card]";
 const fold = '[data-session-child-fold="sidebar-parent"]';
 const active = "document.activeElement";
 const hasInfo = `Boolean(document.querySelector('${info}')?.getClientRects().length && getComputedStyle(document.querySelector('${info}')).visibility==="visible")`;
-const pressed = `document.querySelector('${peek}')?.getAttribute("aria-pressed")`;
+const pressed = `${active}?.querySelector('${peek}')?.getAttribute("aria-pressed")`;
 const cursor = `${active}?.getAttribute("data-desktop-item")`;
 const expanded = `document.querySelector('${fold}')?.getAttribute("aria-expanded")==="true"`;
+const rowPeekExpanded = (row: string) =>
+  `document.querySelector('${row} ${peek}')?.getAttribute("aria-expanded")`;
+const hasCard = `Boolean(document.querySelector('${card}'))`;
 
 async function until(page: FixturePage, expression: string, message: string, timeout = 5000) {
   const deadline = Date.now() + timeout;
@@ -75,11 +79,16 @@ async function chord(page: FixturePage, first: string, second: string) {
   await key(page, second);
 }
 
-async function click(page: FixturePage, selector: string) {
+async function moveTo(page: FixturePage, selector: string) {
   const { x, y } = await page.evaluate<{ x: number; y: number }>(
     `(() => { const r=document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return {x:r.x+r.width/2,y:r.y+r.height/2}; })()`,
   );
   await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+  return { x, y };
+}
+
+async function click(page: FixturePage, selector: string) {
+  const { x, y } = await moveTo(page, selector);
   await page.send("Input.dispatchMouseEvent", {
     type: "mousePressed",
     x,
@@ -267,22 +276,76 @@ await fetch("/report/${token}", { method: "POST", body: JSON.stringify(report) }
     await capture(page, theme, "expanded-linked-children");
     await key(page, "h");
     await until(page, `!(${expanded})`, "h did not collapse");
-    // Real pointer hover still uses staged dwell; the deterministic storm
-    // unit suite checks the exact 80/550ms boundaries.
+    // Real pointer hover admits only the inline toggle, even after a long
+    // rest. Click is the expansion intent (and moves the keyboard cursor).
     await page.evaluate("__sidebarFixture.host.focus()");
     await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1000, y: 700 });
     await Bun.sleep(450);
-    const point = await page.evaluate<{ x: number; y: number }>(
-      `(() => {const r=document.querySelector('${parent}').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`,
+    await moveTo(page, parent);
+    await until(
+      page,
+      `!!document.querySelector('${parent} ${peek}')`,
+      "pointer inline hint absent",
     );
-    await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...point });
-    await until(page, `!!document.querySelector('${peek}')`, "pointer inline hint absent");
-    assert.equal(await page.evaluate(hasInfo), false);
-    await until(page, hasInfo, "pointer dwell did not reveal details");
-    await capture(page, theme, "pointer-dwell");
-    await click(page, peek);
-    await until(page, `${hasInfo} && ${pressed}==="true"`, "pointer toggle did not enable peek");
-    await click(page, peek);
+    await Bun.sleep(1500);
+    assert.equal(await page.evaluate(rowPeekExpanded(parent)), "false");
+    assert.equal(await page.evaluate(hasCard), false, "long rested hover expanded Peek");
+    assert.equal(await page.evaluate(`${active}===__sidebarFixture.host`), true);
+    await capture(page, theme, "hover-collapsed", true);
+    await click(page, `${parent} ${peek}`);
+    await until(
+      page,
+      `${cursor}==="sidebar-parent" && ${hasInfo} && ${pressed}==="true"`,
+      "pointer toggle did not enable peek on the cursor",
+    );
+    await capture(page, theme, "toggle-expanded", true);
+
+    // An uncovered sibling gets its own unpressed toggle; it can't steal
+    // or close the cursor's card until that toggle is explicitly clicked.
+    await Bun.sleep(450);
+    await moveTo(page, folder);
+    await until(
+      page,
+      `!!document.querySelector('${folder} ${peek}')`,
+      "other row inline hint absent",
+    );
+    await Bun.sleep(1500);
+    assert.equal(await page.evaluate(cursor), "sidebar-parent");
+    assert.equal(await page.evaluate(rowPeekExpanded(parent)), "true");
+    assert.equal(await page.evaluate(rowPeekExpanded(folder)), "false");
+    assert.equal(
+      await page.evaluate(
+        `document.querySelector('${folder} ${peek}')?.getAttribute("aria-pressed")`,
+      ),
+      "false",
+    );
+    assert.equal(await page.evaluate(`document.querySelectorAll('${card}').length`), 1);
+    await click(page, `${folder} ${peek}`);
+    await until(
+      page,
+      `${cursor}==="folder:sidebar-cardea" && ${rowPeekExpanded(folder)}==="true" && ${pressed}==="true"`,
+      "pointer toggle did not transfer the sticky card and cursor",
+    );
+    assert.equal(await page.evaluate(`${rowPeekExpanded(parent)}!=="true"`), true);
+
+    // The sticky preference alone must not make hover expand after focus
+    // leaves the list. Clicking a collapsed toggle still explicitly opens.
+    await page.evaluate("__sidebarFixture.host.focus()");
+    await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1000, y: 700 });
+    await Bun.sleep(450);
+    await moveTo(page, parent);
+    await until(
+      page,
+      `!!document.querySelector('${parent} ${peek}')`,
+      "saved preference lost hover toggle",
+    );
+    await Bun.sleep(1500);
+    assert.equal(await page.evaluate('localStorage.getItem("cowboy:sidebar-peek")'), "1");
+    assert.equal(await page.evaluate(rowPeekExpanded(parent)), "false");
+    assert.equal(await page.evaluate(hasCard), false, "sticky preference expanded on hover");
+    await click(page, `${parent} ${peek}`);
+    await until(page, `${hasInfo} && ${pressed}==="true"`, "collapsed sticky toggle did not open");
+    await click(page, `${parent} ${peek}`);
     await until(page, `!${hasInfo} && ${pressed}==="false"`, "pointer toggle did not close peek");
     console.log(
       JSON.stringify({
@@ -291,7 +354,7 @@ await fetch("/report/${token}", { method: "POST", body: JSON.stringify(report) }
         browser: page.browser,
         digest: page.digest,
         tests:
-          "trusted j/k, gh, p collision, Here click, joined mid-list/bottom flip, transparent hover, exact copy, reload, Escape, za/zo/zc/l/h, staged hover",
+          "trusted j/k, gh, p collision, Here click, joined mid-list/bottom flip, transparent hover, exact copy, reload, Escape, za/zo/zc/l/h, long collapsed hover, explicit toggle and sticky cursor transfer",
         screenshots: out,
       }),
     );

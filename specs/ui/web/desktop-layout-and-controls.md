@@ -69,9 +69,9 @@ presents the current choice, not all options in permanent chrome.
 Under width pressure first yield text/detail, then fold secondary whole
 controls into a menu with its own slot; never hide the surviving control's
 keycap, stack caps or add corner badges. A row's ghost actions expose the
-item verbs when its cursor owns the row. Sessions uses one inline `gh`
-toggle on the cursor/hovered row, not an exterior slim dock. Bare row verbs
-remain available collapsed; the residual Status Bar advertises them until
+item verbs when its cursor owns the row. Sessions uses a reserved inline `gh`
+toggle on the cursor and one rested-hover row, not an exterior slim dock.
+Bare row verbs remain available collapsed; the residual Status Bar advertises them until
 the expanded card's footer owns those keys. Do not duplicate footer keys
 or the focused linked-parent `za` slot in the Status Bar. Rich-text
 formatting/insert buttons are the explicit icon-only exception, with tooltips and command paths.
@@ -125,8 +125,10 @@ all four scrollport edges, and never occludes its own title or shifts a
 sibling. If neither edge fits details, retain a joined footer only if it
 fits. The original header remains the native focus target; only the action
 strip and explicit copy controls accept pointer events. No per-idle-row
-observers or rich mounts; hover still uses the shared 80ms/rest and 550ms
-detail dwell, with sticky Peek at first admitted focus/hover.
+observers or rich mounts. Hover uses shared 80ms rested admission for
+the collapsed toggle only; no dwell expands details or the footer. Only
+an explicit `gh` or toggle click enables Peek, which follows the keyboard
+cursor and never transfers or closes on pointer hover.
 
 Source: `web/src/desktop/tiling/DesktopCockpitShell.tsx`,
 `web/src/desktop/DesktopTopBarControls.tsx`, `web/src/desktop/FOCUS.md`.
@@ -138,7 +140,9 @@ Source: `web/src/desktop/tiling/DesktopCockpitShell.tsx`,
 - Verified-by: `test:web/src/desktop/commands/paletteResults.test.ts::empty All promotes twelve ranked recents while keeping every other result searchable`
 - Verified-by: `test:web/src/sessions/sidebarPeek.test.ts::joined Peek uses the row's full width, flips without a gap and never escapes any pane edge`
 - Verified-by: `test:web/src/sessions/sidebarPeek.test.ts::[PERF-CI-04] collapsed sidebar row hosts never mount buttons or invoke lazy details`
-- Verified-by: `manual:Run the sidebar-peek conformance in pinned Firefox and Chromium (light/dark) and the trusted cdp-sidebar-peek-acceptance; inspect collapsed, joined and flipped screenshots.`
+- Verified-by: `test:web/src/ui/primitives/ContextDock.test.ts::sidebar Peek hover admits only its toggle and schedules no fusion`
+- Verified-by: `test:web/src/ui/primitives/ContextDock.test.ts::cursor-owned Peek survives hover and transfers on real focus only`
+- Verified-by: `manual:Run the sidebar-peek conformance in pinned Firefox and Chromium (light/dark) and the trusted cdp-sidebar-peek-acceptance; verify long hover stays collapsed, sticky Peek ignores hover, and inspect collapsed, joined and flipped screenshots.`
 
 ### req-3n64vq: Tiling, target, artifact and Settings scopes stay independent
 

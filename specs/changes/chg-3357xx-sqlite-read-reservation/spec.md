@@ -36,17 +36,6 @@ five-minute histograms:
   Independent peak-holder retention is a prerequisite for further
   writer-side attribution. Do not weaken the account lock based on
   cumulative holder sums or remove the transaction's revocation fences.
-- The wider 04:15–05:50 reconnect incident contains 209 slow pool
-  acquisitions (maximum 10.979 s), including six
-  `browser_devices.rs:30` waits (maximum 8.165 s), and twelve
-  Machine runtime tunnel frame write timeouts. The browser's upgrade
-  watchdog is 8 s. `secure_transport.rs::enforce` performs this
-  committed cookie/device binding SELECT before the WebSocket upgrade
-  and protected HTTP dispatch. It is distinct from Product device
-  enrollment or refresh. The live Controller after the peak-holder
-  release still had recurrent waits and reconnect anomalies; its
-  largest observed holds included event-batch and purge-claim writes
-  whose elapsed times were almost entirely outside SQL execution.
 
 Reproduce on a real temporary WAL Store: hold one `BEGIN IMMEDIATE`
 transaction, occupy all remaining shared-pool handles with writers
@@ -111,14 +100,7 @@ ordering, errors and rechecks:
   `user_by_id`, `user_session_by_token_hash`, `user_passkey_policy`,
   `user_api_token_by_hash` and `list_user_devices_for_user` for all
   three credential kinds and both initial/revalidation paths. Preserve any
-  already separate passkey namespace. Also admit only the
-  `secure_transport.rs::enforce` inbound cookie/device binding
-  `browser_device_key` SELECT on the control lane before the existing
-  proof consumption/dispatch checks (including the WebSocket upgrade).
-  Keep the exact cookie, token-hash and expiration predicates, missing
-  binding handling and fail-closed 503 behavior; the post-dispatch
-  `bind_browser_device` commit remains on the main pool, as do
-  credential issuance and other writers. Do not route unrelated callers of
+  already separate passkey namespace. Do not route unrelated callers of
   the same methods (login/renewal, automations, managed calls, notification
   and usage work); no change to Product credentials, login/disable/revocation
   writers, policy or authorization. Explicit request-only freshness/lookup
@@ -173,8 +155,7 @@ No new signal registry or client transport change.
 ### Verification obligations
 
 1. **Real WAL contention:** seed committed Product cookie, personal token,
-   device credential, unexpired browser-cookie device binding and
-   user/policy, Machine and completed-anchor Session.
+   device credential and user/policy, Machine and completed-anchor Session.
    Hold a main `BEGIN IMMEDIATE` lock, put a writer on every other main
    connection waiting on that WAL lock, and retain the holder until all
    tested independent control/content SELECTs succeed with the exact
@@ -189,8 +170,7 @@ No new signal registry or client transport change.
    `resolve_durable_anchor`, startup restore and Machine/background
    hydration must not consume either reserve. Check explicit request
    selection (not just a pool helper) for cookie, token and device
-   initial/revalidation paths including the actual secure-transport
-   pre-dispatch binding SELECT, foreground bootstrap/lookup/acks,
+   initial/revalidation paths, foreground bootstrap/lookup/acks,
    Machine connect inventory and handshake/liveness checks. Preserve
    one shared residency flight, exact generation and complete/incomplete
    subagent rules. A genuinely missing marker still queues the writer
@@ -200,10 +180,7 @@ No new signal registry or client transport change.
    PostgreSQL behavior unchanged. Execute existing original-credential,
    role, device and visibility regressions. Commit a disable/revocation/
    policy change and require a fresh read (cookie, token and device) to
-   fail closed; check an expired/missing cookie-device binding and an
-   unavailable control lane through the existing secure-transport
-   fixture, with the binding writer still on the main pool. Check
-   visibility against the committed and uncommitted
+   fail closed; check visibility against the committed and uncommitted
    WAL snapshots, independently failed lanes and whole-Store shutdown.
    Test lane marker completeness, retained daily volume and main-vs-read
    pool saturation/acquire-timeout attribution.
@@ -236,9 +213,7 @@ physical connection replacement. No writer, transaction upgrade,
 migration, background scan or unrelated caller consumes these pools.
 Existing Store APIs use the main pool; explicit finite read-only ports
 select the reserve only for Product HTTP/WS initial and continuation
-credential/user/freshness reads (cookie/token/device, including the
-secure-transport inbound cookie/device binding SELECT before proof
-consumption and dispatch), Machine WebSocket
+credential/user/freshness reads (cookie/token/device), Machine WebSocket
 connect inventory and exact handshake/liveness epoch checks (under their
 existing fences), and focused Session HTTP bootstrap/lookup content reads
 (tail hydration, anchor and exact-owner acknowledgement SELECTs). Keep
@@ -267,8 +242,6 @@ Source: `components/store/src/store/sqlite.rs`,
 `components/store/src/store/transcript_anchors.rs`,
 `components/store/src/store/task_notifications.rs`,
 `components/store/src/store/session_metadata.rs`,
-`components/store/src/store/browser_devices.rs`,
-`components/server-auth/src/server/secure_transport.rs`,
 `components/server-auth/src/server/product_continuation.rs`,
 `components/server-auth/src/server/product_auth_api.rs`,
 `components/server-runtime/src/server/session_api/bootstrap.rs`,

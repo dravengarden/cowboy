@@ -1,4 +1,4 @@
-// Vendored from dravengarden/matrix-pi@f07476c (just bundle): packages/acp-adapter/src/main.ts.
+// Vendored from dravengarden/matrix-pi@05e39c4 (just bundle): packages/acp-adapter/src/main.ts.
 // Do not edit here; change matrix-pi and re-vendor.
 
 // packages/acp-adapter/src/main.ts
@@ -12,10 +12,11 @@ import {
 } from "@agentclientprotocol/sdk";
 
 // packages/acp-adapter/src/catalog.ts
-import { mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 var DEEPSEEK_THINKING_FLASH = ["low", "high", "max"];
 var DEEPSEEK_THINKING_PRO = ["high", "max"];
+var OPENAI_THINKING = ["low", "medium", "high", "xhigh", "max"];
 var CATALOG = [
   {
     value: "deepseek/deepseek-flash",
@@ -23,6 +24,9 @@ var CATALOG = [
     thinking: DEEPSEEK_THINKING_FLASH
   },
   { value: "deepseek/deepseek-v4-pro", name: "DeepSeek V4 Pro", thinking: DEEPSEEK_THINKING_PRO },
+  { value: "openai/gpt-6.2-sol", name: "GPT-6.2 Sol", thinking: OPENAI_THINKING },
+  { value: "openai/gpt-6.2-astra", name: "GPT-6.2 Astra", thinking: OPENAI_THINKING },
+  { value: "openai/gpt-6-luna", name: "GPT-6 Luna", thinking: OPENAI_THINKING },
   {
     value: "google-ai-ultra/gemini-4-neon",
     name: "Gemini 4 Neon",
@@ -88,15 +92,34 @@ function deepseekGatewayModels(baseUrl) {
     }
   };
 }
-function prepareAgentDir(agentDir, deepseekBaseUrl) {
-  if (deepseekBaseUrl === void 0) return;
+function agentModels(inputs) {
+  const providers = {};
+  if (inputs.deepseekBaseUrl !== void 0) {
+    Object.assign(
+      providers,
+      deepseekGatewayModels(inputs.deepseekBaseUrl).providers
+    );
+  }
+  if (inputs.openai !== void 0) {
+    providers.openai = {
+      apiKey: literalKey(inputs.openai.apiKey),
+      ...inputs.openai.baseUrl === void 0 ? {} : { baseUrl: inputs.openai.baseUrl }
+    };
+  }
+  return Object.keys(providers).length === 0 ? void 0 : { providers };
+}
+function literalKey(key) {
+  return key.replaceAll("$", "$$$$").replace(/^!/, "$$!");
+}
+function prepareAgentDir(agentDir, inputs) {
+  const models = agentModels(inputs);
+  if (models === void 0) return;
   mkdirSync(agentDir, { recursive: true, mode: 448 });
-  writeFileSync(
-    join(agentDir, "models.json"),
-    `${JSON.stringify(deepseekGatewayModels(deepseekBaseUrl), null, 2)}
-`,
-    { mode: 384 }
-  );
+  chmodSync(agentDir, 448);
+  const path = join(agentDir, "models.json");
+  writeFileSync(path, `${JSON.stringify(models, null, 2)}
+`, { mode: 384 });
+  chmodSync(path, 384);
 }
 
 // packages/acp-adapter/src/session.ts
@@ -620,30 +643,30 @@ var PiSession = class _PiSession {
     channel.subscribe((frame) => this.#onFrame(frame));
   }
   /** Starts Pi for a new session, or for `resumeId` when restoring one. Fails closed. */
-  static async start(settings, cwd, resumeId) {
+  static async start(settings2, cwd, resumeId) {
     const launchId = randomUUID();
-    const sessionsDir = join2(settings.stateDir, "sessions");
+    const sessionsDir = join2(settings2.stateDir, "sessions");
     mkdirSync2(sessionsDir, { recursive: true, mode: 448 });
     const socket = sideChannelPath();
     const channel = await SideChannelServer.listen(socket, launchId);
-    const [provider, ...modelParts] = settings.model.split("/");
+    const [provider, ...modelParts] = settings2.model.split("/");
     const args = [
       "--session-dir",
       sessionsDir,
       "--no-extensions",
       "--extension",
-      settings.extension,
+      settings2.extension,
       "--no-mcp",
       "--offline",
-      ...settings.agentDir === void 0 ? [] : ["--agent-dir", settings.agentDir],
+      ...settings2.agentDir === void 0 ? [] : ["--agent-dir", settings2.agentDir],
       ...resumeId === void 0 ? [] : ["--session", resumeId]
     ];
     const client = new RpcClient({
-      cliPath: settings.piCli,
+      cliPath: settings2.piCli,
       cwd,
       ...provider === void 0 || modelParts.length === 0 ? {} : { provider, model: modelParts.join("/") },
       env: {
-        ...settings.env,
+        ...settings2.env,
         // RpcClient spawns `node` by name; Matrix runtimes start this adapter by absolute path
         // without Node on PATH, so expose the running interpreter first.
         PATH: [dirname2(process.execPath), process.env.PATH ?? ""].filter(Boolean).join(delimiter),
@@ -652,14 +675,15 @@ var PiSession = class _PiSession {
           v: 1,
           session: launchId,
           socket,
-          allowedProviders: settings.allowedProviders,
+          allowedProviders: settings2.allowedProviders,
           writeRoots: [cwd],
-          protectedRoots: settings.protectedRoots
+          // The private agent dir holds credentials; file-writing tools never modify it.
+          protectedRoots: settings2.agentDir === void 0 ? settings2.protectedRoots : [...settings2.protectedRoots, settings2.agentDir]
         })
       },
       args
     });
-    const session = new _PiSession(cwd, client, channel, catalogFor(settings.allowedProviders));
+    const session = new _PiSession(cwd, client, channel, catalogFor(settings2.allowedProviders));
     try {
       await client.start();
       await channel.waitFor((f) => f.body.kind === "hello", HELLO_TIMEOUT_MS, "extension hello");
@@ -844,7 +868,7 @@ function stopReason(aborted, last) {
 
 // packages/acp-adapter/src/agent.ts
 var ADAPTER_NAME = "matrix-pi-acp";
-var ADAPTER_VERSION = "0.1.2";
+var ADAPTER_VERSION = "0.2.0";
 function parseSteering(raw) {
   const params = raw ?? {};
   if (typeof params.sessionId !== "string" || !Array.isArray(params.prompt)) {
@@ -857,8 +881,13 @@ function parseSteering(raw) {
     priority: steering?.priority === "next" ? "next" : "now"
   };
 }
-function createAgent(settings, start = PiSession.start) {
-  if (settings.agentDir !== void 0) prepareAgentDir(settings.agentDir, settings.deepseekBaseUrl);
+function createAgent(settings2, start = PiSession.start) {
+  if (settings2.agentDir !== void 0) {
+    prepareAgentDir(settings2.agentDir, {
+      deepseekBaseUrl: settings2.deepseekBaseUrl,
+      openai: settings2.openai
+    });
+  }
   const sessions2 = /* @__PURE__ */ new Map();
   const lookup = (sessionId) => {
     const session = sessions2.get(sessionId);
@@ -866,7 +895,7 @@ function createAgent(settings, start = PiSession.start) {
     return session;
   };
   const open = async (cwd, resumeId) => {
-    const session = await start(settings, cwd, resumeId);
+    const session = await start(settings2, cwd, resumeId);
     const previous = sessions2.get(session.id);
     if (previous !== void 0) await previous.close();
     sessions2.set(session.id, session);
@@ -922,6 +951,16 @@ function createAgent(settings, start = PiSession.start) {
 import { homedir } from "node:os";
 import { dirname as dirname3, join as join3 } from "node:path";
 import { fileURLToPath } from "node:url";
+var SECRET_ENV = ["OPENAI_API_KEY", "MATRIX_PI_OPENAI_API_KEY"];
+function scrubSecrets(env = process.env) {
+  for (const name of SECRET_ENV) delete env[name];
+}
+function openaiAccess(env) {
+  const apiKey = (env.MATRIX_PI_OPENAI_API_KEY ?? env.OPENAI_API_KEY ?? "").trim();
+  if (apiKey === "") return void 0;
+  const baseUrl = env.MATRIX_PI_OPENAI_BASE_URL;
+  return { apiKey, ...baseUrl === void 0 || baseUrl === "" ? {} : { baseUrl } };
+}
 function locateExtension() {
   try {
     return fileURLToPath(import.meta.resolve("@matrix-pi/extension"));
@@ -943,12 +982,15 @@ function settingsFromEnv(env = process.env) {
   }
   const stateDir = env.MATRIX_PI_STATE_DIR ?? join3(stateHome, "matrix-pi");
   const deepseekBaseUrl = env.MATRIX_PI_DEEPSEEK_BASE_URL ?? env.DEEPSEEK_BASE_URL;
+  const openai = openaiAccess(env);
+  const needsPrivateDir = deepseekBaseUrl !== void 0 || openai !== void 0;
   return {
     piCli: join3(dirname3(piPackage), "bundle", "cli.js"),
     extension,
-    agentDir: env.MATRIX_PI_AGENT_DIR ?? (deepseekBaseUrl === void 0 ? void 0 : join3(stateDir, "agent")),
+    agentDir: env.MATRIX_PI_AGENT_DIR ?? (needsPrivateDir ? join3(stateDir, "agent") : void 0),
     stateDir,
     deepseekBaseUrl,
+    openai,
     allowedProviders: providers.length > 0 ? providers : ["google-ai-ultra", "deepseek"],
     model: env.MATRIX_PI_MODEL ?? "google-ai-ultra/gemini-4-neon",
     protectedRoots,
@@ -962,7 +1004,9 @@ if (process.argv.includes("--version")) {
 `);
   process.exit(0);
 }
-var { app, sessions } = createAgent(settingsFromEnv());
+var settings = settingsFromEnv();
+scrubSecrets();
+var { app, sessions } = createAgent(settings);
 var connection = app.connect(
   ndJsonStream(
     Writable.toWeb(process.stdout),

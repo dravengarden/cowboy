@@ -36,10 +36,17 @@ function action(row: HTMLElement) {
   return rowPeekToggle(row);
 }
 function pointerEnter(row: HTMLElement, from: HTMLElement) {
+  const rect = row.getBoundingClientRect();
+  const point = { clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 };
   row.dispatchEvent(
-    new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse", relatedTarget: from }),
+    new PointerEvent("pointerover", {
+      bubbles: true,
+      pointerType: "mouse",
+      relatedTarget: from,
+      ...point,
+    }),
   );
-  row.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: from }));
+  row.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: from, ...point }));
 }
 function checkPath(card: HTMLElement, label: string, full: string) {
   const button = card.querySelector<HTMLButtonElement>(`[data-sidebar-copy-path="${label}"]`)!;
@@ -98,7 +105,7 @@ async function checkFocusedPeek(fixture: Awaited<ReturnType<typeof renderDesktop
     "focus must begin with only the inline gh hint",
   );
   await sleep(600);
-  check(!info(parent), "keyboard focus alone fused the details");
+  check(!info(parent), "keyboard focus alone expanded the details");
   key("j");
   await sleep(120);
   check(
@@ -229,26 +236,64 @@ async function checkFocusedPeek(fixture: Awaited<ReturnType<typeof renderDesktop
 
 async function checkPointerPeek(fixture: Awaited<ReturnType<typeof renderDesktopSidebarPreview>>) {
   const { row, host } = fixture;
-  const parent = row("sidebar-parent");
+  const parent = row("sidebar-parent"), folder = row("folder:sidebar-cardea");
   host.focus();
+  const geometry = listGeometry(host);
   await sleep(450);
   pointerEnter(parent, host);
   await sleep(160);
   check(action(parent) && !rowPeekCard(parent), "pointer did not reveal the inline gh hint first");
-  pointerEnter(action(parent)!, parent);
-  await sleep(460);
-  check(!rowPeekCard(parent), "detail dwell moved the card under a pointer aiming at gh");
-  pointerEnter(parent, action(parent)!);
-  await sleep(620);
-  check(info(parent), "fresh header dwell did not reveal information");
+  await sleep(1500);
+  check(
+    action(parent)?.getAttribute("aria-expanded") === "false" &&
+      !rowPeekCard(parent) &&
+      !sidebarPeekMode.get() &&
+      document.activeElement === host,
+    "long rested hover must never expand the card or move focus",
+  );
   flushSync(() => action(parent)!.click());
-  await sleep(120);
-  check(sidebarPeekMode.get() && info(parent), "pointer toggle did not enable sticky peek");
+  await sleep(200);
+  const opened = rowPeekCard(parent);
+  check(
+    sidebarPeekMode.get() && info(parent) && document.activeElement === parent,
+    "pointer toggle did not enable sticky Peek on the real cursor",
+  );
+  check(listGeometry(host) === geometry, "pointer Peek reflowed the list");
+  pointerEnter(folder, parent);
+  await sleep(1500);
+  check(
+    rowPeekCard(parent) === opened &&
+      info(parent) &&
+      document.activeElement === parent &&
+      action(folder)?.getAttribute("aria-pressed") === "false" &&
+      action(folder)?.getAttribute("aria-expanded") === "false" &&
+      !rowPeekCard(folder),
+    "sticky Peek must stay with its cursor, not a rested hover on another row",
+  );
+  flushSync(() => action(folder)!.click());
+  await sleep(200);
+  check(
+    sidebarPeekMode.get() && document.activeElement === folder && info(folder) && !rowPeekCard(parent),
+    "clicking another row's toggle must transfer the sticky card and cursor",
+  );
   host.focus();
   await sleep(450);
   pointerEnter(parent, host);
-  await sleep(160);
-  check(info(parent), "enabled peek did not fuse at the first hover reveal");
+  await sleep(1500);
+  check(
+    sidebarPeekMode.get() &&
+      action(parent)?.getAttribute("aria-pressed") === "false" &&
+      action(parent)?.getAttribute("aria-expanded") === "false" &&
+      !document.querySelector("[data-sidebar-peek-card]") &&
+      document.activeElement === host,
+    "an enabled preference without a keyboard cursor must not expand on hover",
+  );
+  flushSync(() => action(parent)!.click());
+  await sleep(200);
+  check(
+    sidebarPeekMode.get() && info(parent) && document.activeElement === parent,
+    "clicking a collapsed hover toggle must open Peek even with a saved preference",
+  );
   flushSync(() => action(parent)!.click());
   await sleep(120);
   check(
@@ -360,7 +405,7 @@ export async function runDesktopSidebarPeekBrowserConformance(): Promise<string[
     await checkFlippedPeek(fixture);
     return [
       "inline gh focus, joined card without list reflow, sticky j/k, Here toggle, Esc unwind and gg coexistence",
-      "sticky preference, joined footer, staged pointer dwell and immediate fused hover in Peek",
+      "long rested hover stays collapsed; explicit click expands; sticky Peek ignores hover and transfers only with the cursor",
       "dense run/linked facts, single-line paths and exact copy without focus theft",
       "linked children follow Peek; za/zo/zc/l/h fold without activating the parent",
     ];

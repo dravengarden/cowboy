@@ -6,6 +6,7 @@ import { BrowserProductTheme } from "../../browserProductTheme";
 import { HintTooltip } from "../../HintTooltip";
 import { DesktopFolderIdentity } from "../../SessionRowTitle";
 import { DesktopFolderActionsWithHint } from "../../sessions/SessionListRows";
+import { sidebarPeekMode } from "../../sessions/sidebarPeek";
 import {
   desktopStatusLineZIndex,
   getDesktopFocusLayerStack,
@@ -332,7 +333,7 @@ async function verifyInteractive() {
   await sleep(TOOLTIP_COOLDOWN_MS);
 }
 
-async function verifyShowcases() {
+async function verifyFolderPeek() {
   const folderRow = element("#tooltip-fixture-folder");
   enter(folderRow);
   const hint = await until(
@@ -340,31 +341,51 @@ async function verifyShowcases() {
     "folder gh hint did not appear",
   );
   requireCheck(!tip() && !document.querySelector("[data-sidebar-peek-card]"), "early independent or expanded tooltip");
-  const fused = await until(
+  await sleep(1500);
+  requireCheck(!tip() && !document.querySelector("[data-sidebar-peek-card]"), "folder hover expanded Peek");
+  flushSync(() => hint.click());
+  const joined = await until(
     () => document.querySelector<HTMLElement>("[data-sidebar-peek-card][data-sidebar-peek-placement]"),
-    "folder card did not expand",
+    "folder toggle did not open the card",
   );
   requireCheck(folderRow.contains(hint), "expansion replaced the row hint");
   requireCheck(
-    fused.textContent?.includes("Global › Carrack") &&
-      fused.textContent?.includes("Attention") &&
-      fused.querySelector('[data-sidebar-peek-footer] kbd[aria-label="M"]'),
+    joined.textContent?.includes("Global › Carrack") &&
+      joined.textContent?.includes("Attention") &&
+      joined.querySelector('[data-sidebar-peek-footer] kbd[aria-label="M"]'),
     "joined folder identity and action footer",
   );
-  const action = fused.querySelector<HTMLElement>('[data-ui-context-dock-action="S"]')!;
+  const action = joined.querySelector<HTMLElement>('[data-ui-context-dock-action="S"]')!;
   requireCheck(!action.hasAttribute("title"), "duplicate native action title");
   leave(folderRow, action);
   enter(action, folderRow);
   await sleep(100);
   requireCheck(
-    document.querySelector("[data-sidebar-peek-card]") === fused && !tip(),
+    document.querySelector("[data-sidebar-peek-card]") === joined && !tip(),
     "joined footer broke ownership",
   );
   leave(action);
+  await sleep(1500);
+  requireCheck(
+    document.querySelector("[data-sidebar-peek-card]") === joined && document.activeElement === folderRow,
+    "leaving the folder card moved or closed the cursor-owned Peek",
+  );
+  flushSync(() => hint.click());
   await until(
     () => (!document.querySelector("[data-sidebar-peek-card]") ? true : undefined),
-    "folder card stuck open",
+    "folder toggle did not collapse the card",
   );
+  element("#tooltip-fixture-outside").focus();
+}
+
+async function verifyShowcases() {
+  const previous = sidebarPeekMode.get();
+  sidebarPeekMode.set(false);
+  try {
+    await verifyFolderPeek();
+  } finally {
+    sidebarPeekMode.set(previous);
+  }
 
   const trigger = element('button[aria-label$="(␣G)"]');
   enter(trigger);

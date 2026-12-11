@@ -70,6 +70,10 @@
         "codex": {
           "billing": null,
           "relative_quota": null
+        },
+        "matrix-pi-openai": {
+          "billing": "api",
+          "relative_quota": null
         }
       },
       "verified_at": "2026-12-10",
@@ -95,6 +99,10 @@
       "offered_by": {
         "codex": {
           "billing": null,
+          "relative_quota": null
+        },
+        "matrix-pi-openai": {
+          "billing": "api",
           "relative_quota": null
         }
       },
@@ -516,6 +524,10 @@
     "deepseek-harness/deepseek-flash-max": "deepseek-v4.1-flash",
     "matrix-pi-deepseek/deepseek-flash-high": "deepseek-v4.1-flash",
     "matrix-pi-deepseek/deepseek-flash-max": "deepseek-v4.1-flash",
+    "matrix-pi-openai/gpt-6-2-sol-high": "gpt-6.2-sol",
+    "matrix-pi-openai/gpt-6-2-sol-max": "gpt-6.2-sol",
+    "matrix-pi-openai/gpt-6-2-sol-medium": "gpt-6.2-sol",
+    "matrix-pi-openai/gpt-6-luna-high": "gpt-6-luna",
     "grok/grok-high": "grok-provider-default"
   }
 }

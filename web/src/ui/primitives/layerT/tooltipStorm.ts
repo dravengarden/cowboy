@@ -1,5 +1,6 @@
 /** Layer T's hover admission policy. This module owns no DOM, React state or
- * focus plane. One coordinator per viewport arbitrates pending/visible hints. */
+ * focus plane. One coordinator per viewport arbitrates pending/visible hints
+ * independently of an explicitly retained cursor surface. */
 export type TooltipGroup = "toolbar" | "list" | "diagnostic";
 
 export const TOOLTIP_ENTER_DELAY: Readonly<Record<TooltipGroup, number>> = {
@@ -39,16 +40,18 @@ export interface TooltipIntent {
   readonly leaveDelay: number;
   readonly onShow: () => void;
   readonly onDismiss: (event: Event) => void;
-  /** An exterior action dock is a staged Layer T intent, not another
-   * floating-box coordinator. The same owner survives compact → fused. */
+  /** Docks share Layer T admission. Exterior docks can opt into richer
+   * hover content; explicit cursor-owned cards only admit an inline slot. */
   readonly dock?:
     | {
         readonly onPhase: (phase: ContextDockPhase) => void;
-        readonly canFuse: (target: EventTarget | null) => boolean;
-        readonly fuseOnHover?: boolean | undefined;
+        readonly canFuse?: ((target: EventTarget | null) => boolean) | undefined;
+        /** The keyboard cursor owns this surface independently of the one
+         * rested hover candidate (e.g. Sessions Peek). */
+        readonly retainFocusOnHover?: boolean | undefined;
         readonly containsSurface: (target: EventTarget | null) => boolean;
         /** A joined, pointer-transparent surface can cover another item.
-         * Keep its hover intent across that paint without intercepting clicks. */
+         * Suppress hover under the focused card without intercepting clicks. */
         readonly coversPointer?: ((event: Event) => boolean) | undefined;
         readonly containsAction: (target: EventTarget | null) => boolean;
         readonly containsFocus: (target: EventTarget | null) => boolean;
@@ -98,29 +101,29 @@ export class PointerRestGate {
 
 export class TooltipStorm {
   private current: Candidate | undefined;
+  private focused: Candidate | undefined;
   private handoff: { id: string; at: number } | undefined;
   private cooldownUntil = -Infinity;
   private readonly rest = new PointerRestGate();
 
   constructor(private readonly clock: StormClock = browserClock) {}
 
-  /** Both pending and visible intents are exclusive. Hints cannot accumulate
+  /** Both pending and visible hover intents are exclusive. Hints cannot accumulate
    * independent timers while sweeping across neighbouring rows. */
   enter(intent: TooltipIntent): boolean {
     if (this.clock.now() < this.cooldownUntil) return false;
-    if (this.current?.coveredPointer && this.current.intent.id !== intent.id) return false;
+    if (this.focused?.intent.id === intent.id) {
+      this.dismiss(new Event("tooltip-handoff"), false);
+      return true;
+    }
+    if (this.focused?.coveredPointer) return false;
     if (this.current?.intent.id === intent.id) {
       const current = this.current;
       if (current.focusedAt !== undefined && intent.dock) {
         current.focusedAt = undefined;
         this.rest.reset();
-        if (intent.dock.fuseOnHover && intent.dock.canFuse(current.pointerTarget ?? null)) {
-          current.fused = true;
-          intent.dock.onPhase("fused");
-        } else {
-          intent.dock.onPhase("hover");
-          this.scheduleFusion(current, TOOLTIP_ENTER_DELAY.list);
-        }
+        intent.dock.onPhase("hover");
+        if (intent.dock.canFuse) this.scheduleFusion(current, TOOLTIP_ENTER_DELAY.list);
       }
       return true;
     }
@@ -158,17 +161,12 @@ export class TooltipStorm {
         candidate.cancelEnter = undefined;
         candidate.visible = true;
         const dock = candidate.intent.dock;
-        if (dock?.fuseOnHover && dock.canFuse(candidate.pointerTarget ?? null)) {
-          candidate.fused = true;
-          dock.onPhase("fused");
-        } else {
-          candidate.intent.onShow();
-          if (dock && this.current === candidate) {
-            this.scheduleFusion(
-              candidate,
-              Math.max(0, candidate.enteredAt + TOOLTIP_ENTER_DELAY.list - this.clock.now()),
-            );
-          }
+        candidate.intent.onShow();
+        if (dock?.canFuse && this.current === candidate) {
+          this.scheduleFusion(
+            candidate,
+            Math.max(0, candidate.enteredAt + TOOLTIP_ENTER_DELAY.list - this.clock.now()),
+          );
         }
       }
     });
@@ -176,7 +174,8 @@ export class TooltipStorm {
 
   private scheduleFusion(candidate: Candidate, delay: number): void {
     const dock = candidate.intent.dock;
-    if (!dock) return;
+    const canFuse = dock?.canFuse;
+    if (!dock || !canFuse) return;
     candidate.cancelEnter = this.clock.schedule(delay, () => {
       if (this.current !== candidate) return;
       const rest = this.rest.wait(this.clock.now());
@@ -187,7 +186,7 @@ export class TooltipStorm {
       candidate.cancelEnter = undefined;
       // Do not unfold under a pointer already aiming at an action. A
       // subsequent genuine host entry can start a new hover dwell.
-      if (dock.canFuse(candidate.pointerTarget ?? null)) {
+      if (canFuse(candidate.pointerTarget ?? null)) {
         candidate.fused = true;
         dock.onPhase("fused");
       }
@@ -198,20 +197,28 @@ export class TooltipStorm {
    * keydown's hover cooldown), with no card delay or entrance animation. */
   focusDock(intent: TooltipIntent): void {
     if (!intent.dock) return;
+    if (this.focused?.intent.id === intent.id) return;
     if (this.current?.intent.id === intent.id && this.current.focusedAt !== undefined) return;
-    this.dismiss(new Event("context-dock-focus"), false);
+    const event = new Event("context-dock-focus");
+    this.dismiss(event, false);
+    this.dismissFocused(event);
     this.handoff = undefined;
-    this.current = {
+    const candidate: Candidate = {
       intent,
       visible: true,
       enteredAt: this.clock.now(),
       focusedAt: this.clock.now(),
     };
+    if (intent.dock.retainFocusOnHover) this.focused = candidate;
+    else this.current = candidate;
     intent.dock.onPhase("focus");
   }
 
   blurDock(id: string): void {
-    if (this.current?.intent.id === id && this.current.focusedAt !== undefined)
+    if (
+      this.focused?.intent.id === id ||
+      (this.current?.intent.id === id && this.current.focusedAt !== undefined)
+    )
       this.cancel(id, new Event("context-dock-blur"));
   }
 
@@ -224,36 +231,24 @@ export class TooltipStorm {
   /** Capture pointerover as well as anchor leave, since moving DOM can lose
    * a mouseleave. An interactive card only gets grace to cross its gap. */
   pointerOver(event: Event, target = event.target): void {
+    const focused = this.focused;
+    if (focused) {
+      focused.coveredPointer =
+        target !== null && focused.intent.dock?.coversPointer?.(event) === true;
+      if (focused.coveredPointer) {
+        this.dismiss(event, false);
+        return;
+      }
+    }
     const current = this.current;
     if (!current?.intent.containsPointer) return;
     const previous = current.pointerTarget ?? null;
     current.pointerTarget = target;
     const dock = current.intent.dock;
-    current.coveredPointer =
-      current.visible && target !== null && dock?.coversPointer?.(event) === true;
-    if (current.coveredPointer) {
-      current.cancelLeave?.();
-      current.cancelLeave = undefined;
-      return;
-    }
     this.leave(current.intent.id, target, event);
     if (
       this.current === current &&
-      dock?.fuseOnHover &&
-      current.focusedAt !== undefined &&
-      this.clock.now() >= this.cooldownUntil &&
-      current.intent.containsPointer(target) &&
-      !dock.containsSurface(target) &&
-      dock.canFuse(target)
-    ) {
-      current.focusedAt = undefined;
-      current.fused = true;
-      dock.onPhase("fused");
-      return;
-    }
-    if (
-      this.current === current &&
-      dock &&
+      dock?.canFuse &&
       current.focusedAt === undefined &&
       current.visible &&
       !current.fused &&
@@ -263,12 +258,7 @@ export class TooltipStorm {
       !dock.containsSurface(target)
     ) {
       this.rest.reset();
-      if (dock.fuseOnHover && dock.canFuse(target)) {
-        current.fused = true;
-        dock.onPhase("fused");
-      } else {
-        this.scheduleFusion(current, TOOLTIP_ENTER_DELAY.list);
-      }
+      this.scheduleFusion(current, TOOLTIP_ENTER_DELAY.list);
     }
   }
 
@@ -294,39 +284,33 @@ export class TooltipStorm {
   interact(event: Event): void {
     this.cooldownUntil = this.clock.now() + TOOLTIP_COOLDOWN_MS;
     this.handoff = undefined;
-    const current = this.current;
-    const dock = current?.intent.dock;
-    if (current && dock) {
-      // Pointer activation must survive capture-phase pointerdown until
-      // click. Drag/scroll/layer changes still dismiss the entire surface.
-      if (event.type === "pointerdown" && dock.containsAction(event.target)) {
-        current.cancelEnter?.();
-        current.cancelEnter = undefined;
-        return;
-      }
-      // A motion or focus handoff from window-capture routing (e.g. ^H/^L,
-      // ␣SS, gs, Enter) may finish while the row already owns focus. Preserve
-      // the pure focus dock whenever focus stays on the dock's anchor; Esc,
-      // blur, outside pointerdown, drag, wheel, typing and layer changes still
-      // dismiss it cleanly.
-      if (current.focusedAt !== undefined) {
-        if (
-          event.type === "keydown" &&
-          (event as KeyboardEvent).key !== "Escape" &&
-          dock.containsFocus(event.target)
-        ) {
-          current.focusedAt = this.clock.now();
-          return;
-        }
-        if (event.type === "pointerdown" && dock.containsFocus(event.target)) {
-          current.cancelEnter?.();
-          current.cancelEnter = undefined;
-          return;
-        }
-        if (event.type === "scroll" && this.clock.now() - current.focusedAt < 100) return;
-      }
+    if (this.current && !this.survivesInteraction(this.current, event)) this.dismiss(event, false);
+    if (this.focused && !this.survivesInteraction(this.focused, event)) this.dismissFocused(event);
+  }
+
+  private survivesInteraction(candidate: Candidate, event: Event): boolean {
+    const dock = candidate.intent.dock;
+    if (!dock) return false;
+    // Pointer activation must survive capture-phase pointerdown until
+    // click. Drag/scroll/layer changes still dismiss the entire surface.
+    if (event.type === "pointerdown" && dock.containsAction(event.target)) {
+      candidate.cancelEnter?.();
+      candidate.cancelEnter = undefined;
+      return true;
     }
-    this.dismiss(event, false);
+    if (candidate.focusedAt === undefined) return false;
+    // Window-capture routing can move focus before this observer sees the
+    // original key target. Keep the new cursor surface on owned row keys.
+    if (
+      event.type === "keydown" &&
+      (event as KeyboardEvent).key !== "Escape" &&
+      dock.containsFocus(event.target)
+    ) {
+      candidate.focusedAt = this.clock.now();
+      return true;
+    }
+    if (event.type === "pointerdown" && dock.containsFocus(event.target)) return true;
+    return event.type === "scroll" && this.clock.now() - candidate.focusedAt < 100;
   }
 
   cancel(id: string, event: Event): void {
@@ -334,6 +318,7 @@ export class TooltipStorm {
       this.handoff = undefined;
       this.dismiss(event, false);
     }
+    if (this.focused?.intent.id === id) this.dismissFocused(event);
   }
 
   /** An unmount has no React owner left to notify. Never warm another hint
@@ -343,6 +328,13 @@ export class TooltipStorm {
       this.clearCurrent();
       this.handoff = undefined;
     }
+    if (this.focused?.intent.id === id) this.focused = undefined;
+  }
+
+  private dismissFocused(event: Event): void {
+    const focused = this.focused;
+    this.focused = undefined;
+    focused?.intent.onDismiss(event);
   }
 
   private clearCurrent(): Candidate | undefined {

@@ -1118,8 +1118,10 @@ it); macOS Chrome binds none of them.
   narrow child rows reserve a second line rather than compressing Detach),
   not an exterior action strip. On: the same card extends to contain rich
   session or useful folder details followed by the applicable row actions
-  in its footer; it follows `j/k` immediately. The pressed `gh ⌃` button
-  toggles the same preference. The first `Esc` in the list closes Peek,
+  in its footer; it follows `j/k` and other keyboard cursor moves
+  immediately, never pointer hover. Clicking another row's `gh ⌄` button
+  moves the cursor and the open card there. The pressed `gh ⌃` button
+  or `gh` collapses it. The first `Esc` in the list closes Peek,
   and the next retains its usual behavior. Exclusive layers, inline rename
   and Order mode unwind first. `p` remains a legacy list Order-mode
   shortcut, so Peek takes Vim's `gh` instead (without taking `gg` or `gs`).
@@ -1607,13 +1609,14 @@ four-edge flip and parallel-only clamp contract in
 [design-system spec §3.8](../../../docs/design-system-spec.md).
 
 Sidebar Peek instead begins with the inline `gh` slot (immediate keyboard
-focus, ~80ms rested hover). At 550ms list dwell, if the pointer is not already
-targeting the toggle, reveal details and the footer together; no standalone
-action bar is ever shown. Sticky Peek opens the whole card at the first
-admitted hover or focus. A dwell-opened (non-sticky) card is ephemeral:
-the chevron describes expansion and the pressed state describes the sticky
-preference; clicking pins it to the real cursor. No information gain means
-no rich details (a quiet folder can still reveal its action footer).
+focus, ~80ms rested hover). Hover is paint-only, revealing the collapsed
+toggle but never details or the footer, however long the pointer rests.
+Only the `gh` command or toggle click opens the card; sticky Peek follows
+the real keyboard cursor. The cursor can keep its open card while one other
+uncovered row reveals its hover toggle. Clicking that toggle moves the
+cursor and card, rather than turning off sticky Peek. The chevron describes
+expansion and only the cursor's sticky toggle is pressed. No information
+gain means no rich details (a quiet folder can still reveal its action footer).
 The full card has one continuous, opaque token-based surface and perimeter,
 the original row's width, no gap, and no second title/action shadow. The
 extension is out of flow: below when it fits, flipped above near the bottom,
@@ -1873,6 +1876,7 @@ delays (450/550/320ms; only toolbar-to-toolbar may hand off at 140ms within
 250ms), 60ms pointer rest (<6px), and a 400ms global cooldown after scroll,
 wheel, keys/typing, drag, pointerdown or focus-stack changes. Layer T-Action
 shares this singleton; only real keyboard row focus bypasses hover dwell.
+The cursor-owned Sidebar Peek is independent of the one admitted hover hint.
 Dock/card pointer activation does not steal focus or dismiss before click, but
 drag, wheel, active typing and opening a modal/popup dismiss it. Hover never claims a key,
 reflows the row, or changes Mobile touch geometry.
