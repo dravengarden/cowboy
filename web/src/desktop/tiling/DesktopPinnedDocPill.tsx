@@ -1,6 +1,6 @@
 import { Box } from "@mui/material";
 import { DescriptionOutlined } from "@mui/icons-material";
-import { Action, Keycap, Text } from "../../ui";
+import { ChromeAction } from "../../ui";
 import { useDelegatedReviews } from "../../pinnedDocs/useDelegatedReviews";
 import { usePinnedDocSwitcher } from "../../pinnedDocs/usePinnedDocSwitcher";
 
@@ -22,23 +22,38 @@ export function DesktopPinnedDocPill() {
     firstDelegated?.doc.title ??
     "Pinned review";
   const count = review.docs.length + delegated.docs.length;
+  const text =
+    !review.pick && delegated.docs.length > 0
+      ? `Delegated${delegated.pendingCount > 0 ? ` · ${delegated.pendingCount}` : ""}`
+      : `${spec ? "Spec" : "Doc"}${count > 1 ? ` · ${count}` : ""}`;
+  // The one Desktop chrome chip: icon, label and keycap on one 24px row,
+  // matching the neighbouring top-bar actions.
   return (
     <Box data-pinned-doc-pill="" title={title} sx={{ display: "inline-flex", flexShrink: 0 }}>
-      <Action
+      <ChromeAction
         icon={<DescriptionOutlined />}
-        ariaLabel={`Open ${title}`}
+        label={`Open ${title}`}
+        nativeTitle={false}
         disabled={review.busy}
+        shortcut="␣F"
+        text={
+          <Box
+            component="span"
+            sx={{
+              display: "block",
+              maxWidth: 140,
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+              whiteSpace: "nowrap",
+            }}
+          >
+            {text}
+          </Box>
+        }
         onClick={() => {
           void review.open(pick);
         }}
-      >
-        <Text as="span" truncate sx={{ maxWidth: 140 }}>
-          {!review.pick && delegated.docs.length > 0
-            ? `Delegated${delegated.pendingCount > 0 ? ` · ${delegated.pendingCount}` : ""}`
-            : `${spec ? "Spec" : "Doc"}${count > 1 ? ` · ${count}` : ""}`}
-        </Text>
-        <Keycap keys="␣F" />
-      </Action>
+      />
     </Box>
   );
 }
