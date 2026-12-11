@@ -257,6 +257,9 @@ scheduler/flush quota, durable user state or arbitrary OS scope.
    complete exact-digest approvals; no competing registry, collector,
    telemetry destination or enablement policy. No emission until the
    compatible Core extension point and common manifest gates are in place.
+   Any new Plugin SDK decoder/host or protected worker-interface
+   maintenance belongs to the separately accepted Core rollout; this
+   client package never advances Machine/worker pins.
 3. Ship Controller admission and bounded local client-resource lane
    through the shared extension point, then the compatible Web host
    (dormant adapters), with no installed/enabled resource source by
@@ -344,6 +347,9 @@ handlers. All native resource bridge handlers obey req-n9s002: trusted configure
 Matrix origin, main-frame-only, scoped Tauri capability, no opaque
 subframe or arbitrary page-selected process/read/clear authority. Bind
 to live authenticated admission and a local principal/dataset generation.
+One native process adapter/subscriber and bounded report queue per
+app process, bound to the eligible owned view; never duplicate app-scope
+self/report counts per page. Nonexclusive views remain partial/shared.
 Use supported public native APIs on iOS. Keep the existing Wry navigation,
 IPC and renderer-loss recovery independent of Plugins. While admitted, the
 optional iOS adapter observes webViewWebContentProcessDidTerminate through
@@ -602,9 +608,10 @@ ws_io, http_resource_timing, sw_cache, local_storage, idb_storage,
 storage_estimate, opfs_storage, native_disk_io, browser_network_context,
 native_network_context. These and the memory/CPU/proxy/event sources above are
 exact matrix.resource.source and client grant source keys (not arbitrary
-metric names), together with owner_counts and observer_cost. Coverage/
-control metadata comes from Core grant/health state; admitted resource
-coverage uses resource_control, no sampling just to show absence. Owner
+metric names), together with owner_counts. observer_cost and
+resource_control represent bounded active-grant cost/control evidence;
+not independent source grants, recursive samplers or bypassable caps.
+Lifecycle status comes from Core metadata, no sample to show absence. Owner
 count kind enum: tails, pages,
 editors, attachments, blob_urls, observers, listeners, timers, sockets,
 workers, pending_tasks, mounted_dom_nodes, transcript_rows. Derive counts
