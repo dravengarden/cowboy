@@ -174,7 +174,7 @@ fn decide_with_profile(
         .and_then(Value::as_str);
     let args = tool_call.and_then(|tc| tc.get("args"));
 
-    if executor && name == Some("ask_question") {
+    if executor && (!managed || is_direct_native) && name == Some("ask_question") {
         return json!({ "decision": "deny", "reason": "Stop and report STATUS: needs_context with the question for your planner." });
     }
     if is_direct_native {

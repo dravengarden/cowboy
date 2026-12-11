@@ -9,6 +9,12 @@ use super::{
 };
 use agent_client_protocol::RequestCancellation;
 
+// Keep the Provider's tool-call metadata verbatim, including the deciding
+// rule and reason attached by the Claude adapter. Events persist this value.
+fn stored_permission_tool_call(req: &RequestPermissionRequest) -> serde_json::Value {
+    serde_json::to_value(&req.tool_call).unwrap_or(serde_json::Value::Null)
+}
+
 pub(super) fn permission(
     state: &Arc<ClientState>,
     req: &RequestPermissionRequest,
@@ -30,7 +36,7 @@ pub(super) fn permission(
         codex_full_access,
         grok_permission_mode,
     );
-    let tool_call = serde_json::to_value(&req.tool_call).unwrap_or(serde_json::Value::Null);
+    let tool_call = stored_permission_tool_call(req);
     // A permission request proves the turn reached a tool boundary,
     // even when Full Access auto-answers it without a UI event.
     // Never replay that prompt as an empty-stream recovery.
@@ -185,4 +191,45 @@ pub(super) fn elicitation(
         Ok(())
     })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn claude_permission_decision_is_preserved_in_stored_request() {
+        let decision = serde_json::json!({
+            "source": "native-check",
+            "reason": "Native check requested approval"
+        });
+        // This is the same tool-call shape produced by the v1 adapter and
+        // by the v2 subject-to-v1 conversion.
+        let req: RequestPermissionRequest = serde_json::from_value(serde_json::json!({
+            "sessionId": "native",
+            "toolCall": {
+                "toolCallId": "tool",
+                "title": "representative command",
+                "_meta": { "claudeCode": { "permissionDecision": decision } }
+            },
+            "options": []
+        }))
+        .unwrap();
+        let event = Event::PermissionRequest {
+            request_id: "1".into(),
+            tool_call: stored_permission_tool_call(&req),
+            options: serde_json::json!([]),
+        };
+        let stored = serde_json::to_value(event).unwrap();
+        assert_eq!(
+            stored.pointer("/tool_call/_meta/claudeCode/permissionDecision"),
+            Some(&decision)
+        );
+        assert!(!permission_auto_approve_enabled(
+            "claude-code",
+            false,
+            false,
+            GrokPermissionMode::Default
+        ));
+    }
 }

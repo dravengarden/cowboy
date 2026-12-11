@@ -271,7 +271,10 @@ test("workspace-scoped write allowances follow the target's real path", async (t
         body: { path: "/target/link.txt" },
       });
       assert.equal(posts[1].path, asked ? "/permission" : "/tool");
-      if (asked) assert.match(posts[1].body.reason, /link\.txt/);
+      if (asked) {
+        assert.match(posts[1].body.reason, /link\.txt/);
+        assert.equal(posts[1].body.source, "symlink-resolve");
+      }
     });
   }
   await t.test("Write onto a symlink is refused as natively", async () => {

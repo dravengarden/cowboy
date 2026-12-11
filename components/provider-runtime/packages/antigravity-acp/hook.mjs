@@ -178,7 +178,7 @@ export function decide(
   } catch {
     name = undefined;
   }
-  if (executor && name === "ask_question") {
+  if (executor && (!managed || mode === "direct-native") && name === "ask_question") {
     return {
       decision: "deny",
       reason: "Stop and report STATUS: needs_context with the question for your planner.",

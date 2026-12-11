@@ -790,6 +790,7 @@ test("direct-native dev environment admits only named variables and uses existin
     "COWBOY_CALL_CONTEXT",
     "COWBOY_SESSION_EXTENSIONS",
     "COWBOY_HOOK_PROFILE",
+    "COWBOY_HOOK_EXECUTOR",
     "COWBOY_DIRECT_NATIVE_MODE_FILE",
     "COWBOY_DIRECT_NATIVE_MCP_SERVERS",
     "COWBOY_EXECUTION_DESCRIPTOR",

@@ -208,6 +208,13 @@
       ]
     },
     "arguments": [],
+    "delegation_profiles": {
+      "executor_v1": {
+        "arguments": [
+          "--cowboy-delegation-profile=executor-v1"
+        ]
+      }
+    },
     "environment": {
       "ANTHROPIC_BASE_URL": {
         "source": "sidecar_url",
