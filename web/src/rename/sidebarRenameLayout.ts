@@ -1,5 +1,6 @@
 import { tokenVar } from "../ui/themes/variables";
 import { uiSize } from "../ui/tokens/designTokens";
+import { SIDEBAR_CHILD_PEEK_WRAP_QUERY } from "../sessions/sessionListRowStyles";
 
 /** Only the row hosting the short-lived editor changes layout. Keep its
  * leading glyphs and the list's row measurements; release the parts of the
@@ -24,6 +25,16 @@ export const sidebarRenameLayoutSx = {
       height: uiSize(24),
       "@container sidebar-child-row (max-width: calc(10em + 8px))": {
         height: uiSize(20),
+      },
+    },
+    // Peek normally reserves a second line on narrow attached-child rows.
+    // Keep that line's height, but surrender its paint and hit targets;
+    // on wider rows the host disappears entirely to release its width.
+    "&[data-session-child-row] > [data-sidebar-peek-host]": {
+      [SIDEBAR_CHILD_PEEK_WRAP_QUERY]: {
+        display: "inline-flex",
+        visibility: "hidden",
+        pointerEvents: "none",
       },
     },
     // A session's two existing lines (22 + 2 gap + 18 facts) become one

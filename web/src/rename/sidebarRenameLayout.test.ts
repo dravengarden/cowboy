@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { renameSlot, sidebarRenameSlot } from "./renameSlots";
 import { SidebarRenameFrame } from "./SidebarRenameFrame";
 import { sidebarRenameLayoutSx } from "./sidebarRenameLayout";
+import { SIDEBAR_CHILD_PEEK_WRAP_QUERY } from "../sessions/sessionListRowStyles";
 
 test("only Desktop Navigator title slots opt into the row-width editor", () => {
   assert.deepEqual(sidebarRenameSlot("item"), {
@@ -25,6 +26,13 @@ test("only Desktop Navigator title slots opt into the row-width editor", () => {
       "& [data-desktop-row-facts]"
     ].visibility,
     "hidden",
+  );
+  assert.deepEqual(
+    editedRow["&[data-session-child-row] > [data-sidebar-peek-host]"][
+      SIDEBAR_CHILD_PEEK_WRAP_QUERY
+    ],
+    { display: "inline-flex", visibility: "hidden", pointerEvents: "none" },
+    "a wrapped Peek slot retains its line, without paint or hit targets",
   );
 });
 

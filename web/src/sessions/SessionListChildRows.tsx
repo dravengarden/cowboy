@@ -38,6 +38,7 @@ import type { summarizeSessionChildren } from "./sessionChildGroups";
 import { prefetchSessionRowTail } from "./sessionListActions";
 import type { SessionListRowsContext } from "./SessionListRows";
 import {
+  SIDEBAR_CHILD_PEEK_WRAP_QUERY,
   SessionRowMemo,
   sidebarSortableMemoKey,
   sidebarSortableStyle,
@@ -216,7 +217,7 @@ function buildChildRowSx({
       // Keep child identity and the existing Detach target on the first line.
       flexWrap: "wrap",
       "& > [data-sidebar-peek-host]": {
-        "@container sidebar-child-row (max-width: calc(16em + 8px))": {
+        [SIDEBAR_CHILD_PEEK_WRAP_QUERY]: {
           flexBasis: "100%",
         },
       },

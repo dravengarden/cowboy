@@ -41,6 +41,9 @@ the leading glyphs, not the current title's intrinsic width. It retains the
 row's typography and bounds, gives the native input padding and inset focus
 paint, and uses the existing Session meta line for its in-frame Save/Cancel
 controls. Compact rows relinquish secondary detail/actions to the same frame.
+Peek's inline host releases its width, or retains only the hidden reservation
+of a wrapped child meta line; the joined card is dismissed for the edit
+without resetting sticky Peek.
 Under further width pressure, the frame yields captions before keycaps.
 Short names fit; long names scroll within the input. No detached rename dock,
 duplicate title or requested browser name suggestions obscure neighboring rows.

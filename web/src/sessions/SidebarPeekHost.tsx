@@ -268,6 +268,7 @@ export function SidebarPeek(props: SidebarPeekProps) {
       component="span"
       ref={host.marker}
       data-sidebar-peek-host=""
+      data-rename-yield=""
       data-ui-context-dock-anchor=""
       data-ui-context-dock-id={host.id}
       data-ui-context-dock-keys={host.keys}

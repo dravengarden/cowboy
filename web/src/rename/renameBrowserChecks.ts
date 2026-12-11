@@ -179,6 +179,11 @@ function checkSidebarFrame(owner: HTMLElement, input: HTMLInputElement) {
     !document.querySelector("[data-ui-context-dock][aria-label='Rename actions']"),
     "no detached rename action dock",
   );
+  check(
+    !visible(owner.querySelector("[data-sidebar-peek-toggle]")) &&
+      !document.querySelector("[data-sidebar-peek-card]"),
+    "rename has exclusive ownership of the row lane and joined Peek",
+  );
   if (owner.querySelector("[data-desktop-row-facts]")) {
     const text = input.getBoundingClientRect();
     check(
@@ -213,6 +218,16 @@ async function start(keyName: string, original: string, surface = "sidebar") {
   // isolates the rename transaction rather than the preceding navigation.
   const before = target.getBoundingClientRect();
   const rowBefore = currentOwner()!.getBoundingClientRect();
+  const siblingKeys = () =>
+    Array.from(currentOwner()!.parentElement!.children)
+      .filter(
+        (element): element is HTMLElement =>
+          element instanceof HTMLElement && element.hasAttribute("data-desktop-item"),
+      )
+      .map((element) => element.dataset.desktopItem);
+  const keysBefore = siblingKeys();
+  const list = currentOwner()!.closest("ul");
+  const scrollBefore = list?.scrollTop;
   const neighbour = currentOwner()!.nextElementSibling;
   const neighbourBefore = neighbour?.getBoundingClientRect();
   key("i", "KeyI");
@@ -220,7 +235,7 @@ async function start(keyName: string, original: string, surface = "sidebar") {
   const rowAfter = currentOwner()!.getBoundingClientRect();
   check(
     sameRect(rowBefore, rowAfter),
-    `stable row: ${keyName}; before=${JSON.stringify(rowBefore.toJSON())}; after=${JSON.stringify(rowAfter.toJSON())}`,
+    `stable row: ${keyName}; before=${JSON.stringify(rowBefore.toJSON())}; after=${JSON.stringify(rowAfter.toJSON())}; rows before=${JSON.stringify(keysBefore)} after=${JSON.stringify(siblingKeys())}; scrollTop=${scrollBefore}->${list?.scrollTop}`,
   );
   if (neighbourBefore && neighbour?.isConnected)
     check(
@@ -262,6 +277,14 @@ async function acknowledgedRename(probe: Probe) {
   await editing(() => slot(session), "Rename me");
   key("Escape");
   await waitFor(() => !field(), "palette rename cancelled");
+  // The tab/session stream and Draft library hydrate independently. A
+  // late Draft belongs above the session and inserts a 30px row. Measure
+  // rename geometry only once the fixture's complete tree has arrived.
+  await waitFor(
+    () => [folder, draft, session, child].every((keyName) => visible(row(keyName))),
+    "initial fixture sidebar rows hydrated",
+    30000,
+  );
   const input = await start(session, "Rename me");
   probe.held = true;
   type(input, "Pinned browser title");

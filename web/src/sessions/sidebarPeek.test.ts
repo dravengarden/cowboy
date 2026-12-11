@@ -202,6 +202,7 @@ test("[PERF-CI-04] collapsed sidebar row hosts never mount buttons or invoke laz
   );
   assert.equal(calls, 0);
   assert.match(html, /data-sidebar-peek-host=/);
+  assert.match(html, /data-rename-yield=/);
   assert.match(html, /data-ui-context-dock-keys="gh"/);
   assert.doesNotMatch(html, /<button|data-sidebar-peek-card|Full identity/);
 });

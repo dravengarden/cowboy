@@ -9,6 +9,11 @@ import { UI_RADIUS, uiSize } from "../ui/tokens/designTokens";
 export const CURRENT_ROW_FILL = 0.12;
 const DESKTOP_SIDEBAR_INDENT = 12;
 
+// The attached-child row and its inline editor must agree on when the
+// Peek slot reserves a second line.
+export const SIDEBAR_CHILD_PEEK_WRAP_QUERY =
+  "@container sidebar-child-row (max-width: calc(16em + 8px))";
+
 /** Workspace rows use a fill, not an edge or a standing border. The cursor
  * ring is paint-only: opening a session and moving the cursor are independent. */
 export function desktopInsetRowSx() {
