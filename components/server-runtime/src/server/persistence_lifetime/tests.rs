@@ -265,6 +265,7 @@ async fn sqlite_persistence_fatal_overrides_success_and_retains_lock_until_reap(
     });
     let domain = f.owner.domain.as_ref().unwrap();
     domain.register_fixture_gc(gc);
+    domain.delay_fixture_gc_handoff(Duration::from_millis(100));
     let reaped = domain.reaped_witness();
     ready.await.unwrap();
 
@@ -276,7 +277,12 @@ async fn sqlite_persistence_fatal_overrides_success_and_retains_lock_until_reap(
     );
     unblock.send(()).unwrap();
     tokio::time::timeout(WATCHDOG, reaped).await.unwrap();
-    assert!(result.unwrap_err().is::<FatalPersistenceTeardown>());
+    assert_eq!(
+        result
+            .unwrap_err()
+            .downcast_ref::<FatalPersistenceTeardown>(),
+        Some(&FatalPersistenceTeardown::NativeGc)
+    );
     ControllerLock::acquire(&plugins).unwrap();
 }
 

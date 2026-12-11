@@ -13,6 +13,11 @@ use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
+// The caller starts waiting before the owner starts its wall-clock watchdog.
+// Allow the stop handoff and its report without extending the owner's drain
+// or reap budgets.
+const OWNER_REPORT_GRACE: Duration = Duration::from_millis(250);
+
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Stop {
     Running,
@@ -26,6 +31,8 @@ struct Control {
     gc: Mutex<Option<JoinHandle<()>>>,
     gc_stop: Arc<AtomicBool>,
     claims: PurgeClaims,
+    #[cfg(test)]
+    gc_handoff_delay: Mutex<Duration>,
 }
 
 impl Control {
@@ -91,6 +98,8 @@ impl Domain {
             gc: Mutex::new(None),
             gc_stop,
             claims: PurgeClaims::default(),
+            #[cfg(test)]
+            gc_handoff_delay: Mutex::new(Duration::ZERO),
         });
         let (ready_tx, ready) = oneshot::channel();
         let (start, grant) = oneshot::channel();
@@ -164,7 +173,7 @@ impl Domain {
 
     pub(super) async fn stop_gc(&mut self) -> anyhow::Result<()> {
         self.control.request(Stop::Gc);
-        self.wait(REAP, |p| p.gc_stopped || p.destroying)
+        self.wait(REAP + OWNER_REPORT_GRACE, |p| p.gc_stopped || p.destroying)
             .await
             .map(drop)
     }
@@ -177,7 +186,8 @@ impl Domain {
         self.start.take();
         self.stop_gc().await?;
         self.control.request(Stop::Drain);
-        self.wait(WRITER_DRAIN + REAP, |p| p.destroying).await?;
+        self.wait(WRITER_DRAIN + REAP + OWNER_REPORT_GRACE, |p| p.destroying)
+            .await?;
         self.wait(REAP, |p| p.reaped).await?;
         let owner = self.thread.take().expect("retained owner");
         // The domain reports reaped after Runtime::drop. Thread joining is
@@ -242,6 +252,11 @@ impl Domain {
         assert!(gc.is_none());
         assert!(!self.control.gc_stop.load(Ordering::Acquire));
         *gc = Some(task);
+    }
+
+    #[cfg(test)]
+    pub(super) fn delay_fixture_gc_handoff(&self, delay: Duration) {
+        *self.control.gc_handoff_delay.lock() = delay;
     }
 
     #[cfg(test)]
@@ -336,6 +351,11 @@ fn supervise(
     let mut requests = control.requests.subscribe();
     let mut claim = None;
     runtime.block_on(run_claims(&control.claims, &mut requests, &mut claim));
+    #[cfg(test)]
+    {
+        let delay = *control.gc_handoff_delay.lock();
+        thread::sleep(delay);
+    }
     let mut gc = control.gc.lock().take();
     if let Some(task) = &gc {
         task.abort();
