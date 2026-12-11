@@ -211,6 +211,14 @@ resource contract rather than changing the in-flight idle delivery spec.
    Recalibration, raised limits, new collection scope or a retention change
    that affects durable intent requires review of the ensuing normative delta.
 
+The Living Spec targets are deliberately split at integration: source
+semantics and CPU/memory budgets (req-cm6m01/02/06), ownership and
+deterministic verification (req-cm6m03/05), capture/overhead
+(req-cm6m04/07), and client I/O/dictionary (req-cm6m08). Keep stable IDs;
+manually integrate the approved additions into their mapped target files
+before Vasco close, rather than folding all additions into one oversized
+Living Spec.
+
 ## Delta
 
 ### ADDED req-cm6m01: Client memory and CPU sources and coverage are explicit
@@ -229,13 +237,15 @@ Native production memory/CPU sources, separately labeled (I/O sources follow in 
 
 | Platform | Memory sources | CPU and diagnostic sources |
 | --- | --- | --- |
-| macOS direct native shell | Own task_info(TASK_VM_INFO) phys_footprint; owned WKWebView WebContent ri_phys_footprint via proc_pid_rusage(RUSAGE_INFO_V4); GPU/Networking separately labeled shared where safely attributable | Own cumulative user+system rusage/task CPU and WebContent ri_user_time+ri_system_time; shared helper series separate |
+| macOS direct native shell | Own task_info(TASK_VM_INFO) phys_footprint; owned WKWebView WebContent ri_phys_footprint via proc_pid_rusage(RUSAGE_INFO_V4); GPU/Networking separately labeled shared in authorized Lab, unavailable in production absent verified scoped public attribution | Own cumulative user+system rusage/task CPU and WebContent ri_user_time+ri_system_time; shared helper series separate under the same restriction |
 | iOS/iPadOS native | Own phys_footprint, public os_proc_available_memory headroom, app memory warnings; WebContent footprint unavailable | Own CPU; WebContent termination and MetricKit app-scope daily peak memory, cumulative CPU, foreground/background time, responsiveness/hangs and typed crash/CPU/memory diagnostic counts/durations |
 | Any WebKit page / Safari / PWA | Owned cache/attachment/Blob/URL bytes, decoded-pixel estimates, bounded mounted DOM/CM6/transcript-row counts | Existing stall attribution; unclean-reload candidate with preceding available estimates, not an OOM verdict |
 | Blink | Same owned resources; optional performance.memory estimate and measureUserAgentSpecificMemory only when already supported/isolated and acceptance proves its cost | Existing stalls and Long Animation Frames duration/blocking/script-vs-render categories; not process CPU |
 
 macOS may obtain the currently owned WKWebView PID by capability-checked
-`_webProcessIdentifier` SPI or a verified OS responsibility relation.
+`_webProcessIdentifier` SPI. A supported scoped OS attribution source may
+replace it only after feasibility and acceptance; no additional private
+helper-discovery API or system-wide scan is authorized.
 The SPI is compiled/linked only for the directly distributed macOS build,
 never App Store or iOS builds. Resolve it on the owned view in an idle
 turn, then sample off the UI thread. Fence PID reuse, view navigation,
@@ -243,10 +253,17 @@ process birth/exit and generation; verify the same live identity before
 and after reading rusage. No guessed attribution from name, launch time
 or PPID, no task-port acquisition, elevated helper, unrelated-app scan or
 arbitrary page-selected PID. Shared GPU/Networking are not included in a
-unique total; missing or shared attribution makes total incomplete.
+unique total; their production source stays unavailable unless a scoped
+public OS relationship is verified. Lab/Instruments can report shared
+helper charges separately. Missing or shared attribution makes total
+incomplete.
 Unsupported selector, denied sample, stale identity or missing field
 returns unavailable/partial, never a fabricated zero.
 
+All native resource bridge handlers obey req-n9s002: trusted configured
+Matrix origin, main-frame-only, scoped Tauri capability, no opaque
+subframe or arbitrary page-selected process/read/clear authority. Bind
+to live authenticated admission and a local principal/dataset generation.
 Use supported public native APIs on iOS. Observe
 webViewWebContentProcessDidTerminate through Wry-compatible delegate
 forwarding without replacing existing navigation/IPC admission. Record
@@ -261,15 +278,20 @@ per-page CPU or WebContent memory. macOS system-wide pressure and iOS
 headroom are advisory, not measured renderer footprint.
 
 For WebKit page recovery maintain one bounded sessionStorage epoch marker
-with coarse previous estimate/context, written at idle and cleanly
-retired at available pagehide/navigation boundaries. An unclean navigation
-or reload after a prior marker is a **candidate**, not proof of process kill;
-absent marker or unsupported storage is unknown. Do not force reload.
+with coarse previous valid estimate/context, written at idle. Background/
+pagehide (including bfcache) marks suspended, never assumes clean exit;
+pageshow restores active without taking a new sample. Only explicit
+sign-out or known app-controlled clean navigation/reload retires it.
+An unclean reload/navigation with prior active/suspended marker is a
+**candidate**, not proof of process kill; absent marker or unavailable
+storage is unknown. Do not force reload.
 For Blink, distinguish legacy approximate heap from separately negotiated
 agent-specific memory. Do not change isolation headers or force collection
-to acquire it. LoAF reads are bounded idle reads of supported buffered
-entries; no per-frame sorting, raw URL/function or script-body attribution,
-and no second hot-path observer. Classify only closed own-script/render/
+to acquire it. LoAF evidence reuses the existing admitted live LoAF owner and a bounded
+ring of summaries (never the finite page-lifetime buffered history as
+a sliding window). If that owner is not already installed/admitted, report
+LoAF unavailable on resource-only pages. No additional observer callback
+on input/stream paths, raw URL/function or script-body attribution. Classify only closed own-script/render/
 other/unknown categories; shared/worker CPU is not inferred from LoAF.
 
 Developer-authorized isolated Instruments/xctrace or browser tools may
@@ -399,11 +421,15 @@ dropped-input optimization or forced reload.
 
 ### ADDED req-cm6m04: Continuous resource evidence is bounded and capability negotiated
 
-Use typed, live Service setting `telemetry.client_resource_scope`:
-off (default), desktop-blink, desktop-webkit, mobile-webkit (tablet
-included), all (their union). Existing configuration authority exposes
-scoped AI discovery/read/apply. This is an independent kill switch and
-does not enable or widen the latency pilot.
+Use typed, live Service setting `telemetry.client_resource_scopes`: a
+unique subset of desktop-blink, desktop-webkit, mobile-webkit (tablet
+included), empty by default (off), all three for all. A closed, unique
+scope/source disable list `telemetry.client_resource_disabled_sources`
+(default empty, <=64 pairs) independently removes a source without
+removing its other cohorts. Existing configuration authority exposes
+scoped AI discovery/read/apply; AuthStatus projects current admitted
+scope/source capability. This kill switch does not enable or widen
+the latency pilot.
 Require live principal-bound `client_resource_v1` admission and explicit
 surface/source capability, not a cached status or implicit scope expansion.
 Offer at most one resource sample per eligible page per five minutes
@@ -418,9 +444,17 @@ interaction capture owner hosts the memory subqueue even when its latency
 capture is disabled; the stall owner is unchanged. Resource sampling consumes a
 spare existing idle turn, never replenishes or increases the approved
 two-collector/callback/flush quotas (req-qqtn73 as updated by chg-q9hvcn),
-and does not start a separate transport request in flight. Pending
-immutable transport retry and dirty latency operations have priority;
-defer/skip resources honestly if no spare turn. A resource-only admitted page
+and does not start a separate transport request in flight. Use separate
+latency/resource pending envelope families within the one owner, never
+mix them in a batch. Existing pending latency retry and dirty latency
+operations have priority even over a queued resource retry; resource
+backoff may not block them. Preserve immutable retry identity and the
+overall queue/body/age/flush limits. A resource 400/403/refusal, old
+Controller rollback or disabled scope purges only affected resource
+pending envelopes and disables those sources, never stops latency capture;
+latency refusal likewise does not disable separately admitted resources.
+Fence an already-sent result to its original admission epoch; no replay
+after disable. Defer/skip resources honestly if no spare turn. A resource-only admitted page
 uses the same bounded owner without latency instrumentation. No DOM/storage scans or
 serialize whole payloads at sample time; obtain O(1) counters at owner
 transitions and measure native self asynchronously. No always-running
@@ -444,9 +478,10 @@ loaf_blocking, main_thread_stall. MetricKit report source and event groups
 are separate from interval samples. Owner count kind enum: tails, pages,
 editors, attachments, blob_urls, observers, listeners, timers, sockets,
 workers, pending_tasks, mounted_dom_nodes, transcript_rows. Derive counts
-at existing owner boundaries; optional idle DOM traversal is incremental,
-bounded and cancelable (partial counts labeled lower bounds), never a
-global synchronous scan or extra streaming observer. Use
+at existing owner boundaries; mounted DOM counts are known-owner counts
+with lower-bound/unknown coverage unless exact ownership already exists.
+No production DOM scan or extra streaming observer; complete DOM node
+count belongs to isolated Lab/CI. Use
 exact exogenous workload buckets: session metadata count (0–100, 101–500,
 501–1,000, >1,000) and visible mode (single conversation, single document,
 single code/review, multi-pane, other). These bounded enums plus the
@@ -456,20 +491,41 @@ uptime (<10min,10–59min,1–6h,>=6h), foreground/background/mixed/unknown,
 low-power on/off/unknown, thermal nominal/fair/serious/critical/unknown
 where public sources provide it, network path/interface and constraints
 (req-cm6m08), and workload phase idle/streaming/typing/mixed/unknown. Context is closed, no device fingerprint, session IDs or paths.
-Growth reset key stays source/build/exogenous session-count/visible-mode/
-open-transcript cohort; uptime/power/temperature and measured retained
-counts do not erase growth. Keep foreground/background CPU intervals and
+Growth reset key stays source/build/exogenous session-count/visible-mode;
+open-transcript count is an observation (never retained-cache reset),
+uptime/power/temperature and measured retained counts do not erase growth.
+Use primary histogram cohort source/engine/platform/form factor/container/
+Web+native build, phase and bounded exogenous workload. Other context is
+a bounded marginal count per named dimension, not a cross-product or
+additional histogram fan-out. If a query needs an unavailable joint
+distribution, report unavailable, never synthesize it from marginals.
+Keep <=64 active primary series per page per aggregate window, with
+bounded marginal enums, explicit overflow/coverage and no eviction of
+latency evidence. Keep foreground/background CPU intervals and
 mixed/unknown state separate.
 Retained/cache byte weight and object count are *observed values*, never
 cohort/reset keys; a leaking cache must not reset its growth evidence.
 Field growth within an exogenous bucket is a candidate, not proof that
-logical input volume stayed fixed. MiB edges: 16,32,64,96,128,192,256,320,384,512,768,
-1024,1536,2048,4096,8192 plus overflow for byte observations. No process IDs,
+logical input volume stayed fixed. Byte histogram boundaries use integer **bytes**, not MiB on the wire:
+small I/O edges 0,256,1024,4096,16384,65536,262144,1048576,4194304,
+then 16,32,64,96,128,192,256,320,384,512,768,1024,1536,2048,4096,8192
+multiplied by 1,048,576; use relevant closed subsets per instrument.
+Counts use 0,1,2,4,8,16,32,64,128,256,512,1024,4096,16384,65536;
+duration seconds use .001,.002,.005,.01,.016,.02,.05,.1,.25,.5,1,
+2,5,10,30,60,300,900,1800,86400; fractions 0,.01,.05,.1,.25,.5,.75,1;
+core-percent has req-cm6m06 edges. All have overflow, finite maxima
+and exact extrema where supported; no fabricated percentile in overflow.
+Registry declares each allowed subset, unit, temporality and source
+numeric ceiling (bytes <=2^40; counts <=2^32; seconds <=2^24 for OS
+report totals; ordinary duration <=86400; fractions <=1; core-percent
+<=12800). Above-ceiling or nonfinite input is unavailable/overflow
+with explicit coverage, never a silently clamped pass. No process IDs,
 session IDs, URLs, content, per-object memory or raw native diagnostics
 cross this boundary. Use existing authenticated page epoch/sequence and
 immutable retry dedup; no persistent profiling identity. Controller admission uses a separate
-`client_resource_v1` instrument/label/unit allowlist (bytes `By`, counts `1`, CPU seconds `s`,
-core-percent `%` and duration `ms`), independent of the latency pilot's seconds-only predicate; old
+`client_resource_v1` instrument/label/unit allowlist (bytes `By`, counts/fractions `1`, CPU and
+duration seconds `s`, core-percent `%`), with resource-specific bounds
+without weakening the latency decoder; old
 Controllers do not admit it. Persist resource points in a separate
 Hawk-local size/time-rotated store or partition: 30 days, 1 MiB segments,
 8 MiB total; daily resource aggregate reports 90 days, 8 MiB total,
@@ -478,7 +534,11 @@ resource evidence cannot consume latency's 16 MiB store, eviction budget, point
 window or scan deadline. Reports use the existing bounded Clio diagnostic
 surface (separate Client Resources section/query), not raw per-page queries.
 No external metric egress. Keep the existing overall transport body,
-age, retry and page-wide queue/flush bounds. Account coverage for each
+age, retry and page-wide queue/flush bounds. Chunk summaries on the same
+idle turns: <=2 KiB per native summary, each resource request <=8 KiB
+body and total wire <=4 KiB per awake minute averaged over >=5min,
+including retries/envelope. Never exceed the existing 24 KiB hard
+transport body cap; no catch-up burst. Account coverage for each
 source, including missing/unobserved tails.
 
 Compute growth locally from a bounded ring of at most 20 opportunity
@@ -500,7 +560,10 @@ Evaluate streaks on the page, not across an orderless histogram. For each
 source/epoch/cohort emit one closed steady-streak breach when three
 consecutive valid eligible readings exceed its steady hard footprint
 ceiling; reset the streak/latch on non-breach, missing/skip or cohort
-change. Similarly, a reliable growth breach or a measured peak above its
+change. A verified macOS native_webcontent_footprint alone or nonoverlapping
+self+WebContent lower-bound sum exceeding Desktop thresholds proves a
+breach/2x escalation even with unavailable shared helpers; a partial
+measurement never certifies a whole-client pass. Similarly, a reliable growth breach or a measured peak above its
 hard peak ceiling triggers triage. iOS app memory-warning and WebContent
 termination are separate events (not necessarily OOM); macOS global
 pressure alone is advisory. Approximate live Blink heap is advisory:
@@ -605,9 +668,16 @@ the existing PERF-LAB/DEV/PROD contracts: no conversion of stalls or
 LoAF into OS CPU. Shared PWA/Safari without an attributable renderer
 gets proxy/device-flow verdict only, not a CPU pass.
 
-Field cumulative deltas may span a sustained stream while sampled on
-safe endpoints; require continuously same phase, known coverage and
->=60s interval, otherwise mixed/unknown. Use fixed core-percent histogram
+Field cumulative deltas may span streaming. Phase-pure verdicts require
+continuously same phase, known coverage and >=60s interval, from
+off-main-thread native safe endpoints using already verified identity
+(with no UI-thread lookup during streaming), or admitted idle endpoints.
+Idle-gated intervals spanning a stream are mixed, not a streaming pass.
+Publish mixed/unknown distinctly; mixed CPU >2x the larger applicable
+idle/stream hard ceiling triggers advisory triage. Lab/device phase-pure
+streaming receipts remain mandatory. A verified macOS WebContent CPU
+or unique self+WebContent lower bound over the applicable Desktop
+hard ceiling is a breach (or 2x escalation), never a whole-client pass. Use fixed core-percent histogram
 edges 0.5,1,2,3,5,8,10,20,30,40,60,100,200,400 plus overflow.
 Three consecutive valid same-phase over-hard intervals (local streak;
 missing resets) or any >2× phase hard ceiling flags triage. Daily OS
@@ -637,12 +707,14 @@ Unsupported expensive memory APIs or unbounded DOM/LoAF capture stay off.
 
 Deterministic counts: one sample/read in flight, <=20 opportunity records
 per source and fixed enums, no more than existing idle callbacks/flushes,
-one DOM slice <=128 visited nodes per admitted idle turn until canceled
-or at most 4,096 total per opportunity, partial if larger. LoAF read at
-most 32 newest available entries per opportunity, record omissions;
-no raw script identifiers or full entries retained. At most 32 sanitized
+no production DOM traversal. The existing admitted LoAF owner may keep
+at most 32 newest bounded scalar summaries with dropped counter;
+resource reads at idle, no stale buffered reread, no raw entries or
+new observer on independent resource-only pages. At most 32 sanitized
 native report/event summaries and 64 KiB total in a native-local queue,
-max age seven days, partition by admitted scope/build; on overflow retain
+max age seven days, partition by admitted scope/build and opaque local
+principal/dataset generation issued only on live trusted main-frame
+admission; on overflow retain
 explicit dropped counts, no duplicate replay or orphaned raw report.
 Bind delivery to live authorized page/principal, clear on sign-out/
 dataset change or disabled scope; queued offline/old principal data
@@ -662,13 +734,19 @@ background wake. A killed lifetime leaves an unknown tail.
 | Additional synchronous localStorage writes on typing/scroll/stream paths | 0 | 0 |
 | Added long tasks >=50 ms, lost input/scroll anchors, blank/flicker, native UI/main-thread sampling during interaction | 0 | 0 |
 
-Prove paired same-build off/on with >=5 paired trials and existing
+Prove paired same-build off/off control and off/on with >=5 paired trials and existing
 quiet-window browser gates on Chromium and WebKitGTK; include native
 macOS/iOS on physical devices, test sampling success, backoff/hidden,
 pressure and OS report availability separately, measure observer overhead
-with external accounting and explicit instrumentation. Preserve existing
-paired latency/long-task thresholds (stricter bound wins); do not average
-a hard failed trial into a passing median; invalid/noisy receipts rerun.
+with external accounting and explicit observer-owned CPU/allocation
+instrumentation. Preserve existing paired latency/long-task thresholds
+(stricter bound wins). For noisy whole-process CPU/memory, retain every
+valid pair, require off/off p95 absolute paired noise <=0.25 core-percent
+points and <=2.5 MiB (else invalid, not a pass), then median on-minus-off
+<= target and median plus off/off noise bound <= hard. No silent bound
+raise or cherry-picked rerun. Deterministic hard invariants (slice >=4ms,
+added long task, lost input/anchor, flicker, interaction sampling, added
+sync write) fail any trial. Invalid/noisy receipts rerun.
 Keep product resource verdict and observer overhead verdict distinct.
 No field activation before both valid existing timing A/B and resource
 overhead acceptance on its admitted platform/source; disable only the
@@ -865,7 +943,14 @@ exclusive versus shared Apple/device attribution and native delegate
 ownership; feasible timed growth windows; exogenous cohort/reset keys;
 local streak/escalation rules; shared page collector quotas with isolated
 Controller memory storage; active trim/Undo and preview handoff ownership;
-and exact soak/cycle/numeric contract criteria. The subsequent owner direction expands this draft to memory, CPU, I/O, native sources and observer overhead; a new design review covers the expanded package. This is a revised draft,
+and exact soak/cycle/numeric contract criteria. The completed CPU-scope Neon High review `call-zymd5v1t` (superseded
+pre-I/O snapshot) found six high, six medium and one low findings.
+This revision addresses principal-bound native bridge/queue, mixed CPU
+and partial WebContent breach evidence, transport-family isolation,
+bounded live LoAF/owner counts, independent scope/source control,
+cohort cardinality, unit/body bounds, A/B noise calibration, recovery
+markers and living-spec split. The expanded I/O review remains separate.
+This is a revised draft,
 not Owner approval or a second review verdict.
 
 ## Verification
