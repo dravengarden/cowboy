@@ -223,15 +223,18 @@ from the SDK rather than separate handwritten producer vocabularies):
 | ResourceCostDeclaration | min_interval_ms, max_sample_wall_ms, max_in_flight=1, max_callbacks/points/bytes/pending/retained amounts, finite per-window transport/write limits, applicable CPU core-point/footprint/IO/latency/count ceilings with units and producer budget revision; not-applicable explicit, stricter aggregate caps apply |
 | ResourceCostReceipt | exact artifact/component/build/platform and cap-set, budget/workload/track revision, independent off/on measured values and validity, immutable receipt digest; no self-approval, missing/mismatch refuses grant |
 | ResourceGrant | opaque internal lease key, service + current connection/principal/dataset/lifetime, installed generation, target/capability, descriptor/dictionary/policy revision, request nonce and bounded lifetime, matched accepted receipt; not a public identity or permission from a trace/client field |
-| ResourceEvidenceBatch | exact live grant binding, bounded batch ID/producer interval and dictionary revision, tagged admitted client delta aggregate or server typed metric points + producer marker/rollup, coverage/optional scoped refs; reuse existing payload schemas, not a new Clio ingest protocol |
+| ResourceEvidenceBatch | exact live grant binding, bounded batch ID/producer interval and dictionary revision, tagged admitted client delta aggregate or server typed metric points + producer marker, coverage/optional scoped refs; reuse existing payload schemas, not a new Clio ingest protocol |
+| ResourceFactSession | exact Service/Machine/current connection + installed generation, admitted target/capability/lease, verified collector and observing host/process lifetime, private local endpoint/session nonce; finite numeric fact IDs only |
+| ResourceRollupPublication | resource_rollup_publish_v1, exact grant/source/catalog/rule/generation, closed source interval/report kind, typed producer-computed mergeable rollup/episode and coverage, source-read receipt, immutable report digest and bounded publication ID |
 | ResourceProviderStatus | installed identity nullable, target/capability, configured/effective acquisition state/reason, exact build/ABI, declared/accepted measured cost/receipt status, last observation/health/loss/age nullable, producer/scan/time coverage refs; no raw diagnostics |
 
 Use one closed release-bound host collection operation
 `collect_resource_evidence` (not agent-callable) to own the bounded
 collector lifetime, and its admitted local `resource_fact_snapshot`
-port for finite approved read facts/tap snapshots; the Plugin cannot
-specify a command, path, arbitrary metric/SQL or scope. No Core invocation
-for status or query. The collection runtime may own one bounded
+port for finite approved read facts/tap snapshots. `resource_query_local`
+and `publish_resource_rollup` are typed internal active-Provider-only
+ports defined below. The Plugin cannot specify a command, path,
+arbitrary metric/SQL or scope. No Core invocation for status or query. The collection runtime may own one bounded
 lease-scoped sampler and baseline; Core manages the existing generation
 lease/containment and revokes input/relay, not the sampling cadence or
 policy. The producer-specific measurement and marker types stay in the
@@ -264,12 +267,17 @@ passive host snapshots, not unrestricted process enumeration, caller
 command/SQL/path, provider account/session credentials, ambient
 deployment environment or extra host privilege. Contain observer lifetime/
 payload/output and close environment; if actual host separation/capability
-cannot enforce the contract, do not enable. For a Service-local target, resolve the exact active installation on
-the serving Service's designated enrolled host and verified Controller
-scope (or existing authorized service-local host invocation); do not
-read another service or infer Controller identity from colocated PID.
-No executable Plugin callback or dynamically loaded Plugin code in
-Controller/Machine/worker Core.
+cannot enforce the contract, do not enable. **Machine-local signed
+collector only**; no second Service-local collector supervisor or staging
+path for Controller. A `service` permit selects Controller authority,
+not an arbitrary host; `machine:<id>` selects that registered Machine's
+own runtime/verified owned units. One colocated Machine-side lifetime may
+serve both only through independent admitted service and machine
+target/capability/leases and the same combined physical host caps. Machine
+membership, UID or colocation never grants Service reads. If Machine or
+collector unavailable, Controller optional acquisition pauses; Core
+operates unchanged. No executable Plugin callback or dynamically loaded
+Plugin code in Controller/Machine/worker Core.
 For internal Tokio/DB/channel/optional timing facts use **generic
 lease-gated typed snapshot/fact/tap ports** at existing owner boundaries:
 finite approved numeric source choices and preallocated bounded
@@ -278,10 +286,51 @@ Plugin IPC, hot-path I/O, allocation, lock wait, serialization, task or
 resource-specific permanent Core observer; Provider owns polling,
 measurement policy, aggregation and interpretation. If unavailable under
 these constraints, source unsupported. No broad runtime management API.
+
+**Generic host-local fact session for Controller scope.** The Controller
+owns the Service fact port; the exact signed Machine-local collector
+may consume it only after the serving Service's existing operator-
+permitted local placement, matching enrolled Machine and authenticated
+connection, compatible resource capability and independent live
+`service` grant. Existing `colocated_execution_permitted` in
+`components/server-code/src/server/code_context.rs` is a declaration/
+operator allowlist, not physical proof or a resource grant. Establish
+the additional host-local session through the negotiated Core control
+lease, not a server-specific socket URL: Core creates a bounded Unix
+IPC rendezvous in its private owned runtime directory (0700/0600,
+validate no symlink/foreign ownership), fixed Core-derived endpoint,
+no caller-chosen path, public or TCP listener. Machine proves its
+actual signed collector launch generation/lifetime via the current
+authenticated control connection; a one-use session nonce is passed
+to that owned child through a private inherited/session handle, not
+argv/env or account credentials. Controller authenticates the local
+peer using kernel PID+UID and a verified process lifetime/start/boot
+witness (pin/revalidate kernel process handle where supported) against
+the exact Machine launch receipt, Service, generation and target lease.
+Do not accept a bare claimed PID, UID, hostname, colocation or nonce
+alone. Reject reused/replaced process/endpoint/connection/lease,
+unproven local host and foreign scope; if platform or existing
+cross-account local endpoint permissions cannot establish this proof,
+Service facts are unavailable, no new privileges, chmod/elevation,
+arbitrary read paths or Service-local runtime fallback. The local
+Controller OS read target likewise needs verified Service process
+identity and existing read permission; otherwise use only admissible
+closed numeric facts or mark unsupported. Machine own-source fact
+session is similarly bound to its exact launched collector/lifetime
+and authorized Machine scope, not arbitrary PID. Keep one bounded
+low-priority session per active target/collector (no per-event IPC),
+fixed typed numeric request/reply/point/byte/deadline caps from the
+admitted budget; grant revoke/connection or lifetime loss closes the
+fact port first, refuses late acquisition, settles original collector
+before replacement. No listener/connection/sample while absent/off.
+No separate native client or provider auth path.
+
 Host-wide exporter/PSI/disk acquisition remains Columbus; an enabled
 server Provider may consume configured bounded host aggregate source
-without adding a host collector. Profile capture, if approved separately,
-is an explicit optional Provider capability/effect.
+without adding a host collector. Profile is unsupported/deferred unless
+existing exact target/OS scope permission is safe or separately
+owner-approved target cooperation/host policy/worker maintenance;
+no new privilege, collector or Core sampler by this assumption.
 
 Existing Core reconnect count/cause/duration, WS probe outcomes and
 frontend main-thread responsiveness remain Core/recovery evidence, not
@@ -456,6 +505,52 @@ No duplicate writer, forwarding, new sink credential, policy or retry;
 retention, aggregation, alert episodes, sample/transport/observer budgets
 and source-specific scope remain producer-owned. All new resource
 evidence local-only by default; existing egress permissions unaffected.
+
+**Closed resource report custody (not a raw store).** While its exact
+generation/target/capability lease is active, a Provider may use
+`resource_query_local` against only its own authorized configured local
+resource source: typed exact family/interval read, source/store generation,
+bounded work/count/point/byte/page/deadline and coverage; no path, arbitrary
+filter/SQL, cross-Provider/private body access or remote fan-out. For server
+resources this requires the accepted generic Clio exact-read contract and
+actual local resource-only policy; retain source read receipt/window/
+coverage, never derive producer-reset/coverage from ingest bucket.
+Provider computes its own closed-hour/day compatible aggregates, budgets
+and episode state while active, not Core or UI on read. Use
+`publish_resource_rollup` with the typed
+`resource_rollup_publish_v1` envelope: exact active grant, source/target/
+producer generation, catalog/semantic/budget revision, report kind/closed
+interval, mergeable summary/episode + coverage and bounded source-read
+receipt/evidence refs. No raw points, bodies, raw page/owner/unit keys or
+arbitrary artifact path. Validate authority, current grant and source
+receipt/coverage, shape/unit/size against accepted producer contract at
+admission and before commit. A weak/incomplete source receipt cannot
+assert a complete report. Store only these immutable closed summaries in
+a separately capped private local resource-report archive, not a generic
+Matrix raw store/TSDB, legacy wait_cache_daily or frontend latency store.
+Core owns bounded custody, schema/identity/coverage validation/retention
+and historical read, not aggregation/verdict/episode computation.
+Cap actual physical bytes/age per approved producer population/host and
+combined quota, max 1 MiB/report including metadata (server's approved
+stricter daily/hourly caps win); no borrowing other lanes or uncapped
+index. Stable identity binds source/generation/report kind/window/
+semantic/rule revision + content digest; atomic bounded publication and
+receipt, equal replay reuses receipt, no unknown effect replay. A candidate
+for same window/revision may advance selected immutable report only on
+proven compatible nonconflicting stronger coverage, never overwrite
+last complete with a partial/conflicting attempt; expose gaps/conflicts.
+No permission change from a report. On revoke close publication/fact
+admission first; only already committed/confirmed original evidence is
+historical, unknown remains unresolved. No new rollup after lease loss.
+Generic Core reader serves authorized retained reports after disable/
+uninstall without waking Provider or evaluating new metrics/episodes.
+Keep original source/generation/coverage and exact retained semantics;
+unsupported old schema stays unavailable. Only generic bounded expiry/
+cleanup of owned archive files runs independently on existing diagnostic
+maintenance, no off-state sampling, report recomputation or automatic
+scan. This adds only the closed report custody boundary, not a duplicate
+raw resource sink; client/producer-specific report schedules and
+budgets remain their own approved contracts.
 
 **Health and disabled behavior.** Catalog exposes Core-owned typed
 Provider summary: capability class/target, installed exact identity or
@@ -1199,7 +1294,12 @@ stop C/D deployment at A/B; never bypass release checks or force a pin.
 No change to req-4p2k7g, worker retention rules or existing writer authority.
 After the one-time shared interface acceptance, ordinary compatible
 resource Plugin releases use independent signed lifecycle, no Core
-restart/worker-pin change. New host adapter ABI, Web/native module or
+restart/worker-pin change. The proposed `plugins/resource-server/native`
+standalone native Cargo workspace has its own exact lock and signed
+collector artifacts; add the explicit root workspace exclusion at that
+one-time protected-interface acceptance, not during ordinary collector
+updates. Subsequent Plugin source/lock releases do not change the
+root protected Cargo/SDK/wire manifests. New host adapter ABI, Web/native module or
 protected interface needs compatible exact build/maintenance; a data-only
 Plugin upgrade cannot install new executable code into an old app.
 
@@ -1443,8 +1543,11 @@ host/credential access or privilege. Client lazy Web module/ signed native build
 selected by serving Service's installed generation and live principal/build/capability; no
 per-client install, downloaded code/native executable or extra native/idle/flush owner.
 Simultaneous client packages share one in-flight opportunity/flush owner and combined caps.
-Preserve Core reconnect/latency/health evidence without duplicate emission. Server Plugin owns
-scoped collection, not Core timers/counters; Columbus owns host exporters. One active owner per
+Preserve Core reconnect/latency/health evidence without duplicate emission. Server Plugin owns Machine-local scoped collection only; no Service-local supervisor. Columbus owns
+host exporters. Service and Machine permits independent even colocated; authenticated host-local
+fact session binds exact signed generation, service/target/lease, kernel peer/process lifetime
+and verified launch via private Core-derived endpoint, no same-UID/PID-only authority or privilege.
+If proof/permission missing, Service resource unsupported; no Core sampler/product effect. One active owner per
 target/source population; overlap refused. Protected SDK/wire maintenance and old peer
 compatibility remain req-4p2k7g.
 
@@ -1490,6 +1593,24 @@ permitted accepted evidence labelled original generation/coverage, no reactivati
 Core mandatory health/trace/UI/AI always usable; no Plugin launch on reads.
 
 - Verified-by: manual:Planned producer manifest/relay fixtures for wrong/stale generation, wrong scope/tuple/label, unavailable local source, duplicate/partial/conflicting/dropped evidence, same UI/MCP availability and historical scope, no collection from query.
+
+### ADDED req-fp7012: Active Provider report publication and scoped fact sessions
+
+Supply internal resource_fact_snapshot, resource_query_local and publish_resource_rollup only to
+exact admitted target/capability lifetime. Machine-local signed collector owns samples; Controller
+Service facts require separate service grant and authenticated private local IPC with verified
+colocation, exact launch/kernel peer lifetime and current lease. No per-event Plugin IPC, raw paths
+or Service-local collector fallback. Query only own verified configured local source with typed
+bounded exact read and receipt. Provider computes closed rollup/episode only while active; Core
+validates resource_rollup_publish_v1 identity/source/window/coverage/rule/digest and current lease
+before immutable atomic publication/receipt into separately capped private local report archive
+(max 1 MiB/report, stricter producer/host size/age caps, no raw data/TSDB or borrowed latency/failure
+space). Identical replay reuses receipt; only compatible strictly stronger proven coverage may
+advance selected report, no weaker/conflicting overwrite or unknown replay. Core serves retained
+authorized historical summaries without Provider activation or on-read computation; generic bounded
+owned-file expiry only off-state. Profile separately approved safe target/permission or unsupported.
+
+- Verified-by: manual:Planned colocated service/machine independent grants and kernel peer/lifetime failure cases, local source-scoped read and immutable rollup publication/replay/conflict/cap/expiry, revoke/uninstall historical read with zero Provider starts.
 
 ### MODIFIED req-5r8c2a @ sha256:9c1235b77b3f: Generic Plugin lifecycle (CR-0, CR-2)
 
@@ -1630,6 +1751,20 @@ verdict, not implementation evidence, and no second review/fallback.
 | F6 medium: wrong heartbeat direction, over-dense anchors, unstamped clock overlap | `components/wire/src/machine_protocol/frame.rs`, `machine_cli.rs`, `machine_connection/frames.rs`, 15s heartbeat; current diagnostic records lack clock epoch | Explicit optional Controller probe after inbound heartbeat, sparse persisted anchors, bounded drift/age and epoch stamps, ambiguous/legacy overlaps unaligned; fake clocks and restart/eviction tests. |
 | F7 medium: Device MCP write absent | `components/server-agent-api/src/server/agent_api/observations.rs` schema/read, `control/config_routes.rs` Service-only writes; req-4p2k7e | Fleet Service kill-switch, Device schema/effective status only and owner-local validation/edit, documented exception. Test discovery and no Device write/remote authority. |
 | F8 medium: inclusive overview vs half-open store | `src/analytical_query.rs::bucket_start`, `src/observability_overview.rs` inclusive checks, `src/ui_logs.rs`, `src/logs/storage.rs` observed-time SQL | Explicit endpoint seam and identical-window golden fixture, unchanged legacy API semantics and producer native intervals. |
+
+### Companion server review prerequisites
+
+Owner forwarded completed server Neon High review `call-f2y5fwjz`
+(3 high, 1 medium) while the Core re-review snapshot was running. The
+shared fixes above narrow to Machine-local-only collector, independently
+authorized Controller/Machine host-local fact session with actual kernel
+peer/lifetime proof, and active-only bounded exact local producer
+query/immutable report publication with Core historical custody. No
+new raw store, privilege, Service-local collector, off-state rollup,
+Clio request or protected-root drift in ordinary Plugin updates. Profile
+remains deferred/unsupported without safe accepted permission. These
+are companion review dispositions and explicit owner coordination,
+not a second Core review or tests already run.
 
 ## Verification
 
