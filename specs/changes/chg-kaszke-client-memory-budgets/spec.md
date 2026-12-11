@@ -1,5 +1,12 @@
 # Client resource budgets: memory, CPU, I/O, ownership and evidence
 
+> Working revision, not an approval candidate. The owner superseded the
+> mandatory resource-telemetry design on 2026-12-11: resource observation
+> beyond Core operational needs must be supplied by optional signed Matrix
+> Plugins. Core keeps resource correctness and the shared extension point.
+> Revise the package with the Core/Server owners and re-review before
+> requesting a new exact-digest approval. Prior draft digests are obsolete.
+
 ## Context
 
 Owner report, 2026-12-11: the Matrix Desktop client on a 16 GiB MacBook Air
