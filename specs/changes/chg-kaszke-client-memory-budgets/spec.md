@@ -185,9 +185,9 @@ shared interface/catalog and projection/query/UI are owned by chg-5h0k2d
 (sess-j4hwyt44). Server resource source Providers are owned by chg-tcfw39
 (sess-9w3615m6). Verified the shared Core draft at
 63730772ab072ad39b272bea8201cc83032db142 (req-fp7009/10/11 and the
-req-5r8c2a/2c delta; subsequent server fact-session/rollup addition at
-5e424b9a50c176270a6765437048496f6190a3fd does not change this client
-lane). Use resource_evidence_provider payload v1, proposed outer release
+req-5r8c2a/2c delta; subsequent req-fp7012 at
+5e424b9a50c176270a6765437048496f6190a3fd supplies the shared report
+custody boundary without changing client capture/admission). Use resource_evidence_provider payload v1, proposed outer release
 schema 9 / Plugin SDK 1.27, embedded_client driver and shared
 resource_evidence_batch_v1 admission context. Core owns exact selector,
 cost receipt, lease, lifecycle, acquisition states and generic relay.
@@ -737,12 +737,22 @@ grant/generation/capability context and instrument/label/unit allowlist
 (By, 1, s, %). Validate actual grant/schema/limits before dedup/queue;
 no second transport or weakened latency decoder. Old Controllers do not admit it. Persist resource points in a separate
 Hawk-local size/time-rotated store or partition: 30 days, 1 MiB segments,
-8 MiB total; daily resource aggregate reports 90 days, 8 MiB total,
-1 MiB max/report. Keep separate bounded query scan/response budgets so
-resource evidence cannot consume latency's 16 MiB store, eviction budget, point
-window or scan deadline. Reports use the unified Core Trace/Perf
-projection in the separate client-resource query lane, not raw page
-queries. Preserve producer revision, original monotonic covered
+8 MiB total. Compute daily client rollups through the existing bounded
+local report helper only under exact admitted Provider report authority
+and verified own client aggregate-source read/receipt, using shared
+req-fp7012 internal resource_query_local / publish_resource_rollup
+(resource_rollup_publish_v1). No browser/native archive or local-query
+authority, second client timer/flush or host collector. The producer
+owns schedule, computation, coverage and rule revisions; Core owns
+immutable private report custody/receipts, with separate client-report
+partition 90 days, 8 MiB total, <=1 MiB/report (stricter shared cap wins).
+No duplicate writer, unknown replay or weaker overwrite. If report
+authority/source unavailable, skip with coverage. Historical authorized
+reports remain readable off/uninstalled; no on-read computation or
+disabled scheduled rollup. Separate client-resource query/retention
+budgets cannot consume latency's 16 MiB store, eviction, point window
+or scan deadline. Unified Core Trace/Perf projects retained aggregates,
+not raw page queries. Preserve producer revision, original monotonic covered
 duration/UTC basis, interval/coverage, exact buckets and verdicts; absence/disabled are lifecycle coverage, not metric
 zeros. Do not re-bin or synthesize a missing producer field.
 No external egress; preserve existing overall transport/queue bounds. Chunk summaries on the same
@@ -1498,8 +1508,10 @@ Disposition:
 | Medium: build/placement/host platform conflicts | req-cm6m09 data-only signed packages, actual Web component filesets/native owned source, designated serving Machine platform vs client targets, exact loaded build/digest/ABI and explicit reacceptance gaps. |
 
 All seven findings are addressed in the draft; no second review loop.
-Shared interface/dictionary coordination preserved; none of these
-draft/review receipts is owner approval or implementation acceptance.
+Shared interface/dictionary coordination preserved. Companion Core
+req-fp7012 report custody is mapped in req-cm6m04; no second report
+writer or new capture/review. None of these draft/review receipts is
+owner approval or implementation acceptance.
 
 ## Verification
 
