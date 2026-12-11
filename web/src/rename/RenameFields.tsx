@@ -15,6 +15,7 @@ import {
   renameKeyIntent,
   renameValue,
 } from "./renameController";
+import { SidebarRenameFrame, sidebarRenameInputSx } from "./SidebarRenameFrame";
 
 function useRenameField(edit: RenameEdit, restore?: () => void) {
   const input = useRef<HTMLInputElement>(null);
@@ -72,12 +73,14 @@ function focusOrigin(anchor: HTMLElement) {
 
 export function InlineRenameField({ edit, anchor }: { edit: RenameEdit; anchor: HTMLElement }) {
   const field = useRenameField(edit, () => focusOrigin(anchor));
+  const sidebar = anchor.hasAttribute("data-rename-row-slot");
+  const validationId = `rename-validation-${edit.id}`;
   const owner =
     anchor.closest<HTMLElement>("[data-desktop-item], [role='treeitem'], [role='tab']") ?? anchor;
   useLayoutEffect(() => {
     owner.setAttribute("data-ui-inline-editing", "");
     // This is a clip-safe field, not the Desktop root's default un-inset
-    // native-input halo. Preserve the title slot's exact dimensions.
+    // native-input halo. The edited row alone lends its title lane.
     const hadField = anchor.hasAttribute("data-ui-field");
     anchor.setAttribute("data-ui-field", "");
     const input = field.input.current;
@@ -91,39 +94,65 @@ export function InlineRenameField({ edit, anchor }: { edit: RenameEdit; anchor: 
       if (document.activeElement === owner) restoreContextDockFocus(tooltipStorm, owner);
     };
   }, [field.input, owner, anchor]);
+  const input = (
+    <Box
+      component="input"
+      ref={field.input}
+      {...field.props}
+      {...(sidebar && {
+        // Names are authored text, not browser form-history or spelling
+        // suggestions. Keep candidate selection with the actual IME.
+        name: undefined,
+        spellCheck: false,
+        autoCorrect: "off",
+        autoCapitalize: "none",
+        "aria-errormessage": edit.validation ? validationId : undefined,
+      })}
+      onBlur={() => field.finish("blur")}
+      onPointerDown={(event) => event.stopPropagation()}
+      onMouseDown={(event) => event.stopPropagation()}
+      onClick={(event) => event.stopPropagation()}
+      onDoubleClick={(event) => event.stopPropagation()}
+      onContextMenu={(event) => event.stopPropagation()}
+      onDragStart={(event) => event.stopPropagation()}
+      sx={
+        sidebar
+          ? sidebarRenameInputSx
+          : {
+              position: "absolute",
+              inset: 0,
+              display: "block",
+              width: "100%",
+              minWidth: 0,
+              height: "100%",
+              boxSizing: "border-box",
+              p: 0,
+              m: 0,
+              border: 0,
+              borderRadius: uiSize(UI_RADIUS.inset),
+              bgcolor: tokenVar("surface.inset"),
+              color: "inherit",
+              font: "inherit",
+              letterSpacing: "inherit",
+              textAlign: "inherit",
+              ...uiFocusControlSx(true),
+            }
+      }
+    />
+  );
+  if (sidebar)
+    return (
+      <SidebarRenameFrame
+        validation={edit.validation}
+        validationId={validationId}
+        finish={field.finish}
+      >
+        {input}
+      </SidebarRenameFrame>
+    );
   return (
     <>
-      <Box
-        component="input"
-        ref={field.input}
-        {...field.props}
-        onBlur={() => field.finish("blur")}
-        onPointerDown={(event) => event.stopPropagation()}
-        onMouseDown={(event) => event.stopPropagation()}
-        onClick={(event) => event.stopPropagation()}
-        onDoubleClick={(event) => event.stopPropagation()}
-        onContextMenu={(event) => event.stopPropagation()}
-        onDragStart={(event) => event.stopPropagation()}
-        sx={{
-          position: "absolute",
-          inset: 0,
-          display: "block",
-          width: "100%",
-          minWidth: 0,
-          height: "100%",
-          boxSizing: "border-box",
-          p: 0,
-          m: 0,
-          border: 0,
-          borderRadius: uiSize(UI_RADIUS.inset),
-          bgcolor: tokenVar("surface.inset"),
-          color: "inherit",
-          font: "inherit",
-          letterSpacing: "inherit",
-          textAlign: "inherit",
-          ...uiFocusControlSx(true),
-        }}
-      />
+      {input}
       <FocusedContextDock
         anchor={owner}
         label={edit.validation ?? "Rename actions"}
