@@ -166,62 +166,47 @@ work. No scope expansion.
 - chg-q9hvcn remains the approved, implemented open change and its
   failed field receipt is retained. This is a **follow-up proposal**,
   not a reapproval or a change to its approved digest. Before
-  implementing, obtain owner approval of this design and explicit
-  resolution of the overlapping living delta (formal amendment or
-  supersession); never close the original as passing on current
-  evidence.
+  implementing, obtain owner approval of this capability-bound alternative.
+  The existing req-qqtn73 and q9hvcn remain the raw-path/common
+  contracts; a later disposition of the failed field acceptance needs
+  explicit owner approval (amendment or supersession). Never close the
+  original as passing on current evidence.
 
 ## Delta
 
-### MODIFIED req-qqtn73 @ sha256:000000000000: Zero hot-path cost and bounded local aggregate evidence
+### ADDED req-h7g5kd: Capability-bound aggregate evidence separates represented count from memory
 
-Capture keeps MAX_ACTIVE=32, no DOM/storage reads, timers, serialization
-or network work on the measurement path. The admitted versioned
-aggregate variant retains bounded fixed histogram cells (<=384 per
-collector), not raw completed observations; at most 4,096 logical
-completed ends per operation and 32 retained exact stall-context
-groups. Preserve closed primary label/phase histograms, report explicit
-context-detail loss independently, and count actual primary drops if
-the logical cap fills. The new variant is admitted Controller-first
-capability-bound with its finite count/pending ceilings; old clients
-and Controllers retain the bounded raw path.
+For the new explicitly admitted aggregate variant, the representation
+and per-slice work bounds below replace the raw completed-sample
+representation and per-sample slice limit of req-qqtn73. The latter
+remains the legacy path and the common privacy, retention, admission,
+overhead and verification contract. Keep MAX_ACTIVE=32, no DOM/storage
+reads, timers, serialization or network work on the measurement path.
+Retain fixed histogram cells (<=384 per collector), not raw completed
+observations; at most 4,096 logical completed ends per operation and
+32 retained exact stall-context groups. Preserve all closed primary
+label/phase histograms, report explicit context-detail loss separately,
+and count actual primary drops if the logical cap fills. The new variant
+is admitted Controller-first with its finite count/pending ceilings and
+live capability; old clients and Controllers retain the bounded raw path.
 
-An admitted collector checks every 30 seconds, at most four idle
-callbacks/check and one outstanding bounded envelope/flush per
-collector, two collectors per page. Each idle slice processes one fairly
-selected operation and whole bounded histogram groups, at most 16
-points and 24 KiB per aggregate envelope, only under its existing native
-deadline or quiet on-time WebKit timer and interaction/stream/visibility/
-offline gates. No forced idle, page-exit transmission, persistence or
-new capture on sign-out. Retry the immutable queued request before
-draining more; keep the 15-minute transport expiry and five-attempt
-limit, truthful sequences/loss/pending and unknown tails. Same-build
-paired A/B for changed capture/scheduling or before enabling/widening
-`telemetry.frontend_performance_pilot/scope`: zero added long tasks,
-latency within the agreed paired-median bounds and live rollback
-toggle. Require separate valid Chromium and WebKitGTK runs and field
-delivery acceptance; isolated WebKit does not certify physical devices.
+An admitted aggregate collector checks every 30 seconds, at most four
+idle callbacks/check and one outstanding bounded envelope/flush per
+collector, two collectors per page. Each eligible slice processes one
+fairly selected operation and whole bounded histogram groups, at most
+16 points and 24 KiB per envelope, under the existing native deadline
+or quiet on-time WebKit timer and interaction/stream/visibility/offline
+gates. No forced idle, page-exit transmission, persistence or new
+capture on sign-out. Retry immutable queued bytes before draining more;
+keep independent 15-minute transport expiry and five-attempt limit,
+truthful sequences/loss/pending and unknown tails. Require the same
+valid paired Chromium/WebKitGTK overhead acceptance and both separate
+WebKit field delivery receipts before declaring this variant accepted;
+isolated WebKit does not certify physical devices.
 
-Use only Hawk-local PerformanceMonitor histograms and closed Clio aggregate
-reports or bounded UI anomaly queries; no raw per-page OTLP/principal hashes
-for agent triage and no histogram export to VictoriaMetrics. Owner-ratified
-dual-cap rotation (host-owned archive/timer policy distinct from code):
-
-| Store | Retention and bounds |
-| --- | --- |
-| Local frontend histograms | 30 days, one-day rotation, 1MiB segment, 16MiB total (128MiB host ceiling), no runtime forwarding |
-| Daily Clio aggregates | 90 days, 32MiB total, 2MiB max/report |
-| UI diagnostic logs | 14 days, one-day rotation, 8MiB segment, 64MiB total, zstd level 3 |
-
-Do not widen capture or retain raw/private content to improve measurements.
-
-- Verified-by: `check:desktop-performance-ab`
-- Verified-by: `check:logs-conformance`
-- Verified-by: `test:tools/frontend-performance-contract_test.ts::each frontend operation is documented, admitted, reported and exercised by a browser fixture`
-- Verified-by: `test:tools/frontend-performance-contract_test.ts::the optional stall capability is live and principal-bound, and observed durations keep their phase`
 - Verified-by: manual:Planned actual-wire aggregate parity, count limits, field-rate regression, valid paired A/B and both WebKit field receipts.
 
 ## Verification
 
-Proposal only. Pending design review, owner approval and resolution of
-the open approved q9hvcn delta; no product code changes.
+Proposal only. Pending design review and explicit owner approval;
+q9hvcn remains unchanged and open. No product code changes.
