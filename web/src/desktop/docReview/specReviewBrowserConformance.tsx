@@ -196,6 +196,12 @@ function fixtureTransport() {
             id: block.id,
             block_hash: block.block_hash,
             status: failed ? "failed" : unver ? "unverified" : "verified",
+            ...(failed
+              ? {
+                  unverified_reason: "the Machine did not answer in time",
+                  failure_code: "upstream",
+                }
+              : {}),
             translated_md: failed
               ? undefined
               : "中文翻译 " +
@@ -325,6 +331,11 @@ async function checkReader(transport: ReturnType<typeof fixtureTransport>, host:
   press("g");
   press("g");
   press("j");
+  check(
+    row(1).textContent?.includes("Translation failed · the Machine did not answer in time") ??
+      false,
+    "A failed block does not name its reason",
+  );
   press("R");
   await until(
     () => !row(1).textContent?.includes("Translation failed"),
@@ -546,6 +557,65 @@ async function checkWidgetReaders(render: (child: ReactNode) => void) {
   return "Reader-first widget buttons and reference leaf components dispatch local file and pinned-doc refs";
 }
 
+/** The in-session review tab (a session's message reader, as the Stage
+ * renders it) shows the degraded notice with the account named, and
+ * keeps the canonical English readable. */
+async function checkDegradedNotice(render: (child: ReactNode) => void) {
+  const prior = globalThis.fetch;
+  let dispatched = 0;
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input), location.origin);
+    if (!url.pathname.endsWith("/doc-translation/blocks")) return prior(input, init);
+    dispatched++;
+    const { blocks } = JSON.parse(String(init?.body)) as { blocks: TranslationBlock[] };
+    return Response.json({
+      provider_model: "codex/gpt-6-luna:low",
+      degraded_reason: "sign_in_required",
+      degraded_message: "Codex account “OpenAI · Pika” must sign in again before it can translate",
+      account_label: "OpenAI · Pika",
+      results: blocks.map((block) => ({
+        id: block.id,
+        block_hash: block.block_hash,
+        status: "failed",
+        failure_code: "sign_in_required",
+      })),
+    });
+  };
+  try {
+    const text = "# Session reply\n\nThe adapter MUST NOT write `auth.json`.";
+    render(
+      <DesktopDocReview
+        kind="message_ref"
+        docPath="reply:fixture-degraded"
+        title="Session reply"
+        revision="sha256:degraded"
+        text={text}
+        sessionId={SESSION}
+        initialReadingMode="bilingual"
+        focused
+      />,
+    );
+    const notice = () =>
+      document
+        .querySelector("[data-ui-doc-review]")
+        ?.textContent?.includes(
+          "English only — Codex account “OpenAI · Pika” must sign in again before it can translate.",
+        ) ?? false;
+    await until(notice, "In-session review tab hides the degraded notice");
+    check(dispatched > 0, "Degraded fixture never dispatched");
+    check(
+      document.querySelector("[data-ui-doc-review]")?.textContent?.includes("MUST NOT write") ??
+        false,
+      "Canonical English is not readable while degraded",
+    );
+    // Missing, this throws: the notice keeps an explicit retry.
+    button("Retry translation");
+    return "In-session review tab shows the degraded notice naming the account with an explicit retry";
+  } finally {
+    globalThis.fetch = prior;
+  }
+}
+
 export async function runSpecReviewBrowserConformance(
   onlyPinnedDocs = false,
   capture?: () => Promise<void>,
@@ -603,8 +673,14 @@ export async function runSpecReviewBrowserConformance(
   }
   try {
     if (onlyPinnedDocs) return await runPinnedDocsBrowserConformance(render, capture);
+    // Independent of the artifact browser's state: runs first.
+    const degraded = await checkDegradedNotice(render);
     render(<DesktopArtifactBrowser sessionId={SESSION} root="" focused />);
-    const results = [...(await checkReader(transport, host)), ...(await checkSnapshot(transport))];
+    const results = [
+      degraded,
+      ...(await checkReader(transport, host)),
+      ...(await checkSnapshot(transport)),
+    ];
     host.style.width = "1340px";
     results.push(
       ...(await runPinnedReviewBrowserConformance((props) =>
