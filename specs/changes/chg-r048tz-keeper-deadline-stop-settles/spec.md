@@ -148,7 +148,7 @@ reload after deploy.
 
 ## Delta
 
-### ADDED req-k7dl0s: Provider-ended background tasks settle without user action
+### ADDED req-k7dm0s: Provider-ended background tasks settle without user action
 A background task that the provider runtime ended itself (native time
 limit, kill, or a confirmed owner cancellation) must reach a terminal task
 status once its target exit is proven, without a human Stop. It stays
