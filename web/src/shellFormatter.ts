@@ -221,7 +221,7 @@ export function formatShellForDisplay(source: string, columns = 80): Promise<She
   const cacheKey = `${columns}\u0000${source}`;
   const cached = formatCache.get(cacheKey);
   if (cached) return cached;
-  const pending = runtime()
+  const pending: Promise<ShellDisplay | null> = runtime()
     .then(async (format) => {
       const result = format(source, columns);
       if (!result.ok || !result.text.trim()) return null;
@@ -237,8 +237,11 @@ export function formatShellForDisplay(source: string, columns = 80): Promise<She
         summary: result.summary ?? "",
       };
     })
-    .catch(() => null);
+    .catch(() => null)
+    .then((display) => {
+      formatCache.reweight(cacheKey, pending, displayTextBytes(display));
+      return display;
+    });
   formatCache.set(cacheKey, pending);
-  void pending.then((display) => formatCache.reweight(cacheKey, pending, displayTextBytes(display)));
   return pending;
 }
