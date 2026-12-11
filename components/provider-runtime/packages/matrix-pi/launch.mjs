@@ -1,4 +1,4 @@
-// Vendored from dravengarden/matrix-pi@c9a91b8 (just bundle): packages/acp-adapter/src/main.ts.
+// Vendored from dravengarden/matrix-pi@36c4be0 (just bundle): packages/acp-adapter/src/main.ts.
 // Do not edit here; change matrix-pi and re-vendor.
 
 // packages/acp-adapter/src/main.ts
@@ -673,7 +673,9 @@ var PiSession = class _PiSession {
     const client = new RpcClient({
       cliPath: settings2.piCli,
       cwd,
-      ...provider === void 0 || modelParts.length === 0 ? {} : { provider, model: modelParts.join("/") },
+      // A restored session keeps the model recorded in its history; passing the default model
+      // here would silently switch it and invalidate the cached prefix.
+      ...resumeId !== void 0 || provider === void 0 || modelParts.length === 0 ? {} : { provider, model: modelParts.join("/") },
       env: {
         ...settings2.env,
         // RpcClient spawns `node` by name; Matrix runtimes start this adapter by absolute path
@@ -902,7 +904,7 @@ function stopReason(aborted, last) {
 
 // packages/acp-adapter/src/agent.ts
 var ADAPTER_NAME = "matrix-pi-acp";
-var ADAPTER_VERSION = "0.2.1";
+var ADAPTER_VERSION = "0.2.2";
 function parseSteering(raw) {
   const params = raw ?? {};
   if (typeof params.sessionId !== "string" || !Array.isArray(params.prompt)) {

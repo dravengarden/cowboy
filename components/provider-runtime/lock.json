@@ -257,7 +257,7 @@
     },
     "matrix-pi": {
       "kind": "node_npm",
-      "version": "0.2.1",
+      "version": "0.2.2",
       "package_dir": "packages/matrix-pi",
       "script": "cowboy-launch.mjs",
       "launcher": "packages/matrix-pi/launch.mjs",
@@ -267,7 +267,7 @@
       "probe": [
         "--version"
       ],
-      "integrity": "sha256:6660a025d4440811d99160061d402d397f52f4efd2021b8b6447c4f9ec8a0ac7",
+      "integrity": "sha256:3fcb68f1e01063fd0d43e021b1a1667567dd298f827edc1a765ab525a6c16ada",
       "bundle_node": false
     }
   }
