@@ -31,7 +31,7 @@ async fn account(store: &Store, owner: &str, provider: &str, label: &str) -> Str
     let MutationResult::Applied(created) = store
         .mutate_provider_accounts(
             owner,
-            &format!("create-{owner}-{provider}"),
+            &format!("create-{owner}-{provider}-{}", label.len()),
             &Mutation {
                 expected_revision: revision,
                 change: Change::Create {
@@ -120,6 +120,64 @@ async fn doc_translation_preferences_are_person_only_and_validated() {
         ),
         (
             json!({"machine_id": "falcon"}),
+            "translation_machine_invalid",
+        ),
+    ] {
+        assert_eq!(
+            update_value(
+                &state,
+                OWNER,
+                &format!("refused-{changes}"),
+                &change(0, changes.clone()),
+                None
+            )
+            .await,
+            Err(code),
+            "{changes}"
+        );
+    }
+    // A disabled Codex account and a revoked Machine are refused too.
+    let disabled = account(&store, OWNER, "codex", "Disabled").await;
+    let revision_now = store.provider_accounts(OWNER).await.unwrap().revision;
+    let MutationResult::Applied(_) = store
+        .mutate_provider_accounts(
+            OWNER,
+            "disable",
+            &Mutation {
+                expected_revision: revision_now,
+                change: Change::SetEnabled {
+                    id: disabled.parse().unwrap(),
+                    enabled: false,
+                },
+            },
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("disable")
+    };
+    let enrollment = store
+        .create_machine_enrollment("retired", "Retired", 60)
+        .await
+        .unwrap();
+    let retired_key =
+        base64::Engine::encode(&base64::engine::general_purpose::STANDARD, [31_u8; 32]);
+    store
+        .consume_machine_enrollment(
+            &enrollment,
+            &format!("ssh-ed25519 {retired_key}"),
+            &retired_key,
+        )
+        .await
+        .unwrap();
+    store.revoke_machine("retired").await.unwrap();
+    for (changes, code) in [
+        (
+            json!({"account_id": disabled}),
+            "translation_account_invalid",
+        ),
+        (
+            json!({"machine_id": "retired"}),
             "translation_machine_invalid",
         ),
     ] {

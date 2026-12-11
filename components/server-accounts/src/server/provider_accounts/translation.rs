@@ -439,8 +439,9 @@ pub async fn choices(
     Ok((accounts, default_label))
 }
 
-/// Whether `id` is a Codex account `owner` owns (removed or disabled
-/// accounts are not accepted for a new preference).
+/// Whether `id` is an available (enabled, not revoking) Codex account `owner`
+/// owns: removed, disabled or revoking accounts are not accepted for a new
+/// preference.
 ///
 /// # Errors
 /// `unavailable` without a store.
@@ -454,10 +455,12 @@ pub async fn owns_codex_account(
         tracing::warn!(%error, "translation account registry unavailable");
         "unavailable"
     })?;
-    Ok(registry
-        .accounts
-        .iter()
-        .any(|account| &account.id == id && account.provider_id == PROVIDER && !id.is_default()))
+    Ok(registry.accounts.iter().any(|account| {
+        &account.id == id
+            && account.provider_id == PROVIDER
+            && account.available()
+            && !id.is_default()
+    }))
 }
 
 #[cfg(test)]

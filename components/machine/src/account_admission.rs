@@ -600,7 +600,7 @@ pub async fn run_plugin(
         input,
         crate::plugin_process::PLUGIN_COMMAND_TIMEOUT,
         environment,
-        on_started,
+        |_| on_started(),
     )
     .await
 }
@@ -612,7 +612,7 @@ pub async fn run_plugin_with_timeout(
     input: &[u8],
     timeout: std::time::Duration,
     environment: &std::collections::BTreeMap<String, String>,
-    on_started: impl FnOnce(),
+    on_started: impl FnOnce(Option<u32>),
 ) -> std::result::Result<
     crate::plugin_process::PluginCommandOutput,
     crate::plugin_process::PluginCommandFailure,

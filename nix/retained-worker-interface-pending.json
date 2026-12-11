@@ -6,6 +6,6 @@
     "components/wire/src/machine_protocol.rs": "9be927d20b4fa5be5056f8c33dcd32327bc0524d7f360e2a78d97202a5093710",
     "components/wire/src/machine_protocol/account_admission.rs": "bde7e4c77f5835434a5bc1410ab72565a88bd497d6f4869e59373d0f015677e4",
     "components/wire/src/machine_protocol/command.rs": "40fca9b7a3fb59cf38164187e11c33aa54f560a4fb9a7b3773b3e85dc6d9f4c0",
-    "components/wire/src/machine_protocol/portable_usage.rs": "93ccad27f22e7fd8bb04acbca62edfa8baa329a14d04319d6344068562ae0ace"
+    "components/wire/src/machine_protocol/portable_usage.rs": "ee2fd339b392fff7c53bfa9a8123b3f01db5b6f5331874f4089604a7b35abf5b"
   }
 }

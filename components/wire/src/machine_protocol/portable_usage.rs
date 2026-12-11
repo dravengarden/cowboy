@@ -418,10 +418,11 @@ pub enum UsageFailureKind {
 /// credentials never leave the Machine; only one of these codes does.
 #[must_use]
 pub fn portable_usage_error_code(detail: &str) -> &'static str {
-    const CLOSED: [&str; 18] = [
+    const CLOSED: [&str; 19] = [
         "account_busy",
         "portable_translation_unsupported",
         "portable_translation_failed",
+        "portable_translation_cancelled",
         "containment_unavailable",
         "broker_capability_missing",
         "account_exit_unconfirmed",
@@ -912,6 +913,25 @@ mod tests {
             "translations": {"b0": "x".repeat(MAX_TRANSLATION_REPLY_BYTES)},
         });
         assert_eq!(project_translation_reply(&request, &huge), None);
+    }
+
+    #[test]
+    fn translation_codes_survive_the_closed_classification() {
+        // Both the Machine and the Controller pass every refusal through it.
+        for code in [
+            "portable_translation_unsupported",
+            "portable_translation_failed",
+            "portable_translation_cancelled",
+            "account_busy",
+            "portable_usage_replica_pending",
+            "portable_usage_authentication_required",
+        ] {
+            assert_eq!(portable_usage_error_code(code), code);
+            assert_eq!(
+                portable_usage_error_code(portable_usage_error_code(code)),
+                code
+            );
+        }
     }
 
     #[test]

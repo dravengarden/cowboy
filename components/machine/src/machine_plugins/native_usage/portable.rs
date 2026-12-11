@@ -44,6 +44,9 @@ pub struct HostAdmission {
     /// The collector command's own bound, when the operation has one (a
     /// translation turn's 90 s); otherwise the ordinary Plugin command bound.
     command_timeout: Option<Duration>,
+    /// What this run left to confirm gone: its process group and private
+    /// copy (a translation slot releases only after both are).
+    tracker: Option<Arc<translation::RunTracker>>,
 }
 
 impl HostAdmission {
@@ -55,6 +58,14 @@ impl HostAdmission {
             expires_at_unix_ms: None,
             private_home: None,
             command_timeout: None,
+            tracker: None,
+        }
+    }
+
+    /// Record the spawned collector's process (group) ID for its owner.
+    pub(in crate::machine_plugins) fn record_process(&self, process: Option<u32>) {
+        if let (Some(tracker), Some(process)) = (&self.tracker, process) {
+            tracker.record_process(process);
         }
     }
 
@@ -486,6 +497,11 @@ impl MachinePluginStore {
         let parent = self.prepare_provider_root(plugin_id)?.join(PRIVATE_HOMES);
         let root = parent.join(format!("{:032x}", rand::random::<u128>()));
         crate::provider_account::prepare_private_directory(&parent)?;
+        // Recorded before anything is written into it: an owner that must
+        // confirm the copy gone knows it even if this staging is abandoned.
+        if let Some(tracker) = admission.and_then(|admission| admission.tracker.as_ref()) {
+            tracker.record_private(&root);
+        }
         fs::DirBuilder::new().mode(0o700).create(&root)?;
         let private = PrivateHome(Some(root));
         restore_projected_bundle(auth, private.path(), &bundle)?;
@@ -971,6 +987,7 @@ mod tests {
             expires_at_unix_ms: None,
             private_home: None,
             command_timeout: None,
+            tracker: None,
         };
         assert_eq!(
             expired.remaining().unwrap_err().to_string(),

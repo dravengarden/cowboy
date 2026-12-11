@@ -9,11 +9,22 @@ use crate::machine_protocol::portable_usage::PortableTranslationBlock;
 /// `token_refresh` it received and whether it ran in a private copy. A
 /// model starting with `sleep` records its PID in its home and waits.
 const COLLECTOR: &str = r#"
-import { mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 const request = JSON.parse(await Bun.stdin.text());
 const home = process.env.HOME ?? "";
 if (request.model.startsWith("sleep")) {
   mkdirSync(home, { recursive: true });
+  if (request.model === "sleep-orphan") {
+    // A descendant in the collector's group that ignores SIGTERM.
+    const orphan = Bun.spawn([process.execPath, "-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);"], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+    writeFileSync(`${home}/orphan.pid`, String(orphan.pid));
+  }
+  if (request.model === "sleep-locked") {
+    // A private copy that cannot be removed until the test unlocks it.
+    mkdirSync(`${home}/locked`, { recursive: true });
+    writeFileSync(`${home}/locked/file`, "x");
+    chmodSync(`${home}/locked`, 0o500);
+  }
   writeFileSync(`${home}/collector.pid`, String(process.pid));
   await new Promise((resolve) => setTimeout(resolve, 60000));
 }
@@ -560,4 +571,106 @@ async fn the_turn_has_its_own_command_timeout() {
         "portable_usage_temporarily_unavailable"
     );
     assert!(fixture.copies().is_empty());
+}
+
+/// A live process of the given ID (a zombie has exited).
+fn live(pid: i32) -> bool {
+    fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        !stat
+            .rsplit_once(')')
+            .is_some_and(|(_, rest)| rest.trim_start().starts_with('Z'))
+    })
+}
+
+#[tokio::test]
+async fn a_drain_returns_only_after_a_sigterm_ignoring_descendant_is_gone() {
+    let fixture = fixture(TRANSLATING).await;
+    let running = {
+        let store = fixture.store.clone();
+        let invocation = invocation(fixture.request("sleep-orphan"));
+        tokio::spawn(async move { store.translate_portable_blocks(invocation).await })
+    };
+    let collector = fixture.running_pid().await;
+    let mut orphan = None;
+    for _ in 0..200 {
+        orphan = fixture.copies().iter().find_map(|copy| {
+            fs::read_to_string(copy.join("home/orphan.pid"))
+                .ok()
+                .and_then(|pid| pid.trim().parse::<i32>().ok())
+        });
+        if orphan.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let orphan = orphan.expect("the descendant never started");
+    assert!(live(orphan));
+    let slot = fixture
+        .store
+        .cancel_and_drain_translation(&fixture.account)
+        .await
+        .unwrap();
+    // Checked once, without waiting: the drain itself confirmed both.
+    assert!(!live(orphan), "the descendant outlived the drain");
+    assert!(!live(collector), "the collector outlived the drain");
+    assert!(
+        fixture.copies().is_empty(),
+        "the private copy outlived the drain"
+    );
+    drop(slot);
+    assert_eq!(
+        running.await.unwrap().unwrap_err().error.to_string(),
+        "portable_translation_cancelled"
+    );
+}
+
+#[tokio::test]
+async fn a_private_copy_that_cannot_be_removed_fails_the_drain_closed() {
+    use std::os::unix::fs::PermissionsExt as _;
+    if rustix::process::geteuid().is_root() {
+        return; // Directory modes do not bind root.
+    }
+    let fixture = fixture(TRANSLATING).await;
+    let running = {
+        let store = fixture.store.clone();
+        let invocation = invocation(fixture.request("sleep-locked"));
+        tokio::spawn(async move { store.translate_portable_blocks(invocation).await })
+    };
+    let collector = fixture.running_pid().await;
+    let locked = fixture.copies()[0].join("home/locked");
+    for _ in 0..200 {
+        if fs::metadata(&locked).is_ok_and(|meta| meta.permissions().mode() & 0o200 == 0) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // The collector is killed, but its copy remains: the drain fails closed
+    // and no translation can start meanwhile.
+    let refused = fixture
+        .store
+        .cancel_and_drain_translation_within(&fixture.account, Duration::from_secs(3))
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("did not exit"), "{refused:#}");
+    assert!(!live(collector));
+    assert_eq!(fixture.copies().len(), 1);
+    assert_eq!(
+        running.await.unwrap().unwrap_err().error.to_string(),
+        "portable_translation_cancelled"
+    );
+    let busy = fixture
+        .store
+        .translate_portable_blocks(invocation(fixture.request("gpt-6-luna")))
+        .await
+        .unwrap_err();
+    assert_eq!(busy.error.to_string(), "account_busy");
+    // Once the copy can be removed, the held slot is released.
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+    let slot = fixture
+        .store
+        .cancel_and_drain_translation(&fixture.account)
+        .await
+        .unwrap();
+    assert!(fixture.copies().is_empty());
+    drop(slot);
 }

@@ -1350,7 +1350,10 @@ impl MachinePluginStore {
                 .and_then(native_usage::HostAdmission::command_timeout)
                 .unwrap_or(crate::plugin_process::PLUGIN_COMMAND_TIMEOUT),
             &environment,
-            || {
+            |process| {
+                if let Some(admission) = admission {
+                    admission.record_process(process);
+                }
                 // Read-only observations may finish after a lifecycle change,
                 // but their result must pass the fence below. Reset and
                 // renewal are mutations: retain their serialization until

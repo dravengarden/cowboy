@@ -214,7 +214,11 @@ async fn validate_doc_translation(
             tracing::warn!(%error, "enrolled Machines unavailable");
             "unavailable"
         })?;
-        if !enrolled.iter().any(|record| record.id == machine) {
+        // A revoked Machine is no longer enrolled.
+        if !enrolled
+            .iter()
+            .any(|record| record.id == machine && !record.revoked)
+        {
             return Err("translation_machine_invalid");
         }
     }
