@@ -1,4 +1,4 @@
-import { apiFetch } from "./httpClient";
+import { apiFetch, apiFetchJson } from "./httpClient";
 
 /** Paths are normalized, workspace-relative, and use "/" on every Machine. */
 export interface ArtifactTreeEntry {
@@ -58,7 +58,7 @@ async function artifactJson<T>(
   );
   if (!response.ok) {
     // Scope/credential guards can return a plain HTTP error instead of JSON.
-    const detail = (await response.json().catch(() => null)) as {
+    const detail = (await apiFetchJson(response).catch(() => null)) as {
       code?: unknown;
       error?: unknown;
     } | null;
@@ -70,7 +70,7 @@ async function artifactJson<T>(
         : `Artifact ${endpoint} unavailable (${response.status})`,
     );
   }
-  return response.json() as Promise<T>;
+  return apiFetchJson(response) as Promise<T>;
 }
 
 export function fetchArtifactTree(

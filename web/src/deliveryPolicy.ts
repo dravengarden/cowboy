@@ -1,4 +1,4 @@
-import { apiFetch, apiFetchJson } from "./api/httpClient";
+import { apiFetch, apiFetchJson, apiFetchStatus } from "./api/httpClient";
 import { networkLoad } from "./networkUiTelemetry";
 import { useEffect, useState } from "react";
 import type { DeliveryTarget } from "./currentTurnDelivery";
@@ -122,7 +122,7 @@ export async function saveDeliveryPolicy(
   const started = performance.now();
   let response: Response;
   try {
-    response = await apiFetch(
+    response = await apiFetchStatus(
       `/api/sessions/${encodeURIComponent(session)}/delivery-policy`,
       {
         method: "PUT",
@@ -152,7 +152,7 @@ export async function releaseDeliveryHold(
   operation: string,
 ): Promise<void> {
   try {
-    const response = await apiFetch(
+    const response = await apiFetchStatus(
       `/api/sessions/${encodeURIComponent(session)}/delivery-hold/release`,
       {
         method: "POST",

@@ -1,4 +1,4 @@
-import { apiFetch } from "./api/httpClient";
+import { apiFetch, apiFetchText, apiAcceptStatus } from "./api/httpClient";
 import type { MachineSummary, SessionMeta } from "./protocol";
 
 export type SessionHibernateFetch = (
@@ -27,8 +27,8 @@ export async function hibernateSession(
     `/api/sessions/${encodeURIComponent(sessionId)}/hibernate`,
     { method: "POST" },
   );
-  if (response.ok) return;
-  const detail = (await response.text()).trim();
+  if (response.ok) { apiAcceptStatus(response); return; }
+  const detail = (await apiFetchText(response)).trim();
   throw new Error(
     detail || `Session hibernation failed (HTTP ${String(response.status)})`,
   );

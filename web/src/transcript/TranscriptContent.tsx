@@ -332,7 +332,7 @@ const TranscriptRow = memo(function TranscriptRow({
 });
 
 const TranscriptToolRow = memo(function TranscriptToolRow({
-  item, desktop, selected, located, streaming, onOpen, sameToolGroup, groupCount, groupOutcome, groupTone,
+  item, desktop, selected, located, streaming, onOpen, sameToolGroup, groupCount, groupOutcome, groupTone, groupEnd,
 }: ComponentProps<typeof ToolCard> & { located: boolean; streaming: boolean }): React.JSX.Element {
   return (
     <TranscriptRowFrame item={item} streaming={streaming} desktop={desktop} located={located} grouped>
@@ -343,7 +343,8 @@ const TranscriptToolRow = memo(function TranscriptToolRow({
       {!desktop && groupCount !== undefined && <ToolGroupHeading item={item} groupCount={groupCount} groupOutcome={groupOutcome} groupTone={groupTone} mobile />}
       <ToolCard item={item} desktop={desktop} selected={selected} onOpen={onOpen} grouped
         sameToolGroup={sameToolGroup ?? false} groupCount={desktop ? groupCount : undefined}
-        groupOutcome={desktop ? groupOutcome : undefined} groupTone={desktop ? groupTone : undefined} />
+        groupOutcome={desktop ? groupOutcome : undefined} groupTone={desktop ? groupTone : undefined}
+        groupEnd={groupEnd} />
     </TranscriptRowFrame>
   );
 });

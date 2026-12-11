@@ -1,4 +1,4 @@
-import { apiFetch } from "./api/httpClient";
+import { apiFetch, apiFetchText } from "./api/httpClient";
 import { SignalCodes } from "./signalCodes.generated";
 import { createConnectionStore } from "@cowboy/app-shell";
 import { clientNetworkRecovery } from "./networkRecovery";
@@ -41,7 +41,7 @@ export function createClientConnection() {
         signal: AbortSignal.timeout(8_000),
       });
       if (!response.ok) throw new Error("deployed document unavailable");
-      const entry = moduleEntryFromHtml(await response.text());
+      const entry = moduleEntryFromHtml(await apiFetchText(response));
       if (!entry) throw new Error("deployed document has no module entry");
       const deployed = normalized(entry);
       const next = deployed === current ? undefined : deployed;

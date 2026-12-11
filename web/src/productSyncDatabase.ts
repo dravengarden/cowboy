@@ -1,4 +1,4 @@
-import { apiFetch } from "./api/httpClient";
+import { apiFetch, apiReadBody } from "./api/httpClient";
 /** A Service/principal-owned browser dataset. No old unowned record is adopted
  * or resent implicitly. Database v2 fences v1 writers without deleting data.
  */
@@ -65,28 +65,32 @@ export async function discoverSyncDataset(user: string): Promise<SyncDataset> {
     cache: "no-store",
     signal: AbortSignal.timeout(8000),
   });
-  const reader = response.body?.getReader();
-  if (!reader) invalid();
   try {
-    if (!response.ok || !response.headers.get("content-type")?.includes("application/json")) {
-      invalid();
-    }
-    const bytes: number[] = [];
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (bytes.length + value.byteLength > 2048) invalid();
-      bytes.push(...value);
-    }
-    return decodeSyncDataset(
-      JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(new Uint8Array(bytes))),
-      user,
-    );
+    return await apiReadBody(response, async () => {
+      const reader = response.body?.getReader();
+      if (!reader) invalid();
+      try {
+        if (!response.ok || !response.headers.get("content-type")?.includes("application/json")) {
+          invalid();
+        }
+        const bytes: number[] = [];
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (bytes.length + value.byteLength > 2048) invalid();
+          bytes.push(...value);
+        }
+        return decodeSyncDataset(
+          JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(new Uint8Array(bytes))),
+          user,
+        );
+      } finally {
+        await reader.cancel().catch(() => undefined);
+        reader.releaseLock();
+      }
+    });
   } catch {
     return invalid();
-  } finally {
-    await reader.cancel().catch(() => undefined);
-    reader.releaseLock();
   }
 }
 

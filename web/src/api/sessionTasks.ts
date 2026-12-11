@@ -1,4 +1,4 @@
-import { apiFetch, apiFetchJson } from "./httpClient";
+import { apiFetch, apiFetchJson, apiFetchStatus } from "./httpClient";
 
 export type TaskStatus =
   | "queued" | "starting" | "running" | "waiting_input" | "stopping"
@@ -85,7 +85,7 @@ export function taskStopTarget(task: TaskRow): TaskTarget {
 }
 
 export async function stopSessionTask(session: string, task: TaskRow, operationId: string): Promise<void> {
-  const response = await apiFetch(`${path(session, task.task_id)}/stop`, {
+  const response = await apiFetchStatus(`${path(session, task.task_id)}/stop`, {
     method: "POST",
     headers: {"Content-Type": "application/json"},
     body: JSON.stringify({operation_id: operationId, expected_target: taskStopTarget(task)}),

@@ -1,4 +1,4 @@
-import { apiFetch } from "./httpClient";
+import { apiFetch, apiFetchStatus } from "./httpClient";
 
 export function providerApiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   return apiFetch(input, init);
@@ -16,7 +16,7 @@ export function installMachinePluginRaw(
 }
 
 export function deleteProviderAuthRaw(providerId: string): Promise<Response> {
-  return apiFetch(`/api/plugins/${encodeURIComponent(providerId)}/auth`, {
+  return apiFetchStatus(`/api/plugins/${encodeURIComponent(providerId)}/auth`, {
     method: "DELETE",
   });
 }
@@ -60,7 +60,7 @@ export function saveProviderAccountCredentialsRaw(
   body: string,
   signal?: AbortSignal,
 ): Promise<Response> {
-  return apiFetch(`/api/provider-accounts/${encodeURIComponent(account)}/credentials`, {
+  return apiFetchStatus(`/api/provider-accounts/${encodeURIComponent(account)}/credentials`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     cache: "no-store",

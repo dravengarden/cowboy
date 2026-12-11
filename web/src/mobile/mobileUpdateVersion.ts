@@ -1,4 +1,4 @@
-import { apiFetch } from "../api/httpClient";
+import { apiFetch, apiFetchText } from "../api/httpClient";
 /** Read the PWA cache-busting id from a service-worker script. */
 export function cowboyVersionFromServiceWorkerSource(
   source: string,
@@ -109,5 +109,5 @@ export async function fetchReadyCowboyVersion(
 async function defaultFetchText(url: string): Promise<string> {
   const response = await apiFetch(url, { cache: "no-store" });
   if (!response.ok) throw new Error(`HTTP ${String(response.status)}`);
-  return response.text();
+  return apiFetchText(response);
 }

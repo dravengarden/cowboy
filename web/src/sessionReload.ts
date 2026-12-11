@@ -1,4 +1,4 @@
-import { apiFetch, apiFetchJson } from "./api/httpClient";
+import { apiFetch, apiFetchJson, apiFetchText, apiAcceptStatus } from "./api/httpClient";
 export type SessionReloadFetch = (
   input: string,
   init: RequestInit,
@@ -72,9 +72,9 @@ export async function reloadSession(
     `/api/sessions/${encodeURIComponent(sessionId)}/reload${suffix}`,
     { method: "POST" },
   );
-  if (response.ok) return;
+  if (response.ok) { apiAcceptStatus(response); return; }
 
-  const detail = (await response.text()).trim();
+  const detail = (await apiFetchText(response)).trim();
   throw new Error(
     detail || `Session reload failed (HTTP ${String(response.status)})`,
   );
@@ -96,7 +96,8 @@ export async function setAutomaticProviderUpdates(
   );
   if (!response.ok) {
     throw new Error(
-      (await response.text()).trim() || "Could not save automatic updates",
+      (await apiFetchText(response)).trim() || "Could not save automatic updates",
     );
   }
+  apiAcceptStatus(response);
 }

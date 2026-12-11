@@ -1,4 +1,4 @@
-import { apiFetchJson } from "../api/httpClient";
+import { apiFetchJson, apiFetchText } from "../api/httpClient";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchDiagnosticLogDetailRaw, fetchDiagnosticLogsRaw } from "../api/providerApi";
 import {
@@ -47,7 +47,7 @@ export function useUsageLogsController() {
           signal,
         );
         if (!response.ok) {
-          throw new Error((await response.text()) || `HTTP ${String(response.status)}`);
+          throw new Error((await apiFetchText(response)) || `HTTP ${String(response.status)}`);
         }
         const page = (await apiFetchJson(response)) as DiagnosticLogPage;
         setLogs((current) => {
@@ -108,7 +108,7 @@ export function useUsageLogsController() {
     void fetchDiagnosticLogDetailRaw(entry.id)
       .then(async (response) => {
         if (!response.ok) {
-          throw new Error((await response.text()) || `HTTP ${String(response.status)}`);
+          throw new Error((await apiFetchText(response)) || `HTTP ${String(response.status)}`);
         }
         return apiFetchJson(response) as Promise<DiagnosticLogDetail>;
       })

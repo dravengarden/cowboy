@@ -1,4 +1,4 @@
-import { apiFetch } from "../../api/httpClient";
+import { apiFetchStatus } from "../../api/httpClient";
 import {
   type CallApprovalDecision,
   callApprovalDecisionBody,
@@ -15,7 +15,7 @@ export async function answerPresentedCall(
   decision: CallApprovalDecision,
 ): Promise<boolean> {
   const sessionId = request.owner.sessionId;
-  const response = await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/calls/approval`, {
+  const response = await apiFetchStatus(`/api/sessions/${encodeURIComponent(sessionId)}/calls/approval`, {
     expectedStatuses: [409],
     method: "POST",
     headers: { "content-type": "application/json" },

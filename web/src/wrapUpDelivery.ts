@@ -1,4 +1,4 @@
-import { apiFetch, apiFetchJson } from "./api/httpClient";
+import { apiFetch, apiFetchJson, apiFetchText } from "./api/httpClient";
 import type { DeliveryTarget } from "./currentTurnDelivery";
 import type { DeliveryOptions } from "./deliveryPolicy";
 import type { SessionMeta, WireDeliveryOrigin } from "./protocol";
@@ -259,7 +259,7 @@ export async function postWrapUpQueued(
     },
   );
   if (!response.ok) {
-    const message = (await response.text()).trim();
+    const message = (await apiFetchText(response)).trim();
     throw new Error(message || "Could not request wrap-up for this message.");
   }
   const body = await apiFetchJson(response) as { status?: string; hinted?: boolean };

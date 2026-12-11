@@ -59,7 +59,7 @@ async function submitCardeaPasskeyAssertion(
         "Face ID / Passkey verification did not succeed. Tap again to retry, or continue with Cardea below.",
     };
   }
-  const me = productMeFromJson(await verifyRes.json());
+  const me = productMeFromJson(await apiFetchJson(verifyRes));
   if (!me) {
     return {
       ok: false,

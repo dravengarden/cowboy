@@ -307,6 +307,7 @@ pub async fn enforce(
         };
         let bound = match state
             .store
+            .control_reads()
             .browser_device_key(cookie, &crate::admin::hex_sha256(token.as_bytes()), now)
             .await
         {
@@ -409,6 +410,9 @@ pub async fn enforce(
     }
     response
 }
+
+#[cfg(test)]
+mod reserved_tests;
 
 #[cfg(test)]
 mod tests {

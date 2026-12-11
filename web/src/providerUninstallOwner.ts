@@ -1,4 +1,4 @@
-import { apiFetchJson } from "./api/httpClient";
+import { apiFetchJson, apiAcceptStatus } from "./api/httpClient";
 import type { ProviderUiObservation } from "./providerUiOwner";
 import {
   createProviderDialogOwner,
@@ -173,6 +173,7 @@ export function createProviderUninstallOwner(
           },
         );
         await expectProviderResponse(response, "Provider uninstall failed");
+        apiAcceptStatus(response);
         dialog.close(lease);
       }).catch(() => {}); // The current dialog owns the visible failure.
     },

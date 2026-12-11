@@ -205,7 +205,7 @@ function checkTsLiterals(
 
 // Existing separately bounded telemetry ingress ports cannot report their own
 // upload failures through the product HTTP emitter (which would recurse).
-const telemetryTransports = new Set([
+export const telemetryTransports = new Set([
   "web/src/api/httpClient.ts",
   "web/src/uiTelemetry.ts",
   "web/src/uiSignalPorts.ts",

@@ -1,4 +1,4 @@
-import { apiFetch } from "./httpClient";
+import { apiFetch, apiFetchStatus } from "./httpClient";
 
 export function fetchSessionInfoRaw(sessionId: string, signal?: AbortSignal): Promise<Response> {
   return apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/info`, {
@@ -29,7 +29,7 @@ export function fetchCacheProtectionRaw(
 }
 
 export function triggerCacheProtectionRaw(sessionId: string): Promise<Response> {
-  return apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/cache-protection`, {
+  return apiFetchStatus(`/api/sessions/${encodeURIComponent(sessionId)}/cache-protection`, {
     method: "POST",
   });
 }
@@ -51,7 +51,7 @@ export function updateMachineMaintenanceRaw(
   machineId: string,
   payload: Record<string, boolean>,
 ): Promise<Response> {
-  return apiFetch(`/api/machines/${encodeURIComponent(machineId)}/maintenance`, {
+  return apiFetchStatus(`/api/machines/${encodeURIComponent(machineId)}/maintenance`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),

@@ -1,3 +1,4 @@
+import { apiFetchText, apiAcceptStatus } from "./api/httpClient";
 import { moduleEntryFromHtml } from "./serviceWorkerUpdates";
 
 const MODULE_LOAD_PATTERNS =
@@ -36,7 +37,7 @@ export async function latestBundleRecoveryUrl(
     });
     if (!index.ok) return undefined;
 
-    const entryPath = moduleEntryFromHtml(await index.text());
+    const entryPath = moduleEntryFromHtml(await apiFetchText(index));
     if (!entryPath) return undefined;
     const entryUrl = new URL(entryPath, origin);
     if (entryUrl.origin !== origin) return undefined;
@@ -44,6 +45,7 @@ export async function latestBundleRecoveryUrl(
       cache: "no-store",
       headers: { "x-cowboy-recovery": "entry-probe" },
     });
+    apiAcceptStatus(entry);
     if (
       !entry.ok ||
       !/(?:javascript|ecmascript)/i.test(entry.headers.get("content-type") ?? "")

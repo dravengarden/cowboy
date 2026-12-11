@@ -174,6 +174,22 @@ export function createHttpClient({
 /** Single product HTTP boundary; injected test transports remain possible. */
 export const apiFetch = createHttpClient();
 
+/** The caller intentionally needs only the HTTP status, not its payload.
+ * This is different from declaring a body-bearing JSON read completed at
+ * header arrival. It also works with an injected transport. */
+export function apiAcceptStatus(response: Response): Response {
+  const meta = evidence.get(response);
+  if (meta && response.ok) emit(meta, response.status, "completed");
+  return response;
+}
+
+export async function apiFetchStatus(
+  input: RequestInfo | URL,
+  options?: ApiFetchOptions,
+): Promise<Response> {
+  return apiAcceptStatus(await apiFetch(input, options));
+}
+
 function bodyFailed(response: Response, error: unknown, malformed: "parse" | "http"): void {
   const meta = evidence.get(response);
   if (!meta || !response.ok) return;

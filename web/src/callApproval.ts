@@ -1,4 +1,4 @@
-import { apiFetch } from "./api/httpClient";
+import { apiFetchStatus } from "./api/httpClient";
 import { useCallback, useState, useSyncExternalStore } from "react";
 import { agentLabel } from "./agentTools";
 
@@ -228,7 +228,7 @@ export async function decideCallApproval(
   decision: CallApprovalDecision,
   presented: CallApproval,
 ): Promise<void> {
-  const response = await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/calls/approval`, {
+  const response = await apiFetchStatus(`/api/sessions/${encodeURIComponent(sessionId)}/calls/approval`, {
     expectedStatuses: [409],
     method: "POST",
     headers: { "content-type": "application/json" },

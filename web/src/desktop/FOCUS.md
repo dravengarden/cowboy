@@ -1250,7 +1250,8 @@ row frame, not a new focus target. The Desktop heading shares its first
 child's title lane; other children omit repeated titles. `j/k`, widget
 navigation, `Enter` and ContextDock act on each original row, including
 failed children. Mobile uses one argument line per touch row, a separate
-compact group heading, and no redundant native tool title.
+quiet caption heading whose glyph starts a rail through the children's status
+dots, and no redundant native tool title.
 
 Any navigation away from the latest output holds following. `G`, or enabling
 Following again, returns to the latest output. Under the Single-Home Shortcut

@@ -39,7 +39,7 @@ import { useReliableTouchTap } from "./useReliableTouchTap";
 import { toolIcon } from "./ToolDetailsBrowser";
 import { ToolStatusSlot } from "./ToolStatusSlot";
 import { toolAdverseTone, toolBreathSx, toolCardIconColor, toolCardStatusSx } from "./toolBreath";
-import { TRANSCRIPT_FIRST_LINE_GLYPH_SX, TRANSCRIPT_LEADING } from "./transcript/transcriptRowChrome";
+import { TOOL_GROUP_RAIL_SX, TRANSCRIPT_FIRST_LINE_GLYPH_SX, TRANSCRIPT_LEADING } from "./transcript/transcriptRowChrome";
 
 export { shimmer } from "./transcript/TranscriptBubbleViews";
 
@@ -365,6 +365,7 @@ export function ToolCard({
   groupCount,
   groupOutcome,
   groupTone,
+  groupEnd = false,
 }: {
   item: Extract<RenderItem, { kind: "tool" }>;
   desktop: boolean;
@@ -432,9 +433,14 @@ export function ToolCard({
           // A title-less row centres on its argument line, including the
           // compact single-line shell preview on Mobile.
           ...(!showTitle && !inlineHeading && { fontSize: TOOL_ARGS_SX.fontSize, lineHeight: summary.shell ? 1.2 : TOOL_ARGS_SX.lineHeight }),
+          // Mobile threads a same-tool group's status dots on one rail from
+          // the group heading's glyph; the row Paper clips it to the row.
+          ...(sameToolGroup && !desktop && { position: "relative", "&::before": {
+            ...TOOL_GROUP_RAIL_SX, top: "-100vh", bottom: groupEnd ? "50%" : "-100vh",
+          } }),
         })} aria-hidden>
           {sameToolGroup && !inlineHeading
-            ? <Box component="span" sx={{ width: TRANSCRIPT_LEADING.dot, height: TRANSCRIPT_LEADING.dot, borderRadius: "50%", bgcolor: (theme: Theme) => toolStatusTone(item.status, theme) }} />
+            ? <Box component="span" sx={{ position: "relative", width: TRANSCRIPT_LEADING.dot, height: TRANSCRIPT_LEADING.dot, borderRadius: "50%", bgcolor: (theme: Theme) => toolStatusTone(item.status, theme) }} />
             : toolIcon(summary.iconKind, true)}
         </Box>
         <Box sx={TOOL_TEXT_LANE_SX}>
