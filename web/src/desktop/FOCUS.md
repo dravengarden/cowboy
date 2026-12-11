@@ -1154,7 +1154,8 @@ title lane after the leading glyphs. Secondary detail and row actions yield
 only for the active edit; a Session's two lines become one framed editor with
 the full-width native input above the in-frame `↵ Save` / `Esc Cancel` controls.
 Compact folder, Draft and attached-child rows keep those keycaps at the end of
-the same frame. Long stored names scroll horizontally in the field, not the
+the same frame. A forcibly reopened narrow Navigator yields action captions
+before keycaps. Long stored names scroll horizontally in the field, not the
 list. Names do not request browser spelling, correction or form-history
 suggestions. There is no exterior row dock or second title while editing.
 Work tabs retain their original inline title cell and save/cancel ContextDock.

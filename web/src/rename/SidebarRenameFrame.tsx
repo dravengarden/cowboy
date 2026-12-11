@@ -85,6 +85,12 @@ export function SidebarRenameFrame({
               fontSize: UI_TYPE.xs,
               lineHeight: 1,
               color: tokenVar("text.secondary"),
+              "@container sidebar-row-text (max-width: calc(10em + 8px))": {
+                px: 0,
+                gap: 0,
+                "& [data-rename-action]": { px: uiSize(1) },
+                "& [data-rename-caption]": { display: "none" },
+              },
             }}
           >
             {validation && (
@@ -130,7 +136,11 @@ export function SidebarRenameFrame({
                   },
                 }}
               >
-                <Box component="span" sx={{ display: "var(--sidebar-rename-caption, none)" }}>
+                <Box
+                  component="span"
+                  data-rename-caption=""
+                  sx={{ display: "var(--sidebar-rename-caption, none)" }}
+                >
                   {label}
                 </Box>
                 <Keycap keys={key} size="xs" sx={{ px: uiSize(2) }} />

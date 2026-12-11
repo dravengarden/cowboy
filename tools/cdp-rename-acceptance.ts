@@ -272,6 +272,76 @@ async function pointerAndLongTitle() {
   results.push("in-frame pointer Save/Cancel and native caret scrolling for long names");
 }
 
+async function forcedNarrowFrame() {
+  // The real cockpit can explicitly reopen its Navigator below the normal
+  // 240-design-px minimum. Exercise that route at the actual default scale.
+  await startItem(session, "Retained typed name");
+  await type("Construct");
+  await key("Enter");
+  await until(
+    `${q(slot(session))}?.textContent==='Construct' && !${q("[data-rename-pending]")}`,
+    "short title stored",
+  );
+  await page.evaluate(`(() => {
+    const root=document.documentElement;
+    root.style.fontSize="65%";
+    root.style.setProperty("--cowboy-font-scale","0.65");
+    root.style.setProperty("--cowboy-ui-unit","10.4px");
+  })()`);
+  await page.send("Emulation.setDeviceMetricsOverride", {
+    width: 760,
+    height: 768,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  await until("innerWidth===760", "narrow viewport");
+  await focus(`[data-desktop-tab="${session}"]`);
+  await key(" ");
+  await key("r");
+  await editing(slot(session), "Construct");
+  check(
+    await page.evaluate(`(() => {
+      const f=${q(input)}, frame=f.closest("[data-rename-frame]");
+      const bounds=frame.getBoundingClientRect();
+      const item=frame.closest("[data-desktop-item]").getBoundingClientRect();
+      const sidebar=frame.closest("[data-desktop-pane='sessions']").getBoundingClientRect();
+      const buttons=[...frame.querySelectorAll("[data-rename-action]")];
+      return sidebar.width<240 && bounds.top>=item.top && bounds.bottom<=item.bottom+0.5 &&
+        buttons.length===2 && buttons.every(button=>{
+          const r=button.getBoundingClientRect();
+          return r.width>0 && r.left>=bounds.left && r.right<=bounds.right+0.5 &&
+            getComputedStyle(button.querySelector("[data-rename-caption]")).display==="none" &&
+            button.querySelector("[data-ui-keycap]").dataset.shortcutState!=="inactive";
+        });
+    })()`),
+    "forced-narrow Navigator yields captions but retains both complete keycaps inside the frame",
+  );
+  await key("ArrowRight");
+  check(
+    await page.evaluate(`${q(input)}.selectionStart===9 && ${q(input)}.scrollLeft===0`),
+    "short stored title remains visible at its end in the forced-narrow frame",
+  );
+  await shot("forced-narrow");
+  const writes = await count();
+  await type(" changed");
+  await click("[data-rename-action=cancel]");
+  await until(`!${q(input)}`, "forced-narrow pointer Cancel");
+  check(
+    (await count()) === writes && (await text(slot(session))) === "Construct",
+    "no cancel write",
+  );
+  await page.send("Emulation.setDeviceMetricsOverride", {
+    width: 1366,
+    height: 768,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  await until(visible(row(draft)), "restored Navigator");
+  results.push(
+    "explicitly reopened 760px cockpit: full-width title, both in-frame keycaps, no overlap",
+  );
+}
+
 async function desktopFlow() {
   const tab = `[data-desktop-tab="${session}"]`;
   await until(visible(tab), "App work tab", 30_000);
@@ -404,10 +474,11 @@ async function desktopFlow() {
   await editing(slot(session), "Retained typed name");
   await key("Enter");
   await until(
-    `${q(slot(session))}?.textContent === 'Retained typed name' && !${q("[data-rename-failure]")}`,
+    `${q(slot(session))}?.textContent === 'Retained typed name' && !${q("[data-rename-failure]")} && !${q("[data-rename-pending]")}`,
     "retry acknowledges",
   );
   results.push("addressed refusal reverts; Retry restores exact authored text");
+  await forcedNarrowFrame();
   await draftTabFlow();
 }
 
