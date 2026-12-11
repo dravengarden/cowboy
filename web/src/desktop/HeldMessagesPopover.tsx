@@ -218,7 +218,7 @@ export function HeldMessageCard({
         {canCheckDelivery(row) && <Action variant="primary" disabled={!!pending} onClick={onRetry}>
           {row.currentTurn ? "Check receipt" : "Retry"}
         </Action>}
-        {row.canSaveDraft && <Action
+        {!row.nativeConsumeSource && <Action
           pending={pending === "draft"}
           disabled={!!pending || !row.canSaveDraft}
           onClick={onDraft}
