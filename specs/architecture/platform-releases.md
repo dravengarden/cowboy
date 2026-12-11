@@ -46,6 +46,8 @@ and native execution runtime. They retain its source receipt in
 Source: `flake.nix` (retained-worker-interface-compatible and
 machine-release-matrix).
 
+- Verified-by: `check:retained-worker-interface-check`
+
 ### req-4p2k7h: Reboot convergence is a product invariant
 
 After a successful host boot, the Controller and Machines must converge

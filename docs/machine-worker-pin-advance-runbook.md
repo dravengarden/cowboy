@@ -41,7 +41,17 @@ sources are byte-identical to the `cowboy-workers` input
 (`retained-worker-interface-compatible`). Any change to them refuses a host-only
 build until the pin advances. Landing such a change on `main` blocks every other
 task's resident-only Machine release until then, so land it together with the pin
-commit, not ahead of it.
+commit, not ahead of it, unless the owner explicitly accepts staging an interface
+change ahead of separate worker maintenance.
+
+`just retained-worker-interface-check` evaluates the same byte comparison without
+building a release. Its normal result is `compatible`. For an explicitly
+approved pending advance, `nix/retained-worker-interface-pending.json` names the
+approved change, exact retained pin and SHA-256 of every differing interface file.
+The result is then `expected_pending_worker_advance`, never a compatible host
+release. Unexpected, additional or stale differences fail the gate. Clear the
+pending record to JSON `null` in the accepted pin-advance commit; do not bypass
+the release assertion.
 
 ## Steps
 

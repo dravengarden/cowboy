@@ -1034,6 +1034,10 @@ structure-check:
 perf-antipattern-check:
     bun tools/check-perf-antipatterns.ts
 
+# Evaluate the exact release guard without building or activating a Machine.
+retained-worker-interface-check:
+    nix eval --json .#checks.x86_64-linux.cowboy-retained-worker-interface.report
+
 # Release packages compile hand-listed source closures which a full-checkout
 # cargo run never sees. Type-check inside the exact filtered trees with the
 # package features, including the Plugin SDK's test targets (and their embedded
@@ -1248,7 +1252,7 @@ check-gate: toolchain-check
     background claude-remote-relay "$cargo_js"
     # Antigravity's native facade relay and PreToolUse hook live in their own workspace too.
     background antigravity-remote-relay "$cargo_js"
-    just fmt structure-check docs-index-check protocol-contract-check typecheck model-intel-audit
+    just retained-worker-interface-check fmt structure-check docs-index-check protocol-contract-check typecheck model-intel-audit
     reap
     just idb-conformance-check site-check native-shell-check lint-plugins plugin-check
     reap

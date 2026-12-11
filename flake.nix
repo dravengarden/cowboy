@@ -1182,12 +1182,40 @@
         ./components/wire/Cargo.toml
         ./components/wire/src
       ] ++ plugin-sdk-files ++ provider-sdk-files));
-      retained-worker-interface-compatible = pkgs.lib.all (path:
+      retained-worker-interface-drift = builtins.listToAttrs (pkgs.lib.concatMap (path:
         let
           relative = pkgs.lib.removePrefix "${toString ./.}/" (toString path);
           prior = "${cowboy-workers.outPath}/${relative}";
-        in builtins.pathExists prior && builtins.hashFile "sha256" path == builtins.hashFile "sha256" prior
-      ) retained-worker-interface-files;
+          sha256 = builtins.hashFile "sha256" path;
+        in pkgs.lib.optional
+          (!builtins.pathExists prior || sha256 != builtins.hashFile "sha256" prior)
+          { name = relative; value = sha256; }
+      ) retained-worker-interface-files);
+      retained-worker-interface-compatible = retained-worker-interface-drift == { };
+      # Deliberate interface changes awaiting a separately accepted worker pin
+      # may pass the developer gate, never the host-only release assertion.
+      # Bind the exception to the exact pin AND file contents: any further
+      # edit, new drift or stale exception must fail the check.
+      retained-worker-interface-report =
+        let
+          actual = {
+            pin = cowboy-workers.rev;
+            files = retained-worker-interface-drift;
+          };
+          pending = builtins.fromJSON (builtins.readFile ./nix/retained-worker-interface-pending.json);
+        in
+        if retained-worker-interface-compatible && pending == null then
+          actual // { status = "compatible"; }
+        else if !retained-worker-interface-compatible && pending != null
+          && pending.pin == actual.pin && pending.files == actual.files
+          && builtins.isString pending.change && pending.change != ""
+        then actual // { status = "expected_pending_worker_advance"; inherit (pending) change; }
+        else throw "retained_worker_interface_unexpected: ${builtins.toJSON actual}; pending: ${builtins.toJSON pending}";
+      cowboy-retained-worker-interface = pkgs.runCommandLocal "cowboy-retained-worker-interface" {
+        passthru.report = retained-worker-interface-report;
+        # Force the report during derivation evaluation too.
+        report = builtins.toJSON retained-worker-interface-report;
+      } "printf '%s\n' \"$report\" > $out";
       machine-release = bootstrap: retain-workers: writer:
         assert !writer || (!bootstrap && retain-workers);
         let
@@ -1474,7 +1502,7 @@
       # build runs TypeScript checking before Vite. Developer lint/test policy
       # is enforced by `just check` before a commit reaches a release.
       checks.${system} = {
-        inherit cowboy-tests;
+        inherit cowboy-tests cowboy-retained-worker-interface;
         inherit cowboy cowboy-machine cowboy-code-adapter cowboy-source-boundary
           cowboy-web cowboy-web-check cowboy-controller-release cowboy-web-release
           cowboy-zed-integration cowboy-zed-adapter cowboy-zed-server;
