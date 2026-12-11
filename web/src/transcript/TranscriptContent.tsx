@@ -14,9 +14,9 @@ import { mobileTranscriptTailGap } from "../mobileComposerPrimitives";
 import type { Status } from "../protocol";
 import type { PendingTranscriptMessage } from "./pendingTranscriptMessage";
 import { cancelTurn, retrySessionHydration } from "./useTranscriptStoreActions";
-import { desktopSize } from "../surface/desktopSize";
+import { TRANSCRIPT_FIRST_LINE_GLYPH_SX, TRANSCRIPT_LEADING } from "./transcriptRowChrome";
 import { useSurfaceProfile } from "../surface/SurfaceProfile";
-import { Keycap, Text, UI_CHIP_LABEL, UI_ICON, uiSize, useUiTokens } from "../ui";
+import { Keycap, Text, UI_CHIP_LABEL, UI_ICON, UI_TYPOGRAPHY_VARIANTS, uiSize, useUiTokens } from "../ui";
 import { desktopShortcutCaps } from "../desktop/commands/DesktopKeycap";
 import { DESKTOP_SHORTCUTS } from "../desktop/commands/workspaceShortcuts";
 import { TranscriptCachedCaption } from "../TranscriptCachedCaption";
@@ -101,23 +101,26 @@ function StalledTurnInterrupt({
   const tokens = useUiTokens();
   const desktop = useSurfaceProfile().kind === "desktop";
   return (
-    <Box sx={{ py: 0.625, display: "flex", justifyContent: "center" }}>
+    <Box sx={{ py: 0.625, display: "flex", justifyContent: "flex-start" }}>
       <Box
         sx={{
-          display: "inline-flex",
-          alignItems: "center",
-          flexWrap: "wrap",
-          gap: uiSize(8),
-          px: uiSize(8),
+          display: "grid",
+          gridTemplateColumns: `${TRANSCRIPT_LEADING.size} minmax(0, 1fr) auto`,
+          alignItems: "start",
+          alignContent: "center",
+          ...UI_TYPOGRAPHY_VARIANTS.caption,
+          minWidth: 0,
+          gap: TRANSCRIPT_LEADING.gap,
+          px: TRANSCRIPT_LEADING.cardInset,
           py: uiSize(4),
           borderRadius: uiSize(5),
           bgcolor: tokens.surface.subtle,
-          border: `1px solid ${tokens.border.subtle}`,
+          border: `${TRANSCRIPT_LEADING.perimeter} solid ${tokens.border.subtle}`,
         }}
       >
-        <ScheduleOutlined
-          sx={{ fontSize: UI_ICON.xs, color: tokens.tones.warning.fg, flexShrink: 0 }}
-        />
+        <Box component="span" data-transcript-leading-glyph sx={{ ...TRANSCRIPT_FIRST_LINE_GLYPH_SX, color: tokens.tones.warning.fg }}>
+          <ScheduleOutlined />
+        </Box>
         <Text role="caption" tone="secondary">
           已等待 {quietMin} 分钟无响应
         </Text>
@@ -133,6 +136,7 @@ function StalledTurnInterrupt({
             borderRadius: uiSize(5),
             ...(desktop ? { height: uiSize(24), px: uiSize(7) } : { minHeight: 32, px: 1.25 }),
             gap: uiSize(4),
+            alignSelf: "center",
             ...UI_CHIP_LABEL,
             "&:hover": {
               bgcolor: `color-mix(in oklch, ${tokens.tones.error.fg} 12%, ${tokens.tones.error.bg})`,
@@ -252,17 +256,18 @@ function TranscriptTailSection(props: TranscriptContentProps): React.JSX.Element
           role="status"
           aria-live="polite"
           direction="row"
-          spacing={1}
-          alignItems="center"
-          sx={{ py: 0.625, color: "text.secondary" }}
+          alignItems="flex-start"
+          sx={{ py: 0.625, px: TRANSCRIPT_LEADING.inset, typography: "caption", gap: TRANSCRIPT_LEADING.gap, color: "text.secondary" }}
         >
-          <CircularProgress size={desktopSize(13)} thickness={4} color="inherit" />
+          <Box component="span" data-transcript-leading-glyph sx={TRANSCRIPT_FIRST_LINE_GLYPH_SX}>
+            <CircularProgress size={TRANSCRIPT_LEADING.size} thickness={4} color="inherit" />
+          </Box>
           <Typography variant="caption">Restoring earlier conversation…</Typography>
           <Button
             size="small"
             variant="text"
             onClick={() => void retrySessionHydration(sessionId)}
-            sx={{ minHeight: 30, textTransform: "none" }}
+            sx={{ minHeight: 30, textTransform: "none", alignSelf: "center" }}
           >
             Retry
           </Button>

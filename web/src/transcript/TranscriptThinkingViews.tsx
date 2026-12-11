@@ -1,11 +1,12 @@
-import { CircularProgress, Stack, Typography } from "@mui/material";
+import { Stack, Typography } from "@mui/material";
 import { useEffect, useRef, useState } from "react";
 import { providerPresentation } from "../providerPresentation";
 import { ProviderRuntimeSurface } from "../ProviderSurface";
-import { glyphSize } from "../surface/desktopSize";
+import { LegacyProviderActivity } from "../providerSurface/ProviderActivity";
+import { TRANSCRIPT_LEADING } from "./transcriptRowChrome";
 import { waitingActivityLabel } from "../turnWaiting";
 
-const THINKING_FALLBACK = <CircularProgress data-session-activity="true" size={glyphSize(16)} />;
+const THINKING_FALLBACK = <LegacyProviderActivity />;
 
 export function ThinkingIndicator({
   provider,
@@ -20,7 +21,7 @@ export function ThinkingIndicator({
 }): React.JSX.Element {
   const agentName = providerPresentation(provider, providerVersion, providerDigest).agent;
   return (
-    <Stack spacing={0.25} sx={{ alignSelf: "flex-start" }}>
+    <Stack spacing={0.25} sx={{ alignSelf: "flex-start", px: TRANSCRIPT_LEADING.inset, minWidth: 0, maxWidth: "100%", "& [data-agent-waiting-label]": { pl: TRANSCRIPT_LEADING.textOffset } }}>
       <ProviderRuntimeSurface
         provider={provider}
         providerVersion={providerVersion}

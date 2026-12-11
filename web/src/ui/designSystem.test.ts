@@ -640,9 +640,9 @@ test("thought markdown edges reset after block spacing and marks use a scaled la
     assert(markdown.indexOf(block) < markdown.indexOf("& :first-child"));
     assert(markdown.indexOf(block) < markdown.indexOf("& :last-child"));
   }
-  assertStringIncludes(provider, "width: desktopSize(SIGNAL_THOUGHT_MARK_SIZE)");
+  assertStringIncludes(provider, "width: TRANSCRIPT_LEADING.brandSize");
   assertStringIncludes(provider, "& [data-md-p=true]");
-  assertStringIncludes(thought, 'height: "1lh"');
+  assertStringIncludes(thought, "[TRANSCRIPT_THOUGHT_LINE_BOX]");
   assertStringIncludes(thought, 'lineHeight: "inherit"');
 });
 

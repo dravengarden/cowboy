@@ -9,6 +9,7 @@ import { reportClientLog } from "../observability";
 import type { Status } from "../protocol";
 import { PutBackButton } from "../PutBackButton";
 import { glyphSize } from "../surface/desktopSize";
+import { TRANSCRIPT_FIRST_LINE_GLYPH_SX, TRANSCRIPT_LEADING } from "./transcriptRowChrome";
 import {
   BLOCKED_PROMPT_HINT,
   canContinueFailedTurn,
@@ -41,7 +42,7 @@ export function PermissionCard({
         direction="row"
         spacing={1}
         alignItems="center"
-        sx={{ alignSelf: "stretch", minWidth: 0, color: "text.secondary", px: 0.5, ...TRANSCRIPT_INLINE_FOCUS_SURFACE_SX }}
+        sx={{ alignSelf: "stretch", minWidth: 0, color: "text.secondary", ...TRANSCRIPT_INLINE_FOCUS_SURFACE_SX }}
       >
         <Typography variant="caption" noWrap sx={{ fontStyle: "italic", minWidth: 0 }}>
           {question ? (rejected ? "Declined" : "Answered") : rejected ? "Rejected" : "Allowed"}
@@ -56,21 +57,19 @@ export function PermissionCard({
     <Stack
       data-transcript-focus-surface="true"
       direction="row"
-      spacing={0.75}
-      alignItems="center"
+      alignItems="flex-start"
       sx={{
         alignSelf: "stretch",
         minWidth: 0,
         color: question ? "primary.main" : "warning.main",
-        px: 0.5,
+        typography: "caption",
+        gap: TRANSCRIPT_LEADING.gap,
         ...TRANSCRIPT_INLINE_FOCUS_SURFACE_SX,
       }}
     >
-      {question ? (
-        <HelpOutlineRounded sx={{ fontSize: glyphSize(18), flexShrink: 0 }} />
-      ) : (
-        <WarningAmberRounded sx={{ fontSize: glyphSize(18), flexShrink: 0 }} />
-      )}
+      <Box component="span" data-transcript-leading-glyph sx={TRANSCRIPT_FIRST_LINE_GLYPH_SX}>
+        {question ? <HelpOutlineRounded /> : <WarningAmberRounded />}
+      </Box>
       <Typography variant="caption" noWrap sx={{ fontWeight: 600, minWidth: 0 }}>
         {item.subagent ? `${item.subagent}: ` : ""}
         {question ? "Waiting for your answer" : `Permission requested · ${item.title}`}

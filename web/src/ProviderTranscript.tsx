@@ -1,5 +1,5 @@
 import { cssTint, tokenVar } from "./ui/themes/variables";
-import { desktopSize } from "./surface/desktopSize";
+import { TRANSCRIPT_FIRST_LINE_GLYPH_SX, TRANSCRIPT_GLYPH_BOX_SX, TRANSCRIPT_GLYPH_ICON_SX, TRANSCRIPT_LEADING, TRANSCRIPT_THOUGHT_LINE_BOX } from "./transcript/transcriptRowChrome";
 import {
   Box,
   CircularProgress,
@@ -67,6 +67,7 @@ function currentThoughtTextSx(muted: string, dualAccent: boolean) {
  * `status.info` or the Provider's brand accents: the Provider mark keeps its
  * own asset colours, while the step indicator, bulb, current-step wash and
  * streaming text sweep stay native to the theme. */
+const THOUGHT_FIRST_LINE = `var(${TRANSCRIPT_THOUGHT_LINE_BOX}, 1lh)`;
 const THOUGHT_FG = tokenVar("thought.fg");
 const THOUGHT_BG = tokenVar("thought.bg");
 const THOUGHT_SHIMMER = tokenVar("thought.shimmer");
@@ -77,10 +78,6 @@ function thoughtShimmerGradient(muted: string, dualAccent: boolean): string {
     ? `linear-gradient(100deg, ${muted} 0%, ${muted} 40%, ${THOUGHT_FG} 47%, ${THOUGHT_SHIMMER} 53%, ${muted} 60%, ${muted} 100%)`
     : `linear-gradient(100deg, ${muted} 0%, ${muted} 40%, ${THOUGHT_SHIMMER} 50%, ${muted} 60%, ${muted} 100%)`;
 }
-
-const SIGNAL_THOUGHT_MARK_SIZE = 14;
-const THOUGHT_BULB_SIZE = 15;
-const THOUGHT_BULB_GEOMETRY = { size: THOUGHT_BULB_SIZE, gap: 7, paddingLeft: 0 } as const;
 
 function stepIndicatorColor(
   useThoughtBulb: boolean,
@@ -110,7 +107,7 @@ function ThoughtBulbGlyph({
       aria-hidden
       data-thought-bulb-glyph={current ? "active" : "settled"}
       sx={{
-        fontSize: desktopSize(THOUGHT_BULB_SIZE),
+        fontSize: TRANSCRIPT_LEADING.size,
         display: "block",
         flexShrink: 0,
         animation: current
@@ -146,8 +143,8 @@ function ProviderThoughtMark({
       component="span"
       data-thought-provider-mark="true"
       sx={{
-        width: desktopSize(SIGNAL_THOUGHT_MARK_SIZE),
-        height: desktopSize(SIGNAL_THOUGHT_MARK_SIZE),
+        width: TRANSCRIPT_LEADING.brandSize,
+        height: TRANSCRIPT_LEADING.brandSize,
         display: "inline-flex",
         alignItems: "center",
         justifyContent: "center",
@@ -162,19 +159,19 @@ function ProviderThoughtMark({
     >
       <ProviderMark
         manifest={manifest}
-        size={SIGNAL_THOUGHT_MARK_SIZE}
-        scaleWithFont={false}
+        size={TRANSCRIPT_LEADING.brandPx}
+        scaleWithFont="ui"
       />
     </Box>
   );
 }
 
-function WorkcellGlyph({ size = 16 }: { size?: number }): React.JSX.Element {
+function WorkcellGlyph(): React.JSX.Element {
   return (
     <LightbulbOutlined
       aria-hidden
       sx={{
-        fontSize: desktopSize(size),
+        fontSize: TRANSCRIPT_LEADING.size,
         display: "block",
         flexShrink: 0,
       }}
@@ -191,15 +188,15 @@ function TerminalGlyph({ current }: { current: boolean }): React.JSX.Element {
         display: "inline-flex",
         alignItems: "center",
         justifyContent: "center",
-        width: desktopSize(15),
-        height: desktopSize(15),
+        width: TRANSCRIPT_LEADING.size,
+        height: TRANSCRIPT_LEADING.size,
         lineHeight: 1,
         flexShrink: 0,
       }}
     >
       {current
-        ? <CircularProgress data-session-activity="true" size="1rem" color="primary" />
-        : <TerminalRounded sx={{ fontSize: desktopSize(16), display: "block" }} />}
+        ? <CircularProgress data-session-activity="true" size={TRANSCRIPT_LEADING.size} color="primary" />
+        : <TerminalRounded sx={{ ...TRANSCRIPT_GLYPH_ICON_SX, display: "block" }} />}
     </Box>
   );
 }
@@ -226,8 +223,8 @@ function VariantGlyph({
         <Box
           component="span"
           sx={{
-            width: header ? 7 : 5,
-            height: header ? 7 : 5,
+            width: TRANSCRIPT_LEADING.dot,
+            height: TRANSCRIPT_LEADING.dot,
             display: "block",
             borderRadius: "50%",
             bgcolor: current ? "currentColor" : "text.disabled",
@@ -241,10 +238,10 @@ function VariantGlyph({
         />
       );
     case "workcell":
-      return header ? <WorkcellGlyph size={14} /> : (
+      return header ? <WorkcellGlyph /> : (
         <LightbulbOutlined
           sx={{
-            fontSize: desktopSize(14),
+            fontSize: TRANSCRIPT_LEADING.size,
             animation: current
               ? `${thoughtPulse} 1.5s ease-in-out infinite`
               : "none",
@@ -261,8 +258,8 @@ function VariantGlyph({
           <Box
             component="span"
             sx={{
-              width: 7,
-              height: 7,
+              width: TRANSCRIPT_LEADING.dot,
+              height: TRANSCRIPT_LEADING.dot,
               display: "block",
               borderRadius: "50%",
               bgcolor: "currentColor",
@@ -293,27 +290,6 @@ function StreamingThoughtCaret(): React.JSX.Element {
       }}
     />
   );
-}
-
-function markerGeometry(variant: ThoughtPresentation["variant"]): {
-  size: number;
-  gap: number;
-  paddingLeft: number;
-} {
-  switch (variant) {
-    case "timeline":
-      return { size: 5, gap: 8, paddingLeft: 0 };
-    case "workcell":
-      return { size: 15, gap: 4, paddingLeft: 0 };
-    case "signal":
-      return {
-        size: SIGNAL_THOUGHT_MARK_SIZE,
-        gap: 6,
-        paddingLeft: 0,
-      };
-    case "terminal":
-      return { size: 15, gap: 5, paddingLeft: 0 };
-  }
 }
 
 /** The Provider's brand primary is kept only for its own glyph lane (signal
@@ -367,12 +343,10 @@ export function ProviderThoughtSteps({
   const useThoughtBulb = Boolean(
     contained && (presentation.variant === "timeline" || presentation.variant === "workcell"),
   );
-  const geometry = useThoughtBulb ? THOUGHT_BULB_GEOMETRY : markerGeometry(presentation.variant);
   const accent = readableProviderMarkColor(visual.primary, theme);
   const muted = tokenVar("thought.text");
   const compact = presentation.density === "compact";
   const currentSurface = !contained && presentation.current_surface === "soft";
-  const signalHeader = useThoughtBulb || presentation.variant === "signal";
   const dark = theme.palette.mode === "dark";
   const dualAccent = presentation.variant === "workcell" ||
     presentation.variant === "signal";
@@ -395,14 +369,11 @@ export function ProviderThoughtSteps({
             data-provider-thought-header={presentation.variant}
             sx={{
               display: "grid",
-              gridTemplateColumns: signalHeader
-                ? `${desktopSize(geometry.size)} minmax(0, 1fr)`
-                : "auto minmax(0, 1fr)",
-              alignItems: "center",
-              columnGap: signalHeader ? desktopSize(geometry.gap) : 0.75,
-              minHeight: compact ? 16 : 18,
+              gridTemplateColumns: `${TRANSCRIPT_LEADING.size} minmax(0, 1fr)`,
+              alignItems: "start",
+              columnGap: TRANSCRIPT_LEADING.gap,
+              typography: "caption",
               mb: compact ? 0.125 : 0.25,
-              pl: signalHeader ? desktopSize(geometry.paddingLeft) : 0,
               pr: 0,
               py: 0,
               borderRadius: 0,
@@ -413,7 +384,9 @@ export function ProviderThoughtSteps({
             }}
             aria-label={presentation.active_label}
           >
-            <VariantGlyph presentation={presentation} manifest={manifest} current header useThoughtBulb={useThoughtBulb} />
+            <Box data-transcript-leading-glyph sx={TRANSCRIPT_FIRST_LINE_GLYPH_SX}>
+              <VariantGlyph presentation={presentation} manifest={manifest} current header useThoughtBulb={useThoughtBulb} />
+            </Box>
           <Typography
             aria-hidden
             variant="caption"
@@ -450,8 +423,8 @@ export function ProviderThoughtSteps({
             sx={{
               position: "relative",
               display: "grid",
-              gridTemplateColumns: `${desktopSize(geometry.size)} minmax(0, 1fr)`,
-              columnGap: desktopSize(geometry.gap),
+              gridTemplateColumns: `${TRANSCRIPT_LEADING.size} minmax(0, 1fr)`,
+              columnGap: TRANSCRIPT_LEADING.gap,
               pl: current && currentSurface ? 0.5 : 0,
               pr: current && currentSurface ? 1.25 : 0,
               py: current && currentSurface ? (compact ? 0.375 : 0.5) : 0,
@@ -476,20 +449,18 @@ export function ProviderThoughtSteps({
               sx={{
                 position: "relative",
                 alignSelf: "stretch",
-                minHeight: "1lh",
+                minHeight: THOUGHT_FIRST_LINE,
+                ...(contained ? {} : { lineHeight: 1.45 }),
               }}
             >
               <Box
                 data-thought-step-indicator
+                data-transcript-leading-glyph
                 sx={{
+                  ...TRANSCRIPT_GLYPH_BOX_SX,
                   position: "absolute",
-                  left: "50%",
-                  top: `calc(0.5lh - ${desktopSize(geometry.size / 2)})`,
-                  transform: "translateX(-50%)",
-                  width: desktopSize(geometry.size),
-                  height: desktopSize(geometry.size),
-                  display: "grid",
-                  placeItems: "center",
+                  left: 0,
+                  top: `calc((${THOUGHT_FIRST_LINE} - ${TRANSCRIPT_LEADING.size}) / 2)`,
                   color: stepIndicatorColor(useThoughtBulb, dark, current, accent, presentation.variant),
                 }}
               >
@@ -501,11 +472,10 @@ export function ProviderThoughtSteps({
                   data-thought-step-connector
                   sx={{
                     position: "absolute",
-                    left: "50%",
-                    top: `calc(0.5lh + ${desktopSize(geometry.size / 2)})`,
+                    left: `calc((${TRANSCRIPT_LEADING.size} - ${TRANSCRIPT_LEADING.perimeter}) / 2)`,
+                    top: `calc((${THOUGHT_FIRST_LINE} + ${TRANSCRIPT_LEADING.size}) / 2)`,
                     bottom: -2,
-                    width: "1px",
-                    transform: "translateX(-50%)",
+                    width: TRANSCRIPT_LEADING.perimeter,
                     bgcolor: "divider",
                   }}
                 />
