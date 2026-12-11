@@ -1,286 +1,322 @@
-# Keep SQLite write-lock lifetimes off the Controller request scheduler
+# Isolate measured SQLite persistence work and attribute remaining stalls
 
 ## Symptom & Reproduction
 
-Hawk on 2026-12-11: the original 04:15–05:50 UTC Controller window
-had 209 slow shared-pool acquisitions (maximum 10.979 s) and 12
-Machine runtime-pipe writer timeouts. The Desktop reported repeated
-reconnects and slow bootstrap; these counts undercount offline clients.
-The completed chg-3357xx committed-read reservation removes the
-WAL-writer/reader admission dependency, but not the remaining execution
-scheduling dependency. The main pool now has ten handles; each committed
-read lane has one, with the same existing timeouts.
+Hawk, 2026-12-11, 04:15–05:50 UTC: 209 slow shared-pool acquisitions
+(maximum 10.979 s) and 12 Machine runtime-pipe write timeouts. The Desktop
+reported repeated reconnects and slow bootstrap; offline client evidence
+is incomplete. chg-3357xx removes the shared admission dependency for
+selected committed reads, not the subsequent execution dependency. The
+main pool now has ten handles and each of the two read reservations one,
+with unchanged timeout policy.
 
-The 09:18:40–10:23:35 UTC post-reservation window had 226 main, 287
-control-reader, one content-reader and three unattributed slow acquisition
-warnings (maximum control wait 16.088 s, main 12.419 s); no observed
-terminal pool timeout and three Machine runtime-pipe writer timeouts.
-The named Desktop bootstrap/upgrade/abnormal-close observations were
-absent in that window; mobile still reported nine slow bootstraps and
-six abnormal-close/error pairs. Evidence delivery is incomplete. The
-control-reader SQL execution histogram for 09:38:24–09:43:24 contains
-1,561 statements totaling 68.498 ms, maximum occupied bucket <=2.097 ms.
-Thus a physically separated committed reader can still wait seconds
-outside its SQL execution.
+09:18:40–10:23:35 after read reservation: 226 main, 287 control-reader,
+one content-reader and three unattributed slow acquisitions; maxima
+12.419 s main, 16.088 s control. No observed terminal pool timeout;
+three Machine runtime-pipe timeouts. The named Desktop bootstrap,
+upgrade and abnormal-close anomalies were absent; mobile reported nine
+slow bootstraps and six abnormal-close/error pairs. In 09:38:24–09:43:24,
+the control-reader SQL execution histogram covers 1,561 statements,
+68.498 ms total and maximum occupied bucket <=2.097 ms. These reads are
+physically independent of the main pool yet can wait seconds outside SQL.
 
-The retained exact hold exemplars are especially useful:
+The bounded completed-holder evidence shows:
 
 - `native_conversation_purges::claim_sqlite`: 4,384.966 ms hold,
   0.535 ms SQL, 4,381.894 ms from BEGIN IMMEDIATE
   (`components/store/src/store/native_conversation_purges/queries.rs:459`)
   to the immediately following SELECT (:460); next dispatch 0.010 ms.
+  This predates the previous-execution return-phase observer.
 - `sessions::upsert_event_batch`: 6,580.059 ms hold, 0.569 ms SQL,
-  5,846.782 ms from the high-water UPDATE
-  (`components/store/src/store/sqlite.rs:4678`) to COMMIT (:4730);
-  next dispatch 0.024 ms. Another 3,284.207 ms hold has 3,202.098 ms
-  from BEGIN (:4653) to the first event UPSERT
-  (`components/store/src/store/turn_cache_facts/queries.rs:298`).
-- `provider_accounts::portable`: 3,450.499 ms hold, 4.589 ms SQL,
-  76.107 ms in the measured action, 3,187.386 ms between the owner's
-  revision no-op UPDATE and the immediately following SELECT
-  (`components/store/src/store/provider_accounts/portable.rs:254–258`,
-  macro call site :309); next dispatch 0.029 ms.
+  5,846.782 ms from the high-water UPDATE to COMMIT; next dispatch
+  0.024 ms. Another earlier hold crossed synchronous event preparation
+  after BEGIN, so do not attribute that one to scheduler delay alone.
+- Controller `e854d9fbfa62ba083b196033f01901f61d1f96e7`, receipt
+  `1796985476464167147-e854d9fbfa62` at 10:38:04, adds req-y10001 phase
+  attribution. Gap end 10:40:42.133: 5,730.560 ms event-batch hold,
+  1.951 ms SQL. Consecutive UPSERTs at
+  `turn_cache_facts/queries.rs:298` delimit a 4,811.387 ms idle gap:
+  previous PROFILE→observed return **4,810.749 ms**, next dispatch
+  0.597 ms, residual 0.041 ms. Main sampler maximum tick lateness
+  7,374.370 ms. Within 10:40:34–46, 37 main and eight control acquisition
+  warnings (maxima 7.343/6.654 s); interval coverage incomplete.
+- Gap end 10:46:28.856: `provider_accounts::portable` 6,107.271 ms
+  owner hold, 3.175 ms SQL, 8.273 ms action, 15.626 ms action setup.
+  The owner no-op UPDATE→immediately following SELECT
+  (`provider_accounts/portable.rs:254–258`, macro invocation :309)
+  spans 6,008.285 ms: previous return **6,008.151 ms**, next dispatch
+  0.124 ms, residual 0.010 ms. The main sampler maximum lateness is
+  8,106.525 ms and the control-reader PROFILE→return-hook maximum
+  6,224.665 ms, content 177.255 ms.
+- Gap end 11:01:14.956: `provider_accounts::native_admission`
+  3,846.533 ms hold, 3.390 ms SQL. Longest gap 3,805.445 ms
+  (`provider_accounts/logins/native_admission.rs:823` macro site),
+  previous return 3,790.973 ms, next dispatch 0.036 ms.
 
-These are completed interval peaks, not a complete distribution. They
-pin long lock custody outside SQL, not a particular operating-system
-scheduler algorithm or a specific blocking Tokio task. At 10:22:13
-a control-reader wait was 7.412 s under host CPU PSI some avg10 up to
-47.65%; the four Controller runtime workers had about 10.1 CPU-seconds
-and 3.4 runnable-wait seconds across the matched ~8 s window. There was
-no process CPU quota or throttling. CPU pressure contributes; the
-individual worker samples do not establish that all four were blocked.
-The new Controller `e854d9fbfa62ba083b196033f01901f61d1f96e7`,
-receipt `1796985476464167147-e854d9fbfa62` (10:38:04 UTC), adds the
-bounded req-y10001 phases. Its first interval (receipt 10:42:57.447)
-pins a 5,730.560 ms event-batch hold, 1.951 ms SQL. The longest gap
-ended at estimated local 10:40:42.133, between two event UPSERTs at
-`turn_cache_facts/queries.rs:298`: gap 4,811.387 ms,
-**previous PROFILE→observed return 4,810.749 ms**, next
-first-poll→STMT 0.597 ms, residual 0.041 ms. In that interval the main
-sampler's maximum scheduled-tick lateness was 7,374.370 ms, sampled
-global runtime queue depth 10; reader PROFILE→return-hook maxima were
-950.605 ms control and 177.255 ms content. Within 10:40:34–10:40:46
-there were 37 main and eight control acquisition warnings, maximum
-7.343 and 6.654 s respectively. Only 283 of roughly 300 scheduled
-sampler ticks were observed; 39 detailed outliers were discarded.
-These field observations establish delayed execution return and runtime
-progress while the lock was held, not a pure SQL, caller-work or
-particular kernel scheduling duration. Do not infer that the reader's
-max return-hook delay accounts for its entire queue wait.
-
-The next retained interval (receipt 10:47:57.425) confirms the
-portable boundary itself: 6,107.271 ms owner hold, 3.175 ms SQL,
-8.273 ms in the action, 15.626 ms action setup; gap 6,008.285 ms,
-prior return 6,008.151 ms, next dispatch 0.124 ms, residual 0.010 ms,
-at the same owner UPDATE→SELECT macro boundary (estimated gap end
-10:46:28.856). The two-interval main sampler maximum lateness is
-8,106.525 ms; the control-reader return-hook maximum is 6,224.665 ms,
-content 177.255 ms. A control handle can therefore remain in
-asynchronous custody for seconds with a finished SQL PROFILE, despite
-being physically independent of the writer. This is a measured
-remaining read-lane scheduling defect; the draft's writer isolation
-must not be mistaken for the complete read/liveness remedy.
+These are retained interval peaks, not a distribution or a proved global
+maximum. The measured return endpoint includes SQLx's asynchronous result
+handoff and caller polling; it is not a measurement of pure OS runqueue
+wait. At 10:22:13, CPU PSI some avg10 reached 47.65%. The four Controller
+workers accumulated about 10.1 CPU-seconds and 3.4 runnable-wait seconds
+across the matched ~8 s window, without a CPU quota or throttling. The
+remaining off-CPU time is not attributable to a particular lock or task.
+A read-only 90-second, four-worker syscall summary at 11:17:20–18:50
+observed a maximum futex interval 1,435.142 ms and eight fsyncs totaling
+13.732 ms, maximum 4.838 ms. There were no slow pool acquisitions or
+Machine runtime-pipe timeouts during that sample. It neither establishes
+nor rules out synchronous artifact or log I/O as a cause of the earlier
+multi-second intervals. Do not use quiet-sample maxima to exonerate a
+blocking path.
 
 ## Root Cause
 
-The full SQLite transaction futures execute on the same Tokio scheduler
-as Product HTTP/WS, Machine runtime I/O and background work. A SQLite
-worker can finish BEGIN or a statement and own the write lock, while the
-caller waits to return from that execution or to be scheduled before
-issuing the next trivial statement. SQLx's SQLite BEGIN acknowledges
-the result through its worker channel; the next application poll is
-necessary to proceed. The direct BEGIN→SELECT and UPDATE→SELECT
-boundaries above have no long SQL or intentional application operation
-between them. Increasing the pool or timeouts cannot remove this lock
-custody dependency. Shrinking the portable owner lock or moving the
-action outside it would instead break its correctness fence.
+The two trivial-statement lock gaps establish an execution-custody
+problem: the SQLite driver can finish a statement while holding the WAL
+writer, but the operation still needs its next asynchronous return and
+poll before it can proceed and commit. The event writer and pure purge
+claim share the scheduler with Product HTTP/WS, Machine I/O and other
+Controller work. Physical read reservations isolate acquisition, not
+return or pool-handle release. The measured return delay plus late main
+sampler and control-reader return is evidence of stalled asynchronous
+progress, not proof that all four workers were CPU-bound, blocked in a
+specific mutex or starved by a single task.
 
-The event write-behind owner is currently spawned on the request
-runtime at `components/server-runtime/src/server/startup_restore.rs::open_persistence`.
-It also performs bounded event reduction/serialization and artifact
-filesystem work on that runtime. The existing single writer queue and
-its ordering, retries and acknowledgement/barrier policy are correct
-owners; introducing another mutation authority would be the wrong fix.
-The purge claimant and the portable action have independent existing
-transaction owners.
+`components/server-runtime/src/server/startup_restore.rs::open_persistence`
+spawns the existing StoreWrite pump on the request runtime. Its queue,
+dependency reduction, retries, writer ACKs and shutdown are already the
+authoritative owner. `native_conversation_gc::process_record` awaits the
+pure DB claim before performing its existing Hub recheck and Machine
+dispatch; the claim transaction is entirely Store SQL and has the
+measured BEGIN→SELECT boundary. They can run independently of unrelated
+request polling without moving authorization or external effects.
 
-The Machine writer timeout is an internal Controller UnixStream frame
-write (`components/server-runtime/src/server/machine_connection.rs::write_machine_runtime_frames`),
-not evidence of a failed public route: its consumer
-(`src/remote_runtime.rs::connected`) processes WorkerEvent frames
-and durable handoffs in order. A slow processing phase can backpressure
-that pipe. Keep the existing ordering, acknowledgement and timeout
-semantics. Reader-return delays and request-scheduler liveness remain
-separate acceptance measurements, rather than pretending the reserved
-read lane or an isolated write owner proves end-to-end responsiveness.
+**Portable exclusion.** The owner revision UPDATE label is shared among
+several transaction uses/call sites. The measured gap occurs before the
+action; the generic action is not self-contained: worker event/snapshot
+projection, Machine command sends (the borrowed broker writer), session
+registration/release projection, usage dispatch and vault changes are
+different actions under the same lock. Moving just BEGIN or splitting
+the action breaks the custody or owner/revocation fence. Moving the
+whole generic future would relocate Hub projection, borrowed transport
+and detached follow-ups, and may still wait for the primary runtime.
+Do not change any portable/native admission transaction or action
+lifetime in this change. Attribute actual callers before selecting a
+further account-specific solution.
+
+**Independent head-of-line boundary.** The two post-observer Machine
+writer warnings at 10:40:48.581 and 10:46:29.080 show OVH's internal
+Controller UnixStream writer timed out; the reader was respectively
+in `worker_event` for 11,791 ms and just after a 6,197 ms
+`worker_event` phase. These are not public WebSocket network writes.
+`src/remote_runtime.rs::connected` (1967ff.) awaits inventory draining
+and each `handle_frame` before polling another incoming frame, commands
+or heartbeats. `highwaters.rs:494ff.` takes the per-Session advance gate,
+hydrates a cold tail, retries admission inline and emits the cumulative
+ACK after settlement. `highwaters.rs:419–452` may perform optional
+observation/delivery admission and separately await projection admission.
+`native_admission.rs:135ff.` reaches fresh named portable/native account
+admission. The existing phase evidence establishes the slow request was
+a worker event, but not which of those waits occupied it. Even on an
+unstarved scheduler, a single pending admission stops the entire Machine
+reader. `docs/architecture/session-mutation-actor.md` records the real
+pump diagnostic at 8712b2cca06a48cc040366a9a5cd2e979ebf3cb5; legacy
+wire deferral is connection-wide and cannot bound an indefinitely
+blocked Session's suffix without disconnecting other Sessions. Do not
+work around that by unbounded retention, ACKing undecided frames, or
+enabling the paused authority design. Per-stream progress requires the
+previously specified coupled custody and authority acceptance; it is
+outside this change.
 
 ## Fix & Regression Guard
 
-### Scheduling domains, not new mutation owners
+### Isolate the existing persistence work, not ownership
 
-For a Controller with a writable file-backed SQLite Store, own two
-fixed dedicated async execution domains for the existing work. One
-single-worker runtime hosts the existing StoreWrite pump as a whole;
-a separate single-worker runtime hosts only the complete measured
-purge-claim and portable-account transaction futures. Construct the
-domains once at startup; no per-operation runtimes, configurable
-thread-count tuning, new database files, handles, queue, retries,
-writer actor, public query interface or mutation admission. Keep
-PostgreSQL, memory/explicit read-only Store, CLI migration paths and
-unselected operations on the existing execution path. Do not move
-Machine dispatch, Hub projection, outbound transport or all application
-tasks to either domain.
+For a serving Controller with writable file-backed SQLite, construct one
+bounded persistence execution domain at startup, separate from the
+primary HTTP/WS/Machine runtime, with a fixed two-worker Tokio runtime
+(one sequential StoreWrite pump and at most one live pure purge claim).
+No per-operation runtime, new producer/queue/handle budget,
+user-configurable thread tuning or generic SQL executor. The two
+existing application owners remain authoritative; this is execution
+placement, not additional transaction authority.
 
-1. **Write-behind:** move the existing owner future at its Controller
-   spawn boundary. Keep the same StoreSink/receiver, pending per-Session
-   lanes, byte/item limits, reductions, fences, durable event/anchor/
-   occurrence/high-water transaction, error classification, retries,
-   clear/settlement barriers and commit acknowledgement. Preserve its
-   actual startup/shutdown/health custody, including a failed task and
-   shutdown deadline; the lifecycle owns the dedicated runtime until
-   the existing writer has drained or reported its explicit unresolved
-   shutdown. No second writer or detached background task. Synchronous
-   preparation/file work now belongs to this dedicated owner, not a
-   Product request worker. Do not reorder artifact durability/pinning or
-   the purge-reference guard in this change.
-2. **Purge claim:** select only the SQLite DB claim in
-   `native_conversation_purges::claim_sqlite`. Reserve a main-pool
-   handle by its existing bounded FIFO acquisition *before* taking a write
-   lock; transfer its owned handle plus owned operation arguments to the
-   critical-transaction domain. Run the same immediate transaction,
-   reference checks, exact lease/attempt CAS, recovered disposition and
-   commit/rollback as one future there, and return the same result to the
-   existing claimant. The caller's pre/post-claim Hub rechecks,
-   Machine dispatch, uncertain-effect reconciliation and writer-side
-   reference fences remain unchanged (req-6d2x7p). Never move a partial
-   transaction to the domain after BEGIN.
-3. **Portable admission:** for the measured `with_portable_account`
-   path only, use the same owned main-pool-handle pre-admission and
-   isolated complete SQLite transaction. Audit every call site and make
-   the input/predicate/action/result owned and typed where needed:
-   `Use::Commit`, `SignIn`, `Insert`, `InsertWithEnrollment`,
-   `Existing` and `Observe`. Do not evaluate a stale `serves`
-   predicate outside the owner lock. Keep all existing owner/account/
-   exact Session binding, current availability, generation/identity,
-   enrollment, revocation and account-control checks, the bounded
-   non-reentrant action, and commit ordering intact. Do not change the
-   account registry SQL, login/selection transaction policy, vault
-   semantics, scopes, or response/receipt meaning. Return the owned
-   result and enrollment projection to the original caller only according
-   to the original committed-operation contract; no authority is handed
-   to a second owner. Keep the original PostgreSQL behavior and parity
-   tests. No expansion to unrelated account transactions without fresh
-   measured evidence and separate scope review.
+1. Move the **entire existing StoreWrite pump**
+   (`run_store_writer_with_floors`) including its existing shutdown
+   watch, ACK sink, reducer, pending dependencies and retry policy onto
+   that domain from `open_persistence`. Retain the same JoinHandle
+   supervision, health, queue backpressure and acknowledgement ordering.
+   Do not move the separate subagent transcript writer, turn-cache
+   backfill, cache-events collector, or unrelated Store operations.
+2. At the existing production native-purge sweep owner only, give the
+   pure database claim a narrow dispatch entry to the same domain.
+   It submits exactly one owned invocation of the unchanged
+   `claim_native_conversation_purge` with existing arguments and awaits
+   completion before another. The entire acquire/BEGIN/reference
+   checks/lease CAS/commit/rollback future runs there, using the original
+   main pool and its existing bounds and origin labels. Nothing already
+   owning the WAL lock is transferred between runtimes. The existing
+   serial due-list loop provides a finite submission bound (no second
+   independent sweeper, generic job admission or replay queue).
+   Only this DB operation moves: keep the authoritative fresh/recovered
+   claim outcome, pre/post-claim Hub checks, external dispatch,
+   reconciliation and reference fences (req-6d2x7p) in their existing
+   owner. No detached external operation.
+3. Keep PostgreSQL, CLI/readonly/memory stores, direct test Store methods
+   and other callers on their existing execution paths. Both domains
+   share the same Store/database and original ten+one+one budget. A
+   main-runtime delay before dispatch or after commit may still delay
+   response delivery; no claim of end-to-end liveness from this alone.
+   The two persistence workers do not guarantee progress against every
+   synchronous lock, artifact I/O or OS-wide pressure; the field
+   verification must report any such residual.
 
-The physical handle is the admission bound for each isolated
-per-transaction job: no new semaphore wait followed by a renewed
-pool timeout. Waiters acquire from the original main pool before
-dispatch and do not own the WAL writer while waiting for scheduling.
-At most the existing main handle budget can be in isolated transaction
-custody, and there is only one existing write-behind owner. The two
-committed read lanes and their exact admission/failure rules remain
-unchanged (req-v8rdhq). If the main runtime itself is starved before
-dispatch or after completion, an isolated job can still free the
-write lock; it must not claim that response delivery is instantaneous.
+### Lifetime, failure and observation
 
-### Lifetime and cancellation
+Own the persistence runtime at Controller startup/shutdown, outside an
+async Runtime destructor. If runtime start fails, fail readiness before
+serving. Retain and supervise its task handles; no detached
+`spawn_blocking` job or unbounded executor. On shutdown stop admission
+from the sweeper, cancel/join its outstanding pure DB future before
+stopping the domain, and retain the existing writer drain and deadline
+(10 s). On failed drain record the existing writer health failure,
+cancel the remaining task/runtime work, and do not claim a successful
+drain or ACK uncommitted work. Do not block a primary runtime worker
+waiting for the isolated runtime to be destroyed.
 
-The existing operation owner keeps a completion/cancellation guard for
-each moved transaction. A caller dropped before dispatch cannot leave
-an admitted job. An abandoned or cancelled operation must not gain a
-new opportunity to begin or invoke its action/commit: check that guard
-before begin and before the existing irreversible action/commit boundary
-and drop the same transaction future on cancellation. Do not turn a
-borrowed caller into an uncancellable detached task; do not use unsafe
-lifetime extension, `block_in_place`, or an unbounded blocking queue.
-A SQL command/action already started at the existing boundary retains
-its existing uncertainty/rollback/receipt semantics, original operation
-identity, and reconciliation; no automatic retry under a new identity.
-The isolated runtime must not wait on the caller to commit or roll
-back. Preserve the actual durable-operation owner rather than cancelling
-an independently owned operation merely because an HTTP observer has
-gone away. Document and test the cancellation linearization for each
-portable action type before enabling that path.
+The pure claim job must have abort-on-drop ownership held by its
+caller. A dropped caller cannot leave a queued claim that later starts;
+an already begun SQL transaction follows the original rollback or
+uncertain-commit semantics. A panic unwinds to the original task owner;
+domain closed/not-started/canceled/unknown commit outcomes carry a
+typed execution-loss disposition, not a definitive claim result.
+Never run downstream Machine dispatch, lease release or stale
+reschedule on a lost result. Reread durable state at the next
+sweep; a committed but unobserved `purging` claim remains recoverable
+using the original lease/attempt fences. Keep the original SQL error
+path and CAS semantics. Explicitly test cancellation around begin and
+commit and shutdown while a SQLx command is in flight. Preserve the
+original acquired connection/pool and lane/driver error scope;
+fixture-scoped counters must be re-entered on the isolated task, not
+silently bypassed by a new runtime.
 
-The Controller owns both runtime lifetimes, retains the writer/operation
-health and completion handles across shutdown, and cancels/drains them
-with the existing operation owners. A failed runtime start fails
-Controller startup before serving; a lost task cannot silently be
-treated as committed. Runtime shutdown cannot deadlock the main
-runtime or indefinitely postpone process exit. No account material,
-principal IDs or operation data in added diagnostics.
+Add bounded, content-free attribution before selecting another
+behavioral fix:
+
+- Separate the shared portable origin by fixed call-site class and
+  `Use` (vault commit/sign-in/refresh, registration insert/projection,
+  release, worker event observation/projection, worker snapshot,
+  command, usage dispatch and revocation; separate test/other class).
+  Pass an explicit closed diagnostic enum to the existing admission
+  wrappers and select a bounded static label at the existing owner
+  UPDATE; no change to the SQL, binding predicates, retry, action,
+  authorization or error handling. All portable labels share one stable
+  prefix for comparable aggregate totals. Do not attach account,
+  owner, Session/operation IDs, keys, arguments or dynamic strings.
+- Extend the existing Machine pump observation with a fixed nested
+  worker-event stage (advance gate, hydration, optional task/delivery
+  admission/persistence, projection admission/settlement, ACK).
+  Preserve the top-level phase/last completed slow phase, its existing
+  timeout, order, retry and ACK behavior. No new per-event logs or
+  parallel admission. Record only current elapsed subphase and bounded
+  last slow completion in the existing timeout report.
+- Use fixed, bounded maxima/counts in the existing five-minute
+  SQLite observation/health evidence for artifact global-lock wait,
+  file/directory fsync and the synchronous SQLite metrics-drain wall
+  duration. Attribute only static caller classes and no artifact
+  names/paths, data or identifiers. Measure wait/body separately.
+  Add main-runtime worker busy/park deltas (finite worker count,
+  baselined within the observed interval, missing if incomplete) beside
+  existing late-tick/queue evidence. These are wall-clock bounds, never
+  a CPU/scheduler diagnosis. Preserve marker completeness, original
+  reader and error attribution, daily caps and <=6 MiB serialized
+  daily-volume guard. If evidence points at a particular blocker,
+  propose the narrower durable fix; do not move artifact publication
+  or weaken GC pins/lock ordering merely because it is synchronous.
 
 ### Verification obligations
 
-- Real file-backed WAL controlled regression for the actual writer pump,
-  purge claim and portable admission paths. Establish a test-only latch
-  after SQLite has begun holding the writer; block the primary
-  application scheduler without blocking the separate SQLite driver.
-  Release the latch independently. An independent competing writer
-  must see the original committed state and make progress **before the
-  blocked application scheduler is released** after the isolated owner
-  commits/rolls back. Run the same paths before the fix and prove the
-  before-release assertion fails. Use bounded watchdogs, not wall-time
-  performance thresholds. Confirm main handle count, one owner and no
-  extra admissions; read reserves still operate under the real WAL
-  contention fixture.
-- Verify normal and canceled admission, cancellation before begin,
-  while waiting on the lock, after begin/before action, and around
-  action/commit completion. Preserve exactly-once durable results,
-  error classes, cancellation/uncertainty receipts, owner disable/
-  revocation and binding races, enrollment output and action failures.
-  Run all existing portable account and backend parity contracts.
-- Preserve fresh/recovered native purge claim outcomes and reference
-  writer fencing; no release of a newer claim or completed durable
-  state on an uncertain effect. Preserve event-batch rollback, replay,
-  high-water/anchor/occurrence co-commit, failed batch isolation,
-  barrier/ack/shutdown/restart contracts. Verify the scheduler transfer
-  does not add an authority or bypass any of these.
-- Measure runtime handoff phase evidence, reader returns, sampler lag,
-  pool waits and terminal timeouts, holder peaks, Desktop/mobile
-  reconnect and bootstrap observations and Machine runtime-pipe
-  timeouts before/after under ordinary comparable host pressure.
-  Report incomplete coverage and planned restart separately. If a
-  reserved reader still has seconds of scheduler/return delay, or the
-  Machine pump still cannot make progress, do not claim that the root
-  incident is solved; attribute and design a separate narrowly measured
-  read/liveness execution fix. Do not raise timeouts, relax fences or
-  bypass the writer.
-- High-risk design review and owner approval of this exact digest before
-  any production transaction changes. Declare the justified high risk
-  for implementation review and use the owner's current preferred
-  reviewer, antigravity `gemini-neon-high` (no Sol escalation without
-  explicit owner request). Then the exact integrated complete gate,
-  Controller-only release and actual receipts/health/version/Machine
-  presence, Vasco close and post-deploy evidence. No change to the
-  paused mutation-authority work, Machine/worker pin or releases, Web
-  transport/signal work or unexpected-scroll fix.
+- Same real WAL fixture fails before, passes after: latch the actual
+  writer-pump transaction after it obtains the WAL lock and before its
+  next SQL progress. With the main application runtime blocked (not
+  SQLx's driver), independently release the transaction latch. Prove a
+  competing writer on a separate test execution thread makes progress
+  before the blocked application scheduler releases. Repeat for the
+  actual isolated pure purge claim. Check durable results, not tight
+  wall-clock thresholds. Test both selected production placement and
+  normal unselected fixture paths.
+- Preserve event-batch rollback/replay, high-water/anchor/occurrence
+  co-commit, failed-batch isolation, barrier/ACK and shutdown/restart.
+  Preserve native purge claim/reference and lease/recovery contracts
+  (fresh and recovered, no stale lease release, no external action on
+  an uncertain outcome) and backend parity. Run selected-path fixtures
+  with the actual persistence domain and verify scope propagation,
+  observer origin and main-only timeout classification.
+- Inject start failure, queued cancellation, cancellation/panic while
+  claim in flight and shutdown at the existing writer deadline. No
+  new activity after caller cancellation before begin, no false
+  settled report if SQL already started, and no leaked runtime or
+  abandoned task able to dispatch an external effect. No extra
+  connections or queues. Preserve read reservation tests.
+- Exercise each bounded origin/stage marker and runtime/artifact timing
+  using deterministic fixture boundaries. Preserve the existing
+  fields' interpretation and combined daily serialized-volume cap.
+  No extra content, per-event log stream or observer overhead that
+  prevents timely work. Existing account/backend tests must pass,
+  though no account admission semantics change.
+- Compare hold phases by origin, main/control/content waits, terminal
+  pool and busy timeouts, reader return-hook delay, runtime tick lag,
+  Machine pipe timeouts/stages and browser bootstrap/reconnect
+  observations under ordinary comparable pressure. Distinguish
+  planned restart and incomplete evidence. If portable or reader
+  custody remains delayed, identify the observed remaining path
+  and report it rather than declaring the incident solved.
+
+High-risk design review because durable writer and deletion-claim
+execution ownership/lifetime change, obtain approval of this exact
+digest before implementation. Implementation review with actual risk
+and the owner's selected `antigravity/gemini-neon-high` (no Sol
+escalation). Exact integrated complete gate, Controller-only activation,
+health/version/Machine receipts, Vasco close and post-deploy evidence.
+No account transaction-policy, active mutation-authority, worker/peer,
+Machine pin/release, Web signal transport or unexpected-scroll changes.
 
 ## Delta
 
-### ADDED req-rs7tq2: Measured SQLite write-lock owners have isolated execution custody
+### ADDED req-rs7tq2: Measured SQLite persistence work has isolated execution custody
 
-For a Controller using writable file-backed SQLite, the existing
-write-behind owner executes on its dedicated bounded runtime. Measured
-native-conversation purge-claim and portable-account admission
-transactions execute from BEGIN through commit/rollback on a separate
-fixed critical-transaction runtime, admitted by an owned main-pool
-handle acquired before writer custody. Their original action, fencing,
-cancellation, result and durable-operation owners remain authoritative.
-Maintain the existing main and read-reserve handle budgets, FIFO pool
-acquisition, timeouts, rollback and settlement semantics; no detached
-effect, new mutation authority or new generic SQL port. Preserve
-PostgreSQL and unselected paths. Runtime failure and shutdown retain
-explicit completion/health custody. Verify actual lock release and
-competing writer progress while the primary request scheduler is
-blocked, plus existing storage, reference and account invariants.
-A remaining reader-return or request-liveness delay is a separate
-observed failure, not a claimed pass.
+A serving Controller with writable file-backed SQLite runs its existing
+sequential StoreWrite pump and at most one pure native-conversation
+purge claim on one fixed, bounded persistence execution domain separate
+from request/Machine I/O polling. The pure claim uses the existing Store
+method from acquire through commit/rollback, submitted serially by its
+existing sweeper. Preserve original owners, bounds, SQL/lease/ACK and
+durability semantics, error attribution and main/read-reserve budgets.
+Do not move account admission actions, reference/external dispatch
+effects or unrelated Store work. Cancel or drain within existing
+shutdown ownership and report execution loss distinctly from committed
+results. Never dispatch or release a purge claim whose result was lost;
+recover its durable identity via the original claim lease. Preserve
+PostgreSQL and unselected paths. Verify actual lock release and an
+independent competing writer's progress while primary runtime polling
+is blocked.
 
-- Verified-by: manual:Planned real WAL before/after scheduler-isolation fixture, cancellation and writer/reference/account contract tests, complete gate and Controller field receipt.
+Retain bounded, static portable transaction call-site attribution,
+nested Machine worker-event timing, main runtime and artifact/metrics
+I/O phase bounds with existing observation coverage and volume limits
+(req-y10001/req-y10002). Preserve all SQL, authorization, owner-lock,
+runtime order and ACK decisions. Remaining reader/admission/liveness
+delay is evidence to investigate, not a claimed pass; no duplicate
+mutation authority or active transport cutover.
+
+- Verified-by: manual:Planned real WAL before/after isolated writer and claim fixtures, cancellation/shutdown and existing durable/account contracts, bounded observations, complete gate and Controller receipt.
 
 ## Verification
 
-Pending design review and exact owner approval. The cited observations
-identify the scheduling custody boundary, not a completed isolation
-release.
+Design review call-b57a725p (previous proposal) confirmed the event
+writer scheduling boundary, challenged blanket portable relocation,
+unclassified dropped work, incomplete blocker attribution and fixture
+scope propagation. This revision excludes portable relocation,
+retains one bounded domain and pure claim only, specifies cancellation,
+typed outcomes, scoped fixtures and content-free attribution. Pending
+review of this revised design and exact owner approval. No production
+implementation or activation yet.

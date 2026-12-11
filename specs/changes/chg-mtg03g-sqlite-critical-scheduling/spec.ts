@@ -3,7 +3,7 @@ import { defineSpecChange } from "vasco/dsl";
 export default defineSpecChange({
   version: 1,
   id: "chg-mtg03g",
-  title: "Keep SQLite write-lock lifetimes off the Controller request scheduler",
+  title: "Isolate measured SQLite persistence work and attribute remaining stalls",
   kind: "bug",
   areas: ["state", "execution", "accounts", "platform"],
   targets: ["specs/domains/durable-store.md"],
